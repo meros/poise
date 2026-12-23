@@ -298,8 +298,73 @@ fn poise_host_ctl_reports_and_switches() {
     assert!(desk.ctl(&["back"]).0);
     assert_ne!(desk.status()["command"], json!(other));
     assert!(!desk.ctl(&["nonsense"]).0);
+    // A build that cannot run or read the config never replaces the one that runs.
+    let before = desk.generation();
+    for bad in ["/does/not/exist", "false"] {
+        assert!(!desk.ctl(&["switch", "--", bad]).0);
+    }
+    assert_eq!(desk.generation(), before);
     app.roundtrip();
     assert_eq!(names(&desk), ["app"]);
+}
+
+/// The Windows 3.1 look for a while: `ctl switch -- <the same command> --look win31`, then
+/// `ctl back`. Tiles, a floating window and other workspaces stay, and the apps go on drawing.
+#[test]
+fn a_switch_to_the_31_look_and_back_keeps_the_desktop() {
+    fn draw(apps: &mut [InputTestClient]) {
+        for app in apps {
+            app.roundtrip();
+            app.commit_custom_buffer(64, 64, |_, _| [255; 4]);
+            app.roundtrip();
+        }
+    }
+    // The focused tile has the 3.1 title bar, dark blue at the top of the screen.
+    fn is_win31(desk: &HostedDesk) -> bool {
+        let frame = desk.picture().expect("a picture");
+        (0..frame.width).any(|x| {
+            let p = frame.pixel(x, 6);
+            p[2] > 100 && p[0] < 30 && p[1] < 30
+        })
+    }
+    let desk = HostedDesk::start_with(&["--probation", "0"], &["--gles"]);
+    let mut apps = Vec::new();
+    for (name, after) in [
+        ("one", "splitv"),
+        ("two", "nop"),
+        ("three", "floating enable"),
+        ("four", "move container to workspace 7"),
+    ] {
+        let mut app = InputTestClient::connect(&desk.wayland_socket);
+        app.open_toplevel(name);
+        app.roundtrip();
+        let _ = desk.command(after);
+        apps.push(app);
+    }
+    draw(&mut apps);
+    let _ = desk.command("[title=one] focus");
+    // Poise reports its state at most every 16 ms.
+    std::thread::sleep(Duration::from_millis(50));
+    let before = (desk.windows(), format!("{:?}", desk.workspaces()));
+    let fx = desk.status()["command"].clone();
+    assert!(!is_win31(&desk));
+
+    let win31 = desk.poise_command(&["--gles", "--look", "win31"]);
+    let mut args = vec!["switch", "--"];
+    args.extend(win31.iter().map(String::as_str));
+    assert!(desk.ctl(&args).0);
+    draw(&mut apps);
+    assert!(is_win31(&desk), "not the 3.1 look");
+    // The host restarts what ran, so a crash stays in the 3.1 look.
+    desk.kill_and_wait();
+    assert_eq!(desk.status()["command"], json!(win31));
+
+    assert!(desk.ctl(&["back"]).0);
+    assert_eq!(desk.status()["command"], fx);
+    draw(&mut apps);
+    assert!(!is_win31(&desk));
+    let after = (desk.windows(), format!("{:?}", desk.workspaces()));
+    assert_eq!(after, before);
 }
 
 #[test]
@@ -367,7 +432,8 @@ fn a_crash_loop_ends_the_session() {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
-    assert_eq!(desk.wait_end(), Some(1));
+    // No Poise ran for as long as the probation: the session never worked.
+    assert_eq!(desk.wait_end(), Some(3));
 }
 
 /// A window that comes back after a crash takes its old place on its initial commit. If it then
@@ -434,4 +500,48 @@ fn a_returning_window_without_content_gives_its_place_back() {
     let mut after = names(&desk);
     after.sort();
     assert_eq!(after, ["blank", "stays"]);
+}
+
+/// After a restore the first settle sends configures to the returned windows, and they form one
+/// transaction (the settle rule, step 7c). A client that never answers holds that layout only
+/// until the timeout: then every returned window is drawn at its tile.
+#[test]
+fn a_returning_window_that_never_answers_holds_the_layout_only_until_the_timeout() {
+    let desk = HostedDesk::start();
+    let mut quick = WaylandTestClient::connect(&desk.wayland_socket);
+    quick.open_toplevel("quick", "quick");
+    let mut frozen = WaylandTestClient::connect(&desk.wayland_socket);
+    frozen.open_toplevel("frozen", "frozen");
+    for app in [&mut quick, &mut frozen] {
+        app.pump(Duration::from_millis(30));
+    }
+    // Poise reports its state at most every 16 ms.
+    std::thread::sleep(Duration::from_millis(50));
+    let before = desk.windows();
+    assert_eq!(before.len(), 2);
+
+    desk.kill_and_wait();
+    let inspect = || -> Value {
+        serde_json::from_str(&desk.command("poise_inspect_overview")).expect("overview json")
+    };
+    // Only `quick` answers from here on.
+    let until = Instant::now() + T;
+    let mut state = inspect();
+    let settled = |s: &Value| {
+        s["settle_held"].as_array().is_some_and(Vec::is_empty)
+            && s["windows"].as_array().is_some_and(|w| w.len() == 2)
+    };
+    while !settled(&state) && Instant::now() < until {
+        quick.pump(Duration::from_millis(20));
+        state = inspect();
+    }
+    assert!(settled(&state), "the returned layout applies: {state}");
+    assert_eq!(desk.windows(), before, "every window keeps its place");
+    for w in state["windows"].as_array().unwrap() {
+        let r = w["drawn"].as_array().unwrap();
+        assert!(
+            r[2].as_f64().unwrap() > 100.0 && r[3].as_f64().unwrap() > 100.0,
+            "every returned window is drawn at its tile: {state}"
+        );
+    }
 }

@@ -316,6 +316,25 @@ Gaps closed so Poise runs as the owner's daily session on real hardware (fan-out
 
 ## Active Branches & Coordination
 
+### Landing order (set by the goal lead for the owner, 2026-12-23)
+
+The owner's direction: finish, land and enable what is built; start no new features (new work is listed here as queued). The defaults stay: the i3 shell, manual tiling and the fx look. A branch runs its full gate in its own turn; before that, only the tests of the crates it touches.
+
+1. Step 7c, the full settle rule (`feat/v0.8-s7c-settle`)
+2. `fix/output-refresh-report`
+3. Live switch phase 4 (`feat/live-switch-default`)
+4. `feat/enable-built`
+5. `feat/lock-crossfade`
+6. Step 8 phase B (`feat/v0.8-s8-trait-shell`)
+7. Cleanup, part 1
+8. Efficiency R and G2, with cleanup part 2
+9. Mesa bump
+10. HDR and VRR on by default, after the owner's trials
+11. Efficiency F, then cleanup part 3
+12. Vulkan V2 to V6 (`vulkan/plan-parity`). V1 can land any time after 7c.
+
+The order between two branches that are ready at once can change; the goal lead decides.
+
 | Milestone | Branch | Status |
 | --- | --- | --- |
 | `v0.2` Unified Daily Driver | `main` (`37db949`) | Shipped |
@@ -381,3 +400,12 @@ Gaps closed so Poise runs as the owner's daily session on real hardware (fan-out
 | The window or container the user moves draws above the tiles it passes (`Placement::lifted`, `moved_on_top`) | `main` (`f82b4ef`) | Shipped |
 | Efficiency M: GLES-on-GPU bench, open_close, heap and GPU memory gates, `baselines/v0.9.json` | `main` (`bc32a08`) | Shipped |
 | Efficiency G: blur targets made on first use and freed after 10 s unused, 64 MiB mipmap budget, no Vulkan probe on GLES; GPU memory 218 to 184 MiB with blur on two outputs, idle 0 wakeups | `main` (`2784f95`) | Shipped |
+| Step 7c: the full settle rule, sway-style transactions (configures tracked by xdg serial, one layout change applies when every affected client has committed or after 200 ms, a client that timed out is not waited for again until it answers) | `feat/v0.8-s7c-settle` | Landing order 1 |
+| get_outputs reports the refresh rate an output really runs at after a runtime mode change; runtime output changes are logged with who asked | `fix/output-refresh-report` | In progress; lands after 7c |
+| Live switch phase 4: poise-session runs Poise under poise-host --seat; `poise-host ctl switch\|back` after a profile upgrade keeps apps and session services | `feat/live-switch-default` | In progress; lands after 7c |
+| Built features made reachable and tested (snap-to-edge, layout engines, Win 3.1 through the live switch), hardware confirmations collected | `feat/enable-built` | In progress; lands after 7c |
+| The lock screen fades in and out again | `feat/lock-crossfade` | In progress |
+| Step 8 phase B: the engine holds `Box<dyn Shell>`, the WM lives in the i3 shell, plans drive configures through 7c's transactions; `poise-shell-float` as an opt-in second shell (a normal login runs i3 as before) | `feat/v0.8-s8-trait-shell` | In progress; lands after 7c |
+| HDR10 on by default on capable screens | `feat/hdr-default` | In progress; the owner tries it on eDP-1 before landing |
+| VRR on by default where the screen supports it | `feat/vrr-default` | In progress; fullscreen only (the owner decided); real-screen check before landing |
+| Vulkan renderer on the real screen (`docs/VULKAN.md`): V1 shared shaders and every draw op, V2 damage and memory, V3 dmabufs and fences, V4 nested, V5 DRM with fallback, V6 numbers for the owner. GLES stays the default | `vulkan/plan-parity` | Plan written, V1 started |

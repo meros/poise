@@ -16,7 +16,6 @@ use crate::layout::{
     DEFAULT_TAB_BAR_HEIGHT, LayoutEngineKind, LayoutTreeNode, Spacing, arrange_workspace,
     layout_subtree,
 };
-use crate::transaction::ConfigureTracker;
 use crate::tree::{
     AgentAnnotation, BindingEventInfo, Container, ContainerKind, FullscreenMode, HideEdgeBorders,
     InputDeviceInfo, LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta,
@@ -71,10 +70,10 @@ pub enum WmEvent {
     LayoutChanged {
         workspace: WorkspaceId,
     },
+    /// `window` gets a new size; the engine sends the configure and tracks its answer.
     ConfigureRequested {
         window: WindowId,
         rect: Rect,
-        serial: u32,
     },
     BindingModeChanged {
         mode: String,
@@ -284,7 +283,6 @@ pub struct WmState {
     pub default_shadows_enabled: bool,
     pub default_layout: LayoutMode,
     pub active_binding_mode: String,
-    pub configures: ConfigureTracker,
     /// Per-layer-shell-namespace glass & blur material state (swaypplet `layer_effects`).
     pub layer_effects: BTreeMap<String, LayerEffects>,
     /// Per-workspace compositor-side presentation transforms (`workspace_transform` command).
@@ -383,7 +381,6 @@ impl WmState {
             default_shadows_enabled: false,
             default_layout: LayoutMode::SplitH,
             active_binding_mode: "default".to_string(),
-            configures: ConfigureTracker::new(150),
             layer_effects: BTreeMap::new(),
             workspace_transforms: BTreeMap::new(),
             next_transform_revision: 1,
@@ -841,12 +838,14 @@ impl WmState {
         output_id: OutputId,
         new_rect: Rect,
         new_scale: f32,
+        refresh_mhz: i32,
     ) -> Vec<WmEvent> {
         let mut events = Vec::new();
         if let Some(out) = self.outputs.get_mut(&output_id) {
             out.rect = new_rect;
             out.usable_area = new_rect;
             out.scale = new_scale.clamp(0.25, 8.0);
+            out.refresh_mhz = refresh_mhz;
         }
         let ws_ids: Vec<WorkspaceId> = self
             .workspaces
@@ -1794,7 +1793,6 @@ impl WmState {
             default_shadows_enabled: self.default_shadows_enabled,
             default_layout: self.default_layout,
             active_binding_mode: self.active_binding_mode.clone(),
-            configures: self.configures.clone(),
             layer_effects: self.layer_effects.clone(),
             workspace_transforms: self.workspace_transforms.clone(),
             next_transform_revision: self.next_transform_revision,
@@ -1949,11 +1947,9 @@ impl WmState {
                 .and_then(|nid| before.containers.get(nid))
                 .map(|c| c.rect);
             if prev_rect.is_none_or(|r| !r.approx_eq(after_c.rect, 0.25)) {
-                let serial = self.configures.issue(win, after_c.rect, self.clock_ms);
                 events.push(WmEvent::ConfigureRequested {
                     window: win,
                     rect: after_c.rect,
-                    serial,
                 });
                 changed_workspaces.insert(after_c.workspace);
             }
@@ -2381,7 +2377,6 @@ impl WmState {
         self.window_to_node.remove(&window);
         self.applied_window_rules.remove(&window);
         self.applied_window_assigns.remove(&window);
-        self.configures.remove(window);
         let parent = self.parent(id);
         self.remove_container(id);
         if let Some(parent) = parent {
@@ -2447,25 +2442,6 @@ impl WmState {
         }
         for ws in changes.dirty_layout {
             self.relayout_workspace(ws, events);
-        }
-        for top in changes.dirty_floating {
-            if let Some(ws) = self.workspace_of(top)
-                && let Some(rect) = self
-                    .containers
-                    .get(&top)
-                    .filter(|c| c.floating)
-                    .map(|c| c.floating_rect)
-            {
-                let (inner_gap, _) = self.effective_workspace_gaps(ws);
-                let spacing = Spacing {
-                    inner_gap,
-                    tab_bar_height: self.tab_bar_height.max(0.0),
-                    hide_lone_tab: self.hide_lone_tab,
-                };
-                layout_subtree(top, rect, spacing, &mut self.containers);
-                self.layout_rev = self.layout_rev.wrapping_add(1);
-                events.push(WmEvent::LayoutChanged { workspace: ws });
-            }
         }
     }
 
@@ -2982,12 +2958,7 @@ impl WmState {
             }
         }
         for (window, rect) in configures_to_emit {
-            let serial = self.configures.issue(window, rect, self.clock_ms);
-            events.push(WmEvent::ConfigureRequested {
-                window,
-                rect,
-                serial,
-            });
+            events.push(WmEvent::ConfigureRequested { window, rect });
         }
         events.push(WmEvent::LayoutChanged { workspace: ws_id });
     }

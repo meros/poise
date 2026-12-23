@@ -1,19 +1,20 @@
 # Where Poise falls short of the best compositors
 
-Reviewed 2026-12-20 against Poise `main` at `e86a15a`. This is a list of gaps and an order to close
-them in, not a plan for how to build each one.
+Reviewed 2026-12-20 against Poise `main` at `e86a15a`, and checked again on 2026-12-23 against the
+code of landing group A (`train/a`, `5967d43`). The other compositors were not read again. This is a
+list of gaps and an order to close them in, not a plan for how to build each one.
 
 ## The short answer
 
-Poise matches sway's window behaviour and adds SwayFX's effects. It is behind in the plain parts:
-what happens when the screen turns off, when you come back to it, when a second screen has another
-scale, and when you touch the laptop's own touchscreen.
+Poise matches sway's window behaviour and adds SwayFX's effects. Of the twelve gaps found on
+2026-12-20, the code for eight is done (1 to 4, 7, 10, 11 and 12), though some still need a check on
+the laptop. What is left, in order:
 
-1. Fix wrong scale and screens that never turn off. **Both are being fixed now.**
-2. Fix the 13-second freeze on return. **Fixed on `fix/activate-freeze`, verified on vkms; hardware check pending.** It was the likeliest way to lose a session.
-3. Stop redrawing the screen for clients that changed nothing.
-4. Support the touchscreen and pen.
-5. Say so when the config asks for something Poise ignores. **The warnings are done** (`fix/config-input-warnings`).
+1. Support the touchscreen and pen (#5), and the input settings that go with them (#6).
+2. Survive a GPU reset (#8). Crashes and upgrades no longer close the apps.
+3. Start frames later, so that typing and scrolling show sooner (#9).
+4. Check on the laptop what has only been tested without it: a return after a long absence (#3) and
+   the everyday fixes in #11 and #12.
 
 How sure we are, per gap:
 
@@ -30,23 +31,23 @@ are in `crates/poise-backend/src/`.
 
 | # | Gap | What the owner notices | Proof | Size | Must wait for |
 |---|---|---|---|---|---|
-| 1 | Windows get the focused screen's scale, not their own | Text on the laptop turns blurry while working on the external screen | Reproduced | S | **Being fixed:** `fix/per-output-scale` (`t_ba6970a4680dcdfe`) |
-| 2 | `output power off` leaves the screen on | The OLED stays lit after the idle lock: battery and burn-in | Reproduced | S | **Fixed** in `fix/output-power-off`; hardware confirmation pending |
-| 3 | Coming back to Poise can freeze everything | Black screen. Once 13 s, ended with the emergency exit, so every app was lost | Cause found (GPU memory in swap) | M | **Fixed on `fix/activate-freeze`:** a helper thread brings GPU memory back before drawing; hardware check pending |
-| 4 | A client that commits without changes causes full redraws | Fan and battery, if an open app does this | Reproduced with a test client | S–M | #1 (same file) |
-| 5 | Touchscreen and pen do nothing | Both are built into this laptop | Code | M | #1 and #2 (same files) |
-| 6 | Input settings are dropped without a word | The config maps touch and pen to a screen. That has no effect. **The check now says so**, but the settings still do nothing | Reproduced | M to support | **Warning done:** `fix/config-input-warnings`. Support: #5 and step 3 |
+| 1 | Windows get the focused screen's scale, not their own | Text on the laptop turns blurry while working on the external screen | Reproduced | S | **Fixed** in `fix/per-output-scale` and `fix/output-enter-leave`; hardware check pending |
+| 2 | `output power off` leaves the screen on | The OLED stays lit after the idle lock: battery and burn-in | Reproduced | S | **Fixed** in `fix/output-power-off`; confirmed on the laptop 2026-12-23 |
+| 3 | Coming back to Poise can freeze everything | Black screen. Once 13 s, ended with the emergency exit, so every app was lost | Cause found (GPU memory in swap) | M | **Fixed on `fix/activate-freeze`:** a helper thread brings GPU memory back before drawing. On the laptop a return after 1.5 s took 1.6 s; a long absence is not tried yet |
+| 4 | A client that commits without changes causes full redraws | Fan and battery, if an open app does this | Reproduced with a test client | S–M | **Fixed** in v0.8 step 7a: such a commit is answered from a timer and draws nothing |
+| 5 | Touchscreen and pen do nothing | Both are built into this laptop | Code | M | Nothing: #1 and #2 are done |
+| 6 | Input settings are dropped without a word | The config maps touch and pen to a screen. That has no effect. **The check now says so**, but the settings still do nothing | Reproduced | M to support | **Warning done:** `fix/config-input-warnings`. Support: #5 |
 | 7 | ~~Tab titles know one font~~ Closed | Bar height follows the font since `9393447` | Code | S | Done |
-| 8 | A crash or a GPU reset ends every app | Rare, but costs all open work | Code | L | **Crash and upgrade: done for the trial session** (`POISE_HOST=1 poise-try`), not yet the login session. GPU reset: open |
-| 9 | Frames start right at vblank | Up to one extra refresh of delay when typing or scrolling | Code, not measured | M–L | Steps 0 and 7 |
+| 8 | A crash or a GPU reset ends every app | Rare, but costs all open work | Code | L | **Crash and upgrade: done**, also in the login session (`poise-session` runs Poise under `poise-host`); hardware check pending. GPU reset: open |
+| 9 | Frames start right at vblank | Up to one extra refresh of delay when typing or scrolling | Code, not measured | M–L | Steps 0 and 7: done once 7c lands |
 | 10 | ~~Swipes act only when the fingers lift~~ Closed | Workspace changes, the overview and strip scrolling follow the hand since M3b | Code | M | Done (`c3ee5e3`) |
 | 11 | No picture under the pointer when dragging | A dragged file or tab is invisible | Code | S–M | **Fixed:** `fix/dnd-icon` (`dnd_icon.rs`); hardware check pending |
-| 12 | Small everyday gaps: key lights, frozen apps, hidden idle inhibitors | Caps Lock light stays dark; no "not responding"; a hidden tab keeps the screen awake | Code | S each | **Fixed:** key lights and `xkb_numlock` in `fix/keyboard-leds` (`keyboard_leds.rs`); hidden idle inhibitors in `fix/idle-inhibit-visible` (`idle_inhibit.rs`); frozen apps reported in `fix/xdg-ping` (`xdg_ping.rs`), log and debug dump only, ping on close after step 3b. Hardware checks pending |
-
-"Same file" is about merge conflicts, not design. Those gaps need no v0.8 step, but should land
-before step 6 moves the input and config code.
+| 12 | Small everyday gaps: key lights, frozen apps, hidden idle inhibitors | Caps Lock light stays dark; no "not responding"; a hidden tab keeps the screen awake | Code | S each | **Fixed:** key lights and `xkb_numlock` in `fix/keyboard-leds` (`keyboard_leds.rs`); hidden idle inhibitors in `fix/idle-inhibit-visible` (`idle_inhibit.rs`); frozen apps reported in `fix/xdg-ping` (`xdg_ping.rs`), log and debug dump only, no ping on close yet. Hardware checks pending |
 
 ### Evidence, and who does it better
+
+The "In Poise" column says what was found on 2026-12-20, with line numbers from `e86a15a`. For a gap
+that the table above calls fixed, it describes the old behaviour.
 
 | # | In Poise | Better elsewhere |
 |---|---|---|
@@ -56,7 +57,7 @@ before step 6 moves the input and config code.
 | 4 | `state.rs:4457` treats every commit as a new buffer, and `state.rs:3604` treats "no damage" as "all of it". The client asked only for frame callbacks: about 60 redraws/s, against 0 when idle | niri [answers such callbacks from a timer](https://github.com/niri-wm/niri/blob/v26.04/src/niri.rs) and does not draw |
 | 5 | The seat gets only a keyboard and a pointer (`state.rs:592`). Touch and tablet events end in `_ => {}` (`drm/mod.rs:1389`) | sway, niri, Hyprland and COSMIC support touch and tablets; sway can [map a device to a screen](https://github.com/swaywm/sway/blob/1.12/sway/sway-input.5.scd) |
 | 6 | Was: `apply_input_directive` dropped unknown keys in `_ => {}`. Now `poise-config/src/sway_input.rs` warns, with file and line, about every input setting it does not apply as written: a sway setting Poise lacks, an unknown one, a value it changes or cannot read, and a selector it cannot honour. `--check-config` prints the warnings (exit code still 0) and so does the log at start and reload. On the owner's config: the four `map_to_output` lines, `seat xcursor_theme` and three title settings (`font` is applied since `feat/system-fonts`). One setting still applies to all devices (`drm/mod.rs:1714`). What is still dropped without a word is listed below the table | sway applies settings per device |
-| 7 | **Closed (`feat/system-fonts`).** Before: `poise-render/src/font.rs` loaded only the built-in Inter. Now Poise loads the fonts fontconfig's configuration lists (fontdb, no libfontconfig) on a helper thread at startup, keeps Inter as the last resort, and falls back per glyph to colour emoji (drawn in colour by the GLES text shader; Vulkan still draws them in the text colour) and to CJK fonts. sway's `font pango:<families> [style] <size>` sets the family list, weight, style and size of titles and tabs, and a reload applies it. Tests and goldens keep the embedded font. Cost on the owner's laptop: 9–14 ms to load 401 faces, off the main thread; 8–50 ms once, the first time a title needs the emoji or CJK font; about 2 MiB RSS for the database and 7.6 MiB after the first such title, mostly mapped font pages. **Left:** the tab bar's height does not follow the font's metrics as sway's does (sway: font height plus `titlebar_padding`); a large size is capped at 72 % of the bar. That change is in the reconciler, frozen until step 3b | sway draws titles with Pango and the system fonts |
+| 7 | **Closed (`feat/system-fonts`).** Before: `poise-render/src/font.rs` loaded only the built-in Inter. Now Poise loads the fonts fontconfig's configuration lists (fontdb, no libfontconfig) on a helper thread at startup, keeps Inter as the last resort, and falls back per glyph to colour emoji (drawn in colour by the GLES text shader; Vulkan still draws them in the text colour) and to CJK fonts. sway's `font pango:<families> [style] <size>` sets the family list, weight, style and size of titles and tabs, and a reload applies it. Tests and goldens keep the embedded font. Cost on the owner's laptop: 9–14 ms to load 401 faces, off the main thread; 8–50 ms once, the first time a title needs the emoji or CJK font; about 2 MiB RSS for the database and 7.6 MiB after the first such title, mostly mapped font pages. The bar's height follows the font and `titlebar_padding` since `9393447` | sway draws titles with Pango and the system fonts |
 | 8 | Nothing in the backend or renderer checks for a lost GL context. The flip watchdog redraws on the same context. [LIVE_SWITCH.md](LIVE_SWITCH.md) is the answer for crashes | sway [creates the renderer again](https://github.com/swaywm/sway/blob/1.12/sway/server.c) after a reset |
 | 9 | `drm/mod.rs:1222` sends callbacks and draws at once, so a client's answer waits for the next frame. `max_render_time` is accepted and ignored (`poise-wm/src/command.rs:938`). A cursor-only flip also uses up the frame | KWin [predicts the draw time and starts late](https://invent.kde.org/plasma/kwin/-/blob/v6.8.4/src/core/renderloop.cpp); so does [COSMIC](https://github.com/pop-os/cosmic-comp/blob/epoch-1.12.0/src/backend/kms/surface/timings.rs). [GNOME 51](https://release.gnome.org/51/) reports better scheduling too. sway's default and niri do *not* start late |
 | 10 | **Closed (M3b).** Gestures reach the shell as begin/update/end (`poise_shell::Gesture`). The overview, workspace switching and strip scrolling follow the fingers, settle by release speed, and rubber-band at the ends with `poise_math`. While the direction is still open, the engine holds the begin and the updates, and replays them to the client under the pointer when the shell lets the swipe go. `bindgesture` claims at the begin and fires at the end, as in sway. **Left:** pinch has no follow-the-fingers use yet; a swipe the shell lets go reaches the client up to 12 px late; live windows scaled down in the overview are sampled without a mipmap pyramid (only clones get one), and the overview doesn't dim the backdrop | [niri](https://github.com/niri-wm/niri/blob/v26.04/docs/wiki/Gestures.md), Hyprland, COSMIC, GNOME and KDE follow the fingers |
@@ -88,7 +89,7 @@ Found while doing the warnings for #6; each is small.
 - **Title bars against SwayFX and sway.** No blur behind them, corners round differently, no indicator
   colour on a lone split child, every tab shows as focused when its parent is, no urgent events over
   IPC, and `seat xcursor_theme` cannot change at runtime through `swaymsg`.
-- **Releases.** No git tags, no record of which hardware checks passed on which build, and no soak
+- **Releases.** No git tags, only a first record of which hardware checks passed (DOGFOODING.md, "What is confirmed on the laptop"), and no soak
   test. sway, niri and Hyprland ship numbered releases with notes.
 
 ## Claims that were larger than the code
@@ -98,10 +99,10 @@ The documents were corrected together with this review. This is what they said b
 | Claim | What exists |
 |---|---|
 | "DRM/KMS device reset resilience" (ROADMAP, `v0.6` M1); "Lost flips / GPU reset" (DOGFOODING) | Lost page flips are handled. A lost GL context is not (#8) |
-| "Vulkan / HDR Linear Compositor Backend", Shipped (ROADMAP, `v0.6` M2) | On the real screen Vulkan is only probed (`drm/mod.rs:235`); drawing is always GLES. HDR assumes a 1000-nit screen (`drm/mod.rs:1022`) |
-| "Automatic DRM direct scanout for zero gaming/video penalty" (README) | The code exists. Every health line from the 18–20 December sessions says `direct=0`. We do not know whether a fullscreen window was open |
+| "Vulkan / HDR Linear Compositor Backend", Shipped (ROADMAP, `v0.6` M2) | On the real screen Vulkan is only probed (`drm/mod.rs:235`); drawing is always GLES. HDR assumes a 1000-nit screen (`drm/mod.rs:1022`). Both still true on 2026-12-23 |
+| "Automatic DRM direct scanout for zero gaming/video penalty" (README) | The code exists. It works on the external screen: 359 frames went direct on DP-3 in the 21–23 December sessions. The 18–20 December sessions say `direct=0`; we do not know whether a fullscreen window was open |
 | Frosted blur via `ext-background-effect-v1` (README, ARCHITECTURE) | Only `wlrfx-background-effect-shape-v1` exists. niri 26.04 and Hyprland have the `ext` one |
-| "Multi-output fractional scaling" (ROADMAP) | Wrong with two scales (#1) |
+| "Multi-output fractional scaling" (ROADMAP) | Was wrong with two scales (#1); fixed since |
 | AI limits are "strictly" enforced (ROADMAP, `v0.3` M4) | True for a client that uses a token. One that connects without a token is full admin (`poise-ai/src/session.rs:319`). The roadmap says so, but a token then limits only programs that choose it |
 | "The backend never sets `VRR_ENABLED`" (HARDWARE) | Out of date the other way: it does (`drm/mod.rs:934`) |
 
@@ -165,17 +166,16 @@ latency or power.
 **What would mislead:** comparing glass against no glass; trusting `wp_presentation` alone, since each
 compositor reports its own time; the first run after a login; differences smaller than the spread.
 
-**Status:** the tool is built: `dev/compare/` and [COMPARE.md](COMPARE.md). On vkms Poise, sway and Hyprland start and run every scene. niri starts but draws nothing there: it needs a render-capable card. The pinned nixpkgs (`6dadaf43`) has Hyprland 0.57.1, which takes a Lua config. Workspace switching is not a scene; the internal baseline covers it for Poise.
+**Status:** the tool is built: `dev/compare/` and [COMPARE.md](COMPARE.md). On vkms, Poise, sway and Hyprland start and run every scene. niri starts but draws nothing there: it needs a render-capable card. The pinned nixpkgs (`6dadaf43`) has Hyprland 0.57.1, which takes a Lua config. Workspace switching is not a scene; the internal baseline covers it for Poise.
 
-Gap 4, from vkms (not a comparison): a client that only asks for frame callbacks costs Poise 0.6 to 2 CPU-seconds per second on llvmpipe, sway 0.02. A blinking cursor wakes Poise 111 times/s, sway 4 times/s.
+Gap 4, from vkms (not a comparison, the renderers differ): a client that only asks for frame callbacks cost Poise 1221 ms of CPU per second before step 7a and 15 after it; sway takes 9. A blinking cursor wakes Poise 100 times/s and sway 4 times/s; about 90 % of Poise's wakeups there are llvmpipe's threads, which a real GPU does not have ([PERFORMANCE.md](PERFORMANCE.md)).
 
 ## What we could not verify
 
 - The 13-second freeze (#3) itself was not reproduced in Poise; its cause was reproduced in a GL test program. It does not need sway: any time in the background under memory pressure will do.
-- Which real apps commit without changes (#4).
 - Gaps 5, 7, 8, 11 and 12 come from reading the code. Nobody plugged in a pen or forced a GPU reset.
 - Any claim about speed against the others. No numbers exist for this laptop.
-- Direct scanout, overlay planes, tearing and HDR on real hardware.
+- Overlay planes, tearing and HDR on real hardware, and direct scanout on the built-in screen.
 - Memory growth over days.
 
 ## Versions compared

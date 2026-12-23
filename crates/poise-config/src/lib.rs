@@ -367,8 +367,13 @@ pub struct LayoutConfig {
     /// Sway `floating_maximum_size <w> x <h>` (`-1` = output bounds, `0` = unbounded).
     pub floating_maximum_size: (i32, i32),
     /// `floating_snap on|off` (Poise): a floating window dragged to an output edge or corner
-    /// snaps to half or a quarter of it on release. Off, as in i3 and sway.
+    /// snaps to half or a quarter of it on release. On by default; i3 and sway have no snapping.
     pub floating_snap: bool,
+    /// `settle_hold_ms` (Poise): how long a discrete layout change (a key binding, a command, a
+    /// window that opens or closes) waits at most for its windows to draw at their new size
+    /// before it shows anyway, with a slow window's old frame clipped and never stretched
+    /// (`docs/ENGINE_AND_SHELL.md`, "Step 7c"). `0` shows every change at once, as before step 7c.
+    pub settle_hold_ms: u64,
 }
 
 impl Default for LayoutConfig {
@@ -381,7 +386,8 @@ impl Default for LayoutConfig {
             workspace_auto_back_and_forth: false,
             floating_minimum_size: (75, 50),
             floating_maximum_size: (-1, -1),
-            floating_snap: false,
+            floating_snap: true,
+            settle_hold_ms: 50,
         }
     }
 }
@@ -820,8 +826,17 @@ impl PoiseConfig {
 
     /// Auto-discover config: explicit path -> `~/.config/poise/config.toml` -> `~/.config/sway/config` -> defaults.
     pub fn load_auto(explicit: Option<&Path>) -> Result<(Self, Option<PathBuf>), ConfigError> {
+        match Self::find_auto(explicit) {
+            Some(path) => Ok((Self::load_file(&path)?, Some(path))),
+            None => Ok((Self::default(), None)),
+        }
+    }
+
+    /// The file that [`Self::load_auto`] reads.
+    #[must_use]
+    pub fn find_auto(explicit: Option<&Path>) -> Option<PathBuf> {
         if let Some(p) = explicit {
-            return Ok((Self::load_file(p)?, Some(p.to_path_buf())));
+            return Some(p.to_path_buf());
         }
         let cfg_home = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
@@ -830,14 +845,14 @@ impl PoiseConfig {
         if let Some(base) = cfg_home {
             let poise_toml = base.join("poise").join("config.toml");
             if poise_toml.exists() {
-                return Ok((Self::load_file(&poise_toml)?, Some(poise_toml)));
+                return Some(poise_toml);
             }
             let sway_cfg = base.join("sway").join("config");
             if sway_cfg.exists() {
-                return Ok((Self::load_file(&sway_cfg)?, Some(sway_cfg)));
+                return Some(sway_cfg);
             }
         }
-        Ok((Self::default(), None))
+        None
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {

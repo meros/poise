@@ -305,6 +305,24 @@ impl Conn {
         Ok(Some(frame))
     }
 
+    /// Bytes that were read and not taken yet.
+    #[must_use]
+    pub fn unread(&self) -> &[u8] {
+        &self.input[self.read_to..]
+    }
+
+    /// Take the next `len` bytes, when they are there.
+    pub fn take(&mut self, len: usize) -> Option<Vec<u8>> {
+        let bytes = self.unread().get(..len)?.to_vec();
+        self.read_to += len;
+        Some(bytes)
+    }
+
+    /// Queue bytes as they are.
+    pub fn send_raw(&mut self, bytes: &[u8]) {
+        self.queue(bytes, Vec::new());
+    }
+
     /// Queue one Wayland message. Returns `false` (and queues nothing) when it is too long.
     #[must_use]
     pub fn send(&mut self, object: u32, op: u16, args: &[Arg]) -> bool {
@@ -383,14 +401,24 @@ impl Conn {
     /// Whether the other end is gone (without reading).
     #[must_use]
     pub fn hung_up(&self) -> bool {
+        self.poll_now(0) & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+    }
+
+    /// Whether a read gets something now: bytes, or that the other end is gone.
+    #[must_use]
+    pub fn readable(&self) -> bool {
+        self.poll_now(libc::POLLIN) != 0
+    }
+
+    fn poll_now(&self, events: i16) -> i16 {
         let mut p = libc::pollfd {
             fd: self.raw_fd(),
-            events: 0,
+            events,
             revents: 0,
         };
         // SAFETY: one valid pollfd, no waiting.
         let n = unsafe { libc::poll(&raw mut p, 1, 0) };
-        n > 0 && p.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+        if n > 0 { p.revents } else { 0 }
     }
 }
 

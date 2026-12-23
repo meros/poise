@@ -1922,8 +1922,15 @@ impl DrmRuntime {
 
                 // Drive active animations directly from VBlank so springs run smoothly at exact
                 // monitor refresh rate with zero perpetual timer wakeups.
-                if self.session_active && state.scene.has_active_animations() {
-                    let dt = self.last_tick.elapsed().as_secs_f32().min(0.05);
+                // While the pointer holds a window too: motion handled since the last pass moved the
+                // cursor, and the frame below must show the window at that same position.
+                let animating = state.scene.has_active_animations();
+                if self.session_active && (animating || state.floating_drag.is_some()) {
+                    let dt = if animating {
+                        self.last_tick.elapsed().as_secs_f32().min(0.05)
+                    } else {
+                        0.0
+                    };
                     self.last_tick = Instant::now();
                     state.sync_scene(dt);
                     state.rebase_pointer();
@@ -2166,9 +2173,10 @@ impl DrmRuntime {
     /// never loses its pending damage when another output renders.
     fn distribute_scene_damage(&mut self, state: &mut PoiseState) {
         record_damage(state);
-        if state.is_session_locked() {
-            // Every frame while locked is drawn whole, so no buffer keeps a part of an older one;
-            // but only when something changed (the lock surface, an output), not every turn.
+        if state.is_session_locked() && !state.lock_covers_screens() {
+            // Every frame until the lock is confirmed is drawn whole on every output, so no buffer
+            // keeps a part of the desktop; but only when something changed, not every turn. After
+            // that the lock is damaged like any other content.
             if state.scene.damage.is_dirty() {
                 self.mark_all_outputs_full_redraw();
                 state.scene.damage.clear();

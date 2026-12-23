@@ -16,7 +16,6 @@ pub mod session;
 pub mod snap;
 pub mod state;
 pub mod tabs;
-pub mod transaction;
 pub mod tree;
 mod tree_ops;
 pub mod workspace_ops;
@@ -33,7 +32,7 @@ pub use command::{
     parse_sway_commands, parse_workspace_num,
 };
 pub use criteria::{WindowCriteria, criteria_match, pattern_matches};
-pub use exec::{FLOATING_MIN, FocusWrapping};
+pub use exec::{FLOATING_MIN, FocusWrapping, Grab};
 pub use glass::{FillKey, GlassSurfaceKind, LayerEffects, parse_hex_rgb};
 pub use history::{
     CommandPreview, DEFAULT_HISTORY_CAPACITY, HistoryEntrySummary, HistoryStepOutcome, LayoutDiff,
@@ -63,7 +62,6 @@ pub use state::{
     WmState,
 };
 pub use tabs::{TabBarLayout, TabSlotLayout};
-pub use transaction::{ConfigureTracker, PendingConfigure};
 pub use tree::{
     AgentAnnotation, BindingEventInfo, Container, ContainerKind, FullscreenMode, HideEdgeBorders,
     InputDeviceInfo, LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta,

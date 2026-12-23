@@ -45,9 +45,10 @@ pub struct ReconcilerConfig {
     /// Starting/ending scale factor for tiled & floating window open/close animations
     /// (tabbed/stacked windows always fade without scaling; default `0.92`).
     pub open_scale: f32,
-    /// How long a new window may hold back its own drawing and the layout of its space while its
-    /// client draws a first buffer (the settle rule, [`crate::settle`]). `0` draws new windows at
-    /// once, as scene-only callers expect; the compositor uses
+    /// How long a new window without a buffer (one that came back after a live switch) may wait
+    /// for one before it is drawn, and how long a resized window's cross-fade waits for its new
+    /// buffer. The layout itself waits for the engine's transactions ([`crate::settle`]). `0`
+    /// draws new windows at once, as scene-only callers expect; the compositor uses
     /// [`crate::settle::SETTLE_TIMEOUT_MS`].
     pub settle_timeout_ms: u64,
     /// Draw titles and window borders as sway does, with these colours and paddings. `None`
@@ -525,7 +526,7 @@ struct LastInputs {
     /// The outputs of `World`: id, rect and scale.
     outputs: Vec<(OutputId, Rect, f32)>,
     focused_output: Option<OutputId>,
-    frozen: BTreeSet<WindowId>,
+    held: BTreeSet<WindowId>,
     /// Whether each window's surface has a buffer and subsurfaces, folded into one number.
     surfaces: u64,
     revision: u64,
@@ -780,10 +781,10 @@ impl SceneReconciler {
             || self.overlays.has_animated_or_expiring_callouts(now_ms)
     }
 
-    /// Whether a new window still waits to be drawn (the settle rule, `crate::settle`), or a
-    /// resized one still shows its old snapshot while it waits for its buffer at the new size:
-    /// the loop must keep making frames, even when nothing moves, until the client commits or
-    /// the timeout passes.
+    /// Whether a new window still waits to be drawn (`crate::settle`), or a resized one still
+    /// shows its old snapshot while it waits for its buffer at the new size: the loop must keep
+    /// making frames, even when nothing moves, until the client commits or the timeout passes.
+    /// While the engine holds a transaction, the engine keeps the loop awake itself.
     #[must_use]
     pub fn is_settling(&self) -> bool {
         self.settle.is_settling()
@@ -1255,7 +1256,7 @@ impl SceneReconciler {
                 && last.surfaces == surfaces
                 && last.focused_output == focused_output
                 && last.outputs.iter().copied().eq(outputs())
-                && &last.frozen == around.frozen
+                && &last.held == around.held
                 && last.config == self.config
                 && &scene.layer_effects == around.layer_effects
         });
@@ -1277,8 +1278,8 @@ impl SceneReconciler {
                     last.outputs.clear();
                     last.outputs.extend(outputs());
                 }
-                if &last.frozen != around.frozen {
-                    last.frozen.clone_from(around.frozen);
+                if &last.held != around.held {
+                    last.held.clone_from(around.held);
                 }
                 if last.config != self.config {
                     last.config.clone_from(&self.config);
@@ -1290,7 +1291,7 @@ impl SceneReconciler {
                     desktop_rev,
                     outputs: outputs().collect(),
                     focused_output,
-                    frozen: around.frozen.clone(),
+                    held: around.held.clone(),
                     surfaces,
                     revision: self.revision,
                     config: self.config.clone(),
@@ -1403,7 +1404,8 @@ impl SceneReconciler {
 
         let live_windows: BTreeSet<WindowId> = desktop.placements().map(|p| p.window).collect();
 
-        // Settle: new windows wait for their first buffer, and the layout of their space with them.
+        // Settle: the engine's held windows and the tiled windows of their spaces keep their old
+        // rects; new windows wait until they are let go and have content.
         {
             let nodes = &self.window_nodes;
             let surfaces = &self.window_surfaces;
@@ -1417,6 +1419,7 @@ impl SceneReconciler {
                         .and_then(|s| s.effective_buffer(false))
                         .is_some()
                 },
+                around.held,
                 self.config.settle_timeout_ms,
                 now_ms,
             );
@@ -1508,12 +1511,7 @@ impl SceneReconciler {
             let is_fullscreen = p.frame.kind == FrameKind::Fullscreen;
             let is_floating = p.plan.states.tiled == Edges::NONE && !p.plan.states.fullscreen;
             let prev_vis = self.window_visuals.get(&win).copied();
-            // While a new window of its space settles, a tiled window keeps the rect it had.
-            let commits = self
-                .window_surfaces
-                .get(&win)
-                .and_then(|&s| scene.surfaces.get(s))
-                .map_or(0, |s| s.commit_count);
+            // While the engine holds it, or a tiled window of its space, it keeps the rect it had.
             let (target_rect, content_rect) = self
                 .settle
                 .hold(
@@ -1521,22 +1519,13 @@ impl SceneReconciler {
                     p.space,
                     !is_floating && !is_fullscreen,
                     prev_vis.map(|pv| (pv.last_target_rect, pv.last_content_rect)),
-                    commits,
                 )
                 .unwrap_or((p.outer, p.content));
-            // Held by the pointer while its size changes: follow 1:1. A move still springs.
-            let follow_resize = p.motion == Motion::Follow
-                && prev_vis.is_some_and(|pv| {
-                    pv.last_target_rect.w != target_rect.w || pv.last_target_rect.h != target_rect.h
-                });
-            let jump = p.motion == Motion::Jump
+            // Held by the pointer (`Follow`) or let go by it (`Jump`): each new place is drawn at
+            // once, with everything of the window, for a move as for a resize.
+            let placed_at_once = matches!(p.motion, Motion::Follow | Motion::Jump)
                 && prev_vis.is_some_and(|pv| pv.last_target_rect != target_rect);
-            if follow_resize {
-                self.resize_crossfades.remove(&win);
-                self.open_anims.remove(&win);
-            }
-            let animate_node =
-                self.config.animate_layout && !in_moved_space && !follow_resize && !jump;
+            let animate_node = self.config.animate_layout && !in_moved_space && !placed_at_once;
             let surface_id = *self
                 .window_surfaces
                 .entry(win)
@@ -1557,7 +1546,7 @@ impl SceneReconciler {
             let covered = self.settle.is_opening(win)
                 && self.covers_shown_tiled(win, parent, target_rect, scene);
             let visible = self.settle.reveal(win, covered) && visible;
-            let use_frozen = around.frozen.contains(&win);
+            let use_frozen = around.held.contains(&win);
             let is_focused = p.in_focus;
             let style = &p.frame.style;
 
@@ -3130,6 +3119,8 @@ mod tests {
         look: SceneReconciler,
         cache: DesktopCache,
         presence: Presence,
+        /// The windows the engine's transactions hold (step 7c).
+        held: BTreeSet<WindowId>,
     }
 
     impl Fx {
@@ -3138,6 +3129,7 @@ mod tests {
                 look: SceneReconciler::new(config),
                 cache: DesktopCache::default(),
                 presence: Presence::default(),
+                held: BTreeSet::new(),
             }
         }
 
@@ -3148,42 +3140,36 @@ mod tests {
             let metrics = self.look.output_metrics(wm.outputs.keys().copied());
             let desktop = self.cache.desktop(wm, metrics, &styles);
             let world = poise_testkit::world_of(wm);
-            let frozen: BTreeSet<WindowId> = wm
-                .window_to_node
-                .keys()
-                .copied()
-                .filter(|&w| wm.configures.should_hold_snapshot(w, now_ms))
-                .collect();
             let around = Surroundings {
-                frozen: &frozen,
+                held: &self.held,
                 layer_effects: &wm.layer_effects,
             };
             self.look.reconcile(desktop, &world, &around, scene, now_ms);
         }
 
         /// One frame as the backend draws it (`sync_scene`): the look only when something it
-        /// reads changed or moves, then the springs, then one damage diff.
-        fn draw(&mut self, wm: &WmState, scene: &mut SceneGraph, now_ms: u64, dt_secs: f32) {
+        /// reads changed or moves, then the springs, then one damage diff, which it returns.
+        fn draw(
+            &mut self,
+            wm: &WmState,
+            scene: &mut SceneGraph,
+            now_ms: u64,
+            dt_secs: f32,
+        ) -> Vec<Rect> {
             let styles = self
                 .presence
                 .styles(wm, &self.look.overlays().spotlight, now_ms);
             let metrics = self.look.output_metrics(wm.outputs.keys().copied());
             let (desktop, builds) = self.cache.desktop_with_builds(wm, metrics, &styles);
             let world = poise_testkit::world_of(wm);
-            let frozen: BTreeSet<WindowId> = wm
-                .window_to_node
-                .keys()
-                .copied()
-                .filter(|&w| wm.configures.should_hold_snapshot(w, now_ms))
-                .collect();
             let around = Surroundings {
-                frozen: &frozen,
+                held: &self.held,
                 layer_effects: &wm.layer_effects,
             };
             self.look
                 .reconcile_if_changed(builds, desktop, &world, &around, scene, now_ms);
             scene.tick(dt_secs);
-            let _ = scene.commit_damage_diff();
+            scene.commit_damage_diff()
         }
 
         /// One frame as main drew it before step 7b: the whole look, a diff, the springs, a diff.
@@ -4023,9 +4009,9 @@ mod tests {
             .expect("space")
             .clip = left;
         let world = poise_testkit::world_of(&wm);
-        let frozen = BTreeSet::new();
+        let held = BTreeSet::new();
         let around = Surroundings {
-            frozen: &frozen,
+            held: &held,
             layer_effects: &wm.layer_effects,
         };
         fx.look.reconcile(&desktop, &world, &around, &mut scene, 0);
@@ -4832,6 +4818,110 @@ mod tests {
         for step in 0..40 {
             frame(&wm, now, &mut next_buffer, step == 2);
             now += 16;
+        }
+    }
+
+    /// The settle rule (step 7c): while the engine holds a layout change, the held windows and
+    /// the tiled windows of their spaces keep the rects they were drawn with; when it lets them
+    /// go they take their new rects in one frame, and that frame's damage covers both the old
+    /// and the new rects. Every frame matches a full pass.
+    #[test]
+    fn a_held_layout_applies_in_one_frame_and_damages_old_and_new_rects() {
+        let config = ReconcilerConfig {
+            animate_layout: false,
+            ..ReconcilerConfig::default()
+        };
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
+        let mut fast = (Fx::new(config.clone()), SceneGraph::new());
+        let mut full = (Fx::new(config), SceneGraph::new());
+        let (a, _) = wm.open_window("a", "foot");
+        let (b, _) = wm.open_window("b", "foot");
+        let (c, _) = wm.open_window("c", "foot");
+        let _ = wm.run_commands("move to workspace 2");
+        let _ = wm.run_commands("workspace 1");
+        let mut now = 0u64;
+        fn frame(
+            fast: &mut (Fx, SceneGraph),
+            full: &mut (Fx, SceneGraph),
+            wm: &WmState,
+            now: u64,
+            held: &[WindowId],
+        ) -> Vec<Rect> {
+            let mut damage = Vec::new();
+            for (fx, scene, is_full) in [
+                (&mut fast.0, &mut fast.1, false),
+                (&mut full.0, &mut full.1, true),
+            ] {
+                fx.held = held.iter().copied().collect();
+                for w in wm.window_to_node.keys().copied() {
+                    if let Some(sid) = fx.surface_for_window(w)
+                        && scene
+                            .surfaces
+                            .get(sid)
+                            .and_then(|s| s.live_buffer)
+                            .is_none()
+                    {
+                        let buffer = BufferHandle {
+                            id: 5000 + w.raw(),
+                            width: 400,
+                            height: 400,
+                            opaque: false,
+                            generation: 1,
+                        };
+                        scene.surfaces.commit_buffer(sid, Some(buffer), vec![]);
+                    }
+                }
+                if is_full {
+                    fx.draw_full(wm, scene, now, 1.0 / 60.0);
+                } else {
+                    damage = fx.draw(wm, scene, now, 1.0 / 60.0);
+                }
+            }
+            let (x, y) = (fast.1.collect_paint_order(), full.1.collect_paint_order());
+            assert_eq!(x, y, "frame at {now} ms differs from a full pass");
+            damage
+        }
+        let drawn = |fx: &Fx, scene: &SceneGraph, w: WindowId| -> Rect {
+            let node = poise_desktop::Look::anchor_node(&fx.look, w).expect("drawn");
+            scene.world_bounds(node).expect("bounds")
+        };
+        for _ in 0..4 {
+            frame(&mut fast, &mut full, &wm, now, &[]);
+            now += 16;
+        }
+        let old = (drawn(&fast.0, &fast.1, a), drawn(&fast.0, &fast.1, b));
+
+        // `b` (focused) grows; the engine holds `b` alone, and `a` waits with it as a tile of its
+        // space. `c`, on another space, is not held.
+        let _ = wm.run_commands("resize grow width 200 px");
+        for _ in 0..6 {
+            frame(&mut fast, &mut full, &wm, now, &[b]);
+            now += 16;
+            assert_eq!(drawn(&fast.0, &fast.1, a), old.0, "a keeps its rect");
+            assert_eq!(drawn(&fast.0, &fast.1, b), old.1, "b keeps its rect");
+        }
+        assert!(!fast.0.look.settle.is_held(c));
+
+        let damage = frame(&mut fast, &mut full, &wm, now, &[]);
+        let new = (drawn(&fast.0, &fast.1, a), drawn(&fast.0, &fast.1, b));
+        assert!(
+            new.0.w < old.0.w - 100.0 && new.1.w > old.1.w + 100.0,
+            "{old:?} -> {new:?}"
+        );
+        let covered = |r: Rect| {
+            (0..5).all(|i| {
+                (0..5).all(|j| {
+                    let p = poise_math::Point::new(
+                        r.x + 1.0 + (r.w - 2.0) * i as f32 / 4.0,
+                        r.y + 1.0 + (r.h - 2.0) * j as f32 / 4.0,
+                    );
+                    damage.iter().any(|d| d.contains(p))
+                })
+            })
+        };
+        for r in [old.0, old.1, new.0, new.1] {
+            assert!(covered(r), "the apply frame damages {r:?}: {damage:?}");
         }
     }
 

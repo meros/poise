@@ -211,6 +211,7 @@ impl OutputFboPool {
         h: i32,
         format: TargetFormat,
         frame_seq: u64,
+        now: Instant,
     ) -> Result<Self, RenderError> {
         let scene_fbo = create_fbo(gl, w, h, format)?;
         debug!(
@@ -238,7 +239,7 @@ impl OutputFboPool {
             prev_sw_cursor_rect: None,
             damage_history: VecDeque::with_capacity(MAX_DAMAGE_HISTORY),
             last_used_frame: frame_seq,
-            last_used: Instant::now(),
+            last_used: now,
             blur_used: None,
             wide_used: None,
             xray_used: None,
@@ -485,20 +486,6 @@ impl MipmapPyramid {
         for lvl in self.levels {
             lvl.destroy(gl);
         }
-    }
-}
-
-/// Tiny 32x32 scratch FBOs for one-shot DMA-BUF edge-color sampling on grow animations.
-pub(super) struct EdgeSampleFbos {
-    pub linear: FboTarget,
-    pub srgb: FboTarget,
-}
-
-impl EdgeSampleFbos {
-    #[allow(dead_code)]
-    pub(super) fn destroy(self, gl: &ffi::Gles2) {
-        self.linear.destroy(gl);
-        self.srgb.destroy(gl);
     }
 }
 

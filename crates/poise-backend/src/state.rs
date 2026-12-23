@@ -381,6 +381,21 @@ pub struct FloatingDrag {
     pub kind: FloatingDragKind,
     pub start_pointer: Point,
     pub start_rect: Rect,
+    /// Set by the first motion: how the pointer holds the corner that moves with it. A press without motion leaves the window as it is.
+    grab: Option<poise_wm::Grab>,
+}
+
+impl FloatingDrag {
+    /// The corner of `rect` that moves with the pointer; the opposite one stays.
+    fn held_corner(&self, rect: Rect) -> Point {
+        match self.kind {
+            FloatingDragKind::Move => rect.origin(),
+            FloatingDragKind::Resize { right, bottom, .. } => Point::new(
+                if right { rect.right() } else { rect.x },
+                if bottom { rect.bottom() } else { rect.y },
+            ),
+        }
+    }
 }
 
 /// Main compositor state wiring Smithay protocol globals to Poise's 4 decoupled planes.
@@ -488,6 +503,9 @@ pub struct PoiseState {
     /// after the dispatch that carried it, not once per commit, so the acks of one layout change
     /// from 40 windows cost one pass (step 7b). Any `sync_scene` in between clears it.
     pub scene_sync_pending: bool,
+    /// The settle rule (step 7c): the configures of one layout change, the clients' answers, and
+    /// the windows whose shown layout waits for them.
+    pub transactions: crate::transaction::Transactions,
     /// What `has_pending_frame_callbacks` found last, until a commit, a callback sent or a
     /// surface gone can change it. Callbacks become pending only with a commit, so a kept
     /// `false` cannot hide one; a kept `true` costs at most a wakeup (step 7b part 2, item D).
@@ -664,6 +682,7 @@ impl PoiseState {
         );
 
         let wallpaper = config.wallpaper.wallpaper();
+        let settle_hold_ms = config.layout.settle_hold_ms;
         let mut shell = ShellI3::new(config, config_path, animate_layout);
         shell.ipc.socket_path.clone_from(&ipc_socket_path);
         let mut wm = WmState::new();
@@ -762,6 +781,7 @@ impl PoiseState {
             cursor_dirty: true,
             frame_callbacks_waiting: false,
             scene_sync_pending: false,
+            transactions: crate::transaction::Transactions::new(settle_hold_ms),
             pending_callbacks_kept: std::cell::Cell::new(None),
             foreign_toplevels_key: None,
             window_toplevels: HashMap::new(),
@@ -1393,11 +1413,12 @@ impl PoiseState {
         ))
     }
 
-    /// Whether the look waits for a new window to settle (its first buffer or the settle timeout):
-    /// the loop wakes for frames meanwhile, though nothing moves.
+    /// Whether a layout change waits for its clients (a transaction in flight, step 7c) or the
+    /// look waits to show a new window: the loop wakes for frames meanwhile, though nothing
+    /// moves, so that the transaction applies on its timeout.
     #[must_use]
     pub fn look_settling(&self) -> bool {
-        self.shell.look.is_settling()
+        self.transactions.is_settling() || self.shell.look.is_settling()
     }
 
     #[must_use]
@@ -1548,7 +1569,7 @@ impl PoiseState {
             logical_w,
             logical_h,
         );
-        let events = self.world_output_changed(output_id, new_rect, scale);
+        let events = self.world_output_changed(output_id, new_rect, scale, mode.refresh);
         self.process_wm_events(events);
         self.arrange_layer_surfaces();
         self.reconfigure_lock_surface(output_id, new_rect);
@@ -1719,6 +1740,7 @@ impl PoiseState {
             h.position = pos;
         }
         self.output_heads_changed();
+        self.flush_output_heads();
     }
 
     /// Resolve the `OutputId` corresponding to a client-provided `WlOutput` resource.
@@ -1991,14 +2013,22 @@ impl PoiseState {
         self.scene_sync_pending = false;
         let now = self.now_ms();
         self.wm.set_clock_ms(now);
-        let expired = self.wm.configures.expire_timeouts(now);
-        for win in expired {
-            if let Some(sid) = self.shell.look.surface_for_window(win) {
-                self.scene.surfaces.sync_snapshot_to_live(sid);
-            }
-        }
+        // The settle phase: a transaction whose clients all answered, or whose timeout passed,
+        // applies now, and the look draws its windows at their new rects in this frame.
+        let applied = self.transactions.tick(now);
         let retained_before = self.shell.look.retained_buffer_ids().len();
         self.draw_desktop(now);
+        // After that frame, which cross-fades from the frame each window kept: a window the next
+        // transaction holds again keeps the frame it has now; the others show their live buffer.
+        for win in applied {
+            if let Some(sid) = self.shell.look.surface_for_window(win) {
+                if self.transactions.waits_for(win) {
+                    self.scene.surfaces.freeze_current_frame(sid);
+                } else {
+                    self.scene.surfaces.sync_snapshot_to_live(sid);
+                }
+            }
+        }
         if self.shell.look.retained_buffer_ids().len() < retained_before {
             self.prune_unused_textures();
         }
@@ -2062,6 +2092,7 @@ impl PoiseState {
             .collect();
         json!({
             "success": true,
+            "settle_held": self.transactions.held().iter().map(|w| w.raw()).collect::<Vec<_>>(),
             "active": overview.is_some(),
             "mode": self.shell.mode_stack.active_mode_name(),
             "progress": overview.map(|o| o.progress),
@@ -2094,13 +2125,6 @@ impl PoiseState {
             .styles(&self.wm, &self.shell.overlays().spotlight, now);
         self.sync_world_seat();
         self.refresh_look_scales();
-        let frozen: std::collections::BTreeSet<WindowId> = self
-            .wm
-            .window_to_node
-            .keys()
-            .copied()
-            .filter(|&w| self.wm.configures.should_hold_snapshot(w, now))
-            .collect();
         let metrics = self.shell.look.output_metrics(&self.look_scales);
         let (desktop, builds) = self
             .desktop_cache
@@ -2110,7 +2134,7 @@ impl PoiseState {
             builds,
             desktop,
             &self.world,
-            &frozen,
+            self.transactions.held(),
             &self.wm.layer_effects,
             &mut self.scene,
             now,
@@ -2272,6 +2296,8 @@ impl PoiseState {
 
     /// Process events emitted by `WmState` (send Wayland configures, focus updates, spawns, close).
     pub fn process_wm_events(&mut self, events: Vec<WmEvent>) {
+        // The configures of these events form one transaction (step 7c).
+        self.transactions.begin();
         // Ahead of the configures, so that a window draws once for its new output.
         self.update_all_surface_scales();
         let now_ms = self.now_ms();
@@ -2320,6 +2346,7 @@ impl PoiseState {
                     self.toggle_command_palette_action();
                 }
                 WmEvent::WindowClosed { window, .. } => {
+                    self.transactions.forget(*window);
                     self.shell.ai.on_window_closed(*window);
                 }
                 WmEvent::ReloadRequested => {
@@ -2370,7 +2397,15 @@ impl PoiseState {
             .ai
             .record_timeline_from_events(&events, &self.wm, timeline_now);
         self.shell.ipc.events.extend(events);
-        self.sync_scene(0.0);
+        self.transactions.set_dragging(self.floating_drag.is_some());
+        self.transactions.finish(self.now_ms());
+        // Inside a larger build (a window that maps), the pass waits until that build's
+        // transaction is formed, so that no frame shows its layout unheld.
+        if self.transactions.building() {
+            self.scene_sync_pending = true;
+        } else {
+            self.sync_scene(0.0);
+        }
     }
 
     fn set_wallpaper(&mut self, wallpaper: Option<Wallpaper>) {
@@ -2388,6 +2423,8 @@ impl PoiseState {
         let actions = self
             .shell
             .reload_config(&mut self.wm, self.primary_output_id);
+        self.transactions
+            .set_hold_ms(self.shell.config.layout.settle_hold_ms);
         self.run_shell_actions(actions);
     }
 
@@ -2408,15 +2445,20 @@ impl PoiseState {
                 .get(&window)
                 .is_some_and(|&nid| self.wm.is_floating(nid)),
         };
-        Self::configure_toplevel(toplevel, size, shown);
+        if let Some(serial) = Self::configure_toplevel(toplevel, size, shown) {
+            self.transactions.send(window, serial);
+        }
     }
 
-    /// Send `toplevel` a configure with content size `(w, h)` and the states of `shown`.
+    /// Send `toplevel` a configure with content size `(w, h)` and the states of `shown`. Returns
+    /// its serial when it changes something the client was last told, for
+    /// [`crate::transaction::Transactions::send`]: as sway's `should_configure`, a configure
+    /// that repeats the last one is nothing to wait for.
     pub(crate) fn configure_toplevel(
         toplevel: &ToplevelSurface,
         (w, h): (i32, i32),
         shown: ShownAs,
-    ) {
+    ) -> Option<smithay::utils::Serial> {
         let is_tiled = !shown.fullscreen && !shown.floating;
         toplevel.with_pending_state(|state| {
             state.size = Some(SmithaySize::from((w, h)));
@@ -2443,7 +2485,9 @@ impl PoiseState {
                 state.states.unset(xdg_toplevel::State::Fullscreen);
             }
         });
-        toplevel.send_configure();
+        let changed = toplevel.has_pending_changes();
+        let serial = toplevel.send_configure();
+        changed.then_some(serial)
     }
 
     /// Tell every window whose fullscreen state, tiled state, or content size (e.g. border width)
@@ -2461,6 +2505,7 @@ impl PoiseState {
         } else {
             self.configure_sizes(frames).into_iter().collect()
         };
+        let mut sent = Vec::new();
         for (&window, toplevel) in &self.window_toplevels {
             // The first configure has the state and content size in it.
             if !toplevel.is_initial_configure_sent() {
@@ -2501,8 +2546,14 @@ impl PoiseState {
                 changed
             });
             if changed {
-                toplevel.send_configure();
+                sent.push((window, toplevel.send_configure()));
             }
+        }
+        for (window, serial) in sent {
+            if let Some(sid) = self.shell.look.surface_for_window(window) {
+                self.scene.surfaces.freeze_current_frame(sid);
+            }
+            self.transactions.send(window, serial);
         }
     }
 
@@ -3366,7 +3417,7 @@ impl PoiseState {
             );
             self.scene.surfaces.set_edge_color(
                 surface_id,
-                Some(poise_math::Srgba::from_u8(r, g, b, a).to_linear()),
+                poise_scene::dominant_edge_color(4, 4, |_, _| [r, g, b, a]),
             );
             self.surface_latest_buffer.insert(surface_id, buffer_id);
             let rgba = [r, g, b, a];
@@ -3518,7 +3569,7 @@ impl PoiseState {
         buf_h: u32,
         buffer_damage: &[Rectangle<i32, BufferCoords>],
     ) {
-        if self.is_session_locked() {
+        if self.is_session_locked() && !self.lock_hides_desktop() {
             self.scene.damage.mark_full();
             return;
         }
@@ -3569,6 +3620,9 @@ impl PoiseState {
         // Fallback when the surface hasn't been projected into the scene graph yet (first commit).
         // A surface whose node exists but is not in the paint order is not drawn (a window on a
         // hidden workspace, a panel under a fullscreen window): its commit damages nothing.
+        if self.hidden_by_lock(surface_id) {
+            return;
+        }
         let Some(wl_surf) = self.surface_id_to_wl.get(&surface_id) else {
             self.scene.damage.mark_full();
             return;
@@ -3746,17 +3800,29 @@ impl PoiseState {
         self.wm.pointer = Some(self.pointer_pos);
         self.sync_dnd_icon();
 
-        if let Some(drag) = self.floating_drag {
-            let dx = self.pointer_pos.x - drag.start_pointer.x;
-            let dy = self.pointer_pos.y - drag.start_pointer.y;
+        if let Some(mut drag) = self.floating_drag {
+            let grab = drag.grab.unwrap_or_else(|| {
+                // Grabbed where it is drawn, which is not its place yet while it still moves.
+                let shift = self.drawn_shift(drag.window, drag.start_pointer);
+                drag.start_rect.x += shift.x;
+                drag.start_rect.y += shift.y;
+                let corner = drag.held_corner(drag.start_rect);
+                let mut grab = self.wm.grab(drag.start_pointer, corner);
+                if shift != Point::ZERO {
+                    // Between pixels while it moved, on whole ones from now on.
+                    grab.scale = None;
+                }
+                drag.grab = Some(grab);
+                self.floating_drag = Some(drag);
+                grab
+            });
+            // From where the pointer is, not from how far it went: nothing adds up.
+            let held = self.wm.held_at(self.pointer_pos, grab);
             let ((min_w, min_h), (max_w, max_h)) = self.wm.floating_limits();
             let next_rect = match drag.kind {
-                FloatingDragKind::Move => Rect::new(
-                    drag.start_rect.x + dx,
-                    drag.start_rect.y + dy,
-                    drag.start_rect.w,
-                    drag.start_rect.h,
-                ),
+                FloatingDragKind::Move => {
+                    Rect::new(held.x, held.y, drag.start_rect.w, drag.start_rect.h)
+                }
                 FloatingDragKind::Resize {
                     left,
                     right,
@@ -3768,16 +3834,16 @@ impl PoiseState {
                     let mut w = drag.start_rect.w;
                     let mut h = drag.start_rect.h;
                     if right {
-                        w = (drag.start_rect.w + dx).clamp(min_w, max_w);
+                        w = (held.x - drag.start_rect.x).clamp(min_w, max_w);
                     } else if left {
-                        let new_w = (drag.start_rect.w - dx).clamp(min_w, max_w);
+                        let new_w = (drag.start_rect.right() - held.x).clamp(min_w, max_w);
                         x = drag.start_rect.right() - new_w;
                         w = new_w;
                     }
                     if bottom {
-                        h = (drag.start_rect.h + dy).clamp(min_h, max_h);
+                        h = (held.y - drag.start_rect.y).clamp(min_h, max_h);
                     } else if top {
-                        let new_h = (drag.start_rect.h - dy).clamp(min_h, max_h);
+                        let new_h = (drag.start_rect.bottom() - held.y).clamp(min_h, max_h);
                         y = drag.start_rect.bottom() - new_h;
                         h = new_h;
                     }
@@ -3859,6 +3925,37 @@ impl PoiseState {
                 pointer.frame(self);
             }
         }
+    }
+
+    /// How far from its place `window` is drawn at the point `at` of the screen: zero, unless it
+    /// still moves there.
+    fn drawn_shift(&mut self, window: WindowId, at: Point) -> Point {
+        let node = self.shell.look.anchor_node(window);
+        let Some(drawn) = node.and_then(|n| self.scene.get(n)).map(|n| n.local_rect) else {
+            return Point::ZERO;
+        };
+        let now = self.now_ms();
+        self.refresh_look_scales();
+        let styles = self
+            .shell
+            .presence
+            .styles(&self.wm, &self.shell.overlays().spotlight, now);
+        let metrics = self.shell.look.output_metrics(&self.look_scales);
+        let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
+        let Some(place) = desktop.placement(window).map(|p| p.content) else {
+            return Point::ZERO;
+        };
+        if drawn.is_empty() || drawn.approx_eq(place, 0.01) {
+            return Point::ZERO;
+        }
+        // The same part of the window stays under the pointer, also while its size changes.
+        let along = |at: f32, from: f32, len: f32, to: f32, to_len: f32| {
+            at - (to + (at - from) / len * to_len)
+        };
+        Point::new(
+            along(at.x, drawn.x, drawn.w, place.x, place.w),
+            along(at.y, drawn.y, drawn.h, place.y, place.h),
+        )
     }
 
     /// Whether the look runs a timed effect (a window opening or closing, a resize crossfade, a
@@ -4457,7 +4554,7 @@ pub(crate) fn decode_shm_buffer_rgba(buffer: &WlBuffer) -> Option<RgbaFrame> {
     out
 }
 
-/// Zero-allocation dominant edge-color vote directly over a `wl_shm` pixel slice.
+/// The edge colour of a `wl_shm` frame, read in place.
 fn sample_shm_edge_color(
     slice: &[u8],
     stride: usize,
@@ -4466,84 +4563,12 @@ fn sample_shm_edge_color(
     swap_rb: bool,
     opaque: bool,
 ) -> Option<LinearRgba> {
-    let w = width as usize;
-    let h = height as usize;
-    if w < 4 || h < 4 || slice.len() < stride.saturating_mul(h) {
-        return None;
-    }
-    let inset = 2usize.min(w / 4).min(h / 4);
-    let strip = 6usize;
-    // At most about 600 samples, bucketed by 15-bit colour: one sort of a flat list, not a tree
-    // node per colour (a BTreeMap was 2.6 % of an open frame at 40 windows, step 7b).
-    let mut samples: Vec<(u16, [u8; 4])> = Vec::with_capacity(640);
-    let mut sample_px = |x: usize, y: usize| {
-        let idx = y * stride + x * 4;
-        let (r, g, b, a) = if swap_rb {
-            (
-                slice[idx + 2],
-                slice[idx + 1],
-                slice[idx],
-                if opaque { 255 } else { slice[idx + 3] },
-            )
-        } else {
-            (
-                slice[idx],
-                slice[idx + 1],
-                slice[idx + 2],
-                if opaque { 255 } else { slice[idx + 3] },
-            )
-        };
-        if a < 16 {
-            return;
-        }
-        let key = (((r as u16) >> 3) << 10) | (((g as u16) >> 3) << 5) | ((b as u16) >> 3);
-        samples.push((key, [r, g, b, a]));
-    };
-
-    let y_step = (h / 48).max(1);
-    let x_step = (w / 48).max(1);
-
-    let rx_end = w.saturating_sub(inset);
-    let rx_start = rx_end.saturating_sub(strip).max(inset);
-    for y in (inset..h.saturating_sub(inset)).step_by(y_step) {
-        for x in rx_start..rx_end {
-            sample_px(x, y);
-        }
-    }
-
-    let by_end = h.saturating_sub(inset);
-    let by_start = by_end.saturating_sub(strip).max(inset);
-    for y in by_start..by_end {
-        for x in (inset..w.saturating_sub(inset)).step_by(x_step) {
-            sample_px(x, y);
-        }
-    }
-
-    // The fullest bucket; of equally full ones the one with the highest key, as before.
-    samples.sort_unstable_by_key(|&(key, _)| key);
-    let mut best: Option<(u32, u64, u64, u64, u64)> = None;
-    for run in samples.chunk_by(|a, b| a.0 == b.0) {
-        let mut sum = (run.len() as u32, 0u64, 0u64, 0u64, 0u64);
-        for &(_, [r, g, b, a]) in run {
-            sum.1 += u64::from(r);
-            sum.2 += u64::from(g);
-            sum.3 += u64::from(b);
-            sum.4 += u64::from(a);
-        }
-        if best.is_none_or(|b| sum.0 >= b.0) {
-            best = Some(sum);
-        }
-    }
-    let (count, sum_r, sum_g, sum_b, sum_a) = best?;
-    if count == 0 {
-        return None;
-    }
-    let c = u64::from(count);
-    let r = (sum_r / c).min(255) as u8;
-    let g = (sum_g / c).min(255) as u8;
-    let b = (sum_b / c).min(255) as u8;
-    let a = (sum_a / c).min(255) as u8;
-    Some(poise_math::Srgba::from_u8(r, g, b, a).to_linear())
+    poise_scene::dominant_edge_color(width, height, |x, y| {
+        let i = y * stride + x * 4;
+        let [r, g, b, a] = [slice[i], slice[i + 1], slice[i + 2], slice[i + 3]];
+        let a = if opaque { 255 } else { a };
+        if swap_rb { [b, g, r, a] } else { [r, g, b, a] }
+    })
 }
 
 #[must_use]
@@ -4673,7 +4698,9 @@ impl CompositorHandler for PoiseState {
             }
             self.scene.surfaces.clear_buffers(sid);
             if damaged.is_empty() {
-                self.scene.damage.mark_full();
+                if !self.hidden_by_lock(sid) {
+                    self.scene.damage.mark_full();
+                }
             } else {
                 self.scene.damage.add_rects(damaged);
             }
@@ -4767,6 +4794,9 @@ impl CompositorHandler for PoiseState {
             if !just_materialized {
                 world_changed |= self.toplevel_committed(window_id, surface, sid);
             }
+            // A commit after an ack answers the transaction that waits for it (step 7c); the
+            // last answer lets the settle phase apply the layout after this dispatch.
+            world_changed |= self.transactions.commit(window_id);
             if self
                 .scene
                 .surfaces
@@ -4774,11 +4804,10 @@ impl CompositorHandler for PoiseState {
                 .and_then(|s| s.live_buffer)
                 .is_some()
             {
-                if let Some(pending) = self.wm.configures.pending_for(window_id) {
-                    self.wm.configures.ack_commit(window_id, pending.serial);
-                    world_changed = true;
+                // A window a transaction holds keeps showing the frame it froze until it applies.
+                if !self.transactions.waits_for(window_id) {
+                    self.scene.surfaces.sync_snapshot_to_live(sid);
                 }
-                self.scene.surfaces.sync_snapshot_to_live(sid);
                 if !buffer_removed {
                     self.shell.ai.mark_window_visually_dirty(window_id);
                 }
@@ -5131,6 +5160,18 @@ impl XdgShellHandler for PoiseState {
         self.xdg_client_pong(&client);
     }
 
+    fn ack_configure(
+        &mut self,
+        surface: WlSurface,
+        configure: smithay::wayland::shell::xdg::Configure,
+    ) {
+        if let smithay::wayland::shell::xdg::Configure::Toplevel(c) = configure
+            && let Some(&window) = self.surface_to_window.get(&surface.id())
+        {
+            self.transactions.ack(window, c.serial);
+        }
+    }
+
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let wl_surface = surface.wl_surface().clone();
         let _sid = self.ensure_surface_id(&wl_surface);
@@ -5252,6 +5293,7 @@ impl PoiseState {
             kind,
             start_pointer: self.pointer_pos,
             start_rect,
+            grab: None,
         });
         // The WM's drag makes the window follow the pointer (`Motion::Follow`).
         if kind.is_resize() {
@@ -5544,8 +5586,12 @@ impl PoiseState {
 
     /// The process behind a surface, also when `poise-host` is in between.
     pub(crate) fn client_pid(&self, surface: &WlSurface) -> Option<i32> {
-        let client = surface.client()?;
-        if let Some(info) = crate::host::host_info(&client) {
+        self.pid_of(&surface.client()?)
+    }
+
+    /// The process behind a client, also when `poise-host` is in between.
+    pub(crate) fn pid_of(&self, client: &Client) -> Option<i32> {
+        if let Some(info) = crate::host::host_info(client) {
             return Some(info.pid);
         }
         let credentials = client.get_credentials(&self.display_handle);

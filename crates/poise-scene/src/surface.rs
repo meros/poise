@@ -188,75 +188,80 @@ pub struct ResizeSnapshot {
     pub commit_count: u64,
 }
 
-/// Sample the dominant color from a thin strip just inside the right and bottom edges of an RGBA8
-/// buffer (matching SwayFX PR #54's `swayfx-resize-fill.patch` edge-color vote so text/icons at
-/// the border are outvoted).
+/// The most common colour in a thin strip just inside the right and bottom edges of a frame, so
+/// that text and icons at the border are outvoted (SwayFX PR #54, `swayfx-resize-fill.patch`).
+///
+/// `pixel(x, y)` gives a pixel as clients send it: sRGB-encoded RGBA, premultiplied. The result is
+/// linear with straight alpha. A clear edge gives a clear colour. `None` for a frame too small to
+/// have a strip.
+#[must_use]
+pub fn dominant_edge_color(
+    width: u32,
+    height: u32,
+    pixel: impl Fn(usize, usize) -> [u8; 4],
+) -> Option<LinearRgba> {
+    let (w, h) = (width as usize, height as usize);
+    if w < 4 || h < 4 {
+        return None;
+    }
+    // Inset by up to 2 px so that borders and their anti-aliasing have no vote.
+    let inset = 2usize.min(w / 4).min(h / 4);
+    let strip = 6usize;
+    // At most about 1200 samples, bucketed by 5 bits a channel: one sort of a flat list, not a
+    // tree node per colour (a BTreeMap was 2.6 % of an open frame at 40 windows, step 7b).
+    let mut samples: Vec<(u32, [u8; 4])> = Vec::with_capacity(1280);
+    let mut sample = |x: usize, y: usize| {
+        let px = pixel(x, y);
+        let key = px.iter().fold(0, |k, &c| (k << 5) | u32::from(c >> 3));
+        samples.push((key, px));
+    };
+    let y_step = (h / 48).max(1);
+    let x_step = (w / 48).max(1);
+    let rx_end = w - inset;
+    let rx_start = rx_end.saturating_sub(strip).max(inset);
+    for y in (inset..h - inset).step_by(y_step) {
+        for x in rx_start..rx_end {
+            sample(x, y);
+        }
+    }
+    let by_end = h - inset;
+    let by_start = by_end.saturating_sub(strip).max(inset);
+    for y in by_start..by_end {
+        for x in (inset..w - inset).step_by(x_step) {
+            sample(x, y);
+        }
+    }
+
+    // The fullest bucket; of equally full ones the one with the highest key.
+    samples.sort_unstable_by_key(|&(key, _)| key);
+    let best = samples
+        .chunk_by(|a, b| a.0 == b.0)
+        .max_by_key(|run| run.len())?;
+    let sum = best.iter().fold([0u32; 4], |mut sum, (_, px)| {
+        for (s, &c) in sum.iter_mut().zip(px) {
+            *s += u32::from(c);
+        }
+        sum
+    });
+    if sum[3] == 0 {
+        return Some(LinearRgba::new(0.0, 0.0, 0.0, 0.0));
+    }
+    let straight = |c: u32| (c as f32 / sum[3] as f32).min(1.0);
+    let alpha = sum[3] as f32 / (best.len() as f32 * 255.0);
+    Some(Srgba::new(straight(sum[0]), straight(sum[1]), straight(sum[2]), alpha).to_linear())
+}
+
+/// [`dominant_edge_color`] of a tightly packed RGBA8 buffer.
 #[must_use]
 pub fn sample_dominant_edge_color(rgba: &[u8], width: u32, height: u32) -> Option<LinearRgba> {
     let w = width as usize;
-    let h = height as usize;
-    if w < 4 || h < 4 || rgba.len() < w.saturating_mul(h).saturating_mul(4) {
+    if rgba.len() < w * height as usize * 4 {
         return None;
     }
-
-    // Inset by 2px so borders/AA fringes don't pollute the vote, and sample a 6px strip along
-    // the right and bottom edges.
-    let inset = 2usize.min(w / 4).min(h / 4);
-    let strip = 6usize;
-
-    // 5-bit RGB quantization buckets (32*32*32 = 32768 buckets; use a small BTreeMap over
-    // sampled pixels — deterministic and tiny in memory).
-    let mut buckets: BTreeMap<u16, (u32, u64, u64, u64, u64)> = BTreeMap::new();
-    let mut sample_px = |x: usize, y: usize| {
-        let idx = (y * w + x) * 4;
-        let r = rgba[idx];
-        let g = rgba[idx + 1];
-        let b = rgba[idx + 2];
-        let a = rgba[idx + 3];
-        if a < 16 {
-            return;
-        }
-        let key = (((r as u16) >> 3) << 10) | (((g as u16) >> 3) << 5) | ((b as u16) >> 3);
-        let entry = buckets.entry(key).or_insert((0, 0, 0, 0, 0));
-        entry.0 += 1;
-        entry.1 += u64::from(r);
-        entry.2 += u64::from(g);
-        entry.3 += u64::from(b);
-        entry.4 += u64::from(a);
-    };
-
-    let y_step = (h / 48).max(1);
-    let x_step = (w / 48).max(1);
-
-    // Right edge strip.
-    let rx_end = w.saturating_sub(inset);
-    let rx_start = rx_end.saturating_sub(strip).max(inset);
-    for y in (inset..h.saturating_sub(inset)).step_by(y_step) {
-        for x in rx_start..rx_end {
-            sample_px(x, y);
-        }
-    }
-
-    // Bottom edge strip.
-    let by_end = h.saturating_sub(inset);
-    let by_start = by_end.saturating_sub(strip).max(inset);
-    for y in by_start..by_end {
-        for x in (inset..w.saturating_sub(inset)).step_by(x_step) {
-            sample_px(x, y);
-        }
-    }
-
-    let &(count, sum_r, sum_g, sum_b, sum_a) =
-        buckets.values().max_by_key(|&&(count, ..)| count)?;
-    if count == 0 {
-        return None;
-    }
-    let c = u64::from(count);
-    let r = (sum_r / c).min(255) as u8;
-    let g = (sum_g / c).min(255) as u8;
-    let b = (sum_b / c).min(255) as u8;
-    let a = (sum_a / c).min(255) as u8;
-    Some(Srgba::from_u8(r, g, b, a).to_linear())
+    dominant_edge_color(width, height, |x, y| {
+        let i = (y * w + x) * 4;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    })
 }
 
 /// Central entry representing a Wayland surface's live buffer plus frozen last-good-frame,
@@ -677,15 +682,32 @@ impl SurfaceStore {
     /// Capture the surface's current live (or frozen) buffer as its pre-resize crossfade snapshot.
     pub fn capture_resize_snapshot(&mut self, id: SurfaceId) -> Option<ResizeSnapshot> {
         let entry = self.sources.get_mut(&id)?;
-        let buf = entry.live_buffer.or(entry.frozen_snapshot)?;
+        // A frame pinned for a configure (step 7c: until its transaction applies) is what was
+        // shown: the cross-fade starts from it, and the newer buffer has already arrived.
+        let (buf, commit_count) = match (entry.snapshot_pinned, entry.frozen_snapshot) {
+            (true, Some(frozen)) if entry.live_buffer != Some(frozen) => {
+                (frozen, entry.commit_count.saturating_sub(1))
+            }
+            _ => (
+                entry.live_buffer.or(entry.frozen_snapshot)?,
+                entry.commit_count,
+            ),
+        };
         let content = entry.content_bounds(buf);
         let src_rect = entry.sample_rect(buf);
         let snap = ResizeSnapshot {
             buffer: buf,
             src_rect,
             logical_size: (content.w.max(1.0), content.h.max(1.0)),
-            edge_color: entry.edge_color,
-            commit_count: entry.commit_count,
+            // Voted over the whole buffer. Where the window is only a part of it (a client with its
+            // own shadow), the renderer samples that part instead.
+            edge_color: entry.edge_color.filter(|_| {
+                src_rect.is_none_or(|r| {
+                    let whole = Rect::new(0.0, 0.0, buf.width as f32, buf.height as f32);
+                    r.approx_eq(whole, 0.5)
+                })
+            }),
+            commit_count,
         };
         entry.resize_snapshot = Some(snap);
         self.bump(id);
@@ -1132,5 +1154,40 @@ mod tests {
         assert!((srgb.r * 255.0 - 20.0).abs() < 4.0, "r={}", srgb.r * 255.0);
         assert!((srgb.g * 255.0 - 24.0).abs() < 4.0, "g={}", srgb.g * 255.0);
         assert!((srgb.b * 255.0 - 30.0).abs() < 4.0, "b={}", srgb.b * 255.0);
+    }
+
+    #[test]
+    fn the_edge_color_of_a_premultiplied_buffer_has_straight_alpha() {
+        let edge = |px: [u8; 4]| {
+            let c = sample_dominant_edge_color(&px.repeat(40 * 30), 40, 30).expect("sampled");
+            let c = c.to_srgba();
+            [c.r, c.g, c.b, c.a].map(|v| (v * 255.0).round() as u8)
+        };
+        assert_eq!(edge([0, 0, 0, 204]), [0, 0, 0, 204]);
+        // Half of a full blue is a full blue at half alpha.
+        assert_eq!(edge([0, 64, 128, 128]), [0, 128, 255, 128]);
+        assert_eq!(edge([0, 0, 0, 0]), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_window_that_is_part_of_its_buffer_leaves_the_edge_color_to_the_renderer() {
+        let mut store = SurfaceStore::new();
+        let id = store.create_surface();
+        let buffer = BufferHandle {
+            id: 1,
+            width: 100,
+            height: 80,
+            opaque: false,
+            generation: 1,
+        };
+        store.commit_buffer(id, Some(buffer), vec![]);
+        let shadow = Some(LinearRgba::new(0.0, 0.0, 0.0, 0.1));
+        store.set_edge_color(id, shadow);
+        let edge = |s: &mut SurfaceStore| s.capture_resize_snapshot(id).unwrap().edge_color;
+        assert_eq!(edge(&mut store), shadow);
+        store.set_window_geometry(id, Some(Rect::new(0.0, 0.0, 100.0, 80.0)));
+        assert_eq!(edge(&mut store), shadow);
+        store.set_window_geometry(id, Some(Rect::new(10.0, 10.0, 80.0, 60.0)));
+        assert_eq!(edge(&mut store), None);
     }
 }

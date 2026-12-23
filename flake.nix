@@ -118,6 +118,7 @@
                 install -Dm755 ${./dev/session/poise-session} $out/bin/poise-session
                 substituteInPlace $out/bin/poise-session \
                   --replace-fail 'POISE_BIN:-poise' "POISE_BIN:-$out/bin/poise" \
+                  --replace-fail 'POISE_HOST_BIN:-poise-host' "POISE_HOST_BIN:-$out/bin/poise-host" \
                   --replace-fail '#!/usr/bin/env bash' '#!${pkgs.runtimeShell}'
                 install -Dm644 ${./dev/session/poise.desktop} \
                   $out/share/wayland-sessions/poise.desktop
@@ -235,6 +236,13 @@
           login-session = import ./nix/login-session-test.nix {
             inherit pkgs;
             inherit (self.packages.${system}) poise;
+            part = "switch";
+          };
+          # The same machine, when poise-host cannot be used.
+          login-fallback = import ./nix/login-session-test.nix {
+            inherit pkgs;
+            inherit (self.packages.${system}) poise;
+            part = "fallback";
           };
 
           # The packaged poise-host switches to a Poise from an upgraded profile and keeps an app

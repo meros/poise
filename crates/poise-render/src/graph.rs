@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use poise_math::{
-    ColorDescription, LinearRgba, Mat4, Point, Rect, RenderingIntent, Squircle, Srgba,
+    ColorDescription, LinearRgba, Mat4, Point, Rect, RenderingIntent, Squircle, Srgba, whole_pixel,
 };
 use poise_scene::{
     BufferHandle, EffectShape, ResolvedNode, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
@@ -69,6 +69,22 @@ pub struct CursorDescriptor {
     pub size: (u32, u32),
     /// Whether the cursor is currently visible (`false` when hidden by client).
     pub visible: bool,
+}
+
+impl CursorDescriptor {
+    /// Where the cursor plane goes on an output of `rect` at `scale`, in output pixels. The
+    /// pointer and the hotspot are rounded apart, so the hotspot is a fixed number of pixels
+    /// from a window that the pointer holds (`WmState::held_at`).
+    #[must_use]
+    pub fn plane_position(&self, rect: Rect, scale: f32) -> (i32, i32) {
+        let along = |at: f32, origin: f32, hotspot: f32| {
+            (whole_pixel((at - origin) * scale) - whole_pixel(hotspot * scale)) as i32
+        };
+        (
+            along(self.position.x, rect.x, self.hotspot.x),
+            along(self.position.y, rect.y, self.hotspot.y),
+        )
+    }
 }
 
 /// Diagnostic reason why primary-plane Direct Scanout fell back to GPU composition.
@@ -1018,8 +1034,7 @@ fn plan_cursor_plane(
         && cur.size.1 <= caps.cursor_max_size.1;
 
     if fits_hw_plane {
-        let dst_x = ((logical_x - output_rect.x) * scale).round() as i32;
-        let dst_y = ((logical_y - output_rect.y) * scale).round() as i32;
+        let (dst_x, dst_y) = cur.plane_position(output_rect, scale);
         CursorPlanePlan::HardwarePlane {
             surface: cur.surface,
             buffer: cur.buffer,
@@ -1509,15 +1524,13 @@ fn collect_subsurface_group_ops(
 /// buffer drawn at the output's scale and sampled linearly there would be smeared across two
 /// pixels in each axis.
 ///
-/// Halves round up, not away from zero, and a 1/1024 pixel short of a half still counts as one,
-/// so the result moves with a whole-pixel shift of the origin even after `f32` rounding: an
-/// offscreen group, whose origin is an output pixel, snaps its contents exactly as the output
+/// [`whole_pixel`] keeps the result moving with a whole-pixel shift of the origin: an offscreen
+/// group, whose origin is an output pixel, snaps its contents exactly as the output
 /// does (a span at 1.5 on the output starts at -0.5000001 in a group whose origin is pixel 2).
 #[must_use]
 pub(crate) fn snap_span(start: f32, len: f32, scale: f32) -> (f32, f32) {
-    const HALF: f32 = 0.5 + 1.0 / 1024.0;
-    let p0 = (start * scale + HALF).floor();
-    let p1 = ((start + len) * scale + HALF).floor();
+    let p0 = whole_pixel(start * scale);
+    let p1 = whole_pixel((start + len) * scale);
     (p0, (p1 - p0).max(0.0))
 }
 
