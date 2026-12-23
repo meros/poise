@@ -7,15 +7,12 @@
 //! width of its content: a neighbour drawn over it would cut that run short. Some frame must also
 //! show the neighbour cut short, so that the windows did overlap and the check saw something.
 
-use std::time::Duration;
-
 use poise_config::PoiseConfig;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use poise_ipc::IpcTreeNode;
 use poise_render::RgbaFrame;
-use tempfile::TempDir;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const W: u32 = 1280;
 const H: u32 = 720;
@@ -95,7 +92,7 @@ impl Solid {
     }
 
     fn step(&mut self) {
-        self.client.pump(Duration::from_millis(1));
+        self.client.turn();
         let size = self
             .client
             .state
@@ -176,7 +173,7 @@ impl Watched {
 /// a neighbour cut short by them.
 fn assert_moved_on_top(
     comp: &HeadlessCompositor,
-    dir: &Path,
+    dir: &Frames,
     label: &str,
     clients: &mut [&mut Solid],
     moved: &[Watched],
@@ -184,7 +181,7 @@ fn assert_moved_on_top(
 ) {
     let mut overlapped = false;
     for i in 0..FRAMES {
-        let (frame, _) = comp.capture_png(dir.join(format!("{label}-{i:03}.png")));
+        let frame = dir.capture(comp, &format!("{label}-{i:03}"));
         for m in moved {
             let run = longest_run(&frame, m.y, m.hue);
             assert!(
@@ -210,30 +207,24 @@ fn assert_moved_on_top(
     );
 }
 
-/// Where the frames go: `MOVED_ON_TOP_FRAMES` keeps them for a look, else a temporary folder.
-struct Frames {
-    path: PathBuf,
-    _temp: Option<TempDir>,
-}
+/// Where `MOVED_ON_TOP_FRAMES` keeps the frames for a look; without it they are not saved.
+struct Frames(Option<PathBuf>);
 
-impl std::ops::Deref for Frames {
-    type Target = Path;
-    fn deref(&self) -> &Path {
-        &self.path
+impl Frames {
+    fn capture(&self, comp: &HeadlessCompositor, name: &str) -> RgbaFrame {
+        let frame = comp.capture();
+        if let Some(dir) = &self.0 {
+            frame.save_png(dir.join(format!("{name}.png"))).unwrap();
+        }
+        frame
     }
 }
 
 fn frames_dir() -> Frames {
-    if let Ok(dir) = std::env::var("MOVED_ON_TOP_FRAMES") {
-        let path = PathBuf::from(dir).join(std::thread::current().name().unwrap_or("t"));
-        std::fs::create_dir_all(&path).unwrap();
-        return Frames { path, _temp: None };
-    }
-    let temp = TempDir::new().unwrap();
-    Frames {
-        path: temp.path().to_path_buf(),
-        _temp: Some(temp),
-    }
+    Frames(
+        std::env::var_os("MOVED_ON_TOP_FRAMES")
+            .map(|dir| PathBuf::from(dir).join(std::thread::current().name().unwrap_or("t"))),
+    )
 }
 
 fn ok(comp: &HeadlessCompositor, cmd: &str) {
@@ -344,4 +335,18 @@ fn a_moved_container_is_drawn_above_as_a_whole() {
         &moved,
         &neighbours,
     );
+}
+
+/// These tests read bare pixels ([`HeadlessCompositor::capture`]): they are the ones that
+/// `poise_capture_png` saves.
+#[test]
+fn a_capture_without_png_has_the_same_pixels() {
+    let comp = compositor();
+    let mut a = Solid::open(&comp, "a", Hue::Red);
+    settle(&comp, &mut [&mut a]);
+    let bare = comp.capture();
+    let dir = tempfile::tempdir().unwrap();
+    let (png, _) = comp.capture_png(dir.path().join("a.png"));
+    assert!(longest_run(&bare, H / 2, Hue::Red) > W / 2, "a shows");
+    assert!(bare == png, "the bare pixels differ from the PNG's");
 }

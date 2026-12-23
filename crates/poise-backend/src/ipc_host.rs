@@ -121,7 +121,9 @@ impl EngineCommands<'_> {
         backend
     }
 
-    /// `poise_capture_png PATH`: draw the scene offscreen and save it.
+    /// `poise_capture_png PATH`: draw the scene offscreen and save it. A path that ends in `.rgba`
+    /// gets the bare pixels, top row first: a test that looks at every frame of an animation would
+    /// spend most of its time packing and unpacking PNGs.
     fn capture_png(&mut self, path: &str) -> Value {
         let state = &mut *self.state;
         if state.is_session_locked() {
@@ -143,7 +145,12 @@ impl EngineCommands<'_> {
             Ok((frame, stats)) => {
                 let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
                 state.record_frame(frame_us, stats.direct_scanout);
-                match frame.save_png(path) {
+                let saved = if path.ends_with(".rgba") {
+                    std::fs::write(path, &frame.data).map_err(Into::into)
+                } else {
+                    frame.save_png(path)
+                };
+                match saved {
                     Ok(()) => json!({
                         "success": true,
                         "path": path,
@@ -158,7 +165,7 @@ impl EngineCommands<'_> {
                     }),
                     Err(err) => json!({
                         "success": false,
-                        "error": format!("save_png failed: {err}"),
+                        "error": format!("saving the capture failed: {err}"),
                     }),
                 }
             }

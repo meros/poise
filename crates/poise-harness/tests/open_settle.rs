@@ -15,7 +15,6 @@ use poise_config::PoiseConfig;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use poise_math::Oklch;
 use poise_render::RgbaFrame;
-use tempfile::TempDir;
 
 const RED: u32 = 0xFFD0_3020;
 const GREEN: u32 = 0xFF20_C040;
@@ -165,7 +164,6 @@ fn second_without_buffer(comp: &HeadlessCompositor) -> WaylandTestClient {
 /// after each frame. Returns the last frame's look.
 fn watch(
     comp: &HeadlessCompositor,
-    dir: &Frames,
     label: &str,
     wall: Duration,
     min_frames: usize,
@@ -175,7 +173,7 @@ fn watch(
     let mut i = 0;
     let mut last;
     loop {
-        let (frame, _) = comp.capture_png(dir.path().join(format!("{label}-{i:03}.png")));
+        let frame = comp.capture();
         last = look(&frame);
         assert!(
             !(last.ring && last.old_inside),
@@ -194,9 +192,9 @@ fn watch(
 }
 
 /// After the run: the layout applied, and the new window shows with its ring.
-fn assert_applied(comp: &HeadlessCompositor, dir: &Frames, label: &str, want_content: bool) {
+fn assert_applied(comp: &HeadlessCompositor, label: &str, want_content: bool) {
     settle(comp);
-    let (frame, _) = comp.capture_png(dir.path().join(format!("{label}-settled.png")));
+    let frame = comp.capture();
     let l = look(&frame);
     assert!(l.ring, "{label}: the new window's ring shows once settled");
     assert!(
@@ -211,45 +209,42 @@ fn assert_applied(comp: &HeadlessCompositor, dir: &Frames, label: &str, want_con
 #[test]
 fn a_new_window_that_commits_at_once_never_rings_over_the_old_one() {
     let comp = compositor();
-    let dir = frames_dir();
     let mut old = first(&comp);
     let mut new = second_without_buffer(&comp);
     new.commit_solid_shm_buffer(GREEN);
-    let _ = watch(&comp, &dir, "fast", Duration::from_millis(300), 24, |_| {
+    let _ = watch(&comp, "fast", Duration::from_millis(300), 24, |_| {
         old.pump(Duration::from_millis(1))
     });
     // The old client acks its new size and commits it.
     old.commit_solid_shm_buffer(RED);
-    let _ = watch(&comp, &dir, "fast-acked", Duration::ZERO, 12, |_| {});
-    assert_applied(&comp, &dir, "fast", true);
+    let _ = watch(&comp, "fast-acked", Duration::ZERO, 12, |_| {});
+    assert_applied(&comp, "fast", true);
 }
 
 #[test]
 fn a_new_window_that_commits_late_never_rings_over_the_old_one() {
     let comp = compositor();
-    let dir = frames_dir();
     let mut old = first(&comp);
     let mut new = second_without_buffer(&comp);
-    let _ = watch(&comp, &dir, "slow", Duration::from_millis(120), 6, |_| {
+    let _ = watch(&comp, "slow", Duration::from_millis(120), 6, |_| {
         old.pump(Duration::from_millis(1))
     });
     new.commit_solid_shm_buffer(GREEN);
-    let _ = watch(&comp, &dir, "slow-committed", Duration::ZERO, 24, |_| {});
-    assert_applied(&comp, &dir, "slow", true);
+    let _ = watch(&comp, "slow-committed", Duration::ZERO, 24, |_| {});
+    assert_applied(&comp, "slow", true);
 }
 
 #[test]
 fn a_new_window_that_never_commits_never_takes_space() {
     let comp = compositor();
-    let dir = frames_dir();
     let mut old = first(&comp);
     let _new = second_without_buffer(&comp);
     // Well past the settle timeout: a toplevel that never maps is not in the layout (as in sway).
-    let _ = watch(&comp, &dir, "dead", Duration::from_millis(500), 24, |_| {
+    let _ = watch(&comp, "dead", Duration::from_millis(500), 24, |_| {
         old.pump(Duration::from_millis(1))
     });
     settle(&comp);
-    let (frame, _) = comp.capture_png(dir.path().join("dead-settled.png"));
+    let frame = comp.capture();
     let l = look(&frame);
     assert!(!l.ring, "dead: no ring for a window that never mapped");
     assert!(
@@ -340,7 +335,7 @@ fn a_new_window_opens_below_an_old_one_that_answers_late() {
         uncovered_at < 240.0,
         "uncovered only after {uncovered_at} ms, when the transition is over"
     );
-    assert_applied(&comp, &dir, "below", true);
+    assert_applied(&comp, "below", true);
 }
 
 /// The ring is the window's own: in every frame of the open and the close transition it has the
