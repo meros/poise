@@ -403,6 +403,8 @@ mod ai_engine {
         }
 
         fn sync_scene(&mut self) {
+            // An agent's change (callouts, spotlight) may have no WM event: draw anyway.
+            self.fx.push(poise_shell::Effect::Redraw);
             self.settle();
         }
 

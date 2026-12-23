@@ -497,6 +497,8 @@ pub struct PoiseState {
     shell_started: bool,
     /// `poise-host` relays the shell's IPC socket (`Engine::ipc_relayed`).
     pub(crate) ipc_relayed: bool,
+    /// The window anchors of the shell's last draw ([`Self::window_anchor`]).
+    window_anchors: HashMap<WindowId, poise_scene::SceneNodeId>,
     pub(crate) shell_starting: bool,
     pub(crate) startup_commands: Vec<String>,
     pub window_toplevels: HashMap<WindowId, ToplevelSurface>,
@@ -755,6 +757,7 @@ impl PoiseState {
             shell_cursor_shape: None,
             shell_started: false,
             ipc_relayed: false,
+            window_anchors: HashMap::new(),
             shell_starting: false,
             startup_commands: Vec::new(),
             window_toplevels: HashMap::new(),
@@ -2167,6 +2170,24 @@ impl PoiseState {
         // The look runs only when what it reads changed, or something moves (step 7a).
         if shell.draw(&frame, &mut self.scene) {
             crate::counters::SCENE_SYNCS.fetch_add(1, Ordering::Relaxed);
+            // Kept for what places itself on a window while the shell is out of its box for a
+            // call (popups, subsurfaces): the scene pass runs inside the call.
+            self.window_anchors.clear();
+            for &window in self.window_toplevels.keys() {
+                if let Some(node) = shell.anchor(window) {
+                    self.window_anchors.insert(window, node);
+                }
+            }
+        }
+    }
+
+    /// The scene node a window's surface is drawn at (`Shell::anchor`), also inside a shell
+    /// call, where the anchors of the shell's last draw stand in.
+    pub(crate) fn window_anchor(&self, window: WindowId) -> Option<poise_scene::SceneNodeId> {
+        if self.shell.is_out() {
+            self.window_anchors.get(&window).copied()
+        } else {
+            self.shell.get().anchor(window)
         }
     }
 
@@ -3317,7 +3338,7 @@ impl PoiseState {
         let projected =
             |node: Option<SceneNodeId>| node.is_some_and(|n| self.scene.get(n).is_some());
         let bounds = if let Some(&win) = self.surface_to_window.get(&key) {
-            if projected(self.shell.get().anchor(win)) {
+            if projected(self.window_anchor(win)) {
                 return;
             }
             self.window_plan(win).map(|p| p.frame)
@@ -3350,7 +3371,7 @@ impl PoiseState {
         let root_sid = self.ensure_surface_id(root_surface);
         let root_key = root_surface.id();
         let parent_scene_node = if let Some(&win) = self.surface_to_window.get(&root_key) {
-            self.shell.get().anchor(win)
+            self.window_anchor(win)
         } else {
             self.layer_surfaces
                 .get(&root_key)
