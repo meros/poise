@@ -85,6 +85,7 @@ impl IpcHost for EngineIpc<'_> {
             "xdg_ping": state.xdg_ping_json(),
             "wayland_display": state.wayland_display_name,
             "session_locked": state.is_session_locked(),
+            "lock_fade": state.lock_fade.phase_name(),
             "keyboard_leds": state.keyboard_leds_json(),
             "keyboard_focus": keyboard_focus,
             "keyboard_grab": keyboard_grab,

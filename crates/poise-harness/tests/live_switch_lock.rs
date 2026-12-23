@@ -237,6 +237,41 @@ fn a_lock_that_was_only_asked_for_is_kept() {
     assert_eq!(desk.status()["locked"], false);
 }
 
+/// Poise dies while the lock fades over the desktop: the next one shows no more of it.
+#[test]
+fn a_lock_that_was_fading_in_comes_back_locked() {
+    let (desk, mut app) = start();
+    assert!(desk.command("lock_fade on 60000").contains("true"));
+    let mut locker = Locker::ask(&desk);
+    let modifier = locker.app.global("wp_alpha_modifier_v1");
+    let args = vec![A::O(locker.surface)];
+    let alpha = locker.app.call(modifier, "get_surface", args);
+    locker
+        .app
+        .call(alpha, "set_multiplier", vec![A::U(u32::MAX / 2)]);
+    locker.draw();
+    locker.app.roundtrip();
+    // The desktop is still on screen, so nobody has been told that it is locked.
+    let dump = desk.command("poise_debug_dump");
+    assert!(dump.contains(r#""lock_fade":"in""#), "the lock is fading");
+    assert_eq!(desk.status()["lock"], "pending");
+    assert_eq!(locker.app.count(locker.lock, "locked"), 0);
+    let next = desk.generation() + 1;
+    signal(desk.poise_pid(), libc::SIGKILL);
+    watch(&desk, next);
+    locker.app.expect(locker.lock, "locked");
+    app.roundtrip();
+    assert_eq!(desk.status()["lock"], "locked");
+    let dump = desk.command("poise_debug_dump");
+    assert!(
+        dump.contains(r#""lock_fade":"off""#),
+        "no fade after a switch"
+    );
+    locker.unlock();
+    locker.app.roundtrip();
+    assert_eq!(desk.status()["locked"], false);
+}
+
 #[test]
 fn a_lock_that_nobody_holds_or_wants_is_dropped() {
     let (desk, mut app) = start();

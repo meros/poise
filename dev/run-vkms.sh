@@ -422,17 +422,41 @@ if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
         kill -KILL "$LOCKER" 2>/dev/null || true
         wait "$LOCKER" 2>/dev/null || true
     }
+    # First a lock under `lock_fade`, left with SIGUSR1 (swaylock unlocks). Its frames are opaque, so
+    # the fade is over at once; while it could still fade out, nothing is drawn.
+    ipc lock_fade on 1000
+    env -u LD_LIBRARY_PATH WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 30 "$SWAYLOCK" -C /dev/null -c 202020 \
+        >>"$OUT/swaylock.log" 2>&1 &
+    LOCKER=$!
+    for _ in $(seq 1 50); do
+        grep -q 'confirmed locked' "$LOG" && break
+        sleep 0.1
+    done
+    sleep 1
+    dump >"$OUT/dump.json"
+    check "a lock under lock_fade is confirmed and held" '.session_locked == true and .lock_fade == "held"'
+    held_frames="$(jq "[$outputs[].stats.frames_presented] | add" "$OUT/dump.json")"
+    sleep 3
+    dump >"$OUT/dump.json"
+    check "a held lock_fade draws nothing ($held_frames frames before 3 s)" \
+        "[$outputs[].stats.frames_presented] | add <= $held_frames + 2"
+    pkill -USR1 -P "$LOCKER" 2>/dev/null || true
+    wait "$LOCKER" 2>/dev/null || true
+    sleep 0.5
+    dump >"$OUT/dump.json"
+    check "unlocking ends lock_fade" '.session_locked == false and .lock_fade == "off"'
+
     ipc output "$(jq -r "$outputs[0].name" "$OUT/dump.json")" power off
     sleep 0.3
-    lock_check 1 "lock is confirmed with one output off"
+    lock_check 2 "lock is confirmed with one output off"
     is_off "$(jq -r "$outputs[0].name" "$OUT/dump.json")" "the output that is off stays dark while locking"
     ipc output '*' power off
     sleep 0.3
-    lock_check 2 "lock is confirmed with every output off"
+    lock_check 3 "lock is confirmed with every output off"
     for n in "${NAMES[@]}"; do is_off "$n" "$n stays off while the session locks"; done
     (for _ in $(seq 1 12); do ipc output '*' power toggle; sleep 0.02; done) &
     TOGGLER=$!
-    lock_check 3 "lock is confirmed while outputs go off and on"
+    lock_check 4 "lock is confirmed while outputs go off and on"
     wait "$TOGGLER"
     ipc output '*' power off
     sleep 0.5

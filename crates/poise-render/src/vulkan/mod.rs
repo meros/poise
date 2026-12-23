@@ -1297,6 +1297,20 @@ impl VulkanRenderBackend {
                                     ]
                                 });
                             }
+                            // This backend draws no wallpaper, so its stand-in is black too.
+                            DrawOp::Wallpaper { rect, opacity } => {
+                                self.record_solid_draw(
+                                    to_phys_rect(*rect),
+                                    [0.0, 0.0, 0.0, 1.0],
+                                    0.0,
+                                    2.0,
+                                    *opacity,
+                                    0.0,
+                                    0.0,
+                                    width,
+                                    height,
+                                )?;
+                            }
                             DrawOp::SolidRect {
                                 rect,
                                 color,
