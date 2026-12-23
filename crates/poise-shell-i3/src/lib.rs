@@ -293,13 +293,13 @@ impl ShellI3 {
         self.look.as_any().downcast_ref()
     }
 
-    /// Let the look draw `desktop`, with the shell's overlays that the look styles. `frozen` and
-    /// `layer_effects` are engine and config state that the look reads until steps 7 and 8.
+    /// Let the look draw `desktop`, with the shell's overlays that the look styles. `held` (the
+    /// engine's transactions) and `layer_effects` (config) are what the look reads beside them.
     pub fn draw(
         &mut self,
         desktop: &Desktop,
         world: &World,
-        frozen: &BTreeSet<WindowId>,
+        held: &BTreeSet<WindowId>,
         layer_effects: &BTreeMap<String, LayerEffects>,
         scene: &mut SceneGraph,
         now_ms: u64,
@@ -307,7 +307,7 @@ impl ShellI3 {
         // The menu belongs to an active window; it closes when the window goes or loses focus.
         self.prepare_menu(desktop);
         let around = Surroundings {
-            frozen,
+            held,
             layer_effects,
         };
         self.end_settled_swipe(desktop, scene);
@@ -327,14 +327,14 @@ impl ShellI3 {
         builds: u64,
         desktop: &Desktop,
         world: &World,
-        frozen: &BTreeSet<WindowId>,
+        held: &BTreeSet<WindowId>,
         layer_effects: &BTreeMap<String, LayerEffects>,
         scene: &mut SceneGraph,
         now_ms: u64,
     ) -> bool {
         self.prepare_menu(desktop);
         let around = Surroundings {
-            frozen,
+            held,
             layer_effects,
         };
         self.end_settled_swipe(desktop, scene);

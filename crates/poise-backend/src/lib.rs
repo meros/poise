@@ -29,6 +29,7 @@ pub mod session_lock;
 pub mod software_render;
 pub mod state;
 pub mod toplevel_policy;
+pub mod transaction;
 pub mod virtual_input;
 pub mod world;
 pub mod xcursor;

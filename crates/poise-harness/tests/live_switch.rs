@@ -494,3 +494,47 @@ fn a_returning_window_without_content_gives_its_place_back() {
     after.sort();
     assert_eq!(after, ["blank", "stays"]);
 }
+
+/// After a restore the first settle sends configures to the returned windows, and they form one
+/// transaction (the settle rule, step 7c). A client that never answers holds that layout only
+/// until the timeout: then every returned window is drawn at its tile.
+#[test]
+fn a_returning_window_that_never_answers_holds_the_layout_only_until_the_timeout() {
+    let desk = HostedDesk::start();
+    let mut quick = WaylandTestClient::connect(&desk.wayland_socket);
+    quick.open_toplevel("quick", "quick");
+    let mut frozen = WaylandTestClient::connect(&desk.wayland_socket);
+    frozen.open_toplevel("frozen", "frozen");
+    for app in [&mut quick, &mut frozen] {
+        app.pump(Duration::from_millis(30));
+    }
+    // Poise reports its state at most every 16 ms.
+    std::thread::sleep(Duration::from_millis(50));
+    let before = desk.windows();
+    assert_eq!(before.len(), 2);
+
+    desk.kill_and_wait();
+    let inspect = || -> Value {
+        serde_json::from_str(&desk.command("poise_inspect_overview")).expect("overview json")
+    };
+    // Only `quick` answers from here on.
+    let until = Instant::now() + T;
+    let mut state = inspect();
+    let settled = |s: &Value| {
+        s["settle_held"].as_array().is_some_and(Vec::is_empty)
+            && s["windows"].as_array().is_some_and(|w| w.len() == 2)
+    };
+    while !settled(&state) && Instant::now() < until {
+        quick.pump(Duration::from_millis(20));
+        state = inspect();
+    }
+    assert!(settled(&state), "the returned layout applies: {state}");
+    assert_eq!(desk.windows(), before, "every window keeps its place");
+    for w in state["windows"].as_array().unwrap() {
+        let r = w["drawn"].as_array().unwrap();
+        assert!(
+            r[2].as_f64().unwrap() > 100.0 && r[3].as_f64().unwrap() > 100.0,
+            "every returned window is drawn at its tile: {state}"
+        );
+    }
+}

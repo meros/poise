@@ -11,12 +11,14 @@ use poise_types::{LayerEffects, OutputId, WindowId};
 
 use crate::{Desktop, GroupId, ItemKey, LookMetrics, Part};
 
-/// What the look reads beside the [`Desktop`] and the engine's [`World`] until configures move
-/// into the engine (step 7) and the shell's config carries materials (step 6).
+/// What the look reads beside the [`Desktop`] and the engine's [`World`]: the windows the engine's
+/// transactions hold, and until the shell's config carries materials (step 6), those materials.
 #[derive(Debug, Clone, Copy)]
 pub struct Surroundings<'a> {
-    /// Windows that show their frozen frame while a resize is unanswered. Engine state.
-    pub frozen: &'a BTreeSet<WindowId>,
+    /// Windows whose layout change waits in a transaction (the engine's settle rule, step 7c):
+    /// the look keeps showing them, and the tiled windows of their spaces, as it last drew them,
+    /// with their frozen frame, until the transaction applies. Engine state.
+    pub held: &'a BTreeSet<WindowId>,
     /// Materials for layer-shell namespaces, straight from the config, and `tab-strip` for the
     /// titles of groups.
     pub layer_effects: &'a BTreeMap<String, LayerEffects>,

@@ -369,6 +369,11 @@ pub struct LayoutConfig {
     /// `floating_snap on|off` (Poise): a floating window dragged to an output edge or corner
     /// snaps to half or a quarter of it on release. On by default; i3 and sway have no snapping.
     pub floating_snap: bool,
+    /// `settle_hold_ms` (Poise): how long a discrete layout change (a key binding, a command, a
+    /// window that opens or closes) waits at most for its windows to draw at their new size
+    /// before it shows anyway, with a slow window's old frame clipped and never stretched
+    /// (`docs/ENGINE_AND_SHELL.md`, "Step 7c"). `0` shows every change at once, as before step 7c.
+    pub settle_hold_ms: u64,
 }
 
 impl Default for LayoutConfig {
@@ -382,6 +387,7 @@ impl Default for LayoutConfig {
             floating_minimum_size: (75, 50),
             floating_maximum_size: (-1, -1),
             floating_snap: true,
+            settle_hold_ms: 50,
         }
     }
 }
