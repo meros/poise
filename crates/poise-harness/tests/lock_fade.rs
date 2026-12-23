@@ -123,6 +123,19 @@ fn a_client_that_draws_nothing_gets_a_cut() {
     assert!(locker.pump_until(|s| s.session_locked_event));
 }
 
+/// The first lock of a session on a busy machine: its first frame took longer than 250 ms.
+#[test]
+fn a_client_that_is_slow_to_draw_still_fades() {
+    let comp = HeadlessCompositor::start(640, 360);
+    arm(&comp, 60_000);
+    let mut locker = request_lock(&comp);
+    std::thread::sleep(Duration::from_millis(300));
+    draw(&mut locker, 0.5);
+    assert_eq!(phase(&comp), "in");
+    draw(&mut locker, 1.0);
+    assert!(locker.pump_until(|s| s.session_locked_event));
+}
+
 #[test]
 fn a_fade_that_stops_is_cut_at_its_deadline_and_may_still_fade_out() {
     let comp = HeadlessCompositor::start(640, 360);
