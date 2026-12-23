@@ -64,6 +64,10 @@ pub struct FrameSteps {
     pub import: Duration,
     /// Drawing into the swapchain buffer, with what the draw needs first (binding, wallpaper).
     pub draw: Duration,
+    /// The part of `draw` that uploads a wallpaper picture that became ready.
+    pub wallpaper: Duration,
+    /// The part of `draw` that makes the software cursor's texture.
+    pub cursor: Duration,
     /// The GL frame's own steps, the part of `draw` after binding and the wallpaper.
     pub gl: poise_render::FrameCpuTimes,
 }
@@ -1550,6 +1554,7 @@ impl KmsOutputPresenter {
         self.frame_steps.import += imported - started;
         let sampled_buffers = collect_graph_buffers(graph, state);
 
+        let cursor_started = Instant::now();
         let sw_cursor_tex = if matches!(
             graph.kms_plan.cursor,
             CursorPlanePlan::SoftwareComposite { .. }
@@ -1558,6 +1563,7 @@ impl KmsOutputPresenter {
         } else {
             None
         };
+        self.frame_steps.cursor += cursor_started.elapsed();
 
         let mut target = renderer
             .bind(dmabuf)
@@ -1569,8 +1575,15 @@ impl KmsOutputPresenter {
             DEFAULT_CLEAR_LINEAR
         };
 
+        // A new picture is decoded off this thread; this only uploads one that is ready.
+        let wallpaper_started = Instant::now();
         let wallpaper = state.wallpaper.clone();
-        gles_backend.ensure_wallpaper(renderer, wallpaper.as_ref(), state.wallpaper_output_sizes());
+        gles_backend.ensure_wallpaper_in_background(
+            renderer,
+            wallpaper.as_ref(),
+            state.wallpaper_output_sizes(),
+        );
+        self.frame_steps.wallpaper += wallpaper_started.elapsed();
 
         let is_10bit_target = matches!(
             self.swapchain_format.0,
