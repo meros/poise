@@ -11,8 +11,8 @@
 //!   rounding steps of the pixel's brightest channel. The scene holds half floats, and light far
 //!   beyond white is rounded in large steps: at 4000 nits one step is 12 of 255.
 //! - On a PQ output the same bound holds in light: a channel may also differ by as many rounding steps
-//!   of the pixel's brightest channel, and never by more than 1 nit. The scene has sRGB primaries,
-//!   so a channel that is almost black in BT.2020 is the small rest of large terms, and PQ spreads
+//!   of the pixel's brightest channel, and never by more than 1 nit or 0.1 % of that channel,
+//!   whichever is more. The scene has sRGB primaries, so a channel that is almost black in BT.2020 is the small rest of large terms, and PQ spreads
 //!   the first nit over 38 codes.
 //!
 //! The Khronos validation layer watches the Vulkan side, and any message of it fails the test.
@@ -38,7 +38,12 @@ const MAX_OUTLIERS: f32 = 0.001;
 const CEILING: u8 = 12;
 const MAX_CLUSTER: usize = 4;
 const HALF_FLOAT_STEPS: f32 = 3.0;
+/// The most a channel may differ by on a PQ output, in nits: this, or [`MAX_SHARE`] of the pixel's
+/// brightest channel where that is more.
 const MAX_NITS: f32 = 1.0;
+/// Half floats have 10 mantissa bits, so one rounding step of a channel is between 1/2048 and
+/// 1/1024 of it. Above 1000 nits a single step can pass 1 nit, and the scene cannot hold it finer.
+const MAX_SHARE: f32 = 0.001;
 
 pub struct Mirror {
     gles: OffscreenGlesRenderer,
@@ -312,12 +317,12 @@ impl Report {
 }
 
 /// Whether every channel of two PQ pixels differs by at most [`HALF_FLOAT_STEPS`] half-float steps of
-/// the brightest channel's light and at most [`MAX_NITS`], or by one code.
+/// the brightest channel's light and within [`MAX_NITS`] or [`MAX_SHARE`], or by one code.
 fn within_light_steps(a: [u8; 4], b: [u8; 4]) -> bool {
     let nits = |p: [u8; 4]| [p[0], p[1], p[2]].map(|c| pq_to_nits(f32::from(c) / 255.0));
     let (la, lb) = (nits(a), nits(b));
-    let step = la.into_iter().chain(lb).fold(0.0, f32::max) / 1024.0;
-    let most = (step * HALF_FLOAT_STEPS).min(MAX_NITS);
+    let brightest = la.into_iter().chain(lb).fold(0.0, f32::max);
+    let most = (brightest / 1024.0 * HALF_FLOAT_STEPS).min(MAX_NITS.max(brightest * MAX_SHARE));
     a[3] == b[3] && (0..3).all(|i| a[i].abs_diff(b[i]) <= 1 || (la[i] - lb[i]).abs() <= most)
 }
 
