@@ -232,6 +232,8 @@ pub enum DrawOp {
         world_transform: Mat4,
         color: LinearRgba,
         thickness: f32,
+        /// What it inherits from its window or space, which fades in sRGB as their content does.
+        /// The outline's own opacity is in the alpha of `color`, which blends in linear light.
         opacity: f32,
         clip: Option<Squircle>,
         rim_highlight: f32,
@@ -400,6 +402,15 @@ pub struct RenderGraph {
     pub kms_plan: KmsScanoutPlan,
     /// Active target color space / HDR10 description for this output frame.
     pub output_color: ColorDescription,
+}
+
+/// The `(own, inherited)` parts of a node's resolved opacity. A node that is not in the scene (one
+/// a mode injects) has nothing to inherit from.
+fn split_opacity(resolved: f32, own: Option<f32>) -> (f32, f32) {
+    match own {
+        Some(own) if own > 0.001 => (own.min(1.0), (resolved / own.min(1.0)).clamp(0.0, 1.0)),
+        _ => (resolved, 1.0),
+    }
 }
 
 impl RenderGraph {
@@ -695,13 +706,18 @@ impl RenderGraph {
                     thickness,
                     rim_highlight,
                 } => {
+                    let (own, inherited) =
+                        split_opacity(node.opacity, scene.get(node.id).map(|n| n.opacity));
                     ops.push(DrawOp::HaloOutline {
                         rect: node.world_bounds,
                         local_rect: node.local_rect,
                         world_transform: node.world_transform,
-                        color: *color,
+                        color: LinearRgba {
+                            a: color.a * own,
+                            ..*color
+                        },
                         thickness: *thickness,
-                        opacity: node.opacity,
+                        opacity: inherited,
                         clip: node.clip,
                         rim_highlight: *rim_highlight,
                     });
@@ -1548,6 +1564,50 @@ mod tests {
     use poise_look_fx::ReconcilerConfig;
     use poise_testkit::Fx;
     use poise_wm::WmState;
+
+    /// An outline's own opacity is part of its colour, as it is drawn at rest; only what it
+    /// inherits from a fading window is the op's opacity.
+    #[test]
+    fn an_outline_tells_its_own_opacity_from_the_windows() {
+        let output = Rect::new(0.0, 0.0, 640.0, 360.0);
+        let mut scene = SceneGraph::new();
+        let group = scene.add_node(
+            scene.root,
+            SceneNodeKind::Group {
+                offscreen_required: false,
+            },
+            output,
+        );
+        let outline = scene.add_node(
+            group,
+            SceneNodeKind::HaloOutline {
+                color: LinearRgba::new(0.2, 0.4, 0.6, 1.0),
+                thickness: 2.0,
+                rim_highlight: 0.0,
+            },
+            Rect::new(10.0, 10.0, 100.0, 100.0),
+        );
+        for (own, window) in [(1.0, 1.0), (0.9, 1.0), (1.0, 0.3), (0.9, 0.3)] {
+            scene.get_mut(outline).unwrap().opacity = own;
+            scene.get_mut(group).unwrap().opacity = window;
+            let graph = RenderGraph::compile(&scene, output, vec![output]);
+            let drawn = graph
+                .passes
+                .iter()
+                .find_map(|p| match &p.kind {
+                    PassKind::MainComposite { ops } => ops.iter().find_map(|op| match op {
+                        DrawOp::HaloOutline { color, opacity, .. } => Some((color.a, *opacity)),
+                        _ => None,
+                    }),
+                    _ => None,
+                })
+                .expect("the outline is drawn");
+            assert!(
+                (drawn.0 - own).abs() < 1e-5 && (drawn.1 - window).abs() < 1e-5,
+                "own {own}, window {window}: {drawn:?}"
+            );
+        }
+    }
 
     /// A clipped group brackets its nodes' ops with `Clip`; a fullscreen window still scans
     /// out when its space's clip covers the output, and does not when the clip cuts it.

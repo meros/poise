@@ -1796,10 +1796,15 @@ void main() {
                     rim_highlight: 0.0,
                 };
                 for (kind, x) in [(content, 8.0), (ring, 40.0)] {
-                    let id = scene.add_node(scene.root, kind, Rect::new(x, 8.0, 16.0, 16.0));
-                    let node = scene.get_mut(id).unwrap();
-                    node.z_index = 1;
-                    node.opacity = opacity;
+                    let rect = Rect::new(x, 8.0, 16.0, 16.0);
+                    let window = SceneNodeKind::Group {
+                        offscreen_required: false,
+                    };
+                    let group = scene.add_node(scene.root, window, rect);
+                    scene.add_node(group, kind, rect);
+                    let group = scene.get_mut(group).unwrap();
+                    group.z_index = 1;
+                    group.opacity = opacity;
                 }
                 let graph = RenderGraph::compile(&scene, output, vec![output]);
                 let (_, img) = offscreen.render_rgba(&graph, &textures).unwrap();
