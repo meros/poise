@@ -1521,19 +1521,11 @@ impl SceneReconciler {
                     prev_vis.map(|pv| (pv.last_target_rect, pv.last_content_rect)),
                 )
                 .unwrap_or((p.outer, p.content));
-            // Held by the pointer while its size changes: follow 1:1. A move still springs.
-            let follow_resize = p.motion == Motion::Follow
-                && prev_vis.is_some_and(|pv| {
-                    pv.last_target_rect.w != target_rect.w || pv.last_target_rect.h != target_rect.h
-                });
-            let jump = p.motion == Motion::Jump
+            // Held by the pointer (`Follow`) or let go by it (`Jump`): each new place is drawn at
+            // once, with everything of the window, for a move as for a resize.
+            let placed_at_once = matches!(p.motion, Motion::Follow | Motion::Jump)
                 && prev_vis.is_some_and(|pv| pv.last_target_rect != target_rect);
-            if follow_resize {
-                self.resize_crossfades.remove(&win);
-                self.open_anims.remove(&win);
-            }
-            let animate_node =
-                self.config.animate_layout && !in_moved_space && !follow_resize && !jump;
+            let animate_node = self.config.animate_layout && !in_moved_space && !placed_at_once;
             let surface_id = *self
                 .window_surfaces
                 .entry(win)

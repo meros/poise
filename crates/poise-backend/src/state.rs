@@ -381,6 +381,21 @@ pub struct FloatingDrag {
     pub kind: FloatingDragKind,
     pub start_pointer: Point,
     pub start_rect: Rect,
+    /// Set by the first motion: how the pointer holds the corner that moves with it. A press without motion leaves the window as it is.
+    grab: Option<poise_wm::Grab>,
+}
+
+impl FloatingDrag {
+    /// The corner of `rect` that moves with the pointer; the opposite one stays.
+    fn held_corner(&self, rect: Rect) -> Point {
+        match self.kind {
+            FloatingDragKind::Move => rect.origin(),
+            FloatingDragKind::Resize { right, bottom, .. } => Point::new(
+                if right { rect.right() } else { rect.x },
+                if bottom { rect.bottom() } else { rect.y },
+            ),
+        }
+    }
 }
 
 /// Main compositor state wiring Smithay protocol globals to Poise's 4 decoupled planes.
@@ -3764,17 +3779,29 @@ impl PoiseState {
         self.wm.pointer = Some(self.pointer_pos);
         self.sync_dnd_icon();
 
-        if let Some(drag) = self.floating_drag {
-            let dx = self.pointer_pos.x - drag.start_pointer.x;
-            let dy = self.pointer_pos.y - drag.start_pointer.y;
+        if let Some(mut drag) = self.floating_drag {
+            let grab = drag.grab.unwrap_or_else(|| {
+                // Grabbed where it is drawn, which is not its place yet while it still moves.
+                let shift = self.drawn_shift(drag.window, drag.start_pointer);
+                drag.start_rect.x += shift.x;
+                drag.start_rect.y += shift.y;
+                let corner = drag.held_corner(drag.start_rect);
+                let mut grab = self.wm.grab(drag.start_pointer, corner);
+                if shift != Point::ZERO {
+                    // Between pixels while it moved, on whole ones from now on.
+                    grab.scale = None;
+                }
+                drag.grab = Some(grab);
+                self.floating_drag = Some(drag);
+                grab
+            });
+            // From where the pointer is, not from how far it went: nothing adds up.
+            let held = self.wm.held_at(self.pointer_pos, grab);
             let ((min_w, min_h), (max_w, max_h)) = self.wm.floating_limits();
             let next_rect = match drag.kind {
-                FloatingDragKind::Move => Rect::new(
-                    drag.start_rect.x + dx,
-                    drag.start_rect.y + dy,
-                    drag.start_rect.w,
-                    drag.start_rect.h,
-                ),
+                FloatingDragKind::Move => {
+                    Rect::new(held.x, held.y, drag.start_rect.w, drag.start_rect.h)
+                }
                 FloatingDragKind::Resize {
                     left,
                     right,
@@ -3786,16 +3813,16 @@ impl PoiseState {
                     let mut w = drag.start_rect.w;
                     let mut h = drag.start_rect.h;
                     if right {
-                        w = (drag.start_rect.w + dx).clamp(min_w, max_w);
+                        w = (held.x - drag.start_rect.x).clamp(min_w, max_w);
                     } else if left {
-                        let new_w = (drag.start_rect.w - dx).clamp(min_w, max_w);
+                        let new_w = (drag.start_rect.right() - held.x).clamp(min_w, max_w);
                         x = drag.start_rect.right() - new_w;
                         w = new_w;
                     }
                     if bottom {
-                        h = (drag.start_rect.h + dy).clamp(min_h, max_h);
+                        h = (held.y - drag.start_rect.y).clamp(min_h, max_h);
                     } else if top {
-                        let new_h = (drag.start_rect.h - dy).clamp(min_h, max_h);
+                        let new_h = (drag.start_rect.bottom() - held.y).clamp(min_h, max_h);
                         y = drag.start_rect.bottom() - new_h;
                         h = new_h;
                     }
@@ -3877,6 +3904,37 @@ impl PoiseState {
                 pointer.frame(self);
             }
         }
+    }
+
+    /// How far from its place `window` is drawn at the point `at` of the screen: zero, unless it
+    /// still moves there.
+    fn drawn_shift(&mut self, window: WindowId, at: Point) -> Point {
+        let node = self.shell.look.anchor_node(window);
+        let Some(drawn) = node.and_then(|n| self.scene.get(n)).map(|n| n.local_rect) else {
+            return Point::ZERO;
+        };
+        let now = self.now_ms();
+        self.refresh_look_scales();
+        let styles = self
+            .shell
+            .presence
+            .styles(&self.wm, &self.shell.overlays().spotlight, now);
+        let metrics = self.shell.look.output_metrics(&self.look_scales);
+        let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
+        let Some(place) = desktop.placement(window).map(|p| p.content) else {
+            return Point::ZERO;
+        };
+        if drawn.is_empty() || drawn.approx_eq(place, 0.01) {
+            return Point::ZERO;
+        }
+        // The same part of the window stays under the pointer, also while its size changes.
+        let along = |at: f32, from: f32, len: f32, to: f32, to_len: f32| {
+            at - (to + (at - from) / len * to_len)
+        };
+        Point::new(
+            along(at.x, drawn.x, drawn.w, place.x, place.w),
+            along(at.y, drawn.y, drawn.h, place.y, place.h),
+        )
     }
 
     /// Whether the look runs a timed effect (a window opening or closing, a resize crossfade, a
@@ -5286,6 +5344,7 @@ impl PoiseState {
             kind,
             start_pointer: self.pointer_pos,
             start_rect,
+            grab: None,
         });
         // The WM's drag makes the window follow the pointer (`Motion::Follow`).
         if kind.is_resize() {

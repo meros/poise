@@ -1918,8 +1918,15 @@ impl DrmRuntime {
 
                 // Drive active animations directly from VBlank so springs run smoothly at exact
                 // monitor refresh rate with zero perpetual timer wakeups.
-                if self.session_active && state.scene.has_active_animations() {
-                    let dt = self.last_tick.elapsed().as_secs_f32().min(0.05);
+                // While the pointer holds a window too: motion handled since the last pass moved the
+                // cursor, and the frame below must show the window at that same position.
+                let animating = state.scene.has_active_animations();
+                if self.session_active && (animating || state.floating_drag.is_some()) {
+                    let dt = if animating {
+                        self.last_tick.elapsed().as_secs_f32().min(0.05)
+                    } else {
+                        0.0
+                    };
                     self.last_tick = Instant::now();
                     state.sync_scene(dt);
                     state.rebase_pointer();

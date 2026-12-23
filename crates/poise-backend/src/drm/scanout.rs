@@ -880,9 +880,7 @@ impl KmsOutputPresenter {
                 if self.ensure_cursor_framebuffer(state).is_err() || self.cursor_fb.is_none() {
                     return None;
                 }
-                let dx = ((logical_x - output_rect.x) * scale).round() as i32;
-                let dy = ((logical_y - output_rect.y) * scale).round() as i32;
-                Some((dx, dy))
+                Some(cursor_desc.plane_position(output_rect, scale))
             } else {
                 // Cursor exceeds hardware plane dimensions -> software cursor composite required.
                 return None;

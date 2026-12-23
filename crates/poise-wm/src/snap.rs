@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use poise_math::{Point, Rect, Size};
 use serde::{Deserialize, Serialize};
 
+use crate::exec::floating::Grab;
 use crate::id::{NodeId, OutputId};
 use crate::state::WmState;
 
@@ -155,12 +156,13 @@ impl WmState {
             });
         }
         let rect = match self.snap.unsnap {
-            Some(Unsnap { size, grab }) => Rect::new(
-                pointer.x - grab.0 * size.w,
-                pointer.y - grab.1 * size.h,
-                size.w,
-                size.h,
-            ),
+            Some(Unsnap { size, grab }) => {
+                let grab = Grab {
+                    offset: Point::new(-grab.0 * size.w, -grab.1 * size.h),
+                    scale: None,
+                };
+                Rect::from_origin_size(self.held_at(pointer, grab), size)
+            }
             None => rect,
         };
         self.snap.preview = self.output_at(pointer).and_then(|output| {
