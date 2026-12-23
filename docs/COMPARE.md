@@ -37,7 +37,13 @@ Measured for each run (raw JSON in `results/NN-<scene>-<run>.json`):
   engines. i915 and amdgpu report `drm-engine-*` in ns. xe, the driver on this laptop, reports
   `drm-cycles-*` against `drm-total-cycles-*`, which the tool turns into busy time over the scene.
 - **Wakeups**: the sum of `voluntary_ctxt_switches` over the compositor's threads.
-- **Memory**: the compositor's `VmRSS` at the start and the end.
+- **Memory**: the compositor's `VmRSS` at the start and the end, and its footprint
+  ([EFFICIENCY.md](EFFICIENCY.md), section 1): `Pss` and `Swap` from `smaps_rollup`, the peak
+  `VmHWM`, and the GPU memory of its DRM clients from `fdinfo` (`drm-total-*`, `drm-shared-*`,
+  `drm-resident-*`, summed over regions). The report shows PSS, swap, peak RSS, the GPU memory the
+  compositor does not share (total minus shared: client buffers it imported and scanout buffers it
+  exported are shared), and the footprint, their sum. On an integrated GPU (this laptop's xe) GPU
+  memory is RAM, so it counts the same as PSS.
 - **Frames**: frames committed, presented and discarded, and missed frames. A frame counts as
   missed when the gap between two presentations covers more than one target interval: the
   refresh period for `scroll`, 1/60 s for `video`.

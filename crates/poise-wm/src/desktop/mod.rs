@@ -135,6 +135,7 @@ struct Inputs {
     active_floating_drag: Option<NodeId>,
     snap_preview: Option<crate::snap::SnapPreview>,
     snapped: Option<NodeId>,
+    lifted: Option<NodeId>,
     resize_command_seq: u64,
     metrics: BTreeMap<OutputId, LookMetrics>,
     styles: BTreeMap<WindowId, StyleOverrides>,
@@ -197,6 +198,7 @@ impl Inputs {
         changed |= take(&mut self.transforms, &wm.workspace_transforms);
         changed |= take(&mut self.settings, &settings);
         changed |= take(&mut self.active_floating_drag, &wm.active_floating_drag);
+        changed |= take(&mut self.lifted, &wm.lifted);
         changed |= take(&mut self.snap_preview, &wm.snap.preview);
         changed |= take(&mut self.snapped, &wm.snap.snapped);
         changed |= take(&mut self.resize_command_seq, &wm.resize_command_seq);

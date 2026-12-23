@@ -130,10 +130,9 @@ void main() {
     vec3 mapped;
     if (src_peak > dst_peak * 1.001) {
         mapped = tonemap_bt2408_rgb(rgb, src_peak, dst_peak);
-    } else if (u.dims_flags.w != 0u) {
-        // Gentle SDR specular highlight roll-off matching GLES3.
-        mapped = rgb / (1.0 + max(rgb - vec3(0.92), vec3(0.0)) * 0.85);
     } else {
+        // As GLES: SDR content shows as it is (full white is 255); on SDR, light above white
+        // clips per channel in the encode.
         mapped = rgb;
     }
 

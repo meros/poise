@@ -134,7 +134,14 @@ pub struct ScrollingLayout {
     pub area: Rect,
     /// The inner gap of the last arrange, between columns and between windows in one.
     pub gap: f32,
+    /// Where the fingers have the viewport while held, before the rubber band at the ends.
+    #[serde(skip)]
+    pub drag: Option<f32>,
 }
+
+/// How far ahead a fling looks at its speed, in seconds: where friction of `ScrollInertia`'s
+/// default rate would stop it.
+const FLING_TAU_S: f32 = 1.0 / 5.5;
 
 impl ScrollingLayout {
     #[must_use]
@@ -233,11 +240,12 @@ impl ScrollingLayout {
         }
     }
 
-    /// The column whose left edge is nearest to the viewport, the one scrolling settles on.
-    fn nearest_column(&self) -> Option<usize> {
+    /// The column whose left edge is nearest to `x`, the one scrolling settles on.
+    fn nearest_column(&self, x: f32) -> Option<usize> {
+        let x = x.clamp(0.0, self.max_viewport());
         (0..self.columns.len()).min_by(|a, b| {
-            let da = (self.column_span(*a).0 - self.viewport).abs();
-            let db = (self.column_span(*b).0 - self.viewport).abs();
+            let da = (self.column_span(*a).0 - x).abs();
+            let db = (self.column_span(*b).0 - x).abs();
             da.total_cmp(&db)
         })
     }
@@ -260,13 +268,27 @@ impl ScrollingLayout {
         match cmd {
             ScrollCommand::By(dx) => {
                 self.held = true;
-                self.viewport += dx;
-                self.clamp_viewport();
+                // Past the ends the strip follows less and less: a rubber band.
+                let raw = self.drag.unwrap_or(self.viewport) + dx;
+                self.drag = Some(raw);
+                self.viewport = poise_math::rubber_band_clamp(
+                    f64::from(raw),
+                    0.0,
+                    f64::from(self.max_viewport()),
+                    f64::from(self.area.w.max(1.0)),
+                    poise_math::DEFAULT_RUBBER_BAND_RESISTANCE,
+                ) as f32;
                 EngineOutcome::default()
             }
-            ScrollCommand::End => {
+            ScrollCommand::End | ScrollCommand::Fling(_) => {
                 self.held = false;
-                let Some(c) = self.nearest_column() else {
+                self.drag = None;
+                let speed = match cmd {
+                    ScrollCommand::Fling(v) if v.is_finite() => v,
+                    _ => 0.0,
+                };
+                let Some(c) = self.nearest_column(self.viewport + speed * FLING_TAU_S) else {
+                    self.clamp_viewport();
                     return EngineOutcome::default();
                 };
                 self.viewport = self.column_span(c).0;

@@ -3,12 +3,40 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use poise_backend::counters::{FRAMES, SCENE_SYNCS};
 
-/// The system allocator. It counts allocations on threads that called [`count_allocations`].
+/// The system allocator. It counts allocations on threads that called [`count_allocations`], and
+/// the bytes live on the heap of the whole process (compositor and clients; the clients' share is
+/// small and the same for every commit).
 pub struct CountingAllocator;
+
+static LIVE: AtomicI64 = AtomicI64::new(0);
+static PEAK: AtomicI64 = AtomicI64::new(0);
+
+fn grow(bytes: usize) {
+    let live = LIVE.fetch_add(bytes as i64, Ordering::Relaxed) + bytes as i64;
+    PEAK.fetch_max(live, Ordering::Relaxed);
+}
+
+fn shrink(bytes: usize) {
+    LIVE.fetch_sub(bytes as i64, Ordering::Relaxed);
+}
+
+/// Bytes live on the Rust heap of this process now.
+pub fn heap_live() -> i64 {
+    LIVE.load(Ordering::Relaxed)
+}
+
+/// The most bytes live since [`reset_heap_peak`].
+pub fn heap_peak() -> i64 {
+    PEAK.load(Ordering::Relaxed)
+}
+
+pub fn reset_heap_peak() {
+    PEAK.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+}
 
 thread_local! {
     static COUNTER: Cell<*const AtomicU64> = const { Cell::new(null_mut()) };
@@ -28,10 +56,25 @@ unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         count();
         // SAFETY: same contract as the caller's.
-        unsafe { System.alloc(layout) }
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            grow(layout.size());
+        }
+        ptr
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        count();
+        // SAFETY: same contract as the caller's.
+        let ptr = unsafe { System.alloc_zeroed(layout) };
+        if !ptr.is_null() {
+            grow(layout.size());
+        }
+        ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        shrink(layout.size());
         // SAFETY: same contract as the caller's.
         unsafe { System.dealloc(ptr, layout) }
     }
@@ -39,7 +82,12 @@ unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         count();
         // SAFETY: same contract as the caller's.
-        unsafe { System.realloc(ptr, layout, new_size) }
+        let new = unsafe { System.realloc(ptr, layout, new_size) };
+        if !new.is_null() {
+            shrink(layout.size());
+            grow(new_size);
+        }
+        new
     }
 }
 
@@ -76,6 +124,16 @@ pub struct Usage {
 }
 
 impl Usage {
+    pub fn plus(self, other: Self) -> Self {
+        Self {
+            cpu_ns: self.cpu_ns + other.cpu_ns,
+            instructions: self.instructions + other.instructions,
+            allocations: self.allocations + other.allocations,
+            frames: self.frames + other.frames,
+            scene_syncs: self.scene_syncs + other.scene_syncs,
+        }
+    }
+
     pub fn since(self, earlier: Self) -> Self {
         Self {
             cpu_ns: self.cpu_ns - earlier.cpu_ns,

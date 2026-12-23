@@ -1,8 +1,10 @@
 //! Performance baselines: what the compositor thread spends on typical scenes, how long input takes
 //! to have an effect, and how often an idle compositor wakes up. See docs/PERFORMANCE.md.
 //!
-//! The real headless compositor runs on its own thread and serves real Wayland clients. It does all
-//! the CPU work of a frame up to the render graph; nothing is sent to a GPU.
+//! The real headless compositor runs on its own thread and serves real Wayland clients. With the
+//! recording renderer it does all the CPU work of a frame up to the render graph and sends nothing
+//! to a GPU. With `--renderer gles` it also draws every frame with the GLES renderer on llvmpipe, at
+//! most once per refresh as DRM does (docs/EFFICIENCY.md, M1).
 
 mod client;
 mod probe;
@@ -74,15 +76,40 @@ const TOLERANCE: f64 = 0.10;
 /// clock speed and other load on the machine do not move them, unless the compositor cannot keep
 /// up and handles several events at once. A metric that varied more than [`STEADY`] between the
 /// runs of the baseline is shown but does not decide.
-const GATES: [(&str, f64); 5] = [
+const GATES: [(&str, f64); 8] = [
     ("instructions", 0.0),
     ("allocations", 0.5),
     ("scene_syncs", 0.05),
     ("configures", 0.05),
     ("wakeups_per_30s", 3.0),
+    // Memory, in bytes: what the compositor holds at rest with its windows open.
+    ("heap_bytes", 256.0 * 1024.0),
+    ("heap_end_bytes", 256.0 * 1024.0),
+    ("gpu_bytes", 0.0),
 ];
 
+/// Which renderer draws the frames.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Renderer {
+    /// `RecordingBackend`: the render graph is built and recorded, nothing is drawn.
+    Recording,
+    /// The GLES renderer on llvmpipe, paced at 60 Hz. Its metrics are prefixed `gles_`.
+    Gles,
+}
+
+impl Renderer {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Recording => "",
+            Self::Gles => "gles_",
+        }
+    }
+}
+
 type Metrics = BTreeMap<String, f64>;
+
+/// The GL renderer the GLES run drew with (a GPU, or llvmpipe), for the results file.
+static GL_RENDERER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 #[derive(Clone, Copy)]
 struct Options {
@@ -92,6 +119,9 @@ struct Options {
     quick: bool,
     /// Only the grid with this many windows.
     windows: Option<usize>,
+    renderers: &'static [Renderer],
+    /// The GLES run draws on the GPU's render node (`true`) or on llvmpipe.
+    gles_hardware: bool,
 }
 
 impl Options {
@@ -110,7 +140,7 @@ struct Compositor {
 }
 
 impl Compositor {
-    fn start(cpu: Option<usize>) -> Self {
+    fn start(cpu: Option<usize>, renderer: Renderer, gles_hardware: bool) -> Self {
         let dir = TempDir::new().expect("temp dir");
         // No stop flag: with one, the headless loop polls it every 20 ms.
         let cfg = HeadlessConfig {
@@ -120,6 +150,8 @@ impl Compositor {
             wayland_socket_path: Some(dir.path().join("wayland")),
             ipc_socket: dir.path().join("sway.sock"),
             ai_socket: Some(dir.path().join("ai.sock")),
+            render_gles: renderer == Renderer::Gles,
+            gles_hardware,
             ..HeadlessConfig::default()
         };
         let (ready, is_ready) = mpsc::channel();
@@ -151,6 +183,22 @@ impl Compositor {
         let mut ipc = IpcClient::connect(self.dir.path().join("sway.sock")).expect("SWAYSOCK");
         let reply = ipc.run_command(command).expect("run_command");
         assert!(!reply.contains("\"success\":false"), "{command}: {reply}");
+    }
+
+    /// What the GLES renderer holds on the GPU, and Poise's own client textures, in bytes; `None`
+    /// with the recording renderer.
+    fn gpu_memory(&self) -> Option<(f64, f64)> {
+        let mut ipc = IpcClient::connect(self.dir.path().join("sway.sock")).expect("SWAYSOCK");
+        let reply = ipc.run_command("poise_debug_dump").expect("debug dump");
+        let dump: Value = serde_json::from_str(&reply).expect("debug dump json");
+        if let Some(name) = dump["backend"]["gl_renderer"].as_str() {
+            let mut seen = GL_RENDERER.lock().expect("gl renderer");
+            seen.get_or_insert_with(|| name.to_string());
+        }
+        let memory = &dump["backend"]["gpu_memory"];
+        let renderer = memory["renderer"]["total"].as_f64()?;
+        let clients = memory["client_textures"]["uploaded"].as_f64()?;
+        Some((renderer, clients))
     }
 
     /// Tile `columns * rows` windows on workspace 1 and one window on workspace 2.
@@ -214,18 +262,96 @@ fn quantile(samples: &mut [f64], q: f64) -> f64 {
     samples[((samples.len() - 1) as f64 * q).round() as usize]
 }
 
+/// Only the scenes whose name starts with this run (`--scene`, for profiling one scene).
+static ONLY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn wanted(scene: &str) -> bool {
+    ONLY.get()
+        .is_none_or(|only| scene.starts_with(only.as_str()))
+}
+
 struct Scene<'a> {
     comp: &'a Compositor,
     app: &'a mut App,
     input: &'a mut Input,
     metrics: &'a mut Metrics,
     windows: usize,
+    renderer: Renderer,
 }
 
 impl Scene<'_> {
     fn put(&mut self, scene: &str, metric: &str, value: f64) {
+        let prefix = self.renderer.prefix();
         self.metrics
-            .insert(format!("{scene}/{}/{metric}", self.windows), value);
+            .insert(format!("{prefix}{scene}/{}/{metric}", self.windows), value);
+    }
+
+    fn put_usage(&mut self, scene: &str, usage: Usage, configures: u64, steps: usize) {
+        let per_step = |total: u64| total as f64 / steps as f64;
+        if self.comp.probe.counts_instructions() {
+            self.put(scene, "instructions", per_step(usage.instructions));
+        }
+        self.put(scene, "allocations", per_step(usage.allocations));
+        self.put(scene, "scene_syncs", per_step(usage.scene_syncs));
+        self.put(scene, "frames", per_step(usage.frames));
+        self.put(scene, "configures", per_step(configures));
+        self.put(scene, "cpu_us_mean", per_step(usage.cpu_ns) / 1e3);
+    }
+
+    /// Open one window into the focused column and close it again, `cycles` times, and record
+    /// what one open and one close cost (map, first configure, the neighbours' configures and
+    /// acks, the open transition and the frames) and how long an open takes to show.
+    fn open_close(&mut self, cycles: usize) {
+        const TIMEOUT: Duration = Duration::from_secs(2);
+        if !wanted("open_close") {
+            return;
+        }
+        let rest = Duration::from_millis(300);
+        eprintln!("{}open_close/{}", self.renderer.prefix(), self.windows);
+        settle(self.app);
+        let (mut open, mut close) = (Usage::default(), Usage::default());
+        let (mut open_configures, mut close_configures) = (0, 0);
+        let mut shown_us = Vec::with_capacity(cycles);
+        for _ in 0..cycles {
+            wait_quiet(self.app, Duration::from_millis(100));
+            let configures = self.app.state.configures;
+            let before = self.comp.probe.read();
+            let start = Instant::now();
+            self.app.open();
+            let drawn = self
+                .app
+                .pump_until(TIMEOUT, |_| FRAMES.load(Ordering::Relaxed) > before.frames);
+            assert!(drawn, "no frame after a window opened");
+            shown_us.push(start.elapsed().as_nanos() as f64 / 1e3);
+            wait_quiet(self.app, rest);
+            open = open.plus(self.comp.probe.read().since(before));
+            open_configures += self.app.state.configures - configures;
+
+            let configures = self.app.state.configures;
+            let before = self.comp.probe.read();
+            self.app.close_last();
+            wait_quiet(self.app, rest);
+            close = close.plus(self.comp.probe.read().since(before));
+            close_configures += self.app.state.configures - configures;
+        }
+        self.put_usage("window_open", open, open_configures, cycles);
+        self.put_usage("window_close", close, close_configures, cycles);
+        self.put(
+            "latency_open_to_frame",
+            "us_median",
+            quantile(&mut shown_us, 0.5),
+        );
+    }
+
+    /// Heap and GPU memory of the compositor with its windows open. `heap_base` is the heap
+    /// before the compositor started.
+    fn memory(&mut self, metric: &str, heap_base: i64) {
+        self.put("memory", metric, (probe::heap_live() - heap_base) as f64);
+        if let Some((gpu, clients)) = self.comp.gpu_memory() {
+            let suffix = metric.strip_prefix("heap").unwrap_or(metric);
+            self.put("memory", &format!("gpu{suffix}"), gpu);
+            self.put("memory", &format!("client_textures{suffix}"), clients);
+        }
     }
 
     /// Do `step` once every `period` and record what each step costs.
@@ -236,7 +362,10 @@ impl Scene<'_> {
         period: Duration,
         mut step: impl FnMut(&mut App, &Input, usize),
     ) {
-        eprintln!("{scene}/{}", self.windows);
+        if !wanted(scene) {
+            return;
+        }
+        eprintln!("{}{scene}/{}", self.renderer.prefix(), self.windows);
         settle(self.app);
         let configures = self.app.state.configures;
         let first = self.comp.probe.read();
@@ -286,7 +415,10 @@ impl Scene<'_> {
         rest: Duration,
         mut step: impl FnMut(&mut App, &Input, usize) -> bool,
     ) {
-        eprintln!("latency_{name}/{}", self.windows);
+        if !wanted(&format!("latency_{name}")) {
+            return;
+        }
+        eprintln!("{}latency_{name}/{}", self.renderer.prefix(), self.windows);
         settle(self.app);
         let mut us = Vec::with_capacity(samples);
         for i in 0..samples {
@@ -308,18 +440,21 @@ impl Scene<'_> {
         let scale = if quick { 1 } else { 2 };
         let tiled = self.windows > 1;
 
-        // A closed curve over all windows, 1000 steps long.
-        self.cost(
-            "pointer_1000hz",
-            1000 * scale,
-            Duration::from_millis(1),
-            |_, input, i| {
-                let t = i as f64 / 1000.0 * std::f64::consts::TAU;
-                let x = (0.5 + 0.48 * (2.0 * t).sin()) * f64::from(WIDTH);
-                let y = (0.5 + 0.48 * (3.0 * t).sin()) * f64::from(HEIGHT);
-                input.motion(x as u32, y as u32);
-            },
-        );
+        // A closed curve over all windows, 1000 steps long. It draws almost nothing, so the GLES
+        // run skips it.
+        if self.renderer == Renderer::Recording {
+            self.cost(
+                "pointer_1000hz",
+                1000 * scale,
+                Duration::from_millis(1),
+                |_, input, i| {
+                    let t = i as f64 / 1000.0 * std::f64::consts::TAU;
+                    let x = (0.5 + 0.48 * (2.0 * t).sin()) * f64::from(WIDTH);
+                    let y = (0.5 + 0.48 * (3.0 * t).sin()) * f64::from(HEIGHT);
+                    input.motion(x as u32, y as u32);
+                },
+            );
+        }
         self.input.sync();
         self.comp.command("[title=\"^w0$\"] focus");
 
@@ -343,6 +478,12 @@ impl Scene<'_> {
         self.cost("client_commit_60hz", 60 * scale, FRAME, |app, _, _| {
             app.commit(0)
         });
+        self.comp.command("[title=\"^w0$\"] focus");
+        self.open_close(3 * scale);
+        // The renderer adds nothing to input latency that the recording run does not measure.
+        if self.renderer == Renderer::Gles {
+            return;
+        }
 
         let samples = 50 * scale;
         // Into the first window: entering it is not a motion event.
@@ -404,13 +545,23 @@ fn idle(options: Options, metrics: &mut Metrics) {
     let mut sessions: Vec<_> = options
         .grids()
         .map(|grid| {
-            let comp = Compositor::start(options.cpu);
+            let comp = Compositor::start(options.cpu, Renderer::Recording, false);
             let app = comp.open_grid(grid);
             (grid, comp, app)
         })
         .collect();
     for (_, _, app) in &mut sessions {
         settle(app);
+    }
+    // Once quiet, the loop wakes once more to give freed heap back to the system, then sleeps
+    // until something happens. Count that apart, so the window below sees the loop at rest.
+    let settling: Vec<_> = sessions.iter().map(|(_, c, _)| c.probe.sleeps()).collect();
+    std::thread::sleep(poise_backend::runtime::HEAP_TRIM_AFTER + Duration::from_secs(1));
+    for (((columns, rows), comp, _), sleeps) in sessions.iter().zip(settling) {
+        metrics.insert(
+            format!("idle/{}/wakeups_settling", columns * rows),
+            (comp.probe.sleeps() - sleeps) as f64,
+        );
     }
     let before: Vec<_> = sessions
         .iter()
@@ -436,23 +587,104 @@ fn idle(options: Options, metrics: &mut Metrics) {
 
 fn measure_once(options: Options) -> Metrics {
     let mut metrics = Metrics::new();
-    for grid in options.grids() {
-        let comp = Compositor::start(options.cpu);
-        let mut app = comp.open_grid(grid);
-        let mut input = Input::connect(&comp.socket());
-        Scene {
-            comp: &comp,
-            app: &mut app,
-            input: &mut input,
-            metrics: &mut metrics,
-            windows: grid.0 * grid.1,
+    for &renderer in options.renderers {
+        for grid in options.grids() {
+            let heap_base = probe::heap_live();
+            probe::reset_heap_peak();
+            let comp = Compositor::start(options.cpu, renderer, options.gles_hardware);
+            let mut app = comp.open_grid(grid);
+            let mut input = Input::connect(&comp.socket());
+            let mut scene = Scene {
+                comp: &comp,
+                app: &mut app,
+                input: &mut input,
+                metrics: &mut metrics,
+                windows: grid.0 * grid.1,
+                renderer,
+            };
+            settle(scene.app);
+            scene.memory("heap_bytes", heap_base);
+            scene.run(options.quick);
+            settle(scene.app);
+            scene.memory("heap_end_bytes", heap_base);
+            let peak = (probe::heap_peak() - heap_base) as f64;
+            scene.put("memory", "heap_peak_bytes", peak);
+            drop((app, input));
+            comp.stop();
         }
-        .run(options.quick);
-        drop((app, input));
-        comp.stop();
     }
-    idle(options, &mut metrics);
+    if options.renderers.contains(&Renderer::Recording) && wanted("idle") {
+        idle(options, &mut metrics);
+    }
     metrics
+}
+
+/// An hour (or `minutes`) of mixed use on one GLES compositor with 10 windows: commits, resizes,
+/// workspace switches, and windows that open and close. Heap and GPU memory are read each minute;
+/// it fails when the second half grows more than 5 % (docs/EFFICIENCY.md, M5).
+fn soak(options: Options, minutes: u64) -> bool {
+    let heap_base = probe::heap_live();
+    let comp = Compositor::start(options.cpu, Renderer::Gles, options.gles_hardware);
+    let mut app = comp.open_grid((5, 2));
+    let input = Input::connect(&comp.socket());
+    let mut samples: Vec<(f64, f64)> = Vec::new();
+    let start = Instant::now();
+    let mut next_sample = start;
+    let mut i = 0usize;
+    while start.elapsed() < Duration::from_secs(minutes * 60) {
+        match i % 8 {
+            0 | 1 => {
+                for _ in 0..30 {
+                    app.commit(0);
+                    app.pump_to(Instant::now() + FRAME);
+                }
+            }
+            2 => {
+                for k in 0..20 {
+                    input.binding(if k < 10 { KEY_G } else { KEY_S });
+                    app.pump_to(Instant::now() + Duration::from_millis(25));
+                }
+            }
+            3 | 4 => {
+                input.binding(if i % 2 == 0 { KEY_2 } else { KEY_1 });
+                app.pump_to(Instant::now() + Duration::from_millis(400));
+            }
+            5 => {
+                comp.command("[title=\"^w0$\"] focus");
+                app.open();
+                app.pump_to(Instant::now() + Duration::from_millis(300));
+                app.close_last();
+                app.pump_to(Instant::now() + Duration::from_millis(300));
+            }
+            _ => app.pump_to(Instant::now() + Duration::from_millis(200)),
+        }
+        i += 1;
+        if Instant::now() >= next_sample {
+            settle(&mut app);
+            let heap = (probe::heap_live() - heap_base) as f64;
+            let gpu = comp.gpu_memory().map_or(0.0, |(g, c)| g + c);
+            println!(
+                "soak {:>3} min: heap {:>8.1} MiB, gpu {:>8.1} MiB",
+                start.elapsed().as_secs() / 60,
+                heap / 1048576.0,
+                gpu / 1048576.0
+            );
+            samples.push((heap, gpu));
+            next_sample += Duration::from_secs(60);
+        }
+    }
+    drop((app, input));
+    comp.stop();
+    let half = samples.len() / 2;
+    let (Some(mid), Some(end)) = (samples.get(half), samples.last()) else {
+        return true;
+    };
+    let grew = |a: f64, b: f64| b > a * 1.05 + 256.0 * 1024.0;
+    let ok = !grew(mid.0, end.0) && !grew(mid.1, end.1);
+    if !ok {
+        println!("soak: memory grew more than 5% in the second half: {mid:?} -> {end:?}");
+    }
+    ok
 }
 
 /// The median of all runs, and the distance between the lowest and highest run relative to it.
@@ -478,11 +710,21 @@ fn gate_slack(name: &str) -> Option<f64> {
 }
 
 /// Print the results beside the baseline, and return the gated metrics that got worse or are gone.
-fn report(results: &BTreeMap<String, (f64, f64)>, baseline: Option<&Value>) -> Vec<String> {
+fn report(
+    results: &BTreeMap<String, (f64, f64)>,
+    baseline: Option<&Value>,
+    gl_renderer: Option<&str>,
+) -> Vec<String> {
     let old = |name: &str| baseline?["metrics"][name]["value"].as_f64();
+    // GLES counts depend on the driver: they gate only against a baseline drawn by the same one.
+    let same_gl = baseline.is_some_and(|b| b["machine"]["gl_renderer"].as_str() == gl_renderer);
+    if baseline.is_some() && gl_renderer.is_some() && !same_gl {
+        println!("The baseline's GLES run used another renderer: gles_ metrics do not gate.");
+    }
     let steady = |name: &str| {
         let spread = baseline.and_then(|b| b["metrics"][name]["spread"].as_f64());
-        gate_slack(name).filter(|_| spread.is_some_and(|s| s <= STEADY))
+        let comparable = same_gl || !name.starts_with(Renderer::Gles.prefix());
+        gate_slack(name).filter(|_| comparable && spread.is_some_and(|s| s <= STEADY))
     };
     let mut failed = Vec::new();
     println!(
@@ -509,9 +751,12 @@ fn report(results: &BTreeMap<String, (f64, f64)>, baseline: Option<&Value>) -> V
     }
     let recorded = baseline.and_then(|b| b["metrics"].as_object());
     for name in recorded.into_iter().flat_map(|m| m.keys()) {
-        // `--windows` measures one grid only.
-        let windows = |name: &str| name.split('/').nth(1).map(str::to_string);
-        let grid_measured = results.keys().any(|r| windows(r) == windows(name));
+        // `--windows` measures one grid only, `--renderer` one renderer.
+        let run = |name: &str| {
+            let windows = name.split('/').nth(1).map(str::to_string);
+            (windows, name.starts_with(Renderer::Gles.prefix()))
+        };
+        let grid_measured = results.keys().any(|r| run(r) == run(name));
         if steady(name).is_some() && grid_measured && !results.contains_key(name) {
             println!("{name}: in the baseline, but not measured");
             failed.push(name.clone());
@@ -570,8 +815,12 @@ fn main() -> ExitCode {
     let mut idle_secs = 30;
     let mut quick = false;
     let mut windows = None;
+    let mut renderers: &'static [Renderer] = &[Renderer::Recording, Renderer::Gles];
     let mut save = None;
     let mut against = None;
+    let mut soak_minutes = None;
+    let mut gles_hardware = true;
+    let mut without_instructions = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().unwrap_or_else(|| panic!("{arg} needs a value"));
@@ -581,18 +830,41 @@ fn main() -> ExitCode {
             "--runs" => runs = value().parse().expect("--runs: a number"),
             "--quick" => (runs, idle_secs, quick) = (1, 3, true),
             "--windows" => windows = Some(value().parse().expect("--windows: a number")),
+            "--scene" => ONLY.set(value()).expect("--scene once"),
+            "--without-instructions" => without_instructions = true,
+            "--renderer" => {
+                renderers = match value().as_str() {
+                    "recording" => &[Renderer::Recording],
+                    "gles" => &[Renderer::Gles],
+                    "both" => &[Renderer::Recording, Renderer::Gles],
+                    other => panic!("--renderer: recording, gles or both, not {other}"),
+                }
+            }
             "--save" => save = Some(PathBuf::from(value())),
+            "--gles-device" => {
+                gles_hardware = match value().as_str() {
+                    "gpu" => true,
+                    "software" => false,
+                    other => panic!("--gles-device: gpu or software, not {other}"),
+                }
+            }
+            "--soak" => soak_minutes = Some(value().parse().expect("--soak: minutes")),
             "--against" => against = Some(PathBuf::from(value())),
             other => {
                 eprintln!("unknown argument {other}");
                 eprintln!(
-                    "usage: baseline [--runs N] [--quick] [--windows 1|10|40] [--save FILE] [--against FILE]"
+                    "usage: baseline [--runs N] [--quick] [--windows 1|10|40] [--renderer recording|gles|both] [--gles-device gpu|software] [--save FILE] [--against FILE] [--soak MINUTES]"
                 );
                 return ExitCode::FAILURE;
             }
         }
     }
     assert!(runs > 0, "--runs: at least 1");
+    if gles_hardware && renderers.contains(&Renderer::Gles) {
+        if let Some(code) = with_system_gl() {
+            return code;
+        }
+    }
     let baseline = against.map(|path: PathBuf| load(&path));
 
     // Wake up on time instead of up to 50 us late.
@@ -605,18 +877,42 @@ fn main() -> ExitCode {
     };
     // SAFETY: a valid pointer to the new limit.
     unsafe { libc::setrlimit(libc::RLIMIT_DATA, &raw const limit) };
+    // Instructions are the main gated count: a run that cannot read them must say so, not leave
+    // their lines out.
+    static UNUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let can_count = Probe::new(probe::gettid(), &UNUSED).counts_instructions();
+    if !can_count && !without_instructions {
+        let paranoid =
+            std::fs::read_to_string("/proc/sys/kernel/perf_event_paranoid").unwrap_or_default();
+        eprintln!(
+            "error: the kernel refuses an instruction counter (perf_event_paranoid = {}). \
+             It needs 2 or lower for user-space counts of this process. Or pass \
+             --without-instructions to gate on allocations, configures and scene syncs only.",
+            paranoid.trim()
+        );
+        return ExitCode::FAILURE;
+    }
     let (compositor_cpu, client_cpu) = pick_cores();
     let options = Options {
         cpu: compositor_cpu,
         idle: Duration::from_secs(idle_secs),
         quick,
         windows,
+        renderers,
+        gles_hardware,
     };
-    let machine = machine();
+    let mut machine = machine();
     println!("machine: {machine}");
     // The clients run here; each compositor thread moves itself to its own core.
     if let Some(cpu) = client_cpu {
         probe::pin_to(cpu);
+    }
+    if let Some(minutes) = soak_minutes {
+        return if soak(options, minutes) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
     }
     let mut results = Vec::new();
     for run in 1..=runs {
@@ -624,7 +920,17 @@ fn main() -> ExitCode {
         results.push(measure_once(options));
     }
     let results = summarise(&results);
-    let failed = report(&results, baseline.as_ref());
+    if let Some(name) = GL_RENDERER.lock().expect("gl renderer").clone() {
+        println!("GLES run drew with: {name}");
+        machine["gl_renderer"] = json!(name);
+    }
+    // One scene is a look, not a gate: the other scenes' metrics are missing.
+    let gate = if ONLY.get().is_some() {
+        None
+    } else {
+        baseline.as_ref()
+    };
+    let failed = report(&results, gate, machine["gl_renderer"].as_str());
 
     if let Some(path) = save {
         let metrics: serde_json::Map<String, Value> = results
@@ -657,6 +963,40 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+/// On NixOS, a GPU is driven by the system's Mesa under /run/opengl-driver; the Mesa of the dev
+/// shell next to the system's GBM backend crashes (nix/system-gl.sh). The library path must be set
+/// before the process starts, so run this bench again with it, as the `poise` package's wrapper
+/// does, and return its exit code. `None` when already done or not on NixOS.
+fn with_system_gl() -> Option<ExitCode> {
+    const MARK: &str = "POISE_BENCH_SYSTEM_GL";
+    let root = Path::new("/run/opengl-driver");
+    if std::env::var_os(MARK).is_some() || !root.join("lib").is_dir() {
+        return None;
+    }
+    let lib = root.join("lib");
+    let library_path = match std::env::var("LD_LIBRARY_PATH") {
+        Ok(old) if !old.is_empty() => format!("{}:{old}", lib.display()),
+        _ => lib.display().to_string(),
+    };
+    let mut command = std::process::Command::new(std::env::current_exe().ok()?);
+    command
+        .args(std::env::args_os().skip(1))
+        .env(MARK, "1")
+        .env("LD_LIBRARY_PATH", library_path);
+    let vendor = root.join("share/glvnd/egl_vendor.d/50_mesa.json");
+    if vendor.exists() {
+        command.env("__EGL_VENDOR_LIBRARY_FILENAMES", vendor);
+    }
+    if lib.join("gbm").is_dir() {
+        command.env("GBM_BACKENDS_PATH", lib.join("gbm"));
+    }
+    if lib.join("dri").is_dir() {
+        command.env("LIBGL_DRIVERS_PATH", lib.join("dri"));
+    }
+    let status = command.status().ok()?;
+    Some(ExitCode::from(status.code().unwrap_or(1) as u8))
 }
 
 fn load(path: &Path) -> Value {

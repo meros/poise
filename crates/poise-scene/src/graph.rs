@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use crate::fingerprint::Fingerprint;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use poise_math::{
@@ -203,7 +203,7 @@ pub struct ResolvedClip {
 }
 
 /// Flattened, transform-resolved draw/hit-test item in back-to-front paint order.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedNode {
     pub id: SceneNodeId,
     pub kind: SceneNodeKind,
@@ -222,8 +222,9 @@ pub struct ResolvedNode {
     pub clip: Option<Squircle>,
     /// Unscaled local-space $C^2$ squircle clip matching `local_rect` (for exact hit-testing).
     pub local_clip: Option<Squircle>,
-    /// Ancestor `Group` squircle clips that also bound hit-testing on this node.
-    pub ancestor_clips: Vec<ResolvedClip>,
+    /// Ancestor `Group` squircle clips that also bound hit-testing on this node. Shared by every
+    /// node under the same groups.
+    pub ancestor_clips: Arc<[ResolvedClip]>,
     /// World-space intersection of this node's and its ancestors' `clip_rect`s: nothing of the
     /// node is drawn or hit outside it.
     pub clip_rect: Option<Rect>,
@@ -314,11 +315,24 @@ struct PaintCacheKey {
     overrides_hash: u64,
 }
 
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<Fingerprint>>;
+
+/// A paint order, and for each of its nodes its world AABB and visual fingerprint.
+type PaintAndDamage = (Arc<[ResolvedNode]>, Arc<[(Rect, u64)]>);
+
 #[derive(Debug)]
 struct PaintOrderCache {
     key: Option<PaintCacheKey>,
     nodes: Arc<[ResolvedNode]>,
+    /// For each entry of `nodes`: what the damage diff compares (world AABB and fingerprint).
+    damage: Arc<[(Rect, u64)]>,
     rebuilds: u64,
+    /// What each node resolved to last time, reused while nothing it depends on changed.
+    resolved: FastMap<SceneNodeId, ResolvedCache>,
+    /// The layer effects and overrides `resolved` was made with: a change clears it.
+    resolved_global: Option<(u64, u64)>,
+    /// Counts the builds, to drop the entries of nodes that are no longer drawn.
+    build_seq: u64,
 }
 
 impl Default for PaintOrderCache {
@@ -326,8 +340,44 @@ impl Default for PaintOrderCache {
         Self {
             key: None,
             nodes: Arc::from([]),
+            damage: Arc::from([]),
             rebuilds: 0,
+            resolved: FastMap::default(),
+            resolved_global: None,
+            build_seq: 0,
         }
+    }
+}
+
+/// What a node resolved to in the last paint-order build, and everything that went into it
+/// besides the node itself and its surface (which `node_rev` and `surface_rev` stand for).
+#[derive(Debug, Clone)]
+struct ResolvedCache {
+    node_rev: u64,
+    surface_rev: u64,
+    world_transform: Mat4,
+    opacity: f32,
+    desaturation: f32,
+    only_output: Option<Rect>,
+    offscreen_clip: bool,
+    clip_rect: Option<Rect>,
+    ancestor_clips: Arc<[ResolvedClip]>,
+    /// `None` when the node drew nothing (faded out completely).
+    resolved: Option<(ResolvedNode, Rect, u64)>,
+    seen: u64,
+}
+
+/// The surface a node of `kind` draws or reads, if any.
+fn kind_surface(kind: &SceneNodeKind) -> Option<SurfaceId> {
+    match kind {
+        SceneNodeKind::SurfaceInstance { surface, .. }
+        | SceneNodeKind::CrossfadeSurface { surface, .. }
+        | SceneNodeKind::LayerSurface { surface, .. }
+        | SceneNodeKind::BackdropBlur { surface, .. }
+        | SceneNodeKind::CloneNode {
+            source: surface, ..
+        } => Some(*surface),
+        _ => None,
     }
 }
 
@@ -344,26 +394,35 @@ pub struct SceneGraph {
     /// Per-layer-shell-namespace glass/blur effects synced from `poise-wm`.
     pub layer_effects: BTreeMap<String, LayerEffects>,
     paint_cache: Mutex<PaintOrderCache>,
-    last_damage_snapshot: Option<BTreeMap<SceneNodeId, NodeDamageState>>,
+    /// The generation at which each node last changed (itself, or the list of its children).
+    node_revs: FastMap<SceneNodeId, u64>,
+    last_damage_snapshot: Option<Vec<NodeDamageState>>,
     last_damage_key: Option<PaintCacheKey>,
     pub(crate) motion: crate::motion::Motions,
+    /// Calls of `tick_f64`: a spring that settles without moving a node changes no generation.
+    ticks: u64,
+    /// `(generation, ticks, any node spring running)` from the last full look
+    /// (`has_active_animations`); the loop asks several times per dispatch, also for a pointer
+    /// motion that changes nothing (step 7b part 2, item D).
+    springs_running: Mutex<Option<(u64, u64, bool)>>,
 }
 
 impl Clone for SceneGraph {
     fn clone(&self) -> Self {
-        let cached = self
-            .paint_cache
-            .lock()
-            .ok()
-            .map(|c| (c.key, Arc::clone(&c.nodes), c.rebuilds));
-        let paint_cache = match cached {
-            Some((key, nodes, rebuilds)) => Mutex::new(PaintOrderCache {
-                key,
-                nodes,
-                rebuilds,
-            }),
-            None => Mutex::new(PaintOrderCache::default()),
-        };
+        let paint_cache = self.paint_cache.lock().ok().map_or_else(
+            || Mutex::new(PaintOrderCache::default()),
+            |c| {
+                Mutex::new(PaintOrderCache {
+                    key: c.key,
+                    nodes: Arc::clone(&c.nodes),
+                    damage: Arc::clone(&c.damage),
+                    rebuilds: c.rebuilds,
+                    resolved: c.resolved.clone(),
+                    resolved_global: c.resolved_global,
+                    build_seq: c.build_seq,
+                })
+            },
+        );
         Self {
             next_id: self.next_id,
             generation: self.generation,
@@ -374,9 +433,12 @@ impl Clone for SceneGraph {
             overrides: self.overrides.clone(),
             layer_effects: self.layer_effects.clone(),
             paint_cache,
+            node_revs: self.node_revs.clone(),
             last_damage_snapshot: self.last_damage_snapshot.clone(),
             last_damage_key: self.last_damage_key,
             motion: self.motion.clone(),
+            ticks: self.ticks,
+            springs_running: Mutex::new(None),
         }
     }
 }
@@ -398,6 +460,17 @@ impl SceneGraph {
     #[inline]
     fn bump_generation(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Node `id` changed: bump the generation and record it as the node's revision.
+    #[inline]
+    fn touch(&mut self, id: SceneNodeId) {
+        self.bump_generation();
+        self.node_revs.insert(id, self.generation);
+    }
+
+    fn node_rev(&self, id: SceneNodeId) -> u64 {
+        self.node_revs.get(&id).copied().unwrap_or(0)
     }
 
     /// Number of times the flattened paint-order cache has been rebuilt (for telemetry and tests).
@@ -605,9 +678,12 @@ impl SceneGraph {
             overrides: Vec::new(),
             layer_effects: BTreeMap::new(),
             paint_cache: Mutex::new(PaintOrderCache::default()),
+            node_revs: FastMap::default(),
             last_damage_snapshot: None,
             last_damage_key: None,
             motion: crate::motion::Motions::default(),
+            ticks: 0,
+            springs_running: Mutex::new(None),
         }
     }
 
@@ -642,7 +718,8 @@ impl SceneGraph {
         if let Some(p) = self.nodes.get_mut(&parent) {
             p.children.push(id);
         }
-        self.bump_generation();
+        self.touch(parent);
+        self.touch(id);
         self.damage
             .add_rect(parent_wt.transform_rect_aabb(local_rect));
         id
@@ -678,7 +755,11 @@ impl SceneGraph {
         if let Some(n) = self.nodes.get_mut(&id) {
             n.parent = Some(parent);
         }
-        self.bump_generation();
+        if let Some(old) = old {
+            self.touch(old);
+        }
+        self.touch(parent);
+        self.touch(id);
         for rect in [before, self.world_bounds(id)].into_iter().flatten() {
             self.damage.add_rect(rect);
         }
@@ -712,6 +793,7 @@ impl SceneGraph {
         self.motion.forget(id);
         if let Some(node) = self.nodes.remove(&id) {
             self.bump_generation();
+            self.node_revs.remove(&id);
             if let Some(aabb) = removed_world_aabb {
                 self.damage.add_rect(aabb);
             }
@@ -719,6 +801,7 @@ impl SceneGraph {
                 && let Some(parent) = self.nodes.get_mut(&parent_id)
             {
                 parent.children.retain(|&c| c != id);
+                self.touch(parent_id);
             }
             for child in node.children {
                 self.remove_node(child);
@@ -733,7 +816,7 @@ impl SceneGraph {
 
     pub fn get_mut(&mut self, id: SceneNodeId) -> Option<&mut SceneNode> {
         if self.nodes.contains_key(&id) {
-            self.bump_generation();
+            self.touch(id);
             self.nodes.get_mut(&id)
         } else {
             None
@@ -766,7 +849,7 @@ impl SceneGraph {
                     node.anim_rect = Some(spring);
                 }
             }
-            self.bump_generation();
+            self.touch(id);
         }
     }
 
@@ -791,11 +874,37 @@ impl SceneGraph {
     /// Returns `true` if any node in the graph currently has an unsettled spring animation.
     #[must_use]
     pub fn has_active_animations(&self) -> bool {
-        self.motion.is_animating()
-            || self.nodes.values().any(|n| {
+        self.motion.is_animating() || self.node_springs_running()
+    }
+
+    /// Whether a node's rect or opacity spring still runs. Springs change only through a mutation
+    /// (which bumps the generation) or `tick_f64` (which counts), so the answer is kept until one
+    /// of those happens.
+    fn node_springs_running(&self) -> bool {
+        let scan = || {
+            self.nodes.values().any(|n| {
                 n.anim_rect.as_ref().is_some_and(|s| !s.is_settled())
                     || n.anim_opacity.as_ref().is_some_and(|s| !s.is_settled())
             })
+        };
+        let mut kept = self
+            .springs_running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((generation, ticks, running)) = *kept
+            && generation == self.generation
+            && ticks == self.ticks
+        {
+            debug_assert_eq!(
+                running,
+                scan(),
+                "a spring changed without a generation bump or a tick"
+            );
+            return running;
+        }
+        let running = scan();
+        *kept = Some((self.generation, self.ticks, running));
+        running
     }
 
     /// Advance all analytical `f64` spring animations by `dt_secs`.
@@ -807,6 +916,7 @@ impl SceneGraph {
     /// Advance all analytical `f64` spring animations by `dt_secs` (`f64`).
     /// Returns `true` if any animation is still running.
     pub fn tick_f64(&mut self, dt_secs: f64) -> bool {
+        self.ticks = self.ticks.wrapping_add(1);
         let mut animating = self.step_views(dt_secs);
         let mut changed_nodes: Vec<(SceneNodeId, Rect, Rect)> = Vec::new();
         for node in self.nodes.values_mut() {
@@ -833,6 +943,9 @@ impl SceneGraph {
         }
         if !changed_nodes.is_empty() {
             self.bump_generation();
+            for &(id, _, _) in &changed_nodes {
+                self.node_revs.insert(id, self.generation);
+            }
             for (id, prev_local, next_local) in changed_nodes {
                 let wt = self.world_transform(id).unwrap_or(Mat4::IDENTITY);
                 let prev_world = wt.transform_rect_aabb(prev_local);
@@ -863,20 +976,26 @@ impl SceneGraph {
             return Vec::new();
         }
 
-        let paint_list = self.collect_paint_order();
-        let mut curr: BTreeMap<SceneNodeId, NodeDamageState> = BTreeMap::new();
-        let mut node_index: BTreeMap<SceneNodeId, usize> = BTreeMap::new();
-        for (idx, node) in paint_list.iter().enumerate() {
-            let state = build_node_damage_state(node, idx as u32);
-            curr.insert(node.id, state);
-            node_index.insert(node.id, idx);
-        }
+        let (paint_list, damage) = self.paint_order_and_damage();
+        let curr: Vec<NodeDamageState> = paint_list
+            .iter()
+            .zip(damage.iter())
+            .enumerate()
+            .map(
+                |(idx, (node, &(world_aabb, visual_fingerprint)))| NodeDamageState {
+                    id: node.id,
+                    world_aabb,
+                    visual_fingerprint,
+                    buffer: node.buffer,
+                    paint_order: idx as u32,
+                },
+            )
+            .collect();
 
         let emitted = if let Some(prev) = &self.last_damage_snapshot {
             let mut consumed_surfaces = Vec::new();
-            let rects = self.damage.diff_snapshots(prev, &curr, |id, _next| {
-                let idx = *node_index.get(&id)?;
-                let node = &paint_list[idx];
+            let rects = self.damage.diff_snapshots(prev, &curr, |_, next| {
+                let node = &paint_list[next.paint_order as usize];
                 let sid = node.surface_id()?;
                 let src = self.surfaces.get(sid)?;
                 if src.pending_damage.is_empty() {
@@ -901,7 +1020,7 @@ impl SceneGraph {
             rects
         } else {
             let mut initial = Vec::with_capacity(curr.len());
-            for state in curr.values() {
+            for state in &curr {
                 if !state.world_aabb.is_empty() {
                     self.damage.add_rect(state.world_aabb);
                     initial.push(state.world_aabb);
@@ -920,23 +1039,53 @@ impl SceneGraph {
     /// tree traversals or `Vec` allocations when the graph hasn't changed).
     #[must_use]
     pub fn collect_paint_order(&self) -> Arc<[ResolvedNode]> {
-        let key = self.cache_key();
-        if let Ok(cache) = self.paint_cache.lock()
-            && cache.key == Some(key)
-        {
-            return Arc::clone(&cache.nodes);
-        }
-
-        let built: Arc<[ResolvedNode]> = self.build_paint_order().into();
-        if let Ok(mut cache) = self.paint_cache.lock() {
-            cache.key = Some(key);
-            cache.nodes = Arc::clone(&built);
-            cache.rebuilds = cache.rebuilds.wrapping_add(1);
-        }
-        built
+        self.paint_order_and_damage().0
     }
 
-    fn build_paint_order(&self) -> Vec<ResolvedNode> {
+    /// The paint order, and for each of its nodes what the damage diff compares. Built again
+    /// only when the graph changed, and then each node's resolved entry is reused while the node,
+    /// its surface and what it inherits stay the same (docs/EFFICIENCY.md, step 7b): a frame
+    /// that moves one window resolves that window's nodes, not the desktop's.
+    fn paint_order_and_damage(&self) -> PaintAndDamage {
+        let key = self.cache_key();
+        let mut cache = self
+            .paint_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.key == Some(key) {
+            return (Arc::clone(&cache.nodes), Arc::clone(&cache.damage));
+        }
+        let global = (key.layer_effects_hash, key.overrides_hash);
+        if cache.resolved_global != Some(global) {
+            cache.resolved.clear();
+            cache.resolved_global = Some(global);
+        }
+        cache.build_seq = cache.build_seq.wrapping_add(1);
+        let seq = cache.build_seq;
+        let mut resolved = std::mem::take(&mut cache.resolved);
+        let (nodes, damage) = self.build_paint_order(Some((&mut resolved, seq)));
+        resolved.retain(|_, c| c.seen == seq);
+        #[cfg(debug_assertions)]
+        {
+            let (full, full_damage) = self.build_paint_order(None);
+            assert!(
+                full == nodes && full_damage == damage,
+                "the paint order reused a node that changed: a mutation did not touch its node"
+            );
+        }
+        cache.resolved = resolved;
+        cache.key = Some(key);
+        cache.nodes = nodes.into();
+        cache.damage = damage.into();
+        cache.rebuilds = cache.rebuilds.wrapping_add(1);
+        (Arc::clone(&cache.nodes), Arc::clone(&cache.damage))
+    }
+
+    /// Resolve the paint order, reusing what `cache` holds (with the build's number) when given.
+    fn build_paint_order(
+        &self,
+        mut cache: Option<(&mut FastMap<SceneNodeId, ResolvedCache>, u64)>,
+    ) -> (Vec<ResolvedNode>, Vec<(Rect, u64)>) {
         let mut out = Vec::new();
         let hide_base = self.overrides.iter().find_map(|ov| match ov {
             SceneOverride::HideBaseLayer { backdrop_color } => Some(*backdrop_color),
@@ -962,7 +1111,7 @@ impl SceneGraph {
                 desaturation: 0.0,
                 clip: None,
                 local_clip: None,
-                ancestor_clips: Vec::new(),
+                ancestor_clips: Arc::from([]),
                 clip_rect: None,
                 buffer: None,
                 src_rect: None,
@@ -976,18 +1125,31 @@ impl SceneGraph {
                 rendering_intent: RenderingIntent::Perceptual,
             });
         } else {
-            let mut ancestor_clips = Vec::new();
+            let ancestor_clips: Arc<[ResolvedClip]> = Arc::from([]);
             self.walk_node(
                 self.root,
-                Mat4::IDENTITY,
-                1.0,
-                0.0,
-                None,
-                false,
-                None,
-                &mut ancestor_clips,
+                Inherited {
+                    transform: Mat4::IDENTITY,
+                    opacity: 1.0,
+                    desaturation: 0.0,
+                    only_output: None,
+                    offscreen_clip: false,
+                    clip_rect: None,
+                },
+                &ancestor_clips,
+                &mut cache,
                 &mut out,
             );
+        }
+        // What the damage diff compares, for the nodes the walk resolved anew.
+        let mut damage: Vec<(Rect, u64)> = Vec::with_capacity(out.len());
+        for node in &out {
+            let cached = cache
+                .as_ref()
+                .and_then(|(c, _)| c.get(&node.id))
+                .and_then(|c| c.resolved.as_ref())
+                .map(|(_, aabb, fp)| (*aabb, *fp));
+            damage.push(cached.unwrap_or_else(|| damage_key(node)));
         }
 
         // Append non-destructive injected override nodes sorted by z_index.
@@ -1031,7 +1193,7 @@ impl SceneGraph {
                     desaturation: 0.0,
                     clip: world_clip,
                     local_clip: *clip,
-                    ancestor_clips: Vec::new(),
+                    ancestor_clips: Arc::from([]),
                     clip_rect: None,
                     buffer: resolved.buffer,
                     src_rect: resolved.src_rect,
@@ -1044,23 +1206,19 @@ impl SceneGraph {
                     color_description: resolved.color_description,
                     rendering_intent: resolved.rendering_intent,
                 });
+                damage.push(damage_key(out.last().expect("pushed")));
             }
         }
 
-        out
+        (out, damage)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn walk_node(
         &self,
         id: SceneNodeId,
-        parent_transform: Mat4,
-        parent_opacity: f32,
-        parent_desat: f32,
-        parent_only_output: Option<Rect>,
-        parent_offscreen_clip: bool,
-        parent_clip_rect: Option<Rect>,
-        ancestor_clips: &mut Vec<ResolvedClip>,
+        parent: Inherited,
+        parent_clips: &Arc<[ResolvedClip]>,
+        cache: &mut Option<(&mut FastMap<SceneNodeId, ResolvedCache>, u64)>,
         out: &mut Vec<ResolvedNode>,
     ) {
         let Some(node) = self.nodes.get(&id) else {
@@ -1077,15 +1235,15 @@ impl SceneGraph {
         {
             return;
         }
-        let world_transform = parent_transform * node.transform;
-        let opacity = (parent_opacity * node.opacity).clamp(0.0, 1.0);
-        let desaturation = (parent_desat + node.desaturation).clamp(0.0, 1.0);
-        let only_output = node.only_output.or(parent_only_output);
+        let world_transform = parent.transform * node.transform;
+        let opacity = (parent.opacity * node.opacity).clamp(0.0, 1.0);
+        let desaturation = (parent.desaturation + node.desaturation).clamp(0.0, 1.0);
+        let only_output = node.only_output.or(parent.only_output);
         let clip_rect = match node.clip_rect {
-            None => parent_clip_rect,
+            None => parent.clip_rect,
             Some(local) => {
                 let world = world_transform.transform_rect_aabb(local);
-                match parent_clip_rect {
+                match parent.clip_rect {
                     None => Some(world),
                     Some(parent) => Some(parent.intersection(world).unwrap_or(Rect::ZERO)),
                 }
@@ -1096,92 +1254,171 @@ impl SceneGraph {
             return;
         }
 
-        let pushed_group_clip = if let SceneNodeKind::Group { offscreen_required } = node.kind {
-            if let Some(clip) = node.clip {
-                ancestor_clips.push(ResolvedClip {
-                    world_transform,
-                    local_rect: node.local_rect,
-                    clip,
-                });
-                true
-            } else {
-                let _ = offscreen_required;
-                false
-            }
+        // A group's clip bounds what is under it: one shared stack for all of its nodes.
+        let group_clips: Option<Arc<[ResolvedClip]>> = if let SceneNodeKind::Group { .. } =
+            node.kind
+            && let Some(clip) = node.clip
+        {
+            let mut clips = parent_clips.to_vec();
+            clips.push(ResolvedClip {
+                world_transform,
+                local_rect: node.local_rect,
+                clip,
+            });
+            Some(clips.into())
         } else {
-            false
+            None
         };
+        let ancestor_clips = group_clips.as_ref().unwrap_or(parent_clips);
 
         let child_offscreen_clip = match node.kind {
             SceneNodeKind::Group { offscreen_required } => {
-                parent_offscreen_clip || offscreen_required
+                parent.offscreen_clip || offscreen_required
             }
-            _ => parent_offscreen_clip,
+            _ => parent.offscreen_clip,
         };
 
         if !matches!(node.kind, SceneNodeKind::Root | SceneNodeKind::Group { .. }) {
-            let resolved = self.resolve_kind_media(&node.kind, node.clip, node.local_rect, opacity);
-            let final_opacity = (opacity * resolved.surf_alpha).clamp(0.0, 1.0);
-            if final_opacity > 0.001 {
-                let world_bounds = world_transform.transform_rect_aabb(node.local_rect);
-                let surface_bounds = world_transform.transform_rect_aabb(resolved.draw_rect);
-                let (sx, sy) = world_transform.approx_2d_scale();
-                let world_scale = sx.min(sy).max(1e-4);
-                let world_clip = scale_squircle(node.clip, world_scale);
-                let world_kind = scale_kind_geometry(&node.kind, sx, sy);
-                out.push(ResolvedNode {
-                    id: node.id,
-                    kind: world_kind,
-                    local_rect: node.local_rect,
-                    world_transform,
-                    world_bounds,
-                    surface_bounds,
-                    draw_rect: resolved.draw_rect,
-                    opacity: final_opacity,
-                    desaturation,
-                    clip: world_clip,
-                    local_clip: node.clip,
-                    ancestor_clips: ancestor_clips.clone(),
-                    clip_rect,
-                    buffer: resolved.buffer,
-                    src_rect: resolved.src_rect,
-                    input_region: resolved.input_region,
-                    needs_offscreen_clip: resolved.needs_offscreen
-                        || (child_offscreen_clip
-                            && matches!(
-                                node.kind,
-                                SceneNodeKind::SurfaceInstance { .. }
-                                    | SceneNodeKind::CrossfadeSurface { .. }
-                            )),
-                    hit: node.hit,
-                    glass: resolved.glass,
-                    fill_key: self.fill_key_for(&node.kind),
-                    only_output,
-                    color_description: resolved.color_description,
-                    rendering_intent: resolved.rendering_intent,
-                });
+            let node_rev = self.node_rev(id);
+            let surface_rev = kind_surface(&node.kind).map_or(0, |s| self.surfaces.rev(s));
+            let reused = cache.as_mut().and_then(|(c, seq)| {
+                let entry = c.get_mut(&id)?;
+                let same = entry.node_rev == node_rev
+                    && entry.surface_rev == surface_rev
+                    && entry.world_transform == world_transform
+                    && entry.opacity == opacity
+                    && entry.desaturation == desaturation
+                    && entry.only_output == only_output
+                    && entry.offscreen_clip == child_offscreen_clip
+                    && entry.clip_rect == clip_rect
+                    && entry.ancestor_clips == *ancestor_clips;
+                if !same {
+                    return None;
+                }
+                entry.seen = *seq;
+                Some(entry.resolved.as_ref().map(|(n, _, _)| n.clone()))
+            });
+            let drawn = match reused {
+                Some(drawn) => drawn,
+                None => {
+                    let drawn = self.resolve_node(
+                        node,
+                        world_transform,
+                        opacity,
+                        desaturation,
+                        only_output,
+                        child_offscreen_clip,
+                        clip_rect,
+                        ancestor_clips,
+                    );
+                    if let Some((c, seq)) = cache.as_mut() {
+                        c.insert(
+                            id,
+                            ResolvedCache {
+                                node_rev,
+                                surface_rev,
+                                world_transform,
+                                opacity,
+                                desaturation,
+                                only_output,
+                                offscreen_clip: child_offscreen_clip,
+                                clip_rect,
+                                ancestor_clips: Arc::clone(ancestor_clips),
+                                resolved: drawn.as_ref().map(|n| {
+                                    let (aabb, fp) = damage_key(n);
+                                    (n.clone(), aabb, fp)
+                                }),
+                                seen: *seq,
+                            },
+                        );
+                    }
+                    drawn
+                }
+            };
+            if let Some(resolved) = drawn {
+                out.push(resolved);
             }
         }
 
-        let mut children = node.children.clone();
-        children.sort_by_key(|cid| self.nodes.get(cid).map_or(0, |c| c.z_index));
-        for child_id in children {
-            self.walk_node(
-                child_id,
-                world_transform,
-                opacity,
-                desaturation,
-                only_output,
-                child_offscreen_clip,
-                clip_rect,
-                ancestor_clips,
-                out,
-            );
+        let inherited = Inherited {
+            transform: world_transform,
+            opacity,
+            desaturation,
+            only_output,
+            offscreen_clip: child_offscreen_clip,
+            clip_rect,
+        };
+        // Children paint by height, in the order they were added within one height. Most lists
+        // are in that order already: walk them as they are.
+        let z = |cid: &SceneNodeId| self.nodes.get(cid).map_or(0, |c| c.z_index);
+        if node.children.is_sorted_by_key(z) {
+            for &child_id in &node.children {
+                self.walk_node(child_id, inherited, ancestor_clips, cache, out);
+            }
+        } else {
+            let mut children = node.children.clone();
+            children.sort_by_key(z);
+            for child_id in children {
+                self.walk_node(child_id, inherited, ancestor_clips, cache, out);
+            }
         }
+    }
 
-        if pushed_group_clip {
-            ancestor_clips.pop();
+    /// What `node` draws, given what it inherits; `None` when it is faded out completely.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_node(
+        &self,
+        node: &SceneNode,
+        world_transform: Mat4,
+        opacity: f32,
+        desaturation: f32,
+        only_output: Option<Rect>,
+        child_offscreen_clip: bool,
+        clip_rect: Option<Rect>,
+        ancestor_clips: &Arc<[ResolvedClip]>,
+    ) -> Option<ResolvedNode> {
+        let resolved = self.resolve_kind_media(&node.kind, node.clip, node.local_rect, opacity);
+        let final_opacity = (opacity * resolved.surf_alpha).clamp(0.0, 1.0);
+        if final_opacity <= 0.001 {
+            return None;
         }
+        let world_bounds = world_transform.transform_rect_aabb(node.local_rect);
+        let surface_bounds = world_transform.transform_rect_aabb(resolved.draw_rect);
+        let (sx, sy) = world_transform.approx_2d_scale();
+        let world_scale = sx.min(sy).max(1e-4);
+        let world_clip = scale_squircle(node.clip, world_scale);
+        let world_kind = scale_kind_geometry(&node.kind, sx, sy);
+        Some(ResolvedNode {
+            id: node.id,
+            kind: world_kind,
+            local_rect: node.local_rect,
+            world_transform,
+            world_bounds,
+            surface_bounds,
+            draw_rect: resolved.draw_rect,
+            opacity: final_opacity,
+            desaturation,
+            clip: world_clip,
+            local_clip: node.clip,
+            ancestor_clips: Arc::clone(ancestor_clips),
+            clip_rect,
+            buffer: resolved.buffer,
+            src_rect: resolved.src_rect,
+            input_region: resolved.input_region,
+            needs_offscreen_clip: resolved.needs_offscreen
+                || (child_offscreen_clip
+                    && matches!(
+                        node.kind,
+                        SceneNodeKind::SurfaceInstance { .. }
+                            | SceneNodeKind::CrossfadeSurface { .. }
+                    )),
+            hit: node.hit,
+            glass: resolved.glass,
+            fill_key: self.fill_key_for(&node.kind),
+            only_output,
+            color_description: resolved.color_description,
+            rendering_intent: resolved.rendering_intent,
+        })
     }
 
     fn resolve_kind_media(
@@ -1513,7 +1750,7 @@ fn scale_kind_geometry(kind: &SceneNodeKind, sx: f32, sy: f32) -> SceneNodeKind 
 }
 
 #[inline]
-fn hash_f32(h: &mut DefaultHasher, v: f32) {
+fn hash_f32(h: &mut Fingerprint, v: f32) {
     // Normalize -0.0 and 0.0 so they hash identically.
     let bits = if v == 0.0 {
         0.0_f32.to_bits()
@@ -1523,14 +1760,14 @@ fn hash_f32(h: &mut DefaultHasher, v: f32) {
     bits.hash(h);
 }
 
-fn hash_rect(h: &mut DefaultHasher, r: Rect) {
+fn hash_rect(h: &mut Fingerprint, r: Rect) {
     hash_f32(h, r.x);
     hash_f32(h, r.y);
     hash_f32(h, r.w);
     hash_f32(h, r.h);
 }
 
-fn hash_mat4(h: &mut DefaultHasher, m: Mat4) {
+fn hash_mat4(h: &mut Fingerprint, m: Mat4) {
     for col in m.cols {
         for v in col {
             hash_f32(h, v);
@@ -1538,14 +1775,14 @@ fn hash_mat4(h: &mut DefaultHasher, m: Mat4) {
     }
 }
 
-fn hash_linear_rgba(h: &mut DefaultHasher, c: LinearRgba) {
+fn hash_linear_rgba(h: &mut Fingerprint, c: LinearRgba) {
     hash_f32(h, c.r);
     hash_f32(h, c.g);
     hash_f32(h, c.b);
     hash_f32(h, c.a);
 }
 
-fn hash_squircle(h: &mut DefaultHasher, c: Option<Squircle>) {
+fn hash_squircle(h: &mut Fingerprint, c: Option<Squircle>) {
     match c {
         Some(sq) => {
             1u8.hash(h);
@@ -1556,7 +1793,7 @@ fn hash_squircle(h: &mut DefaultHasher, c: Option<Squircle>) {
     }
 }
 
-fn hash_layer_effect(h: &mut DefaultHasher, fx: &LayerEffects) {
+fn hash_layer_effect(h: &mut Fingerprint, fx: &LayerEffects) {
     fx.blur.hash(h);
     fx.blur_ignore_transparent.hash(h);
     hash_f32(h, fx.corner_radius);
@@ -1589,7 +1826,7 @@ fn hash_layer_effect(h: &mut DefaultHasher, fx: &LayerEffects) {
 }
 
 fn hash_layer_effects(effects: &BTreeMap<String, LayerEffects>) -> u64 {
-    let mut h = DefaultHasher::new();
+    let mut h = Fingerprint::default();
     effects.len().hash(&mut h);
     for (ns, fx) in effects {
         ns.hash(&mut h);
@@ -1598,7 +1835,7 @@ fn hash_layer_effects(effects: &BTreeMap<String, LayerEffects>) -> u64 {
     h.finish()
 }
 
-fn hash_kind(h: &mut DefaultHasher, kind: &SceneNodeKind) {
+fn hash_kind(h: &mut Fingerprint, kind: &SceneNodeKind) {
     std::mem::discriminant(kind).hash(h);
     match kind {
         SceneNodeKind::Root => {}
@@ -1732,7 +1969,7 @@ fn hash_kind(h: &mut DefaultHasher, kind: &SceneNodeKind) {
 }
 
 fn hash_overrides(overrides: &[SceneOverride]) -> u64 {
-    let mut h = DefaultHasher::new();
+    let mut h = Fingerprint::default();
     overrides.len().hash(&mut h);
     for ov in overrides {
         match ov {
@@ -1763,6 +2000,23 @@ fn hash_overrides(overrides: &[SceneOverride]) -> u64 {
     h.finish()
 }
 
+/// What a node inherits from its ancestors in the paint-order walk.
+#[derive(Clone, Copy)]
+struct Inherited {
+    transform: Mat4,
+    opacity: f32,
+    desaturation: f32,
+    only_output: Option<Rect>,
+    offscreen_clip: bool,
+    clip_rect: Option<Rect>,
+}
+
+/// What the damage diff compares of `node`: its world AABB and visual fingerprint.
+fn damage_key(node: &ResolvedNode) -> (Rect, u64) {
+    let state = build_node_damage_state(node, 0);
+    (state.world_aabb, state.visual_fingerprint)
+}
+
 fn build_node_damage_state(node: &ResolvedNode, paint_order: u32) -> NodeDamageState {
     let mut world_aabb = node.world_bounds.union(node.surface_bounds);
     if let Some(clip) = node.clip_rect {
@@ -1781,7 +2035,7 @@ fn build_node_damage_state(node: &ResolvedNode, paint_order: u32) -> NodeDamageS
         }
     }
 
-    let mut h = DefaultHasher::new();
+    let mut h = Fingerprint::default();
     hash_kind(&mut h, &node.kind);
     hash_mat4(&mut h, node.world_transform);
     hash_f32(&mut h, node.opacity);

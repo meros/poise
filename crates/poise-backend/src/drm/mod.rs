@@ -228,7 +228,14 @@ impl BackendLoopHooks for DrmHooks {
         let rt_ref = self.rt.borrow();
         let state_input_held = state.input_held;
         let snapshot = || {
+            // The primary GPU draws every output. Client textures are added by the IPC host,
+            // which has the state. Computed only when a dump is asked for.
+            let gpu_memory = rt_ref
+                .primary_gpu_id
+                .and_then(|id| rt_ref.gpus.get(&id))
+                .map(|gpu| json!({ "renderer": gpu.gles_backend.gpu_memory() }));
             let extra = json!({
+                "gpu_memory": gpu_memory,
                 "session_active": rt_ref.session_active,
                 "session_pauses": rt_ref.session_pauses,
                 "gpu_restoring": rt_ref.gpu_restoring(),
@@ -347,7 +354,9 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     };
     let libinput_backend = LibinputInputBackend::new(libinput.clone());
 
-    if cfg.renderer != RendererPreference::Gles {
+    // KMS always draws with GLES; the probe only reports what Vulkan would offer. It loads the
+    // Vulkan loader, the ICDs and a device, which stay mapped, so only when Vulkan is asked for.
+    if cfg.renderer == RendererPreference::Vulkan {
         match VulkanRenderBackend::probe_capabilities(VulkanDevicePreference::Auto) {
             Some(caps) => info!(
                 requested = cfg.renderer.as_str(),

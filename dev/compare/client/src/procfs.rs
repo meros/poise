@@ -22,6 +22,74 @@ pub struct ProcSample {
     pub rss_kb: u64,
     /// GPU counters per DRM client the process holds.
     pub gpu: BTreeMap<String, BTreeMap<String, Engine>>,
+    pub memory: Memory,
+}
+
+/// What the process holds in memory, in KiB: its own share of RAM, what it has in swap, its peak,
+/// and the GPU memory of its DRM clients (on an integrated GPU that is RAM too).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Memory {
+    /// `Pss` from `smaps_rollup`: resident pages, shared ones divided among their users.
+    pub pss_kb: u64,
+    /// `Swap` from `smaps_rollup`.
+    pub swap_kb: u64,
+    /// `VmHWM` from `status`: the most RSS the process ever had.
+    pub hwm_kb: u64,
+    /// `drm-total-<region>` summed over regions and DRM clients: every buffer the process holds.
+    pub gpu_total_kb: u64,
+    /// `drm-shared-<region>`: the part shared with other processes (client buffers it imported,
+    /// buffers it exported). What is left is its own.
+    pub gpu_shared_kb: u64,
+    /// `drm-resident-<region>`.
+    pub gpu_resident_kb: u64,
+}
+
+/// A size in KiB from a `/proc` value such as `123 kB`, `1742 MiB` or `4096` (bytes).
+fn kib(value: &str) -> Option<u64> {
+    let mut parts = value.split_whitespace();
+    let n: u64 = parts.next()?.parse().ok()?;
+    Some(match parts.next() {
+        None => n / 1024,
+        Some("kB" | "KiB") => n,
+        Some("MiB") => n * 1024,
+        Some("GiB") => n * 1024 * 1024,
+        Some(_) => return None,
+    })
+}
+
+/// `Pss` and `Swap` from `smaps_rollup`, in KiB.
+#[must_use]
+pub fn parse_smaps_rollup(text: &str) -> (u64, u64) {
+    let get = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key))
+            .and_then(|v| kib(v.trim()))
+            .unwrap_or(0)
+    };
+    (get("Pss:"), get("Swap:"))
+}
+
+/// `drm-total-*`, `drm-shared-*` and `drm-resident-*` summed over memory regions, in KiB.
+#[must_use]
+pub fn parse_fdinfo_memory(text: &str) -> (u64, u64, u64) {
+    let (mut total, mut shared, mut resident) = (0, 0, 0);
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let Some(size) = kib(v.trim()) else {
+            continue;
+        };
+        // drm-total-cycles-<engine> is time, not memory.
+        if k.starts_with("drm-total-") && !k.starts_with("drm-total-cycles-") {
+            total += size;
+        } else if k.starts_with("drm-shared-") {
+            shared += size;
+        } else if k.starts_with("drm-resident-") {
+            resident += size;
+        }
+    }
+    (total, shared, resident)
 }
 
 /// A GPU engine counter from `/proc/<pid>/fdinfo` (drm-usage-stats.rst).
@@ -63,9 +131,15 @@ pub fn parse_ctxt(status: &str) -> (u64, u64) {
 /// `VmRSS` in KiB from a `status` file.
 #[must_use]
 pub fn parse_rss_kb(status: &str) -> u64 {
+    status_kb(status, "VmRSS:")
+}
+
+/// A `status` field in KiB, 0 when missing.
+#[must_use]
+pub fn status_kb(status: &str, key: &str) -> u64 {
     status
         .lines()
-        .find_map(|l| l.strip_prefix("VmRSS:"))
+        .find_map(|l| l.strip_prefix(key))
         .and_then(|v| v.split_whitespace().next()?.parse().ok())
         .unwrap_or(0)
 }
@@ -123,9 +197,18 @@ pub fn parse_fdinfo(text: &str) -> Option<(String, BTreeMap<String, Engine>)> {
 pub fn sample(pid: u32) -> Option<ProcSample> {
     let base = format!("/proc/{pid}");
     let stat_ticks = parse_stat_ticks(&fs::read_to_string(format!("{base}/stat")).ok()?)?;
+    let status = fs::read_to_string(format!("{base}/status")).unwrap_or_default();
+    let (pss_kb, swap_kb) =
+        parse_smaps_rollup(&fs::read_to_string(format!("{base}/smaps_rollup")).unwrap_or_default());
     let mut s = ProcSample {
         stat_ticks,
-        rss_kb: parse_rss_kb(&fs::read_to_string(format!("{base}/status")).unwrap_or_default()),
+        rss_kb: parse_rss_kb(&status),
+        memory: Memory {
+            pss_kb,
+            swap_kb,
+            hwm_kb: status_kb(&status, "VmHWM:"),
+            ..Memory::default()
+        },
         ..ProcSample::default()
     };
     if let Ok(tasks) = fs::read_dir(format!("{base}/task")) {
@@ -150,7 +233,13 @@ pub fn sample(pid: u32) -> Option<ProcSample> {
             if let Ok(text) = fs::read_to_string(fd.path())
                 && let Some((id, engines)) = parse_fdinfo(&text)
             {
-                // Several fds can share one client (dup, or the same open file): keep one.
+                // Several fds can share one client (dup, or the same open file): count one.
+                if !s.gpu.contains_key(&id) {
+                    let (total, shared, resident) = parse_fdinfo_memory(&text);
+                    s.memory.gpu_total_kb += total;
+                    s.memory.gpu_shared_kb += shared;
+                    s.memory.gpu_resident_kb += resident;
+                }
                 s.gpu.entry(id).or_insert(engines);
             }
         }
@@ -168,6 +257,9 @@ pub struct ProcDelta {
     /// RSS at the start and the end, in KiB.
     pub rss_kb_start: u64,
     pub rss_kb_end: u64,
+    /// Memory at the start and the end.
+    pub memory_start: Memory,
+    pub memory_end: Memory,
     /// GPU busy time over all engines and clients, in ns. For cycle counters it is the busy
     /// fraction times the wall time.
     pub gpu_ns: f64,
@@ -185,6 +277,8 @@ pub fn delta(a: &ProcSample, b: &ProcSample, wall_ns: u64, tick_hz: u64) -> Proc
         nonvoluntary_ctxt: b.nonvoluntary_ctxt.saturating_sub(a.nonvoluntary_ctxt),
         rss_kb_start: a.rss_kb,
         rss_kb_end: b.rss_kb,
+        memory_start: a.memory,
+        memory_end: b.memory,
         ..ProcDelta::default()
     };
     for (client, engines) in &b.gpu {
@@ -270,6 +364,21 @@ mod tests {
         let s = "Name:\tsway\nVmRSS:\t  123456 kB\nvoluntary_ctxt_switches:\t42\nnonvoluntary_ctxt_switches:\t7\n";
         assert_eq!(parse_ctxt(s), (42, 7));
         assert_eq!(parse_rss_kb(s), 123_456);
+    }
+
+    #[test]
+    fn memory_from_smaps_rollup_and_fdinfo() {
+        let rollup = "55a0-7ffd ---p 00000000 00:00 0 [rollup]\nRss:\t87600 kB\nPss:\t49400 kB\n\
+                      Pss_Anon:\t27000 kB\nSwap:\t122000 kB\nSwapPss:\t120000 kB\n";
+        assert_eq!(parse_smaps_rollup(rollup), (49_400, 122_000));
+        let fdinfo = "drm-driver:\txe\ndrm-client-id:\t28\ndrm-total-gtt:\t1742 MiB\n\
+                      drm-shared-gtt:\t856 MiB\ndrm-resident-gtt:\t1742 MiB\n\
+                      drm-total-vram0:\t0\ndrm-total-cycles-rcs:\t1000\ndrm-cycles-rcs:\t5\n";
+        assert_eq!(
+            parse_fdinfo_memory(fdinfo),
+            (1742 * 1024, 856 * 1024, 1742 * 1024)
+        );
+        assert_eq!(status_kb("VmHWM:\t  220000 kB\n", "VmHWM:"), 220_000);
     }
 
     #[test]

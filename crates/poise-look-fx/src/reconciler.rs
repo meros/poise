@@ -748,6 +748,14 @@ impl SceneReconciler {
         self.space_groups.get(&space).copied()
     }
 
+    /// Whether `space` has stopped moving, wherever it is drawn.
+    #[must_use]
+    pub fn space_settled(&self, space: SpaceId, scene: &SceneGraph) -> bool {
+        self.space_groups
+            .get(&space)
+            .is_none_or(|&group| scene.node_view_settled(group))
+    }
+
     /// Whether `space` is drawn where it is, neither moved nor on the way back. A space that is
     /// only clipped (a strip whose viewport is at its start) is at rest.
     #[must_use]
@@ -804,6 +812,24 @@ impl SceneReconciler {
                     .placement(c.window_id)
                     .is_some_and(|p| desktop.is_visible(&Item::Window(p.clone())))
         })
+    }
+
+    /// Whether a pass with only the clock moved would write nothing new for `window`: it was drawn
+    /// before, and no open or show animation, crossfade, WM view or hiding ghost of it runs on
+    /// time, and it is not waiting to be revealed. Its springs run in the scene on their own.
+    fn at_rest(&self, window: WindowId) -> bool {
+        self.window_visuals.contains_key(&window)
+            && !self.settle.is_opening(window)
+            && self
+                .window_nodes
+                .get(&window)
+                .is_some_and(|n| n.view_node.is_none())
+            && !self.open_anims.contains_key(&window)
+            && !self.resize_crossfades.contains_key(&window)
+            && !self
+                .closing_windows
+                .iter()
+                .any(|c| c.source_window == Some(window))
     }
 
     /// Whether a shown tiled window other than `window`, under `parent`, is still drawn over
@@ -1144,15 +1170,18 @@ impl SceneReconciler {
     /// The items are in the order they are drawn in, so no item takes a lower band than one
     /// before it: what comes after something fullscreen is above it too. Tiles next to each other
     /// in that order never overlap and share one height, as they always did, so that a hidden
-    /// tab's ghost (two below) stays under all of them. What is not drawn takes no rank, so that
+    /// tab's ghost (two below) stays under all of them. What the user moved last
+    /// ([`Placement::lifted`]) does overlap the tiles it passes, so it starts a run of its own,
+    /// above them: the WM puts it after them. What is not drawn takes no rank, so that
     /// windows on other workspaces neither use up a band nor move what is on screen.
     fn update_heights(&mut self, desktop: &Desktop) {
         self.heights.clear();
         let mut next = [Z_TILES.0, Z_RAISED.0, Z_FULLSCREEN.0];
         let tops = [Z_TILES.1, Z_RAISED.1, Z_FULLSCREEN.1];
         let mut floor = 0;
-        // The height of the run of tiles that the last ranked item belongs to.
-        let mut tiles_at: Option<i32> = None;
+        // The height of the run of tiles that the last ranked item belongs to, and whether that
+        // run is what the user moved last: those are above the others, never in their run.
+        let mut tiles_at: Option<(i32, bool)> = None;
         for item in &desktop.items {
             let fullscreen = match item {
                 Item::Window(p) => {
@@ -1181,15 +1210,16 @@ impl SceneReconciler {
             floor = band;
             let tile =
                 band == 0 && matches!(item, Item::Window(p) if p.plan.states.tiled == Edges::ALL);
+            let lifted = matches!(item, Item::Window(p) if p.lifted);
             let z = match tiles_at {
-                Some(z) if tile => z,
+                Some((z, run_lifted)) if tile && run_lifted == lifted => z,
                 _ => {
                     let z = next[band];
                     next[band] = (z + Z_STEP).min(tops[band] - (Z_STEP - 1));
                     z
                 }
             };
-            tiles_at = tile.then_some(z);
+            tiles_at = tile.then_some((z, lifted));
             self.heights.push(z);
         }
     }
@@ -1199,7 +1229,8 @@ impl SceneReconciler {
     /// the surroundings, the look's own state or
     /// a window's surface (whether it has a buffer or subsurfaces) changed, or something moves
     /// or runs on time. A buffer commit or a pointer motion that changes none of that walks
-    /// nothing. Returns whether it ran.
+    /// nothing. Returns whether it ran. It leaves the damage diff to the caller, who diffs once
+    /// per frame after the scene's springs moved ([`SceneGraph::commit_damage_diff`]).
     pub fn reconcile_if_changed(
         &mut self,
         desktop_rev: u64,
@@ -1216,9 +1247,10 @@ impl SceneReconciler {
             || self.overlays.has_active_overlays(now_ms)
             || self.overlay_nodes.count() > 0;
         let surfaces = self.surface_facts(scene);
-        let same = self.last_inputs.as_ref().is_some_and(|last| {
-            !last.moving
-                && last.desktop_rev == desktop_rev
+        // What the look reads is as it was; `same` also needs the last pass to have been at rest,
+        // so that the pass after movement stops still runs.
+        let inputs_same = self.last_inputs.as_ref().is_some_and(|last| {
+            last.desktop_rev == desktop_rev
                 && last.revision == self.revision
                 && last.surfaces == surfaces
                 && last.focused_output == focused_output
@@ -1227,10 +1259,14 @@ impl SceneReconciler {
                 && last.config == self.config
                 && &scene.layer_effects == around.layer_effects
         });
+        let same = inputs_same && self.last_inputs.as_ref().is_some_and(|last| !last.moving);
         if same && !moving {
             return false;
         }
-        self.reconcile(desktop, world, around, scene, now_ms);
+        // The caller diffs the damage once per frame, after the springs moved (`sync_scene`):
+        // a diff here as well walked and fingerprinted every node twice a frame. When only time
+        // moved, the windows that nothing animates are drawn as they were (step 7b).
+        self.reconcile_nodes(desktop, world, around, scene, now_ms, inputs_same);
         match &mut self.last_inputs {
             Some(last) => {
                 last.desktop_rev = desktop_rev;
@@ -1275,7 +1311,7 @@ impl SceneReconciler {
     #[must_use]
     pub fn surface_facts(&self, scene: &SceneGraph) -> u64 {
         use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = poise_scene::Fingerprint::default();
         for (&win, &sid) in &self.window_surfaces {
             let source = scene.surfaces.get(sid);
             let has_buffer = source.and_then(|s| s.effective_buffer(false)).is_some();
@@ -1289,7 +1325,6 @@ impl SceneReconciler {
     /// Draw `desktop` into `scene`: spring targets, heights, borders, halos, badges and pulses
     /// from the style overrides, the spaces that show moved, the titles of groups, the spotlight,
     /// callouts and the walkthrough HUD.
-    #[allow(clippy::too_many_lines)]
     pub fn reconcile(
         &mut self,
         desktop: &Desktop,
@@ -1297,6 +1332,27 @@ impl SceneReconciler {
         around: &Surroundings<'_>,
         scene: &mut SceneGraph,
         now_ms: u64,
+    ) {
+        self.reconcile_nodes(desktop, world, around, scene, now_ms, false);
+        // Diff per-node world-space AABBs and visual fingerprints to emit exact tight damage.
+        let _ = scene.commit_damage_diff();
+    }
+
+    /// [`Self::reconcile`] without the damage diff, for a caller that diffs once per frame.
+    ///
+    /// `only_time_moved`: nothing the look reads changed since the last pass, only the clock (an
+    /// open or close transition, a crossfade, springs). A window that nothing animates is then
+    /// left as it is: drawing it again would write what it already holds. At 40 windows that was
+    /// most of the cost of each frame of a transition (docs/EFFICIENCY.md, step 7b item 0).
+    #[allow(clippy::too_many_lines)]
+    fn reconcile_nodes(
+        &mut self,
+        desktop: &Desktop,
+        world: &World,
+        around: &Surroundings<'_>,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+        only_time_moved: bool,
     ) {
         scene.set_layer_effects(around.layer_effects.clone());
         self.overlays.prune_expired(now_ms);
@@ -1410,6 +1466,9 @@ impl SceneReconciler {
         let focused_color = self.config.focused_border.to_linear_rgba();
         let unfocused_color = self.config.unfocused_border.to_linear_rgba();
 
+        // A settle can end on its timeout with nothing else changed: then every window may move.
+        let skip_at_rest = only_time_moved && !self.settle.is_settling();
+
         // Windows that open come last, so they see where the others are drawn this frame.
         let mut order = std::mem::take(&mut self.window_order);
         order.clear();
@@ -1422,6 +1481,17 @@ impl SceneReconciler {
                 continue;
             };
             let win = p.window;
+            // A space that fades in or out is a spring in the scene: a window at rest in it is
+            // drawn or hidden as that fade crosses zero, so its pass runs when that flips.
+            if skip_at_rest
+                && self.at_rest(win)
+                && self
+                    .window_visuals
+                    .get(&win)
+                    .is_some_and(|pv| pv.last_visible == self.placement_visible(desktop, p, scene))
+            {
+                continue;
+            }
             let base_z = self.heights[index];
             let parent = p
                 .space
@@ -2003,9 +2073,6 @@ impl SceneReconciler {
             output_rect,
             now_ms,
         );
-
-        // Diff per-node world-space AABBs and visual fingerprints to emit exact tight damage.
-        let _ = scene.commit_damage_diff();
     }
 
     /// Halo, badge and pulse inside a window's group, from what the shell set on it.
@@ -3092,6 +3159,38 @@ mod tests {
                 layer_effects: &wm.layer_effects,
             };
             self.look.reconcile(desktop, &world, &around, scene, now_ms);
+        }
+
+        /// One frame as the backend draws it (`sync_scene`): the look only when something it
+        /// reads changed or moves, then the springs, then one damage diff.
+        fn draw(&mut self, wm: &WmState, scene: &mut SceneGraph, now_ms: u64, dt_secs: f32) {
+            let styles = self
+                .presence
+                .styles(wm, &self.look.overlays().spotlight, now_ms);
+            let metrics = self.look.output_metrics(wm.outputs.keys().copied());
+            let (desktop, builds) = self.cache.desktop_with_builds(wm, metrics, &styles);
+            let world = poise_testkit::world_of(wm);
+            let frozen: BTreeSet<WindowId> = wm
+                .window_to_node
+                .keys()
+                .copied()
+                .filter(|&w| wm.configures.should_hold_snapshot(w, now_ms))
+                .collect();
+            let around = Surroundings {
+                frozen: &frozen,
+                layer_effects: &wm.layer_effects,
+            };
+            self.look
+                .reconcile_if_changed(builds, desktop, &world, &around, scene, now_ms);
+            scene.tick(dt_secs);
+            let _ = scene.commit_damage_diff();
+        }
+
+        /// One frame as main drew it before step 7b: the whole look, a diff, the springs, a diff.
+        fn draw_full(&mut self, wm: &WmState, scene: &mut SceneGraph, now_ms: u64, dt_secs: f32) {
+            self.reconcile(wm, scene, now_ms);
+            scene.tick(dt_secs);
+            let _ = scene.commit_damage_diff();
         }
 
         /// Where the client of `window` draws, as the backend configures it.
@@ -4645,6 +4744,172 @@ mod tests {
         }
         assert!(fx.look.previews.is_empty());
         assert!(scene.get(preview).is_none());
+    }
+
+    /// Step 7b draws only what changed: a frame where only time moved skips the windows that
+    /// nothing animates, and the scene reuses what did not change. Every frame of an open and a
+    /// close must still look exactly as main drew it, with the whole look run every frame.
+    #[test]
+    fn open_and_close_draw_every_frame_as_a_full_pass_does() {
+        let config = ReconcilerConfig {
+            border_width: 2.0,
+            animate_layout: true,
+            animation_duration_ms: 250.0,
+            open_scale: 0.9,
+            blur: poise_types::WindowBlur {
+                enabled: true,
+                ..poise_types::WindowBlur::default()
+            },
+            ..ReconcilerConfig::default()
+        };
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
+        let mut fast = (Fx::new(config.clone()), SceneGraph::new());
+        let mut full = (Fx::new(config), SceneGraph::new());
+        let mut next_buffer = 1000u64;
+        let mut now = 0u64;
+
+        // Every client draws at the size it is told, a frame after it is told.
+        let mut frame = |wm: &WmState, now: u64, next_buffer: &mut u64, commit: bool| {
+            for (fx, scene, is_full) in [
+                (&mut fast.0, &mut fast.1, false),
+                (&mut full.0, &mut full.1, true),
+            ] {
+                if commit {
+                    let windows: Vec<WindowId> = wm.window_to_node.keys().copied().collect();
+                    for (i, w) in windows.into_iter().enumerate() {
+                        let Some(sid) = fx.surface_for_window(w) else {
+                            continue;
+                        };
+                        let content = fx.content_of(wm, w, now);
+                        let buffer = BufferHandle {
+                            id: *next_buffer + i as u64,
+                            width: content.w.max(1.0) as u32,
+                            height: content.h.max(1.0) as u32,
+                            opaque: false,
+                            generation: 1,
+                        };
+                        scene.surfaces.commit_buffer(sid, Some(buffer), vec![]);
+                    }
+                }
+                if is_full {
+                    fx.draw_full(wm, scene, now, 1.0 / 60.0);
+                } else {
+                    fx.draw(wm, scene, now, 1.0 / 60.0);
+                }
+            }
+            if commit {
+                *next_buffer += 100;
+            }
+            let (a, b) = (fast.1.collect_paint_order(), full.1.collect_paint_order());
+            assert_eq!(a.len(), b.len(), "frame at {now} ms: node count");
+            for (x, y) in a.iter().zip(b.iter()) {
+                assert_eq!(x, y, "frame at {now} ms differs from a full pass");
+            }
+        };
+
+        // A desktop of six tiles in two columns, at rest.
+        for i in 0..6 {
+            wm.open_window(format!("w{i}"), "foot");
+            if i == 2 {
+                let _ = wm.run_commands("splith");
+            }
+        }
+        for step in 0..60 {
+            frame(&wm, now, &mut next_buffer, step % 20 == 1);
+            now += 16;
+        }
+
+        // A window opens next to the focused one: it settles, zooms in, and its neighbours move.
+        let (opened, _) = wm.open_window("new", "foot");
+        for step in 0..40 {
+            frame(&wm, now, &mut next_buffer, step == 2 || step == 3);
+            now += 16;
+        }
+
+        // It closes again: its ghost zooms out and the neighbours take its place.
+        wm.close_window(opened);
+        for step in 0..40 {
+            frame(&wm, now, &mut next_buffer, step == 2);
+            now += 16;
+        }
+    }
+
+    /// A switcher fades workspace 1 out and workspace 2 in (swaypplet's Meta+Tab), as
+    /// `poise-harness/tests/workspace_switch_visible.rs` does: the windows of a fading space are
+    /// drawn or hidden as the space's fade, a spring in the scene, crosses zero, with nothing else
+    /// changed. A pass that skips windows at rest must still see that.
+    #[test]
+    fn a_switcher_fade_draws_every_frame_as_a_full_pass_does() {
+        let config = ReconcilerConfig::default();
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
+        let mut fast = (Fx::new(config.clone()), SceneGraph::new());
+        let mut full = (Fx::new(config), SceneGraph::new());
+        let mut next_buffer = 1000u64;
+        let mut now = 0u64;
+
+        // Every client draws at the size it is told, a frame after it is told.
+        let mut frame = |wm: &WmState, now: u64, next_buffer: &mut u64, commit: bool| {
+            for (fx, scene, is_full) in [
+                (&mut fast.0, &mut fast.1, false),
+                (&mut full.0, &mut full.1, true),
+            ] {
+                if commit {
+                    let windows: Vec<WindowId> = wm.window_to_node.keys().copied().collect();
+                    for (i, w) in windows.into_iter().enumerate() {
+                        let Some(sid) = fx.surface_for_window(w) else {
+                            continue;
+                        };
+                        let content = fx.content_of(wm, w, now);
+                        let buffer = BufferHandle {
+                            id: *next_buffer + i as u64,
+                            width: content.w.max(1.0) as u32,
+                            height: content.h.max(1.0) as u32,
+                            opaque: false,
+                            generation: 1,
+                        };
+                        scene.surfaces.commit_buffer(sid, Some(buffer), vec![]);
+                    }
+                }
+                if is_full {
+                    fx.draw_full(wm, scene, now, 1.0 / 60.0);
+                } else {
+                    fx.draw(wm, scene, now, 1.0 / 60.0);
+                }
+            }
+            if commit {
+                *next_buffer += 100;
+            }
+            let (a, b) = (fast.1.collect_paint_order(), full.1.collect_paint_order());
+            assert_eq!(a.len(), b.len(), "frame at {now} ms: node count");
+            for (x, y) in a.iter().zip(b.iter()) {
+                assert_eq!(x, y, "frame at {now} ms differs from a full pass");
+            }
+        };
+
+        wm.open_window("term", "foot");
+        let _ = wm.run_commands("workspace 2");
+        wm.open_window("other", "foot");
+        let _ = wm.run_commands("workspace 1");
+        for step in 0..90 {
+            frame(&wm, now, &mut next_buffer, step == 2);
+            now += 16;
+        }
+        for cmd in [
+            r#"workspace_transform "2" 0.8 0 1061 0"#,
+            r#"workspace_transform "1" 0.8 1 0 0; workspace_transform "2" 0.8 0.85 1061 0"#,
+            r#"workspace_transform "1" 0.8 0.85 -1061 0; workspace_transform "2" 0.8 1 0 0"#,
+            r#"workspace_transform "1" 0.8 0 -1061 0; workspace 2; workspace_transform "2" 1 1 0 0"#,
+            "workspace 1",
+            "workspace 2",
+        ] {
+            let _ = wm.run_commands(cmd);
+            for _ in 0..90 {
+                frame(&wm, now, &mut next_buffer, false);
+                now += 16;
+            }
+        }
     }
 
     #[test]

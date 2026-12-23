@@ -1,6 +1,6 @@
 # Performance baselines
 
-Step 0 of [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md) records what the compositor costs today, so that later steps can show that they stay within 10%. The numbers are in [baselines/v0.8.json](baselines/v0.8.json). The tool is `crates/poise-harness/benches/baseline/`.
+Step 0 of [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md) records what the compositor costs today, so that later steps can show that they stay within 10%. The numbers are in [baselines/v0.9.json](baselines/v0.9.json) (since landing M, section "v0.9" below; [v0.8.json](baselines/v0.8.json) is the step-0 history). The tool is `crates/poise-harness/benches/baseline/`.
 
 ## Running it
 
@@ -8,10 +8,10 @@ Step 0 of [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md) records what the compositor
 just baseline                 # 5 runs, about 20 minutes on a loaded laptop; fails when a gated metric is more than 10% worse
 just baseline --runs 3        # the smallest run that still gates
 cargo bench -p poise-harness --bench baseline -- --quick                 # one short run, a look and not a gate
-cargo bench -p poise-harness --bench baseline -- --save docs/baselines/v0.8.json   # record new baselines
+cargo bench -p poise-harness --bench baseline -- --save docs/baselines/v0.9.json   # record new baselines
 ```
 
-Other option: `--windows 1|10|40` measures one scene size. The tool builds in release mode (the `bench` profile), so the whole compositor is optimised the way the installed binary is.
+Other options: `--windows 1|10|40` measures one scene size; `--renderer recording|gles|both` (default `both`) picks who draws the frames, see below; `--soak MINUTES` runs the soak instead of the scenes; `--scene NAME` runs only the scenes whose name starts with NAME, ungated, for profiling one scene. The bench stops with an error when the kernel refuses an instruction counter (`perf_event_paranoid` above 2); `--without-instructions` runs it anyway, gating on the other counts. The tool builds in release mode (the `bench` profile), so the whole compositor is optimised the way the installed binary is.
 
 ## What it measures
 
@@ -35,9 +35,16 @@ Latencies are measured on a compositor at rest, from the moment the event is sen
 
 Every value is the median of the runs. Spread is (highest run − lowest run) / median.
 
+### Renderer, memory, windows that open and close (landing M, [EFFICIENCY.md](EFFICIENCY.md))
+
+- **Two renderers.** The recording run (`--renderer recording`, the metrics without a prefix) is the one described above: the render graph is built and recorded, nothing is drawn. The GLES run (`--renderer gles`, metrics prefixed `gles_`) draws every frame with the real GLES renderer on llvmpipe (surfaceless EGL, `HeadlessConfig::render_gles`), uploads client buffers the way DRM does (`flush_pending_shm_uploads_gles`, DMA-BUF import), and draws at most once per refresh, as DRM does. Its instructions are the compositor thread's: Poise's renderer plus the Mesa front end that runs on that thread; llvmpipe's rasterizer threads are not counted. It runs the scenes that draw: `tiled_resize_40hz`, `workspace_switch`, `client_commit_60hz` and `open_close`; pointer motion, latency and idle stay with the recording run.
+- **`open_close`.** Opens one window into the focused column (as the terminal of Mod+Enter would go) and closes it again, 6 times (3 with `--quick`). `window_open/N` and `window_close/N` are the cost of one open and one close: instructions, allocations, scene rebuilds, frames, configures (the new window's and its neighbours') and the mean CPU time, measured until the compositor has been quiet for 300 ms, so the open transition is included. `latency_open_to_frame/N` is the time from the client's first commit to the first frame drawn after it.
+- **Memory.** `memory/N/heap_bytes` is what the compositor holds on the Rust heap with its windows open and at rest (bytes live, counted by the bench's allocator; the clients run in the same process, and their share is small and constant). `heap_end_bytes` is the same after all scenes (growth), `heap_peak_bytes` the most at any time. With the GLES renderer, `gles_memory/N/gpu_bytes` is what the renderer holds on the GPU (scene targets, blur pyramids, glass, snapshots, group slots, mipmaps, glyph atlas, wallpaper; `GlesRenderBackend::gpu_memory`), and `client_textures_bytes` the textures Poise uploaded from `wl_shm` buffers. llvmpipe's own allocations are not on the Rust heap, so the two do not overlap. On a real session, `poisectl debug gpu-memory` prints the same breakdown by kind.
+- **Soak.** `--soak 60` runs one GLES compositor with 10 windows for an hour of mixed use (commits, resizes, workspace switches, a window opened and closed), prints heap and GPU memory each minute, and fails when either grows more than 5 % in the second half. It is not part of the default run.
+
 ## The gate
 
-Times on this machine are not stable enough to gate on. The spread between runs is 20% to several hundred percent, because other builds share the laptop (load average 14 to 20 while the baselines were recorded), and because Fyr can freeze a heavy job. Counts do not depend on clock speed, so the gate uses them: instructions, allocations, scene rebuilds and configures per step, and idle wakeups. A count fails when it is more than 10% above its baseline (plus a small absolute slack near zero). Only counts whose spread was at most 5% when recorded decide. That leaves out the 40-window pointer and resize scenes and the 1-window pointer scene (9% to 16%): there the compositor cannot keep up, and how many events it handles in one pass depends on timing. They are still printed, marked `noisy, not gated`. The gate needs the median of at least 3 runs, because one run can hit a stall of the machine (one run once showed 13 scene rebuilds for a workspace switch instead of 6; four more showed 6).
+Times on this machine are not stable enough to gate on. The spread between runs is 20% to several hundred percent, because other builds share the laptop (load average 14 to 20 while the baselines were recorded), and because Fyr can freeze a heavy job. Counts do not depend on clock speed, so the gate uses them: instructions, allocations, scene rebuilds and configures per step, idle wakeups, and memory (`heap_bytes` and `heap_end_bytes` with 256 KiB slack, `gpu_bytes` exactly). A count fails when it is more than 10% above its baseline (plus a small absolute slack near zero). Only counts whose spread was at most 5% when recorded decide. That leaves out the 40-window pointer and resize scenes and the 1-window pointer scene (9% to 16%): there the compositor cannot keep up, and how many events it handles in one pass depends on timing. They are still printed, marked `noisy, not gated`. The gate needs the median of at least 3 runs, because one run can hit a stall of the machine (one run once showed 13 scene rebuilds for a workspace switch instead of 6; four more showed 6).
 
 Checked: with a baseline whose `workspace_switch/10/instructions` was lowered by 20%, `--runs 3` fails on that metric and nothing else (+25%). The same 3 runs on step 2 (`poise-look-fx`, `7583983`) pass: no gated count got worse, the largest change is −10% (fewer scene rebuilds when a busy compositor takes two commits in one pass).
 
@@ -133,6 +140,120 @@ Against one run of main `2529332` with blur (same night, also under load), at 40
 
 What main moved on its own between 7a's first recording and this one (for step 0 to bisect): `workspace_switch/40` from 5.17M to 6.00M instructions with 6 rebuilds before 7a's merge; `pointer_1000hz/10` +11% instructions; idle wakeups of about one per window from the xdg ping timer, fixed by `fix/xdg-ping-timer`.
 
+## Software rendering: llvmpipe wakeups
+
+On a machine without a GPU that renders (vkms, simpledrm, a VM's display device), EGL and Vulkan
+fall back to llvmpipe and lavapipe. llvmpipe wakes every rasterizer thread for every scene it
+rasterizes, even when one 64×64 tile changed, and each thread sleeps twice per scene: waiting for
+work and at the end barrier. A Poise frame is two scenes, the linear `F16` scene and the output,
+so a blinking cursor on an 8-core machine woke llvmpipe about 43 times per frame.
+
+`crates/poise-render/tests/llvmpipe_wakeups.rs` measures it: an ignored test that renders
+small-damage frames through the GLES renderer on llvmpipe and counts the voluntary context
+switches of the `llvmpipe-*` threads.
+
+```
+cargo nextest run -p poise-render --features gles --test llvmpipe_wakeups --run-ignored all --no-capture
+LP_NUM_THREADS=2 cargo nextest run …   # the same with two rasterizer threads
+```
+
+What it found (8 cores, a 10×20 px damaged cursor, the test's readback included):
+
+- The cost is fixed per drawn frame: an empty scene with the same damage costs as much as a
+  window, a frame with no damage costs nothing, and a client upload adds about half a wakeup.
+- Per rasterizer thread a frame is about 2 sleeps in the `F16` scene pass, 2 in the present
+  pass and 2 in the readback (the DRM path's fence wait). Poise adds no extra flushes or fence
+  waits.
+- Wakeups scale with the thread count:
+
+| `LP_NUM_THREADS` | wakeups per frame |
+|---|---|
+| 1 | 6.8 |
+| 2 | 11.8 |
+| 4 | 25.3 |
+| 8 (default) | 54.0 |
+
+So when Poise drives a session (DRM or nested) on a software renderer, it starts llvmpipe with
+`SOFTWARE_RASTER_THREADS` rasterizer threads (`crates/poise-backend/src/software_render.rs`). It
+decides before any thread starts: software when `LIBGL_ALWAYS_SOFTWARE` or
+`GALLIUM_DRIVER=llvmpipe` is set, or when every DRM card it may drive has a scanout-only driver
+(vkms, simpledrm, bochs, qxl and the like; `virtio_gpu` and `vmwgfx` may accelerate and do not
+count). A user's own `LP_NUM_THREADS` always wins, the choice is logged at startup, and headless
+and offscreen runs (the test harness) are left alone.
+
+`SOFTWARE_RASTER_THREADS` is 2, chosen for the wakeups (a quarter of 8). Full-redraw times with 2
+and 4 threads were not compared on a quiet machine: the host was loaded and the test's numbers
+were noise. If full redraws on llvmpipe feel slow, measure them with the test and raise it to 4,
+which still halves the wakeups.
+
+The next lever, not taken: on a software renderer, draw straight into the output with the
+transfer function per draw and skip the `F16` intermediate. That is one scene per frame and
+half the wakeups again, but it loses linear-light blending and dithering on that path and needs
+its own goldens.
+
+## v0.9: the starting point of landing M ([EFFICIENCY.md](EFFICIENCY.md))
+
+`baselines/v0.9.json` was recorded on 2026-12-22 with `--runs 3` on `perf/m-measure` (main `f01f744` plus the measurement, the compositor unchanged), load average 2 to 11, GLES run on the GPU (`Mesa Intel(R) Graphics (LNL)`). Main `f01f744` was recorded with the step-0 bench right before it: every allocation, rebuild, configure and idle count is the same; instructions are 0.6 to 1.6 % higher on the branch, which is the bench's allocator also counting bytes on the compositor thread. Spreads are 0 to 2 % on almost every gated count. `v0.8.json` stays for history; gate against `v0.9.json`.
+
+What the new metrics show at first:
+
+| | 1 window | 10 | 40 |
+| --- | ---: | ---: | ---: |
+| `window_open`: instructions / rebuilds / frames | 6.7 M / 47 / 40 | 26.8 M / 43 / 35 | 113 M / 45 / 36 |
+| `window_close`: instructions / rebuilds | 5.0 M / 46 | 23.0 M / 42 | 103 M / 44 |
+| `gles_client_commit_60hz` instructions per frame | 1.27 M | 2.02 M | 4.17 M |
+| `gles_workspace_switch` instructions per step | 2.75 M | 3.84 M | 7.53 M |
+| `gles_memory` GPU bytes (1920x1080, blur on) | 65.0 MB | 65.0 MB | 65.0 MB |
+| `gles_memory` shm client textures | 15.9 MB | 15.6 MB | 15.2 MB |
+| `memory` heap at rest / after the scenes | 0.39 / 0.60 MB | 0.79 / 2.96 MB | 2.57 / 6.73 MB |
+
+An open and a close each rebuild the scene on every frame of the 250 ms transition (about 45 rebuilds), and at 40 windows a rebuild costs about 2.5 M instructions: that is landing L's (step 7b) largest single target. The GLES numbers include the driver's CPU work on the compositor thread, so they are compared only with a baseline drawn by the same GL renderer.
+
+### Landing G: re-recorded on purpose
+
+`baselines/v0.9.json` was recorded again on 2026-12-22 with `--runs 3` on `perf/g-memory`, load average about 12, GLES on the GPU. It records three deliberate changes:
+- `gles_memory` GPU bytes: 65.0 → 56.7 MB (−12.8 %). The wide frost copy is no longer made for a plain blur.
+- `idle/1/wakeups_per_30s`: 1 → 0.
+- New `idle/N/wakeups_settling`: exactly 1. This is the one heap trim, 10 s after activity stops.
+
+`gles_window_open/1` instructions rose 7 %, because the first frame with blur now makes the blur targets. Every other gated count is within its spread.
+
+On the laptop's own set-up, measured with the GPU tests in `crates/poise-render/tests/gpu_reuse.rs`:
+- Set-up: a 2880x1800 panel and a 2560x1440 screen, blur on both.
+- GPU memory: 218.3 MiB on main, 184.4 MiB with G (−15 %).
+- A frame that makes the blur targets again: about 0.1 ms longer than a normal 6.4 ms full redraw.
+
+### Step 7b (landing L, first part): re-recorded on purpose
+
+`baselines/v0.9.json` was recorded again on 2026-12-23 with `--runs 3` on `perf/l-step7b`. The gate against the version before passed. Counts at 40 windows, recording renderer:
+- `window_open` 111.8 M → 59.0 M instructions (−47 %), allocations −48 %.
+- `window_close` 102.1 M → 54.5 M (−47 %), allocations −46 %.
+- `tiled_resize_40hz` 84.1 M → 30.7 M (−63 %), scene syncs 44 → 6, allocations −61 %.
+- `client_commit_60hz` 1.69 M → 1.19 M (−30 %), allocations −31 %.
+- `pointer_1000hz` −12 %, `workspace_switch` −12 %, with allocations −23 % and −14 %.
+- With GLES, `gles_window_open/40` and `gles_window_close/40` are −22 to −23 %, because the renderer's own share is the larger one there (landings F and R). `gles_tiled_resize_40hz/40` is −56 %.
+
+The steady heap at 40 windows rose 9 % (2.57 → 2.80 MB). That is the paint-order cache of resolved nodes, and it is within the gate. GPU memory and idle wakeups are unchanged.
+
+### Step 7b part 2: re-recorded on purpose
+
+`baselines/v0.9.json` was recorded again on 2026-12-23 with `--runs 3` on `perf/l-step7b`. The gate against part 1's recording passed. Part 2's items came from a profile of the GLES path (`EFFICIENCY.md`, "What step 7b part 2 did"). At 40 windows, against part 1:
+- `gles_window_open` 181.2 M → 150.0 M (−17 %), `gles_window_close` −17 %, `gles_client_commit_60hz` −18 %, `gles_workspace_switch` −10 %.
+- `window_open` 59.0 M → 52.3 M (−11 %), `window_close` −12 %, `client_commit_60hz` 1.19 M → 1.01 M (−15 %).
+- `pointer_1000hz` 326 k → 208 k (−36 %).
+- Allocations −5 to −20 %.
+
+At 10 windows the gains are about −10 %; at 1 window, −1 to −5 %. Memory and idle wakeups are unchanged.
+
+Against the v0.9 recording before step 7b, at 40 windows:
+- `window_open` 111.8 M → 52.3 M (−53 %).
+- `gles_window_open` 235.2 M → 150.0 M (−36 %).
+- `tiled_resize_40hz` 84.1 M → 29.9 M (−64 %).
+- `client_commit_60hz` 1.69 M → 1.01 M (−40 %).
+- `pointer_1000hz` 369 k → 208 k (−44 %).
+
+The first run of this gate caught a regression. Blur damage grown as one rectangle per region drew more at 1 and 10 windows (+25 % and +50 % on GLES open), so it was taken out and moved to landing F.
+
 ## Not covered
 
-GPU time, the DRM backend, the nested and offscreen GLES paths, multiple outputs, XWayland and layer-shell panels. Steps that change those parts need their own measurement.
+GPU time, the DRM backend's own code (KMS, planes, pacing against real vblanks), multiple outputs, XWayland and layer-shell panels. The GLES run covers the renderer's CPU side and its GPU memory; `dev/compare` covers the DRM backend from the outside, memory included. Steps that change those parts need their own measurement.

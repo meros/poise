@@ -254,6 +254,10 @@ fn engine_commands_parse() {
         layout(EngineCommand::Scroll(ScrollCommand::End))
     );
     assert_eq!(
+        one("poise_layout scroll end 1200"),
+        layout(EngineCommand::Scroll(ScrollCommand::Fling(1200.0)))
+    );
+    assert_eq!(
         one("poise_engine scrolling"),
         Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::Scrolling))
     );

@@ -262,6 +262,7 @@ impl TestWm {
                 in_focus: self.focus == Some(w.id),
                 focused_inactive: false,
                 urgent: false,
+                lifted: false,
                 plan: WindowPlan {
                     size: SizeRule::Exact(Size::new(cw.max(1) as f32, ch.max(1) as f32)),
                     output: Some(self.output),

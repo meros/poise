@@ -1,4 +1,4 @@
-//! Sway-compatible `SWAYSOCK` IPC subcommands (`poisectl [-s] [-t] [-r] ...`, `debug dump`, `ping`).
+//! Sway-compatible `SWAYSOCK` IPC subcommands (`poisectl [-s] [-t] [-r] ...`, `debug dump`, `debug gpu-memory`, `ping`).
 
 use std::path::PathBuf;
 
@@ -62,8 +62,10 @@ pub fn run_sway_ipc(raw_args: Vec<String>) {
     });
 
     let words: Vec<&str> = payload_parts.iter().map(String::as_str).collect();
+    // `debug gpu-memory` is the `backend.gpu_memory` part of the dump.
+    let gpu_memory = words.as_slice() == ["debug", "gpu-memory"];
     let (msg_type, payload, ping) = match (msg_type, words.as_slice()) {
-        (MessageType::RunCommand, ["debug", "dump"]) => (
+        (MessageType::RunCommand, ["debug", "dump" | "gpu-memory"]) => (
             MessageType::RunCommand,
             "poise_debug_dump".to_string(),
             false,
@@ -83,6 +85,15 @@ pub fn run_sway_ipc(raw_args: Vec<String>) {
         return;
     }
     let text = reply.payload_str().unwrap_or("");
+    if gpu_memory {
+        let dump = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
+        let memory = &dump["backend"]["gpu_memory"];
+        println!(
+            "{}",
+            serde_json::to_string_pretty(memory).unwrap_or_default()
+        );
+        return;
+    }
     if raw {
         println!("{text}");
     } else if let Ok(val) = serde_json::from_str::<serde_json::Value>(text) {

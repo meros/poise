@@ -254,7 +254,7 @@ Three-wave architectural upgrade spanning runtime performance, strict crate quar
 ## Active Cycle: `v0.8` — Engine and Shell
 
 Poise becomes an engine, and i3 with the SwayFX look one shell on it. Design, contracts and exit criteria: [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md).
-Steps 1 to 3b change no behaviour. Since landing B, related steps land together as one gated stack (A: 7a; B: 4, M3a, 5, live switch; C: step 6).
+Steps 1 to 3b change no behaviour. Since landing B, related steps land together as one gated stack (A: 7a; B: 4, M3a, 5, live switch; C: step 6; M3b on its own).
 
 | Step | Work | Needs | Status |
 | --- | --- | --- | --- |
@@ -271,7 +271,7 @@ Steps 1 to 3b change no behaviour. Since landing B, related steps land together 
 | 5 | `World` (windows, outputs, devices, seat), window and output ids from the engine, contract-1 events delivered inline (`feat/v0.8-s5-world`, landing B `5225f39`) | 4, M3a | Shipped |
 | LS | Live switch phases 1 and 2: `poise-host` replays clients across a Poise restart, and owns the real screen so a crash never goes dark (landing B `5225f39`, [LIVE_SWITCH.md](LIVE_SWITCH.md)) | — | Shipped; real-screen check in [DOGFOODING.md](DOGFOODING.md) pending |
 | 6 | `poise-shell-i3`: bindings, keymap and config (6a), Sway IPC reporting what is drawn (6b), AI and presence (6c), modes, overlays and the Win 3.1 system menu (6d), on the 6.0 crate and seam; landing C, with main `78c0799` and the title bars `76510ef` (`feat/v0.8-s6a-bindings-config`; edges `input -> wm`, `input -> look-fx`, `backend -> look-fx`, `backend -> desktop`, `backend -> ipc` removed) | 5 | Shipped (landing C) |
-| M3b | Live overview (Exposé) with real swipe gestures | 6 | Queued |
+| M3b | Live Exposé overview on 4-finger vertical swipes, workspace switching on 4-finger horizontal swipes, strip scrolling on 3-finger horizontal swipes. All three follow the fingers, settle by release speed and rubber-band at the ends. Hover and click/Return pick through the look's hits. Swipes the shell doesn't use reach clients whole; `bindgesture` still wins. FX animates, Win 3.1 jumps (`feat/m3b-overview` `262ce77`) | 6 | Shipped (`c3ee5e3`) |
 | 7 | The remaining loop rules: settle for every affected commit (first cut `f922dc8`), a dirty flag for `sync_scene`, batched tiled-resize acks, paint-order cache, engine hit tags | 6 | Queued |
 | 8 | `trait Shell` and a small fixture shell; removes the last three engine-to-shell edges | 7 | Queued |
 
@@ -356,5 +356,22 @@ Gaps closed so Poise runs as the owner's daily session on real hardware (fan-out
 | SwayFX window blur and shadows | `main` (`02a6fac`) | Shipped; hardware confirmation pending |
 | Workspace switcher transform (`workspace_transform`) | `main` (`4bbacfb`) | Shipped |
 | 1:1 logical surface clipping & content configure size | `main` (`7e3236c`) | Shipped |
-| Live switch: `poise-host` phase 1, nested and offscreen ([LIVE_SWITCH.md](LIVE_SWITCH.md)) | `feat/poise-host` | Verified (`0278336`): apps, X11, swaypplet and clipboard survive `kill -9`; extra hop ~7–10 µs per event; nested and offscreen only, hardware is phase 2 |
+| Live switch: `poise-host` phase 1, nested and offscreen ([LIVE_SWITCH.md](LIVE_SWITCH.md)) | `main` (`5225f39`) | Shipped, opt-in: apps, X11, swaypplet and clipboard survive `kill -9`; extra hop ~7–10 µs per event |
+| Live switch phase 2: `poise-host` owns libseat, the DRM cards and the input devices | `main` (`5225f39`) | Shipped, opt-in (`POISE_HOST=1 poise-try`): a `kill -9` or `ctl switch` on DRM keeps the last frame and every app. vkms: freeze 147–342 ms at a kill, 11–15 ms at `ctl switch`. Real-screen check pending; the login session does not use it |
+| Live switch: a busy host no longer gets apps closed (16 MiB buffer per hosted app instead of 4 KiB; Poise's events relayed first) | `main` (`352d8b6`) | Shipped; `a_slow_host_does_not_get_an_app_closed`. The fd-leak test no longer counts its own closing connections (`f01f744`); no leak found |
+| Never stretch: every size change moves the clip and cross-fades the old buffer into the new one, each 1:1; waits for the client's new buffer or 200 ms | `main` (`d1e872f`) | Shipped; `resize_no_stretch`. Exceptions: open/close zoom, overview, `poise_window_scale`, `workspace_transform` |
+| A new window's border and ring wait for its first buffer and its neighbours (first cut of the settle rule) | `main` (`f922dc8`) | Shipped |
+| Toplevels take space only while mapped, as in sway: no ghost tile when a link opens in Chrome; a returning window without content after a live switch gives its tile back | `main` (`831ec91`) | Shipped; `unmapped_toplevel`; hardware confirmation pending |
+| Title bars as the sway config says: height from the font and `titlebar_padding`, border, alignment, client colours, urgency, `seat xcursor_theme` | `main` (`9393447`) | Shipped; SwayFX differences in [SOTA_GAPS.md](SOTA_GAPS.md) |
+| Copy from a layer surface that just closed (screenshots, pickers): a serial from the client's own recent focus is accepted | `main` (`b6e09ea`) | Shipped; `selection_after_focus_loss`; hardware confirmation pending |
+| Screens stay off while locked (swaypplet #105); a busy KMS commit waits for the next vblank and is counted as `busy=` | `main` (`78c0799`) | Shipped; the swaypplet part needs the system switch; the cause of EBUSY on xe is not proven |
+| `graphical-session.target` stops at logout and a stale one is reset at login, so `PartOf` services (polkit agent) follow the login | `main` (`ce6170e`) | Shipped; next login pending |
+| Chrome: menus and omnibox blend exactly in sRGB and never shift their window | `main` (`7721e7a`) | Shipped; `popup_arrival` |
+| Chrome: buffer damage maps through the viewport crop (stuck redraws) | `main` (`fcd253b`) | Shipped; `chrome_redraw` |
+| Layer-shell popups (`get_popup`): dropdowns in GTK4 layer-shell panels open | `main` (`10a83c6`) | Shipped |
+| Fractional scale: surface quads and offscreen groups snap to whole physical pixels | `main` (`228cbfb`) | Shipped |
+| Pointer follows the scene under a still cursor (enter and leave after each frame) | `main` (`4b951cd`) | Shipped |
+| Glass: partial frames redraw a blur's reach around the damage; the lock screen has glass over the wallpaper only | `main` (`17b5959`) | Shipped |
+| Windows are also pinged at close; only an inhibitor on a lock surface counts while locked; `GET_CONFIG` returns the config text as sway does; idle wakeups 0 | `main` (`9cf19cb`, `2529332`) | Shipped |
+| Software renderer: 2 llvmpipe threads (wakeups 54 to ~12 per small frame), embedded Inter Bold | `main` (`a84c2e8`) | Shipped; 2 against 4 threads not timed |
 | Outside-in comparison with sway, niri and Hyprland: CPU, GPU, wakeups, missed frames, relative latency, battery power; 6 set-ups, pinned nixpkgs ([COMPARE.md](COMPARE.md)) | `feat/compare-tool` (`04684d0`) | Built and tried on vkms; the real-screen runs (about 5 h) wait for the owner |

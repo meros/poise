@@ -180,6 +180,7 @@ impl PoiseState {
         hw_seq: Option<u64>,
         flags: wp_presentation_feedback::Kind,
     ) {
+        self.callbacks_may_have_changed();
         let Some((output, refresh_mhz)) = self
             .outputs
             .get(&output_id)

@@ -475,6 +475,9 @@ impl ShellI3 {
         const BTN_LEFT: u32 = 0x110;
         const BTN_RIGHT: u32 = 0x111;
         let modifier = &self.config.floating_modifier;
+        if self.mode_stack.is_overview_active() {
+            return None;
+        }
         if !modifier.matches(modifiers) || !matches!(button, BTN_LEFT | BTN_RIGHT) {
             return None;
         }

@@ -62,6 +62,25 @@ pub fn metrics(r: &Value) -> Vec<(&'static str, f64)> {
         if let Some(rss) = f(c, &["rss_kb_end"]).filter(|r| *r > 0.0) {
             out.push(("RSS MiB", rss / 1024.0));
         }
+        // Memory at the end of the scene (docs/EFFICIENCY.md, section 1): PSS, swap and the GPU
+        // memory the compositor does not share, and their sum.
+        if let Some(m) = c
+            .get("memory_end")
+            .filter(|m| f(m, &["pss_kb"]) > Some(0.0))
+        {
+            let kb = |k: &str| f(m, &[k]).unwrap_or(0.0);
+            let gpu_own = (kb("gpu_total_kb") - kb("gpu_shared_kb")).max(0.0);
+            out.push(("PSS MiB", kb("pss_kb") / 1024.0));
+            out.push(("swap MiB", kb("swap_kb") / 1024.0));
+            out.push(("peak RSS MiB", kb("hwm_kb") / 1024.0));
+            if kb("gpu_total_kb") > 0.0 {
+                out.push(("GPU own MiB", gpu_own / 1024.0));
+            }
+            out.push((
+                "footprint MiB",
+                (kb("pss_kb") + kb("swap_kb") + gpu_own) / 1024.0,
+            ));
+        }
     }
     let missed: Vec<f64> = windows.iter().filter_map(|w| f(w, &["missed"])).collect();
     if !missed.is_empty() {
