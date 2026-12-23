@@ -28,7 +28,9 @@ use crate::x11::{QUICK_EXIT, XDisplay, restart_backoff, satellite_command};
 
 /// Serials that Poise may have used since it last told.
 const SERIAL_MARGIN: u32 = 10_000;
-/// An app whose connection Poise closed waits this long, to see whether Poise itself is gone.
+/// An app whose connection Poise closed waits this long, to see whether Poise itself is gone. Then
+/// Poise must answer a ping: one that ends closes its apps first and may take seconds until it is
+/// gone (a busy machine, a slow GPU driver), and those apps belong to the next Poise.
 const GRACE: Duration = Duration::from_millis(500);
 /// How long a restarted Poise may take until it is ready, and the apps until they are moved.
 const START_LIMIT: Duration = Duration::from_secs(60);
@@ -93,6 +95,8 @@ struct Poise {
     ping: u64,
     ping_sent: Option<Instant>,
     pong: Instant,
+    /// When the last ping that it answered was sent: it was not ending then.
+    alive: Option<Instant>,
     /// Format of the snapshots it reads and writes.
     snapshot_format: u32,
     quit: bool,
@@ -728,6 +732,7 @@ impl Host {
             settled: false,
             ping: 0,
             ping_sent: None,
+            alive: None,
             pong: now,
             snapshot_format: 0,
             quit: false,
@@ -799,6 +804,7 @@ impl Host {
             FromPoise::Pong { id } => {
                 if id == p.ping {
                     p.pong = Instant::now();
+                    p.alive = p.ping_sent;
                     p.ping_sent = None;
                 }
             }
@@ -1150,6 +1156,12 @@ impl Host {
     /// When something must happen without an event.
     fn deadline(&self) -> Option<Instant> {
         let mut times: Vec<Instant> = self.lost.values().map(|t| *t + GRACE).collect();
+        times.extend(self.ipc.as_ref().into_iter().flat_map(Relay::lost_until));
+        if self.poise.as_ref().is_some_and(|p| p.ping_sent.is_some()) {
+            // What is overdue waits for the answer.
+            let now = Instant::now();
+            times.retain(|t| *t > now);
+        }
         times.extend(self.restart_at);
         times.extend(self.x11.as_ref().and_then(|x| x.start_after));
         times.extend(self.listeners.iter().filter_map(|l| l.paused_until));
@@ -1166,7 +1178,7 @@ impl Host {
             times.extend(self.probation_end(p));
             if !self.options.hang_limit.is_zero() && p.ready.is_some() {
                 times.push(match p.ping_sent {
-                    Some(t) => t + self.options.hang_limit,
+                    Some(t) => p.ready.map_or(t, |r| r.max(t)) + self.options.hang_limit,
                     None => p.pong + self.ping_interval(),
                 });
             }
@@ -1217,10 +1229,12 @@ impl Host {
         for l in &mut self.listeners {
             l.paused_until = l.paused_until.filter(|t| *t > now);
         }
+        // Without a Poise nothing can be waited for.
+        let alive = self.poise.as_ref().map_or(Some(now), |p| p.alive);
         let expired: Vec<u64> = self
             .lost
             .iter()
-            .filter(|(_, t)| now >= **t + GRACE)
+            .filter(|(_, t)| now >= **t + GRACE && alive >= Some(**t))
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
@@ -1236,7 +1250,7 @@ impl Host {
             seat.timers(now);
         }
         if let Some(relay) = &mut self.ipc {
-            relay.timers(now);
+            relay.timers(now, alive);
         }
         self.check_poise(now);
         if self.restart_at.is_some_and(|t| now >= t) && self.exit.is_none() && self.seat_active() {
@@ -1270,7 +1284,7 @@ impl Host {
             }
             return;
         }
-        let ready = p.ready.is_some();
+        let ready = p.ready;
         if self.probation_end(p).is_some_and(|t| now >= t) {
             self.failures = 0;
             if let Some(switch) = self.switch.take() {
@@ -1279,24 +1293,37 @@ impl Host {
                 self.answer(switch.admin, &json!({"ok": true, "freeze_ms": took}));
             }
         }
-        if hang_limit.is_zero() || !ready {
-            return;
+        let overdue = self.lost.values().any(|t| now >= *t + GRACE)
+            || self
+                .ipc
+                .as_ref()
+                .is_some_and(|r| r.lost_until().any(|t| now >= t));
+        if overdue {
+            self.ping(now);
         }
+        let Some(ready) = ready.filter(|_| !hang_limit.is_zero()) else {
+            return;
+        };
         let interval = self.ping_interval();
-        let Some(p) = &mut self.poise else { return };
+        let Some(p) = &self.poise else { return };
         match p.ping_sent {
-            Some(sent) if now >= sent + hang_limit => {
+            // One that was sent while it started is answered when it gets to it.
+            Some(sent) if now >= sent.max(ready) + hang_limit => {
                 log("Poise does not answer; restarting it");
                 self.kill_poise();
                 self.poise_gone();
             }
-            None if now >= p.pong + interval => {
-                p.ping += 1;
-                p.ping_sent = Some(now);
-                let id = p.ping;
-                send(&mut p.conn, &FromHost::Ping { id }, vec![]);
-            }
+            None if now >= p.pong + interval => self.ping(now),
             _ => {}
+        }
+    }
+
+    /// Ask Poise for a sign of life, unless it owes one.
+    fn ping(&mut self, now: Instant) {
+        if let Some(p) = self.poise.as_mut().filter(|p| p.ping_sent.is_none()) {
+            p.ping += 1;
+            p.ping_sent = Some(now);
+            send(&mut p.conn, &FromHost::Ping { id: p.ping }, vec![]);
         }
     }
 
