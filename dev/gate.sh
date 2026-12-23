@@ -54,7 +54,18 @@ main() {
     while read -r file; do gpu+=(--test "$(basename "$file" .rs)"); done \
         < <(grep -l /dev/dri crates/poise-render/tests/*.rs crates/poise-harness/tests/*.rs)
     [[ ${#gpu[@]} -gt 0 ]] || refuse "found no test that opens /dev/dri"
-    GPU_TESTS=(cargo nextest run -p poise-render -p poise-harness "${gpu[@]}" --no-fail-fast)
+    GPU_TESTS=(cargo nextest run -p poise-render -p poise-harness "${gpu[@]}")
+
+    # Tests left out of a normal run because they need a real GPU, by the words of their
+    # `#[ignore]`. The other ignored tests measure or draw pictures and stay out. The same
+    # packages as above, so that both runs use one build.
+    local ignored=()
+    while read -r file; do ignored+=(--test "$(basename "$file" .rs)"); done \
+        < <(grep -l '#\[ignore = "needs a GPU' crates/poise-render/tests/*.rs crates/poise-harness/tests/*.rs)
+    IGNORED_GPU_TESTS=()
+    # Two at a time: they draw 4K pictures.
+    [[ ${#ignored[@]} -eq 0 ]] || IGNORED_GPU_TESTS=(cargo nextest run -p poise-render
+        -p poise-harness "${ignored[@]}" --run-ignored only --test-threads 2)
 
     # Its own package since poise-bench; older commits have it in poise-harness.
     local bench_dir
@@ -71,6 +82,9 @@ main() {
     [[ $ok == 1 ]] || { echo "gate: FAIL: a build failed" >&2; exit 1; }
 
     step gpu-tests gpu_tests || ok=0
+    if [[ ${#IGNORED_GPU_TESTS[@]} -gt 0 ]]; then
+        step gpu-ignored-tests ignored_gpu_tests || ok=0
+    fi
     step run-vkms dev/run-vkms.sh || ok=0
     if [[ $baseline == 1 && $ok == 1 ]]; then step baseline just baseline --runs 3 || ok=0; fi
     [[ $ok == 1 ]] || { echo "gate: FAIL ${sha:0:12}" >&2; exit 1; }
@@ -83,20 +97,34 @@ in_shell() {
         nix develop "$GATE" --command "$@"
 }
 
-# `set -e` is off inside a step (it runs left of `||`), so these two return their failures.
+# `set -e` is off inside a step (it runs left of `||`), so these return their failures.
+# nextest refuses --no-fail-fast beside --no-run, so only the runs have it.
 debug_builds() {
     in_shell "${GPU_TESTS[@]}" --no-run || return
+    if [[ ${#IGNORED_GPU_TESTS[@]} -gt 0 ]]; then
+        in_shell "${IGNORED_GPU_TESTS[@]}" --no-run || return
+    fi
     # What dev/run-vkms.sh builds.
     in_shell cargo build --bin poise --bin poisectl --bin lock-fader --bin busy-window
 }
 
 gpu_tests() {
-    in_shell "${GPU_TESTS[@]}" --success-output final 2>&1 | tee "$LOGS/gpu-output.log" || return
+    in_shell "${GPU_TESTS[@]}" --no-fail-fast --success-output final 2>&1 \
+        | tee "$LOGS/gpu-output.log" || return
     # These tests pass when they find no GPU. In a gate that is a failure.
     if grep -E 'skipping: no |render-node half of this test did not run' "$LOGS/gpu-output.log"; then
         echo "gate: a GPU test skipped itself" >&2
         return 1
     fi
+}
+
+# With the system's GL driver, as the installed Poise. They fail by themselves without a GPU.
+ignored_gpu_tests() {
+    mkdir -p "$LOGS/pictures"
+    # shellcheck disable=SC2016
+    WALLPAPER_OUT="$LOGS/pictures" G2_OUT="$LOGS/pictures" \
+        in_shell bash -c '. nix/system-gl.sh; exec "$@"' _ "${IGNORED_GPU_TESTS[@]}" \
+        --no-fail-fast --success-output final
 }
 
 # step NAME COMMAND...: run it, log it, record its time. The lock is not passed on (9>&-), so
