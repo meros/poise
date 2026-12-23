@@ -563,5 +563,29 @@ pub fn arrange_workspace(
         .engine_mut(kind)
         .arrange(workspace, area, spacing, containers);
     workspace.engine_state = state;
+    if kind.is_automatic() {
+        enclose_children(workspace.root, containers);
+    }
     arrange_floating(workspace, spacing, containers);
+}
+
+/// Give every container below `id` that holds others the rect around them, and return the one
+/// around the children of `id`. An automatic engine places windows only; without this, a group
+/// keeps the rect it had before the engine or while it floated.
+fn enclose_children(id: NodeId, containers: &mut BTreeMap<NodeId, Container>) -> Rect {
+    let children = containers
+        .get(&id)
+        .map_or_else(Vec::new, |c| c.children().to_vec());
+    let mut around = Rect::ZERO;
+    for child in children {
+        let is_leaf = containers.get(&child).is_none_or(Container::is_leaf);
+        if !is_leaf {
+            let rect = enclose_children(child, containers);
+            if let Some(c) = containers.get_mut(&child) {
+                c.rect = rect;
+            }
+        }
+        around = around.union(containers.get(&child).map_or(Rect::ZERO, |c| c.rect));
+    }
+    around
 }

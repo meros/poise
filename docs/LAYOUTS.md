@@ -8,7 +8,8 @@ Layout is WM policy. It lives in `poise-wm` and reaches the look only as a `Desk
 Each workspace has an engine (`Workspace::layout_engine`) and the state of every engine
 (`Workspace::engine_state`). An engine implements `LayoutEngine` (`crates/poise-wm/src/layout.rs`):
 
-- `arrange` sets the rects of the tiled containers and may update the engine's state;
+- `arrange` sets the rects of the tiled windows and may update the engine's state. Groups in the tree of
+  an automatic engine get the rect around their windows (`arrange_workspace`);
 - `focus`, `move_window` and `resize` answer `focus <dir>`, `move <dir>` and `resize` for a tiled
   window (`FocusStep`, `MoveStep`, `ResizeStep`; `Tree` means "do what i3 does");
 - `focus_changed` hears which window got the focus;
