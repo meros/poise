@@ -1,0 +1,509 @@
+//! The pointer: motion, buttons and scrolling to the shell or a client, and the cursor.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use poise_math::Point;
+use poise_render::CursorDescriptor;
+use poise_scene::SurfaceId;
+use poise_shell::{Handled, HitTarget};
+use smithay::backend::input::AxisSource;
+use smithay::input::pointer::{AxisFrame, CursorImageStatus, CursorImageSurfaceData};
+use smithay::reexports::wayland_server::Resource;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{Logical, Point as SmithayPoint, SERIAL_COUNTER};
+use smithay::wayland::compositor::with_states;
+
+use super::PoiseState;
+
+/// The state of [`PoiseState::rebase_pointer`].
+#[derive(Debug, Default)]
+pub(super) struct PointerRebase {
+    /// The paint list it last looked at (a `Weak`, so it keeps no frame alive).
+    paint: Option<std::sync::Weak<[poise_scene::ResolvedNode]>>,
+    /// The pointer position it last looked at.
+    pos: Point,
+    /// The surface the pointer was last sent over, and where on it.
+    target: Option<(SurfaceId, Point)>,
+    /// A client made a `wl_pointer` while it had pointer focus, which was dropped for it.
+    reenter: bool,
+}
+
+impl PoiseState {
+    /// Build a `CursorDescriptor` for `poise-render`'s KMS hardware cursor plane planner.
+    #[must_use]
+    pub fn cursor_descriptor(&self, default_cursor_size: (u32, u32)) -> CursorDescriptor {
+        self.cursor_descriptor_with_named(default_cursor_size, Point::ZERO)
+    }
+
+    /// Build a `CursorDescriptor` using explicit dimensions and hotspot for `CursorImageStatus::Named`.
+    #[must_use]
+    pub fn cursor_descriptor_with_named(
+        &self,
+        named_cursor_size: (u32, u32),
+        named_hotspot: Point,
+    ) -> CursorDescriptor {
+        match &self.cursor_status {
+            CursorImageStatus::Hidden => CursorDescriptor {
+                position: self.pointer_pos,
+                hotspot: Point::ZERO,
+                surface: None,
+                buffer: None,
+                size: (0, 0),
+                visible: false,
+            },
+            CursorImageStatus::Named(_) => CursorDescriptor {
+                position: self.pointer_pos,
+                hotspot: named_hotspot,
+                surface: None,
+                buffer: None,
+                size: named_cursor_size,
+                visible: true,
+            },
+            CursorImageStatus::Surface(wl_surface) => {
+                let hotspot = with_states(wl_surface, |states| {
+                    states
+                        .data_map
+                        .get::<CursorImageSurfaceData>()
+                        .and_then(|d| d.lock().ok())
+                        .map_or(Point::ZERO, |g| {
+                            Point::new(g.hotspot.x as f32, g.hotspot.y as f32)
+                        })
+                });
+                let sid = self.surface_to_id.get(&wl_surface.id()).copied();
+                let buf = sid
+                    .and_then(|id| self.scene.surfaces.get(id))
+                    .and_then(|s| s.effective_buffer(false));
+                let size = buf.map_or(named_cursor_size, |b| (b.width, b.height));
+                CursorDescriptor {
+                    position: self.pointer_pos,
+                    hotspot,
+                    surface: sid,
+                    buffer: buf,
+                    size,
+                    visible: true,
+                }
+            }
+        }
+    }
+
+    /// Absolute pointer motion without pointer-constraint handling (see `input_protocols`).
+    pub(crate) fn forward_pointer_motion_unconstrained(&mut self, pos: Point, time_msec: u32) {
+        self.idle_notifier_state.notify_activity(&self.seat);
+        self.pointer_pos = self.clamp_pointer_to_outputs(pos);
+        self.sync_dnd_icon();
+
+        // The shell holds the pointer (a drag): no client sees it move, and the shell hears of it
+        // with the next frame.
+        if self.shell_pointer_capture {
+            self.held_motion = Some(time_msec);
+            return;
+        }
+
+        if self.is_session_locked() {
+            if let Some(pointer) = self.seat.get_pointer() {
+                let focus = self.lock_surface_focus_at(self.pointer_pos);
+                let serial = SERIAL_COUNTER.next_serial();
+                pointer.motion(
+                    self,
+                    focus,
+                    &smithay::input::pointer::MotionEvent {
+                        location: (f64::from(self.pointer_pos.x), f64::from(self.pointer_pos.y))
+                            .into(),
+                        serial,
+                        time: time_msec,
+                    },
+                );
+                pointer.frame(self);
+            }
+            return;
+        }
+
+        // A motion over a scene at rest hits the scene as last drawn and draws nothing (step
+        // 7a). While something moves (a window fading in under the pointer starts at opacity
+        // 0, where it is not hit) it settles the scene first: frames are drawn then anyway, and
+        // the pointer must find what is there now.
+        let drawn = self.shell_drawn();
+        if self.scene.has_active_animations() || drawn.animating || drawn.settling {
+            self.sync_scene(0.0);
+        }
+        if self.deliver_pointer_motion(time_msec).is_handled() {
+            return;
+        }
+        let hit = poise_input::hit_test(&self.scene, self.pointer_pos);
+        self.pointer_rebase.target = hit.map(|h| (h.surface_id, h.local_pos));
+        if let Some(pointer) = self.seat.get_pointer() {
+            let focus = hit.and_then(|h| {
+                let wl_surf = self.surface_id_to_wl.get(&h.surface_id)?.clone();
+                if !wl_surf.is_alive() {
+                    return None;
+                }
+                // Virtual focus origin `pointer_pos - hit.local_pos` so Smithay delivers the
+                // exact inverse-transformed `hit.local_pos` to Wayland clients under scaling,
+                // rotation, 3D perspective, `workspace_transform`, and interactive clones.
+                let origin_x = f64::from(self.pointer_pos.x) - f64::from(h.local_pos.x);
+                let origin_y = f64::from(self.pointer_pos.y) - f64::from(h.local_pos.y);
+                Some((
+                    wl_surf,
+                    SmithayPoint::<f64, Logical>::from((origin_x, origin_y)),
+                ))
+            });
+            let serial = SERIAL_COUNTER.next_serial();
+            pointer.motion(
+                self,
+                focus,
+                &smithay::input::pointer::MotionEvent {
+                    location: (f64::from(self.pointer_pos.x), f64::from(self.pointer_pos.y)).into(),
+                    serial,
+                    time: time_msec,
+                },
+            );
+            pointer.frame(self);
+        }
+    }
+
+    /// What is under `at` in the scene as last drawn, as the shell is told.
+    fn hit_target(&self, at: Point) -> Option<HitTarget> {
+        match poise_input::hit_test_scene(&self.scene, at)? {
+            poise_input::SceneHit::Shell { tag, .. } => Some(HitTarget::Shell(tag)),
+            poise_input::SceneHit::Surface(h) => match h.window_id {
+                Some(window) => Some(HitTarget::Window(window)),
+                None => h.is_layer.then_some(HitTarget::Layer),
+            },
+        }
+    }
+
+    fn deliver_pointer_motion(&mut self, time_ms: u32) -> Handled {
+        let at = self.pointer_pos;
+        let event = poise_shell::Event::PointerMotion {
+            at,
+            hit: (!self.shell_pointer_capture)
+                .then(|| self.hit_target(at))
+                .flatten(),
+            time_ms,
+        };
+        self.call_shell(|shell, me, fx| shell.event(me, &event, fx))
+    }
+
+    /// Whether the pointer moved with what the shell holds, and no frame shows it yet.
+    #[must_use]
+    pub const fn held_motion_waits(&self) -> bool {
+        self.held_motion.is_some()
+    }
+
+    /// Tell the shell where the pointer is now, once for all motion since the last frame. Runs
+    /// right before a frame is drawn, and before any other event for the shell.
+    pub(crate) fn deliver_held_motion(&mut self) {
+        let Some(time_ms) = self.held_motion.take() else {
+            return;
+        };
+        if !self.shell_pointer_capture {
+            return;
+        }
+        let _ = self.deliver_pointer_motion(time_ms);
+        crate::counters::HELD_MOTIONS.fetch_add(1, Ordering::Relaxed);
+        // For a shell that asks for no effect after a step: the engine places popups by the plan,
+        // and a window that went to another output is told so.
+        self.with_shell(|shell, me| {
+            if me.refresh_plan_with(shell) {
+                let mut fx = std::mem::take(&mut me.effects);
+                me.finish_shell_call_in_full(shell, &mut fx);
+                me.effects = fx;
+            }
+        });
+    }
+
+    /// Give pointer focus to what is under a cursor that did not move, once the scene changed
+    /// under it: a window mapped, closed, moved, resized or went with its workspace. Sway calls
+    /// this a cursor rebase. Without it a window that appears under the cursor gets no
+    /// `wl_pointer.enter`, and one that leaves keeps getting scrolls, until the mouse moves.
+    ///
+    /// The backends call it once a frame, after [`Self::sync_scene`]. It looks only when the paint
+    /// list or the pointer changed, and sends events only when the surface under the cursor or
+    /// the position on it did. It never moves keyboard focus: focus follows the mouse only when
+    /// the mouse moves, as in sway.
+    pub fn rebase_pointer(&mut self) {
+        let paint = self.scene.collect_paint_order();
+        let seen = self
+            .pointer_rebase
+            .paint
+            .as_ref()
+            .is_some_and(|last| std::ptr::eq(last.as_ptr(), Arc::as_ptr(&paint)))
+            && self.pointer_rebase.pos == self.pointer_pos;
+        if seen || !self.scene_owns_pointer() {
+            return;
+        }
+        self.pointer_rebase.paint = Some(Arc::downgrade(&paint));
+        self.pointer_rebase.pos = self.pointer_pos;
+        drop(paint);
+        self.point_pointer_at_scene();
+    }
+
+    /// Whether pointer focus follows the scene under the cursor. A lock, held input, a drag, a
+    /// grab, an overlay mode or a pointer constraint each decide themselves where pointer events
+    /// go.
+    fn scene_owns_pointer(&self) -> bool {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return false;
+        };
+        !(self.is_session_locked()
+            || self.input_held
+            || self.shell_pointer_capture
+            || pointer.is_grabbed()
+            || self.shell_drawn().overlay
+            || self.active_pointer_constraint().is_some())
+    }
+
+    /// Send enter, leave or motion if the surface under the cursor, or the place on it, is not
+    /// the one the pointer was last sent over.
+    fn point_pointer_at_scene(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let hit = poise_input::hit_test(&self.scene, self.pointer_pos).filter(|h| {
+            self.surface_id_to_wl
+                .get(&h.surface_id)
+                .is_some_and(WlSurface::is_alive)
+        });
+        let target = hit.map(|h| (h.surface_id, h.local_pos));
+        // Smithay's focus, not only what was recorded here: a lock, a mode or a grab may have
+        // moved it since.
+        let same_surface = pointer.current_focus().as_ref()
+            == hit.and_then(|h| self.surface_id_to_wl.get(&h.surface_id));
+        let same_place = match (self.pointer_rebase.target, target) {
+            (None, None) => true,
+            (Some((was, at)), Some((now, to))) => {
+                was == now && (at.x - to.x).abs() < 0.5 && (at.y - to.y).abs() < 0.5
+            }
+            _ => false,
+        };
+        if same_surface && same_place {
+            return;
+        }
+        self.pointer_rebase.target = target;
+        let focus = hit.and_then(|h| {
+            let wl_surf = self.surface_id_to_wl.get(&h.surface_id)?.clone();
+            let origin_x = f64::from(self.pointer_pos.x) - f64::from(h.local_pos.x);
+            let origin_y = f64::from(self.pointer_pos.y) - f64::from(h.local_pos.y);
+            Some((
+                wl_surf,
+                SmithayPoint::<f64, Logical>::from((origin_x, origin_y)),
+            ))
+        });
+        self.send_pointer_focus(&pointer, focus);
+    }
+
+    fn send_pointer_focus(
+        &mut self,
+        pointer: &smithay::input::pointer::PointerHandle<Self>,
+        focus: Option<(WlSurface, SmithayPoint<f64, Logical>)>,
+    ) {
+        let serial = SERIAL_COUNTER.next_serial();
+        pointer.motion(
+            self,
+            focus,
+            &smithay::input::pointer::MotionEvent {
+                location: (f64::from(self.pointer_pos.x), f64::from(self.pointer_pos.y)).into(),
+                serial,
+                time: self.now_ms() as u32,
+            },
+        );
+        pointer.frame(self);
+    }
+
+    /// `client` asks for a `wl_pointer` (`create` makes it). Smithay sends enter only when the
+    /// focus changes, so a pointer made while its client already has pointer focus would never
+    /// hear that it is over the surface, and the client would ignore it until the cursor left and
+    /// came back. As in wlroots, the new pointer gets an enter: the focus is dropped first (its
+    /// other pointers, if any, get a leave) and given back by [`Self::finish_new_pointers`] once
+    /// the request is done (until then the new object has no user data, and smithay cannot send
+    /// to it).
+    pub(crate) fn create_pointer_for(
+        &mut self,
+        client: &smithay::reexports::wayland_server::Client,
+        create: impl FnOnce(&mut Self),
+    ) {
+        let focused_here = self.seat.get_pointer().is_some_and(|p| {
+            p.current_focus()
+                .and_then(|s| s.client())
+                .is_some_and(|c| c.id() == client.id())
+        });
+        if !focused_here || !self.scene_owns_pointer() {
+            create(self);
+            return;
+        }
+        if let Some(pointer) = self.seat.get_pointer() {
+            self.send_pointer_focus(&pointer, None);
+        }
+        self.pointer_rebase.target = None;
+        self.pointer_rebase.reenter = true;
+        create(self);
+    }
+
+    /// Give the pointer focus back after [`Self::create_pointer_for`] dropped it. The runtime
+    /// calls this after each round of client requests.
+    pub fn finish_new_pointers(&mut self) {
+        if !std::mem::take(&mut self.pointer_rebase.reenter) {
+            return;
+        }
+        // Looked at again on the next frame, also if the scene does not own the pointer now.
+        self.pointer_rebase.paint = None;
+        if self.scene_owns_pointer() {
+            self.point_pointer_at_scene();
+        }
+    }
+
+    fn clamp_pointer_to_outputs(&self, pos: Point) -> Point {
+        if let Some(bounds) = self.total_output_bounds() {
+            Point::new(
+                pos.x.clamp(bounds.x, (bounds.right() - 1.0).max(bounds.x)),
+                pos.y.clamp(bounds.y, (bounds.bottom() - 1.0).max(bounds.y)),
+            )
+        } else {
+            pos
+        }
+    }
+
+    pub fn forward_pointer_button(&mut self, button_code: u32, pressed: bool, time_msec: u32) {
+        self.idle_notifier_state.notify_activity(&self.seat);
+        if pressed {
+            self.buttons_down.insert(button_code);
+        } else {
+            self.buttons_down.remove(&button_code);
+        }
+
+        // The shell holds the pointer (a drag): the button is its, and the last one up ends it.
+        if self.shell_pointer_capture {
+            let _ = self.deliver_pointer_button(button_code, pressed, time_msec);
+            if !pressed && self.buttons_down.is_empty() {
+                self.shell_pointer_capture = false;
+            }
+            return;
+        }
+        if pressed {
+            self.dismiss_popups_on_outside_press();
+            self.ping_window_under_pointer();
+        }
+
+        if self.is_session_locked() {
+            if let Some(pointer) = self.seat.get_pointer() {
+                let serial = SERIAL_COUNTER.next_serial();
+                pointer.button(
+                    self,
+                    &smithay::input::pointer::ButtonEvent {
+                        button: button_code,
+                        state: if pressed {
+                            smithay::backend::input::ButtonState::Pressed
+                        } else {
+                            smithay::backend::input::ButtonState::Released
+                        },
+                        serial,
+                        time: time_msec,
+                    },
+                );
+                pointer.frame(self);
+            }
+            return;
+        }
+
+        let handled = self.deliver_pointer_button(button_code, pressed, time_msec);
+        if self.shell_pointer_capture {
+            // The press started a drag.
+            return;
+        }
+        // A click on a layer surface that takes the keyboard gives it the keyboard; a click
+        // elsewhere takes it back.
+        if pressed && !handled.is_handled() {
+            self.layer_focus_on_press();
+        }
+        let forward = if pressed {
+            !handled.is_handled()
+        } else {
+            self.buttons_to_client.contains(&button_code)
+        };
+        if pressed && forward {
+            self.buttons_to_client.insert(button_code);
+        } else if !pressed {
+            self.buttons_to_client.remove(&button_code);
+        }
+        if forward && let Some(pointer) = self.seat.get_pointer() {
+            let serial = SERIAL_COUNTER.next_serial();
+            pointer.button(
+                self,
+                &smithay::input::pointer::ButtonEvent {
+                    button: button_code,
+                    state: if pressed {
+                        smithay::backend::input::ButtonState::Pressed
+                    } else {
+                        smithay::backend::input::ButtonState::Released
+                    },
+                    serial,
+                    time: time_msec,
+                },
+            );
+            pointer.frame(self);
+        }
+    }
+
+    fn deliver_pointer_button(&mut self, button: u32, pressed: bool, time_ms: u32) -> Handled {
+        let at = self.pointer_pos;
+        let event = poise_shell::Event::PointerButton {
+            button,
+            pressed,
+            at,
+            hit: self.hit_target(at),
+            modifiers: self.current_modifiers,
+            time_ms,
+        };
+        self.call_shell(|shell, me, fx| shell.event(me, &event, fx))
+    }
+
+    pub fn forward_pointer_axis(&mut self, frame: AxisFrame) {
+        self.idle_notifier_state.notify_activity(&self.seat);
+        if self.shell_pointer_capture {
+            return;
+        }
+        if !self.is_session_locked() {
+            let (horizontal, vertical) = frame.axis;
+            let at = self.pointer_pos;
+            let event = poise_shell::Event::PointerAxis {
+                axis: poise_shell::Axis {
+                    horizontal,
+                    vertical,
+                    ..poise_shell::Axis::default()
+                },
+                at,
+                hit: self.hit_target(at),
+                modifiers: self.current_modifiers,
+                time_ms: frame.time,
+            };
+            if self
+                .call_shell(|shell, me, fx| shell.event(me, &event, fx))
+                .is_handled()
+            {
+                return;
+            }
+        }
+        if let Some(pointer) = self.seat.get_pointer() {
+            pointer.axis(self, frame);
+            pointer.frame(self);
+        }
+    }
+
+    pub fn forward_pointer_axis_simple(
+        &mut self,
+        horizontal: f64,
+        vertical: f64,
+        source: AxisSource,
+        time_msec: u32,
+    ) {
+        let mut frame = AxisFrame::new(time_msec).source(source);
+        if horizontal != 0.0 {
+            frame = frame.value(smithay::backend::input::Axis::Horizontal, horizontal);
+        }
+        if vertical != 0.0 {
+            frame = frame.value(smithay::backend::input::Axis::Vertical, vertical);
+        }
+        self.forward_pointer_axis(frame);
+    }
+}

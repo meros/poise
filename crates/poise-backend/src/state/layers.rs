@@ -1,0 +1,320 @@
+//! Layer surfaces: bars, launchers, wallpapers and notifications.
+
+use std::collections::HashMap;
+
+use poise_math::Rect;
+use poise_scene::{SceneNodeId, SceneNodeKind, SurfaceId};
+use poise_types::{LayerKeyboardInteractivity, LayerPlane, LayerSpec, OutputId, arrange_layers};
+use smithay::reexports::wayland_server::Resource;
+use smithay::reexports::wayland_server::backend::ObjectId;
+use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1;
+
+use super::PoiseState;
+use crate::delegate_poise_layer_shell;
+use crate::protocols::layer_shell::{
+    LayerSurfaceConfig, PoiseLayerShellHandler, PoiseLayerSurface,
+};
+
+/// Layer-shell surface tracking for swaypplet glass overlays, bars, and OSDs.
+pub struct TrackedLayerSurface {
+    pub id: u64,
+    pub layer_surface: PoiseLayerSurface,
+    pub surface_id: SurfaceId,
+    pub scene_node: SceneNodeId,
+    pub output_id: Option<OutputId>,
+    pub namespace: String,
+    pub layer: LayerPlane,
+    pub rect: Rect,
+    pub keyboard_interactivity: LayerKeyboardInteractivity,
+    pub mapped: bool,
+}
+
+impl PoiseState {
+    /// Recompute all `zwlr-layer-shell-v1` geometries, exclusive zones, and `WmState::usable_area`
+    /// per output using Plane 1's deterministic `arrange_layers` solver.
+    pub fn arrange_layer_surfaces(&mut self) {
+        let mut output_ids: Vec<OutputId> = self.outputs.keys().copied().collect();
+        output_ids.sort_by_key(|o| o.0);
+        if output_ids.is_empty() {
+            return;
+        }
+        let fallback_output = self.primary_output_id.unwrap_or(output_ids[0]);
+
+        let mut usable_changed = Vec::new();
+        for output_id in output_ids {
+            let Some(out_rect) = self.output_rect_for(output_id) else {
+                continue;
+            };
+
+            let mut entries: Vec<(ObjectId, u64)> = self
+                .layer_surfaces
+                .iter()
+                .filter(|(_, v)| v.output_id.unwrap_or(fallback_output) == output_id)
+                .map(|(k, v)| (k.clone(), v.id))
+                .collect();
+            entries.sort_by_key(|&(_, id)| id);
+
+            let mut specs = Vec::with_capacity(entries.len());
+            let mut key_by_id: HashMap<u64, ObjectId> = HashMap::new();
+            let mut cfg_by_id: HashMap<u64, LayerSurfaceConfig> = HashMap::new();
+
+            for (key, id) in &entries {
+                let Some(tracked) = self.layer_surfaces.get(key) else {
+                    continue;
+                };
+                let cfg = tracked.layer_surface.current_config();
+
+                // Fallback desired size from surface viewport/buffer if client left desired size 0
+                // on a non-stretched axis (common with GTK4 layer-shell widgets).
+                let mut des_w = cfg.size.0 as f32;
+                let mut des_h = cfg.size.1 as f32;
+                if let Some(src) = self.scene.surfaces.get(tracked.surface_id) {
+                    let fallback_size = src.viewport_dst.or_else(|| {
+                        src.live_buffer.map(|b| {
+                            let sc = src.buffer_scale.max(1) as f32;
+                            (b.width as f32 / sc, b.height as f32 / sc)
+                        })
+                    });
+                    if let Some((bw, bh)) = fallback_size {
+                        if des_w <= 0.0 && !cfg.anchor.anchored_horizontally() {
+                            des_w = bw;
+                        }
+                        if des_h <= 0.0 && !cfg.anchor.anchored_vertically() {
+                            des_h = bh;
+                        }
+                    }
+                }
+
+                key_by_id.insert(*id, key.clone());
+                cfg_by_id.insert(*id, cfg);
+                specs.push(LayerSpec {
+                    id: *id,
+                    layer: cfg.layer,
+                    anchor: cfg.anchor,
+                    margins: cfg.margins,
+                    desired_size: (des_w, des_h),
+                    exclusive_zone: cfg.exclusive_zone,
+                    keyboard_interactivity: cfg.keyboard_interactivity,
+                });
+            }
+
+            let arranged = arrange_layers(out_rect, &specs);
+
+            for (order_idx, (id, rect)) in arranged.rects.iter().enumerate() {
+                let Some(key) = key_by_id.get(id) else {
+                    continue;
+                };
+                let Some(cfg) = cfg_by_id.get(id).copied() else {
+                    continue;
+                };
+                if let Some(tracked) = self.layer_surfaces.get_mut(key) {
+                    tracked.rect = *rect;
+                    tracked.layer = cfg.layer;
+                    tracked.keyboard_interactivity = cfg.keyboard_interactivity;
+
+                    let mut damage_pair = None;
+                    if let Some(node) = self.scene.get_mut(tracked.scene_node) {
+                        if !node.local_rect.approx_eq(*rect, 0.25) {
+                            damage_pair = Some((node.local_rect, *rect));
+                            node.local_rect = *rect;
+                        }
+                        node.z_index = cfg.layer.base_z_index() + (order_idx as i32);
+                    }
+                    if let Some((old_r, new_r)) = damage_pair {
+                        self.scene.damage.add_rect(old_r);
+                        self.scene.damage.add_rect(new_r);
+                    }
+
+                    let (_, _, w, h) = rect.to_i32_rounded();
+                    tracked
+                        .layer_surface
+                        .send_configure_if_needed(w.max(1) as u32, h.max(1) as u32);
+                }
+            }
+
+            let usable = arranged.usable_area;
+            if self
+                .world
+                .output(output_id)
+                .is_some_and(|o| o.usable != usable)
+            {
+                self.world.update_output(output_id, |o| o.usable = usable);
+                usable_changed.push(output_id);
+            }
+        }
+
+        for output in usable_changed {
+            self.deliver(&poise_shell::Event::OutputChanged { output });
+        }
+
+        self.refresh_keyboard_focus();
+    }
+
+    /// Whether something fullscreen takes the place of `layer`, as a bar. It is hidden instead of
+    /// covered, because it would show through translucent windows and the gaps of a fullscreen
+    /// group. What asks for the keyboard (a launcher) stays, and so does everything while a
+    /// workspace switcher shows the workspace smaller.
+    pub(super) fn is_layer_under_fullscreen(&self, layer: &TrackedLayerSurface) -> bool {
+        if !matches!(layer.layer, LayerPlane::Bottom | LayerPlane::Top)
+            || (layer.layer == LayerPlane::Top
+                && layer.keyboard_interactivity == LayerKeyboardInteractivity::Exclusive)
+        {
+            return false;
+        }
+        let Some(output) = layer.output_id.or(self.primary_output_id) else {
+            return false;
+        };
+        self.plan.hidden_panels.contains(&output)
+    }
+
+    pub(super) fn sync_layer_visibility(&mut self) {
+        let wanted: Vec<(SceneNodeId, bool)> = self
+            .layer_surfaces
+            .values()
+            .map(|l| (l.scene_node, !self.is_layer_under_fullscreen(l)))
+            .collect();
+        for (id, visible) in wanted {
+            if self.scene.get(id).is_some_and(|n| n.visible != visible)
+                && let Some(node) = self.scene.get_mut(id)
+            {
+                node.visible = visible;
+            }
+        }
+    }
+
+    /// Handle OnDemand layer surface keyboard focus on click (and release focus when clicking
+    /// outside of any layer surface).
+    pub(super) fn layer_focus_on_press(&mut self) {
+        let hit_layer_key = poise_input::hit_test(&self.scene, self.pointer_pos).and_then(|hit| {
+            self.layer_surfaces.iter().find_map(|(key, l)| {
+                let is_direct = l.surface_id == hit.surface_id;
+                let is_child = self
+                    .subsurfaces
+                    .get(&hit.surface_id)
+                    .is_some_and(|sub| sub.parent_surface == l.surface_id);
+                (is_direct || is_child).then(|| key.clone())
+            })
+        });
+        if let Some(layer_key) = hit_layer_key {
+            if let Some(layer) = self.layer_surfaces.get(&layer_key)
+                && matches!(
+                    layer.keyboard_interactivity,
+                    LayerKeyboardInteractivity::OnDemand | LayerKeyboardInteractivity::Exclusive
+                )
+            {
+                self.focused_layer_surface = Some(layer_key);
+                self.refresh_keyboard_focus();
+            }
+        } else if self.focused_layer_surface.take().is_some() {
+            self.refresh_keyboard_focus();
+        }
+    }
+}
+
+impl PoiseLayerShellHandler for PoiseState {
+    fn new_layer_popup(
+        &mut self,
+        parent: WlSurface,
+        popup: &smithay::reexports::wayland_protocols::xdg::shell::server::xdg_popup::XdgPopup,
+    ) {
+        if let Some(surface) = self.xdg_shell_state.get_popup(popup) {
+            self.adopt_layer_popup(parent, &surface);
+        }
+    }
+
+    fn new_layer_surface(
+        &mut self,
+        surface: PoiseLayerSurface,
+        output: Option<WlOutput>,
+        layer: LayerPlane,
+        namespace: String,
+    ) {
+        let wl_surface = surface.wl_surface().clone();
+        let output_id = output
+            .as_ref()
+            .and_then(|o| self.output_id_for_wl_output(o))
+            .or(self.focused_output())
+            .or(self.primary_output_id);
+        if let Some(out) = output_id.and_then(|id| self.outputs.get(&id)) {
+            out.smithay_output.enter(&wl_surface);
+        }
+
+        let sid = self.ensure_surface_id(&wl_surface);
+        self.scene
+            .surfaces
+            .set_layer_namespace(sid, Some(namespace.clone()));
+
+        let out_rect = output_id
+            .and_then(|id| self.output_rect_for(id))
+            .unwrap_or_else(|| self.output_rect());
+        let scale =
+            output_id.map_or_else(|| self.focused_output_scale(), |id| self.output_scale(id));
+        Self::set_surface_preferred_scale(&wl_surface, f64::from(scale));
+
+        let scene_node = self.scene.add_node(
+            self.scene.root,
+            SceneNodeKind::LayerSurface {
+                surface: sid,
+                namespace: namespace.clone(),
+            },
+            out_rect,
+        );
+        if let Some(n) = self.scene.get_mut(scene_node) {
+            n.z_index = layer.base_z_index();
+        }
+
+        let id = self.next_layer_id;
+        self.next_layer_id += 1;
+
+        let layer_ns = namespace.clone();
+        self.layer_surfaces.insert(
+            wl_surface.id(),
+            TrackedLayerSurface {
+                id,
+                layer_surface: surface,
+                surface_id: sid,
+                scene_node,
+                output_id,
+                namespace,
+                layer,
+                rect: out_rect,
+                keyboard_interactivity: LayerKeyboardInteractivity::None,
+                mapped: false,
+            },
+        );
+        self.deliver(&poise_shell::Event::LayerOpened {
+            id,
+            namespace: layer_ns,
+            layer: format!("{layer:?}").to_ascii_lowercase(),
+        });
+        self.sync_scene(0.0);
+    }
+
+    fn layer_destroyed(&mut self, shell_surface: &ZwlrLayerSurfaceV1) {
+        let Some(key) = self
+            .layer_surfaces
+            .iter()
+            .find(|(_, l)| l.layer_surface.shell_surface() == shell_surface)
+            .map(|(k, _)| k.clone())
+        else {
+            return;
+        };
+        if self.focused_layer_surface.as_ref() == Some(&key) {
+            self.focused_layer_surface = None;
+        }
+        if let Some(entry) = self.layer_surfaces.remove(&key) {
+            self.scene.remove_node(entry.scene_node);
+            self.deliver(&poise_shell::Event::LayerClosed {
+                id: entry.id,
+                namespace: entry.namespace,
+            });
+        }
+        self.forget_surface(&key);
+        self.arrange_layer_surfaces();
+        self.sync_scene(0.0);
+    }
+}
+
+delegate_poise_layer_shell!(PoiseState);
