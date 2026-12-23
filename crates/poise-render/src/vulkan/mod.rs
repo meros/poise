@@ -304,7 +304,19 @@ impl VulkanRenderBackend {
         let mut atlas = GlyphAtlas::new();
         let _ = atlas.take_dirty_rect();
         let mut recorder = Recorder::new(&dev)?;
-        let mut pipelines = match Pipelines::new(&dev, HALF_FLOAT) {
+        // Half floats for HDR outputs and content, sRGB8 for the SDR scenes the default draws
+        // (as GLES: `GlesRenderBackend::default`).
+        let made = Pipelines::new(&dev, HALF_FLOAT).and_then(|mut p| {
+            match p.add_scene_format(&dev, vk_format(TargetFormat::Srgb8A8)) {
+                Ok(()) => Ok(p),
+                Err(e) => {
+                    // SAFETY: no command uses the pipelines yet.
+                    unsafe { p.destroy(&dev) };
+                    Err(e)
+                }
+            }
+        });
+        let mut pipelines = match made {
             Ok(p) => p,
             Err(e) => {
                 // SAFETY: nothing was submitted.
@@ -357,9 +369,9 @@ impl VulkanRenderBackend {
             atlas,
             upload_whole_atlas: false,
             edge_colors: HashMap::new(),
-            scene_format: TargetFormat::default(),
+            scene_format: TargetFormat::Srgb8A8,
             scene_formats: SceneFormats::default(),
-            half_frost: false,
+            half_frost: true,
             fixed_now: None,
             frame_seq: 0,
             xray_hits: 0,
@@ -376,7 +388,7 @@ impl VulkanRenderBackend {
 
     /// The storage of the scene while an output shows only SDR content; with HDR content it is
     /// `Rgba16F`. Makes the pipelines for it, so this is not for the frame path. The default is
-    /// `Rgba16F`.
+    /// `Srgb8A8`, as in GLES.
     pub fn set_scene_format(&mut self, format: TargetFormat) -> Result<(), RenderError> {
         let res = self.res.as_mut().expect("resources live until drop");
         res.pipelines
@@ -385,7 +397,8 @@ impl VulkanRenderBackend {
         Ok(())
     }
 
-    /// Makes the blurred backdrop copies at half the output's width and height. Off by default.
+    /// Makes the blurred backdrop copies at half the output's width and height. On by default, as
+    /// in GLES.
     pub fn set_half_frost(&mut self, on: bool) {
         self.half_frost = on;
     }

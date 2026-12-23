@@ -26,6 +26,8 @@ const WINDOW: Rect = Rect {
 };
 /// One RGBA8 target at output size.
 const RGBA8: u64 = 640 * 400 * 4;
+/// One RGBA8 frost copy: half the width and height (the default, `set_half_frost`).
+const FROST: u64 = 320 * 200 * 4;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Effect {
@@ -149,7 +151,8 @@ fn draw(gpu: &mut OffscreenGlesRenderer, scene: &SceneGraph) -> GpuMemory {
 fn no_effect_makes_no_blur_targets() {
     let mut gpu = renderer();
     let memory = draw(&mut gpu, &scene(Effect::None));
-    assert!(memory.scene > 0, "{memory:?}");
+    // An SDR output's scene is sRGB8, four bytes a pixel, unless a test asks for half floats.
+    assert_eq!(memory.scene, RGBA8, "{memory:?}");
     assert_eq!(memory.blur_pyramid, 0, "{memory:?}");
     assert_eq!(memory.glass, 0, "{memory:?}");
 }
@@ -159,8 +162,8 @@ fn blur_makes_two_copies_and_the_pyramid_and_trim_frees_them() {
     let mut gpu = renderer();
     let memory = draw(&mut gpu, &scene(Effect::Blur));
     assert!(memory.blur_pyramid > 0, "{memory:?}");
-    // sharp and frost; the wide frost is glass's alone.
-    assert_eq!(memory.glass, 2 * RGBA8, "{memory:?}");
+    // sharp and a half-size frost; the wide frost is glass's alone.
+    assert_eq!(memory.glass, RGBA8 + FROST, "{memory:?}");
 
     // Still in use: a trim that keeps what was used in the last minute frees nothing.
     gpu.backend
@@ -179,13 +182,13 @@ fn blur_makes_two_copies_and_the_pyramid_and_trim_frees_them() {
 
     // Drawn again, the blur makes what it needs again.
     let again = draw(&mut gpu, &scene(Effect::Blur));
-    assert_eq!(again.glass, 2 * RGBA8, "{again:?}");
+    assert_eq!(again.glass, RGBA8 + FROST, "{again:?}");
 }
 
 #[test]
 fn glass_makes_the_wide_frost_too() {
     let mut gpu = renderer();
     let memory = draw(&mut gpu, &scene(Effect::Glass));
-    assert_eq!(memory.glass, 3 * RGBA8, "{memory:?}");
+    assert_eq!(memory.glass, RGBA8 + 2 * FROST, "{memory:?}");
     assert!(memory.blur_pyramid > 0, "{memory:?}");
 }

@@ -358,7 +358,6 @@ const TEXT_VERTEX_FLOATS: usize = 5;
 /// FBO pools, partial-damage `GL_SCISSOR_TEST` + buffer-age history, Lanczos-2 mipmap pyramids,
 /// true `OffscreenGroup` clips, batched `cosmic-text` HiDPI typography, full `wp-color-management-v1`,
 /// `mat4 u_transform`, Dual-Kawase blur, Liquid Glass (2D + DMA-BUF OES), and `CustomPass` hooks.
-#[derive(Default)]
 pub struct GlesRenderBackend {
     pipeline: Option<GlesPipeline>,
     wallpaper: WallpaperSource,
@@ -376,6 +375,29 @@ pub struct GlesRenderBackend {
     fixed_now: Option<Instant>,
 }
 
+/// What every session and test draws with, so that no setting a backend forgets to call can
+/// make the session differ from what the tests saw: SDR outputs keep their scene, group and blur
+/// targets in `Srgb8A8` (half the bytes of `Rgba16F`; HDR outputs and HDR content still get
+/// `Rgba16F`, `SceneFormats`), and the frost copies are made at half size (G2).
+impl Default for GlesRenderBackend {
+    fn default() -> Self {
+        Self {
+            pipeline: None,
+            wallpaper: None,
+            wallpaper_texture: None,
+            wallpaper_size: None,
+            wallpaper_job: None,
+            wallpaper_waker: None,
+            custom_shaders: HashMap::new(),
+            pending_evict_idle_frames: None,
+            gl_cache: std::rc::Rc::default(),
+            scene_format: TargetFormat::Srgb8A8,
+            half_frost: true,
+            fixed_now: None,
+        }
+    }
+}
+
 impl GlesRenderBackend {
     #[must_use]
     pub fn new() -> Self {
@@ -390,17 +412,9 @@ impl GlesRenderBackend {
 
     /// The storage of the linear scene targets made from now on while an output shows only SDR
     /// content; with HDR content it is `Rgba16F` (`scene_format_for`). An output has targets of
-    /// one format at a time. The default is `Rgba16F`.
+    /// one format at a time. The default is `Srgb8A8`.
     pub fn set_scene_format(&mut self, format: TargetFormat) {
         self.scene_format = format;
-    }
-
-    /// What a session draws with (G2): SDR outputs keep their scene, group and blur targets in
-    /// `Srgb8A8`, half the bytes of `Rgba16F` with no visible banding, and the frost copies are
-    /// made at half size. HDR outputs and HDR content still get `Rgba16F` (`SceneFormats`).
-    pub fn use_sdr_storage(&mut self) {
-        self.set_scene_format(TargetFormat::Srgb8A8);
-        self.set_half_frost(true);
     }
 
     /// Fix the time that frames and trims see, so tests that judge what is idle or in use do
@@ -409,7 +423,7 @@ impl GlesRenderBackend {
         self.fixed_now = now;
     }
 
-    /// Make the blurred backdrop copies (frost) at half the output's width and height. Off by
+    /// Make the blurred backdrop copies (frost) at half the output's width and height. On by
     /// default.
     pub fn set_half_frost(&mut self, on: bool) {
         self.half_frost = on;
