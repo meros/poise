@@ -11,6 +11,7 @@
 //!   and `ext-session-lock-v1`.
 
 pub mod edid;
+pub mod fence_time;
 pub mod gpu_restore;
 pub mod hdr;
 pub mod health;
@@ -2521,7 +2522,7 @@ impl DrmRuntime {
                 let line = format!(
                     "last 30 s: frames={} vblanks={} missed={} late_events={} first_ms={} \
                      max_ms={:.2} | total: frames={} direct={} cursor_only={} vblanks={} \
-                     missed={} late_events={} kernel_timed={} timeouts={} errors={} busy={} \
+                     missed={} late_events={} kernel_timed={} gpu_timed={} timeouts={} errors={} busy={} \
                      avg_ms={:.2} max_ms={:.2}",
                     i.frames,
                     i.vblanks,
@@ -2537,6 +2538,7 @@ impl DrmRuntime {
                     s.missed_vblanks,
                     s.late_flip_events,
                     s.kernel_timed_flips,
+                    s.gpu_timed_flips,
                     s.flip_timeouts,
                     s.present_errors,
                     s.busy_commits,
