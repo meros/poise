@@ -57,6 +57,7 @@ mod buffers;
 mod commands;
 mod frame_callbacks;
 mod layers;
+mod leaving;
 mod lock;
 mod managed_outputs;
 mod pointer;
@@ -281,6 +282,8 @@ pub struct PoiseState {
     pub surface_latest_buffer: poise_scene::SurfaceMap<u64>,
     surface_damage_commits: poise_scene::SurfaceMap<CommitCounter>,
     pub gles_textures: HashMap<u64, ImportedTexture>,
+    /// The last pictures of windows that went, while the look fades them out.
+    pub(crate) leaving: Vec<leaving::Leaving>,
     /// Number of GLES3 composited frame buffer-release batches currently waiting on GPU finish
     /// fences before dropping `RendererBuffer` (signaling `linux-drm-syncobj-v1` release points).
     pub in_flight_gl_releases: Arc<AtomicUsize>,
@@ -538,6 +541,7 @@ impl PoiseState {
             surface_latest_buffer: Default::default(),
             surface_damage_commits: Default::default(),
             gles_textures: HashMap::new(),
+            leaving: Vec::new(),
             in_flight_gl_releases: Arc::new(AtomicUsize::new(0)),
             cpu_buffer_snapshots: HashMap::new(),
             pending_screenshot_path: None,

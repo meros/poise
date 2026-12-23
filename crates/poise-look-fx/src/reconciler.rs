@@ -1585,6 +1585,11 @@ impl SceneReconciler {
             if let Some(mut nodes) = self.window_nodes.remove(&win) {
                 // The close animation runs on the window group, at its layout place.
                 nodes.unwrap_view(scene);
+                // The engine keeps the picture of a window that went under an id of its own.
+                let sid = scene
+                    .get(nodes.surface_node)
+                    .and_then(poise_scene::SceneNode::surface_id)
+                    .or(sid);
                 let spawned_close = self.config.animate_layout
                     && self.config.animation_duration_ms > 0.0
                     && prev_vis.is_some_and(|v| v.last_visible && v.had_buffer)

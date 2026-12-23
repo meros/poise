@@ -98,7 +98,9 @@ impl PoiseState {
         // applies now, and the look draws its windows at their new rects in this frame.
         let applied = self.transactions.tick(now);
         let retained_before = shell.retained_buffers().len();
+        self.settle_leaving_parts();
         self.draw_desktop(shell, now);
+        self.release_leaving(shell);
         // After that frame, which cross-fades from the frame each window kept: a window the next
         // transaction holds again keeps the frame it has now; the others show their live buffer.
         for win in applied {

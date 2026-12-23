@@ -85,6 +85,17 @@ impl PendingShmUpload {
             Self::SinglePixel { buffer_id, .. } | Self::Shm { buffer_id, .. } => *buffer_id,
         }
     }
+
+    /// Upload it for surface `to` instead, if it is for `from`.
+    pub(super) fn move_to(&mut self, from: SurfaceId, to: SurfaceId) {
+        match self {
+            Self::SinglePixel { surface_id, .. } | Self::Shm { surface_id, .. } => {
+                if *surface_id == from {
+                    *surface_id = to;
+                }
+            }
+        }
+    }
 }
 
 /// Newly committed DMA-BUF queued for GLES texture import (when GPU compositing is required).
@@ -304,20 +315,7 @@ impl PoiseState {
     }
 
     pub(super) fn prune_unused_textures_with(&mut self, shell: &dyn Shell) {
-        let mut live_ids = HashSet::new();
-        for &sid in self.surface_to_id.values() {
-            if let Some(src) = self.scene.surfaces.get(sid) {
-                if let Some(b) = src.live_buffer {
-                    live_ids.insert(b.id);
-                }
-                if let Some(b) = src.frozen_snapshot {
-                    live_ids.insert(b.id);
-                }
-                if let Some(snap) = src.resize_snapshot {
-                    live_ids.insert(snap.buffer.id);
-                }
-            }
-        }
+        let mut live_ids = self.shown_buffers();
         for id in shell.retained_buffers() {
             live_ids.insert(id);
         }
@@ -892,7 +890,19 @@ impl BufferHandler for PoiseState {
             .iter()
             .filter_map(|(&id, rec)| (*rec.renderer_buffer == *buffer).then_some(id))
             .collect();
+        if destroyed_ids.is_empty() {
+            return;
+        }
+        // A client that quits can take its buffers down before the surface that shows them. The
+        // picture stays as long as it shows, also one that GLES has not imported yet.
+        let shown = self.shown_buffers();
         for id in destroyed_ids {
+            if shown.contains(&id) {
+                if self.gles_textures.contains_key(&id) {
+                    self.committed_buffers.remove(&id);
+                }
+                continue;
+            }
             self.committed_buffers.remove(&id);
             if !self.shell.get().retained_buffers().contains(&id) {
                 self.gles_textures.remove(&id);

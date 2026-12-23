@@ -138,6 +138,10 @@ impl PoiseState {
         self.pending_toplevels.remove(key);
         self.toplevel_policy.forget_surface(key);
         self.forget_dnd_icon_surface(key);
+        // A client that quits can take the surface down before its toplevel.
+        if let Some(&window) = self.surface_to_window.get(key) {
+            self.keep_last_picture(window);
+        }
 
         if let CursorImageStatus::Surface(cursor_wl) = &self.cursor_status
             && cursor_wl.id() == *key
@@ -146,6 +150,9 @@ impl PoiseState {
             self.cursor_dirty = true;
         }
 
+        if let Some(&sid) = self.surface_to_id.get(key) {
+            self.keep_picture_of_part(sid);
+        }
         if let Some(sid) = self.surface_to_id.remove(key) {
             self.surface_id_to_wl.remove(&sid);
             self.surface_latest_buffer.remove(&sid);
@@ -596,6 +603,9 @@ impl CompositorHandler for PoiseState {
         let had_buffer = self.scene.surfaces.get(sid).and_then(|s| s.live_buffer);
 
         if buffer_removed {
+            if let Some(&window) = self.surface_to_window.get(&surface.id()) {
+                self.keep_last_picture(window);
+            }
             let damaged: Vec<Rect> = self
                 .scene
                 .collect_paint_order()
@@ -603,11 +613,9 @@ impl CompositorHandler for PoiseState {
                 .filter(|n| n.surface_id() == Some(sid))
                 .map(|n| n.world_bounds)
                 .collect();
-            if let Some(prev_id) = self.surface_latest_buffer.remove(&sid) {
-                self.committed_buffers.remove(&prev_id);
-                self.gles_textures.remove(&prev_id);
-            }
+            self.surface_latest_buffer.remove(&sid);
             self.scene.surfaces.clear_buffers(sid);
+            self.prune_unused_textures();
             if damaged.is_empty() {
                 if !self.hidden_by_lock(sid) {
                     self.scene.damage.mark_full();

@@ -586,6 +586,19 @@ impl SurfaceStore {
         }
     }
 
+    /// A copy of what surface `id` shows, under an id of its own that no client can change.
+    /// `None` when it shows nothing.
+    pub fn copy_picture(&mut self, id: SurfaceId) -> Option<SurfaceId> {
+        let mut picture = self.sources.get(&id)?.clone();
+        picture.effective_buffer(false)?;
+        let copy = SurfaceId(self.next_id);
+        self.next_id += 1;
+        picture.id = copy;
+        self.sources.insert(copy, picture);
+        self.bump(copy);
+        Some(copy)
+    }
+
     pub fn remove(&mut self, id: SurfaceId) -> Option<SurfaceSource> {
         let removed = self.sources.remove(&id);
         if removed.is_some() {
