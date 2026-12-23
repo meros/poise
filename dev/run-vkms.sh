@@ -255,17 +255,23 @@ if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" ]]; then
     ipc 'poise_key 125 1'
     ipc 'poise_button 272 1'
     ipc 'poise_key 125 0'
-    for i in $(seq 1 60); do
+    # Two seconds of motion, several reports to a refresh.
+    drag_from=${EPOCHREALTIME/[.,]/}
+    i=0
+    while ((${EPOCHREALTIME/[.,]/} - drag_from < 2000000)); do
+        i=$((i + 1))
         d=$((i % 40 < 20 ? 3 : -3))
         ipc "seat - cursor move $d 1; seat - cursor move $d 0; seat - cursor move $d 0"
         ipc "seat - cursor move $d -1; seat - cursor move $d 0"
     done
+    drag_ms=$(((${EPOCHREALTIME/[.,]/} - drag_from) / 1000))
     ipc 'poise_button 272 0'
     sleep 0.5
     dump >"$OUT/dump.json"
     cp "$OUT/dump.json" "$OUT/dump-drag.json"
-    check "a dragged window is drawn in frames of its own" \
-        "[$outputs[].held_check.frames] | add > 20"
+    refreshes=$((drag_ms * 60 / 1000)) # vkms runs at 60 Hz
+    check "a dragged window is drawn at nearly every refresh ($((i * 5)) motions, $refreshes refreshes)" \
+        "[$outputs[].held_check.frames] | add > $refreshes * 0.8"
     check "the cursor plane and the held window are from the same pointer position in all of them" \
         "[$outputs[].held_check.apart] | add == 0"
     say "     drag frames: $(jq -c "[$outputs[] | {name, held_check, drag}]" "$OUT/dump.json")"
