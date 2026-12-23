@@ -53,6 +53,9 @@ struct Mode {
     preferred: bool,
 }
 
+/// `(name, enabled, position)` of a head when a `done` came.
+type HeadAtDone = (String, bool, (i32, i32));
+
 /// `(logical_position, logical_size)` from `zxdg_output_v1`.
 type XdgGeometry = ((i32, i32), (i32, i32));
 
@@ -69,6 +72,8 @@ struct St {
     modes: HashMap<ObjectId, (Mode, ZwlrOutputModeV1)>,
     serial: Option<u32>,
     done_count: usize,
+    /// Serial of every `done`, with the enabled heads and their positions at that moment.
+    dones: Vec<(u32, Vec<HeadAtDone>)>,
     config_result: HashMap<ObjectId, &'static str>,
     xdg_logical: HashMap<ObjectId, XdgGeometry>,
     gamma_size: HashMap<ObjectId, u32>,
@@ -156,6 +161,14 @@ impl Dispatch<ZwlrOutputManagerV1, ()> for St {
             zwlr_output_manager_v1::Event::Done { serial } => {
                 st.serial = Some(serial);
                 st.done_count += 1;
+                let mut heads: Vec<HeadAtDone> = st
+                    .heads
+                    .values()
+                    .filter(|h| !h.finished)
+                    .map(|h| (h.name.clone(), h.enabled, h.position))
+                    .collect();
+                heads.sort();
+                st.dones.push((serial, heads));
             }
             _ => {}
         }
@@ -634,6 +647,108 @@ fn hotplug_disable_and_lid_switch_migrate_workspaces_and_back() {
         output(&outs, "HEADLESS-1").current_workspace.as_deref(),
         Some("1")
     );
+}
+
+/// The `done` events since the last call, once `cond` holds and nothing more is on its way.
+fn dones_after(
+    c: &mut Client,
+    what: &str,
+    cond: impl FnMut(&St) -> bool,
+) -> Vec<(u32, Vec<HeadAtDone>)> {
+    c.pump_until(what, cond);
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_millis(20));
+        c.roundtrip();
+    }
+    std::mem::take(&mut c.st.dones)
+}
+
+/// One logical change is one `done` with one serial, and it describes the finished layout: a
+/// client that answers a half-way `done` is cancelled by the next one.
+#[test]
+fn one_output_change_is_one_done() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut c = Client::connect(&comp);
+    // The config is applied on the first dispatch.
+    dones_after(&mut c, "the first done", |st| st.serial.is_some());
+    let at = |name: &str, x: i32, y: i32| (name.to_string(), true, (x, y));
+
+    // Hotplug: the new head is announced lit and placed.
+    comp.run_command("poise_add_virtual_output DP-1 1920 1080");
+    let dones = dones_after(&mut c, "DP-1 lit", |st| {
+        st.heads.values().any(|h| h.name == "DP-1" && h.enabled)
+    });
+    assert_eq!(dones.len(), 1, "hotplug: {dones:?}");
+    assert_eq!(
+        dones[0].1,
+        [at("DP-1", 1280, 0), at("HEADLESS-1", 0, 0)],
+        "hotplug"
+    );
+
+    // An apply on that serial moves both outputs.
+    let dp = c.head("DP-1").proxy.expect("DP-1 proxy");
+    let panel = c.head("HEADLESS-1").proxy.expect("panel proxy");
+    let hotplug_serial = dones[0].0;
+    let swap = |cfg: &ZwlrOutputConfigurationV1, qh: &QueueHandle<St>, _: &St| {
+        cfg.enable_head(&dp, qh, ()).set_position(0, 0);
+        cfg.enable_head(&panel, qh, ()).set_position(1920, 149);
+    };
+    assert_eq!(c.configure(hotplug_serial, false, swap), "succeeded");
+    let dones = dones_after(&mut c, "both moved", |st| {
+        st.heads
+            .values()
+            .any(|h| h.name == "HEADLESS-1" && h.position == (1920, 149))
+    });
+    assert_eq!(dones.len(), 1, "apply: {dones:?}");
+    assert_eq!(
+        dones[0].1,
+        [at("DP-1", 0, 0), at("HEADLESS-1", 1920, 149)],
+        "apply"
+    );
+
+    // The serial from before the apply is stale; the one after it is good, also for an apply
+    // that changes nothing, which sends no `done`.
+    assert_eq!(c.configure(hotplug_serial, false, swap), "cancelled");
+    assert_eq!(c.configure(dones[0].0, false, swap), "succeeded");
+    assert_eq!(c.configure(dones[0].0, true, swap), "succeeded");
+    let none = dones_after(&mut c, "nothing", |_| true);
+    assert!(none.is_empty(), "no change: {none:?}");
+
+    // Unplug: the head goes and the panel stays where it was put, in one `done`.
+    comp.run_command("poise_remove_virtual_output DP-1");
+    let dones = dones_after(&mut c, "DP-1 gone", |st| {
+        st.heads.values().any(|h| h.name == "DP-1" && h.finished)
+    });
+    assert_eq!(dones.len(), 1, "unplug: {dones:?}");
+    assert_eq!(dones[0].1, [at("HEADLESS-1", 1920, 149)], "unplug");
+}
+
+/// Two applies on one serial, sent together: the first moves the output, so the second is
+/// built on a layout that is gone.
+#[test]
+fn a_second_apply_on_the_same_serial_is_cancelled() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut c = Client::connect(&comp);
+    dones_after(&mut c, "the first done", |st| st.serial.is_some());
+    let head = c.head("HEADLESS-1").proxy.expect("head proxy");
+    let serial = c.st.serial.expect("serial");
+    let qh = c.queue.handle();
+    let manager = c.st.manager.clone().expect("manager");
+    let ids = [100, 200].map(|x| {
+        let cfg = manager.create_configuration(serial, &qh, ());
+        cfg.enable_head(&head, &qh, ()).set_position(x, 0);
+        cfg.apply();
+        cfg.id()
+    });
+    let dones = dones_after(&mut c, "both answers", |st| {
+        ids.iter().all(|id| st.config_result.contains_key(id))
+    });
+    assert_eq!(
+        ids.map(|id| c.st.config_result[&id]),
+        ["succeeded", "cancelled"]
+    );
+    assert_eq!(dones.len(), 1, "{dones:?}");
+    assert_eq!(c.head("HEADLESS-1").position, (100, 0));
 }
 
 #[test]
