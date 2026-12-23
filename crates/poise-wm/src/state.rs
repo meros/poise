@@ -757,15 +757,7 @@ impl WmState {
         {
             self.focused_output = Some(output_id);
         }
-        let ws_on_output: Vec<WorkspaceId> = self
-            .workspaces
-            .values()
-            .filter(|ws| ws.output == Some(output_id))
-            .map(|ws| ws.id)
-            .collect();
-        for ws_id in ws_on_output {
-            self.relayout_workspace(ws_id, &mut events);
-        }
+        self.relayout_output(output_id, &mut events);
         if !returning.is_empty() {
             self.sync_focus_to_active_workspace(&mut events);
         }
@@ -813,6 +805,21 @@ impl WmState {
         self.relayout_workspace(ws_id, events);
     }
 
+    /// Lay out what a new place or size of `output_id` changes: the workspaces on it, and the
+    /// container that covers all outputs, wherever its workspace is.
+    fn relayout_output(&mut self, output_id: OutputId, events: &mut Vec<WmEvent>) {
+        let spanning = self.global_fullscreen().and_then(|n| self.workspace_of(n));
+        let ws_ids: Vec<WorkspaceId> = self
+            .workspaces
+            .values()
+            .filter(|ws| ws.output == Some(output_id) || Some(ws.id) == spanning)
+            .map(|ws| ws.id)
+            .collect();
+        for ws_id in ws_ids {
+            self.relayout_workspace(ws_id, events);
+        }
+    }
+
     /// Resize an existing output (e.g. nested window resized or DRM mode change).
     pub fn resize_output(&mut self, output_id: OutputId, new_rect: Rect) -> Vec<WmEvent> {
         let mut events = Vec::new();
@@ -820,15 +827,7 @@ impl WmState {
             out.rect = new_rect;
             out.usable_area = new_rect;
         }
-        let ws_ids: Vec<WorkspaceId> = self
-            .workspaces
-            .values()
-            .filter(|ws| ws.output == Some(output_id))
-            .map(|ws| ws.id)
-            .collect();
-        for ws_id in ws_ids {
-            self.relayout_workspace(ws_id, &mut events);
-        }
+        self.relayout_output(output_id, &mut events);
         events
     }
 
@@ -847,15 +846,7 @@ impl WmState {
             out.scale = new_scale.clamp(0.25, 8.0);
             out.refresh_mhz = refresh_mhz;
         }
-        let ws_ids: Vec<WorkspaceId> = self
-            .workspaces
-            .values()
-            .filter(|ws| ws.output == Some(output_id))
-            .map(|ws| ws.id)
-            .collect();
-        for ws_id in ws_ids {
-            self.relayout_workspace(ws_id, &mut events);
-        }
+        self.relayout_output(output_id, &mut events);
         events
     }
 
@@ -946,6 +937,14 @@ impl WmState {
             .filter(|ws| ws.output == Some(output_id))
             .map(|ws| ws.id)
             .collect();
+        // What covers all outputs covers one less now, also from a workspace that stays.
+        if let Some(spanning) = self
+            .global_fullscreen()
+            .and_then(|n| self.workspace_of(n))
+            .filter(|ws| !migrated.contains(ws))
+        {
+            self.relayout_workspace(spanning, &mut events);
+        }
         for ws_id in migrated {
             self.workspace_home
                 .entry(ws_id)
@@ -2442,25 +2441,6 @@ impl WmState {
         }
         for ws in changes.dirty_layout {
             self.relayout_workspace(ws, events);
-        }
-        for top in changes.dirty_floating {
-            if let Some(ws) = self.workspace_of(top)
-                && let Some(rect) = self
-                    .containers
-                    .get(&top)
-                    .filter(|c| c.floating)
-                    .map(|c| c.floating_rect)
-            {
-                let (inner_gap, _) = self.effective_workspace_gaps(ws);
-                let spacing = Spacing {
-                    inner_gap,
-                    tab_bar_height: self.tab_bar_height.max(0.0),
-                    hide_lone_tab: self.hide_lone_tab,
-                };
-                layout_subtree(top, rect, spacing, &mut self.containers);
-                self.layout_rev = self.layout_rev.wrapping_add(1);
-                events.push(WmEvent::LayoutChanged { workspace: ws });
-            }
         }
     }
 

@@ -18,6 +18,9 @@ poise-ipc = { workspace = true }
 poise-math = { workspace = true }
 poise-render = { workspace = true, features = ["gles"] }
 poise-scene = { workspace = true }
+poise-shell = { workspace = true }
+poise-shell-float = { workspace = true }
+poise-shell-i3 = { workspace = true, features = ["ai"] }
 poise-wm = { workspace = true }
 libc = { workspace = true }
 smithay = { workspace = true }

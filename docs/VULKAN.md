@@ -1,0 +1,148 @@
+# Vulkan on the real screen: parity and plan
+
+Status 2026-12-23: plan. The owner asked for the Vulkan renderer to be finished: `--renderer vulkan`
+(and `renderer` in the config) draws the screen, on DRM and nested, with the same picture and features
+as GLES. Read from the code on main `b9d3c181`; "probed" marks what was run on the laptop.
+
+## Rules
+
+- `auto` stays GLES until the owner changes it, with numbers in front of them. Nothing on GLES's path
+  pays for Vulkan: no probe, no device, no loader mapped, no extra work per frame.
+- A Vulkan that cannot start, or that loses its device, ends in GLES by itself, never in a black screen.
+- `poise-host` stays without GPU code. No Vulkan or GBM device lives on the shared KMS file.
+- Every landing passes the pixel comparison against GLES below.
+
+## Decision: draw with graphics pipelines, from the GLES shader sources
+
+Until V1 the Vulkan renderer was a compute renderer: one dispatch per draw (per *glyph* for text), a full
+barrier after each, and its own copies of the shaders. Those copies are why it fell behind. V1 replaced it:
+
+- **One shader source.** `build.rs` takes the GLSL ES sources in `src/shaders.rs` as they are, rewrites the
+  header, uniforms and bindings, and compiles them with `glslangValidator` (nixpkgs `glslang` 16.6.0, a
+  build tool the flake already had; nothing of it is in the runtime closure). The three shaders that read the
+  framebuffer do it through `subpassLoad`. A change to a GLES shader then reaches Vulkan too, and a new
+  uniform is a field the Vulkan renderer must set before it compiles. No `.spv` file is checked in, and
+  nothing is compiled from source at run time: every pipeline is made when the renderer starts.
+- **The same quads, blending and scissors as GLES.** Transforms, clips and partial damage carry over, and
+  overlapping draws need no barrier. Only the exact sRGB blend of translucent clients reads its
+  destination, with `dynamicRenderingLocalRead` (probed: Intel and Lavapipe both have it).
+- **sRGB scene targets work.** G2's `sRGB8_A8` can be blended into as a colour attachment, but cannot be
+  a storage image (probed on both drivers), so a compute renderer could not match G2 directly.
+
+What Vulkan cannot take over: `CustomPass` shaders arrive as GLSL text at run time, and Vulkan would need
+a compiler in the process. Nothing outside the tests registers one today. A frame with such a pass is
+reported as unsupported instead of being drawn wrong.
+
+## Parity before V1
+
+V1 closed every row of the first table except the custom pass.
+
+"Missing" means the op is skipped or drawn wrong, not refused.
+
+| Render graph | GLES | Vulkan |
+| --- | --- | --- |
+| Solid, outline | any transform, rim light | axis-aligned only: transforms are ignored |
+| Text | one draw per run, colour emoji, configured size | one dispatch per glyph, emoji in the text colour, configured size ignored |
+| Surface | transform, viewport crop, fill key, sRGB blend, colour management; a dark box when the texture is missing | no transform, nothing when the texture is missing |
+| Resize crossfade | also samples the edge colour of dmabufs | no transform, no sampled edge colour |
+| Subsurface group under a rounded clip | drawn once through the clip | **missing**: the group is not drawn |
+| Overview thumbnails (Lanczos pyramid) | cached | **missing**: plain bilinear |
+| Blur, x-ray blur, shadow, liquid glass | regional, x-ray cached | whole output for every blur, no cache |
+| Clip, occlusion, direct-scanout pass | yes | yes |
+| Custom pass | yes | counted, not drawn; stays unsupported |
+| Wallpaper, software cursor | yes | **missing** |
+| Last pass: tone map, PQ, dither | dithers for 8 and 10 bits | no dither; floats and RGBA8 only |
+
+| Backend | GLES | Vulkan |
+| --- | --- | --- |
+| Client shm | partial uploads, texture reuse | full RGBA8 upload that stalls the queue |
+| Client dmabuf (modifiers, YUV) | yes | **missing** |
+| Screen buffers (GBM, dmabuf) | yes | **missing**: only readback to memory |
+| Fences | finish fence to KMS, buffers held until read | **missing**: waits on the CPU for every frame |
+| Partial damage, buffer age | yes | **missing** |
+| Several outputs | a target pool per output | one set, reallocated when the size changes |
+| GPU memory | effect targets on demand, freed after 10 s; G2 formats | everything allocated up front, 32-bit float output too |
+| Frame limits | none | 256 uniform slots and 1024 descriptor sets, then an error |
+| Screencopy, screenshots | yes | **missing** |
+| VT switch, memory in swap | releases and restores | **missing** |
+| GPU reset | not handled | not handled |
+
+These belong to KMS, not to the renderer, and stay shared: direct scanout, overlays, the cursor plane,
+variable refresh, rotation, the commit with its in-fence, and the HDR metadata.
+
+## What the drivers offer (probed, Mesa 26.3.2)
+
+- **Lunar Lake (`xe`), Vulkan 1.4:** XR24, XB24, XR30, XB30 and RGBA16F can be sampled and drawn to in
+  linear, tile-4 and `4_TILED_LNL_CCS`, the modifier the screen uses. NV12 and P010 can be sampled. It has
+  dmabuf import, sync_file semaphores, foreign queue ownership and dynamic rendering local read.
+- **Lavapipe:** the same extensions, linear only. So vkms can drive the whole path without a GPU, if
+  dumb buffers import; V4 checks that first.
+
+Rules from the specs that shape the code. The valid-usage text of each call is read when it is written:
+
+- An imported image uses `VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT` with explicit plane layouts whose
+  `size` is 0. The driver may ask for a dedicated allocation.
+- Client and screen buffers pass through `VK_QUEUE_FAMILY_FOREIGN_EXT` on the way in and out.
+- A sync_file is imported into a semaphore as a temporary payload.
+- Vulkan does no implicit sync. For a client without syncobj, export a sync_file from its dmabuf
+  (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`, READ), wait on it, and import our finish fence back (READ). A failure
+  must fall back to waiting on the CPU, never to tearing.
+
+## Landings
+
+Each lands alone, leaves GLES untouched, and can be the last one.
+
+| | What | Where | Needs |
+| --- | --- | --- | --- |
+| **V1** | Shared shaders, graphics pipelines for every op, text batches, frame resources without fixed limits. The compute shaders go. Compared with GLES on every golden scene | `poise-render/src/vulkan`, `build.rs`, tests | nothing |
+| **V2** | Partial damage, buffer age, several outputs, x-ray cache, pyramids, on-demand targets, G2's formats and half-resolution frost | the same | R with G2 on main, to match it |
+| **V3** | Rendering into and sampling from dmabufs, YUV, partial shm uploads, sync_file in and out, frames in flight | the same | V1 |
+| **V4** | The backend draws through one interface with two implementations. `--renderer vulkan` works offscreen and nested; fallback at start; screencopy and screenshots | `poise-backend`: nested, screencopy, `state.rs` texture maps | V2, V3, step 8 phase B |
+| **V5** | DRM: Vulkan draws the swapchain and KMS waits on its fence. Fallback at start and after a lost device, VT switch, memory release, HDR10, `poise-host` takeover. Proved on vkms | `poise-backend/src/drm` | V4, R, the HDR and variable refresh landings |
+| **V6** | Measurements, a `poise-try` recipe for the owner, then the question about the default | bench, docs | V5 |
+
+**Order with the rest of Poise.** V1 after step 7c. The Mesa bump after R and G2. V2 to V6 after efficiency
+F, and V5 also after the HDR and variable refresh landings.
+
+**Stop points.** After V1 the renderer is honest and tested, but not on screen. After V4 it works in a
+window. V5 is the goal. If V5 measures worse than GLES, it stays opt-in and the numbers say so.
+
+**How V5 reaches the screen.** The GBM swapchain, the framebuffers and the commit do not change. The
+renderer gets a dmabuf and returns a sync_file, as GLES does today, so the presenter stays the only one.
+The Vulkan driver opens the render node itself, so nothing of it is on the host's KMS file. A takeover
+is then the same as with GLES: the old framebuffer stays up until the first new commit.
+
+**Fallback.** At start: the instance, device, required formats and one test frame into a swapchain buffer
+must succeed before Vulkan is chosen; otherwise GLES starts and the log and `debug dump` say why. While
+running: a lost device drops all Vulkan state and builds it again once; a second loss within a minute
+goes to GLES for the rest of the session. Client textures are imported again from the buffers Poise still
+holds. Tests force each of these failures through an environment variable.
+
+## Proof
+
+- **Pixels, every landing:** `tests/support/mirror.rs` draws each golden scene with both renderers on the
+  software drivers and compares the images directly; `tests/vulkan_parity.rs` adds each kind of op and pass
+  by itself, at scales 1, 1.5 and 2. Per channel of 255, a pixel may differ by 2, or by 4 under blur, glass
+  or shadow. At most 0.1 % of the pixels may be beyond that, none by more than a fixed ceiling, and they
+  must be scattered: a connected area of them is something drawn differently. An opaque client at its own size
+  keeps its pixels to within one step, which is what the last pass dithers by on both renderers.
+  Two cases have their own bound, with the reason in the test: blur grain, whose hash turns one float step in
+  the coordinate into an unrelated value, and a linear scRGB signal, where the half-float scene rounds light
+  far beyond white in steps of up to 12 of 255.
+- **Damage:** a partial frame equals a full redraw, on Vulkan alone.
+- **Correct use:** the tests run with the Khronos validation layer, synchronisation checks included, and
+  fail on any message.
+- **Screen path:** `dev/run-vkms.sh` and `run-vkms-hosted.sh` with `--renderer vulkan`, and with each
+  forced failure.
+- **Cost beside GLES,** at 1, 10 and 40 windows on the GPU: instructions and allocations per event, CPU and
+  GPU time per frame, missed refreshes, heap, PSS and GPU memory, start-up time, and recovery time after a
+  reset. The metrics are prefixed `vulkan_` and do not gate until the owner decides. No win is assumed:
+  the likely ones are steadier frame times and recovery after a GPU reset.
+- **The real screen** is the owner's to check, with a recipe that includes the way back.
+
+## Open
+
+- The flake's Mesa (26.2.6) and the system's (26.3.2) differ, which breaks GPU tests in the dev shell. V1 can
+  use the software drivers; V3 needs the GPU, so the bump is its own landing before it.
+- YUV: Vulkan needs a sampler made for each YUV format where GLES has `samplerExternalOES`. Its colour matrix
+  and range must be compared with GLES.

@@ -1,5 +1,17 @@
 use serde::{Deserialize, Serialize};
 
+/// The whole output pixel that `v`, a distance in output pixels, falls on. Everything drawn 1:1 is
+/// placed with it (surfaces, the cursor, a window held by the pointer), so what is a whole number
+/// of pixels apart is drawn that far apart.
+///
+/// Halves round up, not away from zero, and a 1/1024 pixel short of a half still counts as one, so
+/// the result moves with a whole-pixel shift even after `f32` rounding.
+#[must_use]
+pub fn whole_pixel(v: f32) -> f32 {
+    const HALF: f32 = 0.5 + 1.0 / 1024.0;
+    (v + HALF).floor()
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     pub x: f32,

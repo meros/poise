@@ -11,6 +11,7 @@
 //!   and `ext-session-lock-v1`.
 
 pub mod edid;
+pub mod fence_time;
 pub mod gpu_restore;
 pub mod hdr;
 pub mod health;
@@ -28,10 +29,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use calloop::{LoopHandle, RegistrationToken};
-use poise_config::{AccelProfile, PoiseConfig};
 use poise_math::{ColorDescription, Point, Rect};
 use poise_render::gles::GlesRenderBackend;
 use poise_render::{RendererPreference, VulkanDevicePreference, VulkanRenderBackend};
+use poise_shell::config::AccelProfile;
 use serde_json::json;
 use smithay::backend::allocator::Format as DrmFormat;
 use smithay::backend::allocator::gbm::GbmDevice;
@@ -72,7 +73,6 @@ use crate::drm::output::{
 };
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::host::Pretend;
-use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::keys::PhysicalKey;
 use crate::nested::flush_pending_shm_uploads_gles;
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan};
@@ -82,7 +82,7 @@ use crate::safety;
 use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
 use crate::spring_clock::spring_step;
 use crate::state::PoiseState;
-use poise_wm::{OutputModeInfo, OutputTransform};
+use poise_types::{OutputModeInfo, OutputTransform};
 
 /// Animation tick pacing interval when springs are actively moving and no VBlank is pending.
 const ANIMATION_TICK_INTERVAL: Duration = Duration::from_millis(8);
@@ -104,8 +104,8 @@ pub struct DrmConfig {
     pub host: Option<Arc<OwnedFd>>,
     pub ipc_socket: PathBuf,
     pub ai_socket: Option<PathBuf>,
-    pub config: PoiseConfig,
-    pub config_path: Option<PathBuf>,
+    /// Makes the shell (`poise --shell`); none by default.
+    pub shell: poise_shell::ShellFactory,
     pub exec_on_start: Option<String>,
     /// Run the config's `exec`/`exec_always` lines. Off for a test run on a spare VT next to
     /// another session: a sway config's startup lines typically re-point the systemd user
@@ -135,8 +135,7 @@ impl Default for DrmConfig {
             ipc_socket: PathBuf::from(runtime)
                 .join(format!("sway-ipc.{uid}.{}.sock", std::process::id())),
             ai_socket: None,
-            config: PoiseConfig::default(),
-            config_path: None,
+            shell: poise_shell::ShellFactory::default(),
             exec_on_start: None,
             run_startup: true,
             seat: None,
@@ -199,7 +198,7 @@ struct DrmRuntime {
     /// `DrmConfig::devices`, canonicalized. Empty: every card on the seat.
     device_allowlist: Vec<PathBuf>,
     /// Last gamma ramp per output, re-applied after VT switches.
-    gamma_tables: HashMap<poise_wm::OutputId, Vec<u16>>,
+    gamma_tables: HashMap<poise_types::OutputId, Vec<u16>>,
     /// Brings the primary GPU's memory back after a return, off the main loop. `None` without a
     /// second GL context: then a return draws directly, and may block.
     gpu_restore: Option<(GpuRestore, RegistrationToken)>,
@@ -227,9 +226,13 @@ struct DrmHooks {
 }
 
 impl BackendLoopHooks for DrmHooks {
-    fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
+    fn answer_engine_commands(&mut self, state: &mut PoiseState) {
+        if state.engine_commands.is_empty() {
+            return;
+        }
         let rt_ref = self.rt.borrow();
         let state_input_held = state.input_held;
+        let state_dmabuf_imports = state.dmabuf_imports;
         let snapshot = || {
             // The primary GPU draws every output. Client textures are added by the IPC host,
             // which has the state. Computed only when a dump is asked for.
@@ -239,6 +242,7 @@ impl BackendLoopHooks for DrmHooks {
                 .map(|gpu| json!({ "renderer": gpu.gles_backend.gpu_memory() }));
             let extra = json!({
                 "gpu_memory": gpu_memory,
+                "dmabuf_imports": state_dmabuf_imports,
                 "session_active": rt_ref.session_active,
                 "session_pauses": rt_ref.session_pauses,
                 "gpu_restoring": rt_ref.gpu_restoring(),
@@ -249,7 +253,7 @@ impl BackendLoopHooks for DrmHooks {
             });
             drm_debug_snapshot(&rt_ref.gpus, rt_ref.primary_gpu_id, &extra)
         };
-        poll_ipc(ipc_server, state, None, Some(&snapshot));
+        state.answer_engine_commands(None, Some(&snapshot));
     }
 
     /// The first frame is drawn before anything is started. It can take seconds (software
@@ -298,9 +302,13 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
             range: 1..32,
         },
     };
+    let shell = cfg.shell.make(&crate::runtime::shell_args(
+        &cfg.ipc_socket,
+        cfg.ai_socket.as_deref(),
+    ));
     let wayland_spec = WaylandSocketSpec::host_or(
         cfg.host.as_ref(),
-        &cfg.config,
+        shell.engine_config(),
         &Pretend::default(),
         own_socket,
     )?;
@@ -382,13 +390,9 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     let mut poise = PoiseState::new_bare_metal(
         runtime.display.handle(),
         loop_handle.clone(),
-        cfg.config.clone(),
-        cfg.config_path.clone(),
+        shell,
         runtime.wayland_label.clone(),
-        cfg.ipc_socket.clone(),
-        cfg.config.appearance.animate_layout,
     );
-    poise.shell.ai_socket_path = runtime.ai_socket_path.clone();
     // `seat - cursor move|set` goes through the same cursor fast-path as libinput motion.
     poise.defer_pointer_warps = true;
 
@@ -1439,8 +1443,7 @@ impl DrmRuntime {
         let renderer_formats = gpu.renderer_formats.clone();
         let cfg = state.output_mgmt.heads.get(&p.name).and_then(|h| {
             state
-                .shell
-                .config
+                .engine_config
                 .output_config_for(&h.name, &h.identifier())
         });
         let direct_scanout = cfg.as_ref().is_none_or(|c| c.direct_scanout);
@@ -1455,7 +1458,7 @@ impl DrmRuntime {
             crtc_handle,
             conn,
             mode,
-            poise_wm::OutputId(0),
+            poise_types::OutputId(0),
             p.name.clone(),
             p.scale as f32,
             direct_scanout,
@@ -1541,7 +1544,7 @@ impl DrmRuntime {
     }
 
     /// Remember a ramp change for an output that is off; [`Self::after_power_on`] writes it.
-    fn defer_gamma_while_dark(&mut self, output: poise_wm::OutputId) -> bool {
+    fn defer_gamma_while_dark(&mut self, output: poise_types::OutputId) -> bool {
         self.presenters_mut()
             .find(|p| p.output_id == output && !p.power.lit())
             .is_some_and(|p| {
@@ -1645,7 +1648,7 @@ impl DrmRuntime {
         state.frame_callbacks_waiting = owed;
     }
 
-    fn write_gamma(&self, output: poise_wm::OutputId) -> Result<(), String> {
+    fn write_gamma(&self, output: poise_types::OutputId) -> Result<(), String> {
         let (gpu, crtc) = self
             .gpus
             .values()
@@ -1764,7 +1767,7 @@ impl DrmRuntime {
         let t = Instant::now();
         self.apply_output_power(state);
         let power = t.elapsed();
-        let with_gamma: Vec<poise_wm::OutputId> = self.gamma_tables.keys().copied().collect();
+        let with_gamma: Vec<poise_types::OutputId> = self.gamma_tables.keys().copied().collect();
         for oid in with_gamma {
             if let Err(err) = self.write_gamma(oid) {
                 warn!(
@@ -1877,12 +1880,25 @@ impl DrmRuntime {
                         presenter.stats.vblank_on_device();
                     }
                 }
+                // Real kernel VBlank timestamp + accurate per-output presentation flags.
+                let (timestamp, hw_seq, has_hw_clock) = match metadata {
+                    Some(meta) => match meta.time {
+                        DrmEventTime::Monotonic(ts) => (ts, Some(u64::from(meta.sequence)), true),
+                        DrmEventTime::Realtime(_) => (
+                            crate::desktop_compat::monotonic_now(),
+                            Some(u64::from(meta.sequence)),
+                            false,
+                        ),
+                    },
+                    None => (crate::desktop_compat::monotonic_now(), None, false),
+                };
+                let kernel_flip = has_hw_clock.then_some(timestamp);
                 let info = self
                     .gpus
                     .get_mut(&dev_id)
                     .and_then(|gpu| gpu.outputs.get_mut(&crtc_handle))
                     .map(|presenter| {
-                        let was_direct = presenter.on_vblank();
+                        let was_direct = presenter.on_vblank(kernel_flip);
                         let frame = health::refresh_period(mode_refresh_mhz(&presenter.mode));
                         (
                             presenter.output_id,
@@ -1897,18 +1913,6 @@ impl DrmRuntime {
 
                 self.try_confirm_lock(state);
 
-                // Real kernel VBlank timestamp + accurate per-output presentation flags.
-                let (timestamp, hw_seq, has_hw_clock) = match metadata {
-                    Some(meta) => match meta.time {
-                        DrmEventTime::Monotonic(ts) => (ts, Some(u64::from(meta.sequence)), true),
-                        DrmEventTime::Realtime(_) => (
-                            crate::desktop_compat::monotonic_now(),
-                            Some(u64::from(meta.sequence)),
-                            false,
-                        ),
-                    },
-                    None => (crate::desktop_compat::monotonic_now(), None, false),
-                };
                 let mut flags = wp_presentation_feedback::Kind::Vsync
                     | wp_presentation_feedback::Kind::HwCompletion;
                 if has_hw_clock {
@@ -1928,8 +1932,15 @@ impl DrmRuntime {
 
                 // Drive active animations directly from VBlank so springs run smoothly at exact
                 // monitor refresh rate with zero perpetual timer wakeups.
-                if self.session_active && state.scene.has_active_animations() {
-                    let dt = spring_step(self.last_tick.elapsed(), self.springs_ran, frame);
+                // While the pointer holds a window too: motion handled since the last pass moved the
+                // cursor, and the frame below must show the window at that same position.
+                let animating = state.scene.has_active_animations();
+                if self.session_active && (animating || state.plan.dragging) {
+                    let dt = if animating {
+                        spring_step(self.last_tick.elapsed(), self.springs_ran, frame)
+                    } else {
+                        0.0
+                    };
                     self.last_tick = Instant::now();
                     state.sync_scene(dt);
                     self.springs_ran = state.scene.has_active_animations();
@@ -2054,7 +2065,6 @@ impl DrmRuntime {
             SmithayInputEvent::PointerMotionAbsolute { event } => {
                 let before = state.pointer_pos;
                 let bounds = state
-                    .wm
                     .total_output_bounds()
                     .unwrap_or_else(|| state.output_rect());
                 let x = bounds.x + event.x_transformed(bounds.w.round().max(1.0) as i32) as f32;
@@ -2350,6 +2360,11 @@ impl DrmRuntime {
         }
         let any_vblank_pending = self.any_output_vblank_pending();
         let mut wakeup: Option<Duration> = None;
+        // A cursor moved by a command answered last in the turn (`poise_motion_*`) is drawn in
+        // the next one, also on an idle screen.
+        if state.cursor_dirty {
+            return Some(Duration::ZERO);
+        }
         // Arm an animation timer ONLY while springs are moving and no pending VBlank is already
         // waking the loop at monitor refresh rate.
         if (state.scene.has_active_animations() || state.look_animating()) && !any_vblank_pending {
@@ -2469,6 +2484,13 @@ impl DrmRuntime {
                 import_ms = steps.import.as_millis() as u64,
                 draw_ms = steps.draw.as_millis() as u64,
                 kms_ms = elapsed.saturating_sub(steps.import + steps.draw).as_millis() as u64,
+                bind_ms = steps.draw.saturating_sub(gl_total(&steps.gl)).as_millis() as u64,
+                gl_start_ms = steps.gl.start.as_millis() as u64,
+                gl_setup_ms = steps.gl.setup.as_millis() as u64,
+                gl_prepass_ms = steps.gl.prepasses.as_millis() as u64,
+                gl_passes_ms = steps.gl.passes.as_millis() as u64,
+                gl_present_ms = steps.gl.present.as_millis() as u64,
+                gl_finish_ms = steps.gl.finish.as_millis() as u64,
                 "slow frame"
             );
         }
@@ -2541,17 +2563,33 @@ impl DrmRuntime {
             return;
         }
         self.last_health_log = Instant::now();
-        for gpu in self.gpus.values() {
-            for p in gpu.outputs.values() {
+        for gpu in self.gpus.values_mut() {
+            for p in gpu.outputs.values_mut() {
+                // The interval part says what happened in the last 30 s; the totals since start
+                // follow. `missed` is judged by the kernel's flip timestamp; `late_events` are
+                // flips that landed on time but whose event the loop handled late.
+                let i = p.stats.take_interval();
                 let s = &p.stats;
                 let line = format!(
-                    "frames={} direct={} cursor_only={} vblanks={} missed={} timeouts={} errors={} \
-                     busy={} avg_ms={:.2} max_ms={:.2}",
+                    "last 30 s: frames={} vblanks={} missed={} late_events={} first_ms={} \
+                     max_ms={:.2} | total: frames={} direct={} cursor_only={} vblanks={} \
+                     missed={} late_events={} kernel_timed={} gpu_timed={} timeouts={} errors={} busy={} \
+                     avg_ms={:.2} max_ms={:.2}",
+                    i.frames,
+                    i.vblanks,
+                    i.missed,
+                    i.late_events,
+                    i.first_frame_ms
+                        .map_or_else(|| "-".to_owned(), |ms| format!("{ms:.2}")),
+                    i.max_frame_ms,
                     s.frames_presented,
                     s.direct_scanout_frames,
                     s.cursor_only_flips,
                     s.vblanks,
                     s.missed_vblanks,
+                    s.late_flip_events,
+                    s.kernel_timed_flips,
+                    s.gpu_timed_flips,
                     s.flip_timeouts,
                     s.present_errors,
                     s.busy_commits,
@@ -2577,7 +2615,10 @@ fn cursor_hit_box(pos: Point) -> Rect {
     )
 }
 
-fn configure_libinput_device(device: &mut libinput_rs::Device, cfg: &poise_config::InputConfig) {
+fn configure_libinput_device(
+    device: &mut libinput_rs::Device,
+    cfg: &poise_shell::config::InputConfig,
+) {
     let is_touchpad = device.config_tap_finger_count() > 0;
     if is_touchpad {
         let _ = device.config_tap_set_enabled(cfg.touchpad.tap);
@@ -2730,4 +2771,9 @@ fn describe_connector(
         },
         order: 0,
     }
+}
+
+/// The CPU time of a GL frame's steps together.
+fn gl_total(gl: &poise_render::FrameCpuTimes) -> Duration {
+    gl.start + gl.setup + gl.prepasses + gl.passes + gl.present + gl.finish
 }

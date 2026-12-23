@@ -1,5 +1,5 @@
 use poise_math::Point;
-use poise_scene::{ResolvedClip, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
+use poise_scene::{HitTag, ResolvedClip, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
 use poise_types::WindowId;
 
 /// Result of hit-testing a pointer/touch point against a Wayland surface in `poise-scene`.
@@ -14,25 +14,18 @@ pub struct HitResult {
     pub is_layer: bool,
 }
 
-/// Result of hit-testing a pointer/touch point against an interactive tab/stack header slot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TabHit {
-    pub node_id: SceneNodeId,
-    /// The group of the slot, as an opaque number that the shell turns back into its own id.
-    pub container: u64,
-    /// The window of the slot when `is_leaf`, else the container inside of the group.
-    pub child: u64,
-    pub window_id: Option<WindowId>,
-    pub is_leaf: bool,
-    pub active: bool,
-    pub focused: bool,
-}
-
-/// Unified paint-order hit-test result covering both Wayland surfaces and compositor tab chrome.
+/// Unified paint-order hit-test result: a Wayland surface, or a node the shell tagged.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SceneHit {
     Surface(HitResult),
-    Tab(TabHit),
+    /// A node the shell tagged [`HitTag::Shell`] (a tab slot, a title bar, a window in an
+    /// overview): the hit is the shell's, never a client's. The shell decodes `tag`.
+    Shell {
+        node_id: SceneNodeId,
+        tag: u64,
+        /// Where in the node's own rectangle, from its top-left corner.
+        local: Point,
+    },
 }
 
 /// Verify that `world_point` lies inside every ancestor `WindowGroup` squircle clip mask.
@@ -55,7 +48,8 @@ fn node_clips_contain(node: &poise_scene::ResolvedNode, world_point: Point) -> b
         && ancestor_clips_contain(&node.ancestor_clips, world_point)
 }
 
-/// Single source of truth for pointer/touch hit-testing across surfaces AND compositor tab chrome.
+/// Single source of truth for pointer/touch hit-testing across surfaces and the shell's tagged
+/// nodes (contract 1: [`HitTag`]).
 ///
 /// Walks the generation-cached paint list in reverse order (topmost visible node first), honors
 /// ancestor `WindowGroup` transforms & $C^2$ squircle clips, and unprojects `world_point` onto
@@ -65,40 +59,21 @@ fn node_clips_contain(node: &poise_scene::ResolvedNode, world_point: Point) -> b
 pub fn hit_test_scene(scene: &SceneGraph, world_point: Point) -> Option<SceneHit> {
     let paint_list = scene.collect_paint_order();
     for node in paint_list.iter().rev() {
-        match node.kind {
-            SceneNodeKind::TabSlot {
-                container,
-                child,
-                window,
-                is_leaf,
-                active,
-                focused,
-                ..
-            } => {
-                if !node_clips_contain(node, world_point) {
-                    continue;
+        match node.hit {
+            HitTag::Inert => continue,
+            HitTag::Shell(tag) => {
+                if let Some(local) = node_local_point(node, world_point) {
+                    return Some(SceneHit::Shell {
+                        node_id: node.id,
+                        tag,
+                        local: Point::new(local.x - node.local_rect.x, local.y - node.local_rect.y),
+                    });
                 }
-                let Some(local) = node.world_transform.unproject_to_z0(world_point) else {
-                    continue;
-                };
-                if !node.local_rect.contains(local) {
-                    continue;
-                }
-                if let Some(clip) = node.local_clip
-                    && !clip.contains(local, node.local_rect)
-                {
-                    continue;
-                }
-                return Some(SceneHit::Tab(TabHit {
-                    node_id: node.id,
-                    container,
-                    child,
-                    window_id: window,
-                    is_leaf,
-                    active,
-                    focused,
-                }));
+                continue;
             }
+            HitTag::Auto | HitTag::Client => {}
+        }
+        match node.kind {
             SceneNodeKind::SurfaceInstance {
                 surface, window, ..
             }
@@ -129,6 +104,23 @@ pub fn hit_test_scene(scene: &SceneGraph, world_point: Point) -> Option<SceneHit
         }
     }
     None
+}
+
+/// `world_point` in the node's local plane, when it falls inside the node and its clips.
+fn node_local_point(node: &poise_scene::ResolvedNode, world_point: Point) -> Option<Point> {
+    if !node_clips_contain(node, world_point) {
+        return None;
+    }
+    let local = node.world_transform.unproject_to_z0(world_point)?;
+    if !node.local_rect.contains(local) {
+        return None;
+    }
+    if let Some(clip) = node.local_clip
+        && !clip.contains(local, node.local_rect)
+    {
+        return None;
+    }
+    Some(local)
 }
 
 fn test_surface_node(
@@ -187,7 +179,7 @@ fn test_surface_node(
     })
 }
 
-/// Surface-only hit-test convenience wrapper. Returns `None` if compositor tab chrome occludes
+/// Surface-only hit-test convenience wrapper. Returns `None` if a node of the shell occludes
 /// surfaces at `world_point`.
 #[must_use]
 pub fn hit_test(scene: &SceneGraph, world_point: Point) -> Option<HitResult> {
@@ -205,6 +197,58 @@ mod tests {
     use poise_scene::{BufferHandle, SceneNodeKind};
 
     use super::*;
+
+    /// A node tagged for the shell takes the hit, also over a window, and a node tagged inert
+    /// lets it through to what is below.
+    #[test]
+    fn hit_tags_decide_who_gets_the_hit() {
+        let mut scene = SceneGraph::new();
+        let surf = scene.surfaces.create_surface();
+        let window = scene.add_node(
+            scene.root,
+            SceneNodeKind::SurfaceInstance {
+                surface: surf,
+                window: Some(WindowId(1)),
+                use_frozen_snapshot: false,
+            },
+            Rect::new(0.0, 0.0, 400.0, 300.0),
+        );
+        let title = scene.add_node(
+            scene.root,
+            SceneNodeKind::SolidRect {
+                color: poise_math::LinearRgba::new(1.0, 1.0, 1.0, 1.0),
+            },
+            Rect::new(0.0, 0.0, 400.0, 24.0),
+        );
+        scene.get_mut(title).unwrap().z_index = 1;
+        let p = Point::new(10.0, 10.0);
+        // Auto: a solid rect takes no hit, the window below does.
+        assert!(
+            matches!(hit_test_scene(&scene, p), Some(SceneHit::Surface(h)) if h.node_id == window)
+        );
+        scene.get_mut(title).unwrap().hit = HitTag::Shell(7);
+        assert_eq!(
+            hit_test_scene(&scene, Point::new(30.0, 12.0)),
+            Some(SceneHit::Shell {
+                node_id: title,
+                tag: 7,
+                local: Point::new(30.0, 12.0)
+            })
+        );
+        assert!(
+            hit_test(&scene, p).is_none(),
+            "the shell's part covers the client"
+        );
+        // A window drawn for the shell (an overview) gives the client no hit.
+        scene.get_mut(title).unwrap().hit = HitTag::Inert;
+        scene.get_mut(window).unwrap().hit = HitTag::Shell(9);
+        assert!(matches!(
+            hit_test_scene(&scene, p),
+            Some(SceneHit::Shell { tag: 9, .. })
+        ));
+        scene.get_mut(window).unwrap().hit = HitTag::Inert;
+        assert_eq!(hit_test_scene(&scene, p), None);
+    }
 
     /// What a `clip_rect` hides is not hit: the window under the next one shows through there.
     #[test]
@@ -424,7 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn hit_test_scene_hits_tab_slots_and_respects_floating_window_occlusion() {
+    fn hit_test_scene_hits_tagged_tab_slots_and_respects_floating_window_occlusion() {
         let mut scene = SceneGraph::new();
         let tab_node = scene.add_node(
             scene.root,
@@ -440,16 +484,17 @@ mod tests {
             Rect::new(0.0, 0.0, 300.0, 26.0),
         );
         scene.get_mut(tab_node).unwrap().z_index = 19;
+        // Untagged, a tab slot takes no hit: only what a look tags is the shell's.
+        assert_eq!(hit_test_scene(&scene, Point::new(150.0, 12.0)), None);
+        scene.get_mut(tab_node).unwrap().hit = HitTag::Shell(12);
 
-        // Uncovered tab slot hits SceneHit::Tab, while surface-only hit_test returns None.
+        // Uncovered tab slot hits SceneHit::Shell, while surface-only hit_test returns None.
         match hit_test_scene(&scene, Point::new(150.0, 12.0)) {
-            Some(SceneHit::Tab(tab)) => {
-                assert_eq!(tab.container, 1);
-                assert_eq!(tab.child, 2);
-                assert_eq!(tab.window_id, Some(WindowId(10)));
-                assert!(tab.is_leaf);
+            Some(SceneHit::Shell { node_id, tag, .. }) => {
+                assert_eq!(node_id, tab_node);
+                assert_eq!(tag, 12);
             }
-            other => panic!("expected SceneHit::Tab, got {other:?}"),
+            other => panic!("expected SceneHit::Shell, got {other:?}"),
         }
         assert!(hit_test(&scene, Point::new(150.0, 12.0)).is_none());
 
@@ -473,7 +518,7 @@ mod tests {
         // Left of the floating window (x=50, y=12) still hits the tab slot!
         assert!(matches!(
             hit_test_scene(&scene, Point::new(50.0, 12.0)),
-            Some(SceneHit::Tab(_))
+            Some(SceneHit::Shell { tag: 12, .. })
         ));
     }
 }

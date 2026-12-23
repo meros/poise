@@ -16,6 +16,35 @@ use serde_json::json;
 
 use super::{AiEngine, AiRuntimeBridge};
 
+/// Apply the layout preview of the command palette (or restore its keyframe) as one undo step
+/// and say so on the mode topic.
+pub fn commit_layout_preview<E: AiEngine>(state: &mut E) -> Option<TransactionOutcome> {
+    let preview = state.shell_mut().mode_stack.take_layout_preview()?;
+    let outcome = if let Some(seq) = preview.restore_seq {
+        restore_timeline_keyframe_for_current_actor(state, seq).ok()?
+    } else {
+        let out = state
+            .wm_mut()
+            .apply_transaction(preview.label.clone(), preview.commands.clone());
+        state.trigger_arrange_provenance(&out.diff, &preview.commands);
+        state.process_wm_events(out.events.clone());
+        out
+    };
+    let mode = state.shell().mode_stack.active_mode_name().to_string();
+    state.push_ai_event(
+        EventTopic::Mode,
+        "mode.changed",
+        json!({
+            "action": "commit_preview",
+            "composition_mode": mode,
+            "preview_active": false,
+            "preview_label": preview.label,
+            "checkpoint_id": outcome.checkpoint_id,
+        }),
+    );
+    Some(outcome)
+}
+
 /// Restore a timeline keyframe onto the WM as one undo step, with configures and events, as
 /// `actor`.
 pub fn restore_timeline_keyframe_live<E: AiEngine>(
@@ -138,8 +167,9 @@ pub fn toggle_command_palette<E: AiEngine>(
     enabled: Option<bool>,
     initial_query: Option<String>,
 ) -> CommandPaletteResult {
-    let (shell, wm) = state.shell_and_wm();
-    shell.set_command_palette(wm, enabled, initial_query);
+    state
+        .shell_mut()
+        .set_command_palette(enabled, initial_query);
     state.sync_scene();
 
     let active = state.shell().mode_stack.is_command_palette_active();

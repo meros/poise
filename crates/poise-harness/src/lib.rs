@@ -119,8 +119,7 @@ impl HeadlessCompositor {
         Self::start_cfg(HeadlessConfig {
             width,
             height,
-            config,
-            config_path: Some(config_path),
+            shell: poise_shell_i3::ShellI3::factory(config, Some(config_path)),
             ..HeadlessConfig::default()
         })
     }
@@ -142,10 +141,39 @@ impl HeadlessCompositor {
         Self::start_internal(width, height, config, false, true)
     }
 
+    /// Start with another shell than the i3 one (`poise --shell`).
+    pub fn start_with_shell(width: u32, height: u32, shell: poise_shell::ShellFactory) -> Self {
+        Self::start_cfg(HeadlessConfig {
+            width,
+            height,
+            shell,
+            ..HeadlessConfig::default()
+        })
+    }
+
+    /// Start drawing every frame with GLES on the GPU's render node, as the DRM backend does
+    /// (60 Hz, client DMA-BUFs imported when drawn). Plain harness defaults otherwise.
+    pub fn start_drawing_on_the_gpu(width: u32, height: u32) -> Self {
+        let mut config = PoiseConfig {
+            xwayland: poise_config::XwaylandMode::Disable,
+            ..PoiseConfig::default()
+        };
+        config.appearance.animate_layout = false;
+        Self::start_cfg(HeadlessConfig {
+            width,
+            height,
+            shell: poise_shell_i3::ShellI3::factory(config, None),
+            render_gles: true,
+            gles_hardware: true,
+            ..HeadlessConfig::default()
+        })
+    }
+
     /// Start with `linux-drm-syncobj-v1` explicit sync on a DRM render node.
     pub fn start_with_syncobj(device: DrmDeviceFd) -> Self {
         Self::start_cfg(HeadlessConfig {
             syncobj_device: Some(device),
+            shell: poise_shell_i3::ShellI3::factory(PoiseConfig::default(), None),
             ..HeadlessConfig::default()
         })
     }
@@ -160,7 +188,7 @@ impl HeadlessCompositor {
         Self::start_cfg(HeadlessConfig {
             width,
             height,
-            config,
+            shell: poise_shell_i3::ShellI3::factory(config, None),
             enable_offscreen_gles,
             manual_clock,
             ..HeadlessConfig::default()
@@ -629,6 +657,48 @@ impl WaylandTestClient {
         }
         let _ = self.queue.roundtrip(&mut self.state);
         self.pump(Duration::from_millis(60));
+    }
+
+    /// Hide the layer surface as GTK does: the role goes and the buffer goes, the `wl_surface`
+    /// and what is bound to it (shapes, alpha) stay.
+    pub fn hide_layer_surface(&mut self) {
+        if let Some(ls) = self.state.layer_surface.take() {
+            ls.destroy();
+        }
+        if let Some(surface) = &self.state.surface {
+            surface.attach(None, 0, 0);
+            surface.commit();
+        }
+        let _ = self.queue.roundtrip(&mut self.state);
+    }
+
+    /// Give the `wl_surface` of [`Self::hide_layer_surface`] a new layer role and ack its first
+    /// configure. The first buffer is the caller's to commit.
+    pub fn show_layer_surface_again(&mut self, namespace: &str, size: (u32, u32)) {
+        let qh = self.queue.handle();
+        let shell = self
+            .state
+            .layer_shell
+            .as_ref()
+            .expect("zwlr_layer_shell_v1");
+        let surface = self.state.surface.as_ref().expect("wl_surface");
+        let layer_surf = shell.get_layer_surface(
+            surface,
+            None::<&wl_output::WlOutput>,
+            zwlr_layer_shell_v1::Layer::Overlay,
+            namespace.to_string(),
+            &qh,
+            (),
+        );
+        layer_surf.set_size(size.0, size.1);
+        surface.commit();
+        self.state.layer_surface = Some(layer_surf);
+        self.pump(Duration::from_millis(80));
+        let serial = self.state.pending_layer_serial.take();
+        let serial = serial.expect("a configure for the new role");
+        if let Some(ls) = &self.state.layer_surface {
+            ls.ack_configure(serial);
+        }
     }
 
     pub fn set_feathered_effect_shapes(&mut self, shapes: &[poise_scene::EffectShape]) {

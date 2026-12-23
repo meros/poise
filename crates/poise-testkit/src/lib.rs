@@ -94,6 +94,7 @@ pub fn world_of(wm: &WmState) -> World {
                 model: o.model.clone(),
                 serial: o.serial.clone(),
                 rect: o.rect,
+                usable: o.usable_area,
                 scale: o.scale,
                 refresh_mhz: o.refresh_mhz,
             },

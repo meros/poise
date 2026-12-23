@@ -9,3 +9,5 @@ pub static FRAMES: AtomicU64 = AtomicU64::new(0);
 /// (`SceneReconciler::reconcile`). Since step 7a, `PoiseState::sync_scene` calls that only when
 /// something it reads changed, so a call that changes nothing does not count.
 pub static SCENE_SYNCS: AtomicU64 = AtomicU64::new(0);
+/// Key events the shell got (`Event::Key`). None while the session is locked.
+pub static SHELL_KEYS: AtomicU64 = AtomicU64::new(0);

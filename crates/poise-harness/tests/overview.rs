@@ -443,6 +443,20 @@ fn past_the_last_workspace_the_fingers_pull_a_rubber_band() {
     assert!(drawn(&s, idb)[0].abs() < 1.0, "{s}");
 }
 
+/// A window that is not where one expects is often on another engine than one thinks.
+#[test]
+fn the_debug_dump_names_the_engine_of_each_workspace() {
+    let comp = start(config());
+    let engine = |comp: &HeadlessCompositor| {
+        let dump: Value =
+            serde_json::from_str(&comp.run_command("poise_debug_dump")).expect("debug dump json");
+        dump["workspaces"][0]["layout_engine"].clone()
+    };
+    assert_eq!(engine(&comp), "manual-tree");
+    run(&comp, "poise_engine scrolling");
+    assert_eq!(engine(&comp), "scrolling");
+}
+
 #[test]
 fn a_three_finger_swipe_scrolls_a_strip_with_the_fingers() {
     let comp = start(config());

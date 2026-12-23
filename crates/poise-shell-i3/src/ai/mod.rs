@@ -14,11 +14,10 @@ mod virtual_input;
 
 use std::collections::BTreeMap;
 
-use poise_math::Rect;
 use poise_presence::ProvenanceKind;
 use poise_render::RgbaFrame;
 use poise_shell::{Delivered, InjectRefused, Injection};
-use poise_wm::{LayoutDiff, TransactionOutcome, WindowId, WmCommand, WmEvent, WmState};
+use poise_wm::{LayoutDiff, WindowId, WmCommand, WmEvent, WmState};
 use serde_json::Value;
 
 pub use bridge::{AiRuntimeBridge, TelemetryBridge};
@@ -28,40 +27,27 @@ pub use ipc::{
     poll_ai_ipc,
 };
 pub use modes::{
-    palette_spatial_preview, restore_timeline_keyframe_for_current_actor,
+    commit_layout_preview, palette_spatial_preview, restore_timeline_keyframe_for_current_actor,
     restore_timeline_keyframe_live, toggle_command_palette, toggle_timeline_scrub,
 };
 pub use poise_ai::EventTopic;
 
 use crate::{ShellAction, ShellI3};
 
-/// A layer surface as the engine sees it, for the semantic snapshot.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LayerSurfaceInfo {
-    pub id: u64,
-    pub namespace: String,
-    /// `background`, `bottom`, `top` or `overlay`.
-    pub layer: String,
-    pub output: Option<String>,
-    pub rect: Rect,
-    /// `top`, `bottom`, `left`, `right`, in that order.
-    pub anchor: Vec<String>,
-    /// The exclusive zone in pixels; 0 neutral, -1 don't care.
-    pub exclusive_zone: i32,
-    /// `none`, `exclusive` or `on_demand`.
-    pub interactivity: String,
-    pub mapped: bool,
-}
+/// A layer surface as the engine sees it, for the semantic snapshot (contract 1 since step 8).
+pub use poise_shell::LayerSurfaceInfo;
 
 /// What the AI tools need from the engine, and the parts of the shell the engine holds until the
 /// WM moves into the shell (step 8). The backend implements it for `PoiseState`.
 pub trait AiEngine {
-    fn wm(&self) -> &WmState;
-    fn wm_mut(&mut self) -> &mut WmState;
     fn shell(&self) -> &ShellI3;
     fn shell_mut(&mut self) -> &mut ShellI3;
-    /// The shell and the WM at once, for what records the WM in the shell's state.
-    fn shell_and_wm(&mut self) -> (&mut ShellI3, &mut WmState);
+    fn wm(&self) -> &WmState {
+        &self.shell().wm
+    }
+    fn wm_mut(&mut self) -> &mut WmState {
+        &mut self.shell_mut().wm
+    }
 
     fn now_ms(&self) -> u64;
     /// Bring the scene up to date with the WM, the modes and the overlays now.
@@ -90,7 +76,6 @@ pub trait AiEngine {
     /// Do what the shell decided, in order: WM commands, drags, redraws, `mode.changed`.
     fn run_shell_actions(&mut self, actions: Vec<ShellAction>);
     /// Apply the open layout preview: its transaction, or the timeline restore it shows.
-    fn commit_layout_preview(&mut self) -> Option<TransactionOutcome>;
 
     /// Queue an event for the agents' event stream.
     fn push_ai_event(&mut self, topic: EventTopic, kind: impl Into<String>, payload: Value) {
@@ -107,10 +92,10 @@ pub trait AiEngine {
         payload: Value,
     ) {
         let now = self.now_ms();
-        let (shell, wm) = self.shell_and_wm();
+        let shell = self.shell_mut();
         shell
             .ai
-            .push_window_event(wm, now, topic, kind, window, payload);
+            .push_window_event(&shell.wm, now, topic, kind, window, payload);
     }
 
     /// Queue an event about `workspace`, for the sessions that may see it.
@@ -123,10 +108,10 @@ pub trait AiEngine {
         payload: Value,
     ) {
         let now = self.now_ms();
-        let (shell, wm) = self.shell_and_wm();
+        let shell = self.shell_mut();
         shell
             .ai
-            .push_workspace_event(wm, now, topic, kind, workspace, window, payload);
+            .push_workspace_event(&shell.wm, now, topic, kind, workspace, window, payload);
     }
 
     /// A provenance pulse on `window`.

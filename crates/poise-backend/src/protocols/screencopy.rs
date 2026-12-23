@@ -23,7 +23,7 @@ use poise_math::{LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::{CaptureParams, DEFAULT_CLEAR_LINEAR, GlesRenderBackend, ImportedTexture};
 use poise_render::{KmsCapabilities, RenderGraph};
 use poise_scene::{SceneNodeId, SceneNodeKind, SceneOverride};
-use poise_wm::{OutputId, WindowId};
+use poise_types::{OutputId, WindowId};
 use smithay::backend::allocator::{Buffer as AllocatorBuffer, Fourcc};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::backend::renderer::sync::SyncPoint;
@@ -244,14 +244,11 @@ fn source_geometry(
             })
         }
         CaptureSource::Toplevel(win) => {
-            let rect = state.wm.window_rect(win)?;
+            let rect = state.window_plan(win).map(|p| p.frame)?;
             if rect.w < 1.0 || rect.h < 1.0 {
                 return None;
             }
-            let buffer = state
-                .shell
-                .look
-                .surface_for_window(win)
+            let buffer = poise_shell::Engine::window_surface(state, win)
                 .and_then(|sid| state.scene.surfaces.get(sid))
                 .and_then(|s| s.effective_buffer(false));
             let size = buffer.map_or(
@@ -421,7 +418,7 @@ fn compile_capture(
             backdrop_color: LinearRgba::BLACK,
         }])
     } else if let CaptureSource::Toplevel(win) = source {
-        let sid = state.shell.look.surface_for_window(win);
+        let sid = state.window_surface_id(win);
         let mut overrides = vec![SceneOverride::HideBaseLayer {
             backdrop_color: transparent,
         }];

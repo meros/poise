@@ -87,6 +87,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "175571dd1d178ced59193a6fc02dde1b972eb0bc56c892cde9beeceac5bf0f6b"
 
 [[package]]
+name = "ash"
+version = "0.38.0+1.3.281"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
+dependencies = [
+ "libloading",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1424,6 +1433,7 @@ dependencies = [
  "poise-scene",
  "poise-shell",
  "poise-shell-i3",
+ "poise-types",
  "poise-wm",
  "serde",
  "serde_json",
@@ -1458,6 +1468,9 @@ dependencies = [
  "poise-backend",
  "poise-config",
  "poise-input",
+ "poise-shell",
+ "poise-shell-float",
+ "poise-shell-i3",
  "poise-wm",
  "tempfile",
  "tracing",
@@ -1472,6 +1485,7 @@ version = "0.1.0"
 dependencies = [
  "poise-input",
  "poise-math",
+ "poise-shell",
  "poise-types",
  "poise-wm",
  "serde",
@@ -1505,6 +1519,9 @@ dependencies = [
  "poise-math",
  "poise-render",
  "poise-scene",
+ "poise-shell",
+ "poise-shell-float",
+ "poise-shell-i3",
  "poise-wm",
  "serde_json",
  "smithay",
@@ -1537,6 +1554,7 @@ version = "0.1.0"
 dependencies = [
  "poise-math",
  "poise-scene",
+ "poise-shell",
  "poise-types",
  "serde",
 ]
@@ -1604,9 +1622,9 @@ dependencies = [
 name = "poise-render"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "cosmic-text",
  "image",
- "libc",
  "poise-ai",
  "poise-look-fx",
  "poise-math",
@@ -1637,7 +1655,23 @@ name = "poise-shell"
 version = "0.1.0"
 dependencies = [
  "poise-math",
+ "poise-scene",
  "poise-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "poise-shell-float"
+version = "0.1.0"
+dependencies = [
+ "poise-input",
+ "poise-math",
+ "poise-scene",
+ "poise-shell",
+ "poise-types",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -13,7 +13,7 @@ use poise_look_win31::Target;
 use poise_math::Point;
 use poise_scene::SceneGraph;
 use poise_types::{Wallpaper, WindowId};
-use poise_wm::{NodeId, WmCommand, WmEvent, WmState};
+use poise_wm::{NodeId, WmCommand, WmEvent};
 
 use crate::ShellI3;
 use crate::system_menu::OpenMenu;
@@ -135,7 +135,6 @@ impl ShellI3 {
     /// should do; `None` when it goes on to layer surfaces, the modes and the client.
     pub fn pointer_button(
         &mut self,
-        wm: &WmState,
         scene: &SceneGraph,
         pos: Point,
         button: u32,
@@ -211,7 +210,7 @@ impl ShellI3 {
                 vec![ShellAction::Wm(WmCommand::CloseWindow(win))]
             }
             (ItemKey::Window(win), Part::Menu) if left => {
-                self.system_menu = Some(OpenMenu::new(wm, win));
+                self.system_menu = Some(OpenMenu::new(&self.wm, win));
                 vec![
                     ShellAction::Wm(WmCommand::FocusWindow(win)),
                     ShellAction::Redraw,
@@ -232,7 +231,7 @@ impl ShellI3 {
             (ItemKey::Group(group), Part::Slot(slot)) => {
                 let container = NodeId::from(group);
                 let child = match slot {
-                    ItemKey::Window(w) => wm.window_to_node.get(&w).copied(),
+                    ItemKey::Window(w) => self.wm.window_to_node.get(&w).copied(),
                     ItemKey::Group(g) => Some(NodeId::from(g)),
                 };
                 match (child, slot) {
@@ -311,11 +310,7 @@ impl ShellI3 {
     /// While it is over an open menu, clients get no motion: see [`Self::pointer_over_menu`].
     pub fn pointer_motion(&mut self, scene: &SceneGraph, pos: Point) -> bool {
         let hovered_tab = match poise_input::hit_test_scene(scene, pos) {
-            Some(SceneHit::Tab(tab)) => Some(SceneReconciler::slot_of(
-                tab.container,
-                tab.child,
-                tab.is_leaf,
-            )),
+            Some(SceneHit::Shell { tag, .. }) => SceneReconciler::slot_of_tag(tag),
             _ => None,
         };
         let mut changed = false;
@@ -363,9 +358,10 @@ impl ShellI3 {
         pos: Point,
         axis: (f64, f64),
     ) -> Option<Vec<ShellAction>> {
-        let Some(SceneHit::Tab(tab)) = poise_input::hit_test_scene(scene, pos) else {
+        let Some(SceneHit::Shell { tag, .. }) = poise_input::hit_test_scene(scene, pos) else {
             return None;
         };
+        let (group, _) = SceneReconciler::slot_of_tag(tag)?;
         let (hx, vy) = axis;
         let primary = if vy.abs() >= hx.abs() { vy } else { hx };
         if primary.abs() > 0.0 {
@@ -374,7 +370,7 @@ impl ShellI3 {
                 let delta = if self.pointer.tab_scroll > 0.0 { 1 } else { -1 };
                 self.pointer.tab_scroll = 0.0;
                 return Some(vec![ShellAction::Wm(WmCommand::CycleTab {
-                    container: NodeId(tab.container),
+                    container: NodeId(group.raw()),
                     delta,
                 })]);
             }

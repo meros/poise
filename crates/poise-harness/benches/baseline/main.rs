@@ -147,7 +147,7 @@ impl Compositor {
         let cfg = HeadlessConfig {
             width: WIDTH,
             height: HEIGHT,
-            config: parse_sway_config(CONFIG),
+            shell: poise_shell_i3::ShellI3::factory(parse_sway_config(CONFIG), None),
             wayland_socket_path: Some(dir.path().join("wayland")),
             ipc_socket: dir.path().join("sway.sock"),
             ai_socket: Some(dir.path().join("ai.sock")),

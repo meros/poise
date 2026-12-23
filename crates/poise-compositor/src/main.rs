@@ -44,7 +44,10 @@ fn main() {
     // SAFETY: no other thread runs yet.
     unsafe { poise_backend::software_render::apply(&raster_threads) };
 
-    let sinks = logging::init(&state_dir);
+    let mut sinks = logging::init(&state_dir);
+    // Flushed at the end of `main` and before `process::exit` (which skips drops), each time
+    // waiting at most `logging::FLUSH_LIMIT`.
+    let log_guards = std::mem::take(&mut sinks.guards);
     safety::install_signal_handlers();
     let on_vt = safety::remember_controlling_vt();
     safety::install_panic_hook(state_dir.clone());
@@ -62,17 +65,22 @@ fn main() {
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || run(raw_args)));
     match result {
-        Ok(Ok(())) => info!("poise exited cleanly"),
+        Ok(Ok(())) => {
+            info!("poise exited cleanly");
+            logging::flush(log_guards, logging::FLUSH_LIMIT);
+        }
         Ok(Err(err)) => {
             error!("poise exited with error: {err}");
             safety::restore_vt();
             eprintln!("poise: {err}");
+            logging::flush(log_guards, logging::FLUSH_LIMIT);
             std::process::exit(1);
         }
         Err(_) => {
             // The panic hook already logged, wrote the crash report and restored the VT;
             // unwinding dropped the DRM devices and the libseat session.
             safety::restore_vt();
+            logging::flush(log_guards, logging::FLUSH_LIMIT);
             std::process::exit(101);
         }
     }
@@ -107,6 +115,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let mut config_path: Option<PathBuf> = None;
     let mut exec_on_start: Option<String> = None;
     let mut look_override: Option<poise_config::LookKind> = None;
+    let mut float_shell = false;
     let mut run_config_exec = false;
     let mut no_startup = false;
     let mut seat: Option<String> = None;
@@ -157,6 +166,17 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                         .ok_or_else(|| format!("unknown look {val:?}; expected fx or win31"))?,
                 );
             }
+            "--shell" => {
+                float_shell = match args.next().as_deref() {
+                    Some("i3") => false,
+                    Some("float") => true,
+                    other => {
+                        return Err(
+                            format!("unknown --shell {other:?}; expected i3 or float").into()
+                        );
+                    }
+                };
+            }
             "--exec" => exec_on_start = args.next(),
             "--help" | "-h" => {
                 println!(
@@ -180,6 +200,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                        --ai-socket <path>            POISE_AI_SOCK Unix socket path\n  \
                        --config <path>               Poise TOML or Sway/SwayFX config file\n  \
                        --look <fx|win31>             Which look draws the desktop (default: config, else fx)\n  \
+                       --shell <i3|float>            The shell: i3 (tiling, sway's config and IPC; default) or float\n  \
                        --exec <cmd>                  Command to run once compositor is ready\n  \
                        --host-fd <fd>                Run under poise-host, which passes this (see docs/LIVE_SWITCH.md)\n  \
                        --check-config                Parse and check the config, then exit\n  \
@@ -261,6 +282,12 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let default_ipc = PathBuf::from(&runtime).join(format!("sway-ipc.{uid}.{pid}.sock"));
     let default_ai = PathBuf::from(&runtime).join(format!("poise-ai.{uid}.{pid}.sock"));
     let ipc_socket = ipc_socket.unwrap_or(default_ipc);
+    let shell = if float_shell {
+        info!("shell: float");
+        poise_shell_float::FloatShell::factory(config.engine_config(), config.terminal.clone())
+    } else {
+        poise_shell_i3::ShellI3::factory(config.clone(), loaded_config_path.clone())
+    };
     let ai_socket = Some(ai_socket.unwrap_or(default_ai));
 
     match resolved_mode {
@@ -270,8 +297,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 host,
                 ipc_socket,
                 ai_socket,
-                config,
-                config_path: loaded_config_path,
+                shell: shell.clone(),
                 exec_on_start,
                 run_startup: !no_startup,
                 seat,
@@ -289,8 +315,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 host,
                 ipc_socket,
                 ai_socket,
-                config,
-                config_path: loaded_config_path,
+                shell: shell.clone(),
                 exec_on_start,
                 run_config_exec,
                 renderer,
@@ -305,8 +330,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 host,
                 ipc_socket,
                 ai_socket,
-                config,
-                config_path: loaded_config_path,
+                shell: shell.clone(),
                 exec_on_start,
                 run_config_exec,
                 renderer,
@@ -321,8 +345,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 host,
                 ipc_socket,
                 ai_socket,
-                config,
-                config_path: loaded_config_path,
+                shell: shell.clone(),
                 exec_on_start,
                 ..HeadlessConfig::default()
             };

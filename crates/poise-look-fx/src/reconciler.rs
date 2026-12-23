@@ -7,8 +7,8 @@ use poise_desktop::{
 };
 use poise_math::{LinearRgba, Mat4, Oklch, Rect, SpringConfig, Squircle};
 use poise_scene::{
-    BufferHandle, CrossfadeParams, NodeView, OverlayState, ResizeSnapshot, SceneGraph, SceneNodeId,
-    SceneNodeKind, SurfaceId, TextFont, Transition,
+    BufferHandle, CrossfadeParams, HitTag, NodeView, OverlayState, ResizeSnapshot, SceneGraph,
+    SceneNodeId, SceneNodeKind, SurfaceId, TextFont, Transition,
 };
 use poise_shell::{Edges, World};
 use poise_types::{
@@ -477,6 +477,9 @@ struct WindowVisualState {
     last_open_alpha: f32,
 }
 
+/// Marks the hit tags of tab slots ([`SceneReconciler::tab_tag`]).
+const TAB_TAG: u64 = 1 << 63;
+
 /// Draws a [`Desktop`] into `poise-scene`: frames, borders, shadows, blur, titles, halos, badges,
 /// pulses, the spotlight, callouts and the walkthrough HUD, and how all of them move.
 #[derive(Debug, Clone)]
@@ -654,6 +657,33 @@ impl SceneReconciler {
         (GroupId(container), item)
     }
 
+    /// The hit tag of a tab slot (contract 1, `HitTag::Shell`): the engine hands it to the shell,
+    /// which turns it back with [`Self::slot_of_tag`]. Bit 63 marks a tab slot of this look,
+    /// bit 62 a window, bits 31 to 61 the group and bits 0 to 30 the window or inner group. Ids
+    /// are counters that never come near 2^31 in one session.
+    #[must_use]
+    pub const fn tab_tag(group: GroupId, item: ItemKey) -> u64 {
+        const MASK: u64 = (1 << 31) - 1;
+        let (leaf, child) = match item {
+            ItemKey::Window(w) => (1, w.raw()),
+            ItemKey::Group(g) => (0, g.raw()),
+        };
+        debug_assert!(group.raw() <= MASK && child <= MASK);
+        TAB_TAG | (leaf << 62) | ((group.raw() & MASK) << 31) | (child & MASK)
+    }
+
+    /// The group and the slot a [`Self::tab_tag`] stands for; `None` for any other tag.
+    #[must_use]
+    pub const fn slot_of_tag(tag: u64) -> Option<(GroupId, ItemKey)> {
+        const MASK: u64 = (1 << 31) - 1;
+        if tag & TAB_TAG == 0 {
+            return None;
+        }
+        let child = tag & MASK;
+        let group = (tag >> 31) & MASK;
+        Some(Self::slot_of(group, child, tag & (1 << 62) != 0))
+    }
+
     /// Return all scene node IDs currently projected for `Tabbed` / `Stacked` header bars.
     #[must_use]
     pub fn tab_bar_node_ids(&self) -> &[SceneNodeId] {
@@ -801,6 +831,7 @@ impl SceneReconciler {
     pub fn has_active_visual_effects(&self, desktop: &Desktop, now_ms: u64) -> bool {
         if !self.open_anims.is_empty()
             || self.settle.is_settling()
+            || self.settle.has_below()
             || !self.closing_windows.is_empty()
             || !self.resize_crossfades.is_empty()
         {
@@ -817,10 +848,11 @@ impl SceneReconciler {
 
     /// Whether a pass with only the clock moved would write nothing new for `window`: it was drawn
     /// before, and no open or show animation, crossfade, WM view or hiding ghost of it runs on
-    /// time, and it is not waiting to be revealed. Its springs run in the scene on their own.
+    /// time, and it is not waiting to be revealed or to take its normal height. Its springs run in the scene on their own.
     fn at_rest(&self, window: WindowId) -> bool {
         self.window_visuals.contains_key(&window)
             && !self.settle.is_opening(window)
+            && !self.settle.is_below(window)
             && self
                 .window_nodes
                 .get(&window)
@@ -1472,11 +1504,10 @@ impl SceneReconciler {
         // A settle can end on its timeout with nothing else changed: then every window may move.
         let skip_at_rest = only_time_moved && !self.settle.is_settling();
 
-        // Windows that open come last, so they see where the others are drawn this frame.
+        // New windows come last, so they see where the others are drawn this frame.
         let mut order = std::mem::take(&mut self.window_order);
         order.clear();
-        let opening =
-            |item: &Item| matches!(item, Item::Window(p) if self.settle.is_opening(p.window));
+        let opening = |item: &Item| matches!(item, Item::Window(p) if self.settle.is_opening(p.window) || self.settle.is_below(p.window));
         order.extend((0..desktop.items.len()).filter(|&i| !opening(&desktop.items[i])));
         order.extend((0..desktop.items.len()).filter(|&i| opening(&desktop.items[i])));
         for &index in &order {
@@ -1495,7 +1526,6 @@ impl SceneReconciler {
             {
                 continue;
             }
-            let base_z = self.heights[index];
             let parent = p
                 .space
                 .and_then(|s| self.space_groups.get(&s).copied())
@@ -1521,19 +1551,11 @@ impl SceneReconciler {
                     prev_vis.map(|pv| (pv.last_target_rect, pv.last_content_rect)),
                 )
                 .unwrap_or((p.outer, p.content));
-            // Held by the pointer while its size changes: follow 1:1. A move still springs.
-            let follow_resize = p.motion == Motion::Follow
-                && prev_vis.is_some_and(|pv| {
-                    pv.last_target_rect.w != target_rect.w || pv.last_target_rect.h != target_rect.h
-                });
-            let jump = p.motion == Motion::Jump
+            // Held by the pointer (`Follow`) or let go by it (`Jump`): each new place is drawn at
+            // once, with everything of the window, for a move as for a resize.
+            let placed_at_once = matches!(p.motion, Motion::Follow | Motion::Jump)
                 && prev_vis.is_some_and(|pv| pv.last_target_rect != target_rect);
-            if follow_resize {
-                self.resize_crossfades.remove(&win);
-                self.open_anims.remove(&win);
-            }
-            let animate_node =
-                self.config.animate_layout && !in_moved_space && !follow_resize && !jump;
+            let animate_node = self.config.animate_layout && !in_moved_space && !placed_at_once;
             let surface_id = *self
                 .window_surfaces
                 .entry(win)
@@ -1549,11 +1571,18 @@ impl SceneReconciler {
                 .get(surface_id)
                 .is_some_and(poise_scene::SurfaceSource::has_subsurfaces);
             // A new window is drawn, frame and ring with it, once its client committed (or the
-            // settle timeout passed) and nothing shown still covers its rect.
-            // Decided also while hidden, so a window that opens on a hidden space stops settling.
-            let covered = self.settle.is_opening(win)
+            // settle timeout passed): below the windows that still cover its rect, until they are
+            // gone. Decided also while hidden, so a window that opens on a hidden space stops
+            // settling.
+            let visible = self.settle.reveal(win) && visible;
+            let covered = self.settle.is_below(win)
+                && !is_floating
+                && !is_fullscreen
                 && self.covers_shown_tiled(win, parent, target_rect, scene);
-            let visible = self.settle.reveal(win, covered) && visible;
+            let base_z = self
+                .settle
+                .height_below(win, covered)
+                .unwrap_or(self.heights[index]);
             let use_frozen = around.held.contains(&win);
             let is_focused = p.in_focus;
             let style = &p.frame.style;
@@ -1607,7 +1636,8 @@ impl SceneReconciler {
             let blur_kind = SceneNodeKind::BackdropBlur {
                 surface: surface_id,
                 blur,
-                // Tiled windows have nothing but the desktop behind them.
+                // A tiled window has nothing but the desktop behind it, except while tiles move
+                // across each other: the scene shows what is under it then.
                 xray: blur.xray || !is_floating,
             };
             let mut shadow = self.config.shadow;
@@ -1793,6 +1823,7 @@ impl SceneReconciler {
                     self.try_spawn_hiding_ghost(
                         scene,
                         win,
+                        entry,
                         surface_id,
                         pv,
                         prev_open,
@@ -2480,6 +2511,7 @@ impl SceneReconciler {
         &mut self,
         scene: &mut SceneGraph,
         win: WindowId,
+        nodes: WindowNodes,
         surface_id: SurfaceId,
         prev_vis: WindowVisualState,
         prev_open: Option<OpenAnim>,
@@ -2526,6 +2558,18 @@ impl SceneReconciler {
             } else {
                 Mat4::scale_around(scale_start, scale_start, center_rect.center())
             };
+        }
+        // Its shadow and ring go with it, as they were last drawn.
+        for id in [nodes.shadow_node, nodes.border_node] {
+            let Some(n) = scene.get(id).filter(|n| n.visible) else {
+                continue;
+            };
+            let rect = n.anim_rect.as_ref().map_or(n.local_rect, |s| s.target());
+            let (kind, clip) = (n.kind.clone(), n.clip);
+            let copy = scene.add_node(ghost_group, kind, rect);
+            if let Some(n) = scene.get_mut(copy) {
+                n.clip = clip;
+            }
         }
         let ghost_surface = scene.add_node(
             ghost_group,
@@ -2760,8 +2804,8 @@ impl SceneReconciler {
                     inactive_fill
                 };
 
-                // Interactive TabSlot node (`z + 1`): rendered, and hit-tested by `poise-input`,
-                // which turns it back into a slot with [`SceneReconciler::slot_of`].
+                // Interactive TabSlot node (`z + 1`): rendered, and tagged for the shell, which
+                // turns the tag back into a slot with [`SceneReconciler::slot_of_tag`].
                 let (child, is_leaf) = match tab.item {
                     ItemKey::Window(w) => (w.raw(), true),
                     ItemKey::Group(g) => (g.raw(), false),
@@ -2782,6 +2826,7 @@ impl SceneReconciler {
                 if let Some(sn) = scene.get_mut(slot_id) {
                     sn.z_index = z + 1;
                     sn.clip = Some(Squircle::smooth(tab_radius));
+                    sn.hit = HitTag::Shell(Self::tab_tag(bar.group, tab.item));
                 }
 
                 // Crisp bottom accent indicator + subtle outline on active/focused tabs (`z + 2`).
@@ -2910,6 +2955,7 @@ fn sway_title_bars(
                 node.z_index = z;
             }
             added.push(id);
+            id
         };
         for slot in &bar.slots {
             let class = TitleClass::of(slot.urgent, slot.focused, slot.active);
@@ -2938,12 +2984,12 @@ fn sway_title_bars(
                     );
                 }
             }
-            // The slot itself is what `poise-input` hit-tests and turns back into a slot.
+            // The slot itself carries the hit tag the shell turns back into a slot.
             let (child, is_leaf) = match slot.item {
                 ItemKey::Window(w) => (w.raw(), true),
                 ItemKey::Group(g) => (g.raw(), false),
             };
-            add(
+            let slot_id = add(
                 scene,
                 SceneNodeKind::TabSlot {
                     container: bar.group.raw(),
@@ -2957,6 +3003,9 @@ fn sway_title_bars(
                 inside,
                 bar.z + 1,
             );
+            if let Some(node) = scene.get_mut(slot_id) {
+                node.hit = HitTag::Shell(SceneReconciler::tab_tag(bar.group, slot.item));
+            }
             let text_w = measure.map_or(r.w, |m| m.text_width(&slot.label, font, font_px));
             let (x, width) = titles.title_place(r.w, text_w.ceil());
             // The label may take all the room up to the far padding: the renderer starts the
@@ -3120,6 +3169,23 @@ mod tests {
     use poise_wm::{AgentAnnotation, SplitOrientation, WmCommand, WmState};
 
     use super::*;
+
+    /// A tab slot's hit tag turns back into its group and slot, and no other tag does.
+    #[test]
+    fn tab_tags_round_trip() {
+        for (group, item) in [
+            (GroupId(7), ItemKey::Window(WindowId(42))),
+            (GroupId(1), ItemKey::Group(GroupId(3))),
+            (
+                GroupId((1 << 31) - 1),
+                ItemKey::Window(WindowId((1 << 31) - 1)),
+            ),
+        ] {
+            let tag = SceneReconciler::tab_tag(group, item);
+            assert_eq!(SceneReconciler::slot_of_tag(tag), Some((group, item)));
+        }
+        assert_eq!(SceneReconciler::slot_of_tag(5), None, "not a tab slot");
+    }
 
     /// What the backend keeps beside the look (a copy of `poise_testkit::Fx`, which unit tests
     /// cannot use: it links its own copy of this crate).
@@ -5106,7 +5172,7 @@ mod tests {
     }
 
     /// Reconcile and step springs a frame at a time from `t`, `frames` times, checking every frame
-    /// that `new`'s ring is not drawn over `old`. Returns the time after.
+    /// that where `new` and `old` overlap, `new` is below. Returns the time after.
     fn run_frames(
         scene: &mut SceneGraph,
         reconciler: &mut Fx,
@@ -5122,9 +5188,14 @@ mod tests {
                 .get(reconciler.border_node_for_window(new).unwrap())
                 .is_some_and(|b| b.visible);
             let (_, old_rect) = group_of(scene, reconciler, old);
+            let z = |w| {
+                scene
+                    .get(reconciler.window_nodes[&w].group_node)
+                    .map(|n| n.z_index)
+            };
             if old != new && new_shown && border_shown {
                 assert!(
-                    old_rect.intersection(new_rect).is_none_or(|i| i.w <= 1.0),
+                    z(new) < z(old) || old_rect.intersection(new_rect).is_none_or(|i| i.w <= 1.0),
                     "t={t}: new ring at {new_rect:?} drawn over the old window at {old_rect:?}"
                 );
             }
@@ -5135,7 +5206,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_window_holds_the_layout_until_it_commits_and_shows_once_clear() {
+    fn a_new_window_holds_the_layout_until_it_commits_and_opens_below_the_old_one() {
         let mut wm = WmState::new();
         wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
         let mut scene = SceneGraph::new();
@@ -5163,14 +5234,72 @@ mod tests {
         assert!(reconciler.is_settling());
 
         commit(&mut scene, &reconciler, w2, 2, 640);
-        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t, 2);
+        let z = |scene: &SceneGraph, reconciler: &Fx, w: WindowId| {
+            let group = reconciler.window_nodes[&w].group_node;
+            scene.get(group).unwrap().z_index
+        };
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t, 1);
+        assert!(
+            group_of(&scene, &reconciler, w2).0 && reconciler.has_active_open_anim(w2),
+            "it opens in the first frame that has its buffer"
+        );
+        assert!(!reconciler.settle.is_settling());
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t, 1);
         assert!(
             group_of(&scene, &reconciler, w1).1.w < 1280.0,
             "the layout applies once the new window committed"
         );
-        let _ = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t, 60);
-        assert!(group_of(&scene, &reconciler, w2).0, "shown once clear");
-        assert!(!reconciler.is_settling());
+        assert!(
+            z(&scene, &reconciler, w2) < z(&scene, &reconciler, w1),
+            "below the old window while that moves away"
+        );
+        let _ = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t, 90);
+        assert_eq!(
+            z(&scene, &reconciler, w2),
+            z(&scene, &reconciler, w1),
+            "its normal height once the old window arrived"
+        );
+        assert!(!reconciler.settle.has_below());
+    }
+
+    /// A window that is hidden (a tab, the scratchpad) fades out with its ring, not without it.
+    #[test]
+    fn a_hidden_window_fades_out_with_its_ring() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let mut scene = SceneGraph::new();
+        let mut reconciler = settle_fx();
+        let (w1, _) = wm.open_window("one", "app");
+        let (_, res) = wm.run_commands("layout tabbed");
+        assert!(res.iter().all(Result::is_ok));
+        reconciler.reconcile(&wm, &mut scene, 0);
+        commit(&mut scene, &reconciler, w1, 1, 1280);
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w1), 16, 60);
+        let border = reconciler.border_node_for_window(w1).unwrap();
+        let ring = scene.get(border).unwrap().local_rect;
+
+        let (w2, _) = wm.open_window("two", "app");
+        reconciler.reconcile(&wm, &mut scene, t);
+        commit(&mut scene, &reconciler, w2, 2, 1280);
+        reconciler.reconcile(&wm, &mut scene, t + 60);
+        let ghost = &reconciler.closing_windows[0];
+        assert_eq!(ghost.source_window, Some(w1));
+        let group = scene.get(ghost.group_node).unwrap();
+        assert!(group.opacity > 0.05 && group.opacity < 0.95);
+        let shown = scene.collect_paint_order();
+        let of_ghost = |outline: bool| {
+            shown.iter().find(|n| {
+                group.children.contains(&n.id)
+                    && matches!(n.kind, SceneNodeKind::HaloOutline { .. }) == outline
+                    && matches!(
+                        n.kind,
+                        SceneNodeKind::HaloOutline { .. } | SceneNodeKind::SurfaceInstance { .. }
+                    )
+            })
+        };
+        let (drawn, content) = (of_ghost(true).expect("a ring"), of_ghost(false).unwrap());
+        assert_eq!(drawn.opacity, content.opacity);
+        assert_eq!(drawn.local_rect, ring);
     }
 
     #[test]

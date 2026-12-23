@@ -4,14 +4,14 @@
 //! The commands follow sway 1.12; `docs/SWAY_PARITY.md` lists them and the deliberate
 //! differences. They change the tree through [`crate::tree_ops`] only.
 
-mod floating;
+pub(crate) mod floating;
 mod layout;
 mod marks;
 mod movement;
 mod navigation;
 mod resize;
 
-pub use floating::FLOATING_MIN;
+pub use floating::{FLOATING_MIN, Grab};
 pub use navigation::FocusWrapping;
 
 use crate::command::{CommandError, WmCommand};

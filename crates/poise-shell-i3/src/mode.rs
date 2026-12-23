@@ -10,16 +10,16 @@ use poise_wm::{
 use serde::{Deserialize, Serialize};
 
 use poise_config::{AgentPeekStyle, InputAction, Keymap};
-use poise_input::{HitResult, Modifiers, SceneHit, TabHit, hit_test, hit_test_scene};
+use poise_desktop::ItemKey;
+use poise_input::{HitResult, Modifiers, SceneHit, hit_test, hit_test_scene};
+use poise_look_fx::SceneReconciler;
 
-/// The WM node that a tab slot stands for. The look names a window by its id and a group by its
-/// node, as an opaque number, and the shell turns them back.
+/// The WM node that a tab slot stands for: a window by its id, an inner group by its node.
 #[must_use]
-pub fn tab_child_node(tab: &TabHit, wm: &WmState) -> Option<NodeId> {
-    if tab.is_leaf {
-        wm.window_to_node.get(&WindowId(tab.child)).copied()
-    } else {
-        Some(NodeId(tab.child))
+pub fn tab_child_node(item: ItemKey, wm: &WmState) -> Option<NodeId> {
+    match item {
+        ItemKey::Window(w) => wm.window_to_node.get(&w).copied(),
+        ItemKey::Group(g) => Some(NodeId(g.raw())),
     }
 }
 
@@ -312,26 +312,26 @@ impl CompositionMode for NormalMode {
                 button,
                 pressed,
             } => match hit_test_scene(scene, *pos) {
-                Some(SceneHit::Tab(tab)) => {
+                Some(SceneHit::Shell { tag, .. }) => {
+                    // A part the shell tagged: never a client's. Tab slots act here.
+                    let Some((group, item)) = SceneReconciler::slot_of_tag(tag) else {
+                        return ModeOutcome::Consumed;
+                    };
                     if !*pressed {
                         return ModeOutcome::Consumed;
                     }
-                    match button {
-                        PointerButton::Left => match tab_child_node(&tab, wm) {
+                    match (button, item) {
+                        (PointerButton::Left, _) => match tab_child_node(item, wm) {
                             Some(child) => {
                                 ModeOutcome::Action(InputAction::Wm(WmCommand::ActivateTab {
-                                    container: NodeId(tab.container),
+                                    container: NodeId(group.raw()),
                                     child,
                                 }))
                             }
                             None => ModeOutcome::Consumed,
                         },
-                        PointerButton::Middle if tab.is_leaf => {
-                            if let Some(win) = tab.window_id {
-                                ModeOutcome::Action(InputAction::Wm(WmCommand::CloseWindow(win)))
-                            } else {
-                                ModeOutcome::Consumed
-                            }
+                        (PointerButton::Middle, ItemKey::Window(win)) => {
+                            ModeOutcome::Action(InputAction::Wm(WmCommand::CloseWindow(win)))
                         }
                         _ => ModeOutcome::Consumed,
                     }

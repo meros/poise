@@ -1,67 +1,359 @@
-use std::env;
-use std::fs;
-use std::path::PathBuf;
-use std::process::Command;
+//! Compiles the GLES renderer's shader sources (`src/shaders.rs`) to SPIR-V for the Vulkan
+//! renderer, so both draw with the same code. `glslangValidator` (nixpkgs `glslang`) runs here and
+//! never at run time.
+//!
+//! What changes on the way to Vulkan, and nothing else:
+//! - the `#version` line;
+//! - loose uniforms move into one `std140` block, and each stage gets a typed `Params` struct in
+//!   `vk_shaders.rs`. A uniform added to a GLES shader is then a field the Vulkan renderer must set
+//!   before it compiles;
+//! - samplers, inputs and outputs get explicit bindings and locations;
+//! - framebuffer fetch becomes an input attachment.
 
-const SHADERS: &[&str] = &[
-    "solid_squircle",
-    "surface_composite",
-    "crossfade_surface",
-    "kawase_blur",
-    "backdrop_blur",
-    "window_shadow",
-    "liquid_glass",
-    "text_glyph",
-    "tonemap_present",
-];
+use std::collections::HashMap;
+use std::env;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+#[allow(dead_code)]
+#[path = "src/shaders.rs"]
+mod shaders;
+
+/// Binding of the vertex stage's uniform block.
+const VERT_BLOCK: u32 = 0;
+/// Binding of the fragment stage's uniform block.
+const FRAG_BLOCK: u32 = 1;
+/// Binding of the first sampler; the others follow in declaration order.
+const FIRST_SAMPLER: u32 = 2;
+/// Samplers the renderer's descriptor layout has room for.
+const MAX_SAMPLERS: u32 = 4;
+/// Binding of the colour attachment that the fetch shaders read.
+const INPUT_ATTACHMENT: u32 = 6;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Vert,
+    Frag,
+}
+
+#[derive(PartialEq, Eq)]
+struct Uniform {
+    ty: String,
+    name: String,
+    /// 0 for a plain uniform.
+    count: usize,
+}
+
+fn stages() -> Vec<(&'static str, Stage, &'static str)> {
+    use Stage::{Frag, Vert};
+    vec![
+        ("quad_vert", Vert, shaders::QUAD_VERT_SHADER),
+        ("text_vert", Vert, shaders::TEXT_BATCH_VERT_SHADER),
+        ("fullscreen_vert", Vert, shaders::FULLSCREEN_VERT_SHADER),
+        ("solid", Frag, shaders::SOLID_SQUIRCLE_FRAG_SHADER),
+        ("solid_fetch", Frag, shaders::SOLID_FETCH_NC_FRAG_SHADER),
+        ("surface", Frag, shaders::SURFACE_TEX_2D_FRAG_SHADER),
+        (
+            "surface_fetch",
+            Frag,
+            shaders::SURFACE_TEX_2D_FETCH_NC_FRAG_SHADER,
+        ),
+        ("crossfade", Frag, shaders::CROSSFADE_2D_2D_FRAG_SHADER),
+        (
+            "crossfade_fetch",
+            Frag,
+            shaders::CROSSFADE_FETCH_NC_FRAG_SHADERS[0],
+        ),
+        ("lanczos", Frag, shaders::LANCZOS2_DOWNSCALE_FRAG_SHADER),
+        ("kawase_down", Frag, shaders::KAWASE_DOWN_FRAG_SHADER),
+        ("kawase_up", Frag, shaders::KAWASE_UP_FRAG_SHADER),
+        ("backdrop_blur", Frag, shaders::BACKDROP_BLUR_FRAG_SHADER),
+        ("window_shadow", Frag, shaders::WINDOW_SHADOW_FRAG_SHADER),
+        ("liquid_glass", Frag, shaders::LIQUID_GLASS_FRAG_SHADER),
+        ("encode_srgb", Frag, shaders::ENCODE_SRGB_FRAG_SHADER),
+        ("text", Frag, shaders::TEXT_GLYPH_FRAG_SHADER),
+        ("present", Frag, shaders::TONEMAP_PRESENT_FRAG_SHADER),
+    ]
+}
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/shaders.rs");
     println!("cargo:rerun-if-env-changed=GLSLANG_VALIDATOR");
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    if env::var_os("CARGO_FEATURE_VULKAN").is_none() {
+        return;
+    }
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let shader_dir = manifest_dir.join("shaders").join("vulkan");
-    let prebuilt_dir = shader_dir.join("spv");
-
     let compiler = env::var("GLSLANG_VALIDATOR")
         .ok()
         .filter(|s| !s.is_empty())
-        .or_else(|| {
-            Command::new("glslangValidator")
-                .arg("--version")
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|_| "glslangValidator".to_string())
-        });
+        .unwrap_or_else(|| "glslangValidator".to_string());
 
-    for name in SHADERS {
-        let src = shader_dir.join(format!("{name}.comp"));
-        let prebuilt = prebuilt_dir.join(format!("{name}.spv"));
-        let dst = out_dir.join(format!("{name}.spv"));
-        println!("cargo:rerun-if-changed={}", src.display());
-        println!("cargo:rerun-if-changed={}", prebuilt.display());
-
-        if let Some(ref bin) = compiler {
-            let status = Command::new(bin)
-                .args(["-V", "--target-env", "vulkan1.3"])
-                .arg(&src)
-                .arg("-o")
-                .arg(&dst)
-                .status()
-                .expect("failed to execute glslangValidator");
+    let mut rust = String::from("// Generated by build.rs from src/shaders.rs.\n");
+    writeln!(
+        rust,
+        "pub const VERT_BLOCK: u32 = {VERT_BLOCK};\npub const FRAG_BLOCK: u32 = {FRAG_BLOCK};\n\
+         pub const FIRST_SAMPLER: u32 = {FIRST_SAMPLER};\npub const MAX_SAMPLERS: u32 = {MAX_SAMPLERS};\n\
+         pub const INPUT_ATTACHMENT: u32 = {INPUT_ATTACHMENT};"
+    )
+    .unwrap();
+    // All stages at once: each compiler is a short single-threaded process.
+    let mut running = Vec::new();
+    let mut blocks: HashMap<&str, Vec<Uniform>> = HashMap::new();
+    for (name, stage, source) in stages() {
+        let (glsl, uniforms) = to_vulkan(name, stage, source);
+        running.push((name, compile(&compiler, &out_dir, name, stage, &glsl)));
+        // A fetch variant is set with the `Params` of the shader it stands in for.
+        let base = name.strip_suffix("_fetch");
+        if let Some(base) = base {
             assert!(
-                status.success(),
-                "glslangValidator failed compiling {}",
-                src.display()
+                blocks.get(base) == Some(&uniforms),
+                "{name} and {base} have different uniforms"
             );
-        } else {
-            fs::copy(&prebuilt, &dst).unwrap_or_else(|e| {
-                panic!(
-                    "failed to copy prebuilt SPIR-V {} -> {}: {e}",
-                    prebuilt.display(),
-                    dst.display()
-                )
-            });
         }
+        write_module(
+            &mut rust,
+            name,
+            if base.is_some() { &[] } else { &uniforms },
+        );
+        blocks.insert(name, uniforms);
     }
+    for (name, child) in running {
+        let output = child.wait_with_output().expect("wait for glslang");
+        assert!(
+            output.status.success(),
+            "{name}: the Vulkan form of the GLES shader does not compile ({}):\n{}",
+            out_dir.display(),
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+    fs::write(out_dir.join("vk_shaders.rs"), rust).expect("write vk_shaders.rs");
+}
+
+/// The Vulkan GLSL of one GLES stage, and its uniforms.
+fn to_vulkan(name: &str, stage: Stage, source: &str) -> (String, Vec<Uniform>) {
+    let mut uniforms = Vec::new();
+    let mut samplers = 0;
+    let mut body = String::new();
+    let mut block_at = None;
+    let fetch = source.contains("GL_EXT_shader_framebuffer_fetch");
+    for line in source.lines() {
+        let code = line.split("//").next().unwrap_or_default().trim();
+        if code.starts_with("#version") || code.starts_with("#extension GL_EXT_shader_framebuffer")
+        {
+            continue;
+        }
+        if let Some(decl) = code.strip_prefix("uniform ") {
+            block_at.get_or_insert(body.len());
+            let decl = decl
+                .strip_suffix(';')
+                .unwrap_or_else(|| panic!("{name}: a uniform must be one line: {line}"));
+            let (ty, rest) = decl.trim().split_once(char::is_whitespace).expect("type");
+            let ty = ty.to_string();
+            let (id, count) = match rest.trim().split_once('[') {
+                Some((id, n)) => (
+                    id.trim(),
+                    n.trim_end_matches(']').parse().expect("array size"),
+                ),
+                None => (rest.trim(), 0),
+            };
+            if ty == "sampler2D" {
+                let binding = FIRST_SAMPLER + samplers;
+                writeln!(
+                    body,
+                    "layout(set = 0, binding = {binding}) uniform sampler2D {id};"
+                )
+                .unwrap();
+                samplers += 1;
+            } else {
+                uniforms.push(Uniform {
+                    ty,
+                    name: id.to_string(),
+                    count,
+                });
+            }
+            continue;
+        }
+        let first = code.split_whitespace().next().unwrap_or_default();
+        if (first == "in" || first == "out") && code.ends_with(';') {
+            let id = code
+                .trim_end_matches(';')
+                .split_whitespace()
+                .last()
+                .expect("name");
+            let location = match id {
+                "v_uv" | "frag_color" => 0,
+                "v_local_px" => 1,
+                "v_screen_uv" => 2,
+                "v_color" => 3,
+                other => panic!("{name}: give the varying {other} a location in build.rs"),
+            };
+            writeln!(body, "layout(location = {location}) {code}").unwrap();
+            continue;
+        }
+        if fetch && code.starts_with("layout(noncoherent) inout") {
+            writeln!(
+                body,
+                "layout(input_attachment_index = 0, set = 0, binding = {INPUT_ATTACHMENT}) uniform subpassInput u_dst;\n\
+                 layout(location = 0) out vec4 frag_out;\nvec4 frag_color;"
+            )
+            .unwrap();
+            continue;
+        }
+        if fetch && code.starts_with("void main()") {
+            body.push_str(
+                "void draw();\nvoid main() {\n    frag_color = subpassLoad(u_dst);\n    draw();\n    \
+                 frag_out = frag_color;\n}\nvoid draw() {\n",
+            );
+            continue;
+        }
+        body.push_str(line);
+        body.push('\n');
+    }
+    assert!(
+        samplers <= MAX_SAMPLERS,
+        "{name}: more samplers than the descriptor layout has"
+    );
+    if !uniforms.is_empty() {
+        let binding = if stage == Stage::Vert {
+            VERT_BLOCK
+        } else {
+            FRAG_BLOCK
+        };
+        let mut block = format!("layout(std140, set = 0, binding = {binding}) uniform Params {{\n");
+        for (u, offset) in uniforms.iter().zip(offsets(&uniforms).0) {
+            let array = if u.count > 0 {
+                format!("[{}]", u.count)
+            } else {
+                String::new()
+            };
+            writeln!(
+                block,
+                "    layout(offset = {offset}) {} {}{array};",
+                u.ty, u.name
+            )
+            .unwrap();
+        }
+        block.push_str("};\n");
+        body.insert_str(block_at.expect("uniform position"), &block);
+    }
+    (format!("#version 450\n{body}"), uniforms)
+}
+
+/// `(alignment, size)` of a `std140` member; arrays and matrices are arrays of 16 byte slots.
+fn layout_of(u: &Uniform) -> (usize, usize) {
+    if u.count > 0 {
+        assert!(!u.ty.starts_with("mat"), "matrix arrays are not used");
+        return (16, 16 * u.count);
+    }
+    match u.ty.as_str() {
+        "float" | "int" => (4, 4),
+        "vec2" => (8, 8),
+        "vec3" => (16, 12),
+        "vec4" => (16, 16),
+        "mat3" => (16, 48),
+        "mat4" => (16, 64),
+        other => panic!("no std140 layout for {other} {}", u.name),
+    }
+}
+
+fn offsets(uniforms: &[Uniform]) -> (Vec<usize>, usize) {
+    let mut at = 0usize;
+    let mut out = Vec::new();
+    for u in uniforms {
+        let (align, size) = layout_of(u);
+        at = at.next_multiple_of(align);
+        out.push(at);
+        at += size;
+    }
+    (out, at.next_multiple_of(16))
+}
+
+/// Floats (or ints) of one value of `ty`.
+fn components(ty: &str) -> usize {
+    match ty {
+        "float" | "int" => 1,
+        "vec2" => 2,
+        "vec3" => 3,
+        "vec4" => 4,
+        "mat3" => 9,
+        "mat4" => 16,
+        other => panic!("unknown type {other}"),
+    }
+}
+
+fn write_module(rust: &mut String, name: &str, uniforms: &[Uniform]) {
+    writeln!(rust, "pub mod {name} {{").unwrap();
+    writeln!(
+        rust,
+        "    pub const SPV: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{name}.spv\"));"
+    )
+    .unwrap();
+    if !uniforms.is_empty() {
+        let (offsets, size) = offsets(uniforms);
+        writeln!(
+            rust,
+            "    #[derive(Debug, Clone, Copy)]\n    pub struct Params {{"
+        )
+        .unwrap();
+        for u in uniforms {
+            let scalar = if u.ty == "int" { "i32" } else { "f32" };
+            let one = match components(&u.ty) {
+                1 => scalar.to_string(),
+                n => format!("[{scalar}; {n}]"),
+            };
+            let ty = if u.count > 0 {
+                format!("[{one}; {}]", u.count)
+            } else {
+                one
+            };
+            writeln!(rust, "        pub {}: {ty},", u.name).unwrap();
+        }
+        writeln!(
+            rust,
+            "    }}\n    impl super::Block for Params {{\n        const SIZE: usize = {size};\n        \
+             fn write(&self, out: &mut [u8]) {{"
+        )
+        .unwrap();
+        for (u, offset) in uniforms.iter().zip(offsets) {
+            let n = components(&u.ty);
+            let field = &u.name;
+            let line = if u.count > 0 {
+                let each = if n == 1 { "&[*v]" } else { "v" };
+                format!(
+                    "for (i, v) in self.{field}.iter().enumerate() {{ super::put(out, {offset} + i * 16, {each}); }}"
+                )
+            } else if u.ty == "mat3" {
+                format!(
+                    "for c in 0..3 {{ super::put(out, {offset} + c * 16, &self.{field}[c * 3..c * 3 + 3]); }}"
+                )
+            } else if n == 1 {
+                format!("super::put(out, {offset}, &[self.{field}]);")
+            } else {
+                format!("super::put(out, {offset}, &self.{field});")
+            };
+            writeln!(rust, "            {line}").unwrap();
+        }
+        writeln!(rust, "        }}\n    }}").unwrap();
+    }
+    writeln!(rust, "}}").unwrap();
+}
+
+/// Starts the compiler for one stage.
+fn compile(compiler: &str, out_dir: &Path, name: &str, stage: Stage, glsl: &str) -> Child {
+    let ext = if stage == Stage::Vert { "vert" } else { "frag" };
+    let src = out_dir.join(format!("{name}.{ext}"));
+    fs::write(&src, glsl).expect("write Vulkan GLSL");
+    Command::new(compiler)
+        .args(["-V", "--target-env", "vulkan1.3"])
+        .arg(&src)
+        .arg("-o")
+        .arg(out_dir.join(format!("{name}.spv")))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| {
+            panic!("cannot run {compiler} (glslang; `nix develop` has it, or set GLSLANG_VALIDATOR): {e}")
+        })
 }

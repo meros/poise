@@ -191,9 +191,12 @@ vec3 decode_transfer(vec3 rgb, int code, float power_exp) {
 }
 
 /// $C^2$ squircle solid fill and Oklch window border shader (outputs premultiplied linear `F16`).
-pub const SOLID_SQUIRCLE_FRAG_SHADER: &str = concat!(
-    r#"#version 300 es
-precision highp float;
+macro_rules! solid_frag_shader {
+    ($ext:literal) => {
+        concat!(
+            "#version 300 es\n",
+            $ext,
+            r#"precision highp float;
 
 in vec2 v_uv;
 in vec2 v_local_px;
@@ -209,7 +212,27 @@ uniform float u_border_thickness; // <= 0.0: solid fill; > 0.0: hollow C^2 squir
 uniform vec2 u_rect_offset;   // rect origin inside the quad (the quad is padded for sharp rects)
 uniform int u_sharp;          // 1: axis-aligned, unrounded: exact box-filter pixel coverage
 
+// With framebuffer fetch `u_opacity` fades in sRGB over what is there, as in the surface shader, so
+// a window's outline fades as the content in it. Coverage and the colour's own alpha stay linear.
+#if defined(POISE_FETCH_NONCOHERENT)
+layout(noncoherent) inout highp vec4 frag_color;
+#elif defined(POISE_FETCH)
+inout highp vec4 frag_color;
+#else
 out vec4 frag_color;
+#endif
+
+#if defined(POISE_FETCH)
+vec3 srgb_encode(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(max(c, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+
+vec3 srgb_to_linear(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
+#endif
 "#,
     squircle_sdf_glsl!(),
     r#"
@@ -255,10 +278,35 @@ void main() {
         rgb += vec3(u_rim_highlight * rim * top_bias);
     }
 
+#if defined(POISE_FETCH)
+    vec4 dst = frag_color;
+    float da = clamp(dst.a, 0.0, 1.0);
+    vec3 under = (da > 0.0001) ? dst.rgb / da : vec3(0.0);
+    float out_a = u_opacity + da * (1.0 - u_opacity);
+    vec3 enc = srgb_encode(rgb) * u_opacity + srgb_encode(under) * da * (1.0 - u_opacity);
+    vec3 lin = (out_a > 0.0001) ? srgb_to_linear(enc / out_a) * out_a : vec3(0.0);
+    frag_color = mix(dst, vec4(lin, out_a), clamp(u_color.a * mask, 0.0, 1.0));
+#else
     float a = clamp(u_color.a * u_opacity * mask, 0.0, 1.0);
     frag_color = vec4(rgb * a, a);
+#endif
 }
 "#
+        )
+    };
+}
+
+/// The solid and outline shader, for fixed-function blending.
+pub const SOLID_SQUIRCLE_FRAG_SHADER: &str = solid_frag_shader!("");
+
+/// [`SOLID_SQUIRCLE_FRAG_SHADER`] with coherent framebuffer fetch: draw with blending off.
+pub const SOLID_FETCH_FRAG_SHADER: &str = solid_frag_shader!(
+    "#extension GL_EXT_shader_framebuffer_fetch : require\n#define POISE_FETCH 1\n"
+);
+
+/// The same with non-coherent framebuffer fetch, after `glFramebufferFetchBarrierEXT`.
+pub const SOLID_FETCH_NC_FRAG_SHADER: &str = solid_frag_shader!(
+    "#extension GL_EXT_shader_framebuffer_fetch_non_coherent : require\n#define POISE_FETCH 1\n#define POISE_FETCH_NONCOHERENT 1\n"
 );
 
 /// SceneFX's fill key: takes the colour a client paints only to mark its card back out of the
@@ -522,7 +570,7 @@ uniform int u_new_opaque;
 uniform vec2 u_new_size_px;
 
 uniform float u_blend;
-uniform vec4 u_edge_fill_color; // Linear RGBA (unpremultiplied)
+uniform vec4 u_edge_fill_color; // As a texel of the client's buffer: encoded, premultiplied
 uniform float u_edge_fill_alpha;
 
 uniform int u_srgb_blend;
@@ -556,7 +604,7 @@ vec3 srgb_encode(vec3 c) {
     return vec3(srgb_encode_ch(c.r), srgb_encode_ch(c.g), srgb_encode_ch(c.b));
 }
 
-// Old and new mix in linear light; the result composites in the client's sRGB at the end.
+// Whether each frame composites in the client's sRGB over what is behind it.
 bool encoded_mode() {
 #if defined(POISE_FETCH)
     return u_srgb_blend != 0 && u_src_tf == 0;
@@ -568,11 +616,12 @@ bool encoded_mode() {
             color_eotf_glsl!(),
             squircle_sdf_glsl!(),
             r#"
-// Decode premultiplied texture sample into `(premul_working_linear_rgb, coverage)`.
+// Decode a premultiplied texel into `(premul_working_linear_rgb, coverage)`. The only way in for
+// the old frame, the new one and the edge fill, so equal colours stay equal whichever covers.
 vec4 decode_sample(vec4 s, int is_opaque) {
     float a = (is_opaque != 0) ? 1.0 : clamp(s.a, 0.0, 1.0);
     if (u_src_tf == 6) {
-        return vec4(u_gamut_mat * (s.rgb * u_decode_scale), a);
+        return vec4(u_gamut_mat * (s.rgb * u_decode_scale), a) * u_opacity;
     }
     vec3 straight = (a > 0.001) ? (s.rgb / a) : vec3(0.0);
     if (u_src_tf == 0) {
@@ -588,6 +637,23 @@ vec4 decode_sample(vec4 s, int is_opaque) {
     vec3 working = u_gamut_mat * decoded;
     return vec4(working * eff_a, eff_a);
 }
+
+#if defined(POISE_FETCH)
+// Exact sRGB `over`, as in the surface shader.
+vec4 over_encoded(vec4 src, vec4 dst) {
+    float da = clamp(dst.a, 0.0, 1.0);
+    vec3 dst_src = (da > 0.0001) ? (inverse(u_gamut_mat) * (dst.rgb / da)) / u_decode_scale : vec3(0.0);
+    float sa = clamp(src.a, 0.0, 1.0);
+    vec3 src_lin = (sa > 0.0001) ? src.rgb / sa : vec3(0.0);
+    vec3 src_enc = srgb_encode((inverse(u_gamut_mat) * src_lin) / u_decode_scale);
+    vec3 out_enc = src_enc * sa + srgb_encode(dst_src) * da * (1.0 - sa);
+    float out_a = sa + da * (1.0 - sa);
+    vec3 out_lin = (out_a > 0.0001)
+        ? u_gamut_mat * (srgb_to_linear(out_enc / out_a) * u_decode_scale) * out_a
+        : vec3(0.0);
+    return vec4(out_lin, out_a);
+}
+#endif
 
 vec4 sample_old_at(vec2 norm_uv) {
     vec2 uv = u_old_src_uv.xy + clamp(norm_uv, vec2(0.0), vec2(1.0)) * u_old_src_uv.zw;
@@ -624,43 +690,26 @@ void main() {
     bool in_old = v_local_px.x <= old_sz.x && v_local_px.y <= old_sz.y;
     bool in_new = v_local_px.x <= new_sz.x && v_local_px.y <= new_sz.y;
     float b = clamp(u_blend, 0.0, 1.0);
-    float fa = clamp(u_edge_fill_color.a * u_opacity * u_edge_fill_alpha, 0.0, 1.0);
-    vec4 fill_c = vec4(u_edge_fill_color.rgb * fa, fa);
+    vec4 fill_c = decode_sample(u_edge_fill_color * u_edge_fill_alpha, 0);
 
-    vec4 out_c;
-    if (in_old && in_new) {
-        out_c = mix(sample_old_at(v_local_px / old_sz), sample_new_at(v_local_px / new_sz), b);
-    } else if (in_old) {
-        out_c = mix(sample_old_at(v_local_px / old_sz), fill_c, b);
-    } else if (in_new) {
-        out_c = mix(fill_c, sample_new_at(v_local_px / new_sz), b);
-    } else if (fa > 0.001) {
-        out_c = fill_c;
-    } else {
+    if (!in_old && !in_new && fill_c.a <= 0.001) {
         discard;
     }
+    vec4 from = in_old ? sample_old_at(v_local_px / old_sz) : fill_c;
+    vec4 to = in_new ? sample_new_at(v_local_px / new_sz) : fill_c;
 
 #if defined(POISE_FETCH)
     vec4 dst = frag_color;
     if (encoded_mode()) {
-        // Exact sRGB `over`, as in the surface shader.
-        float da = clamp(dst.a, 0.0, 1.0);
-        vec3 dst_src = (da > 0.0001) ? (inverse(u_gamut_mat) * (dst.rgb / da)) / u_decode_scale : vec3(0.0);
-        float sa = clamp(out_c.a, 0.0, 1.0);
-        vec3 src_lin = (sa > 0.0001) ? out_c.rgb / sa : vec3(0.0);
-        vec3 src_enc = srgb_encode((inverse(u_gamut_mat) * src_lin) / u_decode_scale);
-        vec3 out_enc = src_enc * sa + srgb_encode(dst_src) * da * (1.0 - sa);
-        float out_a = sa + da * (1.0 - sa);
-        vec3 out_lin = (out_a > 0.0001)
-            ? u_gamut_mat * (srgb_to_linear(out_enc / out_a) * u_decode_scale) * out_a
-            : vec3(0.0);
-        frag_color = mix(dst, vec4(out_lin, out_a), mask);
+        // Each side over the destination first, then the mix: what shows is always between the
+        // two windows drawn alone. A mix composited in sRGB would leave that range.
+        frag_color = mix(dst, mix(over_encoded(from, dst), over_encoded(to, dst), b), mask);
     } else {
-        vec4 src = out_c * mask;
+        vec4 src = mix(from, to, b) * mask;
         frag_color = src + dst * (1.0 - src.a);
     }
 #else
-    frag_color = out_c * mask;
+    frag_color = mix(from, to, b) * mask;
 #endif
 }
 "#

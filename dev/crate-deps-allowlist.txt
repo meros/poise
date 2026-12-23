@@ -1,7 +1,3 @@
 # Crate dependencies that break the rules of dev/check-crate-deps.py today. See docs/ENGINE_AND_SHELL.md.
 # One edge per line: `from -> to  # the step that removes it`. The list only shrinks: an entry that
 # is no longer needed fails the check. Only a step that the plan allows to may add one.
-
-poise-backend -> poise-wm       # step 8: ids from poise-types, the WM behind trait Shell
-poise-backend -> poise-config   # step 8 (6a narrows it): an engine config in poise-shell, built by the shell
-poise-backend -> poise-shell-i3 # step 8: the backend holds a ShellI3 until trait Shell

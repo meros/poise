@@ -461,7 +461,23 @@ mod tests {
         .expect("valid directives");
         scene.layer_effects.insert("swaypplet-bar".to_string(), fx);
 
+        // The client's own buffer, which shows nothing: only its glass is under test.
+        let clear = offscreen
+            .import_texture(&[0u8; 240 * 120 * 4], 240, 120, false)
+            .expect("upload clear buffer");
+        textures.insert(2u64, clear);
         let glass_surf = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            glass_surf,
+            Some(BufferHandle {
+                id: 2,
+                width: 240,
+                height: 120,
+                opaque: false,
+                generation: 1,
+            }),
+            vec![],
+        );
         scene
             .surfaces
             .set_layer_namespace(glass_surf, Some("swaypplet-bar".to_string()));
@@ -566,7 +582,12 @@ mod tests {
 
         let mut offscreen =
             OffscreenGlesRenderer::new_software_sized(width, height).expect("llvmpipe EGL init");
-        let textures = HashMap::new();
+        let mut textures = HashMap::new();
+        // The client's own buffer, which shows nothing: only its glass is under test.
+        let clear = offscreen
+            .import_texture(&[0u8; 216 * 88 * 4], 216, 88, false)
+            .expect("upload clear buffer");
+        textures.insert(1u64, clear);
 
         let render_with_photochromic = |offscreen: &mut OffscreenGlesRenderer, photo: f32| {
             let mut scene = SceneGraph::new();
@@ -598,6 +619,17 @@ mod tests {
             scene.layer_effects.insert("swaypplet-osd".to_string(), fx);
 
             let surf = scene.surfaces.create_surface();
+            scene.surfaces.commit_buffer(
+                surf,
+                Some(BufferHandle {
+                    id: 1,
+                    width: 216,
+                    height: 88,
+                    opaque: false,
+                    generation: 1,
+                }),
+                vec![],
+            );
             scene.surfaces.set_effect_shape(
                 surf,
                 SurfaceEffectShapeState::Explicit(vec![EffectShape {
@@ -645,9 +677,11 @@ mod tests {
         let output = Rect::new(0.0, 0.0, 64.0, 48.0);
         let graph = RenderGraph::compile(&scene, output, vec![output]);
         let mut render = |wallpaper: Option<Wallpaper>| {
-            offscreen
-                .backend
-                .ensure_wallpaper(&mut offscreen.renderer, wallpaper.as_ref());
+            offscreen.backend.ensure_wallpaper(
+                &mut offscreen.renderer,
+                wallpaper.as_ref(),
+                std::iter::empty(),
+            );
             offscreen.render_rgba(&graph, &HashMap::new()).unwrap().1
         };
 
@@ -1752,6 +1786,67 @@ void main() {
             swapped[0] > 200 && swapped[1] < 30,
             "CustomPass shader must transform green bar into red bar, got {swapped:?}"
         );
+    }
+
+    /// A window's outline fades as the client content in it does: at the same opacity the same
+    /// colour gives the same pixel, over dark, grey and white.
+    #[test]
+    fn llvmpipe_an_outline_fades_as_client_content_does() {
+        let output = Rect::new(0.0, 0.0, 96.0, 48.0);
+        let mut offscreen = OffscreenGlesRenderer::new_software_sized(96, 48).expect("llvmpipe");
+        let rgb = [104_u8, 157, 106];
+        let texture = offscreen
+            .import_texture(&[rgb[0], rgb[1], rgb[2], 255].repeat(256), 16, 16, true)
+            .expect("texture");
+        let textures = HashMap::from([(1, texture)]);
+        for backdrop in [0.0, 0.2, 0.5, 1.0] {
+            for opacity in [0.1, 0.35, 0.7, 1.0] {
+                let mut scene = SceneGraph::new();
+                let under = poise_math::Srgba::new(backdrop, backdrop, backdrop, 1.0).to_linear();
+                scene.add_node(
+                    scene.root,
+                    SceneNodeKind::SolidRect { color: under },
+                    output,
+                );
+                let surface = scene.surfaces.create_surface();
+                let buffer = poise_scene::BufferHandle {
+                    id: 1,
+                    width: 16,
+                    height: 16,
+                    opaque: true,
+                    generation: 1,
+                };
+                scene.surfaces.commit_buffer(surface, Some(buffer), vec![]);
+                let content = SceneNodeKind::SurfaceInstance {
+                    surface,
+                    window: None,
+                    use_frozen_snapshot: false,
+                };
+                let ring = SceneNodeKind::HaloOutline {
+                    color: poise_math::Srgba::from_u8(rgb[0], rgb[1], rgb[2], 255).to_linear(),
+                    thickness: 6.0,
+                    rim_highlight: 0.0,
+                };
+                for (kind, x) in [(content, 8.0), (ring, 40.0)] {
+                    let rect = Rect::new(x, 8.0, 16.0, 16.0);
+                    let window = SceneNodeKind::Group {
+                        offscreen_required: false,
+                    };
+                    let group = scene.add_node(scene.root, window, rect);
+                    scene.add_node(group, kind, rect);
+                    let group = scene.get_mut(group).unwrap();
+                    group.z_index = 1;
+                    group.opacity = opacity;
+                }
+                let graph = RenderGraph::compile(&scene, output, vec![output]);
+                let (_, img) = offscreen.render_rgba(&graph, &textures).unwrap();
+                let (content, ring) = (img.pixel(11, 16), img.pixel(43, 16));
+                assert!(
+                    (0..3).all(|c| content[c].abs_diff(ring[c]) <= 2),
+                    "at {opacity} over {backdrop}: content {content:?}, outline {ring:?}"
+                );
+            }
+        }
     }
 
     /// Axis-aligned, unrounded rects get exact box-filter coverage: an edge on a pixel boundary is

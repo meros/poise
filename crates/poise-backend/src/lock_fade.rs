@@ -31,7 +31,7 @@
 use std::time::{Duration, Instant};
 
 use poise_scene::SurfaceId;
-use poise_wm::OutputId;
+use poise_types::OutputId;
 use serde_json::json;
 use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::compositor::get_parent;
@@ -44,8 +44,10 @@ const ARM_VALID: Duration = Duration::from_secs(5);
 /// The deadline of a fade when the client names none.
 const DEFAULT_LIMIT: Duration = Duration::from_secs(1);
 const MAX_LIMIT_MS: u64 = 60_000;
-/// How long the desktop may stand still after the request before the first lock frame.
-const FIRST_FRAME_LIMIT: Duration = Duration::from_millis(250);
+/// How long the desktop may stand still after the request before every screen has a lock frame.
+/// SwayFX's 250 ms was too short for the first lock of a session on a laptop with two screens: at
+/// least one screen had no lock frame by then, and the lock cut in instead of fading.
+const FIRST_FRAME_LIMIT: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum Phase {

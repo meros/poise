@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use calloop::RegistrationToken;
 use calloop::timer::{TimeoutAction, Timer};
-use poise_wm::WindowId;
+use poise_types::WindowId;
 use serde_json::{Value, json};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ClientId;
@@ -230,10 +230,7 @@ impl PoiseState {
         let mut ids: Vec<String> = self
             .ping_windows(id)
             .into_iter()
-            .filter_map(|w| {
-                let node = self.wm.window_to_node.get(&w)?;
-                Some(self.wm.containers.get(node)?.as_leaf()?.app_id.clone())
-            })
+            .filter_map(|w| Some(self.world.window(w)?.app_id.clone()))
             .collect();
         ids.dedup();
         ids

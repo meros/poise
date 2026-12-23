@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use poise_config::PoiseConfig;
 use poise_math::Point;
 use poise_render::gles::{GlesRenderBackend, ImportedTexture, OffscreenGlesRenderer};
 use poise_render::{
@@ -26,7 +25,6 @@ use smithay::wayland::shm::with_buffer_contents;
 use tracing::{info, warn};
 
 use crate::host::Pretend;
-use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::protocols::screencopy::{CaptureTextures, service_captures};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::spring_clock::spring_step;
@@ -45,8 +43,8 @@ pub struct NestedConfig {
     pub host: Option<Arc<OwnedFd>>,
     pub ipc_socket: PathBuf,
     pub ai_socket: Option<PathBuf>,
-    pub config: PoiseConfig,
-    pub config_path: Option<PathBuf>,
+    /// Makes the shell (`poise --shell`); none by default.
+    pub shell: poise_shell::ShellFactory,
     pub exec_on_start: Option<String>,
     pub run_config_exec: bool,
     pub renderer: RendererPreference,
@@ -65,8 +63,7 @@ impl Default for NestedConfig {
             ipc_socket: PathBuf::from(runtime)
                 .join(format!("sway-ipc.{uid}.{}.sock", std::process::id())),
             ai_socket: None,
-            config: PoiseConfig::default(),
-            config_path: None,
+            shell: poise_shell::ShellFactory::default(),
             exec_on_start: None,
             run_config_exec: false,
             renderer: RendererPreference::Auto,
@@ -255,6 +252,10 @@ pub(crate) fn ensure_graph_dmabufs_imported(
                     ImportedTexture::from_dmabuf(tex, is_external, opaque),
                 );
                 imported_any = true;
+                if state.imported_dmabufs.insert(dmabuf.weak()) {
+                    state.dmabuf_imports += 1;
+                    state.imported_dmabufs.retain(|d| !d.is_gone());
+                }
             }
             Err(err) => {
                 warn!(buffer_id, "lazy zero-copy dmabuf import failed: {err}");
@@ -382,8 +383,11 @@ impl BackendLoopHooks for NestedHooks {
         self.springs_ran = state.scene.has_active_animations();
         state.rebase_pointer();
         let wallpaper = state.wallpaper.clone();
-        self.gles_backend
-            .ensure_wallpaper(self.backend.renderer(), wallpaper.as_ref());
+        self.gles_backend.ensure_wallpaper(
+            self.backend.renderer(),
+            wallpaper.as_ref(),
+            state.wallpaper_output_sizes(),
+        );
         service_captures(
             state,
             self.backend.renderer(),
@@ -402,8 +406,11 @@ impl BackendLoopHooks for NestedHooks {
 
         let mut rendered = true;
         let bound_ok = if let Ok((renderer, mut framebuffer)) = self.backend.bind() {
-            self.gles_backend
-                .ensure_wallpaper(renderer, wallpaper.as_ref());
+            self.gles_backend.ensure_wallpaper(
+                renderer,
+                wallpaper.as_ref(),
+                state.wallpaper_output_sizes(),
+            );
             if let Some(path) = screenshot_path {
                 match self.gles_backend.render_into_frame_with_readback(
                     renderer,
@@ -493,10 +500,17 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     let width = initial_size.w.max(1) as u32;
     let height = initial_size.h.max(1) as u32;
 
+    let shell = cfg.shell.make(&crate::runtime::shell_args(
+        &cfg.ipc_socket,
+        cfg.ai_socket.as_deref(),
+    ));
     let mut runtime = SharedRuntime::new(
-        WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, &Pretend::default(), || {
-            wayland_spec_from_opt(&cfg.wayland_socket)
-        })?,
+        WaylandSocketSpec::host_or(
+            cfg.host.as_ref(),
+            shell.engine_config(),
+            &Pretend::default(),
+            || wayland_spec_from_opt(&cfg.wayland_socket),
+        )?,
         &cfg.ipc_socket,
         cfg.ai_socket.as_deref(),
     )?;
@@ -504,16 +518,12 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     let mut state = PoiseState::new(
         runtime.display.handle(),
         runtime.loop_handle.clone(),
-        cfg.config.clone(),
-        cfg.config_path.clone(),
+        shell,
         runtime.wayland_label.clone(),
-        cfg.ipc_socket.clone(),
         "winit-0",
         width,
         height,
-        cfg.config.appearance.animate_layout,
     );
-    state.shell.ai_socket_path = runtime.ai_socket_path.clone();
     state.init_dmabuf_from_renderer(backend.renderer());
     if let Some(id) = state.primary_output_id {
         let caps = crate::outputs::HeadCaps {
@@ -647,8 +657,8 @@ impl OffscreenGlesHooks {
 }
 
 impl BackendLoopHooks for OffscreenGlesHooks {
-    fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
-        poll_ipc(ipc_server, state, Some(&mut self.offscreen), None);
+    fn answer_engine_commands(&mut self, state: &mut PoiseState) {
+        state.answer_engine_commands(Some(&mut self.offscreen), None);
     }
 
     fn on_start(&mut self, state: &mut PoiseState) {
@@ -675,9 +685,11 @@ impl BackendLoopHooks for OffscreenGlesHooks {
         self.springs_ran = state.scene.has_active_animations();
         state.rebase_pointer();
         let wallpaper = state.wallpaper.clone();
-        self.offscreen
-            .backend
-            .ensure_wallpaper(&mut self.offscreen.renderer, wallpaper.as_ref());
+        self.offscreen.backend.ensure_wallpaper(
+            &mut self.offscreen.renderer,
+            wallpaper.as_ref(),
+            state.wallpaper_output_sizes(),
+        );
         service_captures(
             state,
             &mut self.offscreen.renderer,
@@ -691,9 +703,11 @@ impl BackendLoopHooks for OffscreenGlesHooks {
         if !damage.is_empty() || screenshot_path.is_some() || state.is_session_locked() {
             let frame_start = Instant::now();
             let wallpaper = state.wallpaper.clone();
-            self.offscreen
-                .backend
-                .ensure_wallpaper(&mut self.offscreen.renderer, wallpaper.as_ref());
+            self.offscreen.backend.ensure_wallpaper(
+                &mut self.offscreen.renderer,
+                wallpaper.as_ref(),
+                state.wallpaper_output_sizes(),
+            );
             let graph = RenderGraph::compile(&state.scene, out_rect, damage);
             ensure_graph_dmabufs_imported(&mut self.offscreen.renderer, state, &graph);
             let sampled_buffers = collect_graph_buffers(&graph, state);
@@ -747,10 +761,17 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
         );
     }
     let offscreen = OffscreenGlesRenderer::new_auto_sized(cfg.width, cfg.height)?;
+    let shell = cfg.shell.make(&crate::runtime::shell_args(
+        &cfg.ipc_socket,
+        cfg.ai_socket.as_deref(),
+    ));
     let mut runtime = SharedRuntime::new(
-        WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, &Pretend::default(), || {
-            wayland_spec_from_opt(&cfg.wayland_socket)
-        })?,
+        WaylandSocketSpec::host_or(
+            cfg.host.as_ref(),
+            shell.engine_config(),
+            &Pretend::default(),
+            || wayland_spec_from_opt(&cfg.wayland_socket),
+        )?,
         &cfg.ipc_socket,
         cfg.ai_socket.as_deref(),
     )?;
@@ -758,16 +779,12 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
     let mut state = PoiseState::new(
         runtime.display.handle(),
         runtime.loop_handle.clone(),
-        cfg.config.clone(),
-        cfg.config_path.clone(),
+        shell,
         runtime.wayland_label.clone(),
-        cfg.ipc_socket.clone(),
         "OFFSCREEN-1",
         cfg.width,
         cfg.height,
-        cfg.config.appearance.animate_layout,
     );
-    state.shell.ai_socket_path = runtime.ai_socket_path.clone();
     state.init_dmabuf_from_renderer(&offscreen.renderer);
     runtime.start_session(&mut state);
 

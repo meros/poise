@@ -1,6 +1,6 @@
 //! `floating`, `sticky`, `fullscreen` and the scratchpad.
 
-use poise_math::Rect;
+use poise_math::{Point, Rect, whole_pixel};
 
 use super::{CommandResult, Target};
 use crate::command::CommandError;
@@ -22,6 +22,17 @@ fn centered(within: Rect, w: f32, h: f32) -> Rect {
         w,
         h,
     )
+}
+
+/// How the pointer holds a point of a window ([`WmState::grab`], [`WmState::held_at`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Grab {
+    /// From the drawn cursor to the point, in logical pixels.
+    pub offset: Point,
+    /// The scale of the outputs where the offset is kept as it is, so that nothing shifts on the
+    /// screen when a window at rest is grabbed. On others, and with `None` on all of them, it is
+    /// rounded to whole pixels.
+    pub scale: Option<f32>,
 }
 
 impl WmState {
@@ -62,13 +73,65 @@ impl WmState {
         let node = *self.window_to_node.get(&window)?;
         let top = self.toplevel(node);
         let c = self.containers.get(&top)?;
-        if !c.floating || self.is_scratchpad_hidden(top) || self.is_window_fullscreen(window) {
+        if !c.floating || self.is_scratchpad_hidden(top) || self.has_fullscreen(top) {
             return None;
         }
         let rect = c.floating_rect;
         self.active_floating_drag = Some(top);
         self.snap_begin(rect);
         Some(rect)
+    }
+
+    /// Whether `top` or anything inside it is fullscreen.
+    fn has_fullscreen(&self, top: NodeId) -> bool {
+        self.subtree(top)
+            .into_iter()
+            .any(|n| self.fullscreen_mode(n).is_fullscreen())
+    }
+
+    /// How the pointer at `pointer` holds `point`, for [`Self::held_at`].
+    #[must_use]
+    pub fn grab(&self, pointer: Point, point: Point) -> Grab {
+        let scale = self
+            .output_at(pointer)
+            .and_then(|id| self.outputs.get(&id))
+            .map_or(1.0, |o| o.scale);
+        let from = self.drawn_pointer(pointer);
+        Grab {
+            offset: Point::new(point.x - from.x, point.y - from.y),
+            scale: Some(scale),
+        }
+    }
+
+    /// Where the hotspot of the cursor is drawn: `pointer`, on a whole pixel of its output.
+    fn drawn_pointer(&self, pointer: Point) -> Point {
+        self.output_at(pointer)
+            .and_then(|id| self.outputs.get(&id))
+            .map_or(pointer, |o| {
+                Point::new(
+                    o.rect.x + whole_pixel((pointer.x - o.rect.x) * o.scale) / o.scale,
+                    o.rect.y + whole_pixel((pointer.y - o.rect.y) * o.scale) / o.scale,
+                )
+            })
+    }
+
+    /// Where something held by `grab` is, now that the pointer is at `pointer`: wherever the
+    /// pointer goes on an output, the same number of its pixels from the drawn cursor.
+    #[must_use]
+    pub fn held_at(&self, pointer: Point, grab: Grab) -> Point {
+        let at = self.drawn_pointer(pointer);
+        let Some(scale) = self
+            .output_at(pointer)
+            .and_then(|id| self.outputs.get(&id))
+            .map(|o| o.scale)
+            .filter(|&scale| grab.scale != Some(scale))
+        else {
+            return at.offset(grab.offset.x, grab.offset.y);
+        };
+        at.offset(
+            whole_pixel(grab.offset.x * scale) / scale,
+            whole_pixel(grab.offset.y * scale) / scale,
+        )
     }
 
     /// Update the floating rectangle during an interactive drag/resize without re-running full
@@ -94,7 +157,8 @@ impl WmState {
         else {
             return events;
         };
-        if self.is_scratchpad_hidden(top) {
+        // Fullscreen can also start during the drag; its place is not the floating one.
+        if self.is_scratchpad_hidden(top) || self.has_fullscreen(top) {
             return events;
         }
         let rect = self.snap_update(top, rect);
@@ -205,7 +269,6 @@ impl WmState {
             }
         }
         self.pending.dirty_layout.remove(&final_ws);
-        self.pending.dirty_floating.remove(&top);
         self.refresh_focus(&mut events);
         self.reap_empty_workspaces(&mut events);
         events.push(WmEvent::LayoutChanged {

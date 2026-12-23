@@ -1,7 +1,7 @@
 //! Pure DRM connector scanning helpers: mode selection, HiDPI fractional scale
 //! calculation (quantized to `wp-fractional-scale-v1` 1/120 steps), and multi-output layout.
 
-use poise_config::OutputConfig;
+use poise_shell::config::OutputConfig;
 use smithay::reexports::drm::control::{Mode, ModeTypeFlags, connector};
 
 /// Hardware-independent descriptor of a DRM display mode for deterministic selection & testing.
@@ -24,6 +24,22 @@ impl ModeCandidate {
             preferred: mode.mode_type().contains(ModeTypeFlags::PREFERRED),
         }
     }
+}
+
+/// How long the vertical blank of `mode` lasts: from the moment a flip is latched (the event)
+/// to the start of scanout (the kernel's flip timestamp). eDP-1 here runs 60 Hz as its 120 Hz
+/// timing with the blank stretched to 8.85 ms.
+#[must_use]
+pub fn mode_vblank(mode: &Mode) -> std::time::Duration {
+    let clock_khz = u64::from(mode.clock());
+    let htotal = u64::from(mode.hsync().2);
+    let (_, vdisplay) = mode.size();
+    let vtotal = u64::from(mode.vsync().2);
+    let lines = vtotal.saturating_sub(u64::from(vdisplay));
+    if clock_khz == 0 {
+        return std::time::Duration::ZERO;
+    }
+    std::time::Duration::from_nanos(lines * htotal * 1_000_000 / clock_khz)
 }
 
 /// Compute accurate refresh rate in millihertz from a DRM mode timing struct.
@@ -158,7 +174,7 @@ pub fn compute_output_positions(
 
 #[cfg(test)]
 mod tests {
-    use poise_config::OutputModeConfig;
+    use poise_shell::config::OutputModeConfig;
 
     use super::*;
 
