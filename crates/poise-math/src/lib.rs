@@ -19,7 +19,7 @@ pub use color_management::{
     pq_oetf, pq_to_nits, sdr_display_light, sdr_display_light_inverse, srgb_eotf_extended,
     srgb_oetf_extended, tonemap_bt2408_rgb, tonemap_bt2408_scalar, transform_pixel,
 };
-pub use geom::{Point, Rect, Size};
+pub use geom::{Point, Rect, Size, whole_pixel};
 pub use mat4::{Affine2D, Mat4};
 pub use sdf::Squircle;
 pub use spring::{

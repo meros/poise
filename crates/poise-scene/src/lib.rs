@@ -35,5 +35,6 @@ pub use poise_types::{FontFamily, TextFont, TextMeasure, TextRender};
 pub use surface::{
     BufferHandle, EffectShape, EffectShapeDecodeError, InputRegion, InputRegionOp,
     MAX_EFFECT_SHAPES, ResizeSnapshot, SurfaceEffectShapeState, SurfaceId, SurfaceSource,
-    SurfaceStore, decode_wl_fixed_shapes, encode_wl_fixed_shapes, sample_dominant_edge_color,
+    SurfaceStore, decode_wl_fixed_shapes, dominant_edge_color, encode_wl_fixed_shapes,
+    sample_dominant_edge_color,
 };

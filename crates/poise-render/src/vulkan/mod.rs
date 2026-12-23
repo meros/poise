@@ -27,10 +27,10 @@ use std::time::{Duration, Instant};
 
 use ash::vk;
 use poise_math::{ColorPrimaries, LinearRgba, Rect};
-use poise_scene::sample_dominant_edge_color;
 use tracing::{debug, info};
 
 use crate::backend::{ActiveRendererKind, FrameStats, HdrFrame, RenderError};
+use crate::edge_fill::{EDGE_SAMPLE, half_to_f32, sampled_edge_color};
 use crate::font::GlyphAtlas;
 use crate::graph::{DrawOp, PassKind, RenderGraph, ramp_texels};
 use crate::png::RgbaFrame;
@@ -42,7 +42,7 @@ use device::{Device, Image, ImageKind, ImageState};
 pub use dmabuf::{DmabufDesc, DmabufFormat, DmabufPlane};
 use dmabuf::{DmabufKey, Use};
 use frame::{FrameContext, Output, Pyramid};
-use pipelines::{EFFECT_FORMAT, Pipelines, Program};
+use pipelines::{Pipelines, Program};
 use pool::{Environment, FramePlan, OutputPool, Redraw, vk_format};
 use recorder::Recorder;
 
@@ -54,9 +54,6 @@ const HALF_FLOAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 
 /// Floats per text vertex: position, atlas UV, colour-glyph flag.
 const TEXT_VERTEX_FLOATS: usize = 5;
-
-/// Side of the target that a buffer's edge colour is sampled from.
-const EDGE_SAMPLE: u32 = 32;
 
 /// What the chosen Vulkan device offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1555,76 +1552,42 @@ fn sample_edge_color(
     src: Option<Rect>,
 ) -> Result<Option<LinearRgba>, RenderError> {
     let side = EDGE_SAMPLE;
-    let linear = dev.create_image(side, side, HALF_FLOAT, ImageKind::Scene)?;
-    let encoded = dev.create_image(side, side, EFFECT_FORMAT, ImageKind::Target);
-    let bytes = u64::from(side * side * 4);
-    let buffer = dev.create_buffer(bytes, vk::BufferUsageFlags::TRANSFER_DST, true);
-    let mut result = Ok(None);
-    let (encoded, buffer) = match (encoded, buffer) {
-        (Ok(e), Ok(b)) => (Some(e), Some(b)),
-        (e, b) => {
-            let (e, b) = match (e, b) {
-                (Err(err), b) => {
-                    result = Err(err);
-                    (None, b.ok())
-                }
-                (e, Err(err)) => {
-                    result = Err(err);
-                    (e.ok(), None)
-                }
-                (e, b) => (e.ok(), b.ok()),
-            };
-            (e, b)
+    let bytes = u64::from(side * side) * 8;
+    let mut buffer = dev.create_buffer(bytes, vk::BufferUsageFlags::TRANSFER_DST, true)?;
+    let linear = match dev.create_image(side, side, HALF_FLOAT, ImageKind::Scene) {
+        Ok(image) => image,
+        Err(err) => {
+            dev.retire_buffer(buffer);
+            return Err(err);
         }
     };
-    let mut buffer = buffer;
-    if let (Some(encoded), Some(buffer)) = (&encoded, &mut buffer) {
-        let drawn = rec
-            .begin(dev)
-            .and_then(|()| {
-                frame::decode_texture(
-                    dev,
-                    pipelines,
-                    rec,
-                    texture,
-                    opaque,
-                    src,
-                    &ColorPrimaries::SRGB,
-                    &linear,
-                )
-            })
-            .and_then(|()| {
-                frame::fill_from(
-                    dev,
-                    pipelines,
-                    rec,
-                    Program::EncodeSrgb,
-                    &shaders::NoParams,
-                    &linear,
-                    encoded,
-                )
-            })
-            .and_then(|()| {
-                rec.read_back(dev, encoded, buffer);
-                rec.submit_and_wait(dev, texture.wait().into_iter().collect())
-            });
-        result = drawn.map(|()| {
-            let rows: Vec<u8> = buffer.bytes_mut()[..bytes as usize]
-                .chunks_exact(side as usize * 4)
-                .rev()
-                .flatten()
-                .copied()
-                .collect();
-            sample_dominant_edge_color(&rows, side, side)
+    let drawn = rec
+        .begin(dev)
+        .and_then(|()| {
+            frame::decode_texture(
+                dev,
+                pipelines,
+                rec,
+                texture,
+                opaque,
+                src,
+                &ColorPrimaries::SRGB,
+                &linear,
+            )
+        })
+        .and_then(|()| {
+            rec.read_back(dev, &linear, &buffer);
+            rec.submit_and_wait(dev, texture.wait().into_iter().collect())
         });
-    }
+    let result = drawn.map(|()| {
+        let pixels: Vec<[f32; 4]> = buffer.bytes_mut()[..bytes as usize]
+            .chunks_exact(8)
+            .map(|px| [0, 2, 4, 6].map(|i| half_to_f32(u16::from_ne_bytes([px[i], px[i + 1]]))))
+            .collect();
+        sampled_edge_color(&pixels)
+    });
     dev.retire_image(linear);
-    if let Some(e) = encoded {
-        dev.retire_image(e);
-    }
-    if let Some(b) = buffer {
-        dev.retire_buffer(b);
-    }
+    dev.retire_buffer(buffer);
     result
 }
 
