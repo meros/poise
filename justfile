@@ -52,3 +52,7 @@ nested *ARGS:
 # Full Nix flake check (fmt + clippy + tests + package build)
 nix-check:
     nix flake check
+
+# Local part of a gate on COMMIT, in one worktree that keeps its build output (dev/gate.sh)
+gate *ARGS:
+    ./dev/gate.sh {{ARGS}}

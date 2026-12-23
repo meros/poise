@@ -190,9 +190,11 @@
             POISE_ORIG___EGL_VENDOR_LIBRARY_FILENAMES = "";
 
             # Share compiled dependencies (including Smithay) across git worktrees via sccache.
+            # Poise's own crates are not shared: the key holds the worktree's path (dev/gate.sh).
+            # A running server keeps its old size until it is restarted.
             # Set in devShell only (not .cargo/config.toml) so offline Nix sandbox builds stay clean.
             RUSTC_WRAPPER = "sccache";
-            SCCACHE_CACHE_SIZE = "20G";
+            SCCACHE_CACHE_SIZE = "60G";
 
             shellHook = ''
               # Start sccache detached from stdio so direnv / command substitutions never hang
