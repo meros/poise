@@ -80,6 +80,7 @@ use crate::protocols::screencopy::{CaptureTextures, record_damage, service_captu
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
 use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
+use crate::spring_clock::spring_step;
 use crate::state::PoiseState;
 use poise_types::{OutputModeInfo, OutputTransform};
 
@@ -177,6 +178,8 @@ struct DrmRuntime {
     loop_handle: LoopHandle<'static, PoiseState>,
     session_active: bool,
     last_tick: Instant,
+    /// Whether a spring ran at the end of the last tick ([`crate::spring_clock`]).
+    springs_ran: bool,
     /// Raw modifier tracker for the hard-wired Ctrl+Alt+Shift+Escape emergency exit.
     emergency: EmergencyChord,
     /// When the session was paused (VT switched away / suspend), for resume diagnostics.
@@ -408,6 +411,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         loop_handle: loop_handle.clone(),
         session_active: true,
         last_tick: Instant::now(),
+        springs_ran: false,
         emergency: EmergencyChord::default(),
         paused_at: None,
         session_pauses: 0,
@@ -1895,9 +1899,15 @@ impl DrmRuntime {
                     .and_then(|gpu| gpu.outputs.get_mut(&crtc_handle))
                     .map(|presenter| {
                         let was_direct = presenter.on_vblank(kernel_flip);
-                        (presenter.output_id, was_direct, presenter.needs_work())
+                        let frame = health::refresh_period(mode_refresh_mhz(&presenter.mode));
+                        (
+                            presenter.output_id,
+                            was_direct,
+                            presenter.needs_work(),
+                            frame,
+                        )
                     });
-                let Some((output_id, was_direct_scanout, mut should_render)) = info else {
+                let Some((output_id, was_direct_scanout, mut should_render, frame)) = info else {
                     return;
                 };
 
@@ -1927,12 +1937,13 @@ impl DrmRuntime {
                 let animating = state.scene.has_active_animations();
                 if self.session_active && (animating || state.plan.dragging) {
                     let dt = if animating {
-                        self.last_tick.elapsed().as_secs_f32().min(0.05)
+                        spring_step(self.last_tick.elapsed(), self.springs_ran, frame)
                     } else {
                         0.0
                     };
                     self.last_tick = Instant::now();
                     state.sync_scene(dt);
+                    self.springs_ran = state.scene.has_active_animations();
                     state.rebase_pointer();
                     self.distribute_scene_damage(state);
                     should_render = self
@@ -2308,12 +2319,17 @@ impl DrmRuntime {
         }
 
         let dt = if state.scene.has_active_animations() {
-            self.last_tick.elapsed().as_secs_f32().min(0.05)
+            spring_step(
+                self.last_tick.elapsed(),
+                self.springs_ran,
+                self.shortest_frame(),
+            )
         } else {
             0.0
         };
         self.last_tick = Instant::now();
         state.sync_scene(dt);
+        self.springs_ran = state.scene.has_active_animations();
         state.rebase_pointer();
 
         if self.gpu_restoring() {
@@ -2388,6 +2404,16 @@ impl DrmRuntime {
                 .min();
         }
         wakeup
+    }
+
+    /// One frame of the fastest output, for a tick that no one output's vblank drove.
+    fn shortest_frame(&self) -> Duration {
+        self.gpus
+            .values()
+            .flat_map(|gpu| gpu.outputs.values())
+            .map(|p| health::refresh_period(mode_refresh_mhz(&p.mode)))
+            .min()
+            .unwrap_or_else(|| health::refresh_period(0))
     }
 
     fn any_output_vblank_pending(&self) -> bool {

@@ -14,6 +14,7 @@ use crate::nested::{
 };
 use crate::protocols::screencopy::{CaptureTextures, fail_all_captures, service_captures};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
+use crate::spring_clock::spring_step;
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
 use smithay::backend::allocator::gbm::GbmDevice;
 use smithay::backend::allocator::{Format, Fourcc, Modifier};
@@ -101,6 +102,8 @@ struct HeadlessHooks {
     offscreen_gles: Option<OffscreenGlesRenderer>,
     renderer: RecordingBackend,
     last_tick: Instant,
+    /// Whether a spring ran at the end of the last tick ([`crate::spring_clock`]).
+    springs_ran: bool,
     manual_clock: bool,
     stop_flag: Option<Arc<AtomicBool>>,
     force_tick: bool,
@@ -156,17 +159,22 @@ impl BackendLoopHooks for HeadlessHooks {
             && state.screencopy.pending_count() == 0
             && !state.is_session_locked();
         self.force_tick = false;
-        let dt = elapsed.as_secs_f32();
         self.last_tick = Instant::now();
         if only_callbacks {
             // Nothing to draw: answer the frame callbacks at the frame rate, without a pass over
             // the scene (step 7a).
+            self.springs_ran = false;
             state.send_frame_callbacks();
             state.send_presentation_feedback();
             return;
         }
-        let tick_dt = if self.manual_clock { 0.0 } else { dt.min(0.05) };
+        let tick_dt = if self.manual_clock {
+            0.0
+        } else {
+            spring_step(elapsed, self.springs_ran, HEADLESS_FRAME_INTERVAL)
+        };
         state.sync_scene(tick_dt);
+        self.springs_ran = state.scene.has_active_animations();
         state.rebase_pointer();
         match self.offscreen_gles.as_mut() {
             Some(gles) if self.render_gles => {
@@ -363,6 +371,7 @@ where
         // Nothing reads the recorded frames here: keep none, so a long session stays flat.
         renderer: RecordingBackend::with_history_limit(0),
         last_tick: Instant::now() - HEADLESS_FRAME_INTERVAL,
+        springs_ran: false,
         manual_clock: cfg.manual_clock,
         stop_flag: cfg.stop_flag,
         force_tick: true,
