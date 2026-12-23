@@ -160,7 +160,9 @@ impl Buffer {
         }
     }
 
-    /// Bars and gradients in narrow-range YUV.
+    /// Bars and gradients in narrow-range YUV. Lavapipe has no midpoint chroma, so its chroma lies
+    /// half a pixel from where GLES has it. The colours change slowly for that to stay below a step;
+    /// they are far from grey, so a wrong matrix, range or order of the channels still shows.
     fn write_yuv(&mut self) {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         let (_, stride) = self.planes[0];
@@ -187,8 +189,8 @@ impl Buffer {
         }
         for y in 0..h / 2 {
             for x in 0..w / 2 {
-                put(uv + y * stride, x * 2, 60 + y * 2 * 130 / h);
-                put(uv + y * stride, x * 2 + 1, 200 - x * 2 * 140 / w);
+                put(uv + y * stride, x * 2, 60 + y * 2 * 32 / h);
+                put(uv + y * stride, x * 2 + 1, 200 - x * 2 * 34 / w);
             }
         }
     }
@@ -238,7 +240,7 @@ impl Buffer {
                     Fourcc::Xbgr8888 => [p[0], p[1], p[2]],
                     Fourcc::Xrgb2101010 => {
                         let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
-                        [v >> 20, v >> 10, v].map(|c| ((c & 1023) * 255 / 1023) as u8)
+                        [v >> 20, v >> 10, v].map(|c| (((c & 1023) * 255 + 511) / 1023) as u8)
                     }
                     other => panic!("no reader for {other:?}"),
                 };
@@ -365,14 +367,16 @@ fn wait(fence: Option<OwnedFd>) {
     assert_eq!(unsafe { libc::poll(&raw mut poll, 1, 10_000) }, 1);
 }
 
-/// The buffer holds `want` to within one step, which is what dithering may move.
+/// The buffer holds `want` to within two steps. Each has noise of up to 0.75 of a step before it is
+/// rounded, and not the same noise, as a screen has its rows in the other order: the same colour
+/// may be up to 1.5 steps apart, which rounds to 2.
 fn assert_shows(buffer: &Buffer, want: &RgbaFrame, what: &str) {
     let have = buffer.read();
     let steps = have
         .chunks_exact(4)
         .zip(want.data.chunks_exact(4))
         .enumerate()
-        .find(|(_, (a, b))| (0..3).any(|i| a[i].abs_diff(b[i]) > 1));
+        .find(|(_, (a, b))| (0..3).any(|i| a[i].abs_diff(b[i]) > 2));
     if let Some((at, (a, b))) = steps {
         let w = buffer.size.0 as usize;
         panic!("{what}: at {},{}: {a:?}, not {b:?}", at % w, at / w);
