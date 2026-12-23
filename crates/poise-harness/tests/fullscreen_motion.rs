@@ -384,8 +384,10 @@ fn a_see_through_window_shows_what_is_under_it() {
             if frame.pixel(x, y) == rest.pixel(x, y) {
                 continue;
             }
-            // The window's own border passes the spot too.
-            let flat = frame.pixel(x - 5, y) == frame.pixel(x + 5, y);
+            // The window's own border passes the spot too. Within a level or two: 8-bit scene
+            // targets round the same colour a level apart here and there.
+            let (l, r) = (frame.pixel(x - 5, y), frame.pixel(x + 5, y));
+            let flat = l.iter().zip(r).all(|(a, b)| a.abs_diff(b) <= 2);
             if far(frame) == far(&rest) && flat && covered(is) {
                 seen_through += 1;
                 assert!(

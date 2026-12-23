@@ -383,11 +383,8 @@ impl Default for GlesRenderBackend {
     fn default() -> Self {
         Self {
             pipeline: None,
-            wallpaper: None,
+            wallpaper: WallpaperSource::default(),
             wallpaper_texture: None,
-            wallpaper_size: None,
-            wallpaper_job: None,
-            wallpaper_waker: None,
             custom_shaders: HashMap::new(),
             pending_evict_idle_frames: None,
             gl_cache: std::rc::Rc::default(),

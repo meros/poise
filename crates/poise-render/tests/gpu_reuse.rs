@@ -113,6 +113,9 @@ fn mipmaps_over_the_budget_on_two_outputs_are_built_once() {
     // frame on llvmpipe, which made pyramids look idle between two frames.
     let t0 = Instant::now();
     gpu.backend.set_fixed_time(Some(t0));
+    // Half floats, so that the overview's pyramids are over the budget this test is about.
+    gpu.backend
+        .set_scene_format(poise_render::gles::TargetFormat::Rgba16F);
     let scene = overview(&mut gpu);
     let laptop = graph(&scene, LAPTOP);
     let external = graph(&scene, EXTERNAL);

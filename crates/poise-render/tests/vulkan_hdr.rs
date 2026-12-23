@@ -710,6 +710,9 @@ fn lavapipe_vulkan_crossfade_surface_overlap_and_edge_fill() {
 fn lavapipe_vulkan_axis_aligned_rects_have_exact_pixel_coverage() {
     let output = Rect::new(0.0, 0.0, 128.0, 48.0);
     let mut vk = VulkanRenderBackend::new_software().expect("Lavapipe Vulkan 1.3 init");
+    // Coverage, measured without the rounding of 8-bit scene targets.
+    vk.set_scene_format(poise_render::TargetFormat::Rgba16F)
+        .expect("pipelines");
     let mut scene = SceneGraph::new();
     let grey = LinearRgba::new(0.5, 0.5, 0.5, 1.0);
     scene.add_node(
