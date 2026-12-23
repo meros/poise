@@ -3165,7 +3165,10 @@ mod tests {
         for (group, item) in [
             (GroupId(7), ItemKey::Window(WindowId(42))),
             (GroupId(1), ItemKey::Group(GroupId(3))),
-            (GroupId((1 << 31) - 1), ItemKey::Window(WindowId((1 << 31) - 1))),
+            (
+                GroupId((1 << 31) - 1),
+                ItemKey::Window(WindowId((1 << 31) - 1)),
+            ),
         ] {
             let tag = SceneReconciler::tab_tag(group, item);
             assert_eq!(SceneReconciler::slot_of_tag(tag), Some((group, item)));
