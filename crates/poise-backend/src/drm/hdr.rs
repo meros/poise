@@ -278,6 +278,10 @@ impl PretendHdr {
     }
 }
 
+/// Whether an output that supports HDR10 shows it when nothing in the config or over IPC says
+/// `hdr on|off`. Off only until the owner has tried HDR on the built-in panel: it is not known
+/// yet whether that panel still follows the backlight in HDR. Flip this to `true` after the trial.
+pub const HDR_BY_DEFAULT: bool = false;
 /// How long a VT switch may take to pause the session before HDR comes back.
 const LEAVE_LIMIT: Duration = Duration::from_secs(2);
 /// Failed frames in a row that take an output that has shown HDR back to SDR. One can be a
@@ -294,7 +298,7 @@ pub struct ConnectorHdrState {
     /// `None`: this screen stays SDR.
     display: Option<DisplayHdr>,
     pretend: Option<PretendHdr>,
-    /// `hdr on|off`, `None` when not set.
+    /// `hdr on|off`, `None` when not set: [`HDR_BY_DEFAULT`].
     setting: Option<bool>,
     sdr_white_nits: f32,
     /// What the connector carries, `Some(None)` for SDR. `None`: unknown, set it anew.
@@ -371,7 +375,8 @@ impl ConnectorHdrState {
     #[must_use]
     pub fn target(&self) -> Option<ColorDescription> {
         let leaving = self.left_at.is_some_and(|t| t.elapsed() < LEAVE_LIMIT);
-        if self.setting == Some(false) || self.refused.is_some() || leaving {
+        let wanted = self.setting.unwrap_or(HDR_BY_DEFAULT);
+        if !wanted || self.refused.is_some() || leaving {
             return None;
         }
         self.display.map(|d| d.description(self.sdr_white_nits))
@@ -638,6 +643,7 @@ mod tests {
             pretend: Some(pretend),
             sdr_white_nits: 496.0,
             applied: Some(None),
+            setting: Some(true),
             ..ConnectorHdrState::default()
         }
     }
@@ -650,9 +656,12 @@ mod tests {
     }
 
     #[test]
-    fn hdr_is_wanted_by_default_only_where_supported() {
-        assert!(state(PretendHdr::Accept).target().is_some());
-        assert!(ConnectorHdrState::default().target().is_none());
+    fn hdr_waits_for_the_setting_and_needs_support() {
+        let mut unset = state(PretendHdr::Accept);
+        unset.set_setting(None);
+        assert!(unset.target().is_none(), "SDR until `hdr on`");
+        unset.set_setting(Some(true));
+        assert!(unset.target().is_some());
         let mut on = ConnectorHdrState::default();
         on.set_setting(Some(true));
         assert!(on.target().is_none(), "asked for, but not supported");
@@ -688,8 +697,9 @@ mod tests {
         assert!(hdr.frame_failed());
         hdr.refuse("no".into());
         assert!(hdr.target().is_none());
-        hdr.set_setting(None);
+        hdr.set_setting(Some(true));
         assert!(hdr.target().is_none(), "a reload does not try again");
+        hdr.set_setting(Some(false));
         hdr.set_setting(Some(true));
         assert!(hdr.target().is_some());
     }

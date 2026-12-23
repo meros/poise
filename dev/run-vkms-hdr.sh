@@ -88,7 +88,9 @@ fi
 stop
 
 start accept accept
-wait_for "HDR is on without any setting" "$on"
+wait_for "a screen with HDR starts in SDR without a setting" "$sdr and all(.[]; .hdr.supported)"
+ipc 'output * hdr on'
+wait_for "'hdr on' at runtime" "$on"
 draws "it draws"
 ipc 'output * hdr off'
 wait_for "'hdr off' at runtime" "$sdr"
@@ -118,6 +120,7 @@ stop
 
 for how in refuse-test refuse-frame; do
     start "$how" "$how"
+    ipc 'output * hdr on'
     wait_for "HDR is refused, the screen is SDR" "$refused"
     draws "it draws in SDR"
     ipc 'output * hdr off'

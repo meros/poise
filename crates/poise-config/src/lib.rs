@@ -549,7 +549,7 @@ pub struct OutputConfig {
     /// Variable refresh rate (`adaptive_sync on|off|fullscreen`). `None` is
     /// [`AdaptiveSync::default`] where the output supports it.
     pub adaptive_sync: Option<AdaptiveSync>,
-    /// HDR10 / BT.2020 PQ scanout mode (`hdr on|off`). Unset: on where the screen supports it.
+    /// HDR10 / BT.2020 PQ scanout mode (`hdr on|off`). Unset: the backend's `HDR_BY_DEFAULT`.
     pub hdr: Option<bool>,
     /// What SDR white shows as on an HDR output, in `cd/m²` (`sdr_brightness <nits>|auto`).
     /// Unset: the backlight's setting where it is in `cd/m²`, else 203. `auto` unsets it, so at
