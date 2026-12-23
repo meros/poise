@@ -63,7 +63,7 @@ impl Plane4Renderer {
                                 device_name: caps.device_name,
                                 fallback_reason: None,
                                 supports_hdr10: caps.supports_hdr10_format
-                                    && caps.supports_f16_storage,
+                                    && caps.supports_f16_target,
                             };
                             info!(
                                 renderer = "vulkan",
@@ -139,7 +139,7 @@ impl Plane4Renderer {
                         active: ActiveRendererKind::Vulkan,
                         device_name: caps.device_name,
                         fallback_reason: None,
-                        supports_hdr10: caps.supports_hdr10_format && caps.supports_f16_storage,
+                        supports_hdr10: caps.supports_hdr10_format && caps.supports_f16_target,
                     };
                     info!(
                         renderer = "vulkan",
@@ -175,7 +175,7 @@ impl Plane4Renderer {
                             active: ActiveRendererKind::Vulkan,
                             device_name: caps.device_name,
                             fallback_reason: None,
-                            supports_hdr10: caps.supports_hdr10_format && caps.supports_f16_storage,
+                            supports_hdr10: caps.supports_hdr10_format && caps.supports_f16_target,
                         };
                         Ok((Self::Vulkan(Box::new(vk)), report))
                     }

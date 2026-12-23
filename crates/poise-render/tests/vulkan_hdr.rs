@@ -2,7 +2,7 @@
 //! Hermetic Vulkan 1.3 linear-`F16` / HDR10 integration tests running on Mesa Lavapipe.
 //!
 //! Verifies:
-//! - Linear `RGBA16F` Oklch halos & $C^2$ squircle window clipping on Vulkan 1.3 compute shaders.
+//! - Linear `RGBA16F` Oklch halos & $C^2$ squircle window clipping.
 //! - Liquid Glass Dual-Kawase frosted blur, refraction, specular highlight, and v2 feathering.
 //! - HDR10 (BT.2020 + ST 2084 PQ) reference-white anchoring (203 nits), 1000-nit peak preservation,
 //!   and 10-bit `A2B10G10R10` scanout packing.
@@ -76,7 +76,7 @@ fn lavapipe_vulkan_f16_oklch_halos_and_squircle_clipping() {
     let output = Rect::new(0.0, 0.0, width as f32, height as f32);
 
     let mut vk = VulkanRenderBackend::new_software().expect("Lavapipe Vulkan 1.3 init");
-    assert!(vk.capabilities().supports_f16_storage);
+    assert!(vk.capabilities().supports_f16_target);
 
     let client_rgba = make_solid_rgba(232, 112, [40, 210, 175, 255]);
     vk.import_rgba8(7, 232, 112, &client_rgba, true)

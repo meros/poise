@@ -150,6 +150,25 @@ impl PoiseState {
         self.sync_dnd_icon();
     }
 
+    /// Where something `offset` from the pointer at `pointer` is drawn: the same whole number of
+    /// output pixels from the drawn cursor wherever the pointer goes (as `WmState::held_at` with
+    /// no scale kept).
+    fn held_at_whole_pixels(&self, pointer: Point, offset: Point) -> Point {
+        use poise_math::whole_pixel;
+        let Some((_, o)) = self.world.outputs().find(|(_, o)| o.rect.contains(pointer)) else {
+            return Point::new(pointer.x + offset.x, pointer.y + offset.y);
+        };
+        let scale = o.scale;
+        Point::new(
+            o.rect.x
+                + whole_pixel((pointer.x - o.rect.x) * scale) / scale
+                + whole_pixel(offset.x * scale) / scale,
+            o.rect.y
+                + whole_pixel((pointer.y - o.rect.y) * scale) / scale
+                + whole_pixel(offset.y * scale) / scale,
+        )
+    }
+
     /// Place the icon at the pointer. Call after the pointer moved or the icon committed.
     pub(crate) fn sync_dnd_icon(&mut self) {
         let Some(icon) = self.dnd_icon.as_ref() else {
@@ -160,10 +179,7 @@ impl PoiseState {
             return;
         }
         let scene_node = icon.scene_node;
-        let origin = Point::new(
-            self.pointer_pos.x + icon.offset.x,
-            self.pointer_pos.y + icon.offset.y,
-        );
+        let origin = self.held_at_whole_pixels(self.pointer_pos, icon.offset);
         let size = self.scene.surfaces.get(icon.surface_id).and_then(|s| {
             s.viewport_dst.or_else(|| {
                 s.live_buffer.map(|b| {

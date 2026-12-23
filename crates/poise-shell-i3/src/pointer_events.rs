@@ -20,6 +20,22 @@ pub(crate) struct Drag {
     pub edges: Option<DragEdges>,
     pub start_pointer: Point,
     pub start_rect: Rect,
+    /// Set by the first motion: how the pointer holds the corner that moves with it. A press
+    /// without motion leaves the window as it is.
+    pub grab: Option<poise_wm::Grab>,
+}
+
+impl Drag {
+    /// The corner of `rect` that moves with the pointer; the opposite one stays.
+    fn held_corner(&self, rect: Rect) -> Point {
+        match self.edges {
+            None => rect.origin(),
+            Some(edges) => Point::new(
+                if edges.right { rect.right() } else { rect.x },
+                if edges.bottom { rect.bottom() } else { rect.y },
+            ),
+        }
+    }
 }
 
 /// Where the pointer was last, for focus that follows it.
@@ -49,6 +65,7 @@ impl ShellI3 {
             edges: edges(start_rect, start_pointer),
             start_pointer,
             start_rect,
+            grab: None,
         });
         fx.push(Effect::CapturePointer);
         fx.push(Effect::Redraw);
@@ -69,27 +86,48 @@ impl ShellI3 {
     }
 
     fn drag_motion(&mut self, eng: &mut dyn Engine, at: Point, fx: &mut Effects) {
-        let Some(drag) = self.drag else {
+        let Some(mut drag) = self.drag else {
             return;
         };
-        let dx = at.x - drag.start_pointer.x;
-        let dy = at.y - drag.start_pointer.y;
+        // Made at the first motion, from where the press was: a press without motion leaves a
+        // window that still animates alone.
+        let grab = match drag.grab {
+            Some(grab) => grab,
+            None => {
+                // Grabbed where it is drawn, which is not its place yet while it still moves.
+                let shift = self.drawn_shift(eng, drag.window, drag.start_pointer);
+                drag.start_rect.x += shift.x;
+                drag.start_rect.y += shift.y;
+                let mut grab = self
+                    .wm
+                    .grab(drag.start_pointer, drag.held_corner(drag.start_rect));
+                if shift != Point::ZERO {
+                    // Between pixels while it moved, on whole ones from now on.
+                    grab.scale = None;
+                }
+                drag.grab = Some(grab);
+                self.drag = Some(drag);
+                grab
+            }
+        };
+        // From where the pointer is, not from how far it went: nothing adds up.
+        let held = self.wm.held_at(at, grab);
         let start = drag.start_rect;
         let next = match drag.edges {
-            None => Rect::new(start.x + dx, start.y + dy, start.w, start.h),
+            None => Rect::new(held.x, held.y, start.w, start.h),
             Some(edges) => {
                 let ((min_w, min_h), (max_w, max_h)) = self.wm.floating_limits();
                 let (mut x, mut y, mut w, mut h) = (start.x, start.y, start.w, start.h);
                 if edges.right {
-                    w = (start.w + dx).clamp(min_w, max_w);
+                    w = (held.x - start.x).clamp(min_w, max_w);
                 } else if edges.left {
-                    w = (start.w - dx).clamp(min_w, max_w);
+                    w = (start.right() - held.x).clamp(min_w, max_w);
                     x = start.right() - w;
                 }
                 if edges.bottom {
-                    h = (start.h + dy).clamp(min_h, max_h);
+                    h = (held.y - start.y).clamp(min_h, max_h);
                 } else if edges.top {
-                    h = (start.h - dy).clamp(min_h, max_h);
+                    h = (start.bottom() - held.y).clamp(min_h, max_h);
                     y = start.bottom() - h;
                 }
                 Rect::new(x, y, w, h)
@@ -97,6 +135,33 @@ impl ShellI3 {
         };
         let events = self.wm.update_floating_drag(drag.window, next);
         self.handle_wm_events(eng, events, fx);
+    }
+
+    /// How far from its place `window` is drawn at the point `at` of the screen: zero, unless it
+    /// still moves there.
+    fn drawn_shift(&mut self, eng: &dyn Engine, window: WindowId, at: Point) -> Point {
+        let node = self.look.anchor_node(window);
+        let Some(drawn) = node.and_then(|n| eng.scene().get(n)).map(|n| n.local_rect) else {
+            return Point::ZERO;
+        };
+        let Some(place) = self
+            .current_desktop(eng.world(), eng.now_ms())
+            .placement(window)
+            .map(|p| p.content)
+        else {
+            return Point::ZERO;
+        };
+        if drawn.is_empty() || drawn.approx_eq(place, 0.01) {
+            return Point::ZERO;
+        }
+        // The same part of the window stays under the pointer, also while its size changes.
+        let along = |at: f32, from: f32, len: f32, to: f32, to_len: f32| {
+            at - (to + (at - from) / len * to_len)
+        };
+        Point::new(
+            along(at.x, drawn.x, drawn.w, place.x, place.w),
+            along(at.y, drawn.y, drawn.h, place.y, place.h),
+        )
     }
 
     /// The drag ends: the pointer goes back to clients.

@@ -251,6 +251,10 @@ pub(crate) fn ensure_graph_dmabufs_imported(
                     ImportedTexture::from_dmabuf(tex, is_external, opaque),
                 );
                 imported_any = true;
+                if state.imported_dmabufs.insert(dmabuf.weak()) {
+                    state.dmabuf_imports += 1;
+                    state.imported_dmabufs.retain(|d| !d.is_gone());
+                }
             }
             Err(err) => {
                 warn!(buffer_id, "lazy zero-copy dmabuf import failed: {err}");
@@ -375,8 +379,11 @@ impl BackendLoopHooks for NestedHooks {
         state.sync_scene(dt);
         state.rebase_pointer();
         let wallpaper = state.wallpaper.clone();
-        self.gles_backend
-            .ensure_wallpaper(self.backend.renderer(), wallpaper.as_ref());
+        self.gles_backend.ensure_wallpaper(
+            self.backend.renderer(),
+            wallpaper.as_ref(),
+            state.wallpaper_output_sizes(),
+        );
         service_captures(
             state,
             self.backend.renderer(),
@@ -395,8 +402,11 @@ impl BackendLoopHooks for NestedHooks {
 
         let mut rendered = true;
         let bound_ok = if let Ok((renderer, mut framebuffer)) = self.backend.bind() {
-            self.gles_backend
-                .ensure_wallpaper(renderer, wallpaper.as_ref());
+            self.gles_backend.ensure_wallpaper(
+                renderer,
+                wallpaper.as_ref(),
+                state.wallpaper_output_sizes(),
+            );
             if let Some(path) = screenshot_path {
                 match self.gles_backend.render_into_frame_with_readback(
                     renderer,
@@ -667,9 +677,11 @@ impl BackendLoopHooks for OffscreenGlesHooks {
         state.sync_scene(dt);
         state.rebase_pointer();
         let wallpaper = state.wallpaper.clone();
-        self.offscreen
-            .backend
-            .ensure_wallpaper(&mut self.offscreen.renderer, wallpaper.as_ref());
+        self.offscreen.backend.ensure_wallpaper(
+            &mut self.offscreen.renderer,
+            wallpaper.as_ref(),
+            state.wallpaper_output_sizes(),
+        );
         service_captures(
             state,
             &mut self.offscreen.renderer,
@@ -683,9 +695,11 @@ impl BackendLoopHooks for OffscreenGlesHooks {
         if !damage.is_empty() || screenshot_path.is_some() || state.is_session_locked() {
             let frame_start = Instant::now();
             let wallpaper = state.wallpaper.clone();
-            self.offscreen
-                .backend
-                .ensure_wallpaper(&mut self.offscreen.renderer, wallpaper.as_ref());
+            self.offscreen.backend.ensure_wallpaper(
+                &mut self.offscreen.renderer,
+                wallpaper.as_ref(),
+                state.wallpaper_output_sizes(),
+            );
             let graph = RenderGraph::compile(&state.scene, out_rect, damage);
             ensure_graph_dmabufs_imported(&mut self.offscreen.renderer, state, &graph);
             let sampled_buffers = collect_graph_buffers(&graph, state);

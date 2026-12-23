@@ -26,6 +26,22 @@ impl ModeCandidate {
     }
 }
 
+/// How long the vertical blank of `mode` lasts: from the moment a flip is latched (the event)
+/// to the start of scanout (the kernel's flip timestamp). eDP-1 here runs 60 Hz as its 120 Hz
+/// timing with the blank stretched to 8.85 ms.
+#[must_use]
+pub fn mode_vblank(mode: &Mode) -> std::time::Duration {
+    let clock_khz = u64::from(mode.clock());
+    let htotal = u64::from(mode.hsync().2);
+    let (_, vdisplay) = mode.size();
+    let vtotal = u64::from(mode.vsync().2);
+    let lines = vtotal.saturating_sub(u64::from(vdisplay));
+    if clock_khz == 0 {
+        return std::time::Duration::ZERO;
+    }
+    std::time::Duration::from_nanos(lines * htotal * 1_000_000 / clock_khz)
+}
+
 /// Compute accurate refresh rate in millihertz from a DRM mode timing struct.
 #[must_use]
 pub fn mode_refresh_mhz(mode: &Mode) -> u32 {

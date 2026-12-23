@@ -476,6 +476,20 @@ impl ShellI3 {
         }
     }
 
+    /// The WM's desktop as the look places it now (not the one shown in a mode).
+    pub(crate) fn current_desktop(
+        &mut self,
+        world: &World,
+        now_ms: u64,
+    ) -> &poise_desktop::Desktop {
+        self.refresh_look_scales(world);
+        let styles = self
+            .presence
+            .styles(&self.wm, &self.overlays().spotlight, now_ms);
+        let metrics = self.look.output_metrics(&self.look_scales);
+        self.desktop_cache.desktop(&self.wm, metrics, &styles)
+    }
+
     /// The plan of the WM's desktop (not the one shown in a mode), with the configure serials.
     pub fn current_plan(&mut self, world: &World, now_ms: u64) -> &poise_shell::Plan {
         self.refresh_look_scales(world);
