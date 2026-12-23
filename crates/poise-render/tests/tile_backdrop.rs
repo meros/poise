@@ -23,6 +23,8 @@ const GAP: f32 = 20.0;
 const LEFT: Rect = Rect::new(40.0, 40.0, TILE.0, TILE.1);
 const RIGHT: Rect = Rect::new(40.0 + TILE.0 + GAP, 40.0, TILE.0, TILE.1);
 
+type Pixels = Vec<[u8; 4]>;
+
 /// Whose backdrop: `Tile` is what a tiled window gets, `Floating` a floating one, and `Wallpaper`
 /// never shows a window (`blur_xray`, and every tile before this was fixed).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -242,14 +244,14 @@ fn tiles_at_rest_keep_the_cached_blur_of_the_desktop() {
 fn the_backdrop_changes_without_a_jump() {
     let mut gpu = gpu();
     // The far half of the still tile's inside: the pattern never comes there.
-    let probe = |f: &RgbaFrame| -> Vec<[u8; 4]> {
+    let probe = |f: &RgbaFrame| -> Pixels {
         (60..300)
             .step_by(4)
             .flat_map(|y| (50..150).step_by(4).map(move |x| (x, y)))
             .map(|(x, y)| f.pixel(x, y))
             .collect()
     };
-    let near_edge = |f: &RgbaFrame, end: f32| -> Vec<[u8; 4]> {
+    let near_edge = |f: &RgbaFrame, end: f32| -> Pixels {
         let end = end as u32;
         (60..300)
             .step_by(4)
@@ -269,7 +271,7 @@ fn the_backdrop_changes_without_a_jump() {
     let mut worst = [(0, 0.0f32); 2];
     let mut switch = 0;
     for backdrop in [Backdrop::Tile, Backdrop::Floating] {
-        let mut last: Option<(Vec<[u8; 4]>, Vec<[u8; 4]>)> = None;
+        let mut last: Option<(Pixels, Pixels)> = None;
         // From 80 px of overlap to 20 px of gap, 2 px a frame.
         for i in 0..=50 {
             let x = LEFT.right() - 80.0 + i as f32 * 2.0;
