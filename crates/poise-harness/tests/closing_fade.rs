@@ -385,3 +385,95 @@ fn nothing_stays_of_many_windows_that_go_at_once() {
     drop(windows);
     wait_for("gone", &|h| *h == empty);
 }
+
+/// Lock the screen with no fade, and wait until the lock covers it.
+fn lock(desk: &Desk) -> WaylandTestClient {
+    let mut locker = WaylandTestClient::connect(&desk.comp.wayland_socket);
+    let qh = locker.queue.handle();
+    let state = &mut locker.state;
+    let lock = state.session_lock_mgr.as_ref().unwrap().lock(&qh, ());
+    let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let output = state.output.as_ref().unwrap();
+    state.lock_surface = Some(lock.get_lock_surface(&surface, output, &qh, ()));
+    state.surface = Some(surface);
+    state.session_lock = Some(lock);
+    assert!(locker.pump_until(|s| s.pending_lock_configure.is_some()));
+    let (serial, w, h) = locker.state.pending_lock_configure.take().unwrap();
+    locker.state.last_configure_size = Some((w as i32, h as i32));
+    let lock_surface = locker.state.lock_surface.as_ref().unwrap();
+    lock_surface.ack_configure(serial);
+    locker.commit_solid_shm_buffer(0xFF10_1014);
+    assert!(locker.pump_until(|s| s.session_locked_event), "locked");
+    locker
+}
+
+fn unlock(desk: &Desk, mut locker: WaylandTestClient) {
+    locker
+        .state
+        .session_lock
+        .take()
+        .unwrap()
+        .unlock_and_destroy();
+    let _ = locker.queue.roundtrip(&mut locker.state);
+    let dump = desk.comp.run_command("poise_debug_dump");
+    let dump: Value = serde_json::from_str(&dump).expect("json");
+    assert_eq!(dump["session_locked"], false);
+}
+
+/// `frame` is the empty desktop, pixel for pixel.
+fn assert_empty(frame: &RgbaFrame, empty: &RgbaFrame, what: &str) {
+    let other = frame
+        .data
+        .iter()
+        .zip(&empty.data)
+        .filter(|(a, b)| a.abs_diff(**b) > 2);
+    let other = other.count();
+    assert_eq!(other, 0, "{what} is not the empty desktop: something shows");
+}
+
+/// Nobody sees a window fade under the lock, so nothing of it is kept, and the unlock does not
+/// show it.
+#[test]
+fn nothing_is_kept_of_a_window_that_goes_under_the_lock() {
+    for how in [Goes::Crash, Goes::Destroy, Goes::NullBuffer] {
+        let desk = Desk::new(LookKind::Edge);
+        let mut windows = Windows::new();
+        desk.settle(&mut windows);
+        let empty = desk.shot("empty");
+        desk.open(&mut windows, "secret", RED);
+        assert!(red_box(&desk.shot("open")).is_some());
+
+        let locker = lock(&desk);
+        go(&desk, &mut windows, 0, "secret", how);
+        // The clock stands still: a picture that was kept would still be here.
+        assert_eq!(desk.held()[2], 0, "{how:?}: kept under the lock");
+        unlock(&desk, locker);
+        assert_eq!(desk.held()[2], 0, "{how:?}: kept after the lock");
+        assert_empty(&desk.shot("unlocked"), &empty, "the first frame");
+        desk.step(&mut windows);
+        assert_empty(&desk.shot("next"), &empty, "the next frame");
+    }
+}
+
+/// The lock covers a window that is fading: the fade ends under it, and is not taken up again.
+#[test]
+fn a_fade_that_the_lock_covers_ends_under_it() {
+    let desk = Desk::new(LookKind::Edge);
+    let mut windows = Windows::new();
+    desk.settle(&mut windows);
+    let empty = desk.shot("empty");
+    desk.open(&mut windows, "secret", RED);
+    go(&desk, &mut windows, 0, "secret", Goes::Crash);
+    desk.step(&mut windows);
+    desk.step(&mut windows);
+    assert!(red_box(&desk.shot("fading")).is_some(), "it fades");
+    assert_eq!(desk.held()[2], 1);
+
+    let locker = lock(&desk);
+    for _ in 0..30 {
+        desk.step(&mut windows);
+    }
+    assert_eq!(desk.held()[2], 0, "kept though the fade is over");
+    unlock(&desk, locker);
+    assert_empty(&desk.shot("unlocked"), &empty, "the first frame");
+}
