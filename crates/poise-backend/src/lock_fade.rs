@@ -33,6 +33,8 @@ use std::time::{Duration, Instant};
 use poise_scene::SurfaceId;
 use poise_wm::OutputId;
 use serde_json::json;
+use smithay::reexports::wayland_server::Resource;
+use smithay::wayland::compositor::get_parent;
 use tracing::info;
 
 use crate::state::{PoiseState, SessionLockStatus};
@@ -139,6 +141,31 @@ impl PoiseState {
     /// Whether the lock covers the desktop completely. False without a lock, and while one fades.
     pub(crate) fn lock_hides_desktop(&self) -> bool {
         self.is_session_locked() && !self.lock_fade.runs()
+    }
+
+    /// Whether every screen has shown the lock and nothing else, and still does. Until then each
+    /// locked frame is drawn whole.
+    pub(crate) fn lock_covers_screens(&self) -> bool {
+        matches!(self.session_lock, SessionLockStatus::Locked { .. }) && self.lock_hides_desktop()
+    }
+
+    /// Whether `surface` belongs to the desktop that the lock hides: what it commits is kept for
+    /// the unlock, and nothing is drawn for it.
+    pub(crate) fn hidden_by_lock(&self, surface: SurfaceId) -> bool {
+        if !self.lock_hides_desktop() {
+            return false;
+        }
+        let Some(mut root) = self.surface_id_to_wl.get(&surface).cloned() else {
+            return false;
+        };
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        let root = self.surface_to_id.get(&root.id());
+        !self
+            .session_lock
+            .surfaces()
+            .is_some_and(|locks| locks.values().any(|l| Some(&l.surface_id) == root))
     }
 
     /// The alpha the client gave its lock surface; 0 before it has drawn.

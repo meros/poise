@@ -20,6 +20,7 @@ pub mod host_session;
 pub mod output;
 pub mod power;
 pub mod scanout;
+pub mod vrr;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -84,7 +85,7 @@ use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
 use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
 use crate::state::PoiseState;
-use poise_wm::{OutputModeInfo, OutputTransform};
+use poise_wm::{AdaptiveSync, OutputModeInfo, OutputTransform};
 
 /// Animation tick pacing interval when springs are actively moving and no VBlank is pending.
 const ANIMATION_TICK_INTERVAL: Duration = Duration::from_millis(8);
@@ -1424,12 +1425,8 @@ impl DrmRuntime {
         }
         presenter.scale = p.scale as f32;
         presenter.set_transform(p.transform);
-        if presenter.surface.vrr_enabled() != p.adaptive_sync {
-            presenter
-                .surface
-                .use_vrr(p.adaptive_sync)
-                .map_err(|e| format!("adaptive sync: {e}"))?;
-        }
+        // The next frame turns it on or off; a refusal there falls back to the fixed rate.
+        presenter.vrr.configure(p.adaptive_sync);
         presenter.pending_damage.mark_full();
         presenter.needs_redraw = true;
         state.reconfigure_head(p);
@@ -1476,11 +1473,6 @@ impl DrmRuntime {
             .drm
             .create_surface(crtc_handle, mode, &[conn])
             .map_err(|e| format!("create surface: {e}"))?;
-        if p.adaptive_sync {
-            surface
-                .use_vrr(true)
-                .map_err(|e| format!("adaptive sync: {e}"))?;
-        }
         let gamma_size = gpu
             .drm
             .get_crtc(crtc_handle)
@@ -1515,6 +1507,7 @@ impl DrmRuntime {
             &renderer_formats,
             cursor_size,
         );
+        presenter.vrr.configure(p.adaptive_sync);
         if p.transform != OutputTransform::Normal {
             presenter.test_transform(p.transform)?;
             presenter.set_transform(p.transform);
@@ -2247,9 +2240,10 @@ impl DrmRuntime {
     /// never loses its pending damage when another output renders.
     fn distribute_scene_damage(&mut self, state: &mut PoiseState) {
         record_damage(state);
-        if state.is_session_locked() {
-            // Every frame while locked is drawn whole, so no buffer keeps a part of an older one;
-            // but only when something changed (the lock surface, an output), not every turn.
+        if state.is_session_locked() && !state.lock_covers_screens() {
+            // Every frame until the lock is confirmed is drawn whole on every output, so no buffer
+            // keeps a part of the desktop; but only when something changed, not every turn. After
+            // that the lock is damaged like any other content.
             if state.scene.damage.is_dirty() {
                 self.mark_all_outputs_full_redraw();
                 state.scene.damage.clear();
@@ -2453,6 +2447,7 @@ impl DrmRuntime {
                 .into_iter()
                 .chain(p.power.next_retry(now))
                 .chain(p.stats.busy_retry_in(now))
+                .chain(p.cursor_due_in(now))
                 .chain(tick)
                 .min();
         }
@@ -2512,6 +2507,18 @@ impl DrmRuntime {
         let started = Instant::now();
         let mut result =
             presenter.render_and_present(state, &mut gpu.renderer, &mut gpu.gles_backend);
+        // Before HDR is blamed for its first frame, the same frame goes without VRR: that comes back
+        // with the next fullscreen window, a refused HDR only with its setting.
+        if let Err(err) = &result
+            && !health::is_busy_error(err)
+            && presenter.hdr.unproven()
+            && presenter
+                .vrr
+                .commit_failed(&presenter.surface, &presenter.name)
+        {
+            state.set_vrr_active(presenter.output_id, false);
+            result = presenter.render_and_present(state, &mut gpu.renderer, &mut gpu.gles_backend);
+        }
         if let Err(err) = &result
             && !health::is_busy_error(err)
             && presenter.hdr.frame_failed()
@@ -2581,6 +2588,12 @@ impl DrmRuntime {
                 }
             }
             Err(err) => {
+                if presenter
+                    .vrr
+                    .commit_failed(&presenter.surface, &presenter.name)
+                {
+                    state.set_vrr_active(presenter.output_id, false);
+                }
                 if presenter.stats.record_present_error() {
                     warn!(
                         output = %presenter.name,
@@ -2866,7 +2879,8 @@ fn describe_connector(
         position: (0, 0),
         transform: OutputTransform::Normal,
         scale: auto_scale,
-        adaptive_sync: false,
+        adaptive_sync: AdaptiveSync::Off,
+        vrr_active: false,
         auto_scale,
         output_id: None,
         caps: HeadCaps {

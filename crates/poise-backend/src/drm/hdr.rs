@@ -569,11 +569,17 @@ impl ConnectorHdrState {
         first
     }
 
+    /// HDR is on and no frame has shown with it yet.
+    #[must_use]
+    pub const fn unproven(&self) -> bool {
+        self.on() && !self.shown
+    }
+
     /// A frame failed. Returns `true` when the output must go back to SDR now: HDR is on, no
     /// frame has shown since the screen lit, and it is not a passing failure.
     #[must_use]
     pub const fn frame_failed(&mut self) -> bool {
-        if !self.on() || self.shown {
+        if !self.unproven() {
             return false;
         }
         self.failures += 1;

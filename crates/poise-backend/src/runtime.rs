@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use calloop::generic::Generic;
 use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 use poise_config::PoiseConfig;
+use poise_host::control::FromPoise;
 use smithay::reexports::wayland_server::{Display, ListeningSocket};
 use tracing::error;
 
@@ -139,7 +140,26 @@ impl SharedRuntime {
         ai_socket: Option<&Path>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut display: Display<PoiseState> = Display::new()?;
-        let mut ipc_server = IpcServer::bind(ipc_socket)?;
+        // Under `poise-host` the clients of `SWAYSOCK` connect to the host, which keeps them over a
+        // switch and makes a connection here for each.
+        let relay = match &wayland_spec {
+            WaylandSocketSpec::Host(host) if host.welcome.relays_ipc => {
+                let mut listens = ipc_socket.as_os_str().to_owned();
+                listens.push(".poise");
+                Some((host.channel(), PathBuf::from(listens)))
+            }
+            _ => None,
+        };
+        let listens = relay.as_ref().map_or(ipc_socket, |(_, path)| path);
+        let mut ipc_server = IpcServer::bind(listens)?;
+        if let Some((channel, listens)) = &relay {
+            let mut channel = channel.borrow_mut();
+            channel.send(&FromPoise::IpcSocket {
+                path: ipc_socket.to_string_lossy().into_owned(),
+                listens: listens.to_string_lossy().into_owned(),
+            });
+            let _ = channel.flush();
+        }
         let ai_socket_path = ai_socket
             .map(Path::to_path_buf)
             .unwrap_or_else(|| default_ai_socket_for_ipc(ipc_socket));
@@ -317,10 +337,12 @@ impl SharedRuntime {
         state: &mut PoiseState,
         hooks: &mut H,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        state.host_ready();
         let mut started = false;
         if state.hold_frames().is_none() {
             hooks.on_start(state);
+            // Ready means that the first frame is out and the startup commands have run: a Poise
+            // that dies before that has not started the session.
+            state.host_ready();
             started = true;
         }
         state.report_to_host();
@@ -375,6 +397,7 @@ impl SharedRuntime {
                 hooks.post_dispatch(state);
             } else if state.hold_frames().is_none() {
                 hooks.on_start(state);
+                state.host_ready();
                 started = true;
             }
 

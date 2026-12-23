@@ -460,8 +460,12 @@ impl RenderGraph {
     /// The last pass's colours. `scene_peak_ref`: the brightest light drawn, in SDR white.
     #[must_use]
     pub fn output_transform(&self, scene_peak_ref: f32) -> OutputColorTransform {
-        OutputColorTransform::new(&self.working_primaries(), &self.output_color, scene_peak_ref)
-            .with_display_curve(self.shows_display_curve())
+        OutputColorTransform::new(
+            &self.working_primaries(),
+            &self.output_color,
+            scene_peak_ref,
+        )
+        .with_display_curve(self.shows_display_curve())
     }
 
     /// The gamma-control ramp the last pass applies: `u_ramp_size` is a third of its length, or 0

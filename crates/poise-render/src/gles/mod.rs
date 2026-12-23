@@ -27,9 +27,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use poise_math::{
-    ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, Rect,
-    RenderingIntent, Squircle, Srgba, SurfaceColorTransform, TransferFunction,
-    gamut_conversion_matrix,
+    ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, Rect, RenderingIntent, Squircle,
+    Srgba, SurfaceColorTransform, TransferFunction, gamut_conversion_matrix,
 };
 use poise_scene::{EffectShape, MAX_EFFECT_SHAPES, sample_dominant_edge_color};
 use poise_types::{FontFamily, GlassSurfaceKind, LayerEffects, TextFont, Wallpaper, WindowBlur};

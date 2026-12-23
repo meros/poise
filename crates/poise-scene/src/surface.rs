@@ -677,7 +677,17 @@ impl SurfaceStore {
     /// Capture the surface's current live (or frozen) buffer as its pre-resize crossfade snapshot.
     pub fn capture_resize_snapshot(&mut self, id: SurfaceId) -> Option<ResizeSnapshot> {
         let entry = self.sources.get_mut(&id)?;
-        let buf = entry.live_buffer.or(entry.frozen_snapshot)?;
+        // A frame pinned for a configure (step 7c: until its transaction applies) is what was
+        // shown: the cross-fade starts from it, and the newer buffer has already arrived.
+        let (buf, commit_count) = match (entry.snapshot_pinned, entry.frozen_snapshot) {
+            (true, Some(frozen)) if entry.live_buffer != Some(frozen) => {
+                (frozen, entry.commit_count.saturating_sub(1))
+            }
+            _ => (
+                entry.live_buffer.or(entry.frozen_snapshot)?,
+                entry.commit_count,
+            ),
+        };
         let content = entry.content_bounds(buf);
         let src_rect = entry.sample_rect(buf);
         let snap = ResizeSnapshot {
@@ -685,7 +695,7 @@ impl SurfaceStore {
             src_rect,
             logical_size: (content.w.max(1.0), content.h.max(1.0)),
             edge_color: entry.edge_color,
-            commit_count: entry.commit_count,
+            commit_count,
         };
         entry.resize_snapshot = Some(snap);
         self.bump(id);

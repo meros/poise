@@ -18,9 +18,9 @@ use poise_input::{KeyCombo, Modifiers, ShortcutsInhibitorPolicy};
 use poise_math::{Oklch, SpringConfig};
 use poise_types::{FontDescription, TitleBars};
 use poise_wm::{
-    BoundWorkspace, HideEdgeBorders, LayerEffects, LayoutMode, OutputDirective, OutputTransform,
-    SmartBorders, SmartGaps, Wallpaper, WindowAssignRule, WindowBlur, WindowRule, WindowShadow,
-    WorkspaceAssignment,
+    AdaptiveSync, BoundWorkspace, HideEdgeBorders, LayerEffects, LayoutMode, OutputDirective,
+    OutputTransform, SmartBorders, SmartGaps, Wallpaper, WindowAssignRule, WindowBlur, WindowRule,
+    WindowShadow, WorkspaceAssignment,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
@@ -367,8 +367,13 @@ pub struct LayoutConfig {
     /// Sway `floating_maximum_size <w> x <h>` (`-1` = output bounds, `0` = unbounded).
     pub floating_maximum_size: (i32, i32),
     /// `floating_snap on|off` (Poise): a floating window dragged to an output edge or corner
-    /// snaps to half or a quarter of it on release. Off, as in i3 and sway.
+    /// snaps to half or a quarter of it on release. On by default; i3 and sway have no snapping.
     pub floating_snap: bool,
+    /// `settle_hold_ms` (Poise): how long a discrete layout change (a key binding, a command, a
+    /// window that opens or closes) waits at most for its windows to draw at their new size
+    /// before it shows anyway, with a slow window's old frame clipped and never stretched
+    /// (`docs/ENGINE_AND_SHELL.md`, "Step 7c"). `0` shows every change at once, as before step 7c.
+    pub settle_hold_ms: u64,
 }
 
 impl Default for LayoutConfig {
@@ -381,7 +386,8 @@ impl Default for LayoutConfig {
             workspace_auto_back_and_forth: false,
             floating_minimum_size: (75, 50),
             floating_maximum_size: (-1, -1),
-            floating_snap: false,
+            floating_snap: true,
+            settle_hold_ms: 50,
         }
     }
 }
@@ -540,8 +546,9 @@ pub struct OutputConfig {
     pub enabled: Option<bool>,
     /// Optional `wl_output.transform` (`transform 90`, `transform flipped-180`, ...).
     pub transform: Option<OutputTransform>,
-    /// Optional variable refresh rate (`adaptive_sync on|off`).
-    pub adaptive_sync: Option<bool>,
+    /// Variable refresh rate (`adaptive_sync on|off|fullscreen`). `None` is
+    /// [`AdaptiveSync::default`] where the output supports it.
+    pub adaptive_sync: Option<AdaptiveSync>,
     /// HDR10 / BT.2020 PQ scanout mode (`hdr on|off`). Unset: on where the screen supports it.
     pub hdr: Option<bool>,
     /// What SDR white shows as on an HDR output, in `cd/m²` (`sdr_brightness <nits>|auto`).
@@ -610,7 +617,7 @@ impl OutputConfig {
             OutputDirective::Position { x, y } => self.position = Some((x, y)),
             OutputDirective::Scale(s) => self.scale = Some(s.clamp(0.25, 8.0)),
             OutputDirective::Transform(t) => self.transform = Some(t),
-            OutputDirective::AdaptiveSync(on) => self.adaptive_sync = Some(on),
+            OutputDirective::AdaptiveSync(when) => self.adaptive_sync = Some(when),
             OutputDirective::Hdr(on) => self.hdr = Some(on),
             OutputDirective::SdrBrightness(nits) => self.sdr_brightness = nits,
         }
@@ -823,8 +830,17 @@ impl PoiseConfig {
 
     /// Auto-discover config: explicit path -> `~/.config/poise/config.toml` -> `~/.config/sway/config` -> defaults.
     pub fn load_auto(explicit: Option<&Path>) -> Result<(Self, Option<PathBuf>), ConfigError> {
+        match Self::find_auto(explicit) {
+            Some(path) => Ok((Self::load_file(&path)?, Some(path))),
+            None => Ok((Self::default(), None)),
+        }
+    }
+
+    /// The file that [`Self::load_auto`] reads.
+    #[must_use]
+    pub fn find_auto(explicit: Option<&Path>) -> Option<PathBuf> {
         if let Some(p) = explicit {
-            return Ok((Self::load_file(p)?, Some(p.to_path_buf())));
+            return Some(p.to_path_buf());
         }
         let cfg_home = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
@@ -833,14 +849,14 @@ impl PoiseConfig {
         if let Some(base) = cfg_home {
             let poise_toml = base.join("poise").join("config.toml");
             if poise_toml.exists() {
-                return Ok((Self::load_file(&poise_toml)?, Some(poise_toml)));
+                return Some(poise_toml);
             }
             let sway_cfg = base.join("sway").join("config");
             if sway_cfg.exists() {
-                return Ok((Self::load_file(&sway_cfg)?, Some(sway_cfg)));
+                return Some(sway_cfg);
             }
         }
-        Ok((Self::default(), None))
+        None
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -1120,10 +1136,30 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_sync_reads_booleans_and_fullscreen() {
+        for (toml, want) in [
+            ("true", AdaptiveSync::Always),
+            ("false", AdaptiveSync::Off),
+            ("\"fullscreen\"", AdaptiveSync::Fullscreen),
+        ] {
+            let line = format!("adaptive_sync = {toml}");
+            let text = format!("[[outputs]]\nname = \"eDP-1\"\n{line}");
+            let cfg = PoiseConfig::from_toml(&text).expect("valid");
+            assert_eq!(
+                cfg.output_config("eDP-1").unwrap().adaptive_sync,
+                Some(want)
+            );
+            assert!(toml::to_string(&cfg).unwrap().contains(&line), "{line}");
+        }
+        let bad = "[[outputs]]\nname = \"eDP-1\"\nadaptive_sync = \"maybe\"";
+        assert!(PoiseConfig::from_toml(bad).is_err());
+    }
+
+    #[test]
     fn output_wildcard_merges_under_specific_entries() {
         let mut cfg = PoiseConfig::default();
         cfg.output_entry_mut("*").scale = Some(2.0);
-        cfg.output_entry_mut("*").adaptive_sync = Some(true);
+        cfg.output_entry_mut("*").adaptive_sync = Some(AdaptiveSync::Always);
         let edp = cfg.output_entry_mut("eDP-1");
         edp.scale = Some(1.5);
         edp.enabled = Some(false);
@@ -1132,7 +1168,7 @@ mod tests {
 
         let e = cfg.output_config("eDP-1").expect("merged");
         assert_eq!(e.scale, Some(1.5));
-        assert_eq!(e.adaptive_sync, Some(true));
+        assert_eq!(e.adaptive_sync, Some(AdaptiveSync::Always));
         assert!(!e.is_enabled());
 
         let d = cfg

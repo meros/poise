@@ -673,9 +673,9 @@ fn golden_overview_live_windows() {
     poise_shell_i3::overview::apply(&mut desktop, &mut overview, |_| Some(OUTPUT));
     assert_eq!(overview.tiles.len(), 4);
     let world = poise_testkit::world_of(&wm);
-    let frozen = std::collections::BTreeSet::new();
+    let held = std::collections::BTreeSet::new();
     let around = poise_look_fx::Surroundings {
-        frozen: &frozen,
+        held: &held,
         layer_effects: &wm.layer_effects,
     };
     reconciler

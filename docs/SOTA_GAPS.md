@@ -10,7 +10,7 @@ what happens when the screen turns off, when you come back to it, when a second 
 scale, and when you touch the laptop's own touchscreen.
 
 1. Fix wrong scale and screens that never turn off. **Both are being fixed now.**
-2. Fix the 13-second freeze on return. **Fixed on `fix/activate-freeze`, verified on vkms; hardware check pending.** It was the likeliest way to lose a session.
+2. Fix the 13-second freeze on return. **Fixed on `fix/activate-freeze`, verified on vkms; on the laptop only a short trip away has been tried.** It was the likeliest way to lose a session.
 3. Stop redrawing the screen for clients that changed nothing.
 4. Support the touchscreen and pen.
 5. Say so when the config asks for something Poise ignores. **The warnings are done** (`fix/config-input-warnings`).
@@ -31,8 +31,8 @@ are in `crates/poise-backend/src/`.
 | # | Gap | What the owner notices | Proof | Size | Must wait for |
 |---|---|---|---|---|---|
 | 1 | Windows get the focused screen's scale, not their own | Text on the laptop turns blurry while working on the external screen | Reproduced | S | **Being fixed:** `fix/per-output-scale` (`t_ba6970a4680dcdfe`) |
-| 2 | `output power off` leaves the screen on | The OLED stays lit after the idle lock: battery and burn-in | Reproduced | S | **Fixed** in `fix/output-power-off`; hardware confirmation pending |
-| 3 | Coming back to Poise can freeze everything | Black screen. Once 13 s, ended with the emergency exit, so every app was lost | Cause found (GPU memory in swap) | M | **Fixed on `fix/activate-freeze`:** a helper thread brings GPU memory back before drawing; hardware check pending |
+| 2 | `output power off` leaves the screen on | The OLED stays lit after the idle lock: battery and burn-in | Reproduced | S | **Fixed** in `fix/output-power-off`; confirmed on the laptop 2026-12-23 |
+| 3 | Coming back to Poise can freeze everything | Black screen. Once 13 s, ended with the emergency exit, so every app was lost | Cause found (GPU memory in swap) | M | **Fixed on `fix/activate-freeze`:** a helper thread brings GPU memory back before drawing. On the laptop a return after 1.5 s took 1.6 s; a long absence is not tried yet |
 | 4 | A client that commits without changes causes full redraws | Fan and battery, if an open app does this | Reproduced with a test client | S–M | #1 (same file) |
 | 5 | Touchscreen and pen do nothing | Both are built into this laptop | Code | M | #1 and #2 (same files) |
 | 6 | Input settings are dropped without a word | The config maps touch and pen to a screen. That has no effect. **The check now says so**, but the settings still do nothing | Reproduced | M to support | **Warning done:** `fix/config-input-warnings`. Support: #5 and step 3 |
@@ -82,13 +82,14 @@ Found while doing the warnings for #6; each is small.
 - **Accessibility.** No zoom and no screen reader support. niri has had [Orca
   support](https://github.com/niri-wm/niri/blob/v26.04/docs/wiki/Accessibility.md) since 25.08.
   Hyprland and COSMIC can zoom. sway has neither.
-- **VRR.** Per screen only. niri and Hyprland can limit it to chosen or fullscreen windows.
+- **VRR.** Per screen: off, always, or (the default) only under fullscreen. niri can also limit it to
+  chosen windows, Hyprland to fullscreen games and video.
 - **Colour.** No ICC profile, and the screen's own primaries are not read. The wide-gamut OLED may
   show too strong colours. sway 1.12 can fix both, but not by default.
 - **Title bars against SwayFX and sway.** No blur behind them, corners round differently, no indicator
   colour on a lone split child, every tab shows as focused when its parent is, no urgent events over
   IPC, and `seat xcursor_theme` cannot change at runtime through `swaymsg`.
-- **Releases.** No git tags, no record of which hardware checks passed on which build, and no soak
+- **Releases.** No git tags, only a first record of which hardware checks passed (DOGFOODING.md, "What is confirmed on the laptop"), and no soak
   test. sway, niri and Hyprland ship numbered releases with notes.
 
 ## Claims that were larger than the code
@@ -99,7 +100,7 @@ The documents were corrected together with this review. This is what they said b
 |---|---|
 | "DRM/KMS device reset resilience" (ROADMAP, `v0.6` M1); "Lost flips / GPU reset" (DOGFOODING) | Lost page flips are handled. A lost GL context is not (#8) |
 | "Vulkan / HDR Linear Compositor Backend", Shipped (ROADMAP, `v0.6` M2) | On the real screen Vulkan is only probed (`drm/mod.rs:235`); drawing is always GLES. HDR assumes a 1000-nit screen (`drm/mod.rs:1022`) |
-| "Automatic DRM direct scanout for zero gaming/video penalty" (README) | The code exists. Every health line from the 18–20 December sessions says `direct=0`. We do not know whether a fullscreen window was open |
+| "Automatic DRM direct scanout for zero gaming/video penalty" (README) | The code exists. It works on the external screen: 359 frames went direct on DP-3 in the 21–23 December sessions. The 18–20 December sessions say `direct=0`; we do not know whether a fullscreen window was open |
 | Frosted blur via `ext-background-effect-v1` (README, ARCHITECTURE) | Only `wlrfx-background-effect-shape-v1` exists. niri 26.04 and Hyprland have the `ext` one |
 | "Multi-output fractional scaling" (ROADMAP) | Wrong with two scales (#1) |
 | AI limits are "strictly" enforced (ROADMAP, `v0.3` M4) | True for a client that uses a token. One that connects without a token is full admin (`poise-ai/src/session.rs:319`). The roadmap says so, but a token then limits only programs that choose it |
@@ -175,7 +176,7 @@ Gap 4, from vkms (not a comparison): a client that only asks for frame callbacks
 - Which real apps commit without changes (#4).
 - Gaps 5, 7, 8, 11 and 12 come from reading the code. Nobody plugged in a pen or forced a GPU reset.
 - Any claim about speed against the others. No numbers exist for this laptop.
-- Direct scanout, overlay planes, tearing and HDR on real hardware. HDR is on by default where the screen supports it; vkms proves only the way back to SDR.
+- Overlay planes, tearing and HDR on real hardware, and direct scanout on the built-in screen. HDR is on by default where the screen supports it; vkms proves only the way back to SDR.
 - Memory growth over days.
 
 ## Versions compared

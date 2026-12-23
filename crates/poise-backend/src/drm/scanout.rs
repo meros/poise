@@ -22,7 +22,7 @@ use poise_render::{
     RenderGraph, ScanoutDemotionReason,
 };
 use poise_scene::DamageTracker;
-use poise_wm::{OutputId, OutputTransform};
+use poise_wm::{AdaptiveSync, OutputId, OutputTransform};
 use smithay::backend::allocator::dmabuf::AsDmabuf;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::{Format as DrmFormat, Fourcc, Modifier, Slot, Swapchain};
@@ -52,6 +52,7 @@ use crate::drm::hdr::ConnectorHdrState;
 use crate::drm::health::OutputStats;
 use crate::drm::output::{mode_refresh_mhz, mode_vblank};
 use crate::drm::power::OutputPower;
+use crate::drm::vrr::Vrr;
 use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
 use crate::state::PoiseState;
 use crate::xcursor::{CursorThemeCache, named_cursor_signature};
@@ -423,9 +424,6 @@ pub struct KmsOutputPresenter {
     /// The fence of the frame in flight (render finish, or a direct-scanout client's acquire
     /// point): when it signaled is when the frame was ready, which judges a missed flip.
     ready_fence: Option<std::os::fd::OwnedFd>,
-    /// Variable refresh is active on this output (set by the VRR code): a late frame stretches
-    /// the refresh instead of missing one, so flips are not judged as missed.
-    pub vrr_active: bool,
     /// The render finish fence of the last frame drawn into the swapchain.
     last_render_fence: Option<std::os::fd::OwnedFd>,
     pub last_direct_scanout: bool,
@@ -451,6 +449,8 @@ pub struct KmsOutputPresenter {
     pub hdr_ramp: Option<std::sync::Arc<[u16]>>,
     /// `sdr_brightness <nits>`; `None` follows the backlight.
     pub sdr_brightness: Option<f32>,
+    /// Variable refresh rate: the setting, and whether it is on.
+    pub vrr: Vrr,
 }
 
 type SwapchainFormat = (Fourcc, Vec<Modifier>);
@@ -595,7 +595,6 @@ impl KmsOutputPresenter {
             gamma_stale: false,
             frame_done_at: Instant::now(),
             ready_fence: None,
-            vrr_active: false,
             last_render_fence: None,
             last_direct_scanout: false,
             last_hardware_cursor: false,
@@ -610,6 +609,7 @@ impl KmsOutputPresenter {
             formats,
             hdr_ramp: None,
             sdr_brightness: None,
+            vrr: Vrr::new(AdaptiveSync::Off),
         }
     }
 
@@ -751,9 +751,19 @@ impl KmsOutputPresenter {
     #[must_use]
     pub fn needs_work(&self) -> bool {
         let now = Instant::now();
-        (self.needs_redraw || self.cursor_dirty || self.pending_damage.is_dirty())
+        (self.needs_redraw
+            || self.pending_damage.is_dirty()
+            || (self.cursor_dirty && self.vrr.cursor_wait(now).is_none()))
             && self.power.may_render(now)
             && self.stats.ready(now)
+    }
+
+    /// When the event loop must wake up to show a pointer move held back while the rate varies.
+    #[must_use]
+    pub fn cursor_due_in(&self, now: Instant) -> Option<std::time::Duration> {
+        self.vrr
+            .cursor_wait(now)
+            .filter(|_| self.cursor_dirty && !self.vblank_pending && self.power.lit())
     }
 
     /// How often clients on this output get frame callbacks while no flip is coming: `dark` on a
@@ -880,6 +890,7 @@ impl KmsOutputPresenter {
         self.surface
             .use_mode(mode)
             .map_err(|e| format!("drm use_mode failed: {e}"))?;
+        self.vrr.configure(self.vrr.setting);
         let (w, h) = self.framebuffer_size();
         self.swapchain.resize(w, h);
         self.pending_damage.mark_full();
@@ -912,7 +923,7 @@ impl KmsOutputPresenter {
             Instant::now(),
             kernel_flip,
             gpu_done,
-            (!self.vrr_active).then(|| mode_vblank(&self.mode)),
+            (!self.vrr.active()).then(|| mode_vblank(&self.mode)),
             mode_refresh_mhz(&self.mode),
         ) {
             trace!(
@@ -983,6 +994,9 @@ impl KmsOutputPresenter {
             "last_overlay_count": self.last_overlay_count,
             "last_async_flip": self.last_async_flip,
             "hdr": self.hdr.debug_json(),
+            "adaptive_sync": self.vrr.setting.name(),
+            "vrr_active": self.vrr.active(),
+            "vrr_refused": self.vrr.refused(),
             "stats": self.stats,
         })
     }
@@ -1143,6 +1157,12 @@ impl KmsOutputPresenter {
             return Ok(PresentOutcome::WaitingVBlank);
         }
 
+        let covered = state.output_shows_fullscreen(self.output_id);
+        let vrr_changed = self.vrr.update(&self.surface, &self.name, covered);
+        if vrr_changed {
+            state.set_vrr_active(self.output_id, self.vrr.active());
+        }
+
         let (mode_w, mode_h) = self.mode.size();
         let crtc_size =
             Size::<i32, Physical>::from((i32::from(mode_w).max(1), i32::from(mode_h).max(1)));
@@ -1188,7 +1208,8 @@ impl KmsOutputPresenter {
         // Query `wp_tearing_control_v1` committed hint for a fullscreen Direct Scanout surface.
         if let PrimaryPlanePlan::DirectScanout { surface, .. } = &graph.kms_plan.primary {
             let wants_tearing = state.surface_allows_tearing(*surface);
-            graph.kms_plan.async_flip = caps.async_flip_supported && wants_tearing;
+            // An async flip carries the framebuffer only, so it cannot turn VRR on or off.
+            graph.kms_plan.async_flip = caps.async_flip_supported && wants_tearing && !vrr_changed;
         }
 
         // Prepare hardware cursor plane buffer if cursor is active on this output.
@@ -1293,6 +1314,7 @@ impl KmsOutputPresenter {
                         self.ready_fence = acquire_fence.as_ref().and_then(|f| f.try_clone().ok());
                         self.stats
                             .record_submit(Instant::now(), monotonic_now(), true);
+                        self.vrr.content_submitted(Instant::now());
                         self.needs_redraw = false;
                         self.cursor_dirty = false;
                         self.pending_damage.clear();
@@ -1624,6 +1646,7 @@ impl KmsOutputPresenter {
         self.ready_fence = self.last_render_fence.take();
         self.stats
             .record_submit(Instant::now(), monotonic_now(), false);
+        self.vrr.content_submitted(Instant::now());
         self.needs_redraw = false;
         self.cursor_dirty = false;
         self.pending_damage.clear();

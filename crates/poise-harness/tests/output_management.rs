@@ -14,7 +14,7 @@ use poise_ipc::IpcOutput;
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::{wl_output, wl_registry};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop, event_created_child,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
 };
 use wayland_protocols::xdg::xdg_output::zv1::client::{
     zxdg_output_manager_v1::ZxdgOutputManagerV1,
@@ -53,6 +53,9 @@ struct Mode {
     preferred: bool,
 }
 
+/// `(name, enabled, position)` of a head when a `done` came.
+type HeadAtDone = (String, bool, (i32, i32));
+
 /// `(logical_position, logical_size)` from `zxdg_output_v1`.
 type XdgGeometry = ((i32, i32), (i32, i32));
 
@@ -63,11 +66,17 @@ struct St {
     gamma_mgr: Option<ZwlrGammaControlManagerV1>,
     outputs: Vec<wl_output::WlOutput>,
     output_names: HashMap<ObjectId, String>,
+    /// Refresh of the current `wl_output.mode`, in mHz.
+    output_refresh: HashMap<ObjectId, i32>,
     heads: HashMap<ObjectId, Head>,
     modes: HashMap<ObjectId, (Mode, ZwlrOutputModeV1)>,
     serial: Option<u32>,
     done_count: usize,
+    /// Serial of every `done`, with the enabled heads and their positions at that moment.
+    dones: Vec<(u32, Vec<HeadAtDone>)>,
     config_result: HashMap<ObjectId, &'static str>,
+    /// The newest serial when the result came.
+    serial_at_result: HashMap<ObjectId, Option<u32>>,
     xdg_logical: HashMap<ObjectId, XdgGeometry>,
     gamma_size: HashMap<ObjectId, u32>,
     gamma_failed: HashMap<ObjectId, bool>,
@@ -116,8 +125,18 @@ impl Dispatch<wl_output::WlOutput, ()> for St {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Name { name } = event {
-            st.output_names.insert(o.id(), name);
+        match event {
+            wl_output::Event::Name { name } => {
+                st.output_names.insert(o.id(), name);
+            }
+            wl_output::Event::Mode {
+                flags: WEnum::Value(flags),
+                refresh,
+                ..
+            } if flags.contains(wl_output::Mode::Current) => {
+                st.output_refresh.insert(o.id(), refresh);
+            }
+            _ => {}
         }
     }
 }
@@ -144,6 +163,14 @@ impl Dispatch<ZwlrOutputManagerV1, ()> for St {
             zwlr_output_manager_v1::Event::Done { serial } => {
                 st.serial = Some(serial);
                 st.done_count += 1;
+                let mut heads: Vec<HeadAtDone> = st
+                    .heads
+                    .values()
+                    .filter(|h| !h.finished)
+                    .map(|h| (h.name.clone(), h.enabled, h.position))
+                    .collect();
+                heads.sort();
+                st.dones.push((serial, heads));
             }
             _ => {}
         }
@@ -225,6 +252,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, ()> for St {
             _ => return,
         };
         st.config_result.insert(cfg.id(), r);
+        st.serial_at_result.insert(cfg.id(), st.serial);
     }
 }
 
@@ -498,6 +526,43 @@ fn wlr_output_management_reports_heads_and_applies_test_and_apply() {
     assert!(output(&comp.get_outputs(), "HEADLESS-1").active);
 }
 
+/// A mode of the same size at another refresh rate: the layout does not change, the reports do.
+#[test]
+fn a_refresh_only_mode_change_reaches_every_report() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut c = Client::connect(&comp);
+    let proxy = c.head("HEADLESS-1").proxy.expect("head proxy");
+    let wl_out = c.st.outputs[0].id();
+
+    let agree = |c: &mut Client, mhz: i32| {
+        c.pump_until("the refresh rate in wl_output and the head", |st| {
+            st.output_refresh.get(&wl_out) == Some(&mhz)
+                && st.heads.values().any(|h| {
+                    h.name == "HEADLESS-1"
+                        && h.current_mode
+                            .as_ref()
+                            .is_some_and(|m| st.modes[m].0.refresh == mhz)
+                })
+        });
+        let outs = comp.get_outputs();
+        let mode = &output(&outs, "HEADLESS-1").current_mode;
+        assert_eq!((mode.width, mode.height, mode.refresh), (1280, 720, mhz));
+    };
+    agree(&mut c, 60_000);
+
+    // By a client, and back again by a sway command.
+    let serial = c.st.serial.expect("serial");
+    let r = c.configure(serial, false, |cfg, qh, _| {
+        let h = cfg.enable_head(&proxy, qh, ());
+        h.set_custom_mode(1280, 720, 120_000);
+    });
+    assert_eq!(r, "succeeded");
+    agree(&mut c, 120_000);
+
+    comp.run_command("output HEADLESS-1 mode 1280x720@60Hz");
+    agree(&mut c, 60_000);
+}
+
 #[test]
 fn hotplug_disable_and_lid_switch_migrate_workspaces_and_back() {
     let mut config = poise_config::sway::parse_sway_config(
@@ -584,6 +649,114 @@ fn hotplug_disable_and_lid_switch_migrate_workspaces_and_back() {
     assert_eq!(
         output(&outs, "HEADLESS-1").current_workspace.as_deref(),
         Some("1")
+    );
+}
+
+/// The `done` events since the last call, once `cond` holds and nothing more is on its way.
+fn dones_after(
+    c: &mut Client,
+    what: &str,
+    cond: impl FnMut(&St) -> bool,
+) -> Vec<(u32, Vec<HeadAtDone>)> {
+    c.pump_until(what, cond);
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_millis(20));
+        c.roundtrip();
+    }
+    std::mem::take(&mut c.st.dones)
+}
+
+/// One logical change is one `done` with one serial, and it describes the finished layout: a
+/// client that answers a half-way `done` is cancelled by the next one.
+#[test]
+fn one_output_change_is_one_done() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut c = Client::connect(&comp);
+    // The config is applied on the first dispatch.
+    dones_after(&mut c, "the first done", |st| st.serial.is_some());
+    let at = |name: &str, x: i32, y: i32| (name.to_string(), true, (x, y));
+
+    // Hotplug: the new head is announced lit and placed.
+    comp.run_command("poise_add_virtual_output DP-1 1920 1080");
+    let dones = dones_after(&mut c, "DP-1 lit", |st| {
+        st.heads.values().any(|h| h.name == "DP-1" && h.enabled)
+    });
+    assert_eq!(dones.len(), 1, "hotplug: {dones:?}");
+    assert_eq!(
+        dones[0].1,
+        [at("DP-1", 1280, 0), at("HEADLESS-1", 0, 0)],
+        "hotplug"
+    );
+
+    // An apply on that serial moves both outputs.
+    let dp = c.head("DP-1").proxy.expect("DP-1 proxy");
+    let panel = c.head("HEADLESS-1").proxy.expect("panel proxy");
+    let hotplug_serial = dones[0].0;
+    let swap = |cfg: &ZwlrOutputConfigurationV1, qh: &QueueHandle<St>, _: &St| {
+        cfg.enable_head(&dp, qh, ()).set_position(0, 0);
+        cfg.enable_head(&panel, qh, ()).set_position(1920, 149);
+    };
+    assert_eq!(c.configure(hotplug_serial, true, swap), "succeeded");
+    assert_eq!(c.configure(hotplug_serial, false, swap), "succeeded");
+    let dones = dones_after(&mut c, "both moved", |st| {
+        st.heads
+            .values()
+            .any(|h| h.name == "HEADLESS-1" && h.position == (1920, 149))
+    });
+    assert_eq!(dones.len(), 1, "apply: {dones:?}");
+    assert_eq!(
+        dones[0].1,
+        [at("DP-1", 0, 0), at("HEADLESS-1", 1920, 149)],
+        "apply"
+    );
+
+    // The serial from before the apply is stale; the one after it is good, also for an apply
+    // that changes nothing, which sends no `done`.
+    assert_eq!(c.configure(hotplug_serial, false, swap), "cancelled");
+    assert_eq!(c.configure(dones[0].0, false, swap), "succeeded");
+    assert_eq!(c.configure(dones[0].0, true, swap), "succeeded");
+    let none = dones_after(&mut c, "nothing", |_| true);
+    assert!(none.is_empty(), "no change: {none:?}");
+
+    // Unplug: the head goes and the panel stays where it was put, in one `done`.
+    comp.run_command("poise_remove_virtual_output DP-1");
+    let dones = dones_after(&mut c, "DP-1 gone", |st| {
+        st.heads.values().any(|h| h.name == "DP-1" && h.finished)
+    });
+    assert_eq!(dones.len(), 1, "unplug: {dones:?}");
+    assert_eq!(dones[0].1, [at("HEADLESS-1", 1920, 149)], "unplug");
+}
+
+/// Two applies on one serial, sent together: the first moves the output, so the second is
+/// built on a layout that is gone.
+#[test]
+fn a_second_apply_on_the_same_serial_is_cancelled() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut c = Client::connect(&comp);
+    dones_after(&mut c, "the first done", |st| st.serial.is_some());
+    let head = c.head("HEADLESS-1").proxy.expect("head proxy");
+    let serial = c.st.serial.expect("serial");
+    let qh = c.queue.handle();
+    let manager = c.st.manager.clone().expect("manager");
+    let ids = [100, 200].map(|x| {
+        let cfg = manager.create_configuration(serial, &qh, ());
+        cfg.enable_head(&head, &qh, ()).set_position(x, 0);
+        cfg.apply();
+        cfg.id()
+    });
+    let dones = dones_after(&mut c, "both answers", |st| {
+        ids.iter().all(|id| st.config_result.contains_key(id))
+    });
+    assert_eq!(
+        ids.each_ref().map(|id| c.st.config_result[id]),
+        ["succeeded", "cancelled"]
+    );
+    assert_eq!(dones.len(), 1, "{dones:?}");
+    assert_eq!(c.head("HEADLESS-1").position, (100, 0));
+    // The new serial is there before the answers, so a cancelled client can try again at once.
+    assert_eq!(
+        ids.each_ref().map(|id| c.st.serial_at_result[id]),
+        [Some(dones[0].0); 2]
     );
 }
 
