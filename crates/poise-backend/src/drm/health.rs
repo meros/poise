@@ -34,6 +34,8 @@ pub struct OutputStats {
     /// Of those, flips whose readiness came from the GPU fence's signal time (the rest from the
     /// commit: direct scanout without an acquire point, cursor-only flips, no fence exported).
     pub gpu_timed_flips: u64,
+    /// Flips while variable refresh was active: not judged as missed.
+    pub vrr_flips: u64,
     /// Flips that never completed within [`FLIP_TIMEOUT`] and were force-reset.
     pub flip_timeouts: u64,
     /// `render_and_present` errors (failed commits, failed renders). Busy commits are not
@@ -133,14 +135,16 @@ impl OutputStats {
 
     /// The flip's event was handled at `now`; `kernel` is the flip's own timestamp and
     /// `gpu_done` when the frame's fence signaled, both on `CLOCK_MONOTONIC` when known.
-    /// `vblank` is how long the mode's vertical blank lasts (`mode_vblank`).
+    /// `vblank` is how long the mode's vertical blank lasts (`mode_vblank`); `None` while variable
+    /// refresh is active, where a late frame stretches the refresh and no flip is judged missed
+    /// (they are counted in `vrr_flips`).
     /// `refresh_mhz` is the mode's refresh rate. Returns `true` when the flip missed its vblank.
     pub fn record_vblank(
         &mut self,
         now: Instant,
         kernel: Option<Duration>,
         gpu_done: Option<Duration>,
-        vblank: Duration,
+        vblank: Option<Duration>,
         refresh_mhz: u32,
     ) -> bool {
         self.vblanks += 1;
@@ -160,8 +164,16 @@ impl OutputStats {
                 }
                 let ready = gpu_done.map_or(commit, |done| done.max(commit));
                 // The kernel stamps the start of scanout; the flip was latched a blank earlier.
-                let latched = flip.saturating_sub(vblank);
-                let missed = latched.saturating_sub(ready) > period.mul_f32(MISSED_AFTER);
+                let missed = match vblank {
+                    Some(vblank) => {
+                        let latched = flip.saturating_sub(vblank);
+                        latched.saturating_sub(ready) > period.mul_f32(MISSED_AFTER)
+                    }
+                    None => {
+                        self.vrr_flips += 1;
+                        false
+                    }
+                };
                 if !missed && handled > period.mul_f32(1.5) {
                     self.late_flip_events += 1;
                     self.interval.late_events += 1;
@@ -350,7 +362,7 @@ mod tests {
             t0 + Duration::from_millis(16),
             None,
             None,
-            Duration::ZERO,
+            Some(Duration::ZERO),
             60_000
         ));
         assert_eq!(s.missed_vblanks, 0);
@@ -367,7 +379,7 @@ mod tests {
             t0 + Duration::from_millis(30),
             None,
             None,
-            Duration::ZERO,
+            Some(Duration::ZERO),
             60_000
         ));
         assert_eq!(s.missed_vblanks, 1);
@@ -377,7 +389,7 @@ mod tests {
     #[test]
     fn vblank_without_submit_is_counted_but_not_missed() {
         let mut s = OutputStats::default();
-        assert!(!s.record_vblank(Instant::now(), None, None, Duration::ZERO, 60_000));
+        assert!(!s.record_vblank(Instant::now(), None, None, Some(Duration::ZERO), 60_000));
         assert_eq!(s.vblanks, 1);
     }
 
@@ -406,7 +418,7 @@ mod tests {
             t0 + Duration::from_millis(525),
             None,
             None,
-            Duration::ZERO,
+            Some(Duration::ZERO),
             60_000,
         );
         s.record_submit(t0 + Duration::from_millis(526), Duration::ZERO, false);
@@ -464,7 +476,7 @@ mod tests {
             t0 + Duration::from_millis(16),
             None,
             None,
-            Duration::ZERO,
+            Some(Duration::ZERO),
             60_000
         ));
         s.record_cursor_only_submit(t0 + Duration::from_millis(17), Duration::ZERO);
@@ -472,7 +484,7 @@ mod tests {
             t0 + Duration::from_millis(32),
             None,
             None,
-            Duration::ZERO,
+            Some(Duration::ZERO),
             60_000
         ));
         assert_eq!(s.frames_presented, 2);
@@ -493,7 +505,7 @@ mod tests {
             t0 + Duration::from_millis(40),
             Some(kernel),
             None,
-            Duration::ZERO,
+            Some(Duration::ZERO),
             60_000
         ));
         assert_eq!(s.missed_vblanks, 0);
@@ -514,7 +526,7 @@ mod tests {
             t0 + Duration::from_millis(34),
             Some(kernel),
             None,
-            Duration::ZERO,
+            Some(Duration::ZERO),
             60_000
         ));
         assert_eq!(s.missed_vblanks, 1);
@@ -534,7 +546,7 @@ mod tests {
             t0 + Duration::from_millis(17),
             Some(kernel),
             None,
-            Duration::ZERO,
+            Some(Duration::ZERO),
             60_000
         ));
     }
@@ -550,7 +562,7 @@ mod tests {
             t0,
             Some(Duration::from_secs(1) + Duration::from_millis(40)),
             None,
-            Duration::ZERO,
+            Some(Duration::ZERO),
             60_000,
         );
         let first = s.take_interval();
@@ -581,14 +593,14 @@ mod tests {
         let mut s = OutputStats::default();
         s.record_submit(t0, commit, false);
         let done = Some(commit + Duration::from_micros(6_400));
-        assert!(!s.record_vblank(t0, Some(flip), done, Duration::ZERO, 120_000));
+        assert!(!s.record_vblank(t0, Some(flip), done, Some(Duration::ZERO), 120_000));
 
         // The frame was ready 1 ms after the commit, before the vblank at about 8 ms, and was
         // shown at the one after.
         let mut s = OutputStats::default();
         s.record_submit(t0, commit, false);
         let done = Some(commit + Duration::from_millis(1));
-        assert!(s.record_vblank(t0, Some(flip), done, Duration::ZERO, 120_000));
+        assert!(s.record_vblank(t0, Some(flip), done, Some(Duration::ZERO), 120_000));
 
         // A fence time before the commit (it signaled early) counts from the commit.
         let mut s = OutputStats::default();
@@ -598,7 +610,7 @@ mod tests {
             t0,
             Some(commit + Duration::from_millis(9)),
             done,
-            Duration::ZERO,
+            Some(Duration::ZERO),
             120_000
         ));
     }
@@ -614,11 +626,23 @@ mod tests {
         let flip = commit + Duration::from_micros(15_700) + blank;
         let mut s = OutputStats::default();
         s.record_submit(t0, commit, false);
-        assert!(!s.record_vblank(t0, Some(flip), done, blank, 60_000));
+        assert!(!s.record_vblank(t0, Some(flip), done, Some(blank), 60_000));
         // One period later than that, it was missed.
         let mut s = OutputStats::default();
         s.record_submit(t0, commit, false);
         let late = flip + Duration::from_micros(16_667);
-        assert!(s.record_vblank(t0, Some(late), done, blank, 60_000));
+        assert!(s.record_vblank(t0, Some(late), done, Some(blank), 60_000));
+    }
+
+    #[test]
+    fn under_variable_refresh_no_flip_is_judged_missed() {
+        let t0 = Instant::now();
+        let commit = Duration::from_secs(3);
+        let mut s = OutputStats::default();
+        s.record_submit(t0, commit, false);
+        let late = commit + Duration::from_millis(40);
+        assert!(!s.record_vblank(t0, Some(late), Some(commit), None, 60_000));
+        assert_eq!(s.vrr_flips, 1);
+        assert_eq!(s.missed_vblanks, 0);
     }
 }

@@ -70,6 +70,20 @@ impl TargetFormat {
     }
 }
 
+/// The scene target format for an output: `sdr` on an SDR output, always `Rgba16F` on an HDR one.
+///
+/// The scene is drawn in the output's own primaries, so SDR content never leaves 0..1 there and
+/// 8 sRGB-encoded bits hold it as well as the screen shows it. An HDR output draws above 1.0
+/// (headroom over reference white), which only half floats hold.
+#[must_use]
+pub fn scene_format_for(output: &ColorDescription, sdr: TargetFormat) -> TargetFormat {
+    if output.is_hdr() {
+        TargetFormat::Rgba16F
+    } else {
+        sdr
+    }
+}
+
 pub(super) struct FboTarget {
     pub fbo: GLuint,
     pub tex: GLuint,
@@ -235,17 +249,32 @@ impl OutputFboPool {
 
     /// The targets a backdrop blur or glass draws through: the sRGB copies (`frost_wide` only for
     /// glass) and the Dual-Kawase down and up chains, made on first use.
+    ///
+    /// With `half_frost` the blurred copies (`frost`, `frost_wide`) are made at half the width and
+    /// height: they hold nothing finer than the blur, and the shaders sample them by normalized
+    /// screen position, so only the sharp copy needs every pixel.
     pub(super) fn ensure_blur_fbos(
         &mut self,
         gl: &ffi::Gles2,
         wide: bool,
+        half_frost: bool,
         now: Instant,
     ) -> Result<(), RenderError> {
         self.blur_used = Some(now);
+        let (fw, fh) = if half_frost {
+            ((self.width + 1) / 2, (self.height + 1) / 2)
+        } else {
+            (self.width, self.height)
+        };
+        if let Some(glass) = &self.glass_fbos
+            && (glass.frost.width != fw || glass.frost.height != fh)
+        {
+            self.glass_fbos.take().expect("glass fbos").destroy(gl);
+        }
         if self.glass_fbos.is_none() {
             self.glass_fbos = Some(GlassFbos {
                 sharp: create_fbo(gl, self.width, self.height, TargetFormat::Rgba8)?,
-                frost: create_fbo(gl, self.width, self.height, TargetFormat::Rgba8)?,
+                frost: create_fbo(gl, fw, fh, TargetFormat::Rgba8)?,
                 frost_wide: None,
             });
         }
@@ -253,12 +282,7 @@ impl OutputFboPool {
             self.wide_used = Some(now);
             let glass = self.glass_fbos.as_mut().expect("glass fbos");
             if glass.frost_wide.is_none() {
-                glass.frost_wide = Some(create_fbo(
-                    gl,
-                    self.width,
-                    self.height,
-                    TargetFormat::Rgba8,
-                )?);
+                glass.frost_wide = Some(create_fbo(gl, fw, fh, TargetFormat::Rgba8)?);
             }
         }
         if self.kawase_down_fbos.is_empty() {

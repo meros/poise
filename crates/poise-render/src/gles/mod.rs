@@ -47,7 +47,7 @@ use self::pool::{
     RELEASE_AFTER, XrayKey, create_fbo, damage_covers_full_output, idle_since,
     physical_damage_rects, rect_to_gl_scissor,
 };
-pub use self::pool::{OutputPoolKey, TargetFormat};
+pub use self::pool::{OutputPoolKey, TargetFormat, scene_format_for};
 use self::programs::{
     BackdropBlurProgram, CompiledCustomProgram, CrossfadeProgram, EncodeProgram, KawaseProgram,
     LanczosProgram, LiquidGlassProgram, PresentProgram, SavedGlState, ShadowProgram, SolidProgram,
@@ -312,6 +312,8 @@ struct GlesPipeline {
 
     /// The format of new scene, group and blur targets (`GlesRenderBackend::set_scene_format`).
     scene_format: TargetFormat,
+    /// The time of the frame being drawn.
+    now: Instant,
     frame_seq: u64,
     pool_allocations: u64,
     xray_cache_hits: u64,
@@ -337,6 +339,10 @@ pub struct GlesRenderBackend {
     /// The GL state this backend set last (`state_cache.rs`); made again with the pipeline.
     gl_cache: std::rc::Rc<GlStateCache>,
     scene_format: TargetFormat,
+    /// Blurred copies at half resolution (`set_half_frost`).
+    half_frost: bool,
+    /// The time frames and trims see (`set_fixed_time`); `None` is the wall clock.
+    fixed_now: Option<Instant>,
 }
 
 impl GlesRenderBackend {
@@ -351,10 +357,23 @@ impl GlesRenderBackend {
         self.gl_cache.set_enabled(on);
     }
 
-    /// The storage of the linear scene targets made from now on. Pools of another format are
-    /// left to the idle eviction. The default is `Rgba16F`.
+    /// The storage of the linear scene targets of SDR outputs made from now on; HDR outputs
+    /// always use `Rgba16F` (`scene_format_for`). Pools of another format are left to the idle
+    /// eviction. The default is `Rgba16F`.
     pub fn set_scene_format(&mut self, format: TargetFormat) {
         self.scene_format = format;
+    }
+
+    /// Fix the time that frames and trims see, so tests that judge what is idle or in use do
+    /// not depend on how fast the machine is; `None` goes back to the wall clock.
+    pub fn set_fixed_time(&mut self, now: Option<Instant>) {
+        self.fixed_now = now;
+    }
+
+    /// Make the blurred backdrop copies (frost) at half the output's width and height. Off by
+    /// default.
+    pub fn set_half_frost(&mut self, on: bool) {
+        self.half_frost = on;
     }
 
     /// GL calls the state cache skipped since this backend was made.
@@ -429,12 +448,13 @@ impl GlesRenderBackend {
         idle_for: Duration,
     ) -> Result<(), RenderError> {
         let cache = self.gl_cache.clone();
+        let now = self.fixed_now.unwrap_or_else(Instant::now);
         let Some(pipe) = self.pipeline.as_mut() else {
             return Ok(());
         };
         renderer
             .with_context(|gl| {
-                pipe.release_idle(&CachedGl::new(gl, &cache), None, Instant::now(), idle_for);
+                pipe.release_idle(&CachedGl::new(gl, &cache), None, now, idle_for);
             })
             .map_err(|e| RenderError::Backend(format!("trim GPU targets: {e}")))
     }
@@ -776,10 +796,14 @@ impl GlesRenderBackend {
             pipe.frame_seq = pipe.frame_seq.saturating_add(1);
             let frame_seq = pipe.frame_seq;
 
-            pipe.scene_format = self.scene_format;
+            let scene_format = scene_format_for(&graph.output_color, self.scene_format);
+            pipe.scene_format = scene_format;
+            let half_frost = self.half_frost;
+            let fixed_now = self.fixed_now;
             let pool_key =
-                OutputPoolKey::from_output(graph.output_rect, out_w, out_h, self.scene_format);
-            let now = Instant::now();
+                OutputPoolKey::from_output(graph.output_rect, out_w, out_h, scene_format);
+            let now = fixed_now.unwrap_or_else(Instant::now);
+            pipe.now = now;
             pipe.ensure_output_pool(gl, pool_key, frame_seq, now)?;
             if let Some(max_idle) = pending_evict {
                 pipe.evict_stale_pools(gl, pool_key, max_idle);
@@ -816,7 +840,7 @@ impl GlesRenderBackend {
             {
                 let pool = pipe.output_pools.get_mut(&pool_key).expect("pool");
                 if needs_blur {
-                    pool.ensure_blur_fbos(gl, needs_wide_frost, now)?;
+                    pool.ensure_blur_fbos(gl, needs_wide_frost, half_frost, now)?;
                 }
                 if needs_xray {
                     pool.ensure_xray_fbo(gl, now)?;
@@ -1667,6 +1691,7 @@ impl GlesPipeline {
             edge_sample_fbos: None,
             edge_color_cache: HashMap::new(),
             scene_format: TargetFormat::default(),
+            now: Instant::now(),
             frame_seq: 0,
             pool_allocations: 0,
             xray_cache_hits: 0,
@@ -1859,7 +1884,7 @@ impl GlesPipeline {
             && entry.tex_id == tex_id
         {
             entry.last_used_frame = self.frame_seq;
-            entry.last_used = Instant::now();
+            entry.last_used = self.now;
             return false;
         }
         if let Some(old) = self.mipmap_cache.remove(&buffer_id) {
@@ -1978,7 +2003,7 @@ impl GlesPipeline {
                     tex_id,
                     levels,
                     last_used_frame: self.frame_seq,
-                    last_used: Instant::now(),
+                    last_used: self.now,
                 },
             );
         }

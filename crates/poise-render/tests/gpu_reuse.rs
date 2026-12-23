@@ -109,6 +109,10 @@ fn graph(scene: &SceneGraph, output: Rect) -> RenderGraph {
 #[test]
 fn mipmaps_over_the_budget_on_two_outputs_are_built_once() {
     let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    // What is idle or in use is judged on a fixed clock: a loaded machine can take seconds a
+    // frame on llvmpipe, which made pyramids look idle between two frames.
+    let t0 = Instant::now();
+    gpu.backend.set_fixed_time(Some(t0));
     let scene = overview(&mut gpu);
     let laptop = graph(&scene, LAPTOP);
     let external = graph(&scene, EXTERNAL);
@@ -147,7 +151,8 @@ fn mipmaps_over_the_budget_on_two_outputs_are_built_once() {
     let mut closed = SceneGraph::new();
     wallpaper(&mut closed, 1, LAPTOP);
     wallpaper(&mut closed, 2, EXTERNAL);
-    std::thread::sleep(Duration::from_millis(1100));
+    gpu.backend
+        .set_fixed_time(Some(t0 + Duration::from_millis(1100)));
     for _ in 0..2 {
         for output in [LAPTOP, EXTERNAL] {
             gpu.render_frame(&graph(&closed, output), &textures)

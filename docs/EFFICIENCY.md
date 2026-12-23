@@ -273,7 +273,7 @@ Not done:
   exact client colours first.
 - The frost copy at half resolution: about −25 MiB. Compare blur and glass side by side at scale 1.5 and 2.
 - The full redraw with blur at 2880x1800 (R): 6.4 ms under load, 2.49 ms median on the quiet
-  machine, about 30 % of the 8.33 ms frame at 120 Hz. The scene target format moves it by at most
+  machine, about 15 % of the 16.7 ms frame at 60 Hz (the session's rate today) and 30 % at 120 Hz. The scene target format moves it by at most
   3 % (`full_redraw_with_blur_by_scene_target_format`), so G2's format is chosen for memory and
   banding.
 

@@ -420,6 +420,9 @@ pub struct KmsOutputPresenter {
     /// The fence of the frame in flight (render finish, or a direct-scanout client's acquire
     /// point): when it signaled is when the frame was ready, which judges a missed flip.
     ready_fence: Option<std::os::fd::OwnedFd>,
+    /// Variable refresh is active on this output (set by the VRR code): a late frame stretches
+    /// the refresh instead of missing one, so flips are not judged as missed.
+    pub vrr_active: bool,
     /// The render finish fence of the last frame drawn into the swapchain.
     last_render_fence: Option<std::os::fd::OwnedFd>,
     pub last_direct_scanout: bool,
@@ -569,6 +572,7 @@ impl KmsOutputPresenter {
             gamma_stale: false,
             frame_done_at: Instant::now(),
             ready_fence: None,
+            vrr_active: false,
             last_render_fence: None,
             last_direct_scanout: false,
             last_hardware_cursor: false,
@@ -752,7 +756,7 @@ impl KmsOutputPresenter {
             Instant::now(),
             kernel_flip,
             gpu_done,
-            mode_vblank(&self.mode),
+            (!self.vrr_active).then(|| mode_vblank(&self.mode)),
             mode_refresh_mhz(&self.mode),
         ) {
             trace!(
