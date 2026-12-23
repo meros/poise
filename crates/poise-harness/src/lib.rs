@@ -88,7 +88,7 @@ use wlrfx_client::wlrfx_background_effect_shape_v1::WlrfxBackgroundEffectShapeV1
 
 /// Live isolated headless Poise compositor instance managed by a test.
 pub struct HeadlessCompositor {
-    _tmp: TempDir,
+    tmp: TempDir,
     pub wayland_socket: PathBuf,
     pub ipc_socket: PathBuf,
     pub ai_socket: PathBuf,
@@ -222,7 +222,7 @@ impl HeadlessCompositor {
         wait::recv(&ready_rx, "the headless poise compositor to become ready");
 
         Self {
-            _tmp: tmp,
+            tmp,
             wayland_socket,
             ipc_socket,
             ai_socket,
@@ -254,6 +254,18 @@ impl HeadlessCompositor {
         );
         let frame = RgbaFrame::load_png(path).expect("load captured png");
         (frame, meta)
+    }
+
+    /// The pixels [`Self::capture_png`] gives, without a PNG between: in a debug build that costs
+    /// over a second per frame, so tests that look at every frame use this.
+    pub fn capture(&self) -> RgbaFrame {
+        let path = self.tmp.path().join("capture.rgba");
+        let reply = self.run_command(&format!("poise_capture_png {}", path.display()));
+        let meta: serde_json::Value = serde_json::from_str(&reply).expect("valid capture json");
+        assert_eq!(meta["success"], true, "capture failed: {reply}");
+        let side = |name: &str| meta[name].as_u64().expect(name) as u32;
+        let data = std::fs::read(&path).expect("read the captured pixels");
+        RgbaFrame::from_rgba(side("width"), side("height"), data).expect("a whole frame")
     }
 
     pub fn ipc(&self) -> IpcClient {
@@ -949,6 +961,15 @@ impl WaylandTestClient {
             let _ = self.queue.roundtrip(&mut self.state);
             self.answer_configure();
             std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+
+    /// What `pump(1 ms)` does, without its sleeps: for tests with a manual clock, where nothing
+    /// happens between two ticks that a wait could bring.
+    pub fn turn(&mut self) {
+        for _ in 0..wait::min_roundtrips(Duration::ZERO) {
+            let _ = self.queue.roundtrip(&mut self.state);
+            self.answer_configure();
         }
     }
 
