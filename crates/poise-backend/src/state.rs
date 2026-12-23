@@ -486,6 +486,11 @@ pub struct PoiseState {
     pub(crate) deferred_switch_triggers: Vec<&'static str>,
     /// The shell takes every pointer motion and no client gets pointer events.
     pub(crate) shell_pointer_capture: bool,
+    /// The pointer moved while the shell holds it, and the shell was not told yet: when the last
+    /// motion was. [`Self::deliver_held_motion`] tells it.
+    pub(crate) held_motion: Option<u32>,
+    /// A pass over the scene is about to run: a shell call before it leaves the drawing to it.
+    pub(crate) about_to_draw: bool,
     /// Buttons that are down, and of those the ones whose press a client got.
     buttons_down: HashSet<u32>,
     buttons_to_client: HashSet<u32>,
@@ -749,6 +754,8 @@ impl PoiseState {
             engine_commands: std::collections::VecDeque::new(),
             deferred_switch_triggers: Vec::new(),
             shell_pointer_capture: false,
+            held_motion: None,
+            about_to_draw: false,
             buttons_down: HashSet::new(),
             buttons_to_client: HashSet::new(),
             shell_timers: BTreeMap::new(),
@@ -1382,18 +1389,29 @@ impl PoiseState {
         self.plan.focused_output
     }
 
-    pub(crate) fn refresh_plan_with(&mut self, shell: &mut dyn Shell) {
+    /// Returns whether clients may have something to be told: more than places changed.
+    pub(crate) fn refresh_plan_with(&mut self, shell: &mut dyn Shell) -> bool {
         let now = self.now_ms();
         let plan = shell.plan(&self.world, now);
-        self.store_plan(plan);
+        self.store_plan(plan)
     }
 
-    /// Keep a copy of the shell's plan; `plan_rev` changes with it.
-    fn store_plan(&mut self, plan: &poise_shell::Plan) {
-        if self.plan != *plan {
-            self.plan.clone_from(plan);
-            self.plan_rev += 1;
+    /// Keep a copy of the shell's plan; `plan_rev` changes with it, unless windows are only at
+    /// other places (a drag step), which is copied without an allocation. Returns whether
+    /// `plan_rev` changed.
+    fn store_plan(&mut self, plan: &poise_shell::Plan) -> bool {
+        if self.plan == *plan {
+            return false;
         }
+        if self.plan.differs_in_frames_only(plan) {
+            for (kept, new) in self.plan.windows.values_mut().zip(plan.windows.values()) {
+                kept.frame = new.frame;
+            }
+            return false;
+        }
+        self.plan.clone_from(plan);
+        self.plan_rev += 1;
+        true
     }
 
     /// The window that the shell's plan gives the keyboard.
@@ -2072,6 +2090,12 @@ impl PoiseState {
     }
 
     pub fn sync_scene(&mut self, dt_secs: f32) {
+        if self.held_motion.is_some() {
+            // The newest place of the pointer, for the cursor and for what it holds alike.
+            self.about_to_draw = true;
+            self.deliver_held_motion();
+            self.about_to_draw = false;
+        }
         self.with_shell(|shell, me| me.sync_scene_with(shell, dt_secs));
     }
 
@@ -3472,9 +3496,10 @@ impl PoiseState {
         self.pointer_pos = self.clamp_pointer_to_outputs(pos);
         self.sync_dnd_icon();
 
-        // The shell holds the pointer (a drag): no client sees it move.
+        // The shell holds the pointer (a drag): no client sees it move, and the shell hears of it
+        // with the next frame.
         if self.shell_pointer_capture {
-            let _ = self.deliver_pointer_motion(time_msec);
+            self.held_motion = Some(time_msec);
             return;
         }
 
@@ -3555,10 +3580,41 @@ impl PoiseState {
         let at = self.pointer_pos;
         let event = poise_shell::Event::PointerMotion {
             at,
-            hit: self.hit_target(at),
+            hit: (!self.shell_pointer_capture)
+                .then(|| self.hit_target(at))
+                .flatten(),
             time_ms,
         };
         self.call_shell(|shell, me, fx| shell.event(me, &event, fx))
+    }
+
+    /// Whether the pointer moved with what the shell holds, and no frame shows it yet.
+    #[must_use]
+    pub const fn held_motion_waits(&self) -> bool {
+        self.held_motion.is_some()
+    }
+
+    /// Tell the shell where the pointer is now, once for all motion since the last frame. Runs
+    /// right before a frame is drawn, and before any other event for the shell.
+    pub(crate) fn deliver_held_motion(&mut self) {
+        let Some(time_ms) = self.held_motion.take() else {
+            return;
+        };
+        if !self.shell_pointer_capture {
+            return;
+        }
+        let _ = self.deliver_pointer_motion(time_ms);
+        crate::counters::HELD_MOTIONS.fetch_add(1, Ordering::Relaxed);
+        // A step that only moves something asks for no effect. The engine places popups by the
+        // plan, and a window that went to another output is told so.
+        self.with_shell(|shell, me| {
+            if me.refresh_plan_with(shell) {
+                let mut fx = std::mem::take(&mut me.effects);
+                fx.push(poise_shell::Effect::Redraw);
+                me.finish_shell_call(shell, &mut fx);
+                me.effects = fx;
+            }
+        });
     }
 
     /// Whether the look runs a timed effect (a window opening or closing, a resize crossfade, a

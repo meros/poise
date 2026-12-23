@@ -170,6 +170,7 @@ impl DesktopCache {
             return false;
         };
         p.outer = outer;
+        p.plan.frame = outer;
         p.content = metrics.content_rect(p.frame.kind, &p.frame.style, outer);
         true
     }
@@ -183,6 +184,12 @@ impl DesktopCache {
         styles: &BTreeMap<WindowId, StyleOverrides>,
     ) -> (&Desktop, u64) {
         self.desktop(wm, metrics, styles);
+        self.kept()
+    }
+
+    /// The desktop as [`Self::desktop`] last returned it, and how often it was made anew.
+    #[must_use]
+    pub const fn kept(&self) -> (&Desktop, u64) {
         (&self.desktop, self.builds)
     }
 

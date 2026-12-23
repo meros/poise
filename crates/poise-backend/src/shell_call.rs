@@ -15,6 +15,8 @@ impl PoiseState {
         &mut self,
         f: impl FnOnce(&mut dyn Shell, &mut Self, &mut Effects) -> R,
     ) -> R {
+        // In the order it happened: the motion first.
+        self.deliver_held_motion();
         self.sync_world_seat();
         let result = self.with_shell(|shell, me| {
             let mut fx = std::mem::take(&mut me.effects);
@@ -45,8 +47,9 @@ impl PoiseState {
         self.transactions.set_dragging(self.plan.dragging);
         self.transactions.finish(self.now_ms());
         // Inside a larger build (a window that maps), the pass waits until that build's
-        // transaction is formed, so that no frame shows its layout unheld.
-        if self.transactions.building() {
+        // transaction is formed, so that no frame shows its layout unheld. Right before a pass,
+        // that pass draws it.
+        if self.transactions.building() || self.about_to_draw {
             self.scene_sync_pending = true;
         } else {
             self.sync_scene_with(shell, 0.0);

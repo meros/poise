@@ -629,6 +629,51 @@ mod tests {
         );
     }
 
+    /// A mouse that reports 1000 times a second moves a held window once a frame: the shell hears
+    /// of the newest place right before the frame, or before the button that lets go.
+    #[test]
+    fn motion_of_a_held_window_waits_for_the_frame() {
+        const LEFT: u32 = 0x110;
+        let (_tmp, _runtime, mut state) = make_test_runtime_and_state();
+        let (win, _) = i3(&mut state).wm.open_window("held", "app");
+        i3(&mut state).wm.run_commands(
+            "floating enable; resize set 300 200; move absolute position 100 100; floating_snap off",
+        );
+        state.sync_scene(0.0);
+        let rect = |state: &mut PoiseState| {
+            let wm = &i3(state).wm;
+            wm.containers[&wm.window_to_node[&win]].rect
+        };
+        let start = rect(&mut state);
+        state.forward_pointer_motion(Point::new(200.0, 150.0), 0);
+        // The client asks for it, as when its title bar is dragged.
+        let event = poise_shell::Event::Request {
+            window: win,
+            request: poise_shell::Request::Move,
+        };
+        state.call_shell(|shell, me, fx| shell.event(me, &event, fx));
+        assert!(state.shell_pointer_capture && state.plan.dragging);
+
+        for i in 1..=8_u8 {
+            state.forward_pointer_motion(Point::new(200.0 + f32::from(i), 150.0), u32::from(i));
+        }
+        assert!(state.held_motion_waits());
+        assert_eq!(rect(&mut state), start, "nothing moves between frames");
+        state.sync_scene(0.0);
+        assert!(!state.held_motion_waits());
+        let moved = rect(&mut state);
+        assert_eq!((moved.x, moved.y), (start.x + 8.0, start.y));
+        let frame = state.window_plan(win).expect("planned").frame;
+        assert_eq!(frame, moved, "the engine knows the new place too");
+
+        // Let go before the next frame: it stays at the last place, not the last frame's.
+        state.forward_pointer_motion(Point::new(250.0, 170.0), 9);
+        state.forward_pointer_button(LEFT, false, 10);
+        let end = rect(&mut state);
+        assert_eq!((end.x, end.y), (start.x + 50.0, start.y + 20.0));
+        assert!(!state.held_motion_waits());
+    }
+
     #[test]
     fn per_output_visibility_isolates_outputs_and_excludes_hidden_workspaces() {
         let (_tmp, _runtime, mut state) = make_test_runtime_and_state();

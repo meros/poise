@@ -16,6 +16,7 @@ pub mod gpu_restore;
 pub mod hdr;
 pub mod health;
 pub mod host_session;
+mod late_draw;
 pub mod output;
 pub mod power;
 pub mod scanout;
@@ -1925,6 +1926,14 @@ impl DrmRuntime {
                 // While the pointer holds a window too: motion handled since the last pass moved the
                 // cursor, and the frame below must show the window at that same position.
                 let animating = state.scene.has_active_animations();
+                let held = state.plan.dragging
+                    && self.session_active
+                    && self.pointer_presenter(state) == Some((dev_id, crtc_handle));
+                if held && self.draw_later(dev_id, crtc_handle, kernel_flip) {
+                    // Drawn by `post_dispatch` when it is due, with where the pointer is then.
+                    return;
+                }
+                let started = held.then(crate::desktop_compat::monotonic_now);
                 if self.session_active && (animating || state.plan.dragging) {
                     let dt = if animating {
                         self.last_tick.elapsed().as_secs_f32().min(0.05)
@@ -1944,6 +1953,9 @@ impl DrmRuntime {
 
                 if should_render && self.session_active {
                     self.render_single_output(state, dev_id, crtc_handle);
+                    if let Some(read) = started {
+                        self.drew_held(dev_id, crtc_handle, read);
+                    }
                 }
             }
             DrmEvent::Error(err) => {
@@ -1961,6 +1973,102 @@ impl DrmRuntime {
                 }
             }
         }
+    }
+
+    /// The lit output that the pointer is on.
+    fn pointer_presenter(&self, state: &PoiseState) -> Option<(libc::dev_t, crtc::Handle)> {
+        let output = state.output_at(state.pointer_pos)?;
+        self.gpus.iter().find_map(|(&dev, gpu)| {
+            let (&crtc, _) = gpu
+                .outputs
+                .iter()
+                .find(|(_, p)| p.output_id == output && p.power.lit())?;
+            Some((dev, crtc))
+        })
+    }
+
+    /// After a refresh at `flip`, while the pointer holds something: put the next frame of this
+    /// output off, so that it shows the newest place of the pointer that the next refresh can
+    /// show. `false` when it has to be drawn at once.
+    fn draw_later(
+        &mut self,
+        dev_id: libc::dev_t,
+        crtc: crtc::Handle,
+        flip: Option<Duration>,
+    ) -> bool {
+        let presenter = self
+            .gpus
+            .get_mut(&dev_id)
+            .and_then(|gpu| gpu.outputs.get_mut(&crtc));
+        let (Some(p), Some(flip)) = (presenter, flip) else {
+            return false;
+        };
+        // With variable refresh the screen waits for the frame, not the frame for the screen.
+        if p.vrr_active || p.vblank_pending {
+            return false;
+        }
+        p.last_refresh = Some(flip);
+        let wait = p
+            .late_draw
+            .wait(health::refresh_period(mode_refresh_mhz(&p.mode)));
+        let since = crate::desktop_compat::monotonic_now().saturating_sub(flip);
+        let left = wait.saturating_sub(since);
+        if left.is_zero() {
+            return false;
+        }
+        p.draw_at = Some(Instant::now() + left);
+        true
+    }
+
+    /// The outputs whose put-off frame is due now. They may draw from here on.
+    fn take_due_frames(&mut self) -> Vec<(libc::dev_t, crtc::Handle)> {
+        let mut due = Vec::new();
+        if self.presenters().all(|p| p.draw_at.is_none()) {
+            return due;
+        }
+        let now = Instant::now();
+        for (&dev, gpu) in &mut self.gpus {
+            for (&crtc, p) in &mut gpu.outputs {
+                if p.draw_at.is_some_and(|at| at <= now) {
+                    p.draw_at = None;
+                    due.push((dev, crtc));
+                }
+            }
+        }
+        due
+    }
+
+    /// A frame of a drag was drawn, with the pointer as it was at `read`: when it went out, note
+    /// what it cost and which refresh it is for.
+    fn drew_held(&mut self, dev_id: libc::dev_t, crtc: crtc::Handle, read: Duration) {
+        let Some(p) = self
+            .gpus
+            .get_mut(&dev_id)
+            .and_then(|gpu| gpu.outputs.get_mut(&crtc))
+            .filter(|p| p.vblank_pending)
+        else {
+            return;
+        };
+        let period = health::refresh_period(mode_refresh_mhz(&p.mode));
+        let took = crate::desktop_compat::monotonic_now().saturating_sub(read);
+        p.late_draw.drew(took);
+        // Only right after a refresh is it known when the next one is.
+        if let Some(refresh) = p.last_refresh.take() {
+            let waited = read.saturating_sub(refresh);
+            if waited < period {
+                p.late_draw.aimed(refresh + period, read, waited);
+            }
+        }
+    }
+
+    /// Whether a frame for the output under the pointer comes by itself (its refresh or its
+    /// timer), so that motion of what the pointer holds waits for it.
+    fn held_frame_comes(&self, state: &PoiseState) -> bool {
+        state.held_motion_waits()
+            && self
+                .pointer_presenter(state)
+                .and_then(|(dev, crtc)| self.gpus.get(&dev)?.outputs.get(&crtc))
+                .is_some_and(|p| p.vblank_pending || p.draw_at.is_some())
     }
 
     fn handle_libinput_event(
@@ -2312,9 +2420,14 @@ impl DrmRuntime {
         } else {
             0.0
         };
-        self.last_tick = Instant::now();
-        state.sync_scene(dt);
-        state.rebase_pointer();
+        let due = self.take_due_frames();
+        let read = (!due.is_empty()).then(crate::desktop_compat::monotonic_now);
+        // However often the mouse reports, what it holds moves once a frame.
+        if !self.held_frame_comes(state) {
+            self.last_tick = Instant::now();
+            state.sync_scene(dt);
+            state.rebase_pointer();
+        }
 
         if self.gpu_restoring() {
             // No GL on this thread until the helper is done: it would block behind it.
@@ -2334,6 +2447,11 @@ impl DrmRuntime {
         self.distribute_scene_damage(state);
         if self.any_output_needs_work() {
             self.render_dirty_outputs(state);
+        }
+        if let Some(read) = read {
+            for (dev_id, crtc) in due {
+                self.drew_held(dev_id, crtc, read);
+            }
         }
         self.send_idle_frame_callbacks(state);
     }
@@ -2379,6 +2497,7 @@ impl DrmRuntime {
                 .into_iter()
                 .chain(p.power.next_retry(now))
                 .chain(p.stats.busy_retry_in(now))
+                .chain(p.draw_at.map(|at| at.saturating_duration_since(now)))
                 .chain(tick)
                 .min();
         }
@@ -2422,6 +2541,12 @@ impl DrmRuntime {
         if self.gpu_restoring() {
             return;
         }
+        // The cursor is drawn where the pointer is now; what the pointer holds must be there too.
+        // The loop has seen to it, but for an output beside the one the pointer is on.
+        if state.held_motion_waits() {
+            state.sync_scene(0.0);
+            self.distribute_scene_damage(state);
+        }
         // Upload any freshly committed SHM buffers (DMA-BUFs are imported lazily inside
         // `render_and_present` only when GLES compositing is actually needed).
         self.upload_pending_shm_textures(state);
@@ -2462,6 +2587,19 @@ impl DrmRuntime {
                 gl_finish_ms = steps.gl.finish.as_millis() as u64,
                 "slow frame"
             );
+        }
+        if self.test_session_switches && !state.plan.dragging {
+            presenter.held_check.let_go();
+        } else if self.test_session_switches
+            && matches!(
+                result,
+                Ok(scanout::PresentOutcome::DirectScanout { .. }
+                    | scanout::PresentOutcome::Composited { .. }
+                    | scanout::PresentOutcome::CursorOnly)
+            )
+            && state.output_at(state.pointer_pos) == Some(presenter.output_id)
+        {
+            presenter.held_check.committed(state, presenter.scale);
         }
         let frame_us = elapsed.as_micros().min(u128::from(u64::MAX)) as u64;
         match result {

@@ -70,6 +70,12 @@ pub enum Event {
         held: bool,
     },
     /// The pointer moved. `hit` is what is under it in the scene as last drawn.
+    ///
+    /// While the shell holds the pointer (`Effect::CapturePointer`) this comes once a frame at
+    /// most, right before the frame is drawn, with the newest place and no `hit`: what follows
+    /// the pointer is then shown exactly where the cursor of that frame is, and a mouse that
+    /// reports 1000 times a second costs one step per frame. Any other event of the shell is
+    /// preceded by the motion that came before it.
     PointerMotion {
         at: Point,
         hit: Option<HitTarget>,

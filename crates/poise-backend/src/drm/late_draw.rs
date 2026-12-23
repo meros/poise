@@ -23,6 +23,21 @@ pub struct LateDraw {
     /// A guard this small has missed a refresh.
     floor: Duration,
     calm: u32,
+    /// The refresh that the frame in flight was drawn for, on `CLOCK_MONOTONIC`, and when the
+    /// pointer was read for it.
+    aim: Option<(Duration, Duration)>,
+    pub totals: Totals,
+}
+
+/// Of all frames drawn while the pointer held something, for `poisectl debug dump`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Totals {
+    pub frames: u64,
+    pub missed: u64,
+    /// From reading the pointer to the refresh that showed it, summed.
+    pub age_us: u64,
+    /// How long after the refresh before it a frame was started, summed.
+    pub waited_us: u64,
 }
 
 impl LateDraw {
@@ -34,7 +49,29 @@ impl LateDraw {
             guard: (period / 2).max(LEAST_GUARD),
             floor: Duration::ZERO,
             calm: 0,
+            aim: None,
+            totals: Totals::default(),
         }
+    }
+
+    /// A frame was committed for the refresh at `refresh`. The pointer was read for it at
+    /// `read`, `waited` after the refresh before.
+    pub fn aimed(&mut self, refresh: Duration, read: Duration, waited: Duration) {
+        self.aim = Some((refresh, read));
+        self.totals.waited_us += waited.as_micros() as u64;
+    }
+
+    /// The screen changed at `flip`. Later than half a period after the refresh a frame was for,
+    /// it missed that one: the GPU's time counts here, unlike in the output's health counters.
+    pub fn flipped(&mut self, flip: Duration, period: Duration) {
+        let Some((refresh, read)) = self.aim.take() else {
+            return;
+        };
+        let missed = flip > refresh + period / 2;
+        self.totals.frames += 1;
+        self.totals.missed += u64::from(missed);
+        self.totals.age_us += flip.saturating_sub(read).as_micros() as u64;
+        self.presented(missed, period);
     }
 
     /// A frame took the CPU this long, from reading the pointer to the commit.
@@ -87,6 +124,21 @@ mod tests {
             missed += usize::from(miss);
         }
         missed
+    }
+
+    #[test]
+    fn a_flip_one_refresh_late_is_a_miss_and_one_on_time_is_not() {
+        let mut late = LateDraw::new(HZ_120);
+        late.flipped(us(1_000), HZ_120);
+        assert_eq!(late.totals, Totals::default(), "no frame of a drag");
+        late.aimed(HZ_120, us(6_000), us(6_000));
+        late.flipped(HZ_120 + us(20), HZ_120);
+        late.aimed(HZ_120 * 2, us(14_000), us(5_600));
+        late.flipped(HZ_120 * 3, HZ_120);
+        let t = late.totals;
+        assert_eq!((t.frames, t.missed), (2, 1));
+        assert_eq!(t.age_us, 2_353 + 10_999);
+        assert_eq!(t.waited_us, 11_600);
     }
 
     #[test]

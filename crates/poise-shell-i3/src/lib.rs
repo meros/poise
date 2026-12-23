@@ -360,11 +360,13 @@ impl ShellI3 {
     /// The look draws `desktop`, but only when the desktop (its build count `builds`),
     /// the world, the surroundings, its own state or a window's buffer presence changed, or
     /// something moves (step 7a). `true` when it drew. The 3.1 look, which has the system menu,
-    /// always draws.
+    /// always draws. `moved`: what [`poise_wm::desktop::DesktopCache::moved`] says; when it covers
+    /// all that is new since the last draw, the look may write that one window alone.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_if_changed(
         &mut self,
         builds: u64,
+        moved: Option<poise_wm::desktop::Moved>,
         desktop: &Desktop,
         world: &World,
         held: &BTreeSet<WindowId>,
@@ -378,6 +380,8 @@ impl ShellI3 {
             layer_effects,
         };
         self.end_settled_swipe(desktop, scene);
+        let drawn = (self.shown.key, self.shown.look_builds);
+        let wm_builds = builds;
         let (desktop, builds) = self.shown.shown(
             &mut self.mode_stack,
             &mut self.swipe,
@@ -385,6 +389,18 @@ impl ShellI3 {
             Some(builds),
             world,
         );
+        // Only the WM's own desktop, before and now: the overview and a swipe place windows
+        // themselves.
+        if let (Some(moved), (Some((last, None, None)), from)) = (moved, drawn)
+            && builds != from
+            && (moved.since..wm_builds).contains(&last)
+            && self.mode_stack.overview().is_none()
+            && self.swipe.is_none()
+        {
+            let revs = (from, builds);
+            self.look
+                .move_held_window(moved.window, revs, desktop, &around, scene, now_ms);
+        }
         self.look
             .draw_if_changed(builds, desktop, world, &around, scene, now_ms)
     }
@@ -410,9 +426,19 @@ impl ShellI3 {
         let mut cache = std::mem::take(&mut self.desktop_cache);
         let layer_effects = std::mem::take(&mut self.wm.layer_effects);
         let metrics = self.look.output_metrics(&self.look_scales);
-        let (desktop, builds) = cache.desktop_with_builds(&self.wm, metrics, &styles);
-        let drew =
-            self.draw_if_changed(builds, desktop, world, held, &layer_effects, scene, now_ms);
+        cache.desktop(&self.wm, metrics, &styles);
+        let moved = cache.moved();
+        let (desktop, builds) = cache.kept();
+        let drew = self.draw_if_changed(
+            builds,
+            moved,
+            desktop,
+            world,
+            held,
+            &layer_effects,
+            scene,
+            now_ms,
+        );
         self.wm.layer_effects = layer_effects;
         self.desktop_cache = cache;
         self.refresh_hidden_panels(scene);
@@ -497,12 +523,21 @@ impl ShellI3 {
             .presence
             .styles(&self.wm, &self.overlays().spotlight, now_ms);
         let metrics = self.look.output_metrics(&self.look_scales);
-        let (desktop, builds) = self
-            .desktop_cache
-            .desktop_with_builds(&self.wm, metrics, &styles);
+        self.desktop_cache.desktop(&self.wm, metrics, &styles);
+        let moved = self.desktop_cache.moved();
+        let (desktop, builds) = self.desktop_cache.kept();
         let key = (builds, self.serial_rev);
-        if self.plan_key != Some(key) {
-            self.plan_key = Some(key);
+        let last = self.plan_key.replace(key);
+        if last == Some(key) {
+            // The plan of this desktop already.
+        } else if let Some(moved) = moved
+            && last.is_some_and(|(b, s)| s == key.1 && (moved.since..builds).contains(&b))
+            && let Some(p) = desktop.placement(moved.window)
+            && let Some(wp) = self.plan.windows.get_mut(&moved.window)
+        {
+            // A drag step: one frame is elsewhere.
+            wp.frame = p.plan.frame;
+        } else {
             let mut plan = desktop.plan();
             for (window, wp) in &mut plan.windows {
                 wp.serial = self.configure_serials.get(window).copied().unwrap_or(0);

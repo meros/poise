@@ -62,6 +62,39 @@ pub struct Plan {
     pub dragging: bool,
 }
 
+impl Plan {
+    /// Whether `other` has the same windows with the same plan at other places, and nothing else
+    /// is different: nobody has to be told anything.
+    #[must_use]
+    pub fn differs_in_frames_only(&self, other: &Self) -> bool {
+        // Named one by one, so that a new field is looked at here too.
+        let Self {
+            windows,
+            focus,
+            hidden_panels,
+            layer_materials,
+            focused_output,
+            outputs_off,
+            dragging,
+        } = self;
+        *focus == other.focus
+            && *hidden_panels == other.hidden_panels
+            && *layer_materials == other.layer_materials
+            && *focused_output == other.focused_output
+            && *outputs_off == other.outputs_off
+            && *dragging == other.dragging
+            && windows.len() == other.windows.len()
+            && windows.iter().zip(&other.windows).all(|((a, p), (b, q))| {
+                a == b
+                    && *p
+                        == WindowPlan {
+                            frame: p.frame,
+                            ..*q
+                        }
+            })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindowPlan {
     pub size: SizeRule,

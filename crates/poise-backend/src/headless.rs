@@ -112,6 +112,7 @@ impl HeadlessHooks {
     fn has_pending_work(&self, state: &PoiseState) -> bool {
         self.force_tick
             || state.scene.damage.is_dirty()
+            || state.held_motion_waits()
             || (!self.manual_clock
                 && (state.scene.has_active_animations()
                     || state.look_animating()
@@ -150,6 +151,7 @@ impl BackendLoopHooks for HeadlessHooks {
         }
         let only_callbacks = !self.force_tick
             && !state.scene.damage.is_dirty()
+            && !state.held_motion_waits()
             && !state.scene.has_active_animations()
             && !state.look_animating()
             && !state.look_settling()

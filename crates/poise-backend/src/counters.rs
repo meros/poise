@@ -11,3 +11,6 @@ pub static FRAMES: AtomicU64 = AtomicU64::new(0);
 pub static SCENE_SYNCS: AtomicU64 = AtomicU64::new(0);
 /// Key events the shell got (`Event::Key`). None while the session is locked.
 pub static SHELL_KEYS: AtomicU64 = AtomicU64::new(0);
+/// Pointer motions the shell got while it holds the pointer: one a frame at most, however often
+/// the mouse reports.
+pub static HELD_MOTIONS: AtomicU64 = AtomicU64::new(0);

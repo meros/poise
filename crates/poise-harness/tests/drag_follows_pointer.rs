@@ -76,9 +76,15 @@ impl Drag {
         }
     }
 
-    /// Move to `(x, y)` in logical pixels, which may have a fraction.
-    fn to(&self, x: f64, y: f64) {
+    /// A motion to `(x, y)` in logical pixels, which may have a fraction. The next frame shows it.
+    fn motion(&self, x: f64, y: f64) {
         self.comp.run_command(&format!("poise_motion_abs {x} {y}"));
+    }
+
+    /// A motion and the frame after it, with no time in between for anything to move there.
+    fn to(&self, x: f64, y: f64) {
+        self.motion(x, y);
+        self.comp.tick_ms(0.0);
     }
 
     fn button(&self, button: u32, pressed: bool) {
@@ -196,10 +202,10 @@ fn a_thousand_hertz_mouse_adds_nothing_up() {
         // Eight events for each frame at 120 Hz, a third of a pixel apart.
         for e in 0..8 {
             let i = f64::from(frame * 8 + e);
-            d.to(420.0 + i / 3.0, 260.0 + i / 5.0);
+            d.motion(420.0 + i / 3.0, 260.0 + i / 5.0);
         }
-        assert_eq!(d.offset(0.0, 0.0).0, grab, "frame {frame}");
         d.comp.tick_ms(8.0);
+        assert_eq!(d.offset(0.0, 0.0).0, grab, "frame {frame}");
     }
 }
 

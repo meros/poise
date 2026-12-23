@@ -345,6 +345,7 @@ impl NestedHooks {
     fn has_pending_work(&self, state: &PoiseState) -> bool {
         self.force_render
             || state.scene.damage.is_dirty()
+            || state.held_motion_waits()
             || state.scene.has_active_animations()
             || state.look_animating()
             || state.look_settling()
@@ -639,6 +640,7 @@ impl OffscreenGlesHooks {
     fn has_pending_work(&self, state: &PoiseState) -> bool {
         self.force_render
             || state.scene.damage.is_dirty()
+            || state.held_motion_waits()
             || state.scene.has_active_animations()
             || state.look_animating()
             || state.look_settling()
