@@ -278,7 +278,11 @@ fn a_change_of_scene_format_is_not_seen() {
         at(&mut gpu, ms);
         let f = draw(&mut gpu, &graph(&scene, &out, vec![HDR]));
         assert!(worst(&before, &f, Some(HDR)) <= 2, "{ms} ms: video starts");
-        assert!(f.pixel(224, 96)[1] > 200, "{ms} ms: the video is missing");
+        let video = f32::from(f.pixel(224, 96)[1]);
+        assert!(
+            video > nits_to_pq(WHITE) * 255.0 + 10.0,
+            "{ms} ms: the video is missing"
+        );
     }
     scene.remove_node(node);
     let hold = FLOAT_HOLD.as_millis() as u64;
