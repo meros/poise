@@ -15,6 +15,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
 mod draw;
+mod hold;
 mod look;
 mod sync;
 mod theme;
@@ -129,6 +130,8 @@ pub struct Win31Look {
     /// the shell sets them before it draws.
     pub menu: Option<SystemMenu>,
     pub shell_menu: bool,
+    /// The engine's settle rule, as the 3.1 look shows it.
+    hold: hold::Hold,
 }
 
 impl Default for Win31Look {
@@ -160,6 +163,7 @@ impl Win31Look {
             base: LookMetrics::default(),
             menu: None,
             shell_menu: false,
+            hold: hold::Hold::default(),
         };
         look.base = look.metrics(1.0);
         look
