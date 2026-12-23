@@ -4,7 +4,8 @@
 
 use std::path::PathBuf;
 
-use poise_config::{AccelProfile, PoiseConfig};
+use poise_config::{AccelProfile, LookKind, PoiseConfig};
+use poise_look_fx::{EdgeStyle, ReconcilerConfig};
 use poise_types::OutputId;
 use poise_wm::{InputDeviceInfo, WmState};
 use tracing::{info, warn};
@@ -19,7 +20,7 @@ impl ShellI3 {
         let config = &self.config;
         set_layout(wm, config);
         wm.focus_wrapping = config.focus_wrapping;
-        set_appearance(wm, config);
+        set_appearance(wm, config, config.appearance.look);
         wm.set_window_rules(config.window_rules.clone());
         wm.set_window_assigns(config.window_assigns.clone());
         wm.workspace_outputs = config.workspace_outputs.clone();
@@ -134,26 +135,14 @@ impl ShellI3 {
         }
         if diff.appearance_changed {
             poise_render::font::update_font_description(next.appearance.font.clone());
-            set_appearance(&mut self.wm, &next);
+            let running = self.running_look();
+            set_appearance(&mut self.wm, &next, running);
             // The look is chosen at start; only the FX look takes its settings live.
-            if next.appearance.look != self.config.appearance.look {
+            if next.appearance.look != running {
                 warn!("appearance.look changes at the next start");
             }
             if let Some(fx) = self.fx_mut() {
-                fx.config.border_width = next.appearance.border_width;
-                fx.config.tab_bar_height = next.appearance.tab_bar_height;
-                fx.config.titles = next.appearance.titles;
-                fx.config.font.clone_from(&next.appearance.font);
-                fx.config.corner_radius = next.appearance.corner_radius;
-                fx.config.corner_exponent = next.appearance.corner_exponent;
-                fx.config.focused_border = next.appearance.focused_border;
-                fx.config.unfocused_border = next.appearance.unfocused_border;
-                fx.config.blur = next.appearance.blur;
-                fx.config.shadow = next.appearance.shadow;
-                fx.config.spring = next.appearance.spring_config();
-                fx.config.animate_layout = next.appearance.animate_layout;
-                fx.config.animation_duration_ms = next.appearance.animation_duration_ms;
-                fx.config.open_scale = next.appearance.open_scale;
+                set_look(&mut fx.config, &next, running);
             }
             if let Some(fx) = self.fx() {
                 let metrics = fx.config.metrics();
@@ -225,14 +214,44 @@ fn set_layout(wm: &mut WmState, config: &PoiseConfig) {
     wm.snap.enabled = config.layout.floating_snap;
 }
 
-fn set_appearance(wm: &mut WmState, config: &PoiseConfig) {
-    wm.border_width = config.appearance.border_width;
-    wm.floating_border_width = config.appearance.floating_border_width;
-    wm.smart_borders = config.appearance.smart_borders;
-    wm.hide_edge_borders = config.appearance.hide_edge_borders;
-    wm.hide_lone_tab = config.appearance.hide_lone_tab;
-    wm.default_blur_enabled = config.appearance.blur.enabled;
-    wm.default_shadows_enabled = config.appearance.shadow.enabled;
+fn set_appearance(wm: &mut WmState, config: &PoiseConfig, look: LookKind) {
+    let appearance = config.appearance.for_look(look);
+    wm.border_width = appearance.border_width;
+    wm.floating_border_width = appearance.floating_border_width;
+    wm.smart_borders = appearance.smart_borders;
+    wm.hide_edge_borders = appearance.hide_edge_borders;
+    wm.hide_lone_tab = appearance.hide_lone_tab;
+    wm.default_blur_enabled = appearance.blur.enabled;
+    wm.default_shadows_enabled = appearance.shadow.enabled;
+}
+
+/// Give the look `kind` its settings, at start and at every reload.
+pub(crate) fn set_look(look: &mut ReconcilerConfig, config: &PoiseConfig, kind: LookKind) {
+    let explicit = config.appearance.explicit;
+    let appearance = config.appearance.for_look(kind);
+    look.edge = (kind == LookKind::Edge).then(|| EdgeStyle {
+        title_padding: explicit.title_padding,
+        title_align: appearance
+            .titles
+            .filter(|_| explicit.title_align)
+            .map(|t| t.align),
+        shadows: appearance.shadow.enabled,
+        shadow: explicit.shadow_shape.then_some(appearance.shadow),
+    });
+    look.spring = appearance.spring_config();
+    look.border_width = appearance.border_width;
+    look.tab_bar_height = appearance.tab_bar_height;
+    look.titles = appearance.titles;
+    look.font = appearance.font;
+    look.corner_radius = appearance.corner_radius;
+    look.corner_exponent = appearance.corner_exponent;
+    look.focused_border = appearance.focused_border;
+    look.unfocused_border = appearance.unfocused_border;
+    look.blur = appearance.blur;
+    look.shadow = appearance.shadow;
+    look.animate_layout = appearance.animate_layout;
+    look.animation_duration_ms = appearance.animation_duration_ms;
+    look.open_scale = appearance.open_scale;
 }
 
 /// The input devices IPC `get_inputs` reports: one keyboard, pointer and touchpad with the

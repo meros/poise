@@ -160,11 +160,11 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             "--ai-socket" => ai_socket = args.next().map(PathBuf::from),
             "--config" => config_path = args.next().map(PathBuf::from),
             "--look" => {
-                let val = args.next().ok_or("--look requires fx|win31")?;
-                look_override = Some(
-                    poise_config::LookKind::parse(&val)
-                        .ok_or_else(|| format!("unknown look {val:?}; expected fx or win31"))?,
-                );
+                let val = args.next().ok_or("--look requires fx|win31|edge")?;
+                look_override =
+                    Some(poise_config::LookKind::parse(&val).ok_or_else(|| {
+                        format!("unknown look {val:?}; expected fx, win31 or edge")
+                    })?);
             }
             "--shell" => {
                 float_shell = match args.next().as_deref() {
@@ -199,7 +199,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                        --ipc-socket <path>           SWAYSOCK Unix socket path\n  \
                        --ai-socket <path>            POISE_AI_SOCK Unix socket path\n  \
                        --config <path>               Poise TOML or Sway/SwayFX config file\n  \
-                       --look <fx|win31>             Which look draws the desktop (default: config, else fx)\n  \
+                       --look <fx|win31|edge>        Which look draws the desktop (default: config, else fx)\n  \
                        --shell <i3|float>            The shell: i3 (tiling, sway's config and IPC; default) or float\n  \
                        --exec <cmd>                  Command to run once compositor is ready\n  \
                        --host-fd <fd>                Run under poise-host, which passes this (see docs/LIVE_SWITCH.md)\n  \

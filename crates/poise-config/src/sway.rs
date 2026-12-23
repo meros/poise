@@ -340,6 +340,7 @@ impl ParseCtx {
                 "corner_radius" => {
                     if let Some(r) = tokens.get(1).and_then(|v| v.parse::<f32>().ok()) {
                         self.cfg.appearance.corner_radius = r.max(0.0);
+                        self.cfg.appearance.explicit.corner_radius = true;
                     } else {
                         self.warn(
                             current_file,
@@ -353,7 +354,10 @@ impl ParseCtx {
                     apply_window_effect(&mut self.cfg, name, &tokens[1..]);
                 }
                 "default_border" => match parse_border_width(&tokens[1..]) {
-                    Some(w) => self.cfg.appearance.border_width = w,
+                    Some(w) => {
+                        self.cfg.appearance.border_width = w;
+                        self.cfg.appearance.explicit.border_width = true;
+                    }
                     None => self.warn(
                         current_file,
                         line_no,
@@ -514,7 +518,7 @@ impl ParseCtx {
                             current_file,
                             line_no,
                             "poise_look",
-                            format!("expected fx or win31: {line}"),
+                            format!("expected fx, win31 or edge: {line}"),
                         );
                     }
                 }
@@ -543,6 +547,7 @@ impl ParseCtx {
                     if let Some(ms) = tokens.get(1).and_then(|v| v.parse::<f32>().ok()) {
                         self.cfg.appearance.animation_duration_ms = ms.max(0.0);
                         self.cfg.appearance.animate_layout = ms > 0.0;
+                        self.cfg.appearance.explicit.animation_duration_ms = true;
                     }
                 }
                 "client.focused"
@@ -594,6 +599,7 @@ impl ParseCtx {
                             let titles = self.titles();
                             titles.padding_h = h;
                             titles.padding_v = v;
+                            self.cfg.appearance.explicit.title_padding = true;
                         }
                         _ => self.warn(
                             current_file,
@@ -627,7 +633,10 @@ impl ParseCtx {
                     }
                 }
                 "title_align" => match tokens.get(1).and_then(|v| TitleAlign::parse(v)) {
-                    Some(align) => self.titles().align = align,
+                    Some(align) => {
+                        self.titles().align = align;
+                        self.cfg.appearance.explicit.title_align = true;
+                    }
                     None => self.warn(
                         current_file,
                         line_no,
@@ -1474,6 +1483,13 @@ fn apply_window_effect(cfg: &mut PoiseConfig, name: &str, args: &[String]) {
         }
     };
     match name {
+        "shadows" => cfg.appearance.explicit.shadows = true,
+        "shadow_blur_radius" | "shadow_offset" | "shadow_color" | "shadow_inactive_color" => {
+            cfg.appearance.explicit.shadow_shape = true;
+        }
+        _ => {}
+    }
+    match name {
         "blur" => blur.enabled = switch,
         "blur_xray" => blur.xray = switch,
         "blur_passes" => {
@@ -1614,7 +1630,9 @@ mod tests {
             "{:?}",
             cfg.parse_warnings
         );
-        let again = PoiseConfig::from_toml(&cfg.to_toml_string()).expect("round trip");
+        let mut again = PoiseConfig::from_toml(&cfg.to_toml_string()).expect("round trip");
+        // The text names every setting, so all of them count as set.
+        again.appearance.explicit = cfg.appearance.explicit;
         assert_eq!(again.appearance, cfg.appearance);
         assert!(PoiseConfig::default().appearance.font.is_none());
     }
@@ -1636,7 +1654,9 @@ mod tests {
             Srgba::from_u8(0x11, 0x22, 0x33, 0x44)
         );
 
-        let again = PoiseConfig::from_toml(&cfg.to_toml_string()).expect("round trip");
+        let mut again = PoiseConfig::from_toml(&cfg.to_toml_string()).expect("round trip");
+        // The text names every setting, so all of them count as set.
+        again.appearance.explicit = cfg.appearance.explicit;
         assert_eq!(again.appearance, cfg.appearance);
         assert!(!PoiseConfig::default().appearance.blur.enabled);
         assert!(!parse_sway_config("blur disable").appearance.blur.enabled);

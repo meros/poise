@@ -371,7 +371,7 @@ The tests in `crates/poise-look-win31/tests/win31.rs` draw the i3 WM's `Desktop`
 
 Not measured: whether one scene for all outputs costs too much (see Second opinion). This look writes nodes only when the desktop changes, so it gives no new evidence either way.
 
-**Choosing the look in the compositor.** `poise --look win31`, or `poise_look win31` in a sway config (`[appearance] look = "win31"` in TOML), runs the i3 WM with the 3.1 look; `fx` is the default. The backend holds the look as one `Box<dyn poise_desktop::Look>`, made once at start in `make_look`, the only place that names a look. In step 6 that function and the trait object move to the shell as its look half. The trait:
+**Choosing the look in the compositor.** `poise --look win31`, or `poise_look win31` in a sway config (`[appearance] look = "win31"` in TOML), runs the i3 WM with the 3.1 look; `fx` is the default. `edge` ([LOOK_EDGE.md](LOOK_EDGE.md)) is a way for the FX look to draw, with the same motion and settle code. The backend holds the look as one `Box<dyn poise_desktop::Look>`, made once at start in `make_look`, the only place that names a look. In step 6 that function and the trait object move to the shell as its look half. The trait:
 
 - `output_metrics(scales)` and `metrics_of(output)`: layout, configures and `take_look_metrics` all read the chosen look's metrics, so a 3.1 tile is told its size inside the 18 px title bar and the 4 px border.
 - `draw(&Desktop, &Surroundings, scene, now)`. `Surroundings` moved from `poise-look-fx` to `poise-desktop`; look-fx re-exports it.

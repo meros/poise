@@ -647,6 +647,15 @@ impl ShellI3 {
         self.look.as_any().downcast_ref()
     }
 
+    /// The look that draws, whatever the config says by now.
+    pub(crate) fn running_look(&self) -> LookKind {
+        match self.fx() {
+            Some(fx) if fx.config.edge.is_some() => LookKind::Edge,
+            Some(_) => LookKind::Fx,
+            None => LookKind::Win31,
+        }
+    }
+
     pub fn fx_mut(&mut self) -> Option<&mut SceneReconciler> {
         self.look.as_any_mut().downcast_mut()
     }
@@ -756,28 +765,19 @@ impl ShellI3 {
 /// The look the config asks for. The only place that names a look.
 fn make_look(config: &PoiseConfig, animate_layout: bool) -> Box<dyn Look> {
     match config.appearance.look {
-        LookKind::Fx => Box::new(SceneReconciler::new(ReconcilerConfig {
-            spring: config.appearance.spring_config(),
-            border_width: config.appearance.border_width,
-            tab_bar_height: config.appearance.tab_bar_height,
-            corner_radius: config.appearance.corner_radius,
-            corner_exponent: config.appearance.corner_exponent,
-            focused_border: config.appearance.focused_border,
-            unfocused_border: config.appearance.unfocused_border,
-            blur: config.appearance.blur,
-            shadow: config.appearance.shadow,
-            animate_layout,
-            animation_duration_ms: config.appearance.animation_duration_ms,
-            open_scale: config.appearance.open_scale,
-            settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
-            titles: config.appearance.titles,
-            font: config.appearance.font.clone(),
-            // Title bars are as high as the renderer's font.
-            text_measure: Some(std::sync::Arc::new(
-                poise_render::font::RendererTextMeasure::new(),
-            )),
-            ..ReconcilerConfig::default()
-        })),
+        kind @ (LookKind::Fx | LookKind::Edge) => {
+            let mut fx = ReconcilerConfig {
+                settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
+                // Title bars are as high as the renderer's font.
+                text_measure: Some(std::sync::Arc::new(
+                    poise_render::font::RendererTextMeasure::new(),
+                )),
+                ..ReconcilerConfig::default()
+            };
+            config::set_look(&mut fx, config, kind);
+            fx.animate_layout = animate_layout;
+            Box::new(SceneReconciler::new(fx))
+        }
         // The 3.1 look jumps: a new window is drawn as soon as it has a buffer, nothing settles.
         LookKind::Win31 => {
             let mut look = Win31Look::default()

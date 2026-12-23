@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_math::{Point, Rect, Size};
+use poise_shell::Edges;
 
 use crate::command::{
     CommandError, CursorWarp, OutputPowerAction, WmCommand, parse_command_list, parse_workspace_num,
@@ -336,6 +337,10 @@ pub struct WmState {
     pub resize_command_seq: u64,
     /// Leaf windows resized by the latest incremental `resize grow|shrink` command.
     pub last_resized_windows: BTreeSet<WindowId>,
+    /// The container that the latest resize command changed, and the edges it moved.
+    pub(crate) last_resize: Option<(NodeId, Edges)>,
+    /// The edges the pointer holds of `active_floating_drag`; none while it moves it.
+    pub(crate) held_edges: Edges,
     pub(crate) clock_ms: u64,
 }
 
@@ -406,6 +411,8 @@ impl WmState {
             disabled_outputs: Vec::new(),
             resize_command_seq: 0,
             last_resized_windows: BTreeSet::new(),
+            last_resize: None,
+            held_edges: Edges::NONE,
             clock_ms: 0,
         }
     }
@@ -964,7 +971,7 @@ impl WmState {
 
     /// Layout of a new workspace. With `workspace_layout tabbed|stacking` the workspace is split
     /// and the containers in it get that layout (see `insert_tiling`), as in sway.
-    fn initial_layout(&self, output: Option<OutputId>) -> LayoutMode {
+    pub(crate) fn initial_layout(&self, output: Option<OutputId>) -> LayoutMode {
         let portrait = output
             .and_then(|o| self.outputs.get(&o))
             .is_some_and(|o| o.rect.h > o.rect.w);
@@ -1817,6 +1824,8 @@ impl WmState {
             disabled_outputs: self.disabled_outputs.clone(),
             resize_command_seq: self.resize_command_seq,
             last_resized_windows: self.last_resized_windows.clone(),
+            last_resize: self.last_resize,
+            held_edges: self.held_edges,
             clock_ms: self.clock_ms,
         }
     }

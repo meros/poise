@@ -10,7 +10,7 @@ mod hit;
 mod look;
 
 use poise_math::{Point, Rect};
-use poise_shell::{Focus, Plan, WindowPlan};
+use poise_shell::{Edges, Focus, Plan, WindowPlan};
 use poise_types::{OutputId, WindowId, define_id};
 
 pub use frame::{
@@ -38,6 +38,47 @@ pub struct Desktop {
     /// window snaps to when it is let go. They are not windows: nothing in them takes focus or
     /// clicks. Bottom to top, above the items of their space.
     pub previews: Vec<Preview>,
+    /// A whole container the user has selected (`focus parent`), when it holds more than one
+    /// window. Its windows are [`Placement::in_focus`] too.
+    pub selection: Option<Selection>,
+    /// The resize that runs, or the last one a key made.
+    pub resize: Option<Resize>,
+}
+
+/// A selected container.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Selection {
+    /// The space it is in, as for a window.
+    pub space: Option<SpaceId>,
+    pub rect: Rect,
+}
+
+/// What is being resized, and by which edges.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Resize {
+    /// The space it is in, as for a window.
+    pub space: Option<SpaceId>,
+    /// The window or the container whose edges move.
+    pub rect: Rect,
+    pub edges: Edges,
+    /// The room between those edges and what is on the other side of them.
+    pub gap: f32,
+    /// The part of its container it takes along the moved axis, from 0 to 1. `None` for what
+    /// floats.
+    pub share: Option<f32>,
+    /// The pointer holds the edges now.
+    pub held: bool,
+    /// Another number after each step a key makes, so that a look can tell a new one.
+    pub serial: u64,
+}
+
+/// One side of a rectangle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
 }
 
 /// A shape the look draws to show what will happen.
@@ -182,6 +223,16 @@ pub struct Placement {
     /// Not in focus, but what its container focuses next: the last one used there (sway's
     /// `focused_inactive_child`).
     pub focused_inactive: bool,
+    /// What gets the focus when the user goes back to its output, while the focus is on another
+    /// output. At most one window of each output.
+    pub resting_focus: bool,
+    /// Where the next window opens, when the user chose that with a split and this window is
+    /// alone in it.
+    pub opens_at: Option<Side>,
+    /// It follows the user from workspace to workspace.
+    pub sticky: bool,
+    /// It is shown from the scratchpad, or parked there.
+    pub scratchpad: bool,
     /// Asks for attention.
     pub urgent: bool,
     /// The window, or a container around it, is what the user moved last. It is drawn above the

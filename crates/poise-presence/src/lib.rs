@@ -198,6 +198,7 @@ impl Presence {
                 text: label.to_string(),
                 fill: status.glass_fill(),
                 dot: status.dot_oklch(now_ms),
+                asks: matches!(status, AgentStatus::NeedsApproval | AgentStatus::Error),
             });
         }
         for pulse in self.pulses.values() {

@@ -3,11 +3,13 @@
 //!
 //! Zero Wayland, Smithay, OS, or GPU dependencies.
 
+mod edge;
 mod look;
 mod overlays;
 pub mod reconciler;
 pub mod settle;
 
+pub use edge::EdgeStyle;
 pub use reconciler::{
     DEFAULT_TAB_BAR_HEIGHT, ReconcilerConfig, ResizeKind, SceneReconciler, Surroundings,
     badge_glass_material,

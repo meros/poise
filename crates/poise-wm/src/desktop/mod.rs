@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use poise_desktop::{Desktop, GroupId, Item, LookMetrics, Motion, Space, SpaceId, StyleOverrides};
 use poise_math::Rect;
+use poise_shell::Edges;
 use poise_types::{OutputId, WindowId};
 
 use crate::id::{NodeId, WorkspaceId};
@@ -96,6 +97,12 @@ impl DesktopCache {
             && let Some((window, outer)) = moved
             && self.move_window(window, outer)
         {
+            // What was resized last goes along when it is this window.
+            let resized = wm.held_edges != Edges::NONE
+                || wm.last_resize.map(|(id, _)| id) == wm.active_floating_drag;
+            if resized && let Some(resize) = &mut self.desktop.resize {
+                resize.rect = outer;
+            }
             debug_assert_eq!(
                 self.desktop,
                 {
@@ -216,6 +223,7 @@ struct Inputs {
     snapped: Option<NodeId>,
     lifted: Option<NodeId>,
     resize_command_seq: u64,
+    held_edges: Edges,
     metrics: BTreeMap<OutputId, LookMetrics>,
     styles: BTreeMap<WindowId, StyleOverrides>,
 }
@@ -299,6 +307,7 @@ impl Inputs {
         changed |= take(&mut self.snap_preview, &wm.snap.preview);
         changed |= take(&mut self.snapped, &wm.snap.snapped);
         changed |= take(&mut self.resize_command_seq, &wm.resize_command_seq);
+        changed |= take(&mut self.held_edges, &wm.held_edges);
         changed |= take(&mut self.metrics, metrics);
         changed |= take(&mut self.styles, styles);
         changed

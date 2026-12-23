@@ -261,6 +261,10 @@ impl TestWm {
                 motion: Motion::Jump,
                 in_focus: self.focus == Some(w.id),
                 focused_inactive: false,
+                resting_focus: false,
+                opens_at: None,
+                sticky: false,
+                scratchpad: false,
                 urgent: false,
                 lifted: false,
                 plan: WindowPlan {
@@ -297,7 +301,7 @@ impl TestWm {
             }],
             items,
             focus: self.focus.map_or(Focus::None, Focus::Window),
-            previews: Vec::new(),
+            ..Desktop::default()
         }
     }
 }

@@ -17,7 +17,7 @@ use mirror::Mirror as Gpu;
 use poise_ai::{
     PaneConstraint, PaneRole, PinnedEdge, dry_run_solved_layout, solve_spatial_constraints,
 };
-use poise_look_fx::{ReconcilerConfig, SceneReconciler};
+use poise_look_fx::{EdgeStyle, ReconcilerConfig, SceneReconciler};
 use poise_math::{Oklch, Rect, Size, Srgba};
 use poise_presence::ProvenanceKind;
 use poise_render::{DrawOp, PassKind, RenderGraph, RgbaFrame};
@@ -30,6 +30,7 @@ use poise_shell_i3::{
     TimelineScrubKeyframe, TimelineScrubMode,
 };
 use poise_testkit::Fx;
+use poise_types::{TitleBars, TitleColors};
 use poise_wm::{
     AgentAnnotation, LayerEffects, LayoutMode, SplitOrientation, WindowBlur, WindowShadow,
     WmCommand, WmSnapshot, WmState,
@@ -2544,4 +2545,84 @@ fn golden_window_scaled_to_half() {
             MAX_DIFF_RATIO,
         )
         .expect("scaled window golden match");
+}
+
+/// The look "Edge, lift, glass" (docs/LOOK_EDGE.md): the ring on the focused tile, a hairline on
+/// the others, tabs on glass with an urgent one, and a floating window with its shadow.
+fn edge_look_frame(ring: Srgba, unfocused: Srgba, name: &str) {
+    let mut gpu = Gpu::new_software_sized(1280, 720).expect("headless llvmpipe EGL");
+    let border = |child_border: Srgba, base: TitleColors| TitleColors {
+        child_border,
+        indicator: child_border,
+        ..base
+    };
+    let sway = TitleBars::default();
+    let config = ReconcilerConfig {
+        corner_radius: 16.0,
+        corner_exponent: 2.0,
+        animate_layout: false,
+        titles: Some(TitleBars {
+            focused: border(ring, sway.focused),
+            focused_inactive: border(unfocused, sway.focused_inactive),
+            unfocused: border(unfocused, sway.unfocused),
+            ..sway
+        }),
+        edge: Some(EdgeStyle {
+            shadows: true,
+            ..EdgeStyle::default()
+        }),
+        ..ReconcilerConfig::default()
+    };
+
+    let mut wm = WmState::new();
+    wm.add_output("DP-1", OUTPUT, 1.0);
+    wm.set_gaps(4.0, 0.0);
+    wm.take_look_metrics(&config.metrics());
+    let (left, _) = wm.open_window("nvim", "nvim");
+    let (first, _) = wm.open_window("cargo test", "foot");
+    let run = |wm: &mut WmState, line: &str| {
+        for result in wm.run_commands(line).1 {
+            result.unwrap_or_else(|e| panic!("{line}: {e:?}"));
+        }
+    };
+    run(&mut wm, "splitv");
+    run(&mut wm, "layout tabbed");
+    let (shown, _) = wm.open_window("Firefox", "firefox");
+    let (loose, _) = wm.open_window("mixer", "mixer");
+    run(&mut wm, "floating enable");
+    run(&mut wm, "resize set 260 180");
+    run(&mut wm, "move position 180 120");
+    wm.set_urgent(first, true);
+    wm.apply(WmCommand::FocusWindow(shown));
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = Fx::new(config);
+    reconciler.reconcile(&wm, &mut scene, 0);
+    for (window, id) in [(left, 501), (shown, 502), (loose, 503)] {
+        let rect = wm.window_rect(window).expect("placed");
+        let (w, h) = (rect.w.round() as u32, rect.h.round() as u32);
+        let pixels = make_editor_buffer(w, h);
+        attach_window_buffer(&mut gpu, &mut scene, &reconciler, window, id, w, h, &pixels);
+    }
+    reconciler.reconcile(&wm, &mut scene, 16);
+
+    let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
+    let (frame, _) = gpu.render_graph(&graph).expect("render the edge look");
+    frame
+        .assert_matches_golden(golden_path(name), CHANNEL_TOL, MAX_DIFF_RATIO)
+        .expect("edge look golden match");
+}
+
+#[test]
+fn golden_edge_look_light() {
+    let ring = Srgba::new(0.17, 0.37, 0.24, 1.0);
+    let unfocused = Srgba::new(0.86, 0.85, 0.82, 1.0);
+    edge_look_frame(ring, unfocused, "edge_look_light");
+}
+
+#[test]
+fn golden_edge_look_dark() {
+    let ring = Srgba::new(0.62, 0.85, 0.66, 1.0);
+    let unfocused = Srgba::new(0.24, 0.22, 0.21, 1.0);
+    edge_look_frame(ring, unfocused, "edge_look_dark");
 }

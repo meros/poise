@@ -496,6 +496,7 @@ pub fn apply(
             motion: mode.motion,
         });
         if mode.hovered == Some(p.window) {
+            p.frame.style.chosen = true;
             p.frame.style.accent = Some(HOVER);
             p.frame.style.halo = Some(Halo {
                 color: HOVER,
@@ -532,6 +533,10 @@ mod tests {
             motion: Motion::Jump,
             in_focus: false,
             focused_inactive: false,
+            resting_focus: false,
+            opens_at: None,
+            sticky: false,
+            scratchpad: false,
             urgent: false,
             lifted: false,
             plan: WindowPlan {
