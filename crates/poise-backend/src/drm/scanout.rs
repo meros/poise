@@ -47,6 +47,7 @@ use smithay::utils::{Buffer as BufferCoords, Physical, Rectangle, Size, Transfor
 use smithay::wayland::shm::with_buffer_contents;
 use tracing::{debug, trace, warn};
 
+use crate::desktop_compat::monotonic_now;
 use crate::drm::hdr::ConnectorHdrState;
 use crate::drm::health::OutputStats;
 use crate::drm::output::mode_refresh_mhz;
@@ -724,7 +725,10 @@ impl KmsOutputPresenter {
 
     /// Retire the previous frame when `DrmEvent::VBlank(crtc)` arrives.
     /// Returns `true` if the frame that just became visible used zero-copy Direct Scanout.
-    pub fn on_vblank(&mut self) -> bool {
+    ///
+    /// `kernel_flip` is the flip's timestamp on `CLOCK_MONOTONIC` when the kernel gave one: a
+    /// miss is judged by when the screen changed, not by when the event loop got to the event.
+    pub fn on_vblank(&mut self, kernel_flip: Option<Duration>) -> bool {
         self.frame_done_at = Instant::now();
         if let Some(presented) = self.pending_frame.take() {
             // Dropping the old `active_frame` releases its `WlBuffer` + signals its
@@ -735,7 +739,7 @@ impl KmsOutputPresenter {
         self.vblank_pending = false;
         if self
             .stats
-            .record_vblank(Instant::now(), mode_refresh_mhz(&self.mode))
+            .record_vblank(Instant::now(), kernel_flip, mode_refresh_mhz(&self.mode))
         {
             trace!(
                 output = %self.name,
@@ -911,7 +915,8 @@ impl KmsOutputPresenter {
 
         self.vblank_pending = true;
         self.pending_was_direct_scanout = self.last_direct_scanout;
-        self.stats.record_cursor_only_submit(Instant::now());
+        self.stats
+            .record_cursor_only_submit(Instant::now(), monotonic_now());
         self.cursor_dirty = false;
         self.last_hardware_cursor = cursor_geom.is_some();
         trace!(
@@ -1105,7 +1110,8 @@ impl KmsOutputPresenter {
                         self.pending_was_direct_scanout = true;
                         self.vblank_pending = true;
                         self.power.committed();
-                        self.stats.record_submit(Instant::now(), true);
+                        self.stats
+                            .record_submit(Instant::now(), monotonic_now(), true);
                         self.needs_redraw = false;
                         self.cursor_dirty = false;
                         self.pending_damage.clear();
@@ -1434,7 +1440,8 @@ impl KmsOutputPresenter {
         self.pending_was_direct_scanout = false;
         self.vblank_pending = true;
         self.power.committed();
-        self.stats.record_submit(Instant::now(), false);
+        self.stats
+            .record_submit(Instant::now(), monotonic_now(), false);
         self.needs_redraw = false;
         self.cursor_dirty = false;
         self.pending_damage.clear();

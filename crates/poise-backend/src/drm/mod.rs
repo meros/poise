@@ -1871,20 +1871,6 @@ impl DrmRuntime {
                         presenter.stats.vblank_on_device();
                     }
                 }
-                let info = self
-                    .gpus
-                    .get_mut(&dev_id)
-                    .and_then(|gpu| gpu.outputs.get_mut(&crtc_handle))
-                    .map(|presenter| {
-                        let was_direct = presenter.on_vblank();
-                        (presenter.output_id, was_direct, presenter.needs_work())
-                    });
-                let Some((output_id, was_direct_scanout, mut should_render)) = info else {
-                    return;
-                };
-
-                self.try_confirm_lock(state);
-
                 // Real kernel VBlank timestamp + accurate per-output presentation flags.
                 let (timestamp, hw_seq, has_hw_clock) = match metadata {
                     Some(meta) => match meta.time {
@@ -1897,6 +1883,21 @@ impl DrmRuntime {
                     },
                     None => (crate::desktop_compat::monotonic_now(), None, false),
                 };
+                let kernel_flip = has_hw_clock.then_some(timestamp);
+                let info = self
+                    .gpus
+                    .get_mut(&dev_id)
+                    .and_then(|gpu| gpu.outputs.get_mut(&crtc_handle))
+                    .map(|presenter| {
+                        let was_direct = presenter.on_vblank(kernel_flip);
+                        (presenter.output_id, was_direct, presenter.needs_work())
+                    });
+                let Some((output_id, was_direct_scanout, mut should_render)) = info else {
+                    return;
+                };
+
+                self.try_confirm_lock(state);
+
                 let mut flags = wp_presentation_feedback::Kind::Vsync
                     | wp_presentation_feedback::Kind::HwCompletion;
                 if has_hw_clock {
@@ -2510,17 +2511,32 @@ impl DrmRuntime {
             return;
         }
         self.last_health_log = Instant::now();
-        for gpu in self.gpus.values() {
-            for p in gpu.outputs.values() {
+        for gpu in self.gpus.values_mut() {
+            for p in gpu.outputs.values_mut() {
+                // The interval part says what happened in the last 30 s; the totals since start
+                // follow. `missed` is judged by the kernel's flip timestamp; `late_events` are
+                // flips that landed on time but whose event the loop handled late.
+                let i = p.stats.take_interval();
                 let s = &p.stats;
                 let line = format!(
-                    "frames={} direct={} cursor_only={} vblanks={} missed={} timeouts={} errors={} \
-                     busy={} avg_ms={:.2} max_ms={:.2}",
+                    "last 30 s: frames={} vblanks={} missed={} late_events={} first_ms={} \
+                     max_ms={:.2} | total: frames={} direct={} cursor_only={} vblanks={} \
+                     missed={} late_events={} kernel_timed={} timeouts={} errors={} busy={} \
+                     avg_ms={:.2} max_ms={:.2}",
+                    i.frames,
+                    i.vblanks,
+                    i.missed,
+                    i.late_events,
+                    i.first_frame_ms
+                        .map_or_else(|| "-".to_owned(), |ms| format!("{ms:.2}")),
+                    i.max_frame_ms,
                     s.frames_presented,
                     s.direct_scanout_frames,
                     s.cursor_only_flips,
                     s.vblanks,
                     s.missed_vblanks,
+                    s.late_flip_events,
+                    s.kernel_timed_flips,
                     s.flip_timeouts,
                     s.present_errors,
                     s.busy_commits,
