@@ -391,15 +391,28 @@ impl PoiseState {
     }
 
     /// Take the mode, scale, position and power of the outputs from the last Poise. Call this
-    /// before the outputs light up: they must not first show what the config says. Whether there
-    /// was a last Poise.
+    /// before the outputs light up: they must not first show what the config says. HDR stays off
+    /// unless the last Poise ended for a switch. Whether there was a last Poise.
     pub(crate) fn restore_outputs(&mut self, welcome: &Welcome) -> bool {
-        let Some(snapshot) = &welcome.snapshot else {
+        // The first Poise of a session has nobody before it.
+        let failed = welcome.generation > 1 && !welcome.after_switch;
+        if welcome.snapshot.is_none() && !failed {
             return false;
-        };
-        let settings = EngineSettings::of_snapshot(snapshot);
+        }
+        let settings = welcome
+            .snapshot
+            .as_ref()
+            .map(EngineSettings::of_snapshot)
+            .unwrap_or_default();
         self.output_mgmt.hdr_dimming = settings.hdr_dimming;
-        let overrides = settings.outputs;
+        let mut overrides = settings.outputs;
+        if failed && crate::outputs::hold_hdr_off(&self.engine_config, &mut overrides) {
+            warn!(
+                "HDR starts off: the last Poise crashed or hung, or the host does not say how it \
+                 ended, and HDR may be why; `output <name> hdr on` or a reload that changes \
+                 outputs turns it on again"
+            );
+        }
         // A backend with virtual outputs has asked for the config's settings already.
         for request in &mut self.output_mgmt.pending {
             request.candidate.clone_from(&overrides);

@@ -31,6 +31,7 @@ use wayland_protocols_wlr::output_management::v1::server::zwlr_output_configurat
 use wayland_server::Resource;
 use wayland_server::backend::GlobalId;
 
+use crate::drm::hdr::HDR_BY_DEFAULT;
 use crate::protocols::output_management::ManagerInstance;
 use crate::state::PoiseState;
 
@@ -293,7 +294,28 @@ pub struct OutputManagement {
     pub lid_closed: Option<bool>,
 }
 
-/// Effective config for `head`: Sway config entries, then runtime overrides.
+/// For a Poise that follows one that crashed or hung: no output starts in HDR, so a crash that HDR
+/// causes does not repeat. A command for the output, or a reload that changes outputs, goes before
+/// this. `false` when nothing asked for HDR.
+pub(crate) fn hold_hdr_off(
+    config: &EngineConfig,
+    overrides: &mut BTreeMap<String, OutputConfig>,
+) -> bool {
+    let asked = |o: &OutputConfig| o.hdr == Some(true);
+    if !(HDR_BY_DEFAULT || config.outputs.iter().any(asked) || overrides.values().any(asked)) {
+        return false;
+    }
+    for o in overrides.values_mut().filter(|o| asked(o)) {
+        o.hdr = None;
+    }
+    overrides
+        .entry("*".to_owned())
+        .or_insert_with(|| OutputConfig::named("*"))
+        .hdr = Some(false);
+    true
+}
+
+/// Effective config for `head`: Sway config entries, then runtime overrides (`*`, then its own).
 #[must_use]
 pub fn effective_config(
     config: &EngineConfig,
@@ -301,11 +323,14 @@ pub fn effective_config(
     head: &HeadInfo,
 ) -> Option<OutputConfig> {
     let base = config.output_config_for(&head.name, &head.identifier());
-    match (base, overrides.get(&head.name)) {
-        (Some(b), Some(o)) => Some(o.merged_over(&b)),
-        (None, Some(o)) => Some(o.clone()),
-        (b, None) => b,
-    }
+    let mut merged = [overrides.get("*"), overrides.get(&head.name)]
+        .into_iter()
+        .flatten()
+        .fold(base, |under, o| {
+            Some(under.map_or_else(|| o.clone(), |u| o.merged_over(&u)))
+        })?;
+    merged.name.clone_from(&head.name);
+    Some(merged)
 }
 
 fn find_mode(head: &HeadInfo, w: u32, h: u32, refresh: Option<u32>) -> Option<OutputModeInfo> {
@@ -1017,6 +1042,41 @@ mod tests {
         // Rotated 2880x1800 at 1.5 -> 1200x1920 logical, placed right of DP-1 (2560 wide).
         assert_eq!(edp.position, (2560, 0));
         assert_eq!(edp.transform, OutputTransform::Rotate90);
+    }
+
+    #[test]
+    fn after_a_crash_hdr_is_off_until_it_is_asked_for() {
+        let on = |name: &str| OutputConfig {
+            hdr: Some(true),
+            scale: Some(1.5),
+            ..OutputConfig::named(name)
+        };
+        let hdr = |cfg: &EngineConfig, ov: &BTreeMap<_, _>| {
+            let plan = resolve_plan(cfg, ov, &heads(), false).unwrap();
+            let p = plan.iter().find(|p| p.name == "DP-1").unwrap();
+            (p.hdr, p.scale)
+        };
+        let by_config = EngineConfig {
+            outputs: vec![on("DP-1")],
+            ..EngineConfig::default()
+        };
+        let by_command = BTreeMap::from([("DP-1".to_owned(), on("DP-1"))]);
+        for (cfg, mut ov) in [
+            (by_config, BTreeMap::new()),
+            (EngineConfig::default(), by_command.clone()),
+        ] {
+            assert_eq!(hdr(&cfg, &ov), (Some(true), 1.5));
+            assert!(hold_hdr_off(&cfg, &mut ov));
+            assert_eq!(hdr(&cfg, &ov), (Some(false), 1.5), "only HDR is dropped");
+            ov.extend(by_command.clone());
+            assert_eq!(hdr(&cfg, &ov), (Some(true), 1.5), "asked for again");
+        }
+        let mut nothing = BTreeMap::new();
+        assert_eq!(
+            hold_hdr_off(&EngineConfig::default(), &mut nothing),
+            HDR_BY_DEFAULT
+        );
+        assert_eq!(nothing.is_empty(), !HDR_BY_DEFAULT);
     }
 
     #[test]

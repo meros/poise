@@ -135,6 +135,10 @@ pub struct Welcome {
     /// No Poise of this session was ready before: run the startup commands.
     #[serde(default)]
     pub first: bool,
+    /// The last Poise ended because the host asked it to, for a switch. Otherwise it crashed or
+    /// hung, or this is the way back from a build that did. Also `false` from an older host.
+    #[serde(default)]
+    pub after_switch: bool,
     pub wayland_display: String,
     /// Use only serials above this.
     pub serial: u32,
