@@ -380,7 +380,7 @@ pub trait Shell {
     fn poll(&mut self, _eng: &mut dyn Engine, _fx: &mut Effects) {}
     /// Everything needed to carry on after a live switch: a JSON object, whose keys go beside
     /// the engine's in the host's snapshot (so none of `windows`, `next_window_id`,
-    /// `xkb_layout`, `pointer`, `outputs_off`). Sent to the host after changes.
+    /// `xkb_layout`, `pointer`, `outputs_off`, `settings`). Sent to the host after changes.
     fn snapshot(&self) -> Vec<u8>;
     /// Carry on from a snapshot (empty: there is none) when Poise joins the host, before the
     /// windows of the last session come back ([`Event::WindowReturned`]); [`Event::Restored`]

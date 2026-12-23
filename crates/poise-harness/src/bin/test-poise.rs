@@ -6,7 +6,9 @@ use std::time::Duration;
 use poise_backend::HeadlessConfig;
 use poise_backend::headless::run_headless;
 use poise_backend::host::{Pretend, take_host_fd};
-use poise_config::{LookKind, PoiseConfig, XwaylandMode};
+use poise_config::{InputAction, Keybinding, LookKind, PoiseConfig, XwaylandMode};
+use poise_input::Modifiers;
+use poise_wm::WmCommand;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -46,6 +48,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     LookKind::parse(&look).ok_or(format!("unknown look {look}"))?;
             }
             "--second-output" => cfg.more_outputs = vec![("HEADLESS-2".into(), 800, 600)],
+            "--inner-gap" => config.layout.inner_gap = value()?.parse()?,
+            // A config with a binding mode: Escape leaves it.
+            "--binding-mode" => config.custom_keybindings.push(Keybinding {
+                mode: value()?,
+                ..Keybinding::simple(
+                    Modifiers::default(),
+                    "escape",
+                    InputAction::Wm(WmCommand::SetBindingMode("default".into())),
+                )
+            }),
             "--without" => pretend.without.push(value()?),
             "--snapshot-format" => pretend.snapshot_format = Some(value()?.parse()?),
             "--protocol" => pretend.protocol = Some(value()?.parse()?),

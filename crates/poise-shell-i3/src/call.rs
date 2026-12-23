@@ -4,7 +4,7 @@
 use poise_config::{FocusOnWindowActivation, InputAction};
 use poise_math::Point;
 use poise_shell::{Effect, Effects, Engine, Event, PointerWarp, Request};
-use poise_types::{Wallpaper, WindowId};
+use poise_types::WindowId;
 use poise_wm::{CursorWarp, WmCommand, WmEvent};
 use serde_json::json;
 use tracing::{info, warn};
@@ -137,7 +137,7 @@ impl ShellI3 {
                     }));
                 }
                 WmEvent::BackgroundChanged { path, mode, .. } => {
-                    fx.push(Effect::Wallpaper(Wallpaper::from_background(path, mode)));
+                    self.set_background(path, mode, fx);
                 }
                 WmEvent::OutputConfigRequested { target, directives } => {
                     fx.push(Effect::OutputDirectives {
@@ -202,7 +202,10 @@ impl ShellI3 {
                     fx.push(Effect::Quit);
                 }
                 ShellAction::ReloadOutputs => fx.push(Effect::ReloadOutputs),
-                ShellAction::SetWallpaper(wallpaper) => fx.push(Effect::Wallpaper(wallpaper)),
+                ShellAction::SetWallpaper(wallpaper) => {
+                    self.background_set = None;
+                    fx.push(Effect::Wallpaper(wallpaper));
+                }
                 ShellAction::DamageAll => fx.push(Effect::DamageAll),
                 // The engine settings that went out with the reload carry the input config.
                 ShellAction::ApplyInput(_) => {}

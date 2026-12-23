@@ -7,7 +7,8 @@
 use std::path::PathBuf;
 
 use poise_types::{OutputDirective, OutputTransform, Wallpaper};
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::input::Modifiers;
 
@@ -392,4 +393,18 @@ impl XwaylandMode {
             _ => None,
         }
     }
+}
+
+/// For `#[serde(deserialize_with)]` in what one Poise leaves the next across a live switch: `T`,
+/// or its default when another build wrote it so that it does not fit. It then costs only itself.
+///
+/// # Errors
+/// The input is no valid data at all.
+pub fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(T::deserialize(value).unwrap_or_default())
 }

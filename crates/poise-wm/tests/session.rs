@@ -1,7 +1,9 @@
 //! Tier 1: a new Poise takes over the windows of the old one.
 
 use poise_math::Rect;
-use poise_wm::{WindowId, WmCommand, WmEvent, WmSession, WmState, parse_for_window_rule};
+use poise_wm::{
+    LayoutEngineKind, WindowId, WmCommand, WmEvent, WmSession, WmState, parse_for_window_rule,
+};
 
 fn desk(outputs: &[&str]) -> WmState {
     let mut wm = WmState::new();
@@ -144,4 +146,39 @@ fn closing_what_did_not_return_moves_the_focus() {
     assert_eq!(new.focused_window(), Some(one));
     new.apply(WmCommand::FocusWindow(WindowId(99)));
     new.check_invariants().unwrap();
+}
+
+#[test]
+fn what_was_set_on_windows_and_workspaces_returns() {
+    let mut old = desk(&["A"]);
+    let (one, _) = old.open_window("one", "app");
+    old.open_window("two", "app");
+    for line in [
+        "[title=one] blur disable, shadows disable, poise_window_scale 0.5",
+        "poise_engine master-stack",
+        "workspace_transform current 0.8 0.5 -100 0",
+    ] {
+        run(&mut old, line);
+    }
+    let mut new = desk(&["A"]);
+    new.restore_session(old.session()).unwrap();
+    let node = old.window_to_node[&one];
+    let window = new.containers[&node].as_leaf().unwrap();
+    assert_eq!((window.blur, window.shadows), (Some(false), Some(false)));
+    assert_eq!(window.view_scale, 0.5);
+    let ws = new.active_workspace_id().unwrap();
+    assert_eq!(
+        new.workspaces[&ws].layout_engine,
+        LayoutEngineKind::MasterStack
+    );
+
+    // The transform is where it was going, and the next command still counts as a new one.
+    let transform = new.workspace_transforms[&ws];
+    assert!(transform.active);
+    assert_eq!(
+        (transform.scale, transform.alpha, transform.dx),
+        (0.8, 0.5, -100.0)
+    );
+    run(&mut new, "workspace_transform current 1 1 0 0");
+    assert!(new.workspace_transforms[&ws].revision > transform.revision);
 }

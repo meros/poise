@@ -2139,6 +2139,19 @@ impl WmState {
         self.next_window_id = self.next_window_id.max(window);
     }
 
+    /// The workspace transforms of the last Poise. They are where they were going: nothing enters.
+    pub(crate) fn take_transforms(&mut self, from: BTreeMap<WorkspaceId, WorkspaceTransform>) {
+        self.workspace_transforms = from;
+        self.workspace_transforms
+            .retain(|id, _| self.workspaces.contains_key(id));
+        for transform in self.workspace_transforms.values_mut() {
+            transform.entry_origin = None;
+            self.next_transform_revision = self
+                .next_transform_revision
+                .max(transform.revision.wrapping_add(1));
+        }
+    }
+
     /// Count the rules that match `window` now as applied.
     pub(crate) fn skip_matching_rules(&mut self, window: WindowId) {
         let Some(container) = self

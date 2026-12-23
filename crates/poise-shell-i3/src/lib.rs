@@ -28,6 +28,7 @@ pub mod overview;
 pub mod palette;
 pub mod pointer;
 mod pointer_events;
+mod runtime_settings;
 mod session;
 mod shell_impl;
 mod sockets;
@@ -105,6 +106,9 @@ pub struct ShellI3 {
     pub config: PoiseConfig,
     /// The file the config came from; `None` for a built-in or test config.
     pub config_path: Option<PathBuf>,
+    /// The source and mode of the last `output ... bg` command, until a reload brings another
+    /// wallpaper.
+    pub(crate) background_set: Option<(String, String)>,
     /// What `GET_CONFIG` answers: the loaded file's text ([`config::config_text`]).
     pub config_raw: String,
     /// The key and switch bindings, with every key under the name presses are read as.
@@ -229,6 +233,7 @@ impl ShellI3 {
             config_raw: config::config_text(&config, config_path.as_deref()),
             config,
             config_path,
+            background_set: None,
             keys: bindings::KeyRouter::default(),
             gestures: poise_input::GestureTracker::new(),
             gesture_claim: gesture::Claim::None,
