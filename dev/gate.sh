@@ -56,10 +56,14 @@ main() {
     [[ ${#gpu[@]} -gt 0 ]] || refuse "found no test that opens /dev/dri"
     GPU_TESTS=(cargo nextest run -p poise-render -p poise-harness "${gpu[@]}" --no-fail-fast)
 
+    # Its own package since poise-bench; older commits have it in poise-harness.
+    local bench_dir
+    bench_dir="$(echo crates/*/benches/baseline)"
+
     # Build side by side (debug and release have separate cargo locks), then run one at a time, so
     # that no build slows a test down.
     local bench debug
-    step build-bench cargo bench -p poise-harness --bench baseline --no-run & bench=$!
+    step build-bench cargo bench -p "$(cut -d/ -f2 <<<"$bench_dir")" --bench baseline --no-run & bench=$!
     step build-debug debug_builds & debug=$!
     local ok=1
     wait "$bench" || ok=0

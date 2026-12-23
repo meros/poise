@@ -1,0 +1,29 @@
+[package]
+name = "poise-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+# A package of its own because cargo builds a package's programs before its benches: next to
+# poise-harness's test programs, every bench build also linked each of those with LTO.
+
+[dev-dependencies]
+poise-backend = { workspace = true }
+poise-config = { workspace = true }
+poise-ipc = { workspace = true }
+libc = { workspace = true }
+serde_json = { workspace = true }
+smithay = { workspace = true }
+tempfile = { workspace = true }
+wayland-client = { workspace = true }
+wayland-protocols = { workspace = true }
+wayland-protocols-misc = { workspace = true }
+wayland-protocols-wlr = { workspace = true }
+
+[[bench]]
+name = "baseline"
+harness = false

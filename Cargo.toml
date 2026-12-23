@@ -21,6 +21,7 @@ members = [
     "crates/poisectl",
     "crates/poise-host",
     "crates/poise-harness",
+    "crates/poise-bench",
     "crates/poise-testkit",
     "dev/compare/client",
 ]
