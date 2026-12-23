@@ -11,6 +11,7 @@ fn output(name: &str, x: f32) -> OutputInfo {
         model: "Virtual".into(),
         serial: String::new(),
         rect: Rect::new(x, 0.0, 1000.0, 500.0),
+        usable: Rect::new(x, 0.0, 1000.0, 500.0),
         scale: 1.0,
         refresh_mhz: 60_000,
     }
@@ -78,6 +79,7 @@ fn windows_and_outputs_keep_the_engines_ids() {
         &Event::OutputRemoved {
             output: right,
             last: Box::new(last),
+            disabled: false,
         },
     );
     assert!(!wm.outputs.contains_key(&right));
@@ -193,6 +195,7 @@ fn the_stand_in_output_never_shares_an_id() {
         &Event::OutputRemoved {
             output: gone,
             last: Box::new(last),
+            disabled: false,
         },
     );
     let a = world.open_window(window("a"));

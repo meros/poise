@@ -2,9 +2,10 @@
 //!
 //! The shell owns the socket, the framing, the subscriptions and the routing of every request:
 //! the Sway messages go to [`poise_ipc::IpcRouter`] and the WM, the shell's own `poise_*`
-//! commands are answered here, and what is left goes to the engine through
-//! [`IpcHost::engine_command`] (its diagnostics: layers, glass, colour, outputs, captures). The
-//! engine knows nothing of the wire format.
+//! commands are answered here, and the other `poise_*` commands go to the engine
+//! (`poise_shell::Effect::EngineCommand`: its diagnostics, captures and test input). The client
+//! waits until the engine replies ([`engine_reply`]); a command the engine does not know goes to
+//! the WM then. The engine knows nothing of the wire format.
 //!
 //! Trees and events report what the look draws ([`drawn_frames`]), as Sway does: the border a
 //! status or a rule widened, and a `window_rect` inside of the frame.
@@ -12,6 +13,7 @@
 mod server;
 mod visuals;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use poise_desktop::{Desktop, Look};
@@ -24,16 +26,27 @@ pub use poise_ipc::DrawnFrames;
 pub use server::{IpcClient, IpcServer};
 pub use visuals::ModeFacts;
 
-/// The shell's IPC state that is not the socket. The socket ([`IpcServer`]) is registered on the
-/// engine's event loop, so the engine's runtime holds it.
-#[derive(Debug, Default)]
+/// The shell's IPC: the socket, once bound, and what goes out on it.
+#[derive(Default)]
 pub struct ShellIpc {
     /// `SWAYSOCK`, also given to spawned programs.
     pub socket_path: PathBuf,
+    /// The socket ([`ShellI3::bind_sockets`](crate::ShellI3::bind_sockets)).
+    pub server: Option<IpcServer>,
     /// WM events not yet sent to subscribers.
     pub events: Vec<WmEvent>,
     /// What was drawn when IPC last asked, for windows that closed since.
     last_drawn: DrawnFrames,
+}
+
+impl std::fmt::Debug for ShellIpc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShellIpc")
+            .field("socket_path", &self.socket_path)
+            .field("bound", &self.server.is_some())
+            .field("events", &self.events.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ShellIpc {
@@ -104,13 +117,13 @@ pub trait IpcHost {
     /// What the look draws now, for windows that `events` closes too
     /// ([`ShellIpc::remember_drawn`] over [`drawn_frames`]).
     fn drawn(&mut self, events: &[WmEvent]) -> DrawnFrames;
-    /// An engine diagnostic or test command (`poise_tick`, `poise_capture_png`,
-    /// `poise_inspect_layers`, ...): its reply, or `None` when the engine does not know it.
-    fn engine_command(&mut self, command: &str) -> Option<String>;
-    /// The engine's part of `poise_debug_dump`: an object whose keys go into the dump.
-    fn engine_debug(&mut self) -> Value;
+    /// Hand `command` to the engine (`poise_shell::Effect::EngineCommand`): its reply comes
+    /// later, to [`engine_reply`].
+    fn ask_engine(&mut self, command: &str);
     /// `poise_inspect_visuals` ([`crate::ShellI3::inspect_visuals`]).
     fn inspect_visuals(&mut self) -> Value;
+    /// `poise_inspect_overview`: the overview, the drawn windows and the swipe.
+    fn inspect_overview(&mut self) -> Value;
     /// Act on WM events that a request caused (the engine's `process_wm_events`), which queues
     /// them for subscribers too.
     fn process_wm_events(&mut self, events: Vec<WmEvent>);
@@ -134,8 +147,9 @@ fn route(
 }
 
 /// The reply to `poise_debug_dump`: the tree, outputs and workspaces as `GET_TREE`,
-/// `GET_OUTPUTS` and `GET_WORKSPACES` give them, and the engine's state.
-pub fn debug_dump(host: &mut impl IpcHost) -> Value {
+/// `GET_OUTPUTS` and `GET_WORKSPACES` give them, and the engine's state (`engine`, the reply to
+/// `poise_shell::ENGINE_DEBUG`).
+pub fn debug_dump(host: &mut impl IpcHost, engine: Option<&str>) -> Value {
     let mut query = |ty: MessageType| -> Value {
         route(host, &IpcMessage::new(ty, Vec::new()))
             .ok()
@@ -153,62 +167,166 @@ pub fn debug_dump(host: &mut impl IpcHost) -> Value {
         "outputs": outputs,
         "workspaces": workspaces,
     });
-    if let (Some(dump), Value::Object(engine)) = (dump.as_object_mut(), host.engine_debug()) {
+    let engine = engine.and_then(|e| serde_json::from_str::<Value>(e).ok());
+    if let (Some(dump), Some(Value::Object(engine))) = (dump.as_object_mut(), engine) {
         dump.extend(engine);
     }
     dump
 }
 
-/// The reply to a `RUN_COMMAND` that the shell or the engine answers itself, or `None` for one
-/// that goes to the WM.
-fn own_command(host: &mut impl IpcHost, text: &str) -> Option<String> {
+/// What the shell does with a `RUN_COMMAND`.
+enum Own {
+    /// The shell answers it now.
+    Reply(String),
+    /// The engine answers it (or says it is not its own, and the WM gets it).
+    Engine,
+    /// The WM's.
+    Wm,
+}
+
+/// Commands that are the shell's own or may be the engine's.
+fn own_command(host: &mut impl IpcHost, text: &str) -> Own {
     match text.trim() {
-        "poise_debug_dump" => Some(debug_dump(host).to_string()),
-        "poise_inspect_visuals" => Some(host.inspect_visuals().to_string()),
-        trimmed => host.engine_command(trimmed),
+        "poise_debug_dump" => {
+            host.ask_engine(poise_shell::ENGINE_DEBUG);
+            Own::Engine
+        }
+        "poise_inspect_visuals" => Own::Reply(host.inspect_visuals().to_string()),
+        "poise_inspect_overview" => Own::Reply(host.inspect_overview().to_string()),
+        // `lock_fade` (swayfx's) is the engine's: it fades the next session lock in.
+        trimmed if trimmed.starts_with("poise_") || trimmed.starts_with("lock_fade") => {
+            host.ask_engine(trimmed);
+            Own::Engine
+        }
+        _ => Own::Wm,
     }
 }
 
+/// The shell's facts in an engine reply that reports them beside its own (the mode, the
+/// layer effects).
+fn with_shell_facts(host: &mut impl IpcHost, command: &str, reply: String) -> String {
+    let command = command.trim();
+    let click = command.starts_with("poise_click ");
+    let glass = command == "poise_inspect_glass";
+    if !click && !glass {
+        return reply;
+    }
+    let Ok(mut value) = serde_json::from_str::<Value>(&reply) else {
+        return reply;
+    };
+    let mode = host.session_facts().mode_name;
+    let object = if click {
+        value.get_mut(0).and_then(Value::as_object_mut)
+    } else {
+        value.as_object_mut()
+    };
+    let Some(object) = object else {
+        return reply;
+    };
+    object.insert("mode".to_string(), json!(mode));
+    if glass {
+        let effects = json!(host.wm().layer_effects);
+        object.insert("layer_effects".to_string(), effects);
+    }
+    value.to_string()
+}
+
 /// Answer every request that is waiting on `server`.
-pub fn poll<D: 'static>(server: &mut IpcServer<D>, host: &mut impl IpcHost) {
-    for (mut client, msgs) in server.drain_requests() {
-        let mut keep_alive = true;
-        for msg in msgs {
-            if msg.msg_type == MessageType::RunCommand as u32
-                && let Ok(text) = msg.payload_str()
-                && let Some(reply) = own_command(host, text)
-            {
-                let reply = IpcMessage::new(MessageType::RunCommand, reply.into_bytes());
-                if let Err(err) = client.write_reply(&reply) {
-                    debug!("ipc reply write failed: {err}");
-                    keep_alive = false;
-                    break;
-                }
-                continue;
-            }
-            match route(host, &msg) {
-                Ok(outcome) => {
-                    if let Err(err) = client.write_reply(&outcome.reply) {
-                        debug!("ipc reply write failed: {err}");
-                        keep_alive = false;
-                        break;
+pub fn poll(server: &mut IpcServer, host: &mut impl IpcHost) {
+    for (client, msgs) in server.drain_requests() {
+        serve(server, host, client, msgs.into());
+    }
+}
+
+/// The engine's reply to the command of the client that waits longest: answer it, and go on
+/// with what that client sent after it.
+pub fn engine_reply(server: &mut IpcServer, host: &mut impl IpcHost, reply: Option<String>) {
+    let Some((mut client, msg, rest)) = server.unpark() else {
+        return;
+    };
+    let text = msg.payload_str().unwrap_or_default().trim().to_string();
+    let reply = if text == "poise_debug_dump" {
+        Some(debug_dump(host, reply.as_deref()).to_string())
+    } else {
+        reply.map(|r| with_shell_facts(host, &text, r))
+    };
+    let answered = match reply {
+        Some(reply) => write(
+            &mut client,
+            IpcMessage::new(MessageType::RunCommand, reply.into_bytes()),
+        ),
+        None => answer(host, &mut client, &msg),
+    };
+    if answered {
+        serve(server, host, client, rest);
+    } else {
+        server.drop_client(client);
+    }
+}
+
+/// Answer `msgs` of `client` in order, until one waits for the engine.
+fn serve(
+    server: &mut IpcServer,
+    host: &mut impl IpcHost,
+    mut client: IpcClient,
+    mut msgs: VecDeque<IpcMessage>,
+) {
+    while let Some(msg) = msgs.pop_front() {
+        if msg.msg_type == MessageType::RunCommand as u32
+            && let Ok(text) = msg.payload_str()
+        {
+            match own_command(host, text) {
+                Own::Reply(reply) => {
+                    let reply = IpcMessage::new(MessageType::RunCommand, reply.into_bytes());
+                    if !write(&mut client, reply) {
+                        server.drop_client(client);
+                        return;
                     }
-                    if !outcome.wm_events.is_empty() {
-                        host.process_wm_events(outcome.wm_events);
-                    }
-                    client.subscribe(&outcome.subscribed_events);
+                    continue;
                 }
-                Err(err) => {
-                    warn!("ipc routing error: {err}");
-                    keep_alive = false;
-                    break;
+                Own::Engine => {
+                    server.park(client, msg, msgs);
+                    return;
                 }
+                Own::Wm => {}
             }
         }
-        if keep_alive {
-            server.return_client(client);
-        } else {
+        if !answer(host, &mut client, &msg) {
             server.drop_client(client);
+            return;
+        }
+    }
+    server.return_client(client);
+}
+
+/// Write `reply`; `false` when the client is gone.
+fn write(client: &mut IpcClient, reply: IpcMessage) -> bool {
+    match client.write_reply(&reply) {
+        Ok(()) => true,
+        Err(err) => {
+            debug!("ipc reply write failed: {err}");
+            false
+        }
+    }
+}
+
+/// Answer `msg` with the router (Sway messages and the WM's commands); `false` when the client
+/// is to be dropped.
+fn answer(host: &mut impl IpcHost, client: &mut IpcClient, msg: &IpcMessage) -> bool {
+    match route(host, msg) {
+        Ok(outcome) => {
+            if !write(client, outcome.reply) {
+                return false;
+            }
+            if !outcome.wm_events.is_empty() {
+                host.process_wm_events(outcome.wm_events);
+            }
+            client.subscribe(&outcome.subscribed_events);
+            true
+        }
+        Err(err) => {
+            warn!("ipc routing error: {err}");
+            false
         }
     }
 }

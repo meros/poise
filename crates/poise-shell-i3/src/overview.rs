@@ -540,6 +540,8 @@ mod tests {
                 states: poise_shell::WindowStates::default(),
                 decoration: poise_shell::Decoration::Server,
                 live: true,
+                serial: 0,
+                frame: Rect::default(),
             },
             frame: Frame {
                 kind: poise_desktop::FrameKind::Normal,

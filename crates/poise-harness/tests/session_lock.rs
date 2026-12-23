@@ -320,3 +320,53 @@ fn locked_bindings_still_run_and_others_do_not() {
             .any(|e| matches!(e, RecordedKeyboardEvent::Key { key, .. } if *key == X))
     );
 }
+
+/// Behind the lock no key event reaches the shell (step 8): the engine matches the locked
+/// bindings itself and sends the shell only those.
+#[test]
+fn behind_the_lock_the_shell_gets_no_key_and_locked_bindings_run() {
+    const VOLUME_UP: u32 = 115;
+    const X: u32 = 45;
+    let config = parse_sway_config(
+        "xwayland disable\n\
+         bindsym --locked XF86AudioRaiseVolume workspace locked-ok\n\
+         bindsym x workspace open\n",
+    );
+    let comp = HeadlessCompositor::start_with_config(640, 360, config);
+    let (_app, _) = open_app(&comp);
+    let mut locker = lock(&comp);
+    let dump = |comp: &HeadlessCompositor| -> Value {
+        serde_json::from_str(&comp.run_command("poise_debug_dump")).expect("dump json")
+    };
+    let before = dump(&comp);
+    for key in [X, VOLUME_UP, X] {
+        comp.run_command(&format!("poise_key {key} 1"));
+        comp.run_command(&format!("poise_key {key} 0"));
+    }
+    locker.pump(Duration::from_millis(40));
+    let after = dump(&comp);
+    assert_eq!(
+        after["keys_to_shell"], before["keys_to_shell"],
+        "no key event reaches the shell behind the lock"
+    );
+    let matched = |d: &Value| d["locked_bindings_matched"].as_u64().expect("count");
+    assert!(
+        matched(&after) > matched(&before),
+        "the locked binding was matched: {after}"
+    );
+    let names: Vec<String> = comp.get_workspaces().into_iter().map(|w| w.name).collect();
+    assert!(names.contains(&"locked-ok".to_string()), "{names:?}");
+    assert!(!names.contains(&"open".to_string()), "{names:?}");
+
+    unlock(&mut locker);
+    let unlocked = dump(&comp);
+    comp.run_command(&format!("poise_key {X} 1"));
+    comp.run_command(&format!("poise_key {X} 0"));
+    let typed = dump(&comp);
+    let keys = |d: &Value| d["keys_to_shell"].as_u64().expect("count");
+    assert_eq!(
+        keys(&typed),
+        keys(&unlocked) + 2,
+        "unlocked, the shell hears keys again"
+    );
+}

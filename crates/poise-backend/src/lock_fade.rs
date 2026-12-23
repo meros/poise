@@ -31,7 +31,7 @@
 use std::time::{Duration, Instant};
 
 use poise_scene::SurfaceId;
-use poise_wm::OutputId;
+use poise_types::OutputId;
 use serde_json::json;
 use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::compositor::get_parent;

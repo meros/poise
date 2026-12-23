@@ -8,8 +8,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use calloop::generic::Generic;
-use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
+use poise_shell::{FdWatch, WatchToken};
 
 use poise_ai::{
     AgentAnnotation, AgentHandoffStore, AgentHudCardSummary, AgentHudResult, AgentSessionRegistry,
@@ -43,12 +42,7 @@ use super::{AiEngine, LayerSurfaceInfo};
 /// `--ai-socket` path was supplied (so isolated `TempDir` harnesses never collide).
 #[must_use]
 pub fn default_ai_socket_for_ipc(ipc_socket: &Path) -> PathBuf {
-    let parent = ipc_socket.parent().unwrap_or_else(|| Path::new("/tmp"));
-    let stem = ipc_socket
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("poise");
-    parent.join(format!("{stem}.ai.sock"))
+    poise_shell::default_ai_socket(ipc_socket)
 }
 
 /// Pending server-side wait trigger armed by `ai.wait_for_event` or `ai.wait_for_window`.
@@ -83,7 +77,7 @@ pub struct AiIpcClient {
     out_buf: Vec<u8>,
     out_offset: usize,
     eof_read: bool,
-    loop_token: Option<(RegistrationToken, bool)>,
+    loop_token: Option<(WatchToken, bool)>,
     pub session: SessionIdentity,
     pub subscriptions: BTreeSet<EventTopic>,
     pub pending_waits: Vec<PendingWait>,
@@ -189,13 +183,13 @@ impl AiIpcClient {
         Some(trimmed)
     }
 
-    fn detach_loop<D>(&mut self, handle: Option<&LoopHandle<'static, D>>) {
+    fn detach_loop(&mut self, handle: Option<&FdWatch>) {
         if let (Some(h), Some((tok, _))) = (handle, self.loop_token.take()) {
-            h.remove(tok);
+            h.unwatch(tok);
         }
     }
 
-    fn sync_loop_interest<D>(&mut self, handle: &LoopHandle<'static, D>) {
+    fn sync_loop_interest(&mut self, handle: &FdWatch) {
         let want_write = self.has_pending_writes();
         if let Some((_, cur_write)) = self.loop_token
             && cur_write == want_write
@@ -203,34 +197,24 @@ impl AiIpcClient {
             return;
         }
         if let Some((old_tok, _)) = self.loop_token.take() {
-            handle.remove(old_tok);
+            handle.unwatch(old_tok);
         }
-        let Ok(fd) = self.stream.as_fd().try_clone_to_owned() else {
-            return;
-        };
-        let interest = if want_write {
-            Interest::BOTH
-        } else {
-            Interest::READ
-        };
-        if let Ok(tok) = handle.insert_source(Generic::new(fd, interest, Mode::Level), |_, _, _| {
-            Ok(PostAction::Continue)
-        }) {
+        if let Some(tok) = handle.watch(self.stream.as_fd(), want_write) {
             self.loop_token = Some((tok, want_write));
         }
     }
 }
 
-/// Event-driven non-blocking `POISE_AI_SOCK` Unix socket server integrated with the main `calloop` loop.
-pub struct AiIpcServer<D: 'static> {
+/// Event-driven non-blocking `POISE_AI_SOCK` Unix socket server woken by the engine's loop (`poise_shell::FdWatcher`).
+pub struct AiIpcServer {
     socket_path: PathBuf,
     listener: UnixListener,
     clients: Vec<AiIpcClient>,
-    loop_handle: Option<LoopHandle<'static, D>>,
-    listener_token: Option<RegistrationToken>,
+    loop_handle: Option<FdWatch>,
+    listener_token: Option<WatchToken>,
 }
 
-impl<D: 'static> AiIpcServer<D> {
+impl AiIpcServer {
     pub fn bind(path: impl AsRef<Path>) -> std::io::Result<Self> {
         let socket_path = path.as_ref().to_path_buf();
         if socket_path.exists() {
@@ -250,17 +234,12 @@ impl<D: 'static> AiIpcServer<D> {
         })
     }
 
-    /// Register the AI IPC listener and active client sockets on the shared `calloop::EventLoop`.
-    pub fn attach_loop(&mut self, handle: LoopHandle<'static, D>) {
+    /// Register the AI IPC listener and active client sockets with the engine's loop (`poise_shell::FdWatcher`).
+    pub fn attach_loop(&mut self, handle: FdWatch) {
         if let (Some(old_h), Some(tok)) = (self.loop_handle.as_ref(), self.listener_token.take()) {
-            old_h.remove(tok);
+            old_h.unwatch(tok);
         }
-        if let Ok(fd) = self.listener.as_fd().try_clone_to_owned()
-            && let Ok(tok) = handle
-                .insert_source(Generic::new(fd, Interest::READ, Mode::Level), |_, _, _| {
-                    Ok(PostAction::Continue)
-                })
-        {
+        if let Some(tok) = handle.watch(self.listener.as_fd(), false) {
             self.listener_token = Some(tok);
         }
         for client in &mut self.clients {
@@ -758,11 +737,11 @@ impl<D: 'static> AiIpcServer<D> {
     }
 }
 
-impl<D: 'static> Drop for AiIpcServer<D> {
+impl Drop for AiIpcServer {
     fn drop(&mut self) {
         let handle = self.loop_handle.take();
         if let (Some(h), Some(tok)) = (handle.as_ref(), self.listener_token.take()) {
-            h.remove(tok);
+            h.unwatch(tok);
         }
         for client in &mut self.clients {
             client.detach_loop(handle.as_ref());
@@ -1315,7 +1294,7 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
     }
 
     fn commit_preview(&mut self) -> Result<PreviewCommitResult, AiBackendError> {
-        match self.state.commit_layout_preview() {
+        match super::commit_layout_preview(self.state) {
             Some(outcome) => Ok(PreviewCommitResult {
                 committed: true,
                 composition_mode: self.state.shell().mode_stack.active_mode_name().to_string(),
@@ -1370,11 +1349,11 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
             .active_ai_actor
             .clone()
             .unwrap_or_else(|| "system".to_string());
-        let (shell, wm) = self.state.shell_and_wm();
+        let shell = self.state.shell_mut();
         shell
             .ai
             .timeline
-            .record_if_changed(now_ms, label, actor, wm);
+            .record_if_changed(now_ms, label, actor, &shell.wm);
         self.state.sync_scene();
     }
 
@@ -2105,7 +2084,7 @@ fn write_rpc_response(client: &mut AiIpcClient, resp: &JsonRpcResponse) -> bool 
 
 /// Drain and dispatch all ready JSON-RPC 2.0 requests on `POISE_AI_SOCK`, broadcast live
 /// `AiEvent` notifications to subscribers, and resolve/expire server-side wait triggers.
-pub fn poll_ai_ipc<D: 'static, E: AiEngine>(ai_server: &mut AiIpcServer<D>, state: &mut E) {
+pub fn poll_ai_ipc<E: AiEngine>(ai_server: &mut AiIpcServer, state: &mut E) {
     ai_server.flush_pending_writes(state);
     // 1. Flush events and visual-commit dirty windows generated prior to this poll (Wayland
     //    client commits, Sway IPC) to existing subscribers and armed waiters before processing

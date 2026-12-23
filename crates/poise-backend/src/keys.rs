@@ -6,11 +6,10 @@
 //! with the modifiers it used up removed. So on a Swedish keyboard both `Mod4+Shift+2` and
 //! `Mod4+quotedbl` are the same press, with no table of shifted keys.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use poise_config::InputAction;
 use poise_input::{KeyReading, Modifiers, keycode_key};
-use poise_shell_i3::{KeyContext, KeyId, KeyReadings, KeySource};
+use poise_shell::{Effects, Event, Handled, Inhibitor, KeyId, KeyReadings, KeySource};
 use crate::drm::health::EmergencyChord;
 use serde_json::json;
 use smithay::backend::input::{KeyState, Keycode};
@@ -43,6 +42,21 @@ pub(crate) struct KeyRouter {
     virtual_keyboards: HashMap<ObjectId, VirtualKeyboard>,
     /// The source number the next virtual keyboard gets; the seat keyboard is `KeyId::SEAT`.
     last_source: KeySource,
+    /// Keys that are down.
+    down: HashSet<KeyId>,
+    /// Keys whose press the client did not get, so it does not get the release either.
+    intercepted: HashSet<KeyId>,
+    /// Behind the lock: the locked binding each press used, and the one bound to its release.
+    locked_keys: HashMap<KeyId, (Option<usize>, Option<usize>)>,
+    /// What the shell asked for on a key event inside the keyboard's filter, where keyboard focus
+    /// cannot change: it runs once the filter returns ([`PoiseState::finish_key`]).
+    pub(crate) pending_fx: Effects,
+    /// A key event is inside the keyboard's filter.
+    pub(crate) in_filter: bool,
+    /// Key events the shell got (`Event::Key`), for the tests of the lock (none behind it).
+    pub(crate) to_shell: u64,
+    /// Locked bindings the engine matched (`Event::LockedBinding`).
+    pub(crate) locked_bindings: u64,
 }
 
 struct VirtualKeyboard {
@@ -111,14 +125,11 @@ fn is_modifier_key(state: &xkb::State, keycode: Keycode) -> bool {
 impl PoiseState {
     pub fn forward_key(&mut self, keycode: Keycode, state: KeyState, time_msec: u32) {
         self.idle_notifier_state.notify_activity(&self.seat);
-        let now_ms = self.now_ms();
-        self.shell.ai.record_human_input(now_ms);
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
         let serial = SERIAL_COUNTER.next_serial();
         let pressed = state == KeyState::Pressed;
-        let mut action: Option<InputAction> = None;
 
         keyboard.input::<(), _>(
             self,
@@ -147,16 +158,14 @@ impl PoiseState {
                     };
                     read_key(xkb_state, keycode, held)
                 };
-                let forward;
-                (forward, action) = poise.route_key(KeyId::seat(keycode.raw()), &readings, pressed);
-                if forward {
+                if poise.route_key(KeyId::seat(keycode.raw()), &readings, pressed) {
                     FilterResult::Forward
                 } else {
                     FilterResult::Intercept(())
                 }
             },
         );
-        self.finish_key(action);
+        self.finish_key();
     }
 
     /// A key event from a real keyboard. The emergency exit comes before everything else, so it
@@ -219,7 +228,11 @@ impl PoiseState {
     /// Let go of every key, when the session loses its input devices (VT switch, suspend). Their
     /// releases never arrive, and a Ctrl+Alt that stays down would keep all bindings from matching.
     pub fn release_held_keys(&mut self) {
-        self.shell.release_held_keys();
+        // The shell sees them come up while held: no binding runs, no repeat goes on.
+        let down: Vec<KeyId> = self.keys.down.iter().copied().collect();
+        for key in down {
+            self.release_key_held(key);
+        }
         // A gesture the shell holds loses its fingers too.
         self.cancel_shell_gesture(self.now_ms() as u32);
         let Some(keyboard) = self.seat.get_keyboard() else {
@@ -227,7 +240,7 @@ impl PoiseState {
         };
         let time = self.now_ms() as u32;
         for keycode in keyboard.pressed_keys() {
-            let forward = !self.shell.take_intercepted(KeyId::seat(keycode.raw()));
+            let forward = !self.keys.intercepted.remove(&KeyId::seat(keycode.raw()));
             keyboard.input::<(), _>(
                 self,
                 keycode,
@@ -246,55 +259,174 @@ impl PoiseState {
         self.current_modifiers = Modifiers::NONE;
     }
 
-    fn finish_key(&mut self, action: Option<InputAction>) {
-        if let Some(action) = action {
-            self.execute_input_action(action);
-        } else {
-            self.refresh_command_palette_preview();
-            self.sync_scene(0.0);
-        }
-        self.wm.active_binding_trigger = None;
+    /// Run what the shell asked for on the last key event, now that the keyboard's filter is
+    /// done (contract 1, step 8).
+    pub(crate) fn finish_key(&mut self) {
+        self.with_shell(|shell, me| {
+            let mut fx = std::mem::take(&mut me.keys.pending_fx);
+            me.finish_shell_call(shell, &mut fx);
+            me.keys.pending_fx = fx;
+        });
+        self.after_shell_call();
     }
 
-    /// Decide what a key event does: whether clients get it, and the action to run. The shell
-    /// decides; the engine toggles the inhibitor, and runs what the shell returns now.
-    fn route_key(
+    /// Give the shell an event from inside the keyboard's filter; its effects wait for
+    /// [`Self::finish_key`].
+    fn shell_event_in_filter(&mut self, event: &Event) -> Handled {
+        match event {
+            Event::Key { .. } => {
+                self.keys.to_shell += 1;
+                crate::counters::SHELL_KEYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            Event::LockedBinding { .. } => self.keys.locked_bindings += 1,
+            _ => {}
+        }
+        self.sync_world_seat();
+        self.keys.in_filter = true;
+        let handled = self.with_shell(|shell, me| {
+            let mut fx = std::mem::take(&mut me.keys.pending_fx);
+            let handled = shell.event(me, event, &mut fx);
+            me.keys.pending_fx = fx;
+            handled
+        });
+        self.keys.in_filter = false;
+        handled
+    }
+
+    /// Decide whether the client gets a key event. The shell decides, except behind the lock:
+    /// there no key reaches the shell, and the engine matches the locked bindings itself.
+    fn route_key(&mut self, id: KeyId, readings: &KeyReadings, pressed: bool) -> bool {
+        if pressed {
+            self.keys.down.insert(id);
+        } else {
+            self.keys.down.remove(&id);
+        }
+        let held = self.input_held;
+        if self.is_session_locked() {
+            return self.route_locked_key(id, readings, pressed, held);
+        }
+        let inhibitor = self.focused_inhibitor_state();
+        let event = Event::Key {
+            key: id,
+            readings: readings.clone(),
+            pressed,
+            time_ms: self.now_ms() as u32,
+            inhibitor: Inhibitor {
+                present: inhibitor.present,
+                active: inhibitor.active,
+            },
+            held,
+        };
+        let handled = self.shell_event_in_filter(&event).is_handled();
+        if pressed {
+            if handled {
+                self.keys.intercepted.insert(id);
+            } else {
+                self.keys.intercepted.remove(&id);
+            }
+            !handled
+        } else {
+            // A press the client did not get (also one behind the lock) keeps its release.
+            let kept = self.keys.intercepted.remove(&id);
+            !handled && !kept
+        }
+    }
+
+    /// A key behind the lock: a locked binding takes it, or the lock surface gets it.
+    fn route_locked_key(
         &mut self,
         id: KeyId,
         readings: &KeyReadings,
         pressed: bool,
-    ) -> (bool, Option<InputAction>) {
-        let cx = KeyContext {
-            wm: &self.wm,
-            scene: &self.scene,
-            locked: self.is_session_locked(),
-            inhibitor: self.focused_inhibitor_state(),
-            now_ms: self.now_ms(),
-            input_held: self.input_held,
+        held: bool,
+    ) -> bool {
+        let find = |on_release: bool, readings: &[KeyReading]| {
+            readings.iter().find_map(|r| {
+                let key = r.key.to_ascii_lowercase();
+                self.engine_config.locked_bindings.iter().position(|b| {
+                    b.on_release == on_release && b.modifiers == r.modifiers && b.key == key
+                })
+            })
         };
-        let decision = self.shell.route_key(id, readings, pressed, &cx);
-        if decision.toggle_inhibitor {
-            self.toggle_focused_inhibitor();
+        if pressed {
+            let used = find(false, &readings.binding);
+            let release = find(true, &readings.binding);
+            self.keys.locked_keys.insert(id, (used, release));
+            if let Some(binding) = used {
+                self.keys.intercepted.insert(id);
+                let event = Event::LockedBinding {
+                    binding,
+                    pressed: true,
+                    held,
+                };
+                let _ = self.shell_event_in_filter(&event);
+                return false;
+            }
+            // While held nobody sees where the key would go, its release included.
+            if held {
+                self.keys.intercepted.insert(id);
+            } else {
+                self.keys.intercepted.remove(&id);
+            }
+            return !held;
         }
-        self.run_shell_actions(decision.actions);
-        if decision.trigger.is_some() {
-            self.wm.active_binding_trigger = decision.trigger;
+        let forward = !self.keys.intercepted.remove(&id);
+        let (used, release) = self.keys.locked_keys.remove(&id).unwrap_or_default();
+        let release = release.or_else(|| find(true, std::slice::from_ref(&readings.text)));
+        for binding in [used, release].into_iter().flatten() {
+            let event = Event::LockedBinding {
+                binding,
+                pressed: false,
+                held,
+            };
+            let _ = self.shell_event_in_filter(&event);
         }
-        (decision.forward, decision.action)
+        forward
     }
 
+    /// The shell lets go of a key without a release from the keyboard (a VT switch, a virtual
+    /// keyboard that went away): it comes up while held, so no binding runs.
+    fn release_key_held(&mut self, key: KeyId) {
+        self.keys.down.remove(&key);
+        if self.is_session_locked() {
+            self.keys.locked_keys.remove(&key);
+            return;
+        }
+        let event = Event::Key {
+            key,
+            readings: KeyReadings {
+                binding: Vec::new(),
+                text: KeyReading {
+                    modifiers: Modifiers::NONE,
+                    key: String::new(),
+                },
+            },
+            pressed: false,
+            time_ms: self.now_ms() as u32,
+            inhibitor: Inhibitor::default(),
+            held: true,
+        };
+        self.call_shell(|shell, me, fx| {
+            let _ = shell.event(me, &event, fx);
+        });
+    }
+
+    /// When the shell's next timer is due (the key repeat's, for the i3 shell).
     #[must_use]
     pub fn next_key_repeat_deadline(&self) -> Option<std::time::Duration> {
-        self.shell
-            .next_key_repeat_deadline(self.is_session_locked(), self.now_ms())
+        let now = self.now_ms();
+        let due = self.shell_timers.values().min()?;
+        Some(std::time::Duration::from_millis(due.saturating_sub(now)))
     }
 
+    /// Give the shell its timers that are due.
     pub fn tick_key_repeat(&mut self) {
-        let action = self
-            .shell
-            .tick_key_repeat(self.is_session_locked(), self.now_ms());
-        if let Some(action) = action {
-            self.execute_input_action(action);
+        let now = self.now_ms();
+        while let Some((&token, _)) = self.shell_timers.iter().find(|(_, due)| **due <= now) {
+            self.shell_timers.remove(&token);
+            self.call_shell(|shell, me, fx| {
+                let _ = shell.event(me, &Event::Timer(token), fx);
+            });
         }
     }
 
@@ -353,7 +485,7 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for PoiseStat
         data_init: &mut DataInit<'_, Self>,
     ) {
         let id = keyboard.id();
-        let mut action = None;
+        let mut routed = false;
         match &request {
             zwp_virtual_keyboard_v1::Request::Keymap { .. } => {
                 state.update_virtual_keymap(id, &request);
@@ -400,10 +532,9 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for PoiseStat
                         source: kbd.source,
                         code: keycode.raw(),
                     };
-                    let forward;
-                    (forward, action) = state.route_key(key, &readings, *down == 1);
-                    if !forward {
-                        state.finish_key(action);
+                    routed = true;
+                    if !state.route_key(key, &readings, *down == 1) {
+                        state.finish_key();
                         return;
                     }
                 }
@@ -413,8 +544,8 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for PoiseStat
         <VirtualKeyboardManagerState as Dispatch<_, _, Self>>::request(
             state, client, keyboard, request, data, dh, data_init,
         );
-        if action.is_some() {
-            state.finish_key(action);
+        if routed {
+            state.finish_key();
         }
     }
 
@@ -425,7 +556,17 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for PoiseStat
         data: &VirtualKeyboardUserData<Self>,
     ) {
         if let Some(kbd) = state.keys.virtual_keyboards.remove(&keyboard.id()) {
-            state.shell.forget_key_source(kbd.source);
+            let gone: Vec<KeyId> = state
+                .keys
+                .down
+                .iter()
+                .copied()
+                .filter(|k| k.source == kbd.source)
+                .collect();
+            for key in gone {
+                state.release_key_held(key);
+                state.keys.intercepted.remove(&key);
+            }
         }
         <VirtualKeyboardManagerState as Dispatch<_, _, Self>>::destroyed(
             state, client, keyboard, data,

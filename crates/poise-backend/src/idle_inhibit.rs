@@ -26,7 +26,7 @@ use tracing::info;
 
 use std::collections::HashMap;
 
-use poise_wm::OutputId;
+use poise_types::OutputId;
 use smithay::reexports::wayland_server::Weak;
 
 use crate::state::PoiseState;
@@ -106,8 +106,8 @@ impl PoiseState {
         }
         let root_key = root.id();
         if let Some(&window) = self.surface_to_window.get(&root_key) {
-            return self.wm.is_window_visible(window)
-                && self.output_is_on(self.wm.window_output(window));
+            return self.window_plan(window).is_some_and(|p| p.live)
+                && self.output_is_on(self.window_plan(window).and_then(|p| p.output));
         }
         if let Some(layer) = self.layer_surfaces.get(&root_key) {
             let shown = self.scene.get(layer.scene_node).is_some_and(|n| n.visible);
@@ -117,9 +117,7 @@ impl PoiseState {
     }
 
     fn output_is_on(&self, output: Option<OutputId>) -> bool {
-        output
-            .and_then(|id| self.wm.outputs.get(&id))
-            .is_some_and(|o| o.power)
+        output.is_some_and(|id| self.world.output(id).is_some() && !self.output_off(id))
     }
 
     /// The inhibitors for `poisectl debug dump`.

@@ -21,8 +21,8 @@ pub mod surface;
 
 pub use damage::{DamageTracker, NodeDamageState};
 pub use graph::{
-    CrossfadeParams, ResolvedClip, ResolvedGlass, ResolvedNode, SceneGraph, SceneNode, SceneNodeId,
-    SceneNodeKind, SceneOverride,
+    CrossfadeParams, HitTag, ResolvedClip, ResolvedGlass, ResolvedNode, SceneGraph, SceneNode,
+    SceneNodeId, SceneNodeKind, SceneOverride,
 };
 pub use lock::{SESSION_LOCK_NAMESPACE, session_lock_fade_overrides, session_lock_overrides};
 pub use motion::{NodeView, Transition, VelocityTracker};

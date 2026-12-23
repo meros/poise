@@ -7,9 +7,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use poise_config::OutputConfig;
-use poise_config::OutputModeConfig;
-use poise_wm::{OutputModeInfo, OutputTransform};
+use poise_shell::config::OutputConfig;
+use poise_shell::config::OutputModeConfig;
+use poise_types::{OutputModeInfo, OutputTransform};
 use wayland_protocols_wlr::output_management::v1::server::{
     zwlr_output_configuration_head_v1::{self as cfg_head, ZwlrOutputConfigurationHeadV1},
     zwlr_output_configuration_v1::{self as cfg, ZwlrOutputConfigurationV1},

@@ -7,8 +7,8 @@ use poise_desktop::{
 };
 use poise_math::{LinearRgba, Mat4, Oklch, Rect, SpringConfig, Squircle};
 use poise_scene::{
-    BufferHandle, CrossfadeParams, NodeView, OverlayState, ResizeSnapshot, SceneGraph, SceneNodeId,
-    SceneNodeKind, SurfaceId, TextFont, Transition,
+    BufferHandle, CrossfadeParams, HitTag, NodeView, OverlayState, ResizeSnapshot, SceneGraph,
+    SceneNodeId, SceneNodeKind, SurfaceId, TextFont, Transition,
 };
 use poise_shell::{Edges, World};
 use poise_types::{
@@ -477,6 +477,9 @@ struct WindowVisualState {
     last_open_alpha: f32,
 }
 
+/// Marks the hit tags of tab slots ([`SceneReconciler::tab_tag`]).
+const TAB_TAG: u64 = 1 << 63;
+
 /// Draws a [`Desktop`] into `poise-scene`: frames, borders, shadows, blur, titles, halos, badges,
 /// pulses, the spotlight, callouts and the walkthrough HUD, and how all of them move.
 #[derive(Debug, Clone)]
@@ -652,6 +655,33 @@ impl SceneReconciler {
             ItemKey::Group(GroupId(child))
         };
         (GroupId(container), item)
+    }
+
+    /// The hit tag of a tab slot (contract 1, `HitTag::Shell`): the engine hands it to the shell,
+    /// which turns it back with [`Self::slot_of_tag`]. Bit 63 marks a tab slot of this look,
+    /// bit 62 a window, bits 31 to 61 the group and bits 0 to 30 the window or inner group. Ids
+    /// are counters that never come near 2^31 in one session.
+    #[must_use]
+    pub const fn tab_tag(group: GroupId, item: ItemKey) -> u64 {
+        const MASK: u64 = (1 << 31) - 1;
+        let (leaf, child) = match item {
+            ItemKey::Window(w) => (1, w.raw()),
+            ItemKey::Group(g) => (0, g.raw()),
+        };
+        debug_assert!(group.raw() <= MASK && child <= MASK);
+        TAB_TAG | (leaf << 62) | ((group.raw() & MASK) << 31) | (child & MASK)
+    }
+
+    /// The group and the slot a [`Self::tab_tag`] stands for; `None` for any other tag.
+    #[must_use]
+    pub const fn slot_of_tag(tag: u64) -> Option<(GroupId, ItemKey)> {
+        const MASK: u64 = (1 << 31) - 1;
+        if tag & TAB_TAG == 0 {
+            return None;
+        }
+        let child = tag & MASK;
+        let group = (tag >> 31) & MASK;
+        Some(Self::slot_of(group, child, tag & (1 << 62) != 0))
     }
 
     /// Return all scene node IDs currently projected for `Tabbed` / `Stacked` header bars.
@@ -2818,8 +2848,8 @@ impl SceneReconciler {
                     inactive_fill
                 };
 
-                // Interactive TabSlot node (`z + 1`): rendered, and hit-tested by `poise-input`,
-                // which turns it back into a slot with [`SceneReconciler::slot_of`].
+                // Interactive TabSlot node (`z + 1`): rendered, and tagged for the shell, which
+                // turns the tag back into a slot with [`SceneReconciler::slot_of_tag`].
                 let (child, is_leaf) = match tab.item {
                     ItemKey::Window(w) => (w.raw(), true),
                     ItemKey::Group(g) => (g.raw(), false),
@@ -2840,6 +2870,7 @@ impl SceneReconciler {
                 if let Some(sn) = scene.get_mut(slot_id) {
                     sn.z_index = z + 1;
                     sn.clip = Some(Squircle::smooth(tab_radius));
+                    sn.hit = HitTag::Shell(Self::tab_tag(bar.group, tab.item));
                 }
 
                 // Crisp bottom accent indicator + subtle outline on active/focused tabs (`z + 2`).
@@ -2968,6 +2999,7 @@ fn sway_title_bars(
                 node.z_index = z;
             }
             added.push(id);
+            id
         };
         for slot in &bar.slots {
             let class = TitleClass::of(slot.urgent, slot.focused, slot.active);
@@ -2996,12 +3028,12 @@ fn sway_title_bars(
                     );
                 }
             }
-            // The slot itself is what `poise-input` hit-tests and turns back into a slot.
+            // The slot itself carries the hit tag the shell turns back into a slot.
             let (child, is_leaf) = match slot.item {
                 ItemKey::Window(w) => (w.raw(), true),
                 ItemKey::Group(g) => (g.raw(), false),
             };
-            add(
+            let slot_id = add(
                 scene,
                 SceneNodeKind::TabSlot {
                     container: bar.group.raw(),
@@ -3015,6 +3047,9 @@ fn sway_title_bars(
                 inside,
                 bar.z + 1,
             );
+            if let Some(node) = scene.get_mut(slot_id) {
+                node.hit = HitTag::Shell(SceneReconciler::tab_tag(bar.group, slot.item));
+            }
             let text_w = measure.map_or(r.w, |m| m.text_width(&slot.label, font, font_px));
             let (x, width) = titles.title_place(r.w, text_w.ceil());
             // The label may take all the room up to the far padding: the renderer starts the
@@ -3192,6 +3227,23 @@ mod tests {
     use poise_wm::{AgentAnnotation, SplitOrientation, WmCommand, WmState};
 
     use super::*;
+
+    /// A tab slot's hit tag turns back into its group and slot, and no other tag does.
+    #[test]
+    fn tab_tags_round_trip() {
+        for (group, item) in [
+            (GroupId(7), ItemKey::Window(WindowId(42))),
+            (GroupId(1), ItemKey::Group(GroupId(3))),
+            (
+                GroupId((1 << 31) - 1),
+                ItemKey::Window(WindowId((1 << 31) - 1)),
+            ),
+        ] {
+            let tag = SceneReconciler::tab_tag(group, item);
+            assert_eq!(SceneReconciler::slot_of_tag(tag), Some((group, item)));
+        }
+        assert_eq!(SceneReconciler::slot_of_tag(5), None, "not a tab slot");
+    }
 
     /// What the backend keeps beside the look (a copy of `poise_testkit::Fx`, which unit tests
     /// cannot use: it links its own copy of this crate).

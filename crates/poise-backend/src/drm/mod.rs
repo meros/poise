@@ -29,10 +29,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use calloop::{LoopHandle, RegistrationToken};
-use poise_config::{AccelProfile, PoiseConfig};
 use poise_math::{ColorDescription, Point, Rect};
 use poise_render::gles::GlesRenderBackend;
 use poise_render::{RendererPreference, VulkanDevicePreference, VulkanRenderBackend};
+use poise_shell::config::AccelProfile;
 use serde_json::json;
 use smithay::backend::allocator::Format as DrmFormat;
 use smithay::backend::allocator::gbm::GbmDevice;
@@ -73,7 +73,6 @@ use crate::drm::output::{
 };
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::host::Pretend;
-use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::keys::PhysicalKey;
 use crate::nested::flush_pending_shm_uploads_gles;
 use crate::outputs::{HeadCaps, HeadInfo, HeadPlan};
@@ -82,7 +81,7 @@ use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
 use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
 use crate::state::PoiseState;
-use poise_wm::{OutputModeInfo, OutputTransform};
+use poise_types::{OutputModeInfo, OutputTransform};
 
 /// Animation tick pacing interval when springs are actively moving and no VBlank is pending.
 const ANIMATION_TICK_INTERVAL: Duration = Duration::from_millis(8);
@@ -104,8 +103,8 @@ pub struct DrmConfig {
     pub host: Option<Arc<OwnedFd>>,
     pub ipc_socket: PathBuf,
     pub ai_socket: Option<PathBuf>,
-    pub config: PoiseConfig,
-    pub config_path: Option<PathBuf>,
+    /// Makes the shell (`poise --shell`); none by default.
+    pub shell: poise_shell::ShellFactory,
     pub exec_on_start: Option<String>,
     /// Run the config's `exec`/`exec_always` lines. Off for a test run on a spare VT next to
     /// another session: a sway config's startup lines typically re-point the systemd user
@@ -135,8 +134,7 @@ impl Default for DrmConfig {
             ipc_socket: PathBuf::from(runtime)
                 .join(format!("sway-ipc.{uid}.{}.sock", std::process::id())),
             ai_socket: None,
-            config: PoiseConfig::default(),
-            config_path: None,
+            shell: poise_shell::ShellFactory::default(),
             exec_on_start: None,
             run_startup: true,
             seat: None,
@@ -197,7 +195,7 @@ struct DrmRuntime {
     /// `DrmConfig::devices`, canonicalized. Empty: every card on the seat.
     device_allowlist: Vec<PathBuf>,
     /// Last gamma ramp per output, re-applied after VT switches.
-    gamma_tables: HashMap<poise_wm::OutputId, Vec<u16>>,
+    gamma_tables: HashMap<poise_types::OutputId, Vec<u16>>,
     /// Brings the primary GPU's memory back after a return, off the main loop. `None` without a
     /// second GL context: then a return draws directly, and may block.
     gpu_restore: Option<(GpuRestore, RegistrationToken)>,
@@ -225,7 +223,10 @@ struct DrmHooks {
 }
 
 impl BackendLoopHooks for DrmHooks {
-    fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
+    fn answer_engine_commands(&mut self, state: &mut PoiseState) {
+        if state.engine_commands.is_empty() {
+            return;
+        }
         let rt_ref = self.rt.borrow();
         let state_input_held = state.input_held;
         let state_dmabuf_imports = state.dmabuf_imports;
@@ -249,7 +250,7 @@ impl BackendLoopHooks for DrmHooks {
             });
             drm_debug_snapshot(&rt_ref.gpus, rt_ref.primary_gpu_id, &extra)
         };
-        poll_ipc(ipc_server, state, None, Some(&snapshot));
+        state.answer_engine_commands(None, Some(&snapshot));
     }
 
     /// The first frame is drawn before anything is started. It can take seconds (software
@@ -298,9 +299,13 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
             range: 1..32,
         },
     };
+    let shell = cfg.shell.make(&crate::runtime::shell_args(
+        &cfg.ipc_socket,
+        cfg.ai_socket.as_deref(),
+    ));
     let wayland_spec = WaylandSocketSpec::host_or(
         cfg.host.as_ref(),
-        &cfg.config,
+        shell.engine_config(),
         &Pretend::default(),
         own_socket,
     )?;
@@ -382,13 +387,9 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     let mut poise = PoiseState::new_bare_metal(
         runtime.display.handle(),
         loop_handle.clone(),
-        cfg.config.clone(),
-        cfg.config_path.clone(),
+        shell,
         runtime.wayland_label.clone(),
-        cfg.ipc_socket.clone(),
-        cfg.config.appearance.animate_layout,
     );
-    poise.shell.ai_socket_path = runtime.ai_socket_path.clone();
     // `seat - cursor move|set` goes through the same cursor fast-path as libinput motion.
     poise.defer_pointer_warps = true;
 
@@ -1438,8 +1439,7 @@ impl DrmRuntime {
         let renderer_formats = gpu.renderer_formats.clone();
         let cfg = state.output_mgmt.heads.get(&p.name).and_then(|h| {
             state
-                .shell
-                .config
+                .engine_config
                 .output_config_for(&h.name, &h.identifier())
         });
         let direct_scanout = cfg.as_ref().is_none_or(|c| c.direct_scanout);
@@ -1454,7 +1454,7 @@ impl DrmRuntime {
             crtc_handle,
             conn,
             mode,
-            poise_wm::OutputId(0),
+            poise_types::OutputId(0),
             p.name.clone(),
             p.scale as f32,
             direct_scanout,
@@ -1540,7 +1540,7 @@ impl DrmRuntime {
     }
 
     /// Remember a ramp change for an output that is off; [`Self::after_power_on`] writes it.
-    fn defer_gamma_while_dark(&mut self, output: poise_wm::OutputId) -> bool {
+    fn defer_gamma_while_dark(&mut self, output: poise_types::OutputId) -> bool {
         self.presenters_mut()
             .find(|p| p.output_id == output && !p.power.lit())
             .is_some_and(|p| {
@@ -1644,7 +1644,7 @@ impl DrmRuntime {
         state.frame_callbacks_waiting = owed;
     }
 
-    fn write_gamma(&self, output: poise_wm::OutputId) -> Result<(), String> {
+    fn write_gamma(&self, output: poise_types::OutputId) -> Result<(), String> {
         let (gpu, crtc) = self
             .gpus
             .values()
@@ -1763,7 +1763,7 @@ impl DrmRuntime {
         let t = Instant::now();
         self.apply_output_power(state);
         let power = t.elapsed();
-        let with_gamma: Vec<poise_wm::OutputId> = self.gamma_tables.keys().copied().collect();
+        let with_gamma: Vec<poise_types::OutputId> = self.gamma_tables.keys().copied().collect();
         for oid in with_gamma {
             if let Err(err) = self.write_gamma(oid) {
                 warn!(
@@ -1925,7 +1925,7 @@ impl DrmRuntime {
                 // While the pointer holds a window too: motion handled since the last pass moved the
                 // cursor, and the frame below must show the window at that same position.
                 let animating = state.scene.has_active_animations();
-                if self.session_active && (animating || state.floating_drag.is_some()) {
+                if self.session_active && (animating || state.plan.dragging) {
                     let dt = if animating {
                         self.last_tick.elapsed().as_secs_f32().min(0.05)
                     } else {
@@ -2054,7 +2054,6 @@ impl DrmRuntime {
             SmithayInputEvent::PointerMotionAbsolute { event } => {
                 let before = state.pointer_pos;
                 let bounds = state
-                    .wm
                     .total_output_bounds()
                     .unwrap_or_else(|| state.output_rect());
                 let x = bounds.x + event.x_transformed(bounds.w.round().max(1.0) as i32) as f32;
@@ -2585,7 +2584,10 @@ fn cursor_hit_box(pos: Point) -> Rect {
     )
 }
 
-fn configure_libinput_device(device: &mut libinput_rs::Device, cfg: &poise_config::InputConfig) {
+fn configure_libinput_device(
+    device: &mut libinput_rs::Device,
+    cfg: &poise_shell::config::InputConfig,
+) {
     let is_touchpad = device.config_tap_finger_count() > 0;
     if is_touchpad {
         let _ = device.config_tap_set_enabled(cfg.touchpad.tap);

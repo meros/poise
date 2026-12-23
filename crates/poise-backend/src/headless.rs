@@ -4,13 +4,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use poise_config::PoiseConfig;
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{RecordingBackend, RenderBackend, RenderGraph};
 use tracing::{info, warn};
 
 use crate::host::Pretend;
-use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::nested::{
     collect_graph_buffers, ensure_graph_dmabufs_imported, flush_pending_shm_uploads_gles,
 };
@@ -44,8 +42,8 @@ pub struct HeadlessConfig {
     pub ipc_socket: PathBuf,
     /// Optional explicit path for `POISE_AI_SOCK` (defaults to sibling of `ipc_socket`).
     pub ai_socket: Option<PathBuf>,
-    pub config: PoiseConfig,
-    pub config_path: Option<PathBuf>,
+    /// Makes the shell (`poise --shell`); none by default.
+    pub shell: poise_shell::ShellFactory,
     pub exec_on_start: Option<String>,
     /// Optional external stop flag for clean in-process harness shutdown.
     pub stop_flag: Option<Arc<AtomicBool>>,
@@ -81,8 +79,7 @@ impl Default for HeadlessConfig {
             ipc_socket: PathBuf::from(runtime)
                 .join(format!("poise-ipc-{}.sock", std::process::id())),
             ai_socket: None,
-            config: PoiseConfig::default(),
-            config_path: None,
+            shell: poise_shell::ShellFactory::default(),
             exec_on_start: None,
             stop_flag: None,
             enable_offscreen_gles: false,
@@ -126,8 +123,8 @@ impl HeadlessHooks {
 }
 
 impl BackendLoopHooks for HeadlessHooks {
-    fn poll_ipc(&mut self, ipc_server: &mut IpcServer, state: &mut PoiseState) {
-        poll_ipc(ipc_server, state, self.offscreen_gles.as_mut(), None);
+    fn answer_engine_commands(&mut self, state: &mut PoiseState) {
+        state.answer_engine_commands(self.offscreen_gles.as_mut(), None);
     }
 
     fn on_start(&mut self, state: &mut PoiseState) {
@@ -297,23 +294,27 @@ where
         }
     };
 
-    let wayland_spec =
-        WaylandSocketSpec::host_or(cfg.host.as_ref(), &cfg.config, &cfg.pretend, wayland_spec)?;
+    let shell = cfg.shell.make(&crate::runtime::shell_args(
+        &cfg.ipc_socket,
+        cfg.ai_socket.as_deref(),
+    ));
+    let wayland_spec = WaylandSocketSpec::host_or(
+        cfg.host.as_ref(),
+        shell.engine_config(),
+        &cfg.pretend,
+        wayland_spec,
+    )?;
     let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
 
     let mut state = PoiseState::new(
         runtime.display.handle(),
         runtime.loop_handle.clone(),
-        cfg.config.clone(),
-        cfg.config_path.clone(),
+        shell,
         runtime.wayland_label.clone(),
-        cfg.ipc_socket.clone(),
         &cfg.output_name,
         cfg.width,
         cfg.height,
-        cfg.config.appearance.animate_layout,
     );
-    state.shell.ai_socket_path = runtime.ai_socket_path.clone();
     if let Some(device) = &cfg.syncobj_device {
         state.init_dmabuf_v3(vec![Format {
             code: Fourcc::Argb8888,

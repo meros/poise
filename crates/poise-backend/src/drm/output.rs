@@ -1,7 +1,7 @@
 //! Pure DRM connector scanning helpers: mode selection, HiDPI fractional scale
 //! calculation (quantized to `wp-fractional-scale-v1` 1/120 steps), and multi-output layout.
 
-use poise_config::OutputConfig;
+use poise_shell::config::OutputConfig;
 use smithay::reexports::drm::control::{Mode, ModeTypeFlags, connector};
 
 /// Hardware-independent descriptor of a DRM display mode for deterministic selection & testing.
@@ -174,7 +174,7 @@ pub fn compute_output_positions(
 
 #[cfg(test)]
 mod tests {
-    use poise_config::OutputModeConfig;
+    use poise_shell::config::OutputModeConfig;
 
     use super::*;
 

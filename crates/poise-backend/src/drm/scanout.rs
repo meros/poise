@@ -22,7 +22,7 @@ use poise_render::{
     RenderGraph, ScanoutDemotionReason,
 };
 use poise_scene::DamageTracker;
-use poise_wm::{OutputId, OutputTransform};
+use poise_types::{OutputId, OutputTransform};
 use smithay::backend::allocator::dmabuf::AsDmabuf;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::{Format as DrmFormat, Fourcc, Modifier, Slot, Swapchain};

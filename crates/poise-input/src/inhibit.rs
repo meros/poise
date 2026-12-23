@@ -14,27 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::keymap::{BindingAction, Keymap, Modifiers};
 
-/// Sway `seat * shortcuts_inhibitor <enable|disable>`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ShortcutsInhibitorPolicy {
-    /// Honor inhibitor requests from focused clients (Sway default).
-    #[default]
-    Enable,
-    /// Ignore every inhibitor request; compositor shortcuts always work.
-    Disable,
-}
-
-impl ShortcutsInhibitorPolicy {
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.to_ascii_lowercase().as_str() {
-            "enable" | "enabled" | "yes" | "true" => Some(Self::Enable),
-            "disable" | "disabled" | "no" | "false" => Some(Self::Disable),
-            _ => None,
-        }
-    }
-}
+pub use poise_shell::ShortcutsInhibitorPolicy;
 
 /// A modifier + keysym combo (keysym names lowercased like [`crate::Keybinding::key`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

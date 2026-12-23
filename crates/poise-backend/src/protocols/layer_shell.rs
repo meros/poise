@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use poise_wm::{
+use poise_types::{
     LayerAnchor, LayerExclusiveZone, LayerKeyboardInteractivity, LayerMargins, LayerPlane,
 };
 use smithay::utils::SERIAL_COUNTER;

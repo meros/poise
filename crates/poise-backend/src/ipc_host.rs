@@ -1,66 +1,71 @@
-//! What the shell's Sway IPC (`poise_shell_i3::ipc`) asks of the engine: the engine's own
-//! diagnostic and test commands, its part of `poise_debug_dump`, and the parts of the shell that
-//! are still here (the modes, presence, the config text).
+//! The engine's half of the shell's text commands (`poise_shell::Effect::EngineCommand`): its
+//! diagnostic and test commands (`poise_tick`, captures, injected input, virtual outputs, the
+//! inspections of `handle_engine_command`) and its part of a debug dump
+//! (`poise_shell::ENGINE_DEBUG`).
 //!
-//! The engine does not speak the wire format: the shell routes every request and hands this
-//! adapter only what it does not answer itself.
+//! The shell owns its sockets and their wire format. It asks inside a call; the engine answers
+//! after it, with the shell in place again (a command may send input that the shell handles),
+//! in order, each with `Event::EngineReply`.
 
 use std::time::Instant;
 
 use poise_render::RenderGraph;
 use poise_render::gles::{ClientTextureMemory, OffscreenGlesRenderer};
-use poise_shell_i3::ipc::{self, DrawnFrames, IpcHost, ModeFacts, SessionFacts};
-use poise_wm::{WmEvent, WmState};
+use poise_shell::Event;
 use serde_json::{Value, json};
 
 use crate::headless::flush_pending_shm_uploads;
 use crate::state::PoiseState;
 
-/// The Sway IPC socket, on the engine's loop.
-pub type IpcServer = ipc::IpcServer<PoiseState>;
+impl PoiseState {
+    /// Answer the shell's commands for the engine, oldest first, until none is left (a reply
+    /// may lead to the next command). `offscreen_gles` serves `poise_capture_png`, and
+    /// `backend_debug` adds the backend's state to the debug dump.
+    pub fn answer_engine_commands(
+        &mut self,
+        mut offscreen_gles: Option<&mut OffscreenGlesRenderer>,
+        backend_debug: Option<&dyn Fn() -> Value>,
+    ) {
+        while let Some(command) = self.engine_commands.pop_front() {
+            let reply = EngineCommands {
+                state: self,
+                offscreen_gles: offscreen_gles.as_deref_mut(),
+                backend_debug,
+            }
+            .answer(&command);
+            self.deliver(&Event::EngineReply(reply));
+        }
+    }
 
-/// Answer every waiting Sway IPC request. `offscreen_gles` serves `poise_capture_png`, and
-/// `backend_debug` adds the backend's state to `poise_debug_dump`.
-pub(crate) fn poll_ipc(
-    server: &mut IpcServer,
-    state: &mut PoiseState,
-    offscreen_gles: Option<&mut OffscreenGlesRenderer>,
-    backend_debug: Option<&dyn Fn() -> Value>,
-) {
-    let mut host = EngineIpc {
-        state,
-        offscreen_gles,
-        backend_debug,
-    };
-    ipc::poll(server, &mut host);
+    /// Read the shell's sockets: it answers what waits there, and asks the engine for its part.
+    pub fn poll_shell(&mut self) {
+        self.call_shell(|shell, me, fx| {
+            if !me.content_changed.is_empty() {
+                let event = Event::ContentChanged(std::mem::take(&mut me.content_changed));
+                let _ = shell.event(me, &event, fx);
+                if let Event::ContentChanged(mut windows) = event {
+                    // Kept for the next time, so that no frame allocates.
+                    windows.clear();
+                    me.content_changed = windows;
+                }
+            }
+            shell.poll(me, fx);
+        });
+    }
 }
 
-struct EngineIpc<'a> {
+struct EngineCommands<'a> {
     state: &'a mut PoiseState,
     offscreen_gles: Option<&'a mut OffscreenGlesRenderer>,
     backend_debug: Option<&'a dyn Fn() -> Value>,
 }
 
-impl IpcHost for EngineIpc<'_> {
-    fn wm(&mut self) -> &mut WmState {
-        &mut self.state.wm
-    }
-
-    fn session_facts(&mut self) -> SessionFacts {
-        let (xkb_layouts, xkb_active_layout) = self.state.xkb_layout_names();
-        SessionFacts {
-            mode_name: self.state.shell.mode_stack.active_mode_name().to_string(),
-            config_text: self.state.shell.config_raw.clone(),
-            xkb_layouts,
-            xkb_active_layout,
+impl EngineCommands<'_> {
+    fn answer(&mut self, command: &str) -> Option<String> {
+        let command = command.trim();
+        if command == poise_shell::ENGINE_DEBUG {
+            return Some(self.engine_debug().to_string());
         }
-    }
-
-    fn drawn(&mut self, events: &[WmEvent]) -> DrawnFrames {
-        self.state.drawn_frames(events)
-    }
-
-    fn engine_command(&mut self, command: &str) -> Option<String> {
         if let Some(rest) = command.strip_prefix("poise_tick ")
             && let Ok(ms) = rest.trim().parse::<f32>()
         {
@@ -78,7 +83,8 @@ impl IpcHost for EngineIpc<'_> {
         self.state.handle_engine_command(command)
     }
 
-    fn engine_debug(&mut self) -> Value {
+    /// The engine's part of `poise_debug_dump`.
+    fn engine_debug(&self) -> Value {
         let state = &*self.state;
         let (keyboard_focus, keyboard_grab) = state.keyboard_debug_json();
         json!({
@@ -90,34 +96,12 @@ impl IpcHost for EngineIpc<'_> {
             "keyboard_focus": keyboard_focus,
             "keyboard_grab": keyboard_grab,
             "idle_inhibit": state.idle_inhibit_json(),
+            "keys_to_shell": state.keys.to_shell,
+            "locked_bindings_matched": state.keys.locked_bindings,
             "backend": self.backend_json(),
         })
     }
 
-    fn inspect_visuals(&mut self) -> Value {
-        let state = &mut *self.state;
-        state.sync_scene(0.0);
-        let modes = ModeFacts {
-            name: state.shell.mode_stack.active_mode_name().to_string(),
-            preview_active: state.shell.mode_stack.is_layout_preview_active(),
-            preview_label: state
-                .shell
-                .mode_stack
-                .active_layout_preview()
-                .map(|p| p.label.clone()),
-        };
-        let now = state.now_ms();
-        state
-            .shell
-            .inspect_visuals(&state.wm, &state.scene, &state.shell.presence, &modes, now)
-    }
-
-    fn process_wm_events(&mut self, events: Vec<WmEvent>) {
-        self.state.process_wm_events(events);
-    }
-}
-
-impl EngineIpc<'_> {
     /// The backend's part of the dump. `gpu_memory` (`poisectl debug gpu-memory`) holds what the
     /// renderer has on the GPU and the textures it made from client buffers.
     fn backend_json(&self) -> Value {
@@ -183,34 +167,5 @@ impl EngineIpc<'_> {
                 "error": format!("render_graph failed: {err}"),
             }),
         }
-    }
-}
-
-impl PoiseState {
-    /// What the look draws for each window now, for the shell's IPC, with what was drawn last
-    /// for the windows that `events` closes.
-    pub(crate) fn drawn_frames(&mut self, events: &[WmEvent]) -> DrawnFrames {
-        let now = self.now_ms();
-        self.refresh_look_scales();
-        let styles = self
-            .shell
-            .presence
-            .styles(&self.wm, &self.shell.overlays().spotlight, now);
-        let metrics = self.shell.look.output_metrics(&self.look_scales);
-        let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
-        let drawn = ipc::drawn_frames(self.shell.look.as_ref(), desktop);
-        self.shell.ipc.remember_drawn(drawn, events)
-    }
-
-    /// Send the WM events queued since the last call to IPC subscribers.
-    pub(crate) fn flush_ipc_events(&mut self, server: &mut IpcServer) {
-        if self.shell.ipc.events.is_empty() {
-            return;
-        }
-        let events = std::mem::take(&mut self.shell.ipc.events);
-        let drawn = server
-            .needs_drawn(&events)
-            .then(|| self.drawn_frames(&events));
-        server.broadcast(&events, &self.wm, drawn.as_ref());
     }
 }

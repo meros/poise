@@ -4,7 +4,7 @@
 
 use poise_config::{AgentPeekStyle, InputAction};
 use poise_types::WindowId;
-use poise_wm::{WmEvent, WmState};
+use poise_wm::WmEvent;
 use serde_json::json;
 
 use crate::ShellI3;
@@ -13,7 +13,8 @@ use crate::pointer::{Notice, ShellAction};
 
 impl ShellI3 {
     /// A mode binding: overview, agent HUD, peek, clone preview. `None` for any other action.
-    pub fn mode_action(&mut self, action: &InputAction, wm: &WmState) -> Option<Vec<ShellAction>> {
+    pub fn mode_action(&mut self, action: &InputAction) -> Option<Vec<ShellAction>> {
+        let wm = &self.wm;
         let modes = &mut self.mode_stack;
         let mut opened = false;
         let payload = match action {

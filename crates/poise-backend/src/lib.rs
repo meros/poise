@@ -1,14 +1,12 @@
 //! Smithay Wayland protocol + backend adapter for Poise (headless, nested winit, offscreen GLES3,
 //! and bare-metal DRM/KMS + libinput + libseat).
 
-pub mod ai_bridge;
-#[cfg(feature = "ai")]
-pub mod ai_engine;
 pub use poise_host::child_env;
 pub mod counters;
 pub mod desktop_compat;
 pub mod dnd_icon;
 pub mod drm;
+pub mod engine;
 pub mod headless;
 pub mod host;
 pub mod idle_inhibit;
@@ -27,6 +25,8 @@ pub mod safety;
 pub mod selection_focus;
 pub mod session_env;
 pub mod session_lock;
+pub mod shell_box;
+mod shell_call;
 pub mod software_render;
 pub mod state;
 pub mod toplevel_policy;
