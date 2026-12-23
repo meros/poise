@@ -297,10 +297,39 @@ Landed, measured at 40 windows with the recording renderer against `baselines/v0
 - `client_commit` −30 %, `pointer` −12 %, `workspace_switch` −13 % from the paint order and hashing
   above.
 
-Moved to the second part of L (step 7b, part 2): item 2's buffer lookup at draw time and its
-surface→nodes index, item 3 (`sync_scene` O(1)), item 4's `prune_unused_textures`, items 5–7,
-`update_heights` and the remaining paint-order work, and item 8 if M7 asks for it. What is left
-for the 15 M target after those is landing F.
+### What step 7b part 2 did, chosen by a profile of the GLES path
+
+Profiled on the laptop's iris at 40 windows, with start-up cut out. A GLES open was 181 M
+instructions: the driver (libgallium) 59 %, Poise 27 %, libc 12 % (mostly Poise's allocations).
+Shader compiles happen only at start-up. The driver's share follows from Poise's GL calls: 150 to
+300 draws per frame, most frames full redraws, each draw with its program, a dozen uniforms and
+the state uploads they cause. So the order put GLES items first:
+- **A, a GL state cache** (`gles/state_cache.rs`). `UseProgram` and `Uniform*` calls that would set
+  the value already in place are skipped. Uniform values are kept per (program, location) across
+  frames; only Poise sets uniforms on its programs, and a deleted program or a new pipeline
+  forgets them. The current program is kept only within one entry into Poise's GL code. A debug
+  build checks the cache against `glGet` after every frame, and `tests/gl_state_cache.rs` compares
+  cached and uncached frames pixel for pixel on llvmpipe and on the render node. GLES open and
+  close −13 %, commit −12 %.
+- **B, `expand_damage_for_region` in one pass: tried, and moved to F.** Growing the damage inside a
+  blurred region as one rectangle (bounding box plus reach) made GLES open −22 % at 40 windows,
+  because the frame drew fewer slices. But at 10 windows it was +50 % and at 1 window +25 %: the
+  coarser damage drew more there. The baseline gate caught it, and a hybrid (precise up to 8
+  rectangles) did not fix 10 windows. F needs a damage policy measured at 1, 10 and 40 windows.
+- **C (part), the damage diff by position.** The snapshot is a list in paint order. When the same
+  nodes are drawn in the same order, they pair up by position, with no lookup by id. Commit −15 %,
+  allocations −21 %.
+- **D, scans kept until something can change them.** `has_active_animations` keeps its walk over
+  every node's springs until the generation or the tick count moves. The headless and nested
+  backends' `has_pending_frame_callbacks` keeps its walk over every surface until a commit, a
+  callback sent or a surface gone. Pointer −39 %.
+
+Dropped, too small in the profile to matter: `update_heights` (0 %), `prune_unused_textures`
+(0.1 %), more work on the edge sampler (0.14 %), and the hit-test cache (0.04 %; step 8 owns
+`last_hit`). Item 8: M7 gave no reason for it.
+Moved to F: patching the cached paint order in place on a buffer commit, with buffers looked up
+when drawing. A surface's subsurfaces are expanded during the walk, so a commit can change how
+many entries there are; that needs the incremental frame.
 
 ### Process and binary (in landing G)
 
@@ -329,7 +358,7 @@ of the touched parts, and the before/after numbers in [PERFORMANCE.md](PERFORMAN
 | **L: loop and commit (step 7b)** | 1–8 (8 only if M7 says so) | resize/40 ≤ 10 M, commit/40 ≤ 400 k, pointer/40 ≤ 80 k, ws_switch/40 ≤ 1.5 M, allocations −60 % | ordering inside a dispatch; coordinate with step 7's owner and any thread in `state.rs` |
 | **G: memory** | 8–15, 21–23 | private GPU memory −60 to −80 %, heap −50 MB, binary −25 % | blur/glass quality, shm release timing |
 | **G2: target formats** | scene targets RGBA8 or 10-bit for SDR, frost at half resolution | GPU memory −60 MiB more on two outputs with blur | banding, exact colours, blur look (pictures for the owner) |
-| **F: incremental frame** | `expand_damage_for_region` linear (first: the owner has blur on), damage diff over dirty nodes only, render graph kept between frames and patched | `window_open/40` and `window_close/40` 45–55 M → under 15 M, the rest of item 0's target; estimate: one landing the size of L | goldens and damage edges under blur; it needs a damage-correctness test that compares against a full redraw |
+| **F: incremental frame** | blur damage growth that is fast and still precise (step 7b part 2 tried one rectangle per region: −22 % at 40 windows, +50 % at 10), paint order patched in place on a buffer commit (buffers looked up when drawing), damage diff over dirty nodes only, render graph kept between frames and patched, fewer draws and program switches per frame (batching) | `window_open/40` and `window_close/40` about 50 M → under 15 M on the recording renderer, the rest of item 0's target. Judged on Poise's own share: of a GLES open (about 153 M after 7b), roughly half is the driver working for Poise's GL calls, which only fewer calls reduce. Estimate: one landing the size of L | goldens and damage edges under blur; it needs a damage-correctness test that compares against a full redraw |
 | **R: renderer** | 16–20 | renderer CPU per frame −5x at 40 windows with blur, GPU bandwidth −2x, fewer flushes | goldens (item 19), blur edges (item 17) |
 
 Order (set by the goal lead, 2026-12-22): M, then G (about 1 GB on this laptop is the largest single

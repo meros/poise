@@ -399,7 +399,7 @@ The first loop rule: what changes nothing in the world draws nothing and rebuild
 
 ## Step 7b: what landed, and what the later rules of step 7 must know
 
-The second loop rule: a frame costs the nodes that changed, and a dispatch costs one pass however many commits it carried. This is the first part; the rest is listed below.
+The second loop rule: a frame costs the nodes that changed, and a dispatch costs one pass however many commits it carried. Part 1 is described below; part 2 is in point 1 of the list after it.
 
 - **Batched acks.** `CompositorHandler::commit` no longer runs `sync_scene`. A commit that changed the world (step 7a's `world_changed`, or the scene graph's generation) sets `PoiseState::scene_sync_pending`. The loop calls `flush_scene_sync` right after `dispatch_clients`, so the 40 acks of one tiled resize cost one full pass, not 40. Every `sync_scene` clears the flag. Code inside a dispatch that reads the scene sees it as it was before that dispatch's commits.
 - **Windows at rest.** `reconcile_if_changed` tells apart "the inputs changed" (`inputs_same`) and "something moves". When only the clock moved, `reconcile_nodes` skips each window for which `at_rest` holds. Such a window was drawn before. No open or show animation, resize crossfade, WM view node or hiding ghost of it runs, and it is not waiting to be revealed. Its visibility (`placement_visible`) is also what it was last drawn with, because a space's fade is a spring in the scene and can hide or show a window with no input change. Its own springs run in the scene by themselves. A settle that ends on its timeout runs every window.
@@ -408,8 +408,12 @@ The second loop rule: a frame costs the nodes that changed, and a dispatch costs
 
 **What later rules must know.**
 
-1. Step 7b part 2: `sync_scene` O(1) (revision counters on the WM, the look and presence; `surface_facts` once), buffers looked up when drawing with a surface→nodes index for damage, `prune_unused_textures` per commit, `update_heights`, and the hit-test cache of step 8 (`last_hit`, keyed by pointer position and paint-order generation).
-2. What is left per frame is O(nodes): the damage diff over all nodes, the render graph built again, and `expand_damage_for_region`, quadratic per blurred window. That is landing F in [EFFICIENCY.md](EFFICIENCY.md).
+1. **Part 2** chose its items from a profile of the GLES path. It added:
+   - a GL state cache in the GLES renderer (`gles/state_cache.rs`). Every entry into Poise's GL code makes a `CachedGl`; code that draws must take one, never the raw `Gles2`, or the cache goes stale. A debug build compares it with `glGet` each frame.
+   - a damage diff that pairs nodes by position.
+   - kept answers for `has_active_animations` (generation plus tick count) and `has_pending_frame_callbacks` (cleared by a commit, a callback sent or a surface gone).
+   A spring changed without a generation bump or a tick now fails a debug assert. It dropped `update_heights`, `prune_unused_textures` and the hit-test cache: too small in the profile. Step 8 owns `last_hit`. `sync_scene` itself is not O(1) yet; at 40 windows it no longer shows in the profiles.
+2. What is left per frame is O(nodes): `expand_damage_for_region`, quadratic per blurred window (one rectangle per region was tried and drew more at 10 windows), the paint order walked again on a buffer commit, the damage diff over all nodes, the render graph built again, and one draw per node with its program and uniforms. That is landing F in [EFFICIENCY.md](EFFICIENCY.md).
 3. The full settle rule (every affected client acks and commits before the layout applies) is still step 7c. Batching only made the acks cheap; it does not wait for them.
 
 ## Step 5: what landed, and what step 6 must know

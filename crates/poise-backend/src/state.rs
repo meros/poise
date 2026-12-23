@@ -487,6 +487,10 @@ pub struct PoiseState {
     /// after the dispatch that carried it, not once per commit, so the acks of one layout change
     /// from 40 windows cost one pass (step 7b). Any `sync_scene` in between clears it.
     pub scene_sync_pending: bool,
+    /// What `has_pending_frame_callbacks` found last, until a commit, a callback sent or a
+    /// surface gone can change it. Callbacks become pending only with a commit, so a kept
+    /// `false` cannot hide one; a kept `true` costs at most a wakeup (step 7b part 2, item D).
+    pending_callbacks_kept: std::cell::Cell<Option<bool>>,
     /// What `sync_wlr_foreign_toplevels` was last made from: the desktop's build count, the
     /// windows' surface facts and how many toplevels there are.
     foreign_toplevels_key: Option<(u64, u64, usize)>,
@@ -749,6 +753,7 @@ impl PoiseState {
             cursor_dirty: true,
             frame_callbacks_waiting: false,
             scene_sync_pending: false,
+            pending_callbacks_kept: std::cell::Cell::new(None),
             foreign_toplevels_key: None,
             window_toplevels: HashMap::new(),
             pending_toplevels: HashMap::new(),
@@ -1115,6 +1120,7 @@ impl PoiseState {
     /// Fire `wl_surface.frame` callbacks ONLY for surfaces visible on `output_id`, stamped with
     /// `time_ms` (real kernel VBlank millisecond timestamp on DRM/KMS).
     pub fn send_frame_callbacks_for_output(&self, output_id: OutputId, time_ms: u32) {
+        self.callbacks_may_have_changed();
         let visible = self.visible_surfaces_on_output(output_id);
         for sid in visible {
             let Some(wl_surf) = self.surface_id_to_wl.get(&sid) else {
@@ -1178,6 +1184,20 @@ impl PoiseState {
     /// `wp_presentation_feedback` waiting for a frame completion.
     #[must_use]
     pub fn has_pending_frame_callbacks(&self) -> bool {
+        if let Some(kept) = self.pending_callbacks_kept.get() {
+            return kept;
+        }
+        let pending = self.scan_pending_frame_callbacks();
+        self.pending_callbacks_kept.set(Some(pending));
+        pending
+    }
+
+    /// Something that can add or answer frame callbacks or presentation feedback happened.
+    pub(crate) fn callbacks_may_have_changed(&self) {
+        self.pending_callbacks_kept.set(None);
+    }
+
+    fn scan_pending_frame_callbacks(&self) -> bool {
         self.surface_id_to_wl.values().any(|wl_surf| {
             if !wl_surf.is_alive() {
                 return false;
@@ -4556,6 +4576,7 @@ impl CompositorHandler for PoiseState {
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
+        self.callbacks_may_have_changed();
         self.forget_lock_surface(surface);
         self.forget_ime_popup_surface(surface);
         self.forget_surface(&surface.id());
@@ -4578,6 +4599,7 @@ impl CompositorHandler for PoiseState {
 
         on_commit_buffer_handler::<Self>(surface);
         Self::commit_desktop_compat(surface);
+        self.callbacks_may_have_changed();
         // The DRM idle timer answers frame callbacks only while this is set. A synchronized
         // subsurface's callback becomes current with its parent's commit, so look at the tree.
         if !self.frame_callbacks_waiting {

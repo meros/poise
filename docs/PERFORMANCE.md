@@ -235,6 +235,25 @@ On the laptop's own set-up, measured with the GPU tests in `crates/poise-render/
 
 The steady heap at 40 windows rose 9 % (2.57 → 2.80 MB). That is the paint-order cache of resolved nodes, and it is within the gate. GPU memory and idle wakeups are unchanged.
 
+### Step 7b part 2: re-recorded on purpose
+
+`baselines/v0.9.json` was recorded again on 2026-12-23 with `--runs 3` on `perf/l-step7b`. The gate against part 1's recording passed. Part 2's items came from a profile of the GLES path (`EFFICIENCY.md`, "What step 7b part 2 did"). At 40 windows, against part 1:
+- `gles_window_open` 181.2 M → 150.0 M (−17 %), `gles_window_close` −17 %, `gles_client_commit_60hz` −18 %, `gles_workspace_switch` −10 %.
+- `window_open` 59.0 M → 52.3 M (−11 %), `window_close` −12 %, `client_commit_60hz` 1.19 M → 1.01 M (−15 %).
+- `pointer_1000hz` 326 k → 208 k (−36 %).
+- Allocations −5 to −20 %.
+
+At 10 windows the gains are about −10 %; at 1 window, −1 to −5 %. Memory and idle wakeups are unchanged.
+
+Against the v0.9 recording before step 7b, at 40 windows:
+- `window_open` 111.8 M → 52.3 M (−53 %).
+- `gles_window_open` 235.2 M → 150.0 M (−36 %).
+- `tiled_resize_40hz` 84.1 M → 29.9 M (−64 %).
+- `client_commit_60hz` 1.69 M → 1.01 M (−40 %).
+- `pointer_1000hz` 369 k → 208 k (−44 %).
+
+The first run of this gate caught a regression. Blur damage grown as one rectangle per region drew more at 1 and 10 windows (+25 % and +50 % on GLES open), so it was taken out and moved to landing F.
+
 ## Not covered
 
 GPU time, the DRM backend's own code (KMS, planes, pacing against real vblanks), multiple outputs, XWayland and layer-shell panels. The GLES run covers the renderer's CPU side and its GPU memory; `dev/compare` covers the DRM backend from the outside, memory included. Steps that change those parts need their own measurement.

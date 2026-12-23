@@ -374,9 +374,15 @@ pub struct SceneGraph {
     paint_cache: Mutex<PaintOrderCache>,
     /// The generation at which each node last changed (itself, or the list of its children).
     node_revs: FastMap<SceneNodeId, u64>,
-    last_damage_snapshot: Option<BTreeMap<SceneNodeId, NodeDamageState>>,
+    last_damage_snapshot: Option<Vec<NodeDamageState>>,
     last_damage_key: Option<PaintCacheKey>,
     pub(crate) motion: crate::motion::Motions,
+    /// Calls of `tick_f64`: a spring that settles without moving a node changes no generation.
+    ticks: u64,
+    /// `(generation, ticks, any node spring running)` from the last full look
+    /// (`has_active_animations`); the loop asks several times per dispatch, also for a pointer
+    /// motion that changes nothing (step 7b part 2, item D).
+    springs_running: Mutex<Option<(u64, u64, bool)>>,
 }
 
 impl Clone for SceneGraph {
@@ -409,6 +415,8 @@ impl Clone for SceneGraph {
             last_damage_snapshot: self.last_damage_snapshot.clone(),
             last_damage_key: self.last_damage_key,
             motion: self.motion.clone(),
+            ticks: self.ticks,
+            springs_running: Mutex::new(None),
         }
     }
 }
@@ -651,6 +659,8 @@ impl SceneGraph {
             last_damage_snapshot: None,
             last_damage_key: None,
             motion: crate::motion::Motions::default(),
+            ticks: 0,
+            springs_running: Mutex::new(None),
         }
     }
 
@@ -840,11 +850,37 @@ impl SceneGraph {
     /// Returns `true` if any node in the graph currently has an unsettled spring animation.
     #[must_use]
     pub fn has_active_animations(&self) -> bool {
-        self.motion.is_animating()
-            || self.nodes.values().any(|n| {
+        self.motion.is_animating() || self.node_springs_running()
+    }
+
+    /// Whether a node's rect or opacity spring still runs. Springs change only through a mutation
+    /// (which bumps the generation) or `tick_f64` (which counts), so the answer is kept until one
+    /// of those happens.
+    fn node_springs_running(&self) -> bool {
+        let scan = || {
+            self.nodes.values().any(|n| {
                 n.anim_rect.as_ref().is_some_and(|s| !s.is_settled())
                     || n.anim_opacity.as_ref().is_some_and(|s| !s.is_settled())
             })
+        };
+        let mut kept = self
+            .springs_running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((generation, ticks, running)) = *kept
+            && generation == self.generation
+            && ticks == self.ticks
+        {
+            debug_assert_eq!(
+                running,
+                scan(),
+                "a spring changed without a generation bump or a tick"
+            );
+            return running;
+        }
+        let running = scan();
+        *kept = Some((self.generation, self.ticks, running));
+        running
     }
 
     /// Advance all analytical `f64` spring animations by `dt_secs`.
@@ -856,6 +892,7 @@ impl SceneGraph {
     /// Advance all analytical `f64` spring animations by `dt_secs` (`f64`).
     /// Returns `true` if any animation is still running.
     pub fn tick_f64(&mut self, dt_secs: f64) -> bool {
+        self.ticks = self.ticks.wrapping_add(1);
         let mut animating = self.step_views(dt_secs);
         let mut changed_nodes: Vec<(SceneNodeId, Rect, Rect)> = Vec::new();
         for node in self.nodes.values_mut() {
@@ -916,27 +953,25 @@ impl SceneGraph {
         }
 
         let (paint_list, damage) = self.paint_order_and_damage();
-        let mut curr: BTreeMap<SceneNodeId, NodeDamageState> = BTreeMap::new();
-        let mut node_index: BTreeMap<SceneNodeId, usize> = BTreeMap::new();
-        for (idx, (node, &(world_aabb, visual_fingerprint))) in
-            paint_list.iter().zip(damage.iter()).enumerate()
-        {
-            let state = NodeDamageState {
-                id: node.id,
-                world_aabb,
-                visual_fingerprint,
-                buffer: node.buffer,
-                paint_order: idx as u32,
-            };
-            curr.insert(node.id, state);
-            node_index.insert(node.id, idx);
-        }
+        let curr: Vec<NodeDamageState> = paint_list
+            .iter()
+            .zip(damage.iter())
+            .enumerate()
+            .map(
+                |(idx, (node, &(world_aabb, visual_fingerprint)))| NodeDamageState {
+                    id: node.id,
+                    world_aabb,
+                    visual_fingerprint,
+                    buffer: node.buffer,
+                    paint_order: idx as u32,
+                },
+            )
+            .collect();
 
         let emitted = if let Some(prev) = &self.last_damage_snapshot {
             let mut consumed_surfaces = Vec::new();
-            let rects = self.damage.diff_snapshots(prev, &curr, |id, _next| {
-                let idx = *node_index.get(&id)?;
-                let node = &paint_list[idx];
+            let rects = self.damage.diff_snapshots(prev, &curr, |_, next| {
+                let node = &paint_list[next.paint_order as usize];
                 let sid = node.surface_id()?;
                 let src = self.surfaces.get(sid)?;
                 if src.pending_damage.is_empty() {
@@ -961,7 +996,7 @@ impl SceneGraph {
             rects
         } else {
             let mut initial = Vec::with_capacity(curr.len());
-            for state in curr.values() {
+            for state in &curr {
                 if !state.world_aabb.is_empty() {
                     self.damage.add_rect(state.world_aabb);
                     initial.push(state.world_aabb);
