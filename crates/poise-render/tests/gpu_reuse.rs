@@ -109,6 +109,10 @@ fn graph(scene: &SceneGraph, output: Rect) -> RenderGraph {
 #[test]
 fn mipmaps_over_the_budget_on_two_outputs_are_built_once() {
     let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    // What is idle or in use is judged on a fixed clock: a loaded machine can take seconds a
+    // frame on llvmpipe, which made pyramids look idle between two frames.
+    let t0 = Instant::now();
+    gpu.backend.set_fixed_time(Some(t0));
     let scene = overview(&mut gpu);
     let laptop = graph(&scene, LAPTOP);
     let external = graph(&scene, EXTERNAL);
@@ -147,7 +151,8 @@ fn mipmaps_over_the_budget_on_two_outputs_are_built_once() {
     let mut closed = SceneGraph::new();
     wallpaper(&mut closed, 1, LAPTOP);
     wallpaper(&mut closed, 2, EXTERNAL);
-    std::thread::sleep(Duration::from_millis(1100));
+    gpu.backend
+        .set_fixed_time(Some(t0 + Duration::from_millis(1100)));
     for _ in 0..2 {
         for output in [LAPTOP, EXTERNAL] {
             gpu.render_frame(&graph(&closed, output), &textures)
@@ -160,6 +165,52 @@ fn mipmaps_over_the_budget_on_two_outputs_are_built_once() {
         "over the budget after the overview: {after}"
     );
     gpu.textures = textures;
+}
+
+#[test]
+fn steady_frames_allocate_no_render_targets() {
+    use poise_render::gles::target_allocations;
+
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    gpu.backend.set_fixed_time(Some(Instant::now()));
+    // Blurred windows on both outputs (scene, frost and band targets), then the overview's
+    // mipmapped thumbnails (pyramids): each settles in its first frames and then holds.
+    for (name, scene) in [
+        ("blur", blurred(&mut gpu)),
+        ("overview", overview(&mut gpu)),
+    ] {
+        let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
+        let graphs = [graph(&scene, LAPTOP), graph(&scene, EXTERNAL)];
+        for _ in 0..2 {
+            for g in &graphs {
+                gpu.render_frame(g, &textures).expect("render");
+            }
+        }
+        let targets = target_allocations();
+        let pools = gpu.backend().output_pool_allocations();
+        let memory = gpu.backend().gpu_memory();
+        for frame in 0..3 {
+            for g in &graphs {
+                let stats = gpu.render_frame(g, &textures).expect("render");
+                assert_eq!(
+                    stats.mipmap_builds, 0,
+                    "{name} frame {frame} built a pyramid"
+                );
+            }
+            assert_eq!(
+                target_allocations(),
+                targets,
+                "{name} frame {frame} allocated render targets"
+            );
+            assert_eq!(gpu.backend().output_pool_allocations(), pools);
+        }
+        assert_eq!(
+            gpu.backend().gpu_memory(),
+            memory,
+            "{name}: what the GPU holds moved"
+        );
+        gpu.textures = textures;
+    }
 }
 
 /// A GLES renderer on the first GPU render node through GBM, as the DRM backend makes it.
@@ -308,5 +359,57 @@ fn blur_targets_made_again_after_idle_cost_no_missed_frame() {
          (120 Hz frame: 8.33 ms)",
         median(again.clone())
     );
+    gpu.textures = textures;
+}
+
+/// A full blurred frame at 2880x1800 in each scene target format, warm, CPU plus GPU (the frame
+/// waits for the GPU as DRM does without a fence). Run as the test above.
+#[test]
+#[ignore = "needs a GPU render node; prints timings"]
+fn full_redraw_with_blur_by_scene_target_format() {
+    use poise_render::gles::TargetFormat;
+
+    let mut gpu = render_node(2880, 1800);
+    let scene = blurred(&mut gpu);
+    let laptop = graph(&scene, LAPTOP);
+    let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
+    let formats = [
+        TargetFormat::Rgba16F,
+        TargetFormat::Rgb10A2,
+        TargetFormat::Srgb8A8,
+        TargetFormat::Rgba8,
+    ];
+    // Interleaved rounds, so a clock or thermal change hits every format alike.
+    let mut times: Vec<Vec<f64>> = vec![Vec::new(); formats.len()];
+    for _round in 0..6 {
+        for (i, &format) in formats.iter().enumerate() {
+            gpu.backend.set_scene_format(format);
+            for n in 0..25 {
+                let start = Instant::now();
+                let stats = gpu.render_frame(&laptop, &textures).expect("render");
+                assert!(stats.blur_passes > 0, "{stats:?}");
+                if n >= 5 {
+                    times[i].push(millis(start.elapsed()));
+                }
+            }
+        }
+    }
+    let memory = gpu.backend().gpu_memory();
+    println!(
+        "GPU memory now (last format) MiB: total {:.1}, scene {:.1}",
+        memory.total as f64 / 1048576.0,
+        memory.scene as f64 / 1048576.0
+    );
+    for (format, t) in formats.iter().zip(times) {
+        let worst = t.iter().copied().fold(0.0, f64::max);
+        let mut sorted = t.clone();
+        sorted.sort_by(f64::total_cmp);
+        let p90 = sorted[sorted.len() * 9 / 10];
+        println!(
+            "{format:?}: median {:.2} ms, p90 {p90:.2} ms, worst {worst:.2} ms over {} frames",
+            median(t),
+            sorted.len()
+        );
+    }
     gpu.textures = textures;
 }

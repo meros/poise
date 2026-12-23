@@ -341,7 +341,7 @@ impl Desk {
         }
         let wallpaper = Wallpaper::Image(self.wallpaper.clone());
         gpu.backend
-            .ensure_wallpaper(&mut gpu.renderer, Some(&wallpaper));
+            .ensure_wallpaper(&mut gpu.renderer, Some(&wallpaper), std::iter::empty());
         gpu
     }
 }
