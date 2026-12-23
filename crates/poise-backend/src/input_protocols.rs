@@ -1233,9 +1233,8 @@ impl InputMethodHandler for PoiseState {
             let size = self
                 .surface_to_window
                 .get(&parent.id())
-                .and_then(|w| self.shell.wm.window_to_node.get(w))
-                .and_then(|n| self.shell.wm.containers.get(n))
-                .map(|c| (c.rect.w, c.rect.h))
+                .and_then(|w| self.window_plan(*w))
+                .map(|p| (p.frame.w, p.frame.h))
                 .or_else(|| {
                     self.layer_surfaces
                         .get(&parent.id())
@@ -1246,9 +1245,8 @@ impl InputMethodHandler for PoiseState {
         } else {
             self.surface_to_window
                 .get(&parent.id())
-                .and_then(|w| self.shell.wm.window_to_node.get(w))
-                .and_then(|n| self.shell.wm.containers.get(n))
-                .map(|c| c.rect)
+                .and_then(|w| self.window_plan(*w))
+                .map(|p| p.frame)
                 .unwrap_or_default()
         };
         let (x, y, w, h) = rect.to_i32_rounded();

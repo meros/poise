@@ -789,7 +789,7 @@ impl PoiseState {
             refresh_mhz: out.refresh_mhz.max(1_000) as u32,
             preferred: true,
         };
-        let position = self.shell.wm.outputs.get(&output_id).map_or((0, 0), |o| {
+        let position = self.world.output(output_id).map_or((0, 0), |o| {
             (o.rect.x.round() as i32, o.rect.y.round() as i32)
         });
         let head = crate::outputs::HeadInfo {
@@ -1140,11 +1140,7 @@ impl PoiseState {
     /// Power state that IPC reports for an output.
     #[must_use]
     pub fn output_power(&self, output_id: OutputId) -> bool {
-        self.shell
-            .wm
-            .outputs
-            .get(&output_id)
-            .is_none_or(|o| o.power)
+        !self.output_off(output_id)
     }
 
     /// The hardware refused a power change, or took it after all: correct what IPC reports.
@@ -1157,6 +1153,7 @@ impl PoiseState {
                 .ipc
                 .events
                 .push(WmEvent::OutputPowerChanged { output, power });
+            self.refresh_plan();
         }
     }
 
@@ -1353,6 +1350,14 @@ impl PoiseState {
     #[must_use]
     pub fn focused_output(&self) -> Option<OutputId> {
         self.plan.focused_output
+    }
+
+    /// Read the shell's plan again without acting on it, when the shell changed outside a
+    /// batch of WM events.
+    pub(crate) fn refresh_plan(&mut self) {
+        let now = self.now_ms();
+        let plan = self.shell.get_mut().plan(&self.world, now);
+        self.plan.clone_from(plan);
     }
 
     /// The window that the shell's plan gives the keyboard.
@@ -1608,7 +1613,7 @@ impl PoiseState {
             let (pw, ph) = out.physical_size;
             let refresh = out.refresh_mhz;
             let scale = out.scale;
-            let pos = self.shell.wm.outputs.get(&output_id).map_or((0, 0), |o| {
+            let pos = self.world.output(output_id).map_or((0, 0), |o| {
                 (o.rect.x.round() as i32, o.rect.y.round() as i32)
             });
             self.update_managed_output(output_id, pw, ph, refresh, pos, scale);
@@ -1652,13 +1657,13 @@ impl PoiseState {
     pub fn output_rect(&self) -> Rect {
         self.focused_output()
             .or(self.primary_output_id)
-            .and_then(|id| self.shell.wm.outputs.get(&id))
+            .and_then(|id| self.world.output(id))
             .map_or(Rect::new(0.0, 0.0, 1280.0, 720.0), |o| o.rect)
     }
 
     #[must_use]
     pub fn output_rect_for(&self, output_id: OutputId) -> Option<Rect> {
-        self.shell.wm.outputs.get(&output_id).map(|o| o.rect)
+        self.world.output(output_id).map(|o| o.rect)
     }
 
     #[must_use]
@@ -1724,7 +1729,7 @@ impl PoiseState {
             preferred: true,
         };
         let scale = f64::from(out.scale);
-        let pos = self.shell.wm.outputs.get(&id).map_or((0, 0), |o| {
+        let pos = self.world.output(id).map_or((0, 0), |o| {
             (o.rect.x.round() as i32, o.rect.y.round() as i32)
         });
         if let Some(h) = self
@@ -2271,8 +2276,7 @@ impl PoiseState {
         let now_ms = self.now_ms();
         // The WM already changed: what the code below reads of the plan (focus, frames,
         // outputs) is its new state, though its configures go out in apply_plan.
-        let plan = self.shell.get_mut().plan(&self.world, now_ms);
-        self.plan.clone_from(plan);
+        self.refresh_plan();
         // Ahead of the configures, so that a window draws once for its new output.
         self.update_all_surface_scales();
         for ev in &events {
@@ -3012,7 +3016,7 @@ impl PoiseState {
                 .outputs
                 .values()
                 .map(|o| {
-                    let rect = self.shell.wm.outputs.get(&o.id).map(|w| w.rect);
+                    let rect = self.world.output(o.id).map(|w| w.rect);
                     json!({
                         "id": o.id.0,
                         "name": o.name,

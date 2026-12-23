@@ -73,7 +73,7 @@ impl AiEngine for PoiseState {
 
     fn window_buffer_sizes(&self) -> BTreeMap<WindowId, (u32, u32)> {
         let mut sizes = BTreeMap::new();
-        for &win_id in self.shell.wm.window_to_node.keys() {
+        for &win_id in self.plan.windows.keys() {
             if let Some(sid) = self.window_surface_id(win_id)
                 && let Some(src) = self.scene.surfaces.get(sid)
                 && let Some(buf) = src.effective_buffer(false)
@@ -95,7 +95,7 @@ impl AiEngine for PoiseState {
                     layer: format!("{:?}", l.layer).to_ascii_lowercase(),
                     output: l
                         .output_id
-                        .and_then(|oid| self.shell.wm.outputs.get(&oid))
+                        .and_then(|oid| self.world.output(oid))
                         .map(|o| o.name.clone()),
                     rect: l.rect,
                     anchor: anchor_names(cfg.anchor),

@@ -117,9 +117,7 @@ impl PoiseState {
     }
 
     fn output_is_on(&self, output: Option<OutputId>) -> bool {
-        output
-            .and_then(|id| self.shell.wm.outputs.get(&id))
-            .is_some_and(|o| o.power)
+        output.is_some_and(|id| self.world.output(id).is_some() && !self.output_off(id))
     }
 
     /// The inhibitors for `poisectl debug dump`.

@@ -303,33 +303,19 @@ impl PoiseState {
         let mut unmapped = Vec::new();
         for &window in self.window_toplevels.keys() {
             let mapped = self
-                .shell
-                .look
-                .surface_for_window(window)
+                .window_surface_id(window)
                 .and_then(|sid| self.scene.surfaces.get(sid))
                 .is_some_and(|s| s.live_buffer.is_some());
             if !mapped {
                 unmapped.push(window);
                 continue;
             }
-            let Some(container) = self
-                .shell
-                .wm
-                .window_to_node
-                .get(&window)
-                .and_then(|n| self.shell.wm.containers.get(n))
+            let (Some(meta), Some(plan)) = (self.world.window(window), self.window_plan(window))
             else {
                 continue;
             };
-            let Some(meta) = container.as_leaf() else {
-                continue;
-            };
-            let output = self
-                .shell
-                .wm
-                .window_workspace(window)
-                .and_then(|ws| self.shell.wm.workspaces.get(&ws))
-                .and_then(|ws| ws.output)
+            let output = plan
+                .output
                 .and_then(|oid| self.outputs.get(&oid))
                 .map(|o| o.smithay_output.clone());
             let info = ToplevelInfo {
@@ -338,7 +324,7 @@ impl PoiseState {
                 activated: focused == Some(window),
                 maximized: false,
                 minimized: false,
-                fullscreen: container.fullscreen.is_fullscreen(),
+                fullscreen: plan.states.fullscreen,
             };
             snapshot.push((window, info, output));
         }
