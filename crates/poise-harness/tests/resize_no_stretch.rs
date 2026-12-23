@@ -12,15 +12,12 @@
 //! Covered: a tiled window that shrinks when a second one opens, a key resize, a split toggle
 //! (one axis grows while the other shrinks), a floating resize and fullscreen.
 
-use std::time::Duration;
-
 use poise_config::PoiseConfig;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use poise_ipc::IpcTreeNode;
 use poise_render::RgbaFrame;
-use tempfile::TempDir;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Small on purpose: every frame is drawn in software and compared pixel by pixel.
 const W: u32 = 640;
@@ -90,7 +87,7 @@ impl Checker {
 
     /// Ack configures; draw the configured size once it has waited `LAG_FRAMES` frames.
     fn step(&mut self, waited: &mut usize) {
-        self.client.pump(Duration::from_millis(1));
+        self.client.turn();
         if self
             .client
             .state
@@ -276,7 +273,7 @@ struct Run {
 /// Run `cmd`, then capture `FRAMES` frames 16 ms apart, checking each.
 fn animate(
     comp: &HeadlessCompositor,
-    dir: &Path,
+    dir: &Frames,
     label: &str,
     clients: &mut [&mut Checker],
     p: Area,
@@ -288,7 +285,7 @@ fn animate(
         blended: false,
     };
     for i in 0..FRAMES {
-        let (frame, _) = comp.capture_png(dir.join(format!("{label}-{i:03}.png")));
+        let frame = dir.capture(comp, &format!("{label}-{i:03}"));
         assert_one_to_one(&frame, p, &format!("{label} frame {i}"));
         run.widths.push(drawn_width(&frame, p, bg));
         run.blended |= (p.y0..p.y1)
@@ -318,35 +315,29 @@ fn assert_cross_fades(run: &Run, label: &str) {
     );
 }
 
-fn background(comp: &HeadlessCompositor, dir: &Path) -> [u8; 4] {
-    let (frame, _) = comp.capture_png(dir.join("bg.png"));
+fn background(comp: &HeadlessCompositor, dir: &Frames) -> [u8; 4] {
+    let frame = dir.capture(comp, "bg");
     frame.pixel(8, 8)
 }
 
-/// Where the frames go: `NO_STRETCH_FRAMES` keeps them for a look, else a temporary folder.
-struct Frames {
-    path: PathBuf,
-    _temp: Option<TempDir>,
-}
+/// Where `NO_STRETCH_FRAMES` keeps the frames for a look; without it they are not saved.
+struct Frames(Option<PathBuf>);
 
-impl std::ops::Deref for Frames {
-    type Target = Path;
-    fn deref(&self) -> &Path {
-        &self.path
+impl Frames {
+    fn capture(&self, comp: &HeadlessCompositor, name: &str) -> RgbaFrame {
+        let frame = comp.capture();
+        if let Some(dir) = &self.0 {
+            frame.save_png(dir.join(format!("{name}.png"))).unwrap();
+        }
+        frame
     }
 }
 
 fn frames_dir() -> Frames {
-    if let Ok(dir) = std::env::var("NO_STRETCH_FRAMES") {
-        let path = PathBuf::from(dir).join(std::thread::current().name().unwrap_or("t"));
-        std::fs::create_dir_all(&path).unwrap();
-        return Frames { path, _temp: None };
-    }
-    let temp = TempDir::new().unwrap();
-    Frames {
-        path: temp.path().to_path_buf(),
-        _temp: Some(temp),
-    }
+    Frames(
+        std::env::var_os("NO_STRETCH_FRAMES")
+            .map(|dir| PathBuf::from(dir).join(std::thread::current().name().unwrap_or("t"))),
+    )
 }
 
 fn ok(comp: &HeadlessCompositor, cmd: &str) {
