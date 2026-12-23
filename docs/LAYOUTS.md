@@ -78,6 +78,14 @@ rect. The look draws it. Released over a zone, the window settles into place.
 Off by default, as in i3: `floating_snap on|off|toggle` (sway config and command), or
 `layout.floating_snap = true` in TOML.
 
+## Settle hold
+
+A layout change from a key binding or a command waits until every window it resizes has drawn at
+its new size, so the screen never shows the change half done, but at most 50 ms: past that, a slow
+window shows its old frame clipped, never stretched, until it catches up. Drags and held keys never
+wait. `settle_hold_ms <ms>` in a sway config, or `layout.settle_hold_ms = 50` in TOML; `0` shows
+every change at once. The rule is in `docs/ENGINE_AND_SHELL.md`, "Step 7c".
+
 ## Live scaled windows: what the roadmap meant
 
 The roadmap says "live dynamically scaled windows", next to stateful layouts and snap-to-edge, and

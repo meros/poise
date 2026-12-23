@@ -659,6 +659,7 @@ impl PoiseState {
         );
 
         let wallpaper = config.wallpaper.wallpaper();
+        let settle_hold_ms = config.layout.settle_hold_ms;
         let mut shell = ShellI3::new(config, config_path, animate_layout);
         shell.ipc.socket_path.clone_from(&ipc_socket_path);
         let mut wm = WmState::new();
@@ -756,7 +757,7 @@ impl PoiseState {
             cursor_dirty: true,
             frame_callbacks_waiting: false,
             scene_sync_pending: false,
-            transactions: crate::transaction::Transactions::default(),
+            transactions: crate::transaction::Transactions::new(settle_hold_ms),
             pending_callbacks_kept: std::cell::Cell::new(None),
             foreign_toplevels_key: None,
             window_toplevels: HashMap::new(),
@@ -2355,6 +2356,7 @@ impl PoiseState {
             .ai
             .record_timeline_from_events(&events, &self.wm, timeline_now);
         self.shell.ipc.events.extend(events);
+        self.transactions.set_dragging(self.floating_drag.is_some());
         self.transactions.finish(self.now_ms());
         // Inside a larger build (a window that maps), the pass waits until that build's
         // transaction is formed, so that no frame shows its layout unheld.
@@ -2380,6 +2382,8 @@ impl PoiseState {
         let actions = self
             .shell
             .reload_config(&mut self.wm, self.primary_output_id);
+        self.transactions
+            .set_hold_ms(self.shell.config.layout.settle_hold_ms);
         self.run_shell_actions(actions);
     }
 
