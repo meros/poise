@@ -1342,8 +1342,9 @@ fn a_workspace_keeps_the_focus_on_a_group() {
 }
 
 /// 23 Dec, 16:08: two windows floated as one group, the other one closed, the scrolling engine
-/// chosen while nothing tiled could show it, and the group tiled again. The strip gives its only
-/// column half the output, and the group must be where its window is, not where it floated.
+/// chosen while nothing tiled could show it, and the group tiled again. The strip gave its only
+/// column half the output then; alone, it fills it. The group must be where its window is, not
+/// where it floated.
 #[test]
 fn a_group_tiled_on_a_strip_is_where_its_window_is() {
     for engine in ["scrolling", "master-stack"] {
@@ -1362,9 +1363,11 @@ fn a_group_tiled_on_a_strip_is_where_its_window_is() {
             desk.rect("fyr"),
             "{engine}"
         );
+        let full = Rect::new(0.0, 0.0, 1000.0, 500.0);
+        assert_eq!(desk.rect("fyr"), full, "{engine}");
         // Back on the manual tree, the only window has all of the workspace.
         desk.run("poise_engine manual");
-        assert_eq!(desk.rect("fyr"), Rect::new(0.0, 0.0, 1000.0, 500.0));
+        assert_eq!(desk.rect("fyr"), full);
         assert_eq!(desk.stale(), None);
     }
 }
