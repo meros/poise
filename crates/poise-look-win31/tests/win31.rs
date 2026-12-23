@@ -3,17 +3,19 @@
 //!
 //! `POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-look-win31` writes the goldens anew.
 
+#[path = "../../poise-render/tests/support/mirror.rs"]
+mod mirror;
 mod support;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use mirror::Mirror;
 use poise_desktop::{
     Desktop, Item, ItemKey, Modifiers, Part, PartPointer, PointerAction, ResizeEdge, Shown,
 };
 use poise_look_win31::{OutputInfo, Target, Win31Look};
 use poise_math::{Point, Rect};
-use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{DrawOp, PassKind, RenderGraph, RgbaFrame};
 use poise_scene::{BufferHandle, SceneGraph, SurfaceId};
 use poise_types::{OutputId, WindowId};
@@ -58,7 +60,7 @@ fn page(w: u32, h: u32, ink: [u8; 3]) -> Vec<u8> {
 
 /// The engine's part of the test: surfaces for windows, and buffers the size of their content.
 struct Engine {
-    gpu: OffscreenGlesRenderer,
+    gpu: Mirror,
     scene: SceneGraph,
     surfaces: BTreeMap<WindowId, SurfaceId>,
     buffers: BTreeMap<WindowId, (u32, u32)>,
@@ -68,7 +70,7 @@ struct Engine {
 impl Engine {
     fn new() -> Self {
         Self {
-            gpu: OffscreenGlesRenderer::new_software_sized(W, H).expect("llvmpipe EGL"),
+            gpu: Mirror::new_software_sized(W, H).expect("llvmpipe EGL"),
             scene: SceneGraph::new(),
             surfaces: BTreeMap::new(),
             buffers: BTreeMap::new(),

@@ -16,6 +16,6 @@ poise-shell = { workspace = true }
 poise-types = { workspace = true }
 
 [dev-dependencies]
-# The i3 WM's desktop in the tests, and golden frames from the offscreen renderer.
-poise-render = { workspace = true, features = ["gles"] }
+# The i3 WM's desktop in the tests, and golden frames from both renderers.
+poise-render = { workspace = true, features = ["gles", "vulkan"] }
 poise-wm = { workspace = true, features = ["test-support"] }

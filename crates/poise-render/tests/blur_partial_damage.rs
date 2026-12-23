@@ -1,4 +1,3 @@
-#![cfg(feature = "gles")]
 //! A blurred or glass surface that commits small damage must look the same as a full redraw.
 //!
 //! The Helm (swaypplet's settings panel) is a glass layer surface: hovering a menu item commits a
@@ -6,10 +5,13 @@
 //! glass's refraction read the backdrop well beyond it, where the scene still holds the finished
 //! frame (glass included), so the rectangle used to show.
 
+#[path = "support/mirror.rs"]
+mod mirror;
+
 use std::collections::{BTreeMap, HashMap};
 
+use mirror::Mirror;
 use poise_math::Rect;
-use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{KmsCapabilities, RenderGraph, RgbaFrame};
 use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
 use poise_wm::{LayerEffects, WindowBlur};
@@ -248,8 +250,8 @@ fn build(glass: Glass, scale: f32) -> Scene {
     }
 }
 
-fn renderer(s: &Scene) -> OffscreenGlesRenderer {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+fn renderer(s: &Scene) -> Mirror {
+    let mut gpu = Mirror::new_software().expect("llvmpipe EGL init");
     for (id, w, h, rgba) in &s.buffers {
         gpu.import_rgba(*id, *w, *h, rgba).expect("upload");
     }
@@ -288,7 +290,7 @@ fn hover(s: &mut Scene, scale: f32, item: usize) {
 }
 
 /// Render with the renderer's own uploads and an explicit buffer age.
-fn render_aged(gpu: &mut OffscreenGlesRenderer, g: &RenderGraph, age: u8) -> (bool, RgbaFrame) {
+fn render_aged(gpu: &mut Mirror, g: &RenderGraph, age: u8) -> (bool, RgbaFrame) {
     let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
     let result = gpu.render_rgba_with_age(g, &textures, age);
     gpu.textures = textures;
@@ -299,7 +301,7 @@ fn render_aged(gpu: &mut OffscreenGlesRenderer, g: &RenderGraph, age: u8) -> (bo
 fn check(glass: Glass, scale: f32) {
     let mut s = build(glass, scale);
     let mut gpu = renderer(&s);
-    let render = |gpu: &mut OffscreenGlesRenderer, g: &RenderGraph, age: u8| -> RgbaFrame {
+    let render = |gpu: &mut Mirror, g: &RenderGraph, age: u8| -> RgbaFrame {
         let (partial, frame) = render_aged(gpu, g, age);
         assert_eq!(
             partial,

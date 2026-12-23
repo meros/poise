@@ -35,19 +35,67 @@ pub(super) fn idle_since(used: Option<Instant>, now: Instant, after: Duration) -
     used.is_none_or(|t| now.saturating_duration_since(t) > after)
 }
 
+/// The storage of the linear scene targets (scene, groups, blur pyramid, snapshots).
+///
+/// Every format holds linear light to the shaders: `Srgb8A8` is stored sRGB-encoded and the GPU
+/// decodes on sampling and encodes on writing and blending, so 8 bits a channel band no more than
+/// the screen itself. `Rgba8` stores linear light in 8 bits and bands in dark gradients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TargetFormat {
+    /// Half floats: what HDR outputs need. 8 bytes a pixel.
+    #[default]
+    Rgba16F,
+    /// 10 bits a colour channel, 2 bits of alpha. 4 bytes a pixel.
+    Rgb10A2,
+    /// sRGB-encoded 8 bits, linear to the shaders. 4 bytes a pixel.
+    Srgb8A8,
+    /// Linear 8 bits. 4 bytes a pixel.
+    Rgba8,
+}
+
+impl TargetFormat {
+    /// `(internal format, pixel type, bytes a pixel)` for `glTexImage2D`.
+    const fn gl(self) -> (GLenum, GLenum, u64) {
+        match self {
+            Self::Rgba16F => (ffi::RGBA16F, ffi::HALF_FLOAT, 8),
+            Self::Rgb10A2 => (ffi::RGB10_A2, ffi::UNSIGNED_INT_2_10_10_10_REV, 4),
+            Self::Srgb8A8 => (ffi::SRGB8_ALPHA8, ffi::UNSIGNED_BYTE, 4),
+            Self::Rgba8 => (ffi::RGBA8, ffi::UNSIGNED_BYTE, 4),
+        }
+    }
+
+    #[must_use]
+    pub const fn bytes_per_pixel(self) -> u64 {
+        self.gl().2
+    }
+}
+
+/// The scene target format for an output: `sdr` on an SDR output, always `Rgba16F` on an HDR one.
+///
+/// The scene is drawn in the output's own primaries, so SDR content never leaves 0..1 there and
+/// 8 sRGB-encoded bits hold it as well as the screen shows it. An HDR output draws above 1.0
+/// (headroom over reference white), which only half floats hold.
+#[must_use]
+pub fn scene_format_for(output: &ColorDescription, sdr: TargetFormat) -> TargetFormat {
+    if output.is_hdr() {
+        TargetFormat::Rgba16F
+    } else {
+        sdr
+    }
+}
+
 pub(super) struct FboTarget {
     pub fbo: GLuint,
     pub tex: GLuint,
     pub width: i32,
     pub height: i32,
-    pub is_f16: bool,
+    pub format: TargetFormat,
 }
 
 impl FboTarget {
-    /// Bytes on the GPU: 4 channels of half floats or of 8 bits.
+    /// Bytes on the GPU.
     pub(super) fn bytes(&self) -> u64 {
-        let per_pixel = if self.is_f16 { 8 } else { 4 };
-        self.width.max(0) as u64 * self.height.max(0) as u64 * per_pixel
+        self.width.max(0) as u64 * self.height.max(0) as u64 * self.format.bytes_per_pixel()
     }
 
     pub(super) fn destroy(self, gl: &ffi::Gles2) {
@@ -106,18 +154,18 @@ pub struct OutputPoolKey {
     pub origin_y: i32,
     pub width: i32,
     pub height: i32,
-    pub prefer_f16: bool,
+    pub format: TargetFormat,
 }
 
 impl OutputPoolKey {
     #[must_use]
-    pub fn from_output(output_rect: Rect, width: i32, height: i32, prefer_f16: bool) -> Self {
+    pub fn from_output(output_rect: Rect, width: i32, height: i32, format: TargetFormat) -> Self {
         Self {
             origin_x: output_rect.x.round() as i32,
             origin_y: output_rect.y.round() as i32,
             width,
             height,
-            prefer_f16,
+            format,
         }
     }
 }
@@ -161,14 +209,14 @@ impl OutputFboPool {
         gl: &ffi::Gles2,
         w: i32,
         h: i32,
-        prefer_f16: bool,
+        format: TargetFormat,
         frame_seq: u64,
     ) -> Result<Self, RenderError> {
-        let scene_fbo = create_fbo(gl, w, h, prefer_f16)?;
+        let scene_fbo = create_fbo(gl, w, h, format)?;
         debug!(
             w,
             h,
-            f16 = scene_fbo.is_f16,
+            format = ?scene_fbo.format,
             "allocated per-output Poise GLES3 linear scene FBO"
         );
 
@@ -201,17 +249,32 @@ impl OutputFboPool {
 
     /// The targets a backdrop blur or glass draws through: the sRGB copies (`frost_wide` only for
     /// glass) and the Dual-Kawase down and up chains, made on first use.
+    ///
+    /// With `half_frost` the blurred copies (`frost`, `frost_wide`) are made at half the width and
+    /// height: they hold nothing finer than the blur, and the shaders sample them by normalized
+    /// screen position, so only the sharp copy needs every pixel.
     pub(super) fn ensure_blur_fbos(
         &mut self,
         gl: &ffi::Gles2,
         wide: bool,
+        half_frost: bool,
         now: Instant,
     ) -> Result<(), RenderError> {
         self.blur_used = Some(now);
+        let (fw, fh) = if half_frost {
+            ((self.width + 1) / 2, (self.height + 1) / 2)
+        } else {
+            (self.width, self.height)
+        };
+        if let Some(glass) = &self.glass_fbos
+            && (glass.frost.width != fw || glass.frost.height != fh)
+        {
+            self.glass_fbos.take().expect("glass fbos").destroy(gl);
+        }
         if self.glass_fbos.is_none() {
             self.glass_fbos = Some(GlassFbos {
-                sharp: create_fbo(gl, self.width, self.height, false)?,
-                frost: create_fbo(gl, self.width, self.height, false)?,
+                sharp: create_fbo(gl, self.width, self.height, TargetFormat::Rgba8)?,
+                frost: create_fbo(gl, fw, fh, TargetFormat::Rgba8)?,
                 frost_wide: None,
             });
         }
@@ -219,7 +282,7 @@ impl OutputFboPool {
             self.wide_used = Some(now);
             let glass = self.glass_fbos.as_mut().expect("glass fbos");
             if glass.frost_wide.is_none() {
-                glass.frost_wide = Some(create_fbo(gl, self.width, self.height, false)?);
+                glass.frost_wide = Some(create_fbo(gl, fw, fh, TargetFormat::Rgba8)?);
             }
         }
         if self.kawase_down_fbos.is_empty() {
@@ -227,9 +290,9 @@ impl OutputFboPool {
             let mut lh = (self.height / 2).max(1);
             for _ in 0..MAX_KAWASE_LEVELS {
                 self.kawase_down_fbos
-                    .push(create_fbo(gl, lw, lh, self.scene_fbo.is_f16)?);
+                    .push(create_fbo(gl, lw, lh, self.scene_fbo.format)?);
                 self.kawase_up_fbos
-                    .push(create_fbo(gl, lw, lh, self.scene_fbo.is_f16)?);
+                    .push(create_fbo(gl, lw, lh, self.scene_fbo.format)?);
                 lw = (lw / 2).max(1);
                 lh = (lh / 2).max(1);
             }
@@ -280,7 +343,7 @@ impl OutputFboPool {
         self.xray_used = Some(now);
         if self.xray.is_none() {
             self.xray = Some(XrayBlurCache {
-                fbo: create_fbo(gl, self.width, self.height, false)?,
+                fbo: create_fbo(gl, self.width, self.height, TargetFormat::Rgba8)?,
                 key: None,
             });
         }
@@ -298,7 +361,7 @@ impl OutputFboPool {
                 gl,
                 self.width,
                 self.height,
-                self.scene_fbo.is_f16,
+                self.scene_fbo.format,
             )?);
         }
         Ok(())
@@ -315,7 +378,7 @@ impl OutputFboPool {
                 gl,
                 self.width,
                 self.height,
-                self.scene_fbo.is_f16,
+                self.scene_fbo.format,
             )?);
         }
         Ok(())
@@ -439,25 +502,33 @@ impl EdgeSampleFbos {
     }
 }
 
-/// Allocate a complete color-only FBO (`RGBA16F` with automatic fallback to `RGBA8`).
+/// Render targets made since the process started, by every backend in it.
+static TARGET_ALLOCATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many render targets (scene, frost, pyramid, group, band targets) every GLES backend in
+/// this process has allocated so far. A steady frame allocates none.
+#[must_use]
+pub fn target_allocations() -> u64 {
+    TARGET_ALLOCATIONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Allocate a complete color-only FBO in `format`, falling back to `RGBA8`.
 pub(super) fn create_fbo(
     gl: &ffi::Gles2,
     width: i32,
     height: i32,
-    prefer_f16: bool,
+    format: TargetFormat,
 ) -> Result<FboTarget, RenderError> {
     let width = width.max(1);
     let height = height.max(1);
-    let attempts: &[(GLenum, GLenum, bool)] = if prefer_f16 {
-        &[
-            (ffi::RGBA16F, ffi::HALF_FLOAT, true),
-            (ffi::RGBA8, ffi::UNSIGNED_BYTE, false),
-        ]
+    let attempts: &[TargetFormat] = if format == TargetFormat::Rgba8 {
+        &[TargetFormat::Rgba8]
     } else {
-        &[(ffi::RGBA8, ffi::UNSIGNED_BYTE, false)]
+        &[format, TargetFormat::Rgba8]
     };
 
-    for &(internal_fmt, pixel_type, is_f16) in attempts {
+    for &attempt in attempts {
+        let (internal_fmt, pixel_type, _) = attempt.gl();
         let mut fbo = 0;
         let mut tex = 0;
         let status = unsafe {
@@ -509,18 +580,20 @@ pub(super) fn create_fbo(
             status
         };
         if status == ffi::FRAMEBUFFER_COMPLETE {
+            TARGET_ALLOCATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return Ok(FboTarget {
                 fbo,
                 tex,
                 width,
                 height,
-                is_f16,
+                format: attempt,
             });
         }
-        if is_f16 {
+        if attempt != TargetFormat::Rgba8 {
             warn!(
                 status = format_args!("{status:#x}"),
-                "RGBA16F FBO incomplete; falling back to RGBA8"
+                ?attempt,
+                "scene target format incomplete; falling back to RGBA8"
             );
         }
         unsafe {
