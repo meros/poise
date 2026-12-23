@@ -518,7 +518,7 @@ mod tests {
             ] {
                 key(state, code, dir);
             }
-            i3(&mut state).wm.active_workspace_id()
+            i3(state).wm.active_workspace_id()
         };
 
         let first = i3(&mut state).wm.active_workspace_id();
@@ -625,19 +625,27 @@ mod tests {
         let sid_hidden = state.scene.surfaces.create_surface();
 
         let (win_a, _) = i3(&mut state)
-            .wm.open_window_on_workspace(ws_a, "A", "a")
+            .wm
+            .open_window_on_workspace(ws_a, "A", "a")
             .expect("win_a");
         let (win_b, _) = i3(&mut state)
-            .wm.open_window_on_workspace(ws_b, "B", "b")
+            .wm
+            .open_window_on_workspace(ws_b, "B", "b")
             .expect("win_b");
         let _ = i3(&mut state)
-            .wm.apply(WmCommand::FocusWorkspace("hidden".into()));
+            .wm
+            .apply(WmCommand::FocusWorkspace("hidden".into()));
         let ws_hidden = i3(&mut state).wm.active_workspace_id().expect("ws_hidden");
         let (win_hidden, _) = i3(&mut state)
-            .wm.open_window_on_workspace(ws_hidden, "Hidden", "h")
+            .wm
+            .open_window_on_workspace(ws_hidden, "Hidden", "h")
             .expect("win_hidden");
-        let _ = i3(&mut state).wm.apply(WmCommand::FocusWorkspace(ws_b_name));
-        let _ = i3(&mut state).wm.apply(WmCommand::FocusWorkspace(ws_a_name));
+        let _ = i3(&mut state)
+            .wm
+            .apply(WmCommand::FocusWorkspace(ws_b_name));
+        let _ = i3(&mut state)
+            .wm
+            .apply(WmCommand::FocusWorkspace(ws_a_name));
 
         i3(&mut state).look.bind_surface(win_a, sid_a);
         i3(&mut state).look.bind_surface(win_b, sid_b);

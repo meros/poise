@@ -364,5 +364,9 @@ fn behind_the_lock_the_shell_gets_no_key_and_locked_bindings_run() {
     comp.run_command(&format!("poise_key {X} 0"));
     let typed = dump(&comp);
     let keys = |d: &Value| d["keys_to_shell"].as_u64().expect("count");
-    assert_eq!(keys(&typed), keys(&unlocked) + 2, "unlocked, the shell hears keys again");
+    assert_eq!(
+        keys(&typed),
+        keys(&unlocked) + 2,
+        "unlocked, the shell hears keys again"
+    );
 }

@@ -13,7 +13,9 @@ use poise_backend::counters::SHELL_KEYS;
 use poise_config::PoiseConfig;
 use poise_harness::hosted::HostedDesk;
 use poise_harness::input_client::InputTestClient;
-use poise_harness::{HeadlessCompositor, RecordedKeyboardEvent, RecordedPointerEvent, WaylandTestClient};
+use poise_harness::{
+    HeadlessCompositor, RecordedKeyboardEvent, RecordedPointerEvent, WaylandTestClient,
+};
 use poise_shell_float::{BORDER, FloatShell, TITLE_HEIGHT};
 use smithay::input::keyboard::xkb;
 use wayland_client::protocol::{wl_keyboard, wl_registry, wl_seat};
@@ -249,7 +251,10 @@ fn windows_open_take_the_focus_cycle_and_close() {
 
     // Super+Q asks the focused window to close.
     type_keys(&comp.wayland_socket, LOGO, &[Q]);
-    assert!(a.pump_until(|s| s.close_requested), "a must be asked to close");
+    assert!(
+        a.pump_until(|s| s.close_requested),
+        "a must be asked to close"
+    );
     b.pump(Duration::from_millis(30));
     assert!(!b.state.close_requested);
     drop(a);
@@ -265,7 +270,11 @@ fn a_title_bar_drags_its_window() {
 
     pointer.to(CONTENT_X + 5.0, CONTENT_Y + 5.0);
     app.pump(Duration::from_millis(30));
-    assert_eq!(pointer_in(&app), Some((5.0, 5.0)), "the first window opens at the cascade");
+    assert_eq!(
+        pointer_in(&app),
+        Some((5.0, 5.0)),
+        "the first window opens at the cascade"
+    );
 
     // Press on the title bar, move by (200, 120) and let go.
     let title = (FIRST + 60.0, FIRST + BORDER + TITLE_HEIGHT / 2.0);
@@ -284,7 +293,11 @@ fn a_title_bar_drags_its_window() {
 
     pointer.to(CONTENT_X + 205.0, CONTENT_Y + 125.0);
     app.pump(Duration::from_millis(30));
-    assert_eq!(pointer_in(&app), Some((5.0, 5.0)), "the window moved with the pointer");
+    assert_eq!(
+        pointer_in(&app),
+        Some((5.0, 5.0)),
+        "the window moved with the pointer"
+    );
 }
 
 #[test]
@@ -301,7 +314,10 @@ fn the_lock_keeps_every_key_from_the_shell() {
     type_keys(&comp.wayland_socket, LOGO, &[Q, X]);
     locker.pump(Duration::from_millis(40));
     app.pump(Duration::from_millis(40));
-    assert!(!app.state.close_requested, "no binding of the shell runs behind the lock");
+    assert!(
+        !app.state.close_requested,
+        "no binding of the shell runs behind the lock"
+    );
     assert!(
         !app.state
             .keyboard_events
@@ -319,7 +335,11 @@ fn the_lock_keeps_every_key_from_the_shell() {
     );
     // The counter is per process: exact under nextest, which runs each test alone.
     if std::env::var_os("NEXTEST").is_some() {
-        assert_eq!(SHELL_KEYS.load(Ordering::Relaxed), keys_before, "the shell got no key");
+        assert_eq!(
+            SHELL_KEYS.load(Ordering::Relaxed),
+            keys_before,
+            "the shell got no key"
+        );
     }
 
     unlock(&mut locker);

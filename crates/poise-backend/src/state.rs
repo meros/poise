@@ -16,7 +16,7 @@ use poise_render::{CursorDescriptor, RgbaFrame};
 use poise_scene::{
     BufferHandle, InputRegion, InputRegionOp, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
 };
-use poise_shell::{Edges, Focus, Shell, SizeRule, WindowPlan, WindowStates};
+use poise_shell::{Edges, Focus, Handled, HitTarget, Shell, SizeRule, WindowPlan, WindowStates};
 use poise_types::{
     LayerKeyboardInteractivity, LayerPlane, LayerSpec, OutputId, Wallpaper, WindowId,
     arrange_layers,
@@ -1368,12 +1368,6 @@ impl PoiseState {
         self.plan.focused_output
     }
 
-    /// Read the shell's plan again without acting on it, when the shell changed outside a
-    /// batch of WM events.
-    pub(crate) fn refresh_plan(&mut self) {
-        self.with_shell(|shell, me| me.refresh_plan_with(shell));
-    }
-
     pub(crate) fn refresh_plan_with(&mut self, shell: &mut dyn Shell) {
         let now = self.now_ms();
         let plan = shell.plan(&self.world, now);
@@ -2024,7 +2018,11 @@ impl PoiseState {
             }
 
             let usable = arranged.usable_area;
-            if self.world.output(output_id).is_some_and(|o| o.usable != usable) {
+            if self
+                .world
+                .output(output_id)
+                .is_some_and(|o| o.usable != usable)
+            {
                 self.world.update_output(output_id, |o| o.usable = usable);
                 usable_changed.push(output_id);
             }
@@ -3494,8 +3492,7 @@ impl PoiseState {
                 self,
                 focus,
                 &smithay::input::pointer::MotionEvent {
-                    location: (f64::from(self.pointer_pos.x), f64::from(self.pointer_pos.y))
-                        .into(),
+                    location: (f64::from(self.pointer_pos.x), f64::from(self.pointer_pos.y)).into(),
                     serial,
                     time: time_msec,
                 },

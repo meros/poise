@@ -248,10 +248,7 @@ fn source_geometry(
             if rect.w < 1.0 || rect.h < 1.0 {
                 return None;
             }
-            let buffer = state
-                .shell
-                .look
-                .surface_for_window(win)
+            let buffer = poise_shell::Engine::window_surface(state, win)
                 .and_then(|sid| state.scene.surfaces.get(sid))
                 .and_then(|s| s.effective_buffer(false));
             let size = buffer.map_or(

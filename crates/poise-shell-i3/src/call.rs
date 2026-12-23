@@ -1,12 +1,12 @@
 //! What the i3 shell does with its WM's events and its own actions inside a call from the engine
 //! (contract 1, step 8): the shell's half of each, and [`Effect`]s for the engine's half.
 
-use poise_math::Point;
 use poise_config::{FocusOnWindowActivation, InputAction};
-use serde_json::json;
+use poise_math::Point;
 use poise_shell::{Effect, Effects, Engine, Event, PointerWarp, Request};
 use poise_types::{Wallpaper, WindowId};
 use poise_wm::{CursorWarp, WmCommand, WmEvent};
+use serde_json::json;
 use tracing::{info, warn};
 
 use crate::{ShellAction, ShellI3};
@@ -243,7 +243,10 @@ impl ShellI3 {
             InputAction::ToggleTimelineScrub => self.toggle_timeline_scrub(eng, fx),
             InputAction::ToggleCommandPalette => self.toggle_command_palette(eng, fx),
             InputAction::SubmitPaletteIntent { query } => {
-                crate::ai::dispatch_local_palette_intent(&mut ShellCall::new(self, eng, fx), &query);
+                crate::ai::dispatch_local_palette_intent(
+                    &mut ShellCall::new(self, eng, fx),
+                    &query,
+                );
                 fx.push(Effect::Redraw);
                 let payload = json!({
                     "action": "palette_submit",

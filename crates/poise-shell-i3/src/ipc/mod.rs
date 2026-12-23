@@ -250,7 +250,10 @@ pub fn engine_reply(server: &mut IpcServer, host: &mut impl IpcHost, reply: Opti
         reply.map(|r| with_shell_facts(host, &text, r))
     };
     let answered = match reply {
-        Some(reply) => write(&mut client, IpcMessage::new(MessageType::RunCommand, reply.into_bytes())),
+        Some(reply) => write(
+            &mut client,
+            IpcMessage::new(MessageType::RunCommand, reply.into_bytes()),
+        ),
         None => answer(host, &mut client, &msg),
     };
     if answered {

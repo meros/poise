@@ -372,8 +372,7 @@ impl PoiseState {
         }
         let forward = !self.keys.intercepted.remove(&id);
         let (used, release) = self.keys.locked_keys.remove(&id).unwrap_or_default();
-        let release =
-            release.or_else(|| find(true, std::slice::from_ref(&readings.text)));
+        let release = release.or_else(|| find(true, std::slice::from_ref(&readings.text)));
         for binding in [used, release].into_iter().flatten() {
             let event = Event::LockedBinding {
                 binding,

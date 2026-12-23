@@ -7,8 +7,8 @@
 use poise_math::Rect;
 use poise_scene::SurfaceId;
 use poise_shell::{
-    Decoration, DeviceKind, Edges, Effects, Event, InputDevice, OutputInfo, Request, Shell,
-    WindowCommit, WindowInfo, WindowStates, X11Properties,
+    Decoration, DeviceKind, Effects, Event, InputDevice, OutputInfo, Request, Shell, WindowCommit,
+    WindowInfo, WindowStates, X11Properties,
 };
 use poise_types::{OutputId, WindowId};
 use smithay::backend::input::{Device, DeviceCapability};
@@ -89,7 +89,8 @@ impl PoiseState {
         self.world.set_now_ms(self.now_ms());
         self.world.set_pointer(self.pointer_pos);
         self.world.set_focused_output(self.focused_output());
-        self.world.set_layer_focus(self.focused_layer_surface.is_some());
+        self.world
+            .set_layer_focus(self.focused_layer_surface.is_some());
     }
 
     pub(crate) fn sync_world_lock(&mut self) {
@@ -158,13 +159,12 @@ impl PoiseState {
         let mut world = self.world.clone();
         let window = world.open_window(info);
         let now = self.now_ms();
-        let preview = self.with_shell(|shell, _| {
-            shell.preview_open(&world, window, early_fullscreen, now)
-        });
+        let preview =
+            self.with_shell(|shell, _| shell.preview_open(&world, window, early_fullscreen, now));
         match preview {
             Some(preview) => Self::configure_toplevel(toplevel, preview.size, &preview.states),
             None => Self::configure_toplevel(toplevel, (0, 0), &WindowStates::default()),
-        }
+        };
     }
 
     /// A toplevel maps (its first commit with a buffer), or after a live switch makes its initial
@@ -178,7 +178,7 @@ impl PoiseState {
         returned: Option<WindowId>,
     ) {
         let info = self.toplevel_info(surface, &toplevel, sid, true);
-        let (title, app_id, pid) = (info.title.clone(), info.app_id.clone(), info.pid);
+        let (title, app_id) = (info.title.clone(), info.app_id.clone());
         // The window and the configures its arrival sends the others form one transaction: it
         // shows when the layout it maps into applies (step 7c).
         self.transactions.begin();

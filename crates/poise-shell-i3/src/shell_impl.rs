@@ -87,15 +87,18 @@ impl Shell for ShellI3 {
                 namespace,
                 layer,
             } => {
-                let payload = serde_json::json!({ "id": id, "namespace": namespace, "layer": layer });
+                let payload =
+                    serde_json::json!({ "id": id, "namespace": namespace, "layer": layer });
                 let topic = crate::ai::EventTopic::Layer;
-                self.ai.push_event(eng.now_ms(), topic, "layer.opened", payload);
+                self.ai
+                    .push_event(eng.now_ms(), topic, "layer.opened", payload);
                 Handled::No
             }
             Event::LayerClosed { id, namespace } => {
                 let payload = serde_json::json!({ "id": id, "namespace": namespace });
                 let topic = crate::ai::EventTopic::Layer;
-                self.ai.push_event(eng.now_ms(), topic, "layer.closed", payload);
+                self.ai
+                    .push_event(eng.now_ms(), topic, "layer.closed", payload);
                 Handled::No
             }
             Event::ContentChanged(windows) => {

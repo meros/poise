@@ -502,7 +502,9 @@ impl Shell for FloatShell {
                 self.windows.push(placed);
             }
         }
-        self.focus = saved.focus.or_else(|| self.windows.last().map(|p| p.window));
+        self.focus = saved
+            .focus
+            .or_else(|| self.windows.last().map(|p| p.window));
         self.changed(fx);
     }
 

@@ -4,8 +4,8 @@ use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
-use poise_shell::{FdWatch, WatchToken};
 use poise_ipc::{DrawnFrames, EventType, IpcError, IpcMessage, IpcRouter};
+use poise_shell::{FdWatch, WatchToken};
 use poise_wm::{WmEvent, WmState};
 use tracing::{debug, warn};
 

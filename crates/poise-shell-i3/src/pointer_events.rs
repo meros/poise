@@ -28,9 +28,7 @@ pub(crate) type PointerOver = (Option<WindowId>, Option<OutputId>);
 impl ShellI3 {
     /// The window being resized by a drag, which clients are told (`WindowStates::resizing`).
     pub(crate) fn resizing_window(&self) -> Option<WindowId> {
-        self.drag
-            .filter(|d| d.edges.is_some())
-            .map(|d| d.window)
+        self.drag.filter(|d| d.edges.is_some()).map(|d| d.window)
     }
 
     /// Start dragging `window` when it floats: it follows the pointer until the button comes

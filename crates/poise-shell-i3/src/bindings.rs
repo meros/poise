@@ -13,7 +13,9 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use poise_config::{InputAction, Keybinding, Keymap, PoiseConfig};
-use poise_input::{InhibitRoute, InhibitorState, KeyReading, Modifiers, route_key_for_inhibitor};
+use poise_input::{
+    BindingAction, InhibitRoute, InhibitorState, KeyReading, Modifiers, route_key_for_inhibitor,
+};
 use poise_scene::SceneGraph;
 use poise_shell::{Effect, Effects, Engine, Handled, LockedBinding};
 use poise_wm::BindingEventInfo;
