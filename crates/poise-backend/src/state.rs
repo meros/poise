@@ -510,6 +510,13 @@ pub struct PoiseState {
     next_buffer_id: u64,
     pub pending_shm_uploads: Vec<PendingShmUpload>,
     pub pending_dmabuf_imports: Vec<PendingDmabufImport>,
+    /// Client DMA-BUFs GLES has imported (made an EGLImage of). Each commit gets a new buffer
+    /// id, but the renderer keeps one texture per DMA-BUF, so only a buffer it has not seen
+    /// costs an import.
+    pub imported_dmabufs:
+        std::collections::HashSet<smithay::backend::allocator::dmabuf::WeakDmabuf>,
+    /// DMA-BUFs imported for the first time since start. A steady frame adds none.
+    pub dmabuf_imports: u64,
     pub committed_buffers: HashMap<u64, CommittedBufferRecord>,
     pub surface_latest_buffer: poise_scene::SurfaceMap<u64>,
     surface_damage_commits: poise_scene::SurfaceMap<CommitCounter>,
@@ -768,6 +775,8 @@ impl PoiseState {
             next_buffer_id: 1,
             pending_shm_uploads: Vec::new(),
             pending_dmabuf_imports: Vec::new(),
+            imported_dmabufs: std::collections::HashSet::new(),
+            dmabuf_imports: 0,
             committed_buffers: HashMap::new(),
             surface_latest_buffer: Default::default(),
             surface_damage_commits: Default::default(),
@@ -1599,6 +1608,18 @@ impl PoiseState {
         }
         self.process_wm_events(events);
         self.arrange_layer_surfaces();
+    }
+
+    /// The drawn size in pixels of every output, which the wallpaper is sized for.
+    pub fn wallpaper_output_sizes(&self) -> impl Iterator<Item = (u32, u32)> + Clone + '_ {
+        self.outputs.values().map(|out| {
+            let (w, h) = out.physical_size;
+            if out.transform.swaps_axes() {
+                (h, w)
+            } else {
+                (w, h)
+            }
+        })
     }
 
     #[must_use]

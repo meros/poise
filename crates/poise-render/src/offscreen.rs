@@ -645,9 +645,11 @@ mod tests {
         let output = Rect::new(0.0, 0.0, 64.0, 48.0);
         let graph = RenderGraph::compile(&scene, output, vec![output]);
         let mut render = |wallpaper: Option<Wallpaper>| {
-            offscreen
-                .backend
-                .ensure_wallpaper(&mut offscreen.renderer, wallpaper.as_ref());
+            offscreen.backend.ensure_wallpaper(
+                &mut offscreen.renderer,
+                wallpaper.as_ref(),
+                std::iter::empty(),
+            );
             offscreen.render_rgba(&graph, &HashMap::new()).unwrap().1
         };
 

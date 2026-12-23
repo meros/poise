@@ -41,13 +41,13 @@ use smithay::utils::{Physical, Size, Transform};
 use tracing::{debug, warn};
 
 pub use self::memory::{ClientTextureMemory, GpuMemory};
-pub use self::pool::OutputPoolKey;
 use self::pool::{
     EdgeSampleFbos, FboTarget, MAX_KAWASE_LEVELS, MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS,
     MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, MipmapPyramid, OutputFboPool, POOL_RELEASE_AFTER,
     RELEASE_AFTER, XrayKey, create_fbo, damage_covers_full_output, idle_since,
     physical_damage_rects, rect_to_gl_scissor,
 };
+pub use self::pool::{OutputPoolKey, TargetFormat, scene_format_for, target_allocations};
 use self::programs::{
     BackdropBlurProgram, CompiledCustomProgram, CrossfadeProgram, EncodeProgram, KawaseProgram,
     LanczosProgram, LiquidGlassProgram, PresentProgram, SavedGlState, ShadowProgram, SolidProgram,
@@ -310,6 +310,10 @@ struct GlesPipeline {
     /// Cached dominant linear edge color per `BufferHandle::id` for DMA-BUF grow animations.
     edge_color_cache: HashMap<u64, LinearRgba>,
 
+    /// The format of new scene, group and blur targets (`GlesRenderBackend::set_scene_format`).
+    scene_format: TargetFormat,
+    /// The time of the frame being drawn.
+    now: Instant,
     frame_seq: u64,
     pool_allocations: u64,
     xray_cache_hits: u64,
@@ -328,12 +332,19 @@ pub struct GlesRenderBackend {
     pipeline: Option<GlesPipeline>,
     wallpaper: Option<Wallpaper>,
     wallpaper_texture: Option<ImportedTexture>,
+    /// The wallpaper picture's own size and the size it was uploaded at.
+    wallpaper_size: Option<WallpaperSize>,
     /// Registered custom GLSL ES 3.00 fragment shaders keyed by `effect_id`.
     custom_shaders: HashMap<String, String>,
     /// Pending output eviction threshold (`None` = default 600 frames).
     pending_evict_idle_frames: Option<u64>,
     /// The GL state this backend set last (`state_cache.rs`); made again with the pipeline.
     gl_cache: std::rc::Rc<GlStateCache>,
+    scene_format: TargetFormat,
+    /// Blurred copies at half resolution (`set_half_frost`).
+    half_frost: bool,
+    /// The time frames and trims see (`set_fixed_time`); `None` is the wall clock.
+    fixed_now: Option<Instant>,
 }
 
 impl GlesRenderBackend {
@@ -346,6 +357,25 @@ impl GlesRenderBackend {
     /// compare a cached frame with an uncached one. It is on by default.
     pub fn set_gl_state_cache(&mut self, on: bool) {
         self.gl_cache.set_enabled(on);
+    }
+
+    /// The storage of the linear scene targets of SDR outputs made from now on; HDR outputs
+    /// always use `Rgba16F` (`scene_format_for`). Pools of another format are left to the idle
+    /// eviction. The default is `Rgba16F`.
+    pub fn set_scene_format(&mut self, format: TargetFormat) {
+        self.scene_format = format;
+    }
+
+    /// Fix the time that frames and trims see, so tests that judge what is idle or in use do
+    /// not depend on how fast the machine is; `None` goes back to the wall clock.
+    pub fn set_fixed_time(&mut self, now: Option<Instant>) {
+        self.fixed_now = now;
+    }
+
+    /// Make the blurred backdrop copies (frost) at half the output's width and height. Off by
+    /// default.
+    pub fn set_half_frost(&mut self, on: bool) {
+        self.half_frost = on;
     }
 
     /// GL calls the state cache skipped since this backend was made.
@@ -420,12 +450,13 @@ impl GlesRenderBackend {
         idle_for: Duration,
     ) -> Result<(), RenderError> {
         let cache = self.gl_cache.clone();
+        let now = self.fixed_now.unwrap_or_else(Instant::now);
         let Some(pipe) = self.pipeline.as_mut() else {
             return Ok(());
         };
         renderer
             .with_context(|gl| {
-                pipe.release_idle(&CachedGl::new(gl, &cache), None, Instant::now(), idle_for);
+                pipe.release_idle(&CachedGl::new(gl, &cache), None, now, idle_for);
             })
             .map_err(|e| RenderError::Backend(format!("trim GPU targets: {e}")))
     }
@@ -456,26 +487,57 @@ impl GlesRenderBackend {
     }
 
     /// Lazily load and upload the wallpaper: an image (`PNG`/`JPEG`/`WebP`), or a colour as a
-    /// single texel.
-    pub fn ensure_wallpaper(&mut self, renderer: &mut GlesRenderer, wanted: Option<&Wallpaper>) {
+    /// single texel. `outputs` are the drawn sizes in pixels of the outputs it fills: a picture
+    /// is uploaded only as large as the largest of them samples it (`wallpaper_upload_size`),
+    /// and loaded again when a larger output appears. With no outputs it keeps its own size.
+    pub fn ensure_wallpaper(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        wanted: Option<&Wallpaper>,
+        outputs: impl Iterator<Item = (u32, u32)> + Clone,
+    ) {
         if self.wallpaper.as_ref() == wanted {
-            return;
+            // The same picture: only an output larger than it was sized for loads it again.
+            let Some(size) = self.wallpaper_size else {
+                return;
+            };
+            let need = wallpaper_upload_size(size.native, outputs.clone());
+            if size.uploaded == size.native
+                || (need.0 <= size.uploaded.0 && need.1 <= size.uploaded.1)
+            {
+                return;
+            }
         }
         self.wallpaper = wanted.cloned();
         self.wallpaper_texture = None;
+        self.wallpaper_size = None;
         if let Some(pipe) = self.pipeline.as_mut() {
             for pool in pipe.output_pools.values_mut() {
                 pool.invalidate_scene();
             }
         }
-        let (pixels, size) = match wanted {
+        let (pixels, native, size) = match wanted {
             None => return,
-            Some(Wallpaper::Color([r, g, b])) => (vec![*r, *g, *b, 255], (1, 1)),
+            Some(Wallpaper::Color([r, g, b])) => (vec![*r, *g, *b, 255], (1, 1), (1, 1)),
             Some(Wallpaper::Image(path)) => match image::open(path) {
                 Ok(img) => {
+                    let native = (img.width(), img.height());
+                    let size = wallpaper_upload_size(native, outputs);
                     let rgba = img.to_rgba8();
-                    let (w, h) = rgba.dimensions();
-                    (rgba.into_raw(), (w as i32, h as i32))
+                    let rgba = if size == native {
+                        rgba
+                    } else {
+                        // A tent whose reach grows with the reduction: every source pixel
+                        // counts, like an area filter. In the encoded values, as GL's linear
+                        // filter samples them today.
+                        image::imageops::resize(
+                            &rgba,
+                            size.0,
+                            size.1,
+                            image::imageops::FilterType::Triangle,
+                        )
+                    };
+                    (rgba.into_raw(), native, size)
                 }
                 Err(err) => {
                     warn!("failed to load wallpaper {}: {err}", path.display());
@@ -483,8 +545,15 @@ impl GlesRenderBackend {
                 }
             },
         };
-        match renderer.import_memory(&pixels, Fourcc::Abgr8888, Size::from(size), false) {
-            Ok(tex) => self.wallpaper_texture = Some(ImportedTexture::from_2d(tex, true)),
+        let dims = Size::from((size.0 as i32, size.1 as i32));
+        match renderer.import_memory(&pixels, Fourcc::Abgr8888, dims, false) {
+            Ok(tex) => {
+                self.wallpaper_texture = Some(ImportedTexture::from_2d(tex, true));
+                self.wallpaper_size = Some(WallpaperSize {
+                    native,
+                    uploaded: size,
+                });
+            }
             Err(err) => warn!("failed to upload wallpaper texture: {err}"),
         }
     }
@@ -686,9 +755,11 @@ impl GlesRenderBackend {
         // GL NDC +1 as top.
         let flip_y_on_present = matches!(output_transform, Transform::Normal);
 
+        let mut lap = Instant::now();
         let mut frame = renderer
             .render(target, out_size, Transform::Normal)
             .map_err(|e| RenderError::Backend(format!("gles render start failed: {e}")))?;
+        let start = lap_time(&mut lap);
 
         let mut stats = FrameStats {
             pass_count: graph.passes.len(),
@@ -701,6 +772,7 @@ impl GlesRenderBackend {
             renderer_kind: ActiveRendererKind::Gles,
             ..FrameStats::default()
         };
+        stats.cpu.start = start;
 
         let mut render_res: Result<(), RenderError> = Ok(());
         frame
@@ -724,9 +796,11 @@ impl GlesRenderBackend {
             })
             .map_err(|e| RenderError::Backend(format!("gles with_context failed: {e}")))?;
 
+        lap = Instant::now();
         let sync = frame
             .finish()
             .map_err(|e| RenderError::Backend(format!("gles finish failed: {e}")))?;
+        stats.cpu.finish = lap_time(&mut lap);
 
         render_res?;
         Ok((stats, sync))
@@ -756,6 +830,7 @@ impl GlesRenderBackend {
         let wallpaper_gl_id = wallpaper_tex.as_ref().map(|t| t.texture.tex_id());
         let custom_shaders = &self.custom_shaders;
         let pending_evict = self.pending_evict_idle_frames.take();
+        let mut lap = Instant::now();
 
         let result = (|| -> Result<(), RenderError> {
             if self.pipeline.is_none() {
@@ -767,8 +842,14 @@ impl GlesRenderBackend {
             pipe.frame_seq = pipe.frame_seq.saturating_add(1);
             let frame_seq = pipe.frame_seq;
 
-            let pool_key = OutputPoolKey::from_output(graph.output_rect, out_w, out_h, true);
-            let now = Instant::now();
+            let scene_format = scene_format_for(&graph.output_color, self.scene_format);
+            pipe.scene_format = scene_format;
+            let half_frost = self.half_frost;
+            let fixed_now = self.fixed_now;
+            let pool_key =
+                OutputPoolKey::from_output(graph.output_rect, out_w, out_h, scene_format);
+            let now = fixed_now.unwrap_or_else(Instant::now);
+            pipe.now = now;
             pipe.ensure_output_pool(gl, pool_key, frame_seq, now)?;
             if let Some(max_idle) = pending_evict {
                 pipe.evict_stale_pools(gl, pool_key, max_idle);
@@ -805,7 +886,7 @@ impl GlesRenderBackend {
             {
                 let pool = pipe.output_pools.get_mut(&pool_key).expect("pool");
                 if needs_blur {
-                    pool.ensure_blur_fbos(gl, needs_wide_frost, now)?;
+                    pool.ensure_blur_fbos(gl, needs_wide_frost, half_frost, now)?;
                 }
                 if needs_xray {
                     pool.ensure_xray_fbo(gl, now)?;
@@ -817,6 +898,7 @@ impl GlesRenderBackend {
             // After this frame has marked what it needs, so nothing it uses is freed and made
             // again.
             pipe.release_idle(gl, Some(pool_key), now, RELEASE_AFTER);
+            stats.cpu.setup = lap_time(&mut lap);
 
             // ── Pre-passes: Lanczos-2 MipmapDownscale & OffscreenGroup ──
             let mut offscreen_group_slots: HashMap<PassId, usize> = HashMap::new();
@@ -903,6 +985,8 @@ impl GlesRenderBackend {
                     | PassKind::MainComposite { .. } => {}
                 }
             }
+
+            stats.cpu.prepasses = lap_time(&mut lap);
 
             // ── Compute partial-damage scissor rects & check scene validity ──
             let full_phys = Rect::new(0.0, 0.0, out_w as f32, out_h as f32);
@@ -1312,6 +1396,8 @@ impl GlesRenderBackend {
                 }
             }
 
+            stats.cpu.passes = lap_time(&mut lap);
+
             // ── Final pass: Linear F16 scene -> output OETF + BT.2408 + IGN dithering ──
             let present_damage = {
                 let pool = pipe.output_pools.get(&pool_key).expect("pool");
@@ -1424,6 +1510,7 @@ impl GlesRenderBackend {
                         .copy_from_slice(&bottom_up[src_row..src_row + row_bytes]);
                 }
             }
+            stats.cpu.present = lap_time(&mut lap);
 
             Ok(())
         })();
@@ -1655,6 +1742,8 @@ impl GlesPipeline {
             custom_programs: HashMap::new(),
             edge_sample_fbos: None,
             edge_color_cache: HashMap::new(),
+            scene_format: TargetFormat::default(),
+            now: Instant::now(),
             frame_seq: 0,
             pool_allocations: 0,
             xray_cache_hits: 0,
@@ -1689,7 +1778,7 @@ impl GlesPipeline {
                 break;
             }
         }
-        let pool = OutputFboPool::create(gl, key.width, key.height, key.prefer_f16, frame_seq)?;
+        let pool = OutputFboPool::create(gl, key.width, key.height, key.format, frame_seq)?;
         self.output_pools.insert(key, pool);
         self.pool_allocations = self.pool_allocations.saturating_add(1);
         Ok(())
@@ -1815,16 +1904,17 @@ impl GlesPipeline {
         self.offscreen_group_used[slot] = now;
         if slot < self.offscreen_group_fbos.len() {
             let cur = &self.offscreen_group_fbos[slot];
-            if cur.width == w && cur.height == h {
+            if cur.width == w && cur.height == h && cur.format == self.scene_format {
                 return Ok(());
             }
-            let fresh = create_fbo(gl, w, h, true)?;
+            let fresh = create_fbo(gl, w, h, self.scene_format)?;
             let old = std::mem::replace(&mut self.offscreen_group_fbos[slot], fresh);
             old.destroy(gl);
             return Ok(());
         }
         while self.offscreen_group_fbos.len() <= slot {
-            self.offscreen_group_fbos.push(create_fbo(gl, w, h, true)?);
+            self.offscreen_group_fbos
+                .push(create_fbo(gl, w, h, self.scene_format)?);
         }
         Ok(())
     }
@@ -1846,7 +1936,7 @@ impl GlesPipeline {
             && entry.tex_id == tex_id
         {
             entry.last_used_frame = self.frame_seq;
-            entry.last_used = Instant::now();
+            entry.last_used = self.now;
             return false;
         }
         if let Some(old) = self.mipmap_cache.remove(&buffer_id) {
@@ -1874,7 +1964,7 @@ impl GlesPipeline {
         }
 
         // Step 0: Decode source surface (2D or External OES) into a base linear F16 FBO.
-        let Ok(base_fbo) = create_fbo(gl, src_w, src_h, true) else {
+        let Ok(base_fbo) = create_fbo(gl, src_w, src_h, self.scene_format) else {
             return false;
         };
         let xform = SurfaceColorTransform::new(color_desc, working_prim, intent);
@@ -1911,10 +2001,10 @@ impl GlesPipeline {
         while (cur_w > 32 || cur_h > 32) && levels.len() < 6 {
             let next_w = (cur_w / 2).max(1);
             let next_h = (cur_h / 2).max(1);
-            let Ok(horiz_tmp) = create_fbo(gl, next_w, cur_h, true) else {
+            let Ok(horiz_tmp) = create_fbo(gl, next_w, cur_h, self.scene_format) else {
                 break;
             };
-            let Ok(next_lvl) = create_fbo(gl, next_w, next_h, true) else {
+            let Ok(next_lvl) = create_fbo(gl, next_w, next_h, self.scene_format) else {
                 horiz_tmp.destroy(gl);
                 break;
             };
@@ -1965,7 +2055,7 @@ impl GlesPipeline {
                     tex_id,
                     levels,
                     last_used_frame: self.frame_seq,
-                    last_used: Instant::now(),
+                    last_used: self.now,
                 },
             );
         }
@@ -2901,10 +2991,10 @@ impl GlesPipeline {
         }
         const SAMPLE_SZ: i32 = 32;
         if self.edge_sample_fbos.is_none() {
-            let Ok(linear) = create_fbo(gl, SAMPLE_SZ, SAMPLE_SZ, true) else {
+            let Ok(linear) = create_fbo(gl, SAMPLE_SZ, SAMPLE_SZ, TargetFormat::Rgba16F) else {
                 return;
             };
-            let Ok(srgb) = create_fbo(gl, SAMPLE_SZ, SAMPLE_SZ, false) else {
+            let Ok(srgb) = create_fbo(gl, SAMPLE_SZ, SAMPLE_SZ, TargetFormat::Rgba8) else {
                 linear.destroy(gl);
                 return;
             };
@@ -3391,7 +3481,7 @@ impl GlesPipeline {
                 tex: x.tex,
                 width: x.width,
                 height: x.height,
-                is_f16: x.is_f16,
+                format: x.format,
             }
         };
         self.kawase_blur(
@@ -4110,9 +4200,48 @@ fn op_physical_bounds(op: &DrawOp, origin_x: f32, origin_y: f32, scale: f32) -> 
     }
 }
 
+/// The time since `lap`, which then starts again now.
+fn lap_time(lap: &mut Instant) -> Duration {
+    let now = Instant::now();
+    let took = now - *lap;
+    *lap = now;
+    took
+}
+
+/// A wallpaper picture's own size and the size it was uploaded at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WallpaperSize {
+    native: (u32, u32),
+    uploaded: (u32, u32),
+}
+
+/// The size to upload a wallpaper picture of `native` pixels at, so that it fills each of
+/// `outputs` (their drawn sizes in pixels) by aspect-fill, as the wallpaper is drawn, with no
+/// output sampling it finer than 1:1. The largest need wins; a picture is never enlarged, and
+/// with no outputs it keeps its size.
+#[must_use]
+pub fn wallpaper_upload_size(
+    native: (u32, u32),
+    outputs: impl Iterator<Item = (u32, u32)>,
+) -> (u32, u32) {
+    let (w, h) = (native.0.max(1) as f64, native.1.max(1) as f64);
+    let scale = outputs
+        .map(|(ow, oh)| (f64::from(ow) / w).max(f64::from(oh) / h))
+        .fold(None, |most: Option<f64>, s| {
+            Some(most.map_or(s, |m| m.max(s)))
+        });
+    match scale {
+        Some(s) if s < 1.0 => (
+            ((w * s).ceil() as u32).clamp(1, native.0.max(1)),
+            ((h * s).ceil() as u32).clamp(1, native.1.max(1)),
+        ),
+        _ => native,
+    }
+}
+
 #[cfg(test)]
 mod band_tests {
-    use super::{Rect, band_strips, blur_band};
+    use super::{Rect, band_strips, blur_band, wallpaper_upload_size};
 
     #[test]
     fn a_slice_far_from_every_blur_is_drawn_as_it_is() {
@@ -4145,6 +4274,37 @@ mod band_tests {
         ];
         let (_, grown) = blur_band(Rect::new(140.0, 120.0, 10.0, 10.0), &reads, 1000, 800).unwrap();
         assert_eq!(grown, Rect::new(90.0, 70.0, 110.0, 110.0));
+    }
+
+    #[test]
+    fn a_wallpaper_is_uploaded_as_large_as_its_largest_cover_needs() {
+        let outputs = [(2880, 1800), (3840, 2160)];
+        // 6240x4160 covering 3840x2160 is scaled by 3840 / 6240: wide enough, and taller.
+        assert_eq!(
+            wallpaper_upload_size((6240, 4160), outputs.into_iter()),
+            (3840, 2560)
+        );
+        // Cover takes the larger of the two ratios: a tall picture is limited by the width.
+        assert_eq!(
+            wallpaper_upload_size((4000, 8000), [(2000, 1000)].into_iter()),
+            (2000, 4000)
+        );
+    }
+
+    #[test]
+    fn a_wallpaper_is_never_enlarged_and_keeps_its_size_without_outputs() {
+        assert_eq!(
+            wallpaper_upload_size((3840, 2160), [(3840, 2160)].into_iter()),
+            (3840, 2160)
+        );
+        assert_eq!(
+            wallpaper_upload_size((1920, 1080), [(3840, 2160)].into_iter()),
+            (1920, 1080)
+        );
+        assert_eq!(
+            wallpaper_upload_size((6240, 4160), std::iter::empty()),
+            (6240, 4160)
+        );
     }
 
     #[test]

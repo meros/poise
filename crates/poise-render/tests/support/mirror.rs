@@ -94,9 +94,11 @@ impl Mirror {
 
     /// The same wallpaper for both, from an image file or a colour.
     pub fn set_wallpaper(&mut self, wallpaper: &Wallpaper) {
-        self.gles
-            .backend
-            .ensure_wallpaper(&mut self.gles.renderer, Some(wallpaper));
+        self.gles.backend.ensure_wallpaper(
+            &mut self.gles.renderer,
+            Some(wallpaper),
+            std::iter::empty(),
+        );
         let Some(vulkan) = &mut self.vulkan else {
             return;
         };
