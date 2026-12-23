@@ -47,9 +47,10 @@ use smithay::utils::{Buffer as BufferCoords, Physical, Rectangle, Size, Transfor
 use smithay::wayland::shm::with_buffer_contents;
 use tracing::{debug, trace, warn};
 
+use crate::desktop_compat::monotonic_now;
 use crate::drm::hdr::ConnectorHdrState;
 use crate::drm::health::OutputStats;
-use crate::drm::output::mode_refresh_mhz;
+use crate::drm::output::{mode_refresh_mhz, mode_vblank};
 use crate::drm::power::OutputPower;
 use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
 use crate::state::PoiseState;
@@ -416,6 +417,14 @@ pub struct KmsOutputPresenter {
     pub gamma_stale: bool,
     /// When this output's clients last got their frame callbacks (vblank or idle tick).
     pub frame_done_at: Instant,
+    /// The fence of the frame in flight (render finish, or a direct-scanout client's acquire
+    /// point): when it signaled is when the frame was ready, which judges a missed flip.
+    ready_fence: Option<std::os::fd::OwnedFd>,
+    /// Variable refresh is active on this output (set by the VRR code): a late frame stretches
+    /// the refresh instead of missing one, so flips are not judged as missed.
+    pub vrr_active: bool,
+    /// The render finish fence of the last frame drawn into the swapchain.
+    last_render_fence: Option<std::os::fd::OwnedFd>,
     pub last_direct_scanout: bool,
     pub last_hardware_cursor: bool,
     pub last_overlay_count: usize,
@@ -562,6 +571,9 @@ impl KmsOutputPresenter {
             power,
             gamma_stale: false,
             frame_done_at: Instant::now(),
+            ready_fence: None,
+            vrr_active: false,
+            last_render_fence: None,
             last_direct_scanout: false,
             last_hardware_cursor: false,
             last_overlay_count: 0,
@@ -724,8 +736,15 @@ impl KmsOutputPresenter {
 
     /// Retire the previous frame when `DrmEvent::VBlank(crtc)` arrives.
     /// Returns `true` if the frame that just became visible used zero-copy Direct Scanout.
-    pub fn on_vblank(&mut self) -> bool {
+    ///
+    /// `kernel_flip` is the flip's timestamp on `CLOCK_MONOTONIC` when the kernel gave one: a
+    /// miss is judged by when the screen changed, not by when the event loop got to the event.
+    pub fn on_vblank(&mut self, kernel_flip: Option<Duration>) -> bool {
         self.frame_done_at = Instant::now();
+        let gpu_done = self
+            .ready_fence
+            .take()
+            .and_then(|f| crate::drm::fence_time::signaled_at(f.as_fd()));
         if let Some(presented) = self.pending_frame.take() {
             // Dropping the old `active_frame` releases its `WlBuffer` + signals its
             // `linux-drm-syncobj-v1` release point (or returns its swapchain slot).
@@ -733,10 +752,13 @@ impl KmsOutputPresenter {
         }
         let was_direct = self.pending_was_direct_scanout;
         self.vblank_pending = false;
-        if self
-            .stats
-            .record_vblank(Instant::now(), mode_refresh_mhz(&self.mode))
-        {
+        if self.stats.record_vblank(
+            Instant::now(),
+            kernel_flip,
+            gpu_done,
+            (!self.vrr_active).then(|| mode_vblank(&self.mode)),
+            mode_refresh_mhz(&self.mode),
+        ) {
             trace!(
                 output = %self.name,
                 latency_ms = self.stats.last_flip_latency_ms,
@@ -911,7 +933,9 @@ impl KmsOutputPresenter {
 
         self.vblank_pending = true;
         self.pending_was_direct_scanout = self.last_direct_scanout;
-        self.stats.record_cursor_only_submit(Instant::now());
+        self.ready_fence = None;
+        self.stats
+            .record_cursor_only_submit(Instant::now(), monotonic_now());
         self.cursor_dirty = false;
         self.last_hardware_cursor = cursor_geom.is_some();
         trace!(
@@ -1105,7 +1129,9 @@ impl KmsOutputPresenter {
                         self.pending_was_direct_scanout = true;
                         self.vblank_pending = true;
                         self.power.committed();
-                        self.stats.record_submit(Instant::now(), true);
+                        self.ready_fence = acquire_fence.as_ref().and_then(|f| f.try_clone().ok());
+                        self.stats
+                            .record_submit(Instant::now(), monotonic_now(), true);
                         self.needs_redraw = false;
                         self.cursor_dirty = false;
                         self.pending_damage.clear();
@@ -1434,7 +1460,9 @@ impl KmsOutputPresenter {
         self.pending_was_direct_scanout = false;
         self.vblank_pending = true;
         self.power.committed();
-        self.stats.record_submit(Instant::now(), false);
+        self.ready_fence = self.last_render_fence.take();
+        self.stats
+            .record_submit(Instant::now(), monotonic_now(), false);
         self.needs_redraw = false;
         self.cursor_dirty = false;
         self.pending_damage.clear();
@@ -1515,6 +1543,7 @@ impl KmsOutputPresenter {
         // Export explicit GLES render finish fence and retain sampled client `RendererBuffer`s
         // until GPU sampling finishes (preventing premature syncobj release signaling).
         let render_fence = sync_point.export();
+        self.last_render_fence = render_fence.as_ref().and_then(|f| f.try_clone().ok());
         if render_fence.is_some() {
             let _retained = state.retain_buffers_until_fence(sampled_buffers, &sync_point);
         } else {

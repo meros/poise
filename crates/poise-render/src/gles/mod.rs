@@ -41,13 +41,13 @@ use smithay::utils::{Physical, Size, Transform};
 use tracing::{debug, warn};
 
 pub use self::memory::{ClientTextureMemory, GpuMemory};
-pub use self::pool::OutputPoolKey;
 use self::pool::{
     EdgeSampleFbos, FboTarget, MAX_KAWASE_LEVELS, MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS,
     MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, MipmapPyramid, OutputFboPool, POOL_RELEASE_AFTER,
     RELEASE_AFTER, XrayKey, create_fbo, damage_covers_full_output, idle_since,
     physical_damage_rects, rect_to_gl_scissor,
 };
+pub use self::pool::{OutputPoolKey, TargetFormat, scene_format_for};
 use self::programs::{
     BackdropBlurProgram, CompiledCustomProgram, CrossfadeProgram, EncodeProgram, KawaseProgram,
     LanczosProgram, LiquidGlassProgram, PresentProgram, SavedGlState, ShadowProgram, SolidProgram,
@@ -310,6 +310,10 @@ struct GlesPipeline {
     /// Cached dominant linear edge color per `BufferHandle::id` for DMA-BUF grow animations.
     edge_color_cache: HashMap<u64, LinearRgba>,
 
+    /// The format of new scene, group and blur targets (`GlesRenderBackend::set_scene_format`).
+    scene_format: TargetFormat,
+    /// The time of the frame being drawn.
+    now: Instant,
     frame_seq: u64,
     pool_allocations: u64,
     xray_cache_hits: u64,
@@ -334,6 +338,11 @@ pub struct GlesRenderBackend {
     pending_evict_idle_frames: Option<u64>,
     /// The GL state this backend set last (`state_cache.rs`); made again with the pipeline.
     gl_cache: std::rc::Rc<GlStateCache>,
+    scene_format: TargetFormat,
+    /// Blurred copies at half resolution (`set_half_frost`).
+    half_frost: bool,
+    /// The time frames and trims see (`set_fixed_time`); `None` is the wall clock.
+    fixed_now: Option<Instant>,
 }
 
 impl GlesRenderBackend {
@@ -346,6 +355,25 @@ impl GlesRenderBackend {
     /// compare a cached frame with an uncached one. It is on by default.
     pub fn set_gl_state_cache(&mut self, on: bool) {
         self.gl_cache.set_enabled(on);
+    }
+
+    /// The storage of the linear scene targets of SDR outputs made from now on; HDR outputs
+    /// always use `Rgba16F` (`scene_format_for`). Pools of another format are left to the idle
+    /// eviction. The default is `Rgba16F`.
+    pub fn set_scene_format(&mut self, format: TargetFormat) {
+        self.scene_format = format;
+    }
+
+    /// Fix the time that frames and trims see, so tests that judge what is idle or in use do
+    /// not depend on how fast the machine is; `None` goes back to the wall clock.
+    pub fn set_fixed_time(&mut self, now: Option<Instant>) {
+        self.fixed_now = now;
+    }
+
+    /// Make the blurred backdrop copies (frost) at half the output's width and height. Off by
+    /// default.
+    pub fn set_half_frost(&mut self, on: bool) {
+        self.half_frost = on;
     }
 
     /// GL calls the state cache skipped since this backend was made.
@@ -420,12 +448,13 @@ impl GlesRenderBackend {
         idle_for: Duration,
     ) -> Result<(), RenderError> {
         let cache = self.gl_cache.clone();
+        let now = self.fixed_now.unwrap_or_else(Instant::now);
         let Some(pipe) = self.pipeline.as_mut() else {
             return Ok(());
         };
         renderer
             .with_context(|gl| {
-                pipe.release_idle(&CachedGl::new(gl, &cache), None, Instant::now(), idle_for);
+                pipe.release_idle(&CachedGl::new(gl, &cache), None, now, idle_for);
             })
             .map_err(|e| RenderError::Backend(format!("trim GPU targets: {e}")))
     }
@@ -767,8 +796,14 @@ impl GlesRenderBackend {
             pipe.frame_seq = pipe.frame_seq.saturating_add(1);
             let frame_seq = pipe.frame_seq;
 
-            let pool_key = OutputPoolKey::from_output(graph.output_rect, out_w, out_h, true);
-            let now = Instant::now();
+            let scene_format = scene_format_for(&graph.output_color, self.scene_format);
+            pipe.scene_format = scene_format;
+            let half_frost = self.half_frost;
+            let fixed_now = self.fixed_now;
+            let pool_key =
+                OutputPoolKey::from_output(graph.output_rect, out_w, out_h, scene_format);
+            let now = fixed_now.unwrap_or_else(Instant::now);
+            pipe.now = now;
             pipe.ensure_output_pool(gl, pool_key, frame_seq, now)?;
             if let Some(max_idle) = pending_evict {
                 pipe.evict_stale_pools(gl, pool_key, max_idle);
@@ -805,7 +840,7 @@ impl GlesRenderBackend {
             {
                 let pool = pipe.output_pools.get_mut(&pool_key).expect("pool");
                 if needs_blur {
-                    pool.ensure_blur_fbos(gl, needs_wide_frost, now)?;
+                    pool.ensure_blur_fbos(gl, needs_wide_frost, half_frost, now)?;
                 }
                 if needs_xray {
                     pool.ensure_xray_fbo(gl, now)?;
@@ -1655,6 +1690,8 @@ impl GlesPipeline {
             custom_programs: HashMap::new(),
             edge_sample_fbos: None,
             edge_color_cache: HashMap::new(),
+            scene_format: TargetFormat::default(),
+            now: Instant::now(),
             frame_seq: 0,
             pool_allocations: 0,
             xray_cache_hits: 0,
@@ -1689,7 +1726,7 @@ impl GlesPipeline {
                 break;
             }
         }
-        let pool = OutputFboPool::create(gl, key.width, key.height, key.prefer_f16, frame_seq)?;
+        let pool = OutputFboPool::create(gl, key.width, key.height, key.format, frame_seq)?;
         self.output_pools.insert(key, pool);
         self.pool_allocations = self.pool_allocations.saturating_add(1);
         Ok(())
@@ -1815,16 +1852,17 @@ impl GlesPipeline {
         self.offscreen_group_used[slot] = now;
         if slot < self.offscreen_group_fbos.len() {
             let cur = &self.offscreen_group_fbos[slot];
-            if cur.width == w && cur.height == h {
+            if cur.width == w && cur.height == h && cur.format == self.scene_format {
                 return Ok(());
             }
-            let fresh = create_fbo(gl, w, h, true)?;
+            let fresh = create_fbo(gl, w, h, self.scene_format)?;
             let old = std::mem::replace(&mut self.offscreen_group_fbos[slot], fresh);
             old.destroy(gl);
             return Ok(());
         }
         while self.offscreen_group_fbos.len() <= slot {
-            self.offscreen_group_fbos.push(create_fbo(gl, w, h, true)?);
+            self.offscreen_group_fbos
+                .push(create_fbo(gl, w, h, self.scene_format)?);
         }
         Ok(())
     }
@@ -1846,7 +1884,7 @@ impl GlesPipeline {
             && entry.tex_id == tex_id
         {
             entry.last_used_frame = self.frame_seq;
-            entry.last_used = Instant::now();
+            entry.last_used = self.now;
             return false;
         }
         if let Some(old) = self.mipmap_cache.remove(&buffer_id) {
@@ -1874,7 +1912,7 @@ impl GlesPipeline {
         }
 
         // Step 0: Decode source surface (2D or External OES) into a base linear F16 FBO.
-        let Ok(base_fbo) = create_fbo(gl, src_w, src_h, true) else {
+        let Ok(base_fbo) = create_fbo(gl, src_w, src_h, self.scene_format) else {
             return false;
         };
         let xform = SurfaceColorTransform::new(color_desc, working_prim, intent);
@@ -1911,10 +1949,10 @@ impl GlesPipeline {
         while (cur_w > 32 || cur_h > 32) && levels.len() < 6 {
             let next_w = (cur_w / 2).max(1);
             let next_h = (cur_h / 2).max(1);
-            let Ok(horiz_tmp) = create_fbo(gl, next_w, cur_h, true) else {
+            let Ok(horiz_tmp) = create_fbo(gl, next_w, cur_h, self.scene_format) else {
                 break;
             };
-            let Ok(next_lvl) = create_fbo(gl, next_w, next_h, true) else {
+            let Ok(next_lvl) = create_fbo(gl, next_w, next_h, self.scene_format) else {
                 horiz_tmp.destroy(gl);
                 break;
             };
@@ -1965,7 +2003,7 @@ impl GlesPipeline {
                     tex_id,
                     levels,
                     last_used_frame: self.frame_seq,
-                    last_used: Instant::now(),
+                    last_used: self.now,
                 },
             );
         }
@@ -2901,10 +2939,10 @@ impl GlesPipeline {
         }
         const SAMPLE_SZ: i32 = 32;
         if self.edge_sample_fbos.is_none() {
-            let Ok(linear) = create_fbo(gl, SAMPLE_SZ, SAMPLE_SZ, true) else {
+            let Ok(linear) = create_fbo(gl, SAMPLE_SZ, SAMPLE_SZ, TargetFormat::Rgba16F) else {
                 return;
             };
-            let Ok(srgb) = create_fbo(gl, SAMPLE_SZ, SAMPLE_SZ, false) else {
+            let Ok(srgb) = create_fbo(gl, SAMPLE_SZ, SAMPLE_SZ, TargetFormat::Rgba8) else {
                 linear.destroy(gl);
                 return;
             };
@@ -3391,7 +3429,7 @@ impl GlesPipeline {
                 tex: x.tex,
                 width: x.width,
                 height: x.height,
-                is_f16: x.is_f16,
+                format: x.format,
             }
         };
         self.kawase_blur(
