@@ -26,7 +26,7 @@ use tracing::info;
 
 use std::collections::HashMap;
 
-use poise_wm::OutputId;
+use poise_types::OutputId;
 use smithay::reexports::wayland_server::Weak;
 
 use crate::state::PoiseState;

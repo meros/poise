@@ -15,6 +15,7 @@ ai = ["poise-shell-i3/ai"]
 
 [dependencies]
 poise-math = { workspace = true }
+poise-types = { workspace = true }
 poise-wm = { workspace = true }
 poise-host = { workspace = true }
 poise-scene = { workspace = true }

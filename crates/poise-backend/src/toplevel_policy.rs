@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use poise_shell::{Decoration, Event, Request};
-use poise_wm::OutputId;
+use poise_types::OutputId;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;

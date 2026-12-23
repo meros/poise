@@ -23,7 +23,7 @@ use poise_math::{LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::{CaptureParams, DEFAULT_CLEAR_LINEAR, GlesRenderBackend, ImportedTexture};
 use poise_render::{KmsCapabilities, RenderGraph};
 use poise_scene::{SceneNodeId, SceneNodeKind, SceneOverride};
-use poise_wm::{OutputId, WindowId};
+use poise_types::{OutputId, WindowId};
 use smithay::backend::allocator::{Buffer as AllocatorBuffer, Fourcc};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::backend::renderer::sync::SyncPoint;

@@ -81,7 +81,7 @@ use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
 use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
 use crate::state::PoiseState;
-use poise_wm::{OutputModeInfo, OutputTransform};
+use poise_types::{OutputModeInfo, OutputTransform};
 
 /// Animation tick pacing interval when springs are actively moving and no VBlank is pending.
 const ANIMATION_TICK_INTERVAL: Duration = Duration::from_millis(8);
@@ -196,7 +196,7 @@ struct DrmRuntime {
     /// `DrmConfig::devices`, canonicalized. Empty: every card on the seat.
     device_allowlist: Vec<PathBuf>,
     /// Last gamma ramp per output, re-applied after VT switches.
-    gamma_tables: HashMap<poise_wm::OutputId, Vec<u16>>,
+    gamma_tables: HashMap<poise_types::OutputId, Vec<u16>>,
     /// Brings the primary GPU's memory back after a return, off the main loop. `None` without a
     /// second GL context: then a return draws directly, and may block.
     gpu_restore: Option<(GpuRestore, RegistrationToken)>,
@@ -1451,7 +1451,7 @@ impl DrmRuntime {
             crtc_handle,
             conn,
             mode,
-            poise_wm::OutputId(0),
+            poise_types::OutputId(0),
             p.name.clone(),
             p.scale as f32,
             direct_scanout,
@@ -1537,7 +1537,7 @@ impl DrmRuntime {
     }
 
     /// Remember a ramp change for an output that is off; [`Self::after_power_on`] writes it.
-    fn defer_gamma_while_dark(&mut self, output: poise_wm::OutputId) -> bool {
+    fn defer_gamma_while_dark(&mut self, output: poise_types::OutputId) -> bool {
         self.presenters_mut()
             .find(|p| p.output_id == output && !p.power.lit())
             .is_some_and(|p| {
@@ -1641,7 +1641,7 @@ impl DrmRuntime {
         state.frame_callbacks_waiting = owed;
     }
 
-    fn write_gamma(&self, output: poise_wm::OutputId) -> Result<(), String> {
+    fn write_gamma(&self, output: poise_types::OutputId) -> Result<(), String> {
         let (gpu, crtc) = self
             .gpus
             .values()
@@ -1758,7 +1758,7 @@ impl DrmRuntime {
         let t = Instant::now();
         self.apply_output_power(state);
         let power = t.elapsed();
-        let with_gamma: Vec<poise_wm::OutputId> = self.gamma_tables.keys().copied().collect();
+        let with_gamma: Vec<poise_types::OutputId> = self.gamma_tables.keys().copied().collect();
         for oid in with_gamma {
             if let Err(err) = self.write_gamma(oid) {
                 warn!(

@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use poise_config::{OutputConfig, PoiseConfig};
-use poise_wm::{DisabledOutput, OutputDirective, OutputId, OutputModeInfo, OutputTransform};
+use poise_types::{DisabledOutput, OutputDirective, OutputId, OutputModeInfo, OutputTransform};
 use smithay::utils::Transform;
 use tracing::{info, warn};
 use wayland_protocols_wlr::gamma_control::v1::server::zwlr_gamma_control_v1::ZwlrGammaControlV1;

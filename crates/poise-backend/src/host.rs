@@ -22,7 +22,8 @@ use poise_host::control::{
 };
 use poise_host::wire::{Conn, FdCount, Link};
 use poise_math::Point;
-use poise_wm::{LayerEffects, SESSION_FORMAT, WindowId, WmSession};
+use poise_types::{LayerEffects, WindowId};
+use poise_wm::{SESSION_FORMAT, WmSession};
 use serde::{Deserialize, Serialize};
 use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;

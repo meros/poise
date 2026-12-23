@@ -10,7 +10,8 @@ use poise_shell::{
     Decoration, DeviceKind, Event, InputDevice, OutputInfo, Request, WindowCommit, WindowInfo,
     X11Properties,
 };
-use poise_wm::{OutputId, WindowId, WmEvent};
+use poise_types::{OutputId, WindowId};
+use poise_wm::WmEvent;
 use smithay::backend::input::{Device, DeviceCapability};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;

@@ -4,7 +4,7 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use poise_scene::SceneOverride;
-use poise_wm::LayerPlane;
+use poise_types::LayerPlane;
 use smithay::input::pointer::{CursorImageStatus, MotionEvent};
 use smithay::utils::SERIAL_COUNTER;
 use tracing::warn;

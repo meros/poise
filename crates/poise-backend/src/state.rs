@@ -20,10 +20,11 @@ use poise_scene::{
 };
 use poise_shell_i3::ShellI3;
 use poise_shell_i3::{InputEvent, LayoutPreviewMode, ModeOutcome, PointerButton, ShellAction};
-use poise_wm::{
-    LayerKeyboardInteractivity, LayerPlane, LayerSpec, LayoutDiff, OutputId, Wallpaper, WindowId,
-    WmCommand, WmEvent, WmState, arrange_layers,
+use poise_types::{
+    LayerKeyboardInteractivity, LayerPlane, LayerSpec, OutputId, Wallpaper, WindowId,
+    arrange_layers,
 };
+use poise_wm::{LayoutDiff, WmCommand, WmEvent, WmState};
 use serde_json::json;
 
 use poise_shell_i3::ai::EventTopic;
@@ -329,7 +330,7 @@ pub struct ManagedOutput {
     pub physical_size: (u32, u32),
     pub refresh_mhz: i32,
     pub scale: f32,
-    pub transform: poise_wm::OutputTransform,
+    pub transform: poise_types::OutputTransform,
     /// Active colorimetric & HDR description advertised via `wp-color-management-v1`.
     pub color_description: ColorDescription,
 }
@@ -801,7 +802,7 @@ impl PoiseState {
         let Some(out) = self.outputs.get(&output_id) else {
             return;
         };
-        let mode = poise_wm::OutputModeInfo {
+        let mode = poise_types::OutputModeInfo {
             width: out.physical_size.0,
             height: out.physical_size.1,
             refresh_mhz: out.refresh_mhz.max(1_000) as u32,
@@ -1494,7 +1495,7 @@ impl PoiseState {
                 physical_size: (physical_w.max(1), physical_h.max(1)),
                 refresh_mhz: refresh_mhz.max(1_000),
                 scale,
-                transform: poise_wm::OutputTransform::Normal,
+                transform: poise_types::OutputTransform::Normal,
                 color_description: ColorDescription::srgb(),
             },
         );
@@ -1521,7 +1522,7 @@ impl PoiseState {
         let transform = self
             .outputs
             .get(&output_id)
-            .map_or(poise_wm::OutputTransform::Normal, |o| o.transform);
+            .map_or(poise_types::OutputTransform::Normal, |o| o.transform);
         if let Some(out) = self.outputs.get_mut(&output_id) {
             out.physical_size = (physical_w.max(1), physical_h.max(1));
             out.refresh_mhz = refresh_mhz.max(1_000);
@@ -1553,7 +1554,7 @@ impl PoiseState {
     pub fn set_output_transform(
         &mut self,
         output_id: OutputId,
-        transform: poise_wm::OutputTransform,
+        transform: poise_types::OutputTransform,
     ) {
         if let Some(out) = self.outputs.get_mut(&output_id) {
             if out.transform == transform {
@@ -1677,7 +1678,7 @@ impl PoiseState {
         let Some(out) = self.outputs.get(&id) else {
             return;
         };
-        let mode = poise_wm::OutputModeInfo {
+        let mode = poise_types::OutputModeInfo {
             width: out.physical_size.0,
             height: out.physical_size.1,
             refresh_mhz: out.refresh_mhz.max(1_000) as u32,
@@ -3121,7 +3122,7 @@ impl PoiseState {
                 && let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>())
                 && !self.output_mgmt.heads.contains_key(*name)
             {
-                let mode = poise_wm::OutputModeInfo {
+                let mode = poise_types::OutputModeInfo {
                     width: w.max(1),
                     height: h.max(1),
                     refresh_mhz: 60_000,
@@ -3137,7 +3138,7 @@ impl PoiseState {
                     current_mode: None,
                     enabled: false,
                     position: (0, 0),
-                    transform: poise_wm::OutputTransform::Normal,
+                    transform: poise_types::OutputTransform::Normal,
                     scale: 1.0,
                     adaptive_sync: false,
                     auto_scale: 1.0,

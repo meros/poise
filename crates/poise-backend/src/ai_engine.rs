@@ -8,7 +8,8 @@ use poise_render::RgbaFrame;
 use poise_shell::{Delivered, InjectRefused, Injection};
 use poise_shell_i3::ai::{AiEngine, LayerSurfaceInfo};
 use poise_shell_i3::{ShellAction, ShellI3};
-use poise_wm::{LayerAnchor, LayerExclusiveZone, TransactionOutcome, WindowId, WmEvent, WmState};
+use poise_types::{LayerAnchor, LayerExclusiveZone, WindowId};
+use poise_wm::{TransactionOutcome, WmEvent, WmState};
 
 use crate::state::PoiseState;
 

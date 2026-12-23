@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use calloop::RegistrationToken;
 use calloop::timer::{TimeoutAction, Timer};
-use poise_wm::WindowId;
+use poise_types::WindowId;
 use serde_json::{Value, json};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ClientId;

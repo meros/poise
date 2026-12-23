@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_wm::WindowId;
+use poise_types::WindowId;
 use smithay::utils::Serial;
 
 /// How long a layout change waits for slow clients: sway's transaction timeout.
