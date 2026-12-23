@@ -50,7 +50,7 @@ use tracing::{debug, trace, warn};
 use crate::desktop_compat::monotonic_now;
 use crate::drm::hdr::ConnectorHdrState;
 use crate::drm::health::OutputStats;
-use crate::drm::output::mode_refresh_mhz;
+use crate::drm::output::{mode_refresh_mhz, mode_vblank};
 use crate::drm::power::OutputPower;
 use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
 use crate::state::PoiseState;
@@ -752,6 +752,7 @@ impl KmsOutputPresenter {
             Instant::now(),
             kernel_flip,
             gpu_done,
+            mode_vblank(&self.mode),
             mode_refresh_mhz(&self.mode),
         ) {
             trace!(
