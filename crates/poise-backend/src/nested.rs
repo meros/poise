@@ -29,6 +29,7 @@ use crate::host::Pretend;
 use crate::ipc_host::{IpcServer, poll_ipc};
 use crate::protocols::screencopy::{CaptureTextures, service_captures};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
+use crate::spring_clock::spring_step;
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
 
 const FRAME_INTERVAL_60HZ: Duration = Duration::from_micros(16_667);
@@ -337,6 +338,8 @@ struct NestedHooks {
     backend: WinitGraphicsBackend<GlesRenderer>,
     gles_backend: GlesRenderBackend,
     last_frame: Instant,
+    /// Whether a spring ran at the end of the last frame ([`crate::spring_clock`]).
+    springs_ran: bool,
     force_render: bool,
 }
 
@@ -372,10 +375,11 @@ impl BackendLoopHooks for NestedHooks {
             return;
         }
         self.force_render = false;
-        let dt = elapsed.as_secs_f32().min(0.05);
+        let dt = spring_step(elapsed, self.springs_ran, FRAME_INTERVAL_60HZ);
         self.last_frame = Instant::now();
 
         state.sync_scene(dt);
+        self.springs_ran = state.scene.has_active_animations();
         state.rebase_pointer();
         let wallpaper = state.wallpaper.clone();
         self.gles_backend
@@ -614,6 +618,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
         backend,
         gles_backend: GlesRenderBackend::new(),
         last_frame: Instant::now() - FRAME_INTERVAL_60HZ,
+        springs_ran: false,
         force_render: true,
     };
     runtime.run(&mut state, &mut hooks)
@@ -622,6 +627,8 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
 struct OffscreenGlesHooks {
     offscreen: OffscreenGlesRenderer,
     last_frame: Instant,
+    /// Whether a spring ran at the end of the last frame ([`crate::spring_clock`]).
+    springs_ran: bool,
     force_render: bool,
 }
 
@@ -661,10 +668,11 @@ impl BackendLoopHooks for OffscreenGlesHooks {
             return;
         }
         self.force_render = false;
-        let dt = elapsed.as_secs_f32().min(0.05);
+        let dt = spring_step(elapsed, self.springs_ran, FRAME_INTERVAL_60HZ);
         self.last_frame = Instant::now();
 
         state.sync_scene(dt);
+        self.springs_ran = state.scene.has_active_animations();
         state.rebase_pointer();
         let wallpaper = state.wallpaper.clone();
         self.offscreen
@@ -792,6 +800,7 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
     let mut hooks = OffscreenGlesHooks {
         offscreen,
         last_frame: Instant::now() - FRAME_INTERVAL_60HZ,
+        springs_ran: false,
         force_render: true,
     };
     runtime.run(&mut state, &mut hooks)

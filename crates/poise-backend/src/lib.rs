@@ -27,6 +27,7 @@ pub mod selection_focus;
 pub mod session_env;
 pub mod session_lock;
 pub mod software_render;
+pub mod spring_clock;
 pub mod state;
 pub mod toplevel_policy;
 pub mod transaction;
