@@ -1,4 +1,3 @@
-#![cfg(feature = "gles")]
 //! The lock screen's glass bends the wallpaper and never the desktop.
 //!
 //! swaypplet's locker draws a transparent `ext-session-lock-v1` surface with its cards and asks
@@ -12,11 +11,14 @@
 //!
 //! `POISE_LOCK_GLASS_DUMP=<dir>` saves each scale's locked frame there.
 
+#[path = "support/mirror.rs"]
+mod mirror;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
+use mirror::Mirror;
 use poise_math::Rect;
-use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{KmsCapabilities, RenderGraph, RgbaFrame};
 use poise_scene::{
     BufferHandle, EffectShape, SESSION_LOCK_NAMESPACE, SceneGraph, SceneNodeKind,
@@ -325,14 +327,13 @@ impl Desk {
         );
     }
 
-    fn renderer(&self) -> OffscreenGlesRenderer {
-        let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    fn renderer(&self) -> Mirror {
+        let mut gpu = Mirror::new_software().expect("llvmpipe EGL init");
         for (id, w, h, rgba) in &self.buffers {
             gpu.import_rgba(*id, *w, *h, rgba).expect("upload");
         }
         let wallpaper = Wallpaper::Image(self.wallpaper.clone());
-        gpu.backend
-            .ensure_wallpaper(&mut gpu.renderer, Some(&wallpaper));
+        gpu.set_wallpaper(&wallpaper);
         gpu
     }
 }
@@ -357,7 +358,7 @@ fn graph(scene: &SceneGraph, scale: f32, damage: Vec<Rect>) -> RenderGraph {
     )
 }
 
-fn render(gpu: &mut OffscreenGlesRenderer, g: &RenderGraph, age: u8) -> RgbaFrame {
+fn render(gpu: &mut Mirror, g: &RenderGraph, age: u8) -> RgbaFrame {
     let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
     let result = gpu.render_rgba_with_age(g, &textures, age);
     gpu.textures = textures;

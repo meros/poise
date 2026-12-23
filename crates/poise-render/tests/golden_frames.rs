@@ -1,22 +1,25 @@
-#![cfg(feature = "gles")]
 //! Tier 2 offscreen Mesa `llvmpipe` EGL/GLES3 golden-frame visual verification suite.
 //!
 //! Renders real `RenderGraph` frames through `OffscreenGlesRenderer` (custom $C^2$ squircle
 //! shaders + backdrop-sampling `wlrfx-background-effect-shape-v1` Liquid Glass) and compares
 //! them against checked-in PNG baselines in `crates/poise-render/tests/goldens/`.
 //!
-//! Run with `POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-render --features gles --test golden_frames`
+//! Run with `POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-render --features gles,vulkan --test golden_frames`
 //! to regenerate golden PNGs after intentional visual refinements.
+
+#[path = "support/mirror.rs"]
+mod mirror;
 
 use std::path::PathBuf;
 
+// Vulkan draws every scene here too, and its picture is compared.
+use mirror::Mirror as Gpu;
 use poise_ai::{
     PaneConstraint, PaneRole, PinnedEdge, dry_run_solved_layout, solve_spatial_constraints,
 };
 use poise_look_fx::{ReconcilerConfig, SceneReconciler};
 use poise_math::{Oklch, Rect, Size, Srgba};
 use poise_presence::ProvenanceKind;
-use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{DrawOp, PassKind, RenderGraph, RgbaFrame};
 use poise_scene::{
     BufferHandle, CalloutAccent, CalloutKind, EffectShape, SceneGraph, SceneNodeKind,
@@ -283,7 +286,7 @@ fn make_glass_hud_overlay(w: u32, h: u32, bar: Rect, osd: Rect) -> Vec<u8> {
 
 #[allow(clippy::too_many_arguments)]
 fn attach_window_buffer(
-    gpu: &mut OffscreenGlesRenderer,
+    gpu: &mut Gpu,
     scene: &mut SceneGraph,
     reconciler: &SceneReconciler,
     win: poise_wm::WindowId,
@@ -311,7 +314,7 @@ fn attach_window_buffer(
 
 #[test]
 fn golden_tiled_layout_three_panes() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = Gpu::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
     wm.outer_gap = 2.0;
@@ -396,7 +399,7 @@ fn golden_tiled_layout_three_panes() {
 
 #[test]
 fn golden_oklch_focus_borders() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = Gpu::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 12.0;
     wm.outer_gap = 4.0;
@@ -489,7 +492,7 @@ fn golden_oklch_focus_borders() {
 
 #[test]
 fn golden_spring_mid_flight_split() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = Gpu::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
     wm.outer_gap = 2.0;
@@ -593,7 +596,7 @@ fn golden_spring_mid_flight_split() {
 
 #[test]
 fn golden_overview_live_windows() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = Gpu::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 6.0;
     wm.outer_gap = 0.0;
@@ -701,7 +704,7 @@ fn golden_overview_live_windows() {
 
 #[test]
 fn golden_wlrfx_liquid_glass_cards() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = Gpu::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
     wm.outer_gap = 0.0;
@@ -900,7 +903,7 @@ fn golden_wlrfx_liquid_glass_cards() {
 
 #[test]
 fn golden_agent_halos_and_badges() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = Gpu::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 10.0;
     wm.outer_gap = 2.0;
@@ -1092,7 +1095,7 @@ fn golden_agent_halos_and_badges() {
 
 #[test]
 fn golden_ghost_layout_preview_mode() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = Gpu::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
     wm.outer_gap = 2.0;
@@ -1208,7 +1211,7 @@ fn golden_ghost_layout_preview_mode() {
 
 #[test]
 fn golden_agent_hud_command_deck() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = Gpu::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
     wm.outer_gap = 2.0;
@@ -1438,7 +1441,7 @@ fn golden_agent_hud_command_deck() {
 
 #[test]
 fn golden_timeline_scrub_overlay() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = Gpu::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
     wm.outer_gap = 2.0;
@@ -1599,7 +1602,7 @@ fn golden_timeline_scrub_overlay() {
 
 #[test]
 fn golden_command_palette_intent_preview() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = Gpu::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
     wm.outer_gap = 2.0;
@@ -1745,7 +1748,7 @@ fn golden_command_palette_intent_preview() {
 
 #[test]
 fn golden_spatial_callouts_and_spotlight() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = Gpu::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
     wm.outer_gap = 2.0;
@@ -1943,7 +1946,7 @@ fn golden_spatial_callouts_and_spotlight() {
 
 #[test]
 fn golden_approval_queue_hud_overlay() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = Gpu::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
     wm.outer_gap = 2.0;
@@ -2137,8 +2140,7 @@ fn golden_approval_queue_hud_overlay() {
 
 #[test]
 fn golden_tabbed_mode_tab_bar_and_titles() {
-    let mut gpu =
-        OffscreenGlesRenderer::new_software_sized(1280, 720).expect("headless llvmpipe EGL");
+    let mut gpu = Gpu::new_software_sized(1280, 720).expect("headless llvmpipe EGL");
 
     let mut wm = WmState::new();
     wm.add_output("DP-1", OUTPUT, 1.0);
@@ -2253,7 +2255,7 @@ fn make_translucent_terminal_buffer(w: u32, h: u32, accent: [u8; 3]) -> Vec<u8> 
 
 #[test]
 fn golden_window_blur_and_shadows() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = Gpu::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.add_output("HEADLESS-1", OUTPUT, 1.0);
     wm.set_gaps(12.0, 4.0);
@@ -2355,7 +2357,7 @@ fn golden_window_blur_and_shadows() {
     assert_eq!(again.diff(&frame, 0).unwrap().0.diff_ratio(), 0.0);
 
     // A session that goes to the background frees these targets, and draws the same afterwards.
-    gpu.backend.release_rebuildable(&mut gpu.renderer).unwrap();
+    gpu.release_rebuildable().unwrap();
     assert_eq!(gpu.backend.output_pool_count(), 0);
     let (rebuilt, stats) = gpu.render_graph(&graph).expect("render after a release");
     assert_eq!(stats.blur_passes, 2, "the tiled blur is made again");
@@ -2423,7 +2425,7 @@ fn gpu_memory_kib() -> u64 {
 #[test]
 #[ignore = "needs a GPU whose driver reports its memory"]
 fn release_frees_gpu_memory() {
-    let mut gpu = OffscreenGlesRenderer::new_auto().expect("EGL init");
+    let mut gpu = Gpu::gles_only().expect("EGL init");
     let output = Rect::new(0.0, 0.0, 2880.0, 1800.0);
     let mut wm = WmState::new();
     wm.add_output("HEADLESS-1", output, 1.0);
@@ -2450,7 +2452,7 @@ fn release_frees_gpu_memory() {
     gpu.render_graph(&graph).expect("render");
     let before = gpu_memory_kib();
     let started = std::time::Instant::now();
-    gpu.backend.release_rebuildable(&mut gpu.renderer).unwrap();
+    gpu.release_rebuildable().unwrap();
     let took = started.elapsed();
     // Mesa keeps freed buffers for a second, and lets them go at a later free.
     let at_once = gpu_memory_kib();
@@ -2475,7 +2477,7 @@ fn release_frees_gpu_memory() {
 /// reference.
 #[test]
 fn golden_window_scaled_to_half() {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut gpu = Gpu::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 8.0;
     wm.outer_gap = 2.0;

@@ -14,15 +14,15 @@ as GLES. Read from the code on main `b9d3c181`; "probed" marks what was run on t
 
 ## Decision: draw with graphics pipelines, from the GLES shader sources
 
-Today's Vulkan renderer is a compute renderer: one dispatch per draw (per *glyph* for text), a full
-barrier after each, and its own copies of the shaders. Those copies are why it fell behind. It is
-replaced, not extended:
+Until V1 the Vulkan renderer was a compute renderer: one dispatch per draw (per *glyph* for text), a full
+barrier after each, and its own copies of the shaders. Those copies are why it fell behind. V1 replaced it:
 
-- **One shader source.** `build.rs` takes the GLSL ES sources in `src/shaders.rs`, changes the header,
-  and compiles them with `glslangValidator -V -R`. Probed: 16 of the 18 main sources compile with only the
-  header changed; the two that read the framebuffer compile once the fetch is written as
-  `subpassLoad`. A change to a GLES shader then reaches Vulkan too. The `.spv` files stay checked in for
-  builds without glslang, and a test fails when they are stale.
+- **One shader source.** `build.rs` takes the GLSL ES sources in `src/shaders.rs` as they are, rewrites the
+  header, uniforms and bindings, and compiles them with `glslangValidator` (nixpkgs `glslang` 16.6.0, a
+  build tool the flake already had; nothing of it is in the runtime closure). The two shaders that read the
+  framebuffer do it through `subpassLoad`. A change to a GLES shader then reaches Vulkan too, and a new
+  uniform is a field the Vulkan renderer must set before it compiles. No `.spv` file is checked in, and
+  nothing is compiled from source at run time: every pipeline is made when the renderer starts.
 - **The same quads, blending and scissors as GLES.** Transforms, clips and partial damage carry over, and
   overlapping draws need no barrier. Only the exact sRGB blend of translucent clients reads its
   destination, with `dynamicRenderingLocalRead` (probed: Intel and Lavapipe both have it).
@@ -33,7 +33,9 @@ What Vulkan cannot take over: `CustomPass` shaders arrive as GLSL text at run ti
 a compiler in the process. Nothing outside the tests registers one today. A frame with such a pass is
 reported as unsupported instead of being drawn wrong.
 
-## Parity today
+## Parity before V1
+
+V1 closed every row of the first table except the custom pass.
 
 "Missing" means the op is skipped or drawn wrong, not refused.
 
@@ -99,6 +101,9 @@ Each lands alone, leaves GLES untouched, and can be the last one.
 | **V5** | DRM: Vulkan draws the swapchain and KMS waits on its fence. Fallback at start and after a lost device, VT switch, memory release, HDR10, `poise-host` takeover. Proved on vkms | `poise-backend/src/drm` | V4, R, the HDR and variable refresh landings |
 | **V6** | Measurements, a `poise-try` recipe for the owner, then the question about the default | bench, docs | V5 |
 
+**Order with the rest of Poise.** V1 after step 7c. The Mesa bump after R and G2. V2 to V6 after efficiency
+F, and V5 also after the HDR and variable refresh landings.
+
 **Stop points.** After V1 the renderer is honest and tested, but not on screen. After V4 it works in a
 window. V5 is the goal. If V5 measures worse than GLES, it stays opt-in and the numbers say so.
 
@@ -115,11 +120,15 @@ holds. Tests force each of these failures through an environment variable.
 
 ## Proof
 
-- **Pixels, every landing:** each golden scene is drawn by both renderers on the software drivers, and the
-  images are compared directly. Tolerance per channel of 255: at most 2 for flat and client pixels, at most
-  4 for blur, glass and shadow, and at most 0.1 % of pixels beyond that (edges). These are starting
-  values. A scene that needs more gets its own number and a reason in the test, never a wider default.
-  Unscaled opaque client pixels must be exactly equal.
+- **Pixels, every landing:** `tests/support/mirror.rs` draws each golden scene with both renderers on the
+  software drivers and compares the images directly; `tests/vulkan_parity.rs` adds each kind of op and pass
+  by itself, at scales 1, 1.5 and 2. Per channel of 255, a pixel may differ by 2, or by 4 under blur, glass
+  or shadow. At most 0.1 % of the pixels may be beyond that, none by more than a fixed ceiling, and they
+  must be scattered: a connected area of them is something drawn differently. An opaque client at its own size
+  keeps its pixels to within one step, which is what the last pass dithers by on both renderers.
+  Two cases have their own bound, with the reason in the test: blur grain, whose hash turns one float step in
+  the coordinate into an unrelated value, and a linear scRGB signal, where the half-float scene rounds light
+  far beyond white in steps of up to 12 of 255.
 - **Damage:** a partial frame equals a full redraw, on Vulkan alone.
 - **Correct use:** the tests run with the Khronos validation layer, synchronisation checks included, and
   fail on any message.
@@ -134,6 +143,6 @@ holds. Tests force each of these failures through an environment variable.
 ## Open
 
 - The flake's Mesa (26.2.6) and the system's (26.3.2) differ, which breaks GPU tests in the dev shell. V1 can
-  use the software drivers; V3 needs the GPU, so the bump comes before it.
+  use the software drivers; V3 needs the GPU, so the bump is its own landing before it.
 - YUV: Vulkan needs a sampler made for each YUV format where GLES has `samplerExternalOES`. Its colour matrix
   and range must be compared with GLES.
