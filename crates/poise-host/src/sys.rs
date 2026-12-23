@@ -76,7 +76,42 @@ pub fn raise_file_limit() -> (libc::rlimit, u64) {
     (old, old.rlim_cur)
 }
 
-/// Give a child the normal limits and signal mask, and let it inherit `keep`.
+/// Connect to a Unix socket without waiting for the other side to accept: a full queue is an error.
+///
+/// # Errors
+/// Nobody listens there, or too many wait already.
+pub fn connect_now(path: &std::path::Path) -> io::Result<UnixStream> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: an all-zero sockaddr_un is valid.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let bytes = path.as_os_str().as_bytes();
+    // The last byte stays zero.
+    if bytes.len() >= addr.sun_path.len() {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    for (to, from) in addr.sun_path.iter_mut().zip(bytes) {
+        *to = *from as libc::c_char;
+    }
+    // SAFETY: the new descriptor is ours, and `addr` is a whole sockaddr_un.
+    unsafe {
+        let kind = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+        let fd = libc::socket(libc::AF_UNIX, kind, 0);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let sock = UnixStream::from_raw_fd(fd);
+        let len = size_of::<libc::sockaddr_un>() as libc::socklen_t;
+        if libc::connect(fd, (&raw const addr).cast(), len) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(sock)
+    }
+}
+
+/// Give a child the normal limits and signal mask, and let it inherit `keep`. A child with `keep`
+/// is a Poise, which dies with the host: it must not hold on to the devices when the login goes
+/// on without a host.
 pub fn prepare_child(cmd: &mut Command, files: libc::rlimit, keep: Option<RawFd>) {
     // SAFETY: runs in the forked child before exec and only makes async-signal-safe calls.
     unsafe {
@@ -86,7 +121,8 @@ pub fn prepare_child(cmd: &mut Command, files: libc::rlimit, keep: Option<RawFd>
             libc::sigemptyset(&raw mut none);
             libc::sigprocmask(libc::SIG_SETMASK, &raw const none, std::ptr::null_mut());
             if let Some(fd) = keep
-                && libc::fcntl(fd, libc::F_SETFD, 0) < 0
+                && (libc::fcntl(fd, libc::F_SETFD, 0) < 0
+                    || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0)
             {
                 return Err(io::Error::last_os_error());
             }

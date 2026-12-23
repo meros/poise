@@ -101,8 +101,7 @@ warnings do not change the exit code. The same warnings go to the log at start a
 ## Recipe: apps survive a Poise restart (`poise-host`, nested)
 
 Live switch phase 1 ([LIVE_SWITCH.md](LIVE_SWITCH.md)): Poise runs nested in sway under
-`poise-host`, which keeps the apps open when Poise is killed or replaced. Opt-in; the login session
-and `poise-try` do not change. Build into the checkout only while `poise-try` is not running:
+`poise-host`, which keeps the apps open when Poise is killed or replaced. Build into the checkout only while `poise-try` is not running:
 
 ```sh
 cargo build --release -p poise-compositor -p poise-host
@@ -123,12 +122,33 @@ In the Alacritty in the nested window (`poise-host` is on its `PATH`; `H=poise-h
 5. Report anything that closed, flickered, lost its place or got stuck keys. The host logs to the
    terminal it was started from; Poise logs as usual (`journalctl -t poise`).
 
+## Recipe: the first live switch in the login session
+
+The login session runs under `poise-host` ([LIVE_SWITCH.md](LIVE_SWITCH.md#phase-4-the-login-session)).
+A session that was started by an older package has no host, so the first time takes a log-out:
+
+1. `nix profile upgrade poise`, log out, log in. Way back if the login misbehaves:
+   `touch ~/.config/poise/no-host` on tty2 and log in again.
+2. `poise-host ctl status` in a terminal: `given` is `~/.nix-profile/bin/poise` in full, `seat.active` is
+   true.
+3. Open what you work with: Chrome, a terminal, an X11 app. Note
+   `systemctl --user status sway-session.target`.
+4. `poise-host ctl switch`. Every screen keeps its picture for a moment, then everything is where it
+   was; it prints `freeze_ms` after 10 s of the new build running. No black screen, no resync.
+5. The bar still follows workspaces, the lock key locks and unlocks, a password prompt (`pkexec true`)
+   shows, and `sway-session.target` is active since the login, not since the switch.
+6. `poise-host ctl back` does the same. From then on `nix profile upgrade poise && poise-host ctl
+   switch` is the whole upgrade.
+7. Log out, and log in to sway or Poise once: the greeter comes back and nothing is left behind.
+
+If something is wrong: `journalctl -t poise-session -t poise -b`, `poise-host ctl status`, and the time.
+
 ## Recipe: apps survive a Poise crash on the real screens (`POISE_HOST=1 poise-try`)
 
 Live switch phase 2 ([LIVE_SWITCH.md](LIVE_SWITCH.md#phase-2-the-host-owns-the-seat-built-checked-on-vkms)):
 `poise-host` owns the seat and the screens, and Poise gets the devices from it. A killed or replaced
-Poise leaves its last frame on the screens, and every app stays open. Opt-in: the login session and
-plain `poise-try` do not change.
+Poise leaves its last frame on the screens, and every app stays open. Plain `poise-try` runs without
+the host.
 
 **Before you start**
 - Sway stays on VT1 as the way back.
@@ -247,15 +267,18 @@ fi
 ```
 
 The package holds everything the session needs: `poise`, `poisectl`, `poise-session`,
-`poise-host` (not started by the session yet),
+`poise-host` (which the session runs Poise under),
 `poise-session.target`, the portal preferences, and xwayland-satellite + Xwayland on Poise's PATH.
 This repo has no remote, so it is installed in the user profile instead of as a NixOS flake input:
 
 ```sh
 nix profile add ~/git/personal/poise      # first time
-nix profile upgrade poise                 # later builds, from the next login
+nix profile upgrade poise                 # later builds ...
+poise-host ctl switch                     # ... now, with every app open; or from the next login
+poise-host ctl back                       # the build before
 mkdir -p ~/.config/poise && touch ~/.config/poise/use-poise-session   # next login is Poise
 rm ~/.config/poise/use-poise-session                                  # next login is sway
+touch ~/.config/poise/no-host             # next login is Poise without poise-host (no live switch)
 ```
 
 - **After changing the dispatcher:** reboot. NixOS does not restart greetd on a switch, so until then
@@ -272,9 +295,12 @@ rm ~/.config/poise/use-poise-session                                  # next log
   own, which covers a sway log-out (Home Manager's line stops only `sway-session.target`). For sway
   to Poise and sway to sway, end `wayland.windowManager.sway.systemd.extraCommands` with
   `systemctl --user stop sway-session.target graphical-session.target`.
-- **Config that does not parse:** `poise-session` logs why and starts with the built-in defaults.
-- **Poise does not work:** a crash lands on the greeter, and `poise-session` stops the session units. Log in on tty2 (Ctrl+Alt+F2), remove the
-  flag file, and log in again.
+- **Config that does not parse:** Poise logs why and starts with the built-in defaults.
+- **Poise crashes:** `poise-host` starts it again and the apps stay. After four crashes in a row the
+  session ends at the greeter, and `poise-session` stops the session units. When it is the host
+  that does not work, the login goes on without it (`journalctl -t poise-session` says
+  `starting Poise without it`).
+- **Poise does not work:** log in on tty2 (Ctrl+Alt+F2), remove the flag file, and log in again.
 - **Logs:** `journalctl -t poise` and `journalctl -t poise-session`.
 
 On NixOS the packaged binary uses the system Mesa under `/run/opengl-driver` (`nix/system-gl.sh`),
@@ -283,6 +309,31 @@ the same as `dev/run-tty.sh`. The flow above is tested in a VM by the `login-ses
 
 `share/wayland-sessions/poise.desktop` in the package is for a display manager that does read
 session files (GDM, SDDM, tuigreet `--sessions`).
+
+## What is confirmed on the laptop
+
+From the owner's login sessions on the real screens, 2026-12-21 to 23 (the last one with build
+`d1176ce`): their answers, the logs and `poisectl debug dump`. "Log" alone means that nobody was
+asked how it looked.
+
+| What | Result | Proof |
+|---|---|---|
+| Login, screens lit, swaypplet, X11 apps | Works | Log: 8 logins, every connected screen lit (the external one was not connected at the first), xwayland-satellite started in each |
+| Lock and unlock | Works | Log: every lock was confirmed and unlocked, once right after a VT switch |
+| Screens off after the idle lock | Works | The owner; log: both off for 51 min on 2026-12-23, 4 frames counted in that time, both lit again before the unlock |
+| Fullscreen video covers the bar and comes back | Works | The owner |
+| Blur, shadows and glass as in sway | Works | The owner |
+| VT switch away and back | Works after 1.5 s away | The owner; log: back in 1.6 s, no GPU memory had been evicted |
+| Direct scanout | Used | `direct_scanout_frames` 359 on DP-3 |
+| Pings to apps | No false alarm | 626 sent, 626 answered |
+| Unplug and replug the external screen | Works since 23 December | swaypplet #110: when its display profile is cancelled, it sends it again (19 ms later in the replug at 13:50; the owner saw the right place and scale). The screen kept its connector name that time; a replug that comes back under another name (DP-3 as DP-4, as seen before the fix) is not tried again yet |
+| Refresh rate in `get_outputs` | **Wrong** | It said 120 Hz while the kernel and the debug dump said 60 Hz, after a mode change at runtime |
+
+Not confirmed yet: a return after a long absence (the freeze of 2026-12-20 needed GPU memory in
+swap), suspend (the owner saw no trouble, but the kernel logged no suspend that day), the drag icon,
+the keyboard lights by eye, Chrome's menus, text sharpness on both screens, pasting a screenshot,
+links that open in Chrome, idle inhibitors of hidden windows, kanshi and gammastep, HDR, VRR, and a
+live switch on the real screens.
 
 ## Shakedown checklist
 

@@ -40,6 +40,20 @@ impl Locker {
         self.app.draw(self.surface, w, h, 0xffff_0000);
     }
 
+    /// The next frame is drawn at half alpha, as in the middle of a fade. Returns the object that
+    /// sets the alpha.
+    fn half_seen(&mut self) -> u32 {
+        let modifier = self.app.global("wp_alpha_modifier_v1");
+        let args = vec![A::O(self.surface)];
+        let alpha = self.app.call(modifier, "get_surface", args);
+        self.set_alpha(alpha, u32::MAX / 2);
+        alpha
+    }
+
+    fn set_alpha(&mut self, alpha: u32, to: u32) {
+        self.app.call(alpha, "set_multiplier", vec![A::U(to)]);
+    }
+
     fn locked(desk: &HostedDesk) -> Self {
         let mut locker = Self::ask(desk);
         locker.draw();
@@ -124,6 +138,13 @@ fn watch(desk: &HostedDesk, generation: u64) {
         }
     }
     assert!(there, "no Poise {generation}");
+}
+
+/// Like [`watch`], from when Poise number `generation` runs: the one before may still answer a
+/// picture request that came before the lock.
+fn watch_from(desk: &HostedDesk, generation: u64) {
+    desk.wait_for(generation);
+    watch(desk, generation);
 }
 
 #[test]
@@ -235,6 +256,107 @@ fn a_lock_that_was_only_asked_for_is_kept() {
     prepared.call(lock, "unlock_and_destroy", vec![]);
     prepared.roundtrip();
     assert_eq!(desk.status()["locked"], false);
+}
+
+/// Poise dies while the lock fades over the desktop: the next one shows no more of it.
+#[test]
+fn a_lock_that_was_fading_in_comes_back_locked() {
+    let (desk, mut app) = start();
+    assert!(desk.command("lock_fade on 60000").contains("true"));
+    let mut locker = Locker::ask(&desk);
+    locker.half_seen();
+    locker.draw();
+    locker.app.roundtrip();
+    // The desktop is still on screen, so nobody has been told that it is locked.
+    let dump = desk.command("poise_debug_dump");
+    assert!(dump.contains(r#""lock_fade":"in""#), "the lock is fading");
+    assert_eq!(desk.status()["lock"], "pending");
+    assert_eq!(locker.app.count(locker.lock, "locked"), 0);
+    let next = desk.generation() + 1;
+    signal(desk.poise_pid(), libc::SIGKILL);
+    watch(&desk, next);
+    locker.app.expect(locker.lock, "locked");
+    app.roundtrip();
+    assert_eq!(desk.status()["lock"], "locked");
+    let dump = desk.command("poise_debug_dump");
+    assert!(
+        dump.contains(r#""lock_fade":"off""#),
+        "no fade after a switch"
+    );
+    locker.unlock();
+    locker.app.roundtrip();
+    assert_eq!(desk.status()["locked"], false);
+}
+
+/// A planned switch waits for the desktop: the fade is not disturbed, in or out.
+#[test]
+fn a_switch_is_refused_while_the_lock_fades() {
+    let (desk, _app) = start();
+    let pid = desk.poise_pid();
+    let refused = |want: &str| {
+        let (ok, reply) = desk.ctl(&["switch"]);
+        assert!(!ok, "fading {want}: {reply}");
+        assert_eq!(desk.poise_pid(), pid, "fading {want}");
+        let dump = desk.command("poise_debug_dump");
+        let phase = format!(r#""lock_fade":"{want}""#);
+        assert!(dump.contains(&phase), "still fading {want}");
+    };
+    assert!(desk.command("lock_fade on 60000").contains("true"));
+    let mut locker = Locker::ask(&desk);
+    let alpha = locker.half_seen();
+    locker.draw();
+    locker.app.roundtrip();
+    refused("in");
+    assert_eq!(locker.app.count(locker.lock, "locked"), 0);
+
+    locker.set_alpha(alpha, u32::MAX);
+    locker.app.call(locker.surface, "commit", vec![]);
+    locker.app.expect(locker.lock, "locked");
+    locker.set_alpha(alpha, u32::MAX / 2);
+    locker.app.call(locker.surface, "commit", vec![]);
+    locker.app.roundtrip();
+    refused("out");
+    locker.unlock();
+    locker.app.roundtrip();
+    assert_eq!(desk.status()["lock"], "unlocked");
+}
+
+/// The other order: the switch is on its way when the lock is asked for, with a fade armed.
+#[test]
+fn a_fading_lock_asked_for_during_a_switch_comes_back_locked() {
+    let (desk, mut app) = start();
+    let next = desk.generation() + 1;
+    let pid = desk.poise_pid();
+    assert!(desk.command("lock_fade on 60000").contains("true"));
+    let mut prepared = RawClient::connect(&desk.wayland_socket);
+    let manager = prepared.global("ext_session_lock_manager_v1");
+    prepared.roundtrip();
+    // Poise stands still, so the switch has begun and not ended when the lock comes.
+    signal(pid, libc::SIGSTOP);
+    std::thread::scope(|s| {
+        let switch = s.spawn(|| desk.ctl(&["switch"]));
+        let until = Instant::now() + Duration::from_secs(10);
+        while desk.status()["switching"] != true {
+            assert!(Instant::now() < until, "the switch has not begun");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let lock = prepared.call(manager, "lock", vec![]);
+        prepared.flush();
+        while desk.status()["lock"] != "pending" {
+            assert!(Instant::now() < until, "the lock has not arrived");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        signal(pid, libc::SIGCONT);
+        watch_from(&desk, next);
+        prepared.expect(lock, "locked");
+        app.roundtrip();
+        assert_eq!(desk.status()["lock"], "locked");
+        let (ok, reply) = switch.join().expect("ctl");
+        assert!(ok, "{reply}");
+        prepared.call(lock, "unlock_and_destroy", vec![]);
+        prepared.roundtrip();
+        assert_eq!(desk.status()["lock"], "unlocked");
+    });
 }
 
 #[test]

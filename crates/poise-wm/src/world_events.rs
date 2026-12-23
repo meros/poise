@@ -25,7 +25,7 @@ impl WmState {
             Event::OutputAdded { output } => self.output_added(world, *output),
             Event::OutputChanged { output } => world
                 .output(*output)
-                .map(|o| self.configure_output(*output, o.rect, o.scale))
+                .map(|o| self.configure_output(*output, o.rect, o.scale, o.refresh_mhz))
                 .unwrap_or_default(),
             Event::OutputRemoved { output, .. } => self.remove_output(*output),
         }
