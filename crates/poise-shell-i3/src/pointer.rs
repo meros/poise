@@ -13,7 +13,7 @@ use poise_look_win31::Target;
 use poise_math::Point;
 use poise_scene::SceneGraph;
 use poise_types::{Wallpaper, WindowId};
-use poise_wm::{NodeId, WmCommand, WmEvent, WmState};
+use poise_wm::{NodeId, WmCommand, WmEvent};
 
 use crate::ShellI3;
 use crate::system_menu::OpenMenu;
@@ -135,7 +135,6 @@ impl ShellI3 {
     /// should do; `None` when it goes on to layer surfaces, the modes and the client.
     pub fn pointer_button(
         &mut self,
-        wm: &WmState,
         scene: &SceneGraph,
         pos: Point,
         button: u32,
@@ -211,7 +210,7 @@ impl ShellI3 {
                 vec![ShellAction::Wm(WmCommand::CloseWindow(win))]
             }
             (ItemKey::Window(win), Part::Menu) if left => {
-                self.system_menu = Some(OpenMenu::new(wm, win));
+                self.system_menu = Some(OpenMenu::new(&self.wm, win));
                 vec![
                     ShellAction::Wm(WmCommand::FocusWindow(win)),
                     ShellAction::Redraw,
@@ -232,7 +231,7 @@ impl ShellI3 {
             (ItemKey::Group(group), Part::Slot(slot)) => {
                 let container = NodeId::from(group);
                 let child = match slot {
-                    ItemKey::Window(w) => wm.window_to_node.get(&w).copied(),
+                    ItemKey::Window(w) => self.wm.window_to_node.get(&w).copied(),
                     ItemKey::Group(g) => Some(NodeId::from(g)),
                 };
                 match (child, slot) {

@@ -16,7 +16,7 @@ use poise_config::{InputAction, Keybinding, Keymap, PoiseConfig};
 use poise_input::{InhibitRoute, InhibitorState, KeyReading, Modifiers, route_key_for_inhibitor};
 use poise_scene::SceneGraph;
 use poise_shell::LockedBinding;
-use poise_wm::{BindingEventInfo, WmState};
+use poise_wm::BindingEventInfo;
 use serde_json::json;
 use tracing::warn;
 use xkbcommon::xkb;
@@ -29,7 +29,6 @@ pub use poise_shell::{KeyId, KeyReadings, KeySource};
 
 /// What the engine knows when a key goes down or up.
 pub struct KeyContext<'a> {
-    pub wm: &'a WmState,
     /// The scene as last drawn, for the modes.
     pub scene: &'a SceneGraph,
     /// The session is locked, or a lock is being confirmed.
@@ -219,7 +218,7 @@ impl ShellI3 {
         cx: &KeyContext<'_>,
     ) -> KeyDecision {
         let mut decision = KeyDecision::default();
-        let mode = cx.wm.active_binding_mode.clone();
+        let mode = self.wm.active_binding_mode.clone();
         if pressed || self.keys.repeat.as_ref().is_some_and(|r| r.key == id) {
             self.keys.repeat = None;
         }
@@ -340,7 +339,7 @@ impl ShellI3 {
             let action = self
                 .keymap
                 .lookup_full(
-                    &cx.wm.active_binding_mode,
+                    &self.wm.active_binding_mode,
                     reading.modifiers,
                     &reading.key,
                     pressed,
@@ -354,7 +353,7 @@ impl ShellI3 {
         if cx.inhibitor.present {
             let route = route_key_for_inhibitor(
                 &self.keymap,
-                &cx.wm.active_binding_mode,
+                &self.wm.active_binding_mode,
                 &self.config.shortcuts_inhibit_escape(),
                 cx.inhibitor,
                 reading.modifiers,
@@ -377,7 +376,7 @@ impl ShellI3 {
             key: reading.key.clone(),
             pressed,
         };
-        let routed = self.route_input(&event, cx.wm, cx.scene);
+        let routed = self.route_input(&event, cx.scene);
         decision.actions.extend(routed.actions);
         let (forward, action) = match routed.outcome {
             ModeOutcome::Action(action) | ModeOutcome::PopAction(action) => (false, Some(action)),
@@ -543,21 +542,18 @@ mod tests {
     }
 
     struct Engine {
-        wm: WmState,
         scene: SceneGraph,
     }
 
     impl Engine {
         fn new() -> Self {
             Self {
-                wm: WmState::new(),
                 scene: SceneGraph::new(),
             }
         }
 
         fn cx(&self, inhibitor: InhibitorState, now_ms: u64) -> KeyContext<'_> {
             KeyContext {
-                wm: &self.wm,
                 scene: &self.scene,
                 locked: false,
                 inhibitor,

@@ -298,7 +298,7 @@ impl PoiseState {
     /// Like Sway, a toplevel is advertised once it is mapped (has a buffer) and withdrawn when it
     /// unmaps, so taskbars never show a half-initialised "Untitled" window.
     pub fn sync_wlr_foreign_toplevels(&mut self) {
-        let focused = self.wm.focused_window();
+        let focused = self.shell.wm.focused_window();
         let mut snapshot = Vec::with_capacity(self.window_toplevels.len());
         let mut unmapped = Vec::new();
         for &window in self.window_toplevels.keys() {
@@ -313,10 +313,11 @@ impl PoiseState {
                 continue;
             }
             let Some(container) = self
+                .shell
                 .wm
                 .window_to_node
                 .get(&window)
-                .and_then(|n| self.wm.containers.get(n))
+                .and_then(|n| self.shell.wm.containers.get(n))
             else {
                 continue;
             };
@@ -324,9 +325,10 @@ impl PoiseState {
                 continue;
             };
             let output = self
+                .shell
                 .wm
                 .window_workspace(window)
-                .and_then(|ws| self.wm.workspaces.get(&ws))
+                .and_then(|ws| self.shell.wm.workspaces.get(&ws))
                 .and_then(|ws| ws.output)
                 .and_then(|oid| self.outputs.get(&oid))
                 .map(|o| o.smithay_output.clone());
@@ -364,7 +366,7 @@ impl PoiseState {
     }
 
     fn apply_compat_command(&mut self, cmd: WmCommand) {
-        let events = self.wm.apply(cmd);
+        let events = self.shell.wm.apply(cmd);
         self.process_wm_events(events);
     }
 }
@@ -391,7 +393,7 @@ impl WlrForeignToplevelHandler for PoiseState {
 
     fn foreign_set_fullscreen(&mut self, key: u64, fullscreen: bool) {
         let window = Self::compat_window(key);
-        let events = self.wm.set_window_fullscreen(window, fullscreen);
+        let events = self.shell.wm.set_window_fullscreen(window, fullscreen);
         self.process_wm_events(events);
     }
 }
@@ -439,7 +441,7 @@ impl XdgDialogHandler for PoiseState {
         };
         debug!(%window, is_modal, "xdg_dialog modal changed");
         // Sway floats dialogs; float a modal dialog if it is the focused window (never steal focus).
-        if is_modal && self.wm.focused_window() == Some(window) {
+        if is_modal && self.shell.wm.focused_window() == Some(window) {
             self.apply_compat_command(WmCommand::SetFloating(true));
         }
     }

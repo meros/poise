@@ -40,12 +40,14 @@ pub use poise_shell::LayerSurfaceInfo;
 /// What the AI tools need from the engine, and the parts of the shell the engine holds until the
 /// WM moves into the shell (step 8). The backend implements it for `PoiseState`.
 pub trait AiEngine {
-    fn wm(&self) -> &WmState;
-    fn wm_mut(&mut self) -> &mut WmState;
     fn shell(&self) -> &ShellI3;
     fn shell_mut(&mut self) -> &mut ShellI3;
-    /// The shell and the WM at once, for what records the WM in the shell's state.
-    fn shell_and_wm(&mut self) -> (&mut ShellI3, &mut WmState);
+    fn wm(&self) -> &WmState {
+        &self.shell().wm
+    }
+    fn wm_mut(&mut self) -> &mut WmState {
+        &mut self.shell_mut().wm
+    }
 
     fn now_ms(&self) -> u64;
     /// Bring the scene up to date with the WM, the modes and the overlays now.
@@ -91,10 +93,10 @@ pub trait AiEngine {
         payload: Value,
     ) {
         let now = self.now_ms();
-        let (shell, wm) = self.shell_and_wm();
+        let shell = self.shell_mut();
         shell
             .ai
-            .push_window_event(wm, now, topic, kind, window, payload);
+            .push_window_event(&shell.wm, now, topic, kind, window, payload);
     }
 
     /// Queue an event about `workspace`, for the sessions that may see it.
@@ -107,10 +109,10 @@ pub trait AiEngine {
         payload: Value,
     ) {
         let now = self.now_ms();
-        let (shell, wm) = self.shell_and_wm();
+        let shell = self.shell_mut();
         shell
             .ai
-            .push_workspace_event(wm, now, topic, kind, workspace, window, payload);
+            .push_workspace_event(&shell.wm, now, topic, kind, workspace, window, payload);
     }
 
     /// A provenance pulse on `window`.

@@ -54,7 +54,7 @@ use poise_scene::{OverlayState, SceneGraph};
 #[cfg(feature = "ai")]
 use poise_shell::WindowChanges;
 use poise_shell::{Event, World};
-use poise_types::LayerEffects;
+use poise_types::{LayerEffects, OutputId};
 use poise_wm::{LayoutDiff, WindowId, WmCommand, WmEvent, WmState};
 
 pub use poise_presence as presence;
@@ -113,6 +113,10 @@ pub struct ShellI3 {
     engine: poise_shell::EngineConfig,
     /// For each of `engine.locked_bindings`, its index in `keymap.bindings`.
     locked_binding_index: Vec<usize>,
+    /// The window manager: the tree, workspaces, focus and the floating layer.
+    pub wm: WmState,
+    /// What the WM shows the look, kept while nothing in it changes.
+    pub desktop_cache: poise_wm::desktop::DesktopCache,
 }
 
 /// What the drawn desktop is made of: the WM's build, the overview and the swipe.
@@ -200,8 +204,13 @@ impl ShellI3 {
             swipe: None,
             engine: poise_shell::EngineConfig::default(),
             locked_binding_index: Vec::new(),
+            wm: WmState::new(),
+            desktop_cache: poise_wm::desktop::DesktopCache::default(),
         };
         shell.refresh_engine_config();
+        let mut wm = WmState::new();
+        shell.configure_wm(&mut wm);
+        shell.wm = wm;
         shell
     }
 
@@ -357,6 +366,63 @@ impl ShellI3 {
             .draw_if_changed(builds, desktop, world, &around, scene, now_ms)
     }
 
+    /// Make the desktop anew where something changed, with the styles of this moment, and let
+    /// the look draw it when what it reads changed. Styles change every frame while an agent
+    /// status breathes or a pulse fades, and only then. `true` when the look ran.
+    pub fn draw_desktop(
+        &mut self,
+        world: &World,
+        scales: &BTreeMap<OutputId, f32>,
+        held: &BTreeSet<WindowId>,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) -> bool {
+        self.presence.prune(&self.wm, now_ms);
+        let styles = self
+            .presence
+            .styles(&self.wm, &self.overlays().spotlight, now_ms);
+        // The desktop and the layer effects are read while the rest of the shell draws; both
+        // are out for the call (moving them allocates nothing).
+        let mut cache = std::mem::take(&mut self.desktop_cache);
+        let layer_effects = std::mem::take(&mut self.wm.layer_effects);
+        let metrics = self.look.output_metrics(scales);
+        let (desktop, builds) = cache.desktop_with_builds(&self.wm, metrics, &styles);
+        let drew =
+            self.draw_if_changed(builds, desktop, world, held, &layer_effects, scene, now_ms);
+        self.wm.layer_effects = layer_effects;
+        self.desktop_cache = cache;
+        drew
+    }
+
+    /// The size to tell each window when its frame is the rect given: what the look's frame for
+    /// it leaves. The same rule as the content that is drawn (`LookMetrics::content_rect`).
+    pub fn configure_sizes(
+        &mut self,
+        scales: &BTreeMap<OutputId, f32>,
+        frames: impl IntoIterator<Item = (WindowId, poise_math::Rect)>,
+        now_ms: u64,
+    ) -> Vec<(WindowId, (i32, i32))> {
+        let styles = self
+            .presence
+            .styles(&self.wm, &self.overlays().spotlight, now_ms);
+        let metrics = self.look.output_metrics(scales);
+        let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
+        frames
+            .into_iter()
+            .map(|(window, rect)| {
+                let content = desktop.placement(window).map_or(rect, |p| {
+                    self.look.metrics_of(p.plan.output).content_rect(
+                        p.frame.kind,
+                        &p.frame.style,
+                        rect,
+                    )
+                });
+                let (_, _, w, h) = content.to_i32_rounded();
+                (window, (w.max(1), h.max(1)))
+            })
+            .collect()
+    }
+
     /// A swipe whose release has been drawn ends once the look has its spaces at rest: from
     /// then on the WM's desktop shows the same.
     fn end_settled_swipe(&mut self, desktop: &Desktop, scene: &SceneGraph) {
@@ -400,7 +466,8 @@ impl ShellI3 {
 
     /// One event, after `World` shows it: the semantic rules, then the WM.
     #[cfg(feature = "ai")]
-    pub fn event(&mut self, wm: &mut WmState, world: &World, event: &Event) -> Vec<WmEvent> {
+    pub fn event(&mut self, world: &World, event: &Event) -> Vec<WmEvent> {
+        let wm = &mut self.wm;
         match event {
             Event::WindowOpened { window } => self.semantic_rules.window_opened(wm, world, *window),
             Event::WindowChanged { window, changes } if changes.title || changes.app_id => {
@@ -456,8 +523,8 @@ impl ShellI3 {
     /// One event, after `World` shows it. Without the `ai` feature there are no semantic rules.
     #[cfg(not(feature = "ai"))]
     #[inline]
-    pub fn event(&mut self, wm: &mut WmState, world: &World, event: &Event) -> Vec<WmEvent> {
-        wm.event(world, event)
+    pub fn event(&mut self, world: &World, event: &Event) -> Vec<WmEvent> {
+        self.wm.event(world, event)
     }
 }
 

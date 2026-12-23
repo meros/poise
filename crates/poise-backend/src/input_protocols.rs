@@ -624,14 +624,11 @@ impl PoiseState {
             GestureKind::Pinch => poise_shell::GestureKind::Pinch,
             GestureKind::Hold => poise_shell::GestureKind::Hold,
         };
-        self.shell.gesture(
-            &self.wm,
-            &Gesture {
-                kind,
-                phase,
-                time_ms: time,
-            },
-        )
+        self.shell.gesture(&Gesture {
+            kind,
+            phase,
+            time_ms: time,
+        })
     }
 
     fn run_gesture_route(&mut self, route: poise_shell_i3::GestureRoute) {
@@ -1101,9 +1098,10 @@ impl PoiseState {
                         cr.size.h.max(0) as f32,
                     );
                     let output = self
+                        .shell
                         .wm
                         .output_at(cursor.origin())
-                        .or_else(|| self.wm.output_at(parent_origin))
+                        .or_else(|| self.shell.wm.output_at(parent_origin))
                         .and_then(|id| self.output_rect_for(id))
                         .unwrap_or_else(|| self.output_rect());
                     let placed = place_ime_popup(cursor, (w, h), output);
@@ -1237,8 +1235,8 @@ impl InputMethodHandler for PoiseState {
             let size = self
                 .surface_to_window
                 .get(&parent.id())
-                .and_then(|w| self.wm.window_to_node.get(w))
-                .and_then(|n| self.wm.containers.get(n))
+                .and_then(|w| self.shell.wm.window_to_node.get(w))
+                .and_then(|n| self.shell.wm.containers.get(n))
                 .map(|c| (c.rect.w, c.rect.h))
                 .or_else(|| {
                     self.layer_surfaces
@@ -1250,8 +1248,8 @@ impl InputMethodHandler for PoiseState {
         } else {
             self.surface_to_window
                 .get(&parent.id())
-                .and_then(|w| self.wm.window_to_node.get(w))
-                .and_then(|n| self.wm.containers.get(n))
+                .and_then(|w| self.shell.wm.window_to_node.get(w))
+                .and_then(|n| self.shell.wm.containers.get(n))
                 .map(|c| c.rect)
                 .unwrap_or_default()
         };
@@ -1316,7 +1314,7 @@ impl VirtualPointerHandler for PoiseState {
         let rect = output
             .and_then(|o| self.output_id_for_wl_output(o))
             .and_then(|id| self.output_rect_for(id))
-            .or_else(|| self.wm.total_output_bounds())
+            .or_else(|| self.shell.wm.total_output_bounds())
             .unwrap_or_else(|| self.output_rect());
         let pos = Point::new(rect.x + (x as f32) * rect.w, rect.y + (y as f32) * rect.h);
         self.forward_pointer_motion(pos, time_msec);

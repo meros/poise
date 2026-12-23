@@ -2041,6 +2041,7 @@ impl DrmRuntime {
             SmithayInputEvent::PointerMotionAbsolute { event } => {
                 let before = state.pointer_pos;
                 let bounds = state
+                    .shell
                     .wm
                     .total_output_bounds()
                     .unwrap_or_else(|| state.output_rect());

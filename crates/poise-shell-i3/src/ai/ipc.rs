@@ -1370,11 +1370,11 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
             .active_ai_actor
             .clone()
             .unwrap_or_else(|| "system".to_string());
-        let (shell, wm) = self.state.shell_and_wm();
+        let shell = self.state.shell_mut();
         shell
             .ai
             .timeline
-            .record_if_changed(now_ms, label, actor, wm);
+            .record_if_changed(now_ms, label, actor, &shell.wm);
         self.state.sync_scene();
     }
 

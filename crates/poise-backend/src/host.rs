@@ -447,7 +447,7 @@ impl PoiseState {
     fn restore(&mut self, snapshot: Snapshot) -> HashMap<(u64, u32), WindowId> {
         // Ids of the last Poise are never given to a new window, also when the tree is lost.
         self.world.raise_window_ids(snapshot.wm.next_window_id);
-        let events = match self.wm.restore_session(snapshot.wm) {
+        let events = match self.shell.wm.restore_session(snapshot.wm) {
             Ok(events) => events,
             Err(err) => {
                 warn!("cannot restore the last session, laying it out anew: {err}");
@@ -456,7 +456,7 @@ impl PoiseState {
         };
         self.process_wm_events(events);
         for (namespace, effects) in snapshot.layer_effects {
-            self.wm.layer_effects.insert(namespace, effects);
+            self.shell.wm.layer_effects.insert(namespace, effects);
         }
         if snapshot.xkb_layout > 0
             && let Some(keyboard) = self.seat.get_keyboard()
@@ -466,7 +466,7 @@ impl PoiseState {
             });
         }
         let pointer = Point::new(snapshot.pointer.0, snapshot.pointer.1);
-        if self.wm.output_at(pointer).is_some() {
+        if self.shell.wm.output_at(pointer).is_some() {
             self.pointer_pos = pointer;
         }
         snapshot
@@ -609,6 +609,7 @@ impl PoiseState {
                 let old = app.surfaces.get(&surface.id().protocol_id())?;
                 let window = host.windows.remove(&(id, *old))?;
                 return self
+                    .shell
                     .wm
                     .window_to_node
                     .contains_key(&window)
@@ -637,7 +638,8 @@ impl PoiseState {
         // hears of them directly.
         let mut lost: HashSet<WindowId> = lost.into_iter().collect();
         lost.extend(
-            self.wm
+            self.shell
+                .wm
                 .window_to_node
                 .keys()
                 .filter(|w| !self.window_toplevels.contains_key(w)),
@@ -648,7 +650,7 @@ impl PoiseState {
             "apps are back"
         );
         for window in lost {
-            let events = self.wm.close_window(window);
+            let events = self.shell.wm.close_window(window);
             self.process_wm_events(events);
         }
         // A window that came back without content (it unmapped while Poise was gone) gives its
@@ -770,7 +772,7 @@ impl PoiseState {
             return;
         }
         let config = &self.shell.config.layer_effects;
-        let mut wm = self.wm.session();
+        let mut wm = self.shell.wm.session();
         // The engine gives the window ids out; the next Poise goes on from its counter.
         wm.next_window_id = wm.next_window_id.max(self.world.next_window_id());
         let mut snapshot = Snapshot {
@@ -785,6 +787,7 @@ impl PoiseState {
                 })
                 .collect(),
             layer_effects: self
+                .shell
                 .wm
                 .layer_effects
                 .iter()
@@ -794,6 +797,7 @@ impl PoiseState {
             xkb_layout: self.xkb_layout_names().1 as u32,
             pointer: (self.pointer_pos.x, self.pointer_pos.y),
             outputs_off: self
+                .shell
                 .wm
                 .outputs
                 .values()

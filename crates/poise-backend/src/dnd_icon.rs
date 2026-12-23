@@ -44,6 +44,7 @@ impl PoiseState {
             return;
         }
         if let Some(out) = self
+            .shell
             .wm
             .focused_output
             .or(self.primary_output_id)

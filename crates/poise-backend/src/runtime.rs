@@ -530,10 +530,10 @@ mod tests {
             ] {
                 key(state, code, dir);
             }
-            state.wm.active_workspace_id()
+            state.shell.wm.active_workspace_id()
         };
 
-        let first = state.wm.active_workspace_id();
+        let first = state.shell.wm.active_workspace_id();
         state.input_held = true;
         assert_eq!(chord(&mut state), first, "no other binding runs");
         assert_eq!(state.pending_vt_switch, None);
@@ -627,31 +627,37 @@ mod tests {
             (1280, 0),
             1.0,
         );
-        let ws_a = state.wm.outputs[&out_a].active_workspace;
-        let ws_b = state.wm.outputs[&out_b].active_workspace;
-        let ws_a_name = state.wm.workspaces[&ws_a].name.clone();
-        let ws_b_name = state.wm.workspaces[&ws_b].name.clone();
+        let ws_a = state.shell.wm.outputs[&out_a].active_workspace;
+        let ws_b = state.shell.wm.outputs[&out_b].active_workspace;
+        let ws_a_name = state.shell.wm.workspaces[&ws_a].name.clone();
+        let ws_b_name = state.shell.wm.workspaces[&ws_b].name.clone();
 
         let sid_a = state.scene.surfaces.create_surface();
         let sid_b = state.scene.surfaces.create_surface();
         let sid_hidden = state.scene.surfaces.create_surface();
 
         let (win_a, _) = state
+            .shell
             .wm
             .open_window_on_workspace(ws_a, "A", "a")
             .expect("win_a");
         let (win_b, _) = state
+            .shell
             .wm
             .open_window_on_workspace(ws_b, "B", "b")
             .expect("win_b");
-        let _ = state.wm.apply(WmCommand::FocusWorkspace("hidden".into()));
-        let ws_hidden = state.wm.active_workspace_id().expect("ws_hidden");
+        let _ = state
+            .shell
+            .wm
+            .apply(WmCommand::FocusWorkspace("hidden".into()));
+        let ws_hidden = state.shell.wm.active_workspace_id().expect("ws_hidden");
         let (win_hidden, _) = state
+            .shell
             .wm
             .open_window_on_workspace(ws_hidden, "Hidden", "h")
             .expect("win_hidden");
-        let _ = state.wm.apply(WmCommand::FocusWorkspace(ws_b_name));
-        let _ = state.wm.apply(WmCommand::FocusWorkspace(ws_a_name));
+        let _ = state.shell.wm.apply(WmCommand::FocusWorkspace(ws_b_name));
+        let _ = state.shell.wm.apply(WmCommand::FocusWorkspace(ws_a_name));
 
         state.shell.look.bind_surface(win_a, sid_a);
         state.shell.look.bind_surface(win_b, sid_b);

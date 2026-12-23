@@ -106,8 +106,8 @@ impl PoiseState {
         }
         let root_key = root.id();
         if let Some(&window) = self.surface_to_window.get(&root_key) {
-            return self.wm.is_window_visible(window)
-                && self.output_is_on(self.wm.window_output(window));
+            return self.shell.wm.is_window_visible(window)
+                && self.output_is_on(self.shell.wm.window_output(window));
         }
         if let Some(layer) = self.layer_surfaces.get(&root_key) {
             let shown = self.scene.get(layer.scene_node).is_some_and(|n| n.visible);
@@ -118,7 +118,7 @@ impl PoiseState {
 
     fn output_is_on(&self, output: Option<OutputId>) -> bool {
         output
-            .and_then(|id| self.wm.outputs.get(&id))
+            .and_then(|id| self.shell.wm.outputs.get(&id))
             .is_some_and(|o| o.power)
     }
 

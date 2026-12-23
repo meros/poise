@@ -9,7 +9,7 @@ use poise_shell::{Delivered, InjectRefused, Injection};
 use poise_shell_i3::ai::{AiEngine, LayerSurfaceInfo};
 use poise_shell_i3::{ShellAction, ShellI3};
 use poise_types::{LayerAnchor, LayerExclusiveZone, WindowId};
-use poise_wm::{TransactionOutcome, WmEvent, WmState};
+use poise_wm::{TransactionOutcome, WmEvent};
 
 use crate::state::PoiseState;
 
@@ -39,24 +39,12 @@ fn exclusive_zone_i32(zone: LayerExclusiveZone) -> i32 {
 }
 
 impl AiEngine for PoiseState {
-    fn wm(&self) -> &WmState {
-        &self.wm
-    }
-
-    fn wm_mut(&mut self) -> &mut WmState {
-        &mut self.wm
-    }
-
     fn shell(&self) -> &ShellI3 {
         &self.shell
     }
 
     fn shell_mut(&mut self) -> &mut ShellI3 {
         &mut self.shell
-    }
-
-    fn shell_and_wm(&mut self) -> (&mut ShellI3, &mut WmState) {
-        (&mut self.shell, &mut self.wm)
     }
 
     fn now_ms(&self) -> u64 {
@@ -85,7 +73,7 @@ impl AiEngine for PoiseState {
 
     fn window_buffer_sizes(&self) -> BTreeMap<WindowId, (u32, u32)> {
         let mut sizes = BTreeMap::new();
-        for &win_id in self.wm.window_to_node.keys() {
+        for &win_id in self.shell.wm.window_to_node.keys() {
             if let Some(sid) = self.window_surface_id(win_id)
                 && let Some(src) = self.scene.surfaces.get(sid)
                 && let Some(buf) = src.effective_buffer(false)
@@ -107,7 +95,7 @@ impl AiEngine for PoiseState {
                     layer: format!("{:?}", l.layer).to_ascii_lowercase(),
                     output: l
                         .output_id
-                        .and_then(|oid| self.wm.outputs.get(&oid))
+                        .and_then(|oid| self.shell.wm.outputs.get(&oid))
                         .map(|o| o.name.clone()),
                     rect: l.rect,
                     anchor: anchor_names(cfg.anchor),

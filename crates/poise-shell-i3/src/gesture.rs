@@ -23,7 +23,7 @@ use poise_config::{GestureOutcome, InputAction};
 use poise_input::GestureKind as BindKind;
 use poise_shell::{Gesture, GestureKind, GesturePhase};
 use poise_types::WindowId;
-use poise_wm::{EngineCommand, LayoutEngineKind, ScrollCommand, WmCommand, WmState};
+use poise_wm::{EngineCommand, LayoutEngineKind, ScrollCommand, WmCommand};
 use serde_json::json;
 
 use crate::ShellI3;
@@ -114,10 +114,10 @@ fn scroll(cmd: ScrollCommand) -> ShellAction {
 impl ShellI3 {
     /// One phase of a touchpad gesture. The engine forwards nothing of a gesture whose begin the
     /// shell took, and ends one with `End { cancelled: true }` when the session locks.
-    pub fn gesture(&mut self, wm: &WmState, gesture: &Gesture) -> GestureRoute {
+    pub fn gesture(&mut self, gesture: &Gesture) -> GestureRoute {
         let t = gesture.time_ms;
         match gesture.phase {
-            GesturePhase::Begin { fingers } => self.gesture_begin(wm, gesture.kind, fingers, t),
+            GesturePhase::Begin { fingers } => self.gesture_begin(gesture.kind, fingers, t),
             GesturePhase::Update {
                 delta,
                 scale,
@@ -144,7 +144,7 @@ impl ShellI3 {
                         if dx.hypot(dy) < DECIDE_PX {
                             (Claim::Pending { what, dx, dy }, GestureRoute::pending())
                         } else {
-                            self.decide(wm, what, dx, dy, t)
+                            self.decide(what, dx, dy, t)
                         }
                     }
                     Claim::Overview => {
@@ -200,13 +200,7 @@ impl ShellI3 {
         }
     }
 
-    fn gesture_begin(
-        &mut self,
-        wm: &WmState,
-        kind: GestureKind,
-        fingers: u32,
-        t: u32,
-    ) -> GestureRoute {
+    fn gesture_begin(&mut self, kind: GestureKind, fingers: u32, t: u32) -> GestureRoute {
         // A gesture that never ended (the engine lost its end) ends now, cancelled.
         match std::mem::take(&mut self.gesture_claim) {
             Claim::Overview => {
@@ -227,7 +221,7 @@ impl ShellI3 {
         // The client's, or the shell's for the swipes it follows: either way the tracker forgets
         // it.
         let _ = self.gestures.end(&self.config.gesture_bindings, true);
-        let Some(what) = self.swipe_use(wm, kind, fingers) else {
+        let Some(what) = self.swipe_use(kind, fingers) else {
             return GestureRoute::forward();
         };
         self.gesture_claim = Claim::Pending {
@@ -239,15 +233,16 @@ impl ShellI3 {
     }
 
     /// Which of the shell's swipes a gesture with `fingers` can be, if any.
-    fn swipe_use(&self, wm: &WmState, kind: GestureKind, fingers: u32) -> Option<Use> {
+    fn swipe_use(&self, kind: GestureKind, fingers: u32) -> Option<Use> {
         if kind != GestureKind::Swipe {
             return None;
         }
         let mode = self.mode_stack.active_mode_name();
         let strip = self.config.strip_swipe_fingers;
-        let on_strip = wm
+        let on_strip = self
+            .wm
             .active_workspace_id()
-            .and_then(|id| wm.workspaces.get(&id))
+            .and_then(|id| self.wm.workspaces.get(&id))
             .is_some_and(|ws| ws.layout_engine == LayoutEngineKind::Scrolling);
         if strip > 0 && fingers == strip && on_strip && mode == "normal" {
             return Some(Use::Strip);
@@ -258,14 +253,7 @@ impl ShellI3 {
     }
 
     /// The first updates of a swipe the shell took showed its direction.
-    fn decide(
-        &mut self,
-        wm: &WmState,
-        what: Use,
-        dx: f32,
-        dy: f32,
-        t: u32,
-    ) -> (Claim, GestureRoute) {
+    fn decide(&mut self, what: Use, dx: f32, dy: f32, t: u32) -> (Claim, GestureRoute) {
         let vertical = dy.abs() > dx.abs();
         match (what, vertical) {
             (Use::Overview, true) => {
@@ -284,7 +272,7 @@ impl ShellI3 {
                 (Claim::Overview, GestureRoute::taken(actions))
             }
             (Use::Overview, false) if self.mode_stack.overview().is_none() => {
-                let Some(mut swipe) = WorkspaceSwipe::begin(wm, t) else {
+                let Some(mut swipe) = WorkspaceSwipe::begin(&self.wm, t) else {
                     return (Claim::None, GestureRoute::forward());
                 };
                 swipe.follow(dx, t);

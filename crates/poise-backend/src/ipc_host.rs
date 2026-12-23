@@ -43,7 +43,7 @@ struct EngineIpc<'a> {
 
 impl IpcHost for EngineIpc<'_> {
     fn wm(&mut self) -> &mut WmState {
-        &mut self.state.wm
+        &mut self.state.shell.wm
     }
 
     fn session_facts(&mut self) -> SessionFacts {
@@ -106,9 +106,13 @@ impl IpcHost for EngineIpc<'_> {
                 .map(|p| p.label.clone()),
         };
         let now = state.now_ms();
-        state
-            .shell
-            .inspect_visuals(&state.wm, &state.scene, &state.shell.presence, &modes, now)
+        state.shell.inspect_visuals(
+            &state.shell.wm,
+            &state.scene,
+            &state.shell.presence,
+            &modes,
+            now,
+        )
     }
 
     fn process_wm_events(&mut self, events: Vec<WmEvent>) {
@@ -189,12 +193,15 @@ impl PoiseState {
     pub(crate) fn drawn_frames(&mut self, events: &[WmEvent]) -> DrawnFrames {
         let now = self.now_ms();
         self.refresh_look_scales();
-        let styles = self
-            .shell
-            .presence
-            .styles(&self.wm, &self.shell.overlays().spotlight, now);
+        let styles =
+            self.shell
+                .presence
+                .styles(&self.shell.wm, &self.shell.overlays().spotlight, now);
         let metrics = self.shell.look.output_metrics(&self.look_scales);
-        let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
+        let desktop = self
+            .shell
+            .desktop_cache
+            .desktop(&self.shell.wm, metrics, &styles);
         let drawn = ipc::drawn_frames(self.shell.look.as_ref(), desktop);
         self.shell.ipc.remember_drawn(drawn, events)
     }
@@ -208,6 +215,6 @@ impl PoiseState {
         let drawn = server
             .needs_drawn(&events)
             .then(|| self.drawn_frames(&events));
-        server.broadcast(&events, &self.wm, drawn.as_ref());
+        server.broadcast(&events, &self.shell.wm, drawn.as_ref());
     }
 }

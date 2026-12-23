@@ -80,7 +80,7 @@ impl PoiseState {
             }
             return;
         };
-        let before = self.wm.is_window_fullscreen(window);
+        let before = self.shell.wm.is_window_fullscreen(window);
         let request = if on {
             Request::Fullscreen {
                 output,
@@ -93,7 +93,7 @@ impl PoiseState {
         debug!(%window, on, ?output, "client asked for fullscreen");
         self.process_wm_events(events);
         // A change was sent by `sync_toplevel_fullscreen`.
-        if self.wm.is_window_fullscreen(window) == before {
+        if self.shell.wm.is_window_fullscreen(window) == before {
             Self::answer_with_configure(toplevel);
         }
     }

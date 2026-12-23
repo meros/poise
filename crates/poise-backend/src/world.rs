@@ -67,7 +67,7 @@ impl PoiseState {
         if let Event::WindowClosed { window, .. } = event {
             self.shell.ai.on_window_closed(*window);
         }
-        let events = self.shell.event(&mut self.wm, &self.world, event);
+        let events = self.shell.event(&self.world, event);
         self.adopt_stand_in_outputs(&events);
         events
     }
@@ -78,7 +78,7 @@ impl PoiseState {
         for event in events {
             if let WmEvent::OutputAdded(id) = event
                 && self.world.output(*id).is_none()
-                && let Some(o) = self.wm.outputs.get(id)
+                && let Some(o) = self.shell.wm.outputs.get(id)
             {
                 self.world.adopt_output(
                     *id,
@@ -100,7 +100,7 @@ impl PoiseState {
     pub(crate) fn sync_world_seat(&mut self) {
         self.world.set_now_ms(self.now_ms());
         self.world.set_pointer(self.pointer_pos);
-        self.world.set_focused_output(self.wm.focused_output);
+        self.world.set_focused_output(self.shell.wm.focused_output);
     }
 
     pub(crate) fn sync_world_lock(&mut self) {
@@ -168,7 +168,7 @@ impl PoiseState {
         let early_fullscreen = self.toplevel_policy.early_fullscreen(&surface.id());
         self.sync_world_seat();
         let mut world = self.world.clone();
-        let mut wm = self.wm.clone();
+        let mut wm = self.shell.wm.clone();
         let window = world.open_window(info);
         self.shell
             .preview_open(&mut wm, &world, window, early_fullscreen);
@@ -186,11 +186,11 @@ impl PoiseState {
         };
         // The content size comes from the look's frame of the window in that layout: measure it
         // on the copy, with a cache of its own, and put the real ones back.
-        let real_wm = std::mem::replace(&mut self.wm, wm);
-        let real_cache = std::mem::take(&mut self.desktop_cache);
+        let real_wm = std::mem::replace(&mut self.shell.wm, wm);
+        let real_cache = std::mem::take(&mut self.shell.desktop_cache);
         let size = self.configure_size(window, rect);
-        self.wm = real_wm;
-        self.desktop_cache = real_cache;
+        self.shell.wm = real_wm;
+        self.shell.desktop_cache = real_cache;
         Self::configure_toplevel(toplevel, size, shown);
     }
 
@@ -213,9 +213,10 @@ impl PoiseState {
         let (window_id, mut events) = match returned {
             Some(window) => {
                 self.world.return_window(window, info);
-                let events = self
-                    .wm
-                    .return_window(window, title.clone(), app_id.clone(), pid);
+                let events =
+                    self.shell
+                        .wm
+                        .return_window(window, title.clone(), app_id.clone(), pid);
                 (window, events)
             }
             None => {
@@ -245,7 +246,10 @@ impl PoiseState {
         }
         self.transactions.join(window_id);
         self.process_wm_events(std::mem::take(&mut events));
-        if returned.is_some() && self.wm.focused_window() == returned && !self.is_session_locked() {
+        if returned.is_some()
+            && self.shell.wm.focused_window() == returned
+            && !self.is_session_locked()
+        {
             self.refresh_keyboard_focus();
         }
 
@@ -253,7 +257,7 @@ impl PoiseState {
             .window_toplevels
             .get(&window_id)
             .is_some_and(|t| !t.is_initial_configure_sent())
-            && let Some(rect) = self.wm.window_rect(window_id)
+            && let Some(rect) = self.shell.wm.window_rect(window_id)
         {
             self.send_toplevel_configure(window_id, rect);
         }
@@ -319,7 +323,7 @@ impl PoiseState {
             }
         }
         if !says.initial_configure_sent
-            && let Some(rect) = self.wm.window_rect(window_id)
+            && let Some(rect) = self.shell.wm.window_rect(window_id)
         {
             self.send_toplevel_configure(window_id, rect);
             world_changed = true;
@@ -423,7 +427,7 @@ impl PoiseState {
                 output,
                 last: Box::new(last),
             }),
-            None => self.wm.remove_output(output),
+            None => self.shell.wm.remove_output(output),
         }
     }
 

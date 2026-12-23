@@ -57,11 +57,7 @@ impl ShellI3 {
     /// Read the config file again and apply only the sections that changed. `primary_output`
     /// is the output whose wallpaper counts when no output has focus. Without a config file
     /// only the outputs are matched again.
-    pub fn reload_config(
-        &mut self,
-        wm: &mut WmState,
-        primary_output: Option<OutputId>,
-    ) -> Vec<ShellAction> {
+    pub fn reload_config(&mut self, primary_output: Option<OutputId>) -> Vec<ShellAction> {
         let Some(path) = self.config_path.clone() else {
             return vec![ShellAction::ReloadOutputs];
         };
@@ -80,14 +76,14 @@ impl ShellI3 {
         let mut actions = Vec::new();
 
         if diff.layout_changed {
-            set_layout(wm, &next);
+            set_layout(&mut self.wm, &next);
         }
         if diff.behavior_changed {
-            wm.focus_wrapping = next.focus_wrapping;
+            self.wm.focus_wrapping = next.focus_wrapping;
         }
         if diff.appearance_changed {
             poise_render::font::update_font_description(next.appearance.font.clone());
-            set_appearance(wm, &next);
+            set_appearance(&mut self.wm, &next);
             // The look is chosen at start; only the FX look takes its settings live.
             if next.appearance.look != self.config.appearance.look {
                 warn!("appearance.look changes at the next start");
@@ -107,34 +103,37 @@ impl ShellI3 {
                 fx.config.animate_layout = next.appearance.animate_layout;
                 fx.config.animation_duration_ms = next.appearance.animation_duration_ms;
                 fx.config.open_scale = next.appearance.open_scale;
+            }
+            if let Some(fx) = self.fx() {
                 let metrics = fx.config.metrics();
-                wm.take_look_metrics(&metrics);
+                self.wm.take_look_metrics(&metrics);
             }
             actions.push(ShellAction::DamageAll);
         }
         if diff.window_rules_changed {
             // Preserves `applied_window_rules` for unchanged rules so `for_window`
             // (e.g. `floating toggle`) never re-fires on reload.
-            wm.set_window_rules(next.window_rules.clone());
-            wm.set_window_assigns(next.window_assigns.clone());
+            self.wm.set_window_rules(next.window_rules.clone());
+            self.wm.set_window_assigns(next.window_assigns.clone());
         }
         if diff.workspace_outputs_changed {
-            wm.workspace_outputs = next.workspace_outputs.clone();
+            self.wm.workspace_outputs = next.workspace_outputs.clone();
         }
         if diff.keymap_changed {
-            wm.workspace_bindings = next.bound_workspaces();
+            self.wm.workspace_bindings = next.bound_workspaces();
             self.keymap = resolve_keymap(&next);
         }
         if diff.layer_effects_changed {
             // Replace the entire map so deleted `layer_effects` namespaces are removed.
             // World-space diffing in `sync_scene` damages only affected glass nodes.
-            wm.layer_effects = next.layer_effects.clone();
+            self.wm.layer_effects = next.layer_effects.clone();
         }
         if diff.wallpaper_changed || diff.outputs_changed {
-            let wallpaper = wm
+            let wallpaper = self
+                .wm
                 .focused_output
                 .or(primary_output)
-                .and_then(|oid| wm.outputs.get(&oid))
+                .and_then(|oid| self.wm.outputs.get(&oid))
                 .and_then(|o| {
                     let id = format!("{} {} {}", o.make, o.model, o.serial);
                     next.wallpaper_for_output(&o.name, id.trim())
@@ -149,11 +148,11 @@ impl ShellI3 {
         self.refresh_engine_config();
 
         if diff.input_changed {
-            wm.input_devices = wm_input_devices(&self.config);
+            self.wm.input_devices = wm_input_devices(&self.config);
             actions.push(ShellAction::ApplyInput(Box::new(self.config.input.clone())));
         }
         if diff.layout_changed || diff.appearance_changed {
-            let events = wm.set_gaps(wm.inner_gap, wm.outer_gap);
+            let events = self.wm.set_gaps(self.wm.inner_gap, self.wm.outer_gap);
             actions.push(ShellAction::WmEvents(events));
         }
         if diff.outputs_changed || diff.workspace_outputs_changed {

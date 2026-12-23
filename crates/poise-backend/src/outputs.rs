@@ -425,13 +425,13 @@ impl PoiseState {
     pub fn unregister_head(&mut self, name: &str) {
         let off = self.output_mgmt.heads.get(name).is_some_and(|h| {
             h.output_id
-                .and_then(|id| self.wm.outputs.get(&id))
+                .and_then(|id| self.shell.wm.outputs.get(&id))
                 .is_some_and(|o| !o.power)
         });
         self.disable_head(name);
         if off {
             // A monitor that drops its link in standby must not wake up from its own replug.
-            self.wm.output_powered_off.insert(name.to_string());
+            self.shell.wm.output_powered_off.insert(name.to_string());
         }
         self.output_mgmt.heads.remove(name);
         self.output_heads_changed();
@@ -671,7 +671,7 @@ impl PoiseState {
         self.output_mgmt.virtual_gamma.remove(&id);
         self.remove_managed_output(id);
         // Enabling it again lights it (a lid that opens must show the panel).
-        self.wm.output_powered_off.remove(name);
+        self.shell.wm.output_powered_off.remove(name);
         if let Some(h) = self.output_mgmt.heads.get_mut(name) {
             h.enabled = false;
             h.output_id = None;
@@ -684,7 +684,10 @@ impl PoiseState {
     pub fn output_heads_changed(&mut self) {
         let mut disabled = Vec::new();
         for head in self.output_mgmt.heads.values() {
-            match head.output_id.and_then(|id| self.wm.outputs.get_mut(&id)) {
+            match head
+                .output_id
+                .and_then(|id| self.shell.wm.outputs.get_mut(&id))
+            {
                 Some(out) if head.enabled => {
                     out.make.clone_from(&head.make);
                     out.model.clone_from(&head.model);
@@ -705,7 +708,7 @@ impl PoiseState {
                 }),
             }
         }
-        self.wm.disabled_outputs = disabled;
+        self.shell.wm.disabled_outputs = disabled;
         crate::protocols::output_management::broadcast_heads(self);
     }
 

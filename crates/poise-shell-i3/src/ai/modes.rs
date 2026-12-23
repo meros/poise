@@ -138,8 +138,9 @@ pub fn toggle_command_palette<E: AiEngine>(
     enabled: Option<bool>,
     initial_query: Option<String>,
 ) -> CommandPaletteResult {
-    let (shell, wm) = state.shell_and_wm();
-    shell.set_command_palette(wm, enabled, initial_query);
+    state
+        .shell_mut()
+        .set_command_palette(enabled, initial_query);
     state.sync_scene();
 
     let active = state.shell().mode_stack.is_command_palette_active();

@@ -253,7 +253,7 @@ impl PoiseState {
             self.refresh_command_palette_preview();
             self.sync_scene(0.0);
         }
-        self.wm.active_binding_trigger = None;
+        self.shell.wm.active_binding_trigger = None;
     }
 
     /// Decide what a key event does: whether clients get it, and the action to run. The shell
@@ -265,7 +265,6 @@ impl PoiseState {
         pressed: bool,
     ) -> (bool, Option<InputAction>) {
         let cx = KeyContext {
-            wm: &self.wm,
             scene: &self.scene,
             locked: self.is_session_locked(),
             inhibitor: self.focused_inhibitor_state(),
@@ -278,7 +277,7 @@ impl PoiseState {
         }
         self.run_shell_actions(decision.actions);
         if decision.trigger.is_some() {
-            self.wm.active_binding_trigger = decision.trigger;
+            self.shell.wm.active_binding_trigger = decision.trigger;
         }
         (decision.forward, decision.action)
     }

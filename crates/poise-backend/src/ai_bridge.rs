@@ -46,7 +46,7 @@ impl PoiseState {
 
     /// Refresh the layout preview of an open command palette.
     pub fn refresh_command_palette_preview(&mut self) {
-        self.shell.refresh_palette_preview(&self.wm);
+        self.shell.refresh_palette_preview();
     }
 
     pub(crate) fn toggle_command_palette_action(&mut self) {
@@ -56,7 +56,7 @@ impl PoiseState {
         }
         #[cfg(not(feature = "ai"))]
         {
-            self.shell.set_command_palette(&self.wm, None, None);
+            self.shell.set_command_palette(&self.shell.wm, None, None);
             self.sync_scene(0.0);
         }
     }

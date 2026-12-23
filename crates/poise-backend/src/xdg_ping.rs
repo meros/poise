@@ -231,8 +231,16 @@ impl PoiseState {
             .ping_windows(id)
             .into_iter()
             .filter_map(|w| {
-                let node = self.wm.window_to_node.get(&w)?;
-                Some(self.wm.containers.get(node)?.as_leaf()?.app_id.clone())
+                let node = self.shell.wm.window_to_node.get(&w)?;
+                Some(
+                    self.shell
+                        .wm
+                        .containers
+                        .get(node)?
+                        .as_leaf()?
+                        .app_id
+                        .clone(),
+                )
             })
             .collect();
         ids.dedup();
