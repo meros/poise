@@ -223,7 +223,7 @@ mapfile -t RUNS < <(status | jq -r '.command[]')
 GRIM="$(command -v grim || true)"
 [[ -z "$GRIM" ]] && GRIM="$(cd "$ROOT" && timeout 120 nix build --no-link --print-out-paths --inputs-from . nixpkgs#grim 2>/dev/null || true)/bin/grim"
 [[ -x "$GRIM" ]] || { GRIM=""; say "skip pictures: no grim"; }
-for look in win31 fx; do
+for look in win31 edge; do
     old="$POISE"
     t="$(now_ms)"
     if [[ "$look" == win31 ]]; then
