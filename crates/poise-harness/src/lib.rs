@@ -144,8 +144,10 @@ impl HeadlessCompositor {
     /// Start drawing every frame with GLES on the GPU's render node, as the DRM backend does
     /// (60 Hz, client DMA-BUFs imported when drawn). Plain harness defaults otherwise.
     pub fn start_drawing_on_the_gpu(width: u32, height: u32) -> Self {
-        let mut config = PoiseConfig::default();
-        config.xwayland = poise_config::XwaylandMode::Disable;
+        let mut config = PoiseConfig {
+            xwayland: poise_config::XwaylandMode::Disable,
+            ..PoiseConfig::default()
+        };
         config.appearance.animate_layout = false;
         Self::start_cfg(HeadlessConfig {
             width,
