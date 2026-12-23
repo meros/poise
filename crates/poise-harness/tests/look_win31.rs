@@ -109,6 +109,9 @@ fn the_compositor_draws_31_title_bars() {
     let mut right = WaylandTestClient::connect(&comp.wayland_socket);
     right.open_toplevel("Cardfile", "cardfile");
     right.commit_solid_shm_buffer(0xffff_ffff);
+    // The left window answers the configure that makes room for the right one: the layout
+    // applies then (the settle rule, step 7c).
+    left.pump(Duration::from_millis(20));
     comp.tick_ms(16.0);
     let path = std::env::var_os("POISE_WIN31_SHOT").map_or_else(
         || std::env::temp_dir().join("poise-win31-compositor.png"),

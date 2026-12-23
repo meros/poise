@@ -196,19 +196,19 @@ pub enum Part { Title, Menu, Close, Minimise, Maximise, Edge(EdgeOrCorner), Slot
 - **Buffer commits** that change nothing in `World` go to the surface store and damage. The shell is called when size, limits or title change, or when it watches that window.
 - **Shell first.** Keys, buttons, axis and enter go to the shell before the client. `Handled` means the client does not get them. The engine pairs releases with presses. One exception: while a popup has a grab, a button press belongs to the popup first, and one outside dismisses it and goes no further. Bindings still work, as in Sway, and a focus change dismisses the popup. A press on a part captures the pointer until the last release.
 - **Hits** use the last drawn scene, because that is what the user saw. Keyboard focus uses the plan.
-- **Drags:** a shell that has the pointer captured gets at most one motion event per frame. While resizing, each window has at most one unanswered configure, and windows do not wait for each other.
+- **Drags:** a shell that has the pointer captured gets at most one motion event per frame. A drag's configures go through the transactions like any layout change (step 7c): a change to a window that still waits queues behind the one in flight, so the drag moves at the client's pace.
 - With nothing animating, the loop sleeps.
 
-**Settle, first cut (dogfood #2, `poise-look-fx/src/settle.rs`).** A window that opens is not drawn (content, border, focus ring, shadow and blur together) until its client has committed a first buffer, or until 200 ms have passed (sway's transaction timeout) for a client that never commits. Until then the tiled windows of its space keep the rect they last had, so the old layout stays on screen whole. When the new window commits or the timeout passes, the held windows take their new rects, and the new window shows once no shown tiled window of its space that is still held or moving covers its rect (springs settle, so the wait is bounded). A held window that commits during the hold leaves it, because its content then has its new size. The look reports `is_settling` while a window waits, and the loop wakes each frame for it even when nothing moves: it counts as moving for `reconcile_if_changed`. The gap step 7 closes: sway's transaction waits for **every** affected client to ack and commit its new size, up to the timeout, and applies the whole layout change at once. This cut waits only for the new client and lets the old windows' frozen frames and cross-fades cover the rest. Step 7 grows `Settle` into that rule and moves it from the look to the loop's settle phase, where configures and commits are known.
+**Settle, first cut (dogfood #2, `poise-look-fx/src/settle.rs`).** A window that opens is not drawn (content, border, focus ring, shadow and blur together) until its client has committed a first buffer, or until 200 ms have passed (sway's transaction timeout) for a client that never commits. Until then the tiled windows of its space keep the rect they last had, so the old layout stays on screen whole. When the new window commits or the timeout passes, the held windows take their new rects, and the new window shows once no shown tiled window of its space that is still held or moving covers its rect (springs settle, so the wait is bounded). A held window that commits during the hold leaves it, because its content then has its new size. The look reports `is_settling` while a window waits, and the loop wakes each frame for it even when nothing moves: it counts as moving for `reconcile_if_changed`. Step 7c replaced this cut with the full rule (see "Step 7c" below): the engine waits for **every** affected client to ack and commit, up to the timeout, and applies the whole layout change at once.
 
 ### Example: Mod+Enter until the terminal is on screen
 
 1. Key → `shell.event(Key)`. The binding matches: `Handled`, effect `Spawn`.
 2. The terminal makes its initial commit → `World` gets the window → `event(WindowOpened)`. The WM applies its rules and puts it in the tree.
-3. Settle → `plan`: the new window and its shrunken neighbour get configures, and focus moves.
-4. Draw → the look sees a new item without content and draws nothing of it yet, not even its frame. The neighbour keeps its old rect and frozen frame (settle, up to 200 ms).
-5. The terminal commits its first buffer → `event(WindowChanged: has content)`.
-6. Draw → the neighbour moves to its new rect; once it no longer covers the new rect, the look shows the window, frame and ring with its content, with an opening transition. The engine runs it, and then sleeps.
+3. The engine sends the unmapped toplevel its initial configure, with the rect a preview of the WM gives it. Nothing else moves.
+4. The terminal commits its first buffer: it maps → `event(WindowOpened)`. The WM applies its rules and puts it in the tree. Settle → `plan`: the shrunken neighbour gets a configure, and focus moves. That configure and the new window form one transaction (step 7c).
+5. Draw → the look holds the neighbour at its old rect and frozen frame, and does not draw the new window yet, not even its frame.
+6. The neighbour acks and commits its new size (or 200 ms pass) → the transaction applies. Draw → the neighbour moves to its new rect; once it no longer covers the new rect, the look shows the window, frame and ring with its content, with an opening transition. The engine runs it, and then sleeps.
 
 ## Who decides what
 
@@ -415,6 +415,53 @@ The second loop rule: a frame costs the nodes that changed, and a dispatch costs
    A spring changed without a generation bump or a tick now fails a debug assert. It dropped `update_heights`, `prune_unused_textures` and the hit-test cache: too small in the profile. Step 8 owns `last_hit`. `sync_scene` itself is not O(1) yet; at 40 windows it no longer shows in the profiles.
 2. What is left per frame is O(nodes): `expand_damage_for_region`, quadratic per blurred window (one rectangle per region was tried and drew more at 10 windows), the paint order walked again on a buffer commit, the damage diff over all nodes, the render graph built again, and one draw per node with its program and uniforms. That is landing F in [EFFICIENCY.md](EFFICIENCY.md).
 3. The full settle rule (every affected client acks and commits before the layout applies) is still step 7c. Batching only made the acks cheap; it does not wait for them.
+
+## Step 7c: what landed, and what step 8 must know
+
+The third loop rule, sway's transactions: one layout change sends configures to every window it affects, and applies on screen at once, when every one of them has acked and committed, or after 200 ms (`SETTLE_TIMEOUT_MS`) for the slow ones.
+
+- **The tracker is the engine's.** `poise-backend/src/transaction.rs`, `PoiseState::transactions`. poise-wm's `ConfigureTracker`, with its own counter and its 150 ms, is gone, and so is the serial in `WmEvent::ConfigureRequested`. The tracker keys on the real xdg serial `send_configure` returns. `XdgShellHandler::ack_configure` records acks. A commit answers only after an ack of a serial at least as new as the one its transaction sent (smithay's `Serial` order, which wraps). Any commit counts, with or without a new buffer, as in sway. A commit of a frame drawn for an older configure does not.
+- **Transactions.** A plan build, `begin()` to `finish(now)`, forms one transaction of the configures sent inside it. Builds nest, and only the outermost `finish` forms the transaction. One transaction is in flight at a time. A build that touches none of its windows joins it, keeping its deadline. A build that touches one of them waits as the next transaction, where a newer serial for a window replaces its older one. The next starts with its own 200 ms when the one in flight applies. On apply, every member goes to the newest layout in that frame, even one the next transaction holds again. So a drag moves at the client's round-trip rate and never stalls, and the content lags the frame by at most one round trip (clipped, never stretched).
+- **What counts as a configure to wait for.** As sway's `should_configure`: a configure that repeats what the client was last told (smithay's `has_pending_changes`) is sent but waited for by nothing. A window that maps already drew at the size its initial configure gave (the ghost-window fix, 831ec91). So its own map waits for nothing, only the neighbours it shrinks.
+- **The loop holds, the look shows.** `sync_scene` calls `tick(now)` before the look draws. The look gets `held()` as `Surroundings::held` (where `frozen` was). `poise-look-fx/src/settle.rs` keeps only how the wait looks:
+  - A held window keeps its last drawn rect and its frozen frame. So does every tiled window of its space, so the old layout stays whole.
+  - A new window shows once it is no longer held, has content, and nothing held or moving covers its rect.
+  - On apply, the cross-fade starts from the frame the window kept. A frame pinned for a configure is what `capture_resize_snapshot` takes, and the engine unpins released windows only after that frame is drawn.
+  - The Windows 3.1 look (`poise-look-win31/src/hold.rs`) holds the same windows and jumps when the transaction applies.
+- **Wakeups.** `look_settling()` is also true while a transaction is in flight, so every loop (headless, nested, DRM) wakes each frame until it applies on its timeout. A change of the held set changes the look's inputs, so `reconcile_if_changed` runs the full pass (no window "at rest" is skipped). The scene's mutation paths still touch their nodes: the 7b debug asserts (paint order, springs) held on the whole suite.
+- **Outside every transaction:** popups, layer surfaces, lock surfaces and the initial configure of an unmapped toplevel. A transaction in flight never delays a lock: the lock surface is configured and the session confirmed while a frozen client still holds the layout behind it (`transaction_settle::a_held_layout_never_delays_the_lock`).
+- **Workspaces and fullscreen.** A window going fullscreen is a member like any other: it keeps its old rect and frozen frame until it commits its fullscreen size. The hold covers the held windows' spaces. In a workspace switch where the space being hidden and the space being shown both hold windows, each space keeps its own windows at their old rects while the spaces fade or slide as they would. The two holds are one transaction if one build made them. Otherwise the second joins the one in flight, or waits behind it if it touches the same windows. Neither space's hold delays the switch itself.
+- **Live switch.** After a restore, the first settle sends configures to the returned windows, and they form one transaction like any other. A returning window that never answers holds that layout only until the timeout (`live_switch::a_returning_window_that_never_answers_holds_the_layout_only_until_the_timeout`). A window that comes back without a buffer is unmapped by `host_settled`, and `forget` takes it out of every transaction.
+- **Tests.** Tracker unit tests are in `transaction.rs`. `poise-harness/tests/transaction_settle.rs` has six cases: a slow client (the layout applies when it commits), a frozen client (applies at 200 ms), a commit for an old configure (still held), a new window (shows with the layout it maps into), the lock, and the 3.1 look. The look-fx test `a_held_layout_applies_in_one_frame_and_damages_old_and_new_rects` checks that the apply frame damages both the old and the new rects and that every frame matches a full pass. The harness client's `pump` and `pump_until` now commit after they ack, as real clients do. Tests that captured right after a layout change without letting the clients answer now let them answer (`wayland_core`, `look_win31`).
+
+**API for step 8.** Step 8 drives it from its `Plan` diff at settle, exactly as `process_wm_events` and `open_toplevel` do today:
+
+```rust
+pub const SETTLE_TIMEOUT_MS: u64 = 200;
+impl Transactions {
+    pub fn begin(&mut self);                              // a plan build starts (nests)
+    pub fn building(&self) -> bool;                       // inside a build: defer the pass
+    pub fn send(&mut self, w: WindowId, serial: Serial);  // a configure sent in this build
+    pub fn join(&mut self, w: WindowId);                  // in this build, nothing to answer (a window that maps)
+    pub fn finish(&mut self, now_ms: u64);                // the build's configures form one transaction
+    pub fn ack(&mut self, w: WindowId, serial: Serial);   // xdg_surface.ack_configure
+    pub fn commit(&mut self, w: WindowId) -> bool;        // true: a member of the one in flight is done
+    pub fn forget(&mut self, w: WindowId);                // unmapped or gone
+    pub fn tick(&mut self, now_ms: u64) -> Vec<WindowId>; // apply; the windows that applied
+    pub fn held(&self) -> &BTreeSet<WindowId>;            // Surroundings::held
+    pub fn waits_for(&self, w: WindowId) -> bool;         // keep its frozen frame
+    pub fn deadline(&self) -> Option<u64>;
+    pub fn is_settling(&self) -> bool;
+}
+```
+
+`PoiseState::configure_toplevel` returns `Option<Serial>`: `Some` when the configure changes what the client was told, which is what to pass to `send`. `send_toplevel_configure` does both. A `process_wm_events` inside an open build (a window that maps) leaves its pass to `scene_sync_pending`, so no frame shows the build's layout unheld.
+
+**What later rules must know.**
+
+1. The unmapped preview (`configure_unmapped_toplevel`) still clones `WmState` and `World` once per open, and the baseline has no open scenario. A pure "where does it go" step in the rules and the WM would replace the clone. The tracker gives the WM no notion of a pending leaf: a toplevel is outside the layout until it maps.
+2. The tracker does not hold focus or `Activated`. A configure that changes only states is waited for like a resize. Focus changes send none today, so nothing waits on a click.
+3. `tiled_resize` in the baseline answers each configure at once, so it pays at most one extra round trip per step.
 
 ## Step 5: what landed, and what step 6 must know
 

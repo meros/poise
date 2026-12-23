@@ -854,33 +854,40 @@ impl WaylandTestClient {
         let _ = self.queue.roundtrip(&mut self.state);
     }
 
+    /// Ack a pending configure and commit, as a real client does once it has handled one: a
+    /// layout change waits for the commit after the ack (the settle rule, step 7c).
+    fn answer_configure(&mut self) {
+        if let Some(serial) = self.state.pending_configure_serial.take()
+            && let Some(xdg) = &self.state.xdg_surface
+        {
+            xdg.ack_configure(serial);
+            if let Some(s) = &self.state.surface {
+                s.commit();
+            }
+            let _ = self.queue.flush();
+        }
+    }
+
     /// Roundtrip for at least `duration` and at least [`wait::min_roundtrips`] times, acking
-    /// configures. The roundtrip floor keeps a loaded or stopped machine from cutting it short.
+    /// configures and committing. The roundtrip floor keeps a loaded or stopped machine from cutting it short.
     pub fn pump(&mut self, duration: Duration) {
         let deadline = Instant::now() + duration;
         let mut left = wait::min_roundtrips(duration);
         while left > 0 || Instant::now() < deadline {
             left = left.saturating_sub(1);
             let _ = self.queue.roundtrip(&mut self.state);
-            if let Some(serial) = self.state.pending_configure_serial.take()
-                && let Some(xdg) = &self.state.xdg_surface
-            {
-                xdg.ack_configure(serial);
-            }
+            self.answer_configure();
             std::thread::sleep(Duration::from_millis(8));
         }
     }
 
-    /// Roundtrip, acking configures, until `pred` holds; false once the hang guard runs out.
+    /// Roundtrip, acking configures and committing, until `pred` holds; false once the hang
+    /// guard runs out.
     pub fn pump_until(&mut self, mut pred: impl FnMut(&ClientState) -> bool) -> bool {
         let mut patience = wait::Patience::new();
         loop {
             let _ = self.queue.roundtrip(&mut self.state);
-            if let Some(serial) = self.state.pending_configure_serial.take()
-                && let Some(xdg) = &self.state.xdg_surface
-            {
-                xdg.ack_configure(serial);
-            }
+            self.answer_configure();
             if pred(&self.state) {
                 return true;
             }
@@ -920,6 +927,7 @@ impl WaylandTestClient {
                 if let Some(s) = &self.state.surface {
                     s.commit();
                 }
+                let _ = self.queue.flush();
             }
             if self.state.last_configure_size == Some(expected) {
                 return expected;
