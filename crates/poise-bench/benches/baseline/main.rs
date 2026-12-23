@@ -769,6 +769,7 @@ fn gate_slack(name: &str) -> Option<f64> {
 /// Print the results beside the baseline, and return the gated metrics that got worse or are gone.
 fn report(
     results: &BTreeMap<String, (f64, f64)>,
+    runs: &[Metrics],
     baseline: Option<&Value>,
     gl_renderer: Option<&str>,
 ) -> Vec<String> {
@@ -802,9 +803,15 @@ fn report(
                     print!("  WORSE");
                     failed.push(name.clone());
                 }
-                None if gate_slack(name).is_some() => print!("  (noisy, not gated)"),
+                None if gate_slack(name).is_some() && !bench_save::two_states(name) => {
+                    print!("  (noisy, not gated)");
+                }
                 _ => {}
             }
+        }
+        if bench_save::two_states(name) {
+            let values: Vec<_> = runs.iter().map(|r| r[name]).collect();
+            print!("  (not gated, two states; runs: {values:?})");
         }
         println!();
     }
@@ -990,17 +997,17 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         };
     }
-    let mut results = Vec::new();
+    let mut measured = Vec::new();
     for run in 1..=runs {
         println!("run {run} of {runs}");
-        results.push(measure_once(options));
+        measured.push(measure_once(options));
     }
-    let results = summarise(&results);
+    let results = summarise(&measured);
     if let Some(name) = GL_RENDERER.lock().expect("gl renderer").clone() {
         println!("GLES run drew with: {name}");
         machine["gl_renderer"] = json!(name);
     }
-    let file = results_json(&results, &machine, runs);
+    let file = results_json(&results, &machine, &measured);
     // Kept before the gate and the save, so that a late failure does not lose the runs.
     let last = last_results_path();
     match std::fs::write(&last, &file) {
@@ -1013,7 +1020,7 @@ fn main() -> ExitCode {
     } else {
         baseline.as_ref()
     };
-    let failed = report(&results, gate, machine["gl_renderer"].as_str());
+    let failed = report(&results, &measured, gate, machine["gl_renderer"].as_str());
 
     if let Some(path) = save {
         let noisy = bench_save::noisy(
@@ -1121,18 +1128,23 @@ fn with_system_gl() -> Option<ExitCode> {
 }
 
 /// The results as `--save` writes them.
-fn results_json(results: &BTreeMap<String, (f64, f64)>, machine: &Value, runs: usize) -> String {
+fn results_json(
+    results: &BTreeMap<String, (f64, f64)>,
+    machine: &Value,
+    runs: &[Metrics],
+) -> String {
     let metrics: serde_json::Map<String, Value> = results
         .iter()
         .map(|(name, (value, spread))| {
             let round = |v: f64| (v * 1000.0).round() / 1000.0;
-            (
-                name.clone(),
-                json!({ "value": round(*value), "spread": round(*spread) }),
-            )
+            let mut metric = json!({ "value": round(*value), "spread": round(*spread) });
+            if bench_save::two_states(name) {
+                metric["runs"] = runs.iter().map(|r| round(r[name])).collect();
+            }
+            (name.clone(), metric)
         })
         .collect();
-    let file = json!({ "machine": machine, "runs": runs, "metrics": metrics });
+    let file = json!({ "machine": machine, "runs": runs.len(), "metrics": metrics });
     serde_json::to_string_pretty(&file).expect("json") + "\n"
 }
 
