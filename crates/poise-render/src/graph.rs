@@ -402,6 +402,38 @@ pub struct RenderGraph {
     pub output_color: ColorDescription,
 }
 
+/// The colour and opacity to draw an outline with, blended in linear light, so that it fades as the
+/// client content inside it does. That blends in sRGB (`u_srgb_blend`), where the same opacity
+/// shows much less over a dark backdrop: a window's ring stood out from the window while both faded
+/// in. Exact over black, and over white for a grey outline; elsewhere at most half as far off as
+/// linear light (one opacity must serve all three channels). At 1 nothing changes.
+fn fade_as_srgb(color: LinearRgba, opacity: f32) -> (LinearRgba, f32) {
+    let o = opacity.clamp(0.0, 1.0);
+    if o <= 0.001 || o >= 0.999 {
+        return (color, opacity);
+    }
+    let c = LinearRgba::new(color.r, color.g, color.b, 1.0).to_srgba();
+    let lin = |r: f32, g: f32, b: f32| Srgba::new(r, g, b, 1.0).to_linear();
+    let over_black = lin(c.r * o, c.g * o, c.b * o);
+    let rest = 1.0 - o;
+    let over_white = lin(c.r * o + rest, c.g * o + rest, c.b * o + rest);
+    // How much of a white backdrop is covered, by what each channel adds to luminance.
+    let cover = 1.0
+        - (0.2126 * (over_white.r - over_black.r)
+            + 0.7152 * (over_white.g - over_black.g)
+            + 0.0722 * (over_white.b - over_black.b));
+    let cover = cover.clamp(1e-4, 1.0);
+    (
+        LinearRgba::new(
+            over_black.r / cover,
+            over_black.g / cover,
+            over_black.b / cover,
+            color.a,
+        ),
+        cover,
+    )
+}
+
 impl RenderGraph {
     /// Attach an extensible custom fragment shader pass to execute after the current final pass
     /// in this render graph DAG (e.g. post-processing, color grading, or compositor overlays).
@@ -695,13 +727,14 @@ impl RenderGraph {
                     thickness,
                     rim_highlight,
                 } => {
+                    let (color, opacity) = fade_as_srgb(*color, node.opacity);
                     ops.push(DrawOp::HaloOutline {
                         rect: node.world_bounds,
                         local_rect: node.local_rect,
                         world_transform: node.world_transform,
-                        color: *color,
+                        color,
                         thickness: *thickness,
-                        opacity: node.opacity,
+                        opacity,
                         clip: node.clip,
                         rim_highlight: *rim_highlight,
                     });
@@ -1548,6 +1581,47 @@ mod tests {
     use poise_look_fx::ReconcilerConfig;
     use poise_testkit::Fx;
     use poise_wm::WmState;
+
+    /// A fading outline shows as much as sRGB-blended content of its colour does, over any backdrop.
+    #[test]
+    fn an_outline_fades_as_srgb_content_does() {
+        let enc = |c: LinearRgba| {
+            let s = c.to_srgba();
+            [s.r, s.g, s.b]
+        };
+        let (mut worst, mut worst_linear) = (0.0_f32, 0.0_f32);
+        for ring in [[0.41, 0.62, 0.42], [0.7, 0.6, 1.0], [0.9, 0.9, 0.9]] {
+            let color = Srgba::new(ring[0], ring[1], ring[2], 1.0).to_linear();
+            for o in [0.0, 0.1, 0.3, 0.5, 0.7, 0.9, 1.0] {
+                let faded = fade_as_srgb(color, o);
+                for d in [0.0, 0.1, 0.25, 0.5, 0.75, 1.0] {
+                    let under = Srgba::new(d, d, d, 1.0).to_linear();
+                    // As the solid shader and `ONE, ONE_MINUS_SRC_ALPHA` do.
+                    let over = |(c, a): (LinearRgba, f32)| {
+                        let mix = |c: f32, d: f32| c * a + d * (1.0 - a);
+                        enc(LinearRgba::new(
+                            mix(c.r, under.r),
+                            mix(c.g, under.g),
+                            mix(c.b, under.b),
+                            1.0,
+                        ))
+                    };
+                    let (got, linear) = (over(faded), over((color, o)));
+                    for c in 0..3 {
+                        let want = ring[c] * o + d * (1.0 - o);
+                        let off = (got[c] - want).abs();
+                        worst = worst.max(off);
+                        worst_linear = worst_linear.max((linear[c] - want).abs());
+                        assert!(d > 0.0 || off < 0.005, "over black at {o}: {got:?}");
+                    }
+                }
+            }
+        }
+        assert!(
+            worst < 0.14 && worst < 0.5 * worst_linear,
+            "off by {worst} at most, {worst_linear} when blended in linear light"
+        );
+    }
 
     /// A clipped group brackets its nodes' ops with `Clip`; a fullscreen window still scans
     /// out when its space's clip covers the output, and does not when the clip cuts it.
