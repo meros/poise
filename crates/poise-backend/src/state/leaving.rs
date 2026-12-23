@@ -47,6 +47,12 @@ impl PoiseState {
 
     /// Keep what is drawn of `sid`, the main surface of a window, and of its subsurfaces.
     fn keep_picture_of(&mut self, sid: SurfaceId) {
+        // Nobody sees it fade under the lock. Without a buffer the look takes the window away at
+        // once, its outline too, and the unlock shows nothing of it.
+        if self.lock_covers_screens() {
+            self.scene.surfaces.clear_buffers(sid);
+            return;
+        }
         if !self.leave_behind(sid, None) {
             return;
         }
@@ -84,7 +90,6 @@ impl PoiseState {
 
     /// Move the picture of `sid` to an id of its own. Returns whether there is one to keep.
     fn leave_behind(&mut self, sid: SurfaceId, part_of: Option<WindowId>) -> bool {
-        // Nobody sees it fade under the lock.
         if self.lock_covers_screens() {
             return false;
         }
