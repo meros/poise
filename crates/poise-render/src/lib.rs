@@ -4,6 +4,8 @@
 //! `F16` / HDR10 backend.
 
 pub mod backend;
+#[cfg(any(feature = "gles", feature = "vulkan"))]
+mod edge_fill;
 pub mod font;
 #[cfg(feature = "gles")]
 pub mod gles;
@@ -19,8 +21,8 @@ pub mod shaders;
 pub mod vulkan;
 
 pub use backend::{
-    ActiveRendererKind, FrameStats, HdrFrame, RecordingBackend, RenderBackend, RenderError,
-    RendererPreference,
+    ActiveRendererKind, FrameCpuTimes, FrameStats, HdrFrame, RecordingBackend, RenderBackend,
+    RenderError, RendererPreference,
 };
 pub use graph::{
     CursorDescriptor, CursorPlanePlan, CustomPassSpec, CustomUniformValue, DrawOp, KmsCapabilities,
