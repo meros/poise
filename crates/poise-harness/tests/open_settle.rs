@@ -8,14 +8,13 @@
 //! the new window's ring must never sit on top of the old window's content, and the ring has the
 //! scale and the alpha of the window it is around.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use poise_config::PoiseConfig;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use poise_math::Oklch;
 use poise_render::RgbaFrame;
-use tempfile::TempDir;
 
 const RED: u32 = 0xFFD0_3020;
 const GREEN: u32 = 0xFF20_C040;
@@ -29,28 +28,21 @@ fn focused_ring() -> Oklch {
     Oklch::new(0.80, 0.16, 300.0, 1.0)
 }
 
-/// Where the frames go: `OPEN_SETTLE_FRAMES` keeps them for a look, else a temporary folder.
-struct Frames {
-    path: PathBuf,
-    _temp: Option<TempDir>,
-}
+/// `OPEN_SETTLE_FRAMES=<dir>` keeps the frames as PNGs for a look.
+struct Frames(Option<PathBuf>);
 
 impl Frames {
-    fn path(&self) -> &Path {
-        &self.path
+    fn new() -> Self {
+        let test = std::thread::current().name().unwrap_or("t").to_string();
+        Self(std::env::var_os("OPEN_SETTLE_FRAMES").map(|dir| PathBuf::from(dir).join(test)))
     }
-}
 
-fn frames_dir() -> Frames {
-    if let Ok(dir) = std::env::var("OPEN_SETTLE_FRAMES") {
-        let path = PathBuf::from(dir).join(std::thread::current().name().unwrap_or("t"));
-        std::fs::create_dir_all(&path).unwrap();
-        return Frames { path, _temp: None };
-    }
-    let temp = TempDir::new().unwrap();
-    Frames {
-        path: temp.path().to_path_buf(),
-        _temp: Some(temp),
+    fn capture(&self, comp: &HeadlessCompositor, name: &str) -> RgbaFrame {
+        let frame = comp.capture();
+        if let Some(dir) = &self.0 {
+            frame.save_png(dir.join(format!("{name}.png"))).unwrap();
+        }
+        frame
     }
 }
 
@@ -292,10 +284,10 @@ fn old_right(frame: &RgbaFrame) -> u32 {
 #[test]
 fn a_new_window_opens_below_an_old_one_that_answers_late() {
     let comp = compositor();
-    let dir = frames_dir();
+    let film = Frames::new();
     let mut old = first(&comp);
     let mut new = second_without_buffer(&comp);
-    let (before, _) = comp.capture_png(dir.path().join("before.png"));
+    let before = film.capture(&comp, "before");
     assert_eq!(old_right(&before), W - BORDER as u32);
     new.commit_solid_shm_buffer(GREEN);
     // The first frame that has the buffer starts the transition.
@@ -306,7 +298,7 @@ fn a_new_window_opens_below_an_old_one_that_answers_late() {
     let mut uncovered_at = None;
     for i in 0..40 {
         let ms = i as f32 * 16.0;
-        let (frame, _) = comp.capture_png(dir.path().join(format!("below-{i:03}.png")));
+        let frame = film.capture(&comp, &format!("below-{i:03}"));
         let edge = old_right(&frame);
         // Never above: the old window is whole up to its own right edge.
         for x in (2 * BORDER as u32..edge).step_by(4) {
@@ -344,10 +336,10 @@ fn a_new_window_opens_below_an_old_one_that_answers_late() {
 #[test]
 fn the_ring_follows_the_window_as_it_opens_and_closes() {
     let comp = compositor();
-    let dir = frames_dir();
+    let film = Frames::new();
     // The desktop as it is at rest: the first frames may come before the wallpaper.
     settle(&comp);
-    let (empty, _) = comp.capture_png(dir.path().join("empty.png"));
+    let empty = film.capture(&comp, "empty");
     let mut win = second_without_buffer(&comp);
     win.commit_solid_shm_buffer(GREEN);
     let mut seen = 0;
@@ -363,7 +355,7 @@ fn the_ring_follows_the_window_as_it_opens_and_closes() {
         }
         for i in 0..24 {
             comp.tick_ms(16.0);
-            let (frame, _) = comp.capture_png(dir.path().join(format!("{phase}-{i:03}.png")));
+            let frame = film.capture(&comp, &format!("{phase}-{i:03}"));
             let y = H / 2;
             let bg = |x: u32| empty.pixel(x, y);
             let content = alpha_of(frame.pixel(W / 2, y), bg(W / 2), argb_rgb(GREEN));
@@ -412,17 +404,14 @@ fn no_jump_when_the_open_transition_ends() {
     config.appearance.shadow.enabled = true;
     config.appearance.shadow.blur_radius = 4.0;
     let comp = HeadlessCompositor::start_with_gles(W, H, config, true);
-    let dir = frames_dir();
+    let film = Frames::new();
     let mut old = first(&comp);
     let mut new = second_without_buffer(&comp);
     new.commit_solid_shm_buffer(GREEN);
     let mut frames = Vec::new();
     for i in 0..90 {
         comp.tick_ms(16.0);
-        frames.push(
-            comp.capture_png(dir.path().join(format!("jump-{i:03}.png")))
-                .0,
-        );
+        frames.push(film.capture(&comp, &format!("jump-{i:03}")));
         old.pump(Duration::from_millis(1));
         if i == 2 {
             old.commit_solid_shm_buffer(RED);
