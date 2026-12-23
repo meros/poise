@@ -45,6 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--without" => pretend.without.push(value()?),
             "--snapshot-format" => pretend.snapshot_format = Some(value()?.parse()?),
             "--protocol" => pretend.protocol = Some(value()?.parse()?),
+            "--check-config" => return Ok(()),
             // A build that does not work.
             "--crash" => std::process::abort(),
             "--hang" => std::thread::sleep(Duration::from_secs(3600)),

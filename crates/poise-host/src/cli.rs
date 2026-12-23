@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::host::{Host, Options};
@@ -26,11 +26,18 @@ OPTIONS:
   --admin-socket <path>  Socket for poise-switch (default: beside the Wayland socket)
   --hang-limit <s>       Restart Poise when it does not answer for so long; 0 = never (default: 20)
   --switch-limit <s>     Go back to the old build when a new one is not ready by then (default: 20)
+  --start-limit <s>      End when the first Poise of the session is not ready by then (default: 60)
   --probation <s>        A build that runs this long is good (default: 10)
   --seat                 Own the libseat session and hand its devices to Poise (for poise --drm)
   --allow-device <path>  With --seat: the only DRM card(s) the host opens (repeatable)
   --udev-seat <name>     With --seat: open only devices that udev puts on this seat
-  --version              Print the version";
+  --version              Print the version
+
+EXIT STATUS:
+  0  the user logged out, or the host was asked to stop
+  1  Poise stopped working after it had run well, also as the build before
+  2  the host could not start: bad arguments, no seat, no socket
+  3  no Poise ran for as long as the probation: try without the host";
 
 fn seconds(text: &str) -> Result<Duration, String> {
     text.parse()
@@ -45,6 +52,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
         admin: None,
         hang_limit: Duration::from_secs(20),
         switch_limit: Duration::from_secs(20),
+        start_limit: Duration::from_secs(60),
         probation: Duration::from_secs(10),
         command: Vec::new(),
         seat: false,
@@ -58,6 +66,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--hang-limit" => options.hang_limit = seconds(&value()?)?,
             "--probation" => options.probation = seconds(&value()?)?,
             "--switch-limit" => options.switch_limit = seconds(&value()?)?,
+            "--start-limit" => options.start_limit = seconds(&value()?)?,
             "--seat" => options.seat = true,
             "--allow-device" => {
                 let path = value()?;
@@ -93,6 +102,39 @@ fn admin_socket() -> Result<PathBuf, String> {
     Ok(path.with_extension("host"))
 }
 
+/// Ask a running host.
+fn ask(path: &Path, request: &serde_json::Value) -> std::io::Result<serde_json::Value> {
+    let mut sock = UnixStream::connect(path)?;
+    let frame = request.to_string();
+    let len = u32::try_from(frame.len()).map_err(std::io::Error::other)?;
+    sock.write_all(&len.to_ne_bytes())?;
+    sock.write_all(frame.as_bytes())?;
+    let mut len = [0; 4];
+    sock.read_exact(&mut len)?;
+    let mut reply = vec![0; u32::from_ne_bytes(len) as usize];
+    sock.read_exact(&mut reply)?;
+    Ok(serde_json::from_slice(&reply)?)
+}
+
+/// Whether the new build runs at all and can read the config, before the old one is stopped:
+/// under a host a Poise that cannot read it starts with the defaults.
+fn check_config(command: &[String]) -> Result<(), String> {
+    let (program, args) = command.split_first().ok_or("no command to switch to")?;
+    let out = std::process::Command::new(program)
+        .args(args)
+        .arg("--check-config")
+        .output()
+        .map_err(|e| format!("not switching: cannot run {program}: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "not switching: the new Poise does not accept the config\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    ))
+}
+
 /// `poise-host ctl ...`: one request to a running host; prints its answer.
 fn ctl(socket: Option<PathBuf>, args: &[String]) -> Result<bool, String> {
     let request = match args.first().map(String::as_str) {
@@ -120,17 +162,22 @@ fn ctl(socket: Option<PathBuf>, args: &[String]) -> Result<bool, String> {
         _ => return Err("ctl needs status, switch, back, vt or session".into()),
     };
     let path = socket.map_or_else(admin_socket, Ok)?;
-    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
-    let mut sock = UnixStream::connect(&path).map_err(fail)?;
-    let frame = request.to_string();
-    let len = u32::try_from(frame.len()).map_err(|e| e.to_string())?;
-    sock.write_all(&len.to_ne_bytes()).map_err(fail)?;
-    sock.write_all(frame.as_bytes()).map_err(fail)?;
-    let mut len = [0; 4];
-    sock.read_exact(&mut len).map_err(fail)?;
-    let mut reply = vec![0; u32::from_ne_bytes(len) as usize];
-    sock.read_exact(&mut reply).map_err(fail)?;
-    let reply: serde_json::Value = serde_json::from_slice(&reply).map_err(|e| e.to_string())?;
+    let fail = |e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            return format!("{}: this session has no poise-host", path.display());
+        }
+        format!("{}: {e}", path.display())
+    };
+    if request["cmd"] == "switch" && request["back"] != true {
+        let next = if request["command"].is_array() {
+            request["command"].clone()
+        } else {
+            ask(&path, &serde_json::json!({"cmd": "status"})).map_err(fail)?["given"].take()
+        };
+        let next: Vec<String> = serde_json::from_value(next).map_err(|e| e.to_string())?;
+        check_config(&next)?;
+    }
+    let reply = ask(&path, &request).map_err(fail)?;
     println!(
         "{}",
         serde_json::to_string_pretty(&reply).unwrap_or_default()

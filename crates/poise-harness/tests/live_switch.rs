@@ -298,6 +298,12 @@ fn poise_host_ctl_reports_and_switches() {
     assert!(desk.ctl(&["back"]).0);
     assert_ne!(desk.status()["command"], json!(other));
     assert!(!desk.ctl(&["nonsense"]).0);
+    // A build that cannot run or read the config never replaces the one that runs.
+    let before = desk.generation();
+    for bad in ["/does/not/exist", "false"] {
+        assert!(!desk.ctl(&["switch", "--", bad]).0);
+    }
+    assert_eq!(desk.generation(), before);
     app.roundtrip();
     assert_eq!(names(&desk), ["app"]);
 }
@@ -367,7 +373,8 @@ fn a_crash_loop_ends_the_session() {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
-    assert_eq!(desk.wait_end(), Some(1));
+    // No Poise ran for as long as the probation: the session never worked.
+    assert_eq!(desk.wait_end(), Some(3));
 }
 
 /// A window that comes back after a crash takes its old place on its initial commit. If it then
