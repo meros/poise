@@ -30,7 +30,7 @@ use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, Rect, RenderingIntent, Squircle,
     Srgba, SurfaceColorTransform, TransferFunction, gamut_conversion_matrix,
 };
-use poise_scene::{EffectShape, MAX_EFFECT_SHAPES, sample_dominant_edge_color};
+use poise_scene::{EffectShape, MAX_EFFECT_SHAPES};
 use poise_types::{FontFamily, GlassSurfaceKind, LayerEffects, TextFont, Wallpaper, WindowBlur};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLsizei, GLuint};
@@ -41,14 +41,13 @@ use smithay::utils::{Physical, Size, Transform};
 use tracing::{debug, warn};
 
 pub use self::memory::{ClientTextureMemory, GpuMemory};
-use self::pool::{
-    EdgeSampleFbos, FboTarget, MAX_KAWASE_LEVELS, MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS,
-    MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, MipmapPyramid, OutputFboPool, POOL_RELEASE_AFTER,
-    RELEASE_AFTER, XrayKey, create_fbo, damage_covers_full_output, idle_since,
-    physical_damage_rects, rect_to_gl_scissor,
-};
 pub use self::pool::{
     FLOAT_HOLD, OutputPoolKey, TargetFormat, scene_format_for, target_allocations,
+};
+use self::pool::{
+    FboTarget, MAX_KAWASE_LEVELS, MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES,
+    MIPMAP_IN_USE, MipmapPyramid, OutputFboPool, POOL_RELEASE_AFTER, RELEASE_AFTER, XrayKey,
+    create_fbo, damage_covers_full_output, idle_since, physical_damage_rects, rect_to_gl_scissor,
 };
 use self::programs::{
     BackdropBlurProgram, CompiledCustomProgram, CrossfadeProgram, EncodeProgram, KawaseProgram,
@@ -59,6 +58,7 @@ use self::programs::{
 };
 use self::state_cache::{CachedGl, GlStateCache};
 use crate::backend::{ActiveRendererKind, FrameStats, RenderError};
+use crate::edge_fill::{EDGE_SAMPLE, edge_fill_texel, sampled_edge_color};
 use crate::font::GlyphAtlas;
 use crate::graph::{
     CursorPlanePlan, CustomPassSpec, CustomUniformValue, DrawOp, PassId, PassKind, RenderGraph,
@@ -308,8 +308,8 @@ struct GlesPipeline {
     /// Compiled custom fragment shaders keyed by `effect_id`.
     custom_programs: HashMap<String, CompiledCustomProgram>,
 
-    /// Tiny 32x32 scratch FBOs for one-shot DMA-BUF edge-color sampling on grow animations.
-    edge_sample_fbos: Option<EdgeSampleFbos>,
+    /// Tiny 32x32 scratch FBO for one-shot DMA-BUF edge-color sampling on grow animations.
+    edge_sample_fbo: Option<FboTarget>,
     /// Cached dominant linear edge color per `BufferHandle::id` for DMA-BUF grow animations.
     edge_color_cache: HashMap<u64, LinearRgba>,
 
@@ -1744,7 +1744,7 @@ impl GlesPipeline {
             offscreen_group_used: Vec::new(),
             mipmap_cache: HashMap::new(),
             custom_programs: HashMap::new(),
-            edge_sample_fbos: None,
+            edge_sample_fbo: None,
             edge_color_cache: HashMap::new(),
             scene_format: TargetFormat::default(),
             float_used: HashMap::new(),
@@ -1851,7 +1851,7 @@ impl GlesPipeline {
                 break;
             }
         }
-        let pool = OutputFboPool::create(gl, key.width, key.height, key.format, frame_seq)?;
+        let pool = OutputFboPool::create(gl, key.width, key.height, key.format, frame_seq, now)?;
         self.output_pools.insert(key, pool);
         self.pool_allocations = self.pool_allocations.saturating_add(1);
         Ok(())
@@ -2619,7 +2619,7 @@ impl GlesPipeline {
                 let color_xform = self
                     .space
                     .surface_transform(color_description, *rendering_intent);
-                let resolved_edge_color = map_ui_color(
+                let edge_fill = edge_fill_texel(
                     edge_fill_color
                         .or_else(|| self.edge_color_cache.get(&old_buffer.id).copied())
                         .unwrap_or(LinearRgba::new(0.012, 0.016, 0.025, 1.0)),
@@ -2659,7 +2659,7 @@ impl GlesPipeline {
                             new.2,
                             new.3,
                             blend,
-                            resolved_edge_color,
+                            edge_fill,
                             *edge_fill_alpha,
                             *opacity,
                             phys_clip,
@@ -3134,18 +3134,11 @@ impl GlesPipeline {
         if self.edge_color_cache.contains_key(&buffer_id) {
             return;
         }
-        const SAMPLE_SZ: i32 = 32;
-        if self.edge_sample_fbos.is_none() {
-            let Ok(linear) = create_fbo(gl, SAMPLE_SZ, SAMPLE_SZ, TargetFormat::Rgba16F) else {
-                return;
-            };
-            let Ok(srgb) = create_fbo(gl, SAMPLE_SZ, SAMPLE_SZ, TargetFormat::Rgba8) else {
-                linear.destroy(gl);
-                return;
-            };
-            self.edge_sample_fbos = Some(EdgeSampleFbos { linear, srgb });
+        const SAMPLE_SZ: i32 = EDGE_SAMPLE as i32;
+        if self.edge_sample_fbo.is_none() {
+            self.edge_sample_fbo = create_fbo(gl, SAMPLE_SZ, SAMPLE_SZ, TargetFormat::Rgba16F).ok();
         }
-        let Some(fbos) = &self.edge_sample_fbos else {
+        let Some(fbo) = &self.edge_sample_fbo else {
             return;
         };
         let scene_fbo_id = self
@@ -3160,7 +3153,7 @@ impl GlesPipeline {
 
         unsafe {
             gl.Disable(ffi::SCISSOR_TEST);
-            gl.BindFramebuffer(ffi::FRAMEBUFFER, fbos.linear.fbo);
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo.fbo);
             gl.Viewport(0, 0, SAMPLE_SZ, SAMPLE_SZ);
             gl.Disable(ffi::BLEND);
             gl.ClearColor(0.0, 0.0, 0.0, 0.0);
@@ -3182,18 +3175,7 @@ impl GlesPipeline {
             SAMPLE_SZ,
         );
 
-        unsafe {
-            gl.BindFramebuffer(ffi::FRAMEBUFFER, fbos.srgb.fbo);
-            gl.Viewport(0, 0, SAMPLE_SZ, SAMPLE_SZ);
-            gl.UseProgram(self.encode_prog.id);
-            gl.ActiveTexture(ffi::TEXTURE0);
-            gl.BindTexture(ffi::TEXTURE_2D, fbos.linear.tex);
-            gl.Uniform1i(self.encode_prog.u_tex, 0);
-            gl.BindVertexArray(self.vao);
-            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
-        }
-
-        let mut rgba = vec![0u8; (SAMPLE_SZ * SAMPLE_SZ * 4) as usize];
+        let mut pixels = vec![[0f32; 4]; (SAMPLE_SZ * SAMPLE_SZ) as usize];
         unsafe {
             gl.PixelStorei(ffi::PACK_ALIGNMENT, 1);
             gl.ReadPixels(
@@ -3202,23 +3184,15 @@ impl GlesPipeline {
                 SAMPLE_SZ,
                 SAMPLE_SZ,
                 ffi::RGBA,
-                ffi::UNSIGNED_BYTE,
-                rgba.as_mut_ptr().cast(),
+                ffi::FLOAT,
+                pixels.as_mut_ptr().cast(),
             );
             gl.BindFramebuffer(ffi::FRAMEBUFFER, scene_fbo_id);
             gl.Viewport(0, 0, out_w, out_h);
             gl.Enable(ffi::BLEND);
             gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
         }
-        let row_bytes = (SAMPLE_SZ as usize) * 4;
-        for y in 0..(SAMPLE_SZ as usize / 2) {
-            let top = y * row_bytes;
-            let bot = (SAMPLE_SZ as usize - 1 - y) * row_bytes;
-            for i in 0..row_bytes {
-                rgba.swap(top + i, bot + i);
-            }
-        }
-        if let Some(color) = sample_dominant_edge_color(&rgba, SAMPLE_SZ as u32, SAMPLE_SZ as u32) {
+        if let Some(color) = sampled_edge_color(&pixels) {
             if self.edge_color_cache.len() >= 64 {
                 self.edge_color_cache.clear();
             }
@@ -3241,7 +3215,7 @@ impl GlesPipeline {
         new_src_rect: Option<Rect>,
         new_size_px: (f32, f32),
         blend: f32,
-        edge_fill_color: LinearRgba,
+        edge_fill: [f32; 4],
         edge_fill_alpha: f32,
         opacity: f32,
         clip: Option<Squircle>,
@@ -3346,10 +3320,10 @@ impl GlesPipeline {
             gl.Uniform1f(prog.u_blend, blend.clamp(0.0, 1.0));
             gl.Uniform4f(
                 prog.u_edge_fill_color,
-                edge_fill_color.r,
-                edge_fill_color.g,
-                edge_fill_color.b,
-                edge_fill_color.a,
+                edge_fill[0],
+                edge_fill[1],
+                edge_fill[2],
+                edge_fill[3],
             );
             gl.Uniform1f(prog.u_edge_fill_alpha, edge_fill_alpha.clamp(0.0, 1.0));
             gl.Uniform1i(prog.u_srgb_blend, i32::from(srgb_blend));

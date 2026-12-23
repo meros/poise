@@ -22,6 +22,7 @@ use super::recorder::{Load, Recorder, Scissor, Vertices};
 use super::shaders::{self, Block, NoParams};
 use super::{TEXT_VERTEX_FLOATS, Texture};
 use crate::backend::{FrameStats, RenderError};
+use crate::edge_fill::edge_fill_texel;
 use crate::font::GlyphAtlas;
 use crate::graph::{CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, SceneSpace};
 
@@ -1038,9 +1039,9 @@ impl FrameContext<'_> {
                 return self.draw_missing(rec, canvas, m, size, colors, *opacity, clip);
             }
         };
-        let edge = colors.ui(edge_fill_color
+        let edge = edge_fill_color
             .or_else(|| self.edge_colors.get(&old_buffer.id).copied())
-            .unwrap_or(MISSING));
+            .unwrap_or(MISSING);
         let color = colors
             .space
             .surface_transform(color_description, *rendering_intent);
@@ -1066,7 +1067,7 @@ impl FrameContext<'_> {
                 u_new_opaque: i32::from(new.opaque),
                 u_new_size_px: [new.size.0.max(1.0), new.size.1.max(1.0)],
                 u_blend: blend.clamp(0.0, 1.0),
-                u_edge_fill_color: rgba(edge),
+                u_edge_fill_color: edge_fill_texel(edge),
                 u_edge_fill_alpha: edge_fill_alpha.clamp(0.0, 1.0),
                 u_srgb_blend: i32::from(*srgb_blend),
                 u_rect_size: [size.0, size.1],
