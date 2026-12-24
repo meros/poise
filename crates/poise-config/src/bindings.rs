@@ -3,7 +3,7 @@
 //! the shell's types, so `poise-input` names no WM command (v0.8 step 6a).
 
 use poise_input::{BindingAction, Modifiers};
-use poise_wm::{Direction, LayoutMode, LayoutToggle, SplitOrientation, WindowId, WmCommand};
+use poise_wm::{Direction, LayoutMode, LayoutToggle, SplitOrientation, WmCommand};
 use serde::{Deserialize, Serialize};
 
 /// A key binding of the i3 shell.
@@ -28,16 +28,10 @@ pub enum InputAction {
     },
     Spawn(String),
     ToggleOverview,
-    /// Approve a pending human-in-the-loop agent request (`poise_approve`).
-    ApprovePendingRequest {
-        workspace: Option<String>,
-        window: Option<WindowId>,
-    },
-    /// Reject a pending human-in-the-loop agent request (`poise_reject`).
-    RejectPendingRequest {
-        workspace: Option<String>,
-        window: Option<WindowId>,
-    },
+    /// Approve the agent's request that is on the screen (`poise_approve`). Only a key does it.
+    ApproveRequest,
+    /// Reject the agent's request that is on the screen (`poise_reject`). Only a key does it.
+    RejectRequest,
     ToggleClonePreview,
     SwitchVt(i32),
     Quit,

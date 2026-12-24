@@ -784,3 +784,93 @@ fn tier3_v05_m4_presets_and_self_discovery() {
     drop(shared_client);
     drop(human_client);
 }
+
+/// Only the owner's own key answers a request. The agent that made it cannot: not with the keys'
+/// commands over any socket or tool, and not by sending the keys themselves.
+#[test]
+fn an_agent_cannot_approve_its_own_request() {
+    use poise_ai::{
+        AgentCapabilities, ApprovalQueuedResult, Capability, McpServer, SocketMcpBridge,
+    };
+    use serde_json::json;
+
+    let config = poise_config::PoiseConfig::from_sway_config(
+        "bindsym Mod4+F9 poise_approve\nbindsym Mod4+F10 poise_reject\n",
+    );
+    let comp = HeadlessCompositor::start_with_config(1280, 720, config);
+    let mut app = WaylandTestClient::connect(&comp.wayland_socket);
+    app.open_toplevel("app", "app");
+    app.wait_for_size((1280, 720));
+    let mut owner = comp.ai();
+    let window = owner.get_desktop().expect("desktop").windows[0].id;
+
+    let gated = [
+        (vec![Capability::ArrangeWindows], "arranger"),
+        (vec![Capability::InjectInput], "typist"),
+    ];
+    let tokens: Vec<String> = gated
+        .into_iter()
+        .map(|(ask, name)| {
+            let caps = AgentCapabilities::scoped_default()
+                .with_inject_input(true)
+                .with_require_approval_for(ask);
+            let minted = owner.mint_token(name, Some(caps), None, Some(60_000));
+            minted.expect("mint").token
+        })
+        .collect();
+    let mut agent = comp.ai();
+    agent.authenticate(&tokens[0]).expect("authenticate");
+    let queued = agent
+        .call_raw("ai.run_commands", json!({ "commands": "workspace 7" }))
+        .expect("queued");
+    let queued: ApprovalQueuedResult = serde_json::from_value(queued).expect("queued");
+    // It is on the screen, and has been for long enough to answer.
+    std::thread::sleep(Duration::from_millis(700));
+
+    for method in ["ai.approve_request", "poise.approve_request"] {
+        let refused = agent.call_raw(method, json!({ "id": queued.approval_id }));
+        assert!(refused.is_err(), "{method}: {refused:?}");
+    }
+    for name in ["poise_approve", "poise_reject"] {
+        for commands in [name.to_string(), format!("nop; {name}")] {
+            let run = agent.call_raw("ai.run_commands", json!({ "commands": commands }));
+            assert!(run.is_err(), "run_commands {commands}: {run:?}");
+            let sway = comp.run_command(&commands);
+            assert!(sway.contains("only alone in a key binding"), "{sway}");
+        }
+    }
+    let bridge =
+        SocketMcpBridge::connect_with_token(&comp.ai_socket, Some(&tokens[0])).expect("mcp");
+    let mut mcp = McpServer::new(bridge);
+    for (tool, arguments) in [
+        ("poise_approve_request", json!({ "id": queued.approval_id })),
+        ("poise_run_commands", json!({ "commands": "poise_approve" })),
+        ("poise_approve", json!({})),
+    ] {
+        let line = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments },
+        });
+        let reply = mcp.handle_line(&line.to_string()).expect("reply");
+        let failed =
+            reply.error.is_some() || reply.result.as_ref().is_some_and(|r| r["isError"] == true);
+        assert!(failed, "{tool}: {reply:?}");
+    }
+
+    // The keys: as input to a window, and as the harness sends them to the seat.
+    for keys in [json!("super+F9"), json!("F9")] {
+        let _ = agent.call_raw("ai.send_key", json!({ "window_id": window, "key": keys }));
+    }
+    for (code, down) in [(125, 1), (67, 1), (67, 0), (125, 0)] {
+        comp.run_command(&format!("poise_key {code} {down}"));
+    }
+
+    let desktop = owner.get_desktop().expect("desktop");
+    assert_eq!(desktop.pending_approvals, 1, "nobody answered");
+    assert_eq!(desktop.active_workspace.as_deref(), Some("1"));
+    owner
+        .approve_request(&queued.approval_id)
+        .expect("the owner can");
+    let desktop = owner.get_desktop().expect("desktop");
+    assert_eq!(desktop.active_workspace.as_deref(), Some("7"));
+}

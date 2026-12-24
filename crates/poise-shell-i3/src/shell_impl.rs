@@ -33,6 +33,7 @@ impl Shell for ShellI3 {
                 pressed,
                 inhibitor,
                 held,
+                from_device,
                 ..
             } => {
                 let key = crate::bindings::KeyEvent {
@@ -41,6 +42,7 @@ impl Shell for ShellI3 {
                     pressed: *pressed,
                     inhibitor: *inhibitor,
                     held: *held,
+                    from_device: *from_device,
                 };
                 self.key_event(eng, &key, fx)
             }
@@ -112,7 +114,15 @@ impl Shell for ShellI3 {
                 }
                 Handled::No
             }
-            Event::Presented { .. } => Handled::No,
+            Event::Presented { .. } => {
+                self.approval_prompt_presented(eng.now_ms());
+                Handled::No
+            }
+            Event::LockChanged => {
+                self.hide_approval_prompt();
+                self.world_event(eng, ev, fx);
+                Handled::No
+            }
             Event::OutputPowered { output, power } => {
                 if let Some(out) = self.wm.outputs.get_mut(output)
                     && out.power != *power
@@ -150,6 +160,7 @@ impl Shell for ShellI3 {
     }
 
     fn draw(&mut self, frame: &Frame<'_>, scene: &mut SceneGraph) -> bool {
+        self.update_approval_prompt(frame.world.locked());
         self.draw_desktop(frame.world, frame.held, scene, frame.now_ms)
     }
 
@@ -160,8 +171,11 @@ impl Shell for ShellI3 {
             .or_else(|| frame.world.outputs().next().map(|(id, _)| id))
             .and_then(|id| self.wm.outputs.get(&id))
             .map_or(Rect::new(0.0, 0.0, 1280.0, 720.0), |o| o.rect);
-        self.mode_stack
-            .scene_overrides(&self.wm, frame.surfaces, output)
+        let mut nodes = self
+            .mode_stack
+            .scene_overrides(&self.wm, frame.surfaces, output);
+        nodes.extend(self.approval_prompt_nodes());
+        nodes
     }
 
     fn drawn(&self, _scene: &SceneGraph, _now_ms: u64) -> Drawn {

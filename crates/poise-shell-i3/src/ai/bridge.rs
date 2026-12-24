@@ -24,6 +24,8 @@ pub struct AiRuntimeBridge {
     /// Windows that committed a new buffer since the last AI visual-change notification pass
     /// (drives zero-polling `ai.wait_for_visual_change` triggers inside the commit loop).
     pub visually_dirty_windows: BTreeSet<WindowId>,
+    /// The request on the screen, for the keys that answer it.
+    pub(crate) prompts: super::prompt::Prompts,
     /// Human-Priority Focus Guard protecting active human interactions from AI disruption.
     pub focus_guard: FocusGuard,
 }
@@ -45,6 +47,7 @@ impl AiRuntimeBridge {
             approval_queue: ApprovalQueue::default(),
             session_last_frames: BTreeMap::new(),
             visually_dirty_windows: BTreeSet::new(),
+            prompts: super::prompt::Prompts::default(),
             focus_guard: FocusGuard::default(),
         }
     }

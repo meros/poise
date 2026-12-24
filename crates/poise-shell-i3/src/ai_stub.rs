@@ -5,8 +5,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use poise_shell::FdWatch;
+use poise_scene::SceneOverride;
+use poise_shell::{Effects, Engine, FdWatch};
 use poise_wm::{WindowId, WmEvent, WmState};
+
+use crate::ShellI3;
 
 /// Stand-in for `poise_ai::EventTopic`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,11 +96,23 @@ impl AiIpcServer {
 #[inline]
 pub fn poll_ai_ipc<E>(_server: &mut AiIpcServer, _state: &mut E) {}
 
-#[inline]
-pub fn dispatch_local_approval_action<E>(
-    _state: &mut E,
-    _approve: bool,
-    _workspace: Option<String>,
-    _window: Option<WindowId>,
-) {
+/// No agent asks for anything.
+impl ShellI3 {
+    pub(crate) fn update_approval_prompt(&mut self, _locked: bool) {}
+
+    pub(crate) fn approval_prompt_nodes(&self) -> Vec<SceneOverride> {
+        Vec::new()
+    }
+
+    pub(crate) fn approval_prompt_presented(&mut self, _now_ms: u64) {}
+
+    pub(crate) fn hide_approval_prompt(&mut self) {}
+
+    pub(crate) fn answer_approval_prompt(
+        &mut self,
+        _eng: &mut dyn Engine,
+        _approve: bool,
+        _fx: &mut Effects,
+    ) {
+    }
 }

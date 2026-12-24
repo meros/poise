@@ -383,6 +383,9 @@ pub enum ParseCommandError {
     /// Poise had this command before 0.9.
     #[error("`{0}` was removed in Poise 0.9")]
     Removed(String),
+    /// Answers to an agent's request, which only the owner's key gives.
+    #[error("`{0}` works only alone in a key binding")]
+    KeyOnly(String),
     #[error("missing argument for `{0}`")]
     MissingArg(&'static str),
     /// The command is known, but not with these arguments.
@@ -946,6 +949,9 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         | "agent_hud"
         | "poise_timeline_scrub"
         | "timeline_scrub") => Err(ParseCommandError::Removed(name.to_string())),
+        name @ ("poise_approve" | "poise_reject") => {
+            Err(ParseCommandError::KeyOnly(name.to_string()))
+        }
         "poise_undo" => Ok(WmCommand::Undo),
         "poise_redo" => Ok(WmCommand::Redo),
         "poise_engine" => match rest.first().copied() {

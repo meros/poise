@@ -225,15 +225,9 @@ impl ShellI3 {
             return;
         }
         match action {
-            InputAction::ApprovePendingRequest { workspace, window } => {
-                let mut call = ShellCall::new(self, eng, fx);
-                crate::ai::dispatch_local_approval_action(&mut call, true, workspace, window);
-                fx.push(Effect::Redraw);
-            }
-            InputAction::RejectPendingRequest { workspace, window } => {
-                let mut call = ShellCall::new(self, eng, fx);
-                crate::ai::dispatch_local_approval_action(&mut call, false, workspace, window);
-                fx.push(Effect::Redraw);
+            // A key answers what is on the screen (`Self::key_event`); nothing else does.
+            InputAction::ApproveRequest | InputAction::RejectRequest => {
+                tracing::warn!("only a key binding answers an agent's request, while unlocked");
             }
             InputAction::ToggleOverview | InputAction::ToggleClonePreview => {
                 if let Some(actions) = self.mode_action(&action) {

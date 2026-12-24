@@ -292,28 +292,9 @@ impl ApprovalQueue {
         self.requests.iter_mut().find(|r| r.id == id)
     }
 
-    /// Most recently queued `Pending` request (used by `"approve pending"` / HUD `a`/`x`).
-    #[must_use]
-    pub fn latest_pending(&self) -> Option<&ApprovalRequest> {
-        self.requests.iter().rev().find(|r| r.is_pending())
-    }
-
-    /// Most recently queued `Pending` request targeting `window_id`.
-    #[must_use]
-    pub fn latest_pending_for_window(&self, window_id: u64) -> Option<&ApprovalRequest> {
-        self.requests
-            .iter()
-            .rev()
-            .find(|r| r.is_pending() && r.target_windows.contains(&window_id))
-    }
-
-    /// Most recently queued `Pending` request targeting `workspace`.
-    #[must_use]
-    pub fn latest_pending_for_workspace(&self, workspace: &str) -> Option<&ApprovalRequest> {
-        self.requests
-            .iter()
-            .rev()
-            .find(|r| r.is_pending() && r.target_workspace.as_deref() == Some(workspace))
+    /// The requests that wait for an answer, the oldest first.
+    pub fn pending(&self) -> impl Iterator<Item = &ApprovalRequest> {
+        self.requests.iter().filter(|r| r.is_pending())
     }
 
     /// Whether another `Pending` request (other than `exclude_id`) still targets `window_id`.
@@ -443,7 +424,7 @@ mod tests {
             None,
         );
         assert_eq!(r2.id, "apr-2");
-        assert_eq!(q.latest_pending().map(|r| r.id.as_str()), Some("apr-2"));
+        assert_eq!(q.pending().last().map(|r| r.id.as_str()), Some("apr-2"));
 
         // Expire r1 at t=2_000.
         let expired = q.expire_stale(2_000);

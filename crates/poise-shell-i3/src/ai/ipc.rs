@@ -1196,39 +1196,10 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
     }
 }
 
-/// Dispatch an approval or rejection locally
-/// through the full `ai.approve_request` / `ai.reject_request` pipeline so it inherits undo
-/// checkpoints, audit logging, tag cleanup, and live event emission.
-pub fn dispatch_local_approval_action<E: AiEngine>(
-    state: &mut E,
-    approve: bool,
-    workspace: Option<String>,
-    window: Option<WindowId>,
-) {
-    let target_id = window
-        .and_then(|w| {
-            state
-                .shell()
-                .ai
-                .approval_queue
-                .latest_pending_for_window(w.raw())
-        })
-        .or_else(|| {
-            workspace.as_deref().and_then(|ws| {
-                state
-                    .shell()
-                    .ai
-                    .approval_queue
-                    .latest_pending_for_workspace(ws)
-            })
-        })
-        .or_else(|| state.shell().ai.approval_queue.latest_pending())
-        .map(|r| r.id.clone());
-
-    let Some(id) = target_id else {
-        return;
-    };
-
+/// Approve or reject request `id` for the owner, through the whole `ai.approve_request` /
+/// `ai.reject_request` path: undo checkpoint, audit log, tags and events. Only the keys that
+/// answer the prompt call it (`super::prompt`).
+pub(super) fn resolve_approval<E: AiEngine>(state: &mut E, approve: bool, id: &str) {
     let (method, params) = if approve {
         ("ai.approve_request", json!({ "id": id }))
     } else {

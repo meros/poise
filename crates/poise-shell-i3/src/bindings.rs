@@ -558,6 +558,12 @@ impl ShellI3 {
             self.wm.active_binding_trigger = decision.trigger;
         }
         match decision.action {
+            Some(InputAction::ApproveRequest) if key.from_device => {
+                self.answer_approval_prompt(eng, true, fx);
+            }
+            Some(InputAction::RejectRequest) if key.from_device => {
+                self.answer_approval_prompt(eng, false, fx);
+            }
             Some(action) => self.execute_input_action(eng, action, fx),
             None => fx.push(Effect::Redraw),
         }
@@ -643,6 +649,7 @@ pub struct KeyEvent<'a> {
     pub readings: &'a KeyReadings,
     pub pressed: bool,
     pub inhibitor: poise_shell::Inhibitor,
+    pub from_device: bool,
     pub held: bool,
 }
 
