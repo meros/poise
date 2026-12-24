@@ -106,8 +106,8 @@ pub struct Snap {
     pub enabled: bool,
     /// What the drag in progress would snap to.
     pub preview: Option<SnapPreview>,
-    /// The floating container that the last drag snapped, until the next drag starts. The look
-    /// lets it settle into place instead of jumping.
+    /// The floating container that the last drag snapped, or that was given back, until the next
+    /// drag starts. The look lets it settle into place instead of jumping.
     pub snapped: Option<NodeId>,
     /// The rect of the drag in progress when it began.
     start: Option<Rect>,
@@ -188,6 +188,18 @@ impl WmState {
             })
         });
         rect
+    }
+
+    /// The drag of `top` is given up: it settles back into `rect`, where it was.
+    pub(crate) fn snap_cancel(&mut self, top: NodeId, rect: Rect) {
+        self.snap.start = None;
+        self.snap.preview = None;
+        if let Some(Unsnap { size, .. }) = self.snap.unsnap.take() {
+            // It was snapped there.
+            let snapped = Size::new(rect.w, rect.h);
+            self.snap.before.insert(top, (size, snapped));
+        }
+        self.snap.snapped = Some(top);
     }
 
     /// The drag of `top` ends at `rect`: where it goes.

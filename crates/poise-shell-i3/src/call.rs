@@ -65,6 +65,10 @@ impl ShellI3 {
             // The lock takes the pointer, and the release with it.
             Event::LockChanged => {
                 self.cancel_tile_drag(fx);
+                // The release would drop it there and end that fullscreen.
+                if self.wm.is_held_over_fullscreen() {
+                    self.cancel_drag(eng, fx);
+                }
             }
             _ => {}
         }

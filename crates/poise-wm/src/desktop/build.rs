@@ -736,7 +736,8 @@ impl Builder<'_> {
                     .and_then(|ws| wm.fullscreen_on(ws))
                     .is_some_and(|f| f != id)
         };
-        let covered = wm.obstructing_fullscreen(id).is_some() || root_covered();
+        let covered =
+            (wm.obstructing_fullscreen(id).is_some() && !wm.is_held_floating(id)) || root_covered();
         // Nothing outside of a fullscreen container matters to what is in it.
         let top = wm.fullscreen_ancestor(id);
         let in_front = std::iter::successors(Some(id), |n| wm.parent(*n))
@@ -783,6 +784,8 @@ impl Builder<'_> {
             // What the user moved last is above the other tiles and their titles.
             _ if floating.is_none() && wm.is_lifted(id) => 30 + boost,
             _ if floating.is_none() => 10 + boost,
+            // Above what is fullscreen on any output it passes, and the dialogs of that.
+            _ if wm.is_held_floating(id) => 700,
             _ if wm.is_above_fullscreen(id) => 510 + step(140, 10),
             _ => 100 + step(140, 10) + boost,
         }

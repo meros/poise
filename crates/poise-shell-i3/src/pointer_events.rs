@@ -184,6 +184,19 @@ impl ShellI3 {
         self.handle_wm_events(eng, events, fx);
     }
 
+    /// Give up the drag of a floating window: it is where it was. Returns whether one was held.
+    pub(crate) fn cancel_drag(&mut self, eng: &mut dyn Engine, fx: &mut Effects) -> bool {
+        let Some(drag) = self.drag.take() else {
+            return false;
+        };
+        self.release_capture();
+        fx.push(Effect::ReleasePointer);
+        fx.push(Effect::Redraw);
+        let events = self.wm.cancel_floating_drag(drag.window);
+        self.handle_wm_events(eng, events, fx);
+        true
+    }
+
     /// A window that goes away ends its drag.
     pub(crate) fn forget_drag_of(&mut self, window: WindowId, fx: &mut Effects) {
         if self.drag.is_some_and(|d| d.window == window) {

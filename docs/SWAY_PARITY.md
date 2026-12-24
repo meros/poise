@@ -96,6 +96,10 @@ Because Poise is different:
 - Agent workspaces have no output: commands on their windows never change the user's focus or
   workspace, and `fullscreen global` covers their own workspace only. A client that asks for
   fullscreen on an output does not move to or from an agent workspace.
+- A floating window dragged over an output where another window is fullscreen shows above it, and
+  only passing over changes nothing. Dropped there, or moved there by `move position`, it ends that
+  fullscreen, so it is in sight with the focus; in sway it has the focus behind the fullscreen
+  window. Escape during a drag of a floating window gives it back the place and size it had.
 - A floating window dragged to a screen edge snaps to half, a quarter or all of the screen
   (`floating_snap off` turns it off). Sway leaves it where it is let go.
 - `poise_engine master-stack` has no nested splits to act on: windows move in one flat order,

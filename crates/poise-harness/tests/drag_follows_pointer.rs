@@ -366,3 +366,59 @@ fn the_pixels_of_the_window_move_with_the_pointer() {
         assert!(same, "the ring at {x} {y}: {now_ring:?}, was {ring:?}");
     }
 }
+
+/// Over an output where something is fullscreen the window is seen while it is held. Escape gives
+/// it back, a drop there ends the fullscreen.
+#[test]
+fn over_a_fullscreen_window_it_shows_escape_gives_it_back_and_a_drop_lands() {
+    let mut d = Drag::start(true);
+    let home = d.drawn();
+    d.comp.run_command("focus output TEST-2");
+    let mut film = InputTestClient::connect(&d.comp.wayland_socket);
+    film.open_toplevel("film");
+    film.roundtrip();
+    d.comp.run_command("fullscreen enable");
+    d.comp.run_command("[title=\"^app$\"] focus");
+    d.app.bind_keyboard();
+    d.settle();
+    film.roundtrip();
+    fn film_mode(node: &poise_ipc::types::IpcTreeNode) -> Option<u8> {
+        if node.name.as_deref() == Some("film") {
+            return Some(node.fullscreen_mode);
+        }
+        node.nodes
+            .iter()
+            .chain(&node.floating_nodes)
+            .find_map(film_mode)
+    }
+    let fullscreen = |d: &Drag| film_mode(&d.comp.get_tree()).expect("film") == 1;
+    assert!(fullscreen(&d));
+
+    d.to(420.0, 260.0);
+    d.grab(BTN_LEFT);
+    d.to(1900.0, 400.0);
+    d.comp.tick_ms(16.0);
+    assert!(d.drawn()[0] > f64::from(W), "under the pointer");
+    assert!(fullscreen(&d), "to pass over changes nothing");
+    d.comp.run_command("poise_key 1 1");
+    d.comp.run_command("poise_key 1 0");
+    d.settle();
+    let now = d.drawn();
+    assert!(
+        now.iter().zip(&home).all(|(a, b)| (a - b).abs() < 0.1),
+        "{now:?}, not back at {home:?}"
+    );
+    let escape = d.app.state.keys.iter().any(|k| k.0 == 1);
+    assert!(!escape, "Escape is not the client's");
+    d.button(BTN_LEFT, false);
+    assert!(fullscreen(&d));
+
+    d.to(420.0, 260.0);
+    d.grab(BTN_LEFT);
+    d.to(1900.0, 400.0);
+    d.button(BTN_LEFT, false);
+    d.settle();
+    assert!(!fullscreen(&d), "the drop ended it");
+    assert!(d.drawn()[0] > f64::from(W));
+    assert!(d.app.state.keyboard_focused, "it has the focus, in sight");
+}

@@ -1141,6 +1141,7 @@ const COMMANDS: &[&str] = &[
     "poise_layout scroll 300",
     "drag",
     "drag end",
+    "drag cancel",
 ];
 
 /// Undo of an unplug brings the output back but can leave the workspace's note of its home; a
@@ -1231,6 +1232,11 @@ fn replay(steps: &[(usize, usize)]) -> Result<(), TestCaseError> {
                 {
                     let to = Rect::new(at.x + 150.0 * pick as f32, at.y + 20.0, at.w, at.h);
                     desk.wm.update_floating_drag(window, to);
+                }
+            }
+            "drag cancel" => {
+                if let Some(window) = desk.wm.focused_window() {
+                    desk.wm.cancel_floating_drag(window);
                 }
             }
             "drag end" => {
@@ -1409,5 +1415,146 @@ fn a_fullscreen_group_is_not_dragged() {
     assert_eq!(desk.rect("a"), full);
     desk.wm.end_floating_drag(a);
     assert_eq!(desk.rect("a"), full);
+    assert_eq!(desk.stale(), None);
+}
+
+#[test]
+fn a_window_dragged_to_an_output_with_a_fullscreen_window_stays_in_reach() {
+    replay_named(&[
+        ("open", 0),
+        ("[title=%] floating toggle", 0),
+        ("open", 0),
+        ("focus mode_toggle", 0),
+        ("open", 0),
+        ("splith", 0),
+        ("fullscreen", 0),
+        ("move container to output right", 0),
+        ("drag", 4),
+    ])
+    .unwrap();
+}
+
+/// `a` floats on the first output and has the focus, `b` is fullscreen on the second.
+fn beside_a_fullscreen_window() -> (Desk, WindowId, Rect) {
+    let mut desk = Desk::build(
+        "open a; floating enable; focus output O1; open b; fullscreen; [title=a] focus",
+    );
+    let a = desk.windows[0];
+    let at = desk.wm.begin_floating_drag(a).expect("floats");
+    (desk, a, at)
+}
+
+fn right_by(at: Rect, x: f32) -> Rect {
+    Rect::new(at.x + x, at.y, at.w, at.h)
+}
+
+/// How the desktop shows `window`: whether it is not covered, and its place among the items.
+fn shown(desk: &Desk, window: WindowId) -> (bool, usize) {
+    let mut cache = poise_wm::desktop::DesktopCache::default();
+    let desktop = cache.desktop(&desk.wm, &Default::default(), &Default::default());
+    let find = |item: &poise_desktop::Item| match item {
+        poise_desktop::Item::Window(p) if p.window == window => {
+            Some(p.shown == poise_desktop::Shown::Normal)
+        }
+        _ => None,
+    };
+    let mut items = desktop.items.iter().enumerate();
+    items
+        .find_map(|(i, item)| Some((find(item)?, i)))
+        .expect("placed")
+}
+
+#[test]
+fn passing_over_a_fullscreen_window_changes_nothing_and_a_drop_there_ends_it() {
+    let (mut desk, a, at) = beside_a_fullscreen_window();
+    let before = desk.all();
+    desk.wm.update_floating_drag(a, right_by(at, 1000.0));
+    desk.check("over it");
+    assert_eq!(desk.all(), before, "to pass over changes nothing");
+    let (seen, z) = shown(&desk, a);
+    assert!(seen && z > shown(&desk, desk.windows[1]).1, "above it");
+    // A live switch now puts it where it was last in sight.
+    let switched = desk.switched(&["O0", "O1"]);
+    assert_eq!(switched.rect("a"), at);
+
+    // Back again: nothing happened.
+    desk.wm.update_floating_drag(a, right_by(at, 10.0));
+    desk.wm.end_floating_drag(a);
+    assert_eq!(desk.all(), before);
+
+    desk.wm.begin_floating_drag(a).expect("floats");
+    desk.wm.update_floating_drag(a, right_by(at, 1000.0));
+    desk.wm.end_floating_drag(a);
+    desk.check("dropped");
+    assert_eq!(desk.tree(), "H[b] ~ a*", "in sight, with the focus");
+    assert_eq!(desk.rect("a"), right_by(at, 1000.0));
+    assert_eq!(desk.stale(), None);
+}
+
+#[test]
+fn a_window_without_the_focus_gets_it_when_dropped_on_a_fullscreen_one() {
+    let (mut desk, a, at) = beside_a_fullscreen_window();
+    desk.run("[title=b] focus");
+    desk.wm.update_floating_drag(a, right_by(at, 1000.0));
+    desk.wm.end_floating_drag(a);
+    desk.check("dropped");
+    assert_eq!(desk.tree(), "H[b] ~ a*");
+    assert_eq!(desk.stale(), None);
+}
+
+#[test]
+fn a_dialog_is_dropped_on_its_own_fullscreen_window() {
+    let (mut desk, a, at) = beside_a_fullscreen_window();
+    let b = desk.windows[1];
+    desk.wm.set_transient_for(a, Some(b));
+    desk.wm.update_floating_drag(a, right_by(at, 1000.0));
+    desk.wm.end_floating_drag(a);
+    desk.check("dropped");
+    assert_eq!(desk.tree(), "H[b!] ~ a*", "it shows above its window");
+}
+
+#[test]
+fn a_drag_that_is_given_up_puts_everything_back() {
+    for x in [200.0, 1000.0] {
+        for fullscreen in [true, false] {
+            let (mut desk, a, at) = beside_a_fullscreen_window();
+            if !fullscreen {
+                desk.run("[title=b] fullscreen disable; [title=a] focus");
+            }
+            let before = desk.all();
+            desk.wm.update_floating_drag(a, right_by(at, x));
+            desk.wm.cancel_floating_drag(a);
+            desk.check("given up");
+            assert_eq!((desk.all(), desk.rect("a")), (before, at));
+            assert_eq!(desk.stale(), None);
+        }
+    }
+    // A resize too.
+    let (mut desk, a, at) = beside_a_fullscreen_window();
+    desk.wm
+        .update_floating_drag(a, Rect::new(at.x, at.y, at.w + 50.0, at.h + 50.0));
+    desk.wm.cancel_floating_drag(a);
+    assert_eq!(desk.rect("a"), at);
+}
+
+/// By command it is the same as by mouse: what has the focus is in sight.
+#[test]
+fn a_window_moved_over_a_fullscreen_one_by_position_is_in_sight() {
+    let (mut desk, a, _) = beside_a_fullscreen_window();
+    desk.wm.cancel_floating_drag(a);
+    desk.run("move absolute position 1200 100");
+    assert_eq!(desk.tree(), "H[b] ~ a*");
+    assert_eq!(desk.stale(), None);
+}
+
+/// The floating window that went fullscreen during its drag is not put at its floating place.
+#[test]
+fn a_drag_that_ends_after_its_window_went_fullscreen_leaves_it_so() {
+    let (mut desk, a, at) = beside_a_fullscreen_window();
+    desk.wm.update_floating_drag(a, right_by(at, 100.0));
+    desk.run("[title=a] fullscreen enable");
+    desk.wm.end_floating_drag(a);
+    desk.check("let go");
+    assert_eq!(desk.rect("a"), Rect::new(0.0, 0.0, 1000.0, 500.0));
     assert_eq!(desk.stale(), None);
 }

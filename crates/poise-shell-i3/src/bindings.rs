@@ -566,7 +566,7 @@ impl ShellI3 {
         let escapes = |r: &KeyReading| r.key.eq_ignore_ascii_case("escape");
         if key.pressed
             && (escapes(&key.readings.text) || key.readings.binding.iter().any(escapes))
-            && self.cancel_tile_drag(fx)
+            && (self.cancel_tile_drag(fx) || self.cancel_drag(eng, fx))
         {
             self.keys.intercepted.insert(key.id);
             return Handled::Yes;
