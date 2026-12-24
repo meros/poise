@@ -107,12 +107,6 @@ impl WlrForeignToplevelState {
         }
     }
 
-    /// Number of bound (non-stopped) manager objects; used by tests and diagnostics.
-    #[must_use]
-    pub fn manager_count(&self) -> usize {
-        self.managers.iter().filter(|m| m.is_alive()).count()
-    }
-
     #[must_use]
     pub fn info(&self, key: u64) -> Option<&ToplevelInfo> {
         self.entries.get(&key).map(|e| &e.info)

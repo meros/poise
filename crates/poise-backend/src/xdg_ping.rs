@@ -236,15 +236,6 @@ impl PoiseState {
         ids
     }
 
-    /// Whether `window`'s client stopped answering pings.
-    #[must_use]
-    pub fn is_window_unresponsive(&self, window: WindowId) -> bool {
-        self.window_toplevels
-            .get(&window)
-            .and_then(|t| t.wl_surface().client())
-            .is_some_and(|c| self.xdg_ping.unresponsive.contains_key(&c.id()))
-    }
-
     /// The pings for `poisectl debug dump`.
     pub(crate) fn xdg_ping_json(&self) -> Value {
         let unresponsive: Vec<Value> = self

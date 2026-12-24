@@ -324,16 +324,6 @@ impl WindowRule {
         }
     }
 
-    /// Whether this rule has any criteria at all (rules without one are dropped by the parser).
-    #[must_use]
-    pub fn has_criteria(&self) -> bool {
-        self.criteria.is_some()
-            || self.app_id.is_some()
-            || self.title.is_some()
-            || self.class.is_some()
-            || self.shell.is_some()
-    }
-
     #[must_use]
     pub fn matches(&self, meta: &WindowMeta) -> bool {
         let ok = |pattern: Option<&str>,

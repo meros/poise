@@ -184,28 +184,13 @@ pub struct KmsScanoutPlan {
 
 impl KmsScanoutPlan {
     #[must_use]
-    pub fn is_direct_scanout(&self) -> bool {
-        matches!(self.primary, PrimaryPlanePlan::DirectScanout { .. })
-    }
-
-    #[must_use]
     pub fn uses_hardware_cursor(&self) -> bool {
         matches!(self.cursor, CursorPlanePlan::HardwarePlane { .. })
     }
 
     #[must_use]
-    pub fn has_overlays(&self) -> bool {
-        !self.overlays.is_empty()
-    }
-
-    #[must_use]
     pub fn overlay_count(&self) -> usize {
         self.overlays.len()
-    }
-
-    #[must_use]
-    pub fn uses_async_flip(&self) -> bool {
-        self.async_flip
     }
 }
 
