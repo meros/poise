@@ -201,8 +201,9 @@ fn blended(px: [u8; 4]) -> bool {
 /// checkerboard breaks the zigzag with short flats (two cells of one colour side by side), or
 /// turns grey, which leaves too little zigzag in the probe.
 fn assert_one_to_one(frame: &RgbaFrame, p: Area, what: &str) {
-    // White and the red differ from grey by little in the middle of a fade.
-    const STEEP: i32 = 16;
+    // White and the red differ from grey by little in the middle of a fade; 8-bit scene targets
+    // round such a step a level either way (a stretched cell is flat, near 0).
+    const STEEP: i32 = 12;
     let mut zigzag = 0usize;
     let mut total = 0usize;
     for y in (p.y0..p.y1).step_by(7) {
