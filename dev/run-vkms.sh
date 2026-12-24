@@ -7,7 +7,8 @@
 #                              WAYLAND_DISPLAY / SWAYSOCK to point clients and poisectl at
 #   dev/run-vkms.sh -- ARGS    extra poise arguments after --, such as --renderer vulkan. The renderer
 #                              that draws at the end must then be the one asked for, or with
-#                              POISE_VULKAN_FAIL=start|frame|lost, which breaks Vulkan, GLES
+#                              POISE_VULKAN_FAIL=start|frame|lost, which breaks Vulkan, GLES.
+#                              Without one: GLES, or with POISE_TEST_AUTO_SOFTWARE=1 Vulkan
 #
 # Needs the vkms card from dev/vkms-setup.sh (as root once, or the NixOS module nix/vkms.nix).
 #
@@ -103,6 +104,7 @@ LOG="$OUT/poise.log"
 
 export XDG_RUNTIME_DIR="$RUNTIME"
 export XDG_STATE_HOME="$OUT/state"
+export XDG_CONFIG_HOME="$OUT/config-home"
 export XDG_SESSION_TYPE=wayland
 export LIBSEAT_BACKEND=noop
 export POISE_SYSTEMD_SESSION=0
@@ -486,16 +488,30 @@ if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" && -x "$GRIM" ]]; then
     wait "${STILL[@]}" 2>/dev/null || true
 fi
 
-# The renderer. Without a request it is GLES and Vulkan is not even looked for. A Vulkan that cannot
-# draw at start, or fails twice while it draws, leaves the screens to GLES with the reason in the dump.
+# The renderer. `auto` takes no software Vulkan by itself, and this card has no GPU: then GLES draws and
+# Vulkan is not even looked for. With POISE_TEST_AUTO_SOFTWARE `auto` takes it, as it does a real GPU.
+# A Vulkan that cannot draw at start, or fails twice while it draws, leaves the screens to GLES with the
+# reason in the dump; so does one without a driver (VK_DRIVER_FILES names no file).
 renderer='.backend.renderer'
-if [[ " ${EXTRA[*]} " != *" --renderer vulkan "* && " ${EXTRA[*]} " != *" --renderer=vulkan "* ]]; then
-    check "GLES draws, and no Vulkan loader is mapped" "$renderer.active == \"gles\" and $renderer.why_not == null"
-    grep -q libvulkan "/proc/$(pgrep -P "$POISE_PID" -x poise || echo "$POISE_PID")/maps" &&
-        { say "FAIL the Vulkan loader is mapped"; FAILS=$((FAILS + 1)); }
+ASKED=auto
+[[ " ${EXTRA[*]} " =~ \ --renderer[=\ ]([a-z]+)\  ]] && ASKED="${BASH_REMATCH[1]}"
+no_loader() {
+    if grep -q libvulkan "/proc/$(pgrep -P "$POISE_PID" -x poise || echo "$POISE_PID")/maps"; then
+        say "FAIL the Vulkan loader is mapped"
+        FAILS=$((FAILS + 1))
+    fi
+}
+if [[ "$ASKED" == gles ]]; then
+    check "GLES draws as asked" "$renderer.active == \"gles\" and $renderer.why_not == null"
+    no_loader
+elif [[ "$ASKED" == auto && -z "${POISE_TEST_AUTO_SOFTWARE:-}" ]]; then
+    check "auto is GLES without a GPU" "$renderer.active == \"gles\" and ($renderer.why_not | contains(\"no GPU\"))"
+    no_loader
+elif [[ -n "${VK_DRIVER_FILES:-}" && ! -e "$VK_DRIVER_FILES" ]]; then
+    check "GLES draws without a Vulkan driver" "$renderer.active == \"gles\" and $renderer.why_not != null"
 elif [[ -n "${POISE_VULKAN_FAIL:-}" ]]; then
     check "GLES took over from Vulkan (POISE_VULKAN_FAIL=$POISE_VULKAN_FAIL)" \
-        "$renderer.active == \"gles\" and $renderer.asked_for == \"vulkan\" and ($renderer.why_not | contains(\"POISE_VULKAN_FAIL\"))"
+        "$renderer.active == \"gles\" and $renderer.asked_for == \"$ASKED\" and ($renderer.why_not | contains(\"POISE_VULKAN_FAIL\"))"
     if [[ "$POISE_VULKAN_FAIL" == lost ]]; then
         check "it failed twice while it drew" ".backend.state.vulkan_failures == 2"
     fi
