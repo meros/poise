@@ -392,6 +392,9 @@ impl SharedRuntime {
             // the commands before it queued (an output change, a frame to capture).
             state.poll_shell();
 
+            // Before the frame: an app starts on what it was told while this one is drawn.
+            let _ = self.display.flush_clients();
+
             // Let the backend upload textures, reconcile outputs, and present frames/cursors.
             if started {
                 hooks.post_dispatch(state);
@@ -544,6 +547,60 @@ mod tests {
         );
         state.start_shell();
         (tmp, runtime, state)
+    }
+
+    /// What the apps are told in a turn of the loop is out before the backend draws in it.
+    #[test]
+    fn apps_hear_before_the_frame_is_drawn() {
+        use std::io::{Read, Write};
+
+        struct Hooks {
+            app: UnixStream,
+            heard: Vec<u8>,
+            turns: u32,
+        }
+        impl BackendLoopHooks for Hooks {
+            fn on_start(&mut self, _: &mut PoiseState) {
+                // `wl_display.sync` with callback 2.
+                let words = [1_u32, 12 << 16, 2];
+                let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
+                self.app.write_all(&bytes).expect("the app asks");
+            }
+            fn post_dispatch(&mut self, _: &mut PoiseState) {
+                self.turns += 1;
+                let mut buf = [0; 256];
+                if let Ok(n) = self.app.read(&mut buf) {
+                    self.heard.extend(&buf[..n]);
+                }
+            }
+            fn next_wakeup(&self, _: &PoiseState) -> Option<Duration> {
+                Some(Duration::from_millis(5))
+            }
+            fn should_stop(&self) -> bool {
+                // The turn that read the request must have answered it before `post_dispatch`.
+                !self.heard.is_empty() || self.turns > 200
+            }
+        }
+
+        let (_tmp, runtime, mut state) = make_test_runtime_and_state();
+        let (app, server) = UnixStream::pair().expect("a socket");
+        app.set_nonblocking(true).expect("no waiting");
+        state
+            .display_handle
+            .insert_client(server, Arc::new(PoiseClientState::default()))
+            .expect("the app connects");
+        let mut hooks = Hooks {
+            app,
+            heard: Vec::new(),
+            turns: 0,
+        };
+        runtime.run(&mut state, &mut hooks).expect("the loop runs");
+        assert!(
+            !hooks.heard.is_empty(),
+            "no answer in {} turns",
+            hooks.turns
+        );
+        assert_eq!(hooks.turns, 1, "the answer came after a frame");
     }
 
     #[test]

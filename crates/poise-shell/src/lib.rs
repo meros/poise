@@ -126,6 +126,10 @@ pub struct WindowPlan {
     /// The window's frame in the global space, its decoration included: where it is when it is
     /// drawn. The engine places popups, constraints and captures by it.
     pub frame: Rect,
+    /// How much larger or smaller than its size the window rests on screen (1: as it is). Its
+    /// client is told a scale to match. Not for a passing view (an overview, a drag, a zoom),
+    /// which would have every client draw twice.
+    pub shown_scale: f32,
 }
 
 /// Who decides how large the client's content is, in logical pixels.

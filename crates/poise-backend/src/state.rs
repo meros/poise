@@ -269,6 +269,11 @@ pub struct PoiseState {
     /// (when `title` and `app_id` have been populated) so `SemanticRuleEngine` can route them
     /// atomically without stealing human focus.
     pub pending_toplevels: HashMap<ObjectId, ToplevelSurface>,
+    /// The windows that were `live` in the plan last applied.
+    pub(crate) live_windows: std::collections::BTreeSet<WindowId>,
+    /// When each window last had its callbacks answered ahead of a frame (`let_draw_now`), in
+    /// `now_ms`.
+    pub(crate) let_draw_at: std::collections::BTreeMap<WindowId, u64>,
     pub window_foreign_handles: HashMap<WindowId, ForeignToplevelHandle>,
     pub surface_to_window: HashMap<ObjectId, WindowId>,
     pub surface_to_id: HashMap<ObjectId, SurfaceId>,
@@ -540,6 +545,8 @@ impl PoiseState {
             startup_commands: Vec::new(),
             window_toplevels: HashMap::new(),
             pending_toplevels: HashMap::new(),
+            live_windows: std::collections::BTreeSet::new(),
+            let_draw_at: std::collections::BTreeMap::new(),
             window_foreign_handles: HashMap::new(),
             surface_to_window: HashMap::new(),
             surface_to_id: HashMap::new(),

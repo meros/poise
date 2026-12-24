@@ -182,6 +182,8 @@ impl PoiseState {
     pub(crate) fn forget_closed_window(&mut self, window: poise_types::WindowId) {
         self.transactions.forget(window);
         self.configure_serials.remove(&window);
+        self.live_windows.remove(&window);
+        self.let_draw_at.remove(&window);
     }
 
     /// What waited for the shell to be back: pointer warps (on DRM they wait for the frame) and

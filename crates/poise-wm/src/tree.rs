@@ -147,8 +147,8 @@ pub struct WindowMeta {
     #[serde(default)]
     pub urgent: bool,
     /// How much smaller or larger the window is shown than its layout rect, around the rect's
-    /// center (`poise_window_scale`). The client is not told: it keeps its size and its output's
-    /// scale, stays live, and Sway IPC reports the layout rect.
+    /// center (`poise_window_scale`). The client keeps its size, and draws at the scale it is shown
+    /// at (`WindowPlan::shown_scale`). It stays live, and Sway IPC reports the layout rect.
     #[serde(default = "unit_scale", skip_serializing_if = "is_unit_scale")]
     pub view_scale: f32,
 }

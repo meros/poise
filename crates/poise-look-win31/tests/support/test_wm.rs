@@ -283,6 +283,7 @@ impl TestWm {
                     live: true,
                     serial: 0,
                     frame: Default::default(),
+                    shown_scale: 1.0,
                 },
                 frame: Frame {
                     kind,

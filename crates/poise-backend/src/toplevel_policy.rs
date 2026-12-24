@@ -21,12 +21,26 @@ pub struct ToplevelPolicy {
     early_fullscreen: HashMap<ObjectId, Option<OutputId>>,
     /// `xdg-decoration` modes asked for before the first commit.
     decoration_wishes: HashMap<ObjectId, Option<Decoration>>,
+    /// The output a toplevel will open on, as its first configure had it.
+    opens_on: HashMap<ObjectId, OutputId>,
 }
 
 impl ToplevelPolicy {
     pub fn forget_surface(&mut self, surface: &ObjectId) {
         self.early_fullscreen.remove(surface);
         self.decoration_wishes.remove(surface);
+        self.opens_on.remove(surface);
+    }
+
+    pub(crate) fn set_opens_on(&mut self, surface: ObjectId, output: Option<OutputId>) {
+        match output {
+            Some(output) => self.opens_on.insert(surface, output),
+            None => self.opens_on.remove(&surface),
+        };
+    }
+
+    pub(crate) fn opens_on(&self, surface: &ObjectId) -> Option<OutputId> {
+        self.opens_on.get(surface).copied()
     }
 
     pub(crate) fn take_early_fullscreen(&mut self, surface: &ObjectId) -> Option<Option<OutputId>> {

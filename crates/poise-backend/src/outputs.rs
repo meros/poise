@@ -718,6 +718,9 @@ impl PoiseState {
         if let RequestOrigin::Protocol { config, .. } = &request.origin {
             crate::protocols::output_management::send_configuration_result(config, &outcome);
         }
+        // Windows, panels and lock surfaces have their new scale and size: a frame follows, which
+        // they need not wait for.
+        let _ = self.display_handle.flush_clients();
     }
 
     /// Apply a resolved plan to virtual heads (headless / nested / offscreen).

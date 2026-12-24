@@ -455,6 +455,7 @@ impl Shell for FloatShell {
                         live: true,
                         serial: 0,
                         frame: placed.frame,
+                        shown_scale: 1.0,
                     },
                 );
             }

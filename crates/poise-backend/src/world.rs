@@ -161,6 +161,10 @@ impl PoiseState {
         let now = self.now_ms();
         let preview =
             self.with_shell(|shell, _| shell.preview_open(&world, window, early_fullscreen, now));
+        // The scale of where it opens, ahead of the size: its first buffer is right for both.
+        let opens_on = preview.as_ref().and_then(|p| p.output);
+        self.toplevel_policy.set_opens_on(surface.id(), opens_on);
+        self.update_surface_output(surface);
         match preview {
             Some(preview) => Self::configure_toplevel(toplevel, preview.size, &preview.states),
             None => Self::configure_toplevel(toplevel, (0, 0), &WindowStates::default()),
@@ -202,6 +206,7 @@ impl PoiseState {
 
         self.surface_to_window.insert(surface.id(), window_id);
         self.window_toplevels.insert(window_id, toplevel);
+        self.toplevel_policy.set_opens_on(surface.id(), None);
         if returned.is_some() {
             self.toplevel_policy.forget_surface(&surface.id());
         }

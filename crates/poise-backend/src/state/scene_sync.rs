@@ -233,19 +233,35 @@ impl PoiseState {
         let now = self.now_ms();
         let plan = shell.plan(&self.world, now);
         self.store_plan(plan);
+        // Windows that are told another size out of sight, or come into sight: they may draw at once.
+        let mut may_draw = Vec::new();
+        let mut told = false;
         for (&window, wp) in &plan.windows {
             let Some(toplevel) = self.window_toplevels.get(&window) else {
                 continue;
             };
-            let last = self
-                .configure_serials
-                .insert(window, wp.serial)
-                .unwrap_or(0);
+            let known = self.configure_serials.insert(window, wp.serial);
+            let shows = if wp.live {
+                self.live_windows.insert(window)
+            } else {
+                self.live_windows.remove(&window);
+                false
+            };
+            // One that just mapped has just drawn.
+            if shows && known.is_some() {
+                may_draw.push(window);
+            }
+            let last = known.unwrap_or(0);
             if wp.serial == last {
                 continue;
             }
             if let Some(&sid) = self.surface_to_id.get(&toplevel.wl_surface().id()) {
                 self.scene.surfaces.freeze_current_frame(sid);
+            }
+            told = true;
+            let size = Some(SmithaySize::from(plan_size(wp)));
+            if !wp.live && toplevel.with_pending_state(|state| state.size != size) {
+                may_draw.push(window);
             }
             if let Some(serial) = Self::configure_toplevel(toplevel, plan_size(wp), &wp.states) {
                 self.transactions.send(window, serial);
@@ -291,9 +307,13 @@ impl PoiseState {
                 {
                     state.size = Some(sz);
                     changed = true;
+                    if wp.is_some_and(|p| !p.live) {
+                        may_draw.push(window);
+                    }
                 }
                 changed
             });
+            told |= changed;
             if changed {
                 sent.push((window, toplevel.send_configure()));
             } else if resizing_changed {
@@ -306,6 +326,15 @@ impl PoiseState {
                 self.scene.surfaces.freeze_current_frame(sid);
             }
             self.transactions.send(window, serial);
+        }
+        // After the configures, so that an app that draws on its callback has the new size by
+        // then. And out now: what follows may draw a frame, and this need not wait for it.
+        for window in may_draw {
+            told = true;
+            self.let_draw_now(window);
+        }
+        if told {
+            let _ = self.display_handle.flush_clients();
         }
         if focus != self.applied_focus && !self.is_session_locked() {
             self.refresh_keyboard_focus();

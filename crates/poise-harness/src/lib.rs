@@ -468,8 +468,27 @@ pub enum RecordedKeyboardEvent {
     },
 }
 
+/// What a [`WaylandTestClient`] was told about how to draw, or drew, for [`ClientState::log`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Told {
+    /// The configure of a window, a panel or a lock surface, with a size.
+    Size(i32, i32),
+    /// `wp_fractional_scale_v1.preferred_scale`, in 120ths.
+    Scale(u32),
+    /// `wl_surface.preferred_buffer_scale`.
+    BufferScale(i32),
+    /// A frame callback was answered.
+    Frame,
+    /// The client itself starts to draw a buffer of this size ([`WaylandTestClient::draw`]).
+    Drew(i32, i32),
+}
+
 #[derive(Default)]
 pub struct ClientState {
+    /// What the client was told and when, in order.
+    pub log: Vec<(Instant, Told)>,
+    /// Every `wl_surface.preferred_buffer_scale`, in order, with its surface.
+    pub buffer_scales: Vec<(wl_surface::WlSurface, i32)>,
     pub compositor: Option<wl_compositor::WlCompositor>,
     pub subcompositor: Option<wl_subcompositor::WlSubcompositor>,
     pub shm: Option<wl_shm::WlShm>,
@@ -865,6 +884,37 @@ impl WaylandTestClient {
         let _ = self.queue.flush();
     }
 
+    /// Draw the size last told, with a frame callback, and log it.
+    pub fn draw(&mut self, argb: u32) {
+        let qh = self.queue.handle();
+        if let Some(surface) = &self.state.surface {
+            surface.frame(&qh, ());
+        }
+        let (w, h) = self.state.last_configure_size.unwrap_or((128, 128));
+        self.state.log.push((Instant::now(), Told::Drew(w, h)));
+        self.commit_solid_shm_buffer(argb);
+    }
+
+    /// Read events for up to `wait`, without a request to the compositor: nothing this does wakes
+    /// it. True if something came.
+    pub fn read_events(&mut self, wait: Duration) -> bool {
+        let _ = self.queue.flush();
+        if let Some(guard) = self.queue.prepare_read() {
+            let mut fd = libc::pollfd {
+                fd: std::os::fd::AsRawFd::as_raw_fd(&guard.connection_fd()),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one valid `pollfd` on the stack, for the length of the call.
+            let n = unsafe { libc::poll(&raw mut fd, 1, wait.as_millis() as libc::c_int) };
+            if n <= 0 {
+                return false;
+            }
+            let _ = guard.read();
+        }
+        self.queue.dispatch_pending(&mut self.state).unwrap_or(0) > 0
+    }
+
     /// Pump events until `frames_done` reaches `count`; after the hang guard, return what it is
     /// for the caller's assertion to show.
     pub fn wait_for_frames(&mut self, count: usize) -> usize {
@@ -1168,7 +1218,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
             state.advertised_globals.push(interface.clone());
             match interface.as_str() {
                 "wl_compositor" => {
-                    state.compositor = Some(registry.bind(name, version.min(5), qh, ()));
+                    state.compositor = Some(registry.bind(name, version.min(6), qh, ()));
                 }
                 "wl_subcompositor" => {
                     state.subcompositor = Some(registry.bind(name, version.min(1), qh, ()));
@@ -1406,6 +1456,7 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for ClientState {
             xdg_toplevel::Event::Configure { width, height, .. } => {
                 if width > 0 && height > 0 {
                     state.last_configure_size = Some((width, height));
+                    state.log.push((Instant::now(), Told::Size(width, height)));
                 }
             }
             xdg_toplevel::Event::Close => {
@@ -1433,7 +1484,9 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for ClientState {
         {
             state.pending_layer_serial = Some(serial);
             if width > 0 && height > 0 {
-                state.last_configure_size = Some((width as i32, height as i32));
+                let (width, height) = (width as i32, height as i32);
+                state.last_configure_size = Some((width, height));
+                state.log.push((Instant::now(), Told::Size(width, height)));
             }
         }
     }
@@ -1468,6 +1521,7 @@ impl Dispatch<WpFractionalScaleV1, ()> for ClientState {
     ) {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
             state.preferred_scale_120 = Some(scale);
+            state.log.push((Instant::now(), Told::Scale(scale)));
             state
                 .preferred_scales
                 .push((fractional_scale.clone(), scale));
@@ -1529,7 +1583,9 @@ impl Dispatch<ExtSessionLockSurfaceV1, ()> for ClientState {
         } = event
         {
             state.pending_lock_configure = Some((serial, width, height));
-            state.last_configure_size = Some((width as i32, height as i32));
+            let (width, height) = (width as i32, height as i32);
+            state.last_configure_size = Some((width, height));
+            state.log.push((Instant::now(), Told::Size(width, height)));
         }
     }
 }
@@ -1549,6 +1605,11 @@ impl Dispatch<wl_surface::WlSurface, ()> for ClientState {
         let (entered, output) = match event {
             wl_surface::Event::Enter { output } => (true, output),
             wl_surface::Event::Leave { output } => (false, output),
+            wl_surface::Event::PreferredBufferScale { factor } => {
+                state.log.push((Instant::now(), Told::BufferScale(factor)));
+                state.buffer_scales.push((surface.clone(), factor));
+                return;
+            }
             _ => return,
         };
         state
@@ -1568,6 +1629,7 @@ impl Dispatch<wl_callback::WlCallback, ()> for ClientState {
     ) {
         if let wl_callback::Event::Done { .. } = event {
             state.frames_done += 1;
+            state.log.push((Instant::now(), Told::Frame));
         }
     }
 }

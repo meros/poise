@@ -539,6 +539,7 @@ mod tests {
                 live: true,
                 serial: 0,
                 frame: Rect::default(),
+                shown_scale: 1.0,
             },
             frame: Frame {
                 kind: poise_desktop::FrameKind::Normal,

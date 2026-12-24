@@ -357,6 +357,7 @@ impl Builder<'_> {
                 live: false,
                 serial: 0,
                 frame: outer,
+                shown_scale: meta.view_scale,
             },
             frame,
         }

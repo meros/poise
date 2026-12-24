@@ -731,6 +731,7 @@ impl ShellI3 {
             activated: wm.focused_window() == Some(window),
             ..poise_shell::WindowStates::default()
         };
+        let output = wm.window_output(window);
         // The content size comes from the look's frame of the window in that layout: measure it
         // on the copy, with a cache of its own, and put the real ones back.
         let real_wm = std::mem::replace(&mut self.wm, wm);
@@ -738,7 +739,11 @@ impl ShellI3 {
         let size = self.configure_sizes(world, [(window, rect)])[0].1;
         self.wm = real_wm;
         self.desktop_cache = real_cache;
-        Some(poise_shell::OpenPreview { size, states })
+        Some(poise_shell::OpenPreview {
+            size,
+            states,
+            output,
+        })
     }
 }
 

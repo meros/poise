@@ -131,8 +131,9 @@ every change at once. The whole rule: [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#
 ## Scaled windows
 
 `poise_window_scale <factor>|+<d>|-<d>|reset` shows a window smaller or larger than its place in the
-layout, between 0.1 and 4. The content stays live, and the app is not told: it keeps its size and
-does not draw anew. Clicks still reach the right place. It works with criteria too:
+layout, between 0.1 and 4. The content stays live. The app keeps its size and draws once more, at
+the scale it is shown at, so that it is sharp (at most twice the scale of the screen; X11 apps, which
+share one scale, are not told). Clicks still reach the right place. It works with criteria too:
 `[app_id="mpv"] poise_window_scale 0.4`.
 
 The scale belongs to the window (`WindowMeta::view_scale`): undo and a live switch keep it, and

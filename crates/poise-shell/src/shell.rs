@@ -246,6 +246,8 @@ pub struct OpenPreview {
     /// The content size, in logical pixels.
     pub size: (i32, i32),
     pub states: WindowStates,
+    /// The output it will open on, for its scale. `None`: the engine takes the focused one.
+    pub output: Option<OutputId>,
 }
 
 /// One fd a shell asked the engine's loop to wake for ([`FdWatcher::watch`]).
