@@ -189,12 +189,7 @@ impl PoiseState {
         self.screen_input.next_id += 1;
         info!(device = %identifier, kind = ?device.kind, "touchscreen or pen added");
         match device.kind {
-            ScreenInputKind::Touch => {
-                if self.seat.get_touch().is_none() {
-                    // For the capability only: `touch.rs` sends the events.
-                    self.seat.add_touch();
-                }
-            }
+            ScreenInputKind::Touch => self.expect_touchscreen(),
             ScreenInputKind::Pen => self.announce_tablet(&device),
         }
         self.screen_input.devices.push(Known {
@@ -210,9 +205,22 @@ impl PoiseState {
         self.let_go_of_device(Some(id));
         self.screen_input.pens.retain(|p| p.device != id);
         self.screen_input.devices.retain(|d| d.id != id);
+        // The seat keeps the touch capability, as the apps keep the tablets: GTK 4 (4.24.1) crashes
+        // when it goes while a touch event is still queued, and a console switch, sleep or an
+        // unplugged screen takes the device away while a finger may be down.
+    }
+
+    /// Whether a touchscreen is there now.
+    pub(crate) fn has_touchscreen(&self) -> bool {
         let touch = |d: &Known| d.device.kind == ScreenInputKind::Touch;
-        if !self.screen_input.devices.iter().any(touch) {
-            self.seat.remove_touch();
+        self.screen_input.devices.iter().any(touch)
+    }
+
+    /// Apps may use touch from the start: the last Poise had a touchscreen.
+    pub(crate) fn expect_touchscreen(&mut self) {
+        if self.seat.get_touch().is_none() {
+            // For the capability only: `touch.rs` sends the events.
+            self.seat.add_touch();
         }
     }
 
