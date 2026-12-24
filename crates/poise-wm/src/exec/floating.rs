@@ -99,14 +99,23 @@ impl WmState {
         Some(rect)
     }
 
-    /// The pointer holds the floating container that `id` is in, or is. It is drawn above
-    /// everything until it is let go.
+    /// The floating container that the pointer holds, if it still floats.
+    fn held_floating(&self) -> Option<NodeId> {
+        self.active_floating_drag
+            .filter(|top| self.is_floating_toplevel(*top) && !self.is_scratchpad_hidden(*top))
+    }
+
+    /// The floating container that the pointer holds and that is drawn above everything until it
+    /// is let go. `None` too when something in it is fullscreen: then it follows no more, and only
+    /// what is fullscreen shows.
+    pub(crate) fn shown_held_floating(&self) -> Option<NodeId> {
+        self.held_floating()
+            .filter(|top| !self.has_fullscreen(*top))
+    }
+
+    /// Whether `id` is [`Self::shown_held_floating`], or in it.
     pub(crate) fn is_held_floating(&self, id: NodeId) -> bool {
-        self.active_floating_drag.is_some_and(|held| {
-            held == self.toplevel(id)
-                && self.is_floating_toplevel(held)
-                && !self.is_scratchpad_hidden(held)
-        })
+        self.shown_held_floating() == Some(self.toplevel(id))
     }
 
     /// What is fullscreen on `ws` and would hide the floating container `top` there.
@@ -378,7 +387,8 @@ impl WmState {
             .floating_drag_home
             .filter(|home| self.workspaces.contains_key(&home.workspace));
         let top = self.window_to_node.get(&window).map(|&n| self.toplevel(n));
-        let (Some(home), Some(top)) = (home, top.filter(|t| self.is_held_floating(*t))) else {
+        let (Some(home), Some(top)) = (home, top.filter(|t| self.held_floating() == Some(*t)))
+        else {
             return self.end_floating_drag(window);
         };
         let mut events = Vec::new();

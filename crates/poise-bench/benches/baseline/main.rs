@@ -467,7 +467,8 @@ impl Scene<'_> {
         }
         let scale = if quick { 1 } else { 2 };
         settle(self.app);
-        let (x, y) = circle(0, 1.0);
+        // Inside a tile of every grid: the path itself starts between two rows of the second.
+        let (x, y) = (1300, 480);
         self.input.motion(x, y);
         self.input.sync();
         self.comp.command(&format!("poise_key {KEY_SUPER} 1"));
