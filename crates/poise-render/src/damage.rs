@@ -147,8 +147,9 @@ pub fn band_strips(inner: Rect, grown: Rect) -> impl Iterator<Item = Rect> {
         .filter(|r| r.w > 0.0 && r.h > 0.0)
 }
 
-/// Clamp logical damage rects into output-relative physical pixel rects, merging into a bounded
-/// list (`<= 8` rects; if more than 8, collapses to their bounding union to avoid draw-call fanout).
+/// Clamp logical damage rects into output-relative physical pixel rects, joining those that overlap
+/// or cost no more pixels joined ([`join_slices`]), into a bounded list (`<= 8` rects; if more than
+/// 8, collapses to their bounding union to avoid draw-call fanout).
 #[must_use]
 pub fn physical_damage_rects(
     logical_damage: &[Rect],
@@ -176,6 +177,7 @@ pub fn physical_damage_rects(
             rects.push(bounded);
         }
     }
+    join_slices(&mut rects);
     if rects.len() > 8 {
         let mut union = rects[0];
         for r in &rects[1..] {
@@ -184,6 +186,31 @@ pub fn physical_damage_rects(
         return vec![union];
     }
     rects
+}
+
+/// Join the rectangles that overlap, or that cover no more pixels joined than apart, until none
+/// do. A renderer draws each rectangle as its own slice and runs every op under it again, so two
+/// slices that overlap cost the CPU twice and the GPU the overlap twice.
+fn join_slices(rects: &mut Vec<Rect>) {
+    let area = |r: Rect| r.w * r.h;
+    let mut i = 0;
+    while i < rects.len() {
+        let mut joined = false;
+        let mut j = i + 1;
+        while j < rects.len() {
+            let (a, b) = (rects[i], rects[j]);
+            let both = a.union(b);
+            if a.intersects(b) || area(both) <= area(a) + area(b) {
+                rects[i] = both;
+                rects.swap_remove(j);
+                joined = true;
+            } else {
+                j += 1;
+            }
+        }
+        // A grown rectangle may now meet one it was tested against before.
+        i = if joined { 0 } else { i + 1 };
+    }
 }
 
 /// Returns `true` if `rects` effectively covers the entire `(out_w, out_h)` output.
@@ -235,7 +262,59 @@ impl DamageHistory {
 
 #[cfg(test)]
 mod tests {
-    use super::{Rect, band_strips, blur_band};
+    use super::{Rect, band_strips, blur_band, physical_damage_rects};
+
+    /// Overlapping slices each run every op under them again: they are drawn as one, and a slice
+    /// inside another, or the same one twice, adds no slice.
+    #[test]
+    fn overlapping_and_nested_slices_are_joined() {
+        let output = Rect::new(0.0, 0.0, 1000.0, 800.0);
+        let damage = [
+            Rect::new(0.0, 0.0, 400.0, 300.0),
+            Rect::new(300.0, 0.0, 400.0, 300.0),
+            Rect::new(50.0, 50.0, 10.0, 10.0),
+            Rect::new(50.0, 50.0, 10.0, 10.0),
+        ];
+        let slices = physical_damage_rects(&damage, output, 1.0, 1000, 800);
+        assert_eq!(slices, vec![Rect::new(0.0, 0.0, 700.0, 300.0)]);
+    }
+
+    /// Two slices far apart stay two: joined they would draw the empty space between them.
+    #[test]
+    fn distant_slices_stay_apart() {
+        let output = Rect::new(0.0, 0.0, 1000.0, 800.0);
+        let damage = [
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+            Rect::new(800.0, 600.0, 100.0, 100.0),
+        ];
+        let slices = physical_damage_rects(&damage, output, 1.0, 1000, 800);
+        assert_eq!(slices.len(), 2, "{slices:?}");
+    }
+
+    /// Two slices that share an edge cost no more pixels as one.
+    #[test]
+    fn touching_slices_are_joined() {
+        let output = Rect::new(0.0, 0.0, 1000.0, 800.0);
+        let damage = [
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+            Rect::new(100.0, 0.0, 100.0, 100.0),
+        ];
+        let slices = physical_damage_rects(&damage, output, 1.0, 1000, 800);
+        assert_eq!(slices, vec![Rect::new(0.0, 0.0, 200.0, 100.0)]);
+    }
+
+    /// A join that grows a slice into one tested before is joined with it too.
+    #[test]
+    fn a_grown_slice_joins_an_earlier_one() {
+        let output = Rect::new(0.0, 0.0, 1000.0, 800.0);
+        let damage = [
+            Rect::new(0.0, 200.0, 100.0, 100.0),
+            Rect::new(400.0, 0.0, 100.0, 100.0),
+            Rect::new(0.0, 0.0, 450.0, 250.0),
+        ];
+        let slices = physical_damage_rects(&damage, output, 1.0, 1000, 800);
+        assert_eq!(slices, vec![Rect::new(0.0, 0.0, 500.0, 300.0)]);
+    }
 
     #[test]
     fn a_slice_far_from_every_blur_is_drawn_as_it_is() {
