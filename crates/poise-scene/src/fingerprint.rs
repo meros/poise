@@ -4,7 +4,7 @@ use std::hash::Hasher;
 
 /// A 64-bit hash for change detection: the scene's paint-cache key and the per-node damage
 /// fingerprints, computed for every node on every frame that moves something
-/// (docs/history/efficiency.md, step 7b). SipHash's protection against chosen keys is not needed
+/// (docs/history/efficiency.md). SipHash's protection against chosen keys is not needed
 /// there and cost about 15 % of a frame of an open transition at 40 windows.
 ///
 /// Each step maps the state through a bijection for a given input word, so two inputs of the same

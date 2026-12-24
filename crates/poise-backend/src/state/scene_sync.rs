@@ -63,7 +63,7 @@ impl PoiseState {
         self.shell.get().drawn(&self.scene, self.now_ms())
     }
 
-    /// Whether a layout change waits for its clients (a transaction in flight, step 7c) or the
+    /// Whether a layout change waits for its clients (a transaction in flight) or the
     /// look waits to show a new window: the loop wakes for frames meanwhile, though nothing
     /// moves, so that the transaction applies on its timeout.
     #[must_use]
@@ -184,7 +184,7 @@ impl PoiseState {
             surfaces: &surfaces,
             now_ms: now,
         };
-        // The look runs only when what it reads changed, or something moves (step 7a).
+        // The look runs only when what it reads changed, or something moves.
         if shell.draw(&frame, &mut self.scene) {
             crate::counters::SCENE_SYNCS.fetch_add(1, Ordering::Relaxed);
             // Kept for what places itself on a window while the shell is out of its box for a
@@ -220,8 +220,8 @@ impl PoiseState {
         }
     }
 
-    /// Tell the clients what the shell's plan says (contract 1, step 8), inside the transaction
-    /// that the caller formed (step 7c):
+    /// Tell the clients what the shell's plan says (contract 1), inside the transaction
+    /// that the caller formed:
     /// - a window whose plan has a new serial (the WM asked to configure it) gets a configure,
     ///   also when it repeats the last one; its frame freezes until it answers;
     /// - every window whose size, fullscreen or tiled state changed without that gets one;

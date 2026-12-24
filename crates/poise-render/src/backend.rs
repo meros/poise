@@ -5,7 +5,7 @@ use thiserror::Error;
 use crate::graph::{PassKind, RenderGraph};
 use crate::png::RgbaFrame;
 
-/// User/CLI preference for selecting Poise's Plane 4 GPU renderer backend.
+/// User/CLI preference for selecting Poise's GPU renderer backend.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RendererPreference {
@@ -41,7 +41,7 @@ impl RendererPreference {
     }
 }
 
-/// Concrete Plane 4 renderer backend active at runtime.
+/// Concrete renderer backend active at runtime.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ActiveRendererKind {
@@ -196,7 +196,7 @@ pub struct FrameStats {
     pub missing_textures: usize,
     /// True when the output frame was rendered in HDR / wide-gamut mode.
     pub hdr_active: bool,
-    /// Which Plane 4 renderer executed this frame.
+    /// Which renderer executed this frame.
     pub renderer_kind: ActiveRendererKind,
     /// Where the frame's CPU time went, for the slow frame log.
     pub cpu: FrameCpuTimes,
@@ -597,8 +597,8 @@ mod tests {
 
     #[test]
     fn window_effects_leave_fullscreen_to_direct_scanout() {
-        use poise_look_fx::{EdgeStyle, ReconcilerConfig};
-        use poise_testkit::Fx;
+        use poise_look_edge::{EdgeStyle, ReconcilerConfig};
+        use poise_testkit::LookRig;
         use poise_wm::{WindowBlur, WmCommand, WmState};
 
         let left = Rect::new(0.0, 0.0, 1920.0, 1080.0);
@@ -621,7 +621,7 @@ mod tests {
         assert!(wm.window_rect(video).unwrap().approx_eq(left, 0.5));
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             blur: WindowBlur {
                 enabled: true,
@@ -721,8 +721,8 @@ mod tests {
 
     #[test]
     fn per_window_effects_preserve_fullscreen_direct_scanout_and_glass_tab_strip_compiles() {
-        use poise_look_fx::{EdgeStyle, ReconcilerConfig};
-        use poise_testkit::Fx;
+        use poise_look_edge::{EdgeStyle, ReconcilerConfig};
+        use poise_testkit::LookRig;
         use poise_wm::{LayoutMode, WindowBlur, WmCommand, WmState};
 
         let output = Rect::new(0.0, 0.0, 1280.0, 720.0);
@@ -739,7 +739,7 @@ mod tests {
         assert!(res.iter().all(Result::is_ok));
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             blur: WindowBlur {
                 enabled: false,

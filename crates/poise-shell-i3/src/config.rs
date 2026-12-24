@@ -1,11 +1,11 @@
-//! The config, as the shell keeps it (v0.8 step 6a): what it sets in the WM and the look at start
+//! The config, as the shell keeps it: what it sets in the WM and the look at start
 //! and on a reload, and what it hands the engine (input settings, outputs, wallpaper, commands
 //! to start) as [`ShellAction`]s.
 
 use std::path::PathBuf;
 
 use poise_config::{AccelProfile, LookKind, PoiseConfig};
-use poise_look_fx::{EdgeStyle, ReconcilerConfig};
+use poise_look_edge::{EdgeStyle, ReconcilerConfig};
 use poise_types::OutputId;
 use poise_wm::{InputDeviceInfo, WmState};
 use tracing::{info, warn};

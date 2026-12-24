@@ -1,15 +1,11 @@
-//! The i3 shell: Poise's i3 WM and its look, on the engine's contract 1
+//! The i3 shell: Poise's window manager and its looks, on the engine's contract 1
 //! (see `docs/ENGINE_AND_SHELL.md`).
 //!
-//! Step 6.0 moved two things here from `poise-backend`: the seam where `World` events reach the
-//! WM ([`ShellI3::event`], which runs the semantic rules first) and the look half (the one place
-//! that names a look, and the downcast to the edge look). Step 6c moved the AI control plane
-//! ([`ai`]), the agents' presence on windows and the telemetry. Step 6d moved the composition
-//! modes ([`mode`]), the look's overlays, the pointer on the look's parts ([`pointer`]) and the
-//! 3.1 system menu ([`system_menu`]). Step 6b moved Sway IPC here ([`ipc`]): the socket server,
-//! the routing of requests, the subscriptions and the queued events. Step 6a moved the config,
-//! the key and switch bindings ([`bindings`]) and what a reload changes ([`config`]). The WM
-//! itself is still in the backend, which passes it in; step 8 moves it here.
+//! [`ShellI3`] owns the WM. [`ShellI3::event`] is where the engine's events reach it, after the
+//! semantic rules. This is the one place that names a look. Beside them: the config and what a
+//! reload changes ([`config`]), key and switch bindings ([`bindings`]), Sway IPC ([`ipc`]), the
+//! composition modes ([`mode`]), the pointer on the look's parts ([`pointer`]), the 3.1 system menu
+//! ([`system_menu`]) and the AI control plane ([`ai`]).
 
 #[cfg(feature = "ai")]
 pub mod ai;
@@ -54,7 +50,7 @@ use std::path::PathBuf;
 
 use poise_config::{Keymap, LookKind, PoiseConfig};
 use poise_desktop::{Desktop, Look, Panels, Surroundings};
-use poise_look_fx::{ReconcilerConfig, SceneReconciler};
+use poise_look_edge::{ReconcilerConfig, SceneReconciler};
 use poise_look_win31::Win31Look;
 use poise_scene::{OverlayState, SceneGraph};
 #[cfg(feature = "ai")]
@@ -102,7 +98,7 @@ pub struct ShellI3 {
     /// Sway IPC: `SWAYSOCK` and the events not yet sent to subscribers.
     pub ipc: ipc::ShellIpc,
     /// The config as last read. The engine still reads its own settings here (outputs, input
-    /// devices, XWayland) until it has a config type of its own (step 8).
+    /// devices, XWayland) until it has a config type of its own.
     pub config: PoiseConfig,
     /// The file the config came from; `None` for a built-in or test config.
     pub config_path: Option<PathBuf>,
@@ -367,7 +363,7 @@ impl ShellI3 {
 
     /// The look draws `desktop`, but only when the desktop (its build count `builds`),
     /// the world, the surroundings, its own state or a window's buffer presence changed, or
-    /// something moves (step 7a). `true` when it drew. The 3.1 look, which has the system menu,
+    /// something moves. `true` when it drew. The 3.1 look, which has the system menu,
     /// always draws. `moved`: what [`poise_wm::desktop::DesktopCache::moved`] says; when it covers
     /// all that is new since the last draw, the look may write that one window alone.
     #[allow(clippy::too_many_arguments)]
@@ -847,7 +843,7 @@ fn make_look(config: &PoiseConfig, kind: LookKind, animate_layout: bool) -> Box<
     match kind {
         LookKind::Edge => {
             let mut fx = ReconcilerConfig {
-                settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
+                settle_timeout_ms: poise_look_edge::settle::SETTLE_TIMEOUT_MS,
                 // Title bars are as high as the renderer's font.
                 text_measure: Some(std::sync::Arc::new(
                     poise_render::font::RendererTextMeasure::new(),

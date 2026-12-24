@@ -33,7 +33,7 @@ pub use theme::{Rgb, Theme};
 use sync::{Synced, Tag};
 use theme::size;
 
-/// An output as the look needs it. Until `World` (step 5) the caller hands these over.
+/// An output as the look needs it. The caller hands these over.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OutputInfo {
     pub id: OutputId,
@@ -169,8 +169,7 @@ impl Win31Look {
         look
     }
 
-    /// Text can be measured outside of drawing (through `World` from step 5); until then the
-    /// caller passes the renderer's measure.
+    /// Measures text with the renderer's own measure, which the caller passes.
     #[must_use]
     pub fn with_measure(mut self, measure: Measure) -> Self {
         self.measure = measure;

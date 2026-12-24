@@ -1,4 +1,4 @@
-//! The second shell on the engine (step 8, `poise --shell float`): windows open, take the focus,
+//! The second shell on the engine (`poise --shell float`): windows open, take the focus,
 //! cycle, move by their title bars and close, the lock keeps every key from the shell, and a live
 //! switch keeps the windows where they were. Nothing here speaks IPC: the float shell has none,
 //! so the tests drive it as a person does, with a virtual keyboard and pointer.

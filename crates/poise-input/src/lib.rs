@@ -1,5 +1,4 @@
-//! Plane 3: unified inverse-transform hit-testing, keybindings and gestures. The composition
-//! modes moved to `poise-shell-i3` in v0.8 step 6d.
+//! Hit-testing through transforms, key bindings and gestures.
 //!
 //! Zero Wayland, Smithay, OS, or GPU dependencies.
 

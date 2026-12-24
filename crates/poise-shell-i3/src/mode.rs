@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use poise_config::{AgentPeekStyle, InputAction, Keymap};
 use poise_desktop::ItemKey;
 use poise_input::{HitResult, Modifiers, SceneHit, hit_test, hit_test_scene};
-use poise_look_fx::SceneReconciler;
+use poise_look_edge::SceneReconciler;
 
 mod agent_hud_draw;
 mod command_palette_draw;
@@ -78,13 +78,11 @@ pub enum ModeOutcome {
     },
 }
 
-/// Non-destructive composition mode trait.
-///
-/// Modes override scene presentation via `scene_overrides` and intercept input without
-/// mutating `poise-wm` until the user commits an action.
-/// The surface of a window, as the look keeps it until `World` (step 5).
+/// The surface of a window, as the look keeps it.
 pub type Surfaces<'a> = &'a dyn Fn(WindowId) -> Option<SurfaceId>;
 
+/// A composition mode: it changes how the scene is shown (`scene_overrides`) and takes input,
+/// and changes nothing in `poise-wm` until the user picks something.
 pub trait CompositionMode {
     fn name(&self) -> &'static str;
 
@@ -2367,8 +2365,8 @@ impl CompositionModeStack {
 
 #[cfg(test)]
 mod tests {
-    use poise_look_fx::ReconcilerConfig;
-    use poise_testkit::Fx;
+    use poise_look_edge::ReconcilerConfig;
+    use poise_testkit::LookRig;
 
     use super::*;
 
@@ -2393,7 +2391,7 @@ mod tests {
         assert!(!wm.is_window_visible(a2));
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig::default());
+        let mut reconciler = LookRig::new(ReconcilerConfig::default());
         reconciler.reconcile(&wm, &mut scene, 0);
 
         let mut stack = CompositionModeStack::new();
@@ -2480,7 +2478,7 @@ mod tests {
         let orig_r2 = wm.window_rect(w2).unwrap();
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             ..ReconcilerConfig::default()
         });
@@ -2604,7 +2602,7 @@ mod tests {
         );
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             ..ReconcilerConfig::default()
         });
@@ -2737,7 +2735,7 @@ mod tests {
         assert_ne!(r1_splith, r1_splitv);
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             ..ReconcilerConfig::default()
         });
@@ -2852,7 +2850,7 @@ mod tests {
         let orig_r2 = wm.window_rect(w2).unwrap();
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig::default());
+        let mut reconciler = LookRig::new(ReconcilerConfig::default());
         reconciler.reconcile(&wm, &mut scene, 0);
 
         let keymap = poise_config::default_keymap("foot");
@@ -3003,7 +3001,7 @@ mod tests {
         );
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig::default());
+        let mut reconciler = LookRig::new(ReconcilerConfig::default());
         reconciler.reconcile(&wm, &mut scene, 600);
         let keymap = poise_config::default_keymap("foot");
 
@@ -3085,7 +3083,7 @@ mod tests {
         wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::Tabbed));
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             ..ReconcilerConfig::default()
         });

@@ -226,7 +226,7 @@ pub struct OpenWindowOptions {
     pub annotation: AgentAnnotation,
 }
 
-/// Pure, deterministic window manager state (Plane 1).
+/// Pure, deterministic window manager state.
 #[derive(Debug, Clone)]
 pub struct WmState {
     next_output_id: u64,

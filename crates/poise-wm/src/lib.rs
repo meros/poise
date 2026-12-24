@@ -1,4 +1,5 @@
-//! Plane 1: Pure deterministic i3/Sway window management core.
+//! The window manager: sway's tree, workspaces, rules, layouts and commands, as plain state. The
+//! same commands always give the same result.
 //!
 //! Zero Wayland, Smithay, OS, or GPU dependencies.
 

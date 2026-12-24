@@ -77,10 +77,9 @@ before `~/.config/sway/config`, so it can have a file without them. Note that ho
 
 ## In the code
 
-`crates/poise-look-fx/src/edge.rs` draws it. It is a way for the FX reconciler to draw
-(`ReconcilerConfig::edge`), so the springs, the settle rule and the cross-fades are the same code.
-`AppearanceConfig::for_look` holds the defaults. `crates/poise-harness/tests/edge_shot.rs` makes
-pictures of it from a sway config.
+`crates/poise-look-edge` draws it: `edge.rs` the rings, titles and shadows, `reconciler.rs` the
+springs, the settle rule and the cross-fades. `AppearanceConfig::for_look` holds the defaults.
+`crates/poise-harness/tests/edge_shot.rs` makes pictures of it from a sway config.
 
 A see-through line carries its strength as the opacity of its node, not in its colour: opacity is
 blended in sRGB as clients do it, a colour's alpha in linear light.

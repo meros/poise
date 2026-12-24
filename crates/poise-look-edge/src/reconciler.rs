@@ -47,7 +47,8 @@ pub struct ReconcilerConfig {
     pub settle_timeout_ms: u64,
     /// The `client.*` colours and the title paddings of the config. `None` keeps the look's own.
     pub titles: Option<TitleBars>,
-    /// The configured font of titles (sway's `font`), which also makes them higher when it needs it.
+    /// The configured font of titles (sway's `font`), which also makes them higher when it needs
+    /// it.
     pub font: Option<FontDescription>,
     /// How the renderer measures text. Without it the font counts for no height.
     pub text_measure: Option<Arc<dyn TextMeasure>>,
@@ -715,7 +716,7 @@ impl SceneReconciler {
 
     /// Whether a timed effect of the look still runs: an open, close or resize animation, or a
     /// callout that animates or expires (a still spotlight is not one). The loop keeps drawing
-    /// while it does (step 7a); a settling window is [`Self::is_settling`]. Springs of nodes and
+    /// while it does; a settling window is [`Self::is_settling`]. Springs of nodes and
     /// views are the scene's (`SceneGraph::has_active_animations`).
     #[must_use]
     pub fn has_running_effects(&self, now_ms: u64) -> bool {
@@ -766,7 +767,8 @@ impl SceneReconciler {
 
     /// Whether a pass with only the clock moved would write nothing new for `window`: it was drawn
     /// before, and no open or show animation, crossfade, WM view or hiding ghost of it runs on
-    /// time, and it is not waiting to be revealed or to take its normal height. Its springs run in the scene on their own.
+    /// time, and it is not waiting to be revealed or to take its normal height. Its springs run in
+    /// the scene on their own.
     fn at_rest(&self, window: WindowId) -> bool {
         self.window_visuals.contains_key(&window)
             && !self.settle.is_opening(window)
@@ -1181,7 +1183,7 @@ impl SceneReconciler {
         }
         // The caller diffs the damage once per frame, after the springs moved (`sync_scene`):
         // a diff here as well walked and fingerprinted every node twice a frame. When only time
-        // moved, the windows that nothing animates are drawn as they were (step 7b).
+        // moved, the windows that nothing animates are drawn as they were.
         self.reconcile_nodes(desktop, world, around, scene, now_ms, inputs_same);
         match &mut self.last_inputs {
             Some(last) => {
@@ -1603,7 +1605,8 @@ impl SceneReconciler {
                     },
                     target_rect,
                 );
-                // A new view starts at rest, so the first change animates from the window as it was.
+                // A new view starts at rest, so the first change animates from the window as it
+                // was.
                 scene.move_view(
                     node,
                     NodeView::REST,
@@ -1661,7 +1664,8 @@ impl SceneReconciler {
                 }
             }
 
-            // Cancel any hiding ghost for this window if it became visible again (e.g. rapid tab flip).
+            // Cancel any hiding ghost for this window if it became visible again (e.g. rapid tab
+            // flip).
             if visible {
                 self.cancel_hiding_ghost(scene, win);
             }
@@ -1944,7 +1948,8 @@ impl SceneReconciler {
                 surface_kind,
             );
 
-            // Animate or snap WindowGroup and primary children in lockstep in unscaled layout space.
+            // Animate or snap WindowGroup and primary children in lockstep in unscaled layout
+            // space.
             let animate_rect = animate_node && !open_scaling && !open_just_finished;
             for (id, rect) in [
                 (entry.group_node, target_rect),
@@ -2515,17 +2520,17 @@ mod tests {
         assert_eq!(SceneReconciler::slot_of_tag(5), None, "not a tab slot");
     }
 
-    /// What the backend keeps beside the look (a copy of `poise_testkit::Fx`, which unit tests
+    /// What the backend keeps beside the look (a copy of `poise_testkit::LookRig`, which unit tests
     /// cannot use: it links its own copy of this crate).
-    struct Fx {
+    struct LookRig {
         look: SceneReconciler,
         cache: DesktopCache,
         presence: Presence,
-        /// The windows the engine's transactions hold (step 7c).
+        /// The windows the engine's transactions hold.
         held: BTreeSet<WindowId>,
     }
 
-    impl Fx {
+    impl LookRig {
         fn new(config: ReconcilerConfig) -> Self {
             Self {
                 look: SceneReconciler::new(config),
@@ -2628,14 +2633,14 @@ mod tests {
         }
     }
 
-    impl Deref for Fx {
+    impl Deref for LookRig {
         type Target = SceneReconciler;
         fn deref(&self) -> &SceneReconciler {
             &self.look
         }
     }
 
-    impl DerefMut for Fx {
+    impl DerefMut for LookRig {
         fn deref_mut(&mut self) -> &mut SceneReconciler {
             &mut self.look
         }
@@ -2656,7 +2661,7 @@ mod tests {
         let (w1, _) = wm.open_window("one", "app");
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             border_width: 0.0,
             ..ReconcilerConfig::default()
         });
@@ -2681,7 +2686,8 @@ mod tests {
             "expected animated width, got {mid_w}"
         );
 
-        // Mid-flight interruption: split vertically and open a 3rd window; velocity persists and settles cleanly.
+        // Mid-flight interruption: split vertically and open a 3rd window; velocity persists and
+        // settles cleanly.
         wm.apply(WmCommand::Split(SplitOrientation::Vertical));
         let (_w3, _) = wm.open_window("three", "app");
         reconciler.reconcile(&wm, &mut scene, 32);
@@ -2708,13 +2714,13 @@ mod tests {
         let (_w3, _) = wm.open_window("mine", "foot");
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             border_width: 3.0,
             corner_radius: 10.0,
             animate_layout: false,
             ..ReconcilerConfig::default()
         });
-        let ring = |reconciler: &Fx, scene: &SceneGraph, w: WindowId| {
+        let ring = |reconciler: &LookRig, scene: &SceneGraph, w: WindowId| {
             let node = scene
                 .get(reconciler.border_node_for_window(w).unwrap())
                 .unwrap();
@@ -2768,7 +2774,7 @@ mod tests {
         let (w2, _) = wm.open_window("terminal", "foot");
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             border_width: 2.0,
             corner_radius: 8.0,
             animate_layout: false,
@@ -2829,7 +2835,8 @@ mod tests {
         assert!(reconciler.callout_node_ids("beacon-1").is_some());
         assert!(reconciler.has_active_visual_effects(&wm, 1_000));
 
-        // Spotlight elevates w1's WindowGroup above the z=250 scrim while w2 remains dimmed below it.
+        // Spotlight elevates w1's WindowGroup above the z=250 scrim while w2 remains dimmed below
+        // it.
         let z1 = scene
             .get(reconciler.group_node_for_window(w1).unwrap())
             .unwrap()
@@ -2916,12 +2923,12 @@ mod tests {
         wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::Tabbed));
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             ..ReconcilerConfig::default()
         });
         reconciler.reconcile(&wm, &mut scene, 0);
-        let nodes = |r: &Fx| r.edge.nodes().collect::<Vec<_>>();
+        let nodes = |r: &LookRig| r.edge.nodes().collect::<Vec<_>>();
         let first = nodes(&reconciler);
         let slots = |scene: &mut SceneGraph| -> Vec<f32> {
             let paint = scene.collect_paint_order();
@@ -2987,7 +2994,7 @@ mod tests {
         };
         let mut wm = WmState::new();
         wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
-        let mut fx = Fx::new(config);
+        let mut fx = LookRig::new(config);
         wm.take_look_metrics(&fx.config.metrics());
         let (a, _) = wm.open_window("abcd", "foot");
         wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::Tabbed));
@@ -3030,7 +3037,7 @@ mod tests {
         let (unfocused, _) = wm.open_window("a", "A");
         wm.open_window("b", "B");
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             ..ReconcilerConfig::default()
         });
@@ -3065,7 +3072,7 @@ mod tests {
         let _ = wm.run_commands("workspace 1");
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: true,
             ..ReconcilerConfig::default()
         });
@@ -3083,7 +3090,8 @@ mod tests {
                 .visible
         );
 
-        // Exact swaypplet-jump sequence: stage ws 2 off right edge, recede ws 1 left, pull ws 2 center.
+        // Exact swaypplet-jump sequence: stage ws 2 off right edge, recede ws 1 left, pull ws 2
+        // center.
         let (_, res) = wm.run_commands(r#"workspace_transform "2" 0.8 0 1061 0"#);
         assert!(res.iter().all(Result::is_ok), "stage ws 2");
         reconciler.reconcile(&wm, &mut scene, 16);
@@ -3105,8 +3113,9 @@ mod tests {
         );
         assert!(res.iter().all(Result::is_ok), "duplicate row commands");
 
-        // Mid-flight: ws 2 enters from dx=+1061 (positive x) and fades in smoothly via its WindowGroup Mat4.
-        // Space motion runs on the scene's springs, which start a frame after the group is made.
+        // Mid-flight: ws 2 enters from dx=+1061 (positive x) and fades in smoothly via its
+        // WindowGroup Mat4. Space motion runs on the scene's springs, which start a frame after the
+        // group is made.
         for now in [32, 48, 64] {
             scene.tick(1.0 / 60.0);
             reconciler.reconcile(&wm, &mut scene, now);
@@ -3209,12 +3218,12 @@ mod tests {
         let _ = wm.run_commands("workspace 1");
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: true,
             ..ReconcilerConfig::default()
         });
         let mut now = 0;
-        let mut settle = |wm: &WmState, scene: &mut SceneGraph, reconciler: &mut Fx| {
+        let mut settle = |wm: &WmState, scene: &mut SceneGraph, reconciler: &mut LookRig| {
             for _ in 0..120 {
                 now += 16;
                 scene.tick(1.0 / 60.0);
@@ -3238,7 +3247,7 @@ mod tests {
             assert!(res.iter().all(Result::is_ok), "{cmd}");
             settle(&wm, &mut scene, &mut reconciler);
         }
-        let drawn = |scene: &SceneGraph, reconciler: &Fx, w: WindowId| {
+        let drawn = |scene: &SceneGraph, reconciler: &LookRig, w: WindowId| {
             let id = reconciler.node_for_window(w).unwrap();
             scene
                 .collect_paint_order()
@@ -3273,7 +3282,7 @@ mod tests {
         assert!(res.iter().all(Result::is_ok), "fullscreen");
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             ..ReconcilerConfig::default()
         });
@@ -3345,7 +3354,7 @@ mod tests {
         wm.add_output("O1", Rect::new(1000.0, 0.0, 800.0, 600.0), 1.0);
         let (w, _) = wm.open_window("strip", "foot");
         let mut scene = SceneGraph::new();
-        let mut fx = Fx::new(ReconcilerConfig {
+        let mut fx = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             ..ReconcilerConfig::default()
         });
@@ -3393,7 +3402,7 @@ mod tests {
 
         let mut scene = SceneGraph::new();
         // Blur starts disabled, and a tile has no shadow: a rule gives w1 both.
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             blur: WindowBlur {
                 enabled: false,
@@ -3445,7 +3454,7 @@ mod tests {
         wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::Tabbed));
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             ..ReconcilerConfig::default()
         });
@@ -3487,7 +3496,7 @@ mod tests {
         wm.add_output("DP-1", out_rect, 1.0);
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             border_width: 0.0,
             animate_layout: true,
             animation_duration_ms: 200.0,
@@ -3513,7 +3522,8 @@ mod tests {
         };
         scene.surfaces.commit_buffer(sid1, Some(buf1), vec![]);
 
-        // First frame with buffer starts tiled scale+fade open animation at t=10ms via WindowGroup Mat4.
+        // First frame with buffer starts tiled scale+fade open animation at t=10ms via WindowGroup
+        // Mat4.
         reconciler.reconcile(&wm, &mut scene, 10);
         assert!(reconciler.has_active_open_anim(w1));
         reconciler.reconcile(&wm, &mut scene, 60);
@@ -3554,7 +3564,8 @@ mod tests {
         scene.surfaces.commit_buffer(sid2, Some(buf2), vec![]);
         reconciler.reconcile(&wm, &mut scene, 720);
         assert!(reconciler.has_active_open_anim(w2));
-        // Mid-flight tabbed open: opacity fades, scale stays strictly 1.0 and width flush with tab bar!
+        // Mid-flight tabbed open: opacity fades, scale stays strictly 1.0 and width flush with tab
+        // bar!
         reconciler.reconcile(&wm, &mut scene, 770);
         let w2_surf = reconciler.node_for_window(w2).unwrap();
         let paint_tab = scene.collect_paint_order();
@@ -3599,7 +3610,7 @@ mod tests {
         wm.add_output("DP-1", out_rect, 1.0);
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             border_width: 0.0,
             animate_layout: true,
             animation_duration_ms: 250.0,
@@ -3745,7 +3756,7 @@ mod tests {
         let mut wm = WmState::new();
         wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             border_width: 0.0,
             animate_layout: true,
             animation_duration_ms: 250.0,
@@ -3855,7 +3866,7 @@ mod tests {
         assert!(res.iter().all(Result::is_ok));
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig::default());
+        let mut reconciler = LookRig::new(ReconcilerConfig::default());
         reconciler.reconcile(&wm, &mut scene, 0);
         for step in 1..=60 {
             scene.tick(1.0 / 60.0);
@@ -3889,7 +3900,7 @@ mod tests {
         wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
         let (w1, _) = wm.open_window("video", "mpv");
         let mut scene = SceneGraph::new();
-        let mut fx = Fx::new(ReconcilerConfig::default());
+        let mut fx = LookRig::new(ReconcilerConfig::default());
         fx.reconcile(&wm, &mut scene, 0);
         let group = fx.look.group_node_for_window(w1).expect("group");
         assert_eq!(scene.get(group).unwrap().parent, Some(scene.root));
@@ -3946,9 +3957,9 @@ mod tests {
         let (w3, _) = wm.open_window("c", "foot");
         let space: SpaceId = wm.active_workspace_id().expect("a workspace").into();
         let mut scene = SceneGraph::new();
-        let mut fx = Fx::new(ReconcilerConfig::default());
+        let mut fx = LookRig::new(ReconcilerConfig::default());
         let mut now = 0;
-        let mut settle = |fx: &mut Fx, wm: &WmState, scene: &mut SceneGraph| {
+        let mut settle = |fx: &mut LookRig, wm: &WmState, scene: &mut SceneGraph| {
             for _ in 0..240 {
                 now += 16;
                 fx.reconcile(wm, scene, now);
@@ -4021,7 +4032,7 @@ mod tests {
         let (w1, _) = wm.open_window("a", "foot");
         wm.run_commands("floating enable; floating_snap on");
         let mut scene = SceneGraph::new();
-        let mut fx = Fx::new(ReconcilerConfig::default());
+        let mut fx = LookRig::new(ReconcilerConfig::default());
         fx.reconcile(&wm, &mut scene, 0);
         let start = wm.begin_floating_drag(w1).expect("floats");
         wm.pointer = Some(poise_math::Point::new(2.0, 300.0));
@@ -4070,8 +4081,8 @@ mod tests {
         };
         let mut wm = WmState::new();
         wm.add_output("DP-1", Rect::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
-        let mut fast = (Fx::new(config.clone()), SceneGraph::new());
-        let mut full = (Fx::new(config), SceneGraph::new());
+        let mut fast = (LookRig::new(config.clone()), SceneGraph::new());
+        let mut full = (LookRig::new(config), SceneGraph::new());
         let mut next_buffer = 1000u64;
         let mut now = 0u64;
 
@@ -4141,7 +4152,7 @@ mod tests {
         }
     }
 
-    /// The settle rule (step 7c): while the engine holds a layout change, the held windows and
+    /// The settle rule: while the engine holds a layout change, the held windows and
     /// the tiled windows of their spaces keep the rects they were drawn with; when it lets them
     /// go they take their new rects in one frame, and that frame's damage covers both the old
     /// and the new rects. Every frame matches a full pass.
@@ -4153,8 +4164,8 @@ mod tests {
         };
         let mut wm = WmState::new();
         wm.add_output("DP-1", Rect::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
-        let mut fast = (Fx::new(config.clone()), SceneGraph::new());
-        let mut full = (Fx::new(config), SceneGraph::new());
+        let mut fast = (LookRig::new(config.clone()), SceneGraph::new());
+        let mut full = (LookRig::new(config), SceneGraph::new());
         let (a, _) = wm.open_window("a", "foot");
         let (b, _) = wm.open_window("b", "foot");
         let (c, _) = wm.open_window("c", "foot");
@@ -4162,8 +4173,8 @@ mod tests {
         let _ = wm.run_commands("workspace 1");
         let mut now = 0u64;
         fn frame(
-            fast: &mut (Fx, SceneGraph),
-            full: &mut (Fx, SceneGraph),
+            fast: &mut (LookRig, SceneGraph),
+            full: &mut (LookRig, SceneGraph),
             wm: &WmState,
             now: u64,
             held: &[WindowId],
@@ -4202,7 +4213,7 @@ mod tests {
             assert_eq!(x, y, "frame at {now} ms differs from a full pass");
             damage
         }
-        let drawn = |fx: &Fx, scene: &SceneGraph, w: WindowId| -> Rect {
+        let drawn = |fx: &LookRig, scene: &SceneGraph, w: WindowId| -> Rect {
             let node = poise_desktop::Look::anchor_node(&fx.look, w).expect("drawn");
             scene.world_bounds(node).expect("bounds")
         };
@@ -4254,8 +4265,8 @@ mod tests {
         let config = ReconcilerConfig::default();
         let mut wm = WmState::new();
         wm.add_output("DP-1", Rect::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
-        let mut fast = (Fx::new(config.clone()), SceneGraph::new());
-        let mut full = (Fx::new(config), SceneGraph::new());
+        let mut fast = (LookRig::new(config.clone()), SceneGraph::new());
+        let mut full = (LookRig::new(config), SceneGraph::new());
         let mut next_buffer = 1000u64;
         let mut now = 0u64;
 
@@ -4337,7 +4348,7 @@ mod tests {
         );
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             corner_radius: 12.0,
             ..ReconcilerConfig::default()
@@ -4387,15 +4398,15 @@ mod tests {
         );
     }
 
-    fn settle_fx() -> Fx {
-        Fx::new(ReconcilerConfig {
+    fn settle_rig() -> LookRig {
+        LookRig::new(ReconcilerConfig {
             border_width: 4.0,
             settle_timeout_ms: crate::settle::SETTLE_TIMEOUT_MS,
             ..ReconcilerConfig::default()
         })
     }
 
-    fn commit(scene: &mut SceneGraph, reconciler: &Fx, window: WindowId, id: u64, w: u32) {
+    fn commit(scene: &mut SceneGraph, reconciler: &LookRig, window: WindowId, id: u64, w: u32) {
         let sid = reconciler.surface_for_window(window).unwrap();
         let buf = BufferHandle {
             id,
@@ -4407,7 +4418,7 @@ mod tests {
         scene.surfaces.commit_buffer(sid, Some(buf), vec![]);
     }
 
-    fn group_of(scene: &SceneGraph, reconciler: &Fx, window: WindowId) -> (bool, Rect) {
+    fn group_of(scene: &SceneGraph, reconciler: &LookRig, window: WindowId) -> (bool, Rect) {
         let n = scene
             .get(reconciler.window_nodes[&window].group_node)
             .unwrap();
@@ -4418,7 +4429,7 @@ mod tests {
     /// that where `new` and `old` overlap, `new` is below. Returns the time after.
     fn run_frames(
         scene: &mut SceneGraph,
-        reconciler: &mut Fx,
+        reconciler: &mut LookRig,
         wm: &WmState,
         (old, new): (WindowId, WindowId),
         mut t: u64,
@@ -4453,7 +4464,7 @@ mod tests {
         let mut wm = WmState::new();
         wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
         let mut scene = SceneGraph::new();
-        let mut reconciler = settle_fx();
+        let mut reconciler = settle_rig();
         let (w1, _) = wm.open_window("one", "app");
         reconciler.reconcile(&wm, &mut scene, 0);
         assert!(
@@ -4477,7 +4488,7 @@ mod tests {
         assert!(reconciler.is_settling());
 
         commit(&mut scene, &reconciler, w2, 2, 640);
-        let z = |scene: &SceneGraph, reconciler: &Fx, w: WindowId| {
+        let z = |scene: &SceneGraph, reconciler: &LookRig, w: WindowId| {
             let group = reconciler.window_nodes[&w].group_node;
             scene.get(group).unwrap().z_index
         };
@@ -4505,28 +4516,34 @@ mod tests {
         assert!(!reconciler.settle.has_below());
     }
 
-    /// A window that is hidden (a tab, the scratchpad) fades out with its ring, not without it.
+    /// A floating window that is hidden (the scratchpad) fades out with its ring, not without it.
     #[test]
     fn a_hidden_window_fades_out_with_its_ring() {
         let mut wm = WmState::new();
         wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
         let mut scene = SceneGraph::new();
-        let mut reconciler = settle_fx();
-        let (w1, _) = wm.open_window("one", "app");
-        let (_, res) = wm.run_commands("layout tabbed");
-        assert!(res.iter().all(Result::is_ok));
+        let mut reconciler = settle_rig();
+        // A ring needs a choice of windows.
+        let (tile, _) = wm.open_window("tile", "app");
         reconciler.reconcile(&wm, &mut scene, 0);
-        commit(&mut scene, &reconciler, w1, 1, 1280);
-        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w1), 16, 60);
-        let border = reconciler.border_node_for_window(w1).unwrap();
-        let ring = scene.get(border).unwrap().local_rect;
+        commit(&mut scene, &reconciler, tile, 1, 1280);
+        let (w, _) = wm.open_window("loose", "app");
+        let (_, res) = wm.run_commands("floating enable");
+        assert!(res.iter().all(Result::is_ok));
+        reconciler.reconcile(&wm, &mut scene, 16);
+        commit(&mut scene, &reconciler, w, 2, 640);
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (tile, tile), 32, 60);
+        let border = reconciler.border_node_for_window(w).unwrap();
+        let ring = scene.get(border).unwrap();
+        assert!(ring.visible);
+        let ring = ring.local_rect;
 
-        let (w2, _) = wm.open_window("two", "app");
+        let (_, res) = wm.run_commands("move scratchpad");
+        assert!(res.iter().all(Result::is_ok));
         reconciler.reconcile(&wm, &mut scene, t);
-        commit(&mut scene, &reconciler, w2, 2, 1280);
         reconciler.reconcile(&wm, &mut scene, t + 60);
         let ghost = &reconciler.closing_windows[0];
-        assert_eq!(ghost.source_window, Some(w1));
+        assert_eq!(ghost.source_window, Some(w));
         let group = scene.get(ghost.group_node).unwrap();
         assert!(group.opacity > 0.05 && group.opacity < 0.95);
         let shown = scene.collect_paint_order();
@@ -4545,12 +4562,40 @@ mod tests {
         assert_eq!(drawn.local_rect, ring);
     }
 
+    /// Another tab shows in one frame: nothing of the old one stays, and nothing fades.
+    #[test]
+    fn another_tab_shows_in_one_frame() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let mut scene = SceneGraph::new();
+        let mut reconciler = settle_rig();
+        let (w1, _) = wm.open_window("one", "app");
+        let (_, res) = wm.run_commands("layout tabbed");
+        assert!(res.iter().all(Result::is_ok));
+        reconciler.reconcile(&wm, &mut scene, 0);
+        commit(&mut scene, &reconciler, w1, 1, 1280);
+        // Both have opened: the first time a window shows, it fades in.
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w1), 16, 60);
+        let (w2, _) = wm.open_window("two", "app");
+        reconciler.reconcile(&wm, &mut scene, t);
+        commit(&mut scene, &reconciler, w2, 2, 1280);
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t + 16, 60);
+        assert!(group_of(&scene, &reconciler, w2).0);
+
+        wm.apply(WmCommand::FocusWindow(w1));
+        reconciler.reconcile(&wm, &mut scene, t);
+        assert!(group_of(&scene, &reconciler, w1).0 && !group_of(&scene, &reconciler, w2).0);
+        assert!(reconciler.closing_windows.is_empty());
+        let group = reconciler.window_nodes[&w1].group_node;
+        assert_eq!(scene.get(group).unwrap().opacity, 1.0);
+    }
+
     #[test]
     fn a_new_window_that_never_commits_applies_the_layout_after_the_timeout() {
         let mut wm = WmState::new();
         wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
         let mut scene = SceneGraph::new();
-        let mut reconciler = settle_fx();
+        let mut reconciler = settle_rig();
         let (w1, _) = wm.open_window("one", "app");
         reconciler.reconcile(&wm, &mut scene, 0);
         commit(&mut scene, &reconciler, w1, 1, 1280);
@@ -4578,7 +4623,7 @@ mod tests {
         let mut wm = WmState::new();
         wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
         let mut scene = SceneGraph::new();
-        let mut reconciler = settle_fx();
+        let mut reconciler = settle_rig();
         let (w1, _) = wm.open_window("one", "app");
         reconciler.reconcile(&wm, &mut scene, 0);
         commit(&mut scene, &reconciler, w1, 1, 1280);
@@ -4600,7 +4645,7 @@ mod tests {
         let mut wm = WmState::new();
         wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig::default());
+        let mut reconciler = LookRig::new(ReconcilerConfig::default());
         let (w1, _) = wm.open_window("one", "app");
         reconciler.reconcile(&wm, &mut scene, 0);
         assert!(group_of(&scene, &reconciler, w1).0);
@@ -4638,10 +4683,10 @@ mod tests {
             },
             ..ReconcilerConfig::default()
         };
-        let (mut cheap, mut full) = (Fx::new(config.clone()), Fx::new(config));
+        let (mut cheap, mut full) = (LookRig::new(config.clone()), LookRig::new(config));
         let (mut scene, mut whole) = (SceneGraph::new(), SceneGraph::new());
         let mut now = 0;
-        let mut both = |wm: &WmState, cheap: &mut Fx, scene: &mut SceneGraph, frames: u32| {
+        let mut both = |wm: &WmState, cheap: &mut LookRig, scene: &mut SceneGraph, frames: u32| {
             for _ in 0..frames {
                 now += 16;
                 cheap.draw(wm, scene, now, 1.0 / 60.0);

@@ -110,7 +110,7 @@ fn the_compositor_draws_31_title_bars() {
     right.open_toplevel("Cardfile", "cardfile");
     right.commit_solid_shm_buffer(0xffff_ffff);
     // The left window answers the configure that makes room for the right one: the layout
-    // applies then (the settle rule, step 7c).
+    // applies then (the settle rule).
     left.pump(Duration::from_millis(20));
     comp.tick_ms(16.0);
     let path = std::env::var_os("POISE_WIN31_SHOT").map_or_else(
@@ -128,7 +128,7 @@ fn the_compositor_draws_31_title_bars() {
     assert!(other[..3].iter().all(|c| *c > 230), "other title {other:?}");
 }
 
-/// The system menu is the shell's (v0.8 step 6d). Of the 3.1 look at scale 1, it opens below the
+/// The system menu is the shell's. Of the 3.1 look at scale 1, it opens below the
 /// box at the content's top, one line inside its frame, with 18 px entries and an 8 px
 /// separator: Restore, Move, Size, Minimize, Maximize, a separator, Close.
 fn menu_entry_y(index: u32) -> u32 {

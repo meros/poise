@@ -209,7 +209,7 @@ impl OverviewMode {
 }
 
 /// The overview window under `pos` in the scene as last drawn. The one place where the overview
-/// hits; with contract 1's hit tags it reads `HitTag::Shell(n)` instead (step 8).
+/// hits; with contract 1's hit tags it reads `HitTag::Shell(n)` instead.
 #[must_use]
 pub fn overview_hit(tiles: &[WindowId], scene: &SceneGraph, pos: Point) -> Option<WindowId> {
     hit_test(scene, pos)
@@ -455,8 +455,6 @@ fn view_into(desktop: &Desktop, space: SpaceId, outer: Rect, cell: Rect) -> View
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
-
-/// The highlight of the window under the pointer.
 
 /// The desktop the look draws while the overview is up: `desktop` with every tile's view moved
 /// `mode.progress` of the way into its cell, the titles of groups on those spaces hidden (they

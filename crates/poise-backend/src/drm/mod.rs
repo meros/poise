@@ -130,7 +130,7 @@ pub struct DrmConfig {
     /// Read input devices with libinput. Off for a test run beside a real session: libinput on
     /// seat0 would read the owner's keyboard and pointer (input arrives via IPC/virtual input).
     pub libinput: bool,
-    /// Plane 4 GPU renderer preference (`auto`, `gles`, `vulkan`).
+    /// GPU renderer preference (`auto`, `gles`, `vulkan`).
     pub renderer: RendererPreference,
 }
 

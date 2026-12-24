@@ -193,7 +193,8 @@ impl Settle {
     }
 
     /// The height `window` is drawn at while it is new and `covered`: whether a shown tiled window
-    /// of its space, held or moving, still covers its rect. `None`: its normal height, from then on.
+    /// of its space, held or moving, still covers its rect. `None`: its normal height, from then
+    /// on.
     pub fn height_below(&mut self, window: WindowId, covered: bool) -> Option<i32> {
         if covered || self.opening.contains_key(&window) {
             return self.below.get(&window).copied();

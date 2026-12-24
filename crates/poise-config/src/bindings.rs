@@ -1,6 +1,6 @@
 //! What a key, switch or gesture binding does in the i3 shell, and the bindings Poise has
 //! without a config. The matching itself is `poise-input`'s, generic over the action; these are
-//! the shell's types, so `poise-input` names no WM command (v0.8 step 6a).
+//! the shell's types, so `poise-input` names no WM command.
 
 use poise_input::{BindingAction, Modifiers};
 use poise_wm::{Direction, LayoutMode, LayoutToggle, SplitOrientation, WindowId, WmCommand};

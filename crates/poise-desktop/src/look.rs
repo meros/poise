@@ -12,10 +12,10 @@ use poise_types::{LayerEffects, OutputId, WindowId};
 use crate::{Desktop, GroupId, ItemKey, LookMetrics, Part};
 
 /// What the look reads beside the [`Desktop`] and the engine's [`World`]: the windows the engine's
-/// transactions hold, and until the shell's config carries materials (step 6), those materials.
+/// transactions hold, and the materials.
 #[derive(Debug, Clone, Copy)]
 pub struct Surroundings<'a> {
-    /// Windows whose layout change waits in a transaction (the engine's settle rule, step 7c):
+    /// Windows whose layout change waits in a transaction (the engine's settle rule):
     /// the look keeps showing them, and the tiled windows of their spaces, as it last drew them,
     /// with their frozen frame, until the transaction applies. Engine state.
     pub held: &'a BTreeSet<WindowId>,
@@ -134,7 +134,7 @@ pub trait Look: Any {
         None
     }
 
-    /// The surface the engine made for a window. Until `World` (step 5) the look keeps the map.
+    /// The surface the engine made for a window. The look keeps the map.
     fn bind_surface(&mut self, window: WindowId, surface: SurfaceId);
     fn unbind_surface(&mut self, window: WindowId);
     fn surface_for_window(&self, window: WindowId) -> Option<SurfaceId>;
@@ -159,8 +159,8 @@ pub trait Look: Any {
         false
     }
 
-    /// Spotlight, callouts and the walkthrough. Shell overlays in the design (step 6); today the
-    /// edge look draws them, and a look without them answers `None`.
+    /// Spotlight, callouts and the walkthrough. The edge look draws them; a look
+    /// without them answers `None`.
     fn overlays(&self) -> Option<&OverlayState> {
         None
     }
@@ -168,8 +168,7 @@ pub trait Look: Any {
         None
     }
 
-    /// For what only one look has, such as the edge look's config, until step 6 gives each look
-    /// its own typed settings.
+    /// For what only one look has, such as the edge look's config.
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }

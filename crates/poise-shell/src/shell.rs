@@ -275,7 +275,7 @@ pub trait Engine {
     /// engine adds its subsurfaces and popups.
     fn window_surface(&self, window: WindowId) -> Option<SurfaceId>;
 
-    /// The windows that a transaction holds (step 7c): a configure is unanswered, and they keep
+    /// The windows that a transaction holds: a configure is unanswered, and they keep
     /// the rect and the frame they had until the whole layout change applies.
     fn held(&self) -> &BTreeSet<WindowId> {
         empty_windows()

@@ -321,7 +321,7 @@ fn locked_bindings_still_run_and_others_do_not() {
     );
 }
 
-/// Behind the lock no key event reaches the shell (step 8): the engine matches the locked
+/// Behind the lock no key event reaches the shell: the engine matches the locked
 /// bindings itself and sends the shell only those.
 #[test]
 fn behind_the_lock_the_shell_gets_no_key_and_locked_bindings_run() {

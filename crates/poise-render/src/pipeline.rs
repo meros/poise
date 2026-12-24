@@ -1,4 +1,4 @@
-//! Unified Plane 4 renderer selection (`GLES3` alongside `Vulkan 1.3`) with graceful fallback.
+//! Renderer selection (`GLES3` alongside `Vulkan 1.3`) with graceful fallback.
 //!
 //! Encapsulates runtime backend choice (`--renderer auto|gles|vulkan` or `config.renderer`):
 //! - `Vulkan`: initializes `VulkanRenderBackend`; falls back to `OffscreenGlesRenderer` with a
@@ -16,7 +16,7 @@ use crate::png::RgbaFrame;
 #[cfg(feature = "vulkan")]
 use crate::vulkan::{VulkanCapabilities, VulkanDevicePreference, VulkanRenderBackend};
 
-/// Summary of the active Plane 4 renderer backend and its capabilities.
+/// Summary of the active renderer backend and its capabilities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RendererSelectionReport {
     pub requested: RendererPreference,
@@ -26,7 +26,7 @@ pub struct RendererSelectionReport {
     pub supports_hdr10: bool,
 }
 
-/// Runtime-selectable Plane 4 offscreen/compositor renderer wrapping GLES3 and Vulkan 1.3.
+/// The renderer chosen when Poise starts, wrapping GLES3 and Vulkan 1.3.
 pub enum Plane4Renderer {
     #[cfg(feature = "gles")]
     Gles(Box<OffscreenGlesRenderer>),
@@ -35,7 +35,7 @@ pub enum Plane4Renderer {
 }
 
 impl Plane4Renderer {
-    /// Initialize a Plane 4 renderer honoring `preference` with graceful fallback to GLES3.
+    /// Initialize a renderer honoring `preference` with graceful fallback to GLES3.
     ///
     /// When `prefer_software` is `true`, prefers deterministic software drivers (`llvmpipe` /
     /// Mesa Lavapipe) for hermetic test runs.
@@ -67,7 +67,7 @@ impl Plane4Renderer {
                                 renderer = "vulkan",
                                 device = %report.device_name,
                                 hdr10 = report.supports_hdr10,
-                                "selected Plane 4 Vulkan 1.3 renderer"
+                                "selected Vulkan 1.3 renderer"
                             );
                             Ok((Self::Vulkan(Box::new(vk)), report))
                         }
@@ -127,7 +127,7 @@ impl Plane4Renderer {
                     }
                 }
             }
-            // GLES stays the default until the owner has seen the numbers (docs/VULKAN.md).
+            // `auto` is GLES (docs/VULKAN.md).
             RendererPreference::Auto | RendererPreference::Gles => {
                 #[cfg(feature = "gles")]
                 {

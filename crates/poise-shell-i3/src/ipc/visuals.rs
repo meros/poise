@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::ShellI3;
 
-/// What the modes show, which are still in the backend (step 6d).
+/// What the modes show.
 #[derive(Debug, Clone, Default)]
 pub struct ModeFacts {
     pub name: String,

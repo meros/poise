@@ -1,5 +1,5 @@
 //! Key and switch bindings: which binding a key press means, as sway decides it, and what a
-//! binding does (v0.8 step 6a).
+//! binding does.
 //!
 //! The engine reads a key press through the keyboard's XKB state into [`KeyReadings`], in up to
 //! three ways tried in this order: the physical key (`bindcode`), the keysym on the key's first

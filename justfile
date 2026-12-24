@@ -5,7 +5,7 @@ default:
 
 # Tests of the crates without Smithay
 test-core:
-    cargo nextest run -p poise-math -p poise-types -p poise-scene -p poise-shell -p poise-desktop -p poise-wm -p poise-look-fx -p poise-look-win31 -p poise-input -p poise-ipc -p poise-config -p poise-ai -p poise-presence
+    cargo nextest run -p poise-math -p poise-types -p poise-scene -p poise-shell -p poise-desktop -p poise-wm -p poise-look-edge -p poise-look-win31 -p poise-input -p poise-ipc -p poise-config -p poise-ai -p poise-presence
 
 # The render graph, and the golden pictures on Mesa's software drivers
 test-render:

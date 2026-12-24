@@ -427,7 +427,7 @@ fn kind_surface(kind: &SceneNodeKind) -> Option<SurfaceId> {
     }
 }
 
-/// Retained, transformable, multi-instanced scene graph (Plane 2).
+/// Retained, transformable, multi-instanced scene graph.
 #[derive(Debug)]
 pub struct SceneGraph {
     next_id: u64,
@@ -1182,7 +1182,7 @@ impl SceneGraph {
 
     /// The paint order, and for each of its nodes what the damage diff compares. Built again
     /// only when the graph changed, and then each node's resolved entry is reused while the node,
-    /// its surface and what it inherits stay the same (docs/history/efficiency.md, step 7b): a
+    /// its surface and what it inherits stay the same (docs/history/efficiency.md): a
     /// frame that moves one window resolves that window's nodes, not the desktop's.
     fn paint_order_and_damage(&self) -> PaintAndDamage {
         let key = self.cache_key();

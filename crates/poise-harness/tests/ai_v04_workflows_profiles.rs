@@ -492,7 +492,7 @@ fn tier3_v04_m2_workflows_profiles_and_agent_hud() {
     agent_client.open_toplevel("agent-e2e-app", "agent.app");
     agent_client.commit_rgba_shm_buffer(100, 60, &solid_buf(100, 60, agent_color));
     // Each window answers the configure the next one's arrival sent it: the layout applies then
-    // (the settle rule, step 7c).
+    // (the settle rule).
     for c in [&mut human_ed, &mut human_term, &mut agent_client] {
         c.pump(Duration::from_millis(20));
     }

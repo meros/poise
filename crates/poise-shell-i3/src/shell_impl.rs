@@ -1,4 +1,4 @@
-//! The i3 shell behind contract 1 (`trait Shell`, step 8): the engine holds it as a
+//! The i3 shell behind contract 1 (`trait Shell`): the engine holds it as a
 //! `Box<dyn Shell>` and calls it through the trait.
 
 use std::any::Any;

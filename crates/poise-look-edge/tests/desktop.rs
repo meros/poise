@@ -1,18 +1,18 @@
 //! `Desktop` against what is drawn and told: random command sequences run through the WM, then
 //! `DesktopCache` describes them and the look draws that. The desktop must agree with the WM and
-//! with what the look drew before it read the desktop (step 3b) on outer and content rects,
+//! with what the look drew before it read the desktop on outer and content rects,
 //! borders, title slots, focus and sizes; the scene must agree with the desktop on what is visible
 //! and the order it is drawn in.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_desktop::{Desktop, Item, ItemKey, LookMetrics, Motion, Shown, StyleOverrides};
-use poise_look_fx::ReconcilerConfig;
+use poise_look_edge::ReconcilerConfig;
 use poise_math::{Rect, Size};
 use poise_presence::AgentStatus;
 use poise_scene::{SceneGraph, SceneNodeKind, SpotlightConfig};
 use poise_shell::{Edges, Focus, SizeRule};
-use poise_testkit::Fx;
+use poise_testkit::LookRig;
 use poise_types::{OutputId, WindowId};
 use poise_wm::desktop::DesktopCache;
 use poise_wm::{
@@ -95,7 +95,7 @@ struct World {
     names: usize,
     annotated: BTreeSet<WindowId>,
     spotlight: BTreeSet<WindowId>,
-    reconciler: Fx,
+    reconciler: LookRig,
     scene: SceneGraph,
     cache: DesktopCache,
 }
@@ -114,7 +114,7 @@ impl World {
             names: 0,
             annotated: BTreeSet::new(),
             spotlight: BTreeSet::new(),
-            reconciler: Fx::new(config),
+            reconciler: LookRig::new(config),
             scene: SceneGraph::new(),
             cache: DesktopCache::default(),
         }
@@ -368,7 +368,7 @@ fn border_before_3b(wm: &WmState, border_width: f32, window: WindowId) -> f32 {
 
 fn compare(
     wm: &WmState,
-    reconciler: &Fx,
+    reconciler: &LookRig,
     scene: &SceneGraph,
     desktop: &Desktop,
     metrics: &BTreeMap<OutputId, LookMetrics>,

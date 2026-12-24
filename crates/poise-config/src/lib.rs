@@ -456,14 +456,14 @@ pub struct PoiseConfig {
     pub startup_exec_always: Vec<String>,
     /// Sway `xwayland enable|disable|force`.
     pub xwayland: XwaylandMode,
-    /// Plane 4 GPU renderer selection (`auto`, `gles`, `vulkan`).
+    /// GPU renderer selection (`auto`, `gles`, `vulkan`).
     pub renderer: RendererBackendConfig,
     /// Structured non-fatal warnings collected while parsing a Sway config file.
     #[serde(skip)]
     pub parse_warnings: Vec<ConfigWarning>,
 }
 
-/// Plane 4 GPU renderer backend selection (`renderer = "auto" | "gles" | "vulkan"`).
+/// GPU renderer backend selection (`renderer = "auto" | "gles" | "vulkan"`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RendererBackendConfig {
@@ -704,7 +704,7 @@ impl PoiseConfig {
         poise_shell::config::merged_output_config(&self.outputs, name, identifier)
     }
 
-    /// The engine's settings in this config (contract 1, step 8). The locked bindings are the
+    /// The engine's settings in this config (contract 1). The locked bindings are the
     /// shell's to fill in, from the keymap it resolved against the keyboard layout.
     #[must_use]
     pub fn engine_config(&self) -> EngineConfig {
