@@ -7,31 +7,30 @@ shader sources.
 poise --renderer gles          # or: renderer = "gles" in config.toml
 ```
 
-**`auto`, the default, is Vulkan,** and GLES where Vulkan cannot start. The line above is for the
-case that Vulkan draws something wrong. One user has run Vulkan as the daily renderer since 23
-December 2026.
+**`auto`, the default, is Vulkan** where a real graphics card supports what Poise needs, and GLES
+elsewhere.
 
 `poisectl debug dump` says which one draws, under `backend.renderer`: `asked_for`, `active`,
 `device`, and `why_not` when Vulkan should draw and GLES does.
 
-## What Vulkan had to meet
+## Why Vulkan is the default
 
-Vulkan became the default when every row was met. Numbers come from paired, alternating runs with
-the GPU clock recorded, never from two different days.
+Since 0.9, by the owner's decision of 24 December 2026. The measurements against GLES were met.
+**The trial in daily use was not done:** three normal days with sleep, lock and replug were planned,
+and the owner chose to release without them.
 
-| What | Met when | Result |
+| What | Asked for | Result |
 | --- | --- | --- |
-| GPU time | edge, with a wallpaper, 1, 10 and 40 windows: no scene slower than GLES | met on 24 Dec 2026: 0 to 9 % fewer GPU cycles in twelve cases; 40 windows, whose clock varied, to be measured again |
-| CPU time | the same runs: no scene with more CPU time than GLES | no scene clearly worse, but a wide spread; to be measured again |
-| GPU memory | every MB beyond GLES explained, and the kernel's count at most 10 % above | met on 24 Dec 2026: below GLES at the peak and 12 s after the last upload, with 1, 10 and 40 windows (98 against 106 MB with 1). Just after a scene with 1 window 11 % above, 19 MB of that upload memory that goes 10 s later |
-| Real use | three normal days with sleep, lock, replug and the big screen: no error, no fallback, no lost flip in the log | first night without errors, without sleep |
-| Waking | the first frame after dark screens is no slower than with GLES | 0.35 s of drawing after 9 hours, once |
-| Fallback | a Vulkan that cannot start, and one that fails while it draws, end in GLES | tested on the virtual card, to be run again on the final build |
-| Way back | `--renderer gles` and `renderer = "gles"` in `config.toml`, and a switch without a log-out | works |
+| GPU time | edge, with a wallpaper, 1, 10 and 40 windows: no scene slower than GLES | Met on 24 Dec 2026: 4 to 11 % less with 1 window, 3 to 11 % less with 10, about the same with 40 |
+| CPU time | the same runs: no scene with more CPU time than GLES | Met: the same or less. Opening and closing windows, and 1 window, vary much from run to run |
+| GPU memory | the kernel's count at most 10 % above GLES | Met at rest and at the peak: below GLES with 1, 10 and 40 windows (98 against 106 MB with 1). For about 10 s after drawing with 1 window it is 11 % above |
+| Real use | three normal days with sleep, lock, replug and the big screen, without an error | **Not done.** In use on one laptop since 23 December 2026 |
+| Sleep and wake | the first frame is no slower than with GLES | **Not done.** Once, after 9 hours with dark screens, 0.35 s of drawing |
+| Fallback | a Vulkan that cannot start, and one that fails while it draws, end in GLES | Tested on the virtual card |
 
-"Slower" and "more" mean beyond the spread of the paired runs. A normal day has at least a few hours
-of use with a sleep, a lock and an unlock, and on at least one of them the big screen is plugged in
-again.
+The numbers come from paired, alternating runs without a screen, on one laptop with Intel graphics.
+On that laptop two frames took 0.3 and 0.9 s shortly after an unlock on 24 December. The cause is
+not known; the log now says what such a frame waited for.
 
 One difference stays in Vulkan's favour: when the desktop is hidden it lets go of the clients'
 buffers it has imported, so that a wake need not bring them back. GLES cannot: Smithay keeps
@@ -41,8 +40,8 @@ empty it.
 Poise sets `ANV_DEBUG=no-slab` for itself, not for apps. Intel's driver otherwise packs small
 allocations into blocks of 2 to 8 MB that stay almost empty, 30 to 50 MB in all. The numbers above
 are from Mesa 26.3.2. The drivers of 26.2.6 and 26.3.1 know the option too. A Mesa that does not
-know it skips the name without a word (`parse_debug_string`; tried with a name that does not
-exist), and the memory is then back where it was.
+know it skips the name without a word (`parse_debug_string`; tried with a name that does not exist),
+and the memory is then back where it was.
 
 ## What to expect
 
