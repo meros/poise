@@ -40,7 +40,7 @@ impl Desk {
 
     fn ok(&self, cmd: &str) {
         let reply = self.0.run_command(cmd);
-        assert!(reply.contains("\"success\":true"), "{cmd}: {reply}");
+        assert!(reply.contains("\"success\": true"), "{cmd}: {reply}");
     }
 
     fn touch(&self, what: &str) {
@@ -878,7 +878,7 @@ fn an_installed_poise_takes_no_test_input() {
         format!("poise_test_pen {PEN} pen in 0.5 0.5"),
     ] {
         let reply = comp.run_command(&cmd);
-        assert!(reply.contains("\"success\":false"), "{cmd}: {reply}");
+        assert!(reply.contains("\"success\": false"), "{cmd}: {reply}");
     }
     assert_eq!(app.touched(), NONE);
     assert_eq!(app.penned(), NONE);
@@ -890,7 +890,7 @@ fn an_installed_poise_takes_no_test_input() {
 
 fn hosted(desk: &HostedDesk, cmd: &str) {
     let reply = desk.command(cmd);
-    assert!(reply.contains("\"success\":true"), "{cmd}: {reply}");
+    assert!(reply.contains("\"success\": true"), "{cmd}: {reply}");
 }
 
 #[test]

@@ -350,7 +350,7 @@ fn the_ring_follows_the_window_as_it_opens_and_closes() {
     // where there is a choice of windows.
     let mut other = first(&comp);
     let reply = comp.run_command("floating enable, resize set 60 40, move position 4 4");
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
     other.pump(Duration::from_millis(40));
     // The desktop as it is at rest: the first frames may come before the wallpaper.
     settle(&comp);
@@ -362,7 +362,7 @@ fn the_ring_follows_the_window_as_it_opens_and_closes() {
         if phase == "close" {
             settle(&comp);
             let reply = comp.run_command("[app_id=new] focus");
-            assert!(reply.contains("\"success\":true"), "{reply}");
+            assert!(reply.contains("\"success\": true"), "{reply}");
             if let Some(t) = win.state.toplevel.take() {
                 t.destroy();
             }

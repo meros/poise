@@ -33,7 +33,7 @@ fn real_wayland_clients_tile_split_focus_and_close() {
 
     // Issue `split v` over SWAYSOCK, open Client 3 -> right half splits into 640x360 + 640x360!
     let split_reply = comp.run_command("split v");
-    assert!(split_reply.contains("\"success\":true"));
+    assert!(split_reply.contains("\"success\": true"));
 
     let mut c3 = WaylandTestClient::connect(&comp.wayland_socket);
     c3.open_toplevel("terminal-3", "foot");
@@ -71,7 +71,7 @@ fn posture_glass_surface_extensions_work_end_to_end() {
     let cmd = r#"layer_effects "posture-bar" "liquid_glass enable; liquid_glass_surface droplet; liquid_glass_refraction 1.50; liquid_glass_frost_radius 18.0; liquid_glass_fill_color #32302f; liquid_glass_fill_alpha 0.50""#;
     let reply = comp.run_command(cmd);
     assert!(
-        reply.contains("\"success\":true"),
+        reply.contains("\"success\": true"),
         "layer_effects failed: {reply}"
     );
 
@@ -146,7 +146,7 @@ fn glass_xs(comp: &HeadlessCompositor) -> Vec<f64> {
 fn hidden_card_at(x: f32) -> (HeadlessCompositor, WaylandTestClient) {
     let comp = HeadlessCompositor::start(1280, 720);
     let reply = comp.run_command(r#"layer_effects "panel" "liquid_glass enable""#);
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
     let mut client = WaylandTestClient::connect(&comp.wayland_socket);
     client.open_layer_surface("panel");
     client.set_feathered_effect_shapes(&[card_at(x)]);
@@ -203,7 +203,7 @@ fn swaysock_subscribe_receives_workspace_events() {
     let comp = HeadlessCompositor::start(1280, 720);
     let mut sub = comp.ipc();
     let reply = sub.subscribe(&["workspace"]).expect("subscribe");
-    assert!(reply.contains("\"success\":true"));
+    assert!(reply.contains("\"success\": true"));
 
     let _ = comp.run_command("workspace 2");
     let ev = sub.next_event().expect("workspace event");
@@ -455,17 +455,17 @@ fn sway_ipc_daily_driver_queries_and_nop_binding_events() {
     // posture's Meta+Tab workspace switcher drives the row with `workspace_transform`.
     let tx_ok = comp.run_command(r#"workspace_transform "1" 0.8 0.85 -1061 0"#);
     assert!(
-        tx_ok.contains("\"success\":true"),
+        tx_ok.contains("\"success\": true"),
         "workspace_transform must succeed over SWAYSOCK: {tx_ok}"
     );
     let tx_reset = comp.run_command(r#"workspace_transform current 1 1 0 0"#);
     assert!(
-        tx_reset.contains("\"success\":true"),
+        tx_reset.contains("\"success\": true"),
         "workspace_transform reset must succeed: {tx_reset}"
     );
     let tx_missing = comp.run_command(r#"workspace_transform "no-such-ws" 0.8 1 0 0"#);
     assert!(
-        tx_missing.contains("\"success\":false"),
+        tx_missing.contains("\"success\": false"),
         "unknown workspace must fail cleanly: {tx_missing}"
     );
 
@@ -503,7 +503,7 @@ fn dmabuf_and_fractional_scale_protocols_work_end_to_end() {
     );
 
     let reply = comp.run_command("poise_set_scale 1.5");
-    assert!(reply.contains("\"success\":true"));
+    assert!(reply.contains("\"success\": true"));
     client.pump(Duration::from_millis(80));
     assert_eq!(
         client.state.preferred_scale_120,
@@ -621,7 +621,7 @@ fn tier3_real_wayland_clients_render_tiled_overview_and_glass_via_llvmpipe() {
     c1.open_toplevel("client-one", "demo.one");
     let mut c2 = WaylandTestClient::connect(&comp.wayland_socket);
     c2.open_toplevel("client-two", "demo.two");
-    assert!(comp.run_command("split v").contains("\"success\":true"));
+    assert!(comp.run_command("split v").contains("\"success\": true"));
     let mut c3 = WaylandTestClient::connect(&comp.wayland_socket);
     c3.open_toplevel("client-three", "demo.three");
 
@@ -686,7 +686,7 @@ fn tier3_real_wayland_clients_render_tiled_overview_and_glass_via_llvmpipe() {
     );
 
     let fx_cmd = r#"layer_effects "posture-hud" "liquid_glass enable; liquid_glass_surface droplet; liquid_glass_frost_radius 18.0; liquid_glass_refraction 1.52; liquid_glass_fill_color #202634; liquid_glass_fill_alpha 0.30""#;
-    assert!(comp.run_command(fx_cmd).contains("\"success\":true"));
+    assert!(comp.run_command(fx_cmd).contains("\"success\": true"));
 
     let mut hud = WaylandTestClient::connect(&comp.wayland_socket);
     hud.open_layer_surface_configured(
@@ -725,7 +725,7 @@ fn tier3_real_wayland_clients_render_tiled_overview_and_glass_via_llvmpipe() {
 
     assert!(
         comp.run_command("poise_overview")
-            .contains("\"success\":true")
+            .contains("\"success\": true")
     );
     let overview_png = out_dir.path().join("tier3-overview.png");
     let (overview_frame, overview_meta) = comp.capture_png(&overview_png);

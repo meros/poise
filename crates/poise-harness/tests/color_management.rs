@@ -543,7 +543,7 @@ fn wp_color_management_output_and_surface_feedback_track_hdr_toggle() {
 
     // Toggle output into HDR10 1000 nits over IPC -> clients must receive change notifications!
     let reply = comp.run_command("poise_set_output_hdr * on 1000");
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
 
     assert!(
         client

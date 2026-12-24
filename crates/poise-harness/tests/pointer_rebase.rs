@@ -9,7 +9,7 @@ use poise_harness::input_client::InputTestClient;
 
 fn ok(comp: &HeadlessCompositor, command: &str) {
     let reply = comp.run_command(command);
-    assert!(!reply.contains("\"success\":false"), "{command}: {reply}");
+    assert!(!reply.contains("\"success\": false"), "{command}: {reply}");
 }
 
 /// A client with a pointer, before it maps anything.

@@ -105,7 +105,7 @@ impl Session {
 
     fn ok(&self, command: &str) {
         let reply = self.comp.run_command(command);
-        assert!(!reply.contains("\"success\":false"), "{command}: {reply}");
+        assert!(!reply.contains("\"success\": false"), "{command}: {reply}");
     }
 
     fn error(&self, command: &str) -> String {

@@ -243,7 +243,7 @@ impl Compositor {
     fn command(&self, command: &str) {
         let mut ipc = IpcClient::connect(self.dir.path().join("sway.sock")).expect("SWAYSOCK");
         let reply = ipc.run_command(command).expect("run_command");
-        assert!(!reply.contains("\"success\":false"), "{command}: {reply}");
+        assert!(!reply.contains("\"success\": false"), "{command}: {reply}");
     }
 
     fn dump(&self) -> Value {

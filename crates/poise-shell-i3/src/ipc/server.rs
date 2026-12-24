@@ -120,7 +120,7 @@ impl IpcClient {
 
     /// Queue a framed IPC reply and flush non-blockingly (never blocks the compositor loop).
     pub fn write_reply(&mut self, msg: &IpcMessage) -> Result<(), IpcError> {
-        let encoded = msg.encode();
+        let encoded = msg.encode_for_client();
         self.enqueue_bytes(&encoded).map_err(IpcError::Io)
     }
 
@@ -403,7 +403,7 @@ impl IpcServer {
         }
         let encoded: Vec<(EventType, Vec<u8>)> = IpcRouter::encode_wm_events(events, wm, drawn)
             .into_iter()
-            .map(|(ty, msg)| (ty, msg.encode()))
+            .map(|(ty, msg)| (ty, msg.encode_for_client()))
             .collect();
         self.send_encoded(&encoded);
     }
@@ -431,7 +431,7 @@ impl IpcServer {
 
 impl Drop for IpcServer {
     fn drop(&mut self) {
-        let shutdown = IpcRouter::shutdown_event().encode();
+        let shutdown = IpcRouter::shutdown_event().encode_for_client();
         self.send_encoded(&[(EventType::Shutdown, shutdown)]);
         let handle = self.loop_handle.take();
         if let (Some(h), Some(tok)) = (handle.as_ref(), self.listener_token.take()) {

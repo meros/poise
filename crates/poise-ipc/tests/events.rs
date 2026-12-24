@@ -1,7 +1,7 @@
 //! Every event we send must decode with the types of swayipc: a missing field ends the event
 //! stream of the client.
 
-use poise_ipc::{EventType, IpcRouter};
+use poise_ipc::{EventType, IpcMessage, IpcRouter, IpcSessionInfo, MessageType};
 use poise_math::Rect;
 use poise_wm::{WindowId, WmEvent, WmState};
 use swayipc_types::{
@@ -280,8 +280,6 @@ fn workspace_focus_populates_old_node_for_live_and_empty_workspaces() {
 
 #[test]
 fn send_tick_broadcasts_tick_event_and_nop_does_not_hardcode_mod4_space() {
-    use poise_ipc::{IpcMessage, IpcSessionInfo, MessageType};
-
     let mut wm = session();
     let tick_msg = IpcMessage::new(MessageType::SendTick, b"hello-tick".to_vec());
     let outcome =
@@ -320,8 +318,6 @@ fn send_tick_broadcasts_tick_event_and_nop_does_not_hardcode_mod4_space() {
 
 #[test]
 fn real_border_width_inputs_and_seats_reported_over_ipc() {
-    use poise_ipc::{IpcMessage, IpcSessionInfo, MessageType};
-
     let mut wm = session();
     wm.border_width = 4.0;
     wm.seat_name = "seat-custom".to_string();
@@ -399,4 +395,84 @@ fn real_border_width_inputs_and_seats_reported_over_ipc() {
     // keyboard (2) | touch (4) = 6
     assert_eq!(seats[0].capabilities, 6);
     assert_eq!(seats[0].devices.len(), 2);
+}
+
+/// Send `payload` as `kind`; the bytes that go to the client.
+fn sent(
+    wm: &mut WmState,
+    session: &IpcSessionInfo<'_>,
+    kind: MessageType,
+    payload: &str,
+) -> String {
+    let msg = IpcMessage::new(kind, payload.as_bytes());
+    let out = IpcRouter::handle_message(&msg, wm, session).expect("an answer");
+    String::from_utf8(out.reply.encode_for_client()[14..].to_vec()).expect("utf-8")
+}
+
+/// The right sides are what sway 1.12 sent. Waybar compares the first one as text, and turns all
+/// its sway modules off when a byte differs.
+#[test]
+fn answers_have_the_same_bytes_as_in_sway() {
+    use MessageType as M;
+    let mut wm = WmState::new();
+    let session = IpcSessionInfo {
+        binding_modes: &["default", "resize"],
+        ..IpcSessionInfo::default()
+    };
+    let nope = r#"[app_id="nope"] focus"#;
+    let refused = r#"[ { "success": false, "parse_error": false, "error": "No matching node." } ]"#;
+    let no_bar = r#"{ "success": false, "error": "No bar with that ID" }"#;
+    for (kind, payload, expected) in [
+        (
+            M::Subscribe,
+            r#"["workspace","tick"]"#,
+            r#"{"success": true}"#,
+        ),
+        (M::Subscribe, r#"["nosuch"]"#, r#"{"success": false}"#),
+        (M::Subscribe, "nojson", r#"{"success": false}"#),
+        (M::SendTick, "a", r#"{"success": true}"#),
+        (M::Sync, "", r#"{"success": false}"#),
+        (M::RunCommand, "nop", r#"[ { "success": true } ]"#),
+        (M::RunCommand, nope, refused),
+        (M::GetMarks, "", "[ ]"),
+        (M::GetBindingModes, "", r#"[ "default", "resize" ]"#),
+        (M::GetBindingState, "", r#"{ "name": "default" }"#),
+        (M::GetBarConfig, "", "[ ]"),
+        (M::GetBarConfig, "bar-0", no_bar),
+    ] {
+        let got = sent(&mut wm, &session, kind, payload);
+        let same: serde_json::Value = serde_json::from_str(&got).expect("json");
+        // The order of the keys has no meaning, but the spelling has.
+        if kind == M::GetBarConfig && !payload.is_empty() {
+            assert_eq!(
+                same,
+                serde_json::from_str::<serde_json::Value>(expected).expect("json")
+            );
+        } else {
+            assert_eq!(got, expected, "{kind:?} {payload}");
+        }
+    }
+}
+
+/// swayr's daemon ends when a split container has a name: it takes it for a window then.
+#[test]
+fn split_containers_have_no_name_as_in_sway() {
+    let mut wm = WmState::new();
+    wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+    for (name, then) in [("a", "nop"), ("b", "splitv"), ("c", "splith"), ("d", "nop")] {
+        let _ = wm.open_window(name, name);
+        let _ = wm.run_commands(then);
+    }
+    let tree = serde_json::to_value(poise_ipc::types::serialize_tree(&wm)).expect("tree");
+    fn splits(node: &serde_json::Value, found: &mut usize) {
+        let children = node["nodes"].as_array().expect("nodes");
+        if node["type"] == "con" && !children.is_empty() {
+            *found += 1;
+            assert!(node["name"].is_null(), "{}", node["name"]);
+        }
+        children.iter().for_each(|n| splits(n, found));
+    }
+    let mut found = 0;
+    splits(&tree, &mut found);
+    assert!(found >= 2, "nested splits: {found}");
 }

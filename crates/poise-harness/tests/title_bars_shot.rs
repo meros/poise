@@ -37,7 +37,7 @@ fn title_bars_of_a_sway_config() {
     let comp = HeadlessCompositor::start_with_gles(1280, 720, config, false);
     let run = |cmd: &str| {
         let reply = comp.run_command(cmd);
-        assert!(reply.contains("\"success\":true"), "{cmd}: {reply}");
+        assert!(reply.contains("\"success\": true"), "{cmd}: {reply}");
     };
     let mut clients: Vec<(WaylandTestClient, u32)> = Vec::new();
     let open = |clients: &mut Vec<(WaylandTestClient, u32)>, title: &str, color: u32| {

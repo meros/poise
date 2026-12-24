@@ -636,7 +636,8 @@ pub(crate) fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNod
     // A window that asks for attention, or a container with one inside (sway's ipc-json).
     node.urgent = wm.has_urgent(id);
     if let ContainerKind::Branch { children, .. } = &c.kind {
-        node.name = Some(representation(wm, id));
+        // No name, as in sway: swayr takes a `con` with a name for a window.
+        node.name = None;
         node.focus = focus_ids(wm, children);
         node.nodes = children
             .iter()

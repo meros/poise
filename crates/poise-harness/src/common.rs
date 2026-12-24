@@ -16,7 +16,7 @@ use crate::{HeadlessCompositor, WaylandTestClient, wait};
 /// Run a command that must succeed.
 pub fn run(comp: &HeadlessCompositor, command: &str) {
     let reply = comp.run_command(command);
-    assert!(!reply.contains("\"success\":false"), "{command}: {reply}");
+    assert!(!reply.contains("\"success\": false"), "{command}: {reply}");
 }
 
 /// Lock the session with a new client, which draws its lock surface.
