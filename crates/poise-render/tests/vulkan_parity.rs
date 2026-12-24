@@ -640,26 +640,47 @@ fn nothing_of_the_last_frame_shows_through_the_background() {
         None,
     ];
     let card = Rect::new(200.0, 120.0, 90.0, 70.0);
-    let on_the_background = || PassKind::MainComposite {
-        ops: vec![
-            DrawOp::WindowShadow {
-                window: card,
-                clip: Some(Squircle::smooth(12.0)),
-                color: Srgba::new(0.0, 0.0, 0.0, 0.6),
-                blur_radius: 24.0,
-                offset: [3.0, 8.0],
-                opacity: 0.8,
-            },
-            solid(
-                card,
-                LinearRgba::new(0.2, 0.3, 0.8, 0.5),
-                Some(Squircle::smooth(12.0)),
-            ),
-        ],
+    let on_the_background = |colour: Option<DrawOp>| PassKind::MainComposite {
+        ops: colour
+            .into_iter()
+            .chain([
+                DrawOp::WindowShadow {
+                    window: card,
+                    clip: Some(Squircle::smooth(12.0)),
+                    color: Srgba::new(0.0, 0.0, 0.0, 0.6),
+                    blur_radius: 24.0,
+                    offset: [3.0, 8.0],
+                    opacity: 0.8,
+                },
+                solid(
+                    card,
+                    LinearRgba::new(0.2, 0.3, 0.8, 0.5),
+                    Some(Squircle::smooth(12.0)),
+                ),
+            ])
+            .collect(),
     };
+    // The desktop's own colour, whole; short of an edge, see-through, or cut by a clip.
+    let grey = |a| LinearRgba::new(0.1, 0.1, 0.1, a);
+    let short = Rect::new(OUTPUT.x, OUTPUT.y, OUTPUT.w - 0.4, OUTPUT.h);
+    let mut faded = solid(OUTPUT, grey(1.0), None);
+    if let DrawOp::SolidRect { opacity, .. } = &mut faded {
+        *opacity = 0.7;
+    }
+    let colours = [
+        None,
+        Some(solid(OUTPUT, grey(1.0), None)),
+        Some(solid(short, grey(1.0), None)),
+        Some(solid(OUTPUT, grey(0.5), None)),
+        Some(solid(OUTPUT, grey(1.0), Some(Squircle::smooth(20.0)))),
+        Some(faded),
+    ];
     let loud = LinearRgba::new(1.0, 0.0, 1.0, 1.0);
     for scale in SCALES {
-        for background in &backgrounds {
+        for (background, colour) in backgrounds
+            .iter()
+            .flat_map(|b| colours.iter().map(move |c| (b, c)))
+        {
             match background {
                 Some(wallpaper) => gpu.set_wallpaper(wallpaper),
                 None => gpu.remove_wallpaper(),
@@ -668,13 +689,17 @@ fn nothing_of_the_last_frame_shows_through_the_background() {
                 ops: vec![solid(OUTPUT, loud, None)],
             };
             draw(&mut gpu, &graph(scale, vec![covered]));
-            let bare = draw(&mut gpu, &graph(scale, vec![on_the_background()]));
+            let bare = draw(
+                &mut gpu,
+                &graph(scale, vec![on_the_background(colour.clone())]),
+            );
 
             // The same when only a part is drawn again, first covered and then bare.
             let part = Rect::new(180.3, 100.6, 130.0, 60.0);
             let textures = std::mem::take(&mut gpu.textures);
             for ops in [vec![solid(part, loud, None)], vec![]] {
-                let PassKind::MainComposite { ops: mut all } = on_the_background() else {
+                let PassKind::MainComposite { ops: mut all } = on_the_background(colour.clone())
+                else {
                     unreachable!()
                 };
                 all.extend(ops);

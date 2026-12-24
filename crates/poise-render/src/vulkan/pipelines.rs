@@ -16,9 +16,13 @@ pub(super) const EFFECT_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Program {
     Solid,
+    /// An opaque colour on every pixel. Blending would read the pixels under it for nothing.
+    SolidOver,
     /// An outline that fades in sRGB over the pixel under it.
     SolidFetch,
     Surface,
+    /// An opaque picture on every pixel, as [`Self::SolidOver`].
+    SurfaceOver,
     /// Reads the pixel under it to blend in sRGB.
     SurfaceFetch,
     /// These two read the planes of a video buffer.
@@ -49,9 +53,9 @@ enum Vertex {
 impl Program {
     fn stages(self) -> (Vertex, &'static [u8]) {
         match self {
-            Self::Solid => (Vertex::Quad, shaders::solid::SPV),
+            Self::Solid | Self::SolidOver => (Vertex::Quad, shaders::solid::SPV),
             Self::SolidFetch => (Vertex::Quad, shaders::solid_fetch::SPV),
-            Self::Surface => (Vertex::Quad, shaders::surface::SPV),
+            Self::Surface | Self::SurfaceOver => (Vertex::Quad, shaders::surface::SPV),
             Self::SurfaceFetch => (Vertex::Quad, shaders::surface_fetch::SPV),
             Self::SurfaceYuv => (Vertex::Quad, shaders::surface_yuv::SPV),
             Self::SurfaceFetchYuv => (Vertex::Quad, shaders::surface_fetch_yuv::SPV),
@@ -95,7 +99,7 @@ impl Program {
     /// The variant that reads a video buffer as it is. The others get an RGB copy.
     pub fn for_planes(self) -> Option<Self> {
         match self {
-            Self::Surface => Some(Self::SurfaceYuv),
+            Self::Surface | Self::SurfaceOver => Some(Self::SurfaceYuv),
             Self::SurfaceFetch => Some(Self::SurfaceFetchYuv),
             _ => None,
         }
@@ -111,10 +115,12 @@ impl Program {
         }
     }
 
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 19] = [
         Self::Solid,
+        Self::SolidOver,
         Self::SolidFetch,
         Self::Surface,
+        Self::SurfaceOver,
         Self::SurfaceFetch,
         Self::SurfaceYuv,
         Self::SurfaceFetchYuv,
