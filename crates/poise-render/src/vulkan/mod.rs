@@ -1006,14 +1006,6 @@ impl VulkanRenderBackend {
         look: Look,
     ) -> Result<(FrameStats, Option<OwnedFd>), RenderError> {
         self.dev.check()?;
-        for pass in &graph.passes {
-            if let PassKind::CustomPass(spec) = &pass.kind {
-                return Err(RenderError::Backend(format!(
-                    "the Vulkan renderer cannot run the custom shader `{}`",
-                    spec.effect_id
-                )));
-            }
-        }
         let now = self.now();
         self.frame_seq += 1;
         let pool = self.ensure_pool(graph, look.capture, now)?;

@@ -74,22 +74,6 @@ pub enum TitleClass {
     Unfocused,
 }
 
-impl TitleClass {
-    /// Urgent comes first, then focused, then the container's last focused child.
-    #[must_use]
-    pub const fn of(urgent: bool, focused: bool, focused_inactive: bool) -> Self {
-        if urgent {
-            Self::Urgent
-        } else if focused {
-            Self::Focused
-        } else if focused_inactive {
-            Self::FocusedInactive
-        } else {
-            Self::Unfocused
-        }
-    }
-}
-
 /// Everything that makes a title bar look as sway's does.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -150,21 +134,6 @@ impl TitleBars {
     pub fn bar_height(&self, font_height: f32) -> f32 {
         font_height + 2.0 * self.padding_v
     }
-
-    /// Left edge of a title `text_w` wide in a bar `bar_w` wide, from the bar's left edge, and
-    /// the width it may take; as sway's `container_arrange_title_bar` without marks.
-    #[must_use]
-    pub fn title_place(&self, bar_w: f32, text_w: f32) -> (f32, f32) {
-        let pad = self.padding_h;
-        let x = match self.align {
-            TitleAlign::Left => pad,
-            TitleAlign::Center => ((bar_w - text_w) / 2.0).floor(),
-            TitleAlign::Right => bar_w - pad - text_w,
-        }
-        .max(pad);
-        let width = text_w.min(bar_w - x - pad).max(0.0);
-        (x, width)
-    }
 }
 
 #[cfg(test)]
@@ -179,34 +148,5 @@ mod tests {
             ..TitleBars::default()
         };
         assert_eq!(bars.bar_height(17.0), 37.0);
-    }
-
-    #[test]
-    fn titles_are_placed_as_sway_places_them() {
-        let mut bars = TitleBars {
-            padding_h: 16.0,
-            ..TitleBars::default()
-        };
-        assert_eq!(bars.title_place(200.0, 50.0), (16.0, 50.0));
-        bars.align = TitleAlign::Center;
-        assert_eq!(bars.title_place(200.0, 51.0), (74.0, 51.0));
-        bars.align = TitleAlign::Right;
-        assert_eq!(bars.title_place(200.0, 50.0), (134.0, 50.0));
-        // Too wide: it starts at the padding and is cut at the padding on the other side.
-        for align in [TitleAlign::Left, TitleAlign::Center, TitleAlign::Right] {
-            bars.align = align;
-            assert_eq!(bars.title_place(100.0, 300.0), (16.0, 68.0));
-        }
-    }
-
-    #[test]
-    fn urgent_wins_then_focus_then_focused_inactive() {
-        assert_eq!(TitleClass::of(true, true, true), TitleClass::Urgent);
-        assert_eq!(TitleClass::of(false, true, true), TitleClass::Focused);
-        assert_eq!(
-            TitleClass::of(false, false, true),
-            TitleClass::FocusedInactive
-        );
-        assert_eq!(TitleClass::of(false, false, false), TitleClass::Unfocused);
     }
 }

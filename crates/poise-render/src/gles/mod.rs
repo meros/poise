@@ -10,8 +10,8 @@
 //!      `F16` FBO and composites once through the group's $C^2$ squircle clip.
 //! 3. Partial-damage `GL_SCISSOR_TEST` rendering of `MainComposite` ops with `mat4 u_transform`,
 //!    `wp-color-management-v1` `SurfaceColorTransform` decoding, batched `cosmic-text`/`swash`
-//!    HiDPI typography (1 draw call per text run), `TEXTURE_2D` + `TEXTURE_EXTERNAL_OES` Liquid
-//!    Glass, and extensible `PassKind::CustomPass` fragment shader hooks.
+//!    HiDPI typography (1 draw call per text run), and `TEXTURE_2D` + `TEXTURE_EXTERNAL_OES` Liquid
+//!    Glass.
 //! 4. Present linear `F16` scene to the output `GlesTarget` via `OutputColorTransform` (3×3 gamut
 //!    matrix, BT.2408 tone-mapping, target OETF) and IGN triangular dithering, scissored by
 //!    buffer-age damage history.
@@ -44,10 +44,10 @@ use tracing::{debug, warn};
 pub use self::pool::target_allocations;
 use self::pool::{FboTarget, MipmapPyramid, OutputFboPool, View, XrayKey, create_fbo};
 use self::programs::{
-    BackdropBlurProgram, CompiledCustomProgram, CrossfadeProgram, EncodeProgram, KawaseProgram,
-    LanczosProgram, LiquidGlassProgram, PresentProgram, SavedGlState, ShadowProgram, SolidProgram,
+    BackdropBlurProgram, CrossfadeProgram, EncodeProgram, KawaseProgram, LanczosProgram,
+    LiquidGlassProgram, PresentProgram, SavedGlState, ShadowProgram, SolidProgram,
     SurfaceTexProgram, TextProgram, build_crossfade_program, build_liquid_glass_program,
-    build_solid_program, build_surface_tex_program, hash_str, link_program, parse_hex_linear_rgb,
+    build_solid_program, build_surface_tex_program, link_program, parse_hex_linear_rgb,
     uniform_loc,
 };
 use self::state_cache::{CachedGl, GlStateCache};
@@ -63,8 +63,7 @@ use crate::geometry::{
     rect_to_gl_scissor, snap_to_pixels, texture_quad_transform,
 };
 use crate::graph::{
-    CursorPlanePlan, CustomPassSpec, CustomUniformValue, DrawOp, PassId, PassKind, RenderGraph,
-    SceneSpace, ramp_texels,
+    CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, SceneSpace, ramp_texels,
 };
 pub use crate::memory::{ClientTextureMemory, GpuMemory};
 pub use crate::offscreen::OffscreenGlesRenderer;
@@ -329,8 +328,6 @@ struct GlesPipeline {
     offscreen_group_used: Vec<Instant>,
     /// Cached Lanczos-2 downscale mipmap pyramids keyed by `BufferHandle::id`.
     mipmap_cache: HashMap<u64, MipmapPyramid>,
-    /// Compiled custom fragment shaders keyed by `effect_id`.
-    custom_programs: HashMap<String, CompiledCustomProgram>,
 
     /// Tiny 32x32 scratch FBO for one-shot DMA-BUF edge-color sampling on grow animations.
     edge_sample_fbo: Option<FboTarget>,
@@ -361,13 +358,11 @@ const TEXT_VERTEX_FLOATS: usize = 5;
 /// Stateful Stage 1 GLES3 backend executing compiled `RenderGraph`s with per-output linear `F16`
 /// FBO pools, partial-damage `GL_SCISSOR_TEST` + buffer-age history, Lanczos-2 mipmap pyramids,
 /// true `OffscreenGroup` clips, batched `cosmic-text` HiDPI typography, full `wp-color-management-v1`,
-/// `mat4 u_transform`, Dual-Kawase blur, Liquid Glass (2D + DMA-BUF OES), and `CustomPass` hooks.
+/// `mat4 u_transform`, Dual-Kawase blur, and Liquid Glass (2D + DMA-BUF OES).
 pub struct GlesRenderBackend {
     pipeline: Option<GlesPipeline>,
     wallpaper: WallpaperSource,
     wallpaper_texture: Option<ImportedTexture>,
-    /// Registered custom GLSL ES 3.00 fragment shaders keyed by `effect_id`.
-    custom_shaders: HashMap<String, String>,
     /// Pending output eviction threshold (`None` = default 600 frames).
     pending_evict_idle_frames: Option<u64>,
     /// The GL state this backend set last (`state_cache.rs`); made again with the pipeline.
@@ -389,7 +384,6 @@ impl Default for GlesRenderBackend {
             pipeline: None,
             wallpaper: WallpaperSource::default(),
             wallpaper_texture: None,
-            custom_shaders: HashMap::new(),
             pending_evict_idle_frames: None,
             gl_cache: std::rc::Rc::default(),
             scene_format: TargetFormat::Srgb8A8,
@@ -434,30 +428,6 @@ impl GlesRenderBackend {
     #[must_use]
     pub fn gl_calls_skipped(&self) -> u64 {
         self.gl_cache.skipped()
-    }
-
-    /// Register or replace an extensible GLSL ES 3.00 fragment shader for `PassKind::CustomPass`.
-    ///
-    /// The vertex shader is [`QUAD_VERT_SHADER`] providing `in vec2 v_uv`, `in vec2 v_local_px`,
-    /// `in vec2 v_screen_uv`. When `CustomPassSpec::reads_scene` is `true`, `uniform sampler2D u_scene_tex`
-    /// is bound on texture unit `0` with a snapshot of the linear `F16` scene FBO.
-    pub fn register_custom_fragment_shader(
-        &mut self,
-        effect_id: impl Into<String>,
-        frag_glsl: impl Into<String>,
-    ) {
-        self.custom_shaders
-            .insert(effect_id.into(), frag_glsl.into());
-    }
-
-    /// Unregister a previously registered custom fragment shader.
-    pub fn unregister_custom_shader(&mut self, effect_id: &str) -> bool {
-        self.custom_shaders.remove(effect_id).is_some()
-    }
-
-    #[must_use]
-    pub fn has_custom_shader(&self, effect_id: &str) -> bool {
-        self.custom_shaders.contains_key(effect_id)
     }
 
     /// Number of active per-output FBO pools currently cached on the GPU.
@@ -875,7 +845,6 @@ impl GlesRenderBackend {
         let origin_y = graph.output_rect.y;
         let wallpaper_tex = self.wallpaper_texture.clone();
         let wallpaper_gl_id = wallpaper_tex.as_ref().map(|t| t.texture.tex_id());
-        let custom_shaders = &self.custom_shaders;
         let pending_evict = self.pending_evict_idle_frames.take();
         let mut lap = Instant::now();
 
@@ -930,14 +899,6 @@ impl GlesRenderBackend {
                 .passes
                 .iter()
                 .any(|p| matches!(p.kind, PassKind::BackdropBlur { xray: true, .. }));
-            let has_custom_pass = graph
-                .passes
-                .iter()
-                .any(|p| matches!(p.kind, PassKind::CustomPass(_)));
-            let needs_snapshot = graph
-                .passes
-                .iter()
-                .any(|p| matches!(&p.kind, PassKind::CustomPass(spec) if spec.reads_scene));
             {
                 if needs_blur {
                     let need = backdrop_need(graph, origin_x, origin_y, scale, (out_w, out_h))
@@ -950,9 +911,6 @@ impl GlesRenderBackend {
                 let pool = pipe.output_pools.get_mut(&pool_key).expect("pool");
                 if needs_xray {
                     pool.ensure_xray_fbo(gl, now)?;
-                }
-                if needs_snapshot {
-                    pool.ensure_scene_snapshot_fbo(gl, now)?;
                 }
             }
             // After this frame has marked what it needs, so nothing it uses is freed and made
@@ -1041,7 +999,6 @@ impl GlesRenderBackend {
                     PassKind::DirectScanout { .. }
                     | PassKind::BackdropBlur { .. }
                     | PassKind::LiquidGlass { .. }
-                    | PassKind::CustomPass(_)
                     | PassKind::MainComposite { .. } => {}
                 }
             }
@@ -1079,8 +1036,7 @@ impl GlesRenderBackend {
                     || pool.last_clear_color != Some(clear_color)
                     || pool.last_wallpaper_tex != wallpaper_gl_id
                     || pool.last_space != Some(space)
-                    || pool.last_direct_scanout != graph.direct_scanout
-                    || has_custom_pass;
+                    || pool.last_direct_scanout != graph.direct_scanout;
                 if let Some(prev_cur) = pool.prev_sw_cursor_rect
                     && let Some(c) = prev_cur.expand(2.0).intersection(full_phys)
                 {
@@ -1246,23 +1202,6 @@ impl GlesRenderBackend {
                             if !counted_main_ops {
                                 stats.liquid_glass_passes += 1;
                             }
-                        }
-                        PassKind::CustomPass(spec) => {
-                            if !counted_main_ops {
-                                stats.custom_passes += 1;
-                            }
-                            pipe.execute_custom_pass(
-                                gl,
-                                pool_key,
-                                spec,
-                                custom_shaders,
-                                origin_x,
-                                origin_y,
-                                scale,
-                                out_w,
-                                out_h,
-                                active_scissor,
-                            )?;
                         }
                         PassKind::MainComposite { ops } => {
                             if !counted_main_ops {
@@ -1790,7 +1729,6 @@ impl GlesPipeline {
             offscreen_group_fbos: Vec::new(),
             offscreen_group_used: Vec::new(),
             mipmap_cache: HashMap::new(),
-            custom_programs: HashMap::new(),
             edge_sample_fbo: None,
             edge_color_cache: HashMap::new(),
             scene_format: TargetFormat::default(),
@@ -2215,142 +2153,6 @@ impl GlesPipeline {
             }
         }
         false
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn execute_custom_pass(
-        &mut self,
-        gl: &CachedGl<'_>,
-        pool_key: OutputPoolKey,
-        spec: &CustomPassSpec,
-        custom_shaders: &HashMap<String, String>,
-        origin_x: f32,
-        origin_y: f32,
-        scale: f32,
-        out_w: i32,
-        out_h: i32,
-        active_scissor: Option<(GLint, GLint, GLint, GLint)>,
-    ) -> Result<(), RenderError> {
-        let Some(frag_src) = custom_shaders.get(&spec.effect_id) else {
-            warn!(
-                effect_id = %spec.effect_id,
-                "PassKind::CustomPass references unregistered custom shader; skipping"
-            );
-            return Ok(());
-        };
-        let src_hash = hash_str(frag_src);
-        let need_compile = self
-            .custom_programs
-            .get(&spec.effect_id)
-            .is_none_or(|p| p.source_hash != src_hash);
-        if need_compile {
-            let id = link_program(gl, QUAD_VERT_SHADER, frag_src)?;
-            let compiled = CompiledCustomProgram {
-                id,
-                u_transform: uniform_loc(gl, id, "u_transform"),
-                u_quad_size: uniform_loc(gl, id, "u_quad_size"),
-                u_output_size: uniform_loc(gl, id, "u_output_size"),
-                u_scene_tex: uniform_loc(gl, id, "u_scene_tex"),
-                source_hash: src_hash,
-            };
-            if let Some(old) = self
-                .custom_programs
-                .insert(spec.effect_id.clone(), compiled)
-            {
-                unsafe { gl.DeleteProgram(old.id) };
-            }
-        }
-
-        let scene_fbo_id = self.output_pools[&pool_key].scene_fbo.fbo;
-        let scene_tex_id = self.output_pools[&pool_key].scene_fbo.tex;
-        let snapshot_tex = if spec.reads_scene {
-            let snap_fbo = self.output_pools[&pool_key]
-                .scene_snapshot_fbo
-                .as_ref()
-                .expect("scene_snapshot_fbo");
-            unsafe {
-                gl.Disable(ffi::SCISSOR_TEST);
-                gl.Disable(ffi::BLEND);
-                gl.BindFramebuffer(ffi::FRAMEBUFFER, snap_fbo.fbo);
-                gl.Viewport(0, 0, snap_fbo.width, snap_fbo.height);
-                gl.UseProgram(self.copy_linear_prog.id);
-                // The whole scene, whatever window the band copy left set.
-                gl.Uniform4f(self.copy_linear_prog.u_uv_window, 0.0, 0.0, 0.0, 0.0);
-                gl.ActiveTexture(ffi::TEXTURE0);
-                gl.BindTexture(ffi::TEXTURE_2D, scene_tex_id);
-                gl.Uniform1i(self.copy_linear_prog.u_tex, 0);
-                gl.BindVertexArray(self.vao);
-                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
-            }
-            Some(snap_fbo.tex)
-        } else {
-            None
-        };
-
-        let phys_rect = match spec.region {
-            Some(r) => Rect::new(
-                (r.x - origin_x) * scale,
-                (r.y - origin_y) * scale,
-                r.w * scale,
-                r.h * scale,
-            ),
-            None => Rect::new(0.0, 0.0, out_w as f32, out_h as f32),
-        };
-        if phys_rect.w <= 0.0 || phys_rect.h <= 0.0 {
-            return Ok(());
-        }
-        let transform = Mat4::translation(phys_rect.x, phys_rect.y, 0.0);
-        let prog = &self.custom_programs[&spec.effect_id];
-
-        unsafe {
-            gl.BindFramebuffer(ffi::FRAMEBUFFER, scene_fbo_id);
-            gl.Viewport(0, 0, out_w, out_h);
-            if let Some((sx, sy, sw, sh)) = active_scissor {
-                gl.Enable(ffi::SCISSOR_TEST);
-                gl.Scissor(sx, sy, sw, sh);
-            } else {
-                gl.Disable(ffi::SCISSOR_TEST);
-            }
-            gl.Enable(ffi::BLEND);
-            gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
-            gl.UseProgram(prog.id);
-            if prog.u_transform >= 0 {
-                gl.UniformMatrix4fv(
-                    prog.u_transform,
-                    1,
-                    ffi::FALSE,
-                    transform.cols.as_flattened().as_ptr(),
-                );
-            }
-            if prog.u_quad_size >= 0 {
-                gl.Uniform2f(prog.u_quad_size, phys_rect.w, phys_rect.h);
-            }
-            if prog.u_output_size >= 0 {
-                gl.Uniform2f(prog.u_output_size, out_w as f32, out_h as f32);
-            }
-            if let Some(stex) = snapshot_tex {
-                gl.ActiveTexture(ffi::TEXTURE0);
-                gl.BindTexture(ffi::TEXTURE_2D, stex);
-                if prog.u_scene_tex >= 0 {
-                    gl.Uniform1i(prog.u_scene_tex, 0);
-                }
-            }
-            for (name, val) in &spec.uniforms {
-                let loc = uniform_loc(gl, prog.id, name);
-                if loc < 0 {
-                    continue;
-                }
-                match val {
-                    CustomUniformValue::Float(v) => gl.Uniform1f(loc, *v),
-                    CustomUniformValue::Vec2([x, y]) => gl.Uniform2f(loc, *x, *y),
-                    CustomUniformValue::Vec4([x, y, z, w]) => gl.Uniform4f(loc, *x, *y, *z, *w),
-                    CustomUniformValue::Int(i) => gl.Uniform1i(loc, *i),
-                }
-            }
-            gl.BindVertexArray(self.vao);
-            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
-        }
-        Ok(())
     }
 
     /// Draw the wallpaper aspect-filled over the whole output, in linear F16 space.

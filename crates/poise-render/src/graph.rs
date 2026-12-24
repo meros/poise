@@ -194,28 +194,6 @@ impl KmsScanoutPlan {
     }
 }
 
-/// Typed uniform parameter attached to an extensible [`CustomPassSpec`].
-#[derive(Debug, Clone, PartialEq)]
-pub enum CustomUniformValue {
-    Float(f32),
-    Vec2([f32; 2]),
-    Vec4([f32; 4]),
-    Int(i32),
-}
-
-/// Extensible custom fragment shader pass descriptor attached to a compiled [`RenderGraph`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct CustomPassSpec {
-    /// Stable identifier of the fragment shader registered on the render backend.
-    pub effect_id: String,
-    /// Target region in global logical compositor coordinates (`None` = full output).
-    pub region: Option<Rect>,
-    /// Custom uniform values uploaded when executing the fragment shader.
-    pub uniforms: Vec<(String, CustomUniformValue)>,
-    /// When `true`, snapshots the linear `F16` scene buffer into `u_scene_tex` (unit 0) before drawing.
-    pub reads_scene: bool,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum DrawOp {
     /// Draw the ops that follow only inside `rect` (global logical coordinates, snapped to whole
@@ -383,8 +361,6 @@ pub enum PassKind {
         effective_alpha: f32,
         scaled_frost_radius: f32,
     },
-    /// Extensible custom fragment shader pass registered on the GPU backend.
-    CustomPass(CustomPassSpec),
     /// Final output composition pass.
     MainComposite { ops: Vec<DrawOp> },
 }
@@ -535,19 +511,6 @@ impl RenderGraph {
             PassKind::DirectScanout { .. } => needs(&self.output_color),
             _ => false,
         })
-    }
-
-    /// Attach an extensible custom fragment shader pass to execute after the current final pass
-    /// in this render graph DAG (e.g. post-processing, color grading, or compositor overlays).
-    pub fn push_custom_pass(&mut self, spec: CustomPassSpec) -> PassId {
-        let depends_on = self.passes.last().map(|p| vec![p.id]).unwrap_or_default();
-        let id = PassId(self.passes.len());
-        self.passes.push(RenderPass {
-            id,
-            depends_on,
-            kind: PassKind::CustomPass(spec),
-        });
-        id
     }
 
     /// Compile `scene` for `output_rect` into an explicit pass DAG using default KMS capabilities.
@@ -2315,25 +2278,5 @@ mod tests {
         );
         assert!(vsync_graph.direct_scanout);
         assert!(!vsync_graph.kms_plan.async_flip);
-    }
-
-    #[test]
-    fn push_custom_pass_appends_dependent_pass() {
-        let output = Rect::new(0.0, 0.0, 320.0, 200.0);
-        let scene = SceneGraph::new();
-        let mut graph = RenderGraph::compile(&scene, output, vec![output]);
-        let before_len = graph.passes.len();
-        let id = graph.push_custom_pass(CustomPassSpec {
-            effect_id: "invert".to_string(),
-            region: Some(output),
-            reads_scene: true,
-            uniforms: vec![("u_strength".into(), CustomUniformValue::Float(1.0))],
-        });
-        assert_eq!(graph.passes.len(), before_len + 1);
-        assert_eq!(graph.passes.last().unwrap().id, id);
-        assert!(matches!(
-            graph.passes.last().unwrap().kind,
-            PassKind::CustomPass(_)
-        ));
     }
 }

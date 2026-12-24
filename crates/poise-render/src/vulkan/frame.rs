@@ -528,8 +528,7 @@ impl FrameContext<'_> {
                     )?;
                 }
                 PassKind::LiquidGlass { .. } => stats.liquid_glass_passes += 1,
-                PassKind::CustomPass(_)
-                | PassKind::MipmapDownscale { .. }
+                PassKind::MipmapDownscale { .. }
                 | PassKind::OffscreenGroup { .. }
                 | PassKind::BackdropBlur { .. } => {}
             }

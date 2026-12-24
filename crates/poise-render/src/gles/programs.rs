@@ -204,15 +204,6 @@ pub(super) struct CrossfadeProgram {
     pub u_gamut_mat: GLint,
 }
 
-pub(super) struct CompiledCustomProgram {
-    pub id: GLuint,
-    pub u_transform: GLint,
-    pub u_quad_size: GLint,
-    pub u_output_size: GLint,
-    pub u_scene_tex: GLint,
-    pub source_hash: u64,
-}
-
 pub(super) fn build_solid_program(gl: &ffi::Gles2, id: GLuint) -> SolidProgram {
     SolidProgram {
         id,
@@ -418,15 +409,6 @@ pub(super) fn parse_hex_linear_rgb(spec: &str) -> (bool, [f32; 3]) {
     };
     let lin = Srgba::from_u8(r, g, b, 255).to_linear();
     (true, [lin.r, lin.g, lin.b])
-}
-
-pub(super) fn hash_str(s: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in s.as_bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
 }
 
 pub(super) struct SavedGlState {

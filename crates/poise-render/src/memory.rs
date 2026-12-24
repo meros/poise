@@ -13,8 +13,6 @@ pub struct GpuMemory {
     pub glass: u64,
     /// The cached x-ray blur of each output.
     pub xray: u64,
-    /// The scene snapshot (backdrop readers inside a frame).
-    pub snapshot: u64,
     /// The band kept around a damage slice that blur grows.
     pub band_save: u64,
     /// Offscreen group slots (clipped or faded windows with children).
@@ -50,7 +48,6 @@ impl GpuMemory {
             + self.blur_pyramid
             + self.glass
             + self.xray
-            + self.snapshot
             + self.band_save
             + self.group
             + self.mipmap
