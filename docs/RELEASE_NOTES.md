@@ -21,7 +21,9 @@ The first version meant for every day, for people who like sway.
 - **Snapping.** Drag a floating window to an edge or a corner for a half or a quarter of the screen.
 - **Undo** for layout changes.
 - **Agents.** AI agents can read the desktop, run commands and take pictures of windows, through a
-  socket or an MCP server. You decide what needs your approval.
+  socket or an MCP server. An agent that uses a token has only the rights you give it, and can be
+  made to wait for your approval. Any program of yours that connects without a token has full
+  control, and can approve too: approval guides agents, it does not stop a hostile program.
 - **A lock that holds.** No window shows before you unlock, also when Poise crashes or is replaced
   while locked.
 
@@ -33,8 +35,10 @@ The first version meant for every day, for people who like sway.
 
 **What changed, if you ran Poise before**
 
-- The look `fx` is gone. `poise_look fx` gives a warning and the look `edge`. The coloured glow
-  around an agent's window is gone with it: a tag and a steady ring show its state.
+- The look `fx` is gone. A config that names it, or `swayfx`, gets the look `edge` and a line in the
+  log. The glow, the pill and the short pulse on an agent's window went with it: a tag and a steady
+  ring show its state.
+- `tab_bar_height` and `unfocused_border` are gone from the TOML file.
 <!-- 0.9: after chore/ai-core, list what went: timeline, workflows, profiles, guided tours, the command palette. -->
 - Snapping is on. `floating_snap off` turns it off.
 - The refresh rate varies only while something fullscreen covers the screen.
@@ -45,6 +49,7 @@ The first version meant for every day, for people who like sway.
 - Poise has run every day on one laptop only, with Intel graphics and NixOS.
 - HDR is off, and gives a black picture on that laptop's own screen.
 - Touchscreens and pens do nothing.
+- A test on giving back graphics memory fails now and then, and the cause is not known.
 - One graphics card, and one set of settings for each kind of input device.
 - The Vulkan renderer works, but it is not the default: `poise --renderer vulkan`.
 - How much power Poise uses, and how it does beside other compositors, has not been measured on a

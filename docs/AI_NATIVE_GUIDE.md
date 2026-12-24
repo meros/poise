@@ -4,8 +4,8 @@ An agent can see the desktop, arrange windows, and work in a workspace of its ow
 (`POISE_AI_SOCK`, JSON-RPC 2.0, one message per line) or through the MCP server `poisectl mcp` with
 62 tools and 10 resources.
 
-> **Any program that you run can use this socket with all rights.** A token limits only a program that uses one. So a token
-> keeps a well-behaved agent inside its limits; it does not protect you from a hostile program.
+> **Any program that you run can use this socket with full control, and approve what waits for approval.** A token limits only a program that uses one. So tokens and approvals guide a well-behaved agent; they do not protect you from a hostile program.
+> Apps in a sandbox such as Flatpak get neither the socket nor the Wayland protocols for capture and input, unless you open the socket's folder to them.
 
 > **Keys.** `Mod+P`, `Mod+Shift+A` and `Mod+Shift+T` below exist only when your config has no `bindsym` of its own. Otherwise bind the
 > commands `poise_command_palette`, `poise_agent_hud` and `poise_timeline_scrub`.

@@ -17,8 +17,8 @@ answers sway's IPC and keeps sway's window tree. It is written in Rust.
   [LAYOUTS.md](docs/LAYOUTS.md).
 - **Undo** for layout changes.
 - **An interface for AI agents:** they can read the desktop, run commands and take pictures of
-  windows, and you decide what needs your approval. See
-  [AI_NATIVE_GUIDE.md](docs/AI_NATIVE_GUIDE.md).
+  windows. An agent that uses a token has only the rights you give it. It does not hold back a
+  program that uses none: see [AI_NATIVE_GUIDE.md](docs/AI_NATIVE_GUIDE.md).
 
 ![The overview: every window of the workspace side by side](docs/assets/overview.png)
 
@@ -68,6 +68,8 @@ A new build that crashes, hangs or does not start is replaced by the old one wit
   touchpads.
 - **X11 apps** run through xwayland-satellite, which hides some X11 details from Poise.
 - **Colour profiles, zoom, screen readers:** not built.
+- **A test on giving back graphics memory** (`release_frees_gpu_memory`) fails now and then, and the
+  cause is not known.
 
 <!-- 0.9: no touchscreen and no pen either, until feat/touch-and-pen is on main. -->
 - **Touchscreens and pens** do nothing yet.

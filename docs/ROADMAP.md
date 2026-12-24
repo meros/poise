@@ -48,6 +48,20 @@ Update this page when a branch lands. Move finished work out; do not let the pag
 - **Zoom and screen readers.** Nothing is built.
 - **Colour profiles (ICC).**
 
+## Missing, on purpose
+
+Left out of 0.9 with open eyes. What is missed most comes first later.
+
+| Missing | Why |
+| --- | --- |
+| Apps are not told a whole-number scale (`preferred_buffer_scale`) | An app opened with it could lose its windows when `poise-host` goes back to an older Poise. The host has to change first |
+| Settings and commands that are read and do nothing | Marked in [SETTINGS.md](SETTINGS.md), so that a config from sway still loads |
+| Buttons, rings and strips on drawing tablets | Not built |
+| Drag and drop with a finger | Not built |
+| Gestures on a touchscreen, for the overview and the workspaces | Not built |
+| A keyboard on the screen | Not built |
+| Moving a window by the app's own title bar with a finger or a pen | Not built |
+
 ## Before something lands
 
 `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
