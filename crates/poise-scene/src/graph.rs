@@ -453,7 +453,16 @@ pub struct SceneGraph {
     /// (`has_active_animations`); the loop asks several times per dispatch, also for a pointer
     /// motion that changes nothing (step 7b part 2, item D).
     springs_running: Mutex<Option<(u64, u64, bool)>>,
+    /// The largest scale of the outputs ([`Self::set_rest_scale`]): a node's place and size come
+    /// to rest within a share of a physical pixel of it.
+    pub(crate) rest_scale: f64,
 }
+
+/// How near its target, in physical pixels, a node's place and size come to rest.
+pub const REST_PHYSICAL_PX: f64 = 0.25;
+/// How slow, in physical pixels per second, they must be to rest there. A critically damped
+/// spring at [`REST_PHYSICAL_PX`] from its target moves about 5 px/s.
+pub const REST_PHYSICAL_PX_PER_S: f64 = 6.0;
 
 impl Clone for SceneGraph {
     fn clone(&self) -> Self {
@@ -488,6 +497,7 @@ impl Clone for SceneGraph {
             hit_places: self.hit_places.clone(),
             ticks: self.ticks,
             springs_running: Mutex::new(None),
+            rest_scale: self.rest_scale,
         }
     }
 }
@@ -734,6 +744,7 @@ impl SceneGraph {
             hit_places: BTreeMap::new(),
             ticks: 0,
             springs_running: Mutex::new(None),
+            rest_scale: 1.0,
         }
     }
 
@@ -953,6 +964,14 @@ impl SceneGraph {
         }
     }
 
+    /// The largest scale of the outputs: places and sizes rest within a quarter of a pixel of that
+    /// output, which is less in logical units where pixels are smaller.
+    pub fn set_rest_scale(&mut self, scale: f64) {
+        if scale.is_finite() && scale > 0.0 {
+            self.rest_scale = scale;
+        }
+    }
+
     /// Set a spring-animated target rect for `id`, preserving any in-flight velocity.
     pub fn animate_rect_to(&mut self, id: SceneNodeId, target: Rect, config: SpringConfig) {
         if let Some(node) = self.nodes.get_mut(&id) {
@@ -1038,10 +1057,15 @@ impl SceneGraph {
         let views = self.step_views(dt_secs);
         let mut animating = false;
         let mut changed_nodes: Vec<(SceneNodeId, Rect, Rect)> = Vec::new();
+        let rest_scale = self.rest_scale;
         for node in self.nodes.values_mut() {
             if let Some(spring) = &mut node.anim_rect {
                 let prev = node.local_rect;
-                let still = spring.step(dt_secs);
+                let still = spring.step_to_rest(
+                    dt_secs,
+                    REST_PHYSICAL_PX / rest_scale,
+                    REST_PHYSICAL_PX_PER_S / rest_scale,
+                );
                 let next = spring.current();
                 if !prev.approx_eq(next, 0.01) {
                     changed_nodes.push((node.id, prev, next));
@@ -2350,6 +2374,44 @@ pub fn transform_rect_aabb(m: Mat4, r: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A node's place rests within a quarter of a physical pixel: 0.2 logical px is that at scale
+    /// 1, but almost half a pixel at scale 2, where it goes on. Its opacity is not touched.
+    #[test]
+    fn places_rest_within_a_quarter_of_a_physical_pixel() {
+        for (scale, rests) in [(1.0, true), (2.0, false)] {
+            let mut graph = SceneGraph::new();
+            graph.set_rest_scale(scale);
+            let id = graph.add_node(
+                graph.root,
+                SceneNodeKind::Group {
+                    offscreen_required: false,
+                },
+                Rect::new(0.0, 0.0, 100.0, 100.0),
+            );
+            graph.animate_rect_to(
+                id,
+                Rect::new(0.0, 0.0, 100.0, 100.0),
+                SpringConfig::snappy(),
+            );
+            let spring = graph
+                .nodes
+                .get_mut(&id)
+                .and_then(|n| n.anim_rect.as_mut())
+                .unwrap();
+            spring.x.value = 0.2;
+            spring.x.velocity = -2.0;
+            let still = graph.tick_f64(1.0 / 600.0);
+            let node = &graph.nodes[&id];
+            assert_eq!(!still, rests, "scale {scale}");
+            assert_eq!(
+                node.local_rect.x == 0.0,
+                rests,
+                "scale {scale}: {}",
+                node.local_rect.x
+            );
+        }
+    }
 
     #[test]
     fn clone_node_shares_surface_source_without_duplicating_buffers() {
