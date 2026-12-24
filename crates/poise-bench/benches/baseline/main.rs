@@ -270,6 +270,10 @@ impl Compositor {
             seen.get_or_insert_with(|| name.to_string());
         }
         let memory = &dump["backend"]["gpu_memory"];
+        if ONLY.get().is_some() {
+            // One scene by hand: also by kind.
+            eprintln!("gpu memory: {memory}");
+        }
         let renderer = memory["renderer"]["total"].as_f64()?;
         let clients = memory["client_textures"]["uploaded"].as_f64()?;
         Some((renderer, clients))

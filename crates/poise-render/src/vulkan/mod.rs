@@ -38,7 +38,8 @@ use crate::memory::{ClientTextureMemory, GpuMemory};
 use crate::png::RgbaFrame;
 use crate::targets::{
     MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, OutputPoolKey,
-    POOL_RELEASE_AFTER, RELEASE_AFTER, SceneFormats, TargetFormat, idle_since,
+    POOL_RELEASE_AFTER, RELEASE_AFTER, SceneFormats, TargetFormat, UPLOAD_RELEASE_AFTER,
+    idle_since,
 };
 pub use device::GpuWaker;
 use device::{Device, Image, ImageKind, ImageState};
@@ -487,7 +488,27 @@ impl VulkanRenderBackend {
         let res = self.res.as_mut().expect("resources live until drop");
         res.recorder.flush_uploads(&self.dev)?;
         res.recorder.trim(&self.dev)?;
+        res.recorder
+            .release_spares(&self.dev, now, Duration::ZERO)?;
         self.dev.collect()
+    }
+
+    /// Frees the memory of uploads and what waited for the GPU, for when no frame comes that would
+    /// do it. It does not wait for the GPU: what is still in use stays.
+    pub fn release_uploads(&mut self) -> Result<(), RenderError> {
+        self.dev.check()?;
+        let now = self.now();
+        let res = self.res.as_mut().expect("resources live until drop");
+        res.recorder.flush_uploads(&self.dev)?;
+        res.recorder
+            .release_spares(&self.dev, now, Duration::ZERO)?;
+        self.dev.collect()
+    }
+
+    /// Images and buffers that are freed once the GPU is done with them.
+    #[must_use]
+    pub fn retired_count(&self) -> usize {
+        self.dev.retired()
     }
 
     /// A submission failed, or the device is lost: nothing more can be drawn. The caller makes a
@@ -1023,6 +1044,9 @@ impl VulkanRenderBackend {
         let key = self.res_mut().pools[pool].key;
         // After this frame has marked what it needs, so nothing it uses is freed and made again.
         self.release_idle(Some((key, target)), now, RELEASE_AFTER);
+        let res = self.res.as_mut().expect("resources live until drop");
+        res.recorder
+            .release_spares(&self.dev, now, UPLOAD_RELEASE_AFTER)?;
         self.ensure_ramp(graph)?;
         self.sample_edge_colors(graph)?;
         let mut stats = FrameStats {

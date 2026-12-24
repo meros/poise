@@ -442,6 +442,17 @@ impl BackendLoopHooks for DrmHooks {
         self.rt.borrow_mut().post_dispatch(state);
     }
 
+    fn on_quiet(&mut self) {
+        let rt = &mut *self.rt.borrow_mut();
+        // Work on the GPU now would wait for the helper.
+        if rt.gpu_restore.as_ref().is_some_and(|(r, _)| r.is_busy()) {
+            return;
+        }
+        for scene in rt.gpus.values_mut().filter_map(|g| g.vulkan.as_mut()) {
+            scene.release_uploads();
+        }
+    }
+
     fn next_wakeup(&self, state: &PoiseState) -> Option<Duration> {
         self.rt.borrow().next_wakeup(state)
     }
@@ -2108,6 +2119,11 @@ impl DrmRuntime {
                         .renderer
                         .with_context(|gl| unsafe { poise_render::gles::trim_freed_buffers(gl) })
                         .map_err(|err| warn!("trimming freed GPU buffers failed: {err}"));
+                    // What hidden windows had uploaded went to the GPU with the release, and the
+                    // freed images waited for it. No frame may come for a long time to free them.
+                    if let Some(scene) = &mut gpu.vulkan {
+                        scene.release_uploads();
+                    }
                 }
                 let after = self.primary_gpu_memory();
                 info!(
