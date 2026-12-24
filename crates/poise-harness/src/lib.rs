@@ -337,7 +337,7 @@ impl HeadlessCompositor {
     pub fn tick_ms(&self, ms: f32) {
         let reply = self.run_command(&format!("poise_tick {ms}"));
         assert!(
-            reply.contains("\"success\":true"),
+            reply.contains("\"success\": true"),
             "poise_tick failed: {reply}"
         );
     }

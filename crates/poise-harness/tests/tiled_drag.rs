@@ -58,7 +58,7 @@ impl Desk {
 
     fn run(&self, command: &str) {
         let reply = self.comp.run_command(command);
-        assert!(reply.contains("\"success\":true"), "{command}: {reply}");
+        assert!(reply.contains("\"success\": true"), "{command}: {reply}");
     }
 
     /// The pointer goes to `at`, and a frame shows it.

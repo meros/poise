@@ -124,7 +124,7 @@ impl Desk {
 
     fn run(&self, cmd: &str) {
         let reply = self.comp.run_command(cmd);
-        assert!(!reply.contains("\"success\":false"), "{cmd}: {reply}");
+        assert!(!reply.contains("\"success\": false"), "{cmd}: {reply}");
     }
 
     fn step(&self, apps: &mut [App]) {

@@ -17,7 +17,9 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use poise_desktop::{Desktop, Look};
-use poise_ipc::{DrawnFrame, IpcMessage, IpcRect, IpcRouter, IpcSessionInfo, MessageType};
+use poise_ipc::{
+    DrawnFrame, EventType, IpcMessage, IpcRect, IpcRouter, IpcSessionInfo, MessageType,
+};
 use poise_wm::{WmEvent, WmState};
 use serde_json::{Value, json};
 use tracing::{debug, warn};
@@ -102,6 +104,8 @@ pub fn drawn_frames(look: &dyn Look, desktop: &Desktop) -> DrawnFrames {
 pub struct SessionFacts {
     /// The active composition mode (`normal`, `overview`, ...).
     pub mode_name: String,
+    /// The binding modes of the config, in its order.
+    pub binding_modes: Vec<String>,
     /// The config text, for `GET_CONFIG`.
     pub config_text: String,
     pub xkb_layouts: Vec<String>,
@@ -137,8 +141,10 @@ fn route(
 ) -> Result<poise_ipc::IpcCommandOutcome, poise_ipc::IpcError> {
     let facts = host.session_facts();
     let drawn = (msg.msg_type == MessageType::GetTree as u32).then(|| host.drawn(&[]));
+    let binding_modes: Vec<&str> = facts.binding_modes.iter().map(String::as_str).collect();
     let session = IpcSessionInfo {
         mode_name: &facts.mode_name,
+        binding_modes: &binding_modes,
         config_text: &facts.config_text,
         xkb_layouts: &facts.xkb_layouts,
         xkb_active_layout: facts.xkb_active_layout,
@@ -340,7 +346,8 @@ fn answer(host: &mut impl IpcHost, client: &mut IpcClient, msg: &IpcMessage) -> 
                 host.process_wm_events(outcome.wm_events);
             }
             client.subscribe(&outcome.subscribed_events);
-            true
+            !outcome.subscribed_events.contains(&EventType::Tick)
+                || write(client, IpcRouter::first_tick_event())
         }
         Err(err) => {
             warn!("ipc routing error: {err}");

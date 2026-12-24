@@ -40,7 +40,7 @@ impl Desk {
 
     fn ok(&self, cmd: &str) {
         let reply = self.0.run_command(cmd);
-        assert!(reply.contains("\"success\":true"), "{cmd}: {reply}");
+        assert!(reply.contains("\"success\": true"), "{cmd}: {reply}");
     }
 
     fn touch(&self, what: &str) {
@@ -288,9 +288,11 @@ fn places_are_right_with_scale_and_transform() {
     for (scale, transform, size, want) in [
         ("1.5", "normal", (800.0, 400.0), (0.25, 0.1)),
         ("2", "normal", (600.0, 300.0), (0.25, 0.1)),
-        ("1.5", "90", (400.0, 800.0), (0.9, 0.25)),
+        // As sway: the picture is turned with the clock.
+        ("1.5", "90", (400.0, 800.0), (0.1, 0.75)),
         ("2", "180", (600.0, 300.0), (0.75, 0.9)),
-        ("2", "270", (300.0, 600.0), (0.1, 0.75)),
+        ("2", "270", (300.0, 600.0), (0.9, 0.25)),
+        ("2", "flipped-90", (300.0, 600.0), (0.9, 0.75)),
     ] {
         let desk = Desk::with(mapped("*", "TEST-2"));
         let mut other = desk.app("other");
@@ -878,7 +880,7 @@ fn an_installed_poise_takes_no_test_input() {
         format!("poise_test_pen {PEN} pen in 0.5 0.5"),
     ] {
         let reply = comp.run_command(&cmd);
-        assert!(reply.contains("\"success\":false"), "{cmd}: {reply}");
+        assert!(reply.contains("\"success\": false"), "{cmd}: {reply}");
     }
     assert_eq!(app.touched(), NONE);
     assert_eq!(app.penned(), NONE);
@@ -890,7 +892,7 @@ fn an_installed_poise_takes_no_test_input() {
 
 fn hosted(desk: &HostedDesk, cmd: &str) {
     let reply = desk.command(cmd);
-    assert!(reply.contains("\"success\":true"), "{cmd}: {reply}");
+    assert!(reply.contains("\"success\": true"), "{cmd}: {reply}");
 }
 
 #[test]

@@ -16,7 +16,7 @@ What is ready goes to `main` in groups, each after one run of all checks.
 | K (`train/k`) | The AI features shrink to a core: read the desktop, run commands, take pictures, type, approvals. A token gives only the rights it names. Settings without effect say so. Code and scripts that nothing uses go away. These pages, and the [release notes](RELEASE_NOTES.md) | Landed, `30392ef3` |
 | L (`train/l`) | Drag a tiled window with the mouse ([how](TILED_DRAG.md)); touchscreen and pen; the keyboard is back in the right window after an unlock; less graphics memory with Vulkan; a faster wallpaper and background; an old login's services stop before Poise starts; the test on giving back graphics memory is repaired; rings and titles follow when a panel turns light or dark; apps hear their size and scale before the next frame | Landed, `8f83a1d0` |
 | M (`train/m`) | A switch reads the new Poise into memory first, so a busy disk does not lengthen it; `poise-host` lets go of a graphics card that is unplugged; Vulkan's small allocations hold no large blocks, which puts its graphics memory below that of GLES; the benchmark reads the time to an opened window right; tests share their helpers | Landed, `580fa027` |
-| N (`train/n`) | Vulkan is the default, with GLES where it cannot draw and a file that chooses GLES; a live switch with a pen or a finger down no longer crashes GTK 4 programs; the log says what a slow frame waited for | In progress |
+| N (`train/n`) | Vulkan is the default, with GLES where it cannot draw and a file that chooses GLES; a live switch with a pen or a finger down no longer crashes GTK 4 programs; Waybar and swayr work, as Poise answers in sway's exact words; `transform 90` and `270` turn as in sway; a login without 3D graphics shows a picture; the log says what a slow frame waited for | In progress |
 
 Not in a group: the version number 0.9.0, last of all.
 
@@ -64,6 +64,8 @@ Left out of 0.9 so that it gets finished. What people miss most comes first afte
 | --- | --- |
 | Apps are not told a whole-number scale (`preferred_buffer_scale`) | An app opened with it could lose its windows when `poise-host` goes back to an older Poise. The host has to change first |
 | Settings and commands that are read and do nothing | Marked in [SETTINGS.md](SETTINGS.md), so that a config from sway still loads |
+| Some answers and events of sway: a change of the keyboard layout (Waybar shows the old one), a new workspace, and fields in the lists | Listed with the programs that were checked, in [SWAY_PARITY.md](SWAY_PARITY.md#programs-for-sway) |
+| `bar` and swaybar | Not built. Waybar works |
 | Buttons, rings and strips on drawing tablets | Not built |
 | Drag and drop with a finger | Not built |
 | Gestures on a touchscreen, for the overview and the workspaces | Not built |

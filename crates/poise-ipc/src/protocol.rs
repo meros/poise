@@ -119,6 +119,31 @@ impl IpcMessage {
         buf
     }
 
+    /// As [`Self::encode`], for JSON that goes to a client: spelled as sway spells it
+    /// ([`crate::sway_text()`]).
+    #[must_use]
+    pub fn encode_for_client(&self) -> Vec<u8> {
+        let flat = [
+            MessageType::Subscribe,
+            MessageType::SendTick,
+            MessageType::Sync,
+        ];
+        let mut payload = crate::sway_text(&self.payload);
+        // Sway writes these by hand, without spaces inside the braces.
+        if flat.iter().any(|kind| *kind as u32 == self.msg_type)
+            && payload.starts_with(b"{ ")
+            && payload.ends_with(b" }")
+        {
+            payload.remove(payload.len() - 2);
+            payload.remove(1);
+        }
+        Self {
+            msg_type: self.msg_type,
+            payload,
+        }
+        .encode()
+    }
+
     pub fn write_to<W: Write>(&self, writer: &mut W) -> Result<(), IpcError> {
         writer.write_all(&self.encode())?;
         writer.flush()?;

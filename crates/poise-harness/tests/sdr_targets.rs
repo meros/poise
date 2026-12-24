@@ -28,7 +28,7 @@ fn an_sdr_output_holds_srgb8_targets_and_half_size_frost() {
     let mut client = WaylandTestClient::connect(&comp.wayland_socket);
     client.open_toplevel("glassy", "glassy");
     let reply = comp.run_command("blur enable");
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
     for _ in 0..3 {
         client.pump(Duration::from_millis(30));
         // Translucent, so the blur behind it is drawn.

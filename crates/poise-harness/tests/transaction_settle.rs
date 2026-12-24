@@ -121,7 +121,7 @@ fn pair_resized_with(comp: HeadlessCompositor) -> Pair {
     let before = (drawn(&state, ida).unwrap(), drawn(&state, idb).unwrap());
     assert!((before.0[2] - f64::from(W / 2)).abs() < 20.0, "{state}");
     let reply = comp.run_command("resize grow width 100 px");
-    assert!(!reply.contains("\"success\":false"), "{reply}");
+    assert!(!reply.contains("\"success\": false"), "{reply}");
     Pair {
         comp,
         a,
@@ -304,7 +304,7 @@ fn a_frozen_client_never_holds_another_workspace() {
     let comp = compositor();
     let ok = |cmd: &str| {
         let reply = comp.run_command(cmd);
-        assert!(!reply.contains("\"success\":false"), "{cmd}: {reply}");
+        assert!(!reply.contains("\"success\": false"), "{cmd}: {reply}");
     };
     ok("workspace 2");
     let (mut c, idc) = open(&comp, "c", RED, &mut []);
@@ -365,7 +365,7 @@ fn a_hung_client_costs_one_hold_not_one_per_action() {
             "resize shrink width 10 px"
         };
         let reply = p.comp.run_command(cmd);
-        assert!(!reply.contains("\"success\":false"), "{reply}");
+        assert!(!reply.contains("\"success\": false"), "{reply}");
         answer(&mut p.b, GREEN);
         step(&p.comp, 16.0);
         let state = inspect(&p.comp);
@@ -411,7 +411,7 @@ fn a_second_press_before_the_client_answered_shows_at_once() {
     let first = p.rects();
     // The left client still owes its answer: the next press is continuous.
     let reply = p.comp.run_command("resize grow width 100 px");
-    assert!(!reply.contains("\"success\":false"), "{reply}");
+    assert!(!reply.contains("\"success\": false"), "{reply}");
     answer(&mut p.b, GREEN);
     step(&p.comp, 1.0);
     let state = inspect(&p.comp);
@@ -425,7 +425,7 @@ fn a_pointer_drag_of_a_window_that_never_answers_follows_the_pointer() {
     let (mut a, ida) = open(&comp, "a", RED, &mut []);
     let reply = comp
         .run_command(r#"[app_id="a"] floating enable, resize set 400 300, move position 300 200"#);
-    assert!(!reply.contains("\"success\":false"), "{reply}");
+    assert!(!reply.contains("\"success\": false"), "{reply}");
     answer(&mut a, RED);
     step(&comp, 100.0);
     let start = drawn(&inspect(&comp), ida).unwrap();

@@ -40,7 +40,7 @@ fn the_edge_look_of_a_sway_config() {
     };
     let run = |line: &str| {
         let reply = comp.run_command(line);
-        assert!(reply.contains("\"success\":true"), "{line}: {reply}");
+        assert!(reply.contains("\"success\": true"), "{line}: {reply}");
     };
     // Every client draws at the size it was last configured to.
     let shoot = |clients: &mut Vec<(WaylandTestClient, u32)>, name: &str| {

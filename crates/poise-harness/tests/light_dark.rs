@@ -68,7 +68,7 @@ impl Desk {
     fn run(&self, commands: &str) {
         let reply = self.comp.run_command(commands);
         assert!(
-            reply.contains("\"success\":true") && !reply.contains("false"),
+            reply.contains("\"success\": true") && !reply.contains("false"),
             "{commands}: {reply}"
         );
     }
@@ -252,7 +252,7 @@ fn colours_that_are_none_give_an_error_and_change_nothing() {
         "client.nobody #112233 #112233 #112233",
     ] {
         let reply = desk.comp.run_command(bad);
-        assert!(reply.contains("\"success\":false"), "{bad}: {reply}");
+        assert!(reply.contains("\"success\": false"), "{bad}: {reply}");
     }
     assert_eq!(differ(&desk.picture(), &before), 0);
     // Three are enough, as in sway.

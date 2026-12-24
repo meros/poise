@@ -44,7 +44,7 @@ fn wait_inhibited(comp: &HeadlessCompositor, want: bool) -> Value {
 
 fn run(comp: &HeadlessCompositor, cmd: &str) {
     let reply = comp.run_command(cmd);
-    assert!(reply.contains("\"success\":true"), "{cmd}: {reply}");
+    assert!(reply.contains("\"success\": true"), "{cmd}: {reply}");
 }
 
 #[test]

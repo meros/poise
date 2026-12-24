@@ -53,7 +53,7 @@ and the owner chose to release without them.
 | Real use | three normal days with sleep, lock, replug and the big screen, without an error | **Not done.** In use on one laptop since 23 December 2026 |
 | Sleep and wake | the first frame is no slower than with GLES | **Not done.** Once, after 9 hours with dark screens, 0.35 s of drawing |
 | A login with Vulkan | (not on the list then) | **Not done** on a real screen. Every real start with Vulkan so far took over a running session |
-| Fallback | a Vulkan that cannot start, and one that fails while it draws, end in GLES | Tested on the virtual card |
+| Fallback | a Vulkan that cannot start, and one that fails while it draws, end in GLES | Tested on the virtual card, and at logins in a virtual machine where Vulkan crashed or hung |
 
 The numbers come from paired, alternating runs without a screen, on one laptop with Intel Lunar Lake
 graphics and Mesa 26.3.2. **On AMD and NVIDIA Vulkan has never been tried.** On that laptop two

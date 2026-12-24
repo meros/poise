@@ -275,7 +275,7 @@ impl Desk {
 
     fn ok(&mut self, cmd: &str) {
         let reply = self.comp.run_command(cmd);
-        assert!(reply.contains("\"success\":true"), "{cmd}: {reply}");
+        assert!(reply.contains("\"success\": true"), "{cmd}: {reply}");
     }
 
     /// Draw and check `frames` frames, 16 ms apart.

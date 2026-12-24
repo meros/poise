@@ -313,9 +313,9 @@ fn x11_clients_tile_float_match_criteria_and_take_focus() {
 
     // 2. Sway criteria address X11 windows by class.
     let reply = comp.run_command(r#"[class="PoiseX11Test"] focus"#);
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
     let reply = comp.run_command(r#"[shell="xwayland"] focus"#);
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
 
     // 3. A menu (override-redirect) stays out of the tree, is drawn where the client put it
     // relative to its window, and takes clicks there. X11 root coordinates are not Poise's global

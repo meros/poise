@@ -11,7 +11,7 @@ fn exit_ends_the_session_and_disconnects_an_empty_subscription() {
     let comp = HeadlessCompositor::start(640, 480);
     let mut monitor = comp.ipc();
     let reply = monitor.subscribe(&[]).expect("subscribe to nothing");
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
 
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -25,6 +25,6 @@ fn exit_ends_the_session_and_disconnects_an_empty_subscription() {
     );
 
     let reply = comp.run_command("exit");
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
     wait::try_recv(&rx).expect("the compositor must exit and close its IPC socket");
 }

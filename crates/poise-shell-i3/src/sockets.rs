@@ -143,6 +143,7 @@ impl IpcHost for ShellCall<'_> {
         let (xkb_layouts, xkb_active_layout) = self.eng.keyboard_layouts();
         SessionFacts {
             mode_name: self.shell.mode_stack.active_mode_name().to_string(),
+            binding_modes: self.shell.binding_modes(),
             config_text: self.shell.config_raw.clone(),
             xkb_layouts,
             xkb_active_layout,

@@ -131,7 +131,7 @@ fn slow_ipc_subscriber_never_stalls_concurrent_ipc_requests() {
         let ws = (i % 5) + 1;
         let started = Instant::now();
         let reply = comp.run_command(&format!("workspace {ws}"));
-        assert!(reply.contains("\"success\":true"), "reply: {reply}");
+        assert!(reply.contains("\"success\": true"), "reply: {reply}");
         took.push(started.elapsed());
     }
     let started = Instant::now();
@@ -145,6 +145,28 @@ fn slow_ipc_subscriber_never_stalls_concurrent_ipc_requests() {
         "IPC stalled behind slow subscriber: median {median:?} of {took:?}"
     );
     drop(stalled);
+}
+
+/// Waybar turns its sway modules off when the first answer differs by one byte from sway's.
+#[test]
+fn a_subscriber_reads_what_sway_sends() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut bar = UnixStream::connect(&comp.ipc_socket).expect("connect");
+    bar.set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("timeout");
+    let subscribe = IpcMessage::new(MessageType::Subscribe, br#"["workspace","tick"]"#.to_vec());
+    bar.write_all(&subscribe.encode()).expect("send");
+    let mut next = || {
+        let msg = IpcMessage::read_from(&mut bar).expect("a message");
+        String::from_utf8(msg.payload).expect("utf-8")
+    };
+    assert_eq!(next(), r#"{"success": true}"#);
+    assert_eq!(next(), r#"{ "first": true, "payload": "" }"#);
+    let _ = comp.run_command("workspace 7");
+    let change = |event: String| {
+        serde_json::from_str::<serde_json::Value>(&event).expect("json")["change"].clone()
+    };
+    assert_eq!(change(next()), "focus");
 }
 
 #[test]
@@ -212,7 +234,7 @@ fn subsurface_churn_and_lazy_shm_capture_stay_clean() {
     // Compositor stays healthy and responsive after subsurface churn.
     let reply = comp.run_command("seat - cursor move 12 8");
     assert!(
-        reply.contains("\"success\":true"),
+        reply.contains("\"success\": true"),
         "cursor move failed: {reply}"
     );
     parent.destroy();
@@ -268,7 +290,7 @@ fn hidden_workspace_window_receives_no_frame_callbacks_while_visible_window_does
         open_mapped(&comp.wayland_socket, "HiddenApp");
 
     let reply = comp.run_command("workspace 2");
-    assert!(reply.contains("\"success\":true"));
+    assert!(reply.contains("\"success\": true"));
 
     let (_conn_b, mut q_b, mut st_b, surf_b, _xdg_b, _top_b, _buf_b, _pool_b, _f_b) =
         open_mapped(&comp.wayland_socket, "VisibleApp");
@@ -311,7 +333,7 @@ fn hidden_workspace_window_receives_no_frame_callbacks_while_visible_window_does
 
     // Switching back to workspace 1 wakes Window A and delivers its pending frame callback.
     let reply = comp.run_command("workspace 1");
-    assert!(reply.contains("\"success\":true"));
+    assert!(reply.contains("\"success\": true"));
     let mut patience = wait::Patience::new();
     while !patience.exhausted() && st_a.frames == before_a {
         q_a.roundtrip(&mut st_a).unwrap();

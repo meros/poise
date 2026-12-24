@@ -149,6 +149,39 @@ Not there yet: the criteria `urgent`, `window_role`, `window_type`, `tag` and th
 give an error. What Poise reads of sway's settings, and what it skips, is in
 [SETTINGS.md](SETTINGS.md#sways-settings).
 
+## Programs for sway
+
+Checked on 24 December 2026 with the programs of the flake's nixpkgs, with sway's default config and
+with the owner's, and beside sway 1.12. Poise drew off screen: Vulkan on the real GPU, no real
+screen, keyboard or mouse.
+
+| Program | Result | Checked, and what differs from sway |
+| --- | --- | --- |
+| Waybar 0.16.0 | Works with a limit | Workspaces and a click on one, window title, mode, scratchpad, tray, keyboard layout. The layout stays the one at start when you switch it |
+| autotiling 1.9.4 | Works | Same tree as in sway |
+| swayr 0.28.2 | Works | Next window, last window, tile, shuffle, list as JSON |
+| grim 1.5.0, slurp 1.5.0, grimshot 1.11 | Works | Screen, output, window, area, choice of a window, copy. While locked a picture is black; sway shows the lock |
+| swayidle 1.9.1 | Works | `timeout` and `resume`. `before-sleep` and `lock` were not run |
+| swaylock 1.8.6 | Works | Locks, takes keys, and the focus is back after the unlock. Unlocked with a signal, not a password |
+| wl-clipboard 2.3.0 | Works | Text, primary selection, a picture, watch, clear |
+| kanshi 1.9.0, wlr-randr 0.5.0 | Works | Scale, rotation, `exec`. Not with more than one screen |
+| wf-recorder 0.6.0 | Works | Records the screen with x264 |
+| fuzzel 1.15.0, wofi 1.5.3 | Works | Search, start a program, a menu from a pipe (fuzzel), Escape (fuzzel) |
+| mako 1.11.0, swaybg 1.2.2, foot 1.28.0, wtype 0.5 | Works | Notification, background colour, windows, keys for bindings and for apps |
+| i3status 2.15 | Works by itself | It is for swaybar; Waybar can show it |
+| swaybar 1.12 (`bar { }` in the config) | Does not work | Poise has no `bar`: the config gives a warning, and swaybar ends with "No bar with that ID". Start a bar with `exec` |
+
+Programs that read the socket get the same text as from sway, byte for byte in the short answers,
+because some compare it: Waybar does with the answer to `subscribe`. Not as in sway yet:
+
+- No `input` event when the keyboard layout changes (Waybar, above). `input` commands do nothing at
+  run time: the settings are read from the config.
+- No `workspace` event `init`. The `focus` event that follows it comes.
+- `get_workspaces` has only the common fields. Outputs in `get_tree` have only `current_workspace`
+  of the fields of `get_outputs`. Windows have no `idle_inhibitors`, `inhibit_idle`,
+  `max_render_time`, `allow_tearing`, `tag` or `sandbox_*`.
+- `get_version` has no `loaded_config_file_name`.
+
 ## How it is built
 
 `poise-wm` has the tree and no Wayland or GPU code.
