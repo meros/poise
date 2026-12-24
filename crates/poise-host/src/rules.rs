@@ -102,6 +102,10 @@ const UNTIL: &[(&str, &str, &[&str])] = &[
 const VALUES: &[&str] = &["wl_region", "wl_buffer", "wp_image_description_v1"];
 
 /// Objects that end at a switch: (interface, event, its arguments).
+///
+/// Not `removed` of `zwp_tablet_v2` and its tools: GTK 4 (4.24.1) crashes when events of
+/// the pen are still queued then, or when its cursor surface hears of a scale later. The app keeps
+/// the old tablet, which stays silent, beside the one that the next Poise announces.
 const CANCEL: &[(&str, &str, &[u32])] = &[
     ("wl_callback", "done", &[0]),
     ("xdg_popup", "popup_done", &[]),
@@ -116,8 +120,6 @@ const CANCEL: &[(&str, &str, &[u32])] = &[
     ("zwlr_output_head_v1", "finished", &[]),
     ("zwlr_output_mode_v1", "finished", &[]),
     ("zwlr_output_configuration_v1", "cancelled", &[]),
-    ("zwp_tablet_v2", "removed", &[]),
-    ("zwp_tablet_tool_v2", "removed", &[]),
 ];
 
 const ENDS: &[(&str, &[&str])] = &[
