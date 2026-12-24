@@ -192,3 +192,103 @@ fn other_dropped_directives_warn() {
     // sway ignores these two as well.
     assert_silent("client.background #ffffff\nclient.placeholder #000000 #000000 #ffffff");
 }
+
+/// What sway configs commonly hold and Poise does not do: read without an error, one line in the
+/// log for each kind however often it is there, and every other line keeps its effect.
+#[test]
+fn a_setting_without_effect_warns_once_and_the_rest_of_the_config_is_used() {
+    let src = r#"
+default_border normal 3
+default_floating_border csd 1
+mouse_warping output
+mouse_warping container
+hide_edge_borders vertical
+hide_edge_borders both
+bindsym Mod4+a border pixel 5
+bindsym Mod4+b border pixel 1, border toggle
+bindsym --whole-window Mod4+button4 workspace next
+bindcode 273 kill
+bindsym --input-device=1:2:x Mod4+c kill
+bindgesture --input-device=1:2:x swipe:3:left workspace next
+bindswitch lid:on opacity 0.5
+mode "m" {
+    bindsym x border pixel 9
+    bindsym y opacity 0.1
+}
+for_window [class="A"] title_format "[X] %title", border normal
+for_window [instance="b"] floating enable
+assign [instance="c"] 4
+output DP-1 bg /a.png fit #000000
+output DP-2 bg /b.png fit #000000
+bindsym Mod4+z kill
+titlebar_border_thickness 1
+gaps inner 7
+"#;
+    let parsed = parse_sway_config_with_base(src, None, None);
+    let mut lines: Vec<_> = parsed
+        .warnings
+        .iter()
+        .map(|w| (w.line, w.directive.as_str()))
+        .collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            (2, "border normal"),
+            (4, "mouse_warping"),
+            (6, "hide_edge_borders vertical|horizontal|both"),
+            (8, "border pixel <width>"),
+            (9, "border toggle"),
+            (10, "bindings to mouse buttons"),
+            (12, "--input-device"),
+            (14, "opacity"),
+            (19, "title_format with %title and the like"),
+            (20, "[instance] and [id]"),
+            (22, "fallback colour of output bg"),
+            (25, "titlebar_border_thickness"),
+        ]
+    );
+    for w in &parsed.warnings {
+        assert!(w.message.starts_with("has no effect in Poise: "), "{w}");
+    }
+
+    let cfg = &parsed.config;
+    assert_eq!(cfg.appearance.border_width, 3.0);
+    assert_eq!(cfg.appearance.floating_border_width, Some(1.0));
+    assert_eq!(cfg.layout.inner_gap, 7.0);
+    assert_eq!(cfg.window_rules.len(), 2);
+    assert_eq!(cfg.window_rules[0].border_none, Some(false));
+    assert_eq!(cfg.window_rules[0].title_format, None);
+    assert_eq!(cfg.window_assigns.len(), 1);
+    assert_eq!(cfg.custom_keybindings.len(), 8);
+    assert_eq!(cfg.gesture_bindings.len(), 1);
+    assert_eq!(cfg.switch_bindings.len(), 1);
+}
+
+#[test]
+fn a_setting_that_asks_for_what_poise_does_is_silent() {
+    assert_silent("mouse_warping none");
+    assert_silent("hide_edge_borders none");
+    assert_silent("hide_edge_borders smart");
+    assert_silent("hide_edge_borders --i3 none\nhide_lone_tab on");
+    assert_silent("default_border pixel 2");
+    assert_silent("bindsym Mod4+b border none");
+    assert_silent("for_window [app_id=\"x\"] title_format \"🎵 Spotify\"");
+    assert_silent("output * bg /a.png fill");
+}
+
+#[test]
+fn the_i3_flag_of_hide_edge_borders_points_to_hide_lone_tab() {
+    let text = only("hide_edge_borders --i3 none");
+    assert!(text.contains("hide_lone_tab on"), "{text}");
+}
+
+#[test]
+fn what_cannot_be_read_warns_in_a_mode_and_in_blur_too() {
+    let text = only("mode \"m\" {\n  bindsym x no_such_command\n}\n");
+    assert!(
+        text.contains("could not parse keybinding inside mode 'm'"),
+        "{text}"
+    );
+    assert!(only("blur_sparkle 3").contains("unrecognized Sway directive"));
+}

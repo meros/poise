@@ -425,15 +425,12 @@ impl SmartBorders {
     }
 }
 
-/// Sway `hide_edge_borders [--i3] none|vertical|horizontal|both|smart|smart_no_gaps`.
+/// Sway `hide_edge_borders none|smart|smart_no_gaps`. Poise does not hide single edges.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HideEdgeBorders {
     #[default]
     None,
-    Vertical,
-    Horizontal,
-    Both,
     Smart,
     SmartNoGaps,
 }
@@ -443,9 +440,6 @@ impl HideEdgeBorders {
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "none" | "off" => Some(Self::None),
-            "vertical" => Some(Self::Vertical),
-            "horizontal" => Some(Self::Horizontal),
-            "both" => Some(Self::Both),
             "smart" => Some(Self::Smart),
             "smart_no_gaps" => Some(Self::SmartNoGaps),
             _ => None,

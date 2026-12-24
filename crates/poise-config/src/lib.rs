@@ -174,28 +174,6 @@ impl<'de> Deserialize<'de> for FocusOnWindowActivation {
     }
 }
 
-/// Sway `mouse_warping output|container|none`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MouseWarping {
-    #[default]
-    Output,
-    Container,
-    None,
-}
-
-impl MouseWarping {
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "output" => Some(Self::Output),
-            "container" => Some(Self::Container),
-            "none" | "off" => Some(Self::None),
-            _ => None,
-        }
-    }
-}
-
 /// Sway `floating_modifier <mod|none> [normal|inverse]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -326,7 +304,7 @@ pub struct AppearanceConfig {
     pub floating_border_width: Option<f32>,
     /// Sway `smart_borders on|no_gaps|off`.
     pub smart_borders: SmartBorders,
-    /// Sway `hide_edge_borders [--i3] none|vertical|horizontal|both|smart|smart_no_gaps`.
+    /// Sway `hide_edge_borders none|smart|smart_no_gaps`.
     pub hide_edge_borders: HideEdgeBorders,
     pub corner_radius: f32,
     /// Corner shape: `2.0` is a circular arc, `3.2` the Poise squircle.
@@ -452,8 +430,6 @@ pub struct PoiseConfig {
     pub focus_on_window_activation: FocusOnWindowActivation,
     /// Sway `floating_modifier <mod|none> [normal|inverse]`.
     pub floating_modifier: FloatingModifierConfig,
-    /// Sway `mouse_warping output|container|none`.
-    pub mouse_warping: MouseWarping,
     pub layout: LayoutConfig,
     pub appearance: AppearanceConfig,
     pub input: InputConfig,
@@ -517,7 +493,6 @@ impl Default for PoiseConfig {
             focus_wrapping: poise_wm::FocusWrapping::default(),
             focus_on_window_activation: FocusOnWindowActivation::Smart,
             floating_modifier: FloatingModifierConfig::default(),
-            mouse_warping: MouseWarping::default(),
             layout: LayoutConfig::default(),
             appearance: AppearanceConfig::default(),
             input: InputConfig::default(),
@@ -785,8 +760,7 @@ impl PoiseConfig {
             behavior_changed: self.focus_follows_mouse != next.focus_follows_mouse
                 || self.focus_wrapping != next.focus_wrapping
                 || self.focus_on_window_activation != next.focus_on_window_activation
-                || self.floating_modifier != next.floating_modifier
-                || self.mouse_warping != next.mouse_warping,
+                || self.floating_modifier != next.floating_modifier,
         }
     }
 
