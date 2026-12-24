@@ -30,7 +30,7 @@ pub fn print_help() {
          \n\
          AI COMMANDS (docs/AI_NATIVE_GUIDE.md):\n\
          \x20 snapshot\n\
-         \x20 capture <window_id> <out.png> [--max-width <px>]\n\
+         \x20 capture <window_id> <out.png> [--max-width <px>] [--approval-id <id>]\n\
          \x20 undo\n\
          \x20 redo\n\
          \x20 watch [--topics <window,workspace,focus,layout,annotation,layer,mode,input,approval>]\n\

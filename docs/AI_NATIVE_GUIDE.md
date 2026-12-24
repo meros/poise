@@ -56,6 +56,13 @@ poisectl ai token revoke tok-1         # works at once
 poisectl ai audit --outcome denied --limit 20
 ```
 
+`--require-approval` names the rights that wait for your yes: `arrange_windows`, `spawn`,
+`inject_input` and `capture_window`. `read_tree` and `annotate` cannot wait, so a token that asks
+for it is refused with an error. Leave the right out of the token instead.
+
+Tokens, waiting requests and approved pictures are never saved. After a live switch or a restart,
+old tokens no longer work: make new ones.
+
 ## 3. Say yes or no
 
 When an agent asks for something that needs your yes, the call returns
@@ -85,6 +92,21 @@ poisectl ai reject apr-2 --reason "wait until the build is done"
 ```
 
 The window that a request is about gets a tag and a warning ring in the look `edge`.
+
+**Pictures.** With `--require-approval capture_window`, each picture is a request of its own. The
+line names the app and the window's title. Poise takes the picture when you say yes, so it shows the
+window as it is then, not as it was when the agent asked. Only the agent that asked gets it, once,
+within two minutes:
+
+```bash
+poisectl ai capture 12 shot.png                       # waits for your yes, and names the request
+poisectl ai capture 12 shot.png --approval-id apr-3   # the same again, after your yes
+```
+
+Over JSON-RPC and MCP it is the same: the first call answers with `queued: true` and an
+`approval_id`. Call again with the same `window_id` and that `approval_id`. Until you have answered,
+it says `pending`. Such an agent cannot watch a window for changes: `poise_capture_window_diff` and
+`poise_wait_for_visual_change` are refused.
 
 ## 4. The focus guard
 
