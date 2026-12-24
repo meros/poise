@@ -39,8 +39,10 @@ imported dmabufs in a cache of its own for as long as the client has them, and o
 empty it.
 
 Poise sets `ANV_DEBUG=no-slab` for itself, not for apps. Intel's driver otherwise packs small
-allocations into blocks of 2 to 8 MB that stay almost empty, 30 to 50 MB in all. A Mesa that no
-longer knows the option ignores it, and the memory is then back where it was.
+allocations into blocks of 2 to 8 MB that stay almost empty, 30 to 50 MB in all. The numbers above
+are from Mesa 26.3.2. The drivers of 26.2.6 and 26.3.1 know the option too. A Mesa that does not
+know it skips the name without a word (`parse_debug_string`; tried with a name that does not
+exist), and the memory is then back where it was.
 
 ## What to expect
 
