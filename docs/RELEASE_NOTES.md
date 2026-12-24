@@ -29,7 +29,8 @@ The first version meant for every day, for people who like sway.
 
 <!-- 0.9: lines from other branches. Take one in when its branch is on main or in its group, else delete it.
 - feat/tiled-drag: dragging tiled windows with the mouse
-- feat/touch-and-pen: touchscreens and pens
+- feat/touch-and-pen: "**Touchscreens and pens** work, with `map_to_output` as in sway. Tested with
+  simulated devices only, not on real screens." Then delete "Touchscreens and pens do nothing" below.
 - Vulkan as the default renderer
 -->
 

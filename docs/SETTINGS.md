@@ -118,8 +118,10 @@ name applies to every device of that kind, and Poise warns about it.
 Poise's touchpad defaults are its own, not libinput's: natural scrolling on, tap to click off,
 `flat` acceleration at 0.2, scroll factor 0.35. All other `input` settings of sway give a warning.
 
-<!-- 0.9: touchscreen and pen (feat/touch-and-pen): map_to_output, tool_mode, calibration_matrix.
-     Add them here when the branch is on main or in its group. -->
+<!-- 0.9: when feat/touch-and-pen is on main or in its group, add to the table above:
+| Touchscreens and pens | `map_to_output`, as sway: the name of a screen, `"<make> <model> <serial>"` or `*`. Without it, a built-in device belongs to the built-in screen |
+and to "Read, but without effect" (the check warns): `map_to_region`, `map_from_region`, `tool_mode`,
+`calibration_matrix`, `events`. -->
 
 **Output.** One line can hold several settings. `<name>` is a connector, `"<make> <model> <serial>"`
 or `*`.
