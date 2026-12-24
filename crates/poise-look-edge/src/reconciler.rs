@@ -5,7 +5,7 @@ use poise_desktop::{
     Desktop, FrameKind, FrameMetrics, GroupId, GroupInsets, GroupKind, Insets, Item, ItemKey,
     LookMetrics, Motion, Placement, Shown, SpaceId, View,
 };
-use poise_math::{LinearRgba, Mat4, Oklch, Rect, SpringConfig, Squircle};
+use poise_math::{LinearRgba, Mat4, Oklch, Point, Rect, SpringConfig, Squircle};
 use poise_scene::{
     BufferHandle, CrossfadeParams, NodeView, OverlayState, ResizeSnapshot, SceneGraph, SceneNodeId,
     SceneNodeKind, SurfaceId, Transition,
@@ -195,6 +195,9 @@ struct WindowNodes {
     /// Between the space and the window group while `Placement.view` shows the window moved or
     /// scaled: `move_view` runs on it, so the open scale on the group composes with it.
     view_node: Option<SceneNodeId>,
+    /// The pointer carries the window, or let it go and it is not back at rest: the view node
+    /// goes on from where the copy was drawn.
+    carried: bool,
 }
 
 impl WindowNodes {
@@ -208,6 +211,7 @@ impl WindowNodes {
 
     /// Put the window group back where its view node is, and drop the view node.
     fn unwrap_view(&mut self, scene: &mut SceneGraph) {
+        self.carried = false;
         if let Some(view) = self.view_node.take() {
             let parent = scene.get(view).and_then(|n| n.parent).unwrap_or(scene.root);
             scene.reparent(self.group_node, parent);
@@ -783,6 +787,15 @@ impl SceneReconciler {
                 .closing_windows
                 .iter()
                 .any(|c| c.source_window == Some(window))
+    }
+
+    /// Whether the pointer carried `window` in the last pass, and nothing else of it changes with
+    /// time but the size of the copy, which is a spring in the scene.
+    fn is_carried(&self, window: WindowId) -> bool {
+        (self.window_nodes.get(&window)).is_some_and(|n| n.carried && n.view_node.is_some())
+            && !self.settle.is_opening(window)
+            && !self.settle.is_below(window)
+            && !self.open_anims.contains_key(&window)
     }
 
     /// Whether a shown tiled window other than `window`, under `parent`, is still drawn over
@@ -1448,7 +1461,8 @@ impl SceneReconciler {
             .unwrap_or((p.outer, p.content));
             // Held by the pointer (`Follow`) or let go by it (`Jump`): each new place is drawn at
             // once, with everything of the window, for a move as for a resize.
-            let placed_at_once = matches!(p.motion, Motion::Follow | Motion::Jump)
+            let placed_at_once = (matches!(p.motion, Motion::Follow | Motion::Jump)
+                || p.carried.is_some())
                 && prev_vis.is_some_and(|pv| pv.last_target_rect != target_rect);
             // What nobody sees below something fullscreen is in its place when it shows again.
             let shows = self.window_shows(p);
@@ -1527,6 +1541,7 @@ impl SceneReconciler {
                     .get(n.group_node)
                     .and_then(|g| g.anim_rect.as_ref())
                     .is_some_and(|s| !s.is_settled())
+                    || (n.carried && p.carried.is_none())
             });
             let frame = self.edge_frame(p, desktop, goal.border, moving, now_ms);
             let border_kind = SceneNodeKind::HaloOutline {
@@ -1544,7 +1559,7 @@ impl SceneReconciler {
                 blur,
                 // A tiled window has nothing but the desktop behind it, except while tiles move
                 // across each other: the scene shows what is under it then.
-                xray: blur.xray || !is_floating,
+                xray: blur.xray || !(is_floating || p.carried.is_some()),
             };
             let shadow = frame.shadow;
             let shadow_color = shadow.color_for(p.in_focus);
@@ -1584,8 +1599,13 @@ impl SceneReconciler {
                     border_node,
                     surface_node,
                     view_node: None,
+                    carried: false,
                 }
             });
+            // Where the copy that the pointer let go of was drawn last.
+            let let_go_at = (entry.carried && p.carried.is_none())
+                .then(|| scene.world_bounds(entry.group_node))
+                .flatten();
             // Shown moved or scaled by the WM (`poise_window_scale`, an overview): a view node
             // between the space and the window group. The client is not told; hits go through
             // the drawn scene. Back at rest, the group goes back to its space.
@@ -1629,19 +1649,27 @@ impl SceneReconciler {
                 } else {
                     Motion::Settle
                 };
-                scene.move_view(
-                    node,
-                    NodeView {
-                        offset: view.offset,
-                        scale: view.scale,
-                        opacity: view.opacity,
-                    },
-                    target_rect.center(),
-                    self.spring_for(motion),
-                    now_ms,
-                );
-                if view_at_rest && scene.node_view_settled(node) {
-                    entry.unwrap_view(scene);
+                let to = NodeView {
+                    offset: view.offset,
+                    scale: view.scale,
+                    opacity: view.opacity,
+                };
+                if let Some(pivot) = p.carried {
+                    entry.carried = true;
+                    let rest = self.spring_for(Motion::Settle);
+                    scene.carry_view(node, to, pivot, rest, now_ms);
+                } else if entry.carried && self.settle.is_held(win) {
+                    // Let go, and its new place waits for the clients: so does the copy.
+                } else {
+                    // Another pivot would move what is drawn scaled.
+                    let pivot = Some(node)
+                        .filter(|_| entry.carried)
+                        .and_then(|n| scene.view_pivot(n))
+                        .unwrap_or(target_rect.center());
+                    scene.move_view(node, to, pivot, self.spring_for(motion), now_ms);
+                    if view_at_rest && scene.node_view_settled(node) {
+                        entry.unwrap_view(scene);
+                    }
                 }
             }
             let group_parent = entry.view_node.unwrap_or(parent);
@@ -1956,6 +1984,19 @@ impl SceneReconciler {
                 set_node_rect(scene, id, rect, animate_rect, active_spring);
             }
 
+            // A strip has other coordinates than what is above it, and places its tiles at once:
+            // the copy goes on from where it was.
+            if let (Some(before), Some(node)) = (let_go_at, entry.view_node)
+                && self.config.animate_layout
+                && let Some(now) = scene.world_bounds(entry.group_node)
+            {
+                let (from, to) = (before.center(), now.center());
+                let by = Point::new(from.x - to.x, from.y - to.y);
+                if by.x.abs() > 0.5 || by.y.abs() > 0.5 {
+                    scene.shift_view(node, by);
+                }
+            }
+
             // Input is where the window goes, and what is covered has none.
             let hit_place = if p.shown == Shown::Covered {
                 Some(Rect::ZERO)
@@ -2043,14 +2084,14 @@ impl SceneReconciler {
     }
 
     /// Draw a window that the pointer holds at its new place, when that is all that differs
-    /// between the desktop drawn last (`from`) and `desktop` (`to`): only its own nodes are
+    /// between the desktop drawn last (`from`) and `desktop` (`to_rev`): only its own nodes are
     /// written, and nothing is allocated. Then [`Self::reconcile_if_changed`] has nothing left to
     /// do, unless something else changed as well. Returns `false`, with nothing written, when
     /// the window needs a full pass.
     pub fn move_held_window(
         &mut self,
         window: WindowId,
-        (from, to): (u64, u64),
+        (from, to_rev): (u64, u64),
         desktop: &Desktop,
         around: &Surroundings<'_>,
         scene: &mut SceneGraph,
@@ -2060,8 +2101,9 @@ impl SceneReconciler {
             .last_inputs
             .as_ref()
             .is_some_and(|l| l.desktop_rev == from && l.revision == self.revision);
+        let carried = desktop.placement(window).and_then(|p| p.carried);
         if !drawn
-            || !self.at_rest(window)
+            || !(self.at_rest(window) || carried.is_some() && self.is_carried(window))
             || around.held.contains(&window)
             || self.settle.is_held(window)
             || self.overlay_nodes.count() > 0
@@ -2077,6 +2119,28 @@ impl SceneReconciler {
             return false;
         };
         let same_size = |a: Rect, b: Rect| (a.w - b.w).abs() < 0.01 && (a.h - b.h).abs() < 0.01;
+        if let Some(pivot) = carried {
+            // Only where the pointer is differs: the whole copy hangs under its view node.
+            let (Some(node), Some(view)) = (entry.view_node, p.view) else {
+                return false;
+            };
+            if !seen.last_visible
+                || seen.last_target_rect != p.outer
+                || seen.last_content_rect != p.content
+            {
+                return false;
+            }
+            let to = NodeView {
+                offset: view.offset,
+                scale: view.scale,
+                opacity: view.opacity,
+            };
+            scene.carry_view(node, to, pivot, self.spring_for(Motion::Settle), now_ms);
+            if let Some(last) = &mut self.last_inputs {
+                last.desktop_rev = to_rev;
+            }
+            return true;
+        }
         if p.motion != Motion::Follow
             || p.group.is_some()
             || !seen.last_visible
@@ -2120,7 +2184,7 @@ impl SceneReconciler {
             },
         );
         if let Some(last) = &mut self.last_inputs {
-            last.desktop_rev = to;
+            last.desktop_rev = to_rev;
         }
         true
     }
@@ -4724,5 +4788,183 @@ mod tests {
         wm.update_floating_drag(held, grown);
         assert!(!cheap.move_held(&wm, &mut scene, from, 0), "a resize");
         both(&wm, &mut cheap, &mut scene, 60);
+    }
+
+    /// Two tiles beside each other, drawn and at rest.
+    fn two_tiles(engine: Option<&str>) -> (WmState, WindowId, WindowId, Fx, SceneGraph, u64) {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        if let Some(engine) = engine {
+            wm.run_commands(&format!("poise_engine {engine}"));
+        }
+        let (w1, _) = wm.open_window("one", "app");
+        let (w2, _) = wm.open_window("two", "app");
+        let mut fx = Fx::new(ReconcilerConfig {
+            corner_radius: 10.0,
+            ..ReconcilerConfig::default()
+        });
+        let mut scene = SceneGraph::new();
+        let mut now = 0;
+        for _ in 0..200 {
+            now += 8;
+            fx.draw(&wm, &mut scene, now, 0.008);
+        }
+        (wm, w1, w2, fx, scene, now)
+    }
+
+    /// Where the window is drawn on screen.
+    fn drawn(fx: &Fx, scene: &SceneGraph, window: WindowId) -> Rect {
+        let group = fx.look.group_node_for_window(window).expect("group");
+        scene.world_bounds(group).expect("bounds")
+    }
+
+    /// The point of the window that the pointer has it by is under the pointer in every frame,
+    /// while the copy gets small around it; and when it is let go or given back, on a strip as
+    /// anywhere, no frame shows it jump.
+    #[test]
+    fn a_carried_tile_is_under_the_pointer_and_goes_on_from_there() {
+        for engine in [None, Some("scrolling")] {
+            for drop in [true, false] {
+                let (mut wm, w1, w2, mut fx, mut scene, mut now) = two_tiles(engine);
+                let start = drawn(&fx, &scene, w2);
+                // A quarter into the window.
+                let from = Point::new(start.x + start.w / 4.0, start.y + start.h / 4.0);
+                assert!(wm.begin_tiled_drag(w2, from), "{engine:?}");
+                let goal = drawn(&fx, &scene, w1).center();
+                let mut last = start;
+                for step in 0..=60_u8 {
+                    let t = f32::from(step) / 60.0;
+                    let at = Point::new(
+                        (from.x + (goal.x - from.x) * t).round(),
+                        (from.y + (goal.y - from.y) * t).round(),
+                    );
+                    wm.carry_tile(at);
+                    now += 8;
+                    fx.draw(&wm, &mut scene, now, 0.008);
+                    last = drawn(&fx, &scene, w2);
+                    let held = Point::new(last.x + last.w / 4.0, last.y + last.h / 4.0);
+                    assert!(
+                        (held.x - at.x).abs() < 0.6 && (held.y - at.y).abs() < 0.6,
+                        "{engine:?} step {step}: {held:?} for {at:?}"
+                    );
+                }
+                assert!((last.w / start.w - 0.55).abs() < 0.03, "a small copy");
+                assert_eq!(
+                    drawn(&fx, &scene, w1).size(),
+                    start.size(),
+                    "the other stays"
+                );
+
+                if drop {
+                    assert!(!wm.end_tiled_drag().is_empty(), "it lands");
+                } else {
+                    wm.cancel_tiled_drag();
+                }
+                // The engine waits for the clients for some frames.
+                fx.held = if drop {
+                    BTreeSet::from([w1, w2])
+                } else {
+                    BTreeSet::new()
+                };
+                let mut before = last;
+                for frame in 0..400 {
+                    if frame == 4 {
+                        fx.held.clear();
+                    }
+                    now += 8;
+                    fx.draw(&wm, &mut scene, now, 0.008);
+                    let is = drawn(&fx, &scene, w2);
+                    let (a, b) = (before.center(), is.center());
+                    let step = (a.x - b.x).hypot(a.y - b.y);
+                    assert!(
+                        step < 90.0,
+                        "{engine:?} {drop} frame {frame}: jumped {step}"
+                    );
+                    before = is;
+                }
+                let rest = if drop {
+                    fx.content_of(&wm, w2, now)
+                } else {
+                    start
+                };
+                let (a, b) = (before.center(), rest.center());
+                let scroll = engine.is_some() && drop;
+                assert!(scroll || (a.x - b.x).abs() < 1.0, "{before:?} {rest:?}");
+                let nodes = fx.look.window_nodes[&w2];
+                assert!(nodes.view_node.is_none() && !nodes.carried, "at rest again");
+                assert!(!fx.look.edge.running() && !scene.has_active_animations());
+                assert_eq!(fx.look.edge.preview_groups().count(), 0);
+            }
+        }
+    }
+
+    /// A step of the drag writes the view of the copy alone, and that is what a full pass draws.
+    /// Held still, nothing runs.
+    #[test]
+    fn a_step_with_a_carried_tile_draws_what_a_full_pass_draws() {
+        let (mut wm, w1, w2, mut cheap, mut scene, mut now) = two_tiles(None);
+        let (_, _, _, mut full, mut whole, _) = two_tiles(None);
+        let from = drawn(&cheap, &scene, w2).center();
+        assert!(wm.begin_tiled_drag(w2, from));
+        let on = drawn(&cheap, &scene, w1).center();
+        wm.carry_tile(on);
+        let bounds = |look: &SceneReconciler, scene: &SceneGraph| {
+            let nodes = look.window_nodes[&w2];
+            [nodes.group_node, nodes.surface_node, nodes.shadow_node]
+                .map(|id| scene.world_bounds(id).expect("bounds"))
+        };
+        for _ in 0..200 {
+            now += 8;
+            cheap.draw(&wm, &mut scene, now, 0.008);
+            full.draw_full(&wm, &mut whole, now, 0.008);
+        }
+        assert!(!cheap.look.edge.running() && !scene.has_active_animations());
+        for step in 1..30_u8 {
+            let from = cheap.cache.builds();
+            wm.carry_tile(Point::new(on.x + f32::from(step), on.y));
+            now += 8;
+            assert!(cheap.move_held(&wm, &mut scene, from, now), "step {step}");
+            cheap.draw(&wm, &mut scene, now, 0.008);
+            full.draw_full(&wm, &mut whole, now, 0.008);
+            assert_eq!(bounds(&cheap.look, &scene), bounds(&full.look, &whole));
+        }
+        // Another target needs the preview drawn as well.
+        let from = cheap.cache.builds();
+        wm.carry_tile(Point::new(3.0, on.y));
+        assert!(!cheap.move_held(&wm, &mut scene, from, now));
+    }
+
+    /// The copy is above the preview, that is above the tiles, and the well is below them.
+    #[test]
+    fn the_preview_of_a_drop_is_below_the_copy_and_the_well_below_the_tiles() {
+        let (mut wm, w1, w2, mut fx, mut scene, mut now) = two_tiles(None);
+        assert!(wm.begin_tiled_drag(w2, drawn(&fx, &scene, w2).center()));
+        wm.carry_tile(drawn(&fx, &scene, w1).center());
+        for _ in 0..200 {
+            now += 8;
+            fx.draw(&wm, &mut scene, now, 0.008);
+        }
+        let z = |id| scene.get(id).expect("node").z_index;
+        let copy = z(fx.look.window_nodes[&w2].view_node.expect("carried"));
+        let tile = z(fx.look.window_nodes[&w1].group_node);
+        let previews: Vec<_> = fx.look.edge.preview_groups().collect();
+        let [well, drop] = previews[..] else {
+            panic!("a well and a target: {previews:?}")
+        };
+        assert!(z(well) < tile && tile < z(drop) && z(drop) < copy);
+        let rect = |id| scene.get(id).expect("node").local_rect;
+        assert_eq!(rect(well), drawn_rest(&wm, w2));
+        assert_eq!(
+            rect(drop),
+            wm.tiled_drag()
+                .and_then(|d| d.landing())
+                .expect("lands")
+                .1
+                .rect
+        );
+    }
+
+    fn drawn_rest(wm: &WmState, window: WindowId) -> Rect {
+        wm.window_rect(window).expect("rect")
     }
 }

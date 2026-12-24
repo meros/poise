@@ -168,17 +168,23 @@ impl WmState {
         }
     }
 
-    /// Give the drag up. The tile is where it was.
+    /// Give the drag up. The tile is where it was, and goes back there above the others.
     pub fn cancel_tiled_drag(&mut self) {
-        self.tiled_drag = None;
+        if let Some(drag) = self.tiled_drag.take()
+            && let Some(&id) = self.window_to_node.get(&drag.window)
+        {
+            self.lifted = Some(id);
+        }
     }
 
     /// The pointer lets the tile go: it lands, as one step to undo, or stays without a target.
     pub fn end_tiled_drag(&mut self) -> Vec<WmEvent> {
-        let Some(drag) = self.tiled_drag.take() else {
+        let landing = self.tiled_drag.as_ref().and_then(|drag| drag.landing);
+        let Some((target, _)) = landing else {
+            self.cancel_tiled_drag();
             return Vec::new();
         };
-        let Some((target, _)) = drag.landing else {
+        let Some(drag) = self.tiled_drag.take() else {
             return Vec::new();
         };
         let drop = WmCommand::DropWindow {
