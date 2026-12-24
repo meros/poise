@@ -188,6 +188,70 @@ pub unsafe fn trim_freed_buffers(gl: &ffi::Gles2) {
     }
 }
 
+/// Whether a quad of `size` pixels drawn with `transform` covers every pixel of an output of
+/// `out_w` x `out_h`. At a fractional scale its edge may round to just inside the last one.
+fn covers_output(transform: Mat4, size: (f32, f32), out_w: i32, out_h: i32) -> bool {
+    let at = transform.cols[3];
+    let r = Rect::new(at[0], at[1], size.0, size.1).expand(1e-3);
+    transform.is_pure_2d_translation()
+        && r.x <= 0.0
+        && r.y <= 0.0
+        && r.right() >= out_w as f32
+        && r.bottom() >= out_h as f32
+}
+
+/// Whether the first thing the frame draws is one opaque colour on every pixel, as the desktop's
+/// own background is: then nothing of a clear under it would show.
+fn starts_with_a_background(
+    graph: &RenderGraph,
+    origin: (f32, f32),
+    scale: f32,
+    out_w: i32,
+    out_h: i32,
+) -> bool {
+    let first = graph.passes.iter().find_map(|pass| match &pass.kind {
+        PassKind::MainComposite { ops } => Some(ops.first()),
+        _ => None,
+    });
+    let Some(Some(DrawOp::SolidRect {
+        rect,
+        world_transform,
+        color,
+        opacity,
+        clip: None,
+        ..
+    })) = first
+    else {
+        return false;
+    };
+    let at = Mat4::translation(
+        (rect.x - origin.0) * scale,
+        (rect.y - origin.1) * scale,
+        0.0,
+    );
+    world_transform.is_pure_2d_translation()
+        && *opacity >= 1.0
+        && color.a >= 1.0
+        && covers_output(at, (rect.w * scale, rect.h * scale), out_w, out_h)
+}
+
+/// Draw the bound quad; one that writes every pixel it covers opaquely (`over`) skips blending,
+/// which would only read the old pixels.
+unsafe fn draw_quad(gl: &CachedGl<'_>, over: bool) {
+    unsafe {
+        if over {
+            let blending = gl.IsEnabled(ffi::BLEND) == ffi::TRUE;
+            gl.Disable(ffi::BLEND);
+            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+            if blending {
+                gl.Enable(ffi::BLEND);
+            }
+        } else {
+            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+        }
+    }
+}
+
 /// `glFramebufferFetchBarrierEXT`.
 type FetchBarrierFn = unsafe extern "system" fn();
 
@@ -1178,6 +1242,8 @@ impl GlesRenderBackend {
 
             // Count pass/op stats once per frame (independent of scissor slice count).
             let mut counted_main_ops = false;
+            let background_covers = wallpaper_tex.is_none()
+                && starts_with_a_background(graph, (origin_x, origin_y), scale, out_w, out_h);
             for (damage_slice, band) in scissor_slices.iter().zip(bands) {
                 let slice = &band.map(|(_, grown)| grown).or(*damage_slice);
                 if let Some((_, grown)) = band {
@@ -1201,8 +1267,12 @@ impl GlesRenderBackend {
                     } else {
                         gl.Disable(ffi::SCISSOR_TEST);
                     }
-                    gl.ClearColor(clear_rgb[0], clear_rgb[1], clear_rgb[2], clear_color.a);
-                    gl.Clear(ffi::COLOR_BUFFER_BIT);
+                    // Under a background of one opaque colour on every pixel, a clear shows
+                    // nowhere; on Intel's Xe2 it also makes the draw that follows dearer.
+                    if !background_covers {
+                        gl.ClearColor(clear_rgb[0], clear_rgb[1], clear_rgb[2], clear_color.a);
+                        gl.Clear(ffi::COLOR_BUFFER_BIT);
+                    }
                     gl.Enable(ffi::BLEND);
                     gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
                     gl.BindVertexArray(pipe.vao);
@@ -2993,14 +3063,15 @@ impl GlesPipeline {
                 if let Some(barrier) = barrier {
                     barrier();
                 }
-                let blending = gl.IsEnabled(ffi::BLEND) == ffi::TRUE;
-                gl.Disable(ffi::BLEND);
-                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
-                if blending {
-                    gl.Enable(ffi::BLEND);
-                }
+                draw_quad(gl, true);
             } else {
-                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+                // One opaque colour on every pixel blends with nothing.
+                let over = sharp
+                    && border_thickness <= 0.0
+                    && opacity >= 1.0
+                    && color.a >= 1.0
+                    && covers_output(transform, quad_size, out_w, out_h);
+                draw_quad(gl, over);
             }
         }
     }
@@ -3182,14 +3253,15 @@ impl GlesPipeline {
                 if let Some(barrier) = barrier {
                     barrier();
                 }
-                let blending = gl.IsEnabled(ffi::BLEND) == ffi::TRUE;
-                gl.Disable(ffi::BLEND);
-                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
-                if blending {
-                    gl.Enable(ffi::BLEND);
-                }
+                draw_quad(gl, true);
             } else {
-                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+                // An opaque picture on every pixel (the wallpaper) blends with nothing.
+                let over = opaque
+                    && opacity >= 1.0
+                    && clip.is_none()
+                    && fill_key.is_none()
+                    && covers_output(transform, quad_size, out_w, out_h);
+                draw_quad(gl, over);
             }
         }
     }
