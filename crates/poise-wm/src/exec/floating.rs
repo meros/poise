@@ -148,7 +148,7 @@ impl WmState {
     /// tiled `arrange_workspace` or emitting `WmEvent::LayoutChanged`.
     ///
     /// Emits `WmEvent::ConfigureRequested` only for leaf windows whose dimensions changed so
-    /// 1000 Hz pointer motion never triggers relayout or timeline snapshot storms.
+    /// 1000 Hz pointer motion never triggers relayout or snapshot storms.
     pub fn update_floating_drag(
         &mut self,
         window: crate::id::WindowId,
@@ -239,7 +239,7 @@ impl WmState {
         events
     }
 
-    /// Finish an interactive floating drag/resize and emit a single layout/timeline checkpoint.
+    /// Finish an interactive floating drag/resize and emit a single layout checkpoint.
     pub fn end_floating_drag(&mut self, window: crate::id::WindowId) -> Vec<WmEvent> {
         let mut events = Vec::new();
         let active_top = self.active_floating_drag.take();

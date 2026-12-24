@@ -22,24 +22,8 @@ pub enum EventTopic {
     Transaction,
     History,
     Approval,
-    Handoff,
-    Overlay,
     Input,
     All,
-}
-
-/// No telemetry without agents.
-#[derive(Debug, Default)]
-pub struct TelemetryBridge;
-
-impl TelemetryBridge {
-    #[must_use]
-    pub const fn new() -> Self {
-        Self
-    }
-
-    #[inline]
-    pub fn record_frame(&mut self, _frame_us: u64, _direct_scanout: bool) {}
 }
 
 /// No AI runtime state without agents.
@@ -68,31 +52,7 @@ impl AiRuntimeBridge {
     }
 
     #[inline]
-    #[must_use]
-    pub const fn pending_approvals(&self) -> usize {
-        0
-    }
-
-    #[inline]
-    #[must_use]
-    pub const fn focus_guard_enabled(&self) -> bool {
-        false
-    }
-
-    #[inline]
-    pub fn record_initial_timeline(&mut self, _ts: u64, _wm: &WmState) {}
-
-    #[inline]
     pub fn translate_wm_event(&mut self, _ev: &WmEvent, _wm: &WmState, _now_ms: u64) {}
-
-    #[inline]
-    pub fn record_timeline_from_events(
-        &mut self,
-        _events: &[WmEvent],
-        _wm: &WmState,
-        _now_ms: u64,
-    ) {
-    }
 
     #[inline]
     pub fn push_event(

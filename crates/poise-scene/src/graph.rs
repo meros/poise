@@ -73,7 +73,7 @@ pub enum SceneNodeKind {
     /// once more at this place in the paint order. The one beneath the paint order stays.
     Wallpaper,
     /// Hollow $C^2$ squircle outline ring with optional specular rim highlight
-    /// (used for Oklch agent presence rims, provenance pulses, and ghost layout outlines).
+    /// (used for Oklch agent presence rims, and provenance pulses).
     HaloOutline {
         color: LinearRgba,
         thickness: f32,

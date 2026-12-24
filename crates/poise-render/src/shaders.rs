@@ -9,7 +9,7 @@
 //! - Color-managed client surface & 1:1 resize crossfade shaders (`TEXTURE_2D` +
 //!   `TEXTURE_EXTERNAL_OES`) implementing `wp-color-management-v1` EOTFs + 3×3 gamut matrices +
 //!   reference-white scaling.
-//! - Separable Lanczos-2 downscale shader for crisp Overview/Peek/PiP mipmap chains.
+//! - Separable Lanczos-2 downscale shader for crisp Overview/PiP mipmap chains.
 //! - Dual-Kawase downsample & upsample pyramid shaders operating in linear `F16` space.
 //! - Analytical 8-tap rounded window shadow shader with exact `|∇f|` interior cutout.
 //! - SceneFX `liquid_glass` material (`sampler2D` + `samplerExternalOES` DMA-BUF variants).
@@ -814,7 +814,7 @@ pub const CROSSFADE_FETCH_NC_FRAG_SHADERS: [&str; 4] = crossfade_fetch_shaders!(
 );
 
 /// Separable Lanczos-2 downscale shader operating in linear `F16` space for alias-free
-/// clone thumbnails (Overview, Peek, PiP).
+/// clone thumbnails (Overview, PiP).
 pub const LANCZOS2_DOWNSCALE_FRAG_SHADER: &str = r#"#version 300 es
 precision highp float;
 

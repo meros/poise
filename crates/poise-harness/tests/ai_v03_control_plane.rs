@@ -1,6 +1,5 @@
-//! Tier 3 E2E tests for v0.3 M1-M4 AI control plane: off-workspace capture, dry-run/undo,
-//! MCP, reactive events/wait triggers, agent workspaces & peek, halos/provenance/ghost previews,
-//! scoped tokens, audit journal, and spatial solver.
+//! Tier 3 E2E tests of the AI control plane: off-workspace capture, dry run and undo, MCP, events
+//! and waits, the tags on windows, scoped tokens and the audit log.
 
 use std::time::Duration;
 
@@ -152,26 +151,32 @@ fn tier3_ai_control_plane_off_workspace_capture_dry_run_undo_and_mcp() {
     assert_eq!(still_unchanged.focused_window, Some(win_c.id));
     assert_eq!(still_unchanged.history.undo_depth, 0);
 
-    // 5. Apply atomic workspace recipe, then undo and verify exact prior state restoration.
-    let recipe_res = ai
-        .apply_recipe("review-pr", Some("1"), None, false)
-        .expect("apply review-pr recipe");
-    assert!(!recipe_res.dry_run);
-    assert!(recipe_res.checkpoint_id.is_some());
-    assert!(recipe_res.diff.changed);
+    // 5. Apply commands as one transaction, then undo and verify exact prior state restoration.
+    let applied = ai
+        .run_commands(
+            &format!(
+                "[con_id={}] move container to workspace 1; workspace 1",
+                win_b.node_id
+            ),
+            Some("review-pr"),
+            false,
+        )
+        .expect("run_commands");
+    assert!(!applied.dry_run);
+    assert!(applied.checkpoint_id.is_some());
+    assert!(applied.diff.changed);
 
-    let after_recipe = ai.get_desktop().expect("desktop after review-pr");
-    assert_eq!(after_recipe.active_workspace.as_deref(), Some("1"));
-    assert_eq!(after_recipe.history.undo_depth, 1);
-    let b_after = after_recipe
+    let after_run = ai.get_desktop().expect("desktop after run_commands");
+    assert_eq!(after_run.active_workspace.as_deref(), Some("1"));
+    assert_eq!(after_run.history.undo_depth, 1);
+    let b_after = after_run
         .windows
         .iter()
         .find(|w| w.id == win_b.id)
-        .expect("win_b after recipe");
+        .expect("win_b after run_commands");
     assert_eq!(b_after.workspace, "1");
-    assert_eq!(b_after.annotations.badge.as_deref(), Some("PR"));
 
-    let undo_res = ai.undo().expect("undo review-pr");
+    let undo_res = ai.undo().expect("undo run_commands");
     assert!(undo_res.applied);
     assert_eq!(undo_res.undo_depth, 0);
     assert_eq!(undo_res.redo_depth, 1);
@@ -231,7 +236,7 @@ fn tier3_ai_control_plane_off_workspace_capture_dry_run_undo_and_mcp() {
     assert_eq!(responses.len(), 9);
     assert!(responses.iter().all(|r| r.error.is_none()));
 
-    // Verify MCP tools/list has all 53 tools & resources/list has 8 resources.
+    // Every tool and resource is listed.
     assert_eq!(
         responses[2].result.as_ref().unwrap()["tools"]
             .as_array()
@@ -244,7 +249,7 @@ fn tier3_ai_control_plane_off_workspace_capture_dry_run_undo_and_mcp() {
             .as_array()
             .unwrap()
             .len(),
-        10
+        4
     );
 
     // Verify MCP capture_window image block decodes to exact teal pixels of off-workspace win_a.
@@ -272,7 +277,7 @@ fn tier3_ai_control_plane_off_workspace_capture_dry_run_undo_and_mcp() {
 }
 
 #[test]
-fn tier3_m2_reactive_events_wait_triggers_agent_workspaces_and_peek() {
+fn tier3_m2_events_waits_and_workspace_scope() {
     use std::io::Cursor;
 
     use poise_ai::{
@@ -372,35 +377,13 @@ fn tier3_m2_reactive_events_wait_triggers_agent_workspaces_and_peek() {
         .expect("wait timeout");
     assert!(!timeout_res.matched && timeout_res.timed_out);
 
-    // 3. Create sandboxed offscreen Agent Workspace (800x600), route agent_client onto it,
-    //    and verify user's active workspace & focus stay 100% untouched!
-    let ws_res = ai
-        .create_agent_workspace("agent-sandbox", "claude-m2", 800.0, 600.0)
-        .expect("create_agent_workspace");
-    assert_eq!(ws_res.name, "agent-sandbox");
-    assert_eq!(ws_res.kind, "agent");
-    assert_eq!(ws_res.owner, "claude-m2");
-
-    let _ = ai
-        .move_window_to_workspace(agent_win.id, "agent-sandbox")
-        .expect("move agent window to sandbox");
-
-    // Agent Wayland client receives 800x600 configure from the offscreen Agent Workspace
-    // (independent of the 1280x720 physical output!).
-    assert_eq!(agent_client.wait_for_size((800, 600)), (800, 600));
+    // 3. Move the agent's window to a workspace that no output shows: the user's workspace and
+    //    focus stay as they are.
+    poise_harness::ai_move_window(&mut ai, agent_win.id, "agent-sandbox");
 
     let after_move = ai.get_desktop().expect("desktop after move");
     assert_eq!(after_move.active_workspace.as_deref(), Some("1"));
     assert_eq!(after_move.focused_window, Some(user_win_id));
-    let agent_ws_snap = after_move
-        .workspaces
-        .iter()
-        .find(|w| w.name == "agent-sandbox")
-        .expect("agent-sandbox workspace");
-    assert_eq!(agent_ws_snap.kind, "agent");
-    assert_eq!(agent_ws_snap.owner.as_deref(), Some("claude-m2"));
-    assert!(agent_ws_snap.output.is_none());
-
     let agent_win_snap = after_move
         .windows
         .iter()
@@ -409,7 +392,7 @@ fn tier3_m2_reactive_events_wait_triggers_agent_workspaces_and_peek() {
     assert_eq!(agent_win_snap.workspace, "agent-sandbox");
     assert!(!agent_win_snap.visible, "agent window must be offscreen");
 
-    // 4. Capture offscreen Agent Workspace window's exact RGBA pixels without switching focus!
+    // 4. Capture the hidden window's exact RGBA pixels without switching focus!
     let cap = ai
         .capture_window(agent_win.id, None)
         .expect("capture offscreen agent window");
@@ -471,26 +454,7 @@ fn tier3_m2_reactive_events_wait_triggers_agent_workspaces_and_peek() {
         other => panic!("expected permission denied on cross-workspace focus, got {other:?}"),
     }
 
-    // 6. Activate zero-copy Agent Peek overlay (both split & pip) and confirm user focus
-    //    and active workspace remain 100% untouched throughout!
-    let peek_split = ai
-        .peek_workspace(Some("agent-sandbox"), Some("split"))
-        .expect("peek split");
-    assert!(peek_split.active);
-    assert_eq!(peek_split.workspace.as_deref(), Some("agent-sandbox"));
-    assert_eq!(peek_split.style.as_deref(), Some("split"));
-
-    let during_peek = ai.get_desktop().expect("snapshot during peek");
-    assert_eq!(during_peek.peek_workspace.as_deref(), Some("agent-sandbox"));
-    assert_eq!(during_peek.peek_style.as_deref(), Some("split"));
-    assert_eq!(during_peek.active_workspace.as_deref(), Some("1"));
-    assert_eq!(during_peek.focused_window, Some(user_win_id));
-
-    let peek_off = ai.peek_workspace(None, None).expect("peek off");
-    assert!(!peek_off.active);
-    assert!(peek_off.workspace.is_none());
-
-    // 7. End-to-end MCP server round-trip for M2 resources/subscribe & new tools.
+    // 6. The same through the MCP server.
     let bridge = SocketMcpBridge::connect(&comp.ai_socket).expect("connect MCP bridge");
     let mut mcp = McpServer::new(bridge);
     let mcp_script = format!(
@@ -501,11 +465,7 @@ fn tier3_m2_reactive_events_wait_triggers_agent_workspaces_and_peek() {
             "\n",
             r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"poise_wait_for_window","arguments":{{"app_id":"agent-browser","workspace":"agent-sandbox","include_existing":true}}}}}}"#,
             "\n",
-            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"poise_peek_workspace","arguments":{{"workspace":"agent-sandbox","style":"pip"}}}}}}"#,
-            "\n",
-            r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"poise_destroy_agent_workspace","arguments":{{"name":"agent-sandbox"}}}}}}"#,
-            "\n",
-            r#"{{"jsonrpc":"2.0","id":6,"method":"resources/unsubscribe","params":{{"uri":"{snap_uri}"}}}}"#,
+            r#"{{"jsonrpc":"2.0","id":4,"method":"resources/unsubscribe","params":{{"uri":"{snap_uri}"}}}}"#,
             "\n"
         ),
         snap_uri = RESOURCE_DESKTOP_SNAPSHOT,
@@ -519,36 +479,18 @@ fn tier3_m2_reactive_events_wait_triggers_agent_workspaces_and_peek() {
         .lines()
         .filter_map(|l| serde_json::from_str::<JsonRpcResponse>(l).ok())
         .collect();
-    assert_eq!(mcp_responses.len(), 6);
+    assert_eq!(mcp_responses.len(), 4);
     assert!(mcp_responses.iter().all(|r| r.error.is_none()));
 
     // Final check: user's workspace "1" and nvim focus were NEVER disturbed across the entire test!
     let final_snap = ai.get_desktop().expect("final snapshot");
     assert_eq!(final_snap.active_workspace.as_deref(), Some("1"));
     assert_eq!(final_snap.focused_window, Some(user_win_id));
-    assert!(final_snap.peek_workspace.is_none());
-    assert!(
-        final_snap
-            .workspaces
-            .iter()
-            .all(|w| w.name != "agent-sandbox")
-    );
 }
 
 #[test]
-fn tier3_m3_agent_halos_provenance_and_ghost_layout_preview() {
-    use std::io::Cursor;
-
-    use poise_ai::{JsonRpcResponse, McpServer, SocketMcpBridge};
-
+fn tier3_m3_tags_provenance_and_undo() {
     let comp = HeadlessCompositor::start(1280, 720);
-
-    // Subscribe to mode + annotation events over POISE_AI_SOCK.
-    let mut sub = comp.ai();
-    sub.subscribe(&["mode", "annotation", "layout"])
-        .expect("subscribe");
-    sub.set_read_timeout(Some(poise_harness::wait::ipc_timeout()))
-        .expect("set_read_timeout");
 
     // Open two real Wayland clients tiled side-by-side on workspace "1" with SHM buffers.
     let mut client_a = WaylandTestClient::connect(&comp.wayland_socket);
@@ -587,8 +529,6 @@ fn tier3_m3_agent_halos_provenance_and_ghost_layout_preview() {
         .expect("foot window")
         .clone();
     let orig_a_rect = win_a.rect;
-    let orig_b_rect = win_b.rect;
-    assert_eq!(snap0.history.undo_depth, 0);
 
     let inspect_visuals = || -> serde_json::Value {
         let mut ipc = comp.ipc();
@@ -658,203 +598,35 @@ fn tier3_m3_agent_halos_provenance_and_ghost_layout_preview() {
         "capture provenance pulse should have positive intensity"
     );
 
-    let undo_before_preview = ai.get_desktop().unwrap().history.undo_depth;
-
-    // 3. ai.preview_layout enters LayoutPreviewMode WITHOUT mutating WmState!
-    let prev = ai
-        .preview_layout_commands("layout splitv", Some("preview-vertical"))
-        .expect("ai.preview_layout");
-    assert!(prev.active);
-    assert_eq!(prev.composition_mode, "layout_preview");
-    assert_eq!(prev.label, "preview-vertical");
-    assert!(prev.diff.changed);
-    assert_eq!(prev.diff.window_changes.len(), 2);
-
-    let snap_during_preview = ai.get_desktop().expect("snapshot during preview");
-    assert_eq!(snap_during_preview.composition_mode, "layout_preview");
-    assert_eq!(
-        snap_during_preview.preview_label.as_deref(),
-        Some("preview-vertical")
+    // 3. A command changes the layout as one step, and undo takes it back.
+    let split = ai
+        .run_commands("layout splitv", Some("vertical"), false)
+        .expect("layout splitv");
+    assert!(split.checkpoint_id.is_some());
+    let rect_of_a = |snap: &poise_ai::SemanticDesktopSnapshot| {
+        snap.windows.iter().find(|w| w.id == win_a.id).unwrap().rect
+    };
+    let rect = rect_of_a(&ai.get_desktop().expect("snapshot after splitv"));
+    assert!(
+        (rect.w - 1280.0).abs() < 2.0 && (rect.h - 360.0).abs() < 2.0,
+        "expected SplitV 1280x360 rect, got {rect:?}"
     );
-    assert_eq!(snap_during_preview.history.undo_depth, undo_before_preview);
+    assert!(ai.undo().expect("undo").applied);
     assert_eq!(
-        snap_during_preview
-            .windows
-            .iter()
-            .find(|w| w.id == win_a.id)
-            .unwrap()
-            .rect,
+        rect_of_a(&ai.get_desktop().expect("snapshot after undo")),
         orig_a_rect
-    );
-    assert_eq!(
-        snap_during_preview
-            .windows
-            .iter()
-            .find(|w| w.id == win_b.id)
-            .unwrap()
-            .rect,
-        orig_b_rect
-    );
-
-    // Verify SceneGraph holds zero-copy CloneNode ghost tiles + Oklch outlines while previewing.
-    let vis_preview = inspect_visuals();
-    assert_eq!(vis_preview["preview_active"].as_bool(), Some(true));
-    assert_eq!(vis_preview["clone_count"].as_u64(), Some(2));
-    assert!(vis_preview["outline_count"].as_u64().unwrap_or(0) >= 2);
-
-    // 4. ai.cancel_preview pops cleanly with zero WmState mutation!
-    let cancel = ai.cancel_preview().expect("ai.cancel_preview");
-    assert!(cancel.cancelled);
-    assert_eq!(cancel.composition_mode, "normal");
-    assert_eq!(cancel.label.as_deref(), Some("preview-vertical"));
-
-    let snap_after_cancel = ai.get_desktop().expect("snapshot after cancel");
-    assert_eq!(snap_after_cancel.composition_mode, "normal");
-    assert!(snap_after_cancel.preview_label.is_none());
-    assert_eq!(snap_after_cancel.history.undo_depth, undo_before_preview);
-    assert_eq!(
-        snap_after_cancel
-            .windows
-            .iter()
-            .find(|w| w.id == win_a.id)
-            .unwrap()
-            .rect,
-        orig_a_rect
-    );
-
-    // 5. ai.preview_layout followed by ai.commit_preview applies atomically & supports ai.undo!
-    let prev2 = ai
-        .preview_layout_commands("layout splitv", Some("commit-vertical"))
-        .expect("ai.preview_layout #2");
-    assert!(prev2.active);
-    let commit = ai.commit_preview().expect("ai.commit_preview");
-    assert!(commit.committed);
-    assert_eq!(commit.composition_mode, "normal");
-    assert!(commit.checkpoint_id.is_some());
-
-    let snap_after_commit = ai.get_desktop().expect("snapshot after commit");
-    assert_eq!(snap_after_commit.composition_mode, "normal");
-    assert_eq!(
-        snap_after_commit.history.undo_depth,
-        undo_before_preview + 1
-    );
-    let committed_a_rect = snap_after_commit
-        .windows
-        .iter()
-        .find(|w| w.id == win_a.id)
-        .unwrap()
-        .rect;
-    assert_ne!(
-        committed_a_rect, orig_a_rect,
-        "committed SplitV layout must update window rect"
-    );
-    assert!(
-        (committed_a_rect.w - 1280.0).abs() < 2.0 && (committed_a_rect.h - 360.0).abs() < 2.0,
-        "expected SplitV 1280x360 rect, got {committed_a_rect:?}"
-    );
-
-    // Verify mode.changed events arrived on subscriber for enter_preview, cancel_preview, commit_preview.
-    let mut saw_actions = Vec::new();
-    for _ in 0..40 {
-        if saw_actions.iter().any(|a| a == "enter_preview")
-            && saw_actions.iter().any(|a| a == "cancel_preview")
-            && saw_actions.iter().any(|a| a == "commit_preview")
-        {
-            break;
-        }
-        let ev = sub.next_event().expect("expected mode event");
-        if ev.kind == "mode.changed"
-            && let Some(act) = ev.payload.get("action").and_then(|v| v.as_str())
-        {
-            saw_actions.push(act.to_string());
-        }
-    }
-    assert!(
-        saw_actions.iter().any(|a| a == "enter_preview"),
-        "missing enter_preview mode event in {saw_actions:?}"
-    );
-    assert!(
-        saw_actions.iter().any(|a| a == "cancel_preview"),
-        "missing cancel_preview mode event in {saw_actions:?}"
-    );
-    assert!(
-        saw_actions.iter().any(|a| a == "commit_preview"),
-        "missing commit_preview mode event in {saw_actions:?}"
-    );
-
-    // Undo reverts the committed preview atomically!
-    let undo = ai.undo().expect("ai.undo after commit_preview");
-    assert!(undo.applied);
-    let snap_undone = ai.get_desktop().expect("snapshot after undo");
-    assert_eq!(
-        snap_undone
-            .windows
-            .iter()
-            .find(|w| w.id == win_a.id)
-            .unwrap()
-            .rect,
-        orig_a_rect
-    );
-
-    // 6. End-to-end MCP tools: poise_preview_layout, poise_cancel_preview, poise_commit_preview.
-    let bridge = SocketMcpBridge::connect(&comp.ai_socket).expect("connect MCP bridge");
-    let mut mcp = McpServer::new(bridge);
-    let mcp_script = concat!(
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#,
-        "\n",
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
-        "\n",
-        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"poise_preview_layout","arguments":{"layout":"splitv","label":"mcp-preview-cancel"}}}"#,
-        "\n",
-        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"poise_cancel_preview","arguments":{}}}"#,
-        "\n",
-        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"poise_preview_layout","arguments":{"layout":"splitv","label":"mcp-preview-commit"}}}"#,
-        "\n",
-        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"poise_commit_preview","arguments":{}}}"#,
-        "\n",
-    );
-    let mut mcp_out = Vec::new();
-    mcp.serve_stdio(Cursor::new(mcp_script.as_bytes()), &mut mcp_out)
-        .expect("mcp serve_stdio");
-
-    let mcp_responses: Vec<JsonRpcResponse> = String::from_utf8(mcp_out)
-        .unwrap()
-        .lines()
-        .filter_map(|l| serde_json::from_str::<JsonRpcResponse>(l).ok())
-        .collect();
-    assert_eq!(mcp_responses.len(), 6);
-    assert!(mcp_responses.iter().all(|r| r.error.is_none()));
-    assert_eq!(
-        mcp_responses[1].result.as_ref().unwrap()["tools"]
-            .as_array()
-            .unwrap()
-            .len(),
-        poise_ai::mcp_tool_definitions().len()
-    );
-
-    // Confirm MCP poise_commit_preview applied the SplitV layout!
-    let snap_after_mcp = ai.get_desktop().expect("snapshot after MCP commit");
-    let mcp_a_rect = snap_after_mcp
-        .windows
-        .iter()
-        .find(|w| w.id == win_a.id)
-        .unwrap()
-        .rect;
-    assert!(
-        (mcp_a_rect.w - 1280.0).abs() < 2.0 && (mcp_a_rect.h - 360.0).abs() < 2.0,
-        "MCP poise_commit_preview must apply SplitV layout, got {mcp_a_rect:?}"
     );
 }
 
 #[test]
-fn tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver() {
+fn tier3_m4_scoped_tokens_and_audit() {
     use std::io::Cursor;
     use std::thread;
 
     use poise_ai::{
         AiClient, AiClientError, AuditLogResult, AuditOutcome, AuditQueryParams,
-        ERR_PERMISSION_DENIED, JsonRpcResponse, McpServer, PaneConstraint, PaneRole, PinnedEdge,
-        RESOURCE_DESKTOP_AUDIT, SocketMcpBridge, SolveLayoutParams, WindowId, base64,
+        ERR_PERMISSION_DENIED, JsonRpcResponse, McpServer, RESOURCE_DESKTOP_AUDIT, SocketMcpBridge,
+        base64,
     };
 
     let comp = HeadlessCompositor::start(1280, 720);
@@ -885,18 +657,8 @@ fn tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver() {
     assert_eq!(snap0.active_workspace.as_deref(), Some("1"));
     assert_eq!(snap0.focused_window, Some(human_win));
 
-    // 2. Create two isolated offscreen Agent Workspaces: agent:alpha (1200x800) & agent:beta (1000x700).
-    let ws_alpha = admin
-        .create_agent_workspace("agent:alpha", "alpha", 1200.0, 800.0)
-        .expect("create agent:alpha");
-    assert_eq!(ws_alpha.kind, "agent");
-    let ws_beta = admin
-        .create_agent_workspace("agent:beta", "beta", 1000.0, 700.0)
-        .expect("create agent:beta");
-    assert_eq!(ws_beta.kind, "agent");
-
-    // 3. Spawn real Wayland clients for Agent Alpha (3 windows) and Agent Beta (2 windows)
-    //    and route them to their offscreen Agent Workspaces.
+    // 2. Spawn real Wayland clients for Agent Alpha (3 windows) and Agent Beta (2 windows)
+    //    and move each to the workspace of its agent.
     let alpha_color = [28u8, 198, 168, 255];
     let beta_color = [214u8, 86, 48, 255];
 
@@ -936,15 +698,20 @@ fn tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver() {
     let b_w2 = find_win("beta.logs");
 
     for wid in [a_w1, a_w2, a_w3] {
-        admin
-            .move_window_to_workspace(wid, "agent:alpha")
-            .expect("move alpha window");
+        poise_harness::ai_move_window(&mut admin, wid, "agent:alpha");
     }
     for wid in [b_w1, b_w2] {
-        admin
-            .move_window_to_workspace(wid, "agent:beta")
-            .expect("move beta window");
+        poise_harness::ai_move_window(&mut admin, wid, "agent:beta");
     }
+    let node = |id: u64| {
+        snap_all
+            .windows
+            .iter()
+            .find(|w| w.id == id)
+            .unwrap()
+            .node_id
+    };
+    let [a_n2, a_n3, b_n1, b_n2] = [a_w2, a_w3, b_w1, b_w2].map(node);
 
     // Restore human focus cleanly on workspace "1" before concurrent agent runs.
     admin.focus_window(human_win).expect("focus human window");
@@ -997,54 +764,16 @@ fn tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver() {
         assert_eq!(desk.windows.len(), 3);
         assert!(desk.windows.iter().all(|w| w.workspace == "agent:alpha"));
 
-        // Dry-run then live constraint-based spatial layout solve inside agent:alpha.
-        let constraints = vec![
-            PaneConstraint {
-                window_id: WindowId(a_w1),
-                role: PaneRole::Primary,
-                weight: 2.0,
-                min_width: Some(500.0),
-                min_height: None,
-                preferred_aspect: Some(1.5),
-                pinned_edge: None,
-            },
-            PaneConstraint {
-                window_id: WindowId(a_w2),
-                role: PaneRole::Secondary,
-                weight: 1.0,
-                min_width: None,
-                min_height: None,
-                preferred_aspect: None,
-                pinned_edge: None,
-            },
-            PaneConstraint {
-                window_id: WindowId(a_w3),
-                role: PaneRole::Reference,
-                weight: 0.6,
-                min_width: Some(260.0),
-                min_height: None,
-                preferred_aspect: None,
-                pinned_edge: Some(PinnedEdge::Right),
-            },
-        ];
+        // Dry-run then live command on its own hidden window.
+        let float = format!("[con_id={a_n2}] floating enable");
         let dry = client
-            .solve_layout(&SolveLayoutParams {
-                workspace: Some("agent:alpha".to_string()),
-                constraints: constraints.clone(),
-                dry_run: true,
-                ..SolveLayoutParams::default()
-            })
-            .expect("alpha solve dry_run");
+            .run_commands(&float, None, true)
+            .expect("alpha dry run");
         assert!(dry.dry_run);
-        assert_eq!(dry.solved.placements.len(), 3);
-
+        assert!(dry.diff.changed);
         let live = client
-            .solve_layout(&SolveLayoutParams {
-                workspace: Some("agent:alpha".to_string()),
-                constraints,
-                ..SolveLayoutParams::default()
-            })
-            .expect("alpha solve live");
+            .run_commands(&float, None, false)
+            .expect("alpha live command");
         assert!(!live.dry_run);
         assert!(live.checkpoint_id.is_some());
 
@@ -1076,13 +805,14 @@ fn tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver() {
             Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
             other => panic!("expected denied cross-sandbox annotate of human, got {other:?}"),
         }
-        match client.solve_layout(&SolveLayoutParams {
-            workspace: Some("agent:beta".to_string()),
-            constraints: vec![PaneConstraint::new(WindowId(b_w1), PaneRole::Primary)],
-            ..SolveLayoutParams::default()
-        }) {
-            Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
-            other => panic!("expected denied cross-sandbox solve on beta, got {other:?}"),
+        for command in [
+            format!("[con_id={b_n1}] floating enable"),
+            format!("[con_id={a_n3}] move container to workspace agent:beta"),
+        ] {
+            match client.run_commands(&command, None, false) {
+                Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+                other => panic!("expected `{command}` denied, got {other:?}"),
+            }
         }
         match client.mint_token("escalated", None, None, None) {
             Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
@@ -1107,33 +837,9 @@ fn tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver() {
         assert_eq!(desk.windows.len(), 2);
         assert!(desk.windows.iter().all(|w| w.workspace == "agent:beta"));
 
-        // Solve layout with bottom-pinned utility pane inside agent:beta.
         let live = client
-            .solve_layout(&SolveLayoutParams {
-                workspace: Some("agent:beta".to_string()),
-                constraints: vec![
-                    PaneConstraint {
-                        window_id: WindowId(b_w1),
-                        role: PaneRole::Primary,
-                        weight: 2.0,
-                        min_width: None,
-                        min_height: None,
-                        preferred_aspect: None,
-                        pinned_edge: None,
-                    },
-                    PaneConstraint {
-                        window_id: WindowId(b_w2),
-                        role: PaneRole::Utility,
-                        weight: 0.5,
-                        min_width: None,
-                        min_height: Some(180.0),
-                        preferred_aspect: None,
-                        pinned_edge: Some(PinnedEdge::Bottom),
-                    },
-                ],
-                ..SolveLayoutParams::default()
-            })
-            .expect("beta solve live");
+            .run_commands(&format!("[con_id={b_n2}] floating enable"), None, false)
+            .expect("beta live command");
         assert!(live.checkpoint_id.is_some());
 
         // Annotate & capture own offscreen window!
@@ -1164,22 +870,20 @@ fn tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver() {
     let mut alpha_client = alpha_thread.join().expect("alpha thread");
     let mut beta_client = beta_thread.join().expect("beta thread");
 
-    // 6. Verify human focus was NEVER stolen and both sandboxes hold valid solved geometry!
+    // 6. Verify human focus was NEVER stolen and each agent changed only its own windows!
     let post_snap = admin.get_desktop().expect("post-concurrent snapshot");
     assert_eq!(post_snap.active_workspace.as_deref(), Some("1"));
     assert_eq!(post_snap.focused_window, Some(human_win));
-    let docs_win = post_snap.windows.iter().find(|w| w.id == a_w3).unwrap();
-    assert!(
-        (docs_win.rect.right() - 1200.0).abs() < 2.0 && docs_win.rect.w >= 259.0,
-        "alpha right-pinned docs expected at right edge of 1200x800, got {:?}",
-        docs_win.rect
-    );
-    let logs_win = post_snap.windows.iter().find(|w| w.id == b_w2).unwrap();
-    assert!(
-        (logs_win.rect.bottom() - 700.0).abs() < 2.0 && logs_win.rect.h >= 179.0,
-        "beta bottom-pinned logs expected at bottom edge of 1000x700, got {:?}",
-        logs_win.rect
-    );
+    for (id, floating) in [
+        (a_w2, true),
+        (b_w2, true),
+        (a_w3, false),
+        (b_w1, false),
+        (human_win, false),
+    ] {
+        let win = post_snap.windows.iter().find(|w| w.id == id).unwrap();
+        assert_eq!(win.floating, floating, "{}", win.app_id);
+    }
 
     // 7. Live-revoke Agent Beta's token -> Beta is immediately rejected while Alpha stays active!
     let rev = admin
@@ -1250,13 +954,12 @@ fn tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver() {
         dry_log
             .entries
             .iter()
-            .any(|e| e.method == "ai.solve_layout"),
-        "missing alpha dry_run solve_layout in {:?}",
+            .any(|e| e.method == "poise.run_commands"),
+        "missing alpha dry_run run_commands in {:?}",
         dry_log.entries
     );
 
-    // 9. Verify poise_solve_layout (including Ghost Layout Preview), poise_get_audit_log,
-    //    and poise://desktop/audit end-to-end through poise_ai::mcp!
+    // 9. The same through the MCP server.
     let bridge = SocketMcpBridge::connect(&comp.ai_socket).expect("connect MCP bridge");
     let mut mcp = McpServer::new(bridge);
     let mcp_script = format!(
@@ -1267,18 +970,14 @@ fn tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver() {
             "\n",
             r#"{{"jsonrpc":"2.0","id":3,"method":"resources/list","params":{{}}}}"#,
             "\n",
-            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"poise_solve_layout","arguments":{{"workspace":"agent:alpha","preview":true,"label":"mcp-solve-preview","constraints":[{{"window_id":{a_w1},"role":"primary","weight":3.0}},{{"window_id":{a_w2},"role":"secondary","weight":1.0}},{{"window_id":{a_w3},"role":"reference","weight":0.5,"pinned_edge":"left"}}]}}}}}}"#,
+            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"poise_run_commands","arguments":{{"commands":"[con_id={a_n2}] floating disable","dry_run":true}}}}}}"#,
             "\n",
-            r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"poise_cancel_preview","arguments":{{}}}}}}"#,
+            r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"poise_get_audit_log","arguments":{{"outcome":"denied","limit":20}}}}}}"#,
             "\n",
-            r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"poise_get_audit_log","arguments":{{"outcome":"denied","limit":20}}}}}}"#,
-            "\n",
-            r#"{{"jsonrpc":"2.0","id":7,"method":"resources/read","params":{{"uri":"{audit_uri}"}}}}"#,
+            r#"{{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{{"uri":"{audit_uri}"}}}}"#,
             "\n",
         ),
-        a_w1 = a_w1,
-        a_w2 = a_w2,
-        a_w3 = a_w3,
+        a_n2 = a_n2,
         audit_uri = RESOURCE_DESKTOP_AUDIT,
     );
     let mut mcp_out = Vec::new();
@@ -1290,7 +989,7 @@ fn tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver() {
         .lines()
         .filter_map(|l| serde_json::from_str::<JsonRpcResponse>(l).ok())
         .collect();
-    assert_eq!(mcp_responses.len(), 7);
+    assert_eq!(mcp_responses.len(), 6);
     assert!(mcp_responses.iter().all(|r| r.error.is_none()));
     assert_eq!(
         mcp_responses[1].result.as_ref().unwrap()["tools"]
@@ -1304,19 +1003,17 @@ fn tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver() {
             .as_array()
             .unwrap()
             .len(),
-        10
+        4
     );
 
-    // Verify poise_solve_layout preview returned active LayoutPreviewMode result.
-    let solve_text = mcp_responses[3].result.as_ref().unwrap()["content"][0]["text"]
+    let run_text = mcp_responses[3].result.as_ref().unwrap()["content"][0]["text"]
         .as_str()
         .unwrap();
-    let solve_val: serde_json::Value = serde_json::from_str(solve_text).unwrap();
-    assert_eq!(solve_val["preview"], true);
-    assert_eq!(solve_val["composition_mode"], "layout_preview");
+    let run_val: serde_json::Value = serde_json::from_str(run_text).unwrap();
+    assert_eq!(run_val["dry_run"], true);
 
     // Verify poise_get_audit_log tool returned the denied cross-sandbox entries.
-    let audit_tool_text = mcp_responses[5].result.as_ref().unwrap()["content"][0]["text"]
+    let audit_tool_text = mcp_responses[4].result.as_ref().unwrap()["content"][0]["text"]
         .as_str()
         .unwrap();
     let audit_tool_res: AuditLogResult = serde_json::from_str(audit_tool_text).unwrap();
@@ -1328,7 +1025,7 @@ fn tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver() {
     );
 
     // Verify poise://desktop/audit MCP resource returns full JSON audit journal.
-    let audit_res_contents = &mcp_responses[6].result.as_ref().unwrap()["contents"][0];
+    let audit_res_contents = &mcp_responses[5].result.as_ref().unwrap()["contents"][0];
     assert_eq!(audit_res_contents["uri"], RESOURCE_DESKTOP_AUDIT);
     let audit_resource: AuditLogResult =
         serde_json::from_str(audit_res_contents["text"].as_str().unwrap()).unwrap();

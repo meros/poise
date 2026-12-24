@@ -3,7 +3,6 @@
 //! Zero Wayland, Smithay, or GPU dependencies.
 
 pub mod bindings;
-mod peek;
 pub mod sway;
 mod sway_input;
 
@@ -11,8 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub use bindings::{
-    AgentPeekStyle, GestureBinding, GestureOutcome, InputAction, Keybinding, Keymap, SwitchBinding,
-    default_keymap,
+    GestureBinding, GestureOutcome, InputAction, Keybinding, Keymap, SwitchBinding, default_keymap,
 };
 use poise_input::{KeyCombo, Modifiers};
 use poise_math::{Oklch, SpringConfig};

@@ -648,7 +648,7 @@ impl Container {
     }
 
     /// Structural equality excluding monotonic `focus_seq` so focus-order updates alone do not
-    /// trigger redundant timeline checkpoints or diffs.
+    /// trigger redundant checkpoints or diffs.
     #[must_use]
     pub fn structural_eq(&self, other: &Self) -> bool {
         self.id == other.id

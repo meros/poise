@@ -2,18 +2,13 @@
 
 mod core;
 mod governance;
-mod input_workflow;
-mod overlays;
-mod rules_timeline;
-mod sessions_layout;
+mod input;
+mod sessions;
 
 use std::io;
 use std::path::PathBuf;
 
-use poise_ai::{
-    AgentCapabilities, AgentRolePreset, AiClient, PaneConstraint, PaneRole, PinnedEdge,
-    SocketMcpBridge, WindowId, run_mcp_stdio,
-};
+use poise_ai::{AgentCapabilities, AgentRolePreset, AiClient, SocketMcpBridge, run_mcp_stdio};
 
 use super::print_help;
 
@@ -38,69 +33,6 @@ pub(super) fn connect_ai(ai_socket: Option<PathBuf>, token: Option<&str>) -> AiC
         std::process::exit(1);
     }
     client
-}
-
-pub(super) fn parse_pane_spec(raw: &str) -> Result<PaneConstraint, String> {
-    let parts: Vec<&str> = raw.split(':').collect();
-    if parts.is_empty() || parts[0].is_empty() {
-        return Err(format!("invalid --pane spec `{raw}`"));
-    }
-    let window_id: u64 = parts[0]
-        .parse()
-        .map_err(|_| format!("invalid window_id in --pane `{raw}`"))?;
-    let role = match parts.get(1).copied().filter(|s| !s.is_empty()) {
-        Some(r) => {
-            PaneRole::parse(r).ok_or_else(|| format!("invalid role `{r}` in --pane `{raw}`"))?
-        }
-        None => PaneRole::Secondary,
-    };
-    let weight = match parts.get(2).copied().filter(|s| !s.is_empty()) {
-        Some(w) => w
-            .parse::<f32>()
-            .map_err(|_| format!("invalid weight `{w}` in --pane `{raw}`"))?,
-        None => role.default_weight(),
-    };
-    let pinned_edge = match parts
-        .get(3)
-        .copied()
-        .filter(|s| !s.is_empty() && *s != "none")
-    {
-        Some(e) => Some(
-            PinnedEdge::parse(e)
-                .ok_or_else(|| format!("invalid pinned_edge `{e}` in --pane `{raw}`"))?,
-        ),
-        None => None,
-    };
-    let min_width = match parts.get(4).copied().filter(|s| !s.is_empty()) {
-        Some(v) => Some(
-            v.parse::<f32>()
-                .map_err(|_| format!("invalid min_width `{v}` in --pane `{raw}`"))?,
-        ),
-        None => None,
-    };
-    let min_height = match parts.get(5).copied().filter(|s| !s.is_empty()) {
-        Some(v) => Some(
-            v.parse::<f32>()
-                .map_err(|_| format!("invalid min_height `{v}` in --pane `{raw}`"))?,
-        ),
-        None => None,
-    };
-    let preferred_aspect = match parts.get(6).copied().filter(|s| !s.is_empty()) {
-        Some(v) => Some(
-            v.parse::<f32>()
-                .map_err(|_| format!("invalid preferred_aspect `{v}` in --pane `{raw}`"))?,
-        ),
-        None => None,
-    };
-    Ok(PaneConstraint {
-        window_id: WindowId(window_id),
-        role,
-        weight,
-        min_width,
-        min_height,
-        preferred_aspect,
-        pinned_edge,
-    })
 }
 
 pub(super) fn parse_capabilities_csv(raw: &str) -> Result<AgentCapabilities, String> {
@@ -270,7 +202,31 @@ pub(super) fn run_mcp_config_subcommand(
 }
 
 /// The subcommands that went with the features Poise 0.9 dropped.
-const REMOVED: &[&str] = &["do", "intent", "palette"];
+const REMOVED: &[&str] = &[
+    "do",
+    "intent",
+    "palette",
+    "recipe",
+    "workspace",
+    "peek",
+    "preview",
+    "commit-preview",
+    "cancel-preview",
+    "solve",
+    "workflow",
+    "profile",
+    "hud",
+    "rule",
+    "config",
+    "timeline",
+    "telemetry",
+    "callout",
+    "callouts",
+    "spotlight",
+    "walkthrough",
+    "handoff",
+    "handoffs",
+];
 
 pub fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[String]) {
     let Some(sub) = args.first().map(String::as_str) else {
@@ -293,10 +249,8 @@ pub fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: 
     let mut client = connect_ai(ai_socket, token);
 
     if core::try_run(sub, rest, &mut client)
-        || sessions_layout::try_run(sub, rest, &mut client)
-        || input_workflow::try_run(sub, rest, &mut client)
-        || rules_timeline::try_run(sub, rest, &mut client)
-        || overlays::try_run(sub, rest, &mut client)
+        || sessions::try_run(sub, rest, &mut client)
+        || input::try_run(sub, rest, &mut client)
         || governance::try_run(sub, rest, &mut client, socket_label.as_deref())
     {
         return;

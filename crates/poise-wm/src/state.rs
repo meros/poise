@@ -10,7 +10,7 @@ use crate::exec::FocusWrapping;
 use crate::glass::LayerEffects;
 use crate::history::{
     CommandPreview, HistoryStepOutcome, LayoutDiff, TransactionOutcome, WmCheckpoint, WmHistory,
-    WmRollbackToken, WmSnapshot,
+    WmSnapshot,
 };
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::layout::{
@@ -94,11 +94,6 @@ pub enum WmEvent {
     },
     SpawnRequested(String),
     OverviewToggled,
-    AgentHudToggled,
-    TimelineScrubToggled,
-    AgentPeekRequested {
-        workspace: String,
-    },
     ReloadRequested,
     LookRequested(poise_types::LookKind),
     /// `exit` was run: the compositor should shut down cleanly.
@@ -1697,74 +1692,6 @@ impl WmState {
         })
     }
 
-    /// Capture an opaque rollback checkpoint (including current `WmHistory`) before running a
-    /// multi-step workflow so any mid-workflow error can roll back cleanly.
-    #[must_use]
-    pub fn capture_rollback_token(&self) -> WmRollbackToken {
-        WmRollbackToken {
-            snapshot: WmSnapshot::capture(self),
-            history: self.history.clone(),
-        }
-    }
-
-    /// Restore `self` to a previously captured [`WmRollbackToken`] and return downstream events.
-    pub fn restore_rollback_token(&mut self, token: WmRollbackToken, label: &str) -> Vec<WmEvent> {
-        let current = WmSnapshot::capture(self);
-        self.history = token.history;
-        self.restore_snapshot(token.snapshot, &current, label, false)
-    }
-
-    /// Compute the exact [`LayoutDiff`] that restoring a historical [`WmSnapshot`] would produce
-    /// against the current live `WmState` without mutating `self`.
-    #[must_use]
-    pub fn dry_run_restore_snapshot(&self, snapshot: &WmSnapshot) -> LayoutDiff {
-        let mut simulated = self.clone_without_history();
-        let before = WmSnapshot::capture(&simulated);
-        let events =
-            simulated.restore_snapshot(snapshot.clone(), &before, "dry_run_restore", false);
-        let after = WmSnapshot::capture(&simulated);
-        before.diff_against(&after, &events)
-    }
-
-    /// Atomically restore a historical [`WmSnapshot`] onto `self`, recording an undo checkpoint
-    /// in `self.history` so the time-travel restore is cleanly reversible via [`Self::undo`].
-    pub fn restore_snapshot_with_undo(
-        &mut self,
-        snapshot: WmSnapshot,
-        label: impl Into<String>,
-    ) -> TransactionOutcome {
-        let label = label.into();
-        let before = WmSnapshot::capture(self);
-        let mut events = self.restore_snapshot(snapshot, &before, &label, false);
-        let after = WmSnapshot::capture(self);
-        let diff = before.diff_against(&after, &events);
-
-        let checkpoint_id = if !before.structural_eq(&after) {
-            Some(
-                self.history
-                    .push_undo(label.clone(), 1, self.clock_ms, before),
-            )
-        } else {
-            None
-        };
-
-        if checkpoint_id.is_some() {
-            events.push(WmEvent::TransactionCommitted {
-                label: label.clone(),
-                checkpoint_id,
-            });
-        }
-
-        TransactionOutcome {
-            label,
-            checkpoint_id,
-            diff,
-            events,
-            applied_commands: 1,
-            failures: Vec::new(),
-        }
-    }
-
     pub(crate) fn clone_without_history(&self) -> Self {
         Self {
             next_output_id: self.next_output_id,
@@ -2485,8 +2412,6 @@ impl WmState {
             }
             WmCommand::Exec(command) => events.push(WmEvent::SpawnRequested(command)),
             WmCommand::ToggleOverview => events.push(WmEvent::OverviewToggled),
-            WmCommand::ToggleAgentHud => events.push(WmEvent::AgentHudToggled),
-            WmCommand::ToggleTimelineScrub => events.push(WmEvent::TimelineScrubToggled),
             WmCommand::SetLook(look) => events.push(WmEvent::LookRequested(look)),
             WmCommand::ReloadConfig => events.push(WmEvent::ReloadRequested),
             WmCommand::Exit => events.push(WmEvent::ExitRequested),

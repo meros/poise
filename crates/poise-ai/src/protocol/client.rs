@@ -10,45 +10,23 @@ use serde_json::{Value, json};
 use thiserror::Error;
 
 use super::dto::{
-    AgentHudResult, AgentWorkspaceResult, AnnotateResult, ConfigExportResult, ConfigImportResult,
-    DescribeCapabilitiesResult, DestroyWorkspaceResult, HelloResult, HistoryStepResult,
-    JSONRPC_VERSION, JsonRpcRequest, JsonRpcResponse, LayoutPreviewResult, ModeToggleResult,
-    PeekWorkspaceResult, PreviewCancelResult, PreviewCommitResult, ProfileApplyResult,
-    ProfileDeleteResult, ProfileListResult, ProfileSaveResult, RecipeApplyResult, RuleAddResult,
-    RuleListResult, RuleRemoveResult, SolveLayoutParams, SolveLayoutResult, TransactionResult,
-    VisualChangeWaitResult, WindowCaptureDiffResult, WindowCaptureResult,
+    AnnotateResult, DescribeCapabilitiesResult, HelloResult, HistoryStepResult, JSONRPC_VERSION,
+    JsonRpcRequest, JsonRpcResponse, TransactionResult, VisualChangeWaitResult,
+    WindowCaptureDiffResult, WindowCaptureResult,
 };
 use crate::approval::{ApprovalListResult, ApprovalResolveResult, SetFocusGuardParams};
 use crate::audit::{AuditLogResult, AuditQueryParams};
 use crate::capabilities::AgentCapabilities;
-use crate::config_bundle::{AiStateBundle, ConfigFormat};
 use crate::events::{
     AI_EVENT_NOTIFICATION_METHOD, AiEvent, JsonRpcNotification, SubscribeResult,
     WaitForEventParams, WaitForWindowParams, WaitResult,
 };
 use crate::focus_guard::FocusGuardStatus;
-use crate::handoff::{
-    CompleteHandoffParams, CreateHandoffParams, HandoffListResult, HandoffPacket,
-    ListHandoffsParams,
-};
-use crate::overlay::{
-    ClearCalloutsParams, ClearCalloutsResult, OverlaySnapshot, SetCalloutsParams,
-    SetCalloutsResult, SetSpotlightParams, SetSpotlightResult, StartWalkthroughParams,
-    StepWalkthroughParams, WalkthroughResult,
-};
-use crate::recipe::ArrangeWorkspaceSpec;
-use crate::rules::SemanticRule;
 use crate::session::{
     AgentRolePreset, AuthenticateResult, ListSessionsResult, MintedTokenResult, RevokeTokenResult,
 };
 use crate::snapshot::{HistorySummary, SemanticDesktopSnapshot, SemanticWindow};
-use crate::telemetry::DesktopTelemetrySnapshot;
-use crate::timeline::{
-    TimelineDiffResult, TimelineListParams, TimelineListResult, TimelineMarkResult,
-    TimelineRestoreResult, TimelineScrubResult,
-};
 use crate::virtual_input::{KeyAction, PointerAction, VirtualInputResult, VirtualPointerButton};
-use crate::workflow::{WorkflowPlan, WorkflowRunReport};
 
 #[derive(Debug, Error)]
 pub enum AiClientError {
@@ -278,33 +256,6 @@ impl AiClient {
         Ok(serde_json::from_value(val)?)
     }
 
-    pub fn arrange_workspace(
-        &mut self,
-        spec: &ArrangeWorkspaceSpec,
-    ) -> Result<TransactionResult, AiClientError> {
-        let val = self.call_raw("poise.arrange_workspace", serde_json::to_value(spec)?)?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn apply_recipe(
-        &mut self,
-        recipe: &str,
-        workspace: Option<&str>,
-        target_window: Option<u64>,
-        dry_run: bool,
-    ) -> Result<RecipeApplyResult, AiClientError> {
-        let val = self.call_raw(
-            "poise.apply_recipe",
-            json!({
-                "recipe": recipe,
-                "workspace": workspace,
-                "target_window": target_window,
-                "dry_run": dry_run,
-            }),
-        )?;
-        Ok(serde_json::from_value(val)?)
-    }
-
     pub fn undo(&mut self) -> Result<HistoryStepResult, AiClientError> {
         let val = self.call_raw("poise.undo", json!({}))?;
         Ok(serde_json::from_value(val)?)
@@ -335,22 +286,6 @@ impl AiClient {
                 "clear": clear,
             }),
         )?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn toggle_overview(
-        &mut self,
-        enabled: Option<bool>,
-    ) -> Result<ModeToggleResult, AiClientError> {
-        let val = self.call_raw("poise.toggle_overview", json!({ "enabled": enabled }))?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn toggle_pip(
-        &mut self,
-        window_id: Option<u64>,
-    ) -> Result<ModeToggleResult, AiClientError> {
-        let val = self.call_raw("poise.toggle_pip", json!({ "window_id": window_id }))?;
         Ok(serde_json::from_value(val)?)
     }
 
@@ -388,118 +323,6 @@ impl AiClient {
         let res = self.call_raw("ai.wait_for_window", serde_json::to_value(params)?);
         let _ = self.set_read_timeout(prev_timeout);
         Ok(serde_json::from_value(res?)?)
-    }
-
-    pub fn create_agent_workspace(
-        &mut self,
-        name: &str,
-        owner: &str,
-        width: f32,
-        height: f32,
-    ) -> Result<AgentWorkspaceResult, AiClientError> {
-        let val = self.call_raw(
-            "ai.create_agent_workspace",
-            json!({
-                "name": name,
-                "owner": owner,
-                "width": width,
-                "height": height,
-            }),
-        )?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn destroy_agent_workspace(
-        &mut self,
-        name: &str,
-    ) -> Result<DestroyWorkspaceResult, AiClientError> {
-        let val = self.call_raw("ai.destroy_agent_workspace", json!({ "name": name }))?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn move_window_to_workspace(
-        &mut self,
-        window_id: u64,
-        workspace: &str,
-    ) -> Result<TransactionResult, AiClientError> {
-        let val = self.call_raw(
-            "ai.move_window_to_workspace",
-            json!({
-                "window_id": window_id,
-                "workspace": workspace,
-            }),
-        )?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn peek_workspace(
-        &mut self,
-        workspace: Option<&str>,
-        style: Option<&str>,
-    ) -> Result<PeekWorkspaceResult, AiClientError> {
-        let val = self.call_raw(
-            "ai.peek_workspace",
-            json!({
-                "workspace": workspace,
-                "style": style,
-            }),
-        )?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn preview_layout_raw(
-        &mut self,
-        params: Value,
-    ) -> Result<LayoutPreviewResult, AiClientError> {
-        let val = self.call_raw("ai.preview_layout", params)?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn preview_layout_commands(
-        &mut self,
-        commands: &str,
-        label: Option<&str>,
-    ) -> Result<LayoutPreviewResult, AiClientError> {
-        self.preview_layout_raw(json!({
-            "commands": commands,
-            "label": label,
-        }))
-    }
-
-    pub fn preview_layout_recipe(
-        &mut self,
-        recipe: &str,
-        workspace: Option<&str>,
-        target_window: Option<u64>,
-        label: Option<&str>,
-    ) -> Result<LayoutPreviewResult, AiClientError> {
-        self.preview_layout_raw(json!({
-            "recipe": recipe,
-            "workspace": workspace,
-            "target_window": target_window,
-            "label": label,
-        }))
-    }
-
-    pub fn preview_layout_arrange(
-        &mut self,
-        spec: &ArrangeWorkspaceSpec,
-        label: Option<&str>,
-    ) -> Result<LayoutPreviewResult, AiClientError> {
-        self.preview_layout_raw(json!({
-            "arrange": spec,
-            "label": label,
-        }))
-    }
-
-    pub fn commit_preview(&mut self) -> Result<PreviewCommitResult, AiClientError> {
-        let val = self.call_raw("ai.commit_preview", json!({}))?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn cancel_preview(&mut self) -> Result<PreviewCancelResult, AiClientError> {
-        let val = self.call_raw("ai.cancel_preview", json!({}))?;
-        Ok(serde_json::from_value(val)?)
     }
 
     pub fn mint_token(
@@ -541,14 +364,6 @@ impl AiClient {
         params: &AuditQueryParams,
     ) -> Result<AuditLogResult, AiClientError> {
         let val = self.call_raw("ai.audit_log", serde_json::to_value(params)?)?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn solve_layout(
-        &mut self,
-        params: &SolveLayoutParams,
-    ) -> Result<SolveLayoutResult, AiClientError> {
-        let val = self.call_raw("ai.solve_layout", serde_json::to_value(params)?)?;
         Ok(serde_json::from_value(val)?)
     }
 
@@ -629,68 +444,6 @@ impl AiClient {
         Ok(serde_json::from_value(val)?)
     }
 
-    pub fn run_workflow(
-        &mut self,
-        plan: &WorkflowPlan,
-    ) -> Result<WorkflowRunReport, AiClientError> {
-        let val = self.call_raw("ai.run_workflow", serde_json::to_value(plan)?)?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn list_profiles(&mut self) -> Result<ProfileListResult, AiClientError> {
-        let val = self.call_raw("ai.list_profiles", json!({}))?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn save_profile(
-        &mut self,
-        name: &str,
-        description: Option<&str>,
-        workspace: Option<&str>,
-    ) -> Result<ProfileSaveResult, AiClientError> {
-        let val = self.call_raw(
-            "ai.save_profile",
-            json!({
-                "name": name,
-                "description": description,
-                "workspace": workspace,
-            }),
-        )?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn apply_profile(
-        &mut self,
-        name: &str,
-        workspace: Option<&str>,
-        dry_run: bool,
-        preview: bool,
-    ) -> Result<ProfileApplyResult, AiClientError> {
-        let val = self.call_raw(
-            "ai.apply_profile",
-            json!({
-                "name": name,
-                "workspace": workspace,
-                "dry_run": dry_run,
-                "preview": preview,
-            }),
-        )?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn delete_profile(&mut self, name: &str) -> Result<ProfileDeleteResult, AiClientError> {
-        let val = self.call_raw("ai.delete_profile", json!({ "name": name }))?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn toggle_agent_hud(
-        &mut self,
-        enabled: Option<bool>,
-    ) -> Result<AgentHudResult, AiClientError> {
-        let val = self.call_raw("ai.toggle_agent_hud", json!({ "enabled": enabled }))?;
-        Ok(serde_json::from_value(val)?)
-    }
-
     pub fn capture_window_if_changed(
         &mut self,
         window_id: u64,
@@ -743,180 +496,6 @@ impl AiClient {
                 "timeout_ms": timeout_ms,
             }),
         )?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn add_rule(&mut self, rule: &SemanticRule) -> Result<RuleAddResult, AiClientError> {
-        let val = self.call_raw("ai.add_rule", serde_json::to_value(rule)?)?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn remove_rule(&mut self, id: &str) -> Result<RuleRemoveResult, AiClientError> {
-        let val = self.call_raw("ai.remove_rule", json!({ "id": id }))?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn list_rules(&mut self) -> Result<RuleListResult, AiClientError> {
-        let val = self.call_raw("ai.list_rules", json!({}))?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn export_config(
-        &mut self,
-        format: ConfigFormat,
-        include_builtin_profiles: bool,
-    ) -> Result<ConfigExportResult, AiClientError> {
-        let val = self.call_raw(
-            "ai.export_config",
-            json!({
-                "format": format.as_str(),
-                "include_builtin_profiles": include_builtin_profiles,
-            }),
-        )?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn import_config_bundle(
-        &mut self,
-        bundle: &AiStateBundle,
-        replace: bool,
-    ) -> Result<ConfigImportResult, AiClientError> {
-        let val = self.call_raw(
-            "ai.import_config",
-            json!({
-                "bundle": bundle,
-                "replace": replace,
-            }),
-        )?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn import_config_text(
-        &mut self,
-        content: &str,
-        format: Option<ConfigFormat>,
-        replace: bool,
-    ) -> Result<ConfigImportResult, AiClientError> {
-        let val = self.call_raw(
-            "ai.import_config",
-            json!({
-                "content": content,
-                "format": format.map(ConfigFormat::as_str),
-                "replace": replace,
-            }),
-        )?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn timeline_list(
-        &mut self,
-        params: &TimelineListParams,
-    ) -> Result<TimelineListResult, AiClientError> {
-        let val = self.call_raw("ai.timeline_list", serde_json::to_value(params)?)?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn timeline_diff(
-        &mut self,
-        from_seq: u64,
-        to_seq: u64,
-    ) -> Result<TimelineDiffResult, AiClientError> {
-        let val = self.call_raw(
-            "ai.timeline_diff",
-            json!({ "from_seq": from_seq, "to_seq": to_seq }),
-        )?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn timeline_mark(&mut self, label: &str) -> Result<TimelineMarkResult, AiClientError> {
-        let val = self.call_raw("ai.timeline_mark", json!({ "label": label }))?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn timeline_restore(
-        &mut self,
-        seq: u64,
-        dry_run: bool,
-        preview: bool,
-    ) -> Result<TimelineRestoreResult, AiClientError> {
-        let val = self.call_raw(
-            "ai.timeline_restore",
-            json!({
-                "seq": seq,
-                "dry_run": dry_run,
-                "preview": preview,
-            }),
-        )?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn scrub_timeline(
-        &mut self,
-        enabled: Option<bool>,
-        seq: Option<u64>,
-    ) -> Result<TimelineScrubResult, AiClientError> {
-        let val = self.call_raw(
-            "ai.scrub_timeline",
-            json!({
-                "enabled": enabled,
-                "seq": seq,
-            }),
-        )?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn get_telemetry(&mut self) -> Result<DesktopTelemetrySnapshot, AiClientError> {
-        let val = self.call_raw("ai.get_telemetry", json!({}))?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn set_callouts(
-        &mut self,
-        params: &SetCalloutsParams,
-    ) -> Result<SetCalloutsResult, AiClientError> {
-        let val = self.call_raw("ai.set_callouts", serde_json::to_value(params)?)?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn clear_callouts(
-        &mut self,
-        params: &ClearCalloutsParams,
-    ) -> Result<ClearCalloutsResult, AiClientError> {
-        let val = self.call_raw("ai.clear_callouts", serde_json::to_value(params)?)?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn list_overlays(&mut self) -> Result<OverlaySnapshot, AiClientError> {
-        let val = self.call_raw("ai.list_overlays", json!({}))?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn set_spotlight(
-        &mut self,
-        params: &SetSpotlightParams,
-    ) -> Result<SetSpotlightResult, AiClientError> {
-        let val = self.call_raw("ai.set_spotlight", serde_json::to_value(params)?)?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn start_walkthrough(
-        &mut self,
-        params: &StartWalkthroughParams,
-    ) -> Result<WalkthroughResult, AiClientError> {
-        let val = self.call_raw("ai.start_walkthrough", serde_json::to_value(params)?)?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn step_walkthrough(
-        &mut self,
-        params: &StepWalkthroughParams,
-    ) -> Result<WalkthroughResult, AiClientError> {
-        let val = self.call_raw("ai.step_walkthrough", serde_json::to_value(params)?)?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn stop_walkthrough(&mut self) -> Result<WalkthroughResult, AiClientError> {
-        let val = self.call_raw("ai.stop_walkthrough", json!({}))?;
         Ok(serde_json::from_value(val)?)
     }
 
@@ -991,35 +570,6 @@ impl AiClient {
 
     pub fn describe_capabilities(&mut self) -> Result<DescribeCapabilitiesResult, AiClientError> {
         let val = self.call_raw("ai.describe_capabilities", json!({}))?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn create_handoff(
-        &mut self,
-        params: &CreateHandoffParams,
-    ) -> Result<HandoffPacket, AiClientError> {
-        let val = self.call_raw("ai.create_handoff", serde_json::to_value(params)?)?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn list_handoffs(
-        &mut self,
-        params: &ListHandoffsParams,
-    ) -> Result<HandoffListResult, AiClientError> {
-        let val = self.call_raw("ai.list_handoffs", serde_json::to_value(params)?)?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn claim_handoff(&mut self, id: &str) -> Result<HandoffPacket, AiClientError> {
-        let val = self.call_raw("ai.claim_handoff", json!({ "id": id }))?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn complete_handoff(
-        &mut self,
-        params: &CompleteHandoffParams,
-    ) -> Result<HandoffPacket, AiClientError> {
-        let val = self.call_raw("ai.complete_handoff", serde_json::to_value(params)?)?;
         Ok(serde_json::from_value(val)?)
     }
 }

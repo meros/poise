@@ -1,11 +1,10 @@
-//! Scoped capability tokens, audit journal queries, and constraint spatial layout solving.
+//! Scoped tokens and the audit log.
 
 use poise_ai::{
     AgentCapabilities, AgentRolePreset, AiClient, AuditOutcome, AuditQueryParams, Capability,
-    PaneConstraint, SolveLayoutParams,
 };
 
-use super::{parse_capabilities_csv, parse_pane_spec};
+use super::parse_capabilities_csv;
 
 #[allow(clippy::too_many_lines)]
 pub(super) fn try_run(sub: &str, rest: &[String], client: &mut AiClient) -> bool {
@@ -239,83 +238,6 @@ pub(super) fn try_run(sub: &str, rest: &[String], client: &mut AiClient) -> bool
             }
             let res = client.audit_log(&params).unwrap_or_else(|e| {
                 eprintln!("poisectl ai audit: {e}");
-                std::process::exit(1);
-            });
-            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
-        }
-        "solve" => {
-            let mut params = SolveLayoutParams::default();
-            let mut idx = 0;
-            while idx < rest.len() {
-                match rest[idx].as_str() {
-                    "--workspace" => {
-                        let Some(v) = rest.get(idx + 1) else {
-                            eprintln!("missing value for --workspace");
-                            std::process::exit(2);
-                        };
-                        params.workspace = Some(v.clone());
-                        idx += 2;
-                    }
-                    "--constraints" => {
-                        let Some(raw) = rest.get(idx + 1) else {
-                            eprintln!("missing value for --constraints");
-                            std::process::exit(2);
-                        };
-                        let parsed: Vec<PaneConstraint> =
-                            serde_json::from_str(raw).unwrap_or_else(|e| {
-                                eprintln!("invalid --constraints JSON: {e}");
-                                std::process::exit(2);
-                            });
-                        params.constraints.extend(parsed);
-                        idx += 2;
-                    }
-                    "--pane" => {
-                        let Some(raw) = rest.get(idx + 1) else {
-                            eprintln!("missing value for --pane");
-                            std::process::exit(2);
-                        };
-                        let pane = parse_pane_spec(raw).unwrap_or_else(|e| {
-                            eprintln!("poisectl ai solve: {e}");
-                            std::process::exit(2);
-                        });
-                        params.constraints.push(pane);
-                        idx += 2;
-                    }
-                    "--gap" => {
-                        let Some(raw) = rest.get(idx + 1) else {
-                            eprintln!("missing value for --gap");
-                            std::process::exit(2);
-                        };
-                        params.gap = Some(raw.parse().unwrap_or_else(|_| {
-                            eprintln!("invalid --gap: {raw}");
-                            std::process::exit(2);
-                        }));
-                        idx += 2;
-                    }
-                    "--dry-run" => {
-                        params.dry_run = true;
-                        idx += 1;
-                    }
-                    "--preview" => {
-                        params.preview = true;
-                        idx += 1;
-                    }
-                    "--label" => {
-                        let Some(v) = rest.get(idx + 1) else {
-                            eprintln!("missing value for --label");
-                            std::process::exit(2);
-                        };
-                        params.label = Some(v.clone());
-                        idx += 2;
-                    }
-                    other => {
-                        eprintln!("unknown argument for solve: {other}");
-                        std::process::exit(2);
-                    }
-                }
-            }
-            let res = client.solve_layout(&params).unwrap_or_else(|e| {
-                eprintln!("poisectl ai solve: {e}");
                 std::process::exit(1);
             });
             println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());

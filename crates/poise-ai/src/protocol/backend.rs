@@ -2,30 +2,18 @@
 
 use std::collections::BTreeMap;
 
-use poise_wm::{AgentAnnotation, LayoutDiff, WindowId, WmCommand, WmRollbackToken, WmState};
+use poise_wm::{AgentAnnotation, WindowId, WmCommand, WmState};
 use thiserror::Error;
 
 use super::dto::{
-    AgentHudResult, ConfigImportResult, ERR_CAPTURE_UNAVAILABLE, ERR_INTERNAL, ERR_INVALID_PARAMS,
-    ERR_NOT_FOUND, ERR_SESSION_LOCKED, HistoryStepResult, LayoutPreviewResult, ModeToggleResult,
-    PeekWorkspaceResult, PreviewCancelResult, PreviewCommitResult, TransactionResult,
-    WindowCaptureDiffResult, WindowCaptureResult,
+    ERR_CAPTURE_UNAVAILABLE, ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_NOT_FOUND, ERR_SESSION_LOCKED,
+    HistoryStepResult, TransactionResult, WindowCaptureDiffResult, WindowCaptureResult,
 };
 use crate::approval::{ApprovalQueue, ApprovalRequest, SetFocusGuardParams};
 use crate::audit::AuditJournal;
-use crate::config_bundle::AiStateBundle;
 use crate::focus_guard::{FocusGuard, FocusGuardStatus};
-use crate::handoff::{AgentHandoffStore, HandoffPacket};
-use crate::overlay::{
-    ClearCalloutsResult, OverlaySnapshot, OverlayState, SetCalloutsResult, SetSpotlightResult,
-    SpatialCallout, SpotlightConfig, WalkthroughDirection, WalkthroughGuide, WalkthroughResult,
-};
-use crate::profile::{DesktopProfile, ProfileStore};
-use crate::rules::{SemanticRule, SemanticRuleEngine};
 use crate::session::AgentSessionRegistry;
 use crate::snapshot::SemanticDesktopSnapshot;
-use crate::telemetry::TelemetryCollector;
-use crate::timeline::{TimelineRecorder, TimelineRestoreResult, TimelineScrubResult};
 use crate::virtual_input::{VirtualInputCommand, VirtualInputResult};
 use crate::vision::parse_dhash64;
 
@@ -72,23 +60,7 @@ pub trait AiControlBackend {
 
     fn audit_journal_mut(&mut self) -> &mut AuditJournal;
 
-    fn timeline(&self) -> &TimelineRecorder;
-
-    fn timeline_mut(&mut self) -> &mut TimelineRecorder;
-
-    fn telemetry(&self) -> &TelemetryCollector;
-
-    fn telemetry_mut(&mut self) -> &mut TelemetryCollector;
-
-    fn profiles(&self) -> &ProfileStore;
-
-    fn semantic_rules(&self) -> &SemanticRuleEngine;
-
     fn focus_guard(&self) -> &FocusGuard;
-
-    /// Optional hook letting the backend attribute downstream WM/timeline transitions to the
-    /// currently executing AI session's `agent_id`.
-    fn set_active_actor(&mut self, _actor: Option<String>) {}
 
     fn snapshot(&mut self) -> SemanticDesktopSnapshot;
 
@@ -151,123 +123,11 @@ pub trait AiControlBackend {
 
     fn redo(&mut self) -> HistoryStepResult;
 
-    fn toggle_overview(&mut self, enabled: Option<bool>) -> ModeToggleResult;
-
-    fn toggle_pip(
-        &mut self,
-        window_id: Option<WindowId>,
-    ) -> Result<ModeToggleResult, AiBackendError>;
-
-    fn peek_workspace(
-        &mut self,
-        workspace: Option<String>,
-        style: Option<String>,
-    ) -> Result<PeekWorkspaceResult, AiBackendError>;
-
-    fn preview_layout(
-        &mut self,
-        label: String,
-        commands: Vec<WmCommand>,
-        diff: LayoutDiff,
-    ) -> Result<LayoutPreviewResult, AiBackendError>;
-
-    fn commit_preview(&mut self) -> Result<PreviewCommitResult, AiBackendError>;
-
-    fn cancel_preview(&mut self) -> PreviewCancelResult;
-
     fn inject_virtual_input(
         &mut self,
         window_id: WindowId,
         command: VirtualInputCommand,
     ) -> Result<VirtualInputResult, AiBackendError>;
-
-    fn capture_rollback_token(&self) -> WmRollbackToken {
-        self.wm().capture_rollback_token()
-    }
-
-    fn restore_rollback_token(&mut self, token: WmRollbackToken, label: String);
-
-    fn save_profile(
-        &mut self,
-        name: String,
-        description: Option<String>,
-        workspace: Option<String>,
-    ) -> Result<DesktopProfile, AiBackendError>;
-
-    fn delete_profile(&mut self, name: String) -> Result<DesktopProfile, AiBackendError>;
-
-    fn toggle_agent_hud(&mut self, enabled: Option<bool>) -> AgentHudResult;
-
-    fn next_rule_id(&mut self) -> String;
-
-    fn add_rule(&mut self, rule: SemanticRule) -> Result<SemanticRule, AiBackendError>;
-
-    fn remove_rule(&mut self, id: String) -> Result<SemanticRule, AiBackendError>;
-
-    fn import_config(
-        &mut self,
-        bundle: AiStateBundle,
-        replace: bool,
-    ) -> Result<ConfigImportResult, AiBackendError>;
-
-    /// Restore a historical timeline keyframe by `seq` (supporting `dry_run` and non-destructive
-    /// Ghost Layout Preview Mode via `preview: true`, or atomic undoable restore).
-    fn restore_timeline_keyframe(
-        &mut self,
-        seq: u64,
-        actor: &str,
-        dry_run: bool,
-        preview: bool,
-    ) -> Result<TimelineRestoreResult, AiBackendError>;
-
-    /// Toggle or enter/exit non-destructive Interactive Timeline Scrubbing Mode (`TimelineScrubMode`).
-    fn scrub_timeline(
-        &mut self,
-        enabled: Option<bool>,
-        seq: Option<u64>,
-    ) -> Result<TimelineScrubResult, AiBackendError>;
-
-    /// Read-only access to the active spatial overlay state (callouts, spotlight, walkthrough).
-    fn overlay_state(&self) -> &OverlayState;
-
-    /// Upsert or replace active spatial visual callouts (`ai.set_callouts`).
-    fn set_callouts(
-        &mut self,
-        callouts: Vec<SpatialCallout>,
-        replace: bool,
-    ) -> Result<SetCalloutsResult, AiBackendError>;
-
-    /// Clear active spatial callouts globally or filtered by window/ids (`ai.clear_callouts`).
-    fn clear_callouts(
-        &mut self,
-        window_id: Option<WindowId>,
-        ids: Option<Vec<String>>,
-    ) -> Result<ClearCalloutsResult, AiBackendError>;
-
-    /// Return the current projected overlay snapshot (`ai.list_overlays`).
-    fn list_overlays(&mut self) -> OverlaySnapshot;
-
-    /// Configure Spotlight Focus Dimming (`ai.set_spotlight`).
-    fn set_spotlight(
-        &mut self,
-        spotlight: SpotlightConfig,
-    ) -> Result<SetSpotlightResult, AiBackendError>;
-
-    /// Start a multi-step guided walkthrough (`ai.start_walkthrough`).
-    fn start_walkthrough(
-        &mut self,
-        guide: WalkthroughGuide,
-    ) -> Result<WalkthroughResult, AiBackendError>;
-
-    /// Step the active guided walkthrough (`ai.step_walkthrough`).
-    fn step_walkthrough(
-        &mut self,
-        direction: WalkthroughDirection,
-        index: Option<usize>,
-    ) -> Result<WalkthroughResult, AiBackendError>;
-
-    /// Stop the active guided walkthrough and clear its overlays (`ai.stop_walkthrough`).
-    fn stop_walkthrough(&mut self) -> WalkthroughResult;
 
     /// Read-only access to the compositor-native human-in-the-loop [`ApprovalQueue`].
     fn approval_queue(&self) -> &ApprovalQueue;
@@ -296,14 +156,4 @@ pub trait AiControlBackend {
 
     /// Emit a structured `approval.requested` or `approval.resolved` event on `POISE_AI_SOCK`.
     fn emit_approval_event(&mut self, kind: &str, req: &ApprovalRequest);
-
-    /// Read-only access to the bounded multi-agent [`AgentHandoffStore`].
-    fn handoff_store(&self) -> &AgentHandoffStore;
-
-    /// Mutable access to the bounded multi-agent [`AgentHandoffStore`].
-    fn handoff_store_mut(&mut self) -> &mut AgentHandoffStore;
-
-    /// Emit a structured `handoff.created`, `handoff.claimed`, `handoff.completed`, or
-    /// `handoff.cancelled` event on `POISE_AI_SOCK`.
-    fn emit_handoff_event(&mut self, kind: &str, packet: &HandoffPacket);
 }

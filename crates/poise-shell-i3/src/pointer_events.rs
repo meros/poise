@@ -7,7 +7,6 @@ use poise_math::{Point, Rect};
 use poise_shell::{Axis, Effect, Effects, Engine, Handled, Modifiers};
 use poise_types::{OutputId, WindowId};
 use poise_wm::WmCommand;
-use serde_json::json;
 
 use crate::ShellI3;
 use crate::mode::{InputEvent, ModeOutcome, PointerButton};
@@ -397,35 +396,7 @@ impl ShellI3 {
         match &outcome {
             ModeOutcome::Action(action) => self.execute_input_action(eng, action.clone(), fx),
             ModeOutcome::Consumed => fx.push(Effect::Redraw),
-            ModeOutcome::ForwardToClient { .. }
-            | ModeOutcome::Pop { .. }
-            | ModeOutcome::PopAction(_)
-            | ModeOutcome::PopTransaction { .. } => {}
-        }
-        if let Some(label) = routed.preview_closed {
-            let action = if matches!(
-                outcome,
-                ModeOutcome::Action(
-                    InputAction::CommitTransaction { .. }
-                        | InputAction::RestoreTimelineKeyframe { .. }
-                )
-            ) {
-                "commit_preview"
-            } else {
-                "cancel_preview"
-            };
-            let now = eng.now_ms();
-            self.ai.push_event(
-                now,
-                crate::ai::EventTopic::Mode,
-                "mode.changed",
-                json!({
-                    "action": action,
-                    "composition_mode": self.mode_stack.active_mode_name(),
-                    "preview_active": false,
-                    "preview_label": label,
-                }),
-            );
+            ModeOutcome::ForwardToClient { .. } | ModeOutcome::Pop { .. } => {}
         }
         outcome
     }

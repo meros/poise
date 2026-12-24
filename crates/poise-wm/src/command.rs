@@ -343,10 +343,6 @@ pub enum WmCommand {
     SetBindingMode(String),
     Exec(String),
     ToggleOverview,
-    /// Toggle the native Liquid Glass Agent Command Deck HUD (`poise_agent_hud`).
-    ToggleAgentHud,
-    /// Toggle the non-destructive Interactive Timeline Scrubbing Mode (`poise_timeline_scrub`).
-    ToggleTimelineScrub,
     ReloadConfig,
     /// `exit`: end the session (what `swaymsg exit` and logout menus send).
     Exit,
@@ -933,11 +929,12 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         }
         "workspace_transform" => parse_workspace_transform(&tokens[1..]),
         "poise_overview" | "overview" => Ok(WmCommand::ToggleOverview),
-        "poise_agent_hud" | "agent_hud" => Ok(WmCommand::ToggleAgentHud),
-        "poise_timeline_scrub" | "timeline_scrub" => Ok(WmCommand::ToggleTimelineScrub),
-        name @ ("poise_command_palette" | "command_palette") => {
-            Err(ParseCommandError::Removed(name.to_string()))
-        }
+        name @ ("poise_command_palette"
+        | "command_palette"
+        | "poise_agent_hud"
+        | "agent_hud"
+        | "poise_timeline_scrub"
+        | "timeline_scrub") => Err(ParseCommandError::Removed(name.to_string())),
         "poise_undo" => Ok(WmCommand::Undo),
         "poise_redo" => Ok(WmCommand::Redo),
         "poise_engine" => match rest.first().copied() {

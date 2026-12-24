@@ -1,7 +1,7 @@
 //! Tier 3 Wayland & IPC E2E tests for `v0.7` M1b:
-//! - CSD `XdgShellHandler::{move_request, resize_request}` (all edges/corners) + zero timeline
-//!   churn during interactive floating drag with a single checkpoint on release
-//! - `focus_follows_mouse always` + zero timeline churn on focus hover
+//! - CSD `XdgShellHandler::{move_request, resize_request}` (all edges/corners) + no layout event
+//!   during interactive floating drag and a single one on release
+//! - `focus_follows_mouse always` + no layout event on focus hover
 //! - Sway config `$var` + `include` globs + `assign` + `default_border` + hot-reload diffing
 //!   (deleted `layer_effects` removed, unchanged `for_window ... floating toggle` never re-fires)
 //! - `SWAYSOCK` `SEND_TICK` -> `EventType::Tick`, `"old"` workspace node in `workspace` events,
@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use poise_ai::TimelineListParams;
+use poise_ai::AiClient;
 use poise_config::{FocusFollowsMouse, PoiseConfig};
 use poise_harness::HeadlessCompositor;
 use poise_harness::input_client::InputTestClient;
@@ -46,8 +46,23 @@ fn wait_for_node(comp: &HeadlessCompositor, app_id: &str) -> Value {
     }
 }
 
+/// A connection that is told about layout changes.
+fn layout_events(comp: &HeadlessCompositor) -> AiClient {
+    let mut events = comp.ai();
+    events.subscribe(&["layout"]).expect("subscribe");
+    events
+}
+
+/// How many layout changes came since the last call. The reply to a request on the same
+/// connection comes after every event before it.
+fn layout_changes(events: &mut AiClient) -> usize {
+    events.get_desktop().expect("get_desktop");
+    let seen = events.drain_buffered_events();
+    seen.iter().filter(|e| e.kind == "layout.changed").count()
+}
+
 #[test]
-fn tier3_csd_move_and_resize_all_edges_without_timeline_churn() {
+fn tier3_csd_move_and_resize_all_edges_with_one_layout_event() {
     let mut cfg = PoiseConfig::default();
     cfg.layout.inner_gap = 0.0;
     cfg.layout.outer_gap = 0.0;
@@ -76,31 +91,17 @@ fn tier3_csd_move_and_resize_all_edges_without_timeline_churn() {
     ptr.create_virtual_pointer();
     ptr.virtual_pointer_motion_absolute(350, 220, 1280, 720);
 
-    let timeline_before_move = comp
-        .ai()
-        .timeline_list(&TimelineListParams::default())
-        .expect("timeline_list")
-        .keyframes
-        .len();
+    let mut events = layout_events(&comp);
+    layout_changes(&mut events);
 
     // 1) CSD interactive move via `xdg_toplevel.move()` + 15 pointer motion ticks.
     app.request_toplevel_move(1);
     for step in 1..=15 {
         ptr.virtual_pointer_motion_absolute(350 + step * 5, 220 + step * 4, 1280, 720);
     }
-    // During drag (before button release), timeline MUST NOT flood with keyframes!
-    let timeline_mid_move = comp
-        .ai()
-        .timeline_list(&TimelineListParams::default())
-        .expect("timeline_list")
-        .keyframes
-        .len();
-    assert_eq!(
-        timeline_mid_move, timeline_before_move,
-        "interactive CSD move must not record timeline keyframes mid-drag"
-    );
+    assert_eq!(layout_changes(&mut events), 0, "no layout event mid-drag");
 
-    // Release button commits the drag and records a single checkpoint.
+    // Release button commits the drag and says so once.
     ptr.virtual_pointer_button(0x110, false);
     let moved = wait_for_node(&comp, "csd-win");
     assert_eq!(moved["rect"]["x"].as_i64().unwrap(), init_x + 75);
@@ -108,16 +109,10 @@ fn tier3_csd_move_and_resize_all_edges_without_timeline_churn() {
     assert_eq!(moved["rect"]["width"].as_i64().unwrap(), init_w);
     assert_eq!(moved["rect"]["height"].as_i64().unwrap(), init_h);
 
-    let timeline_after_move = comp
-        .ai()
-        .timeline_list(&TimelineListParams::default())
-        .expect("timeline_list")
-        .keyframes
-        .len();
     assert_eq!(
-        timeline_after_move,
-        timeline_before_move + 1,
-        "drag release should commit exactly one timeline keyframe"
+        layout_changes(&mut events),
+        1,
+        "one layout event on release"
     );
 
     // 2) CSD interactive TopLeft resize: moving pointer (-40, -30) grows width +40, height +30
@@ -137,16 +132,7 @@ fn tier3_csd_move_and_resize_all_edges_without_timeline_churn() {
             720,
         );
     }
-    let timeline_mid_resize = comp
-        .ai()
-        .timeline_list(&TimelineListParams::default())
-        .expect("timeline_list")
-        .keyframes
-        .len();
-    assert_eq!(
-        timeline_mid_resize, timeline_after_move,
-        "interactive CSD resize must not record timeline keyframes mid-drag"
-    );
+    assert_eq!(layout_changes(&mut events), 0, "no layout event mid-resize");
 
     ptr.virtual_pointer_button(0x110, false);
     let resized = wait_for_node(&comp, "csd-win");
@@ -158,17 +144,11 @@ fn tier3_csd_move_and_resize_all_edges_without_timeline_churn() {
     assert_eq!(rx + rw, cur_right, "TopLeft resize must pin right edge");
     assert_eq!(ry + rh, cur_bottom, "TopLeft resize must pin bottom edge");
 
-    let timeline_after_resize = comp
-        .ai()
-        .timeline_list(&TimelineListParams::default())
-        .expect("timeline_list")
-        .keyframes
-        .len();
-    assert_eq!(timeline_after_resize, timeline_after_move + 1);
+    assert_eq!(layout_changes(&mut events), 1);
 }
 
 #[test]
-fn tier3_focus_follows_mouse_always_and_zero_timeline_churn_on_hover() {
+fn tier3_focus_follows_mouse_always_and_no_layout_event_on_hover() {
     let mut cfg = PoiseConfig::default();
     cfg.layout.inner_gap = 0.0;
     cfg.layout.outer_gap = 0.0;
@@ -193,12 +173,8 @@ fn tier3_focus_follows_mouse_always_and_zero_timeline_churn_on_hover() {
     ptr.virtual_pointer_motion_absolute(200, 400, 1200, 800);
     assert_eq!(wait_for_node(&comp, "left-win")["focused"], true);
 
-    let timeline_before = comp
-        .ai()
-        .timeline_list(&TimelineListParams::default())
-        .expect("timeline_list")
-        .keyframes
-        .len();
+    let mut events = layout_events(&comp);
+    layout_changes(&mut events);
 
     // Switch focus to right-win via command while pointer remains over left-win.
     comp.run_command("focus right");
@@ -208,21 +184,12 @@ fn tier3_focus_follows_mouse_always_and_zero_timeline_churn_on_hover() {
     ptr.virtual_pointer_motion_absolute(220, 410, 1200, 800);
     assert_eq!(wait_for_node(&comp, "left-win")["focused"], true);
 
-    // Hover back and forth 10 times: ZERO new timeline keyframes!
+    // Hover back and forth 10 times: no layout event.
     for i in 0..10 {
         let x = if i % 2 == 0 { 900 } else { 200 };
         ptr.virtual_pointer_motion_absolute(x, 400, 1200, 800);
     }
-    let timeline_after = comp
-        .ai()
-        .timeline_list(&TimelineListParams::default())
-        .expect("timeline_list")
-        .keyframes
-        .len();
-    assert_eq!(
-        timeline_after, timeline_before,
-        "focus hovers must never flood TimelineRecorder"
-    );
+    assert_eq!(layout_changes(&mut events), 0);
 }
 
 #[test]

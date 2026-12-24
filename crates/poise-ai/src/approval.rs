@@ -467,7 +467,7 @@ mod tests {
         let _r3 = q.enqueue(
             "agent-a",
             None,
-            "ai.solve_layout",
+            "ai.run_commands",
             "{}",
             "Solve layout",
             Some("1".into()),

@@ -1305,8 +1305,6 @@ fn command_to_action(cmd_str: &str) -> Option<InputAction> {
         Ok(mut cmds) if cmds.len() == 1 => match cmds.remove(0) {
             poise_wm::WmCommand::Exec(s) => InputAction::Spawn(s),
             poise_wm::WmCommand::ToggleOverview => InputAction::ToggleOverview,
-            poise_wm::WmCommand::ToggleAgentHud => InputAction::ToggleAgentHud,
-            poise_wm::WmCommand::ToggleTimelineScrub => InputAction::ToggleTimelineScrub,
             poise_wm::WmCommand::ReloadConfig => InputAction::ReloadConfig,
             poise_wm::WmCommand::Exit => InputAction::Quit,
             other => InputAction::Wm(other),

@@ -1,5 +1,5 @@
-//! Tier 3 E2E tests for v0.5 M3-M4: human-in-the-loop approval queue, Human-Priority
-//! Focus Guard, least-privilege agent role presets, multi-agent handoffs, and self-discovery.
+//! Tier 3 E2E tests of the approval queue, the focus guard, the role presets and what a session
+//! is told about itself.
 
 use std::time::Duration;
 
@@ -12,16 +12,15 @@ fn tier3_v05_m3_approval_queue_and_focus_guard() {
     use poise_ai::{
         AgentCapabilities, AiClientError, ApprovalListResult, ApprovalQueuedResult, ApprovalStatus,
         AuditOutcome, AuditQueryParams, BTN_LEFT, Capability, ERR_PERMISSION_DENIED, EventTopic,
-        FocusGuardStatus, JsonRpcResponse, McpServer, PaneConstraint, PaneRole,
-        RESOURCE_DESKTOP_APPROVALS, SetFocusGuardParams, SocketMcpBridge, SolveLayoutParams,
-        WindowId,
+        FocusGuardStatus, JsonRpcResponse, McpServer, RESOURCE_DESKTOP_APPROVALS,
+        SetFocusGuardParams, SocketMcpBridge,
     };
     use serde_json::json;
 
     let comp = HeadlessCompositor::start(1280, 720);
 
-    // 1. Boot two real Human Wayland clients on Workspace 1 and one Agent Wayland client on
-    //    offscreen `WorkspaceKind::Agent` ("agent:runner").
+    // 1. Boot two real Human Wayland clients on Workspace 1 and one agent client on a
+    //    workspace that no output shows.
     let mut human_editor = WaylandTestClient::connect(&comp.wayland_socket);
     human_editor.open_toplevel("main.rs - Helix", "human.helix");
     assert_eq!(human_editor.wait_for_size((1280, 720)), (1280, 720));
@@ -42,16 +41,6 @@ fn tier3_v05_m3_approval_queue_and_focus_guard() {
         .find(|w| w.app_id == "human.helix")
         .expect("human editor window")
         .id;
-    let human_term_win = snap0
-        .windows
-        .iter()
-        .find(|w| w.app_id == "human.foot")
-        .expect("human terminal window")
-        .id;
-
-    admin
-        .create_agent_workspace("agent:runner", "runner", 1024.0, 768.0)
-        .expect("create agent:runner");
 
     let mut agent_client = WaylandTestClient::connect(&comp.wayland_socket);
     assert!(
@@ -68,9 +57,7 @@ fn tier3_v05_m3_approval_queue_and_focus_guard() {
         .expect("agent window")
         .id;
 
-    admin
-        .move_window_to_workspace(agent_win, "agent:runner")
-        .expect("move agent_win to agent:runner");
+    poise_harness::ai_move_window(&mut admin, agent_win, "agent:runner");
     admin
         .focus_window(human_editor_win)
         .expect("focus human editor");
@@ -303,25 +290,22 @@ fn tier3_v05_m3_approval_queue_and_focus_guard() {
     );
 
     // Attempting to rearrange the human's focused window during cooldown MUST BE BLOCKED!
-    let blocked = admin.solve_layout(&SolveLayoutParams {
-        workspace: Some("1".into()),
-        constraints: vec![
-            PaneConstraint {
-                weight: 3.0,
-                ..PaneConstraint::new(WindowId(human_editor_win), PaneRole::Primary)
-            },
-            PaneConstraint {
-                weight: 1.0,
-                ..PaneConstraint::new(WindowId(human_term_win), PaneRole::Secondary)
-            },
-        ],
-        ..SolveLayoutParams::default()
-    });
+    let node = |id: u64| {
+        let win = fg_snap.windows.iter().find(|w| w.id == id);
+        win.expect("window").node_id
+    };
+    let blocked = admin.run_commands(
+        &format!("[con_id={}] move right", node(human_editor_win)),
+        None,
+        false,
+    );
     match blocked {
         Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
         other => panic!("expected Focus Guard to block human rearrangement, got {other:?}"),
     }
-    let post_block_snap = admin.get_desktop().expect("snapshot after blocked solve");
+    let post_block_snap = admin
+        .get_desktop()
+        .expect("snapshot after the blocked command");
     assert_eq!(
         post_block_snap
             .windows
@@ -333,15 +317,15 @@ fn tier3_v05_m3_approval_queue_and_focus_guard() {
         "Focus Guard must keep human editor geometry 100% untouched"
     );
 
-    // Offscreen agent workspace rearrangement is STILL ALLOWED while human types!
-    let agent_solve = runner_ai
-        .solve_layout(&SolveLayoutParams {
-            workspace: Some("agent:runner".into()),
-            constraints: vec![PaneConstraint::new(WindowId(agent_win), PaneRole::Primary)],
-            ..SolveLayoutParams::default()
-        })
-        .expect("offscreen agent solve allowed during human cooldown");
-    assert_eq!(agent_solve.workspace, "agent:runner");
+    // The agent's own hidden window may still be changed while the human types!
+    let agent_run = runner_ai
+        .run_commands(
+            &format!("[con_id={}] floating enable", node(agent_win)),
+            None,
+            false,
+        )
+        .expect("a command on the agent's own window is allowed during the cooldown");
+    assert!(agent_run.diff.changed);
 
     // 7. Queue a third click, inspect via MCP `poise://desktop/approvals` + tools, and
     //    approve it!
@@ -403,7 +387,7 @@ fn tier3_v05_m3_approval_queue_and_focus_guard() {
             .as_array()
             .unwrap()
             .len(),
-        10
+        4
     );
 
     let res_contents = &mcp_responses[3].result.as_ref().unwrap()["contents"][0];
@@ -434,14 +418,9 @@ fn tier3_v05_m3_approval_queue_and_focus_guard() {
         agent_client.state.pointer_events
     );
 
-    // Verify Telemetry exposes focus_guard & approval counters accurately!
-    let tel = admin.get_telemetry().expect("get_telemetry");
-    assert!(tel.ai.focus_guard.enabled);
-    assert_eq!(tel.ai.focus_guard.cooldown_ms, 3_000);
-    assert!(tel.ai.focus_guard_blocks >= 1);
-    assert_eq!(tel.ai.approvals_approved, 2);
-    assert_eq!(tel.ai.approvals_rejected, 1);
-    assert_eq!(tel.ai.pending_approvals, 0);
+    let last = admin.get_desktop().expect("last snapshot");
+    assert_eq!(last.focus_guard.cooldown_ms, 3_000);
+    assert_eq!(last.pending_approvals, 0);
 
     drop(agent_client);
     drop(human_term);
@@ -449,34 +428,25 @@ fn tier3_v05_m3_approval_queue_and_focus_guard() {
 }
 
 #[test]
-fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
+fn tier3_v05_m4_presets_and_self_discovery() {
     use std::io::Cursor;
 
     use poise_ai::{
         AI_PROTOCOL_VERSION, AgentRolePreset, AiClientError, ApprovalQueuedResult, ApprovalStatus,
-        AuditQueryParams, BTN_LEFT, Capability, CompleteHandoffParams, CreateHandoffParams,
-        DescribeCapabilitiesResult, ERR_INVALID_PARAMS, ERR_PERMISSION_DENIED, EventTopic,
-        HandoffItem, HandoffListResult, HandoffPacket, HandoffState, JsonRpcResponse,
-        ListHandoffsParams, McpServer, RESOURCE_DESKTOP_HANDOFFS, SocketMcpBridge, WindowId,
+        BTN_LEFT, Capability, DescribeCapabilitiesResult, ERR_INVALID_PARAMS,
+        ERR_PERMISSION_DENIED, JsonRpcResponse, McpServer, PointerAction, SocketMcpBridge,
+        VirtualPointerButton,
     };
     use serde_json::json;
 
     let comp = HeadlessCompositor::start(1280, 720);
 
-    // 1. Boot real Human Wayland client on Workspace 1 + two offscreen Agent Wayland clients
-    //    on `agent:shared` and `agent:isolated`.
+    // 1. Boot real Human Wayland client on Workspace 1 + two agent clients, on `agent:shared` and `agent:isolated`.
     let mut human_client = WaylandTestClient::connect(&comp.wayland_socket);
     human_client.open_toplevel("notes.md - Helix", "human.helix");
     assert_eq!(human_client.wait_for_size((1280, 720)), (1280, 720));
 
     let mut admin = comp.ai();
-    admin
-        .create_agent_workspace("agent:shared", "agent-alpha", 1024.0, 768.0)
-        .expect("create agent:shared");
-    admin
-        .create_agent_workspace("agent:isolated", "agent-gamma", 1024.0, 768.0)
-        .expect("create agent:isolated");
-
     let mut shared_client = WaylandTestClient::connect(&comp.wayland_socket);
     shared_client.open_toplevel("ci-runner", "agent.terminal");
     let mut isolated_client = WaylandTestClient::connect(&comp.wayland_socket);
@@ -506,12 +476,8 @@ fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
         .expect("isolated agent window")
         .id;
 
-    admin
-        .move_window_to_workspace(shared_win, "agent:shared")
-        .expect("move shared_win");
-    admin
-        .move_window_to_workspace(isolated_win, "agent:isolated")
-        .expect("move isolated_win");
+    poise_harness::ai_move_window(&mut admin, shared_win, "agent:shared");
+    poise_harness::ai_move_window(&mut admin, isolated_win, "agent:isolated");
     admin.focus_window(human_win).expect("focus human_win");
 
     human_client.pump(Duration::from_millis(40));
@@ -524,7 +490,7 @@ fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
     // 2. Mint audited role preset tokens & verify exact capability, workspace-sandbox, and
     //    approval-queue boundaries!
 
-    // 2a. Observer: read + capture only; cannot arrange, inject input, or create handoffs.
+    // 2a. Observer: read + capture only; cannot arrange, annotate or inject input.
     let obs_tok = admin
         .mint_token_with_preset("observer-1", AgentRolePreset::Observer, None, None, None)
         .expect("mint observer preset");
@@ -539,24 +505,13 @@ fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
         .authenticate(&obs_tok.token)
         .expect("auth observer");
     assert!(observer.get_desktop().is_ok());
-    assert!(
-        observer
-            .list_handoffs(&ListHandoffsParams::default())
-            .is_ok()
-    );
     match observer.run_commands("split v", None, false) {
         Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
         other => panic!("observer must not arrange windows, got {other:?}"),
     }
-    match observer.create_handoff(&CreateHandoffParams {
-        to_agent: None,
-        workspace: "agent:shared".into(),
-        windows: vec![WindowId(shared_win)],
-        summary: "unauthorized handoff".into(),
-        checklist: vec![],
-    }) {
+    match observer.annotate_window(shared_win, Some("X"), None, None, None, false) {
         Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
-        other => panic!("observer must not create handoffs, got {other:?}"),
+        other => panic!("observer must not annotate, got {other:?}"),
     }
 
     // 2b. SandboxedRunner: MUST require explicit allowed_workspaces!
@@ -615,7 +570,7 @@ fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
     );
     assert!(human_client.state.pointer_events.is_empty());
 
-    // Alpha CANNOT click or handoff on human workspace `1` or `agent:isolated`.
+    // Alpha CANNOT click or capture on human workspace `1` or `agent:isolated`.
     match alpha.call_raw(
         "ai.click_window",
         json!({ "window_id": human_win, "x": 10.0, "y": 10.0 }),
@@ -623,15 +578,9 @@ fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
         Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
         other => panic!("sandboxed runner must not click human window, got {other:?}"),
     }
-    match alpha.create_handoff(&CreateHandoffParams {
-        to_agent: None,
-        workspace: "agent:isolated".into(),
-        windows: vec![WindowId(isolated_win)],
-        summary: "escape attempt".into(),
-        checklist: vec![],
-    }) {
+    match alpha.capture_window(isolated_win, None) {
         Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
-        other => panic!("sandboxed runner must not handoff isolated ws, got {other:?}"),
+        other => panic!("sandboxed runner must not capture the isolated window, got {other:?}"),
     }
 
     // 2c. SupervisedOperator: `inject_input` and `arrange_windows` pause in ApprovalQueue!
@@ -695,54 +644,7 @@ fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
         "approved supervised click must execute cleanly"
     );
 
-    // 3. Multi-agent Handoff Protocol lifecycle + live events + AuditJournal + workspace isolation!
-    let mut handoff_watcher = comp.ai();
-    let sub = handoff_watcher
-        .subscribe(&["handoff"])
-        .expect("subscribe handoff topic");
-    assert_eq!(sub.topics, vec![EventTopic::Handoff]);
-
-    // Also seed an isolated handoff as admin so we verify alpha/beta cannot see it.
-    let iso_pkt = admin
-        .create_handoff(&CreateHandoffParams {
-            to_agent: Some("agent-gamma".into()),
-            workspace: "agent:isolated".into(),
-            windows: vec![WindowId(isolated_win)],
-            summary: "Isolated secret task".into(),
-            checklist: vec![],
-        })
-        .expect("create isolated handoff");
-    assert_eq!(iso_pkt.id, "hof-1");
-    let iso_ev = handoff_watcher.next_event().expect("iso handoff.created");
-    assert_eq!(iso_ev.kind, "handoff.created");
-    assert_eq!(iso_ev.workspace.as_deref(), Some("agent:isolated"));
-
-    // Agent Alpha creates a targeted handoff for Agent Beta on `agent:shared`.
-    let created = alpha
-        .create_handoff(&CreateHandoffParams {
-            to_agent: Some("agent-beta".into()),
-            workspace: "agent:shared".into(),
-            windows: vec![WindowId(shared_win)],
-            summary: "Investigate test failure in ci-runner".into(),
-            checklist: vec![
-                HandoffItem::new("Read test output"),
-                HandoffItem::new("Apply patch"),
-            ],
-        })
-        .expect("alpha create_handoff");
-    assert_eq!(created.id, "hof-2");
-    assert_eq!(created.from_agent, "agent-alpha");
-    assert_eq!(created.to_agent.as_deref(), Some("agent-beta"));
-    assert_eq!(created.state, HandoffState::Open);
-    assert_eq!(created.windows, vec![WindowId(shared_win)]);
-
-    let ev_created = handoff_watcher.next_event().expect("handoff.created event");
-    assert_eq!(ev_created.topic, EventTopic::Handoff);
-    assert_eq!(ev_created.kind, "handoff.created");
-    assert_eq!(ev_created.workspace.as_deref(), Some("agent:shared"));
-    assert_eq!(ev_created.payload["handoff_id"], "hof-2");
-
-    // Mint LayoutCopilot token for Agent Beta scoped to `agent:shared`.
+    // 2d. LayoutCopilot, scoped to `agent:shared`.
     let beta_tok = admin
         .mint_token_with_preset(
             "agent-beta",
@@ -759,77 +661,25 @@ fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
     let mut beta = comp.ai();
     beta.authenticate(&beta_tok.token).expect("auth beta");
 
-    // Beta only sees `agent:shared` handoffs (NOT `agent:isolated`!).
-    let beta_list = beta
-        .list_handoffs(&ListHandoffsParams::default())
-        .expect("beta list_handoffs");
-    assert_eq!(beta_list.total_count, 1);
-    assert_eq!(beta_list.open_count, 1);
-    assert_eq!(beta_list.handoffs[0].id, "hof-2");
-
-    // Alpha cannot claim a handoff targeted specifically to `agent-beta`.
-    match alpha.claim_handoff("hof-2") {
+    let desk = beta.get_desktop().expect("beta desktop");
+    assert!(desk.windows.iter().all(|w| w.workspace == "agent:shared"));
+    assert_eq!(desk.windows.len(), 1);
+    match beta.click_window(
+        shared_win,
+        1.0,
+        1.0,
+        VirtualPointerButton::Left,
+        PointerAction::Click,
+    ) {
         Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
-        other => panic!("wrong agent must not claim targeted handoff, got {other:?}"),
+        other => panic!("layout copilot must not inject input, got {other:?}"),
+    }
+    match beta.run_commands("exec true", None, false) {
+        Err(AiClientError::Rpc { code, .. }) => assert_eq!(code, ERR_PERMISSION_DENIED),
+        other => panic!("layout copilot must not start programs, got {other:?}"),
     }
 
-    // Beta claims and completes `hof-2`, emitting live `handoff.claimed` & `handoff.completed`.
-    let claimed = beta.claim_handoff("hof-2").expect("beta claim hof-2");
-    assert_eq!(claimed.state, HandoffState::Claimed);
-    assert_eq!(claimed.claimed_by.as_deref(), Some("agent-beta"));
-    let ev_claimed = handoff_watcher.next_event().expect("handoff.claimed event");
-    assert_eq!(ev_claimed.kind, "handoff.claimed");
-    assert_eq!(ev_claimed.payload["claimed_by"], "agent-beta");
-
-    let completed = beta
-        .complete_handoff(&CompleteHandoffParams {
-            id: "hof-2".into(),
-            resolution: Some("Fixed flaky assertion and verified green".into()),
-            cancel: false,
-        })
-        .expect("beta complete hof-2");
-    assert_eq!(completed.state, HandoffState::Completed);
-    assert_eq!(
-        completed.resolution.as_deref(),
-        Some("Fixed flaky assertion and verified green")
-    );
-    assert!(completed.checklist.iter().all(|item| item.done));
-
-    let ev_completed = handoff_watcher
-        .next_event()
-        .expect("handoff.completed event");
-    assert_eq!(ev_completed.kind, "handoff.completed");
-    assert_eq!(ev_completed.payload["state"], "completed");
-
-    // Verify AuditJournal recorded create/claim/complete with workspace & window attribution!
-    let audit = admin
-        .audit_log(&AuditQueryParams::default())
-        .expect("query audit_log");
-    for method in [
-        "ai.create_handoff",
-        "ai.claim_handoff",
-        "ai.complete_handoff",
-    ] {
-        assert!(
-            audit.entries.iter().any(|e| {
-                e.method == method
-                    && e.workspace.as_deref() == Some("agent:shared")
-                    && e.windows.contains(&shared_win)
-            }),
-            "missing audit entry for {method} on agent:shared: {:?}",
-            audit.entries
-        );
-    }
-
-    // Verify Telemetry reflects handoff counts.
-    let tel = admin.get_telemetry().expect("get_telemetry");
-    assert_eq!(tel.ai.handoffs_created, 2);
-    assert_eq!(tel.ai.handoffs_claimed, 1);
-    assert_eq!(tel.ai.handoffs_completed, 1);
-    assert_eq!(tel.ai.open_handoffs, 1); // hof-1 on agent:isolated
-    assert_eq!(tel.ai.claimed_handoffs, 0);
-
-    // 4. Verify `ai.describe_capabilities` returns accurate effective session capabilities & counts!
+    // 3. Verify `ai.describe_capabilities` returns accurate effective session capabilities & counts!
     let desc_obs = observer
         .describe_capabilities()
         .expect("observer describe_capabilities");
@@ -839,13 +689,11 @@ fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
     assert!(!desc_obs.is_admin);
     assert!(desc_obs.capabilities.read_tree && !desc_obs.capabilities.arrange_windows);
     assert_eq!(desc_obs.role_presets.len(), 5);
-    assert!(desc_obs.profiles.iter().any(|p| p == "deep-code"));
-    assert!(desc_obs.recipes.iter().any(|r| r == "focus-code"));
     assert_eq!(
         desc_obs.mcp_tool_count,
         poise_ai::mcp_tool_definitions().len()
     );
-    assert_eq!(desc_obs.mcp_resource_count, 10);
+    assert_eq!(desc_obs.mcp_resource_count, 4);
 
     let desc_sup = supervised
         .describe_capabilities()
@@ -864,8 +712,7 @@ fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
         Some(&["agent:shared".to_string()][..])
     );
 
-    // 5. Verify MCP server with token authentication (`SocketMcpBridge::connect_with_token`)
-    //    and all 5 new MCP tools + `poise://desktop/handoffs` resource!
+    // 4. Verify MCP server with token authentication (`SocketMcpBridge::connect_with_token`).
     let beta_bridge = SocketMcpBridge::connect_with_token(&comp.ai_socket, Some(&beta_tok.token))
         .expect("connect authenticated MCP bridge");
     let mut mcp = McpServer::new(beta_bridge);
@@ -879,19 +726,11 @@ fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
             "\n",
             r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"poise_describe_capabilities","arguments":{{}}}}}}"#,
             "\n",
-            r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"poise_create_handoff","arguments":{{"workspace":"agent:shared","windows":[{shared_win}],"summary":"MCP follow-up handoff","checklist":[{{"label":"Verify via MCP"}}]}}}}}}"#,
-            "\n",
-            r#"{{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{{"uri":"{handoffs_uri}"}}}}"#,
-            "\n",
-            r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"poise_list_handoffs","arguments":{{"state":"open"}}}}}}"#,
-            "\n",
-            r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"poise_claim_handoff","arguments":{{"id":"hof-3"}}}}}}"#,
-            "\n",
-            r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"poise_complete_handoff","arguments":{{"id":"hof-3","resolution":"Closed via MCP"}}}}}}"#,
-            "\n",
+            r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"poise_annotate_window","arguments":{{"window_id":{shared_win},"badge":"MCP"}}}}}}"#,
+            "
+",
         ),
         shared_win = shared_win,
-        handoffs_uri = RESOURCE_DESKTOP_HANDOFFS,
     );
     let mut mcp_out = Vec::new();
     mcp.serve_stdio(Cursor::new(mcp_script.as_bytes()), &mut mcp_out)
@@ -902,7 +741,7 @@ fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
         .lines()
         .filter_map(|l| serde_json::from_str::<JsonRpcResponse>(l).ok())
         .collect();
-    assert_eq!(mcp_responses.len(), 9);
+    assert_eq!(mcp_responses.len(), 5);
     assert!(
         mcp_responses.iter().all(|r| r.error.is_none()),
         "unexpected MCP error: {mcp_responses:?}"
@@ -919,7 +758,7 @@ fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
             .as_array()
             .unwrap()
             .len(),
-        10
+        4
     );
 
     let mcp_desc_text = mcp_responses[3].result.as_ref().unwrap()["content"][0]["text"]
@@ -930,35 +769,14 @@ fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
     assert_eq!(mcp_desc.agent_id, "agent-beta");
     assert_eq!(mcp_desc.preset, Some(AgentRolePreset::LayoutCopilot));
 
-    let mcp_created_text = mcp_responses[4].result.as_ref().unwrap()["content"][0]["text"]
-        .as_str()
-        .unwrap();
-    let mcp_created: HandoffPacket =
-        serde_json::from_str(mcp_created_text).expect("parse MCP create_handoff");
-    assert_eq!(mcp_created.id, "hof-3");
+    assert_eq!(mcp_responses[4].result.as_ref().unwrap()["isError"], false);
 
-    let res_contents = &mcp_responses[5].result.as_ref().unwrap()["contents"][0];
-    assert_eq!(res_contents["uri"], RESOURCE_DESKTOP_HANDOFFS);
-    let res_handoffs: HandoffListResult =
-        serde_json::from_str(res_contents["text"].as_str().unwrap())
-            .expect("parse handoffs resource");
-    assert_eq!(res_handoffs.open_count, 1);
-    assert!(res_handoffs.handoffs.iter().any(|h| h.id == "hof-3"));
-
-    let mcp_completed_text = mcp_responses[8].result.as_ref().unwrap()["content"][0]["text"]
-        .as_str()
-        .unwrap();
-    let mcp_completed: HandoffPacket =
-        serde_json::from_str(mcp_completed_text).expect("parse MCP complete_handoff");
-    assert_eq!(mcp_completed.state, HandoffState::Completed);
-    assert_eq!(mcp_completed.resolution.as_deref(), Some("Closed via MCP"));
-
-    // Verify Observer-authenticated MCP bridge is denied on mutating handoff tool!
+    // Verify Observer-authenticated MCP bridge is denied on the mutating tool!
     let obs_bridge = SocketMcpBridge::connect_with_token(&comp.ai_socket, Some(&obs_tok.token))
         .expect("connect observer MCP bridge");
     let mut obs_mcp = McpServer::new(obs_bridge);
     let obs_resp = obs_mcp
-        .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"poise_create_handoff","arguments":{"workspace":"agent:shared","summary":"denied"}}}"#)
+        .handle_line(&format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"poise_annotate_window","arguments":{{"window_id":{shared_win},"badge":"NO"}}}}}}"#))
         .expect("observer MCP response");
     assert_eq!(obs_resp.result.as_ref().unwrap()["isError"], true);
 

@@ -1,6 +1,6 @@
 //! The AI control plane of the i3 shell: the agents' socket (`POISE_AI_SOCK`), their tools, the
-//! runtime state behind them (sessions, audit, timeline, approvals, handoffs, focus guard), the
-//! event stream and the telemetry. Only with the `ai` feature; without it `crate::ai` is a set of
+//! runtime state behind them (sessions, audit, approvals, focus guard) and
+//! the event stream. Only with the `ai` feature; without it `crate::ai` is a set of
 //! zero-sized stubs and `poise-ai` is not compiled.
 //!
 //! The engine gives the tools what only it has through [`AiEngine`]: capture, injected input,
@@ -9,7 +9,6 @@
 
 mod bridge;
 mod ipc;
-mod modes;
 mod virtual_input;
 
 use std::collections::BTreeMap;
@@ -20,14 +19,10 @@ use poise_shell::{Delivered, InjectRefused, Injection};
 use poise_wm::{LayoutDiff, WindowId, WmCommand, WmEvent, WmState};
 use serde_json::Value;
 
-pub use bridge::{AiRuntimeBridge, TelemetryBridge};
+pub use bridge::AiRuntimeBridge;
 pub use ipc::{
     AiIpcClient, AiIpcServer, PendingVisualWait, PendingWait, PoiseAiAdapter,
     default_ai_socket_for_ipc, dispatch_local_approval_action, poll_ai_ipc,
-};
-pub use modes::{
-    commit_layout_preview, restore_timeline_keyframe_for_current_actor,
-    restore_timeline_keyframe_live, toggle_timeline_scrub,
 };
 pub use poise_ai::EventTopic;
 
@@ -94,22 +89,6 @@ pub trait AiEngine {
         shell
             .ai
             .push_window_event(&shell.wm, now, topic, kind, window, payload);
-    }
-
-    /// Queue an event about `workspace`, for the sessions that may see it.
-    fn push_workspace_ai_event(
-        &mut self,
-        topic: EventTopic,
-        kind: impl Into<String>,
-        workspace: String,
-        window: Option<WindowId>,
-        payload: Value,
-    ) {
-        let now = self.now_ms();
-        let shell = self.shell_mut();
-        shell
-            .ai
-            .push_workspace_event(&shell.wm, now, topic, kind, workspace, window, payload);
     }
 
     /// A provenance pulse on `window`.

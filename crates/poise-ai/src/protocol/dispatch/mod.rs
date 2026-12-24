@@ -1,10 +1,8 @@
 //! JSON-RPC 2.0 session dispatcher, capability/scope checks, approval gates, and domain routing.
 
 mod core;
-mod input_workflow;
-mod overlays_governance;
-mod rules_timeline;
-mod workspaces;
+mod governance;
+mod input;
 
 use poise_math::Rect;
 use poise_wm::{WindowId, WmCommand, WmState};
@@ -86,9 +84,7 @@ pub(in crate::protocol) fn check_commands_workspace_scope(
             WmCommand::FocusWorkspace(ws)
             | WmCommand::FocusWorkspaceNumber(ws)
             | WmCommand::MoveToWorkspace(ws)
-            | WmCommand::MoveToWorkspaceNumber(ws)
-            | WmCommand::CreateAgentWorkspace { name: ws, .. }
-            | WmCommand::DestroyAgentWorkspace { name: ws } => {
+            | WmCommand::MoveToWorkspaceNumber(ws) => {
                 require_workspace_scope(id, caps, ws)?;
             }
             WmCommand::AssignWindowToWorkspace { window, workspace } => {
@@ -199,127 +195,19 @@ pub(super) fn check_commands_capabilities(
     Ok(())
 }
 
-fn extract_audit_context(
-    method: &str,
-    params: &Value,
-    wm: &WmState,
-) -> (Option<String>, Vec<u64>, bool) {
+fn extract_audit_context(params: &Value, wm: &WmState) -> (Option<String>, Vec<u64>, bool) {
     let mut windows = Vec::new();
     if let Some(wid) = params.get("window_id").and_then(Value::as_u64) {
         windows.push(wid);
     }
-    if let Some(tw) = params.get("target_window").and_then(Value::as_u64) {
-        windows.push(tw);
-    }
-    if let Some(fw) = params.get("focus_window").and_then(Value::as_u64) {
-        windows.push(fw);
-    }
-    if let Some(arr) = params.get("windows").and_then(Value::as_array) {
-        for item in arr {
-            if let Some(w) = item.as_u64() {
-                windows.push(w);
-            }
-        }
-    }
-    if let Some(arr) = params.get("constraints").and_then(Value::as_array) {
-        for item in arr {
-            if let Some(w) = item.get("window_id").and_then(Value::as_u64) {
-                windows.push(w);
-            }
-        }
-    }
-    if let Some(steps) = params.get("steps").and_then(Value::as_array) {
-        for step in steps {
-            if let Some(w) = step.get("window_id").and_then(Value::as_u64) {
-                windows.push(w);
-            }
-            if let Some(tw) = step.get("target_window").and_then(Value::as_u64) {
-                windows.push(tw);
-            }
-            if let Some(callouts) = step.get("callouts").and_then(Value::as_array) {
-                for c in callouts {
-                    if let Some(w) = c.get("window_id").and_then(Value::as_u64) {
-                        windows.push(w);
-                    }
-                }
-            }
-            if let Some(spot) = step.get("spotlight") {
-                if let Some(fws) = spot.get("focus_windows").and_then(Value::as_array) {
-                    for w in fws {
-                        if let Some(id) = w.as_u64() {
-                            windows.push(id);
-                        }
-                    }
-                }
-                if let Some(frs) = spot.get("focus_regions").and_then(Value::as_array) {
-                    for pair in frs {
-                        if let Some(id) = pair.get(0).and_then(Value::as_u64) {
-                            windows.push(id);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if let Some(callouts) = params.get("callouts").and_then(Value::as_array) {
-        for c in callouts {
-            if let Some(w) = c.get("window_id").and_then(Value::as_u64) {
-                windows.push(w);
-            }
-        }
-    }
-    if let Some(fws) = params.get("focus_windows").and_then(Value::as_array) {
-        for w in fws {
-            if let Some(id) = w.as_u64() {
-                windows.push(id);
-            }
-        }
-    }
-    if let Some(frs) = params.get("focus_regions").and_then(Value::as_array) {
-        for pair in frs {
-            if let Some(id) = pair.get(0).and_then(Value::as_u64) {
-                windows.push(id);
-            }
-        }
-    }
-
     let workspace = params
         .get("workspace")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned)
         .or_else(|| {
-            if matches!(
-                method,
-                "ai.create_agent_workspace"
-                    | "poise.create_agent_workspace"
-                    | "ai.destroy_agent_workspace"
-                    | "poise.destroy_agent_workspace"
-            ) {
-                params
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned)
-            } else {
-                None
-            }
-        })
-        .or_else(|| {
             params
                 .get("filter")
                 .and_then(|f| f.get("workspace"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-        })
-        .or_else(|| {
-            params
-                .get("action")
-                .and_then(|a| a.get("assign_workspace"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-        })
-        .or_else(|| {
-            params
-                .get("assign_workspace")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned)
         })
@@ -360,9 +248,6 @@ pub fn dispatch_session_rpc_with_identity_line<B: AiControlBackend>(
                 AuditOutcome::Failed,
                 Some(msg.clone()),
             );
-            backend
-                .telemetry_mut()
-                .record_rpc("<parse_error>", AuditOutcome::Failed);
             return SessionRpcOutcome::Reply(JsonRpcResponse::err(Value::Null, ERR_PARSE, msg));
         }
     };
@@ -389,8 +274,7 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
     }
 
     let now_ms = backend.now_ms();
-    let (mut workspace, mut windows, is_dry_run) =
-        extract_audit_context(&req.method, &req.params, backend.wm());
+    let (workspace, windows, is_dry_run) = extract_audit_context(&req.params, backend.wm());
 
     // Live token revocation / expiry check on every RPC for authenticated sessions.
     let is_auth_call = matches!(
@@ -413,13 +297,8 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
             AuditOutcome::Denied,
             Some(msg.clone()),
         );
-        backend
-            .telemetry_mut()
-            .record_rpc(&req.method, AuditOutcome::Denied);
         return SessionRpcOutcome::Reply(JsonRpcResponse::err(id, ERR_PERMISSION_DENIED, msg));
     }
-
-    backend.set_active_actor(Some(session.agent_id.clone()));
 
     let outcome = match req.method.as_str() {
         "ai.subscribe" | "poise.subscribe" => {
@@ -656,7 +535,6 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
                                                 next_height: h,
                                             },
                                         };
-                                        backend.telemetry_mut().record_visual_diff_wakeup();
                                         SessionRpcOutcome::Reply(JsonRpcResponse::ok(
                                             id,
                                             json!(VisualChangeWaitResult {
@@ -690,8 +568,6 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
         },
     };
 
-    backend.set_active_actor(None);
-
     // Record structured audit journal entry for every dispatched RPC.
     let (audit_outcome, detail) = match &outcome {
         SessionRpcOutcome::Reply(resp) => match &resp.error {
@@ -715,25 +591,7 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
                     .map(ToOwned::to_owned);
                 (AuditOutcome::PendingApproval, summary)
             }
-            None => {
-                if matches!(
-                    req.method.as_str(),
-                    "ai.run_workflow" | "poise.run_workflow"
-                ) && resp
-                    .result
-                    .as_ref()
-                    .and_then(|v| v.get("succeeded"))
-                    .and_then(Value::as_bool)
-                    == Some(false)
-                {
-                    (
-                        AuditOutcome::Failed,
-                        Some("workflow failed during execution".to_string()),
-                    )
-                } else {
-                    (AuditOutcome::Allowed, None)
-                }
-            }
+            None => (AuditOutcome::Allowed, None),
         },
         SessionRpcOutcome::Subscribed { .. }
         | SessionRpcOutcome::Unsubscribed { .. }
@@ -741,35 +599,6 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
         | SessionRpcOutcome::ArmVisualWait { .. } => (AuditOutcome::Allowed, None),
         SessionRpcOutcome::NoReply => return outcome,
     };
-
-    // Enrich audit window list with windows resolved by handoff RPCs.
-    if let SessionRpcOutcome::Reply(resp) = &outcome
-        && let Some(result) = resp.result.as_ref()
-    {
-        if matches!(
-            req.method.as_str(),
-            "ai.claim_handoff"
-                | "poise.claim_handoff"
-                | "ai.complete_handoff"
-                | "poise.complete_handoff"
-        ) {
-            if workspace.is_none() {
-                workspace = result
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
-            }
-            if windows.is_empty()
-                && let Some(arr) = result.get("windows").and_then(Value::as_array)
-            {
-                for item in arr {
-                    if let Some(w) = item.as_u64() {
-                        windows.push(w);
-                    }
-                }
-            }
-        }
-    }
 
     backend.audit_journal_mut().record(
         now_ms,
@@ -781,9 +610,6 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
         audit_outcome,
         detail,
     );
-    backend
-        .telemetry_mut()
-        .record_rpc(&req.method, audit_outcome);
 
     outcome
 }
@@ -933,7 +759,6 @@ pub(super) fn check_action_gates<B: AiControlBackend>(
         guard_windows,
     ) {
         FocusGuardVerdict::Block(reason) => {
-            backend.telemetry_mut().record_focus_guard_block();
             return Err(Box::new(JsonRpcResponse::err(
                 id.clone(),
                 ERR_PERMISSION_DENIED,
@@ -941,7 +766,6 @@ pub(super) fn check_action_gates<B: AiControlBackend>(
             )));
         }
         FocusGuardVerdict::DeferToApproval(reason) => {
-            backend.telemetry_mut().record_focus_guard_deferral();
             let queued = enqueue_approval_request(
                 req,
                 session,
@@ -1059,16 +883,10 @@ pub(super) fn dispatch_rpc_inner<B: AiControlBackend>(
     if let Some(res) = core::try_dispatch(id, req, session, backend, bypass_gates) {
         return res;
     }
-    if let Some(res) = workspaces::try_dispatch(id, req, session, backend, bypass_gates) {
+    if let Some(res) = input::try_dispatch(id, req, session, backend, bypass_gates) {
         return res;
     }
-    if let Some(res) = input_workflow::try_dispatch(id, req, session, backend, bypass_gates) {
-        return res;
-    }
-    if let Some(res) = rules_timeline::try_dispatch(id, req, session, backend, bypass_gates) {
-        return res;
-    }
-    if let Some(res) = overlays_governance::try_dispatch(id, req, session, backend, bypass_gates) {
+    if let Some(res) = governance::try_dispatch(id, req, session, backend, bypass_gates) {
         return res;
     }
     Err(Box::new(JsonRpcResponse::err(

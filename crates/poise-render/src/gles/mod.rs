@@ -5,7 +5,7 @@
 //!    Dual-Kawase blur pyramids, per-output `XrayBlurCache`, and swapchain buffer-age damage history.
 //! 2. Pre-passes:
 //!    - `PassKind::MipmapDownscale`: linear `F16` separable Lanczos-2 downscale pyramid for
-//!      alias-free Overview, Peek, and PiP clone thumbnails.
+//!      alias-free Overview and PiP clone thumbnails.
 //!    - `PassKind::OffscreenGroup`: renders multi-subsurface window content into a pooled linear
 //!      `F16` FBO and composites once through the group's $C^2$ squircle clip.
 //! 3. Partial-damage `GL_SCISSOR_TEST` rendering of `MainComposite` ops with `mat4 u_transform`,

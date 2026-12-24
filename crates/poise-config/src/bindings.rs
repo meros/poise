@@ -6,8 +6,6 @@ use poise_input::{BindingAction, Modifiers};
 use poise_wm::{Direction, LayoutMode, LayoutToggle, SplitOrientation, WindowId, WmCommand};
 use serde::{Deserialize, Serialize};
 
-pub use crate::peek::AgentPeekStyle;
-
 /// A key binding of the i3 shell.
 pub type Keybinding = poise_input::Keybinding<InputAction>;
 /// A `bindswitch` binding: its commands run in order.
@@ -28,35 +26,19 @@ pub enum InputAction {
         commands: Vec<WmCommand>,
         raw_command: String,
     },
-    /// Atomically commit a labeled multi-command transaction (recording one undo checkpoint).
-    CommitTransaction {
-        label: String,
-        commands: Vec<WmCommand>,
-    },
-    /// Atomically restore a historical timeline keyframe by sequence number (recording one undo checkpoint).
-    RestoreTimelineKeyframe {
-        seq: u64,
-        label: String,
-    },
     Spawn(String),
     ToggleOverview,
-    ToggleAgentHud,
-    ToggleTimelineScrub,
-    /// Approve a pending human-in-the-loop agent request from the shell's agent HUD (`a`).
+    /// Approve a pending human-in-the-loop agent request (`poise_approve`).
     ApprovePendingRequest {
         workspace: Option<String>,
         window: Option<WindowId>,
     },
-    /// Reject a pending human-in-the-loop agent request from the shell's agent HUD (`x`).
+    /// Reject a pending human-in-the-loop agent request (`poise_reject`).
     RejectPendingRequest {
         workspace: Option<String>,
         window: Option<WindowId>,
     },
     ToggleClonePreview,
-    PeekWorkspace {
-        workspace: Option<String>,
-        style: AgentPeekStyle,
-    },
     SwitchVt(i32),
     Quit,
     ReloadConfig,
@@ -166,12 +148,6 @@ pub fn default_keymap(terminal: impl Into<String>) -> Keymap {
             InputAction::Wm(WmCommand::ToggleFloating),
         ),
         Keybinding::simple(Modifiers::SUPER, "tab", InputAction::ToggleOverview),
-        Keybinding::simple(Modifiers::SUPER_SHIFT, "a", InputAction::ToggleAgentHud),
-        Keybinding::simple(
-            Modifiers::SUPER_SHIFT,
-            "t",
-            InputAction::ToggleTimelineScrub,
-        ),
         Keybinding::simple(Modifiers::SUPER, "o", InputAction::ToggleClonePreview),
         Keybinding::simple(Modifiers::SUPER_SHIFT, "c", InputAction::ReloadConfig),
         Keybinding::simple(Modifiers::SUPER_SHIFT, "e", InputAction::Quit),

@@ -20,7 +20,6 @@ impl Shell for ShellI3 {
     fn start(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
         self.bind_sockets(eng.ipc_relayed());
         self.watch_sockets(eng);
-        self.ai_record_initial_timeline(eng.now_ms());
         for cmd in self.startup_commands() {
             fx.push(poise_shell::Effect::Spawn(cmd));
         }
@@ -113,13 +112,7 @@ impl Shell for ShellI3 {
                 }
                 Handled::No
             }
-            Event::Presented {
-                frame_us,
-                direct_scanout,
-            } => {
-                self.telemetry.record_frame(*frame_us, *direct_scanout);
-                Handled::No
-            }
+            Event::Presented { .. } => Handled::No,
             Event::OutputPowered { output, power } => {
                 if let Some(out) = self.wm.outputs.get_mut(output)
                     && out.power != *power

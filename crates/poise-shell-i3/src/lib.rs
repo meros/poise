@@ -2,9 +2,9 @@
 //! (see `docs/ENGINE_AND_SHELL.md`, Crates and Step 6).
 //!
 //! Step 6.0 moved two things here from `poise-backend`: the seam where `World` events reach the
-//! WM ([`ShellI3::event`], which runs the semantic rules first) and the look half (the one place
+//! WM ([`ShellI3::event`]) and the look half (the one place
 //! that names a look, and the downcast to the edge look). Step 6c moved the AI control plane
-//! ([`ai`]), the agents' presence on windows and the telemetry. Step 6d moved the composition
+//! ([`ai`]) and the agents' presence on windows. Step 6d moved the composition
 //! modes ([`mode`]), the look's overlays, the pointer on the look's parts ([`pointer`]) and the
 //! 3.1 system menu ([`system_menu`]). Step 6b moved Sway IPC here ([`ipc`]): the socket server,
 //! the routing of requests, the subscriptions and the queued events. Step 6a moved the config,
@@ -39,12 +39,10 @@ pub use config::wm_input_devices;
 pub use gesture::GestureRoute;
 pub use input::Routed;
 pub use mode::{
-    AgentHudCard, AgentHudCardKind, AgentHudMode, AgentPeekState, CompositionMode,
-    CompositionModeStack, InputEvent, LayoutPreviewMode, ModeOutcome, NormalMode, OverviewMode,
-    PointerButton, TimelineScrubKeyframe, TimelineScrubMode, tab_child_node,
+    CompositionMode, CompositionModeStack, InputEvent, ModeOutcome, NormalMode, OverviewMode,
+    PointerButton, tab_child_node,
 };
 pub use pointer::{DragEdges, Notice, ShellAction};
-pub use poise_config::AgentPeekStyle;
 pub use system_menu::{MenuCommand, OpenMenu};
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -55,8 +53,6 @@ use poise_desktop::{Desktop, Look, Panels, Surroundings};
 use poise_look_fx::{ReconcilerConfig, SceneReconciler};
 use poise_look_win31::Win31Look;
 use poise_scene::{OverlayState, SceneGraph};
-#[cfg(feature = "ai")]
-use poise_shell::WindowChanges;
 use poise_shell::{Event, PanelsUnder, World};
 use poise_types::{LayerEffects, OutputId};
 use poise_wm::{LayoutDiff, WindowId, WmCommand, WmEvent, WmState};
@@ -64,31 +60,22 @@ use poise_wm::{LayoutDiff, WindowId, WmCommand, WmEvent, WmState};
 pub use poise_presence as presence;
 use poise_presence::{Presence, ProvenanceKind};
 
-#[cfg(feature = "ai")]
-pub use poise_ai::SemanticRuleEngine;
-
 /// The i3 shell, as much of it as has moved out of the backend.
 pub struct ShellI3 {
     /// The look the config chose, made once at start.
     pub look: Box<dyn Look>,
-    /// Pure-Rust semantic auto-routing and focus-isolation rules, run before the WM sees an
-    /// opened window or a new title or app id.
-    #[cfg(feature = "ai")]
-    pub semantic_rules: SemanticRuleEngine,
     /// Agent pulses, and the styles that agents and the spotlight give windows. Also without
     /// the `ai` feature: annotations come over sway IPC too.
     pub presence: Presence,
     /// The AI runtime state (zero-sized without the `ai` feature).
     pub ai: ai::AiRuntimeBridge,
-    /// The agents' frame and control-plane telemetry (zero-sized without the `ai` feature).
-    pub telemetry: ai::TelemetryBridge,
     /// Where the agents' socket is, for `POISE_AI_SOCK` in spawned clients.
     pub ai_socket_path: PathBuf,
     /// The agents' socket, once bound ([`ShellI3::bind_sockets`]).
     ai_server: Option<ai::AiIpcServer>,
     /// When the earliest wait of an agent ends, as last told to the engine (a timer).
     ai_deadline: Option<std::time::Instant>,
-    /// The composition modes: overview, agent HUD, peek, clone preview, timeline scrub and layout preview.
+    /// The composition modes: overview and clone preview.
     pub mode_stack: CompositionModeStack,
     /// Spotlight, callouts and the walkthrough when the look draws none: the state still
     /// answers the AI tools, and nothing is drawn.
@@ -216,11 +203,8 @@ impl ShellI3 {
         let mut shell = Self {
             look: make_look(&config, config.appearance.look, animate_layout),
             last_look: None,
-            #[cfg(feature = "ai")]
-            semantic_rules: SemanticRuleEngine::new(),
             presence: Presence::default(),
             ai: ai::AiRuntimeBridge::new(),
-            telemetry: ai::TelemetryBridge::new(),
             ai_socket_path: PathBuf::new(),
             ai_server: None,
             ai_deadline: None,
@@ -606,20 +590,9 @@ impl ShellI3 {
         &self.plan
     }
 
-    /// Tell the agents' timeline and event stream about a WM event.
+    /// Tell the agents' event stream about a WM event.
     pub fn ai_translate(&mut self, event: &WmEvent, now_ms: u64) {
         self.ai.translate_wm_event(event, &self.wm, now_ms);
-    }
-
-    /// Record the WM in the agents' timeline after `events`.
-    pub fn ai_record_timeline(&mut self, events: &[WmEvent], now_ms: u64) {
-        self.ai
-            .record_timeline_from_events(events, &self.wm, now_ms);
-    }
-
-    /// The first keyframe of the agents' timeline.
-    pub fn ai_record_initial_timeline(&mut self, now_ms: u64) {
-        self.ai.record_initial_timeline(now_ms, &self.wm);
     }
 
     /// What the look draws for each window now, for the shell's IPC, with what was drawn last
@@ -738,41 +711,13 @@ impl ShellI3 {
         self.look.as_any_mut().downcast_mut()
     }
 
-    /// One event, after `World` shows it: the semantic rules, then the WM.
-    #[cfg(feature = "ai")]
+    /// One event, after `World` shows it: the WM takes it.
     pub fn deliver(&mut self, world: &World, event: &Event) -> Vec<WmEvent> {
-        let wm = &mut self.wm;
-        match event {
-            Event::WindowOpened { window } => self.semantic_rules.window_opened(wm, world, *window),
-            Event::WindowChanged { window, changes } if changes.title || changes.app_id => {
-                let info = world.window(*window);
-                let mut events = self.semantic_rules.update_window_metadata(
-                    wm,
-                    *window,
-                    info.filter(|_| changes.title).map(|w| w.title.clone()),
-                    info.filter(|_| changes.app_id).map(|w| w.app_id.clone()),
-                );
-                let rest = WindowChanges {
-                    title: false,
-                    app_id: false,
-                    ..*changes
-                };
-                events.extend(wm.event(
-                    world,
-                    &Event::WindowChanged {
-                        window: *window,
-                        changes: rest,
-                    },
-                ));
-                events
-            }
-            _ => wm.event(world, event),
-        }
+        self.wm.event(world, event)
     }
 
     /// Where a toplevel that has not mapped yet would go: `window`, already in the copy `world`,
-    /// is opened into the copy `wm` as [`Event::WindowOpened`] would open it, with the semantic
-    /// rules, and made fullscreen if it asked before its first commit. Nothing of the shell
+    /// is opened into the copy `wm` as [`Event::WindowOpened`] would open it, and made fullscreen if it asked before its first commit. Nothing of the shell
     /// changes; the engine reads the rect and the states off `wm` for the initial configure.
     /// The first configure of a window that has not mapped (`Shell::preview_open`): worked
     /// out on a copy of the WM. Until it maps, the windows already there keep their place,
@@ -784,7 +729,14 @@ impl ShellI3 {
         fullscreen: Option<Option<poise_wm::OutputId>>,
     ) -> Option<poise_shell::OpenPreview> {
         let mut wm = self.wm.clone();
-        self.preview_open(&mut wm, world, window, fullscreen);
+        let _ = wm.event(world, &Event::WindowOpened { window });
+        if let Some(output) = fullscreen {
+            let request = poise_shell::Request::Fullscreen {
+                output,
+                before_open: true,
+            };
+            let _ = wm.event(world, &Event::Request { window, request });
+        }
         let rect = wm.window_rect(window)?;
         let fullscreen = wm.is_window_fullscreen(window);
         let floating = wm
@@ -809,33 +761,6 @@ impl ShellI3 {
         self.wm = real_wm;
         self.desktop_cache = real_cache;
         Some(poise_shell::OpenPreview { size, states })
-    }
-
-    fn preview_open(
-        &self,
-        wm: &mut WmState,
-        world: &World,
-        window: WindowId,
-        early_fullscreen: Option<Option<poise_wm::OutputId>>,
-    ) {
-        #[cfg(feature = "ai")]
-        let _ = self.semantic_rules.window_opened(wm, world, window);
-        #[cfg(not(feature = "ai"))]
-        let _ = wm.event(world, &Event::WindowOpened { window });
-        if let Some(output) = early_fullscreen {
-            let request = poise_shell::Request::Fullscreen {
-                output,
-                before_open: true,
-            };
-            let _ = wm.event(world, &Event::Request { window, request });
-        }
-    }
-
-    /// One event, after `World` shows it. Without the `ai` feature there are no semantic rules.
-    #[cfg(not(feature = "ai"))]
-    #[inline]
-    pub fn deliver(&mut self, world: &World, event: &Event) -> Vec<WmEvent> {
-        self.wm.event(world, event)
     }
 }
 

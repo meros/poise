@@ -36,8 +36,7 @@ pub use exec::{FLOATING_MIN, FocusWrapping, Grab};
 pub use glass::{FillKey, GlassSurfaceKind, LayerEffects, parse_hex_rgb};
 pub use history::{
     CommandPreview, DEFAULT_HISTORY_CAPACITY, HistoryEntrySummary, HistoryStepOutcome, LayoutDiff,
-    TransactionOutcome, WindowRectDiff, WmCheckpoint, WmHistory, WmRollbackToken, WmSnapshot,
-    WorkspaceChange,
+    TransactionOutcome, WindowRectDiff, WmCheckpoint, WmHistory, WmSnapshot, WorkspaceChange,
 };
 pub use id::{NodeId, OutputId, WindowId, WorkspaceId};
 pub use layer::{

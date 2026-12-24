@@ -1406,17 +1406,12 @@ dependencies = [
 name = "poise-ai"
 version = "0.1.0"
 dependencies = [
- "poise-desktop",
  "poise-math",
- "poise-scene",
- "poise-shell",
  "poise-wm",
  "proptest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "toml",
- "tracing",
 ]
 
 [[package]]
@@ -1766,7 +1761,6 @@ version = "0.1.0"
 dependencies = [
  "poise-ai",
  "poise-ipc",
- "poise-math",
  "serde_json",
 ]
 
