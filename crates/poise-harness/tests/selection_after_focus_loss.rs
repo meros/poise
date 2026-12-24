@@ -1,4 +1,4 @@
-//! A copy made just after the keyboard left: a screenshot tool (swaypplet's selector, grim and
+//! A copy made just after the keyboard left: a screenshot tool (posture's selector, grim and
 //! slurp front-ends) hides its exclusive layer surface and then puts the shot on the clipboard
 //! with the serial of the key or click that ended the selection. By then the keyboard is back on
 //! the window underneath. Sway takes that copy; Poise must too, and must still refuse a client

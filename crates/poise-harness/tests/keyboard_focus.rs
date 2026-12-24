@@ -1,5 +1,5 @@
 //! Tier 3: the keyboard reaches the focused window again after whatever held it: the lock screen,
-//! and a layer surface that takes the keyboard while it fades in or out (swaypplet's Helm).
+//! and a layer surface that takes the keyboard while it fades in or out (posture's Helm).
 
 use std::time::Duration;
 
@@ -52,7 +52,7 @@ fn entered(state: &ClientState) -> bool {
         .contains(&RecordedKeyboardEvent::Enter)
 }
 
-/// A full-screen overlay that takes the keyboard (`exclusive`), as swaypplet's Helm does.
+/// A full-screen overlay that takes the keyboard (`exclusive`), as posture's Helm does.
 fn open_helm(comp: &HeadlessCompositor) -> WaylandTestClient {
     let mut helm = WaylandTestClient::connect(&comp.wayland_socket);
     let all = zwlr_layer_surface_v1::Anchor::Top
@@ -61,7 +61,7 @@ fn open_helm(comp: &HeadlessCompositor) -> WaylandTestClient {
         | zwlr_layer_surface_v1::Anchor::Right;
     helm.open_layer_surface_configured(
         zwlr_layer_shell_v1::Layer::Overlay,
-        "swaypplet",
+        "posture",
         all,
         (0, 0, 0, 0),
         (0, 0),
@@ -196,11 +196,11 @@ fn an_overlay_that_unmaps_after_unlock_gives_the_keyboard_back() {
         app.pump_until(|s| s.keyboard_events.contains(&RecordedKeyboardEvent::Leave)),
         "an exclusive overlay takes the keyboard"
     );
-    assert_eq!(dump(&comp)["keyboard_focus"]["namespace"], "swaypplet");
+    assert_eq!(dump(&comp)["keyboard_focus"]["namespace"], "posture");
 
     let mut locker = lock(&comp);
     unlock(&mut locker);
-    assert_eq!(dump(&comp)["keyboard_focus"]["namespace"], "swaypplet");
+    assert_eq!(dump(&comp)["keyboard_focus"]["namespace"], "posture");
     app.clear_input_events();
     let surface = helm.state.surface.clone().expect("helm surface");
     surface.attach(None, 0, 0);

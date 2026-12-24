@@ -2,7 +2,7 @@
 //!
 //! Replaces Smithay 0.7's built-in handler which leaves an active `pre_commit_hook` after
 //! `zwlr_layer_surface_v1.destroy`, causing a spurious `InvalidSize` protocol error when
-//! `gtk4-layer-shell` (used by `swaypplet`) unmaps a hidden layer window with
+//! `gtk4-layer-shell` (used by `posture`) unmaps a hidden layer window with
 //! `destroy() -> attach(null) -> commit()`.
 
 use std::sync::{Arc, Mutex};

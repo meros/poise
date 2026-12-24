@@ -16,6 +16,6 @@ RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
 IPC_SOCK="$RUNTIME_DIR/sway-ipc.$(id -u).$$.sock"
 
 echo "[poise] Starting nested compositor (SWAYSOCK=$IPC_SOCK)..."
-echo "[poise] Pass --run-startup to also launch your sway config's exec commands (e.g. swaypplet)."
+echo "[poise] Pass --run-startup to also launch your sway config's exec commands (e.g. posture)."
 
 exec "$ROOT/target/debug/poise" --nested --ipc-socket "$IPC_SOCK" "$@"

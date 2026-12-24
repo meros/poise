@@ -772,7 +772,7 @@ impl BackendLoopHooks for OffscreenHooks {
 }
 
 /// Run Poise with a real offscreen EGL/GLES3 shader pipeline (no host window needed) so real
-/// Wayland apps (`swaypplet`, `alacritty`, `ghostty`) render through our full `F16` Liquid Glass
+/// Wayland apps (`posture`, `alacritty`, `ghostty`) render through our full `F16` Liquid Glass
 /// shaders and can be captured cleanly via `poise_screenshot <path.png>` or `poise_capture_png <path.png>`.
 pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     let (offscreen, report) = Offscreen::start(cfg.renderer, VulkanDevicePreference::Auto, || {

@@ -1,6 +1,6 @@
 //! A blurred or glass surface that commits small damage must look the same as a full redraw.
 //!
-//! The Helm (swaypplet's settings panel) is a glass layer surface: hovering a menu item commits a
+//! The Helm (posture's settings panel) is a glass layer surface: hovering a menu item commits a
 //! small damaged rectangle. A partial frame draws only that rectangle again, but the blur and the
 //! glass's refraction read the backdrop well beyond it, where the scene still holds the finished
 //! frame (glass included), so the rectangle used to show.
@@ -92,15 +92,15 @@ fn panel_buffer(w: u32, h: u32, scale: f32, hovered: usize) -> Vec<u8> {
 
 #[derive(Clone, Copy, Debug)]
 enum Glass {
-    /// The owner's `layer_effects "swaypplet"`: liquid glass, droplet, thick bezel.
-    OwnerSwaypplet,
-    /// `layer_effects "swaypplet" "blur enable"`.
+    /// The owner's `layer_effects "posture"`: liquid glass, droplet, thick bezel.
+    OwnerPosture,
+    /// `layer_effects "posture" "blur enable"`.
     PlainLayerBlur,
     /// A floating translucent window with the window blur (not xray).
     WindowBlur,
 }
 
-fn owner_swaypplet() -> LayerEffects {
+fn owner_posture() -> LayerEffects {
     let mut fx = LayerEffects::default();
     fx.apply_directives(
         "liquid_glass enable; liquid_glass_surface droplet; liquid_glass_refraction 1.56; \
@@ -182,19 +182,19 @@ fn build(glass: Glass, scale: f32) -> Scene {
         .surfaces
         .set_viewport(wall, None, Some((OUTPUT.w, OUTPUT.h)));
     match glass {
-        Glass::OwnerSwaypplet | Glass::PlainLayerBlur => {
+        Glass::OwnerPosture | Glass::PlainLayerBlur => {
             let fx = match glass {
-                Glass::OwnerSwaypplet => owner_swaypplet(),
+                Glass::OwnerPosture => owner_posture(),
                 _ => {
                     let mut fx = LayerEffects::default();
                     fx.apply_directives("blur enable").unwrap();
                     fx
                 }
             };
-            scene.set_layer_effects(BTreeMap::from([("swaypplet".to_string(), fx)]));
+            scene.set_layer_effects(BTreeMap::from([("posture".to_string(), fx)]));
             scene
                 .surfaces
-                .set_layer_namespace(panel, Some("swaypplet".to_string()));
+                .set_layer_namespace(panel, Some("posture".to_string()));
             scene.surfaces.set_effect_shape(
                 panel,
                 SurfaceEffectShapeState::Explicit(vec![EffectShape {
@@ -207,7 +207,7 @@ fn build(glass: Glass, scale: f32) -> Scene {
                 scene.root,
                 SceneNodeKind::LayerSurface {
                     surface: panel,
-                    namespace: "swaypplet".into(),
+                    namespace: "posture".into(),
                 },
                 PANEL,
             );
@@ -342,9 +342,9 @@ fn check(glass: Glass, scale: f32) {
 }
 
 #[test]
-fn owner_swaypplet_glass_hover_matches_full_redraw() {
+fn owner_posture_glass_hover_matches_full_redraw() {
     for scale in [1.0, 1.5, 2.0] {
-        check(Glass::OwnerSwaypplet, scale);
+        check(Glass::OwnerPosture, scale);
     }
 }
 
