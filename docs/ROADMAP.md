@@ -331,8 +331,9 @@ The owner's direction: finish, land and enable what is built; start no new featu
 6. **Group D**: HDR (built, off by default, parked), VRR (fullscreen only), Vulkan V2 (partial damage, targets per output, shared damage rules) and V3 (dmabufs and fences), the wallpaper decoded off the drawing thread, the host keeping apps that a slow exit would lose, lints, and "Edge, lift, glass" as the default look (`poise_look` changes the look at run time). Landed, `main` `e237f6e6`. After it, one full baseline on main when the queue is calm; 7a's timings come from it and close the v0.8 table.
 7. **Group E** (`train/e`): windows no longer stretch while others open or close, fullscreen motion, GPU memory released while locked, the `state.rs` split, Vulkan V4 and V5 (DRM with fallback, opt-in), runtime settings kept over a switch, test and gate repairs. Landed, `main` `1480c197`; `baselines/v0.9.json` re-recorded on it.
 8. **Group F** (`train/f`): SDR scene targets in sRGB8 and half-size frost, blur and glass targets only as large as their region (GLES and Vulkan), the fade for apps that quit by themselves, cheaper scene nodes, the Vulkan trial scripts, group E's baseline recording. Landed, `main` `5ca81fcc`. Open: `release_frees_gpu_memory` fails on the owner's laptop, also on an earlier commit that passed before; cause unknown.
-9. **Group G** (`train/g`): cheaper pointer motion, the measuring scripts for a session on the real screens (`dev/perf-session`), follow-ups to the edge look, the bench built with the installed Poise's features. In progress.
-10. **Then**: Vulkan V6 (numbers for the owner).
+9. **Group G** (`train/g`): cheaper pointer motion, the measuring scripts for a session on the real screens (`dev/perf-session`), follow-ups to the edge look, the bench built with the installed Poise's features. Landed, `main` `f7f72c24`.
+10. **Group H** (`train/h`): the other windows fade out as soon as a window goes fullscreen, Vulkan takes less GPU time per frame than GLES, a screen plugged in or out keeps an output command that still waits. In progress.
+11. **Then**: Vulkan V6 (numbers for the owner).
 
 Queued: dragging tiled windows with the mouse, after the performance round ([TILED_DRAG.md](TILED_DRAG.md)).
 
@@ -345,7 +346,7 @@ The order between two groups that are ready at once can change; the goal lead de
 - `workspace_switch` +13 to +14 %: its second frame is real.
 - `release_frees_gpu_memory` fails at times on the owner's laptop; cause unknown.
 
-Also open, not against group B: Vulkan's GPU time per frame is 10 to 51 % over GLES in most scenes (measured before the damage slices were joined with a cap), and `fullscreen_in_out` takes 32 to 44 frames per toggle (not traced yet).
+Also open, not against group B: Vulkan uses more GPU memory than GLES (57.1 against 36.7 MB by our own count with 1 window), and `fullscreen_in_out` takes 32 to 44 frames per toggle (not traced yet).
 
 | Milestone | Branch | Status |
 | --- | --- | --- |
@@ -424,8 +425,8 @@ Also open, not against group B: Vulkan's GPU time per frame is 10 to 51 % over G
 | HDR10 output (`hdr on`) | `main` (`e237f6e6`, group D) | Built, off by default, parked: black screen on the owner's eDP 1.5 laptop panel even with the panel's HDR registers set; cause open (maybe Poise's 10-bit output), next step an off-screen read-back on the real GPU; starts off after a crash, a hang or a fallback |
 | VRR on by default where the screen supports it | `main` (`e237f6e6`, group D) | Shipped; fullscreen only (the owner decided); real-screen check pending |
 | Vulkan renderer on the real screen (`docs/VULKAN.md`): V1 shared shaders and every draw op, V2 damage and memory, V3 dmabufs and fences, V4 nested, V5 DRM with fallback, V6 numbers for the owner. GLES stays the default | `vulkan/plan-parity`, `vulkan/v2-damage-outputs` | V1 shipped in group B (`44cc5e0e`), V2 and V3 in group D (`e237f6e6`); V4 and V5 in group E (`1480c197`), region targets in group F (`5ca81fcc`); V6 is left; GLES stays the default |
-| Overlapping damage slices are joined before drawing, when the joined one covers at most 1.25 times the pixels. Against group G without it: open and close at 40 windows -21 % instructions and -18 % GPU time per frame on GLES (Vulkan -14 % GPU time), `gles_client_commit_60hz/10` -62 % and `gles_floating_drag/1` -53 % instructions | `train/g` (group G) | In progress |
-| Pointer motion no longer hashes every window's surfaces: `pointer_1000hz/10` 64.8k to 51.6k instructions | `train/g` (group G) | In progress |
-| Output commands that wait together all count: a second `output` command no longer takes back what the first set (in the product since before group E) | `train/g` (group G) | In progress |
+| Overlapping damage slices are joined before drawing, when the joined one covers at most 1.25 times the pixels. Against group G without it: open and close at 40 windows -21 % instructions and -18 % GPU time per frame on GLES (Vulkan -14 % GPU time), `gles_client_commit_60hz/10` -62 % and `gles_floating_drag/1` -53 % instructions | `main` (`f7f72c24`, group G) | Shipped |
+| Pointer motion no longer hashes every window's surfaces: `pointer_1000hz/10` 64.8k to 51.6k instructions | `main` (`f7f72c24`, group G) | Shipped |
+| Output commands that wait together all count: a second `output` command no longer takes back what the first set (in the product since before group E) | `main` (`f7f72c24`, group G) | Shipped |
 | Real-screen measuring scripts (`dev/perf-session`), with a sitting plan of about 45 minutes for the owner after Christmas | `2870aabf` | Ready; the owner's sitting pending |
 | Group F: open and close on GLES back to group E's cost; nested damage is kept, so an opening window draws one slice | `main` (`5ca81fcc`) | Shipped |
