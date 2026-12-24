@@ -1,4 +1,4 @@
-//! The engine's shell: a `Box<dyn Shell>` (contract 1, step 8).
+//! The engine's shell: a `Box<dyn Shell>` (contract 1).
 //!
 //! For each call through the trait the engine swaps in [`NoShell`] (zero-sized, so nothing is
 //! allocated) and passes itself as `&mut dyn Engine`: the shell gets the engine's services and

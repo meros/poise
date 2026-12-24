@@ -1,6 +1,6 @@
 //! Atomic KMS Direct Scanout & Hardware Cursor Plane presenter.
 //!
-//! Directly consumes `poise_render::KmsScanoutPlan` produced by Plane 4's fast-path
+//! Directly consumes `poise_render::KmsScanoutPlan` produced by the fast-path
 //! analyzer and executes it against a real Smithay `DrmSurface`:
 //! - Primary plane Direct Scanout: zero-copy `GbmFramebuffer` export of client DMA-BUFs +
 //!   `linux-drm-syncobj-v1` acquire fence + `DrmSurface::test_state` validation + atomic
@@ -1188,7 +1188,7 @@ impl KmsOutputPresenter {
         Some(PresentOutcome::CursorOnly)
     }
 
-    /// Compile Plane 4's `RenderGraph` + `KmsScanoutPlan` and submit to KMS (cursor-only fast
+    /// Compile the `RenderGraph` + `KmsScanoutPlan` and submit to KMS (cursor-only fast
     /// path, atomic Direct Scanout, or GLES3 swapchain with explicit sync release retention and
     /// guaranteed software-cursor fallback).
     pub(crate) fn render_and_present(

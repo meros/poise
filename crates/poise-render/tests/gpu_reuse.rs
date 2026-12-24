@@ -1,5 +1,5 @@
 #![cfg(feature = "gles")]
-//! What landing G frees must not come back at a bad moment (docs/EFFICIENCY.md, landing G):
+//! What landing G frees must not come back at a bad moment (docs/history/efficiency.md, landing G):
 //! mipmap pyramids over the byte budget are not built again every frame while two outputs draw
 //! them, and blur targets made again after an idle spell cost no missed frame.
 

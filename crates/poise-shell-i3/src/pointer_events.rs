@@ -1,4 +1,4 @@
-//! The pointer as contract 1 hands it to the i3 shell (step 8): motion, buttons and the wheel,
+//! The pointer as contract 1 hands it to the i3 shell: motion, buttons and the wheel,
 //! focus that follows the mouse, and the drags that move and resize floating windows, which
 //! hold the pointer with `Effect::CapturePointer`.
 

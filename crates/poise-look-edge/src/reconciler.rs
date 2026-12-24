@@ -46,7 +46,8 @@ pub struct ReconcilerConfig {
     pub settle_timeout_ms: u64,
     /// The `client.*` colours and the title paddings of the config. `None` keeps the look's own.
     pub titles: Option<TitleBars>,
-    /// The configured font of titles (sway's `font`), which also makes them higher when it needs it.
+    /// The configured font of titles (sway's `font`), which also makes them higher when it needs
+    /// it.
     pub font: Option<FontDescription>,
     /// How the renderer measures text. Without it the font counts for no height.
     pub text_measure: Option<Arc<dyn TextMeasure>>,
@@ -675,7 +676,7 @@ impl SceneReconciler {
     }
 
     /// Whether a timed effect of the look still runs: an open, close or resize animation. The
-    /// loop keeps drawing while it does (step 7a); a settling window is [`Self::is_settling`].
+    /// loop keeps drawing while it does; a settling window is [`Self::is_settling`].
     /// Springs of nodes and views are the scene's (`SceneGraph::has_active_animations`).
     #[must_use]
     pub fn has_running_effects(&self) -> bool {
@@ -715,7 +716,8 @@ impl SceneReconciler {
 
     /// Whether a pass with only the clock moved would write nothing new for `window`: it was drawn
     /// before, and no open or show animation, crossfade, WM view or hiding ghost of it runs on
-    /// time, and it is not waiting to be revealed or to take its normal height. Its springs run in the scene on their own.
+    /// time, and it is not waiting to be revealed or to take its normal height. Its springs run in
+    /// the scene on their own.
     fn at_rest(&self, window: WindowId) -> bool {
         self.window_visuals.contains_key(&window)
             && !self.settle.is_opening(window)
@@ -1127,7 +1129,7 @@ impl SceneReconciler {
         }
         // The caller diffs the damage once per frame, after the springs moved (`sync_scene`):
         // a diff here as well walked and fingerprinted every node twice a frame. When only time
-        // moved, the windows that nothing animates are drawn as they were (step 7b).
+        // moved, the windows that nothing animates are drawn as they were.
         self.reconcile_nodes(desktop, world, around, scene, now_ms, inputs_same);
         match &mut self.last_inputs {
             Some(last) => {
@@ -1204,7 +1206,7 @@ impl SceneReconciler {
     /// `only_time_moved`: nothing the look reads changed since the last pass, only the clock (an
     /// open or close transition, a crossfade, springs). A window that nothing animates is then
     /// left as it is: drawing it again would write what it already holds. At 40 windows that was
-    /// most of the cost of each frame of a transition (docs/EFFICIENCY.md, step 7b item 0).
+    /// most of the cost of each frame of a transition (docs/history/efficiency.md, step 7b item 0).
     #[allow(clippy::too_many_lines)]
     fn reconcile_nodes(
         &mut self,
@@ -1560,7 +1562,8 @@ impl SceneReconciler {
                     },
                     target_rect,
                 );
-                // A new view starts at rest, so the first change animates from the window as it was.
+                // A new view starts at rest, so the first change animates from the window as it
+                // was.
                 scene.move_view(
                     node,
                     NodeView::REST,
@@ -1627,7 +1630,8 @@ impl SceneReconciler {
                 }
             }
 
-            // Cancel any hiding ghost for this window if it became visible again (e.g. rapid tab flip).
+            // Cancel any hiding ghost for this window if it became visible again (e.g. rapid tab
+            // flip).
             if visible {
                 self.cancel_hiding_ghost(scene, win);
             }
@@ -1910,7 +1914,8 @@ impl SceneReconciler {
                 surface_kind,
             );
 
-            // Animate or snap WindowGroup and primary children in lockstep in unscaled layout space.
+            // Animate or snap WindowGroup and primary children in lockstep in unscaled layout
+            // space.
             let animate_rect = animate_node && !open_scaling && !open_just_finished;
             for (id, rect) in [
                 (entry.group_node, target_rect),
@@ -2497,7 +2502,7 @@ mod tests {
         look: SceneReconciler,
         cache: DesktopCache,
         presence: Presence,
-        /// The windows the engine's transactions hold (step 7c).
+        /// The windows the engine's transactions hold.
         held: BTreeSet<WindowId>,
     }
 
@@ -2650,7 +2655,8 @@ mod tests {
             "expected animated width, got {mid_w}"
         );
 
-        // Mid-flight interruption: split vertically and open a 3rd window; velocity persists and settles cleanly.
+        // Mid-flight interruption: split vertically and open a 3rd window; velocity persists and
+        // settles cleanly.
         wm.apply(WmCommand::Split(SplitOrientation::Vertical));
         let (_w3, _) = wm.open_window("three", "app");
         reconciler.reconcile(&wm, &mut scene, 32);
@@ -2944,7 +2950,8 @@ mod tests {
                 .visible
         );
 
-        // Exact swaypplet-jump sequence: stage ws 2 off right edge, recede ws 1 left, pull ws 2 center.
+        // Exact swaypplet-jump sequence: stage ws 2 off right edge, recede ws 1 left, pull ws 2
+        // center.
         let (_, res) = wm.run_commands(r#"workspace_transform "2" 0.8 0 1061 0"#);
         assert!(res.iter().all(Result::is_ok), "stage ws 2");
         reconciler.reconcile(&wm, &mut scene, 16);
@@ -2966,8 +2973,9 @@ mod tests {
         );
         assert!(res.iter().all(Result::is_ok), "duplicate row commands");
 
-        // Mid-flight: ws 2 enters from dx=+1061 (positive x) and fades in smoothly via its WindowGroup Mat4.
-        // Space motion runs on the scene's springs, which start a frame after the group is made.
+        // Mid-flight: ws 2 enters from dx=+1061 (positive x) and fades in smoothly via its
+        // WindowGroup Mat4. Space motion runs on the scene's springs, which start a frame after the
+        // group is made.
         for now in [32, 48, 64] {
             scene.tick(1.0 / 60.0);
             reconciler.reconcile(&wm, &mut scene, now);
@@ -3374,7 +3382,8 @@ mod tests {
         };
         scene.surfaces.commit_buffer(sid1, Some(buf1), vec![]);
 
-        // First frame with buffer starts tiled scale+fade open animation at t=10ms via WindowGroup Mat4.
+        // First frame with buffer starts tiled scale+fade open animation at t=10ms via WindowGroup
+        // Mat4.
         reconciler.reconcile(&wm, &mut scene, 10);
         assert!(reconciler.has_active_open_anim(w1));
         reconciler.reconcile(&wm, &mut scene, 60);
@@ -3415,7 +3424,8 @@ mod tests {
         scene.surfaces.commit_buffer(sid2, Some(buf2), vec![]);
         reconciler.reconcile(&wm, &mut scene, 720);
         assert!(reconciler.has_active_open_anim(w2));
-        // Mid-flight tabbed open: opacity fades, scale stays strictly 1.0 and width flush with tab bar!
+        // Mid-flight tabbed open: opacity fades, scale stays strictly 1.0 and width flush with tab
+        // bar!
         reconciler.reconcile(&wm, &mut scene, 770);
         let w2_surf = reconciler.node_for_window(w2).unwrap();
         let paint_tab = scene.collect_paint_order();
@@ -4002,7 +4012,7 @@ mod tests {
         }
     }
 
-    /// The settle rule (step 7c): while the engine holds a layout change, the held windows and
+    /// The settle rule: while the engine holds a layout change, the held windows and
     /// the tiled windows of their spaces keep the rects they were drawn with; when it lets them
     /// go they take their new rects in one frame, and that frame's damage covers both the old
     /// and the new rects. Every frame matches a full pass.

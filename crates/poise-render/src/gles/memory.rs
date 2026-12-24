@@ -1,6 +1,6 @@
 //! What the GLES backend holds on the GPU ([`GpuMemory`]), for `poise_debug_dump` and the baseline
-//! benchmark (docs/EFFICIENCY.md, M4). Sizes are computed from each target's width, height and
-//! format, the way the driver allocates them before padding and compression.
+//! benchmark (docs/history/efficiency.md, M4). Sizes are computed from each target's width, height
+//! and format, the way the driver allocates them before padding and compression.
 
 use std::collections::HashMap;
 

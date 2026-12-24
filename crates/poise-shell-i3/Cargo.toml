@@ -10,8 +10,7 @@ workspace = true
 
 [features]
 default = ["ai"]
-# The AI control plane: the agents' socket and tools, and the semantic window rules of
-# `poise-ai`. Without it `poise-ai` is not compiled and the shell passes every event to the WM.
+# The AI control plane: the agents' socket and tools. Without it `poise-ai` is not compiled.
 ai = ["dep:poise-ai"]
 
 [dependencies]

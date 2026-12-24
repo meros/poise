@@ -17,7 +17,7 @@ pub const MAX_MIPMAP_CACHES: usize = 32;
 
 /// A target no frame has needed for this long is freed: the blur, glass, x-ray, snapshot and band
 /// targets of an output, offscreen group slots, and mipmap pyramids. Effects that stay on screen
-/// keep theirs; one that went away gives the memory back (docs/EFFICIENCY.md, item 9).
+/// keep theirs; one that went away gives the memory back (docs/history/efficiency.md, item 9).
 pub const RELEASE_AFTER: Duration = Duration::from_secs(10);
 
 /// An output pool no frame has drawn into for this long is freed (an output that moved, changed

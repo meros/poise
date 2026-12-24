@@ -180,7 +180,7 @@ impl PoiseState {
         let info = self.toplevel_info(surface, &toplevel, sid, true);
         let (title, app_id) = (info.title.clone(), info.app_id.clone());
         // The window and the configures its arrival sends the others form one transaction: it
-        // shows when the layout it maps into applies (step 7c).
+        // shows when the layout it maps into applies.
         self.transactions.begin();
 
         let window_id = match returned {

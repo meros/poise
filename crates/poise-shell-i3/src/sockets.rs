@@ -1,4 +1,4 @@
-//! The i3 shell's sockets on the engine's loop (contract 1, step 8): Sway IPC and the agents'
+//! The i3 shell's sockets on the engine's loop (contract 1): Sway IPC and the agents'
 //! socket. The shell owns both; the engine only wakes its loop when one is readable
 //! (`Engine::fd_watch`) and calls `Shell::poll`. What only the engine can answer goes to it as
 //! `Effect::EngineCommand`, and its reply comes back as `Event::EngineReply`.

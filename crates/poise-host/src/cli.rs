@@ -18,12 +18,14 @@ USAGE:
   ctl talks to the host of $WAYLAND_DISPLAY (or --admin-socket <path> before ctl): `switch` starts
   a new Poise (without a command: the one the host was started with, looked up again, so a
   rebuilt binary or a `nix profile upgrade` is picked up), `back` returns to the build before. A
-  crashed Poise restarts as the same build. `vt` switches VT, `session` acts as if the session
+  crashed Poise restarts as the same build. Both answer when the new build has run for as long as
+  the probation; if it fails before, the old one comes back by itself. A switch is refused while the
+  screen is locked, while another one runs, and when the new build rejects the config. `vt` switches VT, `session` acts as if the session
   went away or came back (test seats only).
 
 OPTIONS:
   --socket <name>        Wayland socket name or path (default: the first free wayland-<n>)
-  --admin-socket <path>  Socket for poise-switch (default: beside the Wayland socket)
+  --admin-socket <path>  Socket that ctl talks to (default: beside the Wayland socket)
   --hang-limit <s>       Restart Poise when it does not answer for so long; 0 = never (default: 20)
   --switch-limit <s>     Go back to the old build when a new one is not ready by then (default: 20)
   --start-limit <s>      End when the first Poise of the session is not ready by then (default: 60)
@@ -33,7 +35,12 @@ OPTIONS:
   --udev-seat <name>     With --seat: open only devices that udev puts on this seat
   --version              Print the version
 
-EXIT STATUS:
+EXIT STATUS of ctl:
+  0  done
+  1  refused, or the new build failed and the old one is back
+  2  wrong arguments, no host, or the new build does not run or does not accept the config
+
+EXIT STATUS of poise-host:
   0  the user logged out, or the host was asked to stop
   1  Poise stopped working after it had run well, also as the build before
   2  the host could not start: bad arguments, no seat, no socket

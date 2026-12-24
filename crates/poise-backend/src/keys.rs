@@ -269,7 +269,7 @@ impl PoiseState {
     }
 
     /// Run what the shell asked for on the last key event, now that the keyboard's filter is
-    /// done (contract 1, step 8).
+    /// done (contract 1).
     pub(crate) fn finish_key(&mut self) {
         self.with_shell(|shell, me| {
             let mut fx = std::mem::take(&mut me.keys.pending_fx);

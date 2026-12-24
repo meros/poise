@@ -1,6 +1,6 @@
-//! For tests: what the backend does between the WM and the look until `poise-shell-i3` exists
-//! (step 6). [`LookRig`] keeps a WM's desktop, turns agent annotations and pulses into
-//! style overrides, and lets the look draw it. Only dev-dependencies use this crate.
+//! For tests of the look without a shell. [`LookRig`] keeps a WM's desktop, turns agent annotations
+//! into style overrides, and lets the look draw it, as `poise-shell-i3` does. Only dev-dependencies
+//! use this crate.
 
 use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};

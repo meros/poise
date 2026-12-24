@@ -3,7 +3,7 @@
 //! [`World`] is what the engine knows, [`Event`] what it tells the shell, [`Plan`] what the
 //! shell wants clients and the keyboard to be told, [`Effect`] what else it asks of the engine,
 //! and [`EngineConfig`] the engine's settings. [`Shell`] is the trait a shell implements, and
-//! [`Engine`] the services the engine offers it (step 8). Nothing here knows a workspace, a
+//! [`Engine`] the services the engine offers it. Nothing here knows a workspace, a
 //! group, a tab or a title bar.
 
 use std::collections::{BTreeMap, BTreeSet};

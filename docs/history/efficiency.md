@@ -4,10 +4,10 @@ The owner's goal: "Make Poise run super efficient. Measure and make it 10x faste
 This document defines what that means in numbers, how each number is measured, and the ordered work that
 should get there. It was written from reading code, docs and the recorded numbers only; nothing was built
 or profiled for it. The comparison runs against sway, niri and Hyprland on the real screen
-([COMPARE.md](COMPARE.md)) become the external starting point when they exist.
+([COMPARE.md](../COMPARE.md)) become the external starting point when they exist.
 
 Reference: main `2044023` (landings A and B, step 7a's "no change, no rebuild"), counts from
-[baselines/v0.8.json](baselines/v0.8.json) (recorded on `583b923`, blur on). That file is stale for
+[baselines/v0.8.json](../baselines/v0.8.json) (recorded on `583b923`, blur on). That file is stale for
 `pointer_1000hz/40` instructions and `tiled_resize_40hz/40` allocations and instructions (main is 20 to 33 %
 higher, per the goal lead, 2026-12-22): the starting point is the lead's latest re-record, then M's own
 `v0.9.json` on main as it stands when M starts. The targets below are relative (10x) to that starting point
@@ -43,7 +43,7 @@ frame, and wakeups/s for `scroll`, `video`, `float-move`, `blink` and `callbacks
 measured against tonight's Poise number. Package power (`BAT0/power_now`) on `static`, `blink` and
 `video`: within the spread of sway.
 
-Times are not gated (this laptop's spread is 20 % to several hundred %, see [PERFORMANCE.md](PERFORMANCE.md));
+Times are not gated (this laptop's spread is 20 % to several hundred %, see [PERFORMANCE.md](performance-diary.md));
 instructions and counts are. Wall time per frame is reported beside them from quiet runs only.
 
 ### Memory: "5x lower"
@@ -166,7 +166,7 @@ Found by reading. Gains are estimates unless a count is quoted; "guess" marks th
    works out a new window's first configure in `preview_open` (`poise-shell-i3`) by cloning `WmState` and
    `World` once per open: O(windows) memory traffic per map, unmeasured. If M7 shows it matters (more than
    about 10 % of an open at 40 windows), replace it with a WM query that inserts into and lays out only the
-   target workspace, or keep an unmapped window as a hidden leaf that layout skips. `t_0660d0c1815714d3`
+   target workspace, or keep an unmapped window as a hidden leaf that layout skips. The author of that branch
    knows that code. Measured: `open_close` instructions and allocations. Risk: low–medium (the first
    configure must equal the size the window gets once mapped; the tile-at-map tests decide).
 
@@ -395,7 +395,7 @@ loads off the main thread; xcursor loads only needed sizes; WM undo history and 
 
 Each is finished end to end: code, tests, goldens unchanged (or changed on purpose and reviewed),
 `just baseline --runs 3` against the new baseline, `dev/compare --vkms --quick` as a smoke test, the docs
-of the touched parts, and the before/after numbers in [PERFORMANCE.md](PERFORMANCE.md).
+of the touched parts, and the before/after numbers in [PERFORMANCE.md](performance-diary.md).
 
 | Landing | Items | Expected result | Main risk |
 | --- | --- | --- | --- |
@@ -407,8 +407,8 @@ of the touched parts, and the before/after numbers in [PERFORMANCE.md](PERFORMAN
 | **R: renderer** | 16–20 | renderer CPU per frame −5x at 40 windows with blur, GPU bandwidth −2x, fewer flushes | goldens (item 19), blur edges (item 17) |
 
 Order (set by the goal lead, 2026-12-22): M, then G (about 1 GB on this laptop is the largest single
-win, and its items are mostly low risk), then L (its open and close transition first), then G2 with R, then F. L is step 7b, owned here by agreement with the step-7 owner (`t_bb46a84a8d754c50`, 2026-12-22). It is
-named "Step 7b" in [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md) (after "Step 7a") when it lands. Its
+win, and its items are mostly low risk), then L (its open and close transition first), then G2 with R, then F. L is step 7b, owned here by agreement with the step-7 owner (2026-12-22). It is
+named "Step 7b" in [ENGINE_AND_SHELL.md](engine-and-shell-steps.md) (after "Step 7a") when it lands. Its
 conditions: start from main after all of step 6 (6a's stack); the hit-test work (item 6) goes through step
 6's input seam in `poise-shell-i3` (`ShellI3::route_key`, `shell.route_input`), not the old backend paths;
 7a's rules stay (a commit that changed nothing skips the look; `look_animating` / `look_settling` keep the
