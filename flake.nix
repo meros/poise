@@ -59,6 +59,8 @@
           ttfFilter = path: _type: builtins.match ".*\\.ttf$" path != null;
           otfFilter = path: _type: builtins.match ".*\\.otf$" path != null;
           distFilter = path: _type: builtins.match ".*/dist(/.*)?" path != null;
+          # crates/poise-config/tests/settings_doc.rs compares it with the parser.
+          docsFilter = path: _type: builtins.match ".*/docs(/SETTINGS\\.md)?" path != null;
         in
         pkgs.lib.cleanSourceWith {
           src = ./.;
@@ -69,6 +71,7 @@
             || (ttfFilter path type)
             || (otfFilter path type)
             || (distFilter path type)
+            || (docsFilter path type)
             || (craneLib.filterCargoSources path type);
         };
     in
