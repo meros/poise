@@ -4505,28 +4505,34 @@ mod tests {
         assert!(!reconciler.settle.has_below());
     }
 
-    /// A window that is hidden (a tab, the scratchpad) fades out with its ring, not without it.
+    /// A floating window that is hidden (the scratchpad) fades out with its ring, not without it.
     #[test]
     fn a_hidden_window_fades_out_with_its_ring() {
         let mut wm = WmState::new();
         wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
         let mut scene = SceneGraph::new();
         let mut reconciler = settle_fx();
-        let (w1, _) = wm.open_window("one", "app");
-        let (_, res) = wm.run_commands("layout tabbed");
-        assert!(res.iter().all(Result::is_ok));
+        // A ring needs a choice of windows.
+        let (tile, _) = wm.open_window("tile", "app");
         reconciler.reconcile(&wm, &mut scene, 0);
-        commit(&mut scene, &reconciler, w1, 1, 1280);
-        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w1), 16, 60);
-        let border = reconciler.border_node_for_window(w1).unwrap();
-        let ring = scene.get(border).unwrap().local_rect;
+        commit(&mut scene, &reconciler, tile, 1, 1280);
+        let (w, _) = wm.open_window("loose", "app");
+        let (_, res) = wm.run_commands("floating enable");
+        assert!(res.iter().all(Result::is_ok));
+        reconciler.reconcile(&wm, &mut scene, 16);
+        commit(&mut scene, &reconciler, w, 2, 640);
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (tile, tile), 32, 60);
+        let border = reconciler.border_node_for_window(w).unwrap();
+        let ring = scene.get(border).unwrap();
+        assert!(ring.visible);
+        let ring = ring.local_rect;
 
-        let (w2, _) = wm.open_window("two", "app");
+        let (_, res) = wm.run_commands("move scratchpad");
+        assert!(res.iter().all(Result::is_ok));
         reconciler.reconcile(&wm, &mut scene, t);
-        commit(&mut scene, &reconciler, w2, 2, 1280);
         reconciler.reconcile(&wm, &mut scene, t + 60);
         let ghost = &reconciler.closing_windows[0];
-        assert_eq!(ghost.source_window, Some(w1));
+        assert_eq!(ghost.source_window, Some(w));
         let group = scene.get(ghost.group_node).unwrap();
         assert!(group.opacity > 0.05 && group.opacity < 0.95);
         let shown = scene.collect_paint_order();
@@ -4543,6 +4549,32 @@ mod tests {
         let (drawn, content) = (of_ghost(true).expect("a ring"), of_ghost(false).unwrap());
         assert_eq!(drawn.opacity, content.opacity);
         assert_eq!(drawn.local_rect, ring);
+    }
+
+    /// Another tab shows in one frame: nothing of the old one stays, and nothing fades.
+    #[test]
+    fn another_tab_shows_in_one_frame() {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let mut scene = SceneGraph::new();
+        let mut reconciler = settle_fx();
+        let (w1, _) = wm.open_window("one", "app");
+        let (_, res) = wm.run_commands("layout tabbed");
+        assert!(res.iter().all(Result::is_ok));
+        reconciler.reconcile(&wm, &mut scene, 0);
+        commit(&mut scene, &reconciler, w1, 1, 1280);
+        let (w2, _) = wm.open_window("two", "app");
+        reconciler.reconcile(&wm, &mut scene, 16);
+        commit(&mut scene, &reconciler, w2, 2, 1280);
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), 32, 60);
+        assert!(group_of(&scene, &reconciler, w2).0);
+
+        wm.apply(WmCommand::FocusWindow(w1));
+        reconciler.reconcile(&wm, &mut scene, t);
+        assert!(group_of(&scene, &reconciler, w1).0 && !group_of(&scene, &reconciler, w2).0);
+        assert!(reconciler.closing_windows.is_empty());
+        let group = reconciler.window_nodes[&w1].group_node;
+        assert_eq!(scene.get(group).unwrap().opacity, 1.0);
     }
 
     #[test]
