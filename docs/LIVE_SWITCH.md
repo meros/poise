@@ -82,8 +82,8 @@ edited config counts after a switch.
 | `poise_look`, `client.*`, `gaps`, `floating_snap`, `hide_lone_tab`, `for_window`, `layer_effects` | Yes |
 | `blur`, `shadows`, `poise_window_scale`, `border`, `title_format`, marks | Yes, with the window |
 
-A `reload` takes the output settings and the `client.*` colours back to the config, as it does without a
-switch.
+A `reload` takes the output settings and the `client.*` colours back to the config, as it does
+without a switch.
 
 ## A bad new build, and a crash
 

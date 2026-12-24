@@ -219,8 +219,8 @@ These work in the config file only; change them there and `reload`: `input`, `se
 `cursor move` and `cursor set`), `workspace <name> output`, `default_border`,
 `default_floating_border`, `corner_radius`, `animation_duration_ms`, `blur_passes`, `blur_radius`,
 `blur_xray`, `blur_noise`, `blur_brightness`, `blur_contrast`, `blur_saturation`,
-`shadow_blur_radius`, `shadow_color`, `shadow_inactive_color`, `shadow_offset`. `client.placeholder` and
-`client.background` do nothing at all, as in sway.
+`shadow_blur_radius`, `shadow_color`, `shadow_inactive_color`, `shadow_offset`. `client.placeholder`
+and `client.background` do nothing at all, as in sway.
 
 ## Keys without a config
 

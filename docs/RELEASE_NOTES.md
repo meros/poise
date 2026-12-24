@@ -19,9 +19,9 @@ The first version meant for every day, for people who like sway.
   stretched. A slow app is waited for 50 ms at most.
 - **Two more layouts:** master-stack and a scrolling strip, for one workspace at a time.
 - **Snapping.** Drag a floating window to an edge or a corner for a half or a quarter of the screen.
-- **Light and dark.** `client.focused` and the others work as commands too. When your
-  panel sends new colours, rings and titles fade to them. They stay over a live switch; a reload
-  puts the config's own back.
+- **Light and dark.** `client.focused` and the others work as commands too. When your panel sends
+  new colours, rings and titles fade to them. They stay over a live switch; a reload puts the
+  config's own back.
 - **Undo** for layout changes.
 - **Agents.** AI agents can read the desktop, run commands and take pictures of windows, through a
   socket or an MCP server. An agent that uses a token has only the rights you give it, and can be
