@@ -584,6 +584,32 @@ mod tests {
         assert_ne!(chord(&mut state), first, "bindings work again");
     }
 
+    /// An output command waits for the backend. A screen plugged in or out meanwhile lays the
+    /// outputs out again with what the command sets; a reload goes back to the config.
+    #[test]
+    fn a_hotplug_keeps_an_output_command_that_waits_and_a_reload_drops_it() {
+        use poise_types::OutputDirective;
+        let (_tmp, _runtime, mut state) = make_test_runtime_and_state();
+        state.process_virtual_output_requests();
+        let position = |state: &PoiseState| {
+            let set = state.output_mgmt.overrides.get("OUT-1");
+            (
+                set.and_then(|o| o.position),
+                state.output_mgmt.heads["OUT-1"].position,
+            )
+        };
+
+        state.request_output_directives("OUT-1", &[OutputDirective::Position { x: 600, y: 40 }]);
+        state.request_output_reconcile();
+        state.process_virtual_output_requests();
+        assert_eq!(position(&state), (Some((600, 40)), (600, 40)), "hotplug");
+
+        state.request_output_directives("OUT-1", &[OutputDirective::Position { x: 10, y: 10 }]);
+        state.reload_outputs();
+        state.process_virtual_output_requests();
+        assert_eq!(position(&state), (None, (0, 0)), "reload");
+    }
+
     #[test]
     fn emergency_exit_works_while_input_is_held() {
         use crate::drm::health::EmergencyChord;

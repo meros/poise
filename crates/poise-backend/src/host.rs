@@ -413,10 +413,6 @@ impl PoiseState {
                  outputs turns it on again"
             );
         }
-        // A backend with virtual outputs has asked for the config's settings already.
-        for request in &mut self.output_mgmt.pending {
-            request.candidate.clone_from(&overrides);
-        }
         self.output_mgmt.overrides = overrides;
         // On DRM no output is there yet: each stays dark when it is enabled.
         for name in outputs_off(welcome) {

@@ -227,8 +227,11 @@ impl HeadPlan {
 /// Where an output request came from (decides strictness and how the answer is delivered).
 #[derive(Debug)]
 pub enum RequestOrigin {
-    /// Startup, reload or hotplug: lenient, a bad entry keeps the head as it is.
+    /// Startup or hotplug: lenient, a bad entry keeps the head as it is. Lays the outputs out with
+    /// the overrides there are when its turn comes, those of a command before it too.
     Reconcile,
+    /// Reload: as [`Self::Reconcile`], but back to the config, without overrides.
+    Reload,
     /// Sway IPC `output ...` (including switch bindings): strict, errors are logged. The directives
     /// are laid over the overrides when the request's turn comes, so that they add to what the
     /// requests before it set.
@@ -245,7 +248,8 @@ pub enum RequestOrigin {
 
 #[derive(Debug)]
 pub struct OutputRequest {
-    /// The overrides once this is applied; for [`RequestOrigin::Ipc`] known when its turn comes.
+    /// The overrides once this is applied; for [`RequestOrigin::Ipc`] and
+    /// [`RequestOrigin::Reconcile`] known when its turn comes.
     pub candidate: BTreeMap<String, OutputConfig>,
     pub test_only: bool,
     pub origin: RequestOrigin,
@@ -555,11 +559,21 @@ impl PoiseState {
 
     /// Queue a lenient re-application of config + overrides to every head.
     pub fn request_output_reconcile(&mut self) {
-        let candidate = self.output_mgmt.overrides.clone();
         self.output_mgmt.pending.push(OutputRequest {
-            candidate,
+            candidate: BTreeMap::new(),
             test_only: false,
             origin: RequestOrigin::Reconcile,
+        });
+    }
+
+    /// Forget the runtime overrides, those of a command that still waits too, and queue a lenient
+    /// re-application of the config.
+    pub fn request_output_reload(&mut self) {
+        self.output_mgmt.overrides.clear();
+        self.output_mgmt.pending.push(OutputRequest {
+            candidate: BTreeMap::new(),
+            test_only: false,
+            origin: RequestOrigin::Reload,
         });
     }
 
@@ -605,7 +619,7 @@ impl PoiseState {
             next = om
                 .pending
                 .iter()
-                .position(|r| matches!(r.origin, RequestOrigin::Reconcile))
+                .position(|r| matches!(r.origin, RequestOrigin::Reconcile | RequestOrigin::Reload))
                 .unwrap_or(0);
         }
         if om.pending.is_empty() {
@@ -613,8 +627,13 @@ impl PoiseState {
             return None;
         }
         let mut request = om.pending.remove(next);
-        if let RequestOrigin::Ipc { names, directives } = &request.origin {
+        if matches!(
+            request.origin,
+            RequestOrigin::Ipc { .. } | RequestOrigin::Reconcile
+        ) {
             request.candidate = om.overrides.clone();
+        }
+        if let RequestOrigin::Ipc { names, directives } = &request.origin {
             for name in names {
                 let enabled = om.heads.get(name).is_some_and(|h| h.enabled);
                 let entry = (request.candidate.entry(name.clone()))
@@ -637,7 +656,10 @@ impl PoiseState {
                 changes: Vec::new(),
             });
         }
-        let strict = !matches!(request.origin, RequestOrigin::Reconcile);
+        let strict = !matches!(
+            request.origin,
+            RequestOrigin::Reconcile | RequestOrigin::Reload
+        );
         let plan = resolve_plan(
             &self.engine_config,
             &request.candidate,
@@ -659,7 +681,7 @@ impl PoiseState {
     /// Who asked for an output change, for the log.
     fn output_requester(&self, origin: &RequestOrigin) -> String {
         match origin {
-            RequestOrigin::Reconcile => "config or hotplug".to_string(),
+            RequestOrigin::Reconcile | RequestOrigin::Reload => "config or hotplug".to_string(),
             RequestOrigin::Ipc { .. } => "sway output command".to_string(),
             RequestOrigin::Protocol { config, .. } => {
                 let pid = config.client().and_then(|c| self.pid_of(&c));
@@ -935,8 +957,7 @@ impl PoiseState {
     /// Clear runtime overrides and re-apply config (Sway `reload`), then re-run lid bindings
     /// so a closed lid keeps its output disabled.
     pub fn reload_outputs(&mut self) {
-        self.output_mgmt.overrides.clear();
-        self.request_output_reconcile();
+        self.request_output_reload();
         if self.output_mgmt.lid_closed == Some(true) {
             self.handle_switch_trigger("lid:on");
         }
