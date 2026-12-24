@@ -84,6 +84,10 @@ struct Snapshot {
     /// Poise learns it from here.
     #[serde(default)]
     outputs_off: Vec<String>,
+    /// A touchscreen was there. Its device comes back a moment after the apps may ask: see
+    /// `screen_device_removed` for why the capability must not go meanwhile.
+    #[serde(default)]
+    touchscreen: bool,
     /// What else commands and clients changed since the config was read.
     #[serde(default, deserialize_with = "poise_shell::config::or_default")]
     settings: EngineSettings,
@@ -516,6 +520,9 @@ impl PoiseState {
         }
         let bytes = serde_json::to_vec(&snapshot.shell).unwrap_or_default();
         self.call_shell(|shell, me, fx| shell.restore(me, &bytes, fx));
+        if snapshot.touchscreen {
+            self.expect_touchscreen();
+        }
         self.restore_keyboard_locks(snapshot.settings.caps_lock, snapshot.settings.num_lock);
         if snapshot.xkb_layout > 0
             && let Some(keyboard) = self.seat.get_keyboard()
@@ -832,6 +839,7 @@ impl PoiseState {
             shell,
             xkb_layout: self.xkb_layout_names().1 as u32,
             pointer: (self.pointer_pos.x, self.pointer_pos.y),
+            touchscreen: self.has_touchscreen(),
             outputs_off: self
                 .world
                 .outputs()

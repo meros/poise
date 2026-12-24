@@ -2,7 +2,7 @@
 
 use poise_config::{FocusFollowsMouse, OutputMapping, PoiseConfig};
 use poise_harness::hosted::HostedDesk;
-use poise_harness::raw_client::{A, RawClient, Window};
+use poise_harness::raw_client::{A, Event, RawClient, Window};
 use poise_harness::{HeadlessCompositor, wait};
 use serde_json::Value;
 
@@ -362,22 +362,19 @@ fn a_builtin_touchscreen_belongs_to_the_builtin_panel() {
 }
 
 #[test]
-fn unplugging_cancels_and_takes_the_capability() {
+fn unplugging_cancels_and_keeps_the_capability() {
     let desk = Desk::start();
     let mut app = desk.app("app");
-    let seat = app.c.global("wl_seat");
-    assert_eq!(app.c.expect(seat, "capabilities").word(0) & 4, 4);
     desk.touch("down 0 0.5 0.5");
     desk.touch("down 1 0.6 0.5");
     app.touched();
     desk.ok(&format!("poise_test_screen_device remove touch {FINGER}"));
     assert_eq!(app.touched(), ["cancel"]);
-    assert_eq!(app.c.expect(seat, "capabilities").word(0) & 4, 0);
+    // GTK 4 crashes when touch goes away while an event of it is queued.
     desk.ok(&format!("poise_test_screen_device add touch {FINGER}"));
     app.sync();
-    assert_eq!(app.c.expect(seat, "capabilities").word(0) & 4, 4);
-    app.touch = app.c.call(seat, "get_touch", vec![]);
-    app.sync();
+    let lost = |e: &&Event| e.name == "capabilities" && e.word(0) & 4 == 0;
+    assert_eq!(app.c.events.iter().filter(lost).count(), 0);
     desk.touch("motion 0 0.1 0.1");
     desk.touch("down 0 0.5 0.5");
     assert_eq!(app.touched(), ["down 0 500,500", "frame"]);
@@ -923,7 +920,53 @@ fn a_live_switch_ends_strokes_and_the_next_ones_work() {
         app.sync();
         devices();
         assert_eq!(app.touched(), ["cancel"], "round {round}");
-        assert_eq!(app.penned(), ["up", "out", "removed"], "round {round}");
+        assert_eq!(app.penned(), ["up", "out"], "round {round}");
+        let lost = |e: &&Event| e.name == "capabilities" && e.word(0) & 4 == 0;
+        assert_eq!(app.c.events.iter().filter(lost).count(), 0, "round {round}");
+    }
+}
+
+/// GTK 4 gives each pen device a surface for its cursor, with a `wp_fractional_scale_v1` that it
+/// never destroys. After `zwp_tablet_v2.removed` a scale there makes it use freed memory.
+#[test]
+fn a_live_switch_sends_no_scale_for_the_cursor_of_a_removed_pen() {
+    for destroyed in [false, true] {
+        let desk = HostedDesk::start_with(&["--probation", "0"], &["--second-output"]);
+        hosted(&desk, "output * scale 1.5");
+        let devices = || {
+            for device in [format!("touch {FINGER}"), format!("pen {PEN}")] {
+                hosted(&desk, &format!("poise_test_screen_device add {device}"));
+            }
+        };
+        devices();
+        let mut app = App::open(RawClient::connect(&desk.wayland_socket), "app", true);
+        let manager = app.c.global("wp_fractional_scale_manager_v1");
+        let scale_of = |app: &mut App, surface| {
+            app.c
+                .call(manager, "get_fractional_scale", vec![A::O(surface)])
+        };
+        let window = app.w.surface;
+        let window_scale = scale_of(&mut app, window);
+        let cursor = app.c.surface();
+        let cursor_scale = scale_of(&mut app, cursor);
+        app.sync();
+        assert_eq!(app.c.count(cursor_scale, "preferred_scale"), 1);
+        for round in 0..3 {
+            app.c.events.clear();
+            desk.kill_and_wait();
+            app.sync();
+            if destroyed && round == 0 {
+                app.c.call(cursor, "destroy", vec![]);
+            }
+            devices();
+            hosted(&desk, "output * scale 1.25");
+            app.sync();
+            let seen = app.c.count(cursor_scale, "preferred_scale");
+            assert_eq!(seen, 0, "destroyed {destroyed}, round {round}");
+            assert!(app.c.count(window_scale, "preferred_scale") > 0);
+            hosted(&desk, "output * scale 1.5");
+            app.sync();
+        }
     }
 }
 

@@ -93,6 +93,9 @@ These do nothing, and `--check-config` says so: `map_to_region`, `map_from_regio
 (pads), drag and drop between apps by finger or pen, touch gestures for the desktop itself, and an
 on-screen keyboard.
 
+After a touchscreen is unplugged, apps see touch as available until the next switch or login: GTK 4
+can crash when it goes away.
+
 ## Deliberate differences
 
 Sway does something that looks like a mistake:
