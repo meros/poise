@@ -22,6 +22,7 @@ mod late_draw;
 pub mod output;
 pub mod power;
 pub mod scanout;
+mod stall;
 pub mod vrr;
 
 use std::cell::RefCell;
@@ -3191,6 +3192,7 @@ impl DrmRuntime {
         }
         let was_lit = presenter.power.lit();
         let started = Instant::now();
+        let used = stall::ThreadUse::now();
         let mut screen =
             ScreenRenderer::new(&mut gpu.vulkan, &mut gpu.renderer, &mut gpu.gles_backend);
         let fails = !was_lit && self.dark_release.released() && self.test_light_failures > 0;
@@ -3239,10 +3241,14 @@ impl DrmRuntime {
             *unlogged += 1;
         } else if elapsed >= SLOW_FRAME {
             let steps = presenter.frame_steps;
+            let used = used.since();
             *last_log = Some(Instant::now());
             warn!(
                 output = %presenter.name,
                 total_ms = elapsed.as_millis() as u64,
+                cpu_ms = used.cpu.as_millis() as u64,
+                major_faults = used.major_faults,
+                memory_pressure_10s = stall::memory_pressure(),
                 not_logged_before = std::mem::take(unlogged),
                 import_ms = steps.import.as_millis() as u64,
                 draw_ms = steps.draw.as_millis() as u64,
