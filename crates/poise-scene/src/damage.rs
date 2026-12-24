@@ -72,30 +72,15 @@ impl DamageTracker {
     /// Overlapping or nearby rects (within 16px) are merged into a single tight `old ∪ new` AABB;
     /// distant rects (e.g. a window teleporting between two monitors) are emitted individually so
     /// the empty space between outputs is never damaged while still covering `old ∪ new`.
-    pub fn add_moved_rect(&mut self, old_world: Rect, new_world: Rect) -> Vec<Rect> {
-        let mut emitted = Vec::with_capacity(2);
-        if old_world.is_empty() {
-            if !new_world.is_empty() {
-                self.add_rect(new_world);
-                emitted.push(new_world);
-            }
-            return emitted;
-        }
-        if new_world.is_empty() {
-            self.add_rect(old_world);
-            emitted.push(old_world);
-            return emitted;
-        }
-        if old_world.expand(16.0).intersects(new_world) {
-            let merged = old_world.union(new_world);
-            self.add_rect(merged);
-            emitted.push(merged);
+    pub fn add_moved_rect(&mut self, old_world: Rect, new_world: Rect) -> [Option<Rect>; 2] {
+        let emitted = if old_world.is_empty() || new_world.is_empty() {
+            [old_world, new_world].map(|r| (!r.is_empty()).then_some(r))
+        } else if old_world.expand(16.0).intersects(new_world) {
+            [Some(old_world.union(new_world)), None]
         } else {
-            self.add_rect(old_world);
-            self.add_rect(new_world);
-            emitted.push(old_world);
-            emitted.push(new_world);
-        }
+            [Some(old_world), Some(new_world)]
+        };
+        self.add_rects(emitted.into_iter().flatten());
         emitted
     }
 
@@ -158,7 +143,11 @@ impl DamageTracker {
             return;
         };
         if !old.world_aabb.approx_eq(next.world_aabb, 0.01) {
-            emitted.extend(self.add_moved_rect(old.world_aabb, next.world_aabb));
+            emitted.extend(
+                self.add_moved_rect(old.world_aabb, next.world_aabb)
+                    .into_iter()
+                    .flatten(),
+            );
         } else if old.visual_fingerprint != next.visual_fingerprint
             || old.paint_order != next.paint_order
         {

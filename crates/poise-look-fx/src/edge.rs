@@ -25,8 +25,7 @@ use poise_types::{
 
 use crate::SceneReconciler;
 use crate::reconciler::{
-    ReconcilerConfig, ensure_aux_node, remove_aux_node, set_node_rect, shadow_rect,
-    update_node_if_changed,
+    ReconcilerConfig, remove_aux_node, set_node_rect, shadow_rect, update_node_if_changed,
 };
 
 /// Height of the tab strip, unless the config sets `titlebar_padding`.
@@ -224,6 +223,9 @@ const BLACK: Srgba = hex(0x00_0000);
 /// A colour and how much of it shows.
 type Line = (Srgba, f32);
 
+/// A [`Line`] as it is drawn.
+type Paint = (LinearRgba, f32);
+
 /// The colours that are not the user's: swaypplet's neutrals and status colours, for a light or a
 /// dark desktop.
 #[derive(Debug, PartialEq)]
@@ -307,22 +309,30 @@ fn fill(color: Srgba, alpha: f32, backdrop: Srgba) -> LinearRgba {
 
 /// The line just outside a ring, in the tone the ring is not: it keeps the ring visible on every
 /// wallpaper. Light below the luminance where black and white contrast equally.
-fn outside_line(ring: LinearRgba) -> Line {
+fn outside_line(ring: LinearRgba) -> Paint {
     if luminance(ring) < 0.18 {
-        (WHITE, 0.60)
+        (LinearRgba::WHITE, 0.60)
     } else {
-        (BLACK, 0.45)
+        (LinearRgba::BLACK, 0.45)
     }
 }
 
-/// Every colour of a frame, from the `client.*` colours of the config.
+/// Every colour of a frame, from the `client.*` colours of the config. Converting them costs more
+/// than drawing with them: [`EdgeState::begin`] keeps them for the pass.
 #[derive(Debug, Clone, Copy)]
 struct Palette {
     ring: LinearRgba,
     quiet: LinearRgba,
     urgent: LinearRgba,
     indicator: LinearRgba,
+    /// [`Tone::hairline`] and [`Tone::rim`].
+    hairline: Paint,
+    rim: Paint,
     tone: &'static Tone,
+}
+
+fn paint((color, opacity): Line) -> Paint {
+    (color.to_linear(), opacity)
 }
 
 impl Palette {
@@ -334,11 +344,14 @@ impl Palette {
                 quiet: DARK.ink_soft.to_linear(),
                 urgent: DARK.danger_dot.to_linear(),
                 indicator: ring,
+                hairline: paint(DARK.hairline),
+                rim: paint(DARK.rim),
                 tone: &DARK,
             };
         };
         // Borders of windows without focus are near the background: they tell which it is.
         let light = titles.unfocused.child_border.to_linear().to_oklab().l > 0.6;
+        let tone = if light { &LIGHT } else { &DARK };
         Self {
             ring: titles.focused.child_border.to_linear(),
             quiet: titles
@@ -347,7 +360,9 @@ impl Palette {
                 .to_linear(),
             urgent: titles.urgent.child_border.to_linear(),
             indicator: titles.focused.indicator.to_linear(),
-            tone: if light { &LIGHT } else { &DARK },
+            hairline: paint(tone.hairline),
+            rim: paint(tone.rim),
+            tone,
         }
     }
 }
@@ -581,6 +596,8 @@ struct Strip {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct EdgeState {
     windows: BTreeMap<WindowId, EdgeWindow>,
+    /// Those of them that [`EdgeWindow::changes`]: it is asked many times in a frame.
+    changing: Vec<WindowId>,
     strips: BTreeMap<GroupId, Strip>,
     previews: Vec<((Option<SpaceId>, PreviewKind), Panel)>,
     selection: Panel,
@@ -592,13 +609,15 @@ pub(crate) struct EdgeState {
     several: bool,
     /// One of the windows is picked in an overview: only that one has a ring.
     choosing: bool,
+    /// The colours of the pass that drew last.
+    palette: Option<Palette>,
 }
 
 impl EdgeState {
     /// Whether something here still changes with time alone.
     pub(crate) fn running(&self) -> bool {
         self.resize_until.is_some()
-            || self.windows.values().any(EdgeWindow::changes)
+            || !self.changing.is_empty()
             || self
                 .strips
                 .values()
@@ -607,7 +626,7 @@ impl EdgeState {
 
     /// Whether a pass that only moves the clock has nothing to draw on `window`.
     pub(crate) fn at_rest(&self, window: WindowId) -> bool {
-        self.windows.get(&window).is_none_or(|w| !w.changes())
+        !self.changing.contains(&window)
     }
 
     /// The nodes that are not in a window's group.
@@ -622,10 +641,12 @@ impl EdgeState {
     /// Its nodes went with its group, or go with the group's closing animation.
     pub(crate) fn forget(&mut self, window: WindowId) {
         self.windows.remove(&window);
+        self.changing.retain(|w| *w != window);
     }
 
     /// Read what concerns all windows, before they are drawn.
-    pub(crate) fn begin(&mut self, desktop: &Desktop) {
+    pub(crate) fn begin(&mut self, desktop: &Desktop, config: &ReconcilerConfig) {
+        self.palette = Some(Palette::of(config));
         let mut shown = 0;
         self.choosing = false;
         for item in &desktop.items {
@@ -752,8 +773,8 @@ impl Draw {
         )
     }
 
-    fn line((color, opacity): Line, rect: Rect, z: i32) -> Self {
-        Self::outline(color.to_linear(), 1.0, rect, z).opacity(opacity)
+    fn line((color, opacity): Paint, rect: Rect, z: i32) -> Self {
+        Self::outline(color, 1.0, rect, z).opacity(opacity)
     }
 
     const fn opacity(mut self, opacity: f32) -> Self {
@@ -780,7 +801,14 @@ impl Draw {
         visible: bool,
         spring: Option<SpringConfig>,
     ) -> SceneNodeId {
-        let id = ensure_aux_node(scene, parent, slot, self.kind.clone(), self.rect);
+        let id = match *slot {
+            Some(id) if scene.get(id).is_some() => id,
+            _ => {
+                let id = scene.add_node(parent, self.kind.clone(), self.rect);
+                *slot = Some(id);
+                id
+            }
+        };
         update_node_if_changed(
             scene,
             id,
@@ -832,13 +860,9 @@ impl Brush<'_> {
             feather: 0.75,
         };
         Draw::new(kind, rect, z).put(scene, parent, &mut pane.glass, visible, spring);
-        Draw::line(self.tone.glass_rim, rect, z).round(radius).put(
-            scene,
-            parent,
-            &mut pane.rim,
-            visible,
-            spring,
-        );
+        Draw::line(paint(self.tone.glass_rim), rect, z)
+            .round(radius)
+            .put(scene, parent, &mut pane.rim, visible, spring);
     }
 
     fn text_width(&self, text: &str, font: &TextFont) -> f32 {
@@ -962,10 +986,15 @@ fn sentence(text: &str) -> String {
 }
 
 impl SceneReconciler {
+    fn palette(&self) -> Palette {
+        let made = || Palette::of(&self.config);
+        self.edge.palette.unwrap_or_else(made)
+    }
+
     fn brush<'a>(&'a self, glass: &'a BTreeMap<String, LayerEffects>) -> Brush<'a> {
         Brush {
             glass,
-            tone: Palette::of(&self.config).tone,
+            tone: self.palette().tone,
             measure: self.config.text_measure.as_deref(),
             text_px: text_px(&self.config),
         }
@@ -984,7 +1013,7 @@ impl SceneReconciler {
 
     /// The ring that `p` should have.
     fn wanted_ring(&self, p: &Placement, desktop: &Desktop, border_w: f32) -> Ring {
-        let palette = Palette::of(&self.config);
+        let palette = self.palette();
         let ring = |color: LinearRgba, opacity: f32| Ring {
             color: LinearRgba { a: 1.0, ..color },
             opacity: opacity * color.a,
@@ -1059,6 +1088,14 @@ impl SceneReconciler {
             .filter(|t| *t != BREATHED)
             .map_or(1.0, |t| breath(t, now_ms));
         let [shadow, contact] = shadows(&style, w.lift.draw(now_ms), p.in_focus);
+        let changes = w.changes();
+        if changes != self.edge.changing.contains(&p.window) {
+            if changes {
+                self.edge.changing.push(p.window);
+            } else {
+                self.edge.changing.retain(|w| *w != p.window);
+            }
+        }
         EdgeFrame {
             ring: ring.color,
             ring_opacity: ring.opacity * breath,
@@ -1079,7 +1116,7 @@ impl SceneReconciler {
         let Some(mut w) = self.edge.windows.remove(&p.window) else {
             return;
         };
-        let palette = Palette::of(&self.config);
+        let palette = self.palette();
         let tone = palette.tone;
         let spring = at.animate.then_some(at.spring);
         let framed = at.visible && at.parts > 0.001 && at.border_w > 0.0;
@@ -1099,7 +1136,7 @@ impl SceneReconciler {
         .clip(around(at.radius))
         .put(scene, at.group, &mut w.line, framed, spring);
         // The hairline lies under the ring, on the inside of the room that the ring has.
-        let (color, strength) = tone.hairline;
+        let (color, strength) = palette.hairline;
         Draw::line((color, strength * at.parts), at.content.expand(1.0), 0)
             .clip(around(inner))
             .put(
@@ -1110,7 +1147,7 @@ impl SceneReconciler {
                 spring,
             );
         // Beside the ring it would be a second line.
-        let (rim, strength) = tone.rim;
+        let (rim, strength) = palette.rim;
         let rim = (rim, strength * (1.0 - frame.ring_opacity) * at.parts);
         Draw::line(rim, at.content, 2)
             .clip(shape(inner))
@@ -1434,7 +1471,7 @@ impl SceneReconciler {
         now_ms: u64,
     ) {
         let mut previews = std::mem::take(&mut self.edge.previews);
-        let palette = Palette::of(&self.config);
+        let palette = self.palette();
         let brush = self.brush(glass);
         let radius = self.config.corner_radius;
         let fade = self.panel_fade();
@@ -1488,7 +1525,7 @@ impl SceneReconciler {
         let fade = self.panel_fade();
         let wanted = selection.filter(|s| self.space_visible(desktop, s.space, scene));
         if let Some(selection) = wanted {
-            let palette = Palette::of(&self.config);
+            let palette = self.palette();
             let ring = selection.rect.expand(2.0);
             let radius = if self.config.corner_radius > 0.0 {
                 self.config.corner_radius + 2.0
@@ -1564,7 +1601,7 @@ impl SceneReconciler {
                 && self.space_visible(desktop, r.space, scene)
         });
         if let Some(resize) = shown {
-            let palette = Palette::of(&self.config);
+            let palette = self.palette();
             let brush = self.brush(glass);
             let rect = resize.rect;
             let parent = self.space_parent(resize.space, scene);
@@ -1693,9 +1730,12 @@ mod tests {
         // swaypplet's accent step 11 in light and in dark, and the accent of the dark config.
         let light = poise_math::Oklch::new(0.45, 0.08, 155.0, 1.0).to_linear_rgba();
         let dark = poise_math::Oklch::new(0.84, 0.09, 150.0, 1.0).to_linear_rgba();
-        assert_eq!(outside_line(light), (WHITE, 0.60));
-        assert_eq!(outside_line(dark), (BLACK, 0.45));
-        assert_eq!(outside_line(hex(0x68_9d6a).to_linear()), (BLACK, 0.45));
+        assert_eq!(outside_line(light), (WHITE.to_linear(), 0.60));
+        assert_eq!(outside_line(dark), (BLACK.to_linear(), 0.45));
+        assert_eq!(
+            outside_line(hex(0x68_9d6a).to_linear()),
+            (BLACK.to_linear(), 0.45)
+        );
     }
 
     #[test]

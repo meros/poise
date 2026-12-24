@@ -1,4 +1,5 @@
 use crate::fingerprint::Fingerprint;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::{Arc, Mutex};
@@ -379,9 +380,37 @@ struct ResolvedCache {
     offscreen_clip: bool,
     clip_rect: Option<Rect>,
     ancestor_clips: Arc<[ResolvedClip]>,
-    /// `None` when the node drew nothing (faded out completely).
-    resolved: Option<(ResolvedNode, Rect, u64)>,
+    drawn: Drawn,
     seen: u64,
+}
+
+impl SceneNode {
+    /// Whether it and what is under it can draw anything.
+    fn shows(&self) -> bool {
+        self.visible && self.opacity > 0.001
+    }
+}
+
+/// What a walk over the nodes reads and writes.
+struct Walk<'a, 'w> {
+    cache: Option<(&'w mut FastMap<SceneNodeId, ResolvedCache>, u64)>,
+    out: &'w mut Vec<ResolvedNode>,
+    /// What the damage diff compares, for each node of `out`.
+    damage: &'w mut Vec<(Rect, u64)>,
+    /// The children still to walk with their heights, those of the deepest group last.
+    level: Vec<(i32, &'a SceneNode)>,
+}
+
+/// What a node came to when it was last resolved.
+#[derive(Debug, Clone)]
+enum Drawn {
+    /// Nothing: it is faded out completely.
+    Nothing,
+    /// Something, but it had just changed. A node that moves changes in every frame, and a copy
+    /// of it would never be used: it is kept once two frames in a row want the same.
+    Changed,
+    /// The node, and what the damage diff compares.
+    Kept(Box<(ResolvedNode, Rect, u64)>),
 }
 
 /// The surface a node of `kind` draws or reads, if any.
@@ -1006,7 +1035,8 @@ impl SceneGraph {
     /// Returns `true` if any animation is still running.
     pub fn tick_f64(&mut self, dt_secs: f64) -> bool {
         self.ticks = self.ticks.wrapping_add(1);
-        let mut animating = self.step_views(dt_secs);
+        let views = self.step_views(dt_secs);
+        let mut animating = false;
         let mut changed_nodes: Vec<(SceneNodeId, Rect, Rect)> = Vec::new();
         for node in self.nodes.values_mut() {
             if let Some(spring) = &mut node.anim_rect {
@@ -1035,14 +1065,33 @@ impl SceneGraph {
             for &(id, _, _) in &changed_nodes {
                 self.node_revs.insert(id, self.generation);
             }
+            // The parts of a window move together, under one parent.
+            let mut above: Option<(SceneNodeId, Mat4)> = None;
             for (id, prev_local, next_local) in changed_nodes {
-                let wt = self.world_transform(id).unwrap_or(Mat4::IDENTITY);
+                let Some((transform, parent)) = self.get(id).map(|n| (n.transform, n.parent))
+                else {
+                    continue;
+                };
+                let wt = match (parent, above) {
+                    (None, _) => transform,
+                    (Some(parent), Some((of, wt))) if of == parent => wt * transform,
+                    (Some(parent), _) => {
+                        let wt = self.world_transform(parent).unwrap_or(Mat4::IDENTITY);
+                        above = Some((parent, wt));
+                        wt * transform
+                    }
+                };
                 let prev_world = wt.transform_rect_aabb(prev_local);
                 let next_world = wt.transform_rect_aabb(next_local);
                 self.damage.add_moved_rect(prev_world, next_world);
             }
         }
-        animating
+        *self
+            .springs_running
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((self.generation, self.ticks, animating));
+        views || animating
     }
 
     fn cache_key(&self) -> PaintCacheKey {
@@ -1173,9 +1222,14 @@ impl SceneGraph {
     /// Resolve the paint order, reusing what `cache` holds (with the build's number) when given.
     fn build_paint_order(
         &self,
-        mut cache: Option<(&mut FastMap<SceneNodeId, ResolvedCache>, u64)>,
+        cache: Option<(&mut FastMap<SceneNodeId, ResolvedCache>, u64)>,
     ) -> (Vec<ResolvedNode>, Vec<(Rect, u64)>) {
-        let mut out = Vec::new();
+        // As many as last time, and some more: a node is most of a kilobyte, so a list that grows
+        // step by step copies the desktop several times over.
+        let expected = cache.as_ref().map_or(0, |(c, _)| c.len());
+        let mut out = Vec::with_capacity(expected + 8);
+        // What the damage diff compares, for each node of `out`.
+        let mut damage: Vec<(Rect, u64)> = Vec::with_capacity(expected + 8);
         let hide_base = self.overrides.iter().find_map(|ov| match ov {
             SceneOverride::HideBaseLayer { backdrop_color } => Some(*backdrop_color),
             SceneOverride::InjectNode { .. } => None,
@@ -1214,32 +1268,26 @@ impl SceneGraph {
                 color_description: ColorDescription::srgb(),
                 rendering_intent: RenderingIntent::Perceptual,
             });
+            damage.push(damage_key(&out[0]));
         } else {
             let ancestor_clips: Arc<[ResolvedClip]> = Arc::from([]);
-            self.walk_node(
-                self.root,
-                Inherited {
+            let mut walk = Walk {
+                cache,
+                out: &mut out,
+                damage: &mut damage,
+                level: Vec::with_capacity(64),
+            };
+            if let Some(root) = self.nodes.get(&self.root).filter(|n| n.shows()) {
+                let inherited = Inherited {
                     transform: Mat4::IDENTITY,
                     opacity: 1.0,
                     desaturation: 0.0,
                     only_output: None,
                     offscreen_clip: false,
                     clip_rect: None,
-                },
-                &ancestor_clips,
-                &mut cache,
-                &mut out,
-            );
-        }
-        // What the damage diff compares, for the nodes the walk resolved anew.
-        let mut damage: Vec<(Rect, u64)> = Vec::with_capacity(out.len());
-        for node in &out {
-            let cached = cache
-                .as_ref()
-                .and_then(|(c, _)| c.get(&node.id))
-                .and_then(|c| c.resolved.as_ref())
-                .map(|(_, aabb, fp)| (*aabb, *fp));
-            damage.push(cached.unwrap_or_else(|| damage_key(node)));
+                };
+                self.walk_node(root, inherited, &ancestor_clips, &mut walk);
+            }
         }
 
         // Append non-destructive injected override nodes sorted by z_index.
@@ -1305,20 +1353,14 @@ impl SceneGraph {
         (out, damage)
     }
 
-    fn walk_node(
-        &self,
-        id: SceneNodeId,
+    fn walk_node<'a>(
+        &'a self,
+        node: &'a SceneNode,
         parent: Inherited,
         parent_clips: &Arc<[ResolvedClip]>,
-        cache: &mut Option<(&mut FastMap<SceneNodeId, ResolvedCache>, u64)>,
-        out: &mut Vec<ResolvedNode>,
+        walk: &mut Walk<'a, '_>,
     ) {
-        let Some(node) = self.nodes.get(&id) else {
-            return;
-        };
-        if !node.visible || node.opacity <= 0.001 {
-            return;
-        }
+        let id = node.id;
         if let SceneNodeKind::BackdropBlur { surface, .. } = node.kind
             && !self
                 .surfaces
@@ -1373,62 +1415,88 @@ impl SceneGraph {
         if !matches!(node.kind, SceneNodeKind::Root | SceneNodeKind::Group { .. }) {
             let node_rev = self.node_rev(id);
             let surface_rev = kind_surface(&node.kind).map_or(0, |s| self.surfaces.rev(s));
-            let reused = cache.as_mut().and_then(|(c, seq)| {
-                let entry = c.get_mut(&id)?;
-                let same = entry.node_rev == node_rev
-                    && entry.surface_rev == surface_rev
-                    && entry.world_transform == world_transform
-                    && entry.opacity == opacity
-                    && entry.desaturation == desaturation
-                    && entry.only_output == only_output
-                    && entry.offscreen_clip == child_offscreen_clip
-                    && entry.clip_rect == clip_rect
-                    && entry.ancestor_clips == *ancestor_clips;
-                if !same {
-                    return None;
-                }
-                entry.seen = *seq;
-                Some(entry.resolved.as_ref().map(|(n, _, _)| n.clone()))
-            });
-            let drawn = match reused {
-                Some(drawn) => drawn,
+            let resolve = || {
+                self.resolve_node(
+                    node,
+                    world_transform,
+                    opacity,
+                    desaturation,
+                    only_output,
+                    child_offscreen_clip,
+                    clip_rect,
+                    ancestor_clips,
+                )
+            };
+            let mut push = |node: ResolvedNode, key: (Rect, u64)| {
+                walk.out.push(node);
+                walk.damage.push(key);
+            };
+            let entry = (walk.cache.as_mut()).map(|(c, seq)| (c.entry(id), *seq));
+            match entry {
                 None => {
-                    let drawn = self.resolve_node(
-                        node,
+                    if let Some(drawn) = resolve() {
+                        let key = damage_key(&drawn);
+                        push(drawn, key);
+                    }
+                }
+                Some((Entry::Occupied(entry), seq))
+                    if {
+                        let entry = entry.get();
+                        entry.node_rev == node_rev
+                            && entry.surface_rev == surface_rev
+                            && entry.world_transform == world_transform
+                            && entry.opacity == opacity
+                            && entry.desaturation == desaturation
+                            && entry.only_output == only_output
+                            && entry.offscreen_clip == child_offscreen_clip
+                            && entry.clip_rect == clip_rect
+                            && entry.ancestor_clips == *ancestor_clips
+                    } =>
+                {
+                    let entry = entry.into_mut();
+                    entry.seen = seq;
+                    match &entry.drawn {
+                        Drawn::Nothing => {}
+                        Drawn::Kept(kept) => push(kept.0.clone(), (kept.1, kept.2)),
+                        Drawn::Changed => {
+                            if let Some(drawn) = resolve() {
+                                let key = damage_key(&drawn);
+                                entry.drawn = Drawn::Kept(Box::new((drawn.clone(), key.0, key.1)));
+                                push(drawn, key);
+                            }
+                        }
+                    }
+                }
+                Some((entry, seq)) => {
+                    let drawn = resolve();
+                    let now = ResolvedCache {
+                        node_rev,
+                        surface_rev,
                         world_transform,
                         opacity,
                         desaturation,
                         only_output,
-                        child_offscreen_clip,
+                        offscreen_clip: child_offscreen_clip,
                         clip_rect,
-                        ancestor_clips,
-                    );
-                    if let Some((c, seq)) = cache.as_mut() {
-                        c.insert(
-                            id,
-                            ResolvedCache {
-                                node_rev,
-                                surface_rev,
-                                world_transform,
-                                opacity,
-                                desaturation,
-                                only_output,
-                                offscreen_clip: child_offscreen_clip,
-                                clip_rect,
-                                ancestor_clips: Arc::clone(ancestor_clips),
-                                resolved: drawn.as_ref().map(|n| {
-                                    let (aabb, fp) = damage_key(n);
-                                    (n.clone(), aabb, fp)
-                                }),
-                                seen: *seq,
-                            },
-                        );
+                        ancestor_clips: Arc::clone(ancestor_clips),
+                        drawn: if drawn.is_some() {
+                            Drawn::Changed
+                        } else {
+                            Drawn::Nothing
+                        },
+                        seen: seq,
+                    };
+                    match entry {
+                        Entry::Occupied(mut entry) => *entry.get_mut() = now,
+                        Entry::Vacant(entry) => {
+                            entry.insert(now);
+                        }
                     }
-                    drawn
+                    if let Some(drawn) = drawn {
+                        let key = damage_key(&drawn);
+                        push(drawn, key);
+                    }
                 }
-            };
-            if let Some(resolved) = drawn {
-                out.push(resolved);
             }
         }
 
@@ -1440,20 +1508,20 @@ impl SceneGraph {
             offscreen_clip: child_offscreen_clip,
             clip_rect,
         };
-        // Children paint by height, in the order they were added within one height. Most lists
-        // are in that order already: walk them as they are.
-        let z = |cid: &SceneNodeId| self.nodes.get(cid).map_or(0, |c| c.z_index);
-        if node.children.is_sorted_by_key(z) {
-            for &child_id in &node.children {
-                self.walk_node(child_id, inherited, ancestor_clips, cache, out);
-            }
-        } else {
-            let mut children = node.children.clone();
-            children.sort_by_key(z);
-            for child_id in children {
-                self.walk_node(child_id, inherited, ancestor_clips, cache, out);
-            }
+        // Children paint by height, in the order they were added within one height.
+        let first = walk.level.len();
+        let children = node.children.iter().filter_map(|c| self.nodes.get(c));
+        let shown = children.filter(|c| c.shows());
+        walk.level.extend(shown.map(|c| (c.z_index, c)));
+        let level = &mut walk.level[first..];
+        if !level.is_sorted_by_key(|(z, _)| *z) {
+            level.sort_by_key(|(z, _)| *z);
         }
+        for at in first..walk.level.len() {
+            let (_, child) = walk.level[at];
+            self.walk_node(child, inherited, ancestor_clips, walk);
+        }
+        walk.level.truncate(first);
     }
 
     /// What `node` draws, given what it inherits; `None` when it is faded out completely.
