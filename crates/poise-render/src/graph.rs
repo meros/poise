@@ -696,7 +696,7 @@ impl RenderGraph {
         let mut main_deps = Vec::new();
         let mut mipmap_passes: BTreeMap<SurfaceId, PassId> = BTreeMap::new();
         let mut unique_sources = BTreeMap::<SurfaceId, ()>::new();
-        let mut expanded_damage = without_covered(initial_damage);
+        let mut expanded_damage = initial_damage;
         // Hardly ever more than an operation for each node.
         let mut ops = Vec::with_capacity(paint_list.len() + 4);
         let mut consumed_by_group: HashSet<usize> = HashSet::new();
@@ -1331,22 +1331,6 @@ fn backdrop_opacities(node: &ResolvedNode) -> (f32, f32) {
     }
     let over = (1.0 - real) * node.opacity;
     (1.0 - (1.0 - node.opacity) / (1.0 - over), over)
-}
-
-/// `damage` without the rectangles that another one covers. The parts of a window that moves lie
-/// inside its shadow, and each rectangle is compared with every blur region.
-fn without_covered(mut damage: Vec<Rect>) -> Vec<Rect> {
-    let mut i = 0;
-    while i < damage.len() {
-        let covered = (damage.iter().enumerate())
-            .any(|(j, d)| j != i && rect_covers(*d, damage[i]) && !damage[i].is_empty());
-        if covered {
-            damage.remove(i);
-        } else {
-            i += 1;
-        }
-    }
-    damage
 }
 
 /// Grow the damage that meets `region` by `radius`, because a backdrop read there changes as far
@@ -2076,6 +2060,40 @@ mod tests {
             graph_with_blur.culled_nodes, 0,
             "active BackdropBlur above must conservatively preserve intersecting backdrop nodes"
         );
+    }
+
+    /// An opening window damages its shadow, its lines, its content and the windows it moves,
+    /// many rectangles inside a few larger ones. Over 8 they reach the renderer as one
+    /// bounding box (`physical_damage_rects`), so a frame draws one slice: dropping the inner
+    /// ones would leave a few overlapping slices, each drawing the ops under it again (5982e378
+    /// made an open +75 % dearer on GLES that way).
+    #[cfg(any(feature = "gles", feature = "vulkan"))]
+    #[test]
+    fn nested_damage_of_an_opening_window_stays_one_slice() {
+        let output = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let mut scene = SceneGraph::new();
+        scene.add_node(
+            scene.root,
+            SceneNodeKind::Group {
+                offscreen_required: false,
+            },
+            output,
+        );
+        let mut damage = vec![
+            Rect::new(0.0, 0.0, 600.0, 400.0),
+            Rect::new(500.0, 0.0, 700.0, 400.0),
+            Rect::new(300.0, 300.0, 600.0, 300.0),
+        ];
+        damage.extend((0..7).map(|i| Rect::new(20.0 + i as f32 * 60.0, 40.0, 50.0, 300.0)));
+        let graph = RenderGraph::compile(&scene, output, damage);
+        let slices = crate::damage::physical_damage_rects(
+            &graph.expanded_damage,
+            graph.output_rect,
+            1.0,
+            1280,
+            800,
+        );
+        assert_eq!(slices.len(), 1, "one slice, got {slices:?}");
     }
 
     #[test]
