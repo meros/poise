@@ -473,7 +473,7 @@ fn undone_while_they_fade_they_come_back_from_where_they_are() {
                 // The first frame after the turn may be one more step of the way out.
                 let top = is.iter().copied().max().unwrap();
                 let at = is.iter().position(|b| *b == top).unwrap();
-                assert!(at <= turn + 1, "{label}");
+                assert!(at <= turn + 1 && top > 75, "{label}");
                 assert!(turn > 9 || top < WALLPAPER - 10, "{label}");
                 assert!(is[..=at].is_sorted(), "{label}");
                 let back = &is[at.max(turn)..];
@@ -514,9 +514,14 @@ fn toggled_fast_nothing_jumps() {
     );
 }
 
-/// The same but for rounding, and the edge of a window that passes right beside the output.
-fn alike(a: &RgbaFrame, b: &RgbaFrame) -> bool {
-    a.data.iter().zip(&b.data).all(|(a, b)| a.abs_diff(*b) <= 4)
+/// The same but for rounding, in the columns left of `right`.
+fn alike(a: &RgbaFrame, b: &RgbaFrame, right: u32) -> bool {
+    (0..H).all(|y| {
+        (0..right).all(|x| {
+            let (a, b) = (a.pixel(x, y), b.pixel(x, y));
+            a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 4)
+        })
+    })
 }
 
 /// Only what is on the output of the fullscreen window fades.
@@ -532,10 +537,13 @@ fn another_output_stays_as_it_is() {
     for cmd in ["enable", "disable"] {
         desk.run(&format!("[app_id=a] fullscreen {cmd}"));
         for (i, frame) in desk.film(cmd, 30, &mut apps).iter().enumerate() {
-            assert!(alike(frame, &rest), "{cmd}: frame {i} changed");
+            // The window's shadow falls over the edge while it is above everything.
+            assert!(alike(frame, &rest, W - 64), "{cmd}: frame {i} changed");
         }
         assert_eq!(apps[0].wanted() == (640, 400), cmd == "enable");
     }
+    desk.settle(&mut apps);
+    assert!(alike(&desk.shot("after"), &rest, W), "all is back");
 }
 
 /// Locked while the siblings fade: after the unlock only the window is there, and they come back.
@@ -568,7 +576,7 @@ fn a_lock_in_the_middle_of_the_fade_leaves_nothing_half_way() {
     assert_eq!(box_of(&desk.shot("unlocked"), RED), Some(WHOLE));
     desk.run("[app_id=a] fullscreen disable");
     desk.settle(&mut apps);
-    assert!(alike(&desk.shot("back"), &rest), "all is back");
+    assert!(alike(&desk.shot("back"), &rest, W), "all is back");
 }
 
 /// A win31 window has no motion: in one frame it is there, and all else goes in that same frame.
