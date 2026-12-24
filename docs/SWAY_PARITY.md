@@ -27,7 +27,7 @@ A command that cannot be carried out gives `success: false` with a reason and ch
 | `layout default\|splith\|splitv\|tabbed\|stacking` | As sway; `default` returns to the last split layout. |
 | `layout toggle [split\|all]`, `layout toggle <list>` | As sway. |
 | Title bars of `tabbed` and `stacking` containers | As sway, also on floating and fullscreen containers: a click focuses what had focus last in that tab, the wheel goes through the tabs (round at the ends), and a middle click closes a window. `deco_rect` has their place. |
-| `floating_modifier` and the left button on a tile | As sway: to a side of a tile, in its place, or among tabs, with a preview of where it lands ([TILED_DRAG.md](TILED_DRAG.md)). |
+| `floating_modifier` and the left button on a tile | To a side of a tile, in its place, or among tabs, as sway, with a preview of where it lands ([TILED_DRAG.md](TILED_DRAG.md)). Without the modifier a title bar does not drag its tile: sway's `tiling_drag` is not there. |
 | `swap container with id\|con_id\|mark <arg>` | As sway: place, size, floating and fullscreen state change hands; focus stays on the same container. |
 | `resize grow\|shrink <edge or axis> [<n> [px\|ppt] [or <n> ppt]]` | As sway: changes the nearest container that has a neighbour on that side. |
 | `resize set [width] <n> [px\|ppt] [[height] <n> [px\|ppt]]` | As sway. |

@@ -1,12 +1,12 @@
 # Dragging tiled windows with the mouse
 
-Status: built on the branch `feat/tiled-drag`. The two smaller pieces of the look at the end are for
-after 0.9.
-
 ## Use
 
 Hold `floating_modifier` (Super by default) and press the left button on a tiled window. Move the
 mouse, and the window comes along as a small copy. A preview shows exactly where it lands. Let go.
+
+The modifier is always needed. sway also drags a tile by its title bar without it (`tiling_drag`, on by
+default); in Poise that does nothing.
 
 | Pointer over | What a drop does |
 | --- | --- |
@@ -61,18 +61,3 @@ window), `poise-harness/tests/tiled_drag.rs` (real clients), and those of the lo
 
 Beyond sway: a window can also go above or below a whole group of tabs, and the gaps belong to the
 nearest tile. Not there: dropping on the title of a plain tile does not make tabs of the two.
-
-## The two smaller pieces, after 0.9
-
-**`client.*` at run time.** `client.focused` and the others are read from the config only. As a
-command they are accepted and do nothing (`poise-wm/src/command.rs`, `WmCommand::Nop`). swaypplet
-sends them when it turns light or dark, so the rings do not follow. Apply them to the title colours
-that the look reads (`ReconcilerConfig::titles`; `Palette::of` makes edge's colours from it in each
-pass), keep them over a live switch as `poise_look` is kept, and let a config reload put the
-config's own back. Then correct the row in [LIVE_SWITCH.md](LIVE_SWITCH.md).
-
-**Brighter borders from swaypplet.** That is the repository `swaypplet`, not this one:
-`client_colors` in `crates/ui/src/theme/sway.rs` gives `client.focused` the accent's background
-colour as its child_border, which is step 9. The look wants step 11, which stands out better as a
-2 px ring. Only child_border changes. sway's own borders get it too, so show the owner both. It has
-an effect in Poise only once the piece above is done.
