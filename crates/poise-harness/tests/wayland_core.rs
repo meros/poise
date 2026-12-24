@@ -853,6 +853,8 @@ fn fullscreen_hides_the_bar_also_for_a_group_of_windows() {
             .and_then(|l| l["visible"].as_bool())
             .expect("layer")
     };
+    // The bar lies below the window from the start, and hides once the app has answered.
+    let under_the_window = || poise_harness::wait::wait_for("the bar hides", || !visible("bar"));
     let click_bar = || -> serde_json::Value {
         serde_json::from_str(&comp.run_command("poise_click 100 20")).expect("click json")
     };
@@ -862,7 +864,7 @@ fn fullscreen_hides_the_bar_also_for_a_group_of_windows() {
     // One window.
     comp.run_command("fullscreen");
     assert_eq!(right.wait_for_size((1280, 720)), (1280, 720));
-    assert!(!visible("bar"));
+    under_the_window();
     assert!(visible("osd"), "overlays stay above fullscreen");
     assert!(click_bar()[0]["focused_layer"].is_null());
     comp.run_command("fullscreen");
@@ -873,7 +875,7 @@ fn fullscreen_hides_the_bar_also_for_a_group_of_windows() {
     comp.run_command("fullscreen");
     assert_eq!(left.wait_for_size((640, 720)), (640, 720));
     assert_eq!(right.wait_for_size((640, 720)), (640, 720));
-    assert!(!visible("bar"));
+    under_the_window();
 
     // A launcher that takes the keyboard shows above it.
     let mut launcher = WaylandTestClient::connect(&comp.wayland_socket);
@@ -894,7 +896,7 @@ fn fullscreen_hides_the_bar_also_for_a_group_of_windows() {
     comp.run_command("workspace 9");
     assert!(visible("bar"));
     comp.run_command("workspace back_and_forth");
-    assert!(!visible("bar"));
+    under_the_window();
     comp.run_command("fullscreen");
     assert_eq!(left.wait_for_size((640, 680)), (640, 680));
     assert!(visible("bar"));
