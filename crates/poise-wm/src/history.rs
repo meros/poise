@@ -164,12 +164,6 @@ impl WmSnapshot {
     }
 
     #[must_use]
-    pub fn active_workspace_name(&self) -> Option<&str> {
-        let ws_id = self.active_workspace_id()?;
-        self.workspaces.get(&ws_id).map(|w| w.name.as_str())
-    }
-
-    #[must_use]
     pub fn window_rect(&self, window: WindowId) -> Option<Rect> {
         let nid = *self.window_to_node.get(&window)?;
         self.containers.get(&nid).map(|c| c.rect)

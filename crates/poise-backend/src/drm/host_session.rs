@@ -84,16 +84,6 @@ impl HostSession {
         let _ = channel.flush();
     }
 
-    /// A device was unplugged: the host may close its own copy too.
-    pub fn device_gone(&self, path: &Path) {
-        let mut channel = self.channel.borrow_mut();
-        channel.send(&FromPoise::CloseDevice {
-            path: path.to_string_lossy().into_owned(),
-            gone: true,
-        });
-        let _ = channel.flush();
-    }
-
     /// With a test seat (`LIBSEAT_BACKEND=noop` in the host): act as if the session went away or
     /// came back. The host answers with `Pause` or `Activate`.
     pub fn test_session(&self, active: bool) {

@@ -1434,7 +1434,6 @@ dependencies = [
  "serde_json",
  "smithay",
  "tempfile",
- "thiserror 2.0.21",
  "tracing",
  "wayland-backend",
  "wayland-protocols",
@@ -1480,8 +1479,6 @@ dependencies = [
  "libc",
  "poise-backend",
  "poise-config",
- "poise-input",
- "poise-shell",
  "poise-shell-float",
  "poise-shell-i3",
  "poise-wm",
@@ -1555,7 +1552,6 @@ dependencies = [
  "drm",
  "libc",
  "libseat",
- "proptest",
  "serde",
  "serde_json",
  "tempfile",
@@ -1692,7 +1688,6 @@ dependencies = [
 name = "poise-shell-i3"
 version = "0.1.0"
 dependencies = [
- "calloop 0.14.4",
  "poise-ai",
  "poise-config",
  "poise-desktop",
@@ -1721,7 +1716,6 @@ version = "0.1.0"
 dependencies = [
  "poise-desktop",
  "poise-look-fx",
- "poise-math",
  "poise-presence",
  "poise-scene",
  "poise-shell",

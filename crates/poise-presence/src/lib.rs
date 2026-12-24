@@ -122,15 +122,6 @@ impl Presence {
         (intensity > 0.005).then_some((pulse, intensity))
     }
 
-    #[must_use]
-    pub fn active_pulse_windows(&self, now_ms: u64) -> Vec<WindowId> {
-        self.pulses
-            .values()
-            .filter(|p| p.is_active_at(now_ms))
-            .map(|p| p.window)
-            .collect()
-    }
-
     /// Drop what is over, and what is on windows that are gone.
     pub fn prune(&mut self, wm: &WmState, now_ms: u64) {
         self.pulses

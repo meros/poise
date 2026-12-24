@@ -5,8 +5,8 @@ use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use poise_math::{
-    ColorDescription, LinearRgba, Mat4, Point, Rect, RenderingIntent, Spring, SpringConfig,
-    SpringRect, Squircle, Srgba,
+    ColorDescription, LinearRgba, Mat4, Rect, RenderingIntent, Spring, SpringConfig, SpringRect,
+    Squircle, Srgba,
 };
 use poise_types::{FillKey, LayerEffects, TextFont, WindowBlur, WindowId};
 use serde::{Deserialize, Serialize};
@@ -671,25 +671,6 @@ impl SceneGraph {
             }
         }
         true
-    }
-
-    /// Where a node's surface-local `(0, 0)` lies in world space. For untransformed nodes this is
-    /// `local_rect.origin() - content_offset`; for transformed nodes it transforms that corner
-    /// through the node's accumulated `world_transform`.
-    #[must_use]
-    pub fn surface_origin(&self, id: SceneNodeId) -> Option<Point> {
-        let node = self.nodes.get(&id)?;
-        let offset = match node.kind {
-            SceneNodeKind::SurfaceInstance { surface, .. }
-            | SceneNodeKind::CrossfadeSurface { surface, .. } => self
-                .surfaces
-                .get(surface)
-                .map_or(Point::ZERO, crate::surface::SurfaceSource::content_offset),
-            _ => Point::ZERO,
-        };
-        let local_origin = Point::new(node.local_rect.x - offset.x, node.local_rect.y - offset.y);
-        let wt = self.world_transform(id)?;
-        Some(wt.transform_point_2d(local_origin))
     }
 
     #[must_use]
@@ -2461,7 +2442,7 @@ mod tests {
             Rect::new(100.0, 100.0, 640.0, 720.0),
         );
         graph.get_mut(group).unwrap().transform =
-            Mat4::scale_around(0.5, 0.5, Point::new(100.0, 100.0));
+            Mat4::scale_around(0.5, 0.5, poise_math::Point::new(100.0, 100.0));
         graph.add_node(
             group,
             SceneNodeKind::SurfaceInstance {
