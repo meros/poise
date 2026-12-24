@@ -20,7 +20,7 @@ use crate::capabilities::{AgentCapabilities, Capability};
 pub enum AgentRolePreset {
     /// Read-only inspection and window capture (`read_tree`, `capture_window`).
     Observer,
-    /// Visual inspection, layout arrangement, previews, and spatial annotations — no `spawn` or
+    /// Visual inspection, layout arrangement and annotations — no `spawn` or
     /// `inject_input`.
     LayoutCopilot,
     /// Full automation including `inject_input` strictly scoped to explicit `allowed_workspaces`.
@@ -74,7 +74,7 @@ impl AgentRolePreset {
                 "Read-only desktop inspection and per-window capture with zero mutation or input injection"
             }
             Self::LayoutCopilot => {
-                "Read, capture, arrange windows, ghost previews, spatial callouts, and handoffs; no spawn or virtual input"
+                "Read, capture, arrange and annotate windows; no spawn or virtual input"
             }
             Self::SandboxedRunner => {
                 "Full automation including virtual input injection strictly isolated to explicit allowed_workspaces"

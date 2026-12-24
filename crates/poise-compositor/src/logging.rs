@@ -7,8 +7,8 @@
 //! The file and stderr are written by threads of their own, never by the thread that draws: a
 //! write to a file can wait seconds for the disk when memory is short, and stderr is a socket
 //! to journald, which can be just as slow. One such write held a frame for 1.3 s
-//! (docs/EFFICIENCY.md, the freezes). No line is dropped; they are written in order, and what is
-//! still queued is written when the guards in [`LogSinks`] are dropped.
+//! (docs/history/efficiency.md, the freezes). No line is dropped; they are written in order, and
+//! what is still queued is written when the guards in [`LogSinks`] are dropped.
 
 use std::path::{Path, PathBuf};
 

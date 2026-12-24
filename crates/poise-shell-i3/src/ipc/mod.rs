@@ -1,4 +1,4 @@
-//! Sway IPC, the i3 shell's own control socket (step 6b of `docs/ENGINE_AND_SHELL.md`).
+//! Sway IPC, the i3 shell's own control socket (`docs/ENGINE_AND_SHELL.md`).
 //!
 //! The shell owns the socket, the framing, the subscriptions and the routing of every request:
 //! the Sway messages go to [`poise_ipc::IpcRouter`] and the WM, the shell's own `poise_*`
@@ -24,7 +24,6 @@ use tracing::{debug, warn};
 
 pub use poise_ipc::DrawnFrames;
 pub use server::{IpcClient, IpcServer};
-pub use visuals::ModeFacts;
 
 /// The shell's IPC: the socket, once bound, and what goes out on it.
 #[derive(Default)]
@@ -305,7 +304,9 @@ fn serve(
                     server.park(client, msg, msgs);
                     return;
                 }
-                Own::Wm => {}
+                Own::Wm => {
+                    server.note_without_effect(text);
+                }
             }
         }
         if !answer(host, &mut client, &msg) {

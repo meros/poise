@@ -17,7 +17,7 @@ use crate::protocols::layer_shell::{
     LayerSurfaceConfig, PoiseLayerShellHandler, PoiseLayerSurface,
 };
 
-/// Layer-shell surface tracking for swaypplet glass overlays, bars, and OSDs.
+/// Layer-shell surface tracking for posture glass overlays, bars, and OSDs.
 pub struct TrackedLayerSurface {
     pub id: u64,
     pub layer_surface: PoiseLayerSurface,
@@ -35,7 +35,7 @@ pub struct TrackedLayerSurface {
 
 impl PoiseState {
     /// Recompute all `zwlr-layer-shell-v1` geometries, exclusive zones, and `WmState::usable_area`
-    /// per output using Plane 1's deterministic `arrange_layers` solver.
+    /// per output using the WM's deterministic `arrange_layers` solver.
     pub fn arrange_layer_surfaces(&mut self) {
         let mut output_ids: Vec<OutputId> = self.outputs.keys().copied().collect();
         output_ids.sort_by_key(|o| o.0);

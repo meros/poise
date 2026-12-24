@@ -1,6 +1,6 @@
 //! `GET_CONFIG` answers with the config text Poise loaded, as sway does.
 //!
-//! Clients read it to learn the session's bindings. swaypplet's held-Super sheet builds every row
+//! Clients read it to learn the session's bindings. posture's held-Super sheet builds every row
 //! from the `bindsym` lines in it; when Poise answered with its own TOML dump instead, the sheet
 //! had no rows and showed as an empty glass card (dogfood #2, 2026-12-21).
 
@@ -24,8 +24,8 @@ const MAIN: &str = r#"# a sway config, as the owner writes it
 set $mod Mod4
 floating_modifier $mod
 bindsym $mod+Return exec alacritty
-bindsym --no-repeat $mod+Tab exec swaypplet-jump step
-bindsym --release Caps_Lock exec swaypplet-osd --caps-lock
+bindsym --no-repeat $mod+Tab exec posture-jump step
+bindsym --release Caps_Lock exec posture-osd --caps-lock
 include conf.d/*.conf
 "#;
 

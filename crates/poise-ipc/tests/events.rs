@@ -2,7 +2,7 @@
 //! stream of the client.
 
 use poise_ipc::{EventType, IpcRouter};
-use poise_math::{Rect, Size};
+use poise_math::Rect;
 use poise_wm::{WindowId, WmEvent, WmState};
 use swayipc_types::{
     BindingEvent, ModeEvent, Node, NodeLayout, NodeType, OutputEvent, TickEvent, WindowChange,
@@ -32,7 +32,8 @@ fn decode(wm: &WmState, events: &[WmEvent]) -> Vec<Event> {
                 EventType::Window => return Event::Window(parse(payload)),
                 EventType::Workspace => {
                     let event: Box<WorkspaceEvent> = parse(payload);
-                    assert!(event.current.is_some(), "only `reload` has no workspace");
+                    let reload = event.change == WorkspaceChange::Reload;
+                    assert_eq!(event.current.is_none(), reload, "only `reload` has none");
                     return Event::Workspace(event);
                 }
                 EventType::Mode => drop(parse::<ModeEvent>(payload)),
@@ -178,6 +179,19 @@ fn events_about_what_the_same_batch_removed_have_its_node() {
     }
 }
 
+/// Bars and shells that set something with commands set it again when they hear this.
+#[test]
+fn a_reload_is_the_workspace_event_that_sway_sends() {
+    let mut wm = session();
+    let events = run(&mut wm, "reload");
+    let events = decode(&wm, &events);
+    let [Event::Workspace(event)] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(event.change, WorkspaceChange::Reload);
+    assert!(event.old.is_none());
+}
+
 #[test]
 fn every_event_of_a_session_decodes() {
     let mut wm = session();
@@ -214,11 +228,6 @@ fn every_event_of_a_session_decodes() {
         let events = wm.close_window(window);
         step(&wm, events);
     }
-    let size = Size::new(800.0, 600.0);
-    let agent = wm.create_agent_workspace("agent-1", "me", size);
-    step(&wm, agent.expect("created").1);
-    let destroyed = wm.destroy_agent_workspace("agent-1");
-    step(&wm, destroyed.expect("destroyed"));
     let events = wm.remove_output(output);
     step(&wm, events);
 }

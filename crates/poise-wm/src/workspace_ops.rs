@@ -197,7 +197,7 @@ impl WmState {
         let mut list: Vec<_> = self
             .workspaces
             .values()
-            .filter(|w| w.output == Some(output) && !w.kind.is_agent())
+            .filter(|w| w.output == Some(output))
             .map(|w| (w.num.unwrap_or(i32::MAX), w.id))
             .collect();
         list.sort_unstable();
@@ -379,7 +379,7 @@ impl WmState {
         let dead: Vec<WorkspaceId> = self
             .workspaces
             .values()
-            .filter(|ws| !ws.kind.is_agent() && ws.floating.is_empty())
+            .filter(|ws| ws.floating.is_empty())
             .filter(|ws| ws.output.is_some_and(|o| self.outputs.contains_key(&o)))
             .filter(|ws| !self.outputs.values().any(|o| o.active_workspace == ws.id))
             .filter(|ws| {
@@ -425,7 +425,7 @@ impl WmState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{WmCommand, WorkspaceKind, parse_sway_commands};
+    use crate::parse_sway_commands;
 
     fn run(wm: &mut WmState, commands: &str) -> Result<(), CommandError> {
         for cmd in parse_sway_commands(commands).expect("valid commands") {
@@ -525,24 +525,6 @@ mod tests {
         assert_eq!(wm.window_workspace(win), wm.active_workspace_id());
         run(&mut wm, "workspace 3; scratchpad show").expect("show");
         assert_eq!(wm.window_workspace(win), wm.active_workspace_id());
-    }
-
-    #[test]
-    fn agent_workspaces_are_never_removed_as_empty() {
-        let mut wm = WmState::new();
-        output(&mut wm, "A", 0.0, 0.0);
-        wm.apply(WmCommand::CreateAgentWorkspace {
-            name: "agent:x".into(),
-            owner: "x".into(),
-            width: 800.0,
-            height: 600.0,
-        });
-        run(&mut wm, "workspace 2; workspace 3").expect("switch");
-        let agents = wm
-            .workspaces
-            .values()
-            .filter(|w| w.kind != WorkspaceKind::User);
-        assert_eq!(agents.count(), 1);
     }
 
     #[test]

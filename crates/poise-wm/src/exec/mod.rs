@@ -4,6 +4,7 @@
 //! The commands follow sway 1.12; `docs/SWAY_PARITY.md` lists them and the deliberate
 //! differences. They change the tree through [`crate::tree_ops`] only.
 
+mod drop;
 pub(crate) mod floating;
 mod layout;
 mod marks;
@@ -16,6 +17,7 @@ pub use navigation::FocusWrapping;
 
 use crate::command::{CommandError, WmCommand};
 use crate::id::{NodeId, WorkspaceId};
+use crate::no_effect::has_title_placeholder;
 use crate::state::{ContainerChange, WmEvent, WmState};
 
 pub(crate) type CommandResult = Result<(), CommandError>;
@@ -158,7 +160,9 @@ impl WmState {
                 self.edit_window(target, |meta| meta.border_none = none)
             }
             WmCommand::SetTitleFormat(format) => {
-                self.edit_window(target, |meta| meta.title_format = Some(format.clone()))
+                // Placeholders are not filled in: the window's own title is better than `%title`.
+                let fixed = (!has_title_placeholder(&format)).then_some(format);
+                self.edit_window(target, |meta| meta.title_format.clone_from(&fixed))
             }
             WmCommand::SetWindowBlur(on) => {
                 let default_on = self.default_blur_enabled;
@@ -187,6 +191,7 @@ impl WmState {
                 })
             }
             WmCommand::SwapContainer(with) => self.swap_with(target, &with, events),
+            WmCommand::DropWindow { window, target } => self.drop_window(window, target, events),
             WmCommand::Resize { edge, amount, or } => self.resize(target, edge, amount, or),
             WmCommand::ResizeSet { width, height } => self.resize_set(target, width, height),
             WmCommand::Mark { mark, add, toggle } => self.mark(target, &mark, add, toggle, events),

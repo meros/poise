@@ -267,7 +267,7 @@ mod tests {
     fn arranges_top_bar_exclusive_zone_and_centered_overlay_and_osd() {
         let output = Rect::new(0.0, 0.0, 1280.0, 720.0);
         let specs = vec![
-            // Swaypplet top pill bar anchored TOP|LEFT|RIGHT with margin=6, height=40, exclusive=40
+            // Posture top pill bar anchored TOP|LEFT|RIGHT with margin=6, height=40, exclusive=40
             LayerSpec {
                 id: 1,
                 layer: LayerPlane::Top,
@@ -284,7 +284,7 @@ mod tests {
                 exclusive_zone: LayerExclusiveZone::Exclusive(40.0),
                 keyboard_interactivity: LayerKeyboardInteractivity::None,
             },
-            // Fullscreen DontCare overlay (e.g. swaypplet Helm / launcher) ignores exclusive zone
+            // Fullscreen DontCare overlay (e.g. posture Helm / launcher) ignores exclusive zone
             LayerSpec {
                 id: 2,
                 layer: LayerPlane::Overlay,

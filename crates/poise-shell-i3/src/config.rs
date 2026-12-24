@@ -1,12 +1,12 @@
-//! The config, as the shell keeps it (v0.8 step 6a): what it sets in the WM and the look at start
+//! The config, as the shell keeps it: what it sets in the WM and the look at start
 //! and on a reload, and what it hands the engine (input settings, outputs, wallpaper, commands
 //! to start) as [`ShellAction`]s.
 
 use std::path::PathBuf;
 
 use poise_config::{AccelProfile, LookKind, PoiseConfig};
-use poise_look_fx::{EdgeStyle, ReconcilerConfig};
-use poise_types::OutputId;
+use poise_look_edge::{EdgeStyle, ReconcilerConfig};
+use poise_types::{OutputId, TitleBars, TitleClass, TitleColors};
 use poise_wm::{InputDeviceInfo, WmState};
 use tracing::{info, warn};
 
@@ -125,6 +125,11 @@ impl ShellI3 {
             warn!("config warning: {w}");
         }
         let diff = self.config.diff(&next);
+        // The config's own colours, also when it did not change; as sway, which starts anew.
+        self.title_colors_set.clear();
+        if let Some(edge) = self.edge_mut() {
+            edge.config.titles = next.appearance.for_look(LookKind::Edge).titles;
+        }
         let mut actions = Vec::new();
 
         if diff.layout_changed {
@@ -145,11 +150,11 @@ impl ShellI3 {
             if look != self.running_look() {
                 self.replace_look(&next, look);
             }
-            if let Some(fx) = self.fx_mut() {
-                set_look(&mut fx.config, &next, look);
+            if let Some(edge) = self.edge_mut() {
+                set_look(&mut edge.config, &next);
             }
-            if let Some(fx) = self.fx() {
-                let metrics = fx.config.metrics();
+            if let Some(edge) = self.edge() {
+                let metrics = edge.config.metrics();
                 self.wm.take_look_metrics(&metrics);
             }
             actions.push(ShellAction::DamageAll);
@@ -229,11 +234,11 @@ pub(crate) fn set_appearance(wm: &mut WmState, config: &PoiseConfig, look: LookK
     wm.default_shadows_enabled = appearance.shadow.enabled;
 }
 
-/// Give the look `kind` its settings, at start and at every reload.
-pub(crate) fn set_look(look: &mut ReconcilerConfig, config: &PoiseConfig, kind: LookKind) {
+/// Give the edge look its settings, at start and at every reload.
+pub(crate) fn set_look(look: &mut ReconcilerConfig, config: &PoiseConfig) {
     let explicit = config.appearance.explicit;
-    let appearance = config.appearance.for_look(kind);
-    look.edge = (kind == LookKind::Edge).then(|| EdgeStyle {
+    let appearance = config.appearance.for_look(LookKind::Edge);
+    look.edge = EdgeStyle {
         title_padding: explicit.title_padding,
         title_align: appearance
             .titles
@@ -241,21 +246,35 @@ pub(crate) fn set_look(look: &mut ReconcilerConfig, config: &PoiseConfig, kind: 
             .map(|t| t.align),
         shadows: appearance.shadow.enabled,
         shadow: explicit.shadow_shape.then_some(appearance.shadow),
-    });
+    };
     look.spring = appearance.spring_config();
     look.border_width = appearance.border_width;
-    look.tab_bar_height = appearance.tab_bar_height;
     look.titles = appearance.titles;
     look.font = appearance.font;
     look.corner_radius = appearance.corner_radius;
     look.corner_exponent = appearance.corner_exponent;
     look.focused_border = appearance.focused_border;
-    look.unfocused_border = appearance.unfocused_border;
     look.blur = appearance.blur;
-    look.shadow = appearance.shadow;
     look.animate_layout = appearance.animate_layout;
     look.animation_duration_ms = appearance.animation_duration_ms;
     look.open_scale = appearance.open_scale;
+}
+
+/// Draw with `colors` for `class`, whatever the config says.
+pub(crate) fn set_title_colors(
+    look: &mut ReconcilerConfig,
+    class: TitleClass,
+    colors: TitleColors,
+) {
+    let ring = look.focused_border.to_linear_rgba().to_srgba();
+    let titles = look.titles.get_or_insert_with(|| {
+        // The other classes stay as the look has them without a sway config.
+        let mut titles = TitleBars::default();
+        titles.focused.child_border = ring;
+        titles.focused.indicator = ring;
+        titles
+    });
+    *titles.colors_mut(class) = colors;
 }
 
 /// The input devices IPC `get_inputs` reports: one keyboard, pointer and touchpad with the

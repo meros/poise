@@ -1,0 +1,374 @@
+# Settings
+
+Every setting and command that Poise knows, with its default.
+`crates/poise-config/tests/settings_doc.rs` compares this page with the parser: a setting that is
+missing here, or a wrong default, fails the tests.
+
+- [The config file](#the-config-file)
+- [Settings that only Poise has](#settings-that-only-poise-has)
+- [Sway's settings](#sways-settings)
+- [SwayFX's settings](#swayfxs-settings)
+- [Input, output and seat](#input-output-and-seat)
+- [Commands](#commands)
+- [Read, but without effect](#read-but-without-effect)
+- [Keys without a config](#keys-without-a-config)
+- [The TOML file](#the-toml-file)
+- [Environment variables](#environment-variables)
+
+## The config file
+
+Poise reads the first of these that exists:
+
+1. the file given with `poise --config <path>`
+2. `~/.config/poise/config.toml`, in [TOML](#the-toml-file)
+3. `~/.config/poise/config`, in sway's syntax
+4. `~/.config/sway/config`
+5. none: the built-in defaults and [keys](#keys-without-a-config)
+
+`$XDG_CONFIG_HOME` replaces `~/.config` when it is set. A file whose name ends in `.toml` is read as
+TOML, any other as sway's syntax. Variables (`set $x`), `include` with `*`, `?`, `[...]` and `**`,
+and lines continued with `\` work as in sway.
+
+`poise --check-config` checks the file and starts nothing. It warns, with file and line, about most
+settings that Poise does not apply as written, once for each kind. The same warnings are in the log
+at start and at each `reload`.
+
+## Settings that only Poise has
+
+They are for a file that sway does not read: sway reports them as errors.
+
+| Setting | Values | Default | What it does |
+| --- | --- | --- | --- |
+| `poise_look` | `edge`, `win31` | `edge` | Which look draws the desktop: [Edge, lift, glass](LOOK_EDGE.md) or Windows 3.1. `poise --look` wins over it |
+| `poise_overview_gesture` | `2` to `5`, `off` | `4` | A vertical swipe with this many fingers opens the overview |
+| `poise_strip_gesture` | `2` to `5`, `off` | `3` | A horizontal swipe with this many fingers scrolls a workspace with the `scrolling` layout |
+| `floating_snap` | `on`, `off` | `on` | A floating window dragged to an edge or a corner of the screen takes half or a quarter of it |
+| `settle_hold_ms` | milliseconds | `50` | How long a layout change waits for the windows to draw at their new size. `0` never waits |
+
+`output` has two additions of Poise's own, the value `adaptive_sync fullscreen` and the setting
+`sdr_brightness`: see [Output](#input-output-and-seat).
+
+## Sway's settings
+
+"As sway" means that Poise reads the same values and does the same.
+
+| Setting | In Poise |
+| --- | --- |
+| `set`, `include` | As sway |
+| `exec`, `exec_always` | As sway. `exec_always` runs again at a `reload` |
+| `bindsym`, `bindcode` | As sway, with `--release`, `--locked`, `--inhibited`, `--to-code` and `--no-repeat`. Not for one device, nor for mouse buttons |
+| `bindswitch` | As sway, with `--locked` |
+| `bindgesture` | As sway, with `--exact`. Not for one device |
+| `mode` | As sway. `--pango_markup` is read and does nothing |
+| `for_window`, `assign` | As sway. The criteria `urgent`, `window_role`, `window_type`, `tag` and `sandbox_*` are not supported |
+| `workspace` | Only `workspace <name> output <outputs>`. Gaps for one workspace are not supported |
+| `workspace_layout`, `workspace_auto_back_and_forth` | As sway |
+| `gaps` | Only `gaps inner <n>` and `gaps outer <n>`. Default `4` and `0` |
+| `smart_gaps`, `smart_borders` | As sway |
+| `hide_edge_borders` | `none`, `smart` and `smart_no_gaps` |
+| `default_border`, `default_floating_border` | `none` or `pixel <width>`. Default `pixel 2` |
+| `floating_modifier` | As sway. Default `Mod4`; sway has none |
+| `floating_minimum_size`, `floating_maximum_size` | As sway |
+| `focus_follows_mouse`, `focus_wrapping`, `focus_on_window_activation` | As sway |
+| `mouse_warping` | Only `none`: the pointer never follows the focus |
+| `xwayland` | As sway. X11 apps run through xwayland-satellite |
+| `font` | As sway |
+| `client.focused`, `client.focused_inactive`, `client.unfocused`, `client.urgent` | In the look `edge`: the border colour, which is the fifth colour or, without it, the second. Of `client.focused` also the split mark, the fourth. Of `client.unfocused` a light border colour also gives a light desktop: dark text in the titles. The look `win31` uses none of them. See [LOOK_EDGE.md](LOOK_EDGE.md#what-the-config-changes) |
+| `client.placeholder`, `client.background` | Read, no effect, as in sway |
+| `titlebar_padding`, `title_align` | As sway |
+| `input`, `output`, `seat` | See [below](#input-output-and-seat) |
+| `bar` | Ignored with a warning. Start a bar with `exec` |
+| `tiling_drag`, `tiling_drag_threshold`, `popup_during_fullscreen`, `show_marks`, `force_display_urgency_hint`, `no_focus`, `inhibit_idle` | Ignored with a warning |
+
+Any other setting gives the warning "unrecognized Sway directive" and changes nothing.
+
+## SwayFX's settings
+
+| Setting | In Poise |
+| --- | --- |
+| `corner_radius` | Outer radius of a window. Default 16 in the look `edge` |
+| `blur`, `blur_xray`, `blur_passes`, `blur_radius`, `blur_noise`, `blur_brightness`, `blur_contrast`, `blur_saturation` | Blur behind windows that let light through. As SwayFX, off by default |
+| `shadows` | On by default in the look `edge`, under loose windows only. `shadows disable` turns every shadow off |
+| `shadow_blur_radius`, `shadow_offset`, `shadow_color`, `shadow_inactive_color` | One shadow of this shape in place of the look's own two |
+| `animation_duration_ms` | Time for a window to open. `0` turns animations off. Default 300 in the look `edge` |
+| `hide_lone_tab` | No title bar over a tab group with one window. Default off |
+| `layer_effects` | Blur and glass for the surfaces of a panel or launcher, by namespace: see below |
+
+`layer_effects "<namespace>" { ... }` takes `blur`, `blur_ignore_transparent`, `corner_radius` and
+the `liquid_glass*` settings of the SwayFX fork with liquid glass. `shadows`, `blur_xray` and
+`liquid_glass_debug` are read there and do nothing. One setting that is not known drops the whole
+block, with a warning.
+
+A `blur*` or `shadow*` setting with a value out of range keeps the default, without a warning, as in
+SwayFX. Not supported: `default_dim_inactive`, `dim_inactive_colors.*`, `titlebar_separator`,
+`scratchpad_minimize`.
+
+## Input, output and seat
+
+**Input.** Poise has one set of settings for all keyboards, one for all mice and one for all
+touchpads. Use `type:keyboard`, `type:pointer` and `type:touchpad`. A setting for one device by its
+name applies to every device of that kind, and Poise warns about it; only `map_to_output` is for the
+device you name. A touchpad without the word `touchpad` in its name counts as a mouse there: use
+`type:touchpad`.
+
+| Reaches | Settings |
+| --- | --- |
+| Keyboards | `xkb_layout`, `xkb_variant`, `xkb_options`, `xkb_numlock`, `repeat_delay`, `repeat_rate` |
+| Mice and touchpads | `natural_scroll`, `accel_profile`, `pointer_accel` |
+| Touchpads | `tap`, `dwt`, `middle_emulation`, `scroll_factor`, `click_method clickfinger`, `scroll_method two_finger` |
+| Touchscreens and pens | `map_to_output`, as sway: the name of a screen, `"<make> <model> <serial>"` or `*`. Without it, a built-in device belongs to the built-in screen |
+
+Poise's touchpad defaults are its own, not libinput's: natural scrolling on, tap to click off,
+`flat` acceleration at 0.2, scroll factor 0.35. All other `input` settings of sway give a warning.
+
+**Output.** One line can hold several settings. `<name>` is a connector, `"<make> <model> <serial>"`
+or `*`.
+
+| Setting | In Poise |
+| --- | --- |
+| `mode`, `position`, `scale`, `transform`, `bg`, `enable`, `disable`, `toggle` | As sway, but `transform` without `clockwise` and `anticlockwise` |
+| `adaptive_sync` | `on` and `off` as sway. `fullscreen` is **Poise's own**, and the default where the screen supports it: only while a fullscreen window covers the screen |
+| `hdr` | `on` or `off`. Default `off`. See [HARDWARE.md](HARDWARE.md) before you turn it on |
+| `sdr_brightness` | **Poise's own.** How bright white is on an HDR screen, in cd/m², or `auto`. Default `auto` |
+| `power`, `dpms` | Only as a command. In the config: a warning |
+| `max_render_time`, `allow_tearing`, `color_profile`, `render_bit_depth`, `scale_filter`, `subpixel`, `modeline`, `lock_exempt` | Ignored with a warning |
+
+**Seat.** `xcursor_theme <theme> [<size>]` and `shortcuts_inhibitor enable|disable` work as in sway.
+All others give a warning. As a command, `seat - cursor move|set <x> <y>` moves the pointer.
+
+## Commands
+
+Commands work in key bindings, in `for_window`, and from a terminal with `swaymsg` or `poisectl`.
+
+### Poise's own
+
+| Command | What it does |
+| --- | --- |
+| `poise_look edge\|win31` | Changes the look at once. It stays, also over a live switch, until the config names another look and is reloaded |
+| `poise_overview` | Opens or closes the overview (`overview` works too) |
+| `poise_engine manual\|master-stack\|scrolling` | Layout of the focused workspace: see [LAYOUTS.md](LAYOUTS.md) |
+| `poise_layout ...` | A change inside that layout: `master_count`, `master_ratio`, `column_width`, `scroll`, `center`, `consume`, `expel` |
+| `poise_window_scale <factor>\|+<d>\|-<d>\|reset` | Shows a window larger or smaller, without telling the app |
+| `poise_undo`, `poise_redo` | Takes back the last layout change, or does it again |
+| `poise_approve`, `poise_reject` | Says yes or no to what an AI agent asks, shown at the top of the screen. Only alone in a `bindsym` or `bindcode`, and without a default key: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md#3-say-yes-or-no) |
+| `floating_snap on\|off\|toggle` | As the setting |
+
+Other commands that start with `poise_` (`poise_debug_dump`, `poise_inspect_*`, `poise_screenshot`
+and more) are for tests. They can change at any time.
+
+### Sway's and SwayFX's
+
+| Command | In Poise |
+| --- | --- |
+| `nop`, `kill`, `reload`, `exit`, `exec`, `exec_always`, `mode` | As sway |
+| `focus`, `move`, `resize`, `swap`, `split`, `splith`, `splitv`, `splitt`, `layout` | As sway |
+| `floating`, `sticky`, `fullscreen`, `scratchpad`, `mark`, `unmark`, `urgent` | As sway, but every app may ask for attention |
+| `title_format` | A fixed text for the title. Not with `%title` and the like |
+| `workspace`, `rename` | As sway. `workspace_auto_back_and_forth` counts for `workspace`, not for `move ... to workspace` |
+| `border` | `none` takes the border away, `pixel` gives it back |
+| `gaps` | Only `gaps inner\|outer [all\|current set] <n>`, and always for all workspaces |
+| `output` | `power on\|off\|toggle`, `bg`, and the settings above |
+| `seat` | Only `cursor move\|set` |
+| `blur`, `shadows` | For the focused window, or the one a `for_window` rule names |
+| `hide_lone_tab`, `layer_effects`, `workspace_transform` | As the SwayFX fork |
+| `lock_fade on\|off [<ms>]` | Only with `swaymsg`: a lock program sends it just before it locks, so that the lock screen fades in |
+| `client.focused`, `client.focused_inactive`, `client.unfocused`, `client.urgent` | As the setting, and the same colours count. They fade in, and stay until the next `reload`: see [LOOK_EDGE.md](LOOK_EDGE.md#light-and-dark) |
+
+## Read, but without effect
+
+Configs and scripts made for sway hold these lines, so Poise reads them without an error, and a
+command among them reports success. The log says once for each kind that it does nothing, and so
+does `poise --check-config` for those in the config.
+
+**In the config file**
+
+| Line | What Poise does |
+| --- | --- |
+| `mouse_warping output\|container` | The pointer stays where it is |
+| `hide_edge_borders vertical\|horizontal\|both` | The borders stay |
+| `hide_edge_borders --i3` | Write `hide_lone_tab on` |
+| `titlebar_border_thickness` | Nothing |
+| `default_border normal\|csd`, `default_floating_border normal\|csd` | Read as `pixel`. The width counts |
+| The colour after the picture in `output <name> bg` | The space that the picture leaves free keeps the default colour |
+| `bindsym` and `bindcode` for mouse buttons | Nothing |
+| `--input-device` for `bindsym`, `bindcode` and `bindgesture` | The binding is for every device |
+| The criteria `[instance=...]` and `[id=...]` | They match no window |
+| `shadows`, `blur_xray` and `liquid_glass_debug` in `layer_effects` | Nothing |
+| `map_to_region`, `map_from_region`, `tool_mode`, `calibration_matrix` and `events` in `input` | Nothing. A touchscreen or pen covers its whole screen |
+| `clockwise` and `anticlockwise` after `output <name> transform <angle>` | The angle counts from upright, not from now |
+
+Some things pass without a line in the log. Of `client.focused` and the others, only the colours
+named [above](#sways-settings) count. And a `blur*` or `shadow*` value out of range keeps the
+default, as in SwayFX. An `include` with `*`, `?` or `[` that finds no file is silent too, as in
+sway.
+
+**As a command**
+
+| Command | What Poise does |
+| --- | --- |
+| `border pixel <n>` | Gives the border back at the width of `default_border` |
+| `border normal`, `border csd` | Read as `border pixel` |
+| `border toggle` | Only gives the border back |
+| `title_format` with `%title` and the like | The window keeps its own title |
+| `urgent deny` | The app may still ask for attention |
+| `opacity`, `inhibit_idle`, `max_render_time`, `shortcuts_inhibitor` | Nothing |
+| `output` with a part that Poise does not know | The other parts count |
+| `layer_effects` with an effect that Poise does not know | None of them counts |
+
+These work in the config file only; change them there and `reload`: `input`, `seat` (but for
+`cursor move` and `cursor set`), `workspace <name> output`, `default_border`,
+`default_floating_border`, `corner_radius`, `animation_duration_ms`, `blur_passes`, `blur_radius`,
+`blur_xray`, `blur_noise`, `blur_brightness`, `blur_contrast`, `blur_saturation`,
+`shadow_blur_radius`, `shadow_color`, `shadow_inactive_color`, `shadow_offset`. `client.placeholder` and
+`client.background` do nothing at all, as in sway.
+
+## Keys without a config
+
+A config with at least one `bindsym` replaces all of these except the last two rows.
+
+| Keys | What they do |
+| --- | --- |
+| `Super+Return` | Terminal (`terminal` in TOML, default `alacritty`) |
+| `Super+Q`, `Super+Shift+Q` | Close the window |
+| `Super+H/J/K/L`, with `Shift` | Move the focus; move the window |
+| `Super+1` to `9`, with `Shift` | Go to a workspace; send the window there |
+| `Super+B`, `Super+V` | Split side by side; split one above the other |
+| `Super+W`, `Super+S`, `Super+E` | Tabbed; stacked; back to split |
+| `Super+F`, `Super+Shift+Space` | Fullscreen; floating |
+| `Super+Tab` | Overview |
+| `Super+O` | Small preview of the window |
+| `Super+Shift+C`, `Super+Shift+E` | Reload the config; log out |
+| `Ctrl+Alt+F1` to `F12` | Another text console. Works while locked |
+| `Ctrl+Alt+Shift+Escape` | Emergency exit, on a real screen. Not while locked |
+
+## The TOML file
+
+These are all keys with their defaults. A key that is left out keeps its default. Rules and key
+bindings are easier to write in sway's syntax, and one file cannot mix the two.
+
+<!-- The test reads this block: it must be exactly Poise's defaults. -->
+
+```toml
+terminal = "alacritty"
+focus_follows_mouse = "yes"
+focus_wrapping = "yes"
+focus_on_window_activation = "smart"
+overview_swipe_fingers = 4
+strip_swipe_fingers = 3
+startup_exec = []
+startup_exec_always = []
+xwayland = "enable"
+renderer = "auto"
+
+# Lists and tables that are easier to write in sway's syntax.
+outputs = []
+window_rules = []
+window_assigns = []
+workspace_outputs = []
+custom_keybindings = []
+switch_bindings = []
+gesture_bindings = []
+layer_effects = {}
+
+[floating_modifier]
+modifier = { super_key = true, alt = false, ctrl = false, shift = false, mod5 = false }
+inverse = false
+
+[layout]
+inner_gap = 4.0
+outer_gap = 0.0
+default_layout = "splith"
+smart_gaps = "off"
+workspace_auto_back_and_forth = false
+floating_minimum_size = [75, 50]
+floating_maximum_size = [-1, -1]  # -1: the size of the screen
+floating_snap = true
+settle_hold_ms = 50
+
+[appearance]
+look = "edge"
+border_width = 2.0
+smart_borders = "off"
+hide_edge_borders = "none"
+corner_radius = 12.0
+corner_exponent = 3.2             # 2 is a circle, higher is squarer
+hide_lone_tab = false
+spring_stiffness = 420.0
+animate_layout = true
+animation_duration_ms = 250.0
+open_scale = 0.92
+focused_border = { l = 0.74, c = 0.14, h = 235.0, alpha = 1.0 }    # Oklch
+
+[appearance.blur]
+enabled = false
+xray = false
+passes = 3
+radius = 5.0
+noise = 0.02
+brightness = 0.9
+contrast = 0.9
+saturation = 1.1
+
+[appearance.shadow]
+enabled = false
+blur_radius = 20.0
+offset = [0.0, 0.0]
+color = { r = 0.0, g = 0.0, b = 0.0, a = 0.49803922 }
+
+[input]
+xkb_layout = "us"
+xkb_numlock = false
+repeat_delay = 200
+repeat_rate = 40
+shortcuts_inhibitor = "enable"
+shortcuts_inhibit_escape = "Mod4+Escape"  # takes the keys back from an app that holds them all
+
+[input.pointer]
+accel_profile = "adaptive"
+pointer_accel = 0.0
+natural_scroll = false
+
+[input.touchpad]
+accel_profile = "flat"
+pointer_accel = 0.2
+natural_scroll = true
+tap = false
+dwt = true
+middle_emulation = true
+click_method = "clickfinger"
+scroll_factor = 0.35
+
+[wallpaper]
+mode = "fill"
+```
+
+These have no default value and are left out above:
+
+| Key | Values |
+| --- | --- |
+| `appearance.font` | As sway's `font`: `"Sans Medium 10"`. Without it, the system's sans-serif |
+| `appearance.floating_border_width` | Number. Without it, `border_width` |
+| `appearance.shadow.inactive_color`, `appearance.titles` | Easier in sway's syntax |
+| `input.xkb_variant`, `input.xkb_options` | As sway |
+| `input.xcursor_theme` | `{ name = "...", size = 24 }` |
+| `wallpaper.path` | A picture, or `"#rrggbb"` with `mode = "solid_color"` |
+| `[[outputs]]` | `name`, `mode = { width, height, refresh_mhz }`, `scale`, `position = [x, y]`, `enabled`, `transform`, `adaptive_sync`, `hdr`, `sdr_brightness`, `wallpaper` |
+
+For what the file does not set, the look `edge` uses its own values: `border_width` 2,
+`corner_radius` 16, `corner_exponent` 2, `animation_duration_ms` 300, `open_scale` 0.96, and shadows
+on.
+
+`renderer` is `"auto"`, `"gles"` or `"vulkan"`. `auto` is GLES today. `poise --renderer` wins over
+it.
+
+## Environment variables
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `POISE_LOG` | `info,smithay=warn` | What is logged. `RUST_LOG` counts when it is not set |
+| `POISE_LOG_FILE`, `POISE_LOG_JOURNAL` | on | `0` turns off the log file, or the systemd journal |
+| `POISE_HOST` | on | `0`: the login session starts Poise without poise-host |
+| `POISE_SYSTEMD_SESSION` | on | `0`: Poise does not touch the systemd user session |
+| `POISE_XWAYLAND_SATELLITE` | found on `PATH` | The xwayland-satellite to use |
+| `SWAYSOCK`, `POISE_AI_SOCK`, `POISE_AI_TOKEN` | set by Poise, except the token | Where `poisectl` connects |
+| `XCURSOR_THEME`, `XCURSOR_SIZE` | `default`, `24` | The pointer. `seat * xcursor_theme` wins |

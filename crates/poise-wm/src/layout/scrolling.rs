@@ -448,6 +448,78 @@ impl LayoutEngine for ScrollingLayout {
         MoveStep::Moved
     }
 
+    /// Left and right of a window is a column of its own, above and below it the same column.
+    fn place_window(
+        &mut self,
+        view: &EngineView<'_>,
+        id: NodeId,
+        next_to: NodeId,
+        side: Direction,
+    ) -> bool {
+        let (Some(window), Some(fixed)) = (view.window_of(id), view.window_of(next_to)) else {
+            return false;
+        };
+        if self.position(fixed).is_none() || window == fixed {
+            return false;
+        }
+        // A window that was alone in its column keeps the width of that.
+        let mut alone = None;
+        if let Some((c, row)) = self.position(window) {
+            if self.columns[c].windows.len() == 1 {
+                alone = Some(self.columns.remove(c));
+            } else {
+                let col = &mut self.columns[c];
+                col.windows.remove(row);
+                col.active = col.active.min(col.windows.len() - 1);
+            }
+        }
+        let Some((c, row)) = self.position(fixed) else {
+            return false;
+        };
+        let after = usize::from(side.is_forward());
+        if side.is_horizontal() {
+            let column = alone.unwrap_or_else(|| Column::new(window, self.default_width));
+            self.columns.insert(c + after, column);
+        } else {
+            self.columns[c].windows.insert(row + after, window);
+            self.columns[c].active = row + after;
+        }
+        true
+    }
+
+    fn swap_windows(&mut self, view: &EngineView<'_>, a: NodeId, b: NodeId) -> bool {
+        let (Some(a), Some(b)) = (view.window_of(a), view.window_of(b)) else {
+            return false;
+        };
+        let mut swapped = false;
+        for window in self.columns.iter_mut().flat_map(|c| &mut c.windows) {
+            if *window == a || *window == b {
+                *window = if *window == a { b } else { a };
+                swapped = true;
+            }
+        }
+        swapped
+    }
+
+    fn is_beside(
+        &self,
+        view: &EngineView<'_>,
+        id: NodeId,
+        next_to: NodeId,
+        side: Direction,
+    ) -> bool {
+        let at = |id: NodeId| view.window_of(id).and_then(|w| self.position(w));
+        let (Some((c, row)), Some((fixed, fixed_row))) = (at(id), at(next_to)) else {
+            return false;
+        };
+        match side {
+            Direction::Left => c + 1 == fixed && self.columns[c].windows.len() == 1,
+            Direction::Right => c == fixed + 1 && self.columns[c].windows.len() == 1,
+            Direction::Up => c == fixed && row + 1 == fixed_row,
+            Direction::Down => c == fixed && row == fixed_row + 1,
+        }
+    }
+
     fn resize(
         &mut self,
         view: &EngineView<'_>,

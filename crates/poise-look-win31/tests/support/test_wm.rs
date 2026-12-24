@@ -259,6 +259,7 @@ impl TestWm {
                 shown,
                 in_fullscreen: false,
                 view: None,
+                carried: None,
                 motion: Motion::Jump,
                 in_focus: self.focus == Some(w.id),
                 focused_inactive: false,
@@ -282,6 +283,7 @@ impl TestWm {
                     live: true,
                     serial: 0,
                     frame: Default::default(),
+                    shown_scale: 1.0,
                 },
                 frame: Frame {
                     kind,

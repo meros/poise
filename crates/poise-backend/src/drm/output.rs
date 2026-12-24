@@ -145,33 +145,6 @@ pub fn resolve_output_scale(
     quantize_fractional_scale(auto)
 }
 
-/// Compute global logical `(x, y)` coordinates for a list of `(name, phys_w, phys_h, scale)` outputs.
-///
-/// Outputs with explicit `OutputConfig::position` keep their configured origin; remaining outputs
-/// are tiled left-to-right cleanly without overlap.
-#[must_use]
-pub fn compute_output_positions(
-    outputs: &[(String, u32, u32, f32)],
-    configs: &[OutputConfig],
-) -> Vec<(i32, i32)> {
-    let mut positions = Vec::with_capacity(outputs.len());
-    let mut cursor_x: i32 = 0;
-
-    for (name, phys_w, _phys_h, scale) in outputs {
-        let cfg = configs.iter().find(|c| c.name == *name);
-        let logical_w = ((*phys_w as f32) / scale.clamp(0.25, 8.0)).round().max(1.0) as i32;
-        if let Some(explicit_pos) = cfg.and_then(|c| c.position) {
-            positions.push(explicit_pos);
-            cursor_x = cursor_x.max(explicit_pos.0 + logical_w);
-        } else {
-            positions.push((cursor_x, 0));
-            cursor_x += logical_w;
-        }
-    }
-
-    positions
-}
-
 #[cfg(test)]
 mod tests {
     use poise_shell::config::OutputModeConfig;
@@ -251,15 +224,5 @@ mod tests {
             resolve_output_scale((2880, 1800), (302, 189), Some(&cfg)),
             1.25
         );
-    }
-
-    #[test]
-    fn multi_output_layout_places_scaled_monitors_horizontally() {
-        let outputs = vec![
-            ("eDP-1".to_string(), 2880, 1800, 1.5), // 1920x1200 logical
-            ("DP-1".to_string(), 3840, 2160, 2.0),  // 1920x1080 logical
-        ];
-        let positions = compute_output_positions(&outputs, &[]);
-        assert_eq!(positions, vec![(0, 0), (1920, 0)]);
     }
 }

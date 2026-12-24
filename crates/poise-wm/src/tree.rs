@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use poise_math::{Rect, Size};
+use poise_math::Rect;
 use serde::{Deserialize, Serialize};
 
 use crate::command::Direction;
@@ -80,57 +80,12 @@ pub struct Output {
     pub adaptive_sync: bool,
 }
 
-/// Distinguishes user-facing workspaces bound to physical outputs from virtual/offscreen
-/// AI-agent workspaces with their own deterministic logical layout geometry.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum WorkspaceKind {
-    /// Standard user workspace bound to a physical or virtual output.
-    #[default]
-    User,
-    /// Sandboxed offscreen agent workspace decoupled from physical outputs.
-    Agent { owner: String, logical_size: Size },
-}
-
-impl WorkspaceKind {
-    #[must_use]
-    pub const fn is_agent(&self) -> bool {
-        matches!(self, Self::Agent { .. })
-    }
-
-    #[must_use]
-    pub fn owner(&self) -> Option<&str> {
-        match self {
-            Self::Agent { owner, .. } => Some(owner.as_str()),
-            Self::User => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn logical_size(&self) -> Option<Size> {
-        match self {
-            Self::Agent { logical_size, .. } => Some(*logical_size),
-            Self::User => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::User => "user",
-            Self::Agent { .. } => "agent",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
     pub id: WorkspaceId,
     pub name: String,
     pub num: Option<i32>,
     pub output: Option<OutputId>,
-    #[serde(default)]
-    pub kind: WorkspaceKind,
     pub root: NodeId,
     /// Floating containers, bottom to top. Each one is the root of its own small tree.
     pub floating: Vec<NodeId>,
@@ -192,8 +147,8 @@ pub struct WindowMeta {
     #[serde(default)]
     pub urgent: bool,
     /// How much smaller or larger the window is shown than its layout rect, around the rect's
-    /// center (`poise_window_scale`). The client is not told: it keeps its size and its output's
-    /// scale, stays live, and Sway IPC reports the layout rect.
+    /// center (`poise_window_scale`). The client keeps its size, and draws at the scale it is shown
+    /// at (`WindowPlan::shown_scale`). It stays live, and Sway IPC reports the layout rect.
     #[serde(default = "unit_scale", skip_serializing_if = "is_unit_scale")]
     pub view_scale: f32,
 }
@@ -324,16 +279,6 @@ impl WindowRule {
         }
     }
 
-    /// Whether this rule has any criteria at all (rules without one are dropped by the parser).
-    #[must_use]
-    pub fn has_criteria(&self) -> bool {
-        self.criteria.is_some()
-            || self.app_id.is_some()
-            || self.title.is_some()
-            || self.class.is_some()
-            || self.shell.is_some()
-    }
-
     #[must_use]
     pub fn matches(&self, meta: &WindowMeta) -> bool {
         let ok = |pattern: Option<&str>,
@@ -425,15 +370,12 @@ impl SmartBorders {
     }
 }
 
-/// Sway `hide_edge_borders [--i3] none|vertical|horizontal|both|smart|smart_no_gaps`.
+/// Sway `hide_edge_borders none|smart|smart_no_gaps`. Poise does not hide single edges.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HideEdgeBorders {
     #[default]
     None,
-    Vertical,
-    Horizontal,
-    Both,
     Smart,
     SmartNoGaps,
 }
@@ -443,9 +385,6 @@ impl HideEdgeBorders {
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "none" | "off" => Some(Self::None),
-            "vertical" => Some(Self::Vertical),
-            "horizontal" => Some(Self::Horizontal),
-            "both" => Some(Self::Both),
             "smart" => Some(Self::Smart),
             "smart_no_gaps" => Some(Self::SmartNoGaps),
             _ => None,
@@ -648,7 +587,7 @@ impl Container {
     }
 
     /// Structural equality excluding monotonic `focus_seq` so focus-order updates alone do not
-    /// trigger redundant timeline checkpoints or diffs.
+    /// trigger redundant checkpoints or diffs.
     #[must_use]
     pub fn structural_eq(&self, other: &Self) -> bool {
         self.id == other.id

@@ -36,6 +36,10 @@ pub struct TrackedSubsurface {
     pub z_order: i32,
 }
 
+/// The most a window shown larger (`WindowPlan::shown_scale`) has its client draw: four times the
+/// pixels. Above that it is enlarged.
+const MAX_SHOWN_SCALE: f32 = 2.0;
+
 impl PoiseState {
     /// Collect the set of `SurfaceId`s currently visible on `output_id` (windows on that output's
     /// active workspace, layer surfaces, popups, subsurfaces, lock surfaces, active cursor surface,
@@ -138,6 +142,7 @@ impl PoiseState {
         self.pending_toplevels.remove(key);
         self.toplevel_policy.forget_surface(key);
         self.forget_dnd_icon_surface(key);
+        self.forget_hidden_cursor(key);
         // A client that quits can take the surface down before its toplevel.
         if let Some(&window) = self.surface_to_window.get(key) {
             self.keep_last_picture(window);
@@ -196,8 +201,9 @@ impl PoiseState {
     }
 
     /// The output that `surface` belongs to, also while it is hidden or on its way there:
-    /// subsurfaces and popups are where their parent is. `None` without a role or an output.
-    fn surface_output(&self, surface: &WlSurface) -> Option<OutputId> {
+    /// subsurfaces and popups are where their parent is. With the scale it should draw at there.
+    /// `None` without a role or an output.
+    fn surface_output(&self, surface: &WlSurface) -> Option<(OutputId, f32)> {
         let mut root = surface.clone();
         // The bound is for clients that make popups each other's parent.
         for _ in 0..64 {
@@ -211,10 +217,25 @@ impl PoiseState {
             root = parent;
         }
         let key = root.id();
+        let mut shown = 1.0;
         let output = if let Some(&window) = self.surface_to_window.get(&key) {
-            self.window_plan(window).and_then(|p| p.output)
+            let plan = self.window_plan(window);
+            // xwayland-satellite has one scale for all X11 apps.
+            if let Some(p) = plan.filter(|p| {
+                (p.shown_scale - 1.0).abs() > f32::EPSILON && !self.is_xwayland_surface(&root)
+            }) {
+                shown = p.shown_scale.min(MAX_SHOWN_SCALE);
+            }
+            plan.and_then(|p| p.output)
         } else if let Some(layer) = self.layer_surfaces.get(&key) {
             layer.output_id.or(self.primary_output_id)
+        } else if let Some(id) = self
+            .toplevel_policy
+            .opens_on(&key)
+            .filter(|id| self.outputs.contains_key(id))
+        {
+            // Not mapped yet. (During its commit it is not in `pending_toplevels`.)
+            Some(id)
         } else if self.pending_toplevels.contains_key(&key) {
             self.focused_output().or(self.primary_output_id)
         } else if matches!(&self.cursor_status, CursorImageStatus::Surface(c) if *c == root) {
@@ -225,16 +246,18 @@ impl PoiseState {
                 .and_then(|all| all.values().find(|l| *l.lock_surface.wl_surface() == root))
                 .map(|l| l.output_id)
         };
-        output.filter(|id| self.outputs.contains_key(id))
+        output
+            .filter(|id| self.outputs.contains_key(id))
+            .map(|id| (id, self.output_scale(id) * shown))
     }
 
     /// Tell `surface` which output it is on and its scale, if that is not what it was told last.
     /// Without an output it keeps what it has.
     pub(crate) fn update_surface_output(&self, surface: &WlSurface) {
-        let Some(output) = self.surface_output(surface) else {
+        let Some((output, scale)) = self.surface_output(surface) else {
             return;
         };
-        Self::set_surface_preferred_scale(surface, f64::from(self.output_scale(output)));
+        Self::set_surface_preferred_scale(surface, f64::from(scale));
         // Enter first, so that the surface is never on no output.
         if let Some(out) = self.outputs.get(&output) {
             out.smithay_output.enter(surface);
@@ -343,7 +366,7 @@ impl PoiseState {
     }
 
     fn sync_surface_attributes(&mut self, surface: &WlSurface, sid: SurfaceId) {
-        // Apply double-buffered swaypplet glass surface extensions atomically on commit.
+        // Apply double-buffered posture glass surface extensions atomically on commit.
         if let Some(alpha) = commit_surface_alpha(surface) {
             self.scene.surfaces.set_alpha_multiplier(sid, alpha);
         }
@@ -723,7 +746,7 @@ impl CompositorHandler for PoiseState {
             if !just_materialized {
                 world_changed |= self.toplevel_committed(window_id, surface, sid);
             }
-            // A commit after an ack answers the transaction that waits for it (step 7c); the
+            // A commit after an ack answers the transaction that waits for it; the
             // last answer lets the settle phase apply the layout after this dispatch.
             world_changed |= self.transactions.commit(window_id);
             if self
@@ -763,8 +786,8 @@ impl CompositorHandler for PoiseState {
         }
 
         // A new buffer of the same size, or no buffer at all, is damage only: the scene, the
-        // look and the WM have nothing to do (step 7a). Anything that moved a scene node, a role
-        // or a window's state takes the full pass, once after this dispatch (step 7b).
+        // look and the WM have nothing to do. Anything that moved a scene node, a role
+        // or a window's state takes the full pass, once after this dispatch.
         if world_changed || self.scene.generation() != scene_gen {
             self.scene_sync_pending = true;
         }
@@ -776,7 +799,7 @@ impl FractionalScaleHandler for PoiseState {
         // Without a role yet, it will most likely open on the focused output.
         let scale = self
             .surface_output(&surface)
-            .map_or_else(|| self.focused_output_scale(), |id| self.output_scale(id));
+            .map_or_else(|| self.focused_output_scale(), |(_, scale)| scale);
         Self::set_surface_preferred_scale(&surface, f64::from(scale));
     }
 }

@@ -1,4 +1,4 @@
-//! Step 7a of docs/ENGINE_AND_SHELL.md, "The loop": what changes nothing in the world draws
+//! The loop (docs/ENGINE_AND_SHELL.md, "The loop"): what changes nothing in the world draws
 //! nothing and rebuilds nothing, and what does change is still drawn.
 //!
 //! The counters are process-wide (`poise_backend::counters`), so the tests here take turns.
@@ -171,9 +171,10 @@ fn a_window_on_a_hidden_workspace_damages_nothing_and_gets_no_frame_callbacks() 
         "frame callbacks go only to windows that are drawn"
     );
 
-    // Shown again: drawn, and its callback is answered.
+    // Shown again: drawn, and its callback is answered, which need not wait for the frame.
     let _ = comp.run_command("workspace 1");
     assert_eq!(client.wait_for_frames(1), 1);
+    rest(&mut client);
     let (frames_shown, _) = counts();
     assert!(frames_shown > frames_after, "the switch is drawn");
 }

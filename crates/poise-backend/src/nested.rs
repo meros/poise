@@ -371,6 +371,12 @@ impl NestedHooks {
 }
 
 impl BackendLoopHooks for NestedHooks {
+    fn on_quiet(&mut self) {
+        if let Some(vulkan) = &mut self.vulkan {
+            vulkan.scene.release_uploads();
+        }
+    }
+
     fn on_start(&mut self, state: &mut PoiseState) {
         self.force_render = true;
         self.post_dispatch(state);
@@ -694,6 +700,12 @@ impl OffscreenHooks {
 }
 
 impl BackendLoopHooks for OffscreenHooks {
+    fn on_quiet(&mut self) {
+        if let Offscreen::Vulkan(scene) = &mut self.offscreen {
+            scene.release_uploads();
+        }
+    }
+
     fn answer_engine_commands(&mut self, state: &mut PoiseState) {
         state.answer_engine_commands(Some(&mut self.offscreen), None);
     }
@@ -760,7 +772,7 @@ impl BackendLoopHooks for OffscreenHooks {
 }
 
 /// Run Poise with a real offscreen EGL/GLES3 shader pipeline (no host window needed) so real
-/// Wayland apps (`swaypplet`, `alacritty`, `ghostty`) render through our full `F16` Liquid Glass
+/// Wayland apps (`posture`, `alacritty`, `ghostty`) render through our full `F16` Liquid Glass
 /// shaders and can be captured cleanly via `poise_screenshot <path.png>` or `poise_capture_png <path.png>`.
 pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     let (offscreen, report) = Offscreen::start(cfg.renderer, VulkanDevicePreference::Auto, || {

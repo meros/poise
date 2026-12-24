@@ -107,7 +107,9 @@ fn what_commands_set_outlives_switch_crash_and_fallback() {
         "gaps outer all set 10",
         "floating_snap toggle",
         "hide_lone_tab toggle",
-        "poise_look edge",
+        "poise_look win31",
+        "client.focused #cfe3d0 #cfe3d0 #282828 #2f5d3a #2f5d3a",
+        "client.unfocused #ebdbb2 #ebdbb2 #665c54 #d5c4a1 #d5c4a1",
         r#"for_window [title="late"] floating enable"#,
         r#"layer_effects "bar" "liquid_glass enable; liquid_glass_frost 0.35""#,
         "poise_engine master-stack",
@@ -133,7 +135,10 @@ fn what_commands_set_outlives_switch_crash_and_fallback() {
     assert_eq!(set["outer_gap"], 10.0);
     assert!(set["floating_snap"].is_boolean(), "{set}");
     assert!(set["hide_lone_tab"].is_boolean(), "{set}");
-    assert_eq!(set["look"], "edge");
+    assert_eq!(set["look"], "win31");
+    let colors = set["title_colors"].as_array().expect("colours");
+    let of: Vec<&Value> = colors.iter().map(|c| &c[0]).collect();
+    assert_eq!(of, ["focused", "unfocused"], "{set}");
     assert_eq!(set["window_rules"].as_array().map(Vec::len), Some(1));
     assert_eq!(set["binding_mode"], "resize");
     assert!(before["layer_effects"]["bar"].is_object(), "{before}");

@@ -41,6 +41,7 @@ use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
 use smithay::wayland::shell::xdg::{ToplevelSurface, XdgShellState};
 use smithay::wayland::shm::ShmState;
 use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
+use smithay::wayland::tablet_manager::TabletManagerState;
 use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::xdg_activation::XdgActivationState;
 use tracing::{debug, info, warn};
@@ -60,12 +61,15 @@ mod layers;
 mod leaving;
 mod lock;
 mod managed_outputs;
+mod pen;
 mod pointer;
 mod scene_sync;
+mod screen_input;
 mod seat;
 mod selection;
 mod surfaces;
 mod toplevels;
+mod touch;
 
 pub use buffers::{
     CommittedBufferRecord, PendingDmabufImport, PendingShmUpload, default_dmabuf_formats,
@@ -75,7 +79,10 @@ pub(crate) use buffers::{decode_shm_buffer_rgba, render_node_of};
 pub use layers::TrackedLayerSurface;
 pub use lock::{SessionLockStatus, TrackedLockSurface};
 pub use managed_outputs::ManagedOutput;
+pub use pen::{PenAxes, PenEvent};
 use pointer::PointerRebase;
+pub(crate) use screen_input::ScreenInput;
+pub use screen_input::{ScreenDevice, ScreenInputKind};
 pub use selection::RestoredSource;
 pub use surfaces::TrackedSubsurface;
 
@@ -198,6 +205,8 @@ pub struct PoiseState {
     /// The keys that are down and the virtual keyboards' XKB state; what bindings do is the
     /// shell's.
     pub(crate) keys: crate::keys::KeyRouter,
+    /// Touchscreens and pens.
+    pub(crate) screen_input: ScreenInput,
     pub cursor_status: CursorImageStatus,
     /// The icon of a client drag in progress (`dnd_icon.rs`).
     pub(crate) dnd_icon: Option<crate::dnd_icon::DndIcon>,
@@ -207,9 +216,9 @@ pub struct PoiseState {
     pub frame_callbacks_waiting: bool,
     /// A commit or a configure ack changed the world: the full pass (`sync_scene`) runs once
     /// after the dispatch that carried it, not once per commit, so the acks of one layout change
-    /// from 40 windows cost one pass (step 7b). Any `sync_scene` in between clears it.
+    /// from 40 windows cost one pass. Any `sync_scene` in between clears it.
     pub scene_sync_pending: bool,
-    /// The settle rule (step 7c): the configures of one layout change, the clients' answers, and
+    /// The settle rule: the configures of one layout change, the clients' answers, and
     /// the windows whose shown layout waits for them.
     pub transactions: crate::transaction::Transactions,
     /// What `has_pending_frame_callbacks` found last, until a commit, a callback sent or a
@@ -260,6 +269,11 @@ pub struct PoiseState {
     /// (when `title` and `app_id` have been populated) so `SemanticRuleEngine` can route them
     /// atomically without stealing human focus.
     pub pending_toplevels: HashMap<ObjectId, ToplevelSurface>,
+    /// The windows that were `live` in the plan last applied.
+    pub(crate) live_windows: std::collections::BTreeSet<WindowId>,
+    /// When each window last had its callbacks answered ahead of a frame (`let_draw_now`), in
+    /// `now_ms`.
+    pub(crate) let_draw_at: std::collections::BTreeMap<WindowId, u64>,
     pub window_foreign_handles: HashMap<WindowId, ForeignToplevelHandle>,
     pub surface_to_window: HashMap<ObjectId, WindowId>,
     pub surface_to_id: HashMap<ObjectId, SurfaceId>,
@@ -378,6 +392,7 @@ impl PoiseState {
         let fractional_scale_state = FractionalScaleManagerState::new::<Self>(&display_handle);
         let viewporter_state = ViewporterState::new::<Self>(&display_handle);
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&display_handle);
+        TabletManagerState::new::<Self>(&display_handle);
         let xdg_activation_state = XdgActivationState::new::<Self>(&display_handle);
         let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle.clone());
         let fd_watch = crate::engine::LoopWatch::shared(loop_handle.clone());
@@ -500,6 +515,7 @@ impl PoiseState {
             pointer_rebase: PointerRebase::default(),
             current_modifiers: Modifiers::NONE,
             keys: crate::keys::KeyRouter::default(),
+            screen_input: ScreenInput::default(),
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
             cursor_dirty: true,
@@ -529,6 +545,8 @@ impl PoiseState {
             startup_commands: Vec::new(),
             window_toplevels: HashMap::new(),
             pending_toplevels: HashMap::new(),
+            live_windows: std::collections::BTreeSet::new(),
+            let_draw_at: std::collections::BTreeMap::new(),
             window_foreign_handles: HashMap::new(),
             surface_to_window: HashMap::new(),
             surface_to_id: HashMap::new(),

@@ -107,23 +107,8 @@ impl SpringConfig {
     }
 
     #[must_use]
-    pub fn gentle() -> Self {
-        Self::critically_damped(220.0)
-    }
-
-    #[must_use]
     pub fn snappy_normalized() -> Self {
         Self::critically_damped_for(420.0, SpringUnit::Normalized)
-    }
-
-    #[must_use]
-    pub fn gentle_normalized() -> Self {
-        Self::critically_damped_for(220.0, SpringUnit::Normalized)
-    }
-
-    #[must_use]
-    pub fn snappy_angle() -> Self {
-        Self::critically_damped_for(420.0, SpringUnit::Angle)
     }
 }
 
@@ -169,11 +154,6 @@ impl Spring {
     #[must_use]
     pub const fn value_f32(&self) -> f32 {
         self.value as f32
-    }
-
-    #[must_use]
-    pub const fn target_f32(&self) -> f32 {
-        self.target as f32
     }
 
     /// Mechanical energy $E = \frac{1}{2} k (x - x_{\text{target}})^2 + \frac{1}{2} v^2$.
@@ -360,6 +340,20 @@ impl SpringRect {
         let ah = self.h.step(dt_secs);
         ax || ay || aw || ah
     }
+
+    /// [`Self::step`], then come to rest at the target once every edge is within `distance` of it
+    /// and slower than `speed` per second: what is left of the motion would not be seen. Both are
+    /// logical units; callers pass a share of a physical pixel. A spring that passes its target
+    /// fast (a new target mid-flight) is not stopped there, since it is not slow.
+    pub fn step_to_rest(&mut self, dt_secs: f64, distance: f64, speed: f64) -> bool {
+        let still = self.step(dt_secs);
+        let near = |s: &Spring| (s.value - s.target).abs() <= distance && s.velocity.abs() <= speed;
+        if still && near(&self.x) && near(&self.y) && near(&self.w) && near(&self.h) {
+            self.snap_to(self.target());
+            return false;
+        }
+        still
+    }
 }
 
 /// Default rubber-band overscroll resistance factor (matches standard fluid UI scroll physics).
@@ -432,49 +426,11 @@ impl ScrollInertia {
         }
     }
 
-    #[must_use]
-    pub fn with_deceleration_rate(mut self, rate: f64) -> Self {
-        self.deceleration_rate = rate.max(0.1);
-        self
-    }
-
-    #[must_use]
-    pub const fn with_bounce_spring(mut self, config: SpringConfig) -> Self {
-        self.bounce_spring = config;
-        self
-    }
-
-    pub fn set_bounds(&mut self, min_bound: f64, max_bound: f64) {
-        if min_bound <= max_bound {
-            self.min_bound = min_bound;
-            self.max_bound = max_bound;
-        } else {
-            self.min_bound = max_bound;
-            self.max_bound = min_bound;
-        }
-    }
-
     /// Add velocity impulse (e.g. from touchpad fling or wheel scroll).
     pub fn impulse(&mut self, velocity_delta: f64) {
         if velocity_delta.is_finite() {
             self.velocity += velocity_delta;
         }
-    }
-
-    /// Apply a direct pointer/touch drag delta with rubber-band resistance outside bounds.
-    pub fn drag_by(&mut self, delta: f64, viewport_dimension: f64) {
-        if !delta.is_finite() {
-            return;
-        }
-        let next = self.position + delta;
-        self.position = rubber_band_clamp(
-            next,
-            self.min_bound,
-            self.max_bound,
-            viewport_dimension,
-            DEFAULT_RUBBER_BAND_RESISTANCE,
-        );
-        self.velocity = 0.0;
     }
 
     /// Closed-form rest position if scrolling decelerates purely under friction (unclamped).
@@ -573,6 +529,61 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    fn frames_to_rest(rest: Option<(f64, f64)>, from: Rect, to: Rect) -> usize {
+        let mut s = SpringRect::new(from, SpringConfig::snappy());
+        s.set_target(to);
+        let dt = 1.0 / 60.0;
+        let mut frames = 0;
+        loop {
+            frames += 1;
+            let still = match rest {
+                Some((d, v)) => s.step_to_rest(dt, d, v),
+                None => s.step(dt),
+            };
+            if !still {
+                assert_eq!(s.current(), to, "rests exactly at the target");
+                return frames;
+            }
+            assert!(frames < 600, "never rests");
+        }
+    }
+
+    /// A tile that grows to fullscreen (1500 px) stops drawing once it is within a quarter pixel
+    /// and slow, about a third of its frames sooner, as the stiffness gives it.
+    #[test]
+    fn a_long_move_rests_within_a_quarter_pixel_sooner() {
+        let from = Rect::new(14.0, 14.0, 380.0, 500.0);
+        let to = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let full = frames_to_rest(None, from, to);
+        let quarter = frames_to_rest(Some((0.25, 6.0)), from, to);
+        assert!((43..=47).contains(&full), "{full}");
+        assert!((29..=34).contains(&quarter), "{quarter}");
+    }
+
+    /// A spring that passes its target fast, as one given a new target mid-flight does, is near
+    /// it but not slow, and goes on.
+    #[test]
+    fn a_spring_passing_its_target_fast_does_not_rest() {
+        let mut s = SpringRect::new(Rect::new(0.0, 0.0, 100.0, 100.0), SpringConfig::snappy());
+        s.x.value = 0.1;
+        s.x.velocity = 800.0;
+        assert!(s.step_to_rest(1.0 / 600.0, 0.25, 6.0));
+        assert!(
+            s.x.value > 0.25,
+            "it went on past its target: {}",
+            s.x.value
+        );
+    }
+
+    /// Near the target and slow on three edges, but the fourth still far: no rest.
+    #[test]
+    fn every_edge_must_be_near_and_slow() {
+        let mut s = SpringRect::new(Rect::new(0.0, 0.0, 100.0, 100.0), SpringConfig::snappy());
+        s.set_target(Rect::new(0.1, 0.1, 100.1, 140.0));
+        assert!(s.step_to_rest(1.0 / 60.0, 0.25, 6.0));
+        assert_ne!(s.current(), s.target());
+    }
 
     #[test]
     fn critically_damped_spring_converges_without_overshoot() {

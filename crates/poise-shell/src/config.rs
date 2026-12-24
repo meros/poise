@@ -1,6 +1,6 @@
 //! The engine's settings (contract 1). The shell builds an [`EngineConfig`] from its own config
 //! format and hands it to the engine at start and after a reload (`Effect::Configure`). See
-//! `docs/ENGINE_AND_SHELL.md`, Step 8.
+//! `docs/ENGINE_AND_SHELL.md`, "Contract 1".
 //!
 //! The data types moved here from `poise-config`, which re-exports them.
 
@@ -200,6 +200,42 @@ pub struct InputConfig {
     /// programs Poise starts (`XCURSOR_THEME`, `XCURSOR_SIZE`). `None` keeps the environment's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xcursor_theme: Option<XcursorTheme>,
+    /// Sway `input <selector> map_to_output <output>` for touchscreens and pens, in config order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub map_to_output: Vec<OutputMapping>,
+}
+
+/// The output that a touchscreen or a pen belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputMapping {
+    /// `*`, `type:touch`, `type:tablet_tool` or sway's device identifier (`vendor:product:name`).
+    pub input: String,
+    /// An output's name, its `make model serial`, or `*` for all outputs together.
+    pub output: String,
+}
+
+impl InputConfig {
+    /// What `map_to_output` says for a device: its identifier wins over its type, that over `*`,
+    /// and of two equal selectors the later one.
+    #[must_use]
+    pub fn output_for_input(&self, identifier: &str, input_type: &str) -> Option<&str> {
+        self.map_to_output
+            .iter()
+            .filter_map(|m| {
+                let rank = if m.input == identifier {
+                    2
+                } else if m.input.strip_prefix("type:") == Some(input_type) {
+                    1
+                } else if m.input == "*" {
+                    0
+                } else {
+                    return None;
+                };
+                Some((rank, m.output.as_str()))
+            })
+            .max_by_key(|(rank, _)| *rank)
+            .map(|(_, output)| output)
+    }
 }
 
 /// A pointer theme and its size in logical pixels.
@@ -223,6 +259,7 @@ impl Default for InputConfig {
             shortcuts_inhibitor: ShortcutsInhibitorPolicy::Enable,
             shortcuts_inhibit_escape: "Mod4+Escape".to_string(),
             xcursor_theme: None,
+            map_to_output: Vec::new(),
         }
     }
 }

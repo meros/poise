@@ -1,11 +1,28 @@
 # Sway tree commands in Poise
 
-What Poise does with each i3/sway command that looks at or changes the container tree. The
-reference is sway 1.12: `sway(5)` and its source. Every command works from key bindings, from
-`SWAYSOCK` and through `poisectl`, on windows and on whole containers, and on what is focused or what
-`[criteria]` select.
+What Poise does with each i3/sway command that looks at or changes the container tree. The reference
+is sway 1.12: `sway(5)` and its source. Every command works from key bindings, from `SWAYSOCK` and
+through `poisectl`, on windows and on whole containers, and on what is focused or what `[criteria]`
+select.
 
 A command that cannot be carried out gives `success: false` with a reason and changes nothing.
+
+## Two rules
+
+1. **What sway has a name for means what it means in sway.** This goes for commands and for IPC
+   messages. What only Poise has gets a name of its own that starts with `poise_`. The list of
+   [deliberate differences](#deliberate-differences) stays short.
+2. **What Poise cannot do gets an error, never a false success.**
+
+The rest does not belong in sway's protocol. Changing the version goes through `poise-host`'s own
+socket ([LIVE_SWITCH.md](LIVE_SWITCH.md)). Agents have theirs, `POISE_AI_SOCK`
+([AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md)).
+
+Not everything follows the rules yet. Some commands, such as `opacity` and `inhibit_idle`, report
+success and do nothing: the log says so once, and [SETTINGS.md](SETTINGS.md#read-but-without-effect)
+lists them. A few of Poise's own names lack the prefix: `floating_snap`, `settle_hold_ms`,
+`lock_fade`, short forms such as `overview`, and two additions under `output`:
+`adaptive_sync fullscreen` and `sdr_brightness`.
 
 ## Commands
 
@@ -27,6 +44,7 @@ A command that cannot be carried out gives `success: false` with a reason and ch
 | `layout default\|splith\|splitv\|tabbed\|stacking` | As sway; `default` returns to the last split layout. |
 | `layout toggle [split\|all]`, `layout toggle <list>` | As sway. |
 | Title bars of `tabbed` and `stacking` containers | As sway, also on floating and fullscreen containers: a click focuses what had focus last in that tab, the wheel goes through the tabs (round at the ends), and a middle click closes a window. `deco_rect` has their place. |
+| `floating_modifier` and the left button on a tile | To a side of a tile, in its place, or among tabs, as sway, with a preview of where it lands ([TILED_DRAG.md](TILED_DRAG.md)). Without the modifier a title bar does not drag its tile: sway's `tiling_drag` is not there. |
 | `swap container with id\|con_id\|mark <arg>` | As sway: place, size, floating and fullscreen state change hands; focus stays on the same container. |
 | `resize grow\|shrink <edge or axis> [<n> [px\|ppt] [or <n> ppt]]` | As sway: changes the nearest container that has a neighbour on that side. |
 | `resize set [width] <n> [px\|ppt] [[height] <n> [px\|ppt]]` | As sway. |
@@ -54,6 +72,27 @@ that has the focus takes it along; one that opens fullscreen on another output d
 there. The client is told its state whatever changed it (a key, IPC, undo, another window). Maximize
 and minimize requests are answered and change nothing.
 
+## Touchscreens and pens
+
+As sway, unless it says otherwise. Not tried on real devices yet: the tests use simulated ones
+(`crates/poise-harness/tests/touch_and_pen.rs`).
+
+| What | State in Poise |
+| --- | --- |
+| `input <device> map_to_output <name \| "make model serial" \| *>` | Works for touchscreens and pens, also with `type:touch`, `type:tablet_tool` and `*`. It is looked up at every event, so a replugged screen needs nothing. While the screen is missing or disabled the device does nothing, and the log says once what it looked for and which screens there are. |
+| A built-in device without that setting | Belongs to the built-in panel. |
+| Apps with `wl_touch` | Several fingers, each with the surface it went down on until it comes up. A touch focuses the window, closes menus outside it and hides the mouse pointer until the mouse moves. |
+| Apps with `zwp_tablet_v2` | Tip, motion, pressure, tilt, distance, rotation, slider, wheel, buttons, eraser, and the app's own cursor. |
+| Apps that know neither | The first finger and the tip are the left mouse button, the pen's buttons the right one. |
+| Lock | Only the lock's surfaces get input. What was down when the lock came is cancelled, also after the unlock. |
+| A dark screen | A touch counts as activity, so it can wake the screen, but no app and no lock gets it. |
+| A palm while the pen is near | libinput drops it, when it knows the pen and the touchscreen as one device group. Poise and sway do nothing themselves. |
+
+These do nothing, and `--check-config` says so: `map_to_region`, `map_from_region`, `tool_mode`,
+`calibration_matrix` and `events`. Also missing: the buttons, rings and strips of drawing tablets
+(pads), drag and drop between apps by finger or pen, touch gestures for the desktop itself, and an
+on-screen keyboard.
+
 ## Deliberate differences
 
 Sway does something that looks like a mistake:
@@ -64,8 +103,8 @@ Sway does something that looks like a mistake:
   further". Poise reports success.
 - `move container to mark` with a wrong mark, and other failing moves of a whole workspace, leave a
   new split behind in sway. In Poise a failed command changes nothing.
-- Commands that cannot do anything (`resize set` at the limit, for example) sometimes report
-  success in sway. Poise reports why not.
+- Commands that cannot do anything (`resize set` at the limit, for example) sometimes report success
+  in sway. Poise reports why not.
 - A container that goes to another output by itself does not count as a workspace switch in sway, so
   `workspace back_and_forth` can stay where it is. Poise goes back to where the container came from.
 - While something is fullscreen on all outputs, `focus output` moves the focus to a workspace that
@@ -92,9 +131,10 @@ Because Poise is different:
 - A hidden scratchpad container cannot be made fullscreen.
 - Dialogs of any window in a fullscreen container show above it, not only those of a fullscreen
   window (`popup_during_fullscreen smart` is the only mode).
-- Agent workspaces have no output: commands on their windows never change the user's focus or
-  workspace, and `fullscreen global` covers their own workspace only. A client that asks for
-  fullscreen on an output does not move to or from an agent workspace.
+- A floating window dragged over an output where another window is fullscreen shows above it, and
+  only passing over changes nothing. Dropped there, or moved there by `move position`, it ends that
+  fullscreen, so it is in sight with the focus; in sway it has the focus behind the fullscreen
+  window. Escape during a drag of a floating window gives it back the place and size it had.
 - A floating window dragged to a screen edge snaps to half, a quarter or all of the screen
   (`floating_snap off` turns it off). Sway leaves it where it is let go.
 - `poise_engine master-stack` has no nested splits to act on: windows move in one flat order,
@@ -102,30 +142,28 @@ Because Poise is different:
 - On and off words are `enable`, `on`, `yes`, `true`, `1`, `active`, their opposites, and `toggle`.
   Anything else is an error; sway reads unknown words as `disable`.
 
-Not there yet:
-
-- `urgent`, `window_role`, `window_type`, `tag` and sandbox criteria give an error.
-- `for_window` runs arbitrary Sway commands; `assign [criteria] [→] [number] <workspace>` places windows on the target workspace without stealing focus.
-- `workspace_auto_back_and_forth`, `smart_gaps`, `smart_borders`, `hide_edge_borders`, `default_floating_border`, `floating_modifier`, `floating_minimum_size`, `floating_maximum_size`, `mouse_warping`, `focus_follows_mouse yes|no|always`, `focus_on_window_activation smart|urgent|focus|none`, `set $var`, `include <glob>`, line continuations (`\`), per-output `output <sel> bg ...`, and structured config warnings are supported.
+Not there yet: the criteria `urgent`, `window_role`, `window_type`, `tag` and those for sandboxes
+give an error. What Poise reads of sway's settings, and what it skips, is in
+[SETTINGS.md](SETTINGS.md#sways-settings).
 
 ## How it is built
 
 `poise-wm` has the tree and no Wayland or GPU code.
 
-- `tree_ops.rs` is the only place that changes links between containers. A few primitives
-  (`detach`, `insert_child`, `add_floating`, `replace`, `wrap`, `flatten`, `squash`, ...) keep the
-  invariants that `WmState::check_invariants` audits, and note which workspaces need a new layout.
+- `tree_ops.rs` is the only place that changes links between containers. A few primitives (`detach`,
+  `insert_child`, `add_floating`, `replace`, `wrap`, `flatten`, `squash`, ...) keep the invariants
+  that `WmState::check_invariants` audits, and note which workspaces need a new layout.
 - `focus.rs` has one focus order over all containers, as sway's seat. The visible tab, the focus
   order in `get_tree` and what a workspace focuses all come from it.
 - `tabs.rs` has the title bars of tabbed and stacked containers, which layout, scene and IPC share.
-- `exec/` has the commands. Each works on a `Target`: the focused container or workspace, or one that
-  criteria selected.
+- `exec/` has the commands. Each works on a `Target`: the focused container or workspace, or one
+  that criteria selected.
 - `criteria.rs` and `command.rs` parse. `WmState::run_commands` runs a line as sway does.
 
 ## Tests
 
 - `crates/poise-wm/tests/tree_commands.rs`: every command on small trees written as text, and random
-  sequences with undo, agent windows and outputs that come and go.
+  sequences with undo and outputs that come and go.
 - `crates/poise-ipc/tests/events.rs`: every IPC event decodes with the types of the swayipc crate.
 - `crates/poise-harness/tests/tree_ipc.rs`: the same through a real `SWAYSOCK` with real windows.
 - `crates/poise-harness/tests/sway_parity.rs`: the same sequences in a real headless sway, comparing

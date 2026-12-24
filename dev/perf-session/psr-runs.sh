@@ -43,7 +43,9 @@ for i in $(seq 1 60); do
     sleep 30
 done
 D=$(dirname "$(ls -d /sys/kernel/debug/dri/*/i915_edp_psr_debug | head -n1)")
-VRR_BEFORE=$(ctl -t get_outputs | "$PY" -c 'import json,sys; o=next(o for o in json.load(sys.stdin) if o["name"]=="eDP-1"); print("on" if o.get("adaptive_sync_status")=="enabled" else "off")')
+VRR_BEFORE=$(vrr_setting eDP-1)
+PSR_BEFORE=$(cat "$D/i915_edp_psr_debug")
+FOCUSED=$(ctl -t get_workspaces | "$PY" -c 'import json,sys; print(next(w["output"] for w in json.load(sys.stdin) if w["focused"]))')
 SAMPLERS=()
 stop_samplers() {  # end every sampler this script started, and check that none is left
     local p
@@ -59,15 +61,19 @@ stop_samplers() {  # end every sampler this script started, and check that none 
 }
 restore() {
     stop_samplers
-    echo 0 > "$D/i915_edp_psr_debug"; echo "psr_debug restored to 0 (default)"
-    ctl "output eDP-1 adaptive_sync $VRR_BEFORE" > /dev/null || true; echo "eDP-1 adaptive_sync back to $VRR_BEFORE"
+    if echo "$PSR_BEFORE" > "$D/i915_edp_psr_debug"; then
+        echo "psr_debug back to $PSR_BEFORE"
+    else
+        echo "WARNING: psr_debug is not back to $PSR_BEFORE" >&2
+    fi
+    restore_vrr eDP-1 "$VRR_BEFORE"
+    ctl focus output "$FOCUSED" > /dev/null
+    chown -R "$U" "$OUT"
 }
-trap restore EXIT
-trap 'exit 1' INT TERM HUP
+restore_at_exit restore
 head -n 20 "$D/i915_edp_psr_status" > "$OUT/psr_status_before.txt" || true
 ctl "output eDP-1 adaptive_sync off" > /dev/null || true
 echo "eDP-1 adaptive_sync off for the runs (was $VRR_BEFORE): VRR and PSR exclude each other"
-FOCUSED=$(ctl -t get_workspaces | "$PY" -c 'import json,sys; print(next(w["output"] for w in json.load(sys.stdin) if w["focused"]))')
 
 sample_psr() {  # $1 = output file; runs until killed, 30 s at most
     # exec: the background job's pid is the sampler itself (through timeout, which passes a
@@ -115,5 +121,3 @@ for mode in D O O D D O O D DS DS; do
     read -r e1 x1 < <(frames)
     echo "run $n psr=$label: $(cat "$OUT/run$n.json") eDP-1_frames=$((e1 - e0)) other_outputs_frames=$((x1 - x0))"
 done
-ctl focus output "$FOCUSED" > /dev/null || true
-chown -R "$U" "$OUT"

@@ -8,7 +8,7 @@
 use poise_config::InputConfig;
 use poise_desktop::{ItemKey, Part, ResizeEdge};
 use poise_input::SceneHit;
-use poise_look_fx::SceneReconciler;
+use poise_look_edge::SceneReconciler;
 use poise_look_win31::Target;
 use poise_math::Point;
 use poise_scene::SceneGraph;
@@ -387,10 +387,5 @@ impl ShellI3 {
             }
         }
         Some(Vec::new())
-    }
-
-    /// Escape closes an open system menu. Returns whether it did.
-    pub fn close_system_menu(&mut self) -> bool {
-        self.system_menu.take().is_some()
     }
 }

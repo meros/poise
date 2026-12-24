@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Live switch, phase 1 (docs/LIVE_SWITCH.md): Poise nested in the current Wayland session, under
+# Live switch (docs/LIVE_SWITCH.md): Poise nested in the current Wayland session, under
 # poise-host, so apps stay open when Poise is killed or replaced. It runs in a desktop of its own
-# (dev/isolated-session.sh), so its swaypplet does not meet the real one.
+# (dev/isolated-session.sh), so its Posture does not meet the real one.
 #
 #   dev/run-hosted.sh [poise args...]          e.g. dev/run-hosted.sh --exec alacritty
 #

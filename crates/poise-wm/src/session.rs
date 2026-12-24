@@ -67,7 +67,7 @@ impl WmState {
                 })
                 .collect(),
             workspaces: self.workspaces.clone(),
-            containers: self.containers.clone(),
+            containers: self.containers_in_reach(),
             scratchpad: self.scratchpad.clone(),
             focused_output: self.focused_output,
             focused_node: self.focused_node,
@@ -81,6 +81,18 @@ impl WmState {
                 .map(|(id, t)| (*id, *t))
                 .collect(),
         }
+    }
+
+    /// The containers. One that the pointer holds over something fullscreen is where it last was in
+    /// sight: nobody holds it any more once they are read.
+    fn containers_in_reach(&self) -> BTreeMap<NodeId, Container> {
+        let mut containers = self.containers.clone();
+        if let Some((held, rect)) = self.held_in_reach()
+            && let Some(c) = containers.get_mut(&held)
+        {
+            c.floating_rect = rect;
+        }
+        containers
     }
 
     /// Replace the tree with that of `session`, on the outputs that are there now. Workspaces whose
@@ -170,7 +182,7 @@ impl WmState {
             workspace.output = home.or(stays).copied();
             if home.is_some() {
                 self.workspace_home.remove(id);
-            } else if workspace.output.is_none() && !workspace.kind.is_agent() {
+            } else if workspace.output.is_none() {
                 workspace.output = fallback;
                 let name = session.outputs.iter().find(|o| Some(o.id) == old);
                 if let Some(output) = name {

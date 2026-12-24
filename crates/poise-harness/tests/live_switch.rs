@@ -346,7 +346,7 @@ fn a_switch_to_the_31_look_and_back_keeps_the_desktop() {
     // Poise reports its state at most every 16 ms.
     std::thread::sleep(Duration::from_millis(50));
     let before = (desk.windows(), format!("{:?}", desk.workspaces()));
-    let fx = desk.status()["command"].clone();
+    let edge = desk.status()["command"].clone();
     assert!(!is_win31(&desk));
 
     let win31 = desk.poise_command(&["--gles", "--look", "win31"]);
@@ -360,11 +360,31 @@ fn a_switch_to_the_31_look_and_back_keeps_the_desktop() {
     assert_eq!(desk.status()["command"], json!(win31));
 
     assert!(desk.ctl(&["back"]).0);
-    assert_eq!(desk.status()["command"], fx);
+    assert_eq!(desk.status()["command"], edge);
     draw(&mut apps);
     assert!(!is_win31(&desk));
     let after = (desk.windows(), format!("{:?}", desk.workspaces()));
     assert_eq!(after, before);
+}
+
+/// The host may still have `--look fx` in the command it runs, from before 0.9: a start, a crash
+/// and a switch with it work, and draw the edge look.
+#[test]
+fn a_command_with_the_look_that_is_gone_still_runs() {
+    let desk = HostedDesk::start_with(&["--probation", "0"], &["--look", "fx"]);
+    let mut app = InputTestClient::connect(&desk.wayland_socket);
+    app.open_toplevel("app");
+    let mut works = |desk: &HostedDesk| {
+        app.roundtrip();
+        assert_eq!(names(desk), ["app"]);
+        assert!(desk.log().contains("is gone: using edge"), "{}", desk.log());
+    };
+    works(&desk);
+    desk.kill_and_wait();
+    works(&desk);
+    let (ok, reply) = desk.ctl(&["switch"]);
+    assert!(ok, "{reply}");
+    works(&desk);
 }
 
 #[test]
@@ -503,7 +523,7 @@ fn a_returning_window_without_content_gives_its_place_back() {
 }
 
 /// After a restore the first settle sends configures to the returned windows, and they form one
-/// transaction (the settle rule, step 7c). A client that never answers holds that layout only
+/// transaction (the settle rule). A client that never answers holds that layout only
 /// until the timeout: then every returned window is drawn at its tile.
 #[test]
 fn a_returning_window_that_never_answers_holds_the_layout_only_until_the_timeout() {

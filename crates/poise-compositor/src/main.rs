@@ -160,11 +160,11 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             "--ai-socket" => ai_socket = args.next().map(PathBuf::from),
             "--config" => config_path = args.next().map(PathBuf::from),
             "--look" => {
-                let val = args.next().ok_or("--look requires edge|fx|win31")?;
-                look_override =
-                    Some(poise_config::LookKind::parse(&val).ok_or_else(|| {
-                        format!("unknown look {val:?}; expected edge, fx or win31")
-                    })?);
+                let val = args.next().ok_or("--look requires edge|win31")?;
+                look_override = Some(
+                    poise_config::LookKind::parse(&val)
+                        .ok_or_else(|| format!("unknown look {val:?}; expected edge or win31"))?,
+                );
             }
             "--shell" => {
                 float_shell = match args.next().as_deref() {
@@ -180,28 +180,30 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             "--exec" => exec_on_start = args.next(),
             "--help" | "-h" => {
                 println!(
-                    "poise — modern Wayland tiling compositor with Liquid Glass\n\n\
+                    "poise: a tiling Wayland compositor that reads sway's config\n\n\
                      USAGE:\n  poise [OPTIONS]\n\n\
+                     Without --drm, --nested, --offscreen or --headless: nested when WAYLAND_DISPLAY or\n\
+                     DISPLAY is set, else on the screens.\n\n\
                      OPTIONS:\n  \
-                       --drm, --bare-metal           Run on bare-metal DRM/KMS + libinput + libseat\n  \
-                       --nested                      Run inside a nested winit window\n  \
-                       --offscreen, --offscreen-gles Run with offscreen EGL/GLES3 Liquid Glass pipeline\n  \
-                       --headless                    Run headlessly (isolated Wayland + SWAYSOCK)\n  \
-                       --run-startup                 Also execute config exec/exec_always in nested/offscreen mode\n  \
-                       --no-startup                  Skip config exec/exec_always on --drm (test runs beside another session)\n  \
+                       --drm, --bare-metal           Run on the screens of this computer\n  \
+                       --nested                      Run in a window of another desktop\n  \
+                       --offscreen, --offscreen-gles Draw, but show nothing (for tests)\n  \
+                       --headless                    Draw nothing (for tests)\n  \
+                       --run-startup                 Run the config's exec lines also with --nested and --offscreen\n  \
+                       --no-startup                  Skip the config's exec lines with --drm\n  \
                        --seat <name>                 udev seat whose GPUs --drm drives (default: the libseat seat)\n  \
                        --drm-device <path>           Only open this DRM node on --drm (repeatable; e.g. a vkms card)\n  \
                        --no-libinput                 Open no input devices on --drm (input via IPC/virtual input)\n  \
-                       --renderer <auto|gles|vulkan> Select Plane 4 GPU renderer (default: config.renderer / auto)\n  \
-                       --width <px>                  Output width (default: 1280)\n  \
-                       --height <px>                 Output height (default: 720)\n  \
+                       --renderer <auto|gles|vulkan> What draws (default: the config's renderer; auto is GLES)\n  \
+                       --width <px>                  Width without a real screen (default: 1280)\n  \
+                       --height <px>                 Height without a real screen (default: 720)\n  \
                        --socket <name>               Wayland socket name\n  \
-                       --ipc-socket <path>           SWAYSOCK Unix socket path\n  \
-                       --ai-socket <path>            POISE_AI_SOCK Unix socket path\n  \
-                       --config <path>               Poise TOML or Sway/SwayFX config file\n  \
-                       --look <edge|fx|win31>        Which look draws the desktop (default: config, else edge)\n  \
+                       --ipc-socket <path>           Where the socket for swaymsg goes (SWAYSOCK)\n  \
+                       --ai-socket <path>            Where the socket for agents goes (POISE_AI_SOCK)\n  \
+                       --config <path>               Config file (default: poise/config.toml, poise/config or\n                                sway/config in ~/.config, the first that exists)\n  \
+                       --look <edge|win31>           Which look draws the desktop (default: config, else edge)\n  \
                        --shell <i3|float>            The shell: i3 (tiling, sway's config and IPC; default) or float\n  \
-                       --exec <cmd>                  Command to run once compositor is ready\n  \
+                       --exec <cmd>                  Run this command when Poise is ready\n  \
                        --host-fd <fd>                Run under poise-host, which passes this (see docs/LIVE_SWITCH.md)\n  \
                        --check-config                Parse and check the config, then exit\n  \
                        --version                     Print the version\n\n\

@@ -66,21 +66,6 @@ fn assert_refused<T: std::fmt::Debug>(what: &str, result: Result<T, AiClientErro
     }
 }
 
-/// A workflow stops at the refused step and returns no pixels.
-#[track_caller]
-fn assert_workflow_refused(ai: &mut AiClient, step: &Value) {
-    let report = ai
-        .call_raw(
-            "ai.run_workflow",
-            json!({ "atomic": true, "steps": [step] }),
-        )
-        .expect("workflow report");
-    assert_eq!(report["succeeded"], false, "{report}");
-    let text = report.to_string();
-    assert!(text.contains("session is locked"), "{text}");
-    assert!(!text.contains("png_base64"), "{text}");
-}
-
 #[test]
 fn locked_session_refuses_every_capture() {
     let comp = HeadlessCompositor::start_with_gles(640, 360, Default::default(), false);
@@ -101,10 +86,6 @@ fn locked_session_refuses_every_capture() {
     assert_refused(
         "visual wait",
         ai.wait_for_visual_change(win, Some("ffffffffffffffff"), None, Some(200)),
-    );
-    assert_workflow_refused(
-        &mut ai,
-        &json!({ "type": "capture_window", "window_id": win, "include_png": true }),
     );
     let png = tempfile::tempdir().unwrap();
     for cmd in ["poise_capture_png", "poise_screenshot"] {
@@ -196,10 +177,6 @@ fn locked_session_refuses_injected_input() {
     assert_refused("scroll", ai.scroll_window(win, 5.0, 5.0, 0.0, 15.0));
     assert_refused("key", ai.send_key(win, "Return", &[], KeyAction::Tap));
     assert_refused("text", ai.type_text(win, "rm -rf"));
-    assert_workflow_refused(
-        &mut ai,
-        &json!({ "type": "type_text", "window_id": win, "text": "ls" }),
-    );
     app.pump(Duration::from_millis(60));
     assert_eq!(app.state.pointer_events, vec![]);
     assert_eq!(app.state.keyboard_events, vec![]);
@@ -321,7 +298,7 @@ fn locked_bindings_still_run_and_others_do_not() {
     );
 }
 
-/// Behind the lock no key event reaches the shell (step 8): the engine matches the locked
+/// Behind the lock no key event reaches the shell: the engine matches the locked
 /// bindings itself and sends the shell only those.
 #[test]
 fn behind_the_lock_the_shell_gets_no_key_and_locked_bindings_run() {
@@ -369,4 +346,107 @@ fn behind_the_lock_the_shell_gets_no_key_and_locked_bindings_run() {
         keys(&unlocked) + 2,
         "unlocked, the shell hears keys again"
     );
+}
+
+/// Three tiles side by side, each with its own client. They opened under a pointer that did not
+/// move: it rests on the first, and the keyboard is on the third, the newest. The shell never
+/// heard that the pointer is over the first, so a motion there would focus it.
+fn pointer_on_the_first_keyboard_on_the_third(comp: &HeadlessCompositor) -> [InputTestClient; 3] {
+    comp.run_command("poise_motion_abs 200 300");
+    let mut tiles = ["win-a", "win-b", "win-c"].map(|title| {
+        let mut client = InputTestClient::connect(&comp.wayland_socket);
+        client.bind_pointer();
+        client.bind_keyboard();
+        client.open_toplevel(title);
+        client
+    });
+    assert!(tiles[2].wait_until(|s| s.keyboard_focused));
+    assert!(tiles[0].wait_until(|s| !s.keyboard_focused && s.pointer_inside));
+    tiles
+}
+
+/// The pointer comes back to the first tile and the keyboard to `focused`, and both stay.
+#[track_caller]
+fn assert_unlocked_with_keyboard_on(focused: usize, tiles: &mut [InputTestClient]) {
+    assert!(
+        tiles[focused].wait_until(|s| s.keyboard_focused),
+        "the keyboard comes back to window {focused}"
+    );
+    assert!(
+        tiles[0].wait_until(|s| s.pointer_inside),
+        "the pointer enters what is under it"
+    );
+    for tile in tiles.iter_mut() {
+        tile.pump_for(Duration::from_millis(100));
+    }
+    let keyboards: Vec<bool> = tiles.iter().map(|t| t.state.keyboard_focused).collect();
+    let wanted: Vec<bool> = (0..tiles.len()).map(|i| i == focused).collect();
+    assert_eq!(keyboards, wanted, "only window {focused} has the keyboard");
+}
+
+/// The mouse did not move, so it takes no focus: as in sway, the window that had the keyboard
+/// before the lock has it after it, wherever the pointer is.
+#[test]
+fn an_unlock_gives_the_keyboard_back_to_the_window_that_had_it() {
+    let comp = HeadlessCompositor::start(1200, 600);
+    let mut tiles = pointer_on_the_first_keyboard_on_the_third(&comp);
+    let mut locker = lock(&comp);
+    assert!(tiles[0].wait_until(|s| !s.pointer_inside));
+    assert!(tiles[2].wait_until(|s| !s.keyboard_focused));
+    unlock(&mut locker);
+    assert_unlocked_with_keyboard_on(2, &mut tiles);
+
+    // A real motion focuses again, also into the window the pointer was on all the time.
+    comp.run_command("poise_motion_abs 600 300");
+    assert!(tiles[1].wait_until(|s| s.keyboard_focused));
+    comp.run_command("poise_motion_abs 200 300");
+    assert!(tiles[0].wait_until(|s| s.keyboard_focused));
+}
+
+/// The mouse moved behind the lock to another window. That takes no focus at the unlock, and
+/// the next motion does.
+#[test]
+fn a_mouse_that_moved_behind_the_lock_focuses_with_its_next_motion() {
+    let comp = HeadlessCompositor::start(1200, 600);
+    let mut tiles = pointer_on_the_first_keyboard_on_the_third(&comp);
+    let mut locker = lock(&comp);
+    comp.run_command("poise_motion_abs 600 300");
+    unlock(&mut locker);
+    assert!(tiles[1].wait_until(|s| s.pointer_inside));
+    assert!(tiles[2].wait_until(|s| s.keyboard_focused));
+    tiles[1].pump_for(Duration::from_millis(100));
+    assert!(!tiles[1].state.keyboard_focused);
+
+    comp.run_command("poise_motion_abs 602 300");
+    assert!(tiles[1].wait_until(|s| s.keyboard_focused));
+}
+
+/// The window that had the keyboard closed behind the lock: the one focused before it has it.
+#[test]
+fn an_unlock_after_the_focused_window_closed_goes_to_the_one_before_it() {
+    let comp = HeadlessCompositor::start(1200, 600);
+    let [a, b, c] = pointer_on_the_first_keyboard_on_the_third(&comp);
+    let mut locker = lock(&comp);
+    drop(c);
+    wait::wait_for("the window that closed behind the lock is gone", || {
+        !format!("{:?}", comp.get_tree()).contains("win-c")
+    });
+    unlock(&mut locker);
+    assert_unlocked_with_keyboard_on(1, &mut [a, b]);
+}
+
+/// A lock client that dies and the one that takes over change nothing about that.
+#[test]
+fn an_unlock_by_a_second_lock_client_gives_the_keyboard_back_too() {
+    let comp = HeadlessCompositor::start(1200, 600);
+    let mut tiles = pointer_on_the_first_keyboard_on_the_third(&comp);
+    drop(lock(&comp));
+    wait::wait_for("the dead lock client's surface is gone", || {
+        let state: Value =
+            serde_json::from_str(&comp.run_command("poise_inspect_v2")).expect("inspect json");
+        state["lock_surface_count"] == 0
+    });
+    let mut second = lock(&comp);
+    unlock(&mut second);
+    assert_unlocked_with_keyboard_on(2, &mut tiles);
 }

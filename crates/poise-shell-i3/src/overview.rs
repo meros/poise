@@ -18,9 +18,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use poise_config::{InputAction, Keymap};
-use poise_desktop::{Desktop, Halo, Item, Motion, Shown, SpaceId, View};
+use poise_desktop::{Desktop, Item, Motion, Shown, SpaceId, View};
 use poise_input::hit_test;
-use poise_math::{Oklch, Point, Rect};
+use poise_math::{Point, Rect};
 use poise_scene::{SceneGraph, SceneOverride};
 use poise_types::{OutputId, WindowId};
 use poise_wm::{WmCommand, WmState};
@@ -209,7 +209,7 @@ impl OverviewMode {
 }
 
 /// The overview window under `pos` in the scene as last drawn. The one place where the overview
-/// hits; with contract 1's hit tags it reads `HitTag::Shell(n)` instead (step 8).
+/// hits; with contract 1's hit tags it reads `HitTag::Shell(n)` instead.
 #[must_use]
 pub fn overview_hit(tiles: &[WindowId], scene: &SceneGraph, pos: Point) -> Option<WindowId> {
     hit_test(scene, pos)
@@ -456,9 +456,6 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-/// The highlight of the window under the pointer.
-const HOVER: Oklch = Oklch::new(0.78, 0.16, 235.0, 1.0);
-
 /// The desktop the look draws while the overview is up: `desktop` with every tile's view moved
 /// `mode.progress` of the way into its cell, the titles of groups on those spaces hidden (they
 /// cannot follow single windows), and the hovered window highlighted. Fills `mode.tiles`.
@@ -497,13 +494,6 @@ pub fn apply(
         });
         if mode.hovered == Some(p.window) {
             p.frame.style.chosen = true;
-            p.frame.style.accent = Some(HOVER);
-            p.frame.style.halo = Some(Halo {
-                color: HOVER,
-                expand: 12.0,
-                opacity: 0.6,
-                rim: None,
-            });
         }
     }
     for item in &mut desktop.items {
@@ -531,6 +521,7 @@ mod tests {
             shown: Shown::Normal,
             in_fullscreen: false,
             view: None,
+            carried: None,
             motion: Motion::Jump,
             in_focus: false,
             focused_inactive: false,
@@ -548,6 +539,7 @@ mod tests {
                 live: true,
                 serial: 0,
                 frame: Rect::default(),
+                shown_scale: 1.0,
             },
             frame: Frame {
                 kind: poise_desktop::FrameKind::Normal,

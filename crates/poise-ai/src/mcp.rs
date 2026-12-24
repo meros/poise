@@ -23,13 +23,7 @@ pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 pub const RESOURCE_DESKTOP_SNAPSHOT: &str = "poise://desktop/snapshot";
 pub const RESOURCE_DESKTOP_HISTORY: &str = "poise://desktop/history";
 pub const RESOURCE_DESKTOP_AUDIT: &str = "poise://desktop/audit";
-pub const RESOURCE_DESKTOP_PROFILES: &str = "poise://desktop/profiles";
-pub const RESOURCE_DESKTOP_RULES: &str = "poise://desktop/rules";
-pub const RESOURCE_DESKTOP_TIMELINE: &str = "poise://desktop/timeline";
-pub const RESOURCE_DESKTOP_TELEMETRY: &str = "poise://desktop/telemetry";
-pub const RESOURCE_DESKTOP_OVERLAYS: &str = "poise://desktop/overlays";
 pub const RESOURCE_DESKTOP_APPROVALS: &str = "poise://desktop/approvals";
-pub const RESOURCE_DESKTOP_HANDOFFS: &str = "poise://desktop/handoffs";
 
 /// Transport bridge used by [`McpServer`] to call `POISE_AI_SOCK` methods.
 pub trait McpBridge {
@@ -112,9 +106,7 @@ impl McpBridge for SocketMcpBridge {
                     "layer",
                     "mode",
                     "input",
-                    "overlay",
                     "approval",
-                    "handoff",
                 ])
                 .map_err(|e| e.to_string())?;
             self.subscribed_stream = true;
@@ -187,20 +179,6 @@ impl<B: McpBridge> McpServer<B> {
                 }),
             });
         }
-        if event.topic == EventTopic::Overlay
-            && self
-                .subscribed_resources
-                .contains(RESOURCE_DESKTOP_OVERLAYS)
-        {
-            out.push(JsonRpcNotification {
-                jsonrpc: JSONRPC_VERSION.to_string(),
-                method: "notifications/resources/updated".to_string(),
-                params: json!({
-                    "uri": RESOURCE_DESKTOP_OVERLAYS,
-                    "event": event,
-                }),
-            });
-        }
         if event.topic == EventTopic::Approval
             && self
                 .subscribed_resources
@@ -211,20 +189,6 @@ impl<B: McpBridge> McpServer<B> {
                 method: "notifications/resources/updated".to_string(),
                 params: json!({
                     "uri": RESOURCE_DESKTOP_APPROVALS,
-                    "event": event,
-                }),
-            });
-        }
-        if event.topic == EventTopic::Handoff
-            && self
-                .subscribed_resources
-                .contains(RESOURCE_DESKTOP_HANDOFFS)
-        {
-            out.push(JsonRpcNotification {
-                jsonrpc: JSONRPC_VERSION.to_string(),
-                method: "notifications/resources/updated".to_string(),
-                params: json!({
-                    "uri": RESOURCE_DESKTOP_HANDOFFS,
                     "event": event,
                 }),
             });
@@ -336,68 +300,31 @@ impl<B: McpBridge> McpServer<B> {
             "poise_capture_window" => "poise.capture_window",
             "poise_focus_window" => "poise.focus_window",
             "poise_run_commands" => "poise.run_commands",
-            "poise_arrange_workspace" => "poise.arrange_workspace",
-            "poise_apply_recipe" => "poise.apply_recipe",
             "poise_undo" => "poise.undo",
             "poise_redo" => "poise.redo",
             "poise_annotate_window" => "poise.annotate_window",
-            "poise_toggle_overview" => "poise.toggle_overview",
-            "poise_toggle_pip" => "poise.toggle_pip",
             "poise_wait_for_window" => "ai.wait_for_window",
-            "poise_create_agent_workspace" => "ai.create_agent_workspace",
-            "poise_destroy_agent_workspace" => "ai.destroy_agent_workspace",
-            "poise_peek_workspace" => "ai.peek_workspace",
-            "poise_preview_layout" => "ai.preview_layout",
-            "poise_commit_preview" => "ai.commit_preview",
-            "poise_cancel_preview" => "ai.cancel_preview",
             "poise_mint_token" => "ai.mint_token",
             "poise_revoke_token" => "ai.revoke_token",
             "poise_list_sessions" => "ai.list_sessions",
             "poise_get_audit_log" => "ai.audit_log",
-            "poise_solve_layout" => "ai.solve_layout",
             "poise_send_key" => "ai.send_key",
             "poise_type_text" => "ai.type_text",
             "poise_click_window" => "ai.click_window",
             "poise_scroll_window" => "ai.scroll_window",
-            "poise_run_workflow" => "ai.run_workflow",
-            "poise_save_profile" => "ai.save_profile",
-            "poise_apply_profile" => "ai.apply_profile",
-            "poise_list_profiles" => "ai.list_profiles",
-            "poise_delete_profile" => "ai.delete_profile",
-            "poise_toggle_agent_hud" => "ai.toggle_agent_hud",
-            "poise_add_rule" => "ai.add_rule",
-            "poise_remove_rule" => "ai.remove_rule",
-            "poise_list_rules" => "ai.list_rules",
             "poise_capture_window_diff" => "ai.capture_window_diff",
             "poise_wait_for_visual_change" => "ai.wait_for_visual_change",
-            "poise_timeline_list" => "ai.timeline_list",
-            "poise_timeline_diff" => "ai.timeline_diff",
-            "poise_timeline_mark" => "ai.timeline_mark",
-            "poise_timeline_restore" => "ai.timeline_restore",
-            "poise_scrub_timeline" => "ai.scrub_timeline",
-            "poise_get_telemetry" => "ai.get_telemetry",
-            "poise_run_intent" => "ai.compile_intent",
-            "poise_toggle_command_palette" => "ai.toggle_command_palette",
-            "poise_set_callouts" => "ai.set_callouts",
-            "poise_clear_callouts" => "ai.clear_callouts",
-            "poise_set_spotlight" => "ai.set_spotlight",
-            "poise_start_walkthrough" => "ai.start_walkthrough",
-            "poise_step_walkthrough" => "ai.step_walkthrough",
-            "poise_stop_walkthrough" => "ai.stop_walkthrough",
             "poise_list_approvals" => "ai.list_approvals",
             "poise_approve_request" => "ai.approve_request",
             "poise_reject_request" => "ai.reject_request",
             "poise_set_focus_guard" => "ai.set_focus_guard",
-            "poise_create_handoff" => "ai.create_handoff",
-            "poise_list_handoffs" => "ai.list_handoffs",
-            "poise_claim_handoff" => "ai.claim_handoff",
-            "poise_complete_handoff" => "ai.complete_handoff",
             "poise_describe_capabilities" => "ai.describe_capabilities",
             other => {
                 return JsonRpcResponse::err(
                     id,
                     ERR_METHOD_NOT_FOUND,
-                    format!("unknown MCP tool: `{other}`"),
+                    crate::removed::removed_message(other)
+                        .unwrap_or_else(|| format!("unknown MCP tool: `{other}`")),
                 );
             }
         };
@@ -508,19 +435,9 @@ impl<B: McpBridge> McpServer<B> {
             RESOURCE_DESKTOP_SNAPSHOT => "poise.get_desktop",
             RESOURCE_DESKTOP_HISTORY => "poise.get_history",
             RESOURCE_DESKTOP_AUDIT => "ai.audit_log",
-            RESOURCE_DESKTOP_PROFILES => "ai.list_profiles",
-            RESOURCE_DESKTOP_RULES => "ai.list_rules",
-            RESOURCE_DESKTOP_TIMELINE => "ai.timeline_list",
-            RESOURCE_DESKTOP_TELEMETRY => "ai.get_telemetry",
-            RESOURCE_DESKTOP_OVERLAYS => "ai.list_overlays",
             RESOURCE_DESKTOP_APPROVALS => "ai.list_approvals",
-            RESOURCE_DESKTOP_HANDOFFS => "ai.list_handoffs",
             other => {
-                return JsonRpcResponse::err(
-                    id,
-                    ERR_INVALID_PARAMS,
-                    format!("unknown resource URI: `{other}`"),
-                );
+                return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, unknown_resource(other));
             }
         };
         match self.bridge.call_poise(rpc_method, json!({})) {
@@ -556,19 +473,9 @@ impl<B: McpBridge> McpServer<B> {
             RESOURCE_DESKTOP_SNAPSHOT
                 | RESOURCE_DESKTOP_HISTORY
                 | RESOURCE_DESKTOP_AUDIT
-                | RESOURCE_DESKTOP_PROFILES
-                | RESOURCE_DESKTOP_RULES
-                | RESOURCE_DESKTOP_TIMELINE
-                | RESOURCE_DESKTOP_TELEMETRY
-                | RESOURCE_DESKTOP_OVERLAYS
                 | RESOURCE_DESKTOP_APPROVALS
-                | RESOURCE_DESKTOP_HANDOFFS
         ) {
-            return JsonRpcResponse::err(
-                id,
-                ERR_INVALID_PARAMS,
-                format!("unknown resource URI: `{uri}`"),
-            );
+            return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, unknown_resource(uri));
         }
         if let Err(err_msg) = self.bridge.on_resource_subscribed(uri) {
             return JsonRpcResponse::err(id, ERR_INTERNAL, err_msg);
@@ -590,19 +497,9 @@ impl<B: McpBridge> McpServer<B> {
             RESOURCE_DESKTOP_SNAPSHOT
                 | RESOURCE_DESKTOP_HISTORY
                 | RESOURCE_DESKTOP_AUDIT
-                | RESOURCE_DESKTOP_PROFILES
-                | RESOURCE_DESKTOP_RULES
-                | RESOURCE_DESKTOP_TIMELINE
-                | RESOURCE_DESKTOP_TELEMETRY
-                | RESOURCE_DESKTOP_OVERLAYS
                 | RESOURCE_DESKTOP_APPROVALS
-                | RESOURCE_DESKTOP_HANDOFFS
         ) {
-            return JsonRpcResponse::err(
-                id,
-                ERR_INVALID_PARAMS,
-                format!("unknown resource URI: `{uri}`"),
-            );
+            return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, unknown_resource(uri));
         }
         self.subscribed_resources.remove(uri);
         if let Err(err_msg) = self.bridge.on_resource_unsubscribed(uri) {
@@ -638,6 +535,15 @@ impl<B: McpBridge> McpServer<B> {
             }
         }
         Ok(())
+    }
+}
+
+fn unknown_resource(uri: &str) -> String {
+    match uri.strip_prefix("poise://desktop/") {
+        Some("profiles" | "rules" | "timeline" | "telemetry" | "overlays" | "handoffs") => {
+            format!("`{uri}` was removed in Poise 0.9")
+        }
+        _ => format!("unknown resource URI: `{uri}`"),
     }
 }
 
@@ -683,7 +589,8 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "window_id": { "type": "integer", "description": "Poise WindowId to capture" },
                     "max_width": { "type": "integer", "description": "Optional aspect-preserving max output width in pixels" },
-                    "if_changed_since_hash": { "type": "string", "description": "Optional 16-char hex dhash64; when matching the live frame, returns unchanged: true and omits PNG data" }
+                    "if_changed_since_hash": { "type": "string", "description": "Optional 16-char hex dhash64; when matching the live frame, returns unchanged: true and omits PNG data" },
+                    "approval_id": { "type": "string", "description": "When an earlier call answered that it waits for the owner's approval: its approval_id, to fetch that picture, once" }
                 }
             }
         }),
@@ -700,7 +607,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "poise_run_commands",
-            "description": "Execute Sway/Poise WM commands atomically as a single undoable transaction, or preview their LayoutDiff with dry_run: true.",
+            "description": "Execute Sway/Poise WM commands atomically as a single undoable transaction, or preview their LayoutDiff with dry_run: true. Aim at a window with its node_id from the snapshot, for example `[con_id=<node_id>] move container to workspace 3`.",
             "inputSchema": {
                 "type": "object",
                 "required": ["commands"],
@@ -714,40 +621,6 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                     },
                     "label": { "type": "string", "description": "Optional human-readable label for the undo checkpoint" },
                     "dry_run": { "type": "boolean", "description": "When true, compute LayoutDiff without mutating live WM state" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_arrange_workspace",
-            "description": "Declaratively arrange windows, layout mode, engine, gaps, and focus on a workspace with optional dry_run preview.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "workspace": { "type": "string" },
-                    "layout": { "type": "string", "enum": ["splith", "splitv", "tabbed", "stacked"] },
-                    "engine": { "type": "string", "enum": ["manual", "master-stack"] },
-                    "windows": { "type": "array", "items": { "type": "integer" } },
-                    "focus_window": { "type": "integer" },
-                    "inner_gap": { "type": "number" },
-                    "outer_gap": { "type": "number" },
-                    "dry_run": { "type": "boolean" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_apply_recipe",
-            "description": "Apply a built-in semantic workspace recipe (focus-code, review-pr, side-by-side, pip-watch) atomically with dry_run and undo support.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["recipe"],
-                "properties": {
-                    "recipe": {
-                        "type": "string",
-                        "enum": ["focus-code", "review-pr", "side-by-side", "pip-watch"]
-                    },
-                    "workspace": { "type": "string" },
-                    "target_window": { "type": "integer" },
-                    "dry_run": { "type": "boolean" }
                 }
             }
         }),
@@ -778,26 +651,6 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
-            "name": "poise_toggle_overview",
-            "description": "Toggle or explicitly set Poise's non-destructive Exposé Overview composition mode.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "enabled": { "type": "boolean" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_toggle_pip",
-            "description": "Toggle or pin a specific window into Poise's zero-copy Picture-in-Picture live preview.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "window_id": { "type": "integer" }
-                }
-            }
-        }),
-        json!({
             "name": "poise_wait_for_window",
             "description": "Block server-side until a window matching the filter opens, updates, or matches existing state (zero polling).",
             "inputSchema": {
@@ -812,82 +665,6 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                     "include_existing": { "type": "boolean", "description": "When true, immediately match already-open windows" }
                 }
             }
-        }),
-        json!({
-            "name": "poise_create_agent_workspace",
-            "description": "Create a sandboxed offscreen Agent Workspace decoupled from physical outputs with deterministic logical dimensions.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["name"],
-                "properties": {
-                    "name": { "type": "string", "description": "Unique agent workspace name (e.g. 'agent-build')" },
-                    "owner": { "type": "string", "description": "Agent owner identifier (default 'agent')" },
-                    "width": { "type": "number", "description": "Logical layout width in pixels (default 1280)" },
-                    "height": { "type": "number", "description": "Logical layout height in pixels (default 720)" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_destroy_agent_workspace",
-            "description": "Destroy an offscreen Agent Workspace without disturbing the user's active workspace or focus.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["name"],
-                "properties": {
-                    "name": { "type": "string", "description": "Name of the agent workspace to destroy" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_peek_workspace",
-            "description": "Activate or disable non-destructive zero-copy Agent Peek overlay mirroring an offscreen Agent Workspace onto the user's active output without stealing focus.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "workspace": { "type": ["string", "null"], "description": "Agent workspace name to peek, or null to disable peek" },
-                    "style": { "type": "string", "enum": ["pip", "split"], "description": "Floating PiP card ('pip') or right-edge split mirror ('split')" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_preview_layout",
-            "description": "Enter non-destructive Ghost Layout Preview Mode showing translucent zero-copy CloneNode ghost tiles and Oklch target outlines for proposed commands, a recipe, or an arrange_workspace spec without mutating live WM state.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "commands": {
-                        "oneOf": [
-                            { "type": "string" },
-                            { "type": "array", "items": { "type": "string" } }
-                        ],
-                        "description": "Semicolon-separated Sway/Poise command string or list of commands"
-                    },
-                    "recipe": {
-                        "type": "string",
-                        "enum": ["focus-code", "review-pr", "side-by-side", "pip-watch"],
-                        "description": "Built-in semantic workspace recipe to preview"
-                    },
-                    "workspace": { "type": "string" },
-                    "layout": { "type": "string", "enum": ["splith", "splitv", "tabbed", "stacked"] },
-                    "engine": { "type": "string", "enum": ["manual", "master-stack"] },
-                    "windows": { "type": "array", "items": { "type": "integer" } },
-                    "focus_window": { "type": "integer" },
-                    "target_window": { "type": "integer" },
-                    "inner_gap": { "type": "number" },
-                    "outer_gap": { "type": "number" },
-                    "label": { "type": "string", "description": "Optional human-readable label for the preview and undo checkpoint" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_commit_preview",
-            "description": "Commit the active Ghost Layout Preview Mode transaction atomically (recording an undo checkpoint) and return to normal mode.",
-            "inputSchema": { "type": "object", "properties": {} }
-        }),
-        json!({
-            "name": "poise_cancel_preview",
-            "description": "Dismiss the active Ghost Layout Preview Mode cleanly with zero WM state mutation.",
-            "inputSchema": { "type": "object", "properties": {} }
         }),
         json!({
             "name": "poise_mint_token",
@@ -950,36 +727,6 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                     "outcome": { "type": "string", "enum": ["allowed", "denied", "dry_run", "failed"] },
                     "since_seq": { "type": "integer", "description": "Return only entries with seq > since_seq" },
                     "limit": { "type": "integer", "description": "Maximum number of most recent matching entries to return" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_solve_layout",
-            "description": "Run Poise's deterministic constraint-based spatial layout solver (roles, weights, min sizes, preferred aspect ratios, pinned edges) with optional dry_run or Ghost Layout Preview Mode.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "workspace": { "type": "string", "description": "Target workspace name (defaults to inferred window workspace or active workspace)" },
-                    "constraints": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "required": ["window_id"],
-                            "properties": {
-                                "window_id": { "type": "integer" },
-                                "role": { "type": "string", "enum": ["primary", "secondary", "reference", "utility"] },
-                                "weight": { "type": "number" },
-                                "min_width": { "type": "number" },
-                                "min_height": { "type": "number" },
-                                "preferred_aspect": { "type": "number" },
-                                "pinned_edge": { "type": "string", "enum": ["left", "right", "top", "bottom"] }
-                            }
-                        }
-                    },
-                    "gap": { "type": "number", "description": "Optional inner gap override in logical pixels" },
-                    "dry_run": { "type": "boolean", "description": "Compute solved layout and LayoutDiff without mutating live WM state" },
-                    "preview": { "type": "boolean", "description": "Enter non-destructive Ghost Layout Preview Mode with the solved layout" },
-                    "label": { "type": "string", "description": "Optional label for the undo checkpoint or preview banner" }
                 }
             }
         }),
@@ -1056,152 +803,6 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
-            "name": "poise_run_workflow",
-            "description": "Execute a declarative multi-step AI workflow with up-front capability/sandbox pre-flight validation (atomic: true rejects unauthorized workflows with zero side effects) and automatic rollback checkpointing on error.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["steps"],
-                "properties": {
-                    "name": { "type": "string", "description": "Optional human-readable workflow name" },
-                    "atomic": { "type": "boolean", "description": "Validate all step capabilities and workspace scopes up-front before running step 0 (default true)" },
-                    "rollback_on_error": { "type": "boolean", "description": "Automatically capture and restore a WmState rollback checkpoint if any step fails (default true)" },
-                    "steps": {
-                        "type": "array",
-                        "description": "Ordered list of typed workflow steps (each tagged with `type`: create_agent_workspace, assign_window, solve_layout, apply_recipe, annotate_window, click_window, scroll_window, send_key, type_text, capture_window, peek_workspace, preview_layout)",
-                        "items": {
-                            "type": "object",
-                            "required": ["type"],
-                            "properties": {
-                                "type": {
-                                    "type": "string",
-                                    "enum": [
-                                        "create_agent_workspace",
-                                        "assign_window",
-                                        "solve_layout",
-                                        "apply_recipe",
-                                        "annotate_window",
-                                        "click_window",
-                                        "scroll_window",
-                                        "send_key",
-                                        "type_text",
-                                        "capture_window",
-                                        "peek_workspace",
-                                        "preview_layout"
-                                    ]
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_save_profile",
-            "description": "Capture the current workspace layout, gaps, window roles, marks, floating states, and annotations into a named desktop context profile.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["name"],
-                "properties": {
-                    "name": { "type": "string", "description": "Unique name for the saved desktop context profile" },
-                    "description": { "type": "string", "description": "Optional human-readable profile description" },
-                    "workspace": { "type": "string", "description": "Optional workspace name to capture (defaults to active workspace)" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_apply_profile",
-            "description": "Apply a built-in (deep-code, pr-review, ai-swarm-watch) or saved desktop context profile atomically with undo checkpoint, dry_run diff, or Ghost Layout Preview Mode.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["name"],
-                "properties": {
-                    "name": { "type": "string", "description": "Profile name (e.g. 'deep-code', 'pr-review', 'ai-swarm-watch', or custom saved profile)" },
-                    "workspace": { "type": "string", "description": "Optional target workspace override" },
-                    "dry_run": { "type": "boolean", "description": "Compute LayoutDiff without mutating live WM state" },
-                    "preview": { "type": "boolean", "description": "Enter non-destructive Ghost Layout Preview Mode before committing" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_list_profiles",
-            "description": "List all built-in and dynamically saved named desktop context profiles.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {}
-            }
-        }),
-        json!({
-            "name": "poise_delete_profile",
-            "description": "Delete a user-saved named desktop context profile (built-in profiles cannot be deleted).",
-            "inputSchema": {
-                "type": "object",
-                "required": ["name"],
-                "properties": {
-                    "name": { "type": "string", "description": "Name of the custom saved profile to delete" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_toggle_agent_hud",
-            "description": "Toggle or explicitly set Poise's non-destructive native Liquid Glass Agent Command Deck HUD showing live zero-copy CloneNode cards for active agent workspaces and annotated windows.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "enabled": { "type": "boolean", "description": "Optional explicit on/off state (omit to toggle)" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_add_rule",
-            "description": "Register (or update) a semantic window auto-routing & focus-isolation rule (app_id glob + title substring -> assign_workspace, auto_create_agent_workspace, floating, mark, annotation, focus_policy: focus|no_focus|peek).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "id": { "type": "string", "description": "Optional unique rule identifier (auto-generated if omitted)" },
-                    "description": { "type": "string", "description": "Optional human-readable description" },
-                    "priority": { "type": "integer", "description": "Rule evaluation priority (higher wins overrides)" },
-                    "matcher": {
-                        "type": "object",
-                        "properties": {
-                            "app_id_glob": { "type": "string", "description": "Pure-Rust * / ? glob pattern matching window app_id" },
-                            "title_contains": { "type": "string", "description": "Substring matching window title" },
-                            "initial_only": { "type": "boolean", "description": "Only match when a window first opens (skip subsequent title/app_id updates)" }
-                        }
-                    },
-                    "action": {
-                        "type": "object",
-                        "properties": {
-                            "assign_workspace": { "type": "string", "description": "Target workspace name (e.g. 'agent:web')" },
-                            "auto_create_agent_workspace": { "type": "boolean", "description": "Automatically create assign_workspace as an offscreen WorkspaceKind::Agent if absent" },
-                            "floating": { "type": "boolean", "description": "Optional floating state override" },
-                            "mark": { "type": "string", "description": "Optional Sway/Poise mark to attach" },
-                            "annotation": { "type": "object", "description": "Optional AgentAnnotation ({ badge, status, owner, tags })" },
-                            "focus_policy": { "type": "string", "enum": ["focus", "no_focus", "peek"], "description": "Focus behavior when routed ('no_focus' and 'peek' never steal human focus)" }
-                        }
-                    }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_remove_rule",
-            "description": "Remove an active semantic auto-routing rule by id.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["id"],
-                "properties": {
-                    "id": { "type": "string", "description": "Semantic rule id to remove" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_list_rules",
-            "description": "List all active semantic window auto-routing and focus-isolation rules in evaluation order.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {}
-            }
-        }),
-        json!({
             "name": "poise_capture_window_diff",
             "description": "Compare a window's live RGBA8 framebuffer against this session's last captured frame, returning VisualDiff (prev_hash, next_hash, hamming_distance, changed_pixel_ratio, dirty_regions) plus optional PNG.",
             "inputSchema": {
@@ -1228,173 +829,6 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                     "tile_size": { "type": "integer", "description": "Optional tile size in pixels for dirty_regions detection (default 32)" },
                     "timeout_ms": { "type": "integer", "description": "Bounded wait timeout in milliseconds (default 5000, max 300000)" }
                 }
-            }
-        }),
-        json!({
-            "name": "poise_timeline_list",
-            "description": "List recorded time-travel session timeline keyframes with optional since_seq, actor, and limit filters.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "since_seq": { "type": "integer", "description": "Return only keyframes with seq strictly greater than since_seq" },
-                    "actor": { "type": "string", "description": "Optional actor filter (e.g. 'local-admin', 'human', 'system', or an agent_id)" },
-                    "limit": { "type": "integer", "description": "Optional max number of most recent matching keyframes to return" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_timeline_diff",
-            "description": "Compute a pure LayoutDiff comparing any two historical session timeline keyframes (from_seq -> to_seq) without mutating live desktop state.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["from_seq", "to_seq"],
-                "properties": {
-                    "from_seq": { "type": "integer", "description": "Starting historical timeline keyframe sequence number" },
-                    "to_seq": { "type": "integer", "description": "Target historical timeline keyframe sequence number" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_timeline_mark",
-            "description": "Record an explicit named time-travel checkpoint keyframe on the session timeline.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["label"],
-                "properties": {
-                    "label": { "type": "string", "description": "Human-readable checkpoint label (e.g. 'before-refactor')" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_timeline_restore",
-            "description": "Restore a historical session timeline keyframe by seq (supports dry_run: true for diff inspection, preview: true for non-destructive Ghost Layout Preview Mode, or atomic undoable restore).",
-            "inputSchema": {
-                "type": "object",
-                "required": ["seq"],
-                "properties": {
-                    "seq": { "type": "integer", "description": "Historical timeline keyframe sequence number to restore" },
-                    "dry_run": { "type": "boolean", "description": "When true, compute LayoutDiff without mutating live desktop state" },
-                    "preview": { "type": "boolean", "description": "When true, enter non-destructive Ghost Layout Preview Mode for human approval" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_scrub_timeline",
-            "description": "Toggle or control non-destructive Interactive Timeline Scrubbing Mode (floating Liquid Glass timeline scrubber bar with translucent ghost CloneNode previews).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "enabled": { "type": "boolean", "description": "Explicitly enable or disable TimelineScrubMode (omit to toggle or enter when seq is set)" },
-                    "seq": { "type": "integer", "description": "Optional historical timeline keyframe sequence number to select" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_get_telemetry",
-            "description": "Return real-time compositor rendering stats (frames rendered, avg/p95 frame time us, direct-scanout vs GPU-composite counters) and AI control-plane telemetry (RPC counts, dhash64 cache hits, scoped sessions, workflows, visual-diff wakeups).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {}
-            }
-        }),
-        json!({
-            "name": "poise_run_intent",
-            "description": "Deterministically compile and optionally preview or execute a plain-English spatial desktop intent against the live semantic desktop snapshot (spatial weighted layouts, profiles, recipes, agent peek/routing, time-travel undo/checkpoints, annotations, modes, capture).",
-            "inputSchema": {
-                "type": "object",
-                "required": ["text"],
-                "properties": {
-                    "text": { "type": "string", "description": "Natural-language desktop intent (e.g. 'put terminal left 60% and browser right', 'apply profile deep-code', 'tag browser needs_approval', 'undo')" },
-                    "dry_run": { "type": "boolean", "description": "When true, compile and compute LayoutDiff with zero desktop mutation" },
-                    "preview": { "type": "boolean", "description": "When true, activate non-destructive Ghost Layout Preview Mode for spatial plans" },
-                    "execute": { "type": "boolean", "description": "When true (default unless dry_run or preview), execute atomically with undo checkpoint" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_toggle_command_palette",
-            "description": "Toggle or enter/exit Poise's native linear F16 Liquid Glass Command Palette Mode (non-destructive overlay with quick profile/recipe/mode suggestions and live spatial ghost preview tiles).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "enabled": { "type": "boolean", "description": "Explicitly open or close CommandPaletteMode (omit to toggle or open when initial_query is set)" },
-                    "initial_query": { "type": "string", "description": "Optional pre-filled intent query string (attaches live spatial ghost preview when compilable)" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_set_callouts",
-            "description": "Place or update window-anchored spatial visual callouts (highlight, bounding_box, pointer_beacon, callout_card) clamped cleanly to window bounds with optional deterministic expiration.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["callouts"],
-                "properties": {
-                    "callouts": {
-                        "type": "array",
-                        "description": "List of SpatialCallout objects (id, window_id, region {x,y,w,h}, kind, accent, label?, step_index?, expires_at_ms?)",
-                        "items": { "type": "object" }
-                    },
-                    "replace": { "type": "boolean", "description": "When true, replaces all existing callouts; when false (default), upserts by id" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_clear_callouts",
-            "description": "Clear active spatial visual callouts globally, for a specific window_id, or by callout ids.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "window_id": { "type": "integer", "description": "Optional window ID filter" },
-                    "ids": { "type": "array", "items": { "type": "string" }, "description": "Optional list of callout IDs to clear" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_set_spotlight",
-            "description": "Enable or disable Spotlight Focus Dimming over non-target windows and sub-regions.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["enabled"],
-                "properties": {
-                    "enabled": { "type": "boolean", "description": "Whether Spotlight Focus Dimming is active" },
-                    "dim_opacity": { "type": "number", "description": "Dimming scrim opacity in [0.0, 0.95] (default 0.62)" },
-                    "focus_windows": { "type": "array", "items": { "type": "integer" }, "description": "Whole windows kept bright above the dimming scrim" },
-                    "focus_regions": { "type": "array", "description": "Pairs of [window_id, {x,y,w,h}] window-local regions kept bright via cutout scrims" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_start_walkthrough",
-            "description": "Start a multi-step guided agent walkthrough controlling spotlight focus targets and spatial callouts atomically.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["id", "title", "steps"],
-                "properties": {
-                    "id": { "type": "string" },
-                    "title": { "type": "string" },
-                    "steps": { "type": "array", "items": { "type": "object" } },
-                    "active_step": { "type": "integer", "description": "Optional initial 0-based step index (default 0)" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_step_walkthrough",
-            "description": "Advance, rewind, or jump the active guided walkthrough and atomically update spotlight & spatial callout overlays.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["direction"],
-                "properties": {
-                    "direction": { "type": "string", "enum": ["next", "prev", "goto"] },
-                    "index": { "type": "integer", "description": "Target 0-based step index when direction is 'goto'" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_stop_walkthrough",
-            "description": "Stop the active guided walkthrough and clear its spotlight & callout overlays atomically.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {}
             }
         }),
         json!({
@@ -1446,70 +880,8 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
-            "name": "poise_create_handoff",
-            "description": "Create a structured multi-agent handoff packet transferring workspace context, window IDs, summary, and checklist to another agent or human operator.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["workspace", "summary"],
-                "properties": {
-                    "to_agent": { "type": "string", "description": "Optional target agent ID (omit for any eligible agent)" },
-                    "workspace": { "type": "string", "description": "Workspace name owning the handed-off context" },
-                    "windows": { "type": "array", "items": { "type": "integer" }, "description": "Optional list of relevant Poise WindowIds" },
-                    "summary": { "type": "string", "description": "Concise handoff summary" },
-                    "checklist": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "required": ["label"],
-                            "properties": {
-                                "label": { "type": "string" },
-                                "done": { "type": "boolean" }
-                            }
-                        },
-                        "description": "Optional checklist of follow-up items"
-                    }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_list_handoffs",
-            "description": "List structured multi-agent handoff packets within the caller's allowed workspaces with optional to_agent, workspace, and state filters.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "to_agent": { "type": "string", "description": "Filter by target or claiming agent ID" },
-                    "workspace": { "type": "string", "description": "Filter by workspace name" },
-                    "state": { "type": "string", "enum": ["open", "claimed", "completed", "cancelled"] }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_claim_handoff",
-            "description": "Claim an open multi-agent handoff packet on behalf of the calling agent.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["id"],
-                "properties": {
-                    "id": { "type": "string", "description": "Handoff packet ID (e.g. 'hof-1')" }
-                }
-            }
-        }),
-        json!({
-            "name": "poise_complete_handoff",
-            "description": "Mark an open or claimed multi-agent handoff packet as completed (or cancelled) with an optional resolution summary.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["id"],
-                "properties": {
-                    "id": { "type": "string", "description": "Handoff packet ID (e.g. 'hof-1')" },
-                    "resolution": { "type": "string", "description": "Optional summary of how the handoff was resolved" },
-                    "cancel": { "type": "boolean", "description": "Cancel instead of completing (default false)" }
-                }
-            }
-        }),
-        json!({
             "name": "poise_describe_capabilities",
-            "description": "Self-discover live Poise AI protocol version, caller's effective capabilities, workspace sandbox, approval requirements, Focus Guard status, audited role presets, profiles, recipes, and MCP catalog counts.",
+            "description": "Self-discover live Poise AI protocol version, caller's effective capabilities, workspace sandbox, approval requirements, Focus Guard status, audited role presets, and MCP catalog counts.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
     ]
@@ -1538,45 +910,9 @@ pub fn mcp_resource_definitions() -> Vec<Value> {
             "mimeType": "application/json",
         }),
         json!({
-            "uri": RESOURCE_DESKTOP_PROFILES,
-            "name": "Poise Desktop Context Profiles",
-            "description": "Built-in and dynamically saved named desktop context profiles (layout, gaps, window roles, marks, and constraints).",
-            "mimeType": "application/json",
-        }),
-        json!({
-            "uri": RESOURCE_DESKTOP_RULES,
-            "name": "Poise Semantic Auto-Routing Rules",
-            "description": "Active semantic window auto-routing and focus-isolation rules evaluated when windows open or update.",
-            "mimeType": "application/json",
-        }),
-        json!({
-            "uri": RESOURCE_DESKTOP_TIMELINE,
-            "name": "Poise Session Timeline",
-            "description": "Bounded deterministic time-travel session timeline keyframes recorded across desktop and AI transitions.",
-            "mimeType": "application/json",
-        }),
-        json!({
-            "uri": RESOURCE_DESKTOP_TELEMETRY,
-            "name": "Poise Live Compositor & AI Telemetry",
-            "description": "Real-time compositor render frame timings, direct-scanout vs GPU-composite stats, and AI control-plane RPC/cache/session metrics.",
-            "mimeType": "application/json",
-        }),
-        json!({
-            "uri": RESOURCE_DESKTOP_OVERLAYS,
-            "name": "Poise Spatial Overlays & Walkthrough State",
-            "description": "Active window-anchored spatial visual callouts (with clamped output projections), Spotlight Focus Dimming config, and guided walkthrough status.",
-            "mimeType": "application/json",
-        }),
-        json!({
             "uri": RESOURCE_DESKTOP_APPROVALS,
             "name": "Poise Human-in-the-Loop Approval Queue",
             "description": "Bounded queue of pending and resolved human-in-the-loop AI agent approval requests.",
-            "mimeType": "application/json",
-        }),
-        json!({
-            "uri": RESOURCE_DESKTOP_HANDOFFS,
-            "name": "Poise Multi-Agent Handoffs",
-            "description": "Bounded queue of structured multi-agent handoff packets (open, claimed, completed, cancelled) scoped to the caller's allowed workspaces.",
             "mimeType": "application/json",
         }),
     ]
@@ -1599,16 +935,6 @@ mod tests {
                 "ai.audit_log" => {
                     Ok(json!({ "total_recorded": 0, "capacity": 1024, "entries": [] }))
                 }
-                "ai.list_profiles" => Ok(json!({ "count": 3, "profiles": [] })),
-                "ai.list_rules" => Ok(json!({ "count": 0, "rules": [] })),
-                "ai.timeline_list" => {
-                    Ok(json!({ "total_recorded": 1, "capacity": 128, "keyframes": [] }))
-                }
-                "ai.get_telemetry" => Ok(json!({
-                    "uptime_ms": 1000,
-                    "compositor": { "total_frames_rendered": 10 },
-                    "ai": { "total_rpc_calls": 4 }
-                })),
                 "poise.capture_window" => Ok(json!(WindowCaptureResult {
                     window_id: params["window_id"].as_u64().unwrap_or(1),
                     width: 64,
@@ -1670,14 +996,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            62
+            24
         );
         assert_eq!(
             lines[3].result.as_ref().unwrap()["resources"]
                 .as_array()
                 .unwrap()
                 .len(),
-            10
+            4
         );
         assert_eq!(
             lines[4].result.as_ref().unwrap()["contents"][0]["uri"],
@@ -1760,46 +1086,16 @@ mod tests {
         let tool_names: Vec<&str> = defs.iter().filter_map(|t| t["name"].as_str()).collect();
         for required in [
             "poise_wait_for_window",
-            "poise_create_agent_workspace",
-            "poise_destroy_agent_workspace",
-            "poise_peek_workspace",
             "poise_send_key",
             "poise_type_text",
             "poise_click_window",
             "poise_scroll_window",
-            "poise_run_workflow",
-            "poise_save_profile",
-            "poise_apply_profile",
-            "poise_list_profiles",
-            "poise_delete_profile",
-            "poise_toggle_agent_hud",
-            "poise_add_rule",
-            "poise_remove_rule",
-            "poise_list_rules",
             "poise_capture_window_diff",
             "poise_wait_for_visual_change",
-            "poise_timeline_list",
-            "poise_timeline_diff",
-            "poise_timeline_mark",
-            "poise_timeline_restore",
-            "poise_scrub_timeline",
-            "poise_get_telemetry",
-            "poise_run_intent",
-            "poise_toggle_command_palette",
-            "poise_set_callouts",
-            "poise_clear_callouts",
-            "poise_set_spotlight",
-            "poise_start_walkthrough",
-            "poise_step_walkthrough",
-            "poise_stop_walkthrough",
             "poise_list_approvals",
             "poise_approve_request",
             "poise_reject_request",
             "poise_set_focus_guard",
-            "poise_create_handoff",
-            "poise_list_handoffs",
-            "poise_claim_handoff",
-            "poise_complete_handoff",
             "poise_describe_capabilities",
         ] {
             assert!(

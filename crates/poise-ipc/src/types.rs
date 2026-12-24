@@ -772,11 +772,6 @@ pub fn serialize_seats(wm: &WmState, xkb_layouts: &[String], active_layout: usiz
     }]
 }
 
-#[must_use]
-pub fn default_seats(wm: &WmState, xkb_layouts: &[String], active_layout: usize) -> Vec<IpcSeat> {
-    serialize_seats(wm, xkb_layouts, active_layout)
-}
-
 /// Full IPC node of a container, as carried by Sway `window` events.
 #[must_use]
 pub fn container_node(wm: &WmState, node: NodeId) -> Option<IpcTreeNode> {

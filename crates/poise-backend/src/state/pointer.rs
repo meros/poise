@@ -173,7 +173,7 @@ impl PoiseState {
         }
     }
 
-    fn deliver_pointer_motion(&mut self, time_ms: u32) -> Handled {
+    pub(super) fn deliver_pointer_motion(&mut self, time_ms: u32) -> Handled {
         let at = self.pointer_pos;
         let event = poise_shell::Event::PointerMotion {
             at,
@@ -239,6 +239,19 @@ impl PoiseState {
         self.point_pointer_at_scene();
     }
 
+    /// No surface has the pointer now.
+    pub(super) fn forget_pointer_target(&mut self) {
+        self.pointer_rebase.target = None;
+    }
+
+    /// Give the pointer to what is under it, if the scene decides that.
+    pub(super) fn refocus_pointer(&mut self) {
+        self.pointer_rebase.paint = None;
+        if self.scene_owns_pointer() {
+            self.point_pointer_at_scene();
+        }
+    }
+
     /// Whether pointer focus follows the scene under the cursor. A lock, held input, a drag, a
     /// grab, an overlay mode or a pointer constraint each decide themselves where pointer events
     /// go.
@@ -248,6 +261,7 @@ impl PoiseState {
         };
         !(self.is_session_locked()
             || self.input_held
+            || self.screen_input.pointer_away
             || self.shell_pointer_capture
             || pointer.is_grabbed()
             || self.shell_drawn().overlay
@@ -293,7 +307,7 @@ impl PoiseState {
         self.send_pointer_focus(&pointer, focus);
     }
 
-    fn send_pointer_focus(
+    pub(super) fn send_pointer_focus(
         &mut self,
         pointer: &smithay::input::pointer::PointerHandle<Self>,
         focus: Option<(WlSurface, SmithayPoint<f64, Logical>)>,
@@ -353,7 +367,7 @@ impl PoiseState {
         }
     }
 
-    fn clamp_pointer_to_outputs(&self, pos: Point) -> Point {
+    pub(super) fn clamp_pointer_to_outputs(&self, pos: Point) -> Point {
         if let Some(bounds) = self.total_output_bounds() {
             Point::new(
                 pos.x.clamp(bounds.x, (bounds.right() - 1.0).max(bounds.x)),
@@ -365,6 +379,7 @@ impl PoiseState {
     }
 
     pub fn forward_pointer_button(&mut self, button_code: u32, pressed: bool, time_msec: u32) {
+        self.pointer_is_back(true);
         self.idle_notifier_state.notify_activity(&self.seat);
         if pressed {
             self.buttons_down.insert(button_code);
@@ -445,7 +460,12 @@ impl PoiseState {
         }
     }
 
-    fn deliver_pointer_button(&mut self, button: u32, pressed: bool, time_ms: u32) -> Handled {
+    pub(super) fn deliver_pointer_button(
+        &mut self,
+        button: u32,
+        pressed: bool,
+        time_ms: u32,
+    ) -> Handled {
         let at = self.pointer_pos;
         let event = poise_shell::Event::PointerButton {
             button,
@@ -459,6 +479,7 @@ impl PoiseState {
     }
 
     pub fn forward_pointer_axis(&mut self, frame: AxisFrame) {
+        self.pointer_is_back(true);
         self.idle_notifier_state.notify_activity(&self.seat);
         if self.shell_pointer_capture {
             return;

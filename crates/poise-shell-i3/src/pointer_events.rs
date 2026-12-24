@@ -1,4 +1,4 @@
-//! The pointer as contract 1 hands it to the i3 shell (step 8): motion, buttons and the wheel,
+//! The pointer as contract 1 hands it to the i3 shell: motion, buttons and the wheel,
 //! focus that follows the mouse, and the drags that move and resize floating windows, which
 //! hold the pointer with `Effect::CapturePointer`.
 
@@ -7,7 +7,6 @@ use poise_math::{Point, Rect};
 use poise_shell::{Axis, Effect, Effects, Engine, Handled, Modifiers};
 use poise_types::{OutputId, WindowId};
 use poise_wm::WmCommand;
-use serde_json::json;
 
 use crate::ShellI3;
 use crate::mode::{InputEvent, ModeOutcome, PointerButton};
@@ -152,7 +151,7 @@ impl ShellI3 {
             return Point::ZERO;
         };
         let Some(place) = self
-            .current_desktop(eng.world(), eng.now_ms())
+            .current_desktop(eng.world())
             .placement(window)
             .map(|p| p.content)
         else {
@@ -184,6 +183,19 @@ impl ShellI3 {
         self.handle_wm_events(eng, events, fx);
     }
 
+    /// Give up the drag of a floating window: it is where it was. Returns whether one was held.
+    pub(crate) fn cancel_drag(&mut self, eng: &mut dyn Engine, fx: &mut Effects) -> bool {
+        let Some(drag) = self.drag.take() else {
+            return false;
+        };
+        self.release_capture();
+        fx.push(Effect::ReleasePointer);
+        fx.push(Effect::Redraw);
+        let events = self.wm.cancel_floating_drag(drag.window);
+        self.handle_wm_events(eng, events, fx);
+        true
+    }
+
     /// A window that goes away ends its drag.
     pub(crate) fn forget_drag_of(&mut self, window: WindowId, fx: &mut Effects) {
         if self.drag.is_some_and(|d| d.window == window) {
@@ -203,6 +215,9 @@ impl ShellI3 {
         let quiet = std::mem::take(&mut self.pointer_quiet);
         if self.drag.is_some() {
             self.drag_motion(eng, at, fx);
+            return Handled::Yes;
+        }
+        if self.carry_tile(at, fx) {
             return Handled::Yes;
         }
         let outcome = self.dispatch_routed(eng, InputEvent::PointerMotion { pos: at }, fx);
@@ -277,7 +292,15 @@ impl ShellI3 {
             self.end_drag(eng, fx);
             return Handled::Yes;
         }
-        // Configured `floating_modifier` + Left/Right drag to move/resize floating windows.
+        if let Some(held) = self.tile_button() {
+            // Another button changes nothing while the tile is held.
+            if !pressed && held == button {
+                self.drop_tile(eng, fx);
+            }
+            return Handled::Yes;
+        }
+        // Configured `floating_modifier` + Left/Right drag to move/resize floating windows, and
+        // to move tiles.
         if pressed
             && let Some(is_resize) = self.floating_modifier_drag(button, modifiers)
             && let Some(win) = poise_input::hit_test(eng.scene(), at).and_then(|h| h.window_id)
@@ -295,7 +318,9 @@ impl ShellI3 {
                     }
                 })
             };
-            if self.begin_drag(eng, win, edges, fx) {
+            if self.begin_drag(eng, win, edges, fx)
+                || (!is_resize && self.begin_tile_drag(eng, win, button, fx))
+            {
                 return Handled::Yes;
             }
         }
@@ -396,39 +421,8 @@ impl ShellI3 {
         let outcome = routed.outcome;
         match &outcome {
             ModeOutcome::Action(action) => self.execute_input_action(eng, action.clone(), fx),
-            ModeOutcome::Consumed => {
-                self.refresh_palette_preview();
-                fx.push(Effect::Redraw);
-            }
-            ModeOutcome::ForwardToClient { .. }
-            | ModeOutcome::Pop { .. }
-            | ModeOutcome::PopAction(_)
-            | ModeOutcome::PopTransaction { .. } => {}
-        }
-        if let Some(label) = routed.preview_closed {
-            let action = if matches!(
-                outcome,
-                ModeOutcome::Action(
-                    InputAction::CommitTransaction { .. }
-                        | InputAction::RestoreTimelineKeyframe { .. }
-                )
-            ) {
-                "commit_preview"
-            } else {
-                "cancel_preview"
-            };
-            let now = eng.now_ms();
-            self.ai.push_event(
-                now,
-                crate::ai::EventTopic::Mode,
-                "mode.changed",
-                json!({
-                    "action": action,
-                    "composition_mode": self.mode_stack.active_mode_name(),
-                    "preview_active": false,
-                    "preview_label": label,
-                }),
-            );
+            ModeOutcome::Consumed => fx.push(Effect::Redraw),
+            ModeOutcome::ForwardToClient { .. } | ModeOutcome::Pop { .. } => {}
         }
         outcome
     }

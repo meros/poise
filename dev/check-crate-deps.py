@@ -17,7 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Every workspace crate, also those that later steps create. Engine crates are above the line.
+# Every workspace crate. Engine crates are above the line.
 ENGINE = {
     "poise-math",
     "poise-types",
@@ -30,7 +30,7 @@ ENGINE = {
     "poise-host",
 }
 WM = {"poise-wm", "poise-wm-i3"}
-LOOK = {"poise-look-fx", "poise-look-win31"}
+LOOK = {"poise-look-edge", "poise-look-win31"}
 OTHER = {
     "poise-desktop",
     "poise-ai",
@@ -38,7 +38,7 @@ OTHER = {
     "poise-config",
     "poise-ipc",
     "poise-shell-i3",
-    # The fixture shell of step 8: a floating WM with its own look, on contract 1 alone.
+    # A second shell, for tests: a floating WM with its own look, on contract 1 alone.
     "poise-shell-float",
     "poise-compositor",
     "poisectl",

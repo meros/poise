@@ -3,7 +3,7 @@
 //! [`World`] is what the engine knows, [`Event`] what it tells the shell, [`Plan`] what the
 //! shell wants clients and the keyboard to be told, [`Effect`] what else it asks of the engine,
 //! and [`EngineConfig`] the engine's settings. [`Shell`] is the trait a shell implements, and
-//! [`Engine`] the services the engine offers it (step 8). Nothing here knows a workspace, a
+//! [`Engine`] the services the engine offers it. Nothing here knows a workspace, a
 //! group, a tab or a title bar.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -126,6 +126,10 @@ pub struct WindowPlan {
     /// The window's frame in the global space, its decoration included: where it is when it is
     /// drawn. The engine places popups, constraints and captures by it.
     pub frame: Rect,
+    /// How much larger or smaller than its size the window rests on screen (1: as it is). Its
+    /// client is told a scale to match. Not for a passing view (an overview, a drag, a zoom),
+    /// which would have every client draw twice.
+    pub shown_scale: f32,
 }
 
 /// Who decides how large the client's content is, in logical pixels.

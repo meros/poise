@@ -1,20 +1,105 @@
 # Poise
 
-> A modern, rock-solid, visually refined Wayland tiling compositor built in Rust — combining Sway/i3's deterministic container tree with a transformable multi-instanced scene graph, linear-light rendering, and zero-copy cloned surfaces.
+Poise is a tiling window manager for Linux: a Wayland compositor that reads your sway config,
+answers sway's IPC and keeps sway's window tree. Inside, it is an engine with a sway-compatible
+desktop on top. It is written in Rust.
 
-## Goals
+![Poise with a terminal, a calculator and the default look](docs/assets/edge.png)
 
-- **Sway/i3 reliability:** Manual n-ary container tree (`splith`, `splitv`, `tabbed`, `stacked`), floating layer, scratchpad, marks, and drop-in `SWAYSOCK` (i3/Sway IPC) compatibility.
-- **Experimental composition without hacks:** First-class zero-copy cloned surfaces and a non-destructive Composition Mode Stack for Exposé, workspace overviews, live window switchers, and Picture-in-Picture mirrors.
-- **Modern visual craft:** Linear `F16` blending, $C^2$ squircle SDF clips, Dual-Kawase frosted blur (`wlrfx-background-effect-shape-v1`), Oklch focus gradients, critically damped spring physics, and automatic DRM direct scanout for fullscreen windows (not yet confirmed on real hardware).
-- **Fast iteration & testability:** Thin Cargo workspace crates engineered for sub-second incremental Rust rebuilds, headless deterministic unit/property tests for WM state, and a real Wayland client integration harness.
+**What it adds to sway:**
 
-## Documentation
+- **A new version without logging out.** `poise-host ctl switch` replaces the running Poise while
+  every app stays open. A Poise that crashes starts again the same way.
+- **An overview** that follows four fingers on the touchpad, and workspaces that follow them
+  sideways.
+- **Its own look**, [Edge, lift, glass](docs/LOOK_EDGE.md): the edge shows the focus, a shadow shows
+  what is loose. There is a Windows 3.1 look too.
+- **Two more layouts** beside sway's tree: master-stack and a scrolling strip. See
+  [LAYOUTS.md](docs/LAYOUTS.md).
+- **Undo** for layout changes.
+- **An interface for AI agents:** they can read the desktop, run commands and take pictures of
+  windows. An agent that uses a token has only the rights you give it. It does not hold back a
+  program that uses none: see [AI_NATIVE_GUIDE.md](docs/AI_NATIVE_GUIDE.md).
 
-- [Architecture Blueprint](docs/ARCHITECTURE.md)
-- [The default look, "Edge, lift, glass"](docs/LOOK_EDGE.md); `poise_look fx` gives the SwayFX look and `poise_look win31` the Windows 3.1 one
-- [Testing & Dev Harness Design](docs/TESTING_AND_HARNESS.md)
+![The overview: every window of the workspace side by side](docs/assets/overview.png)
 
 ## Status
 
-**Pre-alpha (`v0.1` in progress).**
+Version 0.9. It is in daily use on one laptop with an Intel graphics chip and NixOS. Other hardware
+and other distributions have not been tried. What changed is in the [release
+notes](docs/RELEASE_NOTES.md).
+
+## Install
+
+With Nix, on x86_64 or aarch64 Linux, from a checkout of this repository:
+
+```sh
+nix profile add .
+```
+
+Then choose Poise in your login screen, or try it in a window first:
+
+```sh
+poise --nested --exec alacritty
+```
+
+[INSTALL.md](docs/INSTALL.md) has the rest: the login screen, screen sharing, and how to go back.
+
+## Settings
+
+Poise reads `~/.config/poise/config`, and without it `~/.config/sway/config`. `poise --check-config`
+tells you which lines Poise does not apply as sway does, for nearly all of them.
+[SETTINGS.md](docs/SETTINGS.md) lists every setting and command with its default.
+
+## A new version
+
+```sh
+nix profile upgrade poise && poise-host ctl switch     # the new build, with your apps open
+poise-host ctl back                                    # the build before
+```
+
+A new build that crashes, hangs or does not start is replaced by the old one without help. See
+[LIVE_SWITCH.md](docs/LIVE_SWITCH.md).
+
+## What does not work
+
+- **HDR** is off by default. On one laptop's built-in screen it gives a black picture.
+- **One graphics card.** Screens on a second one stay dark.
+- **Settings for one input device.** Poise has one set for all keyboards, one for mice and one for
+  touchpads.
+- **X11 apps** run through xwayland-satellite, which hides some X11 details from Poise.
+- **Colour profiles, zoom, screen readers:** not built.
+- **Touchscreens and pens** work, but are tested with simulated devices only, not on real screens.
+  Poise has no on-screen keyboard and no touch gestures of its own.
+
+What differs from sway is in [SWAY_PARITY.md](docs/SWAY_PARITY.md). If something breaks, see
+[TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): it starts with the ways out of a frozen screen.
+
+## Documentation
+
+| For users | |
+| --- | --- |
+| [INSTALL.md](docs/INSTALL.md) | Install, log in, update, go back |
+| [SETTINGS.md](docs/SETTINGS.md) | Every setting, command and default key |
+| [LAYOUTS.md](docs/LAYOUTS.md), [LOOK_EDGE.md](docs/LOOK_EDGE.md) | Layouts and snapping; the default look |
+| [LIVE_SWITCH.md](docs/LIVE_SWITCH.md) | What survives a new version or a crash |
+| [HARDWARE.md](docs/HARDWARE.md) | Refresh rate, HDR, graphics cards |
+| [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Ways out, logs, reports |
+| [SWAY_PARITY.md](docs/SWAY_PARITY.md) | What differs from sway |
+| [AI_NATIVE_GUIDE.md](docs/AI_NATIVE_GUIDE.md) | Agents: sockets, tools, rights |
+| [RELEASE_NOTES.md](docs/RELEASE_NOTES.md) | What is new |
+
+| For developers | |
+| --- | --- |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | The crates, and how a frame is made |
+| [ENGINE_AND_SHELL.md](docs/ENGINE_AND_SHELL.md) | The two contracts, and the rules every change keeps |
+| [TESTING_AND_HARNESS.md](docs/TESTING_AND_HARNESS.md) | Tests, and running Poise without a screen |
+| [PERFORMANCE.md](docs/PERFORMANCE.md), [COMPARE.md](docs/COMPARE.md) | Poise against its own baseline; beside other compositors |
+| [VULKAN.md](docs/VULKAN.md) | The Vulkan renderer |
+| [ROADMAP.md](docs/ROADMAP.md), [HISTORY.md](docs/HISTORY.md) | Now and next; how it got here |
+
+`nix develop` gives a shell with everything needed to build, and `just` lists the commands.
+
+## Licence
+
+[MIT](LICENSE)

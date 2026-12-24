@@ -183,7 +183,6 @@ impl WmState {
     /// Focus `id` (a container, or a workspace by its root) and show its workspace.
     ///
     /// Does nothing when a fullscreen container hides it, or when it is not on a workspace.
-    /// Agent workspaces only remember the focus: they never take it from the user.
     pub(crate) fn set_focus(&mut self, id: NodeId, events: &mut Vec<WmEvent>) {
         let Some(ws) = self.workspace_of(id) else {
             return;
@@ -194,10 +193,6 @@ impl WmState {
         let Some(workspace) = self.workspaces.get(&ws) else {
             return;
         };
-        if workspace.kind.is_agent() {
-            self.set_focus_inactive(id);
-            return;
-        }
         let output = workspace
             .output
             .filter(|o| self.outputs.contains_key(o))
@@ -330,13 +325,14 @@ impl WmState {
         }
     }
 
-    /// The focused container may have moved: make sure it is in the visible tab of its parents.
+    /// The focused container may have moved: make sure it is in the visible tab of its parents and
+    /// of its workspace.
     fn reveal_focus(&mut self) {
         let Some(focused) = self.focused_node else {
             return;
         };
-        let hidden = std::iter::successors(Some(focused), |n| self.parent_container(*n)).any(|n| {
-            self.parent_container(n)
+        let hidden = std::iter::successors(Some(focused), |n| self.parent(*n)).any(|n| {
+            self.parent(n)
                 .is_some_and(|p| self.active_child(p) != Some(n))
         });
         if hidden {

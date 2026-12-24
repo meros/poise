@@ -1,4 +1,4 @@
-//! The i3 shell's sockets on the engine's loop (contract 1, step 8): Sway IPC and the agents'
+//! The i3 shell's sockets on the engine's loop (contract 1): Sway IPC and the agents'
 //! socket. The shell owns both; the engine only wakes its loop when one is readable
 //! (`Engine::fd_watch`) and calls `Shell::poll`. What only the engine can answer goes to it as
 //! `Effect::EngineCommand`, and its reply comes back as `Event::EngineReply`.
@@ -11,7 +11,7 @@ use poise_wm::{WmEvent, WmState};
 use serde_json::{Value, json};
 
 use crate::call::ShellCall;
-use crate::ipc::{self, DrawnFrames, IpcHost, ModeFacts, SessionFacts};
+use crate::ipc::{self, DrawnFrames, IpcHost, SessionFacts};
 use crate::{OverviewMode, ShellI3};
 
 /// The timer that wakes the engine when an agent's wait ends.
@@ -84,7 +84,7 @@ impl ShellI3 {
         };
         let drawn = server
             .needs_drawn(&events)
-            .then(|| self.drawn_frames(eng.world(), &events, eng.now_ms()));
+            .then(|| self.drawn_frames(eng.world(), &events));
         server.broadcast(&events, &self.wm, drawn.as_ref());
         self.ipc.server = Some(server);
     }
@@ -154,8 +154,7 @@ impl IpcHost for ShellCall<'_> {
     }
 
     fn drawn(&mut self, events: &[WmEvent]) -> DrawnFrames {
-        let now = self.eng.now_ms();
-        self.shell.drawn_frames(self.eng.world(), events, now)
+        self.shell.drawn_frames(self.eng.world(), events)
     }
 
     fn ask_engine(&mut self, command: &str) {
@@ -165,16 +164,9 @@ impl IpcHost for ShellCall<'_> {
     fn inspect_visuals(&mut self) -> Value {
         self.settle();
         let shell = &*self.shell;
-        let modes = ModeFacts {
-            name: shell.mode_stack.active_mode_name().to_string(),
-            preview_active: shell.mode_stack.is_layout_preview_active(),
-            preview_label: shell
-                .mode_stack
-                .active_layout_preview()
-                .map(|p| p.label.clone()),
-        };
+        let mode = shell.mode_stack.active_mode_name();
         let now = self.eng.now_ms();
-        shell.inspect_visuals(&shell.wm, self.eng.scene(), &shell.presence, &modes, now)
+        shell.inspect_visuals(&shell.wm, self.eng.scene(), &shell.presence, mode, now)
     }
 
     fn inspect_overview(&mut self) -> Value {

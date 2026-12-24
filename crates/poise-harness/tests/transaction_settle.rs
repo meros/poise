@@ -1,4 +1,4 @@
-//! Tier 3: the settle rule (docs/ENGINE_AND_SHELL.md, "Step 7c"). One layout change sends
+//! Tier 3: the settle rule (docs/ENGINE_AND_SHELL.md, "The settle rule"). One layout change sends
 //! configures to every window it resizes, and applies on screen at once: when the last of them has
 //! acked its configure and committed, or after the 50 ms hold (`layout.settle_hold_ms`) for a
 //! client that does not. A continuous change (a pointer drag, or a change to a window that still
@@ -22,7 +22,7 @@ const GREEN: u32 = 0xFF20_C040;
 const BLUE: u32 = 0xFF20_40D0;
 
 fn compositor() -> HeadlessCompositor {
-    compositor_with(poise_config::LookKind::Fx)
+    compositor_with(poise_config::LookKind::Edge)
 }
 
 fn compositor_with(look: poise_config::LookKind) -> HeadlessCompositor {
@@ -30,7 +30,6 @@ fn compositor_with(look: poise_config::LookKind) -> HeadlessCompositor {
         xwayland: poise_config::XwaylandMode::Disable,
         ..PoiseConfig::default()
     };
-    config.appearance.look = poise_config::LookKind::Fx;
     config.layout.inner_gap = 0.0;
     config.layout.outer_gap = 0.0;
     config.appearance.border_width = 0.0;

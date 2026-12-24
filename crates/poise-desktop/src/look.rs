@@ -5,17 +5,17 @@ use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_math::{Point, Rect};
-use poise_scene::{OverlayState, SceneGraph, SceneNodeId, SurfaceId};
+use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
 use poise_shell::World;
 use poise_types::{LayerEffects, OutputId, WindowId};
 
 use crate::{Desktop, GroupId, ItemKey, LookMetrics, Part};
 
 /// What the look reads beside the [`Desktop`] and the engine's [`World`]: the windows the engine's
-/// transactions hold, and until the shell's config carries materials (step 6), those materials.
+/// transactions hold, and the materials.
 #[derive(Debug, Clone, Copy)]
 pub struct Surroundings<'a> {
-    /// Windows whose layout change waits in a transaction (the engine's settle rule, step 7c):
+    /// Windows whose layout change waits in a transaction (the engine's settle rule):
     /// the look keeps showing them, and the tiled windows of their spaces, as it last drew them,
     /// with their frozen frame, until the transaction applies. Engine state.
     pub held: &'a BTreeSet<WindowId>,
@@ -120,10 +120,9 @@ pub trait Look: Any {
         false
     }
 
-    /// Whether the look runs a timed effect of its own (an open, close or resize animation, an
-    /// animated callout): the engine keeps drawing until it ends. A look without effects has none.
-    fn has_running_effects(&self, now_ms: u64) -> bool {
-        let _ = now_ms;
+    /// Whether the look runs a timed effect of its own (an open, close or resize
+    /// animation): the engine keeps drawing until it ends. A look without effects has none.
+    fn has_running_effects(&self) -> bool {
         false
     }
 
@@ -134,7 +133,7 @@ pub trait Look: Any {
         None
     }
 
-    /// The surface the engine made for a window. Until `World` (step 5) the look keeps the map.
+    /// The surface the engine made for a window. The look keeps the map.
     fn bind_surface(&mut self, window: WindowId, surface: SurfaceId);
     fn unbind_surface(&mut self, window: WindowId);
     fn surface_for_window(&self, window: WindowId) -> Option<SurfaceId>;
@@ -149,7 +148,7 @@ pub trait Look: Any {
     }
 
     /// The part under `point` on the scene as last drawn. A look whose parts the input layer
-    /// already finds (the FX look's tab slots) answers `None`.
+    /// already finds (the edge look's tab slots) answers `None`.
     fn part_at(&self, _scene: &SceneGraph, _point: Point) -> Option<PartAt> {
         None
     }
@@ -159,17 +158,7 @@ pub trait Look: Any {
         false
     }
 
-    /// Spotlight, callouts and the walkthrough. Shell overlays in the design (step 6); today the
-    /// FX look draws them, and a look without them answers `None`.
-    fn overlays(&self) -> Option<&OverlayState> {
-        None
-    }
-    fn overlays_mut(&mut self) -> Option<&mut OverlayState> {
-        None
-    }
-
-    /// For what only one look has, such as the FX look's config, until step 6 gives each look
-    /// its own typed settings.
+    /// For what only one look has, such as the edge look's config.
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }

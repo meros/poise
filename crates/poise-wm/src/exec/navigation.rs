@@ -68,16 +68,10 @@ impl WmState {
     /// Focus `id` whatever it takes: show it from the scratchpad, end the fullscreen of what
     /// covers it, switch to its workspace and raise it.
     pub(super) fn focus_container(&mut self, id: NodeId, events: &mut Vec<WmEvent>) {
-        let on_agent_workspace = self
-            .workspace_of(id)
-            .and_then(|ws| self.workspaces.get(&ws))
-            .is_some_and(|ws| ws.kind.is_agent());
         if self.is_scratchpad_hidden(id) {
             self.show_from_scratchpad(id, events);
         }
-        if !on_agent_workspace {
-            self.uncover(id, events);
-        }
+        self.uncover(id, events);
         self.set_focus(id, events);
         self.raise_floating(id);
     }

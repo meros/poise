@@ -167,7 +167,7 @@ fn the_plan_has_every_window_and_the_focus() {
     assert_eq!(plan.focus, poise_shell::Focus::Window(WindowId(1)));
 }
 
-/// swaypplet's switcher fades out the workspace it came from while that one is still shown, then
+/// posture's switcher fades out the workspace it came from while that one is still shown, then
 /// switches. A plain switch back later shows every window of it at full opacity, and the grow of
 /// the picked workspace after the switch still has its transform to settle from.
 #[test]
@@ -382,9 +382,13 @@ mod window_scale {
         let view = p.view.expect("scaled");
         assert_eq!(view.scale, 0.5);
         assert_eq!(view.motion, Motion::Settle);
-        // Layout, plan and IPC keep the layout rect; the window stays live.
+        // Layout, plan and IPC keep the layout rect; the window stays live. Only the scale it is
+        // shown at is new.
         assert_eq!(p.outer, before.outer);
-        assert_eq!(p.plan, before.plan);
+        assert_eq!(p.plan.shown_scale, 0.5);
+        let mut plan = p.plan;
+        plan.shown_scale = before.plan.shown_scale;
+        assert_eq!(plan, before.plan);
         assert_eq!(wm.window_rect(b), Some(p.outer));
         assert_eq!(desktop.placement(a).expect("a").view, None);
 

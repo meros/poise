@@ -80,13 +80,6 @@ impl Affine2D {
     }
 
     #[must_use]
-    pub fn rotation_around(radians: f32, pivot: Point) -> Self {
-        Self::translation(pivot.x, pivot.y)
-            * Self::rotation(radians)
-            * Self::translation(-pivot.x, -pivot.y)
-    }
-
-    #[must_use]
     pub const fn to_mat4(self) -> Mat4 {
         Mat4 {
             cols: [
@@ -308,14 +301,6 @@ impl Mat4 {
                 [0.0, 0.0, 0.0, 1.0],
             ],
         }
-    }
-
-    /// Rotation around an arbitrary 2D pivot point.
-    #[must_use]
-    pub fn rotation_z_around(radians: f32, pivot: Point) -> Self {
-        Self::translation(pivot.x, pivot.y, 0.0)
-            * Self::rotation_z(radians)
-            * Self::translation(-pivot.x, -pivot.y, 0.0)
     }
 
     /// Scale around an arbitrary 2D pivot point.

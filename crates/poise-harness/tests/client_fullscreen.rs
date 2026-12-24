@@ -3,7 +3,6 @@
 
 use std::time::Duration;
 
-use poise_ai::ArrangeWorkspaceSpec;
 use poise_harness::HeadlessCompositor;
 use poise_harness::input_client::InputTestClient;
 use poise_harness::wait;
@@ -211,11 +210,8 @@ fn the_client_is_told_whatever_made_the_change() {
     // Undo goes back to when it was fullscreen, and redo to when it was not.
     ok(&comp, "[app_id=a] focus, fullscreen enable");
     let mut ai = comp.ai();
-    ai.arrange_workspace(&ArrangeWorkspaceSpec {
-        layout: Some("splitv".to_string()),
-        ..ArrangeWorkspaceSpec::default()
-    })
-    .expect("checkpoint");
+    ai.run_commands("layout splitv", None, false)
+        .expect("checkpoint");
     ok(&comp, "fullscreen disable");
     told(&mut a, false);
     assert!(ai.undo().expect("undo").applied);
@@ -234,30 +230,4 @@ fn the_state_is_sent_when_the_size_stays_the_same() {
     told(&mut a, true);
     assert!(a.request(|t| t.unset_fullscreen()) > 0);
     told(&mut a, false);
-}
-
-#[test]
-fn a_window_of_an_agent_never_covers_the_output_of_the_user() {
-    let comp = start();
-    let _user = open(&comp, "user");
-    let mut agent = open(&comp, "agent");
-    let mut ai = comp.ai();
-    ai.create_agent_workspace("agent:a", "a", 800.0, 600.0)
-        .expect("agent workspace");
-    let windows = ai.list_windows(None, Some("agent")).expect("windows");
-    ai.move_window_to_workspace(windows[0].id, "agent:a")
-        .expect("move");
-
-    let output = comp.get_outputs()[0].name.clone();
-    let output = agent.output(&output);
-    for named in [None, Some(&output)] {
-        assert!(agent.request(|t| t.set_fullscreen(named)) > 0);
-        told(&mut agent, true);
-        assert_eq!(agent.state.configure_size, Some((800, 600)));
-        let user = node(&comp, "user");
-        assert_eq!(user["visible"], true);
-        assert_eq!(user["focused"], true);
-    }
-    assert!(agent.request(|t| t.unset_fullscreen()) > 0);
-    told(&mut agent, false);
 }

@@ -49,7 +49,9 @@ use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event as InputEventTrait,
     GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent,
     InputEvent as SmithayInputEvent, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
-    PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent,
+    PointerMotionEvent, ProximityState, Switch, SwitchState, SwitchToggleEvent,
+    TabletToolButtonEvent, TabletToolEvent, TabletToolProximityEvent, TabletToolTipEvent,
+    TabletToolTipState, TouchEvent,
 };
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
 use smithay::backend::renderer::gles::{GlesRenderer, ffi};
@@ -62,7 +64,7 @@ use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{self, UdevBackend, UdevEvent};
 use smithay::input::pointer::AxisFrame;
 use smithay::reexports::drm::control::{Device as ControlDevice, Mode, ResourceHandles, connector, crtc};
-use smithay::reexports::input::{self as libinput_rs, Libinput};
+use smithay::reexports::input::{self as libinput_rs, DeviceCapability, Libinput};
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
@@ -88,7 +90,7 @@ use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
 use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
 use crate::spring_clock::spring_step;
-use crate::state::PoiseState;
+use crate::state::{PenAxes, PenEvent, PoiseState, ScreenDevice, ScreenInputKind};
 use poise_types::{AdaptiveSync, OutputModeInfo, OutputTransform};
 
 /// Animation tick pacing interval when springs are actively moving and no VBlank is pending.
@@ -130,7 +132,7 @@ pub struct DrmConfig {
     /// Read input devices with libinput. Off for a test run beside a real session: libinput on
     /// seat0 would read the owner's keyboard and pointer (input arrives via IPC/virtual input).
     pub libinput: bool,
-    /// Plane 4 GPU renderer preference (`auto`, `gles`, `vulkan`).
+    /// GPU renderer preference (`auto`, `gles`, `vulkan`).
     pub renderer: RendererPreference,
 }
 
@@ -322,6 +324,8 @@ struct DrmRuntime {
     last_health_log: Instant,
     /// Live libinput devices, re-configured when the input config generation changes.
     input_devices: Vec<libinput_rs::Device>,
+    /// Those of them that are touchscreens or take pens, with the number the state knows them by.
+    screen_devices: Vec<(libinput_rs::Device, ScreenInputKind, u32)>,
     applied_input_generation: u64,
     /// `state.keyboard_leds` generation last set on the libinput keyboards.
     applied_led_generation: u64,
@@ -336,6 +340,11 @@ struct DrmRuntime {
     gpu_restore: Option<(GpuRestore, RegistrationToken)>,
     /// Frees the desktop's GPU memory while a lock at rest or dark screens hide it.
     hidden_release: hidden_release::HiddenRelease,
+    /// The same for what only a lit screen needs: the screens' own buffers.
+    dark_release: hidden_release::HiddenRelease,
+    /// `POISE_TEST_LIGHT_FAILURES`: so many frames fail that would light a screen after its buffers
+    /// were freed, as if there were no memory for new ones.
+    test_light_failures: u32,
     /// What `--renderer` asks for.
     renderer: RendererPreference,
     /// The Vulkan device that `gpu_restore` brings back too.
@@ -435,6 +444,17 @@ impl BackendLoopHooks for DrmHooks {
 
     fn post_dispatch(&mut self, state: &mut PoiseState) {
         self.rt.borrow_mut().post_dispatch(state);
+    }
+
+    fn on_quiet(&mut self) {
+        let rt = &mut *self.rt.borrow_mut();
+        // Work on the GPU now would wait for the helper.
+        if rt.gpu_restore.as_ref().is_some_and(|(r, _)| r.is_busy()) {
+            return;
+        }
+        for scene in rt.gpus.values_mut().filter_map(|g| g.vulkan.as_mut()) {
+            scene.release_uploads();
+        }
     }
 
     fn next_wakeup(&self, state: &PoiseState) -> Option<Duration> {
@@ -551,6 +571,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         ignored_secondary_gpus: HashSet::new(),
         last_health_log: Instant::now(),
         input_devices: Vec::new(),
+        screen_devices: Vec::new(),
         applied_input_generation: 0,
         applied_led_generation: 0,
         device_allowlist,
@@ -562,6 +583,17 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
             .and_then(|v| PretendHdr::parse(&v)),
         gpu_restore: None,
         hidden_release: hidden_release::HiddenRelease::default(),
+        dark_release: hidden_release::HiddenRelease::default(),
+        test_light_failures: std::env::var("LIBSEAT_BACKEND")
+            .is_ok_and(|b| b == "noop")
+            .then(|| {
+                std::env::var("POISE_TEST_LIGHT_FAILURES")
+                    .ok()?
+                    .parse()
+                    .ok()
+            })
+            .flatten()
+            .unwrap_or(0),
         renderer: cfg.renderer,
         vulkan_waker: VulkanWaker::default(),
         vulkan_failed_at: None,
@@ -1833,6 +1865,17 @@ impl DrmRuntime {
 
     /// Take over `output <name> power on|off` requests and disable the CRTCs that are due.
     fn apply_output_power(&mut self, state: &mut PoiseState) {
+        if state.pending_output_power.iter().any(|(_, on)| *on)
+            && !self.presenters().any(|p| p.power.lit())
+        {
+            // What the kernel pushed out meanwhile comes back in the first frame, which waits.
+            let memory = self.primary_gpu_memory();
+            info!(
+                gpu_total_kib = memory.map(|m| m.total_kib),
+                gpu_evicted_kib = memory.map(GpuMemory::evicted_kib),
+                "lighting the screens"
+            );
+        }
         for (oid, on) in std::mem::take(&mut state.pending_output_power) {
             for p in self.presenters_mut().filter(|p| p.output_id == oid) {
                 p.power.set_wanted(on);
@@ -1988,7 +2031,7 @@ impl DrmRuntime {
         for gpu in self.gpus.values_mut() {
             gpu.drm.pause();
         }
-        self.release_gpu_memory();
+        self.release_gpu_memory(state);
         if let Some((restore, _)) = &mut self.gpu_restore {
             restore.leave();
         }
@@ -1996,13 +2039,13 @@ impl DrmRuntime {
 
     /// Free GPU memory that the next frame can make again, so less of it goes to swap while
     /// another session has the screens, and less comes back on return.
-    fn release_gpu_memory(&mut self) {
+    fn release_gpu_memory(&mut self, state: &mut PoiseState) {
         if self.gpu_restore.as_ref().is_some_and(|(r, _)| r.is_busy()) {
             // GL work now would wait for the helper.
             debug!("GPU restore still running; keeping GPU memory");
             return;
         }
-        let Some(took) = self.free_rebuildable(true) else {
+        let Some(took) = self.free_rebuildable(state, true) else {
             return;
         };
         // Mesa keeps what was freed in its cache as purgeable: the kernel drops it, not swaps it.
@@ -2015,12 +2058,15 @@ impl DrmRuntime {
         );
     }
 
-    /// Free the render targets, pyramids and dead texture imports of the primary GPU, which the
-    /// next frame makes again, and with `swapchains` the swapchains' buffers too (only while
+    /// Free the render targets, pyramids and texture imports of the primary GPU, which the next
+    /// frame makes again as far as it needs them, and with `swapchains` the swapchains' buffers too (only while
     /// nothing is on screen). `None` when there is no GPU to free on.
-    fn free_rebuildable(&mut self, swapchains: bool) -> Option<Duration> {
+    fn free_rebuildable(&mut self, state: &mut PoiseState, swapchains: bool) -> Option<Duration> {
         let gpu = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id))?;
         let started = Instant::now();
+        // The GPU brings back every buffer it knows before it draws anything, also those of windows
+        // that the next frame does not show.
+        state.forget_dmabuf_textures();
         if let Err(err) = gpu.gles_backend.release_rebuildable(&mut gpu.renderer) {
             warn!("freeing render targets failed: {err}");
         }
@@ -2028,6 +2074,8 @@ impl DrmRuntime {
             warn!("freeing texture cache failed: {err}");
         }
         if let Some(scene) = &mut gpu.vulkan {
+            let wanted = &state.vulkan_textures;
+            scene.vk.retain_textures(|id| wanted.contains(&id));
             scene.vk.release_rebuildable();
             if let Err(err) = scene.vk.trim(Duration::ZERO) {
                 warn!("freeing Vulkan memory failed: {err}");
@@ -2049,7 +2097,7 @@ impl DrmRuntime {
 
     /// Free the hidden desktop's GPU memory once it has been hidden for a while
     /// (`hidden_release`), and note the frames that make it again when it shows.
-    fn step_hidden_release(&mut self, state: &PoiseState) {
+    fn step_hidden_release(&mut self, state: &mut PoiseState) {
         if self.gpu_restoring() || self.gpu_restore.as_ref().is_some_and(|(r, _)| r.is_busy()) {
             return;
         }
@@ -2058,7 +2106,7 @@ impl DrmRuntime {
             hidden_release::Step::Nothing => {}
             hidden_release::Step::Release => {
                 let before = self.primary_gpu_memory();
-                let Some(took) = self.free_rebuildable(false) else {
+                let Some(took) = self.free_rebuildable(state, false) else {
                     return;
                 };
                 info!(
@@ -2069,20 +2117,8 @@ impl DrmRuntime {
                     "freed the hidden desktop's GPU memory"
                 );
             }
-            hidden_release::Step::Trim => {
-                if let Some(gpu) = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id)) {
-                    // SAFETY: `with_context` makes the renderer's context current.
-                    let _ = gpu
-                        .renderer
-                        .with_context(|gl| unsafe { poise_render::gles::trim_freed_buffers(gl) })
-                        .map_err(|err| warn!("trimming freed GPU buffers failed: {err}"));
-                }
-                let after = self.primary_gpu_memory();
-                info!(
-                    gpu_total_kib = after.map(|m| m.total_kib),
-                    gpu_evicted_kib = after.map(GpuMemory::evicted_kib),
-                    "let Mesa give the hidden desktop's buffers back"
-                );
+            hidden_release::Step::Trim { round } => {
+                self.trim_freed_buffers(round, "the hidden desktop's");
             }
             hidden_release::Step::Shown => {
                 for gpu in self.gpus.values_mut() {
@@ -2091,6 +2127,55 @@ impl DrmRuntime {
                     }
                 }
             }
+        }
+        self.step_dark_release(state);
+    }
+
+    /// After a release, let go of what it freed (`hidden_release`: round 1 has Mesa mark its
+    /// cached buffers purgeable, round 2 has it close them).
+    fn trim_freed_buffers(&mut self, round: u8, whose: &str) {
+        if let Some(gpu) = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id)) {
+            // SAFETY: `with_context` makes the renderer's context current.
+            let _ = gpu
+                .renderer
+                .with_context(|gl| unsafe { poise_render::gles::trim_freed_buffers(gl) })
+                .map_err(|err| warn!("trimming freed GPU buffers failed: {err}"));
+            // What hidden windows had uploaded went to the GPU with the release, and the
+            // freed images waited for it. No frame may come for a long time to free them.
+            if let Some(scene) = &mut gpu.vulkan {
+                scene.release_uploads();
+            }
+        }
+        let after = self.primary_gpu_memory();
+        info!(
+            round,
+            gpu_total_kib = after.map(|m| m.total_kib),
+            gpu_purgeable_kib = after.map(|m| m.purgeable_kib),
+            gpu_evicted_kib = after.map(GpuMemory::evicted_kib),
+            "let Mesa give {whose} buffers back"
+        );
+    }
+
+    /// Frees the screens' own buffers once all screens have been dark for a while, with what an
+    /// earlier release under the lock left or the lock screen has made since. The swapchain's
+    /// GBM buffers are scanout buffers, which Mesa never caches: they close at once (once idle).
+    /// The rest of the release (effect targets) goes through Mesa's cache like any other, so the
+    /// two trims follow here as well.
+    fn step_dark_release(&mut self, state: &mut PoiseState) {
+        let dark = !self.presenters().any(|p| p.power.lit());
+        match self.dark_release.step(dark, Instant::now()) {
+            hidden_release::Step::Release => {
+                if let Some(took) = self.free_rebuildable(state, true) {
+                    info!(
+                        took_ms = took.as_millis() as u64,
+                        "freed the dark screens' buffers"
+                    );
+                }
+            }
+            hidden_release::Step::Trim { round } => {
+                self.trim_freed_buffers(round, "the dark screens'");
+            }
+            hidden_release::Step::Nothing | hidden_release::Step::Shown => {}
         }
     }
 
@@ -2451,7 +2536,8 @@ impl DrmRuntime {
         state: &mut PoiseState,
         event: SmithayInputEvent<LibinputInputBackend>,
     ) {
-        if !self.session_active {
+        // Suspending libinput removes every device.
+        if !self.session_active && !matches!(event, SmithayInputEvent::DeviceRemoved { .. }) {
             return;
         }
         // While nothing is drawn, only keys (VT switch, emergency exit) and buttons (to drop
@@ -2593,14 +2679,132 @@ impl DrmRuntime {
                     std::slice::from_mut(&mut device),
                     state.keyboard_leds.state(),
                 );
+                self.add_screen_device(state, &device);
                 self.input_devices.push(device);
             }
             SmithayInputEvent::DeviceRemoved { device } => {
                 debug!(device = %device.name(), "libinput device removed");
                 state.world_device_removed(&device);
                 self.input_devices.retain(|d| *d != device);
+                self.remove_screen_device(state, &device);
+            }
+            SmithayInputEvent::TouchDown { event } => {
+                if let Some(id) = self.screen_device(&event.device(), ScreenInputKind::Touch) {
+                    let (x, y) = (event.x_transformed(1), event.y_transformed(1));
+                    state.touch_down(id, event.slot().into(), x, y, event.time_msec());
+                }
+            }
+            SmithayInputEvent::TouchMotion { event } => {
+                if let Some(id) = self.screen_device(&event.device(), ScreenInputKind::Touch) {
+                    let (x, y) = (event.x_transformed(1), event.y_transformed(1));
+                    state.touch_motion(id, event.slot().into(), x, y, event.time_msec());
+                }
+            }
+            SmithayInputEvent::TouchUp { event } => {
+                if let Some(id) = self.screen_device(&event.device(), ScreenInputKind::Touch) {
+                    state.touch_up(id, event.slot().into(), event.time_msec());
+                }
+            }
+            // Also a palm, and a finger while a pen of the same screen is near it.
+            SmithayInputEvent::TouchCancel { event } => {
+                if let Some(id) = self.screen_device(&event.device(), ScreenInputKind::Touch) {
+                    state.touch_cancel(id, event.slot().into(), event.time_msec());
+                }
+            }
+            SmithayInputEvent::TouchFrame { .. } => state.touch_frame(),
+            SmithayInputEvent::TabletToolProximity { event } => {
+                let near = event.state() == ProximityState::In;
+                self.pen(state, &event, |state, pen| state.pen_near(pen, near));
+            }
+            SmithayInputEvent::TabletToolAxis { event } => {
+                self.pen(state, &event, |state, pen| state.pen_moved(pen));
+            }
+            SmithayInputEvent::TabletToolTip { event } => {
+                let down = TabletToolTipEvent::tip_state(&event) == TabletToolTipState::Down;
+                self.pen(state, &event, |state, pen| state.pen_tip(pen, down));
+            }
+            SmithayInputEvent::TabletToolButton { event } => {
+                let pressed = TabletToolButtonEvent::button_state(&event) == ButtonState::Pressed;
+                self.pen(state, &event, |state, pen| {
+                    state.pen_button(pen, event.button(), pressed);
+                });
             }
             _ => {}
+        }
+    }
+
+    fn add_screen_device(&mut self, state: &mut PoiseState, device: &libinput_rs::Device) {
+        for (capability, kind) in [
+            (DeviceCapability::Touch, ScreenInputKind::Touch),
+            (DeviceCapability::TabletTool, ScreenInputKind::Pen),
+        ] {
+            if !device.has_capability(capability) {
+                continue;
+            }
+            let path = std::fs::canonicalize(format!("/sys/class/input/{}", device.sysname()));
+            let id = state.screen_device_added(ScreenDevice {
+                kind,
+                name: device.name().to_owned(),
+                vendor: device.id_vendor(),
+                product: device.id_product(),
+                builtin: path.is_ok_and(|p| ScreenDevice::is_builtin(&p)),
+            });
+            self.screen_devices.push((device.clone(), kind, id));
+        }
+    }
+
+    fn remove_screen_device(&mut self, state: &mut PoiseState, device: &libinput_rs::Device) {
+        let (gone, left): (Vec<_>, Vec<_>) = std::mem::take(&mut self.screen_devices)
+            .into_iter()
+            .partition(|(d, ..)| d == device);
+        self.screen_devices = left;
+        for (_, _, id) in gone {
+            // Two of the same model share a number.
+            if !self.screen_devices.iter().any(|(.., other)| *other == id) {
+                state.screen_device_removed(id);
+            }
+        }
+    }
+
+    fn screen_device(&self, device: &libinput_rs::Device, kind: ScreenInputKind) -> Option<u32> {
+        let mut all = self.screen_devices.iter();
+        all.find(|(d, k, _)| d == device && *k == kind)
+            .map(|(.., id)| *id)
+    }
+
+    /// Hand a pen's event to the state, and redraw the cursor, which follows the pen.
+    fn pen<E: TabletToolEvent<LibinputInputBackend>>(
+        &mut self,
+        state: &mut PoiseState,
+        event: &E,
+        handle: impl FnOnce(&mut PoiseState, &PenEvent),
+    ) {
+        let Some(device) = self.screen_device(&event.device(), ScreenInputKind::Pen) else {
+            return;
+        };
+        let tilted = event.tilt_x_has_changed() || event.tilt_y_has_changed();
+        let axes = PenAxes {
+            pressure: event.pressure_has_changed().then(|| event.pressure()),
+            distance: event.distance_has_changed().then(|| event.distance()),
+            tilt: tilted.then(|| event.tilt()),
+            rotation: event.rotation_has_changed().then(|| event.rotation()),
+            slider: event.slider_has_changed().then(|| event.slider_position()),
+            wheel: event
+                .wheel_has_changed()
+                .then(|| (event.wheel_delta(), event.wheel_delta_discrete())),
+        };
+        let pen = PenEvent {
+            device,
+            tool: event.tool(),
+            at: (event.x_transformed(1), event.y_transformed(1)),
+            delta: (event.delta_x(), event.delta_y()),
+            axes,
+            time: event.time_msec(),
+        };
+        let before = state.pointer_pos;
+        handle(state, &pen);
+        if state.pointer_pos != before {
+            self.mark_cursor_dirty_for_motion(state, before, state.pointer_pos);
         }
     }
 
@@ -2882,6 +3086,7 @@ impl DrmRuntime {
         wakeup = wakeup
             .into_iter()
             .chain(self.hidden_release.next_wakeup(now))
+            .chain(self.dark_release.next_wakeup(now))
             .min();
         // A failed power-on, and clients waiting for a frame on an output with no flip coming.
         for p in self.presenters() {
@@ -2972,7 +3177,13 @@ impl DrmRuntime {
         let started = Instant::now();
         let mut screen =
             ScreenRenderer::new(&mut gpu.vulkan, &mut gpu.renderer, &mut gpu.gles_backend);
-        let mut result = presenter.render_and_present(state, &mut screen);
+        let fails = !was_lit && self.dark_release.released() && self.test_light_failures > 0;
+        let mut result = if fails {
+            self.test_light_failures -= 1;
+            Err("POISE_TEST_LIGHT_FAILURES".to_string())
+        } else {
+            presenter.render_and_present(state, &mut screen)
+        };
         if screen.failed() {
             // Not the screen's fault. Vulkan fails twice at most, then GLES draws this.
             self.replace_vulkan(state, dev_id);

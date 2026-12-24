@@ -3,7 +3,6 @@
 //! Zero Wayland, Smithay, or GPU dependencies.
 
 pub mod bindings;
-mod peek;
 pub mod sway;
 mod sway_input;
 
@@ -11,17 +10,16 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub use bindings::{
-    AgentPeekStyle, GestureBinding, GestureOutcome, InputAction, Keybinding, Keymap, SwitchBinding,
-    default_keymap,
+    GestureBinding, GestureOutcome, InputAction, Keybinding, Keymap, SwitchBinding, default_keymap,
 };
 use poise_input::{KeyCombo, Modifiers};
 use poise_math::{Oklch, SpringConfig};
 /// The engine's settings and their parts live in `poise-shell` since step 8; re-exported so the
 /// config's users name them as before.
 pub use poise_shell::config::{
-    AccelProfile, EngineConfig, InputConfig, LockedBinding, OutputConfig, OutputModeConfig,
-    PointerConfig, ShortcutsInhibitorPolicy, TouchpadConfig, WallpaperConfig, XcursorTheme,
-    XwaylandMode,
+    AccelProfile, EngineConfig, InputConfig, LockedBinding, OutputConfig, OutputMapping,
+    OutputModeConfig, PointerConfig, ShortcutsInhibitorPolicy, TouchpadConfig, WallpaperConfig,
+    XcursorTheme, XwaylandMode,
 };
 use poise_types::{FontDescription, TitleBars};
 use poise_wm::{
@@ -174,28 +172,6 @@ impl<'de> Deserialize<'de> for FocusOnWindowActivation {
     }
 }
 
-/// Sway `mouse_warping output|container|none`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MouseWarping {
-    #[default]
-    Output,
-    Container,
-    None,
-}
-
-impl MouseWarping {
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "output" => Some(Self::Output),
-            "container" => Some(Self::Container),
-            "none" | "off" => Some(Self::None),
-            _ => None,
-        }
-    }
-}
-
 /// Sway `floating_modifier <mod|none> [normal|inverse]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -253,7 +229,7 @@ pub struct LayoutConfig {
     /// `settle_hold_ms` (Poise): how long a discrete layout change (a key binding, a command, a
     /// window that opens or closes) waits at most for its windows to draw at their new size
     /// before it shows anyway, with a slow window's old frame clipped and never stretched
-    /// (`docs/ENGINE_AND_SHELL.md`, "Step 7c"). `0` shows every change at once, as before step 7c.
+    /// (`docs/ENGINE_AND_SHELL.md`, "The settle rule"). `0` shows every change at once.
     pub settle_hold_ms: u64,
 }
 
@@ -326,13 +302,11 @@ pub struct AppearanceConfig {
     pub floating_border_width: Option<f32>,
     /// Sway `smart_borders on|no_gaps|off`.
     pub smart_borders: SmartBorders,
-    /// Sway `hide_edge_borders [--i3] none|vertical|horizontal|both|smart|smart_no_gaps`.
+    /// Sway `hide_edge_borders none|smart|smart_no_gaps`.
     pub hide_edge_borders: HideEdgeBorders,
     pub corner_radius: f32,
     /// Corner shape: `2.0` is a circular arc, `3.2` the Poise squircle.
     pub corner_exponent: f32,
-    /// Logical height in pixels of a single tab/stack title bar row (`0.0` disables tab bars).
-    pub tab_bar_height: f32,
     /// Hide the tab/stack title bar when a tabbed or stacked container has only a single window
     /// (SwayFX `hide_lone_tab`).
     pub hide_lone_tab: bool,
@@ -345,7 +319,6 @@ pub struct AppearanceConfig {
     /// (tabbed/stacked windows always fade without scaling; default `0.92`).
     pub open_scale: f32,
     pub focused_border: Oklch,
-    pub unfocused_border: Oklch,
     pub blur: WindowBlur,
     pub shadow: WindowShadow,
     /// Title and tab text font (sway `font pango:<families> [style] <size>`); `None` is the
@@ -356,9 +329,8 @@ pub struct AppearanceConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub font: Option<FontDescription>,
-    /// Title bars drawn as sway draws them, with their height from the font: what a sway config
-    /// gives, with sway's defaults for what it leaves out. `None` keeps Poise's own tabs, whose
-    /// height is `tab_bar_height`.
+    /// The `client.*` colours, `titlebar_padding` and `title_align` of a sway config, with sway's
+    /// defaults for what it leaves out. `None` keeps the look's own colours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub titles: Option<TitleBars>,
     /// What the config file sets itself.
@@ -376,14 +348,12 @@ impl Default for AppearanceConfig {
             hide_edge_borders: HideEdgeBorders::None,
             corner_radius: 12.0,
             corner_exponent: 3.2,
-            tab_bar_height: poise_wm::DEFAULT_TAB_BAR_HEIGHT,
             hide_lone_tab: false,
             spring_stiffness: 420.0,
             animate_layout: true,
             animation_duration_ms: 250.0,
             open_scale: 0.92,
             focused_border: Oklch::new(0.74, 0.14, 235.0, 1.0),
-            unfocused_border: Oklch::new(0.36, 0.02, 240.0, 1.0),
             blur: WindowBlur::default(),
             shadow: WindowShadow::default(),
             font: None,
@@ -421,22 +391,39 @@ impl AppearanceConfig {
         if look != LookKind::Edge {
             return out;
         }
-        let set = self.explicit;
-        let or = |set: bool, field: &mut f32, value: f32| {
-            if !set {
+        // What differs from the default was set too, by code instead of a config file.
+        let (set, plain) = (self.explicit, Self::default());
+        let or = |set: bool, field: &mut f32, plain: f32, value: f32| {
+            if !set && *field == plain {
                 *field = value;
             }
         };
-        or(set.border_width, &mut out.border_width, 2.0);
-        or(set.corner_radius, &mut out.corner_radius, 16.0);
-        or(set.corner_exponent, &mut out.corner_exponent, 2.0);
+        or(
+            set.border_width,
+            &mut out.border_width,
+            plain.border_width,
+            2.0,
+        );
+        or(
+            set.corner_radius,
+            &mut out.corner_radius,
+            plain.corner_radius,
+            16.0,
+        );
+        or(
+            set.corner_exponent,
+            &mut out.corner_exponent,
+            plain.corner_exponent,
+            2.0,
+        );
         or(
             set.animation_duration_ms,
             &mut out.animation_duration_ms,
+            plain.animation_duration_ms,
             300.0,
         );
-        or(set.open_scale, &mut out.open_scale, 0.96);
-        if !set.shadows {
+        or(set.open_scale, &mut out.open_scale, plain.open_scale, 0.96);
+        if !set.shadows && out.shadow.enabled == plain.shadow.enabled {
             out.shadow.enabled = true;
         }
         out
@@ -458,8 +445,6 @@ pub struct PoiseConfig {
     pub focus_on_window_activation: FocusOnWindowActivation,
     /// Sway `floating_modifier <mod|none> [normal|inverse]`.
     pub floating_modifier: FloatingModifierConfig,
-    /// Sway `mouse_warping output|container|none`.
-    pub mouse_warping: MouseWarping,
     pub layout: LayoutConfig,
     pub appearance: AppearanceConfig,
     pub input: InputConfig,
@@ -486,14 +471,14 @@ pub struct PoiseConfig {
     pub startup_exec_always: Vec<String>,
     /// Sway `xwayland enable|disable|force`.
     pub xwayland: XwaylandMode,
-    /// Plane 4 GPU renderer selection (`auto`, `gles`, `vulkan`).
+    /// GPU renderer selection (`auto`, `gles`, `vulkan`).
     pub renderer: RendererBackendConfig,
     /// Structured non-fatal warnings collected while parsing a Sway config file.
     #[serde(skip)]
     pub parse_warnings: Vec<ConfigWarning>,
 }
 
-/// Plane 4 GPU renderer backend selection (`renderer = "auto" | "gles" | "vulkan"`).
+/// GPU renderer backend selection (`renderer = "auto" | "gles" | "vulkan"`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RendererBackendConfig {
@@ -523,7 +508,6 @@ impl Default for PoiseConfig {
             focus_wrapping: poise_wm::FocusWrapping::default(),
             focus_on_window_activation: FocusOnWindowActivation::Smart,
             floating_modifier: FloatingModifierConfig::default(),
-            mouse_warping: MouseWarping::default(),
             layout: LayoutConfig::default(),
             appearance: AppearanceConfig::default(),
             input: InputConfig::default(),
@@ -657,12 +641,9 @@ impl PoiseConfig {
         if self.layout.inner_gap < 0.0 || self.layout.outer_gap < 0.0 {
             return Err(ConfigError::Validation("gaps must be >= 0".to_string()));
         }
-        if self.appearance.border_width < 0.0
-            || self.appearance.corner_radius < 0.0
-            || self.appearance.tab_bar_height < 0.0
-        {
+        if self.appearance.border_width < 0.0 || self.appearance.corner_radius < 0.0 {
             return Err(ConfigError::Validation(
-                "border_width, corner_radius, and tab_bar_height must be >= 0".to_string(),
+                "border_width and corner_radius must be >= 0".to_string(),
             ));
         }
         if !(2.0..=10.0).contains(&self.appearance.corner_exponent) {
@@ -738,7 +719,7 @@ impl PoiseConfig {
         poise_shell::config::merged_output_config(&self.outputs, name, identifier)
     }
 
-    /// The engine's settings in this config (contract 1, step 8). The locked bindings are the
+    /// The engine's settings in this config (contract 1). The locked bindings are the
     /// shell's to fill in, from the keymap it resolved against the keyboard layout.
     #[must_use]
     pub fn engine_config(&self) -> EngineConfig {
@@ -794,8 +775,7 @@ impl PoiseConfig {
             behavior_changed: self.focus_follows_mouse != next.focus_follows_mouse
                 || self.focus_wrapping != next.focus_wrapping
                 || self.focus_on_window_activation != next.focus_on_window_activation
-                || self.floating_modifier != next.floating_modifier
-                || self.mouse_warping != next.mouse_warping,
+                || self.floating_modifier != next.floating_modifier,
         }
     }
 
@@ -860,7 +840,7 @@ mod tests {
     #[test]
     fn the_edge_look_has_defaults_that_the_config_wins_over() {
         let plain = PoiseConfig::from_toml("").expect("valid toml").appearance;
-        assert_eq!(plain.for_look(LookKind::Fx), plain);
+        assert_eq!(plain.for_look(LookKind::Win31), plain);
         let edge = plain.for_look(LookKind::Edge);
         assert_eq!(
             (edge.border_width, edge.corner_radius, edge.corner_exponent),
@@ -886,6 +866,14 @@ mod tests {
         assert_eq!((edge.border_width, edge.corner_radius), (1.0, 14.0));
         assert_eq!(edge.open_scale, 0.96);
         assert!(!edge.shadow.enabled);
+
+        // Set by code, as tests do.
+        let edge = AppearanceConfig {
+            border_width: 0.0,
+            ..AppearanceConfig::default()
+        }
+        .for_look(LookKind::Edge);
+        assert_eq!((edge.border_width, edge.corner_radius), (0.0, 16.0));
     }
 
     #[test]
@@ -1000,5 +988,16 @@ mod tests {
         assert_eq!(d.position, Some((1280, 0)));
         assert_eq!(d.scale, Some(2.0));
         assert!(PoiseConfig::default().output_config("HDMI-A-1").is_none());
+    }
+
+    /// A config from before 0.9 still loads: the look that is gone means edge, and the keys that
+    /// only it read are ignored.
+    #[test]
+    fn a_config_for_the_look_that_is_gone_still_loads() {
+        let old = "[appearance]\nlook = \"fx\"\ntab_bar_height = 28.0\nborder_width = 3.0\n\
+                   unfocused_border = { l = 0.4, c = 0.1, h = 20.0, a = 1.0 }\n";
+        let cfg = PoiseConfig::from_toml(old).expect("loads");
+        assert_eq!(cfg.appearance.look, LookKind::Edge);
+        assert_eq!(cfg.appearance.border_width, 3.0);
     }
 }

@@ -1,6 +1,6 @@
-//! A call to the shell and what follows it (contract 1, step 8): the shell gets an event, the
-//! engine runs the effects it asked for in order, tells clients the plan inside one transaction
-//! (step 7c), and draws.
+//! A call to the shell and what follows it (contract 1): the shell gets an event, the
+//! engine runs the effects it asked for in order, tells clients the plan inside one transaction,
+//! and draws.
 
 use poise_math::Point;
 use poise_shell::{Effect, Effects, PointerWarp, Shell};
@@ -182,6 +182,8 @@ impl PoiseState {
     pub(crate) fn forget_closed_window(&mut self, window: poise_types::WindowId) {
         self.transactions.forget(window);
         self.configure_serials.remove(&window);
+        self.live_windows.remove(&window);
+        self.let_draw_at.remove(&window);
     }
 
     /// What waited for the shell to be back: pointer warps (on DRM they wait for the frame) and

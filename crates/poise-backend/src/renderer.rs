@@ -369,6 +369,13 @@ impl VulkanScene {
         drawn
     }
 
+    /// Gives back the memory of uploads while nothing is drawn.
+    pub(crate) fn release_uploads(&mut self) {
+        if let Err(err) = self.vk.release_uploads() {
+            warn!("freeing upload memory failed: {err}");
+        }
+    }
+
     /// Uploads what clients have committed in shared memory, and lets go of what is gone.
     pub(crate) fn flush_uploads(&mut self, state: &mut PoiseState) {
         if self.vk.texture_count() != state.vulkan_textures.len() {

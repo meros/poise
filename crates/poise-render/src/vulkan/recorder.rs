@@ -7,6 +7,7 @@
 
 use std::collections::VecDeque;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+use std::time::{Duration, Instant};
 
 use ash::vk;
 
@@ -26,7 +27,11 @@ const MAX_IN_FLIGHT: usize = 8;
 /// Uploads that no frame has taken along are submitted when they hold this much.
 const UPLOAD_BYTES: u64 = 32 << 20;
 
-/// Memory for one submission's uniforms, vertices and uploads. It grows by chunks, so a frame
+/// Memory of a large upload that waits for the next one is not used for one much smaller, which
+/// would keep it from being let go.
+const MAX_SPARE_FACTOR: u64 = 4;
+
+/// Memory for one submission's uniforms, vertices and small uploads. It grows by chunks, so a frame
 /// has no fixed limit on its draws, and the chunks it used are kept for the next one.
 #[derive(Default)]
 struct Arena {
@@ -117,6 +122,8 @@ pub(super) enum Vertices {
 struct Slot {
     cmd: vk::CommandBuffer,
     arena: Arena,
+    /// Memory of the uploads too large for a chunk, one buffer for each.
+    large: Vec<Buffer>,
     /// The submission it was last used for.
     serial: u64,
     /// Semaphores that take a sync_file to wait for, one for each.
@@ -126,14 +133,19 @@ struct Slot {
 }
 
 impl Slot {
+    /// Bytes of its uploads and what it draws with.
+    fn filled(&self) -> u64 {
+        self.arena.filled() + self.large.iter().map(|b| b.size).sum::<u64>()
+    }
+
     /// # Safety
     ///
     /// The GPU is done with it.
     unsafe fn destroy(self, dev: &Device) {
         // SAFETY: the caller's promise; the command buffer goes with its pool.
         unsafe {
-            for chunk in self.arena.chunks {
-                dev.destroy_buffer(chunk);
+            for buffer in self.arena.chunks.into_iter().chain(self.large) {
+                dev.destroy_buffer(buffer);
             }
             for semaphore in self.waits.into_iter().chain([self.done]) {
                 dev.raw.destroy_semaphore(semaphore, None);
@@ -142,12 +154,20 @@ impl Slot {
     }
 }
 
+/// Memory of a large upload that the GPU is done with, kept for the next one.
+struct Spare {
+    buffer: Buffer,
+    /// When it was first seen unused.
+    since: Option<Instant>,
+}
+
 pub(super) struct Recorder {
     pool: vk::CommandPool,
     /// Slots of frames, the one used longest ago first.
     frames: VecDeque<Slot>,
     /// Slots of uploads, whose memory is of another size.
     uploads: VecDeque<Slot>,
+    spares: Vec<Spare>,
     /// What is being recorded.
     cur: Slot,
     cur_open: bool,
@@ -196,6 +216,7 @@ impl Recorder {
             pool: vk::CommandPool::null(),
             frames: VecDeque::new(),
             uploads: VecDeque::new(),
+            spares: Vec::new(),
             cur: Slot::default(),
             cur_open: false,
             pending: None,
@@ -237,6 +258,9 @@ impl Recorder {
             {
                 slot.destroy(dev);
             }
+            for spare in self.spares {
+                dev.destroy_buffer(spare.buffer);
+            }
             dev.destroy_buffer(self.quad);
             dev.raw.destroy_sampler(self.sampler, None);
             dev.raw.destroy_command_pool(self.pool, None);
@@ -276,6 +300,7 @@ impl Recorder {
     fn open_cur(&mut self, dev: &Device) -> Result<(), RenderError> {
         self.cur_open = true;
         self.cur.arena.restart(dev);
+        Self::spare(&mut self.spares, &mut self.cur);
         self.target = None;
         self.bound = vk::Pipeline::null();
         let info = vk::CommandBufferBeginInfo::default()
@@ -341,7 +366,7 @@ impl Recorder {
         if self
             .pending
             .as_ref()
-            .is_some_and(|p| p.arena.filled() > UPLOAD_BYTES)
+            .is_some_and(|p| p.filled() > UPLOAD_BYTES)
         {
             self.flush_uploads(dev)?;
         }
@@ -490,7 +515,8 @@ impl Recorder {
             .chain(&self.uploads)
             .chain(&self.pending)
             .chain([&self.cur])
-            .flat_map(|slot| &slot.arena.chunks)
+            .flat_map(|slot| slot.arena.chunks.iter().chain(&slot.large))
+            .chain(self.spares.iter().map(|s| &s.buffer))
             .chain([&self.quad])
             .map(|chunk| chunk.size)
             .sum()
@@ -509,6 +535,78 @@ impl Recorder {
             }
         }
         Ok(())
+    }
+
+    /// The GPU is done with `slot`, so its large buffers can take other uploads.
+    fn spare(spares: &mut Vec<Spare>, slot: &mut Slot) {
+        spares.extend(slot.large.drain(..).map(|buffer| Spare {
+            buffer,
+            since: None,
+        }));
+    }
+
+    /// Collects the large buffers of every submission the GPU is done with.
+    fn collect_spares(&mut self, dev: &Device) -> Result<(), RenderError> {
+        let mut slots = self.frames.iter_mut().chain(&mut self.uploads);
+        if slots.all(|s| s.large.is_empty()) {
+            return Ok(());
+        }
+        let done = dev.completed()?;
+        for slot in self.frames.iter_mut().chain(&mut self.uploads) {
+            if slot.serial <= done {
+                Self::spare(&mut self.spares, slot);
+            }
+        }
+        Ok(())
+    }
+
+    /// Frees the memory of large uploads that no upload has used for `after`.
+    pub fn release_spares(
+        &mut self,
+        dev: &Device,
+        now: Instant,
+        after: Duration,
+    ) -> Result<(), RenderError> {
+        self.collect_spares(dev)?;
+        for mut spare in std::mem::take(&mut self.spares) {
+            let since = *spare.since.get_or_insert(now);
+            if now.saturating_duration_since(since) < after {
+                self.spares.push(spare);
+            } else {
+                // SAFETY: the GPU has finished what used it.
+                unsafe { dev.destroy_buffer(spare.buffer) };
+            }
+        }
+        Ok(())
+    }
+
+    /// Memory for `len` bytes to upload in what is being recorded, written by `fill`.
+    fn push_upload(
+        &mut self,
+        dev: &Device,
+        len: u64,
+        fill: impl FnOnce(&mut [u8]),
+    ) -> Result<(vk::Buffer, u64), RenderError> {
+        if len <= CHUNK_BYTES {
+            return self.cur.arena.push(dev, len, 16, fill);
+        }
+        self.collect_spares(dev)?;
+        let fits = len..=len.saturating_mul(MAX_SPARE_FACTOR);
+        let best = (0..self.spares.len())
+            .filter(|&i| fits.contains(&self.spares[i].buffer.size))
+            .min_by_key(|&i| self.spares[i].buffer.size);
+        let mut buffer = match best {
+            Some(i) => self.spares.swap_remove(i).buffer,
+            None => dev.create_buffer(
+                len.next_multiple_of(CHUNK_BYTES),
+                vk::BufferUsageFlags::TRANSFER_SRC,
+                false,
+            )?,
+        };
+        fill(&mut buffer.bytes_mut()[..len as usize]);
+        let raw = buffer.raw;
+        self.cur.large.push(buffer);
+        Ok((raw, 0))
     }
 
     /// Makes `image` ready for its next use. Not while a target is open.
@@ -814,7 +912,7 @@ impl Recorder {
             let (x, y, w, h) = *part;
             let row = w as usize * image.pixel_bytes() as usize;
             let len = row as u64 * u64::from(h);
-            let (buffer, offset) = self.cur.arena.push(dev, len, 16, |out| {
+            let (buffer, offset) = self.push_upload(dev, len, |out| {
                 for (to, from) in out.chunks_exact_mut(row).zip(rows(*part)) {
                     to.copy_from_slice(from);
                 }

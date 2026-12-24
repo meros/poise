@@ -182,3 +182,41 @@ fn what_was_set_on_windows_and_workspaces_returns() {
     run(&mut new, "workspace_transform current 1 1 0 0");
     assert!(new.workspace_transforms[&ws].revision > transform.revision);
 }
+
+/// Before 0.9 an agent could have workspaces of its own, without an output and with a size of
+/// their own. They come back as ordinary workspaces, and their windows with them.
+#[test]
+fn an_agents_workspace_of_an_older_poise_becomes_an_ordinary_one() {
+    let mut old = desk(&["A"]);
+    let (user, _) = old.open_window("user", "app");
+    run(&mut old, "workspace claude");
+    let (one, _) = old.open_window("one", "app");
+    let (two, _) = old.open_window("two", "app");
+    run(&mut old, "floating enable; workspace 1");
+    let claude = old.find_workspace_by_name("claude").unwrap();
+    // What 0.8 wrote for `create_agent_workspace`, and for a workspace of the user.
+    let mut json = serde_json::to_value(old.session()).unwrap();
+    for (id, workspace) in json["workspaces"].as_object_mut().unwrap() {
+        workspace["kind"] = serde_json::json!({ "kind": "user" });
+        if *id == claude.raw().to_string() {
+            workspace["output"] = serde_json::Value::Null;
+            workspace["kind"] = serde_json::json!({
+                "kind": "agent",
+                "owner": "claude",
+                "logical_size": { "w": 800.0, "h": 600.0 },
+            });
+        }
+    }
+    let read: WmSession = serde_json::from_value(json).unwrap();
+
+    let mut new = desk(&["A"]);
+    new.restore_session(read).unwrap();
+    new.check_invariants().unwrap();
+    assert_eq!(places(&new), places(&old));
+    assert_eq!(new.focused_window(), Some(user));
+    run(&mut new, "workspace claude");
+    for window in [one, two] {
+        assert_eq!(new.window_workspace(window), Some(claude));
+        assert!(new.is_window_visible(window));
+    }
+}

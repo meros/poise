@@ -1,6 +1,6 @@
 //! What the GLES backend holds on the GPU ([`GpuMemory`]), for `poise_debug_dump` and the baseline
-//! benchmark (docs/EFFICIENCY.md, M4). Sizes are computed from each target's width, height and
-//! format, the way the driver allocates them before padding and compression.
+//! benchmark (docs/history/efficiency.md, M4). Sizes are computed from each target's width, height
+//! and format, the way the driver allocates them before padding and compression.
 
 use std::collections::HashMap;
 
@@ -34,7 +34,6 @@ impl GpuMemory {
                 + glass.frost_wide.as_ref().map_or(0, fbo_bytes);
         }
         self.xray += pool.xray.as_ref().map_or(0, |x| fbo_bytes(&x.fbo));
-        self.snapshot += pool.scene_snapshot_fbo.as_ref().map_or(0, fbo_bytes);
         self.band_save += pool.band_save_fbo.as_ref().map_or(0, fbo_bytes);
     }
 }

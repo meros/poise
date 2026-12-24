@@ -1,4 +1,5 @@
-//! M3b: the live overview, driven by touchpad swipes (docs/ENGINE_AND_SHELL.md, "M3b").
+//! The live overview, driven by touchpad swipes (docs/ENGINE_AND_SHELL.md, "The overview and
+//! swipes").
 //!
 //! The clock is the test's (`poise_tick`), so the fingers' speed is exact: updates sent without a
 //! tick between them have no speed, and a tick between two updates sets it.
@@ -14,7 +15,6 @@ const H: f64 = 720.0;
 
 fn config() -> PoiseConfig {
     let mut config = PoiseConfig::default();
-    config.appearance.look = poise_config::LookKind::Fx;
     config.layout.inner_gap = 0.0;
     config.layout.outer_gap = 0.0;
     // No border, so a drawn rect is the layout rect.

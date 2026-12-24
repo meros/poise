@@ -1,4 +1,5 @@
-//! Plane 2: Retained, transformable, multi-instanced scene graph.
+//! The scene: a graph that is kept between frames. Its nodes have transforms, and one surface can
+//! stand in several places.
 //!
 //! Zero Wayland, Smithay, OS, or GPU dependencies.
 
@@ -16,7 +17,6 @@ pub type SurfaceMap<V> =
 pub mod graph;
 pub mod lock;
 pub mod motion;
-pub mod overlay;
 pub mod surface;
 
 pub use damage::{DamageTracker, NodeDamageState};
@@ -26,11 +26,6 @@ pub use graph::{
 };
 pub use lock::{SESSION_LOCK_NAMESPACE, session_lock_fade_overrides, session_lock_overrides};
 pub use motion::{NodeView, Transition, VelocityTracker};
-pub use overlay::{
-    CalloutAccent, CalloutKind, DEFAULT_SPOTLIGHT_DIM_OPACITY, MAX_SPOTLIGHT_DIM_OPACITY,
-    OverlayState, SpatialCallout, SpotlightConfig, WalkthroughGuide, WalkthroughStep,
-    clamp_local_rect, project_local_rect,
-};
 pub use poise_types::{FontFamily, TextFont, TextMeasure, TextRender};
 pub use surface::{
     BufferHandle, BufferPlacement, EffectShape, EffectShapeDecodeError, InputRegion, InputRegionOp,

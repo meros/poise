@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Interactive nested Poise dogfooding session (Tier 4).
-# Auto-loads ~/.config/poise/config.toml or ~/.config/sway/config and exposes SWAYSOCK.
+# Poise in a window of the current session. It reads the config that Poise always reads
+# (docs/SETTINGS.md) and prints its SWAYSOCK.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -16,6 +16,6 @@ RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
 IPC_SOCK="$RUNTIME_DIR/sway-ipc.$(id -u).$$.sock"
 
 echo "[poise] Starting nested compositor (SWAYSOCK=$IPC_SOCK)..."
-echo "[poise] Pass --run-startup to also launch your sway config's exec commands (e.g. swaypplet)."
+echo "[poise] Pass --run-startup to also launch your sway config's exec commands (e.g. posture)."
 
 exec "$ROOT/target/debug/poise" --nested --ipc-socket "$IPC_SOCK" "$@"

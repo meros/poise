@@ -33,7 +33,7 @@ fn open_bar(comp: &HeadlessCompositor) -> WaylandTestClient {
     let mut bar = WaylandTestClient::connect(&comp.wayland_socket);
     bar.open_layer_surface_configured(
         zwlr_layer_shell_v1::Layer::Top,
-        "swaypplet-bar",
+        "posture-bar",
         zwlr_layer_surface_v1::Anchor::Top
             | zwlr_layer_surface_v1::Anchor::Left
             | zwlr_layer_surface_v1::Anchor::Right,
@@ -55,7 +55,7 @@ fn dead_layer_client_releases_its_surface_and_exclusive_zone() {
     let bar = open_bar(&comp);
     let with_bar = inspect(&comp, "poise_inspect_layers");
     assert_eq!(with_bar["usable_area"]["h"], 680.0);
-    assert_eq!(with_bar["keyboard_focus_layer"], "swaypplet-bar");
+    assert_eq!(with_bar["keyboard_focus_layer"], "posture-bar");
     app.wait_for_size((1280, 680));
 
     drop(bar);

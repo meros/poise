@@ -14,7 +14,7 @@ pub mod wallpaper;
 pub mod window_effects;
 
 pub use font::{FontDescription, FontStyle};
-pub use glass::{FillKey, GlassSurfaceKind, LayerEffects, parse_hex_rgb};
+pub use glass::{FillKey, GlassSurfaceKind, LayerEffects, parse_hex_rgb, parse_hex_rgba};
 pub use id::{OutputId, WindowId};
 pub use layer::{
     LayerAnchor, LayerArrangement, LayerExclusiveZone, LayerKeyboardInteractivity, LayerMargins,

@@ -70,7 +70,7 @@ impl Default for FocusGuard {
     }
 }
 
-/// Live computed Focus Guard status exposed in `SemanticDesktopSnapshot`, `Telemetry`,
+/// Live computed Focus Guard status exposed in `SemanticDesktopSnapshot`,
 /// `ai.get_focus_guard`, and `ai.set_focus_guard`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FocusGuardStatus {

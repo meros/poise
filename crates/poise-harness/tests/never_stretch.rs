@@ -16,7 +16,7 @@
 //! cells, along rows and along columns, must have cells of `CELL` px. The window that opens or
 //! closes may zoom (the owner allows it): it draws in green, which the check leaves out.
 
-use poise_config::{LookKind, PoiseConfig};
+use poise_config::PoiseConfig;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use poise_render::RgbaFrame;
 
@@ -194,24 +194,63 @@ fn check(frame: &RgbaFrame, what: &str) -> usize {
     measured
 }
 
+/// The mean size of the green cells along the rows and down the columns: the window that zooms
+/// zooms the same both ways, or it is stretched. `None` when too little of it shows.
+fn green_cells(frame: &RgbaFrame) -> Option<(f64, f64)> {
+    let green = |[r, g, b, _]: [u8; 4]| g > 150 && r < 90 && b < 90;
+    let dark = |[r, g, b, _]: [u8; 4]| r < 40 && g < 40 && b < 40;
+    let mean = |lines: Vec<Vec<[u8; 4]>>| {
+        let (mut px, mut cells) = (0, 0);
+        for line in lines {
+            // Where each green run starts, while nothing but black lies between them.
+            let mut starts: Vec<usize> = Vec::new();
+            let mut whole = false;
+            for (i, &p) in line.iter().enumerate() {
+                let first = i > 0 && !green(line[i - 1]);
+                if green(p) && first {
+                    if whole && let Some(&last) = starts.last() {
+                        px += i - last;
+                        cells += 2;
+                    }
+                    starts.push(i);
+                    whole = true;
+                }
+                // The smoothed pixels between two cells are neither.
+                let mixed = p[0] < 90 && p[2] < 90;
+                whole &= green(p) || dark(p) || mixed;
+            }
+        }
+        (cells > 200).then(|| px as f64 / f64::from(cells))
+    };
+    let (w, h) = (frame.width, frame.height);
+    let row = |y| (0..w).map(|x| frame.pixel(x, y)).collect();
+    let column = |x| (0..h).map(|y| frame.pixel(x, y)).collect();
+    let rows = mean((2..h).step_by(5).map(row).collect())?;
+    let columns = mean((2..w).step_by(5).map(column).collect())?;
+    Some((rows, columns))
+}
+
 struct Desk {
     comp: HeadlessCompositor,
     scale: f64,
     clients: Vec<Client>,
     name: String,
     frame: usize,
+    /// The one green window is dragged: it may zoom, the same both ways.
+    dragged: bool,
+    /// Frames in which its cells were measured.
+    zoomed: usize,
 }
 
 /// Longer than every animation and settle time together.
 const WHOLE: usize = 36;
 
 impl Desk {
-    fn new(look: LookKind, scale: f64, decorated: bool) -> Self {
+    fn new(scale: f64, decorated: bool) -> Self {
         let mut config = PoiseConfig {
             xwayland: poise_config::XwaylandMode::Disable,
             ..PoiseConfig::default()
         };
-        config.appearance.look = look;
         config.layout.inner_gap = 8.0;
         config.layout.outer_gap = 12.0;
         if !decorated {
@@ -225,8 +264,10 @@ impl Desk {
             comp,
             scale,
             clients: Vec::new(),
-            name: format!("{look:?} at {scale}"),
+            name: format!("at {scale}"),
             frame: 0,
+            dragged: false,
+            zoomed: 0,
         };
         desk.ok(&format!("poise_set_scale {scale}"));
         desk
@@ -259,6 +300,16 @@ impl Desk {
                     .unwrap();
             }
             self.frame += 1;
+            if self.dragged
+                && let Some((across, down)) = green_cells(&frame)
+            {
+                assert!(
+                    (across / down - 1.0).abs() < 0.05,
+                    "{}: {what}, frame {i}: cells of {across:.2} by {down:.2} px: stretched",
+                    self.name,
+                );
+                self.zoomed += 1;
+            }
             measured += check(&frame, &format!("{}: {what}, frame {i}", self.name));
         }
         measured
@@ -296,8 +347,8 @@ impl Desk {
     }
 
     /// Three tiles whose clients answer 1, 3 and 6 frames late, one of them a terminal.
-    fn three(look: LookKind, scale: f64, decorated: bool) -> Self {
-        let mut d = Self::new(look, scale, decorated);
+    fn three(scale: f64, decorated: bool) -> Self {
+        let mut d = Self::new(scale, decorated);
         d.open("a", Fit::Exact, 1);
         d.run("open a", 4);
         d.open("b", Fit::Cells, 3);
@@ -310,8 +361,8 @@ impl Desk {
 
 /// Opens and closes with one to four tiles, nested splits, tabs and a floating window, each
 /// watched to its end.
-fn opens_and_closes(look: LookKind, scale: f64) {
-    let mut d = Desk::new(look, scale, false);
+fn opens_and_closes(scale: f64) {
+    let mut d = Desk::new(scale, false);
     d.open("a", Fit::Exact, 1);
     d.all_measured();
     d.open("b", Fit::Cells, 4);
@@ -339,8 +390,8 @@ fn opens_and_closes(look: LookKind, scale: f64) {
 }
 
 /// Changes that come while the last one still runs.
-fn interrupted(look: LookKind, scale: f64) {
-    let mut d = Desk::three(look, scale, false);
+fn interrupted(scale: f64) {
+    let mut d = Desk::three(scale, false);
     for gap in [1, 3, 7, 12] {
         d.open("x", Fit::Exact, 2);
         d.run("x opens", gap);
@@ -358,8 +409,8 @@ fn interrupted(look: LookKind, scale: f64) {
 }
 
 /// Keyboard moves in the tree: swaps, into a split and out of it.
-fn moves(look: LookKind, scale: f64) {
-    let mut d = Desk::three(look, scale, false);
+fn moves(scale: f64) {
+    let mut d = Desk::three(scale, false);
     d.ok("[app_id=b] focus");
     for cmd in [
         "move right",
@@ -375,8 +426,8 @@ fn moves(look: LookKind, scale: f64) {
     }
 }
 
-fn layouts(look: LookKind, scale: f64) {
-    let mut d = Desk::three(look, scale, false);
+fn layouts(scale: f64) {
+    let mut d = Desk::three(scale, false);
     d.ok("[app_id=b] focus");
     for cmd in [
         "layout toggle split",
@@ -392,8 +443,8 @@ fn layouts(look: LookKind, scale: f64) {
 }
 
 /// Out of the tiles and back: floating, fullscreen, another workspace.
-fn floating_and_workspaces(look: LookKind, scale: f64) {
-    let mut d = Desk::three(look, scale, false);
+fn floating_and_workspaces(scale: f64) {
+    let mut d = Desk::three(scale, false);
     d.ok("[app_id=c] focus");
     for cmd in [
         "floating enable",
@@ -410,8 +461,8 @@ fn floating_and_workspaces(look: LookKind, scale: f64) {
 }
 
 /// Clients that answer after the settle limit, never, or with a size of their own.
-fn odd_clients(look: LookKind, scale: f64) {
-    let mut d = Desk::three(look, scale, false);
+fn odd_clients(scale: f64) {
+    let mut d = Desk::three(scale, false);
     d.clients[0].lag = Some(20);
     d.clients[1].lag = None;
     d.clients[2].fit = Fit::AtLeast(400, 300);
@@ -435,8 +486,8 @@ fn odd_clients(look: LookKind, scale: f64) {
 }
 
 /// Real title bars, rounded corners, and the look's own ring.
-fn decorated(look: LookKind, scale: f64) {
-    let mut d = Desk::three(look, scale, true);
+fn decorated(scale: f64) {
+    let mut d = Desk::three(scale, true);
     d.ok("[app_id=b] focus");
     d.change("border normal 2");
     d.change("move right");
@@ -450,8 +501,8 @@ fn decorated(look: LookKind, scale: f64) {
 }
 
 /// To an output of another scale and back, the first output watched.
-fn across_outputs(look: LookKind, scale: f64) {
-    let mut d = Desk::three(look, scale, false);
+fn across_outputs(scale: f64) {
+    let mut d = Desk::three(scale, false);
     d.ok("poise_add_virtual_output TEST-2 960 600");
     d.ok(&format!(
         "output TEST-2 scale {}",
@@ -462,23 +513,57 @@ fn across_outputs(look: LookKind, scale: f64) {
     d.run("back from the other output", WHOLE);
 }
 
-macro_rules! both_looks {
+/// A tile dragged with the mouse: small while it is carried, and never stretched, also from the
+/// drop until its client has drawn the new size. The other windows are at their size throughout.
+fn dragged_tiles(scale: f64) {
+    let mut d = Desk::three(scale, false);
+    // In parts of the output.
+    let points = [
+        // The last tile over the centre of the first, over the lower part of the middle one, and
+        // to the left edge of everything.
+        ((0.83, 0.5), (0.17, 0.5)),
+        ((0.17, 0.5), (0.5, 0.9)),
+        ((0.5, 0.73), (0.015, 0.5)),
+    ];
+    for (from, to) in points {
+        let at = |d: &mut Desk, (x, y): (f64, f64)| {
+            let (x, y) = (x * f64::from(W) / scale, y * f64::from(H) / scale);
+            d.comp.run_command(&format!("poise_motion_abs {x} {y}"));
+        };
+        at(&mut d, from);
+        for c in &mut d.clients {
+            c.exempt = c.app_id == "c";
+            c.draw();
+        }
+        d.run("before the drag", 3);
+        d.dragged = true;
+        d.comp.run_command("poise_key 125 1");
+        d.comp.run_command("poise_button 272 1");
+        d.comp.run_command("poise_key 125 0");
+        d.zoomed = 0;
+        for i in 1..=12 {
+            let t = f64::from(i) / 12.0;
+            let p = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+            at(&mut d, p);
+            d.run("carried", 1);
+        }
+        d.run("held", 20);
+        d.comp.run_command("poise_button 272 0");
+        d.run("dropped", WHOLE);
+        assert!(d.zoomed > 30, "{}: {} frames show it", d.name, d.zoomed);
+    }
+}
+
+macro_rules! tests {
     ($($test:ident = $what:ident($scale:literal);)+) => {$(
-        mod $test {
-            use super::LookKind;
-            #[test]
-            fn edge() {
-                super::$what(LookKind::Edge, $scale);
-            }
-            #[test]
-            fn fx() {
-                super::$what(LookKind::Fx, $scale);
-            }
+        #[test]
+        fn $test() {
+            $what($scale);
         }
     )+};
 }
 
-both_looks! {
+tests! {
     opens_and_closes_at_1 = opens_and_closes(1.0);
     opens_and_closes_at_1_5 = opens_and_closes(1.5);
     interrupted_at_1_5 = interrupted(1.5);
@@ -490,4 +575,6 @@ both_looks! {
     decorated_at_1_5 = decorated(1.5);
     across_outputs_at_1_5 = across_outputs(1.5);
     across_outputs_at_2 = across_outputs(2.0);
+    dragged_tiles_at_1 = dragged_tiles(1.0);
+    dragged_tiles_at_1_5 = dragged_tiles(1.5);
 }

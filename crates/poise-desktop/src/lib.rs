@@ -14,8 +14,7 @@ use poise_shell::{Edges, Focus, Plan, WindowPlan};
 use poise_types::{OutputId, WindowId, define_id};
 
 pub use frame::{
-    Badge, Frame, FrameKind, FrameMetrics, GroupInsets, Halo, Insets, LookMetrics, Pulse, Rim,
-    StyleOverrides,
+    Badge, Frame, FrameKind, FrameMetrics, GroupInsets, Insets, LookMetrics, StyleOverrides,
 };
 pub use hit::{Hit, Modifiers, Part, PartKind, PartPointer, PartSet, PointerAction, ResizeEdge};
 pub use look::{Look, Panels, PartAt, Surroundings};
@@ -94,6 +93,13 @@ pub struct Preview {
 pub enum PreviewKind {
     /// Where a dragged floating window goes when it is let go at an edge or a corner.
     Snap,
+    /// The place that a carried tile left, and has again when the drag is given up. Below the
+    /// windows of its space.
+    Well,
+    /// Where a carried tile goes when it is let go now.
+    Drop,
+    /// Its title there, among those of the tabs or the stacked windows it goes to.
+    DropTitle,
 }
 
 /// A plane that windows live on and move with, such as a workspace.
@@ -217,6 +223,10 @@ pub struct Placement {
     pub in_fullscreen: bool,
     /// An overview moves single windows with this.
     pub view: Option<View>,
+    /// The pointer carries this tile as a small copy, and has it by this point of `outer`: `view`
+    /// scales around it instead of around the center, and moves it to the pointer. Its offset
+    /// follows; the scale it gets, it gets with `Settle`.
+    pub carried: Option<Point>,
     /// How a change of `outer` should feel.
     pub motion: Motion,
     /// The window, or a container around it, is what the user has selected. With a whole

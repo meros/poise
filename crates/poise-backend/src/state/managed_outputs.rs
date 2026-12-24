@@ -16,7 +16,7 @@ use super::PoiseState;
 use crate::delegate_color_management;
 use crate::protocols::color_management::{ColorManagementHandler, ColorManagementState};
 
-/// Managed Wayland output paired with Plane 1 `OutputId` and fractional scale state.
+/// Managed Wayland output paired with its `OutputId` and fractional scale state.
 pub struct ManagedOutput {
     pub id: OutputId,
     pub name: String,

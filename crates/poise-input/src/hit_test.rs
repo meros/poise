@@ -507,7 +507,7 @@ mod tests {
             scene.root,
             SceneNodeKind::LayerSurface {
                 surface: layer_surf,
-                namespace: "swaypplet-bar".to_string(),
+                namespace: "posture-bar".to_string(),
             },
             Rect::new(0.0, 0.0, 1280.0, 60.0),
         );

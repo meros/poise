@@ -63,7 +63,7 @@ impl PoiseState {
         self.shell.get().drawn(&self.scene, self.now_ms())
     }
 
-    /// Whether a layout change waits for its clients (a transaction in flight, step 7c) or the
+    /// Whether a layout change waits for its clients (a transaction in flight) or the
     /// look waits to show a new window: the loop wakes for frames meanwhile, though nothing
     /// moves, so that the transaction applies on its timeout.
     #[must_use]
@@ -93,6 +93,9 @@ impl PoiseState {
     /// [`Self::sync_scene`] while the shell is out of `self` for a call.
     pub(crate) fn sync_scene_with(&mut self, shell: &mut dyn Shell, dt_secs: f32) {
         self.scene_sync_pending = false;
+        // Places and sizes rest within a share of a pixel of the densest output.
+        let densest = (self.outputs.values()).fold(1.0_f32, |m, o| m.max(o.scale.clamp(0.25, 8.0)));
+        self.scene.set_rest_scale(f64::from(densest));
         let now = self.now_ms();
         // The settle phase: a transaction whose clients all answered, or whose timeout passed,
         // applies now, and the look draws its windows at their new rects in this frame.
@@ -169,8 +172,7 @@ impl PoiseState {
     }
 
     /// Make the desktop anew where something changed, with the styles of this moment, and let
-    /// the look draw it. Styles change every frame while an agent status breathes or a pulse
-    /// fades, and only then.
+    /// the look draw it.
     fn draw_desktop(&mut self, shell: &mut dyn Shell, now: u64) {
         self.sync_world_seat();
         let toplevels = &self.window_toplevels;
@@ -185,7 +187,7 @@ impl PoiseState {
             surfaces: &surfaces,
             now_ms: now,
         };
-        // The look runs only when what it reads changed, or something moves (step 7a).
+        // The look runs only when what it reads changed, or something moves.
         if shell.draw(&frame, &mut self.scene) {
             crate::counters::SCENE_SYNCS.fetch_add(1, Ordering::Relaxed);
             // Kept for what places itself on a window while the shell is out of its box for a
@@ -221,8 +223,8 @@ impl PoiseState {
         }
     }
 
-    /// Tell the clients what the shell's plan says (contract 1, step 8), inside the transaction
-    /// that the caller formed (step 7c):
+    /// Tell the clients what the shell's plan says (contract 1), inside the transaction
+    /// that the caller formed:
     /// - a window whose plan has a new serial (the WM asked to configure it) gets a configure,
     ///   also when it repeats the last one; its frame freezes until it answers;
     /// - every window whose size, fullscreen or tiled state changed without that gets one;
@@ -231,19 +233,35 @@ impl PoiseState {
         let now = self.now_ms();
         let plan = shell.plan(&self.world, now);
         self.store_plan(plan);
+        // Windows that are told another size out of sight, or come into sight: they may draw at once.
+        let mut may_draw = Vec::new();
+        let mut told = false;
         for (&window, wp) in &plan.windows {
             let Some(toplevel) = self.window_toplevels.get(&window) else {
                 continue;
             };
-            let last = self
-                .configure_serials
-                .insert(window, wp.serial)
-                .unwrap_or(0);
+            let known = self.configure_serials.insert(window, wp.serial);
+            let shows = if wp.live {
+                self.live_windows.insert(window)
+            } else {
+                self.live_windows.remove(&window);
+                false
+            };
+            // One that just mapped has just drawn.
+            if shows && known.is_some() {
+                may_draw.push(window);
+            }
+            let last = known.unwrap_or(0);
             if wp.serial == last {
                 continue;
             }
             if let Some(&sid) = self.surface_to_id.get(&toplevel.wl_surface().id()) {
                 self.scene.surfaces.freeze_current_frame(sid);
+            }
+            told = true;
+            let size = Some(SmithaySize::from(plan_size(wp)));
+            if !wp.live && toplevel.with_pending_state(|state| state.size != size) {
+                may_draw.push(window);
             }
             if let Some(serial) = Self::configure_toplevel(toplevel, plan_size(wp), &wp.states) {
                 self.transactions.send(window, serial);
@@ -289,9 +307,13 @@ impl PoiseState {
                 {
                     state.size = Some(sz);
                     changed = true;
+                    if wp.is_some_and(|p| !p.live) {
+                        may_draw.push(window);
+                    }
                 }
                 changed
             });
+            told |= changed;
             if changed {
                 sent.push((window, toplevel.send_configure()));
             } else if resizing_changed {
@@ -305,13 +327,22 @@ impl PoiseState {
             }
             self.transactions.send(window, serial);
         }
+        // After the configures, so that an app that draws on its callback has the new size by
+        // then. And out now: what follows may draw a frame, and this need not wait for it.
+        for window in may_draw {
+            told = true;
+            self.let_draw_now(window);
+        }
+        if told {
+            let _ = self.display_handle.flush_clients();
+        }
         if focus != self.applied_focus && !self.is_session_locked() {
             self.refresh_keyboard_focus();
         }
     }
 
-    /// Whether the look runs a timed effect (a window opening or closing, a resize crossfade, a
-    /// callout that animates or expires): the loop keeps drawing until it ends, as it does for
+    /// Whether the look runs a timed effect (a window opening or closing, a resize
+    /// crossfade): the loop keeps drawing until it ends, as it does for
     /// the scene's springs.
     #[must_use]
     pub fn look_animating(&self) -> bool {

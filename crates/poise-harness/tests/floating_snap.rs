@@ -46,7 +46,6 @@ fn drag(
 #[test]
 fn a_window_dragged_to_an_edge_snaps_unless_it_is_turned_off() {
     let mut config = PoiseConfig::default();
-    config.appearance.look = poise_config::LookKind::Fx;
     config.layout.inner_gap = 0.0;
     config.layout.outer_gap = 0.0;
     config.appearance.animate_layout = false;

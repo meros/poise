@@ -13,44 +13,6 @@ mod scrolling;
 pub use master_stack::MasterStackLayout;
 pub use scrolling::{Column, ColumnWidth, ScrollingLayout};
 
-/// Generic recursive container tree specification (`SplitH`/`SplitV` branches and weighted leaves)
-/// materialized onto a workspace via [`crate::WmCommand::ApplyLayoutTree`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum LayoutTreeNode {
-    Leaf {
-        window_id: WindowId,
-        weight: f32,
-    },
-    Branch {
-        layout: LayoutMode,
-        weight: f32,
-        children: Vec<LayoutTreeNode>,
-    },
-}
-
-impl LayoutTreeNode {
-    /// Collect all leaf [`WindowId`]s in deterministic pre-order.
-    pub fn collect_windows(&self, out: &mut Vec<WindowId>) {
-        match self {
-            Self::Leaf { window_id, .. } => out.push(*window_id),
-            Self::Branch { children, .. } => {
-                for child in children {
-                    child.collect_windows(out);
-                }
-            }
-        }
-    }
-
-    /// Return all leaf [`WindowId`]s in deterministic pre-order.
-    #[must_use]
-    pub fn window_ids(&self) -> Vec<WindowId> {
-        let mut ids = Vec::new();
-        self.collect_windows(&mut ids);
-        ids
-    }
-}
-
 /// Default logical height of a single tab/stack title bar row in pixels.
 pub const DEFAULT_TAB_BAR_HEIGHT: f32 = 26.0;
 
@@ -315,6 +277,36 @@ pub trait LayoutEngine {
     /// `move <dir>` of the tiled window `id`.
     fn move_window(&mut self, _view: &EngineView<'_>, _id: NodeId, _dir: Direction) -> MoveStep {
         MoveStep::Tree
+    }
+
+    /// The dragged window `id` was dropped at `side` of `next_to`, both windows of this
+    /// workspace. Returns whether the engine has its own order and put it there; if not, it is
+    /// put next to `next_to` in the tree.
+    fn place_window(
+        &mut self,
+        _view: &EngineView<'_>,
+        _id: NodeId,
+        _next_to: NodeId,
+        _side: Direction,
+    ) -> bool {
+        false
+    }
+
+    /// Windows `a` and `b` trade places. Only one of them may be on this workspace; the other
+    /// takes its place then. Returns whether the engine has its own order and did so.
+    fn swap_windows(&mut self, _view: &EngineView<'_>, _a: NodeId, _b: NodeId) -> bool {
+        false
+    }
+
+    /// Whether [`Self::place_window`] would leave `id` where it is.
+    fn is_beside(
+        &self,
+        view: &EngineView<'_>,
+        id: NodeId,
+        next_to: NodeId,
+        side: Direction,
+    ) -> bool {
+        view.flat_neighbour(next_to, side.is_forward()) == Some(id)
     }
 
     /// `resize grow|shrink <edge> <ppt>` of the tiled window `id`. `ppt` is negative to shrink.
