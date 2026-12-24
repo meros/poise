@@ -167,8 +167,6 @@ pub struct FrameStats {
     pub culled_nodes: usize,
     /// Number of surfaces offloaded to dedicated KMS hardware overlay planes.
     pub overlay_planes: usize,
-    /// Number of custom fragment shader passes executed in this frame.
-    pub custom_passes: usize,
     /// True when partial-damage `GL_SCISSOR_TEST` restricted rendering to damaged regions.
     pub partial_damage_active: bool,
     /// Damage slices drawn grown by a blur's reach, with the pixels around them put back.
@@ -270,7 +268,6 @@ impl RenderBackend for RecordingBackend {
                 PassKind::OffscreenGroup { .. } => stats.offscreen_group_passes += 1,
                 PassKind::BackdropBlur { .. } => stats.blur_passes += 1,
                 PassKind::LiquidGlass { .. } => stats.liquid_glass_passes += 1,
-                PassKind::CustomPass(_) => stats.custom_passes += 1,
                 PassKind::MainComposite { ops } => stats.draw_op_count += ops.len(),
             }
         }

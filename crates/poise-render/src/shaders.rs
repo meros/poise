@@ -1616,7 +1616,7 @@ void main() {
 }
 "#;
 
-/// Raw linear `F16` blit copy shader (used when snapshotting `scene_fbo` for `CustomPass`).
+/// Raw linear `F16` blit copy shader (keeps and puts back the scene around a damage slice).
 pub const COPY_LINEAR_FRAG_SHADER: &str = r#"#version 300 es
 precision highp float;
 
