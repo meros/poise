@@ -173,6 +173,10 @@ Each lands alone, leaves GLES untouched, and can be the last one.
 | **V5** | DRM: Vulkan draws the swapchain and KMS waits on its fence. Fallback at start and after a lost device, VT switch, memory release, HDR10, `poise-host` takeover. Proved on vkms | `poise-backend/src/drm` | V4, R, the HDR and variable refresh landings |
 | **V6** | Measurements (`just baseline --renderer compare`, [PERFORMANCE.md](PERFORMANCE.md)), a `poise-try` recipe for the owner, then the question about the default | bench, docs | V5 |
 
+**Memory of blur and glass.** Both renderers size these targets with `poise-render/src/targets.rs`: each
+holds the part of the output's texel grid that a frame reads. `tests/region_targets.rs` draws every frame
+with both and requires the same picture, the same bytes and no new targets while glass moves.
+
 **Order with the rest of Poise.** V1 after step 7c. The Mesa bump after R and G2. V2 to V6 after efficiency
 F, and V5 also after the HDR and variable refresh landings.
 
