@@ -4,7 +4,7 @@ use std::any::Any;
 use std::collections::BTreeMap;
 
 use poise_desktop::{Desktop, GroupId, ItemKey, Look, LookMetrics, Panels, Surroundings};
-use poise_scene::{OverlayState, SceneGraph, SceneNodeId, SurfaceId};
+use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
 use poise_shell::World;
 use poise_types::{OutputId, WindowId};
 
@@ -74,8 +74,8 @@ impl Look for SceneReconciler {
         Self::is_settling(self)
     }
 
-    fn has_running_effects(&self, now_ms: u64) -> bool {
-        Self::has_running_effects(self, now_ms)
+    fn has_running_effects(&self) -> bool {
+        Self::has_running_effects(self)
     }
 
     fn panels(&self, output: OutputId) -> Option<Panels> {
@@ -104,14 +104,6 @@ impl Look for SceneReconciler {
 
     fn set_hovered_tab(&mut self, hovered: Option<(GroupId, ItemKey)>) -> bool {
         Self::set_hovered_tab(self, hovered)
-    }
-
-    fn overlays(&self) -> Option<&OverlayState> {
-        Some(Self::overlays(self))
-    }
-
-    fn overlays_mut(&mut self) -> Option<&mut OverlayState> {
-        Some(Self::overlays_mut(self))
     }
 
     fn as_any(&self) -> &dyn Any {

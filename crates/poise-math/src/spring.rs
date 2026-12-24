@@ -107,23 +107,8 @@ impl SpringConfig {
     }
 
     #[must_use]
-    pub fn gentle() -> Self {
-        Self::critically_damped(220.0)
-    }
-
-    #[must_use]
     pub fn snappy_normalized() -> Self {
         Self::critically_damped_for(420.0, SpringUnit::Normalized)
-    }
-
-    #[must_use]
-    pub fn gentle_normalized() -> Self {
-        Self::critically_damped_for(220.0, SpringUnit::Normalized)
-    }
-
-    #[must_use]
-    pub fn snappy_angle() -> Self {
-        Self::critically_damped_for(420.0, SpringUnit::Angle)
     }
 }
 
@@ -169,11 +154,6 @@ impl Spring {
     #[must_use]
     pub const fn value_f32(&self) -> f32 {
         self.value as f32
-    }
-
-    #[must_use]
-    pub const fn target_f32(&self) -> f32 {
-        self.target as f32
     }
 
     /// Mechanical energy $E = \frac{1}{2} k (x - x_{\text{target}})^2 + \frac{1}{2} v^2$.
@@ -446,49 +426,11 @@ impl ScrollInertia {
         }
     }
 
-    #[must_use]
-    pub fn with_deceleration_rate(mut self, rate: f64) -> Self {
-        self.deceleration_rate = rate.max(0.1);
-        self
-    }
-
-    #[must_use]
-    pub const fn with_bounce_spring(mut self, config: SpringConfig) -> Self {
-        self.bounce_spring = config;
-        self
-    }
-
-    pub fn set_bounds(&mut self, min_bound: f64, max_bound: f64) {
-        if min_bound <= max_bound {
-            self.min_bound = min_bound;
-            self.max_bound = max_bound;
-        } else {
-            self.min_bound = max_bound;
-            self.max_bound = min_bound;
-        }
-    }
-
     /// Add velocity impulse (e.g. from touchpad fling or wheel scroll).
     pub fn impulse(&mut self, velocity_delta: f64) {
         if velocity_delta.is_finite() {
             self.velocity += velocity_delta;
         }
-    }
-
-    /// Apply a direct pointer/touch drag delta with rubber-band resistance outside bounds.
-    pub fn drag_by(&mut self, delta: f64, viewport_dimension: f64) {
-        if !delta.is_finite() {
-            return;
-        }
-        let next = self.position + delta;
-        self.position = rubber_band_clamp(
-            next,
-            self.min_bound,
-            self.max_bound,
-            viewport_dimension,
-            DEFAULT_RUBBER_BAND_RESISTANCE,
-        );
-        self.velocity = 0.0;
     }
 
     /// Closed-form rest position if scrolling decelerates purely under friction (unclamped).

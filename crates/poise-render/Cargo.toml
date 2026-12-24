@@ -29,7 +29,6 @@ libc = { workspace = true, optional = true }
 
 [dev-dependencies]
 libc = { workspace = true }
-poise-ai = { workspace = true }
 poise-presence = { workspace = true }
 poise-shell-i3 = { workspace = true }
 poise-look-edge = { workspace = true }

@@ -123,7 +123,6 @@ pub(super) struct OutputFboPool {
     pub kawase_up_fbos: Vec<FboTarget>,
     pub glass_fbos: Option<GlassFbos>,
     pub xray: Option<XrayBlurCache>,
-    pub scene_snapshot_fbo: Option<FboTarget>,
     /// The scene's pixels around a damage slice, kept while a partial frame draws the slice
     /// grown by the blur reach, and put back outside the slice afterwards.
     pub band_save_fbo: Option<FboTarget>,
@@ -149,7 +148,6 @@ pub(super) struct OutputFboPool {
     pub blur_used: Option<Instant>,
     pub wide_used: Option<Instant>,
     pub xray_used: Option<Instant>,
-    pub snapshot_used: Option<Instant>,
     pub band_used: Option<Instant>,
 }
 
@@ -178,7 +176,6 @@ impl OutputFboPool {
             kawase_up_fbos: Vec::new(),
             glass_fbos: None,
             xray: None,
-            scene_snapshot_fbo: None,
             band_save_fbo: None,
             blur_region: RegionSize::default(),
             band_region: RegionSize::default(),
@@ -195,7 +192,6 @@ impl OutputFboPool {
             blur_used: None,
             wide_used: None,
             xray_used: None,
-            snapshot_used: None,
             band_used: None,
         })
     }
@@ -292,11 +288,6 @@ impl OutputFboPool {
         {
             xray.destroy(gl);
         }
-        if idle_since(self.snapshot_used, now, after)
-            && let Some(snapshot) = self.scene_snapshot_fbo.take()
-        {
-            snapshot.destroy(gl);
-        }
         if idle_since(self.band_used, now, after)
             && let Some(band) = self.band_save_fbo.take()
         {
@@ -316,23 +307,6 @@ impl OutputFboPool {
                 fbo: create_fbo(gl, self.width, self.height, TargetFormat::Rgba8)?,
                 key: None,
             });
-        }
-        Ok(())
-    }
-
-    pub(super) fn ensure_scene_snapshot_fbo(
-        &mut self,
-        gl: &ffi::Gles2,
-        now: Instant,
-    ) -> Result<(), RenderError> {
-        self.snapshot_used = Some(now);
-        if self.scene_snapshot_fbo.is_none() {
-            self.scene_snapshot_fbo = Some(create_fbo(
-                gl,
-                self.width,
-                self.height,
-                self.scene_fbo.format,
-            )?);
         }
         Ok(())
     }
@@ -383,9 +357,6 @@ impl OutputFboPool {
         self.scene_fbo.destroy(gl);
         if let Some(x) = self.xray {
             x.destroy(gl);
-        }
-        if let Some(s) = self.scene_snapshot_fbo {
-            s.destroy(gl);
         }
         if let Some(b) = self.band_save_fbo {
             b.destroy(gl);

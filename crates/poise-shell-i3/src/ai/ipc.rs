@@ -11,28 +11,19 @@ use std::time::{Duration, Instant};
 use poise_shell::{FdWatch, WatchToken};
 
 use poise_ai::{
-    AgentAnnotation, AgentHandoffStore, AgentHudCardSummary, AgentHudResult, AgentSessionRegistry,
-    AiBackendError, AiControlBackend, AiEvent, AiStateBundle, ApprovalQueue, ApprovalRequest,
-    AuditJournal, ClearCalloutsResult, CommandPaletteResult, ConfigImportResult, DesktopProfile,
-    EventFilter, EventTopic, FocusGuard, FocusGuardStatus, HandoffPacket, HistoryStepResult,
-    JsonRpcResponse, LayoutPreviewResult, ModeToggleResult, OverlaySnapshot, OverlayState,
-    PeekWorkspaceResult, PreviewCancelResult, PreviewCommitResult, ProfileError, ProfileStore,
-    RgbaBuffer, RuleError, RuntimeDesktopInfo, SemanticDesktopSnapshot, SemanticLayerSurface,
-    SemanticRule, SemanticRuleEngine, SessionIdentity, SessionRpcOutcome, SetCalloutsResult,
-    SetFocusGuardParams, SetSpotlightResult, SpatialCallout, SpotlightConfig, TelemetryCollector,
-    TimelineError, TimelineRecorder, TimelineRestoreResult, TimelineScrubResult, TransactionResult,
-    VirtualInputCommand, VirtualInputResult, VisualChangeWaitResult, VisualDiff, WaitResult,
-    WalkthroughDirection, WalkthroughGuide, WalkthroughResult, WindowCaptureDiffResult,
-    WindowCaptureResult, base64, build_overlay_snapshot, build_semantic_snapshot, compute_dhash64,
-    dhash_hamming_distance, diff_rgba_frames, dispatch_session_rpc_with_identity,
-    dispatch_session_rpc_with_identity_line, format_dhash64,
+    AgentAnnotation, AgentSessionRegistry, AiBackendError, AiControlBackend, AiEvent,
+    ApprovalQueue, ApprovalRequest, AuditJournal, EventFilter, EventTopic, FocusGuard,
+    FocusGuardStatus, HistoryStepResult, JsonRpcResponse, RgbaBuffer, RuntimeDesktopInfo,
+    SemanticDesktopSnapshot, SemanticLayerSurface, SessionIdentity, SessionRpcOutcome,
+    SetFocusGuardParams, TransactionResult, VirtualInputCommand, VirtualInputResult,
+    VisualChangeWaitResult, VisualDiff, WaitResult, WindowCaptureDiffResult, WindowCaptureResult,
+    base64, build_semantic_snapshot, compute_dhash64, dhash_hamming_distance, diff_rgba_frames,
+    dispatch_session_rpc_with_identity, dispatch_session_rpc_with_identity_line, format_dhash64,
 };
-use poise_config::AgentPeekStyle;
 use poise_presence::ProvenanceKind;
 
-use crate::mode::{AgentHudMode, LayoutPreviewMode};
 use poise_math::Rect;
-use poise_wm::{LayoutDiff, WindowId, WmCommand, WmRollbackToken, WmState};
+use poise_wm::{WindowId, WmCommand, WmState};
 use serde_json::{Value, json};
 use tracing::{debug, warn};
 
@@ -583,11 +574,6 @@ impl AiIpcServer {
                     };
 
                     if triggered {
-                        state
-                            .shell_mut()
-                            .telemetry
-                            .as_collector_mut()
-                            .record_visual_diff_wakeup();
                         state.shell_mut().ai.session_last_frames.insert(
                             (client.session.session_id, wait.window_id),
                             next_buf.clone(),
@@ -786,36 +772,8 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         &mut self.state.shell_mut().ai.audit_journal
     }
 
-    fn timeline(&self) -> &TimelineRecorder {
-        &self.state.shell().ai.timeline
-    }
-
-    fn timeline_mut(&mut self) -> &mut TimelineRecorder {
-        &mut self.state.shell_mut().ai.timeline
-    }
-
-    fn telemetry(&self) -> &TelemetryCollector {
-        self.state.shell().telemetry.as_collector()
-    }
-
-    fn telemetry_mut(&mut self) -> &mut TelemetryCollector {
-        self.state.shell_mut().telemetry.as_collector_mut()
-    }
-
-    fn profiles(&self) -> &ProfileStore {
-        &self.state.shell().ai.profiles
-    }
-
-    fn semantic_rules(&self) -> &SemanticRuleEngine {
-        &self.state.shell().semantic_rules
-    }
-
     fn focus_guard(&self) -> &FocusGuard {
         &self.state.shell().ai.focus_guard
-    }
-
-    fn set_active_actor(&mut self, actor: Option<String>) {
-        self.state.shell_mut().ai.active_ai_actor = actor;
     }
 
     fn snapshot(&mut self) -> SemanticDesktopSnapshot {
@@ -846,24 +804,6 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
             layer_surfaces,
             composition_mode: self.state.shell().mode_stack.active_mode_name().to_string(),
             pip_window: self.state.shell().mode_stack.clone_preview_window(),
-            peek_workspace: self
-                .state
-                .shell()
-                .mode_stack
-                .peek_workspace()
-                .map(ToOwned::to_owned),
-            peek_style: self
-                .state
-                .shell()
-                .mode_stack
-                .peek_style()
-                .map(|s| s.as_str().to_string()),
-            preview_label: self
-                .state
-                .shell()
-                .mode_stack
-                .active_layout_preview()
-                .map(|p| p.label.clone()),
             session_locked: self.state.is_session_locked(),
             now_ms,
             pending_approvals: self.state.shell().ai.approval_queue.pending_count(),
@@ -1123,701 +1063,12 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         }
     }
 
-    fn toggle_overview(&mut self, enabled: Option<bool>) -> ModeToggleResult {
-        match enabled {
-            Some(on) => self.state.shell_mut().mode_stack.set_overview(on),
-            None => self.state.shell_mut().mode_stack.toggle_overview(),
-        }
-        self.state.sync_scene();
-        let res = ModeToggleResult {
-            composition_mode: self.state.shell().mode_stack.active_mode_name().to_string(),
-            overview_active: self.state.shell().mode_stack.is_overview_active(),
-            pip_window: self
-                .state
-                .shell()
-                .mode_stack
-                .clone_preview_window()
-                .map(WindowId::raw),
-        };
-        self.state.push_ai_event(
-            EventTopic::Mode,
-            "mode.changed",
-            json!({
-                "composition_mode": res.composition_mode,
-                "overview_active": res.overview_active,
-                "pip_window": res.pip_window,
-                "peek_workspace": self.state.shell().mode_stack.peek_workspace(),
-            }),
-        );
-        res
-    }
-
-    fn toggle_pip(
-        &mut self,
-        window_id: Option<WindowId>,
-    ) -> Result<ModeToggleResult, AiBackendError> {
-        if let Some(win) = window_id {
-            if !self.state.wm().window_to_node.contains_key(&win) {
-                return Err(AiBackendError::NotFound(format!(
-                    "window {} not found",
-                    win.raw()
-                )));
-            }
-            if self.state.shell().mode_stack.clone_preview_window() == Some(win) {
-                self.state.shell_mut().mode_stack.set_clone_preview(None);
-            } else {
-                self.state
-                    .shell_mut()
-                    .mode_stack
-                    .set_clone_preview(Some(win));
-            }
-        } else {
-            let focused = self.state.wm().focused_window();
-            self.state
-                .shell_mut()
-                .mode_stack
-                .toggle_clone_preview(focused);
-        }
-        self.state.sync_scene();
-        let res = ModeToggleResult {
-            composition_mode: self.state.shell().mode_stack.active_mode_name().to_string(),
-            overview_active: self.state.shell().mode_stack.is_overview_active(),
-            pip_window: self
-                .state
-                .shell()
-                .mode_stack
-                .clone_preview_window()
-                .map(WindowId::raw),
-        };
-        self.state.push_ai_event(
-            EventTopic::Mode,
-            "mode.changed",
-            json!({
-                "composition_mode": res.composition_mode,
-                "overview_active": res.overview_active,
-                "pip_window": res.pip_window,
-                "peek_workspace": self.state.shell().mode_stack.peek_workspace(),
-            }),
-        );
-        Ok(res)
-    }
-
-    fn peek_workspace(
-        &mut self,
-        workspace: Option<String>,
-        style: Option<String>,
-    ) -> Result<PeekWorkspaceResult, AiBackendError> {
-        let parsed_style = match style.as_deref() {
-            None => AgentPeekStyle::Pip,
-            Some(raw) => AgentPeekStyle::parse(raw).ok_or_else(|| {
-                AiBackendError::InvalidParams(format!(
-                    "invalid peek style `{raw}` (expected `pip` or `split`)"
-                ))
-            })?,
-        };
-        match workspace {
-            Some(ws_name) => {
-                if self.state.wm().find_workspace_by_name(&ws_name).is_none() {
-                    return Err(AiBackendError::NotFound(format!(
-                        "workspace `{ws_name}` not found"
-                    )));
-                }
-                self.state
-                    .shell_mut()
-                    .mode_stack
-                    .set_agent_peek(Some(ws_name.clone()), parsed_style);
-                self.state.sync_scene();
-                let res = PeekWorkspaceResult {
-                    workspace: Some(ws_name),
-                    style: Some(parsed_style.as_str().to_string()),
-                    active: true,
-                    composition_mode: self.state.shell().mode_stack.active_mode_name().to_string(),
-                };
-                self.state.push_ai_event(
-                    EventTopic::Mode,
-                    "mode.changed",
-                    json!({
-                        "composition_mode": res.composition_mode,
-                        "peek_workspace": res.workspace,
-                        "peek_style": res.style,
-                        "peek_active": true,
-                    }),
-                );
-                Ok(res)
-            }
-            None => {
-                self.state.shell_mut().mode_stack.clear_agent_peek();
-                self.state.sync_scene();
-                let res = PeekWorkspaceResult {
-                    workspace: None,
-                    style: None,
-                    active: false,
-                    composition_mode: self.state.shell().mode_stack.active_mode_name().to_string(),
-                };
-                self.state.push_ai_event(
-                    EventTopic::Mode,
-                    "mode.changed",
-                    json!({
-                        "composition_mode": res.composition_mode,
-                        "peek_workspace": Value::Null,
-                        "peek_active": false,
-                    }),
-                );
-                Ok(res)
-            }
-        }
-    }
-
-    fn preview_layout(
-        &mut self,
-        label: String,
-        commands: Vec<WmCommand>,
-        diff: LayoutDiff,
-    ) -> Result<LayoutPreviewResult, AiBackendError> {
-        let command_count = commands.len();
-        let actions = self
-            .state
-            .shell_mut()
-            .enter_layout_preview(LayoutPreviewMode::new(
-                label.clone(),
-                commands,
-                diff.clone(),
-            ));
-        self.state.run_shell_actions(actions);
-        Ok(LayoutPreviewResult {
-            active: true,
-            label,
-            composition_mode: self.state.shell().mode_stack.active_mode_name().to_string(),
-            command_count,
-            diff,
-        })
-    }
-
-    fn commit_preview(&mut self) -> Result<PreviewCommitResult, AiBackendError> {
-        match super::commit_layout_preview(self.state) {
-            Some(outcome) => Ok(PreviewCommitResult {
-                committed: true,
-                composition_mode: self.state.shell().mode_stack.active_mode_name().to_string(),
-                label: Some(outcome.label),
-                applied_commands: outcome.applied_commands,
-                checkpoint_id: outcome.checkpoint_id,
-                diff: Some(outcome.diff),
-            }),
-            None => Ok(PreviewCommitResult {
-                committed: false,
-                composition_mode: self.state.shell().mode_stack.active_mode_name().to_string(),
-                label: None,
-                applied_commands: 0,
-                checkpoint_id: None,
-                diff: None,
-            }),
-        }
-    }
-
-    fn cancel_preview(&mut self) -> PreviewCancelResult {
-        let label = self
-            .state
-            .shell_mut()
-            .cancel_layout_preview()
-            .map(|(label, actions)| {
-                self.state.run_shell_actions(actions);
-                label
-            });
-        PreviewCancelResult {
-            cancelled: label.is_some(),
-            composition_mode: self.state.shell().mode_stack.active_mode_name().to_string(),
-            label,
-        }
-    }
-
     fn inject_virtual_input(
         &mut self,
         window_id: WindowId,
         command: VirtualInputCommand,
     ) -> Result<VirtualInputResult, AiBackendError> {
         super::virtual_input::inject_virtual_input(self.state, window_id, command)
-    }
-
-    fn restore_rollback_token(&mut self, token: WmRollbackToken, label: String) {
-        let events = self.state.wm_mut().restore_rollback_token(token, &label);
-        self.state.process_wm_events(events);
-        let now_ms = self.state.now_ms();
-        let actor = self
-            .state
-            .shell()
-            .ai
-            .active_ai_actor
-            .clone()
-            .unwrap_or_else(|| "system".to_string());
-        let shell = self.state.shell_mut();
-        shell
-            .ai
-            .timeline
-            .record_if_changed(now_ms, label, actor, &shell.wm);
-        self.state.sync_scene();
-    }
-
-    fn save_profile(
-        &mut self,
-        name: String,
-        description: Option<String>,
-        workspace: Option<String>,
-    ) -> Result<DesktopProfile, AiBackendError> {
-        let profile =
-            ProfileStore::build_from_wm(self.state.wm(), name, description, workspace.as_deref())
-                .map_err(|e| AiBackendError::InvalidParams(e.to_string()))?;
-        self.state
-            .shell_mut()
-            .ai
-            .profiles
-            .save(profile)
-            .map_err(|e| AiBackendError::InvalidParams(e.to_string()))
-    }
-
-    fn delete_profile(&mut self, name: String) -> Result<DesktopProfile, AiBackendError> {
-        self.state
-            .shell_mut()
-            .ai
-            .profiles
-            .delete(&name)
-            .map_err(|e| match e {
-                ProfileError::NotFound(_) => AiBackendError::NotFound(e.to_string()),
-                _ => AiBackendError::InvalidParams(e.to_string()),
-            })
-    }
-
-    fn toggle_agent_hud(&mut self, enabled: Option<bool>) -> AgentHudResult {
-        match enabled {
-            Some(on) => self.state.shell_mut().mode_stack.set_agent_hud(on),
-            None => self.state.shell_mut().mode_stack.toggle_agent_hud(),
-        }
-        self.state.shell_mut().sync_agent_hud();
-        self.state.sync_scene();
-        let active = self.state.shell().mode_stack.is_agent_hud_active();
-        let raw_cards = AgentHudMode::collect_cards(self.state.wm());
-        let selected_index = self
-            .state
-            .shell()
-            .mode_stack
-            .active_agent_hud()
-            .map_or(0, |hud| hud.selected_index)
-            .min(raw_cards.len().saturating_sub(1));
-        let cards: Vec<AgentHudCardSummary> = raw_cards
-            .into_iter()
-            .enumerate()
-            .map(|(idx, c)| AgentHudCardSummary {
-                workspace: c.workspace,
-                owner: c.owner,
-                kind: c.kind.as_str().to_string(),
-                status: c.status.as_str().to_string(),
-                window_ids: c.windows.iter().map(|w| w.raw()).collect(),
-                selected: active && idx == selected_index,
-            })
-            .collect();
-        let pending_approvals = self.state.shell().ai.approval_queue.pending_count();
-        let focus_guard_active = self.state.shell().ai.focus_guard.enabled;
-        let res = AgentHudResult {
-            active,
-            composition_mode: self.state.shell().mode_stack.active_mode_name().to_string(),
-            card_count: cards.len(),
-            selected_index,
-            cards,
-            pending_approvals,
-            focus_guard_active,
-        };
-        self.state.push_ai_event(
-            EventTopic::Mode,
-            "mode.changed",
-            json!({
-                "composition_mode": res.composition_mode,
-                "agent_hud_active": res.active,
-                "card_count": res.card_count,
-                "selected_index": res.selected_index,
-                "pending_approvals": res.pending_approvals,
-                "focus_guard_active": res.focus_guard_active,
-            }),
-        );
-        res
-    }
-
-    fn next_rule_id(&mut self) -> String {
-        self.state.shell_mut().semantic_rules.next_rule_id()
-    }
-
-    fn add_rule(&mut self, rule: SemanticRule) -> Result<SemanticRule, AiBackendError> {
-        self.state
-            .shell_mut()
-            .semantic_rules
-            .add_rule(rule)
-            .map_err(|e| AiBackendError::InvalidParams(e.to_string()))
-    }
-
-    fn remove_rule(&mut self, id: String) -> Result<SemanticRule, AiBackendError> {
-        self.state
-            .shell_mut()
-            .semantic_rules
-            .remove_rule(&id)
-            .map_err(|e| match e {
-                RuleError::NotFound(_) => AiBackendError::NotFound(e.to_string()),
-                _ => AiBackendError::InvalidParams(e.to_string()),
-            })
-    }
-
-    fn import_config(
-        &mut self,
-        bundle: AiStateBundle,
-        replace: bool,
-    ) -> Result<ConfigImportResult, AiBackendError> {
-        let imported_profiles = self
-            .state
-            .shell_mut()
-            .ai
-            .profiles
-            .import_profiles(bundle.profiles, replace)
-            .map_err(|e| AiBackendError::InvalidParams(e.to_string()))?;
-        let imported_rules = if replace {
-            self.state
-                .shell_mut()
-                .semantic_rules
-                .replace_all(bundle.rules)
-        } else {
-            self.state
-                .shell_mut()
-                .semantic_rules
-                .merge_rules(bundle.rules)
-        }
-        .map_err(|e| AiBackendError::InvalidParams(e.to_string()))?;
-        Ok(ConfigImportResult {
-            replaced: replace,
-            imported_profiles,
-            imported_rules,
-            total_profiles: self.state.shell().ai.profiles.len(),
-            total_rules: self.state.shell().semantic_rules.len(),
-        })
-    }
-
-    fn restore_timeline_keyframe(
-        &mut self,
-        seq: u64,
-        actor: &str,
-        dry_run: bool,
-        preview: bool,
-    ) -> Result<TimelineRestoreResult, AiBackendError> {
-        let entry = self
-            .state
-            .shell()
-            .ai
-            .timeline
-            .get(seq)
-            .ok_or_else(|| AiBackendError::NotFound(TimelineError::NotFound(seq).to_string()))?
-            .clone();
-        if preview {
-            let diff = self.state.wm().dry_run_restore_snapshot(&entry.snapshot);
-            let label = format!("timeline:restore:{seq}");
-            let actions = self.state.shell_mut().enter_layout_preview(
-                LayoutPreviewMode::from_timeline_restore(label, seq, diff.clone()),
-            );
-            self.state.run_shell_actions(actions);
-            return Ok(TimelineRestoreResult {
-                keyframe: entry.keyframe,
-                dry_run: false,
-                preview: true,
-                restored: false,
-                checkpoint_id: None,
-                composition_mode: Some(
-                    self.state.shell().mode_stack.active_mode_name().to_string(),
-                ),
-                diff,
-            });
-        }
-        if dry_run {
-            let diff = self.state.wm().dry_run_restore_snapshot(&entry.snapshot);
-            return Ok(TimelineRestoreResult {
-                keyframe: entry.keyframe,
-                dry_run: true,
-                preview: false,
-                restored: false,
-                checkpoint_id: None,
-                composition_mode: None,
-                diff,
-            });
-        }
-        let (keyframe, outcome) =
-            super::modes::restore_timeline_keyframe_live(self.state, seq, actor)?;
-        Ok(TimelineRestoreResult {
-            keyframe,
-            dry_run: false,
-            preview: false,
-            restored: true,
-            checkpoint_id: outcome.checkpoint_id,
-            composition_mode: None,
-            diff: outcome.diff,
-        })
-    }
-
-    fn scrub_timeline(
-        &mut self,
-        enabled: Option<bool>,
-        seq: Option<u64>,
-    ) -> Result<TimelineScrubResult, AiBackendError> {
-        super::modes::toggle_timeline_scrub(self.state, enabled, seq)
-    }
-
-    fn toggle_command_palette(
-        &mut self,
-        enabled: Option<bool>,
-        initial_query: Option<String>,
-    ) -> CommandPaletteResult {
-        super::modes::toggle_command_palette(self.state, enabled, initial_query)
-    }
-
-    fn overlay_state(&self) -> &OverlayState {
-        self.state.shell().overlays()
-    }
-
-    fn set_callouts(
-        &mut self,
-        callouts: Vec<SpatialCallout>,
-        replace: bool,
-    ) -> Result<SetCalloutsResult, AiBackendError> {
-        let single_win = if callouts.len() == 1 {
-            Some(callouts[0].window_id)
-        } else {
-            None
-        };
-        self.state
-            .shell_mut()
-            .overlays_mut()
-            .set_callouts(callouts, replace);
-        self.state.sync_scene();
-        let now = self.state.now_ms();
-        let snap = build_overlay_snapshot(
-            self.state.shell().overlays(),
-            self.state.wm(),
-            self.state.shell().overlay_node_count(),
-            now,
-        );
-        let payload = json!({
-            "active_count": snap.callouts.len(),
-            "replace": replace,
-            "projected_scene_nodes": snap.projected_scene_nodes,
-        });
-        if let Some(wid) = single_win {
-            self.state.push_window_ai_event(
-                EventTopic::Overlay,
-                "overlay.callouts_updated",
-                wid,
-                payload,
-            );
-        } else {
-            self.state
-                .push_ai_event(EventTopic::Overlay, "overlay.callouts_updated", payload);
-        }
-        Ok(SetCalloutsResult {
-            active_count: snap.callouts.len(),
-            callouts: snap.callouts,
-            projected_scene_nodes: snap.projected_scene_nodes,
-        })
-    }
-
-    fn clear_callouts(
-        &mut self,
-        window_id: Option<WindowId>,
-        ids: Option<Vec<String>>,
-    ) -> Result<ClearCalloutsResult, AiBackendError> {
-        let removed = self
-            .state
-            .shell_mut()
-            .overlays_mut()
-            .clear_callouts(window_id, ids.as_deref());
-        self.state.sync_scene();
-        let remaining = self.state.shell().overlays().callouts.len();
-        let projected_scene_nodes = self.state.shell().overlay_node_count();
-        let payload = json!({
-            "removed": removed,
-            "remaining": remaining,
-            "projected_scene_nodes": projected_scene_nodes,
-        });
-        if let Some(wid) = window_id {
-            self.state.push_window_ai_event(
-                EventTopic::Overlay,
-                "overlay.callouts_cleared",
-                wid,
-                payload,
-            );
-        } else {
-            self.state
-                .push_ai_event(EventTopic::Overlay, "overlay.callouts_cleared", payload);
-        }
-        Ok(ClearCalloutsResult {
-            removed,
-            remaining,
-            projected_scene_nodes,
-        })
-    }
-
-    fn list_overlays(&mut self) -> OverlaySnapshot {
-        let now = self.state.now_ms();
-        if self.state.shell_mut().overlays_mut().prune_expired(now) > 0 {
-            self.state.sync_scene();
-        }
-        build_overlay_snapshot(
-            self.state.shell().overlays(),
-            self.state.wm(),
-            self.state.shell().overlay_node_count(),
-            now,
-        )
-    }
-
-    fn set_spotlight(
-        &mut self,
-        spotlight: SpotlightConfig,
-    ) -> Result<SetSpotlightResult, AiBackendError> {
-        let single_win = if spotlight.focus_windows.len() == 1 && spotlight.focus_regions.is_empty()
-        {
-            Some(spotlight.focus_windows[0])
-        } else {
-            None
-        };
-        self.state
-            .shell_mut()
-            .overlays_mut()
-            .set_spotlight(spotlight);
-        self.state.sync_scene();
-        let now = self.state.now_ms();
-        let snap = build_overlay_snapshot(
-            self.state.shell().overlays(),
-            self.state.wm(),
-            self.state.shell().overlay_node_count(),
-            now,
-        );
-        let payload = json!({
-            "enabled": snap.spotlight.enabled,
-            "dim_opacity": snap.spotlight.dim_opacity,
-            "focus_windows": snap.spotlight.focus_windows,
-            "projected_scene_nodes": snap.projected_scene_nodes,
-        });
-        if let Some(wid) = single_win {
-            self.state.push_window_ai_event(
-                EventTopic::Overlay,
-                "overlay.spotlight_updated",
-                wid,
-                payload,
-            );
-        } else {
-            self.state
-                .push_ai_event(EventTopic::Overlay, "overlay.spotlight_updated", payload);
-        }
-        Ok(SetSpotlightResult {
-            spotlight: snap.spotlight,
-            projected_focus_regions: snap.projected_focus_regions,
-            projected_scene_nodes: snap.projected_scene_nodes,
-        })
-    }
-
-    fn start_walkthrough(
-        &mut self,
-        guide: WalkthroughGuide,
-    ) -> Result<WalkthroughResult, AiBackendError> {
-        self.state
-            .shell_mut()
-            .overlays_mut()
-            .start_walkthrough(guide)
-            .map_err(AiBackendError::InvalidParams)?;
-        self.state.sync_scene();
-        let overlay = self.list_overlays();
-        self.state.push_ai_event(
-            EventTopic::Overlay,
-            "overlay.walkthrough_started",
-            json!({
-                "walkthrough": overlay.walkthrough,
-                "active_callouts": overlay.callouts.len(),
-                "spotlight_enabled": overlay.spotlight.enabled,
-            }),
-        );
-        Ok(WalkthroughResult {
-            active: overlay.walkthrough.is_some(),
-            changed: true,
-            walkthrough: overlay.walkthrough.clone(),
-            overlay,
-        })
-    }
-
-    fn step_walkthrough(
-        &mut self,
-        direction: WalkthroughDirection,
-        index: Option<usize>,
-    ) -> Result<WalkthroughResult, AiBackendError> {
-        let changed = match direction {
-            WalkthroughDirection::Next => self
-                .state
-                .shell_mut()
-                .overlays_mut()
-                .step_walkthrough_next()
-                .map_err(AiBackendError::NotFound)?,
-            WalkthroughDirection::Prev => self
-                .state
-                .shell_mut()
-                .overlays_mut()
-                .step_walkthrough_prev()
-                .map_err(AiBackendError::NotFound)?,
-            WalkthroughDirection::Goto => {
-                let idx = index.ok_or_else(|| {
-                    AiBackendError::InvalidParams(
-                        "step_walkthrough with direction `goto` requires `index`".into(),
-                    )
-                })?;
-                self.state
-                    .shell_mut()
-                    .overlays_mut()
-                    .step_walkthrough_goto(idx)
-                    .map_err(AiBackendError::InvalidParams)?
-            }
-        };
-        self.state.sync_scene();
-        let overlay = self.list_overlays();
-        self.state.push_ai_event(
-            EventTopic::Overlay,
-            "overlay.walkthrough_stepped",
-            json!({
-                "direction": direction.as_str(),
-                "changed": changed,
-                "walkthrough": overlay.walkthrough,
-                "active_callouts": overlay.callouts.len(),
-                "spotlight_enabled": overlay.spotlight.enabled,
-            }),
-        );
-        Ok(WalkthroughResult {
-            active: overlay.walkthrough.is_some(),
-            changed,
-            walkthrough: overlay.walkthrough.clone(),
-            overlay,
-        })
-    }
-
-    fn stop_walkthrough(&mut self) -> WalkthroughResult {
-        let changed = self
-            .state
-            .shell_mut()
-            .overlays_mut()
-            .stop_walkthrough()
-            .is_some();
-        self.state.sync_scene();
-        let overlay = self.list_overlays();
-        self.state.push_ai_event(
-            EventTopic::Overlay,
-            "overlay.walkthrough_stopped",
-            json!({
-                "changed": changed,
-                "projected_scene_nodes": overlay.projected_scene_nodes,
-            }),
-        );
-        WalkthroughResult {
-            active: false,
-            changed,
-            walkthrough: None,
-            overlay,
-        }
     }
 
     fn approval_queue(&self) -> &ApprovalQueue {
@@ -1849,7 +1100,6 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
             .ai
             .focus_guard
             .status(self.state.now_ms());
-        self.state.shell_mut().sync_agent_hud();
         self.state.sync_scene();
         self.state.push_ai_event(
             EventTopic::Approval,
@@ -1885,7 +1135,6 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         if !all_events.is_empty() {
             self.state.process_wm_events(all_events);
         }
-        self.state.shell_mut().sync_agent_hud();
         self.state.sync_scene();
         prev
     }
@@ -1915,12 +1164,10 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         if !all_events.is_empty() {
             self.state.process_wm_events(all_events);
         }
-        self.state.shell_mut().sync_agent_hud();
         self.state.sync_scene();
     }
 
     fn emit_approval_event(&mut self, kind: &str, req: &ApprovalRequest) {
-        self.state.shell_mut().sync_agent_hud();
         self.state.sync_scene();
         let payload = json!({
             "approval_id": req.id,
@@ -1947,78 +1194,18 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
                 .push_ai_event(EventTopic::Approval, kind, payload);
         }
     }
-
-    fn handoff_store(&self) -> &AgentHandoffStore {
-        &self.state.shell().ai.handoff_store
-    }
-
-    fn handoff_store_mut(&mut self) -> &mut AgentHandoffStore {
-        &mut self.state.shell_mut().ai.handoff_store
-    }
-
-    fn emit_handoff_event(&mut self, kind: &str, packet: &HandoffPacket) {
-        let payload = json!({
-            "handoff_id": packet.id,
-            "from_agent": packet.from_agent,
-            "to_agent": packet.to_agent,
-            "claimed_by": packet.claimed_by,
-            "workspace": packet.workspace,
-            "windows": packet.windows,
-            "summary": packet.summary,
-            "state": packet.state.as_str(),
-            "resolution": packet.resolution,
-            "open_handoffs": self.state.shell().ai.handoff_store.open_count(),
-            "claimed_handoffs": self.state.shell().ai.handoff_store.claimed_count(),
-        });
-        self.state.push_workspace_ai_event(
-            EventTopic::Handoff,
-            kind,
-            packet.workspace.clone(),
-            packet.windows.first().copied(),
-            payload,
-        );
-    }
 }
 
-/// Dispatch an interactive [`crate::AgentHudMode`] approval (`a`) or rejection (`x`) locally
-/// through the full `ai.approve_request` / `ai.reject_request` pipeline so it inherits undo
-/// checkpoints, audit logging, tag cleanup, and live event emission.
-pub fn dispatch_local_approval_action<E: AiEngine>(
-    state: &mut E,
-    approve: bool,
-    workspace: Option<String>,
-    window: Option<WindowId>,
-) {
-    let target_id = window
-        .and_then(|w| {
-            state
-                .shell()
-                .ai
-                .approval_queue
-                .latest_pending_for_window(w.raw())
-        })
-        .or_else(|| {
-            workspace.as_deref().and_then(|ws| {
-                state
-                    .shell()
-                    .ai
-                    .approval_queue
-                    .latest_pending_for_workspace(ws)
-            })
-        })
-        .or_else(|| state.shell().ai.approval_queue.latest_pending())
-        .map(|r| r.id.clone());
-
-    let Some(id) = target_id else {
-        return;
-    };
-
+/// Approve or reject request `id` for the owner, through the whole `ai.approve_request` /
+/// `ai.reject_request` path: undo checkpoint, audit log, tags and events. Only the keys that
+/// answer the prompt call it (`super::prompt`).
+pub(super) fn resolve_approval<E: AiEngine>(state: &mut E, approve: bool, id: &str) {
     let (method, params) = if approve {
         ("ai.approve_request", json!({ "id": id }))
     } else {
         (
             "ai.reject_request",
-            json!({ "id": id, "reason": "rejected from Agent HUD" }),
+            json!({ "id": id, "reason": "rejected by key" }),
         )
     };
     let req = poise_ai::JsonRpcRequest {
@@ -2036,35 +1223,7 @@ pub fn dispatch_local_approval_action<E: AiEngine>(
         warn!(
             method,
             code = err.code,
-            "agent HUD approval action failed: {}",
-            err.message
-        );
-    }
-}
-
-/// Dispatch an interactive [`crate::CommandPaletteMode`] intent locally through the full
-/// `ai.compile_intent` pipeline so it inherits audit logging, undo checkpoints, timeline keyframes,
-/// provenance pulses, and telemetry counters.
-pub fn dispatch_local_palette_intent<E: AiEngine>(state: &mut E, query: &str) {
-    let req = poise_ai::JsonRpcRequest {
-        jsonrpc: poise_ai::JSONRPC_VERSION.to_string(),
-        id: Some(json!(0)),
-        method: "ai.compile_intent".to_string(),
-        params: json!({
-            "text": query,
-            "execute": true,
-        }),
-    };
-    let mut session = SessionIdentity::local_admin(0, state.now_ms());
-    let mut adapter = PoiseAiAdapter { state };
-    let outcome = dispatch_session_rpc_with_identity(&req, &mut session, &mut adapter);
-    if let SessionRpcOutcome::Reply(resp) = outcome
-        && let Some(err) = resp.error
-    {
-        warn!(
-            query,
-            code = err.code,
-            "command palette intent failed: {}",
+            "approval action failed: {}",
             err.message
         );
     }
@@ -2204,7 +1363,7 @@ pub fn poll_ai_ipc<E: AiEngine>(ai_server: &mut AiIpcServer, state: &mut E) {
         }
     }
 
-    // 3. Flush events generated by AI RPC mutations themselves (annotations, workspace ops, peek).
+    // 3. Flush events generated by AI RPC mutations themselves (annotations, workspace ops).
     if !state.shell().ai.queued_ai_events.is_empty() {
         let post_events = std::mem::take(&mut state.shell_mut().ai.queued_ai_events);
         ai_server.broadcast_events(&post_events, state);

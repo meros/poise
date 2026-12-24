@@ -48,7 +48,7 @@ fn desktop() -> (WmState, LookRig, [WindowId; 3]) {
 }
 
 fn drawn(wm: &WmState, fx: &mut LookRig) -> DrawnFrames {
-    let styles = fx.presence.styles(wm, &fx.look.overlays().spotlight);
+    let styles = fx.presence.styles(wm);
     let metrics = fx.look.output_metrics(wm.outputs.keys().copied()).clone();
     let desktop = fx.cache.desktop(wm, &metrics, &styles);
     drawn_frames(&fx.look, desktop)

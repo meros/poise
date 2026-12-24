@@ -199,18 +199,6 @@ impl RgbaFrame {
         ((sum_sq / n - mean * mean).max(0.0)).sqrt() as f32
     }
 
-    /// Flip rows vertically in place.
-    pub fn flip_vertical(&mut self) {
-        let row_bytes = (self.width as usize) * 4;
-        let h = self.height as usize;
-        for y in 0..(h / 2) {
-            let top = y * row_bytes;
-            let bot = (h - 1 - y) * row_bytes;
-            let (first, second) = self.data.split_at_mut(bot);
-            first[top..top + row_bytes].swap_with_slice(&mut second[..row_bytes]);
-        }
-    }
-
     /// Aspect-preserving bilinear downscale so `width <= max_width`.
     ///
     /// Returns an unchanged clone when `max_width == 0` or `self.width <= max_width`.

@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use poise_math::{Mat4, Point, Rect, Spring, SpringConfig, SpringRect, SpringUnit};
+use poise_math::{Mat4, Point, Spring, SpringConfig, SpringUnit};
 
 use crate::graph::{SceneGraph, SceneNodeId};
 
@@ -146,23 +146,17 @@ impl ViewMotion {
 /// What the scene keeps about motion beside its nodes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Motions {
-    held_rects: BTreeMap<SceneNodeId, VelocityTracker<4>>,
     views: BTreeMap<SceneNodeId, ViewMotion>,
 }
 
 impl Motions {
     pub(crate) fn forget(&mut self, id: SceneNodeId) {
-        self.held_rects.remove(&id);
         self.views.remove(&id);
     }
 
     pub(crate) fn is_animating(&self) -> bool {
         self.views.values().any(|v| !v.is_settled())
     }
-}
-
-fn rect_array(r: Rect) -> [f64; 4] {
-    [r.x, r.y, r.w, r.h].map(f64::from)
 }
 
 /// Spring settings for the channels of a view: offsets in pixels, scale and opacity normalized.
@@ -172,62 +166,6 @@ fn view_configs(config: SpringConfig) -> [SpringConfig; 4] {
 }
 
 impl SceneGraph {
-    /// Move node `id` to `target` in the way `transition` says.
-    pub fn move_rect(
-        &mut self,
-        id: SceneNodeId,
-        target: Rect,
-        transition: Transition,
-        now_ms: u64,
-    ) {
-        let Some(node) = self.get(id) else {
-            return;
-        };
-        let (current, running) = (node.local_rect, node.anim_rect);
-        let held = match transition {
-            Transition::Follow => {
-                self.motion
-                    .held_rects
-                    .entry(id)
-                    .or_default()
-                    .record(now_ms, rect_array(target));
-                None
-            }
-            Transition::Jump => {
-                self.motion.held_rects.remove(&id);
-                None
-            }
-            Transition::Spring(_) => self.motion.held_rects.remove(&id),
-        };
-        let Transition::Spring(config) = transition else {
-            if current != target || running.is_some() {
-                let node = self.get_mut(id).expect("checked");
-                node.local_rect = target;
-                node.anim_rect = None;
-            }
-            return;
-        };
-        let velocity = held.map(|track| track.velocity(now_ms));
-        let mut spring = match (running, velocity) {
-            (Some(spring), None) => spring,
-            _ => SpringRect::new(current, config),
-        };
-        if let Some(v) = velocity {
-            [
-                spring.x.velocity,
-                spring.y.velocity,
-                spring.w.velocity,
-                spring.h.velocity,
-            ] = v;
-        }
-        spring.set_config(config);
-        spring.set_target(target);
-        let unchanged = running == Some(spring) || (running.is_none() && spring.is_settled());
-        if !unchanged {
-            self.get_mut(id).expect("checked").anim_rect = Some(spring);
-        }
-    }
-
     /// Show node `id` moved by `view.offset`, scaled by `view.scale` around `pivot` and faded to
     /// `view.opacity`, in the way `transition` says. This takes over the node's transform and
     /// opacity.
@@ -343,7 +281,7 @@ impl SceneGraph {
 mod tests {
     use super::*;
     use crate::graph::SceneNodeKind;
-    use poise_math::LinearRgba;
+    use poise_math::{LinearRgba, Rect};
 
     const SPRING: SpringConfig = SpringConfig {
         stiffness: 400.0,
@@ -358,10 +296,6 @@ mod tests {
         };
         let id = scene.add_node(scene.root, kind, Rect::new(0.0, 0.0, 100.0, 100.0));
         (scene, id)
-    }
-
-    fn at(x: f32) -> Rect {
-        Rect::new(x, 0.0, 100.0, 100.0)
     }
 
     fn view_at(x: f32, scale: f32) -> NodeView {
@@ -427,76 +361,16 @@ mod tests {
         );
     }
 
-    /// Dragged 16 px every 16 ms: 1000 px per second.
-    fn drag(scene: &mut SceneGraph, id: SceneNodeId, until_ms: u64) {
-        for t in (0..=until_ms).step_by(16) {
-            scene.move_rect(id, at(t as f32), Transition::Follow, t);
-        }
-    }
-
     #[test]
-    fn a_flick_keeps_its_speed() {
-        let (mut scene, id) = scene();
-        drag(&mut scene, id, 160);
-        let node = scene.get(id).expect("node");
-        assert_eq!(node.local_rect, at(160.0));
-        assert!(node.anim_rect.is_none(), "what is held does not lag");
-
-        scene.move_rect(id, at(400.0), Transition::Spring(SPRING), 170);
-        let spring = scene.get(id).and_then(|n| n.anim_rect).expect("spring");
-        assert_eq!(spring.x.value, 160.0);
-        // From 64 px at 64 ms to 160 px at 160 ms: the last 100 ms.
-        assert_eq!(spring.x.velocity, 1000.0);
-        assert_eq!((spring.y.velocity, spring.w.velocity), (0.0, 0.0));
-
-        // It goes on as that spring says, to the millisecond.
-        let mut expected = spring.x;
-        expected.step(0.016);
-        scene.tick_f64(0.016);
-        assert_eq!(
-            scene.get(id).expect("node").local_rect.x,
-            expected.value as f32
-        );
-    }
-
-    #[test]
-    fn what_was_held_still_settles_without_speed() {
-        let (mut scene, id) = scene();
-        drag(&mut scene, id, 160);
-        scene.move_rect(id, at(400.0), Transition::Spring(SPRING), 160 + REST_MS);
-        let spring = scene.get(id).and_then(|n| n.anim_rect).expect("spring");
-        assert_eq!(spring.x.velocity, 0.0);
-
-        // Held twice at the same time: the later place counts.
+    fn a_tracker_takes_the_later_place_and_starts_again_when_the_clock_goes_back() {
         let mut track = VelocityTracker::<1>::default();
         track.record(0, [0.0]);
         track.record(10, [5.0]);
         track.record(10, [20.0]);
         assert_eq!(track.velocity(10), [2000.0]);
-        // A clock that goes back starts again.
+        assert_eq!(track.velocity(10 + REST_MS), [0.0], "held still");
         track.record(5, [0.0]);
         assert_eq!(track.velocity(5), [0.0]);
-    }
-
-    #[test]
-    fn a_jump_forgets_the_speed_and_a_new_target_keeps_the_running_one() {
-        let (mut scene, id) = scene();
-        drag(&mut scene, id, 160);
-        scene.move_rect(id, at(500.0), Transition::Jump, 170);
-        scene.move_rect(id, at(0.0), Transition::Spring(SPRING), 171);
-        let spring = scene.get(id).and_then(|n| n.anim_rect).expect("spring");
-        assert_eq!((spring.x.value, spring.x.velocity), (500.0, 0.0));
-
-        scene.tick_f64(0.05);
-        let running = scene.get(id).and_then(|n| n.anim_rect).expect("spring").x;
-        assert!(running.velocity < 0.0);
-        scene.move_rect(id, at(300.0), Transition::Spring(SPRING), 230);
-        let spring = scene.get(id).and_then(|n| n.anim_rect).expect("spring").x;
-        assert_eq!(
-            (spring.value, spring.velocity),
-            (running.value, running.velocity)
-        );
-        assert_eq!(spring.target, 300.0);
     }
 
     #[test]

@@ -27,6 +27,15 @@ impl Capability {
         }
     }
 
+    /// Whether what needs this right can wait for the owner's yes (`require_approval_for`).
+    #[must_use]
+    pub const fn can_wait_for_approval(self) -> bool {
+        match self {
+            Self::ArrangeWindows | Self::Spawn | Self::InjectInput | Self::CaptureWindow => true,
+            Self::ReadTree | Self::Annotate => false,
+        }
+    }
+
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {

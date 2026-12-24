@@ -6,8 +6,7 @@ use poise_math::Point;
 use poise_shell::{Effect, Effects, Engine, Event, PointerWarp, Request};
 use poise_types::WindowId;
 use poise_wm::{CursorWarp, WmCommand, WmEvent};
-use serde_json::json;
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::{ShellAction, ShellI3};
 
@@ -101,7 +100,7 @@ impl ShellI3 {
         let now_ms = eng.now_ms();
         for ev in &events {
             self.ai_translate(ev, now_ms);
-            // The overview, HUD and peek requests are the shell's. An overview that opens takes
+            // The overview's requests are the shell's. An overview that opens takes
             // the screen from grabbing popups, as a click outside them would.
             let was_overview = self.mode_stack.is_overview_active();
             if self.wm_event(ev) && !was_overview && self.mode_stack.is_overview_active() {
@@ -111,8 +110,6 @@ impl ShellI3 {
                 WmEvent::ConfigureRequested { window, .. } => self.request_configure(*window),
                 WmEvent::WindowCloseRequested { window } => fx.push(Effect::Close(*window)),
                 WmEvent::SpawnRequested(cmd) => fx.push(Effect::Spawn(cmd.clone())),
-                WmEvent::TimelineScrubToggled => self.toggle_timeline_scrub(eng, fx),
-                WmEvent::CommandPaletteToggled => self.toggle_command_palette(eng, fx),
                 WmEvent::WindowClosed { window, .. } => {
                     self.forget_window(*window);
                     self.ai.on_window_closed(*window);
@@ -152,7 +149,6 @@ impl ShellI3 {
                 _ => {}
             }
         }
-        self.ai_record_timeline(&events, now_ms);
         self.ipc.events.extend(events);
     }
 
@@ -229,56 +225,11 @@ impl ShellI3 {
             return;
         }
         match action {
-            InputAction::CommitTransaction { label, commands } => {
-                let outcome = self.wm.apply_transaction(label, commands.clone());
-                let now = eng.now_ms();
-                self.trigger_arrange_provenance(&outcome.diff, &commands, now);
-                self.handle_wm_events(eng, outcome.events, fx);
+            // A key answers what is on the screen (`Self::key_event`); nothing else does.
+            InputAction::ApproveRequest | InputAction::RejectRequest => {
+                tracing::warn!("only a key binding answers an agent's request, while unlocked");
             }
-            InputAction::RestoreTimelineKeyframe { seq, .. } => {
-                if let Err(err) = self.restore_keyframe(eng, seq, fx) {
-                    warn!(seq, "failed to restore timeline keyframe: {err}");
-                }
-                let payload = json!({
-                    "action": "timeline_restore",
-                    "composition_mode": self.mode_stack.active_mode_name(),
-                    "timeline_scrub_active": self.mode_stack.is_timeline_scrub_active(),
-                    "restored_seq": seq,
-                });
-                self.push_mode_event(eng, payload);
-            }
-            InputAction::ToggleTimelineScrub => self.toggle_timeline_scrub(eng, fx),
-            InputAction::ToggleCommandPalette => self.toggle_command_palette(eng, fx),
-            InputAction::SubmitPaletteIntent { query } => {
-                crate::ai::dispatch_local_palette_intent(
-                    &mut ShellCall::new(self, eng, fx),
-                    &query,
-                );
-                fx.push(Effect::Redraw);
-                let payload = json!({
-                    "action": "palette_submit",
-                    "composition_mode": self.mode_stack.active_mode_name(),
-                    "command_palette_active": self.mode_stack.is_command_palette_active(),
-                    "query": query,
-                });
-                self.push_mode_event(eng, payload);
-            }
-            InputAction::ApprovePendingRequest { workspace, window } => {
-                let mut call = ShellCall::new(self, eng, fx);
-                crate::ai::dispatch_local_approval_action(&mut call, true, workspace, window);
-                self.sync_agent_hud();
-                fx.push(Effect::Redraw);
-            }
-            InputAction::RejectPendingRequest { workspace, window } => {
-                let mut call = ShellCall::new(self, eng, fx);
-                crate::ai::dispatch_local_approval_action(&mut call, false, workspace, window);
-                self.sync_agent_hud();
-                fx.push(Effect::Redraw);
-            }
-            InputAction::ToggleOverview
-            | InputAction::ToggleAgentHud
-            | InputAction::PeekWorkspace { .. }
-            | InputAction::ToggleClonePreview => {
+            InputAction::ToggleOverview | InputAction::ToggleClonePreview => {
                 if let Some(actions) = self.mode_action(&action) {
                     self.run_actions(eng, actions, fx);
                 }
@@ -290,33 +241,6 @@ impl ShellI3 {
             | InputAction::ReloadConfig
             | InputAction::Quit => unreachable!("the shell's binding actions"),
         }
-    }
-
-    fn push_mode_event(&mut self, eng: &dyn Engine, payload: serde_json::Value) {
-        let now = eng.now_ms();
-        let topic = crate::ai::EventTopic::Mode;
-        self.ai.push_event(now, topic, "mode.changed", payload);
-    }
-
-    #[cfg(feature = "ai")]
-    fn restore_keyframe(
-        &mut self,
-        eng: &mut dyn Engine,
-        seq: u64,
-        fx: &mut Effects,
-    ) -> Result<(), String> {
-        let mut call = ShellCall::new(self, eng, fx);
-        crate::ai::restore_timeline_keyframe_for_current_actor(&mut call, seq).map(|_| ())
-    }
-
-    #[cfg(not(feature = "ai"))]
-    fn restore_keyframe(
-        &mut self,
-        _eng: &mut dyn Engine,
-        _seq: u64,
-        _fx: &mut Effects,
-    ) -> Result<(), String> {
-        Err("timeline restore requires the `ai` Cargo feature".to_string())
     }
 
     /// A lid or tablet switch: its `bindswitch` bindings run (behind the lock only `--locked`).
@@ -342,27 +266,6 @@ impl ShellI3 {
         let actions = self.reload_config(primary);
         fx.push(Effect::Configure(Box::new(self.engine.clone())));
         self.run_actions(eng, actions, fx);
-    }
-
-    #[cfg(feature = "ai")]
-    fn toggle_timeline_scrub(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
-        let mut call = ShellCall::new(self, eng, fx);
-        let _ = crate::ai::toggle_timeline_scrub(&mut call, None, None);
-    }
-
-    #[cfg(not(feature = "ai"))]
-    fn toggle_timeline_scrub(&mut self, _eng: &mut dyn Engine, _fx: &mut Effects) {}
-
-    #[cfg(feature = "ai")]
-    fn toggle_command_palette(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
-        let mut call = ShellCall::new(self, eng, fx);
-        let _ = crate::ai::toggle_command_palette(&mut call, None, None);
-    }
-
-    #[cfg(not(feature = "ai"))]
-    fn toggle_command_palette(&mut self, _eng: &mut dyn Engine, fx: &mut Effects) {
-        self.set_command_palette(None, None);
-        fx.push(Effect::Redraw);
     }
 }
 
@@ -410,7 +313,7 @@ mod ai_engine {
         }
 
         fn sync_scene(&mut self) {
-            // An agent's change (callouts, spotlight) may have no WM event: draw anyway.
+            // An agent's change may have no WM event: draw anyway.
             self.fx.push(poise_shell::Effect::Redraw);
             self.settle();
         }

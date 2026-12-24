@@ -1,5 +1,5 @@
 //! For tests: what the backend does between the WM and the look until `poise-shell-i3` exists
-//! (step 6). [`LookRig`] keeps a WM's desktop, turns agent annotations and the spotlight into
+//! (step 6). [`LookRig`] keeps a WM's desktop, turns agent annotations and pulses into
 //! style overrides, and lets the look draw it. Only dev-dependencies use this crate.
 
 use std::collections::BTreeSet;
@@ -35,7 +35,7 @@ impl LookRig {
 
     /// Draw `wm` into `scene` as the backend does in `sync_scene`.
     pub fn reconcile(&mut self, wm: &WmState, scene: &mut SceneGraph, now_ms: u64) {
-        let styles = self.presence.styles(wm, &self.look.overlays().spotlight);
+        let styles = self.presence.styles(wm);
         let metrics = self.look.output_metrics(wm.outputs.keys().copied());
         let desktop = self.cache.desktop(wm, metrics, &styles);
         let world = world_of(wm);

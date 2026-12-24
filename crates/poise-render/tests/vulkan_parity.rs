@@ -1160,21 +1160,3 @@ fn freeing_an_idle_read_back_target_leaves_the_others_alone() {
     vulkan.render_unread(&g).unwrap();
     assert_eq!(vulkan.validation_messages(), Some(0));
 }
-
-#[test]
-fn a_custom_shader_is_an_error_not_a_wrong_picture() {
-    let mut gpu = gpu();
-    let mut g = graph(1.0, vec![over_backdrop([])]);
-    g.push_custom_pass(poise_render::CustomPassSpec {
-        effect_id: "warp".to_string(),
-        region: None,
-        uniforms: vec![],
-        reads_scene: false,
-    });
-    let vulkan = gpu.vulkan.as_mut().unwrap();
-    let err = vulkan.render_rgba(&g).unwrap_err().to_string();
-    assert!(err.contains("warp"), "{err}");
-    // The next frame is fine again.
-    g.passes.pop();
-    draw(&mut gpu, &g);
-}

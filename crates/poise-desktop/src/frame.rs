@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 
 use poise_math::{Rect, Size};
-use poise_shell::Edges;
 
 use crate::{GroupKind, PartSet};
 
@@ -39,14 +38,9 @@ pub struct StyleOverrides {
     /// The border is at least this wide, also where a rule takes the frame or the border away.
     /// Only fullscreen comes before it.
     pub min_border: Option<f32>,
-    /// Edges without a border.
-    pub hidden_edges: Edges,
     pub blur: Option<bool>,
     pub shadow: Option<bool>,
     pub badge: Option<Badge>,
-    /// Draw above everything that is not raised, such as the veil of a spotlight. Nothing that is
-    /// fullscreen is raised.
-    pub raise: bool,
     /// The one of several windows that is picked when the user lets go, as in an overview.
     pub chosen: bool,
 }
@@ -139,14 +133,12 @@ impl LookMetrics {
     #[must_use]
     pub fn content_rect(&self, kind: FrameKind, style: &StyleOverrides, outer: Rect) -> Rect {
         let border = self.border_width(kind, style);
-        let on = |hidden: bool| if hidden { 0.0 } else { border };
-        let hidden = style.hidden_edges;
         let inner = self.frame(kind).inner;
         Insets {
-            left: on(hidden.left) + inner.left,
-            right: on(hidden.right) + inner.right,
-            top: on(hidden.top) + inner.top,
-            bottom: on(hidden.bottom) + inner.bottom,
+            left: border + inner.left,
+            right: border + inner.right,
+            top: border + inner.top,
+            bottom: border + inner.bottom,
         }
         .apply(outer)
     }
@@ -197,9 +189,8 @@ mod tests {
         assert_eq!(m.border_width(FrameKind::Bare, &style), 3.0);
         assert_eq!(m.border_width(FrameKind::Fullscreen, &style), 0.0);
 
-        style.hidden_edges.left = true;
         let content = m.content_rect(FrameKind::Normal, &style, OUTER);
-        assert_eq!(content, Rect::new(10.0, 41.0, 197.0, 76.0));
+        assert_eq!(content, Rect::new(13.0, 41.0, 194.0, 76.0));
     }
 
     #[test]

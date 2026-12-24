@@ -12,8 +12,6 @@ use crate::system_menu::MenuCommand;
 pub struct Routed {
     /// What the active mode decided.
     pub outcome: ModeOutcome,
-    /// The label of a layout preview that this event closed.
-    pub preview_closed: Option<String>,
     /// What the engine should do besides, for the shell's own overlays.
     pub actions: Vec<ShellAction>,
 }
@@ -26,21 +24,14 @@ impl ShellI3 {
         {
             return Routed {
                 outcome: ModeOutcome::Consumed,
-                preview_closed: None,
                 actions,
             };
         }
-        let prev_preview = self
-            .mode_stack
-            .active_layout_preview()
-            .map(|p| p.label.clone());
         let outcome = self
             .mode_stack
             .handle_event(event, &self.wm, scene, &self.keymap);
-        let preview_closed = prev_preview.filter(|_| !self.mode_stack.is_layout_preview_active());
         Routed {
             outcome,
-            preview_closed,
             actions: Vec::new(),
         }
     }
