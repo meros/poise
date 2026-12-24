@@ -337,6 +337,28 @@ fn a_panel_a_fullscreen_window_and_the_outside_are_no_targets() {
     assert!(desk.wm.drop_target(a, Point::new(700.0, 35.0)).is_some());
 }
 
+/// The tile has no target there, so it is not dropped behind the fullscreen window. While it is
+/// carried it shows above.
+#[test]
+fn a_tile_over_a_fullscreen_window_is_seen_and_goes_back() {
+    let mut desk =
+        Desk::build("open a; open b; focus output O1; open c; fullscreen enable; focus output O0");
+    let before = (desk.on(0), desk.on(1));
+    let a = desk.window("a");
+    assert!(desk.wm.begin_tiled_drag(a, desk.rect("a").center()));
+    desk.wm.carry_tile(Point::new(1500.0, 250.0));
+    let mut cache = poise_wm::desktop::DesktopCache::default();
+    let desktop = cache.desktop(&desk.wm, &Default::default(), &Default::default());
+    let Some(poise_desktop::Item::Window(top)) = desktop.items.last() else {
+        panic!("a window on top")
+    };
+    assert_eq!(top.window, a);
+    assert_eq!(top.shown, poise_desktop::Shown::Normal);
+    desk.wm.end_tiled_drag();
+    assert!(desk.wm.check_invariants().is_ok());
+    assert_eq!((desk.on(0), desk.on(1)), before);
+}
+
 #[test]
 fn only_tiles_are_carried() {
     let mut desk = Desk::build("open a; open b; floating enable; open c; fullscreen enable");
@@ -536,6 +558,25 @@ fn a_scrolling_strip() {
         [vec!["a"], vec!["b"], vec!["x*"], vec!["c"]]
     );
     assert_eq!(desk.on(1), "H[]");
+}
+
+/// The workspace is a stack itself, and the focused window goes into a split in it that is not the
+/// one in front.
+#[test]
+fn a_focused_window_moved_into_a_split_of_a_stacked_workspace_is_seen() {
+    let script = "open a; focus parent; layout stacking; open b; splitv; focus parent; open c";
+    let mut desk = Desk::build(script);
+    assert_eq!(desk.on(0), "S[a V[b] c*]");
+    let (window, container) = (desk.window("c"), desk.node("b"));
+    let side = poise_wm::Direction::Up;
+    let target = DropTarget::Beside { container, side };
+    let mut dropped = desk.wm.clone();
+    dropped.apply(WmCommand::DropWindow { window, target });
+    assert!(dropped.is_window_visible(window));
+
+    desk.run("open d; focus up; move up");
+    assert_eq!(desk.on(0), "S[a V[b c*] d]");
+    assert!(desk.wm.is_window_visible(window));
 }
 
 const COMMANDS: [&str; 16] = [
