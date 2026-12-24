@@ -11,6 +11,7 @@ pub fn print_help() {
            poisectl [-s SOCKET] debug dump    Tree, outputs, DRM planes and frame stats\n  \
            poisectl [-s SOCKET] debug gpu-memory  What the renderer holds on the GPU, by kind\n  \
            poisectl [-s SOCKET] ping          Exit 0 when the compositor answers IPC\n  \
+           poisectl --version                 Print the version of poisectl (-t get_version: of the session)\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai snapshot\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai capture <window_id> <out.png> [--max-width <px>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai undo\n  \

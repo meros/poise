@@ -112,6 +112,22 @@ struct ViewMotion {
 }
 
 impl ViewMotion {
+    /// The offset is within a quarter of a physical pixel of its target and slow, on outputs of
+    /// `rest_scale`, and the scale has come to rest. An offset counts as drawn at the scale it
+    /// rests at, so a zoomed-in view needs to come nearer.
+    fn offset_may_rest(&self, rest_scale: f64) -> bool {
+        let [x, y, scale, _] = &self.springs;
+        if scale.value != scale.target || scale.velocity != 0.0 {
+            return false;
+        }
+        let px = rest_scale * scale.target.abs().max(1.0);
+        let distance = crate::graph::REST_PHYSICAL_PX / px;
+        let speed = crate::graph::REST_PHYSICAL_PX_PER_S / px;
+        [x, y]
+            .iter()
+            .all(|s| (s.value - s.target).abs() <= distance && s.velocity.abs() <= speed)
+    }
+
     fn view(&self) -> NodeView {
         NodeView::from_array(self.springs.map(|s| s.value))
     }
@@ -231,15 +247,27 @@ impl SceneGraph {
 
     /// Advance the springs of views by `dt_secs`. Returns whether any still runs.
     pub(crate) fn step_views(&mut self, dt_secs: f64) -> bool {
+        let rest_scale = self.rest_scale;
         let mut running = false;
         let mut shown = Vec::new();
         for (&id, motion) in &mut self.motion.views {
             if motion.is_settled() {
                 continue;
             }
+            let mut still = false;
             for spring in &mut motion.springs {
-                running |= spring.step(dt_secs);
+                still |= spring.step(dt_secs);
             }
+            // The offset rests within a share of a physical pixel, as node places do
+            // ([`crate::graph::REST_PHYSICAL_PX`]), but only once the scale rests: while a view
+            // zooms, its offset moves with it as one motion. Scale and opacity keep their rest.
+            if still && motion.offset_may_rest(rest_scale) {
+                for spring in &mut motion.springs[..2] {
+                    spring.snap_to(spring.target);
+                }
+                still = motion.springs.iter().any(|s| !s.is_settled());
+            }
+            running |= still;
             shown.push((id, motion.transform(), motion.view().opacity));
         }
         for (id, transform, opacity) in shown {
@@ -268,6 +296,69 @@ mod tests {
         };
         let id = scene.add_node(scene.root, kind, Rect::new(0.0, 0.0, 100.0, 100.0));
         (scene, id)
+    }
+
+    fn view_at(x: f32, scale: f32) -> NodeView {
+        NodeView {
+            offset: Point::new(x, 0.0),
+            scale,
+            opacity: 1.0,
+        }
+    }
+
+    /// A view that slides 1500 px (a workspace) rests once its offset is within a quarter pixel
+    /// and slow, many frames before its spring would on its own, and exactly at its target.
+    #[test]
+    fn a_sliding_view_rests_within_a_quarter_pixel() {
+        let (mut scene, id) = scene();
+        let config = SpringConfig::snappy();
+        scene.move_view(id, view_at(0.0, 1.0), Point::ZERO, Transition::Jump, 0);
+        scene.move_view(
+            id,
+            view_at(1500.0, 1.0),
+            Point::ZERO,
+            Transition::Spring(config),
+            0,
+        );
+        let mut frames = 0;
+        while scene.step_views(1.0 / 60.0) {
+            frames += 1;
+            assert!(frames < 600);
+        }
+        let mut plain = Spring::new(0.0, config);
+        plain.set_target(1500.0);
+        let mut plain_frames = 0;
+        while plain.step(1.0 / 60.0) {
+            plain_frames += 1;
+        }
+        assert!(
+            frames + 8 <= plain_frames,
+            "{frames} against {plain_frames}"
+        );
+        assert_eq!(scene.node_view(id).unwrap().offset.x, 1500.0);
+    }
+
+    /// While a view still zooms, its offset is not snapped even when near and slow: the two
+    /// are one motion, and the picture would jump.
+    #[test]
+    fn a_zooming_view_keeps_its_offset_moving() {
+        let (mut scene, id) = scene();
+        let config = SpringConfig::snappy();
+        scene.move_view(id, view_at(0.0, 1.0), Point::ZERO, Transition::Jump, 0);
+        scene.move_view(
+            id,
+            view_at(0.1, 0.5),
+            Point::ZERO,
+            Transition::Spring(config),
+            0,
+        );
+        assert!(scene.step_views(1.0 / 600.0));
+        let view = scene.node_view(id).unwrap();
+        assert!(view.scale > 0.5, "still zooming: {}", view.scale);
+        assert_ne!(
+            view.offset.x, 0.1,
+            "the offset did not snap while the scale moved"
+        );
     }
 
     #[test]
