@@ -38,8 +38,10 @@ step.
 - **Content is never stretched**, also from the drop until the client answers
   (`never_stretch.rs`, `dragged_tiles_*`).
 - **A step costs little.** It writes the view of one window: no layout and no new desktop. Only
-  another target makes a new preview. The scenes `tiled_drag` and `tiled_drag_1000hz` of
-  `just baseline` measure it beside `floating_drag`.
+  another target makes a new preview. Instructions for one step at 60 Hz, without drawing
+  (`tiled_drag` and `floating_drag` of `just baseline`, 24 Dec 2026): 130k with one window, where a
+  floating window takes 119k; 2.1M with 40 windows, against 1.3M. There the pointer crosses a new
+  place many times a second, so the preview is always moving.
 - The window is picked up when the pointer is 4 px from the press. Let go before that, or where
   nothing changes, it has the focus, as after any click.
 - A look draws what the desktop says: `Placement.view` and `Placement.carried` for the copy, and the

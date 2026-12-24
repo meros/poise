@@ -133,6 +133,9 @@ impl WmState {
         }
         if let Some(global) = self.global_fullscreen() {
             self.collect_tab_bars(global, &mut out);
+            if let Some(held) = self.shown_held_floating() {
+                self.collect_tab_bars(held, &mut out);
+            }
             return out;
         }
         for output in self.outputs.values() {
@@ -159,6 +162,11 @@ impl WmState {
         };
         if let Some(fullscreen) = self.fullscreen_on(ws.id) {
             self.collect_tab_bars(fullscreen, out);
+            // What the pointer holds shows above it.
+            let held = self.shown_held_floating();
+            if let Some(held) = held.filter(|held| ws.floating.contains(held)) {
+                self.collect_tab_bars(held, out);
+            }
             return;
         }
         if ws.layout_engine == LayoutEngineKind::ManualTree {
