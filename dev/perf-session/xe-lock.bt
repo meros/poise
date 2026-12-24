@@ -1,0 +1,42 @@
+// Read-only. Why Poise's render thread sleeps inside the kernel, and who wakes it.
+// $1 = the render thread's tid (Poise's main thread). Stops by itself after 600 s.
+// Syscalls that are idle waits (epoll_wait 232, epoll_pwait 281, epoll_pwait2 441,
+// poll 7, ppoll 271) are skipped; every other sleep of 30 ms or more is printed with
+// the kernel stack it slept in and the waker's comm, pid and kernel stack. For a
+// contended xe reservation lock the waker is the task that unlocked it: the holder.
+
+BEGIN { @sc = -1; printf("tracing tid %d for 600 s\n", $1); }
+
+tracepoint:raw_syscalls:sys_enter /tid == $1/ { @sc = args->id; @arg = args->args[1]; }
+tracepoint:raw_syscalls:sys_exit  /tid == $1/ { @sc = -1; }
+
+tracepoint:sched:sched_switch /args->prev_pid == $1 && args->prev_state != 0/ {
+  @off = nsecs; @offstack = kstack(24); @offsc = @sc; @offarg = @arg;
+  @wpid = 0;
+}
+
+tracepoint:sched:sched_waking /args->pid == $1 && @off != 0/ {
+  @wcomm = comm; @wpid = pid; @wstack = kstack(24);
+}
+
+tracepoint:sched:sched_switch /args->next_pid == $1 && @off != 0/ {
+  $ms = (nsecs - @off) / 1000000;
+  if ($ms >= 30 && @offsc != 232 && @offsc != 281 && @offsc != 441 && @offsc != 7 && @offsc != 271) {
+    time("%H:%M:%S ");
+    printf("off %d ms, syscall %d, ioctl cmd 0x%lx, woken by %s/%d\n", $ms, @offsc, @offarg, @wcomm, @wpid);
+    print(@offstack);
+    printf("waker:\n");
+    print(@wstack);
+    printf("----\n");
+    @long_by_syscall[@offsc] = count();
+  }
+  if (@offsc == 16) { @ioctl_sleep_ms[@offarg] = hist($ms); }
+  @off = 0;
+}
+
+interval:s:600 { exit(); }
+
+END {
+  clear(@off); clear(@offstack); clear(@wstack); clear(@wcomm); clear(@wpid);
+  clear(@sc); clear(@arg); clear(@offsc); clear(@offarg);
+}

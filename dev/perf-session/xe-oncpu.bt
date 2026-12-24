@@ -1,0 +1,19 @@
+// Read-only. Where Poise's render thread spends a long ioctl ON the CPU (zswap swap-in is
+// CPU work and never sleeps). $1 = the render thread's tid. Stops by itself after 900 s.
+// Kernel stacks are sampled at 499 Hz only while that thread is inside an ioctl; an ioctl of
+// 100 ms or more prints its cmd, duration, on-CPU share and its sampled stacks.
+BEGIN { printf("tracing tid %d for 900 s\n", $1); }
+tracepoint:syscalls:sys_enter_ioctl /tid == $1/ { @start = nsecs; @cmd = args->cmd; @oncpu = 0; @in = 1; }
+profile:hz:499 /tid == $1 && @in == 1/ { @s[kstack(20)] = count(); @oncpu = @oncpu + 1; }
+tracepoint:syscalls:sys_exit_ioctl /tid == $1 && @in == 1/ {
+  $ms = (nsecs - @start) / 1000000;
+  if ($ms >= 100) {
+    time("%H:%M:%S ");
+    printf("ioctl 0x%lx took %d ms, %d samples on CPU (~%d ms)\n", @cmd, $ms, @oncpu, @oncpu * 2);
+    print(@s, 6);
+    printf("----\n");
+  }
+  clear(@s); @in = 0;
+}
+interval:s:900 { exit(); }
+END { clear(@s); clear(@start); clear(@cmd); clear(@oncpu); clear(@in); }
