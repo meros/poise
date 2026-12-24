@@ -15,8 +15,9 @@ use poise_math::Srgba;
 use poise_types::{TitleAlign, TitleBars, TitleClass, TitleColors};
 use poise_wm::{
     BACKGROUND_FALLBACK, BORDER_NORMAL, FocusWrapping, HideEdgeBorders, LayoutMode, NoEffect,
-    SmartBorders, SmartGaps, WorkspaceAssignment, parse_assign_rule, parse_for_window_rule,
-    parse_output_directive, parse_sway_commands, split_output_directives, without_effect,
+    SmartBorders, SmartGaps, TRANSFORM_DIRECTION, WorkspaceAssignment,
+    layer_effects_without_effect, parse_assign_rule, parse_for_window_rule, parse_output_directive,
+    parse_sway_commands, split_output_directives, without_effect,
 };
 
 use crate::{
@@ -244,7 +245,9 @@ impl ParseCtx {
                 let tokens = split_tokens(header);
                 match tokens.first().map(String::as_str) {
                     Some("mode") => {
-                        let name = tokens.get(1).cloned().unwrap_or_else(|| "default".into());
+                        // `--pango_markup` is for a bar that shows the name.
+                        let mut words = tokens[1..].iter().filter(|t| *t != "--pango_markup");
+                        let name = words.next().cloned().unwrap_or_else(|| "default".into());
                         block = Some(BlockKind::Mode(name));
                     }
                     Some("input") => {
@@ -590,7 +593,16 @@ impl ParseCtx {
                     self.cfg.layout.default_layout = match tokens.get(1).map(String::as_str) {
                         Some("tabbed") => LayoutMode::Tabbed,
                         Some("stacking" | "stacked") => LayoutMode::Stacked,
-                        _ => LayoutMode::SplitH,
+                        Some("default") => LayoutMode::SplitH,
+                        _ => {
+                            self.warn(
+                                current_file,
+                                line_no,
+                                head,
+                                format!("expected default|stacking|tabbed, ignored: {line}"),
+                            );
+                            continue;
+                        }
                     };
                 }
                 "poise_look" => {
@@ -606,10 +618,20 @@ impl ParseCtx {
                     }
                 }
                 "hide_lone_tab" => {
-                    self.cfg.appearance.hide_lone_tab = matches!(
-                        tokens.get(1).map(String::as_str),
-                        Some("1" | "yes" | "on" | "true" | "enable" | "enabled" | "active")
-                    );
+                    let on = tokens.get(1).and_then(|v| match v.as_str() {
+                        "active" => Some(true),
+                        "inactive" => Some(false),
+                        v => parse_sway_bool(v),
+                    });
+                    match on {
+                        Some(on) => self.cfg.appearance.hide_lone_tab = on,
+                        None => self.warn(
+                            current_file,
+                            line_no,
+                            head,
+                            format!("expected on|off, ignored: {line}"),
+                        ),
+                    }
                 }
                 "focus_on_window_activation" => {
                     if let Some(mode) = tokens
@@ -631,6 +653,13 @@ impl ParseCtx {
                         self.cfg.appearance.animation_duration_ms = ms.max(0.0);
                         self.cfg.appearance.animate_layout = ms > 0.0;
                         self.cfg.appearance.explicit.animation_duration_ms = true;
+                    } else {
+                        self.warn(
+                            current_file,
+                            line_no,
+                            head,
+                            format!("expected milliseconds, ignored: {line}"),
+                        );
                     }
                 }
                 "client.focused"
@@ -827,6 +856,9 @@ impl ParseCtx {
             if let ["bg" | "background", _, _, _, ..] = group.as_slice() {
                 self.no_effect(file, line, BACKGROUND_FALLBACK);
             }
+            if let ["transform", _, "clockwise" | "anticlockwise", ..] = group.as_slice() {
+                self.no_effect(file, line, TRANSFORM_DIRECTION);
+            }
             if let Err(message) = apply_output_directive(&mut self.cfg, selector, &group) {
                 let directive = format!("output {selector} {}", group[0]);
                 self.warn(file, line, directive, message);
@@ -848,6 +880,9 @@ impl ParseCtx {
         file: Option<&Path>,
         line: usize,
     ) {
+        for found in layer_effects_without_effect(directives) {
+            self.no_effect(file, line, found);
+        }
         let directive = format!("layer_effects {namespace}");
         let entry = self.cfg.layer_effects.entry(namespace).or_default();
         if let Err(err) = entry.apply_directives(directives) {
@@ -894,6 +929,11 @@ impl ParseCtx {
         let pattern_str = args.join(" ");
         let resolved = resolve_include_pattern(&pattern_str, base_dir);
         let paths = expand_glob(&resolved);
+        // A pattern may match nothing, as sway's own `include /etc/sway/config.d/*`.
+        if paths.is_empty() && !has_glob_meta(&resolved.to_string_lossy()) {
+            let message = format!("no such file: {}", resolved.display());
+            self.warn(current_file, line_no, "include", message);
+        }
         for path in paths {
             let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
             if self.include_stack.contains(&canonical) {
