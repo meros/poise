@@ -206,8 +206,15 @@ struct Compositor {
     gpu_base: u64,
 }
 
+/// `--wallpaper`: a picture behind the windows, for a comparison by hand. The scenes have none.
+static WALLPAPER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 fn config_text(look: Look) -> String {
-    CONFIG.replace("poise_look fx", &format!("poise_look {}", look.name()))
+    let mut text = CONFIG.replace("poise_look fx", &format!("poise_look {}", look.name()));
+    if let Some(picture) = WALLPAPER.get() {
+        text += &format!("output * bg {picture} fill\n");
+    }
+    text
 }
 
 impl Compositor {
@@ -1112,6 +1119,7 @@ fn main() -> ExitCode {
                     other => panic!("--look: fx or edge, not {other}"),
                 }
             }
+            "--wallpaper" => WALLPAPER.set(value()).expect("--wallpaper once"),
             "--without-instructions" => without_instructions = true,
             "--allow-noisy" => allow_noisy = true,
             "--merge" => merge = true,
@@ -1140,7 +1148,7 @@ fn main() -> ExitCode {
             other => {
                 eprintln!("unknown argument {other}");
                 eprintln!(
-                    "usage: baseline [--runs N] [--quick] [--windows 1|10|40] [--renderer recording|gles|both|vulkan|compare] [--look fx|edge] [--device gpu|software] [--save FILE [--merge] [--allow-noisy]] [--against FILE] [--soak MINUTES]"
+                    "usage: baseline [--runs N] [--quick] [--windows 1|10|40] [--renderer recording|gles|both|vulkan|compare] [--look fx|edge] [--wallpaper FILE] [--device gpu|software] [--save FILE [--merge] [--allow-noisy]] [--against FILE] [--soak MINUTES]"
                 );
                 return ExitCode::FAILURE;
             }
