@@ -288,6 +288,33 @@ Input latency (not gated). The loaded full run had p95 latencies up to 18 times 
 
 Main's first-frame jump happens in every animation that starts from rest. Giving the first tick after an idle gap one frame's `dt` is a separate change, with its own baseline.
 
+### Group E: re-recorded, with an open regression
+
+`baselines/v0.9.json` was recorded again on 2026-12-24 with `--runs 3` on main `1480c197` (group E) plus bench-only commits (`3c204b84`): the laptop idle, load 0.35, GLES on the GPU. It adds the scenes in the edge look (`edge_…`).
+
+**Open regression, being looked into.** Nine gated counts are more than 10 % worse than group B's recording (`44cc5e0e`), each with a spread under 2 %, so this is not noise. They were not accepted on purpose. The new file no longer reports them, so group B's recording stays as `baselines/v0.9-group-b.json`, and the performance round is scored against it: `just baseline --runs 3 --against docs/baselines/v0.9-group-b.json`.
+
+| Metric | Group B | Group E | Change |
+| --- | ---: | ---: | ---: |
+| `pointer_1000hz/1/instructions` | 21.4 k | 26.3 k | +22.8 % |
+| `pointer_1000hz/10/instructions` | 47.6 k | 65.9 k | +38.5 % |
+| `pointer_1000hz/40/instructions` | 206.7 k | 280.6 k | +35.8 % |
+| `gles_window_open/1/instructions` | 15.54 M | 21.18 M | +36.2 % |
+| `gles_window_close/1/instructions` | 12.83 M | 15.61 M | +21.7 % |
+| `window_open/1/instructions` | 4.89 M | 5.62 M | +14.8 % |
+| `window_close/1/instructions` | 3.78 M | 4.33 M | +14.5 % |
+| `workspace_switch/10/instructions` | 1.15 M | 1.30 M | +13.1 % |
+| `workspace_switch/40/instructions` | 3.28 M | 3.73 M | +14.0 % |
+
+The cause is not known. These changed between the two recordings:
+- Poise itself, groups C to E.
+- The compiler, rustc 1.99.0 to 1.99.1, and the system's Mesa or kernel (`1f821571` moved nixpkgs to the owner's system).
+- How the bench is built: a package of its own since `a21a56c6`, and without the shell's `ai` feature. The installed Poise has that feature on.
+
+For the same reason the lower heap numbers (5 to 78 % down) are not shown to be a gain in Poise.
+
+`gles_memory/10/gpu_bytes` takes one of two values, 56.7 MB (group B's recording) or 73.3 MB (all three runs here), with no change in the code. It is printed with the value of every run and does not gate until it is stable.
+
 ## Not covered
 
 GPU time, the DRM backend's own code (KMS, planes, pacing against real vblanks), multiple outputs, XWayland and layer-shell panels. The GLES run covers the renderer's CPU side and its GPU memory; `dev/compare` covers the DRM backend from the outside, memory included. Steps that change those parts need their own measurement.
