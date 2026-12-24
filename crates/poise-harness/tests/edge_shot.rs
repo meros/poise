@@ -1,5 +1,5 @@
 //! Pictures of the look "Edge, lift, glass" (docs/LOOK_EDGE.md) as a sway config makes it, to
-//! hold beside the mockup.
+//! hold beside the mockup. A config with `poise_look` is drawn in the look that it names.
 //!
 //! Not a check: it runs only when asked, with the config to draw and a folder for the PNGs.
 //!
@@ -25,7 +25,6 @@ fn the_edge_look_of_a_sway_config() {
     config.startup_exec.clear();
     config.startup_exec_always.clear();
     config.xwayland = poise_config::XwaylandMode::Disable;
-    config.appearance.look = poise_config::LookKind::Edge;
     config.appearance.animate_layout = false;
     poise_render::font::configure_fonts(poise_render::font::FontSettings {
         source: poise_render::font::FontSource::System,
