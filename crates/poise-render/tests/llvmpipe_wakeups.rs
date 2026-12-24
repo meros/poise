@@ -3,12 +3,12 @@
 //! Run with `cargo nextest run -p poise-render --features gles --test llvmpipe_wakeups
 //! --run-ignored all --no-capture`.
 
-use poise_look_fx::ReconcilerConfig;
+use poise_look_edge::ReconcilerConfig;
 use poise_math::Rect;
 use poise_render::RenderGraph;
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_scene::{BufferHandle, SceneGraph};
-use poise_testkit::Fx;
+use poise_testkit::LookRig;
 use poise_wm::WmState;
 
 const OUTPUT: Rect = Rect {
@@ -64,7 +64,7 @@ fn llvmpipe_wakeups_per_small_damage_frame() {
     wm.add_output("HEADLESS-1", OUTPUT, 1.0);
     let (w1, _) = wm.open_window("terminal", "foot");
     let mut scene = SceneGraph::new();
-    let mut fx = Fx::new(ReconcilerConfig {
+    let mut fx = LookRig::new(ReconcilerConfig {
         animate_layout: false,
         ..ReconcilerConfig::default()
     });

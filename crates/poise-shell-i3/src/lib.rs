@@ -54,7 +54,7 @@ use std::path::PathBuf;
 
 use poise_config::{Keymap, LookKind, PoiseConfig};
 use poise_desktop::{Desktop, Look, Panels, Surroundings};
-use poise_look_fx::{ReconcilerConfig, SceneReconciler};
+use poise_look_edge::{ReconcilerConfig, SceneReconciler};
 use poise_look_win31::Win31Look;
 use poise_scene::{OverlayState, SceneGraph};
 #[cfg(feature = "ai")]
@@ -847,7 +847,7 @@ fn make_look(config: &PoiseConfig, kind: LookKind, animate_layout: bool) -> Box<
     match kind {
         LookKind::Edge => {
             let mut fx = ReconcilerConfig {
-                settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
+                settle_timeout_ms: poise_look_edge::settle::SETTLE_TIMEOUT_MS,
                 // Title bars are as high as the renderer's font.
                 text_measure: Some(std::sync::Arc::new(
                     poise_render::font::RendererTextMeasure::new(),
