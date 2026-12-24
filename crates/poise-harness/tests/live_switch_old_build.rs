@@ -3,6 +3,8 @@
 //! `POISE_OLD=$HOME/.nix-profile/bin/poise cargo nextest run -p poise-harness \
 //!  --test live_switch_old_build --run-ignored all`
 
+use std::os::unix::fs::PermissionsExt;
+
 use poise_harness::hosted::HostedDesk;
 use poise_harness::input_client::InputTestClient;
 use serde_json::{Value, json};
@@ -63,33 +65,32 @@ fn all_in_reach(desk: &HostedDesk, apps: &mut [(&str, InputTestClient)]) {
 #[ignore = "needs an older build of Poise in POISE_OLD"]
 fn a_window_on_an_agents_hidden_workspace_stays_in_reach() {
     let old = std::env::var("POISE_OLD").expect("POISE_OLD, the program of an older build");
+    // The build itself: the owner can install another one meanwhile.
+    let old = std::fs::canonicalize(old).expect("POISE_OLD");
+    let old = old.to_string_lossy().into_owned();
     let desk = HostedDesk::start_with(&["--probation", "0", "--switch-limit", "20"], &[]);
     let new: Vec<String> =
         serde_json::from_value(desk.status()["command"].clone()).expect("command");
     let config = desk.dir().join("config");
     std::fs::write(&config, "xwayland disable\n").expect("config");
     let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
-    let home = format!("HOME={}", path(desk.dir()));
-    let state = format!("XDG_STATE_HOME={}", path(desk.dir()));
-    let old: Vec<String> = [
-        "env",
-        &home,
-        &state,
-        "POISE_LOG_JOURNAL=0",
-        &old,
-        "--headless",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .chain([
+    // A script, since the host takes the path of the program itself.
+    let script = desk.dir().join("old-poise");
+    let dir = path(desk.dir());
+    let text = format!(
+        "#!/bin/sh\nHOME={dir} XDG_STATE_HOME={dir} POISE_LOG_JOURNAL=0 exec {old} --headless \"$@\"\n"
+    );
+    std::fs::write(&script, text).expect("script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("script");
+    let old: Vec<String> = vec![
+        path(&script),
         "--config".into(),
         path(&config),
         "--ipc-socket".into(),
         path(&desk.ipc_socket),
         "--ai-socket".into(),
         path(&desk.ai_socket),
-    ])
-    .collect();
+    ];
     switch(&desk, &old);
 
     let mut apps = Vec::new();

@@ -23,6 +23,7 @@ pub fn print_help() {
          \x20                         get_config, subscribe, send_tick\n\
          \x20 -r, --raw               Print the answer as it came, not indented\n\
          \x20 -h, --help              Print this\n\
+         \x20 -V, --version           Print the version of poisectl (`-t get_version`: of the running Poise)\n\
          \n\
          AI OPTIONS, before `ai` or `mcp`:\n\
          \x20 --ai-socket <PATH>      The socket for agents (default: $POISE_AI_SOCK)\n\

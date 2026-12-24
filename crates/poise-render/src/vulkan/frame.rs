@@ -354,7 +354,9 @@ fn covers(transform: Mat4, size: (f32, f32), canvas: Canvas) -> bool {
 }
 
 /// Whether the first thing drawn is one opaque colour on every pixel, as the desktop's own
-/// background is.
+/// background is. Asked of each frame's own graph and never remembered: whatever opens or closes
+/// above the background, only the lowest op counts. A window as the lowest op is no background, so
+/// the scene is cleared under it, translucent or not.
 fn starts_with_a_background(graph: &RenderGraph, canvas: Canvas) -> bool {
     let first = graph.passes.iter().find_map(|pass| match &pass.kind {
         PassKind::MainComposite { ops } => Some(ops.first()),

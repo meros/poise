@@ -13,7 +13,8 @@ use super::super::dto::{
 };
 use super::{
     GateDecision, check_action_gates, check_commands_capabilities, check_commands_workspace_scope,
-    collect_command_capabilities, collect_diff_target_windows, parse_params, require_cap,
+    collect_command_capabilities, collect_diff_target_windows, enqueue_approval_request,
+    governance::fetch_approved_picture, parse_params, refuse_unapproved_watching, require_cap,
     require_window_in_scope, require_workspace_scope, window_workspace_name,
 };
 use crate::audit::AuditQueryParams;
@@ -66,6 +67,22 @@ pub(super) fn try_dispatch<B: AiControlBackend>(
     Some(dispatch(id, req, session, backend, bypass_gates))
 }
 
+/// A right that cannot wait for a yes must not look as if it did.
+fn check_can_wait(id: &Value, caps: &AgentCapabilities) -> Result<(), Box<JsonRpcResponse>> {
+    let cannot = (caps.require_approval_for.iter()).find(|cap| !cap.can_wait_for_approval());
+    cannot.map_or(Ok(()), |cap| {
+        Err(Box::new(JsonRpcResponse::err(
+            id.clone(),
+            ERR_INVALID_PARAMS,
+            format!(
+                "`{}` cannot wait for approval; only arrange_windows, spawn, inject_input and \
+                 capture_window can. Leave the right out instead",
+                cap.as_str()
+            ),
+        )))
+    })
+}
+
 #[allow(clippy::too_many_lines)]
 fn dispatch<B: AiControlBackend>(
     id: &Value,
@@ -79,6 +96,7 @@ fn dispatch<B: AiControlBackend>(
         "poise.hello" | "ai.hello" => {
             let params: HelloParams = parse_params(id, &req.params)?;
             if let Some(requested) = params.capabilities {
+                check_can_wait(id, &requested)?;
                 session.capabilities = session.capabilities.attenuate(requested);
             }
             let updated_caps = session.capabilities.clone();
@@ -128,6 +146,7 @@ fn dispatch<B: AiControlBackend>(
             if let Some(require_approval_for) = params.require_approval_for {
                 base_caps = base_caps.with_require_approval_for(require_approval_for);
             }
+            check_can_wait(id, &base_caps)?;
             let minted = backend
                 .session_registry_mut()
                 .mint_token_with_preset(
@@ -263,12 +282,40 @@ fn dispatch<B: AiControlBackend>(
             require_cap(id, caps, Capability::CaptureWindow)?;
             let params: CaptureWindowParams = parse_params(id, &req.params)?;
             require_window_in_scope(id, caps, backend.wm(), WindowId(params.window_id))?;
+            if let Some(approval_id) = &params.approval_id {
+                return fetch_approved_picture(id, session, backend, approval_id, params.window_id);
+            }
             let if_changed_hash = match params.if_changed_since_hash.as_deref() {
                 None => None,
                 Some(raw) => Some(parse_dhash64(raw).map_err(|msg| {
                     Box::new(JsonRpcResponse::err(id.clone(), ERR_INVALID_PARAMS, msg))
                 })?),
             };
+            // Not past the focus guard: a picture changes nothing for the owner.
+            if !bypass_gates && caps.requires_approval(Capability::CaptureWindow) {
+                let win = WindowId(params.window_id);
+                if !backend.wm().window_to_node.contains_key(&win) {
+                    return Err(Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_NOT_FOUND,
+                        format!("window {} not found", params.window_id),
+                    )));
+                }
+                let workspace = window_workspace_name(backend.wm(), win);
+                let queued = enqueue_approval_request(
+                    req,
+                    session,
+                    backend,
+                    format!("Take a picture of window #{}", params.window_id),
+                    workspace,
+                    vec![win],
+                    Some(
+                        "taken when the owner says yes; call again with this approval_id to get it"
+                            .to_string(),
+                    ),
+                );
+                return Ok(json!(queued));
+            }
             let cap = backend
                 .capture_window_with_options(
                     session.session_id,
@@ -287,6 +334,7 @@ fn dispatch<B: AiControlBackend>(
         }
         "ai.capture_window_diff" | "poise.capture_window_diff" => {
             require_cap(id, caps, Capability::CaptureWindow)?;
+            refuse_unapproved_watching(id, caps)?;
             let params: CaptureWindowDiffParams = parse_params(id, &req.params)?;
             require_window_in_scope(id, caps, backend.wm(), WindowId(params.window_id))?;
             let include_png = params.include_png.unwrap_or(true);
@@ -368,7 +416,7 @@ fn dispatch<B: AiControlBackend>(
                     format!("command parse error: {e}"),
                 ))
             })?;
-            check_commands_capabilities(id, caps, &cmds)?;
+            check_commands_capabilities(id, session, &cmds, bypass_gates)?;
             check_commands_workspace_scope(id, caps, backend.wm(), &cmds)?;
             let label = params
                 .label
@@ -419,6 +467,22 @@ fn dispatch<B: AiControlBackend>(
                     "global undo is disabled for workspace-scoped sessions",
                 )));
             }
+            // What it changes is not known before, so it counts as on a protected workspace.
+            let protected = backend.focus_guard().protected_workspaces.first().cloned();
+            if let GateDecision::Queued(queued) = check_action_gates(
+                id,
+                req,
+                session,
+                backend,
+                bypass_gates,
+                &[Capability::ArrangeWindows],
+                protected,
+                &[],
+                Vec::new(),
+                "Take back the last layout change".to_string(),
+            )? {
+                return Ok(json!(queued));
+            }
             Ok(json!(backend.undo()))
         }
         "poise.redo" | "ai.redo" => {
@@ -429,6 +493,22 @@ fn dispatch<B: AiControlBackend>(
                     ERR_PERMISSION_DENIED,
                     "global redo is disabled for workspace-scoped sessions",
                 )));
+            }
+            // What it changes is not known before, so it counts as on a protected workspace.
+            let protected = backend.focus_guard().protected_workspaces.first().cloned();
+            if let GateDecision::Queued(queued) = check_action_gates(
+                id,
+                req,
+                session,
+                backend,
+                bypass_gates,
+                &[Capability::ArrangeWindows],
+                protected,
+                &[],
+                Vec::new(),
+                "Do the layout change again that was taken back".to_string(),
+            )? {
+                return Ok(json!(queued));
             }
             Ok(json!(backend.redo()))
         }

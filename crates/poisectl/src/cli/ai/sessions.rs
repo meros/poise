@@ -89,7 +89,7 @@ pub(super) fn try_run(sub: &str, rest: &[String], client: &mut AiClient) -> bool
                                 {
                                     let Some(cap) = Capability::parse(part) else {
                                         eprintln!(
-                                            "invalid capability `{part}` for --require-approval (expected read_tree, capture_window, arrange_windows, spawn, annotate, inject_input)"
+                                            "invalid capability `{part}` for --require-approval (expected capture_window, arrange_windows, spawn, inject_input)"
                                         );
                                         std::process::exit(2);
                                     };

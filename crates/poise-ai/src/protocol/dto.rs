@@ -273,6 +273,9 @@ pub(super) struct CaptureWindowParams {
     pub(super) max_width: Option<u32>,
     #[serde(default)]
     pub(super) if_changed_since_hash: Option<String>,
+    /// Fetch the picture of an earlier call that waited for the owner's yes.
+    #[serde(default)]
+    pub(super) approval_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

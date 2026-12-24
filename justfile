@@ -31,6 +31,7 @@ check: check-deps
 # Dependency direction between the workspace crates (docs/ENGINE_AND_SHELL.md), and the bench's features
 check-deps:
     python3 dev/test-check-crate-deps.py
+    python3 dev/test-dev-scripts.py
     python3 dev/check-crate-deps.py
     python3 dev/check-bench-features.py
 

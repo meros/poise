@@ -97,9 +97,9 @@ fn a_selector_poise_cannot_honour_says_what_it_hits() {
     assert!(mouse.contains("applies to every mouse"), "{mouse}");
     let pad = only("input 2:7:Synaptics_touchpad tap enabled");
     assert!(pad.contains("applies to every touchpad"), "{pad}");
-    // `TouchPad` is not recognised, so the setting lands on the mice.
+    // However the name is written.
     let caps = only("input 2:7:SynPS/2_Synaptics_TouchPad natural_scroll enabled");
-    assert!(caps.contains("applies to every mouse"), "{caps}");
+    assert!(caps.contains("applies to every touchpad"), "{caps}");
     let kbd = only("input 1:1:AT_keyboard xkb_layout se");
     assert!(kbd.contains("applies to every keyboard"), "{kbd}");
     let crossed = only("input type:pointer middle_emulation enabled");

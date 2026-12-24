@@ -767,8 +767,8 @@ fn tabbed_mode_layout_deco_rect_click_switch_and_navigation() {
         serde_json::from_str(&comp.run_command("layout tabbed")).unwrap();
     assert_eq!(layout_res[0]["success"], true);
 
-    // Windows inside tabbed mode must be configured with the 26px tab bar reserved at the top!
-    assert_eq!(c3.wait_for_size((1280, 694)), (1280, 694));
+    // Windows inside tabbed mode must be configured with the 34 px of the tab strip reserved at the top.
+    assert_eq!(c3.wait_for_size((1280, 686)), (1280, 686));
 
     // Verify Sway IPC get_tree reports layout=tabbed, accurate deco_rect, and visibility.
     let tree = comp.get_tree();
@@ -776,7 +776,7 @@ fn tabbed_mode_layout_deco_rect_click_switch_and_navigation() {
     assert_eq!(tabs.layout, "tabbed");
     assert_eq!(tabs.nodes.len(), 3);
     for tab in &tabs.nodes {
-        assert_eq!(tab.deco_rect.height, 26);
+        assert_eq!(tab.deco_rect.height, 34);
         assert!(tab.deco_rect.width > 400);
     }
     assert_eq!(tabs.nodes[0].visible, Some(false));

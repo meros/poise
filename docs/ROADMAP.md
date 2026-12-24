@@ -7,17 +7,17 @@ Update this page when a branch lands. Move finished work out; do not let the pag
 
 ## Now: version 0.9
 
-| Work | Branch |
-| --- | --- |
-| The old `fx` look goes away; `edge` and `win31` stay | `chore/remove-fx-look` |
-| Drag a tiled window to another place with the mouse ([plan](TILED_DRAG.md)) | `feat/tiled-drag` |
-| Touchscreen and pen | `feat/touch-and-pen` |
-| Rings and titles follow when a panel turns light or dark (`client.*` as commands) | `fix/light-dark` |
-| Apps hear their size and scale before the next frame | `feat/target-size-first` |
-| The AI features shrink to a core: read the desktop, run commands, take pictures, type, approvals | `chore/ai-core` |
-| Code and scripts that nothing uses go away | `chore/dead-ends` |
-| Settings without effect say so | `fix/settings-that-do-nothing` |
-| These pages, and the [release notes](RELEASE_NOTES.md) | `docs/first-nice-version` |
+What is ready goes to `main` in groups, each after one run of all checks.
+
+| Group | What is in it | State |
+| --- | --- | --- |
+| I (`train/i`) | Window motion stops at its last invisible half pixel; a wake from dark screens brings back only what it draws; a still frame keeps its Vulkan target; dev scripts put back the screen settings they found; a drag check on the virtual card that a busy machine does not fail | Landed, `7d8974b3` |
+| J (`train/j`) | The look `fx` goes away; `edge` and `win31` stay; the baseline is recorded in `edge`; a window without a shadow casts none | In progress |
+| K (`train/k`) | The AI features shrink to a core: read the desktop, run commands, take pictures, type, approvals. A token gives only the rights it names. Settings without effect say so. Code and scripts that nothing uses go away. These pages, and the [release notes](RELEASE_NOTES.md) | In progress |
+| L | Drag a tiled window with the mouse ([plan](TILED_DRAG.md)); touchscreen and pen; rings and titles follow when a panel turns light or dark | Next |
+
+Not in a group yet: apps hear their size and scale before the next frame (`feat/target-size-first`),
+and the version number 0.9.0, last of all.
 
 ## Next
 
@@ -26,8 +26,8 @@ Update this page when a branch lands. Move finished work out; do not let the pag
    screen are not known. The tools are ready: [`dev/perf-session`](../dev/perf-session/README.md),
    about 45 minutes, and the comparison with sway, niri and Hyprland in [COMPARE.md](COMPARE.md),
    about 5 hours.
-2. **Decide the default renderer.** GLES or [Vulkan](VULKAN.md), after some days of normal use and
-   with numbers from the step before.
+2. **Decide the default renderer.** GLES or Vulkan: see [what has to be met
+   first](VULKAN.md#when-vulkan-becomes-the-default).
 3. **Check on the real screen what no test can see:** variable refresh rate under a fullscreen
    window, a return after a long suspend, a monitor that comes back under another connector name.
 
