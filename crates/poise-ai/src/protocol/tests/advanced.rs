@@ -245,6 +245,10 @@ fn no_command_reaches_a_window_outside_the_agents_workspaces() {
             "rename workspace other to mine2",
             "rename workspace to other2",
             "[title=.*] kill",
+            "exit",
+            "[title=inside] exit",
+            "output * power off",
+            "for_window [title=inside] splitv",
         ]
         .map(str::to_owned),
     );
