@@ -12,7 +12,7 @@ use poise_math::{Rect, Size};
 use poise_presence::AgentStatus;
 use poise_scene::{SceneGraph, SceneNodeKind, SpotlightConfig};
 use poise_shell::{Edges, Focus, SizeRule};
-use poise_testkit::Fx;
+use poise_testkit::LookRig;
 use poise_types::{OutputId, WindowId};
 use poise_wm::desktop::DesktopCache;
 use poise_wm::{
@@ -95,7 +95,7 @@ struct World {
     names: usize,
     annotated: BTreeSet<WindowId>,
     spotlight: BTreeSet<WindowId>,
-    reconciler: Fx,
+    reconciler: LookRig,
     scene: SceneGraph,
     cache: DesktopCache,
 }
@@ -114,7 +114,7 @@ impl World {
             names: 0,
             annotated: BTreeSet::new(),
             spotlight: BTreeSet::new(),
-            reconciler: Fx::new(config),
+            reconciler: LookRig::new(config),
             scene: SceneGraph::new(),
             cache: DesktopCache::default(),
         }
@@ -368,7 +368,7 @@ fn border_before_3b(wm: &WmState, border_width: f32, window: WindowId) -> f32 {
 
 fn compare(
     wm: &WmState,
-    reconciler: &Fx,
+    reconciler: &LookRig,
     scene: &SceneGraph,
     desktop: &Desktop,
     metrics: &BTreeMap<OutputId, LookMetrics>,

@@ -4,7 +4,7 @@
 use poise_look_edge::{EdgeStyle, ReconcilerConfig};
 use poise_math::{Rect, Srgba};
 use poise_scene::{SceneGraph, SceneNode, SceneNodeKind};
-use poise_testkit::Fx;
+use poise_testkit::LookRig;
 use poise_types::{TitleBars, TitleColors, WindowId};
 use poise_wm::WmState;
 
@@ -18,7 +18,7 @@ const RING: Srgba = Srgba::new(0.2, 0.6, 0.4, 1.0);
 
 struct Rig {
     wm: WmState,
-    fx: Fx,
+    fx: LookRig,
     scene: SceneGraph,
     now: u64,
 }
@@ -49,7 +49,7 @@ impl Rig {
         wm.take_look_metrics(&config.metrics());
         Self {
             wm,
-            fx: Fx::new(config),
+            fx: LookRig::new(config),
             scene: SceneGraph::new(),
             now: 1000,
         }
