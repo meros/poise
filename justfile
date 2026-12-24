@@ -28,10 +28,11 @@ check: check-deps
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
 
-# Dependency direction between the workspace crates (docs/ENGINE_AND_SHELL.md)
+# Dependency direction between the workspace crates (docs/ENGINE_AND_SHELL.md), and the bench's features
 check-deps:
     python3 dev/test-check-crate-deps.py
     python3 dev/check-crate-deps.py
+    python3 dev/check-bench-features.py
 
 # Compare performance with the recorded baseline, about 20 minutes with 3 runs (docs/PERFORMANCE.md)
 baseline *ARGS:
