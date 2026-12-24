@@ -991,6 +991,7 @@ fn candidate(
                     vk::api_version_patch(props.api_version),
                 ),
                 is_software: software,
+                is_virtual: props.device_type == vk::PhysicalDeviceType::VIRTUAL_GPU,
                 supports_f16_target: true,
                 supports_hdr10_format: supports(
                     vk::Format::A2B10G10R10_UNORM_PACK32,

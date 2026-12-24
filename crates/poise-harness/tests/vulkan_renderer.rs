@@ -1,5 +1,5 @@
 //! `--renderer vulkan`: the same pictures as GLES through the whole compositor, and GLES when Vulkan
-//! cannot start. On Lavapipe and llvmpipe.
+//! cannot start. And what `auto` takes. On Lavapipe and llvmpipe.
 
 use std::time::Duration;
 
@@ -84,7 +84,7 @@ fn assert_same(what: &str, vulkan: &RgbaFrame, gles: &RgbaFrame) {
 #[test]
 fn a_vulkan_session_looks_as_a_gles_session() {
     let mut vulkan = desk(RendererPreference::Vulkan);
-    let mut gles = desk(RendererPreference::Auto);
+    let mut gles = desk(RendererPreference::Gles);
     assert_eq!(vulkan.renderer()["active"], "vulkan");
     assert_eq!(gles.renderer()["active"], "gles", "auto is GLES");
     assert_same("the desktop", &vulkan.png(), &gles.png());
@@ -127,4 +127,48 @@ fn gles_draws_when_vulkan_has_no_device() {
 #[test]
 fn gles_draws_when_vulkans_first_frame_fails() {
     falls_back("frame");
+}
+
+/// The renderer that `asked_for` leads to, with or without the user's `no-vulkan` file, where `auto`
+/// may take a software Vulkan as it takes a real GPU.
+fn chosen(asked_for: RendererPreference, no_vulkan: bool) -> serde_json::Value {
+    let home = TempDir::new().unwrap();
+    // SAFETY: as in `falls_back`.
+    unsafe {
+        std::env::set_var("POISE_TEST_AUTO_SOFTWARE", "1");
+        std::env::set_var("XDG_CONFIG_HOME", home.path());
+    }
+    if no_vulkan {
+        std::fs::create_dir(home.path().join("poise")).unwrap();
+        std::fs::write(home.path().join("poise/no-vulkan"), "").unwrap();
+    }
+    desk(asked_for).renderer()
+}
+
+#[test]
+fn auto_is_vulkan() {
+    let renderer = chosen(RendererPreference::Auto, false);
+    assert_eq!(renderer["asked_for"], "auto");
+    assert_eq!(renderer["active"], "vulkan", "{renderer}");
+}
+
+#[test]
+fn auto_is_gles_while_the_file_no_vulkan_exists() {
+    let renderer = chosen(RendererPreference::Auto, true);
+    assert_eq!(renderer["active"], "gles", "{renderer}");
+    let why = renderer["why_not"].as_str().expect("a reason");
+    assert!(why.contains("no-vulkan"), "{why}");
+}
+
+#[test]
+fn a_chosen_vulkan_wins_over_the_file() {
+    let renderer = chosen(RendererPreference::Vulkan, true);
+    assert_eq!(renderer["active"], "vulkan", "{renderer}");
+}
+
+#[test]
+fn auto_takes_no_software_vulkan_by_itself() {
+    let renderer = desk(RendererPreference::Auto).renderer();
+    assert_eq!(renderer["active"], "gles", "{renderer}");
+    assert!(renderer["why_not"].is_string(), "{renderer}");
 }

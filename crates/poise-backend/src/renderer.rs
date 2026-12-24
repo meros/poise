@@ -4,8 +4,9 @@
 //! GLES keeps the clients' textures in [`PoiseState::gles_textures`]. The Vulkan renderer keeps its
 //! own, and [`PoiseState::vulkan_textures`] says which of them are still wanted.
 //!
-//! Vulkan is used only when it is asked for (`--renderer vulkan`), and only after it has drawn a
-//! frame. Otherwise GLES draws, and the log and the debug dump say why ([`start_vulkan`]).
+//! `auto` is Vulkan on a real GPU, unless something speaks against it ([`crate::auto_renderer`]).
+//! Vulkan is used only after it has drawn a frame. Otherwise GLES draws, and the log and the debug
+//! dump say why ([`start_vulkan`]).
 
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::time::Instant;
@@ -42,8 +43,12 @@ use crate::protocols::screencopy::{CaptureTextures, service_captures};
 use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
 
 /// Makes Vulkan fail for tests: `start` as if there were no device, `frame` as if its first frame
-/// had failed, `lost` as if the device were lost now and then ([`LOST_IN_FRAME`]).
-const FAIL_VARIABLE: &str = "POISE_VULKAN_FAIL";
+/// had failed, `lost` as if the device were lost now and then ([`LOST_IN_FRAME`]). What takes the
+/// whole process down is in [`crate::auto_renderer`].
+pub(crate) const FAIL_VARIABLE: &str = "POISE_VULKAN_FAIL";
+
+/// Lets `auto` take a software Vulkan, so that tests without a GPU can go its way.
+const AUTO_SOFTWARE_VARIABLE: &str = "POISE_TEST_AUTO_SOFTWARE";
 
 /// With `POISE_VULKAN_FAIL=lost` every renderer loses its device in this frame of a screen: the
 /// first loss makes a new one, the second goes over to GLES.
@@ -566,7 +571,20 @@ impl CaptureRenderer for VulkanScene {
     }
 }
 
-/// The Vulkan renderer when `requested` asks for it and it works, and what to tell about it. With
+/// Whether `auto` may take a Vulkan that is not a real GPU.
+pub(crate) fn auto_takes_software() -> bool {
+    std::env::var_os(AUTO_SOFTWARE_VARIABLE).is_some()
+}
+
+/// Why `auto` is GLES on `device`, as far as that can be told without the Vulkan loader.
+fn auto_refuses(device: VulkanDevicePreference) -> Option<String> {
+    crate::auto_renderer::forbidden_by_file().or_else(|| {
+        (device == VulkanDevicePreference::Software && !auto_takes_software())
+            .then(|| "no GPU here, and `auto` takes no software Vulkan".to_string())
+    })
+}
+
+/// The Vulkan renderer when `requested` allows it and it works, and what to tell about it. With
 /// `None` the caller draws with GLES and completes the report.
 pub(crate) fn start_vulkan(
     requested: RendererPreference,
@@ -574,10 +592,32 @@ pub(crate) fn start_vulkan(
 ) -> (Option<VulkanScene>, RendererSelectionReport) {
     let mut report = report_gles(requested, "", None);
     // Not even looked for otherwise: the loader and the drivers it maps are not free.
-    if requested != RendererPreference::Vulkan {
-        return (None, report);
-    }
-    match VulkanScene::start(device) {
+    let device = match requested {
+        RendererPreference::Gles => return (None, report),
+        RendererPreference::Vulkan => device,
+        RendererPreference::Auto => {
+            if let Some(why) = auto_refuses(device) {
+                info!("drawing with GLES: {why}");
+                report.fallback_reason = Some(why);
+                return (None, report);
+            }
+            match device {
+                VulkanDevicePreference::Auto if !auto_takes_software() => {
+                    VulkanDevicePreference::HardwareOnly
+                }
+                other => other,
+            }
+        }
+    };
+    let started = VulkanScene::start(device).and_then(|scene| {
+        let caps = scene.vk.capabilities();
+        let real = !caps.is_software && !caps.is_virtual;
+        if requested == RendererPreference::Auto && !real && !auto_takes_software() {
+            return Err(format!("{} is not a real GPU", caps.device_name));
+        }
+        Ok(scene)
+    });
+    match started {
         Ok(scene) => {
             let caps = scene.vk.capabilities();
             report.active = ActiveRendererKind::Vulkan;
