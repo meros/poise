@@ -1,42 +1,112 @@
-# Testing, Harness & Iterative Development Design
+# Tests, and running Poise without a screen
 
-Poise treats **fast feedback loops** and **deterministic testing** as first-class architectural requirements from commit 1.
+`nix develop` has everything these need. `just` lists the shortcuts.
 
-## 1. Four-Tier Testing Pyramid
+- [Before something lands](#before-something-lands)
+- [The four levels](#the-four-levels)
+- [Writing a harness test](#writing-a-harness-test)
+- [Virtual screens](#virtual-screens)
+- [Beside your own session](#beside-your-own-session)
+- [On a real screen](#on-a-real-screen)
+- [Real Chrome](#real-chrome)
 
-1. **Tier 1 — Pure Logic Unit & Property Tests (`<1s` via `cargo nextest`)**
-   - Crates: `poise-math`, `poise-types`, `poise-wm`, `poise-scene`, `poise-look-fx`, `poise-input`, `poise-ipc`, `poise-config`.
-   - Zero OS/Wayland/GPU dependencies.
-   - Property-based testing (`proptest`) on `poise-wm` invariants:
-     - Tree structural integrity after arbitrary sequences of splits, moves, closes, floating toggles, reparents, and workspace switches.
-     - No orphan nodes, no overlapping tiled sibling rects, exact coverage of workspace usable area, focus always points to a valid live container (when non-empty).
-   - Spring convergence & interruption monotonicity tests in `poise-scene`.
-   - Inverse-transform hit-testing accuracy tests in `poise-input` (normal, scaled, rotated, cloned surfaces).
+## Before something lands
 
-2. **Tier 2 — Headless Render Graph & Golden Frame Tests (`~1–2s`)**
-   - `poise-render` supports a **Noop/Recording backend** (verifies pass DAG compilation, direct scanout promotion/demotion, blur damage expansion, occlusion culling without a GPU) and a **Software EGL/llvmpipe offscreen backend** (`OffscreenGlesRenderer`, enabled via `--features gles`; the golden tests also need `vulkan`, which they compare with) that renders real `RenderGraph` frames through Poise's custom $C^2$ squircle & `wlrfx-background-effect-shape-v1` Liquid Glass shaders into RGBA PNGs and verifies them against checked-in golden baselines (`crates/poise-render/tests/goldens/`, regenerated via `just update-goldens` / `POISE_UPDATE_GOLDENS=1`).
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo nextest run --workspace
+nix flake check                 # the same in a sandbox, the package, and VMs (needs KVM)
+```
 
-3. **Tier 3 — Real Wayland Headless Integration Harness (`poise-harness`, `~2–5s`)**
-   - Spins up a real `poise` compositor instance on a headless virtual output (`1280x720`, configurable scale & multi-output) bound to an isolated temporary `WAYLAND_DISPLAY` and `SWAYSOCK`, with optional live Mesa `llvmpipe` offscreen GLES3 rendering (`HeadlessCompositor::start_with_gles`, `poise --headless --offscreen-gles`, and `poise_capture_png <path>` / `poise_tick <ms>` IPC commands).
-   - Connects real in-process/subprocess Wayland test clients (`wayland-client` + `xdg-shell` + `wl_shm`) to exercise:
-     - Surface creation, commit, configure handshake, and snapshot async transactions.
-     - Tiling geometry verification (actual `xdg_toplevel.configure` sizes match `poise-wm` layout).
-     - Synthetic pointer/keyboard input injection verifying focus, clicks, drags, and Exposé/cloned-surface hit-testing.
-     - `SWAYSOCK` IPC queries (`get_tree`, `get_workspaces`, `get_outputs`) and commands (`split`, `focus`, `move`, `layout`, `floating`).
-     - The same command sequences in Poise and in a real headless sway, comparing `get_tree` after every step (`tests/sway_parity.rs`). Needs a sway binary, so it only runs through `dev/run-sway-parity.sh [random sequences] [seed]`; see [SWAY_PARITY.md](SWAY_PARITY.md).
+`just check` adds the check of the [crate rules](ENGINE_AND_SHELL.md#crates). `dev/gate.sh <commit>` runs what the
+sandbox cannot: the tests on the real graphics card and on virtual screens.
 
-   - **Waiting under load.** A harness test waits for a condition, never for a time, so a busy machine (many parallel builds, a frozen job) cannot fail it. Use `wait_until`, `pump_until`, `wait_for_size`, `wait::wait_for` and friends; their only deadline is a hang guard in `poise_harness::wait`: 30 s (IPC sockets 60 s), times `POISE_TEST_TIMEOUT_SCALE` (the nix check sets 2), counting only time the test process ran, so a `SIGSTOP` does not use it up. `pump(d)` makes at least one roundtrip per 10 ms of `d`; each roundtrip is one compositor loop turn whatever the clock says. A short window (`pump_for`, `holds_within`) is only for checking that something does *not* happen: load can make such a check weaker, never wrong. A test that depends on compositor timers counts in compositor time: an IPC event stream with a `SEND_TICK` mark (`sway_shortcuts::a_held_binding_repeats_unless_told_not_to`), or `HeadlessCompositor::ai_call_armed`, which returns once the compositor has armed an AI wait.
+## The four levels
 
-   - **Real Chrome against an offscreen Poise.** Start Chrome with `env -u LD_LIBRARY_PATH -u __EGL_VENDOR_LIBRARY_FILENAMES`: the dev shell's values make Chrome's GPU process segfault (exit 139). After three crashes Chrome falls back to software and `wl_shm`, which hides every DMA-BUF bug. Check that Chrome's log has `zwp_linux_buffer_params_v1.add` lines (`WAYLAND_DEBUG=1`).
+| Level | What | Run |
+| --- | --- | --- |
+| 1. Logic | The crates without Smithay. Random sequences of commands (`proptest`) check that the tree stays whole, tiles never overlap and the focus is always on a window that exists | `just test-core` |
+| 2. Pictures | The render graph with a renderer that only records, and real pictures on Mesa's software drivers, compared with those in `crates/poise-render/tests/goldens/` and between GLES and Vulkan | `just test-render` |
+| 3. A whole Poise | `poise-harness` starts Poise without a screen, on sockets of its own, and drives it with real Wayland clients, keys, pointer and IPC | `just test-harness` |
+| 4. By hand | Poise in a window | `just nested` |
 
-4. **Tier 4 — Interactive Nested Dev Loop (`dev/run-nested.sh`)**
-   - One-command nested Wayland window (`winit`/Wayland backend) with `RUST_LOG=poise=debug`, automatic test client spawning, live config reload, and sub-2-second edit-compile-run turnaround using `mold` + thin crates.
+`just update-goldens` draws the golden pictures again. Look at each one that changed before you commit it.
 
-## 2. Recompilation Speed Targets
+Tests with `#[ignore]` need a graphics card, or measure something. `dev/gate.sh` runs those that need the card.
 
-| Change Scope | Target Incremental Rebuild + Test |
-| :--- | :--- |
-| `poise-wm` / `poise-scene` / `poise-input` / `poise-ipc` | **< 1.5s** (`cargo nextest run -p <crate>`) |
-| `poise-render` (shaders / graph) | **< 2.5s** |
-| Full `poise` binary relink (`mold` + unpacked split-debuginfo) | **< 3–4s** |
-| Full `nix flake check` (cached `crane` deps) | Fast CI parity with clippy `-D warnings`, `fmt`, and headless integration tests |
+`dev/run-sway-parity.sh` sends the same commands to Poise and to a real sway, and compares the trees:
+see [SWAY_PARITY.md](SWAY_PARITY.md).
+
+`crates/poise-config/tests/settings_doc.rs` compares [SETTINGS.md](SETTINGS.md) with the parser. A new setting, command or default
+has to be in that page.
+
+## Writing a harness test
+
+**Wait for a condition, never for a time.** Then a busy machine cannot fail the test.
+
+- Use `wait_until`, `pump_until`, `wait_for_size` and the others in `poise_harness::wait`. Their only limit is a guard
+  against a hang: 30 s, and 60 s for IPC, times `POISE_TEST_TIMEOUT_SCALE`. It counts only while the test process runs.
+- `pump(d)` makes at least one roundtrip for each 10 ms of `d`.
+- `pump_for` and `holds_within` are for checking that something does *not* happen. Load can make such a check weaker, never wrong.
+- A test that depends on Poise's own timers counts in Poise's time: an IPC event stream with a `SEND_TICK` mark, or `HeadlessCompositor::ai_call_armed`.
+
+## Virtual screens
+
+`dev/run-vkms.sh` runs the real `poise --drm`: device discovery, KMS commits, buffers, page flips. It uses the kernel's
+virtual graphics card (vkms), so it needs no screen and no root, and never touches your card or your session. Run it before
+a change to `drm/` goes to a real screen.
+
+Once, as root, one of:
+
+- a NixOS module: `imports = [ poise.nixosModules.vkms ]; services.poise-vkms = { enable = true; owner = "<you>"; };`
+- until the next start of the computer: `sudo dev/vkms-setup.sh` (`--teardown` removes it).
+
+Then:
+
+```sh
+dev/run-vkms.sh                        # start, check, take pictures, stop; exit 0 is a pass
+dev/run-vkms.sh --keep                 # leave it running and print its sockets
+dev/run-vkms.sh -- --exec alacritty    # arguments for poise
+dev/run-vkms-hosted.sh                 # under poise-host: crashes, switches, the lock
+dev/run-vkms-hdr.sh                    # HDR's switching, with a pretended HDR screen
+```
+
+It checks that each screen has its own CRTC and shows frames, that the pointer alone draws new ones, and that nothing timed out
+or crashed. The card is on a udev seat of its own, `seat-vkms`, so your compositor ignores it.
+
+Not covered: a real driver's formats and timing, console switches, suspend and input devices. Drawing is in software.
+
+## Beside your own session
+
+| Script | What it does |
+| --- | --- |
+| `dev/run-nested.sh` | Poise in a window |
+| `dev/run-hosted.sh` | Poise under `poise-host` in a window, to try a live switch |
+| `dev/isolated-session.sh <command>` | Runs a command with its own D-Bus and runtime directory, so that a panel or a lock screen in the test does not reach your session |
+
+Poise without a window: `dev/isolated-session.sh poise --offscreen --exec "<app>"`, and `poisectl poise_screenshot <file.png>` for a picture. Do
+not give a test your own config with its `exec` lines through `--run-startup`: they would act on your real session.
+
+## On a real screen
+
+`dev/run-tty.sh`, on a free text console, builds Poise, checks the config and starts it. It stops a Poise that does not answer, and
+gives the console back. `POISE_BIN` uses a build that exists. The ways out are in [TROUBLESHOOTING.md](TROUBLESHOOTING.md#ways-out).
+
+What only a real screen can show, after a change to screens, input or the session:
+
+1. Every screen lights up, with a pointer and a terminal. Typing, scrolling and tapping work.
+2. A video in fullscreen covers the panel, and the panel comes back.
+3. Unplug a screen and plug it in again. The windows survive, and the screen is back in its place.
+4. Go to another console and back, three times. Suspend, and wake up.
+5. Lock, let the screens go dark, press a key: only the lock screen shows.
+6. `poise-host ctl switch` and `ctl back`: the picture stands still for a moment, and everything is where it was.
+7. Log out: the login screen is back.
+
+Then `dev/collect-logs.sh`.
+
+## Real Chrome
+
+Start Chrome from the dev shell with `env -u LD_LIBRARY_PATH -u __EGL_VENDOR_LIBRARY_FILENAMES`. With the shell's values its graphics
+process crashes; after three times Chrome draws in software, and that hides every bug with GPU buffers. With
+`WAYLAND_DEBUG=1` its log must show `zwp_linux_buffer_params_v1.add`.

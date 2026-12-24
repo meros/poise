@@ -1,0 +1,70 @@
+# When something goes wrong
+
+- [Ways out](#ways-out)
+- [What happened? Logs](#what-happened-logs)
+- [Common problems](#common-problems)
+- [Report a problem](#report-a-problem)
+
+## Ways out
+
+Try them in this order.
+
+| Situation | Do |
+| --- | --- |
+| The screen stands still | Wait 20 seconds. `poise-host` starts a Poise that does not answer again, and your apps stay |
+| It still stands still | **Ctrl+Alt+Shift+Escape** ends Poise. It works with any config, but not while the screen is locked. Your apps close |
+| The keyboard does nothing | **Ctrl+Alt+F2** opens a text console, also while locked. Log in there and run `pkill -TERM poise-host` |
+| The picture is black after `hdr on` | Ctrl+Alt+F3: Poise turns HDR off before the console shows. Then see [HDR](HARDWARE.md#hdr) |
+| A new build is worse than the old | `poise-host ctl back`. From a console: see [below](#poise-host-from-another-console) |
+| You cannot log in to Poise | On a console: `touch ~/.config/poise/no-host`, and log in again. Then Poise runs without `poise-host` |
+| Still not | Choose another session in the login screen |
+
+Do not run `pkill poise`: a Poise that is asked to stop ends the session. To test a crash, take
+`poise_pid` from `poise-host ctl status` and `kill -9` it.
+
+## What happened? Logs
+
+| Where | What |
+| --- | --- |
+| `journalctl -t poise -b` | Poise, since the computer started. `-f` follows it |
+| `~/.local/state/poise/poise.<date>.log` | The same in files, the last 7 days |
+| `~/.local/state/poise/crash-*.log` | One file for each crash inside Poise, with where it happened |
+| `journalctl -b \| grep poise-host` | `poise-host` and `poise-session`, when the login screen sends its output to the journal |
+| `poise-host ctl status` | What runs, since when, and how the last switch went |
+| `poisectl debug dump` | Screens, frames, planes, windows and settings, right now |
+
+For more detail, set `POISE_LOG` before Poise starts: `POISE_LOG=debug,smithay=info`.
+
+## Common problems
+
+**A setting does nothing.** `poise --check-config` names every line that Poise reads but does not apply. The
+[settings page](SETTINGS.md) says what works.
+
+**Poise starts with the wrong keys, or no wallpaper.** The config did not load, and Poise took its defaults.
+The log says why, with the line. Correct it, then `poisectl reload`.
+
+**A screen stays dark.** Poise drives one graphics card. The log names the screens that it leaves out.
+Otherwise look at the output in `poisectl debug dump`.
+
+**X11 apps do not start.** `poisectl poise_xwayland` says which display they get and if xwayland-satellite runs.
+`xwayland disable` in the config turns X11 off.
+
+**Apps started from Poise use another graphics library than before.** They should not: Poise takes its own
+library paths out of their environment. Check with `env | grep LD_LIBRARY_PATH` in a terminal.
+
+**An app asks for a password and nothing shows.** The polkit agent is your own to start, with an `exec` line
+or a systemd user service.
+
+### `poise-host` from another console
+
+There `ctl` does not know which session you mean. Name its socket, before the word `ctl`:
+
+```sh
+ls $XDG_RUNTIME_DIR/*.host
+poise-host --admin-socket $XDG_RUNTIME_DIR/wayland-1.host ctl status
+```
+
+## Report a problem
+
+`dev/collect-logs.sh`, in a checkout, puts the logs into one file and prints its name. The file holds window titles and
+app names: look through it before you send it. Add what you did, what you saw, on which screen, and the time.

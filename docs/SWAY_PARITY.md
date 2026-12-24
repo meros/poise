@@ -102,11 +102,8 @@ Because Poise is different:
 - On and off words are `enable`, `on`, `yes`, `true`, `1`, `active`, their opposites, and `toggle`.
   Anything else is an error; sway reads unknown words as `disable`.
 
-Not there yet:
-
-- `urgent`, `window_role`, `window_type`, `tag` and sandbox criteria give an error.
-- `for_window` runs arbitrary Sway commands; `assign [criteria] [→] [number] <workspace>` places windows on the target workspace without stealing focus.
-- `workspace_auto_back_and_forth`, `smart_gaps`, `smart_borders`, `hide_edge_borders`, `default_floating_border`, `floating_modifier`, `floating_minimum_size`, `floating_maximum_size`, `mouse_warping`, `focus_follows_mouse yes|no|always`, `focus_on_window_activation smart|urgent|focus|none`, `set $var`, `include <glob>`, line continuations (`\`), per-output `output <sel> bg ...`, and structured config warnings are supported.
+Not there yet: the criteria `urgent`, `window_role`, `window_type`, `tag` and those for sandboxes give an error. What Poise reads of
+sway's settings, and what it skips, is in [SETTINGS.md](SETTINGS.md#sways-settings).
 
 ## How it is built
 

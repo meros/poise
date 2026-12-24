@@ -1,4 +1,4 @@
-# Layouts (v0.7 M3a)
+# Layouts
 
 Layout is WM policy. It lives in `poise-wm` and reaches the look only as a `Desktop`
 (see [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md)).
@@ -86,7 +86,7 @@ a new column), and when it is alone again it fills again. A width set by hand (`
 
 ### Swipes that follow the fingers
 
-Built in M3b (ENGINE_AND_SHELL.md, "M3b"):
+More in [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#the-overview-and-swipes):
 
 1. The backend hands touchpad gestures to the shell as begin, update (dx, dy) and end (or cancel),
    `poise_shell::Gesture`, and the shell routes them (`ShellI3::gesture`). A `bindgesture` binding
@@ -108,7 +108,7 @@ back the size it had, under the pointer. Only moves snap.
 While a drag would snap, `Desktop.previews` holds a `Preview { kind: Snap }` with the target
 rect. The look draws it. Released over a zone, the window settles into place.
 
-On by default since 2026-12-23 (the owner's choice; i3 and sway have no snapping). It touches only
+On by default (i3 and sway have no snapping). It touches only
 floating windows that are dragged with the pointer. Turn it off with `floating_snap off` (also `on` and
 `toggle`; sway config and command), or `layout.floating_snap = false` in TOML. sway refuses the line,
 so keep it out of a config that sway reads too; `swaymsg floating_snap off` lasts until a reload.
@@ -119,37 +119,14 @@ A layout change from a key binding or a command waits until every window it resi
 its new size, so the screen never shows the change half done, but at most 50 ms: past that, a slow
 window shows its old frame clipped, never stretched, until it catches up. Drags and held keys never
 wait. `settle_hold_ms <ms>` in a sway config, or `layout.settle_hold_ms = 50` in TOML; `0` shows
-every change at once. The rule is in `docs/ENGINE_AND_SHELL.md`, "Step 7c".
+every change at once. The whole rule: [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#the-settle-rule).
 
-## Live scaled windows: what the roadmap meant
+## Scaled windows
 
-The roadmap says "live dynamically scaled windows", next to stateful layouts and snap-to-edge, and
-before the mode stack and the overview. Nothing else in the repository defines it. Readings:
+`poise_window_scale <factor>|+<d>|-<d>|reset` shows a window smaller or larger than its place in the layout, between 0.1 and 4. The
+content stays live, and the app is not told: it keeps its size and does not draw anew. Clicks still reach the right place. It
+works with criteria too: `[app_id="mpv"] poise_window_scale 0.4`.
 
-1. **SwayFX `scale`.** SwayFX has no per-window scale command. Its scaling is the open and close
-   animation, which Poise already has (`a47246e`, SwayFX parity).
-2. **Output scale per window** (fractional scale, HiDPI). That is the client's buffer scale, and
-   `fix/per-output-scale` handles it. It is not layout.
-3. **Windows drawn at another size than their layout size, with live content and no configure.**
-   This is what an overview, a zoomed-out strip, a picture-in-picture window and a minimise
-   animation are made of. The client keeps its size and its output scale, so it does not redraw.
-   Frame callbacks keep coming, because the window is drawn, so the content stays live. Clicks reach
-   it through the inverse transform (M2a). The contract already has room for it: `Placement.view`
-   (offset, scale, opacity) for single windows and `Space.view` for a whole space.
-
-Reading 3 is the one taken, confirmed by the coordinator: the WM can show a window smaller or larger
-than its layout rect, live, without telling the client. It is the base that M3b's overview builds on.
-
-- **WM (built):** `WindowMeta::view_scale`, around the center of the layout rect, between 0.1 and
-  4. It is part of snapshots, undo and the live-switch session. `poise_window_scale <factor>|+d|-d|reset`
-  sets it, also with criteria (`[app_id="mpv"] poise_window_scale 0.4`). It reaches the look as
-  `Placement.view.scale`, with `Settle` when it changes; back at 1 the view says so once, then is
-  `None`. There is no TOML default: a scale belongs to a window, not to a config.
-- **Rules:** the scale told to the client stays its output's; Sway IPC reports the layout rect; no
-  configure is sent, and the frozen-frame and resize paths ignore the scale; the window stays
-  `plan.live`; a window at a scale other than 1 is never direct scanout.
-- **Look:** `Placement.view` offset and scale as a `move_view` on a view node above the window's
-  group, with the open scale composed on top.
-- **M3b's overview** builds on this: the shell sets `Placement.view` of every shown window into an
-  Exposé grid, following a four-finger swipe (see ENGINE_AND_SHELL.md, "M3b").
-- **Engine:** nothing new. Hits go through the drawn scene (M2a's inverse transform).
+The scale belongs to the window (`WindowMeta::view_scale`): undo and a live switch keep it, and there is no setting for it. IPC
+reports the place in the layout. A scaled window never goes straight to the screen as a fullscreen one can. It
+reaches the look as `Placement.view`, which the [overview](ENGINE_AND_SHELL.md#the-overview-and-swipes) uses too.

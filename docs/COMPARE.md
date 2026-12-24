@@ -1,7 +1,9 @@
 # Comparing Poise with sway, niri and Hyprland
 
+**The runs on a real screen have not been made yet.** So there are no results, only the tool.
+
 `dev/compare/` measures four compositors from the outside, in the same way for each. The
-method is in [SOTA_GAPS.md](SOTA_GAPS.md), section "How to compare fairly". The internal
+reasons behind the method are in [sota-gaps.md](history/sota-gaps.md), "How to compare fairly". The internal
 baselines in [PERFORMANCE.md](PERFORMANCE.md) catch Poise regressions in counts. This tool cannot
 replace them, and they cannot compare compositors.
 
@@ -34,15 +36,15 @@ Measured for each run (raw JSON in `results/NN-<scene>-<run>.json`):
   (in ns), and `utime + stime` from `/proc/<pid>/stat` for comparison. The report shows ms per
   second, and µs per presented frame.
 - **GPU time of the compositor**: from `/proc/<pid>/fdinfo`, summed over its DRM clients and
-  engines. i915 and amdgpu report `drm-engine-*` in ns. xe, the driver on this laptop, reports
+  engines. i915 and amdgpu report `drm-engine-*` in ns. xe reports
   `drm-cycles-*` against `drm-total-cycles-*`, which the tool turns into busy time over the scene.
 - **Wakeups**: the sum of `voluntary_ctxt_switches` over the compositor's threads.
 - **Memory**: the compositor's `VmRSS` at the start and the end, and its footprint
-  ([EFFICIENCY.md](EFFICIENCY.md), section 1): `Pss` and `Swap` from `smaps_rollup`, the peak
+  ([efficiency.md](history/efficiency.md), section 1): `Pss` and `Swap` from `smaps_rollup`, the peak
   `VmHWM`, and the GPU memory of its DRM clients from `fdinfo` (`drm-total-*`, `drm-shared-*`,
   `drm-resident-*`, summed over regions). The report shows PSS, swap, peak RSS, the GPU memory the
   compositor does not share (total minus shared: client buffers it imported and scanout buffers it
-  exported are shared), and the footprint, their sum. On an integrated GPU (this laptop's xe) GPU
+  exported are shared), and the footprint, their sum. On an integrated GPU, GPU
   memory is RAM, so it counts the same as PSS.
 - **Frames**: frames committed, presented and discarded, and missed frames. A frame counts as
   missed when the gap between two presentations covers more than one target interval: the
@@ -68,13 +70,13 @@ overlap. Otherwise the change is smaller than the spread, and the cell says `≈
 ## What it cannot measure
 
 - **Real latency.** `wp_presentation` times come from each compositor's own clock reading, so
-  the latency here is relative. Real latency needs a photodiode on the screen, as SOTA_GAPS.md
-  describes. That tool is not built.
+  the latency here is relative. Real latency needs a photodiode on the screen, as
+  [sota-gaps.md](history/sota-gaps.md) describes. That tool is not built.
 - **Anything on vkms except that the tool works.** vkms has no GPU, no real refresh, no input
   and no battery. Its numbers say nothing about GPU cost, latency or power. sway on vkms uses the
   pixman renderer and Poise uses llvmpipe, so their CPU numbers on vkms are not comparable
   either.
-- **Workspace switching** (in the SOTA_GAPS.md table). It needs the same bindings and two
+- **Workspace switching.** It needs the same bindings and two
   windows placed the same way on all four. The internal baseline measures it for Poise.
 - **niri's screen-off state.** `niri msg outputs` does not show the power state, so the tool
   cannot check that the screen went off. For sway, Poise and Hyprland it checks, and a failed
@@ -85,7 +87,7 @@ overlap. Otherwise the change is smaller than the spread, and the cell says `≈
 
 ## The set-ups
 
-`dev/compare/configs/` holds the six configs. The owner's own configs are never read or
+`dev/compare/configs/` holds the six configs. Your own configs are never read or
 written: each run makes its config from these files, under the run's folder.
 
 | Set-up | Compositor | Config |
@@ -96,8 +98,7 @@ written: each run makes its config from these files, under the run's folder.
 | `hyprland`, `hyprland-fx` | Hyprland 0.57.1, through `start-hyprland` | `hyprland.lua`, `hyprland-fx.lua` (Hyprland 0.57 reads Lua) |
 
 sway, niri and Hyprland come from one pinned nixpkgs revision
-(`NIXPKGS_REV` in `dev/compare/lib.sh`). On the review date that revision had Hyprland 0.57.1,
-not the 0.57.2 that SOTA_GAPS.md names. All four use the system's Mesa (`nix/system-gl.sh`,
+(`NIXPKGS_REV` in `dev/compare/lib.sh`). All four use the system's Mesa (`nix/system-gl.sh`,
 as the Poise package's wrapper does). Without that, niri crashes when the GBM from nixpkgs meets
 the system's newer EGL driver.
 
@@ -119,7 +120,7 @@ side, so `gaps_in = 4` gives the same 8 px between windows as sway's `gaps inner
 The runner sets the brightness to 50 % (`COMPARE_BRIGHTNESS`) through logind and the power
 profile to `balanced` (`COMPARE_POWER_PROFILE`) through power-profiles-daemon, and records both.
 
-## At the real screen: the owner's steps
+## At the real screen
 
 Once, with the charger and network on (about 5 minutes; it downloads sway, niri and Hyprland):
 
@@ -128,8 +129,7 @@ dev/compare/prepare.sh
 ```
 
 It builds `poise-compare` in release, fetches the pinned compositors, and checks every config.
-`/dev/uinput` must be writable by your user. It is on this laptop today, through an ACL. The
-script warns when it is not.
+`/dev/uinput` must be writable by your user. The script warns when it is not.
 
 Then, for each of the six set-ups:
 
@@ -137,7 +137,7 @@ Then, for each of the six set-ups:
 2. Go to a text console (Ctrl+Alt+F3) and log in. Do not start a desktop.
 3. Start one command:
    ```sh
-   cd ~/git/personal/poise && dev/compare/session.sh poise
+   dev/compare/session.sh poise       # in the checkout
    ```
    Then `poise-fx`, `sway`, `niri`, `hyprland` and `hyprland-fx`. Start with `poise` and `sway`.
 4. Keep your hands off the keyboard, the touchpad and the lid until it beeps. The screen goes
@@ -164,14 +164,14 @@ Emergency exit: Poise Ctrl+Alt+Shift+Escape. In sway, niri and Hyprland the conf
 so switch to another console (Ctrl+Alt+F4) and run `pkill -f session.sh`. The compositor
 stops with it.
 
-## Without a screen, on vkms (agents)
+## Without a screen, on vkms
 
 ```sh
 dev/compare/session.sh poise --vkms --quick
 ```
 
 `--vkms` uses the vkms card from `dev/vkms-setup.sh`, never card0. It creates no uinput
-devices, because they would reach the owner's session. In `float-move`, a sway IPC
+devices, because they would reach your own session. In `float-move`, a sway IPC
 `move position` moves the window instead of the drag (Poise and sway only). Poise gets
 `--drm-device` and `--no-libinput`. sway, niri and Hyprland run in a bubblewrap sandbox with a
 private runtime folder and no D-Bus session. The sandbox shows only the vkms card in `/dev/dri`
