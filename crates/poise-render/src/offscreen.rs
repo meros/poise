@@ -69,11 +69,6 @@ impl OffscreenGlesRenderer {
         Self::from_display(display, Some((width, height)))
     }
 
-    /// Alias for [`Self::new_auto`] matching headless harness naming.
-    pub fn new_headless() -> Result<Self, RenderError> {
-        Self::new_auto()
-    }
-
     fn from_display(
         display: EGLDisplay,
         initial_size: Option<(u32, u32)>,

@@ -11,11 +11,6 @@ pub struct Squircle {
 }
 
 impl Squircle {
-    pub const SHARP: Self = Self {
-        radius: 0.0,
-        exponent: 2.0,
-    };
-
     #[must_use]
     pub const fn new(radius: f32, exponent: f32) -> Self {
         Self { radius, exponent }

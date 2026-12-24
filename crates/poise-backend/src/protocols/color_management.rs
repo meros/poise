@@ -276,21 +276,6 @@ impl ColorManagementState {
         new_id
     }
 
-    /// Notify feedback objects on one specific `wl_surface` that its preferred image description
-    /// changed (e.g., when a window moves from an SDR monitor to an HDR10 monitor).
-    pub fn notify_surface_preferred_changed(&mut self, surface_id: &ObjectId, identity: u64) {
-        if let Some(list) = self.feedback_handles.get_mut(surface_id) {
-            list.retain(|weak| {
-                if let Ok(res) = weak.upgrade() {
-                    send_preferred_changed(&res, identity);
-                    true
-                } else {
-                    false
-                }
-            });
-        }
-    }
-
     /// Mark an output as removed so future `get_image_description` requests fail with `no_output`.
     pub fn remove_output(&mut self, output_name: &str) {
         self.output_handles.remove(output_name);

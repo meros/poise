@@ -142,23 +142,6 @@ impl HdrFrame {
         }
         out
     }
-
-    /// Pack `[0, 1]` encoded RGB channels into 10-bit-per-channel `A2R10G10B10` (`u32`) words
-    /// (`B` in bits `0..10`, `G` in `10..20`, `R` in `20..30`, `A` in `30..32`), matching
-    /// `DRM_FORMAT_XRGB2101010` / `ARGB2101010`.
-    #[must_use]
-    pub fn pack_argb2101010(&self) -> Vec<u32> {
-        let count = (self.width as usize).saturating_mul(self.height as usize);
-        let mut out = Vec::with_capacity(count);
-        for px in self.rgba_f32.chunks_exact(4) {
-            let r = (px[0].clamp(0.0, 1.0) * 1023.0).round() as u32;
-            let g = (px[1].clamp(0.0, 1.0) * 1023.0).round() as u32;
-            let b = (px[2].clamp(0.0, 1.0) * 1023.0).round() as u32;
-            let a = (px[3].clamp(0.0, 1.0) * 3.0).round() as u32;
-            out.push((b & 0x3FF) | ((g & 0x3FF) << 10) | ((r & 0x3FF) << 20) | ((a & 0x3) << 30));
-        }
-        out
-    }
 }
 
 #[derive(Debug, Error)]

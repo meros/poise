@@ -32,7 +32,7 @@ pub use command::{
     Unit, WmCommand, parse_assign_rule, parse_command_list, parse_for_window_rule,
     parse_sway_commands, parse_workspace_num,
 };
-pub use criteria::{WindowCriteria, criteria_match, pattern_matches};
+pub use criteria::{WindowCriteria, pattern_matches};
 pub use exec::{FLOATING_MIN, FocusWrapping, Grab};
 pub use glass::{FillKey, GlassSurfaceKind, LayerEffects, parse_hex_rgb};
 pub use history::{
