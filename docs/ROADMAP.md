@@ -50,7 +50,7 @@ Update this page when a branch lands. Move finished work out; do not let the pag
 
 ## Missing, on purpose
 
-Left out of 0.9 with open eyes. What is missed most comes first later.
+Left out of 0.9 so that it gets finished. What people miss most comes first afterwards.
 
 | Missing | Why |
 | --- | --- |
