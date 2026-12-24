@@ -992,4 +992,15 @@ mod tests {
         assert_eq!(d.scale, Some(2.0));
         assert!(PoiseConfig::default().output_config("HDMI-A-1").is_none());
     }
+
+    /// A config from before 0.9 still loads: the look that is gone means edge, and the keys that
+    /// only it read are ignored.
+    #[test]
+    fn a_config_for_the_look_that_is_gone_still_loads() {
+        let old = "[appearance]\nlook = \"fx\"\ntab_bar_height = 28.0\nborder_width = 3.0\n\
+                   unfocused_border = { l = 0.4, c = 0.1, h = 20.0, a = 1.0 }\n";
+        let cfg = PoiseConfig::from_toml(old).expect("loads");
+        assert_eq!(cfg.appearance.look, LookKind::Edge);
+        assert_eq!(cfg.appearance.border_width, 3.0);
+    }
 }
