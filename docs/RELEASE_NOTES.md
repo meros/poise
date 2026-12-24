@@ -57,6 +57,9 @@ The first version meant for every day, for people who like sway.
 - `poise-host ctl switch` reads the new Poise into memory before it stops the old one, so that a
   busy disk does not make the pause long.
 - A graphics card that is unplugged is closed at once, not first at log-out.
+- GTK 4 programs, bars and lock screens too, crashed at a live switch when a pen device was present,
+  and when a touchscreen went away with a finger on them. Both are faults in GTK 4; Poise now works
+  around them. One limit stays: [going back to an older build](LIVE_SWITCH.md#what-survives).
 - Services that an earlier login left behind are stopped before Poise starts. A password prompt
   (polkit agent) could stop working because of them.
 - The refresh rate varies only while something fullscreen covers the screen.

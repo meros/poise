@@ -68,10 +68,15 @@ Nothing stops, and `ctl` says why:
 | `exec` lines of the config | Do not run again |
 | Open menus, drags | Close |
 | Held keys and buttons | Are let go |
+| Touch and pen | A finger or pen stroke ends. Apps keep the old pen device, which stays silent, beside the new one, and touch stays available to them: GTK 4 (4.24.1) crashes when either goes away at the wrong moment |
 | Undo history, agents' sessions | Lost. Clients of `POISE_AI_SOCK` connect again |
 | Screen recording and sharing | Stop. The app has to start again |
 | Animations | Jump to their end |
 | Night light (`wlr-gamma-control`) | The program is told, and has to set it again |
+
+**From a build before 24 December 2026, with a pen or a touchscreen:** keep pen and fingers off the
+screen during the first switch. Afterwards, `ctl back` to such a build, or a fallback to it, still
+crashes the GTK 4 programs that were open during that switch.
 
 **Settings.** What you set with a command since the config was read is kept, and nothing else: an
 edited config counts after a switch.
