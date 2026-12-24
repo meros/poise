@@ -370,7 +370,7 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds("pgrep -u greeter sleep", timeout=guard(30))
         units = ["sway-session.target", "probe-sway.service"]
         # Poise stops graphical-session.target and its services. Home Manager's sway line does not,
-        # and `portal` keeps it up: the next login's first Poise stops it (session_up checks that).
+        # and `portal` keeps it up: poise-session stops it at the next login (session_up checks that).
         if compositor != SWAY:
             units += ["poise-session.target", "graphical-session.target", "probe-graphical.service", "portal.service", "probe-session-id.service"]
         for unit in units:
