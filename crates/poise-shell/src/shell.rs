@@ -344,7 +344,7 @@ pub trait Shell {
     fn plan(&mut self, world: &World, now_ms: u64) -> &Plan;
     /// Draw into the scene. `false`: nothing needed drawing.
     fn draw(&mut self, frame: &Frame<'_>, scene: &mut SceneGraph) -> bool;
-    /// How the scene is shown besides what was drawn (a mode's clone or peek), unless the session
+    /// How the scene is shown besides what was drawn (a mode's clone), unless the session
     /// is locked. The engine sets them each frame; the scene compares.
     fn overrides(&self, _frame: &Frame<'_>) -> Vec<SceneOverride> {
         Vec::new()

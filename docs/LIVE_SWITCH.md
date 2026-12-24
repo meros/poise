@@ -64,7 +64,7 @@ Nothing stops, and `ctl` says why:
 | `exec` lines of the config | Do not run again |
 | Open menus, drags | Close |
 | Held keys and buttons | Are let go |
-| Undo history, older layouts, agents' sessions | Lost. Clients of `POISE_AI_SOCK` connect again |
+| Undo history, agents' sessions | Lost. Clients of `POISE_AI_SOCK` connect again |
 | Screen recording and sharing | Stop. The app has to start again |
 | Animations | Jump to their end |
 | Night light (`wlr-gamma-control`) | The program is told, and has to set it again |

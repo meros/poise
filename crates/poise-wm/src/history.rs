@@ -90,7 +90,7 @@ pub struct HistoryStepOutcome {
     pub events: Vec<WmEvent>,
 }
 
-/// Structural snapshot of `WmState` captured at transaction and timeline boundaries.
+/// Structural snapshot of `WmState` captured at transaction boundaries.
 ///
 /// Intentionally excludes `WmHistory` (preventing recursive growth).
 #[derive(Debug, Clone, PartialEq)]
@@ -161,12 +161,6 @@ impl WmSnapshot {
     pub fn active_workspace_id(&self) -> Option<WorkspaceId> {
         let oid = self.focused_output?;
         self.outputs.get(&oid).map(|o| o.active_workspace)
-    }
-
-    #[must_use]
-    pub fn active_workspace_name(&self) -> Option<&str> {
-        let ws_id = self.active_workspace_id()?;
-        self.workspaces.get(&ws_id).map(|w| w.name.as_str())
     }
 
     #[must_use]
@@ -424,14 +418,6 @@ impl WmSnapshot {
             changed,
         }
     }
-}
-
-/// Opaque rollback checkpoint token captured before a multi-step workflow so any mid-workflow
-/// failure can deterministically restore the prior `WmState` (and `WmHistory` depth).
-#[derive(Debug, Clone)]
-pub struct WmRollbackToken {
-    pub(crate) snapshot: WmSnapshot,
-    pub(crate) history: WmHistory,
 }
 
 /// One checkpoint entry stored in `WmHistory`.

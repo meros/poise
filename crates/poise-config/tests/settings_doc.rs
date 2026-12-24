@@ -12,7 +12,8 @@ fn arms(src: &str, start: &str, end: &str, indent: usize) -> Vec<String> {
     let mut names = Vec::new();
     for line in body.lines() {
         let arm = line.trim_start();
-        if line.len() - arm.len() != indent || !(arm.starts_with('"') || arm.starts_with("| \"")) {
+        let starts = ["\"", "| \"", "name @ (\""];
+        if line.len() - arm.len() != indent || !starts.iter().any(|s| arm.starts_with(s)) {
             continue;
         }
         let pattern = arm.split("=>").next().unwrap_or(arm);
@@ -48,6 +49,12 @@ fn every_command_is_documented() {
         8,
     );
     assert!(names.len() > 40, "{names:?}");
+    // The commands that answer only that they are gone.
+    let (before, _) = src
+        .split_once("=> Err(ParseCommandError::Removed(")
+        .expect("the arm");
+    let gone = &before[before.rfind("name @ (").expect("its names")..];
+    names.retain(|n| !gone.contains(&format!("\"{n}\"")));
     let dropped = src.split_once("const READ_AND_DROPPED").expect("the list");
     let dropped = dropped.1.split_once("];").expect("its end").0;
     names.extend(dropped.split('"').skip(1).step_by(2).map(str::to_owned));

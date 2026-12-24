@@ -22,8 +22,9 @@ The first version meant for every day, for people who like sway.
 - **Undo** for layout changes.
 - **Agents.** AI agents can read the desktop, run commands and take pictures of windows, through a
   socket or an MCP server. An agent that uses a token has only the rights you give it, and can be
-  made to wait for your approval. Any program of yours that connects without a token has full
-  control, and can approve too: approval guides agents, it does not stop a hostile program.
+  made to wait for your approval: a line at the top of the screen shows what it asks, and two keys
+  of your choice answer. Any program of yours that connects without a token has full control, and
+  can approve too: approval guides agents, it does not stop a hostile program.
 - **A lock that holds.** No window shows before you unlock, also when Poise crashes or is replaced
   while locked.
 
@@ -42,7 +43,11 @@ The first version meant for every day, for people who like sway.
   log. The glow, the pill and the short pulse on an agent's window went with it: a tag and a steady
   ring show its state.
 - `tab_bar_height` and `unfocused_border` are gone from the TOML file.
-<!-- 0.9: after chore/ai-core, list what went: timeline, workflows, profiles, guided tours, the command palette. -->
+- Much around AI agents is gone: the command palette and `poisectl ai do`, the agent overlay, older
+  layouts, layout profiles and recipes, workflows, AI rules (use `for_window`), agents' own hidden
+  workspaces, handoffs between agents, callouts, spotlight and guided tours. The MCP server has 24
+  tools instead of 62. An old name answers that it was removed in Poise 0.9. A hidden workspace of
+  an agent becomes an ordinary one at the switch, so no window is lost.
 - Snapping is on. `floating_snap off` turns it off.
 - The refresh rate varies only while something fullscreen covers the screen.
   `output <name> adaptive_sync on` is as sway does it.

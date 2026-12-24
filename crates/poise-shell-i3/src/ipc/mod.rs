@@ -24,7 +24,6 @@ use tracing::{debug, warn};
 
 pub use poise_ipc::DrawnFrames;
 pub use server::{IpcClient, IpcServer};
-pub use visuals::ModeFacts;
 
 /// The shell's IPC: the socket, once bound, and what goes out on it.
 #[derive(Default)]

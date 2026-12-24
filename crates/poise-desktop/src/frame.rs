@@ -41,9 +41,6 @@ pub struct StyleOverrides {
     pub blur: Option<bool>,
     pub shadow: Option<bool>,
     pub badge: Option<Badge>,
-    /// Draw above everything that is not raised, such as the veil of a spotlight. Nothing that is
-    /// fullscreen is raised.
-    pub raise: bool,
     /// The one of several windows that is picked when the user lets go, as in an overview.
     pub chosen: bool,
 }

@@ -381,15 +381,6 @@ impl IpcServer {
         client.detach_loop(self.loop_handle.as_ref());
     }
 
-    /// Number of connected clients subscribed to `event` (diagnostics and tests).
-    #[must_use]
-    pub fn subscriber_count(&self, event: EventType) -> usize {
-        self.clients
-            .iter()
-            .filter(|c| c.is_subscribed(event))
-            .count()
-    }
-
     /// Whether any client subscribed to an event.
     #[must_use]
     pub fn has_subscribers(&self) -> bool {

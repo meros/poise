@@ -1,4 +1,4 @@
-//! Process-wide work counters, written through [`crate::TelemetryBridge`] and read in-process by the
+//! Process-wide work counters, read in-process by the
 //! baseline benchmark (`crates/poise-bench/benches/baseline/`). They do not influence anything.
 
 use std::sync::atomic::AtomicU64;

@@ -13,7 +13,7 @@ Update this page when a branch lands. Move finished work out; do not let the pag
 | Drag a tiled window to another place with the mouse ([plan](TILED_DRAG.md)) | `feat/tiled-drag` |
 | Touchscreen and pen | `feat/touch-and-pen` |
 | Apps hear their size and scale before the next frame | `feat/target-size-first` |
-| The AI features shrink to a core: read the desktop, run commands, take pictures, approvals | `chore/ai-core` |
+| The AI features shrink to a core: read the desktop, run commands, take pictures, type, approvals | `chore/ai-core` |
 | Code and scripts that nothing uses go away | `chore/dead-ends` |
 | Settings without effect say so | `fix/settings-that-do-nothing` |
 | These pages, and the [release notes](RELEASE_NOTES.md) | `docs/first-nice-version` |

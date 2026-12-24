@@ -14,7 +14,7 @@ use crate::gles::OffscreenGlesRenderer;
 use crate::graph::RenderGraph;
 use crate::png::RgbaFrame;
 #[cfg(feature = "vulkan")]
-use crate::vulkan::{VulkanCapabilities, VulkanDevicePreference, VulkanRenderBackend};
+use crate::vulkan::{VulkanDevicePreference, VulkanRenderBackend};
 
 /// Summary of the active renderer backend and its capabilities.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,16 +162,6 @@ impl Plane4Renderer {
             Self::Gles(_) => ActiveRendererKind::Gles,
             #[cfg(feature = "vulkan")]
             Self::Vulkan(_) => ActiveRendererKind::Vulkan,
-        }
-    }
-
-    #[cfg(feature = "vulkan")]
-    #[must_use]
-    pub fn vulkan_capabilities(&self) -> Option<&VulkanCapabilities> {
-        match self {
-            Self::Vulkan(vk) => Some(vk.capabilities()),
-            #[cfg(feature = "gles")]
-            Self::Gles(_) => None,
         }
     }
 

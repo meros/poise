@@ -109,9 +109,6 @@ Because Poise is different:
 - A hidden scratchpad container cannot be made fullscreen.
 - Dialogs of any window in a fullscreen container show above it, not only those of a fullscreen
   window (`popup_during_fullscreen smart` is the only mode).
-- Agent workspaces have no output: commands on their windows never change the user's focus or
-  workspace, and `fullscreen global` covers their own workspace only. A client that asks for
-  fullscreen on an output does not move to or from an agent workspace.
 - A floating window dragged to a screen edge snaps to half, a quarter or all of the screen
   (`floating_snap off` turns it off). Sway leaves it where it is let go.
 - `poise_engine master-stack` has no nested splits to act on: windows move in one flat order,
@@ -140,7 +137,7 @@ give an error. What Poise reads of sway's settings, and what it skips, is in
 ## Tests
 
 - `crates/poise-wm/tests/tree_commands.rs`: every command on small trees written as text, and random
-  sequences with undo, agent windows and outputs that come and go.
+  sequences with undo and outputs that come and go.
 - `crates/poise-ipc/tests/events.rs`: every IPC event decodes with the types of the swayipc crate.
 - `crates/poise-harness/tests/tree_ipc.rs`: the same through a real `SWAYSOCK` with real windows.
 - `crates/poise-harness/tests/sway_parity.rs`: the same sequences in a real headless sway, comparing

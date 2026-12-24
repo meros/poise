@@ -309,8 +309,8 @@ impl PoiseState {
         }
     }
 
-    /// Whether the look runs a timed effect (a window opening or closing, a resize crossfade, a
-    /// callout that animates or expires): the loop keeps drawing until it ends, as it does for
+    /// Whether the look runs a timed effect (a window opening or closing, a resize
+    /// crossfade): the loop keeps drawing until it ends, as it does for
     /// the scene's springs.
     #[must_use]
     pub fn look_animating(&self) -> bool {

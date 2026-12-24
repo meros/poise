@@ -273,21 +273,9 @@ fn vk_err(what: &str, err: vk::Result) -> RenderError {
 }
 
 impl VulkanRenderBackend {
-    /// What the preferred device offers, without keeping it open.
-    #[must_use]
-    pub fn probe_capabilities(pref: VulkanDevicePreference) -> Option<VulkanCapabilities> {
-        Device::new(pref, false)
-            .ok()
-            .map(|d| d.capabilities.clone())
-    }
-
     /// A GPU, or Lavapipe when there is none.
     pub fn new_auto() -> Result<Self, RenderError> {
         Self::new(VulkanDevicePreference::Auto)
-    }
-
-    pub fn new_hardware_only() -> Result<Self, RenderError> {
-        Self::new(VulkanDevicePreference::HardwareOnly)
     }
 
     pub fn new_software() -> Result<Self, RenderError> {
@@ -570,22 +558,6 @@ impl VulkanRenderBackend {
         };
         self.set_texture(buffer_id, texture);
         Ok(())
-    }
-
-    /// The client has destroyed its dmabuf, or a screen its swapchain: do not keep it for another
-    /// use. Textures that show it stay until they are removed.
-    pub fn forget_dmabuf(&mut self, desc: &DmabufDesc<'_>) -> Result<(), RenderError> {
-        let key = DmabufKey::of(desc)?;
-        let res = self.res_mut();
-        let client = res.dmabufs.remove(&key).map(|b| b.image);
-        let screen = res.screens.remove(&key).map(|b| b.image);
-        self.free(client.and_then(Rc::into_inner).into_iter().chain(screen));
-        self.dev.collect()
-    }
-
-    /// Makes a screen's buffer ready to be drawn to, so that the first frame need not.
-    pub fn import_screen(&mut self, desc: &DmabufDesc<'_>) -> Result<(), RenderError> {
-        self.ensure_screen(desc).map(|_| ())
     }
 
     fn ensure_screen(&mut self, desc: &DmabufDesc<'_>) -> Result<DmabufKey, RenderError> {
@@ -879,15 +851,6 @@ impl VulkanRenderBackend {
         Ok((stats, frame))
     }
 
-    /// Draws `graph` and packs it as `A2B10G10R10`.
-    pub fn render_abgr2101010(
-        &mut self,
-        graph: &RenderGraph,
-    ) -> Result<(FrameStats, Vec<u32>), RenderError> {
-        let (stats, hdr) = self.render_hdr(graph)?;
-        Ok((stats, hdr.pack_abgr2101010()))
-    }
-
     fn res_mut(&mut self) -> &mut Resources {
         self.res.as_mut().expect("resources live until drop")
     }
@@ -1043,14 +1006,6 @@ impl VulkanRenderBackend {
         look: Look,
     ) -> Result<(FrameStats, Option<OwnedFd>), RenderError> {
         self.dev.check()?;
-        for pass in &graph.passes {
-            if let PassKind::CustomPass(spec) = &pass.kind {
-                return Err(RenderError::Backend(format!(
-                    "the Vulkan renderer cannot run the custom shader `{}`",
-                    spec.effect_id
-                )));
-            }
-        }
         let now = self.now();
         self.frame_seq += 1;
         let pool = self.ensure_pool(graph, look.capture, now)?;

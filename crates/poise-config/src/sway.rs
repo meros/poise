@@ -1411,13 +1411,16 @@ fn keycode_key(code: &str) -> Option<String> {
 
 /// Turn a Sway command string into the `InputAction` a binding runs.
 fn command_to_action(cmd_str: &str) -> Option<InputAction> {
+    // Not commands, so that no socket and no list of commands can run them.
+    match cmd_str.trim() {
+        "poise_approve" => return Some(InputAction::ApproveRequest),
+        "poise_reject" => return Some(InputAction::RejectRequest),
+        _ => {}
+    }
     Some(match parse_sway_commands(cmd_str) {
         Ok(mut cmds) if cmds.len() == 1 => match cmds.remove(0) {
             poise_wm::WmCommand::Exec(s) => InputAction::Spawn(s),
             poise_wm::WmCommand::ToggleOverview => InputAction::ToggleOverview,
-            poise_wm::WmCommand::ToggleAgentHud => InputAction::ToggleAgentHud,
-            poise_wm::WmCommand::ToggleTimelineScrub => InputAction::ToggleTimelineScrub,
-            poise_wm::WmCommand::ToggleCommandPalette => InputAction::ToggleCommandPalette,
             poise_wm::WmCommand::ReloadConfig => InputAction::ReloadConfig,
             poise_wm::WmCommand::Exit => InputAction::Quit,
             other => InputAction::Wm(other),
@@ -1454,7 +1457,8 @@ fn parse_bindgesture(line: &str) -> Option<GestureBinding> {
         directions,
         exact,
         raw_command: cmd_str.to_string(),
-        action: command_to_action(cmd_str)?,
+        action: command_to_action(cmd_str)
+            .filter(|a| !matches!(a, InputAction::ApproveRequest | InputAction::RejectRequest))?,
     })
 }
 
@@ -2016,6 +2020,34 @@ mode "x" {
         let bound = cfg.bound_workspaces();
         assert_eq!(bound.len(), 1, "only the default mode names workspaces");
         assert_eq!(bound[0].name, "1:web");
+    }
+
+    #[test]
+    fn only_a_key_binding_alone_answers_an_agent() {
+        let config = parse_sway_config(
+            "bindsym Mod4+F9 poise_approve\nbindsym Mod4+F10 poise_reject\n\
+             bindsym Mod4+F11 nop; poise_approve\nbindsym Mod4+F12 poise_approve all\n\
+             bindgesture swipe:3:up poise_approve\nbindswitch lid:on poise_approve\n",
+        );
+        let answers: Vec<_> = config
+            .custom_keybindings
+            .iter()
+            .map(|b| (b.key.as_str(), b.action.clone()))
+            .collect();
+        assert_eq!(
+            answers,
+            [
+                ("f9", InputAction::ApproveRequest),
+                ("f10", InputAction::RejectRequest)
+            ]
+        );
+        assert!(config.gesture_bindings.is_empty() && config.switch_bindings.is_empty());
+        assert_eq!(
+            config.parse_warnings.len(),
+            4,
+            "{:?}",
+            config.parse_warnings
+        );
     }
 
     #[test]

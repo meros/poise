@@ -152,11 +152,9 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `poise_layout ...` | A change inside that layout: `master_count`, `master_ratio`, `column_width`, `scroll`, `center`, `consume`, `expel` |
 | `poise_window_scale <factor>\|+<d>\|-<d>\|reset` | Shows a window larger or smaller, without telling the app |
 | `poise_undo`, `poise_redo` | Takes back the last layout change, or does it again |
-| `poise_command_palette` | A box where you type what you want done with the windows |
-| `poise_agent_hud`, `poise_timeline_scrub` | Overlays for AI agents and for older layouts: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md) |
+| `poise_approve`, `poise_reject` | Says yes or no to what an AI agent asks, shown at the top of the screen. Only alone in a `bindsym` or `bindcode`, and without a default key: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md#3-say-yes-or-no) |
 | `floating_snap on\|off\|toggle` | As the setting |
 
-The names without `poise_` work for `overview`, `agent_hud`, `timeline_scrub` and `command_palette`.
 Other commands that start with `poise_` (`poise_debug_dump`, `poise_inspect_*`, `poise_screenshot`
 and more) are for tests. They can change at any time.
 
@@ -236,8 +234,7 @@ A config with at least one `bindsym` replaces all of these except the last two r
 | `Super+W`, `Super+S`, `Super+E` | Tabbed; stacked; back to split |
 | `Super+F`, `Super+Shift+Space` | Fullscreen; floating |
 | `Super+Tab` | Overview |
-| `Super+P` | Command palette |
-| `Super+O`, `Super+Shift+A`, `Super+Shift+T` | Small preview of the window; agent overlay; older layouts |
+| `Super+O` | Small preview of the window |
 | `Super+Shift+C`, `Super+Shift+E` | Reload the config; log out |
 | `Ctrl+Alt+F1` to `F12` | Another text console. Works while locked |
 | `Ctrl+Alt+Shift+Escape` | Emergency exit, on a real screen. Not while locked |

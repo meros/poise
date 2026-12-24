@@ -7,7 +7,7 @@ use poise_desktop::{
 };
 use poise_math::{LinearRgba, Mat4, Oklch, Rect, SpringConfig, Squircle};
 use poise_scene::{
-    BufferHandle, CrossfadeParams, NodeView, OverlayState, ResizeSnapshot, SceneGraph, SceneNodeId,
+    BufferHandle, CrossfadeParams, NodeView, ResizeSnapshot, SceneGraph, SceneNodeId,
     SceneNodeKind, SurfaceId, Transition,
 };
 use poise_shell::{Edges, World};
@@ -18,7 +18,6 @@ use poise_types::{
 
 use crate::cover::{self, Covers, DrawnPlace, Dress};
 use crate::edge::{self, EdgeState, EdgeStyle, Place};
-use crate::overlays::OverlayNodes;
 use crate::settle::Settle;
 
 /// Visual tuning for `SceneReconciler`.
@@ -227,8 +226,6 @@ struct SpaceSeen {
 /// Bands of heights at the root, low to high. Each item takes [`Z_STEP`] of them, so that the
 /// track, slots, indicators and labels of a title bar stay between it and the next item.
 const Z_TILES: (i32, i32) = (10, 249);
-/// Above the veil of a spotlight (250), below its rims and the callouts (from 390).
-const Z_RAISED: (i32, i32) = (270, 389);
 /// Fullscreen and what is above it, below the `top` layer (600).
 const Z_FULLSCREEN: (i32, i32) = (500, 599);
 const Z_STEP: i32 = 4;
@@ -415,7 +412,7 @@ struct WindowVisualState {
 const TAB_TAG: u64 = 1 << 63;
 
 /// Draws a [`Desktop`] into `poise-scene`: frames, rings, shadows, blur, titles, agent tags,
-/// the spotlight, callouts and the walkthrough HUD, and how all of them move.
+/// and how all of them move.
 #[derive(Debug, Clone)]
 pub struct SceneReconciler {
     pub config: ReconcilerConfig,
@@ -440,11 +437,9 @@ pub struct SceneReconciler {
     pub(crate) covers: Covers,
     metrics: (MetricsKey, LookMetrics),
     output_metrics: BTreeMap<OutputId, LookMetrics>,
-    overlays: OverlayState,
-    overlay_nodes: OverlayNodes,
     hovered_tab: Option<(GroupId, ItemKey)>,
-    /// Bumped by every change of the look's own state made from outside (hover, overlays,
-    /// surfaces bound), so [`Self::reconcile_if_changed`] sees it.
+    /// Bumped by every change of the look's own state made from outside (hover, surfaces
+    /// bound), so [`Self::reconcile_if_changed`] sees it.
     revision: u64,
     /// What `reconcile` read the last time it ran.
     last_inputs: Option<LastInputs>,
@@ -493,8 +488,6 @@ impl SceneReconciler {
             covers: Covers::default(),
             metrics,
             output_metrics: BTreeMap::new(),
-            overlays: OverlayState::default(),
-            overlay_nodes: OverlayNodes::default(),
             hovered_tab: None,
             revision: 0,
             last_inputs: None,
@@ -616,42 +609,6 @@ impl SceneReconciler {
         Some(Self::slot_of(group, child, tag & (1 << 62) != 0))
     }
 
-    #[must_use]
-    pub fn overlays(&self) -> &OverlayState {
-        &self.overlays
-    }
-
-    pub fn overlays_mut(&mut self) -> &mut OverlayState {
-        self.revision += 1;
-        &mut self.overlays
-    }
-
-    /// Return all scene node IDs currently projected for Spotlight Focus Dimming.
-    #[must_use]
-    pub fn spotlight_node_ids(&self) -> &[SceneNodeId] {
-        self.overlay_nodes.spotlight()
-    }
-
-    /// Return scene node IDs currently projected for a specific [`SpatialCallout`] `id`.
-    ///
-    /// [`SpatialCallout`]: poise_scene::SpatialCallout
-    #[must_use]
-    pub fn callout_node_ids(&self, id: &str) -> Option<&[SceneNodeId]> {
-        self.overlay_nodes.callout(id)
-    }
-
-    /// Return all scene node IDs currently projected for the active walkthrough HUD bar.
-    #[must_use]
-    pub fn walkthrough_node_ids(&self) -> &[SceneNodeId] {
-        self.overlay_nodes.walkthrough()
-    }
-
-    /// Total number of projected overlay scene nodes (spotlight + callouts + walkthrough HUD).
-    #[must_use]
-    pub fn projected_overlay_node_count(&self) -> usize {
-        self.overlay_nodes.count()
-    }
-
     pub fn bind_surface(&mut self, window: WindowId, surface: SurfaceId) {
         self.window_surfaces.insert(window, surface);
         self.revision += 1;
@@ -714,18 +671,16 @@ impl SceneReconciler {
         })
     }
 
-    /// Whether a timed effect of the look still runs: an open, close or resize animation, or a
-    /// callout that animates or expires (a still spotlight is not one). The loop keeps drawing
-    /// while it does; a settling window is [`Self::is_settling`]. Springs of nodes and
-    /// views are the scene's (`SceneGraph::has_active_animations`).
+    /// Whether a timed effect of the look still runs: an open, close or resize animation. The
+    /// loop keeps drawing while it does; a settling window is [`Self::is_settling`].
+    /// Springs of nodes and views are the scene's (`SceneGraph::has_active_animations`).
     #[must_use]
-    pub fn has_running_effects(&self, now_ms: u64) -> bool {
+    pub fn has_running_effects(&self) -> bool {
         !self.open_anims.is_empty()
             || !self.closing_windows.is_empty()
             || !self.resize_crossfades.is_empty()
             || self.edge.running()
             || self.covers.running()
-            || self.overlays.has_animated_or_expiring_callouts(now_ms)
     }
 
     /// Whether a new window still waits to be drawn (`crate::settle`), or a resized one still
@@ -741,28 +696,18 @@ impl SceneReconciler {
                 .any(|rc| rc.fade_from_ms.is_none())
     }
 
-    /// Whether something the look started still runs: an open, close or resize animation, or an
-    /// animated callout or one waiting to expire on a window that is on screen. Springs of nodes
-    /// and views are the scene's (`SceneGraph::has_active_animations`).
+    /// Whether something the look started still runs: an open, close or resize animation, or a
+    /// window that settles. Springs of nodes and views are the scene's
+    /// (`SceneGraph::has_active_animations`).
     #[must_use]
-    pub fn has_active_visual_effects(&self, desktop: &Desktop, now_ms: u64) -> bool {
-        if !self.open_anims.is_empty()
+    pub fn has_active_visual_effects(&self) -> bool {
+        !self.open_anims.is_empty()
             || self.settle.is_settling()
             || self.settle.has_below()
             || !self.closing_windows.is_empty()
             || !self.resize_crossfades.is_empty()
             || self.edge.running()
             || self.covers.running()
-        {
-            return true;
-        }
-        self.overlays.callouts.iter().any(|c| {
-            !c.is_expired(now_ms)
-                && (c.kind.is_animated() || c.expires_at_ms.is_some())
-                && desktop
-                    .placement(c.window_id)
-                    .is_some_and(|p| desktop.is_visible(&Item::Window(p.clone())))
-        })
     }
 
     /// Whether a pass with only the clock moved would write nothing new for `window`: it was drawn
@@ -1074,7 +1019,7 @@ impl SceneReconciler {
     }
 
     /// The height of each item, in the order of `desktop.items`: by its place in that order,
-    /// within the band of tiles, of what a spotlight raises, or of what is fullscreen and above.
+    /// within the band of tiles, or of what is fullscreen and above.
     /// The items are in the order they are drawn in, so no item takes a lower band than one
     /// before it: what comes after something fullscreen is above it too. Tiles next to each other
     /// in that order never overlap and share one height, as they always did, so that a hidden
@@ -1087,8 +1032,8 @@ impl SceneReconciler {
     /// nothing that comes after it.
     fn update_heights(&mut self, desktop: &Desktop) {
         self.heights.clear();
-        let mut next = [Z_TILES.0, Z_RAISED.0, Z_FULLSCREEN.0];
-        let tops = [Z_TILES.1, Z_RAISED.1, Z_FULLSCREEN.1];
+        let mut next = [Z_TILES.0, Z_FULLSCREEN.0];
+        let tops = [Z_TILES.1, Z_FULLSCREEN.1];
         let mut floor = 0;
         // The height of the run of tiles that the last ranked item belongs to, and whether that
         // run is what the user moved last: those are above the others, never in their run.
@@ -1099,22 +1044,14 @@ impl SceneReconciler {
                 Item::Group(g) => g.in_fullscreen,
             };
             let covered = item.shown() == Shown::Covered && self.item_shows(item) > 0.0;
-            let raised = matches!(item, Item::Window(p) if p.frame.style.raise);
-            let own = if fullscreen {
-                2
-            } else if raised {
-                1
-            } else {
-                0
-            };
-            let band = own.max(floor);
+            let band = usize::from(fullscreen).max(floor);
             let high = |w| {
                 let seen: Option<&WindowVisualState> = self.window_visuals.get(&w);
                 seen.is_some_and(|v| v.last_visible && v.last_base_z >= Z_FULLSCREEN.0)
             };
             if self.covers.stays_above(item, high) {
-                let z = next[2];
-                next[2] = (z + Z_STEP).min(tops[2] - (Z_STEP - 1));
+                let z = next[1];
+                next[1] = (z + Z_STEP).min(tops[1] - (Z_STEP - 1));
                 self.heights.push(z);
                 continue;
             }
@@ -1126,8 +1063,7 @@ impl SceneReconciler {
                 tiles_at = None;
             }
             floor = band;
-            let tile =
-                band != 1 && matches!(item, Item::Window(p) if p.plan.states.tiled == Edges::ALL);
+            let tile = matches!(item, Item::Window(p) if p.plan.states.tiled == Edges::ALL);
             let lifted = matches!(item, Item::Window(p) if p.lifted);
             let z = match tiles_at {
                 Some((z, run_lifted)) if tile && run_lifted == lifted => z,
@@ -1160,10 +1096,7 @@ impl SceneReconciler {
     ) -> bool {
         let outputs = || world.outputs().map(|(id, o)| (id, o.rect, o.scale));
         let focused_output = world.seat().focused_output;
-        let moving = scene.has_active_animations()
-            || self.has_active_visual_effects(desktop, now_ms)
-            || self.overlays.has_active_overlays(now_ms)
-            || self.overlay_nodes.count() > 0;
+        let moving = scene.has_active_animations() || self.has_active_visual_effects();
         let surfaces = self.surface_facts(scene);
         // What the look reads is as it was; `same` also needs the last pass to have been at rest,
         // so that the pass after movement stops still runs.
@@ -1241,8 +1174,7 @@ impl SceneReconciler {
     }
 
     /// Draw `desktop` into `scene`: spring targets, heights, rings and tags with the style
-    /// overrides, the spaces that show moved, the titles of groups, the spotlight,
-    /// callouts and the walkthrough HUD.
+    /// overrides, the spaces that show moved, and the titles of groups.
     pub fn reconcile(
         &mut self,
         desktop: &Desktop,
@@ -1273,7 +1205,6 @@ impl SceneReconciler {
         only_time_moved: bool,
     ) {
         scene.set_layer_effects(around.layer_effects.clone());
-        self.overlays.prune_expired(now_ms);
 
         // Background and root cover the output where the user is.
         let output_rect = world
@@ -2020,31 +1951,6 @@ impl SceneReconciler {
         };
         self.draw_edge_panels(desktop, glass, bounds, scene, now_ms);
         self.place_panels(world, scene);
-
-        // Reconcile Spotlight Focus Dimming, Spatial Callouts, and Walkthrough Progress HUD.
-        // Where the windows that overlays point at are, while they are on screen.
-        let mut shown: BTreeMap<WindowId, Rect> = BTreeMap::new();
-        if self.overlay_nodes.count() > 0 || self.overlays.has_active_overlays(now_ms) {
-            let spotlight = &self.overlays.spotlight;
-            let pointed = (spotlight.focus_windows.iter().copied())
-                .chain(spotlight.focus_regions.iter().map(|(w, _)| *w))
-                .chain(self.overlays.callouts.iter().map(|c| c.window_id));
-            for win in pointed {
-                if let Some(p) = desktop.placement(win)
-                    && self.placement_visible(desktop, p, scene)
-                {
-                    shown.insert(win, p.outer);
-                }
-            }
-        }
-        self.overlay_nodes.reconcile(
-            &self.overlays,
-            &self.config,
-            &shown,
-            scene,
-            output_rect,
-            now_ms,
-        );
     }
 
     /// Draw a window that the pointer holds at its new place, when that is all that differs
@@ -2069,8 +1975,6 @@ impl SceneReconciler {
             || !self.at_rest(window)
             || around.held.contains(&window)
             || self.settle.is_held(window)
-            || self.overlay_nodes.count() > 0
-            || self.overlays.has_active_overlays(now_ms)
         {
             return false;
         }
@@ -2353,7 +2257,6 @@ impl SceneReconciler {
 
     /// Take everything drawn out of the scene, as when another look takes over.
     pub fn clear(&mut self, scene: &mut SceneGraph) {
-        self.overlay_nodes.clear(scene);
         let edge = std::mem::take(&mut self.edge);
         let groups = std::mem::take(&mut self.space_groups);
         let clips = std::mem::take(&mut self.space_clips);
@@ -2497,7 +2400,7 @@ mod tests {
     use std::ops::{Deref, DerefMut};
 
     use poise_presence::Presence;
-    use poise_scene::{CalloutAccent, CalloutKind, SpatialCallout, TextFont};
+    use poise_scene::TextFont;
     use poise_wm::desktop::DesktopCache;
     use poise_wm::{AgentAnnotation, SplitOrientation, WmCommand, WmState};
 
@@ -2541,7 +2444,7 @@ mod tests {
         }
 
         fn reconcile(&mut self, wm: &WmState, scene: &mut SceneGraph, now_ms: u64) {
-            let styles = self.presence.styles(wm, &self.look.overlays().spotlight);
+            let styles = self.presence.styles(wm);
             let metrics = self.look.output_metrics(wm.outputs.keys().copied());
             let desktop = self.cache.desktop(wm, metrics, &styles);
             let world = poise_testkit::world_of(wm);
@@ -2561,7 +2464,7 @@ mod tests {
             now_ms: u64,
             dt_secs: f32,
         ) -> Vec<Rect> {
-            let styles = self.presence.styles(wm, &self.look.overlays().spotlight);
+            let styles = self.presence.styles(wm);
             let metrics = self.look.output_metrics(wm.outputs.keys().copied());
             let (desktop, builds) = self.cache.desktop_with_builds(wm, metrics, &styles);
             let world = poise_testkit::world_of(wm);
@@ -2584,7 +2487,7 @@ mod tests {
             from: u64,
             now_ms: u64,
         ) -> bool {
-            let styles = self.presence.styles(wm, &self.look.overlays().spotlight);
+            let styles = self.presence.styles(wm);
             let metrics = self.look.output_metrics(wm.outputs.keys().copied());
             self.cache.desktop(wm, metrics, &styles);
             let now = self.cache.builds();
@@ -2616,20 +2519,13 @@ mod tests {
 
         /// Where the client of `window` draws, as the backend configures it.
         fn content_of(&mut self, wm: &WmState, window: WindowId) -> Rect {
-            let styles = self.presence.styles(wm, &self.look.overlays().spotlight);
+            let styles = self.presence.styles(wm);
             let metrics = self.look.output_metrics(wm.outputs.keys().copied());
             let desktop = self.cache.desktop(wm, metrics, &styles);
             let p = desktop.placement(window).expect("placed");
             self.look
                 .metrics_of(p.plan.output)
                 .content_rect(p.frame.kind, &p.frame.style, p.outer)
-        }
-
-        fn has_active_visual_effects(&mut self, wm: &WmState, now_ms: u64) -> bool {
-            let styles = self.presence.styles(wm, &self.look.overlays().spotlight);
-            let metrics = self.look.output_metrics(wm.outputs.keys().copied());
-            let desktop = self.cache.desktop(wm, metrics, &styles);
-            self.look.has_active_visual_effects(desktop, now_ms)
         }
     }
 
@@ -2732,7 +2628,7 @@ mod tests {
 
         reconciler.reconcile(&wm, &mut scene, 0);
         assert!(reconciler.tag_node_for_window(w1).is_none());
-        assert!(!reconciler.has_running_effects(0));
+        assert!(!reconciler.has_running_effects());
 
         for (window, badge, status) in [(w1, "AI", "working"), (w2, "REVIEW", "needs_approval")] {
             wm.annotate_window(
@@ -2757,161 +2653,11 @@ mod tests {
         scene.damage.clear();
         reconciler.reconcile(&wm, &mut scene, 600);
         assert!(!scene.damage.is_dirty(), "a tag does not breathe");
-        assert!(!reconciler.has_running_effects(600));
+        assert!(!reconciler.has_running_effects());
 
         wm.annotate_window(w1, AgentAnnotation::default());
         reconciler.reconcile(&wm, &mut scene, 650);
         assert!(reconciler.tag_node_for_window(w1).is_none());
-    }
-
-    #[test]
-    fn spatial_callouts_spotlight_and_expiration_reconcile_cleanly() {
-        use poise_scene::{SpotlightConfig, WalkthroughGuide, WalkthroughStep};
-
-        let mut wm = WmState::new();
-        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
-        let (w1, _) = wm.open_window("editor", "helix");
-        let (w2, _) = wm.open_window("terminal", "foot");
-
-        let mut scene = SceneGraph::new();
-        let mut reconciler = LookRig::new(ReconcilerConfig {
-            border_width: 2.0,
-            corner_radius: 8.0,
-            animate_layout: false,
-            ..ReconcilerConfig::default()
-        });
-
-        // Baseline: zero overlay nodes.
-        reconciler.reconcile(&wm, &mut scene, 100);
-        assert_eq!(reconciler.projected_overlay_node_count(), 0);
-
-        // Enable Spotlight on w1 + attach callouts with overflowing bounds & timed expiration.
-        reconciler.overlays_mut().set_spotlight(SpotlightConfig {
-            enabled: true,
-            dim_opacity: 0.65,
-            focus_windows: vec![w1],
-            focus_regions: vec![],
-        });
-        reconciler.overlays_mut().set_callouts(
-            vec![
-                SpatialCallout {
-                    id: "box-1".into(),
-                    window_id: w1,
-                    region: Rect::new(-40.0, 20.0, 1000.0, 200.0),
-                    kind: CalloutKind::BoundingBox,
-                    accent: CalloutAccent::Info,
-                    label: Some("Review diff".into()),
-                    step_index: Some(0),
-                    expires_at_ms: Some(2_000),
-                },
-                SpatialCallout {
-                    id: "card-1".into(),
-                    window_id: w1,
-                    region: Rect::new(40.0, 240.0, 200.0, 80.0),
-                    kind: CalloutKind::CalloutCard,
-                    accent: CalloutAccent::Warning,
-                    label: Some("Verify tests".into()),
-                    step_index: Some(0),
-                    expires_at_ms: None,
-                },
-                SpatialCallout {
-                    id: "beacon-1".into(),
-                    window_id: w2,
-                    region: Rect::new(80.0, 80.0, 0.0, 0.0),
-                    kind: CalloutKind::PointerBeacon,
-                    accent: CalloutAccent::Urgent,
-                    label: None,
-                    step_index: None,
-                    expires_at_ms: None,
-                },
-            ],
-            true,
-        );
-
-        reconciler.reconcile(&wm, &mut scene, 1_000);
-        assert!(!reconciler.spotlight_node_ids().is_empty());
-        assert!(reconciler.callout_node_ids("box-1").is_some());
-        assert!(reconciler.callout_node_ids("card-1").is_some());
-        assert!(reconciler.callout_node_ids("beacon-1").is_some());
-        assert!(reconciler.has_active_visual_effects(&wm, 1_000));
-
-        // Spotlight elevates w1's WindowGroup above the z=250 scrim while w2 remains dimmed below
-        // it.
-        let z1 = scene
-            .get(reconciler.group_node_for_window(w1).unwrap())
-            .unwrap()
-            .z_index;
-        let z2 = scene
-            .get(reconciler.group_node_for_window(w2).unwrap())
-            .unwrap()
-            .z_index;
-        assert!(z1 > 250 && z2 < 250, "expected z1 ({z1}) > 250 > z2 ({z2})");
-
-        // Verify box-1 primary outline is clamped to w1's window bounds.
-        let w1_rect = wm.window_rect(w1).unwrap();
-        let box_nodes = reconciler.callout_node_ids("box-1").unwrap();
-        let primary_box = scene.get(box_nodes[1]).unwrap();
-        assert!(
-            primary_box.local_rect.x >= w1_rect.x - 0.5
-                && primary_box.local_rect.right() <= w1_rect.right() + 0.5,
-            "callout must clamp to window rect: box={:?} win={:?}",
-            primary_box.local_rect,
-            w1_rect
-        );
-
-        // Verify CalloutCard projected a LiquidGlassRect in paint order.
-        let paint = scene.collect_paint_order();
-        assert!(
-            paint
-                .iter()
-                .any(|n| matches!(n.kind, SceneNodeKind::LiquidGlassRect { .. })
-                    && n.glass.is_some()),
-            "expected LiquidGlassRect callout card in paint order"
-        );
-
-        // At now_ms = 2_000, box-1 expires deterministically while card-1 & beacon-1 remain.
-        reconciler.reconcile(&wm, &mut scene, 2_000);
-        assert!(reconciler.callout_node_ids("box-1").is_none());
-        assert!(reconciler.callout_node_ids("card-1").is_some());
-        assert!(reconciler.callout_node_ids("beacon-1").is_some());
-
-        // Guided walkthrough swaps overlays atomically and cleans up completely on stop.
-        reconciler
-            .overlays_mut()
-            .start_walkthrough(WalkthroughGuide {
-                id: "wt".into(),
-                title: "Tour".into(),
-                active_step: 0,
-                steps: vec![WalkthroughStep {
-                    title: Some("Only step".into()),
-                    caption: "Focus terminal".into(),
-                    spotlight: Some(SpotlightConfig {
-                        enabled: true,
-                        dim_opacity: 0.6,
-                        focus_windows: vec![w2],
-                        focus_regions: vec![],
-                    }),
-                    callouts: vec![SpatialCallout {
-                        id: "wt-hl".into(),
-                        window_id: w2,
-                        region: Rect::new(10.0, 10.0, 150.0, 90.0),
-                        kind: CalloutKind::Highlight,
-                        accent: CalloutAccent::Success,
-                        label: Some("Output".into()),
-                        step_index: None,
-                        expires_at_ms: None,
-                    }],
-                }],
-            })
-            .unwrap();
-        reconciler.reconcile(&wm, &mut scene, 2_100);
-        assert!(!reconciler.walkthrough_node_ids().is_empty());
-        assert!(reconciler.callout_node_ids("wt-hl").is_some());
-        assert!(reconciler.callout_node_ids("card-1").is_none());
-
-        reconciler.overlays_mut().stop_walkthrough();
-        reconciler.reconcile(&wm, &mut scene, 2_200);
-        assert_eq!(reconciler.projected_overlay_node_count(), 0);
     }
 
     #[test]
@@ -3028,6 +2774,47 @@ mod tests {
             .local_rect;
         assert_eq!(label.x - strip.x, 16.0);
         assert_eq!(label.right(), slots[0].1.right() - 12.0);
+    }
+
+    #[test]
+    fn titles_go_left_to_the_middle_or_right_as_title_align_says() {
+        use poise_types::TitleAlign;
+        let place = |align| {
+            let mut wm = WmState::new();
+            wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+            let mut look = LookRig::new(ReconcilerConfig {
+                animate_layout: false,
+                edge: EdgeStyle {
+                    title_align: align,
+                    ..EdgeStyle::default()
+                },
+                text_measure: Some(Arc::new(FixedMeasure)),
+                ..ReconcilerConfig::default()
+            });
+            wm.take_look_metrics(&look.config.metrics());
+            wm.open_window("abcd", "foot");
+            wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::Tabbed));
+            wm.open_window("b", "foot");
+            let mut scene = SceneGraph::new();
+            look.reconcile(&wm, &mut scene, 0);
+            let paint = scene.collect_paint_order();
+            paint
+                .iter()
+                .find(
+                    |n| matches!(&n.kind, SceneNodeKind::TextLabel { text, .. } if text == "abcd"),
+                )
+                .expect("a title")
+                .local_rect
+                .x
+        };
+        let [left, center, right] =
+            [TitleAlign::Left, TitleAlign::Center, TitleAlign::Right].map(|a| place(Some(a)));
+        assert!(right - left > 100.0, "room to the right: {left} {right}");
+        assert!(
+            (center - (left + right) * 0.5).abs() <= 1.0,
+            "{left} {center} {right}"
+        );
+        assert_eq!(place(None), center, "in the middle when it is not set");
     }
 
     #[test]

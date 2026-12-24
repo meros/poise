@@ -34,7 +34,7 @@ they were. A workspace that never left the manual tree serializes exactly as bef
 ### Trying another engine
 
 `manual` is the default for every workspace, and an engine is chosen for the focused workspace only.
-There is no default binding, and the command palette does not know the engines. From a terminal:
+There is no default binding. From a terminal:
 
 ```sh
 swaymsg poise_engine scrolling      # or master-stack

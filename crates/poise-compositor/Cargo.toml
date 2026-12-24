@@ -19,14 +19,12 @@ path = "src/main.rs"
 [dependencies]
 poise-backend = { workspace = true, default-features = false }
 poise-config = { workspace = true }
-poise-shell = { workspace = true }
 poise-shell-i3 = { workspace = true }
 poise-shell-float = { workspace = true }
 poise-wm = { workspace = true }
 libc = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-poise-input = { workspace = true }
 tracing-journald = "0.3"
 tracing-appender = "0.2"
 

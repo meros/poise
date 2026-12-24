@@ -5,8 +5,7 @@ use thiserror::Error;
 use crate::criteria::WindowCriteria;
 use crate::id::{NodeId, OutputId, WindowId};
 use crate::layout::{
-    Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, LayoutTreeNode, ScrollCommand,
-    WidthChange,
+    Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, ScrollCommand, WidthChange,
 };
 use crate::no_effect::has_title_placeholder;
 use crate::tree::{AgentAnnotation, LayoutMode, WindowRule, WindowShell};
@@ -344,12 +343,6 @@ pub enum WmCommand {
     SetBindingMode(String),
     Exec(String),
     ToggleOverview,
-    /// Toggle the native Liquid Glass Agent Command Deck HUD (`poise_agent_hud`).
-    ToggleAgentHud,
-    /// Toggle the non-destructive Interactive Timeline Scrubbing Mode (`poise_timeline_scrub`).
-    ToggleTimelineScrub,
-    /// Toggle the native Liquid Glass Command Palette Mode (`poise_command_palette`).
-    ToggleCommandPalette,
     ReloadConfig,
     /// `exit`: end the session (what `swaymsg exit` and logout menus send).
     Exit,
@@ -379,29 +372,6 @@ pub enum WmCommand {
         window: WindowId,
         annotation: AgentAnnotation,
     },
-    /// Create (or resize) a sandboxed offscreen Agent Workspace decoupled from physical outputs.
-    CreateAgentWorkspace {
-        name: String,
-        owner: String,
-        width: f32,
-        height: f32,
-    },
-    /// Destroy a sandboxed offscreen Agent Workspace without disturbing the user's active workspace.
-    DestroyAgentWorkspace {
-        name: String,
-    },
-    /// Assign a specific managed window to a target workspace (user or agent) without switching
-    /// the user's active workspace or stealing human focus.
-    AssignWindowToWorkspace {
-        window: WindowId,
-        workspace: String,
-    },
-    /// Materialize a recursive layout tree onto `workspace` without stealing human focus
-    /// when targeting an inactive or offscreen workspace.
-    ApplyLayoutTree {
-        workspace: String,
-        root: Option<LayoutTreeNode>,
-    },
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -410,6 +380,12 @@ pub enum ParseCommandError {
     Empty,
     #[error("unknown or unsupported command: `{0}`")]
     Unknown(String),
+    /// Poise had this command before 0.9.
+    #[error("`{0}` was removed in Poise 0.9")]
+    Removed(String),
+    /// Answers to an agent's request, which only the owner's key gives.
+    #[error("`{0}` works only alone in a key binding")]
+    KeyOnly(String),
     #[error("missing argument for `{0}`")]
     MissingArg(&'static str),
     /// The command is known, but not with these arguments.
@@ -967,9 +943,15 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         }
         "workspace_transform" => parse_workspace_transform(&tokens[1..]),
         "poise_overview" | "overview" => Ok(WmCommand::ToggleOverview),
-        "poise_agent_hud" | "agent_hud" => Ok(WmCommand::ToggleAgentHud),
-        "poise_timeline_scrub" | "timeline_scrub" => Ok(WmCommand::ToggleTimelineScrub),
-        "poise_command_palette" | "command_palette" => Ok(WmCommand::ToggleCommandPalette),
+        name @ ("poise_command_palette"
+        | "command_palette"
+        | "poise_agent_hud"
+        | "agent_hud"
+        | "poise_timeline_scrub"
+        | "timeline_scrub") => Err(ParseCommandError::Removed(name.to_string())),
+        name @ ("poise_approve" | "poise_reject") => {
+            Err(ParseCommandError::KeyOnly(name.to_string()))
+        }
         "poise_undo" => Ok(WmCommand::Undo),
         "poise_redo" => Ok(WmCommand::Redo),
         "poise_engine" => match rest.first().copied() {

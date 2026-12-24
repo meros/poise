@@ -334,7 +334,6 @@ impl ShellI3 {
             "composition_mode": modes.active_mode_name(),
             "overview_active": modes.is_overview_active(),
             "pip_window": modes.clone_preview_window().map(WindowId::raw),
-            "peek_workspace": modes.peek_workspace(),
         }))
     }
 

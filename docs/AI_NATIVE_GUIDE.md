@@ -1,96 +1,94 @@
 # AI agents in Poise
 
-An agent can see the desktop, arrange windows, and work in a workspace of its own, through a socket
-(`POISE_AI_SOCK`, JSON-RPC 2.0, one message per line) or through the MCP server `poisectl mcp` with
-62 tools and 10 resources.
+An agent can read the desktop, run commands, take pictures of windows and type in them, through a
+socket (`POISE_AI_SOCK`, JSON-RPC 2.0, one message per line) or through the MCP server
+`poisectl mcp`, with 24 tools and 4 resources. An agent that uses a token has only the rights you
+give it, and can be made to wait for your yes.
 
-> **Any program that you run can use this socket with full control, and approve what waits for approval.** A token limits only a program that uses one. So tokens and approvals guide a well-behaved agent; they do not protect you from a hostile program.
-> Apps in a sandbox such as Flatpak get neither the socket nor the Wayland protocols for capture and input, unless you open the socket's folder to them.
-
-> **Keys.** `Mod+P`, `Mod+Shift+A` and `Mod+Shift+T` below exist only when your config has no `bindsym` of its own. Otherwise bind the
-> commands `poise_command_palette`, `poise_agent_hud` and `poise_timeline_scrub`.
-
----
+> **A token limits only a program that uses one.** Any program that runs as you can use this socket
+> without a token. It then has full control, and can approve what waits for approval. So tokens and
+> approvals guide a well-behaved agent; they do not protect you from a hostile program.
+>
+> Apps in a sandbox such as Flatpak do not get the Wayland protocols for capture and input. They do
+> not see the socket either, unless you open its folder to them.
 
 ## 1. Start
 
-Every Poise session exports `POISE_AI_SOCK` automatically to spawned terminals and child processes.
+Every program that you start in Poise has `POISE_AI_SOCK`. See if it works, and what this connection
+may do:
 
-### Verify live connectivity & capabilities
 ```bash
 poisectl ai doctor
-```
-It checks the connection, and shows the rights of this session, the focus guard, waiting approvals,
-handoffs, agent workspaces and counters.
-
-For compact self-discovery of the active session (also available to agents via MCP tool
-`poise_describe_capabilities`):
-```bash
 poisectl ai describe
 ```
 
-### Generate an MCP client config snippet
-Print a ready-to-paste `mcpServers` JSON config for Claude Desktop, Claude Code, Cursor, or any
-stdio MCP host:
+Print the `mcpServers` part of the config for Claude Code, Claude Desktop, Cursor or another MCP
+program, with a token for a role:
 
 ```bash
-# Local admin session (uses POISE_AI_SOCK from the environment)
-poisectl ai mcp-config
-
-# Mint & embed an audited least-privilege preset token automatically
-poisectl ai mcp-config --preset layout_copilot --agent claude-copilot
-poisectl ai mcp-config --preset sandboxed_runner --agent runner-1 --workspaces agent:runner-1
+poisectl ai mcp-config --preset layout_copilot --agent claude
 ```
 
-### Run the built-in MCP stdio server
-```bash
-# With POISE_AI_TOKEN set, it uses that token
-POISE_AI_TOKEN="poise_tok_..." poisectl mcp
-```
-You can also pass `--ai-socket <PATH>` and `--token <TOKEN>` before `mcp` or `ai`. When `--token` is
-omitted, `poisectl` reads `POISE_AI_TOKEN` from the environment automatically.
-
----
+Without `--preset` there is no token, and the agent gets full control. `poisectl mcp` is the server
+itself. It reads the token from `POISE_AI_TOKEN`, or from `--token <TOKEN>` before `mcp` or `ai`.
 
 ## 2. Roles and tokens
 
-A program that connects without a token is `local-admin` and may do everything. To give an agent
-less, make a token with `--preset`:
+| Role (`--preset`) | Read, take pictures | Arrange and mark windows | Start programs | Type and click | Waits for your yes |
+| --- | :---: | :---: | :---: | :---: | --- |
+| `observer` | Yes | No | No | No | |
+| `layout_copilot` | Yes | Yes | No | No | |
+| `sandboxed_runner` | Yes | Yes | Yes | Yes | Nothing, but it must have `--workspaces` |
+| `supervised_operator` | Yes | Yes | Yes | Yes | To run commands, type and click |
+| `admin` | Yes | Yes | Yes | Yes | Nothing, and it can approve for others |
 
-| Preset | `read_tree` & `capture_window` | `arrange_windows` & `annotate` | `spawn` | `inject_input` | Approval Gate | Workspace Sandbox |
-| --- | :---: | :---: | :---: | :---: | --- | --- |
-| `observer` | Yes | No | No | No | None | Optional |
-| `layout_copilot` | Yes | Yes | No | No | None | Optional |
-| `sandboxed_runner` | Yes | Yes | Yes | Yes | None | **Required** (`--workspaces`) |
-| `supervised_operator` | Yes | Yes | Yes | Yes | `inject_input`, `arrange_windows` | Optional |
-| `admin` | Yes | Yes | Yes | Yes | None | Optional |
+With `--workspaces` an agent sees and changes only the workspaces you name, and their windows.
 
 ```bash
-# Read + capture only
 poisectl ai token mint --agent auditor --preset observer --ttl-ms 3600000
+poisectl ai token mint --agent runner --preset sandboxed_runner --workspaces 9
+poisectl ai token mint --agent claude --preset supervised_operator
 
-# Sandboxed browser/test runner with virtual input strictly confined to agent:runner
-poisectl ai workspace create agent:runner --owner runner --width 1280 --height 800
-poisectl ai token mint --agent runner --preset sandboxed_runner --workspaces agent:runner
-
-# Supervised operator whose layout & input actions pause for human approval
-poisectl ai token mint --agent copilot --preset supervised_operator
-
-# Inspect active sessions/tokens (secrets are never exposed) and revoke live
-poisectl ai token list
-poisectl ai token revoke tok-1
-
-# Query the bounded structured AuditJournal
+poisectl ai token list                 # never shows the secrets
+poisectl ai token revoke tok-1         # works at once
 poisectl ai audit --outcome denied --limit 20
 ```
 
----
+## 3. Say yes or no
 
-## 3. The focus guard and approvals
+When an agent asks for something that needs your yes, the call returns
+`{ "queued": true, "approval_id": "apr-1", "status": "pending" }` and nothing happens yet. A line at
+the top of the focused screen shows who asks and for what. The oldest request comes first.
 
-### Focus guard
-While you type or move the pointer, and for a moment after, agents cannot change the window that you
-use, or a workspace that you protect. Their own workspaces stay open to them.
+Two keys answer the request on that line. They have no default; choose your own:
+
+```
+bindsym Mod4+F9 poise_approve
+bindsym Mod4+F10 poise_reject
+```
+
+- A key answers only a request that was on the screen for half a second, and never the next one by
+  mistake.
+- A request that is too long for the line cannot be approved with the key, only rejected. Read it
+  with `poisectl ai approvals`.
+- The two commands work only alone in a `bindsym` or `bindcode`, and only from a real keyboard: not
+  from a socket, a virtual keyboard or a gesture, and not while the screen is locked.
+
+Or from a terminal:
+
+```bash
+poisectl ai approvals --status pending
+poisectl ai approve apr-1
+poisectl ai reject apr-2 --reason "wait until the build is done"
+```
+
+The window that a request is about gets a tag and a warning ring in the look `edge`.
+
+## 4. The focus guard
+
+Off by default. When it is on, an agent gets a refusal if it changes the window that you use while
+you type or move the pointer, or for a moment after. A workspace that you protect is closed to
+agents in the same way, and the rest of the time what they do there waits for your yes.
 
 ```bash
 poisectl ai focus-guard enable --cooldown-ms 2500 --protect-focused true --protect-workspace 1
@@ -98,158 +96,42 @@ poisectl ai focus-guard status
 poisectl ai focus-guard disable
 ```
 
-### Approvals
-When a token's `require_approval_for` (e.g. `supervised_operator`) or Focus Guard defers an RPC:
-1. The RPC returns `{ "queued": true, "approval_id": "apr-1", "status": "pending" }` without
-   executing.
-2. The window shows that it needs you (a tag and a steady warning ring in the look `edge`), and
-   `approval.requested` is sent.
-3. Resolve from the CLI, natural language, MCP, or directly in the agent overlay (`Mod+Shift+A`) by
-   pressing **`a`** (approve) or **`x`** (reject):
+## 5. What an agent does
+
+Commands are the sway and Poise commands of [SETTINGS.md](SETTINGS.md), run in one step that one
+undo takes back. With `dry_run` nothing changes, and the answer says what would. The `node_id` of a
+window in the snapshot is its `con_id` in a command: `[con_id=12] move container to workspace 9`.
 
 ```bash
-poisectl ai approvals --status pending
-poisectl ai approve apr-1
-poisectl ai reject apr-2 --reason "wait until build finishes"
-```
-
----
-
-## 4. Plain English, and the command palette (`Mod+P`)
-
-Poise understands a set of English phrases about windows, by their titles and app ids. It is a
-parser (`poise-ai/src/intent.rs`), not a language model, and nothing leaves the computer:
-
-```bash
-poisectl ai do "put terminal left 60% and browser right"
-poisectl ai do "tile editor 70% logs 30%" --preview
-poisectl ai do "spotlight terminal"
-poisectl ai do "enable focus guard 3000ms"
-poisectl ai do "approve pending"
+poisectl ai snapshot                              # all screens, workspaces and windows
+poisectl ai watch                                 # what happens, as it happens
+poisectl ai capture 12 window.png                 # also when it is covered or on another workspace
+poisectl ai wait-window --app-id firefox
+poisectl ai watch-visual 12 --timeout-ms 5000     # until its picture changes
+poisectl ai type 12 "hello"
+poisectl ai key 12 Return
+poisectl ai click 12 40 60
+poisectl ai scroll 12 40 60 3
 poisectl ai undo
 poisectl ai redo
 ```
 
-Press **`Mod+P`** (or run `poisectl ai palette "put editor left 65%"`) to open the palette. The
-layout that the text gives shows underneath while you type:
-- **`Enter`** does it, as one step that undo takes back.
-- **`Escape`** closes it and changes nothing.
+Here `12` is the window's `id` in the snapshot. Typing and clicking go to that window and do not
+take your focus.
 
----
+## 6. The MCP server
 
-## 5. Agent workspaces, and the agent overlay (`Mod+Shift+A`)
+- **Resources:** `poise://desktop/snapshot`, `history`, `audit` and `approvals`.
+- **See:** `poise_get_desktop`, `poise_list_windows`, `poise_capture_window`,
+  `poise_capture_window_diff`, `poise_wait_for_window`, `poise_wait_for_visual_change`
+- **Change:** `poise_run_commands`, `poise_focus_window`, `poise_annotate_window`, `poise_undo`,
+  `poise_redo`
+- **Type and click:** `poise_type_text`, `poise_send_key`, `poise_click_window`,
+  `poise_scroll_window`
+- **Rights:** `poise_describe_capabilities`, `poise_mint_token`, `poise_revoke_token`,
+  `poise_list_sessions`, `poise_get_audit_log`, `poise_list_approvals`, `poise_approve_request`,
+  `poise_reject_request`, `poise_set_focus_guard`
 
-An agent can run apps in a workspace that no screen shows. Its windows go there without taking your
-focus ( `poisectl ai rule add ... --auto-create-agent-workspace --focus-policy no_focus`) and the
-agent types and clicks in them with input of its own (`ai.click_window`, `ai.type_text`,
-`ai.send_key`, `ai.scroll_window`).
-
-- Press **`Mod+Shift+A`** (or `poisectl ai hud`) to open the overlay:
-  - A live picture of each agent's windows with its state (`working`, `needs_approval`, `done`,
-    `error`), the number of waiting approvals, and the focus guard.
-  - **`Left`/`Right`/`Tab`** select card · **`Enter`** peek/focus · **`a`** approve pending ·
-    **`x`** reject pending · **`u`** undo · **`Escape`** dismiss.
-- Show an agent's workspace on your screen, and keep your focus:
-  ```bash
-  poisectl ai peek agent:runner --style split
-  poisectl ai peek off
-  ```
-
----
-
-## 6. Older layouts (`Mod+Shift+T`) and counters
-
-Poise keeps the last layouts, and marks that you or an agent set. They are lost at a live switch:
-
-```bash
-poisectl ai timeline mark "before refactor"
-poisectl ai timeline list --limit 10
-poisectl ai timeline diff 2 5
-poisectl ai timeline restore 2 --preview
-poisectl ai telemetry
-```
-
-Press **`Mod+Shift+T`** (or `poisectl ai timeline scrub on`) to go through them: `Left`/`Right` or
-`h`/`l` step, **`Enter`** brings one back (undo takes it away again), **`Escape`** cancels.
-
----
-
-## 7. Pointing at things
-
-An agent can mark a place in a window, dim everything else, or lead you through steps. The look
-`win31` does not draw these:
-
-```bash
-# Mark a part of a window
-poisectl ai callout set 12 40 60 320 90 --kind callout_card --accent info --label "Check failing assertion"
-poisectl ai callout list
-poisectl ai callout clear --window 12
-
-# Dim everything but one window
-poisectl ai spotlight on --window 12 --dim 0.65
-poisectl ai spotlight off
-
-# Several steps, from a file
-poisectl ai walkthrough start guide.json
-poisectl ai walkthrough next
-poisectl ai walkthrough prev
-poisectl ai walkthrough stop
-```
-
----
-
-## 8. From one agent to another
-
-An agent can hand work to another: windows, a summary and a list. It needs the right `annotate`, and
-`read_tree` to list. The topic `handoff` sends `handoff.created`, `handoff.claimed` and
-`handoff.completed`:
-
-```bash
-# Agent Alpha hands over to agent Beta
-poisectl --token "$ALPHA_TOKEN" ai handoff create \
-  --workspace agent:shared \
-  --to agent-beta \
-  --windows 12,15 \
-  --summary "Unit tests fail in parser; logs open in window 15" \
-  --item "Inspect stack trace in terminal #15" \
-  --item "Patch tokenizer and re-run cargo nextest"
-
-# List open handoffs (or read MCP resource poise://desktop/handoffs)
-poisectl --token "$BETA_TOKEN" ai handoff list --to agent-beta --state open
-
-# Agent Beta claims and completes the handoff
-poisectl --token "$BETA_TOKEN" ai handoff claim hof-1
-poisectl --token "$BETA_TOKEN" ai handoff complete hof-1 --resolution "Fixed off-by-one and verified green tests"
-```
-
----
-
-## 9. The MCP server
-
-`poisectl mcp` has 62 tools and 10 resources over stdio:
-
-- **Resources (`resources/list`, `resources/read`, `resources/subscribe`):**
-  - `poise://desktop/snapshot` · `poise://desktop/history` · `poise://desktop/audit`
-  - `poise://desktop/profiles` · `poise://desktop/rules` · `poise://desktop/timeline`
-  - `poise://desktop/telemetry` · `poise://desktop/overlays` · `poise://desktop/approvals`
-  - `poise://desktop/handoffs`
-- **Key Tool Groups:**
-  - *Self-Discovery & Sessions:* `poise_describe_capabilities`, `poise_mint_token` (with `preset`),
-    `poise_revoke_token`, `poise_list_sessions`, `poise_get_audit_log`, `poise_get_telemetry`
-  - *Multi-Agent Handoffs:* `poise_create_handoff`, `poise_list_handoffs`, `poise_claim_handoff`,
-    `poise_complete_handoff`
-  - *Safety & Approvals:* `poise_list_approvals`, `poise_approve_request`, `poise_reject_request`,
-    `poise_set_focus_guard`
-  - *Spatial Layout & Intents:* `poise_run_intent`, `poise_toggle_command_palette`,
-    `poise_solve_layout`, `poise_arrange_workspace`, `poise_apply_recipe`, `poise_preview_layout`,
-    `poise_commit_preview`, `poise_cancel_preview`, `poise_undo`, `poise_redo`
-  - *Observation & Vision:* `poise_get_desktop`, `poise_list_windows`, `poise_capture_window`
-    (`dhash64` short-circuit), `poise_capture_window_diff`, `poise_wait_for_window`,
-    `poise_wait_for_visual_change`
-  - *Sandboxed Automation:* `poise_create_agent_workspace`, `poise_destroy_agent_workspace`,
-    `poise_peek_workspace`, `poise_send_key`, `poise_type_text`, `poise_click_window`,
-    `poise_scroll_window`, `poise_run_workflow`
-  - *Profiles, Rules, Overlays & Time-Travel:* `poise_{save,apply,list,delete}_profile`,
-    `poise_{add,remove,list}_rule`, `poise_{set,clear}_callouts`, `poise_set_spotlight`,
-    `poise_{start,step,stop}_walkthrough`, `poise_timeline_{list,diff,mark,restore}`,
-    `poise_scrub_timeline`, `poise_toggle_agent_hud`
+An agent with a token cannot approve requests, or make tokens, unless its role is `admin`. Tools and
+methods that 0.9 removed answer "was removed in Poise 0.9", and what to use instead when there is
+something.
