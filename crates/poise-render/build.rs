@@ -222,6 +222,13 @@ fn to_vulkan(name: &str, stage: Stage, source: &str) -> (String, Vec<Uniform>) {
             );
             continue;
         }
+        if code == "discard;" {
+            // glslang makes this a demote, after which the shader goes on for nothing: a window's
+            // shadow was worked out for every pixel under the window. In GLES a discard ends it.
+            body.push_str("{ discard; return; }\n");
+            continue;
+        }
+        assert!(!code.contains("discard"), "{name}: discard on its own line");
         body.push_str(line);
         body.push('\n');
     }

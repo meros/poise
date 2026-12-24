@@ -616,6 +616,133 @@ fn wallpaper_cursor_and_direct_scanout() {
     draw(&mut gpu, &graph(1.0, vec![scanout]));
 }
 
+/// The scene is only cleared when no wallpaper covers it. Nothing of the frame before may show:
+/// not without a wallpaper, not beside a picture of another shape, not through a translucent one.
+#[test]
+fn nothing_of_the_last_frame_shows_through_the_background() {
+    let mut gpu = gpu();
+    let path = std::env::temp_dir().join(format!("poise-background-{}.png", std::process::id()));
+    let picture = |w, h, translucent| {
+        let path = path.with_extension(format!("{w}x{h}-{translucent}.png"));
+        RgbaFrame::from_rgba(w, h, pixels(w, h, 1, translucent))
+            .unwrap()
+            .save_png(&path)
+            .unwrap();
+        Wallpaper::Image(path)
+    };
+    let backgrounds = [
+        None,
+        Some(picture(40, 300, false)),
+        None,
+        Some(picture(320, 20, false)),
+        Some(picture(200, 150, true)),
+        Some(Wallpaper::Color([40, 90, 160])),
+        None,
+    ];
+    let card = Rect::new(200.0, 120.0, 90.0, 70.0);
+    let on_the_background = || PassKind::MainComposite {
+        ops: vec![
+            DrawOp::WindowShadow {
+                window: card,
+                clip: Some(Squircle::smooth(12.0)),
+                color: Srgba::new(0.0, 0.0, 0.0, 0.6),
+                blur_radius: 24.0,
+                offset: [3.0, 8.0],
+                opacity: 0.8,
+            },
+            solid(
+                card,
+                LinearRgba::new(0.2, 0.3, 0.8, 0.5),
+                Some(Squircle::smooth(12.0)),
+            ),
+        ],
+    };
+    let loud = LinearRgba::new(1.0, 0.0, 1.0, 1.0);
+    for scale in SCALES {
+        for background in &backgrounds {
+            match background {
+                Some(wallpaper) => gpu.set_wallpaper(wallpaper),
+                None => gpu.remove_wallpaper(),
+            }
+            let covered = PassKind::MainComposite {
+                ops: vec![solid(OUTPUT, loud, None)],
+            };
+            draw(&mut gpu, &graph(scale, vec![covered]));
+            let bare = draw(&mut gpu, &graph(scale, vec![on_the_background()]));
+
+            // The same when only a part is drawn again, first covered and then bare.
+            let part = Rect::new(180.3, 100.6, 130.0, 60.0);
+            let textures = std::mem::take(&mut gpu.textures);
+            for ops in [vec![solid(part, loud, None)], vec![]] {
+                let PassKind::MainComposite { ops: mut all } = on_the_background() else {
+                    unreachable!()
+                };
+                all.extend(ops);
+                let mut g = graph(scale, vec![PassKind::MainComposite { ops: all }]);
+                g.expanded_damage = vec![part];
+                gpu.render_rgba_with_age(&g, &textures, 1).unwrap();
+            }
+            gpu.textures = textures;
+
+            for (x, y) in [
+                (0, 0),
+                (bare.width - 1, 0),
+                (0, bare.height - 1),
+                (bare.width - 1, bare.height - 1),
+            ] {
+                let [r, g, b, _] = bare.pixel(x, y);
+                assert!(
+                    [r, g, b] != [255, 0, 255],
+                    "{background:?} at {scale}: the last frame at {x}, {y}"
+                );
+            }
+        }
+    }
+    for background in backgrounds.into_iter().flatten() {
+        if let Wallpaper::Image(path) = background {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Where a shader stops drawing a pixel, the pixels beside it keep the edge GLES gives them: the
+/// rounded corners of every op that has some, with the shadow around them, on fractional pixels.
+#[test]
+fn rounded_edges_beside_pixels_that_are_not_drawn() {
+    let mut gpu = gpu();
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+        for (radius, exponent) in [(3.0, 2.0), (12.0, 2.0), (12.0, 4.0), (40.0, 3.0)] {
+            let clip = Some(Squircle { radius, exponent });
+            let mut ops = Vec::new();
+            for (i, opacity) in [1.0, 0.6].into_iter().enumerate() {
+                let window = Rect::new(130.3 + 180.0 * i as f32, 90.7, 130.4, 100.2);
+                ops.push(DrawOp::WindowShadow {
+                    window,
+                    clip,
+                    color: Srgba::new(0.0, 0.0, 0.0, 0.9),
+                    blur_radius: 18.0,
+                    offset: [0.0, 6.0],
+                    opacity: 1.0,
+                });
+                let mut client = surface(buffer(2, 200, 150, false), window);
+                if let DrawOp::Surface {
+                    clip: c,
+                    opacity: o,
+                    ..
+                } = &mut client
+                {
+                    (*c, *o) = (clip, opacity);
+                }
+                ops.push(client);
+                let below = Rect::new(window.x, 230.4, 130.4, 90.3);
+                ops.push(solid(below, LinearRgba::new(0.9, 0.9, 0.9, 1.0), clip));
+            }
+            let all = PassKind::MainComposite { ops };
+            draw(&mut gpu, &graph(scale, vec![all]));
+        }
+    }
+}
+
 #[test]
 fn the_wallpaper_fades_in_over_the_desktop() {
     let mut gpu = gpu();

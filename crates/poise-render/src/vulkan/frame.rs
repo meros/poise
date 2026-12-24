@@ -444,12 +444,14 @@ impl FrameContext<'_> {
             rec.copy(self.dev, scene, saved, area.into_iter(), (-x, -y));
             stats.blur_band_slices += 1;
         }
-        rec.open(
-            self.dev,
-            scene,
-            Load::Clear(clear),
-            limits.scissor(canvas.size),
-        );
+        // The wallpaper covers every pixel, so the clear is only for a scene that was never drawn:
+        // on Intel's Xe2 it doubles the cost of the draw that follows.
+        let load = if self.wallpaper.is_some() && scene.state.get() != ImageState::Undefined {
+            Load::Keep
+        } else {
+            Load::Clear(clear)
+        };
+        rec.open(self.dev, scene, load, limits.scissor(canvas.size));
         if let Some(wallpaper) = self.wallpaper {
             self.draw_wallpaper(rec, canvas, colors, wallpaper, 1.0)?;
         }
@@ -1630,7 +1632,7 @@ impl FrameContext<'_> {
         };
         let Some(parts) = parts else {
             rec.use_image(self.dev, scene, ImageState::Sampled);
-            rec.open(self.dev, output.image, Load::Clear([0.0; 4]), None);
+            rec.open(self.dev, output.image, Load::Discard, None);
             draw(rec)?;
             rec.close(self.dev);
             return Ok(());

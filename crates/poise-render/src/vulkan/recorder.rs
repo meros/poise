@@ -95,6 +95,9 @@ impl Arena {
 pub(super) enum Load {
     Clear([f32; 4]),
     Keep,
+    /// For a pass that writes every pixel of the area without reading it. A clear would fill it
+    /// twice: not every GPU has fast ones (Intel has none from Xe2 on).
+    Discard,
 }
 
 /// What a draw reads its vertices from.
@@ -576,6 +579,7 @@ impl Recorder {
                         color: vk::ClearColorValue { float32 },
                     }),
                 Load::Keep => attachment.load_op(vk::AttachmentLoadOp::LOAD),
+                Load::Discard => attachment.load_op(vk::AttachmentLoadOp::DONT_CARE),
             }];
         let info = vk::RenderingInfo::default()
             .render_area(area)
