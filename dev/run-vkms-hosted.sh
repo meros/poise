@@ -306,6 +306,21 @@ if ((${#NAMES[@]} > 1)); then
     echo "$power_from $(now_ms)" >>"$OUT/expected-dark.txt"
 fi
 
+# 8b. A switch while every output is dark and its buffers are freed (10 s): the next Poise keeps them
+# dark, and lights them when asked.
+dark_from="$(now_ms)"
+ipc output '*' power off
+sleep 12
+timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch >"$OUT/dark-switch.json" || fail "the switch in the dark answered"
+POISE="$(wait_ready "$POISE")"
+echo "switch-dark $dark_from $(now_ms)" >>"$OUT/events.txt"
+sleep 1
+check "a switch in the dark keeps the outputs dark" "dump | jq -e '$outputs | all(.lit == false)' >/dev/null"
+ipc output '*' power on
+sleep 1.5
+echo "$dark_from $(now_ms)" >>"$OUT/expected-dark.txt"
+check "they light after a switch in the dark" "dump | jq -e '$outputs | all(.lit)' >/dev/null"
+
 # 9. Lock. A pending lock (asked for while Poise is stopped) and a kill: the host takes the planes
 # off, the next Poise starts locked and draws. Then a confirmed lock and a kill.
 SWAYLOCK="$(command -v swaylock || true)"
