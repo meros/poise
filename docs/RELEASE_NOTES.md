@@ -47,8 +47,8 @@ The first version meant for every day, for people who like sway.
   workspaces, handoffs between agents, callouts, spotlight and guided tours. The MCP server has 24
   tools instead of 62. An old name answers that it was removed in Poise 0.9. A hidden workspace of
   an agent becomes an ordinary one at the switch, so no window is lost.
-- Vulkan draws, and OpenGL ES where Vulkan cannot start. `renderer = "gles"` in `config.toml` goes
-  back.
+- Vulkan draws, and OpenGL ES where no graphics card can do it. The file `~/.config/poise/no-vulkan`
+  brings OpenGL ES back: see [VULKAN.md](VULKAN.md#choose-gles).
 - Snapping is on. `floating_snap off` turns it off.
 - After an unlock the keyboard is back in the window that had it, also when the pointer is over
   another one.
@@ -67,8 +67,9 @@ The first version meant for every day, for people who like sway.
 - Poise has run every day on one laptop only, with Intel graphics and NixOS.
 - HDR is off, and gives a black picture on that laptop's own screen.
 - One graphics card, and one set of settings for each kind of input device.
-- Vulkan as the default is new. It has not been through several normal days, or a real sleep and
-  wake: see [VULKAN.md](VULKAN.md#why-vulkan-is-the-default).
+- Vulkan as the default is new. It has not been through several normal days, a real sleep and wake,
+  or a login on a real screen (only live switches): see
+  [VULKAN.md](VULKAN.md#why-vulkan-is-the-default).
 - How much power Poise uses, and how it does beside other compositors, has not been measured on a
   real screen.
 
