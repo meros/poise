@@ -115,11 +115,10 @@ or `layout.floating_snap = false` in TOML. sway refuses the line, so keep it out
 sway reads too; `swaymsg floating_snap off` lasts until you log out, or until a reload after a
 change to a layout setting in the file.
 
-<!-- 0.9: when feat/tiled-drag is on main or in its group:
 ## Dragging a tile
 
 `floating_modifier` and the left button pick up a tiled window. It lands beside another, in its
-place, among tabs, or on an empty workspace: see [TILED_DRAG.md](TILED_DRAG.md). -->
+place, among tabs, or on an empty workspace: see [TILED_DRAG.md](TILED_DRAG.md).
 
 ## Settle hold
 

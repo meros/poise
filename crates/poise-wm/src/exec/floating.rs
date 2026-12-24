@@ -5,7 +5,7 @@ use poise_shell::Edges;
 
 use super::{CommandResult, Target};
 use crate::command::CommandError;
-use crate::id::{NodeId, OutputId};
+use crate::id::{NodeId, OutputId, WorkspaceId};
 use crate::state::{ContainerChange, WmEvent, WmState};
 use crate::tree::{FullscreenMode, LayoutMode};
 
@@ -34,6 +34,16 @@ pub struct Grab {
     /// screen when a window at rest is grabbed. On others, and with `None` on all of them, it is
     /// rounded to whole pixels.
     pub scale: Option<f32>,
+}
+
+/// Where a floating container that the pointer holds was.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DragHome {
+    /// When it was picked up.
+    workspace: WorkspaceId,
+    rect: Rect,
+    /// The last place it had that no fullscreen window covers.
+    in_reach: Rect,
 }
 
 impl WmState {
@@ -77,11 +87,57 @@ impl WmState {
         if !c.floating || self.is_scratchpad_hidden(top) || self.has_fullscreen(top) {
             return None;
         }
-        let rect = c.floating_rect;
+        let (workspace, rect) = (c.workspace, c.floating_rect);
         self.active_floating_drag = Some(top);
+        self.floating_drag_home = Some(DragHome {
+            workspace,
+            rect,
+            in_reach: rect,
+        });
         self.held_edges = Edges::NONE;
         self.snap_begin(rect);
         Some(rect)
+    }
+
+    /// The pointer holds the floating container that `id` is in, or is. It is drawn above
+    /// everything until it is let go.
+    pub(crate) fn is_held_floating(&self, id: NodeId) -> bool {
+        self.active_floating_drag.is_some_and(|held| {
+            held == self.toplevel(id)
+                && self.is_floating_toplevel(held)
+                && !self.is_scratchpad_hidden(held)
+        })
+    }
+
+    /// What is fullscreen on `ws` and would hide the floating container `top` there.
+    fn fullscreen_over(&self, ws: WorkspaceId, top: NodeId) -> Option<NodeId> {
+        self.fullscreen_on(ws)
+            .filter(|f| *f != top && !self.is_dialog_of(top, *f))
+    }
+
+    /// The pointer holds a floating container over an output where something is fullscreen. It is
+    /// still on the workspace it came from: to pass over changes nothing.
+    #[must_use]
+    pub fn is_held_over_fullscreen(&self) -> bool {
+        self.held_in_reach().is_some()
+    }
+
+    /// The held container that is over something fullscreen, and its last place that is not.
+    pub(crate) fn held_in_reach(&self) -> Option<(NodeId, Rect)> {
+        let top = self.active_floating_drag?;
+        let c = self.containers.get(&top).filter(|c| c.floating)?;
+        let to = self.workspace_at(c.floating_rect)?;
+        if to == c.workspace || self.is_scratchpad_hidden(top) {
+            return None;
+        }
+        self.fullscreen_over(to, top)?;
+        Some((top, self.floating_drag_home?.in_reach))
+    }
+
+    /// The workspace that a floating container at `rect` is on.
+    fn workspace_at(&self, rect: Rect) -> Option<WorkspaceId> {
+        let output = self.output_nearest(rect)?;
+        Some(self.outputs.get(&output)?.active_workspace)
     }
 
     /// Whether `top` or anything inside it is fullscreen.
@@ -114,7 +170,7 @@ impl WmState {
     }
 
     /// Where the hotspot of the cursor is drawn: `pointer`, on a whole pixel of its output.
-    fn drawn_pointer(&self, pointer: Point) -> Point {
+    pub(crate) fn drawn_pointer(&self, pointer: Point) -> Point {
         self.output_at(pointer)
             .and_then(|id| self.outputs.get(&id))
             .map_or(pointer, |o| {
@@ -204,14 +260,17 @@ impl WmState {
         }
 
         // If the floating container crossed onto another output, follow it without triggering a
-        // full tiled relayout on either workspace.
+        // full tiled relayout on either workspace. Over something fullscreen it waits for the
+        // drop: there it would have the focus and be out of sight.
         let on_output = self.workspaces.get(&ws).is_some_and(|w| w.output.is_some());
+        let to = self.workspace_at(clamped).filter(|to| *to != ws);
+        let waits = to.is_some_and(|to| self.fullscreen_over(to, top).is_some());
+        if !waits && let Some(home) = &mut self.floating_drag_home {
+            home.in_reach = clamped;
+        }
         if on_output
-            && let Some(to) = self
-                .output_nearest(clamped)
-                .and_then(|o| self.outputs.get(&o))
-                .map(|o| o.active_workspace)
-            && to != ws
+            && !waits
+            && let Some(to) = to
         {
             self.add_floating(to, top);
             self.remember_area(top);
@@ -243,6 +302,7 @@ impl WmState {
     pub fn end_floating_drag(&mut self, window: crate::id::WindowId) -> Vec<WmEvent> {
         let mut events = Vec::new();
         let active_top = self.active_floating_drag.take();
+        self.floating_drag_home = None;
         self.held_edges = Edges::NONE;
         let top = self
             .window_to_node
@@ -264,12 +324,27 @@ impl WmState {
             return events;
         }
         let snapped = self.snap_end(top, rect);
+        // Fullscreen came during the drag: its place is not the floating one.
+        if self.has_fullscreen(top) {
+            return events;
+        }
         if snapped != rect {
             // Tell the window its new size, as a drag that resizes it does.
             events.extend(self.update_floating_drag(window, snapped));
         }
         let rect = snapped;
+        let covered = |wm: &Self, ws| wm.fullscreen_on(ws).is_some();
+        let was_covered = self.workspace_at(rect).is_some_and(|to| covered(self, to));
         self.place_floating(top, rect, &mut events);
+        // Dropped on something fullscreen, that ends: the window is where it was put, in sight.
+        let covering = self
+            .workspace_of(top)
+            .filter(|to| *to != ws)
+            .and_then(|to| self.fullscreen_over(to, top));
+        if let Some(covering) = covering {
+            self.end_fullscreen(covering, &mut events);
+            self.set_focus(self.focus_inactive(top), &mut events);
+        }
         // Ensure a single LayoutChanged checkpoint is committed on drag end.
         self.pending.dirty_layout.remove(&ws);
         self.layout_rev = self.layout_rev.wrapping_add(1);
@@ -283,12 +358,50 @@ impl WmState {
                 });
             }
         }
+        let uncovered = was_covered && !covered(self, final_ws);
         self.pending.dirty_layout.remove(&final_ws);
         self.refresh_focus(&mut events);
         self.reap_empty_workspaces(&mut events);
+        if uncovered {
+            self.relayout_workspace(final_ws, &mut events);
+        }
         events.push(WmEvent::LayoutChanged {
             workspace: final_ws,
         });
+        events
+    }
+
+    /// Give up the drag of `window`: it has the place and the size back that it had when it was
+    /// picked up.
+    pub fn cancel_floating_drag(&mut self, window: crate::id::WindowId) -> Vec<WmEvent> {
+        let home = self
+            .floating_drag_home
+            .filter(|home| self.workspaces.contains_key(&home.workspace));
+        let top = self.window_to_node.get(&window).map(|&n| self.toplevel(n));
+        let (Some(home), Some(top)) = (home, top.filter(|t| self.is_held_floating(*t))) else {
+            return self.end_floating_drag(window);
+        };
+        let mut events = Vec::new();
+        self.active_floating_drag = None;
+        self.floating_drag_home = None;
+        self.held_edges = Edges::NONE;
+        self.snap_cancel(top, home.rect);
+        let from = self.containers[&top].workspace;
+        if let Some(c) = self.containers.get_mut(&top) {
+            c.floating_rect = home.rect;
+        }
+        if from != home.workspace {
+            self.add_floating(home.workspace, top);
+            self.remember_area(top);
+            if let Some(focused) = self.focused_node
+                && (focused == top || self.has_ancestor(focused, top))
+            {
+                self.follow_focus(focused, &mut events);
+            }
+        }
+        self.mark_dirty(from);
+        self.mark_dirty(home.workspace);
+        self.finish_changes(&mut events);
         events
     }
 
@@ -322,11 +435,7 @@ impl WmState {
         if !on_output {
             return;
         }
-        let Some(to) = self
-            .output_nearest(rect)
-            .and_then(|o| self.outputs.get(&o))
-            .map(|o| o.active_workspace)
-        else {
+        let Some(to) = self.workspace_at(rect) else {
             return;
         };
         if to == ws {
@@ -337,6 +446,10 @@ impl WmState {
         if let Some(focused) = self.focused_node
             && (focused == id || self.has_ancestor(focused, id))
         {
+            // What has the focus is in sight.
+            if let Some(covering) = self.fullscreen_over(to, id) {
+                self.end_fullscreen(covering, events);
+            }
             self.follow_focus(focused, events);
         }
     }

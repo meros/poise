@@ -279,6 +279,36 @@ pub trait LayoutEngine {
         MoveStep::Tree
     }
 
+    /// The dragged window `id` was dropped at `side` of `next_to`, both windows of this
+    /// workspace. Returns whether the engine has its own order and put it there; if not, it is
+    /// put next to `next_to` in the tree.
+    fn place_window(
+        &mut self,
+        _view: &EngineView<'_>,
+        _id: NodeId,
+        _next_to: NodeId,
+        _side: Direction,
+    ) -> bool {
+        false
+    }
+
+    /// Windows `a` and `b` trade places. Only one of them may be on this workspace; the other
+    /// takes its place then. Returns whether the engine has its own order and did so.
+    fn swap_windows(&mut self, _view: &EngineView<'_>, _a: NodeId, _b: NodeId) -> bool {
+        false
+    }
+
+    /// Whether [`Self::place_window`] would leave `id` where it is.
+    fn is_beside(
+        &self,
+        view: &EngineView<'_>,
+        id: NodeId,
+        next_to: NodeId,
+        side: Direction,
+    ) -> bool {
+        view.flat_neighbour(next_to, side.is_forward()) == Some(id)
+    }
+
     /// `resize grow|shrink <edge> <ppt>` of the tiled window `id`. `ppt` is negative to shrink.
     fn resize(
         &mut self,

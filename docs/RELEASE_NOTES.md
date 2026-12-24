@@ -27,13 +27,13 @@ The first version meant for every day, for people who like sway.
   can approve too: approval guides agents, it does not stop a hostile program.
 - **A lock that holds.** No window shows before you unlock, also when Poise crashes or is replaced
   while locked.
+- **Drag a tiled window with the mouse.** Hold Super (`floating_modifier`) and the left button, and
+  move. A preview shows where it lands: beside a window, in its place, among tabs, or on an empty
+  workspace, also on another screen. Escape gives it back.
 - **Touchscreens and pens** work, with `map_to_output` as in sway. Tested with simulated devices
   only, not on real screens.
 
 <!-- 0.9: lines from other branches. Take one in when its branch is on main or in its group, else delete it.
-- feat/tiled-drag: "**Drag a tiled window with the mouse.** Hold Super and the left button, and move.
-  A preview shows where it lands: beside a window, in its place, among tabs, or on an empty
-  workspace, also on another screen. Escape gives it back." (Super is `floating_modifier`.)
 - fix/light-dark: "**Light and dark.** `client.focused` and the others work as commands too. When your
   panel sends new colours, rings and titles fade to them. They stay over a live switch; a reload
   puts the config's own back."

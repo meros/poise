@@ -45,6 +45,7 @@ corners, blur, shadows and animations, in the look `edge`.
 | `client_commit_60hz` | One window draws |
 | `fullscreen_in_out` | A window goes fullscreen and back |
 | `floating_drag`, `floating_drag_1000hz` | A window dragged by the pointer |
+| `tiled_drag`, `tiled_drag_1000hz` | A tile carried over the others ([TILED_DRAG.md](TILED_DRAG.md)) |
 | `open_close` | A window opens (`window_open`) and closes (`window_close`), with its animation |
 | `idle` | Nothing happens for 30 s |
 

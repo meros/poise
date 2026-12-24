@@ -44,6 +44,7 @@ lists them. A few of Poise's own names lack the prefix: `floating_snap`, `settle
 | `layout default\|splith\|splitv\|tabbed\|stacking` | As sway; `default` returns to the last split layout. |
 | `layout toggle [split\|all]`, `layout toggle <list>` | As sway. |
 | Title bars of `tabbed` and `stacking` containers | As sway, also on floating and fullscreen containers: a click focuses what had focus last in that tab, the wheel goes through the tabs (round at the ends), and a middle click closes a window. `deco_rect` has their place. |
+| `floating_modifier` and the left button on a tile | To a side of a tile, in its place, or among tabs, as sway, with a preview of where it lands ([TILED_DRAG.md](TILED_DRAG.md)). Without the modifier a title bar does not drag its tile: sway's `tiling_drag` is not there. |
 | `swap container with id\|con_id\|mark <arg>` | As sway: place, size, floating and fullscreen state change hands; focus stays on the same container. |
 | `resize grow\|shrink <edge or axis> [<n> [px\|ppt] [or <n> ppt]]` | As sway: changes the nearest container that has a neighbour on that side. |
 | `resize set [width] <n> [px\|ppt] [[height] <n> [px\|ppt]]` | As sway. |
@@ -130,6 +131,10 @@ Because Poise is different:
 - A hidden scratchpad container cannot be made fullscreen.
 - Dialogs of any window in a fullscreen container show above it, not only those of a fullscreen
   window (`popup_during_fullscreen smart` is the only mode).
+- A floating window dragged over an output where another window is fullscreen shows above it, and
+  only passing over changes nothing. Dropped there, or moved there by `move position`, it ends that
+  fullscreen, so it is in sight with the focus; in sway it has the focus behind the fullscreen
+  window. Escape during a drag of a floating window gives it back the place and size it had.
 - A floating window dragged to a screen edge snaps to half, a quarter or all of the screen
   (`floating_snap off` turns it off). Sway leaves it where it is let go.
 - `poise_engine master-stack` has no nested splits to act on: windows move in one flat order,

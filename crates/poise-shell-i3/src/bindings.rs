@@ -537,6 +537,14 @@ impl ShellI3 {
         fx: &mut Effects,
     ) -> Handled {
         self.ai.record_human_input(eng.now_ms());
+        let escapes = |r: &KeyReading| r.key.eq_ignore_ascii_case("escape");
+        if key.pressed
+            && (escapes(&key.readings.text) || key.readings.binding.iter().any(escapes))
+            && (self.cancel_tile_drag(fx) || self.cancel_drag(eng, fx))
+        {
+            self.keys.intercepted.insert(key.id);
+            return Handled::Yes;
+        }
         let decision = {
             let cx = KeyContext {
                 scene: eng.scene(),
@@ -568,6 +576,7 @@ impl ShellI3 {
             None => fx.push(Effect::Redraw),
         }
         self.wm.active_binding_trigger = None;
+        self.check_tile_drag(fx);
         self.arm_key_repeat(eng, fx);
         Handled::from_bool(!decision.forward)
     }

@@ -621,6 +621,103 @@ fn touch_and_pen_are_activity() {
     }
 }
 
+/// evdev's left Super key, the default `floating_modifier`.
+const KEY_SUPER: u32 = 125;
+const KEY_ESC: u32 = 1;
+
+/// Super and a finger, or the tip of a pen, hold a tile as Super and the left button do.
+#[test]
+fn a_tile_held_by_a_finger_or_pen_is_given_back_by_a_lock_and_by_escape() {
+    let desk = Desk::start();
+    let mut apps = [desk.mouse_app("a"), desk.mouse_app("b")];
+    let settle = |apps: &mut [App; 2]| {
+        for app in apps {
+            app.sync();
+            let surface = app.w.surface;
+            app.c.draw(surface, 500, 1000, 0xff33_66aa);
+            app.sync();
+        }
+    };
+    let places = || {
+        fn find(n: &poise_ipc::IpcTreeNode, out: &mut Vec<(String, i32)>) {
+            if n.nodes.is_empty() && matches!(n.name.as_deref(), Some("a" | "b")) {
+                out.push((n.name.clone().unwrap_or_default(), n.rect.x));
+            }
+            n.nodes.iter().for_each(|n| find(n, out));
+        }
+        let mut out = Vec::new();
+        find(&desk.0.get_tree(), &mut out);
+        out.sort();
+        out
+    };
+    let held = || {
+        let dump: Value =
+            serde_json::from_str(&desk.0.run_command("poise_inspect_overview")).expect("json");
+        // The held tile is drawn as a small copy.
+        let small = |w: &Value| w["drawn"][3].as_f64().is_some_and(|h| h < 900.0);
+        dump["windows"]
+            .as_array()
+            .expect("windows")
+            .iter()
+            .any(small)
+    };
+    settle(&mut apps);
+    let rest = places();
+    assert_eq!(rest, [("a".into(), 0), ("b".into(), 500)]);
+    for pen in [false, true] {
+        let act = |finger: &str, tip: &str| {
+            if pen {
+                desk.pen(tip)
+            } else {
+                desk.touch(finger)
+            }
+        };
+        let grab = || {
+            if pen {
+                desk.pen("in 0.75 0.5");
+            }
+            desk.ok(&format!("poise_key {KEY_SUPER} 1"));
+            act("down 0 0.75 0.5", "down 0.75 0.5 0.5 0 0");
+            desk.ok(&format!("poise_key {KEY_SUPER} 0"));
+            act("motion 0 0.3 0.5", "move 0.3 0.5");
+            act("motion 0 0.2 0.5", "move 0.2 0.5");
+            wait::wait_for("the tile to be held", held);
+        };
+        apps.iter_mut().for_each(|a| drop(a.buttons()));
+        let buttons = apps.each_mut().map(|a| a.buttons().len());
+
+        grab();
+        let mut locker = Locker::lock(&desk);
+        act("motion 0 0.4 0.5", "move 0.4 0.5");
+        act("up 0", "up 0.4 0.5");
+        locker.unlock();
+        wait::wait_for("the tile to be back", || !held());
+        settle(&mut apps);
+        assert_eq!(places(), rest, "locked, pen: {pen}");
+
+        grab();
+        desk.ok(&format!("poise_key {KEY_ESC} 1"));
+        desk.ok(&format!("poise_key {KEY_ESC} 0"));
+        act("motion 0 0.4 0.5", "move 0.4 0.5");
+        act("up 0", "up 0.4 0.5");
+        wait::wait_for("the tile to be back", || !held());
+        assert_eq!(places(), rest, "Escape, pen: {pen}");
+        assert_eq!(
+            apps.each_mut().map(|a| a.buttons().len()),
+            buttons,
+            "no app hears of it, pen: {pen}"
+        );
+
+        // Let go over the other half, it lands there; and back.
+        grab();
+        act("up 0", "up 0.2 0.5");
+        wait::wait_for("the tile to land", || places() != rest);
+        desk.ok("[app_id=\"b\"] move right");
+        settle(&mut apps);
+        assert_eq!(places(), rest);
+    }
+}
+
 // Pens.
 
 #[test]

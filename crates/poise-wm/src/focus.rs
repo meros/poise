@@ -325,13 +325,14 @@ impl WmState {
         }
     }
 
-    /// The focused container may have moved: make sure it is in the visible tab of its parents.
+    /// The focused container may have moved: make sure it is in the visible tab of its parents and
+    /// of its workspace.
     fn reveal_focus(&mut self) {
         let Some(focused) = self.focused_node else {
             return;
         };
-        let hidden = std::iter::successors(Some(focused), |n| self.parent_container(*n)).any(|n| {
-            self.parent_container(n)
+        let hidden = std::iter::successors(Some(focused), |n| self.parent(*n)).any(|n| {
+            self.parent(n)
                 .is_some_and(|p| self.active_child(p) != Some(n))
         });
         if hidden {
