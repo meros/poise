@@ -3,7 +3,7 @@
 //!
 //! `CLOSING_FRAMES=<dir>` keeps every frame as a PNG.
 
-use poise_config::{LookKind, PoiseConfig, WallpaperConfig};
+use poise_config::{PoiseConfig, WallpaperConfig};
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use poise_render::{RendererPreference, RgbaFrame};
 use serde_json::Value;
@@ -21,11 +21,11 @@ struct Desk {
 type Windows = Vec<Option<WaylandTestClient>>;
 
 impl Desk {
-    fn new(look: LookKind) -> Self {
-        Self::with(look, RendererPreference::Gles)
+    fn new() -> Self {
+        Self::with(RendererPreference::Gles)
     }
 
-    fn with(look: LookKind, renderer: RendererPreference) -> Self {
+    fn with(renderer: RendererPreference) -> Self {
         let mut config = PoiseConfig {
             xwayland: poise_config::XwaylandMode::Disable,
             wallpaper: WallpaperConfig {
@@ -34,12 +34,11 @@ impl Desk {
             },
             ..PoiseConfig::default()
         };
-        config.appearance.look = look;
         config.appearance.blur.enabled = false;
         config.appearance.shadow.enabled = false;
         let keep = std::env::var_os("CLOSING_FRAMES").map(|dir| {
             let test = std::thread::current().name().unwrap_or("t").to_string();
-            let dir = std::path::PathBuf::from(dir).join(format!("{test}-{look:?}"));
+            let dir = std::path::PathBuf::from(dir).join(test);
             std::fs::create_dir_all(&dir).expect("a folder for the frames");
             dir
         });
@@ -170,11 +169,11 @@ fn red_box(frame: &RgbaFrame) -> Option<(u32, u32)> {
 }
 
 /// One window goes `how` from an empty desktop.
-fn fades_out(look: LookKind, how: Goes) {
-    fades_out_on(&Desk::new(look), look, how);
+fn fades_out(how: Goes) {
+    fades_out_on(&Desk::new(), how);
 }
 
-fn fades_out_on(desk: &Desk, look: LookKind, how: Goes) {
+fn fades_out_on(desk: &Desk, how: Goes) {
     let empty = desk.held();
     let mut windows = Windows::new();
     desk.open(&mut windows, "one", RED);
@@ -191,52 +190,48 @@ fn fades_out_on(desk: &Desk, look: LookKind, how: Goes) {
         .iter()
         .map(|f| redness(f.pixel(W / 2, H / 2)))
         .collect();
-    assert!(at[0] > 0.8, "{look:?} {how:?}: cut on frame 0: {at:?}");
+    assert!(at[0] > 0.8, "{how:?}: cut on frame 0: {at:?}");
     assert!(
         at.windows(2)
             .all(|p| p[1] <= p[0] + 0.02 && p[0] - p[1] < 0.5),
-        "{look:?} {how:?}: a jump in {at:?}"
+        "{how:?}: a jump in {at:?}"
     );
     let between = at.iter().filter(|a| (0.05..0.95).contains(*a)).count();
-    assert!(between > 3, "{look:?} {how:?}: no fade: {at:?}");
-    assert!(at[23].abs() < 0.03, "{look:?} {how:?}: stays: {at:?}");
+    assert!(between > 3, "{how:?}: no fade: {at:?}");
+    assert!(at[23].abs() < 0.03, "{how:?}: stays: {at:?}");
     for f in &frames {
         if let Some((fl, fr)) = red_box(f) {
-            assert!(fl + 1 >= l && fr <= r + 1, "{look:?} {how:?}: it grows");
+            assert!(fl + 1 >= l && fr <= r + 1, "{how:?}: it grows");
         }
     }
     desk.settle(&mut windows);
-    assert_eq!(desk.held(), empty, "{look:?} {how:?}: something stays");
+    assert_eq!(desk.held(), empty, "{how:?}: something stays");
 }
 
 #[test]
 fn a_window_fades_out_when_its_client_crashes() {
-    fades_out(LookKind::Edge, Goes::Crash);
-    fades_out(LookKind::Fx, Goes::Crash);
+    fades_out(Goes::Crash);
 }
 
 #[test]
 fn a_window_fades_out_when_its_client_takes_it_down() {
-    fades_out(LookKind::Edge, Goes::Destroy);
-    fades_out(LookKind::Fx, Goes::Destroy);
+    fades_out(Goes::Destroy);
 }
 
 #[test]
 fn a_window_fades_out_when_its_client_unmaps_it() {
-    fades_out(LookKind::Edge, Goes::NullBuffer);
-    fades_out(LookKind::Fx, Goes::NullBuffer);
+    fades_out(Goes::NullBuffer);
 }
 
 #[test]
 fn a_window_closed_by_key_fades_out() {
-    fades_out(LookKind::Edge, Goes::Key);
-    fades_out(LookKind::Fx, Goes::Key);
+    fades_out(Goes::Key);
 }
 
 /// Its neighbour takes the room, as after any close, and is never seen through.
 #[test]
 fn the_neighbour_grows_meanwhile() {
-    let desk = Desk::new(LookKind::Edge);
+    let desk = Desk::new();
     let mut windows = Windows::new();
     desk.open(&mut windows, "one", RED);
     desk.open(&mut windows, "two", GREEN);
@@ -274,7 +269,7 @@ fn the_neighbour_grows_meanwhile() {
 /// picture keeps the size it was drawn at.
 #[test]
 fn a_viewport_that_goes_with_the_window_does_not_stretch_it() {
-    let desk = Desk::new(LookKind::Edge);
+    let desk = Desk::new();
     let mut windows = Windows::new();
     desk.open(&mut windows, "one", RED);
     let client = windows[0].as_mut().expect("open");
@@ -314,7 +309,7 @@ fn a_viewport_that_goes_with_the_window_does_not_stretch_it() {
 #[test]
 fn a_subsurface_fades_with_its_window() {
     for how in [Goes::Crash, Goes::Destroy, Goes::NullBuffer] {
-        let desk = Desk::new(LookKind::Edge);
+        let desk = Desk::new();
         let empty = desk.held();
         let mut windows = Windows::new();
         desk.open(&mut windows, "one", RED);
@@ -353,10 +348,10 @@ fn a_subsurface_fades_with_its_window() {
 /// with those of the session, so here a texture that goes too early shows.
 #[test]
 fn a_window_fades_out_the_same_on_vulkan() {
-    let desk = Desk::with(LookKind::Edge, RendererPreference::Vulkan);
-    fades_out_on(&desk, LookKind::Edge, Goes::Crash);
-    let desk = Desk::with(LookKind::Edge, RendererPreference::Vulkan);
-    fades_out_on(&desk, LookKind::Edge, Goes::NullBuffer);
+    let desk = Desk::with(RendererPreference::Vulkan);
+    fades_out_on(&desk, Goes::Crash);
+    let desk = Desk::with(RendererPreference::Vulkan);
+    fades_out_on(&desk, Goes::NullBuffer);
 }
 
 /// Every frame is drawn, as on a screen, with the textures of the session.
@@ -436,7 +431,7 @@ fn assert_empty(frame: &RgbaFrame, empty: &RgbaFrame, what: &str) {
 #[test]
 fn nothing_is_kept_of_a_window_that_goes_under_the_lock() {
     for how in [Goes::Crash, Goes::Destroy, Goes::NullBuffer] {
-        let desk = Desk::new(LookKind::Edge);
+        let desk = Desk::new();
         let mut windows = Windows::new();
         desk.settle(&mut windows);
         let empty = desk.shot("empty");
@@ -458,7 +453,7 @@ fn nothing_is_kept_of_a_window_that_goes_under_the_lock() {
 /// The lock covers a window that is fading: the fade ends under it, and is not taken up again.
 #[test]
 fn a_fade_that_the_lock_covers_ends_under_it() {
-    let desk = Desk::new(LookKind::Edge);
+    let desk = Desk::new();
     let mut windows = Windows::new();
     desk.settle(&mut windows);
     let empty = desk.shot("empty");

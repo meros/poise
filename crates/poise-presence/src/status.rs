@@ -1,8 +1,6 @@
-//! What an agent says it is doing in a window, and how the i3 shell shows it: the colours of the
-//! border, halo, dot, badge glass and rim. The presence styles and the shell's agent HUD both
-//! read it.
+//! What an agent says it is doing in a window, and how the i3 shell shows it. The presence styles
+//! read its hue, and the shell's agent HUD its colours.
 
-use poise_desktop::Rim;
 use poise_math::Oklch;
 use poise_wm::AgentAnnotation;
 use serde::{Deserialize, Serialize};
@@ -63,12 +61,6 @@ impl AgentStatus {
             Self::Observing => "observing",
         }
     }
-
-    /// Whether how it looks changes over time.
-    #[must_use]
-    pub const fn is_animated(self) -> bool {
-        matches!(self, Self::Working | Self::Observing)
-    }
 }
 
 /// How a status looks: the shell's colours.
@@ -85,7 +77,7 @@ impl AgentStatus {
         ((t * std::f32::consts::TAU / period_secs).sin() * 0.5 + 0.5).clamp(0.0, 1.0)
     }
 
-    /// Colour of the border and the halo.
+    /// Colour of a card's border.
     #[must_use]
     pub fn border_oklch(self, now_ms: u64) -> Oklch {
         match self {
@@ -103,7 +95,7 @@ impl AgentStatus {
         }
     }
 
-    /// Colour of the dot in the badge and in a title slot.
+    /// Colour of the dot on a card.
     #[must_use]
     pub fn dot_oklch(self, now_ms: u64) -> Oklch {
         let base = self.border_oklch(now_ms);
@@ -115,7 +107,7 @@ impl AgentStatus {
         )
     }
 
-    /// sRGB tint of the badge's glass.
+    /// sRGB tint of a card's glass.
     #[must_use]
     pub const fn glass_fill(self) -> [u8; 3] {
         match self {
@@ -127,33 +119,9 @@ impl AgentStatus {
         }
     }
 
-    /// A line on the frame that stands out, for what needs a person.
+    /// Hue of its colours, in degrees.
     #[must_use]
-    pub fn contrast_rim(self) -> Option<Rim> {
-        let rim = |color, thickness, highlight| {
-            Some(Rim {
-                color,
-                thickness,
-                highlight,
-            })
-        };
-        match self {
-            Self::NeedsApproval => rim(Oklch::new(0.92, 0.15, 82.0, 0.96), 2.2, 0.34),
-            Self::Error => rim(Oklch::new(0.78, 0.20, 22.0, 0.90), 1.8, 0.24),
-            _ => None,
-        }
-    }
-
-    /// How far the halo reaches out, and how strong it is, at `now_ms`.
-    #[must_use]
-    pub fn halo_extent(self, now_ms: u64) -> (f32, f32) {
-        let phase = self.breath_phase(now_ms);
-        match self {
-            Self::Working => (2.5 + 1.5 * phase, 0.30 + 0.24 * phase),
-            Self::NeedsApproval => (3.5, 0.52),
-            Self::Done => (2.5, 0.38),
-            Self::Error => (3.2, 0.50),
-            Self::Observing => (2.0 + 0.8 * phase, 0.26 + 0.12 * phase),
-        }
+    pub fn hue(self) -> f32 {
+        self.border_oklch(0).h
     }
 }

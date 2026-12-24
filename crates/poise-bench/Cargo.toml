@@ -11,6 +11,9 @@ workspace = true
 # A package of its own because cargo builds a package's programs before its benches: next to
 # poise-harness's test programs, every bench build also linked each of those with LTO.
 
+[dependencies]
+serde_json = { workspace = true }
+
 [dev-dependencies]
 poise-backend = { workspace = true }
 poise-config = { workspace = true }
@@ -18,7 +21,6 @@ poise-ipc = { workspace = true }
 # With what the installed Poise has: dev/check-bench-features.py.
 poise-shell-i3 = { workspace = true, features = ["ai"] }
 libc = { workspace = true }
-serde_json = { workspace = true }
 smithay = { workspace = true }
 tempfile = { workspace = true }
 wayland-client = { workspace = true }

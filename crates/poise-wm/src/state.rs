@@ -267,7 +267,7 @@ pub struct WmState {
     pub floating_border_width: Option<f32>,
     /// Sway `smart_borders on|no_gaps|off`.
     pub smart_borders: SmartBorders,
-    /// Sway `hide_edge_borders none|vertical|horizontal|both|smart|smart_no_gaps`.
+    /// Sway `hide_edge_borders none|smart|smart_no_gaps`.
     pub hide_edge_borders: HideEdgeBorders,
     /// Sway `workspace_auto_back_and_forth yes|no`.
     pub workspace_auto_back_and_forth: bool,

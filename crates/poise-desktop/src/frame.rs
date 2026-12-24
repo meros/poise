@@ -3,8 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use poise_math::{Oklch, Rect, Size};
-use poise_shell::Edges;
+use poise_math::{Rect, Size};
 
 use crate::{GroupKind, PartSet};
 
@@ -39,16 +38,9 @@ pub struct StyleOverrides {
     /// The border is at least this wide, also where a rule takes the frame or the border away.
     /// Only fullscreen comes before it.
     pub min_border: Option<f32>,
-    /// Edges without a border.
-    pub hidden_edges: Edges,
     pub blur: Option<bool>,
     pub shadow: Option<bool>,
-    /// Colour of the border, in place of the theme's.
-    pub accent: Option<Oklch>,
-    pub halo: Option<Halo>,
     pub badge: Option<Badge>,
-    /// A short glow around the item that fades away.
-    pub pulse: Option<Pulse>,
     /// Draw above everything that is not raised, such as the veil of a spotlight. Nothing that is
     /// fullscreen is raised.
     pub raise: bool,
@@ -56,40 +48,14 @@ pub struct StyleOverrides {
     pub chosen: bool,
 }
 
-/// A soft glow behind the frame.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Halo {
-    pub color: Oklch,
-    /// How far it reaches outside of the frame, in logical pixels.
-    pub expand: f32,
-    pub opacity: f32,
-    pub rim: Option<Rim>,
-}
-
-/// A line on the frame that stands out.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Rim {
-    pub color: Oklch,
-    pub thickness: f32,
-    pub highlight: f32,
-}
-
 /// A small sign in a corner of the window, or a dot in its slot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Badge {
     pub text: String,
-    /// sRGB.
-    pub fill: [u8; 3],
-    pub dot: Oklch,
+    /// Hue of its dot, in degrees, as in Oklch.
+    pub hue: f32,
     /// It waits for the user.
     pub asks: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Pulse {
-    pub color: Oklch,
-    /// From 0 to 1.
-    pub intensity: f32,
 }
 
 /// What layout must know about a look. Plain data, made by the look for each output.
@@ -170,14 +136,12 @@ impl LookMetrics {
     #[must_use]
     pub fn content_rect(&self, kind: FrameKind, style: &StyleOverrides, outer: Rect) -> Rect {
         let border = self.border_width(kind, style);
-        let on = |hidden: bool| if hidden { 0.0 } else { border };
-        let hidden = style.hidden_edges;
         let inner = self.frame(kind).inner;
         Insets {
-            left: on(hidden.left) + inner.left,
-            right: on(hidden.right) + inner.right,
-            top: on(hidden.top) + inner.top,
-            bottom: on(hidden.bottom) + inner.bottom,
+            left: border + inner.left,
+            right: border + inner.right,
+            top: border + inner.top,
+            bottom: border + inner.bottom,
         }
         .apply(outer)
     }
@@ -228,9 +192,8 @@ mod tests {
         assert_eq!(m.border_width(FrameKind::Bare, &style), 3.0);
         assert_eq!(m.border_width(FrameKind::Fullscreen, &style), 0.0);
 
-        style.hidden_edges.left = true;
         let content = m.content_rect(FrameKind::Normal, &style, OUTER);
-        assert_eq!(content, Rect::new(10.0, 41.0, 197.0, 76.0));
+        assert_eq!(content, Rect::new(13.0, 41.0, 194.0, 76.0));
     }
 
     #[test]

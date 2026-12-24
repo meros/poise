@@ -305,7 +305,9 @@ fn serve(
                     server.park(client, msg, msgs);
                     return;
                 }
-                Own::Wm => {}
+                Own::Wm => {
+                    server.note_without_effect(text);
+                }
             }
         }
         if !answer(host, &mut client, &msg) {

@@ -14,8 +14,7 @@ use poise_shell::{Edges, Focus, Plan, WindowPlan};
 use poise_types::{OutputId, WindowId, define_id};
 
 pub use frame::{
-    Badge, Frame, FrameKind, FrameMetrics, GroupInsets, Halo, Insets, LookMetrics, Pulse, Rim,
-    StyleOverrides,
+    Badge, Frame, FrameKind, FrameMetrics, GroupInsets, Insets, LookMetrics, StyleOverrides,
 };
 pub use hit::{Hit, Modifiers, Part, PartKind, PartPointer, PartSet, PointerAction, ResizeEdge};
 pub use look::{Look, Panels, PartAt, Surroundings};

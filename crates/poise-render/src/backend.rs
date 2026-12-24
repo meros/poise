@@ -597,9 +597,9 @@ mod tests {
 
     #[test]
     fn window_effects_leave_fullscreen_to_direct_scanout() {
-        use poise_look_fx::ReconcilerConfig;
+        use poise_look_fx::{EdgeStyle, ReconcilerConfig};
         use poise_testkit::Fx;
-        use poise_wm::{WindowBlur, WindowShadow, WmCommand, WmState};
+        use poise_wm::{WindowBlur, WmCommand, WmState};
 
         let left = Rect::new(0.0, 0.0, 1920.0, 1080.0);
         let right = Rect::new(1920.0, 0.0, 1920.0, 1080.0);
@@ -609,6 +609,8 @@ mod tests {
         let (right_id, _) = wm.add_output("DP-2", right, 1.0);
         wm.focused_output = Some(right_id);
         let (neighbour, _) = wm.open_window("neighbour", "foot");
+        // A tile casts no shadow by itself.
+        wm.run_commands("shadows enable");
         wm.focused_output = Some(left_id);
         let (video, _) = wm.open_window("video", "mpv");
         wm.apply(WmCommand::FocusWindow(video));
@@ -625,9 +627,9 @@ mod tests {
                 enabled: true,
                 ..WindowBlur::default()
             },
-            shadow: WindowShadow {
-                enabled: true,
-                ..WindowShadow::default()
+            edge: EdgeStyle {
+                shadows: true,
+                ..EdgeStyle::default()
             },
             ..ReconcilerConfig::default()
         });
@@ -719,9 +721,9 @@ mod tests {
 
     #[test]
     fn per_window_effects_preserve_fullscreen_direct_scanout_and_glass_tab_strip_compiles() {
-        use poise_look_fx::ReconcilerConfig;
+        use poise_look_fx::{EdgeStyle, ReconcilerConfig};
         use poise_testkit::Fx;
-        use poise_wm::{LayoutMode, WindowBlur, WindowShadow, WmCommand, WmState};
+        use poise_wm::{LayoutMode, WindowBlur, WmCommand, WmState};
 
         let output = Rect::new(0.0, 0.0, 1280.0, 720.0);
         let mut wm = WmState::new();
@@ -743,9 +745,9 @@ mod tests {
                 enabled: false,
                 ..WindowBlur::default()
             },
-            shadow: WindowShadow {
-                enabled: false,
-                ..WindowShadow::default()
+            edge: EdgeStyle {
+                shadows: true,
+                ..EdgeStyle::default()
             },
             ..ReconcilerConfig::default()
         });

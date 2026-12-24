@@ -149,7 +149,7 @@ pub trait Look: Any {
     }
 
     /// The part under `point` on the scene as last drawn. A look whose parts the input layer
-    /// already finds (the FX look's tab slots) answers `None`.
+    /// already finds (the edge look's tab slots) answers `None`.
     fn part_at(&self, _scene: &SceneGraph, _point: Point) -> Option<PartAt> {
         None
     }
@@ -160,7 +160,7 @@ pub trait Look: Any {
     }
 
     /// Spotlight, callouts and the walkthrough. Shell overlays in the design (step 6); today the
-    /// FX look draws them, and a look without them answers `None`.
+    /// edge look draws them, and a look without them answers `None`.
     fn overlays(&self) -> Option<&OverlayState> {
         None
     }
@@ -168,7 +168,7 @@ pub trait Look: Any {
         None
     }
 
-    /// For what only one look has, such as the FX look's config, until step 6 gives each look
+    /// For what only one look has, such as the edge look's config, until step 6 gives each look
     /// its own typed settings.
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;

@@ -8,6 +8,7 @@ use crate::layout::{
     Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, LayoutTreeNode, ScrollCommand,
     WidthChange,
 };
+use crate::no_effect::has_title_placeholder;
 use crate::tree::{AgentAnnotation, LayoutMode, WindowRule, WindowShell};
 use crate::workspace_transform::WorkspaceTransformTarget;
 
@@ -513,7 +514,9 @@ pub fn parse_for_window_rule(line: &str) -> Result<WindowRule, ParseCommandError
             WmCommand::SetFloating(v) => rule.floating = Some(*v),
             WmCommand::SetSticky(v) => rule.sticky = Some(*v),
             WmCommand::SetBorderNone(v) => rule.border_none = Some(*v),
-            WmCommand::SetTitleFormat(fmt) => rule.title_format = Some(fmt.clone()),
+            WmCommand::SetTitleFormat(fmt) => {
+                rule.title_format = (!has_title_placeholder(fmt)).then(|| fmt.clone());
+            }
             _ => {}
         }
     }
@@ -622,7 +625,7 @@ pub fn parse_command_list(input: &str) -> (Vec<WmCommand>, Option<ParseCommandEr
     (cmds, None)
 }
 
-fn split_unquoted(input: &str, delim: char) -> Vec<&str> {
+pub(crate) fn split_unquoted(input: &str, delim: char) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut quote: Option<char> = None;
     let mut escaped = false;
@@ -702,7 +705,9 @@ pub(crate) fn split_shell_tokens(input: &str) -> Vec<String> {
 }
 
 /// A leading `[criteria]` and what comes after it.
-fn parse_criteria_prefix(cmd: &str) -> Result<Option<(WindowCriteria, &str)>, ParseCommandError> {
+pub(crate) fn parse_criteria_prefix(
+    cmd: &str,
+) -> Result<Option<(WindowCriteria, &str)>, ParseCommandError> {
     let Some(inside) = cmd.trim_start().strip_prefix('[') else {
         return Ok(None);
     };
@@ -731,6 +736,36 @@ fn parse_criteria_prefix(cmd: &str) -> Result<Option<(WindowCriteria, &str)>, Pa
         "Unable to parse criteria: no closing bracket".to_string(),
     ))
 }
+
+/// Commands that are read without an error and do nothing. [`crate::without_effect`] says so.
+pub(crate) const READ_AND_DROPPED: [&str; 26] = [
+    "corner_radius",
+    "shadow_blur_radius",
+    "shadow_color",
+    "shadow_inactive_color",
+    "shadow_offset",
+    "blur_passes",
+    "blur_radius",
+    "blur_xray",
+    "blur_noise",
+    "blur_brightness",
+    "blur_contrast",
+    "blur_saturation",
+    "animation_duration_ms",
+    "default_border",
+    "default_floating_border",
+    "inhibit_idle",
+    "opacity",
+    "max_render_time",
+    "shortcuts_inhibitor",
+    "client.focused",
+    "client.focused_inactive",
+    "client.unfocused",
+    "client.urgent",
+    "client.placeholder",
+    "client.background",
+    "input",
+];
 
 fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
     let tokens = split_shell_tokens(cmd);
@@ -825,7 +860,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             [name] => LookKind::parse(name).map(WmCommand::SetLook),
             _ => None,
         }
-        .ok_or_else(|| expected("poise_look edge|fx|win31")),
+        .ok_or_else(|| expected("poise_look edge|win31")),
         "fullscreen" => {
             const SYNTAX: &str = "fullscreen [enable|disable|toggle] [global]";
             let args = lower(&rest);
@@ -976,33 +1011,8 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         "poise_layout" => parse_engine_command(&rest)
             .map(WmCommand::Layout)
             .ok_or_else(|| ParseCommandError::Unknown(cmd.to_string())),
-        // Accept harmless sway styling/config commands passed over IPC cleanly.
-        "corner_radius"
-        | "shadow_blur_radius"
-        | "shadow_color"
-        | "shadow_inactive_color"
-        | "shadow_offset"
-        | "blur_passes"
-        | "blur_radius"
-        | "blur_xray"
-        | "blur_noise"
-        | "blur_brightness"
-        | "blur_contrast"
-        | "blur_saturation"
-        | "animation_duration_ms"
-        | "default_border"
-        | "default_floating_border"
-        | "inhibit_idle"
-        | "opacity"
-        | "max_render_time"
-        | "shortcuts_inhibitor"
-        | "client.focused"
-        | "client.focused_inactive"
-        | "client.unfocused"
-        | "client.urgent"
-        | "client.placeholder"
-        | "client.background"
-        | "input" => Ok(WmCommand::Nop(None)),
+        // Sway configs and scripts have these, so they are no errors ([`crate::without_effect`]).
+        dropped if READ_AND_DROPPED.contains(&dropped) => Ok(WmCommand::Nop(None)),
         "seat" => Ok(parse_seat_cursor(&rest).map_or(WmCommand::Nop(None), WmCommand::SeatCursor)),
         _ => Err(ParseCommandError::Unknown(cmd.to_string())),
     }

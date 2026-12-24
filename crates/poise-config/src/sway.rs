@@ -6,7 +6,7 @@
 //! `exec` / `exec_always`, `client.focused` colors, `bindgesture`, and
 //! `seat * shortcuts_inhibitor enable|disable`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use crate::bindings::{GestureBinding, InputAction, Keybinding, SwitchBinding};
@@ -14,14 +14,14 @@ use poise_input::{Modifiers, ShortcutsInhibitorPolicy, parse_gesture_spec};
 use poise_math::Srgba;
 use poise_types::{TitleAlign, TitleBars, TitleClass, TitleColors};
 use poise_wm::{
-    FocusWrapping, HideEdgeBorders, LayoutMode, SmartBorders, SmartGaps, WorkspaceAssignment,
-    parse_assign_rule, parse_for_window_rule, parse_output_directive, parse_sway_commands,
-    split_output_directives,
+    BACKGROUND_FALLBACK, BORDER_NORMAL, FocusWrapping, HideEdgeBorders, LayoutMode, NoEffect,
+    SmartBorders, SmartGaps, WorkspaceAssignment, parse_assign_rule, parse_for_window_rule,
+    parse_output_directive, parse_sway_commands, split_output_directives, without_effect,
 };
 
 use crate::{
-    ConfigWarning, FloatingModifierConfig, FocusFollowsMouse, FocusOnWindowActivation,
-    MouseWarping, PoiseConfig, WallpaperConfig,
+    ConfigWarning, FloatingModifierConfig, FocusFollowsMouse, FocusOnWindowActivation, PoiseConfig,
+    WallpaperConfig,
 };
 
 /// Result of parsing a Sway/SwayFX configuration file or string, including structured warnings.
@@ -30,6 +30,26 @@ pub struct SwayParseResult {
     pub config: PoiseConfig,
     pub warnings: Vec<ConfigWarning>,
 }
+
+const MOUSE_WARPING: NoEffect = NoEffect {
+    what: "mouse_warping",
+    instead: "the pointer stays where it is when the focus moves",
+};
+
+const TITLEBAR_BORDER: NoEffect = NoEffect {
+    what: "titlebar_border_thickness",
+    instead: "a title has a hairline that belongs to the look",
+};
+
+const HIDE_EDGE_BORDERS: NoEffect = NoEffect {
+    what: "hide_edge_borders vertical|horizontal|both",
+    instead: "windows keep their borders at the edge of the screen",
+};
+
+const HIDE_EDGE_BORDERS_I3: NoEffect = NoEffect {
+    what: "hide_edge_borders --i3",
+    instead: "write `hide_lone_tab on` to hide the title of a window alone in its tabs",
+};
 
 enum BlockKind {
     Mode(String),
@@ -48,6 +68,10 @@ struct ParseCtx {
     switch_bindings: Vec<SwitchBinding>,
     gesture_bindings: Vec<GestureBinding>,
     warnings: Vec<ConfigWarning>,
+    /// What [`Self::no_effect`] warned about: once each, not per line.
+    without_effect: BTreeSet<&'static str>,
+    /// Where `hide_edge_borders --i3` is.
+    hide_lone_tab_as_i3: Option<(Option<PathBuf>, usize)>,
     include_stack: Vec<PathBuf>,
 }
 
@@ -65,6 +89,8 @@ impl ParseCtx {
             switch_bindings: Vec::new(),
             gesture_bindings: Vec::new(),
             warnings: Vec::new(),
+            without_effect: BTreeSet::new(),
+            hide_lone_tab_as_i3: None,
             include_stack: Vec::new(),
         }
     }
@@ -84,6 +110,28 @@ impl ParseCtx {
         });
     }
 
+    /// Warn that something is read and has no effect, the first time it comes up.
+    fn no_effect(&mut self, file: Option<&Path>, line: usize, found: NoEffect) {
+        if self.without_effect.insert(found.what) {
+            self.warn(file, line, found.what, found.to_string());
+        }
+    }
+
+    /// The same for all that a command list holds.
+    fn check_commands(&mut self, file: Option<&Path>, line: usize, commands: &str) {
+        for found in without_effect(commands) {
+            self.no_effect(file, line, found);
+        }
+    }
+
+    fn check_binding(&mut self, file: Option<&Path>, line: usize, text: &str, commands: &str) {
+        let options = text.strip_suffix(commands).unwrap_or(text);
+        for found in binding_without_effect(options) {
+            self.no_effect(file, line, found);
+        }
+        self.check_commands(file, line, commands);
+    }
+
     /// The title bars being configured; a sway config always has them.
     fn titles(&mut self) -> &mut TitleBars {
         self.cfg
@@ -93,6 +141,11 @@ impl ParseCtx {
     }
 
     fn finish(mut self) -> SwayParseResult {
+        if let Some((file, line)) = self.hide_lone_tab_as_i3.take()
+            && !self.cfg.appearance.hide_lone_tab
+        {
+            self.no_effect(file.as_deref(), line, HIDE_EDGE_BORDERS_I3);
+        }
         if !self.custom_bindings.is_empty() {
             self.cfg.custom_keybindings = self.custom_bindings;
         }
@@ -145,8 +198,14 @@ impl ParseCtx {
                 match active {
                     BlockKind::Mode(mode_name) => {
                         if let Some(b) = parse_bindsym(line, mode_name) {
+                            self.check_binding(current_file, line_no, line, &b.raw_command);
                             self.custom_bindings.push(b);
-                        } else if !is_ignored_mode_directive(line) {
+                        } else {
+                            let what = if is_key_binding(line) {
+                                "could not parse keybinding"
+                            } else {
+                                "unrecognized directive"
+                            };
                             let head = split_tokens(line)
                                 .into_iter()
                                 .next()
@@ -155,7 +214,7 @@ impl ParseCtx {
                                 current_file,
                                 line_no,
                                 head,
-                                format!("unrecognized directive inside mode '{mode_name}': {line}"),
+                                format!("{what} inside mode '{mode_name}': {line}"),
                             );
                         }
                     }
@@ -230,6 +289,7 @@ impl ParseCtx {
             // Single-line top-level directives.
             if line.starts_with("bindsym") || line.starts_with("bindcode") {
                 if let Some(b) = parse_bindsym(line, "default") {
+                    self.check_binding(current_file, line_no, line, &b.raw_command);
                     self.custom_bindings.push(b);
                 } else {
                     let head = split_tokens(line)
@@ -246,7 +306,8 @@ impl ParseCtx {
                 continue;
             }
             if line.starts_with("bindswitch") {
-                if let Some(sb) = parse_bindswitch(line) {
+                if let Some((sb, commands)) = parse_bindswitch(line) {
+                    self.check_commands(current_file, line_no, commands);
                     self.switch_bindings.push(sb);
                 } else {
                     self.warn(
@@ -260,6 +321,7 @@ impl ParseCtx {
             }
             if line.starts_with("bindgesture") {
                 if let Some(gb) = parse_bindgesture(line) {
+                    self.check_binding(current_file, line_no, line, &gb.raw_command);
                     self.gesture_bindings.push(gb);
                 } else {
                     self.warn(
@@ -281,7 +343,10 @@ impl ParseCtx {
                     self.handle_include(&tokens[1..], base_dir, current_file, line_no);
                 }
                 "assign" => match parse_assign_rule(line) {
-                    Ok(rule) => self.cfg.window_assigns.push(rule),
+                    Ok(rule) => {
+                        self.check_commands(current_file, line_no, line);
+                        self.cfg.window_assigns.push(rule);
+                    }
                     Err(err) => self.warn(current_file, line_no, "assign", err.to_string()),
                 },
                 "gaps" => match (
@@ -323,11 +388,18 @@ impl ParseCtx {
                 }
                 "hide_edge_borders" => {
                     let arg = match tokens.get(1).map(String::as_str) {
-                        Some("--i3") => tokens.get(2).map(String::as_str),
+                        Some("--i3") => {
+                            self.hide_lone_tab_as_i3 =
+                                Some((current_file.map(Path::to_path_buf), line_no));
+                            tokens.get(2).map(String::as_str)
+                        }
                         other => other,
                     };
                     if let Some(mode) = arg.and_then(HideEdgeBorders::parse) {
                         self.cfg.appearance.hide_edge_borders = mode;
+                    } else if let Some("vertical" | "horizontal" | "both") = arg {
+                        self.cfg.appearance.hide_edge_borders = HideEdgeBorders::None;
+                        self.no_effect(current_file, line_no, HIDE_EDGE_BORDERS);
                     } else {
                         self.warn(
                             current_file,
@@ -351,12 +423,18 @@ impl ParseCtx {
                     }
                 }
                 name if name.starts_with("blur") || name.starts_with("shadow") => {
-                    apply_window_effect(&mut self.cfg, name, &tokens[1..]);
+                    if !apply_window_effect(&mut self.cfg, name, &tokens[1..]) {
+                        let message = format!("unrecognized Sway directive '{name}'");
+                        self.warn(current_file, line_no, name, message);
+                    }
                 }
                 "default_border" => match parse_border_width(&tokens[1..]) {
                     Some(w) => {
                         self.cfg.appearance.border_width = w;
                         self.cfg.appearance.explicit.border_width = true;
+                        if matches!(tokens[1].as_str(), "normal" | "csd") {
+                            self.no_effect(current_file, line_no, BORDER_NORMAL);
+                        }
                     }
                     None => self.warn(
                         current_file,
@@ -366,7 +444,12 @@ impl ParseCtx {
                     ),
                 },
                 "default_floating_border" => match parse_border_width(&tokens[1..]) {
-                    Some(w) => self.cfg.appearance.floating_border_width = Some(w),
+                    Some(w) => {
+                        self.cfg.appearance.floating_border_width = Some(w);
+                        if matches!(tokens[1].as_str(), "normal" | "csd") {
+                            self.no_effect(current_file, line_no, BORDER_NORMAL);
+                        }
+                    }
                     None => self.warn(
                         current_file,
                         line_no,
@@ -454,18 +537,18 @@ impl ParseCtx {
                         );
                     }
                 }
-                "mouse_warping" => {
-                    if let Some(mode) = tokens.get(1).and_then(|v| MouseWarping::parse(v)) {
-                        self.cfg.mouse_warping = mode;
-                    } else {
-                        self.warn(
-                            current_file,
-                            line_no,
-                            "mouse_warping",
-                            format!("expected output|container|none: {line}"),
-                        );
+                "mouse_warping" => match tokens.get(1).map(String::as_str) {
+                    Some("none") => {}
+                    Some("output" | "container") => {
+                        self.no_effect(current_file, line_no, MOUSE_WARPING);
                     }
-                }
+                    _ => self.warn(
+                        current_file,
+                        line_no,
+                        "mouse_warping",
+                        format!("expected output|container|none: {line}"),
+                    ),
+                },
                 "xwayland" => {
                     if let Some(mode) = tokens.get(1).and_then(|v| crate::XwaylandMode::parse(v)) {
                         self.cfg.xwayland = mode;
@@ -518,7 +601,7 @@ impl ParseCtx {
                             current_file,
                             line_no,
                             "poise_look",
-                            format!("expected edge, fx or win31: {line}"),
+                            format!("expected edge or win31: {line}"),
                         );
                     }
                 }
@@ -563,12 +646,8 @@ impl ParseCtx {
                     match client_colors(&tokens, class) {
                         Ok(colors) => {
                             let oklch = colors.child_border.to_linear().to_oklab().to_oklch();
-                            match class {
-                                TitleClass::Focused => self.cfg.appearance.focused_border = oklch,
-                                TitleClass::Unfocused => {
-                                    self.cfg.appearance.unfocused_border = oklch;
-                                }
-                                _ => {}
+                            if class == TitleClass::Focused {
+                                self.cfg.appearance.focused_border = oklch;
                             }
                             let titles = self.titles();
                             match class {
@@ -582,12 +661,8 @@ impl ParseCtx {
                     }
                 }
                 "titlebar_padding" => {
-                    let thickness = self.titles().border_thickness;
-                    let read = |t: Option<&String>| {
-                        t.and_then(|v| v.parse::<u16>().ok())
-                            .map(f32::from)
-                            .filter(|&v| v >= thickness)
-                    };
+                    let read =
+                        |t: Option<&String>| t.and_then(|v| v.parse::<u16>().ok()).map(f32::from);
                     let h = read(tokens.get(1));
                     let v = if tokens.len() > 2 {
                         read(tokens.get(2))
@@ -607,29 +682,21 @@ impl ParseCtx {
                             head,
                             format!(
                                 "expected `titlebar_padding <horizontal> [<vertical>]`, whole \
-                                 pixels no less than titlebar_border_thickness ({thickness}), ignored: {line}"
+                                 pixels, ignored: {line}"
                             ),
                         ),
                     }
                 }
                 "titlebar_border_thickness" => {
-                    let padding_v = self.titles().padding_v;
-                    match tokens
-                        .get(1)
-                        .and_then(|v| v.parse::<u16>().ok())
-                        .map(f32::from)
-                        .filter(|&v| v <= padding_v && tokens.len() == 2)
-                    {
-                        Some(thickness) => self.titles().border_thickness = thickness,
-                        None => self.warn(
+                    if tokens.len() == 2 && tokens[1].parse::<u16>().is_ok() {
+                        self.no_effect(current_file, line_no, TITLEBAR_BORDER);
+                    } else {
+                        self.warn(
                             current_file,
                             line_no,
                             head,
-                            format!(
-                                "expected whole pixels no more than the vertical titlebar_padding \
-                                 ({padding_v}), ignored: {line}"
-                            ),
-                        ),
+                            format!("expected whole pixels, ignored: {line}"),
+                        );
                     }
                 }
                 "title_align" => match tokens.get(1).and_then(|v| TitleAlign::parse(v)) {
@@ -670,7 +737,10 @@ impl ParseCtx {
                     }
                 }
                 "for_window" => match parse_for_window_rule(line) {
-                    Ok(rule) => self.cfg.window_rules.push(rule),
+                    Ok(rule) => {
+                        self.check_commands(current_file, line_no, line);
+                        self.cfg.window_rules.push(rule);
+                    }
                     Err(err) => self.warn(current_file, line_no, "for_window", err.to_string()),
                 },
                 "layer_effects" => {
@@ -754,6 +824,9 @@ impl ParseCtx {
     ) {
         let toks: Vec<&str> = tokens.iter().map(String::as_str).collect();
         for group in split_output_directives(&toks) {
+            if let ["bg" | "background", _, _, _, ..] = group.as_slice() {
+                self.no_effect(file, line, BACKGROUND_FALLBACK);
+            }
             if let Err(message) = apply_output_directive(&mut self.cfg, selector, &group) {
                 let directive = format!("output {selector} {}", group[0]);
                 self.warn(file, line, directive, message);
@@ -952,7 +1025,7 @@ fn expand_vars(line: &str, vars: &BTreeMap<String, String>) -> String {
     out
 }
 
-fn is_ignored_mode_directive(line: &str) -> bool {
+fn is_key_binding(line: &str) -> bool {
     line.starts_with("bindcode") || line.starts_with("bindsym")
 }
 
@@ -1298,6 +1371,39 @@ fn parse_bindsym(line: &str, mode: &str) -> Option<Keybinding> {
     })
 }
 
+/// What the flags and the key of a binding ask for and do not get.
+fn binding_without_effect(options: &str) -> Vec<NoEffect> {
+    let mut found = Vec::new();
+    if options.contains(" --input-device=") {
+        found.push(NoEffect {
+            what: "--input-device",
+            instead: "the binding is for every device",
+        });
+    }
+    let by_code = options.starts_with("bindcode");
+    let combo = options.split_whitespace().last().unwrap_or_default();
+    let mouse_button = combo.split('+').any(|part| {
+        if by_code {
+            // BTN_LEFT and the buttons after it.
+            part.parse::<u32>()
+                .is_ok_and(|code| (0x110..0x118).contains(&code))
+        } else {
+            let part = part.to_ascii_lowercase();
+            part.starts_with("btn_")
+                || part
+                    .strip_prefix("button")
+                    .is_some_and(|n| n.parse::<u32>().is_ok())
+        }
+    });
+    if mouse_button {
+        found.push(NoEffect {
+            what: "bindings to mouse buttons",
+            instead: "only keys, gestures and switches run a command",
+        });
+    }
+    found
+}
+
 /// The key of a `bindcode`: an XKB keycode, written so that it cannot clash with a keysym name.
 fn keycode_key(code: &str) -> Option<String> {
     code.parse::<u32>().ok().map(poise_input::keycode_key)
@@ -1390,7 +1496,8 @@ fn apply_seat_directive(cfg: &mut PoiseConfig, tokens: &[String]) -> Result<(), 
     Err(format!("not supported by Poise, ignored: {effect}"))
 }
 
-fn parse_bindswitch(line: &str) -> Option<SwitchBinding> {
+/// The binding, and its command list as written.
+fn parse_bindswitch(line: &str) -> Option<(SwitchBinding, &str)> {
     let rest = line.strip_prefix("bindswitch")?.trim();
     let mut locked = false;
     let mut cursor = rest;
@@ -1407,11 +1514,12 @@ fn parse_bindswitch(line: &str) -> Option<SwitchBinding> {
     }
     let (trigger, cmd_str) = cursor.split_once(char::is_whitespace)?;
     let commands = parse_sway_commands(cmd_str.trim()).ok()?;
-    Some(SwitchBinding {
+    let binding = SwitchBinding {
         trigger: trigger.to_string(),
         locked,
         commands,
-    })
+    };
+    Some((binding, cmd_str))
 }
 
 fn parse_key_combo(combo: &str) -> Option<(Modifiers, String)> {
@@ -1464,7 +1572,8 @@ fn apply_output_directive(
 }
 
 /// SwayFX's `blur*` and `shadow*` directives. As there, a value out of range is ignored.
-fn apply_window_effect(cfg: &mut PoiseConfig, name: &str, args: &[String]) {
+/// `false` when there is no such directive.
+fn apply_window_effect(cfg: &mut PoiseConfig, name: &str, args: &[String]) -> bool {
     let blur = &mut cfg.appearance.blur;
     let shadow = &mut cfg.appearance.shadow;
     let arg = args.first().map_or("", String::as_str);
@@ -1519,8 +1628,9 @@ fn apply_window_effect(cfg: &mut PoiseConfig, name: &str, args: &[String]) {
                 shadow.inactive_color = Some(c);
             }
         }
-        _ => {}
+        _ => return false,
     }
+    true
 }
 
 fn parse_hex_rgba(s: &str) -> Option<Srgba> {
@@ -1670,7 +1780,6 @@ client.focused_inactive #ebdbb22e #ebdbb214 #ebdbb2 #a89984 #a89984
 client.unfocused #00000000 #00000000 #a89984 #32302f #3c3836
 client.urgent #cc241d99 #cc241d59 #ebdbb2
 titlebar_padding 16 10
-titlebar_border_thickness 1
 title_align center
 ";
         let parsed = parse_sway_config_with_base(src, None, None);
@@ -1682,7 +1791,6 @@ title_align center
             .expect("a sway config has sway titles");
         let hex = |h| parse_hex_rgba(h).unwrap();
         assert_eq!((titles.padding_h, titles.padding_v), (16.0, 10.0));
-        assert_eq!(titles.border_thickness, 1.0);
         assert_eq!(titles.align, TitleAlign::Center);
         assert_eq!(titles.focused.border, hex("#689d6a99"));
         assert_eq!(titles.focused.background, hex("#689d6a59"));
@@ -1730,17 +1838,15 @@ title_align center
     fn title_bar_settings_sway_refuses_are_warned_and_ignored() {
         let src = "\
 titlebar_padding 3 2
-titlebar_border_thickness 3
-titlebar_padding 0
+titlebar_border_thickness x
+titlebar_padding -1
 title_align middle
 client.urgent #ff0000 #00ff00
 client.focused #ff0000 #00ff00 nope
 ";
         let parsed = parse_sway_config_with_base(src, None, None);
         let titles = parsed.config.appearance.titles.unwrap();
-        // The thickness may not exceed the vertical padding, nor the padding go below it.
         assert_eq!((titles.padding_h, titles.padding_v), (3.0, 2.0));
-        assert_eq!(titles.border_thickness, 1.0);
         assert_eq!(titles.align, TitleAlign::Left);
         assert_eq!(titles.urgent, TitleBars::default().urgent);
         let warned: Vec<_> = parsed.warnings.iter().map(|w| w.line).collect();
@@ -1823,7 +1929,6 @@ layer_effects "swaypplet-bar" {
         assert_eq!(shadow.color_for(false), Srgba::from_u8(0, 0, 0, 0x33));
         let hex = |h| parse_hex_rgba(h).unwrap().to_linear().to_oklab().to_oklch();
         assert_eq!(cfg.appearance.focused_border, hex("#689d6a"));
-        assert_eq!(cfg.appearance.unfocused_border, hex("#3c3836"));
         assert_eq!(cfg.appearance.border_width, 1.0);
         assert_eq!(cfg.input.xkb_layout, "se");
         assert_eq!(cfg.input.repeat_delay, 200);
@@ -2094,7 +2199,7 @@ poise_overview_gesture 3
 poise_strip_gesture off
 smart_gaps inverse_outer
 smart_borders no_gaps
-hide_edge_borders --i3 smart_no_gaps
+hide_edge_borders smart_no_gaps
 default_border pixel 3
 default_floating_border pixel 1
 mouse_warping container
@@ -2146,7 +2251,6 @@ unknown_magic_directive 42
         );
         assert_eq!(cfg.appearance.border_width, 3.0);
         assert_eq!(cfg.appearance.floating_border_width, Some(1.0));
-        assert_eq!(cfg.mouse_warping, MouseWarping::Container);
         assert_eq!(cfg.focus_follows_mouse, FocusFollowsMouse::Always);
         assert_eq!(
             cfg.focus_on_window_activation,

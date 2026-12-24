@@ -254,11 +254,11 @@ impl World {
             .clone()
     }
 
-    /// What the backend turns annotations, pulses and the spotlight into until step 6.
+    /// What the shell turns annotations and the spotlight into.
     fn styles(&self) -> BTreeMap<WindowId, StyleOverrides> {
         self.reconciler
             .presence
-            .styles(&self.wm, &self.reconciler.overlays().spotlight, 0)
+            .styles(&self.wm, &self.reconciler.overlays().spotlight)
     }
 
     fn draw(&mut self) {

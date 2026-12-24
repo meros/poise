@@ -174,28 +174,6 @@ impl<'de> Deserialize<'de> for FocusOnWindowActivation {
     }
 }
 
-/// Sway `mouse_warping output|container|none`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MouseWarping {
-    #[default]
-    Output,
-    Container,
-    None,
-}
-
-impl MouseWarping {
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "output" => Some(Self::Output),
-            "container" => Some(Self::Container),
-            "none" | "off" => Some(Self::None),
-            _ => None,
-        }
-    }
-}
-
 /// Sway `floating_modifier <mod|none> [normal|inverse]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -326,13 +304,11 @@ pub struct AppearanceConfig {
     pub floating_border_width: Option<f32>,
     /// Sway `smart_borders on|no_gaps|off`.
     pub smart_borders: SmartBorders,
-    /// Sway `hide_edge_borders [--i3] none|vertical|horizontal|both|smart|smart_no_gaps`.
+    /// Sway `hide_edge_borders none|smart|smart_no_gaps`.
     pub hide_edge_borders: HideEdgeBorders,
     pub corner_radius: f32,
     /// Corner shape: `2.0` is a circular arc, `3.2` the Poise squircle.
     pub corner_exponent: f32,
-    /// Logical height in pixels of a single tab/stack title bar row (`0.0` disables tab bars).
-    pub tab_bar_height: f32,
     /// Hide the tab/stack title bar when a tabbed or stacked container has only a single window
     /// (SwayFX `hide_lone_tab`).
     pub hide_lone_tab: bool,
@@ -345,7 +321,6 @@ pub struct AppearanceConfig {
     /// (tabbed/stacked windows always fade without scaling; default `0.92`).
     pub open_scale: f32,
     pub focused_border: Oklch,
-    pub unfocused_border: Oklch,
     pub blur: WindowBlur,
     pub shadow: WindowShadow,
     /// Title and tab text font (sway `font pango:<families> [style] <size>`); `None` is the
@@ -356,9 +331,8 @@ pub struct AppearanceConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub font: Option<FontDescription>,
-    /// Title bars drawn as sway draws them, with their height from the font: what a sway config
-    /// gives, with sway's defaults for what it leaves out. `None` keeps Poise's own tabs, whose
-    /// height is `tab_bar_height`.
+    /// The `client.*` colours, `titlebar_padding` and `title_align` of a sway config, with sway's
+    /// defaults for what it leaves out. `None` keeps the look's own colours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub titles: Option<TitleBars>,
     /// What the config file sets itself.
@@ -376,14 +350,12 @@ impl Default for AppearanceConfig {
             hide_edge_borders: HideEdgeBorders::None,
             corner_radius: 12.0,
             corner_exponent: 3.2,
-            tab_bar_height: poise_wm::DEFAULT_TAB_BAR_HEIGHT,
             hide_lone_tab: false,
             spring_stiffness: 420.0,
             animate_layout: true,
             animation_duration_ms: 250.0,
             open_scale: 0.92,
             focused_border: Oklch::new(0.74, 0.14, 235.0, 1.0),
-            unfocused_border: Oklch::new(0.36, 0.02, 240.0, 1.0),
             blur: WindowBlur::default(),
             shadow: WindowShadow::default(),
             font: None,
@@ -458,8 +430,6 @@ pub struct PoiseConfig {
     pub focus_on_window_activation: FocusOnWindowActivation,
     /// Sway `floating_modifier <mod|none> [normal|inverse]`.
     pub floating_modifier: FloatingModifierConfig,
-    /// Sway `mouse_warping output|container|none`.
-    pub mouse_warping: MouseWarping,
     pub layout: LayoutConfig,
     pub appearance: AppearanceConfig,
     pub input: InputConfig,
@@ -523,7 +493,6 @@ impl Default for PoiseConfig {
             focus_wrapping: poise_wm::FocusWrapping::default(),
             focus_on_window_activation: FocusOnWindowActivation::Smart,
             floating_modifier: FloatingModifierConfig::default(),
-            mouse_warping: MouseWarping::default(),
             layout: LayoutConfig::default(),
             appearance: AppearanceConfig::default(),
             input: InputConfig::default(),
@@ -657,12 +626,9 @@ impl PoiseConfig {
         if self.layout.inner_gap < 0.0 || self.layout.outer_gap < 0.0 {
             return Err(ConfigError::Validation("gaps must be >= 0".to_string()));
         }
-        if self.appearance.border_width < 0.0
-            || self.appearance.corner_radius < 0.0
-            || self.appearance.tab_bar_height < 0.0
-        {
+        if self.appearance.border_width < 0.0 || self.appearance.corner_radius < 0.0 {
             return Err(ConfigError::Validation(
-                "border_width, corner_radius, and tab_bar_height must be >= 0".to_string(),
+                "border_width and corner_radius must be >= 0".to_string(),
             ));
         }
         if !(2.0..=10.0).contains(&self.appearance.corner_exponent) {
@@ -794,8 +760,7 @@ impl PoiseConfig {
             behavior_changed: self.focus_follows_mouse != next.focus_follows_mouse
                 || self.focus_wrapping != next.focus_wrapping
                 || self.focus_on_window_activation != next.focus_on_window_activation
-                || self.floating_modifier != next.floating_modifier
-                || self.mouse_warping != next.mouse_warping,
+                || self.floating_modifier != next.floating_modifier,
         }
     }
 
@@ -860,7 +825,7 @@ mod tests {
     #[test]
     fn the_edge_look_has_defaults_that_the_config_wins_over() {
         let plain = PoiseConfig::from_toml("").expect("valid toml").appearance;
-        assert_eq!(plain.for_look(LookKind::Fx), plain);
+        assert_eq!(plain.for_look(LookKind::Win31), plain);
         let edge = plain.for_look(LookKind::Edge);
         assert_eq!(
             (edge.border_width, edge.corner_radius, edge.corner_exponent),
@@ -1000,5 +965,16 @@ mod tests {
         assert_eq!(d.position, Some((1280, 0)));
         assert_eq!(d.scale, Some(2.0));
         assert!(PoiseConfig::default().output_config("HDMI-A-1").is_none());
+    }
+
+    /// A config from before 0.9 still loads: the look that is gone means edge, and the keys that
+    /// only it read are ignored.
+    #[test]
+    fn a_config_for_the_look_that_is_gone_still_loads() {
+        let old = "[appearance]\nlook = \"fx\"\ntab_bar_height = 28.0\nborder_width = 3.0\n\
+                   unfocused_border = { l = 0.4, c = 0.1, h = 20.0, a = 1.0 }\n";
+        let cfg = PoiseConfig::from_toml(old).expect("loads");
+        assert_eq!(cfg.appearance.look, LookKind::Edge);
+        assert_eq!(cfg.appearance.border_width, 3.0);
     }
 }

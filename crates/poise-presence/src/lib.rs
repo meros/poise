@@ -1,13 +1,13 @@
-//! How agents show on windows: status halos and badges, provenance pulses, and the spotlight's
-//! raise, as [`StyleOverrides`] for the desktop. The shell owns this; the look only sees borders,
-//! halos, badges, pulses and raises, never the word "agent". See `docs/ENGINE_AND_SHELL.md`.
+//! How agents show on windows: the border and badge of a status and the spotlight's raise, as
+//! [`StyleOverrides`] for the desktop, and what agents did to windows lately, for
+//! `poise_inspect_visuals`. The shell owns this; the look only sees borders, badges and raises,
+//! never the word "agent". See `docs/ENGINE_AND_SHELL.md`.
 
 mod status;
 
 use std::collections::BTreeMap;
 
-use poise_desktop::{Badge, Halo, Pulse, StyleOverrides};
-use poise_math::Oklch;
+use poise_desktop::{Badge, StyleOverrides};
 use poise_scene::SpotlightConfig;
 use poise_wm::{WindowId, WmState};
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ pub const DEFAULT_PROVENANCE_PULSE_MS: u64 = 1_200;
 /// The border of a window with an agent status is at least this wide.
 const STATUS_BORDER: f32 = 3.0;
 
-/// What an agent did to a window, shown by a short pulse.
+/// What an agent did to a window. No look draws it; `poise_inspect_visuals` tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProvenanceKind {
@@ -41,18 +41,9 @@ impl ProvenanceKind {
             Self::Input => "input",
         }
     }
-
-    #[must_use]
-    pub const fn pulse_oklch(self) -> Oklch {
-        match self {
-            Self::Capture => Oklch::new(0.89, 0.16, 200.0, 1.0),
-            Self::Arrange => Oklch::new(0.86, 0.17, 155.0, 1.0),
-            Self::Input => Oklch::new(0.87, 0.19, 300.0, 1.0),
-        }
-    }
 }
 
-/// A pulse on one window that fades out by itself.
+/// Something an agent did to one window, for as long as it counts as just now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProvenancePulse {
     pub window: WindowId,
@@ -146,28 +137,14 @@ impl Presence {
             .retain(|w, p| p.is_active_at(now_ms) && wm.window_to_node.contains_key(w));
     }
 
-    /// Whether the styles change over time on a window that is on screen: a breathing status or
-    /// a pulse. While so, take [`Self::styles`] every frame.
-    #[must_use]
-    pub fn is_animated(&self, wm: &WmState, now_ms: u64) -> bool {
-        let pulsing = self
-            .pulses
-            .values()
-            .any(|p| p.is_active_at(now_ms) && wm.is_window_visible(p.window));
-        pulsing
-            || wm.window_to_node.keys().any(|&w| {
-                wm.is_window_visible(w) && status_of(wm, w).is_some_and(AgentStatus::is_animated)
-            })
-    }
-
-    /// What the shell sets for single windows: status borders, halos and badges, pulses, and the
-    /// raise of what the spotlight shows. Windows without any of these are missing.
+    /// What the shell sets for single windows: the border and the badge of a status, and the raise
+    /// of what the spotlight shows. Windows without any of these are missing. Nothing in it changes
+    /// with time alone, so the look need not run again while an agent works.
     #[must_use]
     pub fn styles(
         &self,
         wm: &WmState,
         spotlight: &SpotlightConfig,
-        now_ms: u64,
     ) -> BTreeMap<WindowId, StyleOverrides> {
         let mut styles: BTreeMap<WindowId, StyleOverrides> = BTreeMap::new();
         for (&window, &node) in &wm.window_to_node {
@@ -177,8 +154,6 @@ impl Presence {
             let Some(status) = AgentStatus::from_annotation(&meta.annotation) else {
                 continue;
             };
-            let accent = status.border_oklch(now_ms);
-            let (expand, opacity) = status.halo_extent(now_ms);
             let label = meta
                 .annotation
                 .badge
@@ -187,28 +162,11 @@ impl Presence {
                 .unwrap_or_default();
             let style = styles.entry(window).or_default();
             style.min_border = Some(STATUS_BORDER);
-            style.accent = Some(accent);
-            style.halo = Some(Halo {
-                color: accent,
-                expand,
-                opacity,
-                rim: status.contrast_rim(),
-            });
             style.badge = Some(Badge {
                 text: label.to_string(),
-                fill: status.glass_fill(),
-                dot: status.dot_oklch(now_ms),
+                hue: status.hue(),
                 asks: matches!(status, AgentStatus::NeedsApproval | AgentStatus::Error),
             });
-        }
-        for pulse in self.pulses.values() {
-            let intensity = pulse.intensity_at(now_ms);
-            if intensity > 0.005 && wm.window_to_node.contains_key(&pulse.window) {
-                styles.entry(pulse.window).or_default().pulse = Some(Pulse {
-                    color: pulse.kind.pulse_oklch(),
-                    intensity,
-                });
-            }
         }
         if spotlight.is_active() {
             // A workspace that only peeks in beside the one shown keeps its order, and so does
@@ -226,12 +184,6 @@ impl Presence {
         }
         styles
     }
-}
-
-fn status_of(wm: &WmState, window: WindowId) -> Option<AgentStatus> {
-    let node = wm.window_to_node.get(&window)?;
-    let meta = wm.containers.get(node)?.as_leaf()?;
-    AgentStatus::from_annotation(&meta.annotation)
 }
 
 #[cfg(test)]
@@ -256,19 +208,16 @@ mod tests {
     }
 
     #[test]
-    fn a_status_becomes_a_border_halo_and_badge() {
+    fn a_status_becomes_a_border_and_a_badge() {
         let (wm, w) = annotated("needs_approval");
-        let styles = Presence::default().styles(&wm, &SpotlightConfig::default(), 0);
+        let styles = Presence::default().styles(&wm, &SpotlightConfig::default());
         let style = &styles[&w];
         assert_eq!(style.min_border, Some(3.0));
-        assert_eq!(style.accent, Some(Oklch::new(0.82, 0.17, 74.0, 1.0)));
-        assert!(style.halo.and_then(|h| h.rim).is_some());
         assert_eq!(
             style.badge.as_ref().map(|b| b.text.as_str()),
             Some("needs_approval")
         );
         assert!(!style.raise);
-        assert!(!Presence::default().is_animated(&wm, 0));
     }
 
     #[test]
@@ -281,12 +230,9 @@ mod tests {
             focus_windows: vec![w],
             ..SpotlightConfig::default()
         };
-        let styles = presence.styles(&wm, &spotlight, 100);
-        assert_eq!(styles[&w].pulse.map(|p| p.intensity), Some(1.0));
+        let styles = presence.styles(&wm, &spotlight);
+        assert_eq!(presence.active_pulse(w, 100).map(|(_, i)| i), Some(1.0));
         assert!(styles[&w].raise);
-        assert!(presence.is_animated(&wm, 100));
-        let later = presence.styles(&wm, &SpotlightConfig::default(), 1200);
-        assert!(later[&w].pulse.is_none());
         assert!(presence.active_pulse(w, 1200).is_none());
     }
 }

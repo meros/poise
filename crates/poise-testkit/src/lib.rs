@@ -35,9 +35,7 @@ impl Fx {
 
     /// Draw `wm` into `scene` as the backend does in `sync_scene`.
     pub fn reconcile(&mut self, wm: &WmState, scene: &mut SceneGraph, now_ms: u64) {
-        let styles = self
-            .presence
-            .styles(wm, &self.look.overlays().spotlight, now_ms);
+        let styles = self.presence.styles(wm, &self.look.overlays().spotlight);
         let metrics = self.look.output_metrics(wm.outputs.keys().copied());
         let desktop = self.cache.desktop(wm, metrics, &styles);
         let world = world_of(wm);
