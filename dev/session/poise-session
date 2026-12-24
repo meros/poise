@@ -70,6 +70,8 @@ if [[ "${POISE_SYSTEMD_SESSION:-1}" != 0 ]] && command -v systemctl >/dev/null; 
 fi
 
 PLAIN=1
+# What the plain start gets besides --drm.
+SAFE=()
 if [[ "${POISE_HOST:-1}" == 0 || -e "${XDG_CONFIG_HOME:-$HOME/.config}/poise/no-host" ]]; then
     say "running Poise without poise-host, as asked"
 elif ! command -v "$HOST" >/dev/null; then
@@ -86,11 +88,14 @@ else
     if ((STOPPED == 0)) && ((STATUS == 2 || STATUS == 3 || (STATUS > 3 && SECONDS < 60))); then
         say "poise-host ended with status $STATUS; starting Poise without it"
         PLAIN=1
+        # Poise ran and did not get anywhere. The renderer may be why, and no host is left that
+        # would end a Poise that hangs.
+        ((STATUS == 2)) || SAFE=(--renderer gles)
     fi
 fi
 
 if ((PLAIN)); then
-    ARGS=(--drm)
+    ARGS=(--drm "${SAFE[@]}")
     if ! "$POISE" --check-config >/dev/null 2>&1; then
         # A broken config must not lock the user out: log it and start with built-in defaults.
         "$POISE" --check-config 2>&1 | systemd-cat -t poise -p warning || true

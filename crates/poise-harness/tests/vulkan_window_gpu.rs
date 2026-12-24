@@ -33,6 +33,14 @@ fn a_nested_vulkan_session_shows_an_app() {
 }
 
 #[test]
+#[ignore = "needs a GPU, alacritty and POISE_BIN, as above"]
+fn a_nested_session_takes_vulkan_by_itself() {
+    let renderer = nested_shows_an_app("auto");
+    assert_eq!(renderer["asked_for"], "auto");
+    assert_eq!(renderer["active"], "vulkan", "{renderer}");
+}
+
+#[test]
 #[ignore = "as above, to compare with"]
 fn a_nested_gles_session_shows_an_app() {
     let renderer = nested_shows_an_app("gles");
@@ -63,6 +71,7 @@ fn nested_shows_an_app(renderer: &str) -> serde_json::Value {
         .env("WAYLAND_DISPLAY", &parent.wayland_socket)
         .env("XDG_RUNTIME_DIR", tmp.path())
         .env("XDG_STATE_HOME", tmp.path())
+        .env("XDG_CONFIG_HOME", tmp.path())
         .env("POISE_SYSTEMD_SESSION", "0")
         .env("POISE_LOG_JOURNAL", "0")
         .env("POISE_LOG", "info,poise_backend=debug,smithay=warn")

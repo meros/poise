@@ -73,6 +73,7 @@ use smithay::utils::DeviceFd;
 use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
 use tracing::{debug, error, info, warn};
 
+use crate::auto_renderer::Guard;
 use crate::drm::backlight::NitsBacklight;
 use crate::drm::gpu_restore::{GpuMemory, GpuRestore, Outcome, RESTORE_LIMIT, VulkanWaker};
 use crate::drm::hdr::{ConnectorHdrState, DEFAULT_SDR_WHITE_NITS, DisplayHdr, PretendHdr};
@@ -170,7 +171,7 @@ struct GpuDevice {
     split: bool,
     renderer: GlesRenderer,
     gles_backend: GlesRenderBackend,
-    /// Draws the screens and captures when `--renderer vulkan` asked for it and it works. GLES
+    /// Draws the screens and captures when `auto` or `--renderer vulkan` leads to it. GLES
     /// stays ready to take over.
     vulkan: Option<Box<VulkanScene>>,
     /// Called when a wallpaper is ready to be drawn.
@@ -209,14 +210,17 @@ impl GpuDevice {
     fn start_vulkan(&mut self, requested: RendererPreference) -> RendererSelectionReport {
         self.vulkan = None;
         let gl_name = self.gl_name();
+        let gl_is_software = ["llvmpipe", "softpipe"].iter().any(|s| gl_name.contains(s));
         // Any other GPU could not read these buffers, or only by way of the CPU.
         let device = match self.render_node {
-            Some(node) => VulkanDevicePreference::RenderNode(node.dev_id()),
-            None if ["llvmpipe", "softpipe"].iter().any(|s| gl_name.contains(s)) => {
+            // A virtual machine's card has a render node but no GPU behind it: nothing to look for.
+            Some(_) if requested == RendererPreference::Auto && gl_is_software => {
                 VulkanDevicePreference::Software
             }
+            Some(node) => VulkanDevicePreference::RenderNode(node.dev_id()),
+            None if gl_is_software => VulkanDevicePreference::Software,
             None => {
-                let why = (requested == RendererPreference::Vulkan)
+                let why = (requested != RendererPreference::Gles)
                     .then(|| "the GPU has no render node".to_string());
                 if let Some(why) = &why {
                     warn!("Vulkan cannot draw here, using GLES: {why}");
@@ -355,6 +359,9 @@ struct DrmRuntime {
     /// When Vulkan last failed while it drew, and how often it did.
     vulkan_failed_at: Option<Instant>,
     vulkan_failures: u64,
+    /// Notes how Vulkan runs when `auto` chose it, for the next start.
+    vulkan_guard: Option<Guard>,
+    seat_name: String,
     /// `LIBSEAT_BACKEND=noop`: nobody else can take the seat, so the IPC test command
     /// `poise_test_session` may pause and resume the session.
     test_session_switches: bool,
@@ -429,6 +436,9 @@ impl BackendLoopHooks for DrmHooks {
             ms = start.elapsed().as_millis(),
             "first frame drawn; starting the session"
         );
+        if let Some(guard) = &mut self.rt.borrow_mut().vulkan_guard {
+            guard.drew();
+        }
         state.start_systemd_session();
         if self.run_startup {
             state.run_startup_commands();
@@ -602,6 +612,8 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         vulkan_waker: VulkanWaker::default(),
         vulkan_failed_at: None,
         vulkan_failures: 0,
+        vulkan_guard: None,
+        seat_name: seat_name.clone(),
         // The host refuses itself when its seat is a real one.
         test_session_switches: hosted
             || std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop"),
@@ -707,6 +719,9 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         exec_on_start: cfg.exec_on_start.clone(),
     };
     let run_result = runtime.run(&mut poise, &mut hooks);
+    if run_result.is_ok() {
+        drm_rt.borrow_mut().vulkan_ended();
+    }
 
     if safety::shutdown_requested() {
         info!(
@@ -1148,12 +1163,44 @@ impl DrmRuntime {
 
     /// Starts what draws the screens of a GPU, and reports what that is.
     fn start_renderer(&mut self, state: &mut PoiseState, dev_id: libc::dev_t) {
+        // Before the driver is loaded: what it does to this process, the next one must know.
+        let mut refused = None;
+        if self.renderer == RendererPreference::Auto
+            && self.vulkan_guard.is_none()
+            && crate::auto_renderer::forbidden_by_file().is_none()
+        {
+            let cold = self.takeover.is_none();
+            match Guard::start(&safety::state_dir(), &self.seat_name, cold) {
+                Ok(guard) => self.vulkan_guard = Some(guard),
+                Err(why) => refused = Some(why),
+            }
+        }
         let Some(gpu) = self.gpus.get_mut(&dev_id) else {
             return;
         };
-        state.renderer = Some(gpu.start_vulkan(self.renderer));
+        state.renderer = Some(match refused {
+            Some(why) => {
+                warn!("drawing with GLES: {why}");
+                gpu.vulkan = None;
+                report_gles(self.renderer, &gpu.gl_name(), Some(why))
+            }
+            None => gpu.start_vulkan(self.renderer),
+        });
+        if gpu.vulkan.is_none() {
+            self.vulkan_guard = self.vulkan_guard.take().and_then(Guard::not_used);
+        }
+        let Some(gpu) = self.gpus.get(&dev_id) else {
+            return;
+        };
         self.vulkan_waker
             .set(gpu.vulkan.as_ref().map(|scene| scene.vk.waker()));
+    }
+
+    /// GLES draws, or Poise ends as it should.
+    fn vulkan_ended(&mut self) {
+        if let Some(guard) = self.vulkan_guard.take() {
+            guard.ended();
+        }
     }
 
     /// Vulkan could not draw a frame: the device is lost, or out of memory. A new one takes over
@@ -1175,6 +1222,7 @@ impl DrmRuntime {
             error!("Vulkan failed again, GLES draws from now on: {why}");
             let name = gpu.gl_name();
             state.renderer = Some(report_gles(self.renderer, &name, Some(why)));
+            self.vulkan_ended();
         } else {
             error!("Vulkan failed, starting it again: {why}");
             self.start_renderer(state, dev_id);

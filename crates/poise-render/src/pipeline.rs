@@ -3,7 +3,8 @@
 //! Encapsulates runtime backend choice (`--renderer auto|gles|vulkan` or `config.renderer`):
 //! - `Vulkan`: initializes `VulkanRenderBackend`; falls back to `OffscreenGlesRenderer` with a
 //!   warning if Vulkan 1.3 or an ICD is unavailable.
-//! - `Gles` and `Auto`: initialize `OffscreenGlesRenderer`; nothing of Vulkan is loaded.
+//! - `Gles` and `Auto` (this renderer has no screen; `auto` of a session is in poise-backend's
+//!   `renderer.rs`): initialize `OffscreenGlesRenderer`; nothing of Vulkan is loaded.
 
 #[cfg(feature = "vulkan")]
 use tracing::{info, warn};
@@ -127,7 +128,7 @@ impl Plane4Renderer {
                     }
                 }
             }
-            // `auto` is GLES (docs/VULKAN.md).
+            // Pictures without a session. What `auto` is on a screen: poise-backend's `renderer.rs`.
             RendererPreference::Auto | RendererPreference::Gles => {
                 #[cfg(feature = "gles")]
                 {

@@ -216,7 +216,7 @@ impl HeadlessCompositor {
         height: u32,
         change: impl FnOnce(&mut PoiseConfig),
     ) -> Self {
-        Self::start_on_the_gpu(width, height, RendererPreference::Auto, change)
+        Self::start_on_the_gpu(width, height, RendererPreference::Gles, change)
     }
 
     /// The same with Vulkan, which also offers clients the GPU's dmabufs.
