@@ -288,9 +288,11 @@ fn places_are_right_with_scale_and_transform() {
     for (scale, transform, size, want) in [
         ("1.5", "normal", (800.0, 400.0), (0.25, 0.1)),
         ("2", "normal", (600.0, 300.0), (0.25, 0.1)),
-        ("1.5", "90", (400.0, 800.0), (0.9, 0.25)),
+        // As sway: the picture is turned with the clock.
+        ("1.5", "90", (400.0, 800.0), (0.1, 0.75)),
         ("2", "180", (600.0, 300.0), (0.75, 0.9)),
-        ("2", "270", (300.0, 600.0), (0.1, 0.75)),
+        ("2", "270", (300.0, 600.0), (0.9, 0.25)),
+        ("2", "flipped-90", (300.0, 600.0), (0.9, 0.75)),
     ] {
         let desk = Desk::with(mapped("*", "TEST-2"));
         let mut other = desk.app("other");

@@ -310,7 +310,7 @@ pub struct OutputConfig {
     pub position: Option<(i32, i32)>,
     /// Whether this output is enabled for scanout (`None` = enabled unless set elsewhere).
     pub enabled: Option<bool>,
-    /// Optional `wl_output.transform` (`transform 90`, `transform flipped-180`, ...).
+    /// How the screen is turned (`transform 90`, `transform flipped-180`, ...), with the clock.
     pub transform: Option<OutputTransform>,
     /// Variable refresh rate (`adaptive_sync on|off|fullscreen`). `None` is
     /// [`AdaptiveSync::default`] where the output supports it.
