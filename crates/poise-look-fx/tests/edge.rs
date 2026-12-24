@@ -37,10 +37,10 @@ impl Rig {
                 focused,
                 ..TitleBars::default()
             }),
-            edge: Some(EdgeStyle {
+            edge: EdgeStyle {
                 shadows: true,
                 ..EdgeStyle::default()
-            }),
+            },
             ..ReconcilerConfig::default()
         };
         let mut wm = WmState::new();

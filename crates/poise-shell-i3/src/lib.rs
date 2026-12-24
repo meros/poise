@@ -3,7 +3,7 @@
 //!
 //! Step 6.0 moved two things here from `poise-backend`: the seam where `World` events reach the
 //! WM ([`ShellI3::event`], which runs the semantic rules first) and the look half (the one place
-//! that names a look, and the downcast to the FX look). Step 6c moved the AI control plane
+//! that names a look, and the downcast to the edge look). Step 6c moved the AI control plane
 //! ([`ai`]), the agents' presence on windows and the telemetry. Step 6d moved the composition
 //! modes ([`mode`]), the look's overlays, the pointer on the look's parts ([`pointer`]) and the
 //! 3.1 system menu ([`system_menu`]). Step 6b moved Sway IPC here ([`ipc`]): the socket server,
@@ -212,7 +212,7 @@ impl ShownDesktop {
 }
 
 impl ShellI3 {
-    /// The shell for `config`, read from `config_path`. `animate_layout` is the FX look's,
+    /// The shell for `config`, read from `config_path`. `animate_layout` is the edge look's,
     /// which the backend decides.
     #[must_use]
     pub fn new(config: PoiseConfig, config_path: Option<PathBuf>, animate_layout: bool) -> Self {
@@ -335,7 +335,7 @@ impl ShellI3 {
     /// How many scene nodes the look draws for the overlays; none when it draws no overlays.
     #[must_use]
     pub fn overlay_node_count(&self) -> usize {
-        self.fx()
+        self.edge()
             .map_or(0, SceneReconciler::projected_overlay_node_count)
     }
 
@@ -343,19 +343,19 @@ impl ShellI3 {
     /// never moves its spaces always has them at rest.
     #[must_use]
     pub fn space_at_rest(&self, workspace: poise_wm::WorkspaceId, scene: &SceneGraph) -> bool {
-        self.fx()
+        self.edge()
             .is_none_or(|fx| fx.space_at_rest(workspace.into(), scene))
     }
 
     /// Whether the look animates layout changes.
     #[must_use]
     pub fn animates_layout(&self) -> bool {
-        self.fx().is_some_and(|fx| fx.config.animate_layout)
+        self.edge().is_some_and(|fx| fx.config.animate_layout)
     }
 
     /// Turn the look's layout animation on or off, as for a restore after a live switch.
     pub fn set_animate_layout(&mut self, animate: bool) {
-        if let Some(fx) = self.fx_mut() {
+        if let Some(fx) = self.edge_mut() {
             fx.config.animate_layout = animate;
         }
     }
@@ -673,7 +673,7 @@ impl ShellI3 {
         if !s.settle_drawn() {
             return;
         }
-        let fx = self.fx();
+        let fx = self.edge();
         if s.spaces(desktop)
             .all(|id| fx.is_none_or(|fx| fx.space_settled(id, scene)))
         {
@@ -697,9 +697,9 @@ impl ShellI3 {
         }
     }
 
-    /// The FX look, when it is the one chosen: for its own settings and diagnostics.
+    /// The edge look, when it is the one chosen: for its own settings and diagnostics.
     #[must_use]
-    pub fn fx(&self) -> Option<&SceneReconciler> {
+    pub fn edge(&self) -> Option<&SceneReconciler> {
         self.look.as_any().downcast_ref()
     }
 
@@ -752,14 +752,13 @@ impl ShellI3 {
 
     /// The look that draws, whatever the config says by now.
     pub(crate) fn running_look(&self) -> LookKind {
-        match self.fx() {
-            Some(fx) if fx.config.edge.is_some() => LookKind::Edge,
-            Some(_) => LookKind::Fx,
+        match self.edge() {
+            Some(_) => LookKind::Edge,
             None => LookKind::Win31,
         }
     }
 
-    pub fn fx_mut(&mut self) -> Option<&mut SceneReconciler> {
+    pub fn edge_mut(&mut self) -> Option<&mut SceneReconciler> {
         self.look.as_any_mut().downcast_mut()
     }
 
@@ -868,7 +867,7 @@ impl ShellI3 {
 /// The look the config asks for. The only place that names a look.
 fn make_look(config: &PoiseConfig, kind: LookKind, animate_layout: bool) -> Box<dyn Look> {
     match kind {
-        LookKind::Fx | LookKind::Edge => {
+        LookKind::Edge => {
             let mut fx = ReconcilerConfig {
                 settle_timeout_ms: poise_look_fx::settle::SETTLE_TIMEOUT_MS,
                 // Title bars are as high as the renderer's font.
@@ -877,7 +876,7 @@ fn make_look(config: &PoiseConfig, kind: LookKind, animate_layout: bool) -> Box<
                 )),
                 ..ReconcilerConfig::default()
             };
-            config::set_look(&mut fx, config, kind);
+            config::set_look(&mut fx, config);
             fx.animate_layout = animate_layout;
             Box::new(SceneReconciler::new(fx))
         }

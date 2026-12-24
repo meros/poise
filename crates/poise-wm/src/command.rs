@@ -825,7 +825,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             [name] => LookKind::parse(name).map(WmCommand::SetLook),
             _ => None,
         }
-        .ok_or_else(|| expected("poise_look edge|fx|win31")),
+        .ok_or_else(|| expected("poise_look edge|win31")),
         "fullscreen" => {
             const SYNTAX: &str = "fullscreen [enable|disable|toggle] [global]";
             let args = lower(&rest);

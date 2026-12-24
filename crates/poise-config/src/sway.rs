@@ -518,7 +518,7 @@ impl ParseCtx {
                             current_file,
                             line_no,
                             "poise_look",
-                            format!("expected edge, fx or win31: {line}"),
+                            format!("expected edge or win31: {line}"),
                         );
                     }
                 }
@@ -563,12 +563,8 @@ impl ParseCtx {
                     match client_colors(&tokens, class) {
                         Ok(colors) => {
                             let oklch = colors.child_border.to_linear().to_oklab().to_oklch();
-                            match class {
-                                TitleClass::Focused => self.cfg.appearance.focused_border = oklch,
-                                TitleClass::Unfocused => {
-                                    self.cfg.appearance.unfocused_border = oklch;
-                                }
-                                _ => {}
+                            if class == TitleClass::Focused {
+                                self.cfg.appearance.focused_border = oklch;
                             }
                             let titles = self.titles();
                             match class {
@@ -1823,7 +1819,6 @@ layer_effects "swaypplet-bar" {
         assert_eq!(shadow.color_for(false), Srgba::from_u8(0, 0, 0, 0x33));
         let hex = |h| parse_hex_rgba(h).unwrap().to_linear().to_oklab().to_oklch();
         assert_eq!(cfg.appearance.focused_border, hex("#689d6a"));
-        assert_eq!(cfg.appearance.unfocused_border, hex("#3c3836"));
         assert_eq!(cfg.appearance.border_width, 1.0);
         assert_eq!(cfg.input.xkb_layout, "se");
         assert_eq!(cfg.input.repeat_delay, 200);

@@ -417,7 +417,6 @@ fn golden_oklch_focus_borders() {
         border_width: 4.0,
         corner_radius: 14.0,
         focused_border: focused_oklch,
-        unfocused_border: unfocused_oklch,
         animate_layout: false,
         ..ReconcilerConfig::default()
     });
@@ -2261,6 +2260,8 @@ fn golden_window_blur_and_shadows() {
     wm.add_output("HEADLESS-1", OUTPUT, 1.0);
     wm.set_gaps(12.0, 4.0);
     let (left, _) = wm.open_window("left", "foot");
+    // A tile casts no shadow by itself; the floating window below does.
+    wm.run_commands("shadows enable");
     let (opaque, _) = wm.open_window("editor", "helix");
     wm.apply(WmCommand::Split(SplitOrientation::Vertical));
     let (below, _) = wm.open_window("below", "foot");
@@ -2288,12 +2289,16 @@ fn golden_window_blur_and_shadows() {
             ..WindowBlur::default()
         },
         // Larger and darker than usual, to show in a small frame.
-        shadow: WindowShadow {
-            enabled: true,
-            blur_radius: 12.0,
-            color: Srgba::from_u8(0, 0, 0, 0xaa),
-            inactive_color: Some(Srgba::from_u8(0, 0, 0, 0x66)),
-            ..WindowShadow::default()
+        edge: EdgeStyle {
+            shadows: true,
+            shadow: Some(WindowShadow {
+                enabled: true,
+                blur_radius: 12.0,
+                color: Srgba::from_u8(0, 0, 0, 0xaa),
+                inactive_color: Some(Srgba::from_u8(0, 0, 0, 0x66)),
+                ..WindowShadow::default()
+            }),
+            ..EdgeStyle::default()
         },
         ..ReconcilerConfig::default()
     });
@@ -2384,7 +2389,7 @@ fn golden_window_blur_and_shadows() {
     );
 
     // The shadow darkens the desktop beside the window and nothing further out.
-    reconciler.config.shadow.enabled = false;
+    reconciler.config.edge.shadows = false;
     reconciler.reconcile(&wm, &mut scene, 0);
     let bare = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
     let (bare, _) = gpu.render_graph(&bare).expect("render without shadows");
@@ -2637,10 +2642,10 @@ fn edge_look_frame(ring: Srgba, unfocused: Srgba, name: &str) {
             unfocused: border(unfocused, sway.unfocused),
             ..sway
         }),
-        edge: Some(EdgeStyle {
+        edge: EdgeStyle {
             shadows: true,
             ..EdgeStyle::default()
-        }),
+        },
         ..ReconcilerConfig::default()
     };
 

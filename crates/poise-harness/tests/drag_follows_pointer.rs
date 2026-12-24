@@ -20,11 +20,10 @@ const KEY_SUPER: u32 = 125;
 
 /// Animations on, as in a session: a spring would show.
 fn config() -> PoiseConfig {
-    let mut config = PoiseConfig {
+    let config = PoiseConfig {
         xwayland: XwaylandMode::Disable,
         ..PoiseConfig::default()
     };
-    config.appearance.look = poise_config::LookKind::Fx;
     config
 }
 

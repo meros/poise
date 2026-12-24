@@ -1,9 +1,9 @@
 //! The look "Edge, lift, glass" (`poise_look edge`, `docs/LOOK_EDGE.md`): a ring on the edge says
 //! which window has the focus, a shadow says what is loose, and glass is what is not a window.
 //!
-//! It is a way for [`SceneReconciler`](crate::SceneReconciler) to draw, not a look of its own:
-//! where windows go, the springs, the cross-fades and the settle rule are the reconciler's. This
-//! module draws what is on and around the windows.
+//! Where windows go, the springs, the cross-fades and the settle rule are the
+//! [`SceneReconciler`](crate::SceneReconciler)'s. This module draws what is on and around the
+//! windows.
 //!
 //! A line that lets something through carries its strength as the opacity of its node and not in
 //! its colour: the renderer blends an outline's opacity as clients and the mockup do, in sRGB,
@@ -19,8 +19,7 @@ use poise_math::{LinearRgba, Mat4, Rect, SpringConfig, Squircle, Srgba};
 use poise_scene::{HitTag, NodeView, SceneGraph, SceneNodeId, SceneNodeKind, TextFont, Transition};
 use poise_shell::Edges;
 use poise_types::{
-    GlassSurfaceKind, LayerEffects, TextMeasure, TitleAlign, TitleBars, TitleClass, WindowId,
-    WindowShadow,
+    GlassSurfaceKind, LayerEffects, TextMeasure, TitleAlign, TitleClass, WindowId, WindowShadow,
 };
 
 use crate::SceneReconciler;
@@ -368,12 +367,12 @@ impl Palette {
 }
 
 /// Height of one row of titles with the room below it.
-pub(crate) fn row_height(config: &ReconcilerConfig, style: &EdgeStyle) -> f32 {
+pub(crate) fn row_height(config: &ReconcilerConfig) -> f32 {
     let font = config.text_measure.as_ref().map_or(0.0, |m| {
         m.line_height(&TextFont::default(), text_px(config))
     });
     let strip = match &config.titles {
-        Some(titles) if style.title_padding => titles.bar_height(font),
+        Some(titles) if config.edge.title_padding => titles.bar_height(font),
         // As the default strip has it, at least 4 px above and below the text in its pill.
         _ => STRIP_H.max(font + 4.0 * STRIP_INSET),
     };
@@ -636,6 +635,17 @@ impl EdgeState {
             .chain([&self.selection, &self.resize])
             .filter_map(|panel| panel.group)
             .chain(self.strips.values().flat_map(Strip::nodes))
+    }
+
+    /// The group nodes of the previews.
+    #[cfg(test)]
+    pub(crate) fn preview_groups(&self) -> impl Iterator<Item = SceneNodeId> + '_ {
+        self.previews.iter().filter_map(|(_, panel)| panel.group)
+    }
+
+    /// The glass of the tag on `window`.
+    pub(crate) fn tag_node(&self, window: WindowId) -> Option<SceneNodeId> {
+        self.windows.get(&window)?.tag.pane.glass
     }
 
     /// Its nodes went with its group, or go with the group's closing animation.
@@ -1044,7 +1054,7 @@ impl SceneReconciler {
         moving: bool,
         now_ms: u64,
     ) -> EdgeFrame {
-        let style = self.config.edge.unwrap_or_default();
+        let style = self.config.edge;
         let animate = self.config.animate_layout;
         let ring = self.wanted_ring(p, desktop, border_w);
         let floats = p.plan.states.tiled == Edges::NONE;
@@ -1253,10 +1263,10 @@ impl SceneReconciler {
         }
         let brush = self.brush(glass);
         let tone = brush.tone;
-        let align = self.config.edge.and_then(|e| e.title_align);
-        let pad = match (&self.config.titles, self.config.edge) {
-            (Some(TitleBars { padding_h, .. }), Some(e)) if e.title_padding => {
-                (padding_h - STRIP_INSET).max(4.0)
+        let align = self.config.edge.title_align;
+        let pad = match &self.config.titles {
+            Some(titles) if self.config.edge.title_padding => {
+                (titles.padding_h - STRIP_INSET).max(4.0)
             }
             _ => PILL_PAD,
         };
