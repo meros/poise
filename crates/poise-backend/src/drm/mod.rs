@@ -187,22 +187,7 @@ struct GpuDevice {
 impl GpuDevice {
     /// What GL calls the GPU.
     fn gl_name(&mut self) -> String {
-        let read = |gl: &ffi::Gles2| {
-            // SAFETY: the context is current; GL returns null or a string that lives as long.
-            unsafe {
-                let name = gl.GetString(ffi::RENDERER);
-                (!name.is_null()).then(|| {
-                    std::ffi::CStr::from_ptr(name.cast())
-                        .to_string_lossy()
-                        .into_owned()
-                })
-            }
-        };
-        self.renderer
-            .with_context(read)
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+        gl_name(&mut self.renderer)
     }
 
     /// Starts Vulkan on this GPU when it is asked for, and has it draw into buffers made as the
@@ -210,7 +195,7 @@ impl GpuDevice {
     fn start_vulkan(&mut self, requested: RendererPreference) -> RendererSelectionReport {
         self.vulkan = None;
         let gl_name = self.gl_name();
-        let gl_is_software = ["llvmpipe", "softpipe"].iter().any(|s| gl_name.contains(s));
+        let gl_is_software = is_software_gl(&gl_name);
         // Any other GPU could not read these buffers, or only by way of the CPU.
         let device = match self.render_node {
             // A virtual machine's card has a render node but no GPU behind it: nothing to look for.
@@ -432,12 +417,11 @@ impl BackendLoopHooks for DrmHooks {
     fn on_start(&mut self, state: &mut PoiseState) {
         let start = Instant::now();
         self.rt.borrow_mut().post_dispatch(state);
-        info!(
-            ms = start.elapsed().as_millis(),
-            "first frame drawn; starting the session"
-        );
-        if let Some(guard) = &mut self.rt.borrow_mut().vulkan_guard {
-            guard.drew();
+        let ms = start.elapsed().as_millis();
+        if self.rt.borrow().presenters().any(|p| p.power.lit()) {
+            info!(ms, "first frame drawn; starting the session");
+        } else {
+            warn!(ms, "no screen shows a picture yet; starting the session");
         }
         state.start_systemd_session();
         if self.run_startup {
@@ -854,7 +838,13 @@ fn release_foreign_framebuffers(fd: &DrmDeviceFd, path: &Path) {
 
 /// A file of this process on the GPU of `node`, for GBM and EGL: the render node, or where there is
 /// none (vkms), a private open of the card, authenticated through the KMS file `kms`.
-fn open_render_file(node: &DrmNode, kms: &DrmDeviceFd) -> Result<DrmDeviceFd, String> {
+///
+/// Returns whether the file is the render node, which `render_node` allows.
+fn open_render_file(
+    node: &DrmNode,
+    kms: &DrmDeviceFd,
+    render_node: bool,
+) -> Result<(DrmDeviceFd, bool), String> {
     use smithay::reexports::drm::Device as _;
     use std::os::unix::fs::OpenOptionsExt;
     let open = |path: &Path| {
@@ -866,11 +856,12 @@ fn open_render_file(node: &DrmNode, kms: &DrmDeviceFd) -> Result<DrmDeviceFd, St
             .map(|f| DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(f))))
             .map_err(|e| format!("{}: {e}", path.display()))
     };
-    if let Some(path) = node.dev_path_with_type(NodeType::Render)
+    if render_node
+        && let Some(path) = node.dev_path_with_type(NodeType::Render)
         && let Ok(fd) = open(&path)
     {
         info!(path = %path.display(), "rendering on the render node");
-        return Ok(fd);
+        return Ok((fd, true));
     }
     let path = node.dev_path().ok_or("the card has no device path")?;
     let fd = open(&path)?;
@@ -883,8 +874,43 @@ fn open_render_file(node: &DrmNode, kms: &DrmDeviceFd) -> Result<DrmDeviceFd, St
     #[allow(deprecated)]
     kms.authenticate_auth_token(token)
         .map_err(|e| format!("authenticating a second open of {}: {e}", path.display()))?;
-    info!(path = %path.display(), "rendering on a private open of the card (no render node)");
-    Ok(fd)
+    info!(path = %path.display(), "rendering on a private open of the card");
+    Ok((fd, false))
+}
+
+/// GBM and a GLES renderer on `file`.
+fn open_gles(file: &DrmDeviceFd) -> Result<(GbmDevice<DrmDeviceFd>, GlesRenderer), String> {
+    let gbm = GbmDevice::new(file.clone()).map_err(|e| format!("GBM: {e}"))?;
+    // SAFETY: `gbm` is a valid open GBM device; the display keeps its own clone of it.
+    let display = unsafe { EGLDisplay::new(gbm.clone()) }.map_err(|e| format!("EGL: {e}"))?;
+    let context = EGLContext::new(&display).map_err(|e| format!("EGL context: {e}"))?;
+    // SAFETY: `context` is new and only this renderer has it.
+    let renderer = unsafe { GlesRenderer::new(context) }.map_err(|e| format!("GLES: {e}"))?;
+    Ok((gbm, renderer))
+}
+
+/// What GL calls the thing it draws with.
+fn gl_name(renderer: &mut GlesRenderer) -> String {
+    let read = |gl: &ffi::Gles2| {
+        // SAFETY: the context is current; GL returns null or a string that lives as long.
+        unsafe {
+            let name = gl.GetString(ffi::RENDERER);
+            (!name.is_null()).then(|| {
+                std::ffi::CStr::from_ptr(name.cast())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+        }
+    };
+    renderer
+        .with_context(read)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+fn is_software_gl(name: &str) -> bool {
+    ["llvmpipe", "softpipe"].iter().any(|s| name.contains(s))
 }
 
 /// Resolve `--drm-device` paths (by-path symlinks included) to their device nodes.
@@ -1030,45 +1056,25 @@ impl DrmRuntime {
 
         // Under the host, everything that renders lives on a file of this process, so the kernel
         // frees it when Poise dies; the shared KMS file only gets framebuffers.
-        let own_file = if hosted {
-            match open_render_file(&node, &drm_fd) {
-                Ok(fd) => fd,
-                Err(err) => {
-                    warn!(path = %path.display(), "no render file of our own: {err}");
-                    return;
+        let opened = if hosted {
+            open_render_file(&node, &drm_fd, true).and_then(|(own_file, on_render_node)| {
+                let (gbm, mut renderer) = open_gles(&own_file)?;
+                if !on_render_node || !is_software_gl(&gl_name(&mut renderer)) {
+                    return Ok((own_file, gbm, renderer));
                 }
-            }
+                // Mesa then draws into the card's dumb buffers, which a render node does not give
+                // out: a virtual machine without 3D.
+                drop((renderer, gbm));
+                let (own_file, _) = open_render_file(&node, &drm_fd, false)?;
+                open_gles(&own_file).map(|(gbm, renderer)| (own_file, gbm, renderer))
+            })
         } else {
-            drm_fd.clone()
+            open_gles(&drm_fd).map(|(gbm, renderer)| (drm_fd.clone(), gbm, renderer))
         };
-        let gbm = match GbmDevice::new(own_file.clone()) {
-            Ok(g) => g,
+        let (own_file, gbm, renderer) = match opened {
+            Ok(opened) => opened,
             Err(err) => {
-                warn!(path = %path.display(), "failed to initialize GbmDevice: {err}");
-                return;
-            }
-        };
-
-        // SAFETY: `gbm` is a valid open GBM device fd kept alive for the lifetime of `GpuDevice`.
-        let egl_display = match unsafe { EGLDisplay::new(gbm.clone()) } {
-            Ok(d) => d,
-            Err(err) => {
-                warn!(path = %path.display(), "failed to create EGLDisplay on GBM: {err}");
-                return;
-            }
-        };
-        let egl_context = match EGLContext::new(&egl_display) {
-            Ok(c) => c,
-            Err(err) => {
-                warn!(path = %path.display(), "failed to create EGLContext: {err}");
-                return;
-            }
-        };
-        // SAFETY: `egl_context` is freshly created and exclusively owned by `GlesRenderer`.
-        let renderer = match unsafe { GlesRenderer::new(egl_context) } {
-            Ok(r) => r,
-            Err(err) => {
-                warn!(path = %path.display(), "failed to initialize GlesRenderer: {err}");
+                warn!(path = %path.display(), "cannot draw on this card: {err}");
                 return;
             }
         };
@@ -1935,6 +1941,9 @@ impl DrmRuntime {
             );
         }
         for (oid, on) in std::mem::take(&mut state.pending_output_power) {
+            if !on {
+                state.failed_to_light.remove(&oid);
+            }
             for p in self.presenters_mut().filter(|p| p.output_id == oid) {
                 p.power.set_wanted(on);
             }
@@ -1969,6 +1978,12 @@ impl DrmRuntime {
             return;
         };
         let (oid, lit) = (p.output_id, p.power.lit());
+        if lit {
+            state.failed_to_light.remove(&oid);
+        } else {
+            // Nobody switched it off: the next Poise must try it, not leave it dark.
+            state.failed_to_light.insert(oid);
+        }
         // IPC tells the truth, so whatever wakes the screens asks again for one that stayed dark.
         state.report_output_power(oid, lit);
         if !lit {
@@ -3350,6 +3365,15 @@ impl DrmRuntime {
             .then(|| std::mem::take(&mut presenter.gamma_stale))
             .map(|_| presenter.output_id);
         let frame_us = elapsed.as_micros().min(u128::from(u64::MAX)) as u64;
+        if let Some(guard) = &mut self.vulkan_guard
+            && matches!(
+                result,
+                Ok(scanout::PresentOutcome::DirectScanout { .. }
+                    | scanout::PresentOutcome::Composited { .. })
+            )
+        {
+            guard.drew();
+        }
         match result {
             Ok(scanout::PresentOutcome::DirectScanout { .. }) => {
                 state.record_frame(frame_us, true);
