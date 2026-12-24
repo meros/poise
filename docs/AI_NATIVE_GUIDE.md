@@ -29,8 +29,9 @@ program, with a token for a role:
 poisectl ai mcp-config --preset layout_copilot --agent claude
 ```
 
-Without `--preset` there is no token, and the agent gets full control. `poisectl mcp` is the server
-itself. It reads the token from `POISE_AI_TOKEN`, or from `--token <TOKEN>` before `mcp` or `ai`.
+Without `--preset` or `--token` there is no token, and the agent gets full control. `poisectl mcp`
+is the server itself. It reads the token from `POISE_AI_TOKEN`, or from `--token <TOKEN>` before
+`mcp` or `ai`.
 
 ## 2. Roles and tokens
 
@@ -39,10 +40,11 @@ itself. It reads the token from `POISE_AI_TOKEN`, or from `--token <TOKEN>` befo
 | `observer` | Yes | No | No | No | |
 | `layout_copilot` | Yes | Yes | No | No | |
 | `sandboxed_runner` | Yes | Yes | Yes | Yes | Nothing, but it must have `--workspaces` |
-| `supervised_operator` | Yes | Yes | Yes | Yes | To run commands, type and click |
+| `supervised_operator` | Yes | Yes | Yes | Yes | To run commands, focus a window, type and click; not to undo, redo or mark a window |
 | `admin` | Yes | Yes | Yes | Yes | Nothing, and it can approve for others |
 
-With `--workspaces` an agent sees and changes only the workspaces you name, and their windows.
+With `--workspaces` an agent sees and changes only the workspaces you name, and their windows. It
+cannot undo or redo, because that could reach further.
 
 ```bash
 poisectl ai token mint --agent auditor --preset observer --ttl-ms 3600000
@@ -88,7 +90,8 @@ The window that a request is about gets a tag and a warning ring in the look `ed
 
 Off by default. When it is on, an agent gets a refusal if it changes the window that you use while
 you type or move the pointer, or for a moment after. A workspace that you protect is closed to
-agents in the same way, and the rest of the time what they do there waits for your yes.
+agents in the same way, and the rest of the time what they do there waits for your yes. Undo, redo
+and marking a window pass the guard.
 
 ```bash
 poisectl ai focus-guard enable --cooldown-ms 2500 --protect-focused true --protect-workspace 1

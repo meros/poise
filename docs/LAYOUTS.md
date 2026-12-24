@@ -112,7 +112,8 @@ The look draws it. Released over a zone, the window settles into place.
 On by default (i3 and sway have no snapping). It touches only floating windows that are dragged with
 the pointer. Turn it off with `floating_snap off` (also `on` and `toggle`; sway config and command),
 or `layout.floating_snap = false` in TOML. sway refuses the line, so keep it out of a config that
-sway reads too; `swaymsg floating_snap off` lasts until a reload.
+sway reads too; `swaymsg floating_snap off` lasts until you log out, or until a reload after a
+change to a layout setting in the file.
 
 <!-- 0.9: when feat/tiled-drag is on main or in its group:
 ## Dragging a tile

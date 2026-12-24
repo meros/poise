@@ -19,8 +19,9 @@ cargo nextest run --workspace
 nix flake check                 # the same in a sandbox, the package, and VMs (needs KVM)
 ```
 
-`just check` adds the check of the [crate rules](ENGINE_AND_SHELL.md#crates). `dev/gate.sh <commit>`
-runs what the sandbox cannot: the tests on the real graphics card and on virtual screens.
+`just check` does the first two and checks the [crate rules](ENGINE_AND_SHELL.md#crates); it runs no
+tests. `dev/gate.sh <commit>` runs what the sandbox cannot: the tests on the real graphics card and
+on virtual screens.
 
 ## The four levels
 
@@ -34,8 +35,8 @@ runs what the sandbox cannot: the tests on the real graphics card and on virtual
 `just update-goldens` draws the golden pictures again. Look at each one that changed before you
 commit it.
 
-Tests with `#[ignore]` need a graphics card, or measure something. `dev/gate.sh` runs those that
-need the card.
+Tests with `#[ignore]` need a graphics card, or measure something. `dev/gate.sh` runs most of those
+that need the card.
 
 `dev/run-sway-parity.sh` sends the same commands to Poise and to a real sway, and compares the
 trees: see [SWAY_PARITY.md](SWAY_PARITY.md).
@@ -47,9 +48,9 @@ new setting, command or default has to be in that page.
 
 **Wait for a condition, never for a time.** Then a busy machine cannot fail the test.
 
-- Use `wait_until`, `pump_until`, `wait_for_size` and the others in `poise_harness::wait`. Their
-  only limit is a guard against a hang: 30 s, and 60 s for IPC, times `POISE_TEST_TIMEOUT_SCALE`. It
-  counts only while the test process runs.
+- Use `wait_until`, `pump_until` and `wait_for_size` of the test clients, and the functions in
+  `poise_harness::wait`. Their only limit is a guard against a hang: 30 s, and 60 s for IPC, times
+  `POISE_TEST_TIMEOUT_SCALE`. It counts only while the test process runs.
 - `pump(d)` makes at least one roundtrip for each 10 ms of `d`.
 - `pump_for` and `holds_within` are for checking that something does *not* happen. Load can make
   such a check weaker, never wrong.

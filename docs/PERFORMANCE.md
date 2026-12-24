@@ -43,6 +43,7 @@ corners, blur, shadows and animations, in the look `edge`.
 | `tiled_resize_40hz` | A held resize key |
 | `workspace_switch` | To another workspace and back |
 | `client_commit_60hz` | One window draws |
+| `fullscreen_in_out` | A window goes fullscreen and back |
 | `floating_drag`, `floating_drag_1000hz` | A window dragged by the pointer |
 | `open_close` | A window opens (`window_open`) and closes (`window_close`), with its animation |
 | `idle` | Nothing happens for 30 s |
@@ -62,9 +63,10 @@ Only counts decide: instructions, allocations, redraws, configures, wakeups and 
 depend on how busy the computer is. **Times never decide:** on a laptop that does other work they
 vary by 20 % to several hundred per cent.
 
-- A count fails when it is more than 10 % above the baseline, and its own runs agreed within 5 %
-  when the baseline was recorded. The others are printed as `noisy, not gated`.
-- `idle` must stay at 0 wakeups.
+- A count fails when it is more than 10 % above the baseline (very small ones have a little room
+  beyond that), and its own runs agreed within 5 % when the baseline was recorded. The others are
+  printed as `noisy, not gated`.
+- `idle` has 0 wakeups in the baseline. More than 3 in 30 s fail.
 - `gles_memory/10/gpu_bytes` takes one of two values without a change in the code. It is printed and
   does not decide.
 
@@ -96,5 +98,5 @@ The code for real screens (`drm/`), several screens, X11 apps and panels. For th
 - [`dev/perf-session`](../dev/perf-session/README.md): frames, power saving of the panel and stalls,
   in the running session.
 
-**Without a graphics driver** Poise draws with Mesa's llvmpipe on 2 threads instead of all, because
-each thread wakes up for every frame. `LP_NUM_THREADS` changes it.
+**Without a graphics driver** Poise draws with Mesa's llvmpipe on 2 threads instead of all (on a
+screen or in a window), because each thread wakes up for every frame. `LP_NUM_THREADS` changes it.

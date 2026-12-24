@@ -38,7 +38,7 @@ pub fn print_help() {
          \x20 token mint --agent <id> [--preset <observer|layout_copilot|sandboxed_runner|supervised_operator|admin>] [--workspaces <w1,w2>] [--caps <list>] [--read-only] [--inject-input] [--require-approval <c1,c2>] [--ttl-ms <ms>]\n\
          \x20 token revoke <token_id>\n\
          \x20 token list\n\
-         \x20 audit [--agent <id>] [--outcome <allowed|denied|dry_run|failed>] [--since-seq <n>] [--limit <n>]\n\
+         \x20 audit [--agent <id>] [--outcome <allowed|denied|dry_run|pending_approval|failed>] [--since-seq <n>] [--limit <n>]\n\
          \x20 key <window_id> <key> [--modifiers <ctrl,shift,alt,super>] [--action <tap|press|release>]\n\
          \x20 type <window_id> <text...>\n\
          \x20 click <window_id> <x> <y> [--button <left|right|middle>] [--action <click|double_click|press|release|move>]\n\

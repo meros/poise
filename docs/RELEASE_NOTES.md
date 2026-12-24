@@ -7,7 +7,7 @@ The first version meant for every day, for people who like sway.
 **What you get**
 
 - **Your sway config works.** Poise reads it, answers `swaymsg`, and keeps sway's window tree.
-  `poise --check-config` names every line that it does not apply.
+  `poise --check-config` names the lines that it does not apply.
 - **New versions without logging out.** After `nix profile upgrade poise`, `poise-host ctl switch`
   starts the new build. Your apps stay open, in their places. `poise-host ctl back` returns to the
   old one. If Poise crashes, it starts again and the apps stay too.

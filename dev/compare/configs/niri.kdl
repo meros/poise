@@ -1,4 +1,4 @@
-// dev/compare: niri, effects off. Kept equal to sway.conf, poise.conf and hyprland.conf
+// dev/compare: niri, effects off. Kept equal to sway.conf, poise.conf and hyprland.lua
 // (docs/COMPARE.md). @...@ are filled in by dev/compare/session.sh.
 output "@OUTPUT@" {
     mode "@W@x@H@@@HZ@"

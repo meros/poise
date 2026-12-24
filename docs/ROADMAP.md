@@ -21,10 +21,11 @@ Update this page when a branch lands. Move finished work out; do not let the pag
 
 ## Next
 
-1. **Measure on the real screen.** Everything measured so far ran without a screen, or on the
-   kernel's virtual one. Power, missed frames and delay on a laptop screen are not known. The tools
-   are ready: [`dev/perf-session`](../dev/perf-session/README.md), about 45 minutes, and the
-   comparison with sway, niri and Hyprland in [COMPARE.md](COMPARE.md), about 5 hours.
+1. **Measure on the real screen.** But for the time of a live switch, everything measured so far ran
+   without a screen, or on the kernel's virtual one. Power, missed frames and delay on a laptop
+   screen are not known. The tools are ready: [`dev/perf-session`](../dev/perf-session/README.md),
+   about 45 minutes, and the comparison with sway, niri and Hyprland in [COMPARE.md](COMPARE.md),
+   about 5 hours.
 2. **Decide the default renderer.** GLES or [Vulkan](VULKAN.md), after some days of normal use and
    with numbers from the step before.
 3. **Check on the real screen what no test can see:** variable refresh rate under a fullscreen

@@ -86,14 +86,15 @@ one crate. It proves that the engine needs no i3. `poise --shell float` runs it.
 spaces that can move. A shell that does not fit skips it.
 
 - **`Desktop`** (`src/lib.rs`): the spaces (one for a workspace, and one more for what stands still
-  on it), the items from bottom to top (a window, or a tabbed or stacked group), the focus, and
-  previews of where something will land. It holds every open window, hidden ones too. It is state,
-  never "what just happened": the look compares it with what it drew last.
+  on a workspace that scrolls as a strip), the items from bottom to top (a window, or a tabbed or
+  stacked group), the focus, and previews of where something will land. It holds every open window,
+  hidden ones too. It is state, never "what just happened": the look compares it with what it drew
+  last.
 - **`Placement`**: a window's outer and content rect, whether it shows, how a change should feel
   (`Motion`), its part of the plan, and its frame. `view` moves or scales the drawn window without
   telling the client.
 - **`Frame`** and **`StyleOverrides`** (`src/frame.rs`): the kind of frame, the title, which buttons
-  work, and what rules, users and the shell set for one window: width, blur, shadow, accent, badge.
+  work, and what rules, users and the shell set for one window: width, blur, shadow, badge.
 - **`LookMetrics`** (`src/look.rs`): what layout must know about a look: how wide borders are and
   how high titles, for each output.
 - **`Hit`** (`src/hit.rs`): the pointer on a part of a frame. The look finds it, the WM acts on it.
@@ -212,9 +213,10 @@ keeps its speed. The WM and the look never handle a speed themselves: `SceneGrap
 - **Order on the screen:** windows are above the layer `bottom` and below `top`; a fullscreen window
   hides both. The pointer and the lock screen are above everything, and only the engine draws them.
 - **Lock:** no key reaches the shell. The shell has said before which bindings work while locked,
-  and gets "binding 12 was used". Capture and injected input are refused in one place
-  (`Engine::refuse_while_locked`), whoever asks. The lock is confirmed when every lit screen has
-  shown a frame drawn after it.
+  and gets "binding 12 was used". Screenshots by command, pictures of windows and injected input are
+  refused in one place (`Engine::refuse_while_locked`), whoever asks. The Wayland protocols for
+  capture get a black picture. The lock is confirmed when every lit screen has shown a frame drawn
+  after it.
 - **Config:** the shell reads it. The engine gets its settings in one effect, `Configure`.
 - **Undo** is the WM's. It copes with windows that have closed since.
 - **Direct scanout** is the engine's choice. A look helps by drawing nothing over a fullscreen
@@ -234,7 +236,8 @@ it is.
 - The order: a `bindgesture` for that kind and number of fingers, then the overview's and the
   strip's own swipes, then the client.
 - With four fingers, up and down is the overview and sideways the workspaces. With three, sideways
-  scrolls a strip. The direction is decided after 12 pixels.
+  scrolls a strip. Both numbers are settings (`poise_overview_gesture`, `poise_strip_gesture`). The
+  direction is decided after 12 pixels.
 - On release the speed decides where it lands: position plus 0.2 s of the speed.
 - While the overview is up, a press goes to the shell. Open menus close.
 

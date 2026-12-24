@@ -38,7 +38,7 @@ OPTIONS:
 EXIT STATUS of ctl:
   0  done
   1  refused, or the new build failed and the old one is back
-  2  wrong arguments, or no host
+  2  wrong arguments, no host, or the new build does not run or does not accept the config
 
 EXIT STATUS of poise-host:
   0  the user logged out, or the host was asked to stop

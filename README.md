@@ -48,8 +48,8 @@ poise --nested --exec alacritty
 ## Settings
 
 Poise reads `~/.config/poise/config`, and without it `~/.config/sway/config`. `poise --check-config`
-tells you about every line that Poise does not apply as sway does. [SETTINGS.md](docs/SETTINGS.md)
-lists every setting and command with its default.
+tells you which lines Poise does not apply as sway does, for nearly all of them.
+[SETTINGS.md](docs/SETTINGS.md) lists every setting and command with its default.
 
 ## A new version
 

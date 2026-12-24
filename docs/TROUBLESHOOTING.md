@@ -37,11 +37,11 @@ For more detail, set `POISE_LOG` before Poise starts: `POISE_LOG=debug,smithay=i
 
 ## Common problems
 
-**A setting does nothing.** `poise --check-config` names every line that Poise reads but does not
-apply. The [settings page](SETTINGS.md) says what works.
+**A setting does nothing.** `poise --check-config` names nearly every line that Poise reads but does
+not apply. The [settings page](SETTINGS.md) says what works.
 
 **Poise starts with the wrong keys, or no wallpaper.** The config did not load, and Poise took its
-defaults. The log says why, with the line. Correct it, then `poisectl reload`.
+defaults. The log says why. Correct it, then `poisectl reload`.
 
 **A screen stays dark.** Poise drives one graphics card. The log names the screens that it leaves
 out. Otherwise look at the output in `poisectl debug dump`.

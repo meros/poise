@@ -145,9 +145,9 @@ Each set-up takes about **50 minutes**: 2 minutes of warm-up, 25 frame and laten
 s each (27 minutes), and 4 idle runs of about 305 s each (20 minutes). All six take about 5 hours,
 plus logging in. If the battery drops below 40 %, charge it between set-ups.
 
-The script refuses to start when the battery is outside 40 to 80 %, when it is not discharging, or
-when it is started inside a desktop session. `--force` starts it anyway and writes the reasons into
-`meta.json`.
+The script refuses to start when the battery is outside 40 to 80 %, or when it is not discharging.
+`--force` starts it anyway and writes the reasons into `meta.json`. Inside a desktop session it
+never starts.
 
 Results go to `results/compare/<set-up>-<date>/`. To build the table:
 
@@ -172,7 +172,7 @@ window instead of the drag (Poise and sway only). Poise gets `--drm-device` and 
 sway, niri and Hyprland run in a bubblewrap sandbox with a private runtime folder and no D-Bus
 session. The sandbox shows only the vkms card in `/dev/dri` and in `/sys/class/drm`, and has no
 input devices. Its udev data puts the card on the default seat. `--quick` runs every scene for a few
-seconds, 2 runs each, in about 3 minutes.
+seconds, 2 runs of each frame scene and 1 of each idle scene, in about 3 minutes.
 
 What ran there on 2026-12-21:
 

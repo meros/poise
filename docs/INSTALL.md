@@ -45,8 +45,8 @@ poise --nested --exec alacritty   # Poise in a window
 ```
 
 Without a config of its own, Poise reads `~/.config/sway/config`. In a window it does not run that
-file's `exec` lines. Your running compositor takes its own key bindings first, so a binding that
-both have may never reach the window.
+file's `exec` lines at the start; a reload runs `exec_always`. Your running compositor takes its own
+key bindings first, so a binding that both have may never reach the window.
 
 ## Log in
 

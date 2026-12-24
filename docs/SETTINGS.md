@@ -29,9 +29,9 @@ Poise reads the first of these that exists:
 TOML, any other as sway's syntax. Variables (`set $x`), `include` with `*`, `?`, `[...]` and `**`,
 and lines continued with `\` work as in sway.
 
-`poise --check-config` checks the file and starts nothing. It gives one warning, with file and line,
-for each setting that Poise does not apply as written. The same warnings are in the log at start and
-at each `reload`.
+`poise --check-config` checks the file and starts nothing. It warns, with file and line, about most
+settings that Poise does not apply as written, once for each kind. The same warnings are in the log
+at start and at each `reload`.
 
 ## Settings that only Poise has
 
@@ -59,7 +59,7 @@ They are for a file that sway does not read: sway reports them as errors.
 | `bindsym`, `bindcode` | As sway, with `--release`, `--locked`, `--inhibited`, `--to-code` and `--no-repeat`. Not for one device, nor for mouse buttons |
 | `bindswitch` | As sway, with `--locked` |
 | `bindgesture` | As sway, with `--exact`. Not for one device |
-| `mode` | As sway, without `--pango_markup` |
+| `mode` | As sway, but leave out `--pango_markup`: with it the mode gets the wrong name, without a warning |
 | `for_window`, `assign` | As sway. The criteria `urgent`, `window_role`, `window_type`, `tag` and `sandbox_*` are not supported |
 | `workspace` | Only `workspace <name> output <outputs>`. Gaps for one workspace are not supported |
 | `workspace_layout`, `workspace_auto_back_and_forth` | As sway |
@@ -107,7 +107,8 @@ SwayFX. Not supported: `default_dim_inactive`, `dim_inactive_colors.*`, `titleba
 
 **Input.** Poise has one set of settings for all keyboards, one for all mice and one for all
 touchpads. Use `type:keyboard`, `type:pointer` and `type:touchpad`. A setting for one device by its
-name applies to every device of that kind, and Poise warns about it.
+name applies to every device of that kind, and Poise warns about it. A touchpad whose name does not
+contain `touchpad` in small letters counts as a mouse there: use `type:touchpad`.
 
 | Reaches | Settings |
 | --- | --- |
@@ -128,7 +129,7 @@ or `*`.
 
 | Setting | In Poise |
 | --- | --- |
-| `mode`, `position`, `scale`, `transform`, `bg`, `enable`, `disable`, `toggle` | As sway |
+| `mode`, `position`, `scale`, `transform`, `bg`, `enable`, `disable`, `toggle` | As sway, but `transform` without `clockwise` and `anticlockwise` |
 | `adaptive_sync` | `on` and `off` as sway. `fullscreen` is **Poise's own**, and the default where the screen supports it: only while a fullscreen window covers the screen |
 | `hdr` | `on` or `off`. Default `off`. See [HARDWARE.md](HARDWARE.md) before you turn it on |
 | `sdr_brightness` | **Poise's own.** How bright white is on an HDR screen, in cd/m², or `auto`. Default `auto` |
@@ -173,7 +174,7 @@ and more) are for tests. They can change at any time.
 | `seat` | Only `cursor move\|set` |
 | `blur`, `shadows` | For the focused window, or the one a `for_window` rule names |
 | `hide_lone_tab`, `layer_effects`, `workspace_transform` | As the SwayFX fork |
-| `lock_fade on\|off [<ms>]` | A lock program sends it just before it locks, so that the lock screen fades in |
+| `lock_fade on\|off [<ms>]` | Only with `swaymsg`: a lock program sends it just before it locks, so that the lock screen fades in |
 
 ## Read, but without effect
 
@@ -195,9 +196,10 @@ does `poise --check-config` for those in the config.
 | `--input-device` for `bindsym`, `bindcode` and `bindgesture` | The binding is for every device |
 | The criteria `[instance=...]` and `[id=...]` | They match no window |
 
-Two things pass without a line in the log. Of `client.focused` and the others, only the colours
+Some things pass without a line in the log. Of `client.focused` and the others, only the colours
 named [above](#sways-settings) count. And a `blur*` or `shadow*` value out of range keeps the
-default, as in SwayFX.
+default, as in SwayFX. So does an `include` that finds no file, or a wrong word after
+`workspace_layout`, `hide_lone_tab` or `animation_duration_ms`.
 
 **As a command**
 

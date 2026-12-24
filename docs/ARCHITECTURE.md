@@ -94,8 +94,8 @@ opacity, a clip with round corners, and a goal that a spring takes it to.
 Hit-testing walks the scene as last drawn and turns the pointer's place back through each node's
 transform. So a window that is drawn small, moved or cloned takes clicks where it is seen.
 
-The overview is a *mode* over the normal one (`OverviewMode`, `poise-shell-i3/src/mode.rs`). A mode
-changes what is drawn and takes the input. The window tree changes only when the user picks
+The overview is a *mode* over the normal one (`OverviewMode`, `poise-shell-i3/src/overview.rs`). A
+mode changes what is drawn and takes the input. The window tree changes only when the user picks
 something.
 
 ## Drawing
@@ -119,7 +119,8 @@ draws when it is asked for, on a real screen, in a window and without a screen, 
 GLES: see [VULKAN.md](VULKAN.md). Text is shaped with `cosmic-text` and the system's fonts; Inter is
 built in as the last resort.
 
-On a computer without a graphics driver Poise draws with Mesa's llvmpipe, on two threads.
+On a computer without a graphics driver Poise draws with Mesa's llvmpipe, on two threads (not with
+`--headless` and `--offscreen`).
 
 ## Colour and HDR
 
@@ -182,11 +183,13 @@ The price is the X11 detail that does not survive: Poise cannot see `instance`, 
 `_NET_WM_WINDOW_TYPE`. `poise-wm/src/placement.rs` still takes all hints, so another source would
 change only where they come from.
 
-**Lazy start.** At startup Poise reserves the first free X display: `/tmp/.X<n>-lock` (taken over
-when its owner pid is dead), the `/tmp/.X11-unix/X<n>` socket and its abstract twin. `DISPLAY=:<n>`
-is set for every spawned command (`exec`, `exec_always`, bindings) and, on bare metal, exported to
-systemd and D-Bus activation with the other session variables (`start_systemd_session`). Nothing
-else runs: the first X11 connection wakes a calloop source, which starts
+**Lazy start.** Under `poise-host`, as in the login session, the host does this part, so that X11
+apps live through a switch; `poise_xwayland` then tells only the display. Without a host, at startup
+Poise reserves the first free X display: `/tmp/.X<n>-lock` (taken over when its owner pid is dead),
+the `/tmp/.X11-unix/X<n>` socket and its abstract twin. `DISPLAY=:<n>` is set for every spawned
+command (`exec`, `exec_always`, bindings) and, on bare metal, exported to systemd and D-Bus
+activation with the other session variables (`start_systemd_session`). Nothing else runs: the first
+X11 connection wakes a calloop source, which starts
 `xwayland-satellite :<n> -listenfd <unix> -listenfd <abstract>` with the listening sockets
 inherited, so satellite (and the Xwayland it launches) accepts that same connection. If satellite
 exits, the sources are re-armed and the next X11 client starts it again; if it exits within 10 s of

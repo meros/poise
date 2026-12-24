@@ -24,7 +24,8 @@ poise-host ctl status     # what runs, as JSON
 The screens keep their last picture until the new build draws. `ctl switch` and `ctl back` answer
 when the new build has run for 10 seconds; `freeze_ms` in the answer says how long the picture stood
 still. The exit status is 0 when the asked build runs, 1 when the switch was refused or the old
-build came back, and 2 when there is no host or the command is wrong.
+build came back, and 2 when there is no host, the command is wrong, or the new build does not run or
+does not accept the config.
 
 `ctl` finds the host through `$WAYLAND_DISPLAY`. From a text console, name its socket:
 `poise-host --admin-socket $XDG_RUNTIME_DIR/wayland-1.host ctl switch`.
@@ -37,7 +38,8 @@ sway.
 **A command of your own.** `ctl switch -- <poise> <arguments>` starts exactly that. A later
 `ctl switch` without a command, and a restart after a crash, use the same arguments again.
 
-**In a window**, to try it: `dev/run-hosted.sh --exec alacritty`, in a checkout.
+**In a window**, to try it: `dev/run-hosted.sh --exec alacritty`, in a checkout, after
+`cargo build --release -p poise-compositor -p poise-host`.
 
 ## When a switch is refused
 
@@ -45,7 +47,8 @@ Nothing stops, and `ctl` says why:
 
 - the screen is locked, or about to be;
 - another switch, or a start, is not finished;
-- the new build cannot run, or it does not accept the config (`poise --check-config`);
+- the new build cannot run, or it does not accept the config (`poise --check-config`; only
+  `ctl switch` checks this);
 - `back` when there is no earlier build.
 
 ## What survives
@@ -87,12 +90,12 @@ A `reload` takes the output settings back to the config, as it does without a sw
 | --- | --- |
 | The new build crashes, hangs, or is not ready within 20 seconds | The old one comes back by itself |
 | The new build crashes within 10 seconds after it was ready | The same |
-| Poise crashes later | The same build starts again: after 200 ms, then 1 s, then 2 s |
-| It crashes four times in a row | The build before, if there is one; else the login screen |
+| Poise crashes later | The same build starts again at once. When a start fails within 10 seconds: again after 200 ms, then 1 s, then 2 s |
+| Four starts in a row fail | The build before, if there is one; else the login screen |
 | Poise does not answer for 20 seconds | It is stopped and started again |
 | The config broke meanwhile | Poise starts with its defaults. `reload` reads the file again |
 | One app cannot be moved within 15 seconds | That app is disconnected. The others stay |
-| `poise-host` does not start at the login, or no Poise runs under it | `poise-session` starts Poise without it |
+| `poise-host` does not start at the login, crashes in the first minute, or no Poise runs under it | `poise-session` starts Poise without it |
 | `poise-host` crashes later | The session ends at the login screen |
 
 ## How it works

@@ -65,7 +65,7 @@ The look's values hold only where the config says nothing.
 | `titlebar_padding` | Height of the titles, as in sway, and the room beside them. Without it 32 |
 | `title_align` | As in sway. Without it, centred |
 | `shadows disable` | No shadow at all |
-| `shadow_blur_radius`, `shadow_offset`, `shadow_color` | One shadow of that shape under every loose window, instead of the two above |
+| `shadow_blur_radius`, `shadow_offset`, `shadow_color`, `shadow_inactive_color` | One shadow of that shape under every loose window, instead of the two above |
 | `animation_duration_ms` | Time to open; closing takes two thirds |
 
 For the look as designed, leave out `default_border`, `corner_radius`, `titlebar_padding` and the

@@ -30,7 +30,8 @@ grim -c ~/with-cursor.png             # include the pointer
 Needs PipeWire, `xdg-desktop-portal` and `xdg-desktop-portal-wlr` running in the user session.
 
 1. **Environment.** Poise sets `XDG_CURRENT_DESKTOP=poise:sway:wlroots` for everything it spawns, and on the DRM
-   backend exports `WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE SWAYSOCK I3SOCK` with
+   backend exports `WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE SWAYSOCK I3SOCK` (and `DISPLAY` and
+   `XDG_SESSION_ID` when they are set) with
    `dbus-update-activation-environment --systemd` and starts `poise-session.target` at startup
    (`PoiseState::start_systemd_session`; `POISE_SYSTEMD_SESSION=0` opts out), so D-Bus-activated portals find the
    compositor. The nested backend does not export: it must not take over the host session's portals.
