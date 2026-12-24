@@ -151,9 +151,9 @@ impl Shell for ShellI3 {
         }
     }
 
-    fn plan(&mut self, world: &World, now_ms: u64) -> &Plan {
+    fn plan(&mut self, world: &World, _now_ms: u64) -> &Plan {
         self.world_next_window_id = world.next_window_id();
-        self.current_plan(world, now_ms)
+        self.current_plan(world)
     }
 
     fn draw(&mut self, frame: &Frame<'_>, scene: &mut SceneGraph) -> bool {
@@ -197,9 +197,9 @@ impl Shell for ShellI3 {
         world: &World,
         window: poise_types::WindowId,
         fullscreen: Option<Option<poise_types::OutputId>>,
-        now_ms: u64,
+        _now_ms: u64,
     ) -> Option<poise_shell::OpenPreview> {
-        self.open_preview(world, window, fullscreen, now_ms)
+        self.open_preview(world, window, fullscreen)
     }
 
     fn poll(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {

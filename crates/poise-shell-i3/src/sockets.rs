@@ -84,7 +84,7 @@ impl ShellI3 {
         };
         let drawn = server
             .needs_drawn(&events)
-            .then(|| self.drawn_frames(eng.world(), &events, eng.now_ms()));
+            .then(|| self.drawn_frames(eng.world(), &events));
         server.broadcast(&events, &self.wm, drawn.as_ref());
         self.ipc.server = Some(server);
     }
@@ -154,8 +154,7 @@ impl IpcHost for ShellCall<'_> {
     }
 
     fn drawn(&mut self, events: &[WmEvent]) -> DrawnFrames {
-        let now = self.eng.now_ms();
-        self.shell.drawn_frames(self.eng.world(), events, now)
+        self.shell.drawn_frames(self.eng.world(), events)
     }
 
     fn ask_engine(&mut self, command: &str) {

@@ -662,7 +662,7 @@ fn golden_overview_live_windows() {
     // windows are drawn small and live, the first one highlighted.
     let styles = reconciler
         .presence
-        .styles(&wm, &reconciler.look.overlays().spotlight, 0);
+        .styles(&wm, &reconciler.look.overlays().spotlight);
     let metrics = reconciler
         .look
         .output_metrics(wm.outputs.keys().copied())

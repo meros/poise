@@ -443,8 +443,7 @@ impl ShellI3 {
     }
 
     /// Make the desktop anew where something changed, with the styles of this moment, and let
-    /// the look draw it when what it reads changed. Styles change every frame while an agent
-    /// status breathes or a pulse fades, and only then. `true` when the look ran.
+    /// the look draw it when what it reads changed. `true` when the look ran.
     pub fn draw_desktop(
         &mut self,
         world: &World,
@@ -455,9 +454,7 @@ impl ShellI3 {
         self.wm.set_clock_ms(now_ms);
         self.refresh_look_scales(world);
         self.presence.prune(&self.wm, now_ms);
-        let styles = self
-            .presence
-            .styles(&self.wm, &self.overlays().spotlight, now_ms);
+        let styles = self.presence.styles(&self.wm, &self.overlays().spotlight);
         // The desktop and the layer effects are read while the rest of the shell draws; both
         // are out for the call (moving them allocates nothing).
         let mut cache = std::mem::take(&mut self.desktop_cache);
@@ -524,12 +521,9 @@ impl ShellI3 {
         &mut self,
         world: &World,
         frames: impl IntoIterator<Item = (WindowId, poise_math::Rect)>,
-        now_ms: u64,
     ) -> Vec<(WindowId, (i32, i32))> {
         self.refresh_look_scales(world);
-        let styles = self
-            .presence
-            .styles(&self.wm, &self.overlays().spotlight, now_ms);
+        let styles = self.presence.styles(&self.wm, &self.overlays().spotlight);
         let metrics = self.look.output_metrics(&self.look_scales);
         let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
         frames
@@ -563,25 +557,17 @@ impl ShellI3 {
     }
 
     /// The WM's desktop as the look places it now (not the one shown in a mode).
-    pub(crate) fn current_desktop(
-        &mut self,
-        world: &World,
-        now_ms: u64,
-    ) -> &poise_desktop::Desktop {
+    pub(crate) fn current_desktop(&mut self, world: &World) -> &poise_desktop::Desktop {
         self.refresh_look_scales(world);
-        let styles = self
-            .presence
-            .styles(&self.wm, &self.overlays().spotlight, now_ms);
+        let styles = self.presence.styles(&self.wm, &self.overlays().spotlight);
         let metrics = self.look.output_metrics(&self.look_scales);
         self.desktop_cache.desktop(&self.wm, metrics, &styles)
     }
 
     /// The plan of the WM's desktop (not the one shown in a mode), with the configure serials.
-    pub fn current_plan(&mut self, world: &World, now_ms: u64) -> &poise_shell::Plan {
+    pub fn current_plan(&mut self, world: &World) -> &poise_shell::Plan {
         self.refresh_look_scales(world);
-        let styles = self
-            .presence
-            .styles(&self.wm, &self.overlays().spotlight, now_ms);
+        let styles = self.presence.styles(&self.wm, &self.overlays().spotlight);
         let metrics = self.look.output_metrics(&self.look_scales);
         self.desktop_cache.desktop(&self.wm, metrics, &styles);
         let moved = self.desktop_cache.moved();
@@ -641,16 +627,9 @@ impl ShellI3 {
 
     /// What the look draws for each window now, for the shell's IPC, with what was drawn last
     /// for the windows that `events` closes.
-    pub fn drawn_frames(
-        &mut self,
-        world: &World,
-        events: &[WmEvent],
-        now_ms: u64,
-    ) -> ipc::DrawnFrames {
+    pub fn drawn_frames(&mut self, world: &World, events: &[WmEvent]) -> ipc::DrawnFrames {
         self.refresh_look_scales(world);
-        let styles = self
-            .presence
-            .styles(&self.wm, &self.overlays().spotlight, now_ms);
+        let styles = self.presence.styles(&self.wm, &self.overlays().spotlight);
         let metrics = self.look.output_metrics(&self.look_scales);
         let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
         let drawn = ipc::drawn_frames(self.look.as_ref(), desktop);
@@ -673,9 +652,9 @@ impl ShellI3 {
         if !s.settle_drawn() {
             return;
         }
-        let fx = self.edge();
+        let edge = self.edge();
         if s.spaces(desktop)
-            .all(|id| fx.is_none_or(|fx| fx.space_settled(id, scene)))
+            .all(|id| edge.is_none_or(|edge| edge.space_settled(id, scene)))
         {
             self.swipe = None;
         }
@@ -806,7 +785,6 @@ impl ShellI3 {
         world: &World,
         window: WindowId,
         fullscreen: Option<Option<poise_wm::OutputId>>,
-        now_ms: u64,
     ) -> Option<poise_shell::OpenPreview> {
         let mut wm = self.wm.clone();
         self.preview_open(&mut wm, world, window, fullscreen);
@@ -830,7 +808,7 @@ impl ShellI3 {
         // on the copy, with a cache of its own, and put the real ones back.
         let real_wm = std::mem::replace(&mut self.wm, wm);
         let real_cache = std::mem::take(&mut self.desktop_cache);
-        let size = self.configure_sizes(world, [(window, rect)], now_ms)[0].1;
+        let size = self.configure_sizes(world, [(window, rect)])[0].1;
         self.wm = real_wm;
         self.desktop_cache = real_cache;
         Some(poise_shell::OpenPreview { size, states })

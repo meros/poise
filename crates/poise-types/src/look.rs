@@ -47,3 +47,24 @@ impl TryFrom<String> for LookKind {
         Self::parse(&name).ok_or_else(|| format!("unknown look {name:?}; expected edge or win31"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_old_look_is_read_as_edge_and_never_written() {
+        for old in ["fx", "FX", "swayfx"] {
+            assert_eq!(LookKind::parse(old), Some(LookKind::Edge));
+            let json = format!("\"{old}\"");
+            assert_eq!(
+                serde_json::from_str::<LookKind>(&json).ok(),
+                Some(LookKind::Edge)
+            );
+        }
+        assert!(serde_json::from_str::<LookKind>("\"cde\"").is_err());
+        // Names that the builds with the old look know too: `ctl back` hands them over.
+        let written = [LookKind::Edge, LookKind::Win31].map(|l| serde_json::to_string(&l).unwrap());
+        assert_eq!(written, ["\"edge\"", "\"win31\""]);
+    }
+}

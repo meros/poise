@@ -169,8 +169,7 @@ impl PoiseState {
     }
 
     /// Make the desktop anew where something changed, with the styles of this moment, and let
-    /// the look draw it. Styles change every frame while an agent status breathes or a pulse
-    /// fades, and only then.
+    /// the look draw it.
     fn draw_desktop(&mut self, shell: &mut dyn Shell, now: u64) {
         self.sync_world_seat();
         let toplevels = &self.window_toplevels;

@@ -2536,9 +2536,7 @@ mod tests {
         }
 
         fn reconcile(&mut self, wm: &WmState, scene: &mut SceneGraph, now_ms: u64) {
-            let styles = self
-                .presence
-                .styles(wm, &self.look.overlays().spotlight, now_ms);
+            let styles = self.presence.styles(wm, &self.look.overlays().spotlight);
             let metrics = self.look.output_metrics(wm.outputs.keys().copied());
             let desktop = self.cache.desktop(wm, metrics, &styles);
             let world = poise_testkit::world_of(wm);
@@ -2558,9 +2556,7 @@ mod tests {
             now_ms: u64,
             dt_secs: f32,
         ) -> Vec<Rect> {
-            let styles = self
-                .presence
-                .styles(wm, &self.look.overlays().spotlight, now_ms);
+            let styles = self.presence.styles(wm, &self.look.overlays().spotlight);
             let metrics = self.look.output_metrics(wm.outputs.keys().copied());
             let (desktop, builds) = self.cache.desktop_with_builds(wm, metrics, &styles);
             let world = poise_testkit::world_of(wm);
@@ -2583,9 +2579,7 @@ mod tests {
             from: u64,
             now_ms: u64,
         ) -> bool {
-            let styles = self
-                .presence
-                .styles(wm, &self.look.overlays().spotlight, now_ms);
+            let styles = self.presence.styles(wm, &self.look.overlays().spotlight);
             let metrics = self.look.output_metrics(wm.outputs.keys().copied());
             self.cache.desktop(wm, metrics, &styles);
             let now = self.cache.builds();
@@ -2616,10 +2610,8 @@ mod tests {
         }
 
         /// Where the client of `window` draws, as the backend configures it.
-        fn content_of(&mut self, wm: &WmState, window: WindowId, now_ms: u64) -> Rect {
-            let styles = self
-                .presence
-                .styles(wm, &self.look.overlays().spotlight, now_ms);
+        fn content_of(&mut self, wm: &WmState, window: WindowId) -> Rect {
+            let styles = self.presence.styles(wm, &self.look.overlays().spotlight);
             let metrics = self.look.output_metrics(wm.outputs.keys().copied());
             let desktop = self.cache.desktop(wm, metrics, &styles);
             let p = desktop.placement(window).expect("placed");
@@ -2629,13 +2621,10 @@ mod tests {
         }
 
         fn has_active_visual_effects(&mut self, wm: &WmState, now_ms: u64) -> bool {
-            let styles = self
-                .presence
-                .styles(wm, &self.look.overlays().spotlight, now_ms);
+            let styles = self.presence.styles(wm, &self.look.overlays().spotlight);
             let metrics = self.look.output_metrics(wm.outputs.keys().copied());
             let desktop = self.cache.desktop(wm, metrics, &styles);
             self.look.has_active_visual_effects(desktop, now_ms)
-                || self.presence.is_animated(wm, now_ms)
         }
     }
 
@@ -3013,7 +3002,7 @@ mod tests {
             .expect("a strip")
             .local_rect;
         assert_eq!(strip.h, 37.0, "17 + 2 × 10");
-        let content = fx.content_of(&wm, b, 0);
+        let content = fx.content_of(&wm, b);
         assert_eq!(content.y - strip.y, 37.0 + 2.0 + fx.config.border_width);
         let slots: Vec<_> = paint
             .iter()
@@ -3880,7 +3869,7 @@ mod tests {
             wm.update_floating_drag(f, rect);
             reconciler.reconcile(&wm, &mut scene, 2000 + i as u64 * 16);
             assert!(!reconciler.has_active_resize_crossfade(f));
-            let content = reconciler.content_of(&wm, f, 2000);
+            let content = reconciler.content_of(&wm, f);
             assert!(
                 (content.w - rect.w).abs() < 8.0,
                 "the content is the dragged rect"
@@ -4098,7 +4087,7 @@ mod tests {
                         let Some(sid) = fx.surface_for_window(w) else {
                             continue;
                         };
-                        let content = fx.content_of(wm, w, now);
+                        let content = fx.content_of(wm, w);
                         let buffer = BufferHandle {
                             id: *next_buffer + i as u64,
                             width: content.w.max(1.0) as u32,
@@ -4282,7 +4271,7 @@ mod tests {
                         let Some(sid) = fx.surface_for_window(w) else {
                             continue;
                         };
-                        let content = fx.content_of(wm, w, now);
+                        let content = fx.content_of(wm, w);
                         let buffer = BufferHandle {
                             id: *next_buffer + i as u64,
                             width: content.w.max(1.0) as u32,

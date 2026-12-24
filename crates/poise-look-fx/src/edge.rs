@@ -976,14 +976,13 @@ fn remove_tag(scene: &mut SceneGraph, tag: &mut TagNodes) {
     }
 }
 
-/// The dot of an agent's tag: its hue says what the agent does. The breathing of its lightness
-/// is left out, as nothing in this look moves while nothing happens.
+/// The dot of an agent's tag: its hue says what the agent does.
 fn badge_dot(badge: &Badge, tone: &Tone) -> LinearRgba {
     if badge.asks {
         return tone.warn.to_linear();
     }
     let l = if *tone == LIGHT { 0.50 } else { 0.72 };
-    poise_math::Oklch::new(l, 0.09, badge.dot.h, 1.0).to_linear_rgba()
+    poise_math::Oklch::new(l, 0.09, badge.hue, 1.0).to_linear_rgba()
 }
 
 /// What a tag says: its first letter large, as every word of the shell.
