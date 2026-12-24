@@ -72,10 +72,8 @@ A new build that crashes, hangs or does not start is replaced by the old one wit
 - **A test on giving back graphics memory** (`release_frees_gpu_memory`) fails now and then, and the
   cause is not known.
 
-<!-- 0.9: when feat/touch-and-pen is on main or in its group, the line below becomes:
 - **Touchscreens and pens** work, but are tested with simulated devices only, not on real screens.
-  Poise has no on-screen keyboard and no touch gestures of its own. -->
-- **Touchscreens and pens** do nothing yet.
+  Poise has no on-screen keyboard and no touch gestures of its own.
 
 What differs from sway is in [SWAY_PARITY.md](docs/SWAY_PARITY.md). If something breaks, see
 [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): it starts with the ways out of a frozen screen.

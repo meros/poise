@@ -371,6 +371,12 @@ impl NestedHooks {
 }
 
 impl BackendLoopHooks for NestedHooks {
+    fn on_quiet(&mut self) {
+        if let Some(vulkan) = &mut self.vulkan {
+            vulkan.scene.release_uploads();
+        }
+    }
+
     fn on_start(&mut self, state: &mut PoiseState) {
         self.force_render = true;
         self.post_dispatch(state);
@@ -694,6 +700,12 @@ impl OffscreenHooks {
 }
 
 impl BackendLoopHooks for OffscreenHooks {
+    fn on_quiet(&mut self) {
+        if let Offscreen::Vulkan(scene) = &mut self.offscreen {
+            scene.release_uploads();
+        }
+    }
+
     fn answer_engine_commands(&mut self, state: &mut PoiseState) {
         state.answer_engine_commands(Some(&mut self.offscreen), None);
     }

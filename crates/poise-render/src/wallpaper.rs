@@ -173,16 +173,7 @@ impl WallpaperJob {
                         .unwrap_or_else(|shared| (*shared).clone())
                         .into_raw()
                 } else {
-                    // A tent whose reach grows with the reduction: every source pixel counts,
-                    // like an area filter. In the encoded values, as GL's linear filter
-                    // samples them today.
-                    image::imageops::resize(
-                        &*img,
-                        size.0,
-                        size.1,
-                        image::imageops::FilterType::Triangle,
-                    )
-                    .into_raw()
+                    shrink(&img, size)
                 };
                 LoadedWallpaper {
                     pixels,
@@ -319,6 +310,80 @@ impl WallpaperSource {
     }
 }
 
+/// How much each of the source pixels from `start` on counts in one pixel of the result.
+struct Reach {
+    start: usize,
+    weights: Vec<f32>,
+}
+
+/// A tent whose reach grows with the reduction, for each of `to` pixels along a side of `from`.
+fn tents(from: u32, to: u32) -> Vec<Reach> {
+    let ratio = from as f32 / to as f32;
+    let reach = ratio.max(1.0);
+    (0..to)
+        .map(|i| {
+            let centre = (i as f32 + 0.5) * ratio;
+            let start = ((centre - reach).floor().max(0.0) as u32).min(from - 1);
+            let end = ((centre + reach).ceil() as u32).clamp(start + 1, from);
+            let mut weights: Vec<f32> = (start..end)
+                .map(|p| (1.0 - ((p as f32 - (centre - 0.5)) / reach).abs()).max(0.0))
+                .collect();
+            let sum: f32 = weights.iter().sum();
+            weights.iter_mut().for_each(|w| *w /= sum);
+            Reach {
+                start: start as usize,
+                weights,
+            }
+        })
+        .collect()
+}
+
+/// `img` at the smaller `size`. Every source pixel counts, like an area filter, in the encoded
+/// values, as GL's linear filter samples them.
+///
+/// The result is that of `image::imageops::resize` with its `Triangle` filter, bit for bit. That
+/// takes 300 to 500 ms for a 4K picture, which the first frame after a live switch waits for. Here
+/// a row is finished before the next, in memory the CPU has at hand, and threads share the rows.
+fn shrink(img: &RgbaImage, size: (u32, u32)) -> Vec<u8> {
+    let (columns, rows) = (tents(img.width(), size.0), tents(img.height(), size.1));
+    let (from_row, to_row) = (img.width() as usize * 4, size.0 as usize * 4);
+    let mut out = vec![0; to_row * rows.len()];
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let part = rows.len().div_ceil(threads);
+    std::thread::scope(|scope| {
+        for (rows, out) in rows.chunks(part).zip(out.chunks_mut(part * to_row)) {
+            let columns = &columns;
+            scope.spawn(move || {
+                let mut across = vec![0.0f32; from_row];
+                for (row, out) in rows.iter().zip(out.chunks_exact_mut(to_row)) {
+                    across.fill(0.0);
+                    let lines = img.as_raw()[row.start * from_row..].chunks_exact(from_row);
+                    for (line, w) in lines.zip(&row.weights) {
+                        for (sum, v) in across.iter_mut().zip(line) {
+                            *sum += f32::from(*v) * w;
+                        }
+                    }
+                    for (column, out) in columns.iter().zip(out.chunks_exact_mut(4)) {
+                        let mut sum = [0.0f32; 4];
+                        let pixels = across[column.start * 4..].chunks_exact(4);
+                        for (pixel, w) in pixels.zip(&column.weights) {
+                            for (sum, v) in sum.iter_mut().zip(pixel) {
+                                *sum += v * w;
+                            }
+                        }
+                        for (out, v) in out.iter_mut().zip(sum) {
+                            // `round`, without a call for each value.
+                            let whole = v as u8;
+                            *out = whole.saturating_add(u8::from(v - f32::from(whole) >= 0.5));
+                        }
+                    }
+                }
+            });
+        }
+    });
+    out
+}
+
 /// The size to upload a wallpaper picture of `native` pixels at, so that it fills each of
 /// `outputs` (their drawn sizes in pixels) by aspect-fill, as the wallpaper is drawn, with no
 /// output sampling it finer than 1:1. The largest need wins; a picture is never enlarged, and
@@ -345,7 +410,8 @@ pub fn wallpaper_upload_size(
 
 #[cfg(test)]
 mod tests {
-    use super::wallpaper_upload_size;
+    use super::{shrink, wallpaper_upload_size};
+    use image::{Rgba, RgbaImage, imageops};
 
     #[test]
     fn a_wallpaper_is_uploaded_as_large_as_its_largest_cover_needs() {
@@ -360,6 +426,31 @@ mod tests {
             wallpaper_upload_size((4000, 8000), [(2000, 1000)].into_iter()),
             (2000, 4000)
         );
+    }
+
+    /// Noise and hard edges, the worst for a filter, at the reductions of real screens.
+    #[test]
+    fn a_wallpaper_is_scaled_as_the_image_crate_does_it() {
+        let mut seed = 1u32;
+        let img = RgbaImage::from_fn(768, 512, |x, y| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let [r, g, _, _] = seed.to_be_bytes();
+            let edge = if (x / 9 + y / 7) % 2 == 0 { 255 } else { 0 };
+            Rgba([r, edge, (x / 3) as u8, if x < 384 { 255 } else { g }])
+        });
+        for size in [
+            (576, 384),
+            (760, 507),
+            (384, 256),
+            (200, 134),
+            (768, 300),
+            (1, 1),
+        ] {
+            let ours = shrink(&img, size);
+            let theirs =
+                imageops::resize(&img, size.0, size.1, imageops::FilterType::Triangle).into_raw();
+            assert!(ours == theirs, "{size:?}");
+        }
     }
 
     #[test]

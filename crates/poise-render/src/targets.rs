@@ -20,6 +20,10 @@ pub const MAX_MIPMAP_CACHES: usize = 32;
 /// keep theirs; one that went away gives the memory back (docs/history/efficiency.md, item 9).
 pub const RELEASE_AFTER: Duration = Duration::from_secs(10);
 
+/// Memory of large uploads that no upload has used for this long is freed. Making it again takes
+/// about a millisecond, so it stays while a client sends pictures all the time.
+pub const UPLOAD_RELEASE_AFTER: Duration = Duration::from_secs(2);
+
 /// An output pool no frame has drawn into for this long is freed (an output that moved, changed
 /// mode or went away keeps a pool under its old key otherwise, item 11).
 pub const POOL_RELEASE_AFTER: Duration = Duration::from_secs(60);

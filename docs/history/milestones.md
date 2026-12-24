@@ -334,6 +334,7 @@ The owner's direction: finish, land and enable what is built; start no new featu
 9. **Group G** (`train/g`): cheaper pointer motion, the measuring scripts for a session on the real screens (`dev/perf-session`), follow-ups to the edge look, the bench built with the installed Poise's features. Landed, `main` `f7f72c24`.
 10. **Group H** (`train/h`): the other windows fade out as soon as a window goes fullscreen, Vulkan takes less GPU time per frame than GLES, a screen plugged in or out keeps an output command that still waits. Landed, `main` `c1bca6cb`.
 11. **Group I** (`train/i`): window motion stops at its last invisible half pixel, a wake from dark screens brings back only what it draws, a frame that stood still no longer frees its own Vulkan target, dev scripts restore the screen settings they found, a drag check on the virtual card that no longer fails on a busy machine. Landed, `main` `7d8974b3`.
+12. **Group J** (`train/j`): the fx look is removed, "Edge, lift, glass" is Poise's look (win31 stays), the crate is `poise-look-edge`, `baselines/v0.9.json` recorded in edge; a window without a shadow casts none. Landed as `da40876f`.
 
 Queued: dragging tiled windows with the mouse, after the performance round ([TILED_DRAG.md](../TILED_DRAG.md)).
 

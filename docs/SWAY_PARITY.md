@@ -72,6 +72,27 @@ that has the focus takes it along; one that opens fullscreen on another output d
 there. The client is told its state whatever changed it (a key, IPC, undo, another window). Maximize
 and minimize requests are answered and change nothing.
 
+## Touchscreens and pens
+
+As sway, unless it says otherwise. Not tried on real devices yet: the tests use simulated ones
+(`crates/poise-harness/tests/touch_and_pen.rs`).
+
+| What | State in Poise |
+| --- | --- |
+| `input <device> map_to_output <name \| "make model serial" \| *>` | Works for touchscreens and pens, also with `type:touch`, `type:tablet_tool` and `*`. It is looked up at every event, so a replugged screen needs nothing. While the screen is missing or disabled the device does nothing, and the log says once what it looked for and which screens there are. |
+| A built-in device without that setting | Belongs to the built-in panel. |
+| Apps with `wl_touch` | Several fingers, each with the surface it went down on until it comes up. A touch focuses the window, closes menus outside it and hides the mouse pointer until the mouse moves. |
+| Apps with `zwp_tablet_v2` | Tip, motion, pressure, tilt, distance, rotation, slider, wheel, buttons, eraser, and the app's own cursor. |
+| Apps that know neither | The first finger and the tip are the left mouse button, the pen's buttons the right one. |
+| Lock | Only the lock's surfaces get input. What was down when the lock came is cancelled, also after the unlock. |
+| A dark screen | A touch counts as activity, so it can wake the screen, but no app and no lock gets it. |
+| A palm while the pen is near | libinput drops it, when it knows the pen and the touchscreen as one device group. Poise and sway do nothing themselves. |
+
+These do nothing, and `--check-config` says so: `map_to_region`, `map_from_region`, `tool_mode`,
+`calibration_matrix` and `events`. Also missing: the buttons, rings and strips of drawing tablets
+(pads), drag and drop between apps by finger or pen, touch gestures for the desktop itself, and an
+on-screen keyboard.
+
 ## Deliberate differences
 
 Sway does something that looks like a mistake:

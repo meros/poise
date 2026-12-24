@@ -219,6 +219,7 @@ impl PoiseState {
     /// would go, so it only switches the VT. Everything that is down is let go first.
     pub fn hold_input(&mut self) {
         self.release_held_keys();
+        self.let_go_of_screen_input();
         let time = self.now_ms() as u32;
         for (button, seen) in std::mem::take(&mut self.keys.buttons) {
             if seen {

@@ -41,6 +41,7 @@ use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
 use smithay::wayland::shell::xdg::{ToplevelSurface, XdgShellState};
 use smithay::wayland::shm::ShmState;
 use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
+use smithay::wayland::tablet_manager::TabletManagerState;
 use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::xdg_activation::XdgActivationState;
 use tracing::{debug, info, warn};
@@ -60,12 +61,15 @@ mod layers;
 mod leaving;
 mod lock;
 mod managed_outputs;
+mod pen;
 mod pointer;
 mod scene_sync;
+mod screen_input;
 mod seat;
 mod selection;
 mod surfaces;
 mod toplevels;
+mod touch;
 
 pub use buffers::{
     CommittedBufferRecord, PendingDmabufImport, PendingShmUpload, default_dmabuf_formats,
@@ -75,7 +79,10 @@ pub(crate) use buffers::{decode_shm_buffer_rgba, render_node_of};
 pub use layers::TrackedLayerSurface;
 pub use lock::{SessionLockStatus, TrackedLockSurface};
 pub use managed_outputs::ManagedOutput;
+pub use pen::{PenAxes, PenEvent};
 use pointer::PointerRebase;
+pub(crate) use screen_input::ScreenInput;
+pub use screen_input::{ScreenDevice, ScreenInputKind};
 pub use selection::RestoredSource;
 pub use surfaces::TrackedSubsurface;
 
@@ -198,6 +205,8 @@ pub struct PoiseState {
     /// The keys that are down and the virtual keyboards' XKB state; what bindings do is the
     /// shell's.
     pub(crate) keys: crate::keys::KeyRouter,
+    /// Touchscreens and pens.
+    pub(crate) screen_input: ScreenInput,
     pub cursor_status: CursorImageStatus,
     /// The icon of a client drag in progress (`dnd_icon.rs`).
     pub(crate) dnd_icon: Option<crate::dnd_icon::DndIcon>,
@@ -378,6 +387,7 @@ impl PoiseState {
         let fractional_scale_state = FractionalScaleManagerState::new::<Self>(&display_handle);
         let viewporter_state = ViewporterState::new::<Self>(&display_handle);
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&display_handle);
+        TabletManagerState::new::<Self>(&display_handle);
         let xdg_activation_state = XdgActivationState::new::<Self>(&display_handle);
         let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle.clone());
         let fd_watch = crate::engine::LoopWatch::shared(loop_handle.clone());
@@ -500,6 +510,7 @@ impl PoiseState {
             pointer_rebase: PointerRebase::default(),
             current_modifiers: Modifiers::NONE,
             keys: crate::keys::KeyRouter::default(),
+            screen_input: ScreenInput::default(),
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
             cursor_dirty: true,

@@ -128,8 +128,7 @@ impl PoiseState {
             pointer.unset_grab(self, event.serial, event.time);
         }
         // The window's own cursor image goes too.
-        self.cursor_status = CursorImageStatus::default_named();
-        self.cursor_dirty = true;
+        self.set_cursor_image(CursorImageStatus::default_named());
         let focus = self.lock_surface_focus_at(self.pointer_pos);
         pointer.motion(self, focus, &event);
         pointer.frame(self);
@@ -141,8 +140,7 @@ impl PoiseState {
     /// The mouse did not move, so the shell hears of no motion: with `focus_follows_mouse` one
     /// would take the keyboard from the window that had it before the lock.
     pub(crate) fn return_pointer_from_lock_surface(&mut self) {
-        self.cursor_status = CursorImageStatus::default_named();
-        self.cursor_dirty = true;
+        self.set_cursor_image(CursorImageStatus::default_named());
         self.idle_notifier_state.notify_activity(&self.seat);
         self.rebase_pointer();
     }

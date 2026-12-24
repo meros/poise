@@ -56,6 +56,9 @@ new setting, command or default has to be in that page.
   such a check weaker, never wrong.
 - A test that depends on Poise's own timers counts in Poise's time: an IPC event stream with a
   `SEND_TICK` mark, or `HeadlessCompositor::ai_call_armed`.
+- `poise_test_screen_device`, `poise_test_touch` and `poise_test_pen` simulate a touchscreen and a
+  pen: see `tests/touch_and_pen.rs`. Only the harness can turn them on
+  (`HeadlessConfig::test_screen_input`); an installed Poise refuses them.
 
 ## Virtual screens
 

@@ -94,6 +94,10 @@ pub trait BackendLoopHooks {
         None
     }
 
+    /// The loop has been quiet for [`HEAP_TRIM_AFTER`]. Called once, until something happens again:
+    /// the time to give back memory that a next frame would have freed.
+    fn on_quiet(&mut self) {}
+
     /// External stop condition (e.g. in-process headless harness `AtomicBool`).
     fn should_stop(&self) -> bool {
         false
@@ -359,6 +363,7 @@ impl SharedRuntime {
             if timeout.is_none() && self.heap_dirty {
                 let quiet = self.last_activity.elapsed();
                 if quiet >= HEAP_TRIM_AFTER {
+                    hooks.on_quiet();
                     trim_heap();
                     self.heap_dirty = false;
                 } else {

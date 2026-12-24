@@ -107,7 +107,8 @@ SwayFX. Not supported: `default_dim_inactive`, `dim_inactive_colors.*`, `titleba
 
 **Input.** Poise has one set of settings for all keyboards, one for all mice and one for all
 touchpads. Use `type:keyboard`, `type:pointer` and `type:touchpad`. A setting for one device by its
-name applies to every device of that kind, and Poise warns about it. A touchpad without the word
+name applies to every device of that kind, and Poise warns about it; only `map_to_output` is for
+the device you name. A touchpad without the word
 `touchpad` in its name counts as a mouse there: use `type:touchpad`.
 
 | Reaches | Settings |
@@ -115,14 +116,10 @@ name applies to every device of that kind, and Poise warns about it. A touchpad 
 | Keyboards | `xkb_layout`, `xkb_variant`, `xkb_options`, `xkb_numlock`, `repeat_delay`, `repeat_rate` |
 | Mice and touchpads | `natural_scroll`, `accel_profile`, `pointer_accel` |
 | Touchpads | `tap`, `dwt`, `middle_emulation`, `scroll_factor`, `click_method clickfinger`, `scroll_method two_finger` |
+| Touchscreens and pens | `map_to_output`, as sway: the name of a screen, `"<make> <model> <serial>"` or `*`. Without it, a built-in device belongs to the built-in screen |
 
 Poise's touchpad defaults are its own, not libinput's: natural scrolling on, tap to click off,
 `flat` acceleration at 0.2, scroll factor 0.35. All other `input` settings of sway give a warning.
-
-<!-- 0.9: when feat/touch-and-pen is on main or in its group, add to the table above:
-| Touchscreens and pens | `map_to_output`, as sway: the name of a screen, `"<make> <model> <serial>"` or `*`. Without it, a built-in device belongs to the built-in screen |
-and to "Read, but without effect" (the check warns): `map_to_region`, `map_from_region`, `tool_mode`,
-`calibration_matrix`, `events`. -->
 
 **Output.** One line can hold several settings. `<name>` is a connector, `"<make> <model> <serial>"`
 or `*`.
@@ -197,6 +194,7 @@ does `poise --check-config` for those in the config.
 | `--input-device` for `bindsym`, `bindcode` and `bindgesture` | The binding is for every device |
 | The criteria `[instance=...]` and `[id=...]` | They match no window |
 | `shadows`, `blur_xray` and `liquid_glass_debug` in `layer_effects` | Nothing |
+| `map_to_region`, `map_from_region`, `tool_mode`, `calibration_matrix` and `events` in `input` | Nothing. A touchscreen or pen covers its whole screen |
 | `clockwise` and `anticlockwise` after `output <name> transform <angle>` | The angle counts from upright, not from now |
 
 Some things pass without a line in the log. Of `client.focused` and the others, only the colours

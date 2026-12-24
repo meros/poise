@@ -116,6 +116,8 @@ const CANCEL: &[(&str, &str, &[u32])] = &[
     ("zwlr_output_head_v1", "finished", &[]),
     ("zwlr_output_mode_v1", "finished", &[]),
     ("zwlr_output_configuration_v1", "cancelled", &[]),
+    ("zwp_tablet_v2", "removed", &[]),
+    ("zwp_tablet_tool_v2", "removed", &[]),
 ];
 
 const ENDS: &[(&str, &[&str])] = &[
@@ -215,6 +217,8 @@ const PAIRS: &[PairRule] = {
             "end",
             &[Serial, Same(1), Word(1)],
         ),
+        // Before the proximity, whose frame ends both.
+        pair("zwp_tablet_tool_v2", "down", "up", &[]),
         PairRule {
             then: Some(("frame", &[Word(0)])),
             ..pair("zwp_tablet_tool_v2", "proximity_in", "proximity_out", &[])

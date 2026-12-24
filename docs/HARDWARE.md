@@ -71,11 +71,9 @@ whole search is in [hardware-probe.md](history/hardware-probe.md#hdr-on-the-buil
 Keyboards, mice, touchpads and lid switches work, through libinput. There is one set of settings for
 each kind of device, not for each device.
 
-<!-- 0.9: when feat/touch-and-pen is on main or in its group, the line below becomes:
 Touchscreens and pens work: several fingers, and a pen's pressure, tilt, side buttons and eraser.
 This is tested with simulated devices only, not on real screens. The buttons and rings of drawing
-tablets do nothing. See [SWAY_PARITY.md](SWAY_PARITY.md#touchscreens-and-pens). -->
-Touchscreens and pens do nothing yet.
+tablets do nothing. See [SWAY_PARITY.md](SWAY_PARITY.md#touchscreens-and-pens).
 
 ## What does my computer have?
 

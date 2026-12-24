@@ -17,9 +17,9 @@ use poise_math::{Oklch, SpringConfig};
 /// The engine's settings and their parts live in `poise-shell` since step 8; re-exported so the
 /// config's users name them as before.
 pub use poise_shell::config::{
-    AccelProfile, EngineConfig, InputConfig, LockedBinding, OutputConfig, OutputModeConfig,
-    PointerConfig, ShortcutsInhibitorPolicy, TouchpadConfig, WallpaperConfig, XcursorTheme,
-    XwaylandMode,
+    AccelProfile, EngineConfig, InputConfig, LockedBinding, OutputConfig, OutputMapping,
+    OutputModeConfig, PointerConfig, ShortcutsInhibitorPolicy, TouchpadConfig, WallpaperConfig,
+    XcursorTheme, XwaylandMode,
 };
 use poise_types::{FontDescription, TitleBars};
 use poise_wm::{

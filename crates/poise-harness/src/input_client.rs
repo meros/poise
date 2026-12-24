@@ -1466,6 +1466,7 @@ mod tests {
         "zwp_text_input_manager_v3",
         "zwp_relative_pointer_manager_v1",
         "zwp_pointer_gestures_v1",
+        "zwp_tablet_manager_v2",
         // Active only while focused. The user can always leave an inhibitor with the escape chord.
         "zwp_pointer_constraints_v1",
         "zwp_keyboard_shortcuts_inhibit_manager_v1",
