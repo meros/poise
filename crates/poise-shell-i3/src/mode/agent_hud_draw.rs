@@ -284,7 +284,7 @@ impl AgentHudMode {
         });
 
         // Status-tinted frosted Liquid Glass card body.
-        let mut card_mat = poise_look_fx::badge_glass_material(card.status.glass_fill());
+        let mut card_mat = poise_look_edge::badge_glass_material(card.status.glass_fill());
         card_mat.frost_radius = 10.0;
         card_mat.frost = 0.48;
         card_mat.fill_alpha = if is_selected { 0.48 } else { 0.38 };

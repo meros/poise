@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use poise_config::{AccelProfile, LookKind, PoiseConfig};
-use poise_look_fx::{EdgeStyle, ReconcilerConfig};
+use poise_look_edge::{EdgeStyle, ReconcilerConfig};
 use poise_types::{OutputId, TitleBars, TitleClass, TitleColors};
 use poise_wm::{InputDeviceInfo, WmState};
 use tracing::{info, warn};
