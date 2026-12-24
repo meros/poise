@@ -419,6 +419,8 @@ fn dispatch<B: AiControlBackend>(
                     "global undo is disabled for workspace-scoped sessions",
                 )));
             }
+            // What it changes is not known before, so it counts as on a protected workspace.
+            let protected = backend.focus_guard().protected_workspaces.first().cloned();
             if let GateDecision::Queued(queued) = check_action_gates(
                 id,
                 req,
@@ -426,7 +428,7 @@ fn dispatch<B: AiControlBackend>(
                 backend,
                 bypass_gates,
                 &[Capability::ArrangeWindows],
-                None,
+                protected,
                 &[],
                 Vec::new(),
                 "Take back the last layout change".to_string(),
@@ -444,6 +446,8 @@ fn dispatch<B: AiControlBackend>(
                     "global redo is disabled for workspace-scoped sessions",
                 )));
             }
+            // What it changes is not known before, so it counts as on a protected workspace.
+            let protected = backend.focus_guard().protected_workspaces.first().cloned();
             if let GateDecision::Queued(queued) = check_action_gates(
                 id,
                 req,
@@ -451,7 +455,7 @@ fn dispatch<B: AiControlBackend>(
                 backend,
                 bypass_gates,
                 &[Capability::ArrangeWindows],
-                None,
+                protected,
                 &[],
                 Vec::new(),
                 "Do the layout change again that was taken back".to_string(),

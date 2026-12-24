@@ -271,6 +271,14 @@ fn undo_waits_for_the_owner_when_layout_changes_do() {
         assert_eq!(backend.approval_queue().pending().count(), 1);
         let (reply, _) = run_as("layout_copilot", method, json!({}));
         assert!(reply["result"]["queued"].is_null(), "{method}: {reply}");
+        // It could change a protected workspace.
+        let (mut agent, mut backend) = agent("layout_copilot");
+        backend.focus_guard.enabled = true;
+        backend
+            .focus_guard
+            .set_protected_workspaces(vec!["9".to_string()]);
+        let reply = call(&mut agent, &mut backend, method, json!({}));
+        assert_eq!(reply["result"]["queued"], true, "{method}: {reply}");
     }
 }
 
