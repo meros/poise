@@ -91,8 +91,8 @@ The window that a request is about gets a tag and a warning ring in the look `ed
 Off by default. When it is on, an agent gets a refusal if it changes the window that you use while
 you type or move the pointer, or for a moment after. A workspace that you protect is closed to
 agents in the same way, and the rest of the time what they do there waits for your yes. Undo and
-redo are refused while you type too, but the guard does not see which workspace they change. Marking
-a window is always allowed.
+redo are refused while you type too, and wait for your yes as long as any workspace is protected.
+Marking a window is always allowed.
 
 ```bash
 poisectl ai focus-guard enable --cooldown-ms 2500 --protect-focused true --protect-workspace 1
