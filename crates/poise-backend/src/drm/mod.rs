@@ -2173,7 +2173,7 @@ impl DrmRuntime {
     fn primary_gpu_memory(&self) -> Option<GpuMemory> {
         use std::os::fd::{AsFd, AsRawFd};
         let gpu = self.gpus.get(&self.primary_gpu_id?)?;
-        GpuMemory::of_fd(gpu.drm.device_fd().as_fd().as_raw_fd())
+        GpuMemory::of_process(gpu.drm.device_fd().as_fd().as_raw_fd())
     }
 
     /// Whether drawing waits for the helper.
