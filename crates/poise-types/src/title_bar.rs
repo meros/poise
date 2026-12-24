@@ -1,4 +1,4 @@
-//! Title bars as sway draws them: `titlebar_padding`, `titlebar_border_thickness`, `title_align`
+//! Title bars as sway draws them: `titlebar_padding`, `title_align`
 //! and the `client.<class>` colours.
 //!
 //! Plain data, read by a config and drawn by a look. The values and rules are those of sway 1.12
@@ -31,7 +31,7 @@ impl TitleAlign {
 /// The five colours of one `client.<class>` line.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TitleColors {
-    /// The frame of the title bar, `titlebar_border_thickness` wide.
+    /// The frame of the title bar.
     pub border: Srgba,
     /// Inside of that frame, behind the title.
     pub background: Srgba,
@@ -98,8 +98,6 @@ pub struct TitleBars {
     pub padding_h: f32,
     /// Space above and below the title: the bar is the font's height and twice this.
     pub padding_v: f32,
-    /// Width of the frame inside the bar, which takes no extra height.
-    pub border_thickness: f32,
     pub align: TitleAlign,
     pub focused: TitleColors,
     pub focused_inactive: TitleColors,
@@ -113,7 +111,6 @@ impl Default for TitleBars {
         Self {
             padding_h: 5.0,
             padding_v: 4.0,
-            border_thickness: 1.0,
             align: TitleAlign::Left,
             focused: TitleColors::sway(0x4c_7899, 0x28_5577, 0xff_ffff, 0x2e_9ef4, 0x28_5577),
             focused_inactive: TitleColors::sway(
@@ -179,7 +176,6 @@ mod tests {
         let bars = TitleBars {
             padding_h: 16.0,
             padding_v: 10.0,
-            border_thickness: 1.0,
             ..TitleBars::default()
         };
         assert_eq!(bars.bar_height(17.0), 37.0);

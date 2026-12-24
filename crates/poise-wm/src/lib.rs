@@ -11,6 +11,7 @@ mod focus;
 pub mod history;
 pub mod id;
 pub mod layout;
+mod no_effect;
 pub mod placement;
 pub mod session;
 pub mod snap;
@@ -49,6 +50,7 @@ pub use layout::{
     MasterStackLayout, MoveStep, ResizeStep, ScrollCommand, ScrollingLayout, Spacing, Viewport,
     WidthChange, arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
 };
+pub use no_effect::{BACKGROUND_FALLBACK, BORDER_NORMAL, NoEffect, without_effect};
 pub use output::{
     AdaptiveSync, DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform,
     parse_output_directive, parse_output_directives, split_output_directives,
