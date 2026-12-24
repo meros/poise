@@ -2163,6 +2163,13 @@ impl DrmRuntime {
             gpu_evicted_kib = after.map(GpuMemory::evicted_kib),
             "let Mesa give {whose} buffers back"
         );
+        // The rest of the total is the screens' own buffers and what the drivers keep.
+        if let Some(scene) = self
+            .primary_gpu_id
+            .and_then(|id| self.gpus.get(&id)?.vulkan.as_ref())
+        {
+            info!(memory = %scene.memory_json(), "what the renderer still holds, in bytes");
+        }
     }
 
     /// Frees the screens' own buffers once all screens have been dark for a while, with what an
