@@ -19,9 +19,10 @@ socket ([LIVE_SWITCH.md](LIVE_SWITCH.md)). Agents have theirs, `POISE_AI_SOCK`
 ([AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md)).
 
 Not everything follows the rules yet. Some commands, such as `opacity` and `inhibit_idle`, report
-success and do nothing: [SETTINGS.md](SETTINGS.md#sways-and-swayfxs) lists them. A few of Poise's
-own names lack the prefix: `floating_snap`, `settle_hold_ms`, `lock_fade`, short forms such as
-`overview`, and two additions under `output`: `adaptive_sync fullscreen` and `sdr_brightness`.
+success and do nothing: the log says so once, and [SETTINGS.md](SETTINGS.md#read-but-without-effect)
+lists them. A few of Poise's own names lack the prefix: `floating_snap`, `settle_hold_ms`,
+`lock_fade`, short forms such as `overview`, and two additions under `output`:
+`adaptive_sync fullscreen` and `sdr_brightness`.
 
 ## Commands
 

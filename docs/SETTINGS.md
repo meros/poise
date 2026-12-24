@@ -10,6 +10,7 @@ missing here, or a wrong default, fails the tests.
 - [SwayFX's settings](#swayfxs-settings)
 - [Input, output and seat](#input-output-and-seat)
 - [Commands](#commands)
+- [Read, but without effect](#read-but-without-effect)
 - [Keys without a config](#keys-without-a-config)
 - [The TOML file](#the-toml-file)
 - [Environment variables](#environment-variables)
@@ -55,26 +56,26 @@ They are for a file that sway does not read: sway reports them as errors.
 | --- | --- |
 | `set`, `include` | As sway |
 | `exec`, `exec_always` | As sway. `exec_always` runs again at a `reload` |
-| `bindsym`, `bindcode` | As sway, with `--release`, `--locked`, `--inhibited`, `--to-code` and `--no-repeat`. Other flags are skipped, `--input-device` among them. Mouse buttons cannot be bound |
+| `bindsym`, `bindcode` | As sway, with `--release`, `--locked`, `--inhibited`, `--to-code` and `--no-repeat`. Not for one device, nor for mouse buttons |
 | `bindswitch` | As sway, with `--locked` |
-| `bindgesture` | As sway, with `--exact`. `--input-device` is skipped |
+| `bindgesture` | As sway, with `--exact`. Not for one device |
 | `mode` | As sway, without `--pango_markup` |
 | `for_window`, `assign` | As sway. The criteria `urgent`, `window_role`, `window_type`, `tag` and `sandbox_*` are not supported |
 | `workspace` | Only `workspace <name> output <outputs>`. Gaps for one workspace are not supported |
 | `workspace_layout`, `workspace_auto_back_and_forth` | As sway |
 | `gaps` | Only `gaps inner <n>` and `gaps outer <n>`. Default `4` and `0` |
 | `smart_gaps`, `smart_borders` | As sway |
-| `hide_edge_borders` | Only `smart` and `smart_no_gaps` have an effect. `vertical`, `horizontal` and `both` are read and do nothing yet |
-| `default_border`, `default_floating_border` | The width counts. `normal` gives a border without a title bar. Default 2 |
+| `hide_edge_borders` | `none`, `smart` and `smart_no_gaps` |
+| `default_border`, `default_floating_border` | `none` or `pixel <width>`. Default `pixel 2` |
 | `floating_modifier` | As sway. Default `Mod4`; sway has none |
 | `floating_minimum_size`, `floating_maximum_size` | As sway |
 | `focus_follows_mouse`, `focus_wrapping`, `focus_on_window_activation` | As sway |
-| `mouse_warping` | **Read, but does nothing yet.** Moving the focus with a key never moves the pointer |
+| `mouse_warping` | Only `none`: the pointer never follows the focus |
 | `xwayland` | As sway. X11 apps run through xwayland-satellite |
 | `font` | As sway |
-| `client.focused`, `client.focused_inactive`, `client.unfocused`, `client.urgent` | Read as sway. What each colour paints depends on the look: see [LOOK_EDGE.md](LOOK_EDGE.md#what-the-config-changes) |
+| `client.focused`, `client.focused_inactive`, `client.unfocused`, `client.urgent` | The border colour (the fifth, `child_border`), and the split mark (`indicator`) of `client.focused`. See [LOOK_EDGE.md](LOOK_EDGE.md#what-the-config-changes) |
 | `client.placeholder`, `client.background` | Read, no effect, as in sway |
-| `titlebar_padding`, `titlebar_border_thickness`, `title_align` | As sway |
+| `titlebar_padding`, `title_align` | As sway |
 | `input`, `output`, `seat` | See [below](#input-output-and-seat) |
 | `bar` | Ignored with a warning. Start a bar with `exec` |
 | `tiling_drag`, `tiling_drag_threshold`, `popup_during_fullscreen`, `show_marks`, `force_display_urgency_hint`, `no_focus`, `inhibit_idle` | Ignored with a warning |
@@ -163,10 +164,10 @@ and more) are for tests. They can change at any time.
 | --- | --- |
 | `nop`, `kill`, `reload`, `exit`, `exec`, `exec_always`, `mode` | As sway |
 | `focus`, `move`, `resize`, `swap`, `split`, `splith`, `splitv`, `splitt`, `layout` | As sway |
-| `floating`, `sticky`, `fullscreen`, `scratchpad`, `mark`, `unmark`, `urgent` | As sway. `urgent allow\|deny` does nothing: every app may ask for attention |
-| `title_format` | The text is shown as written: `%title` and the like are not filled in |
-| `workspace`, `rename` | As sway |
-| `border` | `none` takes the border away, any other value gives it back. The width in the command is not used |
+| `floating`, `sticky`, `fullscreen`, `scratchpad`, `mark`, `unmark`, `urgent` | As sway, but every app may ask for attention |
+| `title_format` | A fixed text for the title. Not with `%title` and the like |
+| `workspace`, `rename` | As sway. `workspace_auto_back_and_forth` counts for `workspace`, not for `move ... to workspace` |
+| `border` | `none` takes the border away, `pixel` gives it back |
 | `gaps` | Only `gaps inner\|outer [all\|current set] <n>`, and always for all workspaces |
 | `output` | `power on\|off\|toggle`, `bg`, and the settings above |
 | `seat` | Only `cursor move\|set` |
@@ -174,13 +175,50 @@ and more) are for tests. They can change at any time.
 | `hide_lone_tab`, `layer_effects`, `workspace_transform` | As the SwayFX fork |
 | `lock_fade on\|off [<ms>]` | A lock program sends it just before it locks, so that the lock screen fades in |
 
-These are accepted and do nothing, so that a script or rule that uses them goes on: `opacity`,
-`inhibit_idle`, `max_render_time`, `shortcuts_inhibitor`, `input`, `default_border`,
+## Read, but without effect
+
+Configs and scripts made for sway hold these lines, so Poise reads them without an error, and a
+command among them reports success. The log says once for each kind that it does nothing, and so
+does `poise --check-config` for those in the config.
+
+**In the config file**
+
+| Line | What Poise does |
+| --- | --- |
+| `mouse_warping output\|container` | The pointer stays where it is |
+| `hide_edge_borders vertical\|horizontal\|both` | The borders stay |
+| `hide_edge_borders --i3` | Write `hide_lone_tab on` |
+| `titlebar_border_thickness` | Nothing |
+| `default_border normal\|csd`, `default_floating_border normal\|csd` | Read as `pixel`. The width counts |
+| The colour after the picture in `output <name> bg` | The space that the picture leaves free keeps the default colour |
+| `bindsym` and `bindcode` for mouse buttons | Nothing |
+| `--input-device` for `bindsym`, `bindcode` and `bindgesture` | The binding is for every device |
+| The criteria `[instance=...]` and `[id=...]` | They match no window |
+
+Two things pass without a line in the log. Of `client.focused` and the others, only the border
+colour and the focused split mark count. And a `blur*` or `shadow*` value out of range keeps the
+default, as in SwayFX.
+
+**As a command**
+
+| Command | What Poise does |
+| --- | --- |
+| `border pixel <n>` | Gives the border back at the width of `default_border` |
+| `border normal`, `border csd` | Read as `border pixel` |
+| `border toggle` | Only gives the border back |
+| `title_format` with `%title` and the like | The window keeps its own title |
+| `urgent deny` | The app may still ask for attention |
+| `opacity`, `inhibit_idle`, `max_render_time`, `shortcuts_inhibitor` | Nothing |
+| `output` with a part that Poise does not know | The other parts count |
+| `layer_effects` with an effect that Poise does not know | None of them counts |
+
+These work in the config file only; change them there and `reload`: `input`, `seat` (but for
+`cursor move` and `cursor set`), `workspace <name> output`, `default_border`,
 `default_floating_border`, `corner_radius`, `animation_duration_ms`, `blur_passes`, `blur_radius`,
 `blur_xray`, `blur_noise`, `blur_brightness`, `blur_contrast`, `blur_saturation`,
-`shadow_blur_radius`, `shadow_color`, `shadow_inactive_color`, `shadow_offset` and `client.focused`,
-`client.focused_inactive`, `client.unfocused`, `client.urgent`, `client.placeholder`,
-`client.background`. Change them in the config and `reload`.
+`shadow_blur_radius`, `shadow_color`, `shadow_inactive_color`, `shadow_offset`, `client.focused`,
+`client.focused_inactive`, `client.unfocused`, `client.urgent`, `client.placeholder` and
+`client.background`.
 
 ## Keys without a config
 
@@ -214,7 +252,6 @@ terminal = "alacritty"
 focus_follows_mouse = "yes"
 focus_wrapping = "yes"
 focus_on_window_activation = "smart"
-mouse_warping = "output"          # does nothing yet
 overview_swipe_fingers = 4
 strip_swipe_fingers = 3
 startup_exec = []
@@ -254,14 +291,12 @@ smart_borders = "off"
 hide_edge_borders = "none"
 corner_radius = 12.0
 corner_exponent = 3.2             # 2 is a circle, higher is squarer
-tab_bar_height = 26.0
 hide_lone_tab = false
 spring_stiffness = 420.0
 animate_layout = true
 animation_duration_ms = 250.0
 open_scale = 0.92
 focused_border = { l = 0.74, c = 0.14, h = 235.0, alpha = 1.0 }    # Oklch
-unfocused_border = { l = 0.36, c = 0.02, h = 240.0, alpha = 1.0 }
 
 [appearance.blur]
 enabled = false

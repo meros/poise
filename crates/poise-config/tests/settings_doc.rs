@@ -41,13 +41,17 @@ fn every_setting_of_the_sway_parser_is_documented() {
 #[test]
 fn every_command_is_documented() {
     let src = include_str!("../../poise-wm/src/command.rs");
-    let names = arms(
+    let mut names = arms(
         src,
         "match head.to_ascii_lowercase().as_str() {",
         "\n        _ => Err(",
         8,
     );
-    assert!(names.len() > 60, "{names:?}");
+    assert!(names.len() > 40, "{names:?}");
+    let dropped = src.split_once("const READ_AND_DROPPED").expect("the list");
+    let dropped = dropped.1.split_once("];").expect("its end").0;
+    names.extend(dropped.split('"').skip(1).step_by(2).map(str::to_owned));
+    assert!(names.len() > 70, "{names:?}");
     assert_documented(&names);
 }
 
