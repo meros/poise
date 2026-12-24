@@ -132,8 +132,14 @@ fn test_surface_node(
     is_clone: bool,
     is_layer: bool,
 ) -> Option<HitResult> {
+    let hit_place = scene.hit_place(node.id);
+    // The clips first: a rectangle or two, where the unprojection solves the node's transform.
+    // Most windows under a moving pointer are out of their clip, and each motion tests them all.
+    if hit_place.is_none() && !node_clips_contain(node, world_point) {
+        return None;
+    }
     let mut local = node.world_transform.unproject_to_z0(world_point)?;
-    if let Some((at, place)) = scene.hit_place(node.id) {
+    if let Some((at, place)) = hit_place {
         // On its way to `place`: it takes the hits there, not where it is drawn now.
         if !place.contains(local) || node.clip_rect.is_some_and(|c| !c.contains(world_point)) {
             return None;
@@ -144,7 +150,7 @@ fn test_surface_node(
             return None;
         }
     } else {
-        if !node_clips_contain(node, world_point) || !node.local_rect.contains(local) {
+        if !node.local_rect.contains(local) {
             return None;
         }
         if let Some(clip) = node.local_clip
