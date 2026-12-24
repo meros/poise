@@ -12,9 +12,9 @@ What is ready goes to `main` in groups, each after one run of all checks.
 | Group | What is in it | State |
 | --- | --- | --- |
 | I (`train/i`) | Window motion stops at its last invisible half pixel; a wake from dark screens brings back only what it draws; a still frame keeps its Vulkan target; dev scripts put back the screen settings they found; a drag check on the virtual card that a busy machine does not fail | Landed, `7d8974b3` |
-| J (`train/j`) | The look `fx` goes away; `edge` and `win31` stay; the baseline is recorded in `edge`; a window without a shadow casts none | In progress |
-| K (`train/k`) | The AI features shrink to a core: read the desktop, run commands, take pictures, type, approvals. A token gives only the rights it names. Settings without effect say so. Code and scripts that nothing uses go away. These pages, and the [release notes](RELEASE_NOTES.md) | In progress |
-| L | Drag a tiled window with the mouse ([plan](TILED_DRAG.md)); touchscreen and pen; rings and titles follow when a panel turns light or dark | Next |
+| J (`train/j`) | The look `fx` goes away; `edge` and `win31` stay; the baseline is recorded in `edge`; a window without a shadow casts none | Landed, `da40876f` |
+| K (`train/k`) | The AI features shrink to a core: read the desktop, run commands, take pictures, type, approvals. A token gives only the rights it names. Settings without effect say so. Code and scripts that nothing uses go away. These pages, and the [release notes](RELEASE_NOTES.md) | Tested, waits for the owner |
+| L (`train/l`) | Drag a tiled window with the mouse ([plan](TILED_DRAG.md)); touchscreen and pen; rings and titles follow when a panel turns light or dark | In progress |
 
 Not in a group yet: apps hear their size and scale before the next frame (`feat/target-size-first`),
 and the version number 0.9.0, last of all.
