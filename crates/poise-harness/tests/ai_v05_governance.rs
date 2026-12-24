@@ -800,7 +800,6 @@ fn an_agent_cannot_approve_its_own_request() {
     let comp = HeadlessCompositor::start_with_config(1280, 720, config);
     let mut app = WaylandTestClient::connect(&comp.wayland_socket);
     app.open_toplevel("app", "app");
-    app.wait_for_size((1280, 720));
     let mut owner = comp.ai();
     let window = owner.get_desktop().expect("desktop").windows[0].id;
 
