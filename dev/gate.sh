@@ -119,11 +119,13 @@ gpu_tests() {
 }
 
 # With the system's GL driver, as the installed Poise. They fail by themselves without a GPU.
+# Some start the poise that debug_builds built, in a window of their own.
 ignored_gpu_tests() {
     mkdir -p "$LOGS/pictures"
     # shellcheck disable=SC2016
     WALLPAPER_OUT="$LOGS/pictures" G2_OUT="$LOGS/pictures" \
-        in_shell bash -c '. nix/system-gl.sh; exec "$@"' _ "${IGNORED_GPU_TESTS[@]}" \
+        in_shell bash -c '. nix/system-gl.sh; POISE_BIN="$PWD/target/debug/poise" exec "$@"' _ \
+        "${IGNORED_GPU_TESTS[@]}" \
         --no-fail-fast --success-output final
 }
 
