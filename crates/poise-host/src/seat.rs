@@ -622,6 +622,19 @@ mod tests {
     }
 
     #[test]
+    fn an_unplugged_input_device_is_closed_and_a_card_when_poise_says_it_is_gone() {
+        let (mut seat, log) = seat();
+        insert(&mut seat, "/dev/input/event9999", Kind::Input);
+        insert(&mut seat, "/dev/dri/card9999", Kind::Drm);
+        // libinput closes a device that went away as it closes any other.
+        seat.close("/dev/input/event9999", false);
+        assert_eq!(seat.counts(), (1, 0));
+        seat.close("/dev/dri/card9999", true);
+        assert_eq!(seat.counts(), (0, 0));
+        assert_eq!(log.borrow().closed.len(), 2);
+    }
+
+    #[test]
     fn pause_waits_for_poise_then_lets_go() {
         let (mut seat, log) = seat();
         assert!(seat.active());
