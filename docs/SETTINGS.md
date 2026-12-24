@@ -220,6 +220,12 @@ These work in the config file only; change them there and `reload`: `input`, `se
 `client.focused_inactive`, `client.unfocused`, `client.urgent`, `client.placeholder` and
 `client.background`.
 
+<!-- 0.9: when fix/light-dark is on main or in its group: take `client.focused`, `client.focused_inactive`,
+`client.unfocused` and `client.urgent` out of the list above (`client.placeholder` and
+`client.background` stay), and add to "Sway's and SwayFX's" commands:
+| `client.focused`, `client.focused_inactive`, `client.unfocused`, `client.urgent` | As the setting. The colours fade in, and stay until the next `reload`: see [LOOK_EDGE.md](LOOK_EDGE.md#light-and-dark) |
+Check then which of the five colours count (the row in "Sway's settings", and "Two things pass"). -->
+
 ## Keys without a config
 
 A config with at least one `bindsym` replaces all of these except the last two rows.

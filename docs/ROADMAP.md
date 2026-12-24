@@ -12,6 +12,7 @@ Update this page when a branch lands. Move finished work out; do not let the pag
 | The old `fx` look goes away; `edge` and `win31` stay | `chore/remove-fx-look` |
 | Drag a tiled window to another place with the mouse ([plan](TILED_DRAG.md)) | `feat/tiled-drag` |
 | Touchscreen and pen | `feat/touch-and-pen` |
+| Rings and titles follow when a panel turns light or dark (`client.*` as commands) | `fix/light-dark` |
 | Apps hear their size and scale before the next frame | `feat/target-size-first` |
 | The AI features shrink to a core: read the desktop, run commands, take pictures, type, approvals | `chore/ai-core` |
 | Code and scripts that nothing uses go away | `chore/dead-ends` |
@@ -34,8 +35,6 @@ After 0.9:
 - **Keep sway's protocol to what sway has.** The commands for looking inside Poise
   (`poise_debug_dump`, `poise_inspect_*`) move out of it. What does nothing gives an error, and
   Poise's own commands get the prefix `poise_`: see the [two rules](SWAY_PARITY.md#two-rules).
-- **Window colours while Poise runs.** `client.focused` and the others work in the config only. As a
-  command they do nothing, so a panel that turns light or dark cannot change the rings.
 - **Layouts that you describe in the settings.** An idea, not decided.
 
 ## Known problems

@@ -34,6 +34,9 @@ The first version meant for every day, for people who like sway.
   workspace, also on another screen. Escape gives it back." (Super is `floating_modifier`.)
 - feat/touch-and-pen: "**Touchscreens and pens** work, with `map_to_output` as in sway. Tested with
   simulated devices only, not on real screens." Then delete "Touchscreens and pens do nothing" below.
+- fix/light-dark: "**Light and dark.** `client.focused` and the others work as commands too. When your
+  panel sends new colours, rings and titles fade to them. They stay over a live switch; a reload
+  puts the config's own back."
 - Vulkan as the default renderer
 -->
 
