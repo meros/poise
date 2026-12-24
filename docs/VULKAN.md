@@ -35,11 +35,9 @@ Poise also goes to GLES by itself:
   while Vulkan drew. The next starts use GLES, until the computer starts again or Poise is upgraded.
   When the start froze the whole computer, GLES also draws for the whole next boot. The note on this
   is `~/.local/state/poise/vulkan-<seat>.json`, such as `vulkan-seat0.json`: delete it, and the next
-  start tries Vulkan.
+  start tries Vulkan. `why_not` and the log say which it was.
 - **`poise-host` gave up at a login,** after 30 seconds without a picture or several crashes. The
   login session then starts Poise without it, with GLES.
-
-`why_not` and the log say which of these it was.
 
 ## Why Vulkan is the default
 
