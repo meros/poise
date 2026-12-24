@@ -5,7 +5,7 @@ use poise_wm::{NodeId, WindowId, WmCommand, WmState};
 use poise_config::{InputAction, Keymap};
 use poise_desktop::ItemKey;
 use poise_input::{HitResult, Modifiers, SceneHit, hit_test, hit_test_scene};
-use poise_look_fx::SceneReconciler;
+use poise_look_edge::SceneReconciler;
 
 /// The WM node that a tab slot stands for: a window by its id, an inner group by its node.
 #[must_use]
@@ -365,8 +365,8 @@ impl CompositionModeStack {
 
 #[cfg(test)]
 mod tests {
-    use poise_look_fx::ReconcilerConfig;
-    use poise_testkit::Fx;
+    use poise_look_edge::ReconcilerConfig;
+    use poise_testkit::LookRig;
 
     use super::*;
 
@@ -379,7 +379,7 @@ mod tests {
         wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::Tabbed));
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             ..ReconcilerConfig::default()
         });

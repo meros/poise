@@ -14,13 +14,13 @@ use std::path::PathBuf;
 
 // Vulkan draws every scene here too, and its picture is compared.
 use mirror::Mirror as Gpu;
-use poise_look_fx::{EdgeStyle, ReconcilerConfig, SceneReconciler};
+use poise_look_edge::{EdgeStyle, ReconcilerConfig, SceneReconciler};
 use poise_math::{Oklch, Rect, Srgba};
 use poise_presence::ProvenanceKind;
 use poise_render::{DrawOp, PassKind, RenderGraph, RgbaFrame};
 use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
 use poise_shell_i3::OverviewMode;
-use poise_testkit::Fx;
+use poise_testkit::LookRig;
 use poise_types::{TitleBars, TitleColors};
 use poise_wm::{
     AgentAnnotation, LayerEffects, SplitOrientation, WindowBlur, WindowShadow, WmCommand, WmState,
@@ -317,7 +317,7 @@ fn golden_tiled_layout_three_panes() {
     let (w3, _) = wm.open_window("telemetry", "btop");
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = Fx::new(ReconcilerConfig {
+    let mut reconciler = LookRig::new(ReconcilerConfig {
         border_width: 3.0,
         corner_radius: 10.0,
         animate_layout: false,
@@ -403,7 +403,7 @@ fn golden_oklch_focus_borders() {
     let unfocused_oklch = Oklch::new(0.36, 0.02, 240.0, 1.0);
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = Fx::new(ReconcilerConfig {
+    let mut reconciler = LookRig::new(ReconcilerConfig {
         border_width: 4.0,
         corner_radius: 14.0,
         focused_border: focused_oklch,
@@ -491,7 +491,7 @@ fn golden_spring_mid_flight_split() {
     let (w1, _) = wm.open_window("master", "helix");
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = Fx::new(ReconcilerConfig {
+    let mut reconciler = LookRig::new(ReconcilerConfig {
         border_width: 3.0,
         corner_radius: 10.0,
         animate_layout: true,
@@ -599,7 +599,7 @@ fn golden_overview_live_windows() {
     let (w4, _) = wm.open_window("metrics-b", "glances");
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = Fx::new(ReconcilerConfig {
+    let mut reconciler = LookRig::new(ReconcilerConfig {
         border_width: 2.0,
         corner_radius: 10.0,
         animate_layout: false,
@@ -662,7 +662,7 @@ fn golden_overview_live_windows() {
     assert_eq!(overview.tiles.len(), 4);
     let world = poise_testkit::world_of(&wm);
     let held = std::collections::BTreeSet::new();
-    let around = poise_look_fx::Surroundings {
+    let around = poise_look_edge::Surroundings {
         held: &held,
         layer_effects: &wm.layer_effects,
     };
@@ -730,7 +730,7 @@ fn golden_wlrfx_liquid_glass_cards() {
     wm.layer_effects.insert("swaypplet-osd".to_string(), osd_fx);
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = Fx::new(ReconcilerConfig {
+    let mut reconciler = LookRig::new(ReconcilerConfig {
         border_width: 2.0,
         corner_radius: 10.0,
         animate_layout: false,
@@ -945,7 +945,7 @@ fn golden_agent_halos_and_badges() {
     );
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = Fx::new(ReconcilerConfig {
+    let mut reconciler = LookRig::new(ReconcilerConfig {
         border_width: 3.5,
         corner_radius: 11.0,
         animate_layout: false,
@@ -1120,7 +1120,7 @@ fn golden_tabbed_mode_tab_bar_and_titles() {
     let _ = w_browser;
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = Fx::new(ReconcilerConfig {
+    let mut reconciler = LookRig::new(ReconcilerConfig {
         border_width: 2.0,
         corner_radius: 10.0,
         animate_layout: false,
@@ -1218,7 +1218,7 @@ fn golden_window_blur_and_shadows() {
     }
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = Fx::new(ReconcilerConfig {
+    let mut reconciler = LookRig::new(ReconcilerConfig {
         border_width: 1.0,
         corner_radius: 14.0,
         corner_exponent: 2.0,
@@ -1439,7 +1439,7 @@ fn release_frees_gpu_memory() {
     wm.add_output("HEADLESS-1", output, 1.0);
     let (win, _) = wm.open_window("term", "foot");
     let mut scene = SceneGraph::new();
-    let mut reconciler = Fx::new(ReconcilerConfig {
+    let mut reconciler = LookRig::new(ReconcilerConfig {
         animate_layout: false,
         blur: WindowBlur {
             enabled: true,
@@ -1506,7 +1506,7 @@ fn golden_window_scaled_to_half() {
     let (w2, _) = wm.open_window("editor", "helix");
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = Fx::new(ReconcilerConfig {
+    let mut reconciler = LookRig::new(ReconcilerConfig {
         border_width: 6.0,
         corner_radius: 40.0,
         animate_layout: false,
@@ -1614,7 +1614,7 @@ fn edge_look_frame(ring: Srgba, unfocused: Srgba, name: &str) {
     wm.apply(WmCommand::FocusWindow(shown));
 
     let mut scene = SceneGraph::new();
-    let mut reconciler = Fx::new(config);
+    let mut reconciler = LookRig::new(config);
     reconciler.reconcile(&wm, &mut scene, 0);
     for (window, id) in [(left, 501), (shown, 502), (loose, 503)] {
         let rect = wm.window_rect(window).expect("placed");

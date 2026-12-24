@@ -1,12 +1,12 @@
 //! For tests: what the backend does between the WM and the look until `poise-shell-i3` exists
-//! (step 6). [`Fx`] keeps a WM's desktop, turns agent annotations and pulses into
+//! (step 6). [`LookRig`] keeps a WM's desktop, turns agent annotations and pulses into
 //! style overrides, and lets the look draw it. Only dev-dependencies use this crate.
 
 use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
 
 use poise_desktop::{GroupId, ItemKey};
-use poise_look_fx::{ReconcilerConfig, SceneReconciler, Surroundings};
+use poise_look_edge::{ReconcilerConfig, SceneReconciler, Surroundings};
 use poise_presence::{Presence, ProvenanceKind};
 use poise_scene::SceneGraph;
 use poise_shell::{OutputInfo, World};
@@ -17,13 +17,13 @@ use poise_wm::{TabSlotLayout, WmState};
 /// The look, with the desktop and the agent presence that the backend keeps beside it.
 /// Derefs to the [`SceneReconciler`].
 #[derive(Debug, Clone)]
-pub struct Fx {
+pub struct LookRig {
     pub look: SceneReconciler,
     pub cache: DesktopCache,
     pub presence: Presence,
 }
 
-impl Fx {
+impl LookRig {
     #[must_use]
     pub fn new(config: ReconcilerConfig) -> Self {
         Self {
@@ -53,7 +53,7 @@ impl Fx {
     }
 }
 
-impl Deref for Fx {
+impl Deref for LookRig {
     type Target = SceneReconciler;
 
     fn deref(&self) -> &SceneReconciler {
@@ -61,7 +61,7 @@ impl Deref for Fx {
     }
 }
 
-impl DerefMut for Fx {
+impl DerefMut for LookRig {
     fn deref_mut(&mut self) -> &mut SceneReconciler {
         &mut self.look
     }
