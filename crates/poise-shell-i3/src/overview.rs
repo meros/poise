@@ -456,8 +456,6 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-/// The highlight of the window under the pointer.
-
 /// The desktop the look draws while the overview is up: `desktop` with every tile's view moved
 /// `mode.progress` of the way into its cell, the titles of groups on those spaces hidden (they
 /// cannot follow single windows), and the hovered window highlighted. Fills `mode.tiles`.
