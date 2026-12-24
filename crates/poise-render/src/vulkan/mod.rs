@@ -1874,7 +1874,9 @@ fn sample_edge_color(
 
 #[cfg(test)]
 mod tests {
-    use super::{disjoint, unit_half};
+    use poise_scene::SceneGraph;
+
+    use super::*;
 
     #[test]
     fn damage_is_joined_where_it_overlaps_and_cut_to_the_buffer() {
@@ -1909,5 +1911,57 @@ mod tests {
         ] {
             assert_eq!(unit_half(v), bits, "{v}");
         }
+    }
+
+    /// The process may stand still between making a target ready and drawing into it.
+    #[test]
+    fn a_frame_never_frees_the_target_it_draws_into() {
+        let mut vk = VulkanRenderBackend::new(VulkanDevicePreference::Software).unwrap();
+        let t0 = Instant::now();
+        let much_later = t0 + POOL_RELEASE_AFTER * 2;
+        let output = Rect::new(0.0, 0.0, 64.0, 64.0);
+        let graph = RenderGraph::compile(&SceneGraph::new(), output, vec![output]);
+
+        vk.set_fixed_time(Some(t0));
+        let [drawn, idle] = [false, true].map(|capture| MemoryKey {
+            capture,
+            format: vk::Format::R8G8B8A8_UNORM,
+        });
+        for key in [idle, drawn] {
+            vk.ensure_memory(key, (64, 64), Read::Back).unwrap();
+        }
+        vk.set_fixed_time(Some(much_later));
+        let look = vk.screen_look();
+        let target = Target::Memory(drawn, Read::Back);
+        vk.render_frame(&graph, &target, 255.0, Redraw::All, Vec::new(), look)
+            .unwrap();
+        let left: Vec<_> = vk.res_mut().memory.keys().copied().collect();
+        assert_eq!(left, [drawn]);
+
+        // The same for the screens' buffers.
+        let [drawn, idle] = [1, 2].map(|fourcc| {
+            let desc = DmabufDesc {
+                width: 64,
+                height: 64,
+                fourcc,
+                modifier: 0,
+                planes: Vec::new(),
+                y_inverted: false,
+            };
+            let format = vk::Format::R8G8B8A8_UNORM;
+            let image = vk.dev.create_image(64, 64, format, ImageKind::Target);
+            let screen = ScreenBuffer {
+                image: image.unwrap(),
+                used: t0,
+            };
+            let key = DmabufKey::of(&desc).unwrap();
+            vk.res_mut().screens.insert(key.clone(), screen);
+            key
+        });
+        let pool = vk.res_mut().pools[0].key;
+        let target = Target::Screen(&drawn);
+        vk.release_idle(Some((pool, &target)), much_later, RELEASE_AFTER);
+        assert!(vk.res_mut().screens.contains_key(&drawn));
+        assert!(!vk.res_mut().screens.contains_key(&idle));
     }
 }
