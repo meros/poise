@@ -43,7 +43,6 @@ After 0.9:
 | --- | --- |
 | The test `release_frees_gpu_memory` fails now and then | The cause is not known |
 | HDR gives a black picture on one laptop's built-in screen | See [HARDWARE.md](HARDWARE.md#hdr). Off by default |
-| `edge` opens, closes and drags windows with 20 to 32 % more instructions than the old `fx` look | The goal was 10 %. See [PERFORMANCE.md](PERFORMANCE.md) |
 | A graphics reset is not repaired with the GLES renderer | Vulkan starts itself again |
 | After a crash or a switch, a screen recording has to be started again | By design: see [LIVE_SWITCH.md](LIVE_SWITCH.md) |
 

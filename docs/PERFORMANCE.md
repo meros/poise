@@ -28,7 +28,6 @@ cargo bench -p poise-bench --bench baseline -- --quick    # one short run; decid
 | --- | --- |
 | `--windows 1\|10\|40` | One number of windows only |
 | `--renderer recording\|gles\|vulkan\|both\|compare` | Who draws. `both`, the default, is recording and GLES. `compare` puts GLES and Vulkan side by side |
-| `--look <look>` | All scenes in one look |
 | `--device software` | Draw with Mesa's software drivers |
 | `--soak <minutes>` | Ten windows in mixed use. Fails when memory grows more than 5 % in the second half |
 
@@ -36,7 +35,7 @@ cargo bench -p poise-bench --bench baseline -- --quick    # one short run; decid
 
 One thread runs Poise with the loop of the real session. Real Wayland clients on another core open
 windows, answer configures and send input. The windows lie in a grid at 1920x1080 with gaps, round
-corners, blur, shadows and animations.
+corners, blur, shadows and animations, in the look `edge`.
 
 | Scene | One step |
 | --- | --- |
@@ -82,15 +81,9 @@ cargo bench -p poise-bench --bench baseline -- --runs 3 --save docs/baselines/v0
 `--save` refuses a recording whose runs do not agree. In the same commit, say which numbers moved
 and why.
 
-`docs/baselines/v0.9.json` was recorded on 24 December 2026 on an Intel Core Ultra 7 258V. It names
-the machine. Compare only with numbers from the same machine and the same graphics driver.
-
-<!-- 0.9: after chore/remove-fx-look: the metrics without a prefix are then the look `edge`, and the baseline is new. Check the next
-     paragraph, and the table row in ROADMAP.md. -->
-
-**What the look costs.** In the baseline, opening, closing and dragging windows takes 20 to 32 %
-more instructions in the look `edge` than in the older `fx` look at the same scenes. The goal was 10
-%. `edge` draws lines, a rim and shadows that follow every window.
+`docs/baselines/v0.9.json` was recorded on 24 December 2026 on an Intel Core Ultra 7 258V, at commit
+`c1bca6cb`. Compare only with numbers from the same machine and the same graphics driver. Its times
+are no measure: part of it ran while the computer was busy.
 
 Every recording since the first, with what changed, is in [the diary](history/performance-diary.md).
 

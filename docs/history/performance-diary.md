@@ -315,6 +315,12 @@ For the same reason the lower heap numbers (5 to 78 % down) are not shown to be 
 
 `gles_memory/10/gpu_bytes` takes one of two values, 56.7 MB (group B's recording) or 73.3 MB (all three runs here), with no change in the code. It is printed with the value of every run and does not gate until it is stable.
 
+### In the look edge, without fx
+
+`baselines/v0.9.json` was recorded again on 2026-12-24 with `--runs 3` on main `c1bca6cb`, when the look `fx` went away. The plain scene names mean `edge` from here on, and the file says so (`"look": "edge"`). 208 of its 485 metrics gate, none with a spread over 5 %. Seven scenes were measured again on a calm machine; the times are not a standard.
+
+In the recording of group E, `edge` needed 20 to 32 % more instructions than `fx` to open, close and drag windows; the goal was 10 %. In this one it needs 12 to 24 % fewer than it did then, which is between 8 % fewer and 6 % more than `fx` needed there. The two recordings are of different commits, and `fx` was not measured again. The scenes are `floating_drag`, `floating_drag_1000hz`, `window_open` and `window_close`, with the recording renderer.
+
 ## Not covered
 
 GPU time, the DRM backend's own code (KMS, planes, pacing against real vblanks), multiple outputs, XWayland and layer-shell panels. The GLES run covers the renderer's CPU side and its GPU memory; `dev/compare` covers the DRM backend from the outside, memory included. Steps that change those parts need their own measurement.
