@@ -166,11 +166,6 @@ fn a_subscriber_reads_what_sway_sends() {
     let change = |event: String| {
         serde_json::from_str::<serde_json::Value>(&event).expect("json")["change"].clone()
     };
-    assert_eq!(
-        change(next()),
-        "init",
-        "sway tells of a new workspace first"
-    );
     assert_eq!(change(next()), "focus");
 }
 

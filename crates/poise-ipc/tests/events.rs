@@ -476,3 +476,15 @@ fn split_containers_have_no_name_as_in_sway() {
     splits(&tree, &mut found);
     assert!(found >= 2, "nested splits: {found}");
 }
+
+/// Waybar's window title looks only into the workspace that the output of the tree names.
+#[test]
+fn an_output_in_the_tree_names_the_workspace_it_shows() {
+    let mut wm = WmState::new();
+    wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+    let _ = wm.run_commands("workspace 3");
+    let tree = serde_json::to_value(poise_ipc::types::serialize_tree(&wm)).expect("tree");
+    let output = &tree["nodes"][1];
+    assert_eq!(output["name"], "DP-1");
+    assert_eq!(output["current_workspace"], "3");
+}

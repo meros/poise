@@ -407,6 +407,11 @@ fn a_held_binding_repeats_unless_told_not_to() {
             None => format!("tick:{}", body["payload"].as_str().unwrap_or_default()),
         }
     };
+    assert_eq!(
+        next(),
+        "tick:",
+        "the first tick comes with the subscription"
+    );
     s.key(SUPER, true);
     s.key(X, true);
     let mut again = 0;

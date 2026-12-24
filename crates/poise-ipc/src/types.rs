@@ -142,6 +142,9 @@ pub struct IpcTreeNode {
     /// `fresh` for containers that belong to the scratchpad, `none` for others.
     #[serde(default)]
     pub scratchpad_state: Option<String>,
+    /// The workspace on screen (output nodes only): Waybar finds the window title with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_workspace: Option<String>,
     /// Workspace number (workspace nodes only), as Sway reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub num: Option<i32>,
@@ -412,6 +415,7 @@ impl IpcTreeNode {
             fullscreen_mode: 0,
             floating: None,
             scratchpad_state: None,
+            current_workspace: None,
             num: None,
             output: None,
         }
@@ -501,6 +505,8 @@ fn serialize_output(wm: &WmState, out: &Output) -> IpcTreeNode {
     node.orientation = "none".to_string();
     node.percent = Some(1.0);
     node.visible = Some(out.power);
+    let shown = wm.workspaces.get(&out.active_workspace);
+    node.current_workspace = shown.map(|ws| ws.name.clone());
     node.nodes = ids
         .iter()
         .filter_map(|id| serialize_workspace(wm, *id))

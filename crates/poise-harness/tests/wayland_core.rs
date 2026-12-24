@@ -50,7 +50,7 @@ fn real_wayland_clients_tile_split_focus_and_close() {
     let _ = comp.run_command("poise_overview");
     // c1 has the top-left tile of the overview grid.
     let pick = comp.run_command("poise_click 330 200");
-    assert!(pick.contains("\"focused_window\":1"), "{pick}");
+    assert!(pick.contains("\"focused_window\": 1"), "{pick}");
     let workspaces = comp.get_workspaces();
     assert!(workspaces[0].focused);
 
@@ -209,7 +209,7 @@ fn swaysock_subscribe_receives_workspace_events() {
     let ev = sub.next_event().expect("workspace event");
     let body = ev.payload_str().expect("utf8");
     assert!(
-        body.contains("\"name\":\"2\""),
+        body.contains("\"name\": \"2\""),
         "unexpected event payload: {body}"
     );
 }
@@ -225,13 +225,13 @@ fn swaysock_empty_subscribe_replies_and_keeps_the_connection() {
         poise_ipc::IpcClient::connect_with_timeout(&comp.ipc_socket, Duration::from_secs(1))
             .expect("connect SWAYSOCK");
     let reply = sub.subscribe(&[]).expect("reply to subscribe []");
-    assert_eq!(reply, r#"{"success":true}"#);
+    assert_eq!(reply, r#"{"success": true}"#);
 
     let reply = sub.subscribe(&["workspace"]).expect("subscribe again");
-    assert_eq!(reply, r#"{"success":true}"#);
+    assert_eq!(reply, r#"{"success": true}"#);
     let _ = comp.run_command("workspace 2");
     let ev = sub.next_event().expect("workspace event");
-    assert!(ev.payload_str().expect("utf8").contains("\"name\":\"2\""));
+    assert!(ev.payload_str().expect("utf8").contains("\"name\": \"2\""));
 }
 
 #[test]
