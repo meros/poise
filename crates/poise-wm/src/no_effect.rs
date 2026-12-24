@@ -34,6 +34,12 @@ pub const BACKGROUND_FALLBACK: NoEffect = NoEffect {
     instead: "the space that the picture leaves free keeps the default colour",
 };
 
+/// `output <name> transform <angle> clockwise|anticlockwise`.
+pub const TRANSFORM_DIRECTION: NoEffect = NoEffect {
+    what: "output transform clockwise|anticlockwise",
+    instead: "the angle is set as it is, not added to the current one",
+};
+
 /// `[instance=...]` and `[id=...]`.
 const X11_CRITERIA: NoEffect = NoEffect {
     what: "[instance] and [id]",
@@ -42,6 +48,26 @@ const X11_CRITERIA: NoEffect = NoEffect {
 
 const CONFIG_ONLY: &str = "it is read from the config file only, so change it there and reload";
 const UNSUPPORTED: &str = "it is not supported, ignored";
+
+/// What in the effects of a `layer_effects` is read and dropped, when it is turned on.
+#[must_use]
+pub fn layer_effects_without_effect(effects: &str) -> Vec<NoEffect> {
+    const OFF: [&str; 6] = ["disable", "disabled", "off", "no", "false", "0"];
+    let dropped = |item: &str| {
+        let mut words = item.split_whitespace();
+        let what = match words.next()? {
+            "shadows" => "layer_effects shadows",
+            "blur_xray" => "layer_effects blur_xray",
+            "liquid_glass_debug" => "layer_effects liquid_glass_debug",
+            _ => return None,
+        };
+        (!OFF.contains(&words.next()?)).then_some(NoEffect {
+            what,
+            instead: "it is not supported for layer surfaces, ignored",
+        })
+    };
+    effects.split(';').filter_map(dropped).collect()
+}
 
 /// The placeholders that sway fills in in a `title_format`.
 const PLACEHOLDERS: [&str; 6] = [
@@ -82,6 +108,11 @@ pub fn without_effect(commands: &str) -> Vec<NoEffect> {
             Ok(None) => group,
             Err(_) => continue,
         };
+        if keyword.eq_ignore_ascii_case("layer_effects") {
+            let words = split_shell_tokens(group);
+            let effects = words.get(2..).unwrap_or_default().join(" ");
+            found.extend(layer_effects_without_effect(&effects));
+        }
         if !assign {
             found.extend(split_unquoted(rest, ',').into_iter().filter_map(command));
         }
@@ -119,6 +150,7 @@ fn command(segment: &str) -> Option<NoEffect> {
         ("output", [_, setting, args @ ..]) => match (*setting, args) {
             ("bg" | "background", [_, _, _, ..]) => Some(BACKGROUND_FALLBACK),
             ("bg" | "background" | "power" | "dpms", _) => None,
+            ("transform", [_, "clockwise" | "anticlockwise", ..]) => Some(TRANSFORM_DIRECTION),
             _ => split_output_directives(&words[2..])
                 .iter()
                 .any(|group| parse_output_directive(group).is_none())
@@ -191,6 +223,11 @@ mod tests {
             ("input * xkb_switch_layout next", "input"),
             ("opacity 0.9", "opacity"),
             ("inhibit_idle fullscreen", "inhibit_idle"),
+            ("layer_effects bar 'shadows on'", "layer_effects shadows"),
+            (
+                "output X transform 90 clockwise",
+                "output transform clockwise|anticlockwise",
+            ),
             (
                 "output X bg /a.png fit #102030",
                 "fallback colour of output bg",
@@ -226,6 +263,8 @@ mod tests {
             "exec 'notify; border normal, opacity 1'",
             "output * power off",
             "output X scale 2 position 0 0",
+            "output X transform 90",
+            "layer_effects bar 'shadows disable; liquid_glass_debug 0'",
             "layer_effects bar 'blur enable; corner_radius 8'",
             "blur enable, shadows disable",
         ] {

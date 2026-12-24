@@ -51,7 +51,10 @@ pub use layout::{
     MoveStep, ResizeStep, ScrollCommand, ScrollingLayout, Spacing, Viewport, WidthChange,
     arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
 };
-pub use no_effect::{BACKGROUND_FALLBACK, BORDER_NORMAL, NoEffect, without_effect};
+pub use no_effect::{
+    BACKGROUND_FALLBACK, BORDER_NORMAL, NoEffect, TRANSFORM_DIRECTION,
+    layer_effects_without_effect, without_effect,
+};
 pub use output::{
     AdaptiveSync, DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform,
     parse_output_directive, parse_output_directives, split_output_directives,

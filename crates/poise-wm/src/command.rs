@@ -770,7 +770,8 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             Ok(WmCommand::Exec(unquoted.to_string()))
         }
         "mode" => {
-            let name = rest.first().ok_or(ParseCommandError::MissingArg("mode"))?;
+            let mut words = rest.iter().filter(|w| **w != "--pango_markup");
+            let name = words.next().ok_or(ParseCommandError::MissingArg("mode"))?;
             Ok(WmCommand::SetBindingMode((*name).to_string()))
         }
         "split" => match lower(&rest).as_slice() {
