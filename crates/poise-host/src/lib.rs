@@ -12,6 +12,7 @@ pub mod host;
 pub mod ipc;
 pub mod kms;
 pub mod ledger;
+pub mod read_ahead;
 pub mod rules;
 pub mod seat;
 pub mod sys;
