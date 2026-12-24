@@ -341,8 +341,24 @@ fn quantile(samples: &mut [f64], q: f64) -> f64 {
 static ONLY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 fn wanted(scene: &str) -> bool {
-    ONLY.get()
-        .is_none_or(|only| scene.starts_with(only.as_str()))
+    ONLY.get().is_none_or(|only| asks_for(only, scene))
+}
+
+/// Whether `--scene only` runs `scene`: by the start of its name, or because `only` names one of
+/// the results the scene gives (`floating_drag` also gives `floating_drag_1000hz`, `open_close`
+/// gives `window_open`).
+fn asks_for(only: &str, scene: &str) -> bool {
+    scene.starts_with(only) || only.starts_with(scene) || measured_by(only) == scene
+}
+
+/// The scene that measures the result `name` (without renderer and look prefixes):
+/// `open_close` gives `window_open` and `window_close`.
+fn measured_by(name: &str) -> &str {
+    if name.starts_with("window_open") || name.starts_with("window_close") {
+        "open_close"
+    } else {
+        name
+    }
 }
 
 struct Scene<'a> {
@@ -1225,7 +1241,9 @@ fn main() -> ExitCode {
             let only = ONLY.get();
             for (name, value) in add {
                 let (_, scene) = split(name);
-                if only.is_none_or(|o| scene.starts_with(o.as_str())) {
+                if only.is_none_or(|o| {
+                    scene.starts_with(o.as_str()) || asks_for(o, measured_by(scene))
+                }) {
                     metrics.insert(name.clone(), value.clone());
                 }
             }
