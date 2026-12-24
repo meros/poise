@@ -4563,10 +4563,12 @@ mod tests {
         assert!(res.iter().all(Result::is_ok));
         reconciler.reconcile(&wm, &mut scene, 0);
         commit(&mut scene, &reconciler, w1, 1, 1280);
+        // Both have opened: the first time a window shows, it fades in.
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w1), 16, 60);
         let (w2, _) = wm.open_window("two", "app");
-        reconciler.reconcile(&wm, &mut scene, 16);
+        reconciler.reconcile(&wm, &mut scene, t);
         commit(&mut scene, &reconciler, w2, 2, 1280);
-        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), 32, 60);
+        let t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w2), t + 16, 60);
         assert!(group_of(&scene, &reconciler, w2).0);
 
         wm.apply(WmCommand::FocusWindow(w1));
