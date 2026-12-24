@@ -71,6 +71,7 @@ const KEY_X: u32 = 45;
 const KEY_LEFT: u32 = 105;
 const KEY_RIGHT: u32 = 106;
 const KEY_SUPER: u32 = 125;
+const KEY_ESC: u32 = 1;
 
 const BTN_LEFT: u32 = 0x110;
 
@@ -453,42 +454,62 @@ impl Scene<'_> {
         );
     }
 
-    /// Float the first window over the others and drag it round and round with the pointer:
-    /// `floating_drag` moves the mouse once a frame, `floating_drag_1000hz` as a fast mouse does.
-    /// Runs last: the window that floated does not go back to its old column.
-    fn floating_drag(&mut self, quick: bool) {
-        const CENTER: (f64, f64) = (960.0, 540.0);
-        if !wanted("floating_drag") {
+    /// Pick up the tile in the middle and carry it round and round over the others, so that the
+    /// place where it would land changes a few times in each turn. Then give it back. The same
+    /// path and rates as [`Self::floating_drag`].
+    fn tiled_drag(&mut self, quick: bool) {
+        if !wanted("tiled_drag") {
             return;
         }
         let scale = if quick { 1 } else { 2 };
-        // Far from the edges, so that nothing snaps.
-        let at = |i: usize, turn: f64| {
-            let (sin, cos) = (i as f64 / turn * std::f64::consts::TAU).sin_cos();
-            (
-                (CENTER.0 + 250.0 * cos) as u32,
-                (CENTER.1 + 150.0 * sin) as u32,
-            )
-        };
-        self.comp.command("[title=\"^w0$\"] focus");
-        self.comp
-            .command("floating enable, resize set 800 500, move position 810 290");
         settle(self.app);
-        let (x, y) = at(0, 1.0);
+        let (x, y) = circle(0, 1.0);
         self.input.motion(x, y);
         self.input.sync();
         self.comp.command(&format!("poise_key {KEY_SUPER} 1"));
         self.comp.command(&format!("poise_button {BTN_LEFT} 1"));
         self.comp.command(&format!("poise_key {KEY_SUPER} 0"));
-        let turn = 120.0;
-        self.cost("floating_drag", 120 * scale, FRAME, |_, input, i| {
-            let (x, y) = at(i + 1, turn);
+        self.cost("tiled_drag", 120 * scale, FRAME, |_, input, i| {
+            let (x, y) = circle(i + 1, 120.0);
             input.motion(x, y);
         });
-        let turn = 1000.0;
+        let ms = Duration::from_millis(1);
+        self.cost("tiled_drag_1000hz", 1000 * scale, ms, |_, input, i| {
+            let (x, y) = circle(i + 1, 1000.0);
+            input.motion(x, y);
+        });
+        self.input.sync();
+        self.comp.command(&format!("poise_key {KEY_ESC} 1"));
+        self.comp.command(&format!("poise_key {KEY_ESC} 0"));
+        self.comp.command(&format!("poise_button {BTN_LEFT} 0"));
+        settle(self.app);
+    }
+
+    /// Float the first window over the others and drag it round and round with the pointer:
+    /// `floating_drag` moves the mouse once a frame, `floating_drag_1000hz` as a fast mouse does.
+    /// Runs last: the window that floated does not go back to its old column.
+    fn floating_drag(&mut self, quick: bool) {
+        if !wanted("floating_drag") {
+            return;
+        }
+        let scale = if quick { 1 } else { 2 };
+        self.comp.command("[title=\"^w0$\"] focus");
+        self.comp
+            .command("floating enable, resize set 800 500, move position 810 290");
+        settle(self.app);
+        let (x, y) = circle(0, 1.0);
+        self.input.motion(x, y);
+        self.input.sync();
+        self.comp.command(&format!("poise_key {KEY_SUPER} 1"));
+        self.comp.command(&format!("poise_button {BTN_LEFT} 1"));
+        self.comp.command(&format!("poise_key {KEY_SUPER} 0"));
+        self.cost("floating_drag", 120 * scale, FRAME, |_, input, i| {
+            let (x, y) = circle(i + 1, 120.0);
+            input.motion(x, y);
+        });
         let ms = Duration::from_millis(1);
         self.cost("floating_drag_1000hz", 1000 * scale, ms, |_, input, i| {
-            let (x, y) = at(i + 1, turn);
+            let (x, y) = circle(i + 1, 1000.0);
             input.motion(x, y);
         });
         self.input.sync();
@@ -771,6 +792,7 @@ fn measure_once(options: Options) -> Metrics {
                 scene.memory("heap_end_bytes", heap_base);
                 let peak = (probe::heap_peak() - heap_base) as f64;
                 scene.put("memory", "heap_peak_bytes", peak);
+                scene.tiled_drag(options.quick);
                 scene.floating_drag(options.quick);
             });
         }
@@ -779,6 +801,13 @@ fn measure_once(options: Options) -> Metrics {
         idle(options, &mut metrics);
     }
     metrics
+}
+
+/// Where the pointer of a drag is at step `i` of `turn`: on a path around the middle of the
+/// output, far from the edges so that nothing snaps.
+fn circle(i: usize, turn: f64) -> (u32, u32) {
+    let (sin, cos) = (i as f64 / turn * std::f64::consts::TAU).sin_cos();
+    ((960.0 + 250.0 * cos) as u32, (540.0 + 150.0 * sin) as u32)
 }
 
 /// Run `scenes` on a compositor of their own with `grid` windows open.

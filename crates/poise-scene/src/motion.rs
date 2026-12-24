@@ -217,6 +217,64 @@ impl SceneGraph {
         self.show_view(id, transform, opacity);
     }
 
+    /// [`Self::move_view`] for what the pointer carries: the offset follows it, and scale and
+    /// opacity get there in the way `rest` says.
+    pub fn carry_view(
+        &mut self,
+        id: SceneNodeId,
+        view: NodeView,
+        pivot: Point,
+        rest: Transition,
+        now_ms: u64,
+    ) {
+        if self.get(id).is_none() {
+            return;
+        }
+        let target = view.to_array();
+        let motion = self.motion.views.entry(id).or_insert_with(|| ViewMotion {
+            springs: NodeView::REST
+                .to_array()
+                .map(|v| Spring::new(v, SpringConfig::default())),
+            pivot,
+            held: None,
+        });
+        motion.pivot = pivot;
+        for (i, spring) in motion.springs.iter_mut().enumerate() {
+            match rest {
+                Transition::Spring(config) if i >= 2 => {
+                    spring.config = view_configs(config)[i];
+                    spring.set_target(target[i]);
+                }
+                _ => spring.snap_to(target[i]),
+            }
+        }
+        let shown = motion.springs.map(|s| s.value);
+        motion
+            .held
+            .get_or_insert_with(VelocityTracker::default)
+            .record(now_ms, shown);
+        let (transform, opacity) = (motion.transform(), motion.view().opacity);
+        self.show_view(id, transform, opacity);
+    }
+
+    /// Draw `id` moved by `by` from where its view has it, and go on from there to the same
+    /// target: for a node whose own place changed at once, and that must not be seen to jump.
+    pub fn shift_view(&mut self, id: SceneNodeId, by: Point) {
+        let Some(motion) = self.motion.views.get_mut(&id) else {
+            return;
+        };
+        motion.springs[0].value += f64::from(by.x);
+        motion.springs[1].value += f64::from(by.y);
+        let (transform, opacity) = (motion.transform(), motion.view().opacity);
+        self.show_view(id, transform, opacity);
+    }
+
+    /// The point that the view of `id` scales around, if it was given one.
+    #[must_use]
+    pub fn view_pivot(&self, id: SceneNodeId) -> Option<Point> {
+        self.motion.views.get(&id).map(|motion| motion.pivot)
+    }
+
     fn show_view(&mut self, id: SceneNodeId, transform: Mat4, opacity: f32) {
         let unchanged = self.get(id).is_none_or(|n| {
             n.transform.approx_eq(transform, 1e-6)

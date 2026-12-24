@@ -4,6 +4,7 @@
 //! The commands follow sway 1.12; `docs/SWAY_PARITY.md` lists them and the deliberate
 //! differences. They change the tree through [`crate::tree_ops`] only.
 
+mod drop;
 pub(crate) mod floating;
 mod layout;
 mod marks;
@@ -190,6 +191,7 @@ impl WmState {
                 })
             }
             WmCommand::SwapContainer(with) => self.swap_with(target, &with, events),
+            WmCommand::DropWindow { window, target } => self.drop_window(window, target, events),
             WmCommand::Resize { edge, amount, or } => self.resize(target, edge, amount, or),
             WmCommand::ResizeSet { width, height } => self.resize_set(target, width, height),
             WmCommand::Mark { mark, add, toggle } => self.mark(target, &mark, add, toggle, events),

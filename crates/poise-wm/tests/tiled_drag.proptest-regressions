@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8504cbc4f39f45ac06c5a42d42139dedb827e013f91e009815c9b50ea4e40384 # shrinks to desk = ([None, Some(9), Some(3), None, Some(0), Some(9), None, None], 1, 0.0), which = Index(13835058055282163712), points = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (968.8972, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]

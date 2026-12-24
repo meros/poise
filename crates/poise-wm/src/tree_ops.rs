@@ -258,7 +258,7 @@ impl WmState {
     }
 
     /// `id` floats and is a dialog, or a dialog of a dialog, of a window in `container`.
-    fn is_dialog_of(&self, id: NodeId, container: NodeId) -> bool {
+    pub(crate) fn is_dialog_of(&self, id: NodeId, container: NodeId) -> bool {
         let parent = |id: NodeId| -> Option<NodeId> {
             let window = self.containers.get(&id)?.as_leaf()?.transient_for?;
             self.window_to_node.get(&window).copied()

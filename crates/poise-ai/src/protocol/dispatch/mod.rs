@@ -269,6 +269,7 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::Unmark(_)
         | WmCommand::FocusMark(_)
         | WmCommand::SwapContainer(_)
+        | WmCommand::DropWindow { .. }
         | WmCommand::Resize { .. }
         | WmCommand::ResizeSet { .. }
         | WmCommand::FocusOutput(_)

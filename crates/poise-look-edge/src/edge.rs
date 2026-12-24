@@ -574,6 +574,11 @@ impl Panel {
     }
 }
 
+/// The height of the place a carried tile left: below the lowest tile, above the wallpaper.
+const Z_WELL: i32 = 9;
+/// How dark that place is.
+const WELL: f32 = 0.55;
+
 const GROUP: SceneNodeKind = SceneNodeKind::Group {
     offscreen_required: false,
 };
@@ -693,6 +698,8 @@ pub(crate) struct Place {
     pub(crate) outer: Rect,
     pub(crate) content: Rect,
     pub(crate) border_w: f32,
+    /// How far the ring reaches out of `outer`.
+    pub(crate) ring_out: f32,
     /// Radius of the outer corners, 0 for sharp ones.
     pub(crate) radius: f32,
     /// How much shows of the lines around the window.
@@ -1026,6 +1033,14 @@ impl SceneReconciler {
         }
     }
 
+    /// How the preview of a drop goes to another target.
+    fn preview_spring(&self) -> Option<SpringConfig> {
+        match self.spring_for(Motion::SettleFast) {
+            Transition::Spring(spring) => Some(spring),
+            _ => None,
+        }
+    }
+
     /// The ring that `p` should have.
     fn wanted_ring(&self, p: &Placement, desktop: &Desktop, border_w: f32) -> Ring {
         let palette = self.palette();
@@ -1069,6 +1084,7 @@ impl SceneReconciler {
         // A window that the pointer resizes stays where it is.
         let resized = desktop.resize.is_some_and(|r| r.held);
         let carried = p.scratchpad
+            || p.carried.is_some()
             || p.frame.style.chosen
             || crossing
             || (p.motion == Motion::Follow && !resized);
@@ -1145,10 +1161,10 @@ impl SceneReconciler {
         let (color, strength) = outside_line(frame.ring);
         Draw::line(
             (color, strength * frame.ring_opacity * at.parts),
-            at.outer.expand(1.0),
+            at.outer.expand(1.0 + at.ring_out),
             0,
         )
-        .clip(around(at.radius))
+        .clip(around(at.radius + at.ring_out))
         .put(scene, at.group, &mut w.line, framed, spring);
         // The hairline lies under the ring, on the inside of the room that the ring has.
         let (color, strength) = palette.hairline;
@@ -1477,7 +1493,8 @@ impl SceneReconciler {
         self.draw_edge_resize(desktop, glass, bounds, scene, now_ms);
     }
 
-    /// Where something would land: a pane of glass in the ring's colour.
+    /// Where something would land: a pane of glass in the ring's colour. And the place that a
+    /// carried tile left: a dark well.
     fn draw_edge_previews(
         &mut self,
         desktop: &Desktop,
@@ -1502,25 +1519,42 @@ impl SceneReconciler {
             let panel = &mut previews[at].1;
             let rect = preview.rect;
             let parent = self.space_parent(preview.space, scene);
+            if preview.kind == PreviewKind::Well {
+                // Below the windows: what floats above the tile floats above its place.
+                let group = panel.show(scene, parent, rect, Z_WELL, fade, now_ms);
+                let clip = (radius > 0.0).then(|| self.config.window_corner(radius));
+                let dark = fill(BLACK, WELL, brush.tone.glass_seen);
+                let [floor, edge, ..] = &mut panel.solids;
+                Draw::solid(dark, rect, 0)
+                    .clip(clip)
+                    .put(scene, group, floor, true, None);
+                Draw::line(paint(brush.tone.hairline), rect, 1)
+                    .clip(clip)
+                    .put(scene, group, edge, true, None);
+                continue;
+            }
             // Below what is carried, above everything it is carried over.
             let z = self.top_of(desktop, preview.space) - 1;
+            // To another target it glides, quickly.
+            let shown = panel.group.is_some_and(|g| scene.get(g).is_some());
+            let glides = shown && preview.kind != PreviewKind::Snap;
+            let spring = self.preview_spring().filter(|_| glides);
             let group = panel.show(scene, parent, rect, z, fade, now_ms);
-            brush.pane(scene, group, &mut panel.pane, rect, radius, 0, true, None);
+            let title = preview.kind == PreviewKind::DropTitle;
+            let radius = if title {
+                PILL_RADIUS.min(rect.h * 0.5)
+            } else {
+                brush.pane(scene, group, &mut panel.pane, rect, radius, 0, true, spring);
+                radius
+            };
             let tint = fill(palette.ring.to_srgba(), 0.24, brush.tone.glass_seen);
-            Draw::solid(tint, rect, 1).round(radius).put(
-                scene,
-                group,
-                &mut panel.solids[0],
-                true,
-                None,
-            );
-            Draw::outline(palette.ring, 2.0, rect, 2).round(radius).put(
-                scene,
-                group,
-                &mut panel.solids[1],
-                true,
-                None,
-            );
+            let [floor, edge, ..] = &mut panel.solids;
+            Draw::solid(tint, rect, 1)
+                .round(radius)
+                .put(scene, group, floor, true, spring);
+            Draw::outline(palette.ring, 2.0, rect, 2)
+                .round(radius)
+                .put(scene, group, edge, true, spring);
         }
         previews.retain_mut(|(k, panel)| {
             desktop.previews.iter().any(|p| key(p) == *k) || !panel.hide(scene, fade, now_ms)

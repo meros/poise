@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use poise_math::{Point, Rect};
 use poise_scene::SurfaceId;
+use poise_shell::Event;
 use poise_types::OutputId;
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_surface_v1::ExtSessionLockSurfaceV1;
@@ -210,6 +211,9 @@ impl SessionLockHandler for PoiseState {
                 "ext-session-lock-v1 lock requested; clearing regular client focus and hiding scene"
             ),
         }
+        // First of all, so that the shell can give up what the pointer holds.
+        self.world.set_locked(true);
+        self.deliver(&Event::LockChanged);
         if self.shell_pointer_capture {
             // Ends the drag as releasing the button does.
             self.forward_pointer_button(0x110, false, self.now_ms() as u32);
@@ -248,6 +252,7 @@ impl SessionLockHandler for PoiseState {
         self.session_lock = SessionLockStatus::Unlocked;
         self.lock_fade.end();
         self.sync_world_lock();
+        self.deliver(&Event::LockChanged);
         self.scene.damage.mark_full();
         self.refresh_keyboard_focus();
         self.sync_scene(0.0);
