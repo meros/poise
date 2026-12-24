@@ -233,6 +233,13 @@ clock recorded, never from two different days.
 | Fallback | a Vulkan that cannot start, and one that fails while it draws, end in GLES | tested on the virtual card, to be run again on the final build |
 | Way back | `--renderer gles` and `renderer gles` in the config, and a switch without a log-out | works |
 
+"Slower" and "more" mean beyond the spread of the paired runs. A normal day has at least a few hours of
+use with a sleep, a lock and an unlock, and on at least one of them the big screen is plugged in again.
+
+One difference stays in Vulkan's favour: when the desktop is hidden it lets go of the clients' buffers it
+has imported, so that a wake need not bring them back. GLES cannot: Smithay keeps imported dmabufs in a
+cache of its own for as long as the client has them, and offers no way to empty it.
+
 The change of the default is then a commit of its own.
 
 ## Open
