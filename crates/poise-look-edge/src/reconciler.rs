@@ -4799,7 +4799,7 @@ mod tests {
     }
 
     /// Two tiles beside each other, drawn and at rest.
-    fn two_tiles(engine: Option<&str>) -> (WmState, WindowId, WindowId, Fx, SceneGraph, u64) {
+    fn two_tiles(engine: Option<&str>) -> (WmState, WindowId, WindowId, LookRig, SceneGraph, u64) {
         let mut wm = WmState::new();
         wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
         if let Some(engine) = engine {
@@ -4807,7 +4807,7 @@ mod tests {
         }
         let (w1, _) = wm.open_window("one", "app");
         let (w2, _) = wm.open_window("two", "app");
-        let mut fx = Fx::new(ReconcilerConfig {
+        let mut fx = LookRig::new(ReconcilerConfig {
             corner_radius: 10.0,
             ..ReconcilerConfig::default()
         });
@@ -4821,7 +4821,7 @@ mod tests {
     }
 
     /// Where the window is drawn on screen.
-    fn drawn(fx: &Fx, scene: &SceneGraph, window: WindowId) -> Rect {
+    fn drawn(fx: &LookRig, scene: &SceneGraph, window: WindowId) -> Rect {
         let group = fx.look.group_node_for_window(window).expect("group");
         scene.world_bounds(group).expect("bounds")
     }

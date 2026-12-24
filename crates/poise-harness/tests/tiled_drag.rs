@@ -269,6 +269,12 @@ fn an_output_that_goes_leaves_no_copy_behind() {
         d.settle();
         d.button(false);
         d.settle();
+        if from_second {
+            // Its workspace came along, and is behind the other one.
+            d.run("[title=\"^w0$\"] focus");
+            d.run("[title=\"^w1$\"] move container to workspace current");
+            d.settle();
+        }
         let now = d.drawn();
         assert!(
             now.iter()
