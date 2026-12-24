@@ -50,6 +50,7 @@ The first version meant for every day, for people who like sway.
 - Snapping is on. `floating_snap off` turns it off.
 - After an unlock the keyboard is back in the window that had it, also when the pointer is over
   another one.
+- Apps hear their new size and scale before the next frame is drawn, also while they are hidden.
 - The wallpaper is scaled 5 to 10 times faster. The first picture after a switch waits for it.
 - Services that an earlier login left behind are stopped before Poise starts. A password prompt
   (polkit agent) could stop working because of them.
