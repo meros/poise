@@ -1,7 +1,7 @@
 //! The Vulkan instance, device and queue, and what is allocated from them.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, c_void};
 use std::os::fd::OwnedFd;
 use std::ptr::NonNull;
@@ -75,6 +75,8 @@ pub(super) struct Device {
     trash: RefCell<VecDeque<(u64, Garbage)>>,
     /// Render targets made so far.
     targets_made: Cell<u64>,
+    /// The size of every allocation that is not freed yet, without imported dmabufs.
+    allocations: RefCell<HashMap<vk::DeviceMemory, u64>>,
     /// Alignment of a uniform block's offset.
     pub uniform_align: u64,
     messenger: Option<(ash::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT)>,
@@ -143,6 +145,7 @@ impl Device {
             broken: Cell::new(false),
             trash: RefCell::new(VecDeque::new()),
             targets_made: Cell::new(0),
+            allocations: RefCell::default(),
             uniform_align: chosen.uniform_align,
             messenger,
             validation: log,
@@ -352,7 +355,25 @@ impl Device {
             .allocation_size(req.size)
             .memory_type_index(index);
         // SAFETY: the index is one of this device's memory types.
-        unsafe { self.raw.allocate_memory(&info, None) }.map_err(|e| vk_err("vkAllocateMemory", e))
+        let memory = unsafe { self.raw.allocate_memory(&info, None) }
+            .map_err(|e| vk_err("vkAllocateMemory", e))?;
+        self.allocations.borrow_mut().insert(memory, req.size);
+        Ok(memory)
+    }
+
+    /// # Safety
+    ///
+    /// Nothing may use `memory` any more. It may be imported.
+    unsafe fn free(&self, memory: vk::DeviceMemory) {
+        self.allocations.borrow_mut().remove(&memory);
+        // SAFETY: the caller's promise.
+        unsafe { self.raw.free_memory(memory, None) };
+    }
+
+    /// Bytes allocated and not freed yet, as the driver rounds them: with padding, compression
+    /// data and what waits for the GPU. Imported dmabufs and the driver's own memory are not here.
+    pub fn allocated(&self) -> u64 {
+        self.allocations.borrow().values().sum()
     }
 
     /// An image the GPU samples, and also draws to with `target`.
@@ -438,7 +459,7 @@ impl Device {
                 }),
                 Err(e) => {
                     self.raw.destroy_image(raw, None);
-                    self.raw.free_memory(memory, None);
+                    self.free(memory);
                     Err(vk_err("image memory or view", e))
                 }
             }
@@ -456,7 +477,7 @@ impl Device {
             }
             self.raw.destroy_image_view(image.view, None);
             self.raw.destroy_image(image.raw, None);
-            self.raw.free_memory(image.memory, None);
+            self.free(image.memory);
         }
     }
 
@@ -468,7 +489,7 @@ impl Device {
         unsafe {
             self.raw.destroy_image_view(plane.view, None);
             self.raw.destroy_image(plane.raw, None);
-            self.raw.free_memory(plane.memory, None);
+            self.free(plane.memory);
         }
     }
 
@@ -517,7 +538,7 @@ impl Device {
                 }),
                 Err(e) => {
                     self.raw.destroy_buffer(raw, None);
-                    self.raw.free_memory(memory, None);
+                    self.free(memory);
                     Err(vk_err("buffer memory", e))
                 }
             }
@@ -531,7 +552,7 @@ impl Device {
         // SAFETY: the caller's promise; freeing the memory unmaps it.
         unsafe {
             self.raw.destroy_buffer(buffer.raw, None);
-            self.raw.free_memory(buffer.memory, None);
+            self.free(buffer.memory);
         }
     }
 }

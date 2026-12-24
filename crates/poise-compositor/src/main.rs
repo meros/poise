@@ -43,6 +43,8 @@ fn main() {
     let raster_threads = software_raster_plan(&raw_args);
     // SAFETY: no other thread runs yet.
     unsafe { poise_backend::software_render::apply(&raster_threads) };
+    // SAFETY: as above; nothing has loaded Vulkan yet.
+    unsafe { poise_backend::driver_env::apply() };
 
     let mut sinks = logging::init(&state_dir);
     // Flushed at the end of `main` and before `process::exit` (which skips drops), each time

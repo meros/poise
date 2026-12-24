@@ -701,9 +701,7 @@ impl OffscreenHooks {
 
 impl BackendLoopHooks for OffscreenHooks {
     fn on_quiet(&mut self) {
-        if let Offscreen::Vulkan(scene) = &mut self.offscreen {
-            scene.release_uploads();
-        }
+        self.offscreen.release_uploads();
     }
 
     fn answer_engine_commands(&mut self, state: &mut PoiseState) {

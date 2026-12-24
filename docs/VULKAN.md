@@ -20,9 +20,9 @@ from paired, alternating runs with the GPU clock recorded, never from two differ
 
 | What | Met when | State |
 | --- | --- | --- |
-| GPU time | edge, with a wallpaper, 1, 10 and 40 windows: no scene slower than GLES | without a wallpaper 14 to 29 % less, before GLES drew a full background without blending; to be measured again |
-| CPU time | the same runs: no scene with more CPU time than GLES | to be measured with a wallpaper |
-| GPU memory | every MB beyond GLES explained, and the kernel's count at most 10 % above | 138.5 against 116.1 MB with 1 window, before Vulkan gave back its upload memory; to be measured again |
+| GPU time | edge, with a wallpaper, 1, 10 and 40 windows: no scene slower than GLES | met on 24 Dec 2026: 0 to 9 % fewer GPU cycles in twelve cases; 40 windows, whose clock varied, to be measured again |
+| CPU time | the same runs: no scene with more CPU time than GLES | no scene clearly worse, but a wide spread; to be measured again |
+| GPU memory | every MB beyond GLES explained, and the kernel's count at most 10 % above | met on 24 Dec 2026: below GLES at the peak and 12 s after the last upload, with 1, 10 and 40 windows (98 against 106 MB with 1). Just after a scene with 1 window 11 % above, 19 MB of that upload memory that goes 10 s later |
 | Real use | three normal days with sleep, lock, replug and the big screen: no error, no fallback, no lost flip in the log | first night without errors, without sleep |
 | Waking | the first frame after dark screens is no slower than with GLES | 0.35 s of drawing after 9 hours, once |
 | Fallback | a Vulkan that cannot start, and one that fails while it draws, end in GLES | tested on the virtual card, to be run again on the final build |
@@ -36,6 +36,10 @@ One difference stays in Vulkan's favour: when the desktop is hidden it lets go o
 buffers it has imported, so that a wake need not bring them back. GLES cannot: Smithay keeps
 imported dmabufs in a cache of its own for as long as the client has them, and offers no way to
 empty it.
+
+Poise sets `ANV_DEBUG=no-slab` for itself, not for apps. Intel's driver otherwise packs small
+allocations into blocks of 2 to 8 MB that stay almost empty, 30 to 50 MB in all. A Mesa that no
+longer knows the option ignores it, and the memory is then back where it was.
 
 The change of the default is then a commit of its own. It also changes the text above, SETTINGS.md,
 ARCHITECTURE.md and `poise --help`.
