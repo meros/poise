@@ -3,18 +3,25 @@
 //! glass moves and while a region grows, and moving glass makes no targets. Both renderers draw
 //! every frame, and must agree on the picture and on the memory.
 
+#[path = "support/buffer.rs"]
+mod buffer;
+#[path = "support/worst_delta.rs"]
+mod worst_delta;
+
 #[path = "support/mirror.rs"]
 mod mirror;
 
 use std::collections::BTreeMap;
 
+use buffer::buffer;
 use mirror::Mirror;
 use poise_math::Rect;
 use poise_render::gles::target_allocations;
 use poise_render::png::RgbaFrame;
 use poise_render::{KmsCapabilities, RenderGraph, TargetFormat};
-use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
+use poise_scene::{EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
 use poise_wm::{LayerEffects, WindowBlur};
+use worst_delta::worst_delta;
 
 const W: u32 = 640;
 const H: u32 = 400;
@@ -29,16 +36,6 @@ const OUTPUT: Rect = Rect {
 enum Effect {
     Blur,
     Glass,
-}
-
-fn buffer(id: u64, w: u32, h: u32, opaque: bool) -> BufferHandle {
-    BufferHandle {
-        id,
-        width: w,
-        height: h,
-        opaque,
-        generation: 1,
-    }
 }
 
 /// A patterned wallpaper, so that a blur that reads the wrong place shows, and one translucent
@@ -157,15 +154,6 @@ fn draw(gpu: &mut Mirror, scene: &SceneGraph) -> Drawn {
 /// Targets made so far, by GLES and by Vulkan.
 fn made(gpu: &mut Mirror) -> [u64; 2] {
     [target_allocations(), gpu.vulkan().target_allocations()]
-}
-
-fn worst_delta(a: &RgbaFrame, b: &RgbaFrame) -> u8 {
-    a.data
-        .iter()
-        .zip(&b.data)
-        .map(|(a, b)| a.abs_diff(*b))
-        .max()
-        .unwrap()
 }
 
 /// One renderer draws every frame, a fresh one each frame alone: the pictures are the same, so

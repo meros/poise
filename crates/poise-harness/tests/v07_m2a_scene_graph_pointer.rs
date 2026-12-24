@@ -5,41 +5,10 @@
 //!   inside the window's unscaled layout rectangle.
 //! - Border insets + `Mat4` scaling compose cleanly with zero drift.
 
-use std::time::Duration;
-
 use poise_config::{FocusFollowsMouse, PoiseConfig};
 use poise_harness::HeadlessCompositor;
+use poise_harness::common::wait_for_node;
 use poise_harness::input_client::InputTestClient;
-use poise_harness::wait;
-use serde_json::Value;
-
-fn find_node(node: &Value, app_id: &str) -> Option<Value> {
-    if node["app_id"] == app_id {
-        return Some(node.clone());
-    }
-    for key in ["nodes", "floating_nodes"] {
-        if let Some(arr) = node[key].as_array() {
-            for child in arr {
-                if let Some(found) = find_node(child, app_id) {
-                    return Some(found);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn wait_for_node(comp: &HeadlessCompositor, app_id: &str) -> Value {
-    let mut patience = wait::Patience::new();
-    loop {
-        let tree = serde_json::to_value(comp.get_tree()).expect("tree");
-        if let Some(node) = find_node(&tree, app_id) {
-            return node;
-        }
-        assert!(!patience.exhausted(), "{app_id} did not appear in tree");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
 
 fn approx_point(actual: (f64, f64), expected: (f64, f64), eps: f64) -> bool {
     (actual.0 - expected.0).abs() <= eps && (actual.1 - expected.1).abs() <= eps

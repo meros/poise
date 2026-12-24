@@ -7,10 +7,14 @@
 //! first GPU render node when there is one (the laptop's iris; a sandbox without /dev/dri skips
 //! that part and says so). A debug build also checks the cache against `glGet` after every frame.
 
+#[path = "support/buffer.rs"]
+mod buffer;
+
+use buffer::buffer;
 use poise_math::{LinearRgba, Rect, Squircle, Srgba};
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{KmsCapabilities, RenderGraph, RgbaFrame};
-use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SceneNodeKind};
+use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind};
 use poise_wm::WindowBlur;
 
 const OUTPUT: Rect = Rect {
@@ -19,16 +23,6 @@ const OUTPUT: Rect = Rect {
     w: 640.0,
     h: 400.0,
 };
-
-fn buffer(id: u64, w: u32, h: u32, opaque: bool) -> BufferHandle {
-    BufferHandle {
-        id,
-        width: w,
-        height: h,
-        opaque,
-        generation: 1,
-    }
-}
 
 /// A gradient, so a wrong source rectangle or colour transform shows.
 fn pixels(w: u32, h: u32, seed: u8) -> Vec<u8> {

@@ -4,34 +4,13 @@
 
 use std::time::Duration;
 
-use poise_harness::{HeadlessCompositor, WaylandTestClient, wait};
+use poise_harness::common::{run, two_scale_desk};
+use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
 
 const PANEL: u32 = 240;
 const MONITOR: u32 = 150;
-
-fn desk() -> HeadlessCompositor {
-    let comp = HeadlessCompositor::start(2560, 1440);
-    run(&comp, "poise_add_virtual_output DP-1 2560 1440");
-    run(&comp, "output HEADLESS-1 scale 2 pos 0 0");
-    run(&comp, "output DP-1 scale 1.25 pos 1280 0");
-    wait::wait_for("the outputs to get their scales", || {
-        let scales: Vec<f64> = comp
-            .get_outputs()
-            .iter()
-            .map(|o| f64::from(o.scale))
-            .collect();
-        scales.contains(&2.0) && scales.contains(&1.25)
-    });
-    run(&comp, "focus output HEADLESS-1");
-    comp
-}
-
-fn run(comp: &HeadlessCompositor, command: &str) {
-    let reply = comp.run_command(command);
-    assert!(!reply.contains("\"success\":false"), "{command}: {reply}");
-}
 
 fn connect(comp: &HeadlessCompositor) -> WaylandTestClient {
     WaylandTestClient::connect(&comp.wayland_socket)
@@ -68,7 +47,7 @@ fn told(client: &mut WaylandTestClient, surface: &WpFractionalScaleV1) -> Vec<u3
 
 #[test]
 fn focus_on_another_output_does_not_rescale_windows() {
-    let comp = desk();
+    let comp = two_scale_desk();
     let (mut left, left_scale) = open(&comp, "left");
     assert_eq!(told(&mut left, &left_scale), [PANEL]);
 
@@ -93,7 +72,7 @@ fn focus_on_another_output_does_not_rescale_windows() {
 
 #[test]
 fn subsurfaces_popups_and_layers_follow_their_parent_and_output() {
-    let comp = desk();
+    let comp = two_scale_desk();
     let mut bar = connect(&comp);
     bar.open_layer_surface("bar");
     let surface = bar.state.surface.clone().unwrap();
@@ -142,7 +121,7 @@ fn subsurfaces_popups_and_layers_follow_their_parent_and_output() {
 
 #[test]
 fn scale_changes_once_when_the_window_changes_output() {
-    let comp = desk();
+    let comp = two_scale_desk();
     let (mut app, scale) = open(&comp, "app");
 
     // Over the edge, but mostly on the panel.
@@ -161,7 +140,7 @@ fn scale_changes_once_when_the_window_changes_output() {
 
 #[test]
 fn hidden_windows_keep_the_scale_of_their_output() {
-    let comp = desk();
+    let comp = two_scale_desk();
     let (mut hidden, hidden_scale) = open(&comp, "hidden");
     let (mut parked, parked_scale) = open(&comp, "parked");
     run(&comp, "move scratchpad");
@@ -183,7 +162,7 @@ fn hidden_windows_keep_the_scale_of_their_output() {
 
 #[test]
 fn the_overview_does_not_rescale_windows() {
-    let comp = desk();
+    let comp = two_scale_desk();
     let (mut app, scale) = open(&comp, "app");
     run(&comp, "focus output DP-1");
     run(&comp, "poise_overview");
@@ -194,7 +173,7 @@ fn the_overview_does_not_rescale_windows() {
 
 #[test]
 fn a_lock_surface_has_the_scale_of_its_output() {
-    let comp = desk();
+    let comp = two_scale_desk();
     run(&comp, "focus output DP-1");
     let mut locker = connect(&comp);
     let qh = locker.queue.handle();

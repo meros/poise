@@ -1,6 +1,9 @@
 //! What no golden scene draws, by both renderers: every kind of op and pass by itself, at whole
 //! and fractional scales. `support/mirror.rs` has the rule the two pictures are held to.
 
+#[path = "support/worst_delta.rs"]
+mod worst_delta;
+
 #[path = "support/mirror.rs"]
 mod mirror;
 
@@ -16,6 +19,7 @@ use poise_render::{
 use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeId, SurfaceId};
 use poise_types::{FontFamily, TextFont, Wallpaper};
 use poise_wm::{LayerEffects, WindowBlur};
+use worst_delta::worst_delta;
 
 const OUTPUT: Rect = Rect::new(100.0, 50.0, 400.0, 300.0);
 const SCALES: [f32; 3] = [1.0, 1.5, 2.0];
@@ -941,15 +945,6 @@ fn square(i: usize) -> Rect {
         24.0,
         24.0,
     )
-}
-
-fn worst_delta(a: &RgbaFrame, b: &RgbaFrame) -> u8 {
-    a.data
-        .iter()
-        .zip(&b.data)
-        .map(|(a, b)| a.abs_diff(*b))
-        .max()
-        .unwrap()
 }
 
 /// Frames that draw only their damage, in each scene format: like GLES, and like a full redraw.

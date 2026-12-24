@@ -5,31 +5,10 @@
 
 use std::time::Duration;
 
+use poise_harness::common::{run, two_scale_desk};
 use poise_harness::input_client::InputTestClient;
-use poise_harness::{HeadlessCompositor, WaylandTestClient, wait};
+use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use wayland_client::protocol::wl_surface::WlSurface;
-
-fn desk() -> HeadlessCompositor {
-    let comp = HeadlessCompositor::start(2560, 1440);
-    run(&comp, "poise_add_virtual_output DP-1 2560 1440");
-    run(&comp, "output HEADLESS-1 scale 2 pos 0 0");
-    run(&comp, "output DP-1 scale 1.25 pos 1280 0");
-    wait::wait_for("the outputs to get their scales", || {
-        let scales: Vec<f64> = comp
-            .get_outputs()
-            .iter()
-            .map(|o| f64::from(o.scale))
-            .collect();
-        scales.contains(&2.0) && scales.contains(&1.25)
-    });
-    run(&comp, "focus output HEADLESS-1");
-    comp
-}
-
-fn run(comp: &HeadlessCompositor, command: &str) {
-    let reply = comp.run_command(command);
-    assert!(!reply.contains("\"success\":false"), "{command}: {reply}");
-}
 
 /// Every enter (`+NAME`) and leave (`-NAME`) that `surface` got so far.
 fn events(client: &mut WaylandTestClient, surface: &WlSurface) -> Vec<String> {
@@ -76,7 +55,7 @@ fn window_with_menu(comp: &HeadlessCompositor) -> (WaylandTestClient, [WlSurface
 
 #[test]
 fn a_window_moved_by_command_leaves_the_old_output_with_its_subsurfaces_and_menus() {
-    let comp = desk();
+    let comp = two_scale_desk();
     let (mut app, surfaces) = window_with_menu(&comp);
     // The focus alone changes nothing.
     run(&comp, "focus output DP-1; focus output HEADLESS-1");
@@ -91,7 +70,7 @@ fn a_window_moved_by_command_leaves_the_old_output_with_its_subsurfaces_and_menu
 
 #[test]
 fn a_workspace_moved_to_another_output_takes_its_windows_along() {
-    let comp = desk();
+    let comp = two_scale_desk();
     let (mut app, surfaces) = window_with_menu(&comp);
     run(&comp, "move workspace to output DP-1");
     for surface in &surfaces {
@@ -104,7 +83,7 @@ fn a_workspace_moved_to_another_output_takes_its_windows_along() {
 
 #[test]
 fn a_dragged_window_changes_output_once() {
-    let comp = desk();
+    let comp = two_scale_desk();
     let mut app = WaylandTestClient::connect(&comp.wayland_socket);
     app.open_toplevel("app", "app");
     let surface = app.state.surface.clone().unwrap();
@@ -145,7 +124,7 @@ fn app_x(node: &serde_json::Value) -> Option<i64> {
 
 #[test]
 fn unplugging_an_output_moves_its_windows_to_another_one() {
-    let comp = desk();
+    let comp = two_scale_desk();
     let (mut app, surfaces) = window_with_menu(&comp);
     run(&comp, "[app_id=app] move container to output DP-1");
     run(&comp, "poise_remove_virtual_output DP-1");

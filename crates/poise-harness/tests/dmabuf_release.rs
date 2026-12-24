@@ -6,17 +6,14 @@
 //!
 //! Needs a DRM render node to allocate DMA-BUFs; skipped without one (CI, sandboxes).
 
-use std::fs::OpenOptions;
-use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use poise_harness::HeadlessCompositor;
+use poise_harness::common::render_node;
 use smithay::backend::allocator::dmabuf::{AsDmabuf, Dmabuf};
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::{Allocator, Buffer as _, Fourcc, Modifier};
-use smithay::backend::drm::DrmDeviceFd;
-use smithay::utils::DeviceFd;
 use wayland_client::protocol::{wl_buffer, wl_compositor, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -73,15 +70,6 @@ delegate_noop!(Client: ignore wl_compositor::WlCompositor);
 delegate_noop!(Client: ignore wl_surface::WlSurface);
 delegate_noop!(Client: ignore ZwpLinuxDmabufV1);
 delegate_noop!(Client: ignore ZwpLinuxBufferParamsV1);
-
-fn render_node() -> Option<DrmDeviceFd> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/dri/renderD128")
-        .ok()?;
-    Some(DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file))))
-}
 
 fn wl_dmabuf(
     client: &Client,

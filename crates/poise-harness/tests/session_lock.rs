@@ -8,6 +8,7 @@ use poise_ai::{
     VisualChangeWaitResult,
 };
 use poise_config::sway::parse_sway_config;
+use poise_harness::common::unlock;
 use poise_harness::input_client::InputTestClient;
 use poise_harness::{
     HeadlessCompositor, RecordedKeyboardEvent, RecordedPointerEvent, WaylandTestClient, wait,
@@ -36,16 +37,6 @@ fn lock(comp: &HeadlessCompositor) -> WaylandTestClient {
     lock_surface.ack_configure(serial);
     locker.commit_solid_shm_buffer(0xFF10_1014);
     locker
-}
-
-fn unlock(locker: &mut WaylandTestClient) {
-    locker
-        .state
-        .session_lock
-        .take()
-        .unwrap()
-        .unlock_and_destroy();
-    locker.pump(Duration::from_millis(60));
 }
 
 fn open_app(comp: &HeadlessCompositor) -> (WaylandTestClient, u64) {

@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use poise_config::{GestureBinding, InputAction, LookKind, PoiseConfig};
+use poise_harness::common::run;
 use poise_harness::{HeadlessCompositor, RecordedPointerEvent, WaylandTestClient};
 use serde_json::Value;
 
@@ -25,11 +26,6 @@ fn config() -> PoiseConfig {
 
 fn start(config: PoiseConfig) -> HeadlessCompositor {
     HeadlessCompositor::start_with_manual_clock(W as u32, H as u32, config)
-}
-
-fn run(comp: &HeadlessCompositor, command: &str) {
-    let reply = comp.run_command(command);
-    assert!(!reply.contains("\"success\":false"), "{command}: {reply}");
 }
 
 fn inspect(comp: &HeadlessCompositor) -> Value {
