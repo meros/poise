@@ -20,6 +20,7 @@ mod shaders;
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::os::fd::{AsFd, OwnedFd};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -194,8 +195,8 @@ struct Resources {
     atlas_image: Image,
     /// One for each output drawn lately.
     pools: Vec<OutputPool>,
-    /// Where frames for the CPU are drawn, by format.
-    memory: Vec<MemoryTarget>,
+    /// Where frames for the CPU are drawn.
+    memory: HashMap<MemoryKey, MemoryTarget>,
     pyramids: HashMap<u64, Pyramid>,
     textures: HashMap<u64, Texture>,
     /// Client dmabufs seen lately. A client draws into a few buffers in turn, and each commit gives
@@ -213,10 +214,16 @@ struct Resources {
     ramp: Option<(Arc<[u16]>, Image)>,
 }
 
-/// A target that is read back, kept for the next frame of its size and format.
-struct MemoryTarget {
+/// Which [`MemoryTarget`] a frame is drawn into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct MemoryKey {
     /// Holds a capture, not the last frame of an output.
     capture: bool,
+    format: vk::Format,
+}
+
+/// A target that is read back, kept for the next frame of its size and format.
+struct MemoryTarget {
     image: Image,
     /// `None` until a frame is read back.
     buffer: Option<device::Buffer>,
@@ -235,8 +242,8 @@ struct ScreenBuffer {
 
 /// Where a frame goes.
 enum Target<'a> {
-    /// The index in `Resources::memory`, and whether the picture is read back from there.
-    Memory(usize, Read),
+    /// The key in `Resources::memory`, and whether the picture is read back from there.
+    Memory(MemoryKey, Read),
     Screen(&'a DmabufKey),
 }
 
@@ -366,7 +373,7 @@ impl VulkanRenderBackend {
                 pipelines,
                 atlas_image,
                 pools: Vec::new(),
-                memory: Vec::new(),
+                memory: HashMap::new(),
                 pyramids: HashMap::new(),
                 textures: HashMap::new(),
                 dmabufs: HashMap::new(),
@@ -522,7 +529,7 @@ impl VulkanRenderBackend {
             .collect();
         let memory = std::mem::take(&mut res.memory);
         self.free(images);
-        self.free_memory_targets(memory);
+        self.free_memory_targets(memory.into_values());
     }
 
     fn now(&self) -> Instant {
@@ -853,10 +860,11 @@ impl VulkanRenderBackend {
     /// measurements.
     pub fn render_unread(&mut self, graph: &RenderGraph) -> Result<FrameStats, RenderError> {
         let (width, height, _) = frame::output_size(graph);
-        let format = vk::Format::R8G8B8A8_UNORM;
-        let now = self.now();
-        let (memory, fresh) =
-            self.ensure_memory(false, (width, height), format, Read::Never, now)?;
+        let memory = MemoryKey {
+            capture: false,
+            format: vk::Format::R8G8B8A8_UNORM,
+        };
+        let fresh = self.ensure_memory(memory, (width, height), Read::Never)?;
         let redraw = Redraw::Damage {
             buffer_age: u8::from(!fresh),
         };
@@ -1003,9 +1011,11 @@ impl VulkanRenderBackend {
         look: Look,
     ) -> Result<(FrameStats, u32, u32, Vec<u8>), RenderError> {
         let (width, height, _) = frame::output_size(graph);
-        let now = self.now();
-        let (memory, fresh) =
-            self.ensure_memory(look.capture, (width, height), format, Read::Back, now)?;
+        let memory = MemoryKey {
+            capture: look.capture,
+            format,
+        };
+        let fresh = self.ensure_memory(memory, (width, height), Read::Back)?;
         let redraw = match redraw {
             Redraw::Damage { .. } if fresh => Redraw::Damage { buffer_age: 0 },
             other => other,
@@ -1016,7 +1026,8 @@ impl VulkanRenderBackend {
         // The rows come bottom first.
         let row = (u64::from(width) * pixel_bytes) as usize;
         let size = row * height as usize;
-        let buffer = self.res_mut().memory[memory].buffer.as_mut();
+        let drawn = self.res_mut().memory.get_mut(&memory);
+        let buffer = drawn.and_then(|m| m.buffer.as_mut());
         let bytes = buffer.expect("made to be read back").bytes_mut()[..size]
             .chunks_exact(row)
             .rev()
@@ -1056,7 +1067,7 @@ impl VulkanRenderBackend {
         let pool = self.ensure_pool(graph, look.capture, now)?;
         let key = self.res_mut().pools[pool].key;
         // After this frame has marked what it needs, so nothing it uses is freed and made again.
-        self.release_idle(Some(key), now, RELEASE_AFTER);
+        self.release_idle(Some((key, target)), now, RELEASE_AFTER);
         self.ensure_ramp(graph)?;
         self.sample_edge_colors(graph)?;
         let mut stats = FrameStats {
@@ -1145,39 +1156,34 @@ impl VulkanRenderBackend {
         done
     }
 
-    /// The index of the target frames of this size and format are read back from, and whether it
-    /// is new and so holds no frame.
+    /// Makes the target `key` stands for ready for a frame of this size. Returns whether it is new
+    /// and so holds no frame.
     fn ensure_memory(
         &mut self,
-        capture: bool,
+        key: MemoryKey,
         (width, height): (u32, u32),
-        format: vk::Format,
         read: Read,
-        now: Instant,
-    ) -> Result<(usize, bool), RenderError> {
+    ) -> Result<bool, RenderError> {
+        let now = self.now();
         let dev = &self.dev;
         let new_buffer = |image: &Image| {
             dev.create_buffer(image.bytes(), vk::BufferUsageFlags::TRANSFER_DST, true)
         };
         let memory = &mut self.res.as_mut().expect("resources live until drop").memory;
-        let at = memory
-            .iter()
-            .position(|m| m.image.format == format && m.capture == capture);
-        if let Some(at) = at {
-            let m = &mut memory[at];
-            if (m.image.width, m.image.height) == (width, height) {
-                m.used = now;
-                if read == Read::Back && m.buffer.is_none() {
-                    m.buffer = Some(new_buffer(&m.image)?);
-                }
-                return Ok((at, false));
+        if let Some(m) = memory.get_mut(&key)
+            && (m.image.width, m.image.height) == (width, height)
+        {
+            m.used = now;
+            if read == Read::Back && m.buffer.is_none() {
+                m.buffer = Some(new_buffer(&m.image)?);
             }
-            let old = memory.swap_remove(at);
-            self.free_memory_targets([old]);
+            return Ok(false);
         }
+        let old = memory.remove(&key);
+        self.free_memory_targets(old);
         let image = self
             .dev
-            .create_image(width, height, format, ImageKind::Target)?;
+            .create_image(width, height, key.format, ImageKind::Target)?;
         let buffer = match read {
             Read::Back => new_buffer(&image).map(Some),
             Read::Never => Ok(None),
@@ -1189,14 +1195,13 @@ impl VulkanRenderBackend {
                 return Err(e);
             }
         };
-        let memory = &mut self.res_mut().memory;
-        memory.push(MemoryTarget {
-            capture,
+        let target = MemoryTarget {
             image,
             buffer,
             used: now,
-        });
-        Ok((memory.len() - 1, true))
+        };
+        self.res_mut().memory.insert(key, target);
+        Ok(true)
     }
 
     fn free_memory_targets(&self, targets: impl IntoIterator<Item = MemoryTarget>) {
@@ -1273,16 +1278,22 @@ impl VulkanRenderBackend {
         ready
     }
 
-    /// Frees targets no frame has needed for `after`. `keep` is the output being drawn; without one
-    /// no output loses its scene.
-    fn release_idle(&mut self, keep: Option<PoolKey>, now: Instant, after: Duration) {
+    /// Frees targets no frame has needed for `after`. `keep` is the output being drawn and where
+    /// its frame goes, which stay however long ago they were made ready; without one no output
+    /// loses its scene.
+    fn release_idle(
+        &mut self,
+        keep: Option<(PoolKey, &Target<'_>)>,
+        now: Instant,
+        after: Duration,
+    ) {
         let frame_seq = self.frame_seq;
         let res = self.res_mut();
         let mut freed: Vec<Image> = Vec::new();
         for pool in &mut res.pools {
             pool.release_idle(now, after, &mut freed);
         }
-        if let Some(keep) = keep {
+        if let Some((keep, _)) = keep {
             while let Some(old) = res.pools.iter().position(|p| {
                 p.key != keep && idle_since(Some(p.last_used), now, POOL_RELEASE_AFTER)
             }) {
@@ -1318,22 +1329,20 @@ impl VulkanRenderBackend {
             freed.extend(pyramid.levels);
         }
         // A buffer that a texture shows is in use, however long ago it came.
-        let old = take_where(&mut res.dmabufs, |b| {
+        let old = take_where(&mut res.dmabufs, |_, b| {
             Rc::strong_count(&b.image) == 1 && idle_since(Some(b.used), now, after)
         });
         freed.extend(old.into_iter().filter_map(|b| Rc::into_inner(b.image)));
-        let old = take_where(&mut res.screens, |b| {
-            idle_since(Some(b.used), now, POOL_RELEASE_AFTER)
+        let target = keep.map(|(_, target)| target);
+        let old = take_where(&mut res.screens, |key, b| {
+            !matches!(target, Some(Target::Screen(k)) if *k == key)
+                && idle_since(Some(b.used), now, POOL_RELEASE_AFTER)
         });
         freed.extend(old.into_iter().map(|b| b.image));
-        let mut memory = Vec::new();
-        while let Some(old) = res
-            .memory
-            .iter()
-            .position(|m| idle_since(Some(m.used), now, after))
-        {
-            memory.push(res.memory.swap_remove(old));
-        }
+        let memory = take_where(&mut res.memory, |key, m| {
+            !matches!(target, Some(Target::Memory(k, _)) if k == key)
+                && idle_since(Some(m.used), now, after)
+        });
         self.free(freed);
         self.free_memory_targets(memory);
     }
@@ -1424,7 +1433,7 @@ impl VulkanRenderBackend {
         };
         let output = Output {
             image: match target {
-                Target::Memory(at, _) => &targets[*at].image,
+                Target::Memory(key, _) => &targets[key].image,
                 Target::Screen(key) => &screens[*key].image,
             },
             quant_steps,
@@ -1435,9 +1444,9 @@ impl VulkanRenderBackend {
             rec.use_image(dev, &textures[id].image, ImageState::Foreign);
         }
         let fence = match target {
-            Target::Memory(at, _) => {
+            Target::Memory(key, _) => {
                 if let (Target::Memory(_, Read::Back), Some(buffer)) =
-                    (target, &targets[*at].buffer)
+                    (target, &targets[key].buffer)
                 {
                     rec.read_back(dev, output.image, buffer);
                 }
@@ -1482,7 +1491,7 @@ impl VulkanRenderBackend {
         let memory = std::mem::take(&mut res.memory);
         self.free(images);
         self.free(copies);
-        self.free_memory_targets(memory);
+        self.free_memory_targets(memory.into_values());
     }
 
     /// Uploads the graph's gamma-control ramp unless it is the one from before.
@@ -1661,7 +1670,7 @@ impl Drop for VulkanRenderBackend {
                     .chain(res.ramp.map(|(_, image)| image))
                     .chain([res.atlas_image]),
             );
-            self.free_memory_targets(res.memory);
+            self.free_memory_targets(res.memory.into_values());
             let mut pipelines = res.pipelines;
             pipelines.destroy(&self.dev);
             res.recorder.destroy(&self.dev);
@@ -1670,10 +1679,13 @@ impl Drop for VulkanRenderBackend {
 }
 
 /// Takes the values that match out of `map`.
-fn take_where<T>(map: &mut HashMap<DmabufKey, T>, matches: impl Fn(&T) -> bool) -> Vec<T> {
-    let keys: Vec<DmabufKey> = map
+fn take_where<K: Clone + Eq + Hash, T>(
+    map: &mut HashMap<K, T>,
+    matches: impl Fn(&K, &T) -> bool,
+) -> Vec<T> {
+    let keys: Vec<K> = map
         .iter()
-        .filter(|(_, v)| matches(v))
+        .filter(|(k, v)| matches(k, v))
         .map(|(k, _)| k.clone())
         .collect();
     keys.iter().filter_map(|k| map.remove(k)).collect()
