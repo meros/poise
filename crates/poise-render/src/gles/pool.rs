@@ -13,7 +13,10 @@ use tracing::{debug, warn};
 use crate::backend::RenderError;
 use crate::damage::DamageHistory;
 use crate::graph::DrawOp;
-use crate::targets::{MAX_KAWASE_LEVELS, TargetFormat, idle_since};
+use crate::targets::{
+    GridWindow, MAX_KAWASE_LEVELS, RegionSize, TargetFormat, frost_full, idle_since, kawase_full,
+    region_alloc,
+};
 
 pub(super) struct FboTarget {
     pub fbo: GLuint,
@@ -37,12 +40,44 @@ impl FboTarget {
     }
 }
 
-/// sRGB-encoded copies of the scene that blur and the glass material sample, at output size.
-/// A backdrop blur uses `sharp` and `frost`; only glass needs `frost_wide`.
+/// A target as the part of its whole-output grid that a region needs (`GridWindow`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct View {
+    pub fbo: GLuint,
+    pub tex: GLuint,
+    pub win: GridWindow,
+}
+
+impl View {
+    /// All of `target`, whose grid it is.
+    pub(super) fn whole(target: &FboTarget) -> Self {
+        Self {
+            fbo: target.fbo,
+            tex: target.tex,
+            win: GridWindow::whole((target.width, target.height)),
+        }
+    }
+
+    /// `target` as the part of grid `full` that holds `region` (`GridWindow::at`).
+    pub(super) fn at(target: &FboTarget, full: (i32, i32), out: (i32, i32), region: Rect) -> Self {
+        Self {
+            fbo: target.fbo,
+            tex: target.tex,
+            win: GridWindow::at((target.width, target.height), full, out, region),
+        }
+    }
+}
+
+/// sRGB-encoded copies of the scene that blur and the glass material sample, each holding a
+/// region (`View`). A backdrop blur uses `sharp` and `frost`; only glass needs `frost_wide`.
 pub(super) struct GlassFbos {
     pub sharp: FboTarget,
     pub frost: FboTarget,
     pub frost_wide: Option<FboTarget>,
+    /// The grid of `frost` and `frost_wide`: the output's, or half of it with half frost.
+    pub frost_full: (i32, i32),
+    /// The region size, in output pixels, these and the Kawase chains were made for.
+    pub size: (i32, i32),
 }
 
 impl GlassFbos {
@@ -92,6 +127,11 @@ pub(super) struct OutputFboPool {
     /// The scene's pixels around a damage slice, kept while a partial frame draws the slice
     /// grown by the blur reach, and put back outside the slice afterwards.
     pub band_save_fbo: Option<FboTarget>,
+    /// The region size the blur and glass targets hold, and the band's.
+    pub blur_region: RegionSize,
+    pub band_region: RegionSize,
+    /// The region size `band_save_fbo` was made for.
+    pub band_size: (i32, i32),
     pub scene_valid: bool,
     pub last_clear_color: Option<LinearRgba>,
     pub last_wallpaper_tex: Option<GLuint>,
@@ -140,6 +180,9 @@ impl OutputFboPool {
             xray: None,
             scene_snapshot_fbo: None,
             band_save_fbo: None,
+            blur_region: RegionSize::default(),
+            band_region: RegionSize::default(),
+            band_size: (0, 0),
             scene_valid: false,
             last_clear_color: None,
             last_wallpaper_tex: None,
@@ -158,7 +201,8 @@ impl OutputFboPool {
     }
 
     /// The targets a backdrop blur or glass draws through: the sRGB copies (`frost_wide` only for
-    /// glass) and the Dual-Kawase down and up chains, made on first use.
+    /// glass) and the Dual-Kawase down and up chains, made on first use, each large enough for a
+    /// region of `need` output pixels, the largest this frame reads (`RegionSize`).
     ///
     /// With `half_frost` the blurred copies (`frost`, `frost_wide`) are made at half the width and
     /// height: they hold nothing finer than the blur, and the shaders sample them by normalized
@@ -168,46 +212,60 @@ impl OutputFboPool {
         gl: &ffi::Gles2,
         wide: bool,
         half_frost: bool,
+        need: (i32, i32),
         now: Instant,
     ) -> Result<(), RenderError> {
         self.blur_used = Some(now);
-        let (fw, fh) = if half_frost {
-            ((self.width + 1) / 2, (self.height + 1) / 2)
-        } else {
-            (self.width, self.height)
-        };
+        let out = (self.width, self.height);
+        let frost_full = frost_full(out, half_frost);
+        let size = self.blur_region.size_for(need, out, now);
         if let Some(glass) = &self.glass_fbos
-            && (glass.frost.width != fw || glass.frost.height != fh)
+            && (glass.frost_full != frost_full || glass.size != size)
         {
             self.glass_fbos.take().expect("glass fbos").destroy(gl);
+            for f in self
+                .kawase_down_fbos
+                .drain(..)
+                .chain(self.kawase_up_fbos.drain(..))
+            {
+                f.destroy(gl);
+            }
         }
         if self.glass_fbos.is_none() {
+            let (sw, sh) = region_alloc(size, out, out);
+            let (fw, fh) = region_alloc(size, frost_full, out);
+            debug!(?size, sharp = ?(sw, sh), frost = ?(fw, fh), "made blur targets for a region");
             self.glass_fbos = Some(GlassFbos {
-                sharp: create_fbo(gl, self.width, self.height, TargetFormat::Rgba8)?,
+                sharp: create_fbo(gl, sw, sh, TargetFormat::Rgba8)?,
                 frost: create_fbo(gl, fw, fh, TargetFormat::Rgba8)?,
                 frost_wide: None,
+                frost_full,
+                size,
             });
         }
         if wide {
             self.wide_used = Some(now);
             let glass = self.glass_fbos.as_mut().expect("glass fbos");
             if glass.frost_wide.is_none() {
+                let (fw, fh) = (glass.frost.width, glass.frost.height);
                 glass.frost_wide = Some(create_fbo(gl, fw, fh, TargetFormat::Rgba8)?);
             }
         }
         if self.kawase_down_fbos.is_empty() {
-            let mut lw = (self.width / 2).max(1);
-            let mut lh = (self.height / 2).max(1);
-            for _ in 0..MAX_KAWASE_LEVELS {
+            for level in 0..MAX_KAWASE_LEVELS {
+                let (lw, lh) = region_alloc(size, kawase_full(out, level), out);
                 self.kawase_down_fbos
                     .push(create_fbo(gl, lw, lh, self.scene_fbo.format)?);
                 self.kawase_up_fbos
                     .push(create_fbo(gl, lw, lh, self.scene_fbo.format)?);
-                lw = (lw / 2).max(1);
-                lh = (lh / 2).max(1);
             }
         }
         Ok(())
+    }
+
+    /// The region size the blur targets were made for (`ensure_blur_fbos`).
+    pub(super) fn blur_size(&self) -> (i32, i32) {
+        self.glass_fbos.as_ref().map_or((0, 0), |g| g.size)
     }
 
     /// Free the targets no frame has needed for `after`.
@@ -216,6 +274,7 @@ impl OutputFboPool {
             if let Some(glass) = self.glass_fbos.take() {
                 glass.destroy(gl);
             }
+            self.blur_region.reset();
             for f in self
                 .kawase_down_fbos
                 .drain(..)
@@ -242,6 +301,7 @@ impl OutputFboPool {
             && let Some(band) = self.band_save_fbo.take()
         {
             band.destroy(gl);
+            self.band_region.reset();
         }
     }
 
@@ -277,21 +337,35 @@ impl OutputFboPool {
         Ok(())
     }
 
+    /// The band a partial frame keeps around its slices, large enough for a grown slice of `need`
+    /// output pixels, the largest this frame draws.
     pub(super) fn ensure_band_save_fbo(
         &mut self,
         gl: &ffi::Gles2,
+        need: (i32, i32),
         now: Instant,
     ) -> Result<(), RenderError> {
         self.band_used = Some(now);
+        let out = (self.width, self.height);
+        let size = self.band_region.size_for(need, out, now);
+        if self.band_size != size
+            && let Some(band) = self.band_save_fbo.take()
+        {
+            band.destroy(gl);
+        }
         if self.band_save_fbo.is_none() {
-            self.band_save_fbo = Some(create_fbo(
-                gl,
-                self.width,
-                self.height,
-                self.scene_fbo.format,
-            )?);
+            let (w, h) = region_alloc(size, out, out);
+            self.band_save_fbo = Some(create_fbo(gl, w, h, self.scene_fbo.format)?);
+            self.band_size = size;
         }
         Ok(())
+    }
+
+    /// The band as the part of the scene's grid that holds `grown`.
+    pub(super) fn band_view(&self, grown: Rect) -> View {
+        let band = self.band_save_fbo.as_ref().expect("band_save_fbo");
+        let out = (self.width, self.height);
+        View::at(band, out, out, grown)
     }
 
     pub(super) fn invalidate_scene(&mut self) {

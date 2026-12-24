@@ -21,6 +21,7 @@ mod pool;
 mod programs;
 mod state_cache;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ptr;
 use std::sync::Arc;
@@ -41,7 +42,7 @@ use smithay::utils::{Physical, Size, Transform};
 use tracing::{debug, warn};
 
 pub use self::pool::target_allocations;
-use self::pool::{FboTarget, MipmapPyramid, OutputFboPool, XrayKey, create_fbo};
+use self::pool::{FboTarget, MipmapPyramid, OutputFboPool, View, XrayKey, create_fbo};
 use self::programs::{
     BackdropBlurProgram, CompiledCustomProgram, CrossfadeProgram, EncodeProgram, KawaseProgram,
     LanczosProgram, LiquidGlassProgram, PresentProgram, SavedGlState, ShadowProgram, SolidProgram,
@@ -52,7 +53,7 @@ use self::programs::{
 use self::state_cache::{CachedGl, GlStateCache};
 use crate::backend::{ActiveRendererKind, FrameStats, RenderError};
 use crate::damage::{
-    band_strips, blur_band, damage_covers_full_output, partial_backdrop_reads,
+    backdrop_need, band_strips, blur_band, damage_covers_full_output, partial_backdrop_reads,
     physical_damage_rects,
 };
 use crate::edge_fill::{EDGE_SAMPLE, edge_fill_texel, sampled_edge_color};
@@ -73,7 +74,7 @@ use crate::shaders::{
     CROSSFADE_FETCH_FRAG_SHADERS, CROSSFADE_FETCH_NC_FRAG_SHADERS, ENCODE_SRGB_FRAG_SHADER,
     FULLSCREEN_VERT_SHADER, KAWASE_DOWN_FRAG_SHADER, KAWASE_UP_FRAG_SHADER,
     LANCZOS2_DOWNSCALE_FRAG_SHADER, LIQUID_GLASS_EXT_FRAG_SHADER, LIQUID_GLASS_FRAG_SHADER,
-    QUAD_VERT_SHADER, SOLID_FETCH_FRAG_SHADER, SOLID_FETCH_NC_FRAG_SHADER,
+    QUAD_VERT_SHADER, REGION_VERT_SHADER, SOLID_FETCH_FRAG_SHADER, SOLID_FETCH_NC_FRAG_SHADER,
     SOLID_SQUIRCLE_FRAG_SHADER, SURFACE_TEX_2D_FETCH_FRAG_SHADER,
     SURFACE_TEX_2D_FETCH_NC_FRAG_SHADER, SURFACE_TEX_2D_FRAG_SHADER,
     SURFACE_TEX_EXT_FETCH_FRAG_SHADER, SURFACE_TEX_EXT_FETCH_NC_FRAG_SHADER,
@@ -83,7 +84,7 @@ use crate::shaders::{
 pub use crate::targets::{FLOAT_HOLD, OutputPoolKey, TargetFormat, scene_format_for};
 use crate::targets::{
     MAX_KAWASE_LEVELS, MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE,
-    POOL_RELEASE_AFTER, RELEASE_AFTER, SceneFormats, idle_since,
+    POOL_RELEASE_AFTER, RELEASE_AFTER, SceneFormats, fit_region, idle_since, kawase_full,
 };
 use crate::wallpaper::WallpaperSource;
 pub use crate::wallpaper::{WallpaperWaker, prefetch_wallpaper, wallpaper_upload_size};
@@ -339,6 +340,9 @@ struct GlesPipeline {
     /// The format of new scene, group and blur targets (`GlesRenderBackend::set_scene_format`).
     scene_format: TargetFormat,
     scene_formats: SceneFormats,
+    /// A region larger than the blur targets held, seen by a draw (`fit_blur_region`): the next
+    /// frame makes them large enough.
+    blur_need_missed: Cell<(i32, i32)>,
     /// The colours of the scene being drawn.
     space: SceneSpace,
     /// The gamma-control ramp as a texture, and the ramp it was made from.
@@ -935,10 +939,15 @@ impl GlesRenderBackend {
                 .iter()
                 .any(|p| matches!(&p.kind, PassKind::CustomPass(spec) if spec.reads_scene));
             {
-                let pool = pipe.output_pools.get_mut(&pool_key).expect("pool");
                 if needs_blur {
-                    pool.ensure_blur_fbos(gl, needs_wide_frost, half_frost, now)?;
+                    let need = backdrop_need(graph, origin_x, origin_y, scale, (out_w, out_h))
+                        .unwrap_or((out_w, out_h));
+                    let missed = pipe.blur_need_missed.take();
+                    let need = (need.0.max(missed.0), need.1.max(missed.1));
+                    let pool = pipe.output_pools.get_mut(&pool_key).expect("pool");
+                    pool.ensure_blur_fbos(gl, needs_wide_frost, half_frost, need, now)?;
                 }
+                let pool = pipe.output_pools.get_mut(&pool_key).expect("pool");
                 if needs_xray {
                     pool.ensure_xray_fbo(gl, now)?;
                 }
@@ -1150,17 +1159,26 @@ impl GlesRenderBackend {
             } else {
                 partial_backdrop_reads(graph, origin_x, origin_y, scale)
             };
-            if !backdrop_reads.is_empty() {
+            let bands: Vec<Option<(Rect, Rect)>> = scissor_slices
+                .iter()
+                .map(|s| s.and_then(|s| blur_band(s, &backdrop_reads, out_w, out_h)))
+                .collect();
+            let band_need = bands.iter().flatten().fold((0, 0), |n, (_, grown)| {
+                (
+                    n.0.max(grown.w.ceil() as i32),
+                    n.1.max(grown.h.ceil() as i32),
+                )
+            });
+            if band_need != (0, 0) {
                 pipe.output_pools
                     .get_mut(&pool_key)
                     .expect("pool")
-                    .ensure_band_save_fbo(gl, now)?;
+                    .ensure_band_save_fbo(gl, band_need, now)?;
             }
 
             // Count pass/op stats once per frame (independent of scissor slice count).
             let mut counted_main_ops = false;
-            for damage_slice in &scissor_slices {
-                let band = damage_slice.and_then(|s| blur_band(s, &backdrop_reads, out_w, out_h));
+            for (damage_slice, band) in scissor_slices.iter().zip(bands) {
                 let slice = &band.map(|(_, grown)| grown).or(*damage_slice);
                 if let Some((_, grown)) = band {
                     pipe.save_band(gl, pool_key, grown);
@@ -1568,15 +1586,15 @@ impl GlesPipeline {
         let crossfade_ext_2d_id = tex_ext_id
             .and_then(|_| link_program(gl, QUAD_VERT_SHADER, CROSSFADE_EXT_2D_FRAG_SHADER).ok());
         let lanczos_id = link_program(gl, FULLSCREEN_VERT_SHADER, LANCZOS2_DOWNSCALE_FRAG_SHADER)?;
-        let kawase_down_id = link_program(gl, FULLSCREEN_VERT_SHADER, KAWASE_DOWN_FRAG_SHADER)?;
-        let kawase_up_id = link_program(gl, FULLSCREEN_VERT_SHADER, KAWASE_UP_FRAG_SHADER)?;
+        let kawase_down_id = link_program(gl, REGION_VERT_SHADER, KAWASE_DOWN_FRAG_SHADER)?;
+        let kawase_up_id = link_program(gl, REGION_VERT_SHADER, KAWASE_UP_FRAG_SHADER)?;
         let backdrop_blur_id = link_program(gl, QUAD_VERT_SHADER, BACKDROP_BLUR_FRAG_SHADER)?;
         let shadow_id = link_program(gl, QUAD_VERT_SHADER, WINDOW_SHADOW_FRAG_SHADER)?;
         let liquid_glass_id = link_program(gl, QUAD_VERT_SHADER, LIQUID_GLASS_FRAG_SHADER)?;
         let liquid_glass_ext_id = tex_ext_id
             .and_then(|_| link_program(gl, QUAD_VERT_SHADER, LIQUID_GLASS_EXT_FRAG_SHADER).ok());
-        let encode_id = link_program(gl, FULLSCREEN_VERT_SHADER, ENCODE_SRGB_FRAG_SHADER)?;
-        let copy_linear_id = link_program(gl, FULLSCREEN_VERT_SHADER, COPY_LINEAR_FRAG_SHADER)?;
+        let encode_id = link_program(gl, REGION_VERT_SHADER, ENCODE_SRGB_FRAG_SHADER)?;
+        let copy_linear_id = link_program(gl, REGION_VERT_SHADER, COPY_LINEAR_FRAG_SHADER)?;
         let text_id = link_program(gl, TEXT_BATCH_VERT_SHADER, TEXT_GLYPH_FRAG_SHADER)?;
         let present_id = link_program(gl, FULLSCREEN_VERT_SHADER, TONEMAP_PRESENT_FRAG_SHADER)?;
 
@@ -1690,6 +1708,7 @@ impl GlesPipeline {
             kawase_down_prog: KawaseProgram {
                 id: kawase_down_id,
                 u_tex: uniform_loc(gl, kawase_down_id, "u_tex"),
+                u_uv_window: uniform_loc(gl, kawase_down_id, "u_uv_window"),
                 u_halfpixel: uniform_loc(gl, kawase_down_id, "u_halfpixel"),
                 u_offset: uniform_loc(gl, kawase_down_id, "u_offset"),
                 u_uv_min: uniform_loc(gl, kawase_down_id, "u_uv_min"),
@@ -1698,6 +1717,7 @@ impl GlesPipeline {
             kawase_up_prog: KawaseProgram {
                 id: kawase_up_id,
                 u_tex: uniform_loc(gl, kawase_up_id, "u_tex"),
+                u_uv_window: uniform_loc(gl, kawase_up_id, "u_uv_window"),
                 u_halfpixel: uniform_loc(gl, kawase_up_id, "u_halfpixel"),
                 u_offset: uniform_loc(gl, kawase_up_id, "u_offset"),
                 u_uv_min: uniform_loc(gl, kawase_up_id, "u_uv_min"),
@@ -1714,6 +1734,7 @@ impl GlesPipeline {
                 u_corner_radius: uniform_loc(gl, backdrop_blur_id, "u_corner_radius"),
                 u_squircle_exp: uniform_loc(gl, backdrop_blur_id, "u_squircle_exp"),
                 u_effects: uniform_loc(gl, backdrop_blur_id, "u_effects"),
+                u_blur_uv: uniform_loc(gl, backdrop_blur_id, "u_blur_uv"),
             },
             shadow_prog: ShadowProgram {
                 id: shadow_id,
@@ -1732,10 +1753,12 @@ impl GlesPipeline {
             encode_prog: EncodeProgram {
                 id: encode_id,
                 u_tex: uniform_loc(gl, encode_id, "u_tex"),
+                u_uv_window: uniform_loc(gl, encode_id, "u_uv_window"),
             },
             copy_linear_prog: EncodeProgram {
                 id: copy_linear_id,
                 u_tex: uniform_loc(gl, copy_linear_id, "u_tex"),
+                u_uv_window: uniform_loc(gl, copy_linear_id, "u_uv_window"),
             },
             text_prog: TextProgram {
                 id: text_id,
@@ -1772,6 +1795,7 @@ impl GlesPipeline {
             edge_color_cache: HashMap::new(),
             scene_format: TargetFormat::default(),
             scene_formats: SceneFormats::default(),
+            blur_need_missed: Cell::new((0, 0)),
             space: SceneSpace {
                 primaries: ColorPrimaries::SRGB,
                 display_curve: false,
@@ -2250,6 +2274,8 @@ impl GlesPipeline {
                 gl.BindFramebuffer(ffi::FRAMEBUFFER, snap_fbo.fbo);
                 gl.Viewport(0, 0, snap_fbo.width, snap_fbo.height);
                 gl.UseProgram(self.copy_linear_prog.id);
+                // The whole scene, whatever window the band copy left set.
+                gl.Uniform4f(self.copy_linear_prog.u_uv_window, 0.0, 0.0, 0.0, 0.0);
                 gl.ActiveTexture(ffi::TEXTURE0);
                 gl.BindTexture(ffi::TEXTURE_2D, scene_tex_id);
                 gl.Uniform1i(self.copy_linear_prog.u_tex, 0);
@@ -3508,21 +3534,53 @@ impl GlesPipeline {
     fn encode_backdrop(&self, gl: &CachedGl<'_>, pool_key: OutputPoolKey, region: Rect) {
         let pool = &self.output_pools[&pool_key];
         let glass = pool.glass_fbos.as_ref().expect("glass_fbos");
+        let out = (pool.width, pool.height);
+        let sharp = View::at(&glass.sharp, out, out, region);
         unsafe {
             gl.Disable(ffi::BLEND);
             gl.BindVertexArray(self.vao);
             gl.UseProgram(self.encode_prog.id);
             gl.ActiveTexture(ffi::TEXTURE0);
             gl.Uniform1i(self.encode_prog.u_tex, 0);
-            self.region_pass(
+            self.view_pass(
                 gl,
-                pool.width,
-                pool.height,
-                pool.scene_fbo.tex,
-                &glass.sharp,
+                self.encode_prog.u_uv_window,
+                out,
+                &View::whole(&pool.scene_fbo),
+                &sharp,
                 region,
             );
         }
+    }
+
+    /// `region` (top-left output pixels) on the output, cut to the size the blur targets hold.
+    /// A frame makes them large enough for every region it draws (`backdrop_need`); one that is
+    /// not keeps the part around its middle, and the next frame makes them larger.
+    fn fit_blur_region(&self, pool_key: OutputPoolKey, region: Rect) -> Rect {
+        let pool = &self.output_pools[&pool_key];
+        let size = pool.blur_size();
+        let (fitted, whole) = fit_region(region, size, (pool.width, pool.height));
+        if !whole {
+            let missed = self.blur_need_missed.get();
+            self.blur_need_missed.set((
+                missed.0.max(region.w.ceil() as i32),
+                missed.1.max(region.h.ceil() as i32),
+            ));
+            debug!(?region, ?size, "a blur region is larger than its targets");
+        }
+        fitted
+    }
+
+    /// The frost copy (`wide`: the wide one) as the part of its grid that holds `region`.
+    fn frost_view(&self, pool_key: OutputPoolKey, region: Rect, wide: bool) -> View {
+        let pool = &self.output_pools[&pool_key];
+        let glass = pool.glass_fbos.as_ref().expect("glass_fbos");
+        let target = if wide {
+            glass.frost_wide.as_ref().expect("frost_wide")
+        } else {
+            &glass.frost
+        };
+        View::at(target, glass.frost_full, (pool.width, pool.height), region)
     }
 
     /// Blur the encoded backdrop into `dst` over `region`: SceneFX's two-pass dual kawase.
@@ -3531,7 +3589,7 @@ impl GlesPipeline {
         gl: &CachedGl<'_>,
         pool_key: OutputPoolKey,
         radius: f32,
-        dst: &FboTarget,
+        dst: &View,
         region: Rect,
         sample_box: Option<Rect>,
     ) {
@@ -3546,7 +3604,9 @@ impl GlesPipeline {
         );
     }
 
-    /// Blur the encoded backdrop into `dst` over `region`: `levels` halvings and back up.
+    /// Blur the encoded backdrop into `dst` over `region`: `levels` halvings and back up. Every
+    /// target holds only `region` (`View`), each texel the one a target over the whole output
+    /// would have, so the blur is the same wherever the region is.
     #[allow(clippy::too_many_arguments)]
     fn kawase_blur(
         &self,
@@ -3554,64 +3614,92 @@ impl GlesPipeline {
         pool_key: OutputPoolKey,
         levels: usize,
         offset: f32,
-        dst: &FboTarget,
+        dst: &View,
         region: Rect,
         sample_box: Option<Rect>,
     ) {
         let pool = &self.output_pools[&pool_key];
         let glass = pool.glass_fbos.as_ref().expect("glass_fbos");
         let levels = levels.clamp(1, MAX_KAWASE_LEVELS);
-        let (down, up) = (&pool.kawase_down_fbos, &pool.kawase_up_fbos);
-        let (ow, oh) = (pool.width, pool.height);
+        let out = (pool.width, pool.height);
+        let (ow, oh) = out;
+        let level =
+            |chain: &[FboTarget], k: usize| View::at(&chain[k], kawase_full(out, k), out, region);
         // Under a clip, every tap of every level stays a whole source texel inside it, so the
-        // blur never reads what the clip hides (a neighbouring space, the next output).
-        let uv_box = |src_w: i32, src_h: i32| -> ([f32; 2], [f32; 2]) {
-            let Some(b) = sample_box else {
-                return ([0.0, 0.0], [1.0, 1.0]);
+        // blur never reads what the clip hides (a neighbouring space, the next output). Over the
+        // whole output it is the whole grid. In the source's own texture coordinates.
+        let uv_box = |src: &View| -> ([f32; 2], [f32; 2]) {
+            let (full_lo, full_hi) = match sample_box {
+                None => ([0.0, 0.0], [1.0, 1.0]),
+                Some(b) => {
+                    let (tx, ty) = (
+                        1.0 / src.win.full.0.max(1) as f32,
+                        1.0 / src.win.full.1.max(1) as f32,
+                    );
+                    let (fw, fh) = (ow.max(1) as f32, oh.max(1) as f32);
+                    let axis = |lo: f32, hi: f32, t: f32| {
+                        let (a, b) = (lo + t, hi - t);
+                        if a <= b {
+                            (a, b)
+                        } else {
+                            ((lo + hi) * 0.5, (lo + hi) * 0.5)
+                        }
+                    };
+                    let (u0, u1) = axis(b.x / fw, b.right() / fw, tx);
+                    let (v0, v1) = axis(1.0 - b.bottom() / fh, 1.0 - b.y / fh, ty);
+                    ([u0, v0], [u1, v1])
+                }
             };
-            let (tx, ty) = (1.0 / src_w.max(1) as f32, 1.0 / src_h.max(1) as f32);
-            let (fw, fh) = (ow.max(1) as f32, oh.max(1) as f32);
-            let axis = |lo: f32, hi: f32, t: f32| {
-                let (a, b) = (lo + t, hi - t);
-                if a <= b {
-                    (a, b)
+            // Nor beyond the texels of the region drawn into this source.
+            let [su, sv, ou, ov] = src.win.uv_map();
+            let (aw, ah) = (src.win.alloc.0.max(1) as f32, src.win.alloc.1.max(1) as f32);
+            let (x0, y0, x1, y1) = src.win.texels(out, region);
+            let axis = |lo: f32, hi: f32, written: (i32, i32), n: f32| {
+                let lo = lo.max((written.0 as f32 + 0.5) / n);
+                let hi = hi.min((written.1 as f32 - 0.5) / n);
+                if lo <= hi {
+                    (lo, hi)
                 } else {
                     ((lo + hi) * 0.5, (lo + hi) * 0.5)
                 }
             };
-            let (u0, u1) = axis(b.x / fw, b.right() / fw, tx);
-            let (v0, v1) = axis(1.0 - b.bottom() / fh, 1.0 - b.y / fh, ty);
+            let (u0, u1) = axis(full_lo[0] * su + ou, full_hi[0] * su + ou, (x0, x1), aw);
+            let (v0, v1) = axis(full_lo[1] * sv + ov, full_hi[1] * sv + ov, (y0, y1), ah);
             ([u0, v0], [u1, v1])
         };
-        let pass = |prog: &KawaseProgram, src: GLuint, src_size: (i32, i32), target: &FboTarget| unsafe {
+        let pass = |prog: &KawaseProgram, src: &View, target: &View| unsafe {
             gl.UseProgram(prog.id);
             gl.Uniform1i(prog.u_tex, 0);
             gl.Uniform1f(prog.u_offset, offset);
+            // Half a target texel, in the source's texture coordinates.
+            let [su, sv, _, _] = src.win.uv_map();
             gl.Uniform2f(
                 prog.u_halfpixel,
-                0.5 / target.width.max(1) as f32,
-                0.5 / target.height.max(1) as f32,
+                0.5 / target.win.full.0.max(1) as f32 * su,
+                0.5 / target.win.full.1.max(1) as f32 * sv,
             );
-            let (lo, hi) = uv_box(src_size.0, src_size.1);
+            let (lo, hi) = uv_box(src);
             gl.Uniform2f(prog.u_uv_min, lo[0], lo[1]);
             gl.Uniform2f(prog.u_uv_max, hi[0], hi[1]);
-            self.region_pass(gl, ow, oh, src, target, region);
+            self.view_pass(gl, prog.u_uv_window, out, src, target, region);
         };
         unsafe {
             gl.Disable(ffi::BLEND);
             gl.BindVertexArray(self.vao);
             gl.ActiveTexture(ffi::TEXTURE0);
         }
-        let mut src = (glass.sharp.tex, (glass.sharp.width, glass.sharp.height));
-        for target in &down[..levels] {
-            pass(&self.kawase_down_prog, src.0, src.1, target);
-            src = (target.tex, (target.width, target.height));
+        let mut src = View::at(&glass.sharp, out, out, region);
+        for k in 0..levels {
+            let target = level(&pool.kawase_down_fbos, k);
+            pass(&self.kawase_down_prog, &src, &target);
+            src = target;
         }
-        for target in up[..levels - 1].iter().rev() {
-            pass(&self.kawase_up_prog, src.0, src.1, target);
-            src = (target.tex, (target.width, target.height));
+        for k in (0..levels - 1).rev() {
+            let target = level(&pool.kawase_up_fbos, k);
+            pass(&self.kawase_up_prog, &src, &target);
+            src = target;
         }
-        pass(&self.kawase_up_prog, src.0, src.1, dst);
+        pass(&self.kawase_up_prog, &src, dst);
     }
 
     /// Blur the scene as drawn so far into the output pool's `xray`, reusing cached blur whenever
@@ -3661,7 +3749,7 @@ impl GlesPipeline {
             pool_key,
             key.blur.passes as usize,
             key.blur.radius,
-            &xray_fbo,
+            &View::whole(&xray_fbo),
             all,
             None,
         );
@@ -3679,7 +3767,7 @@ impl GlesPipeline {
     /// Keep the scene's pixels in `grown` (top-left physical pixels) before a slice draws there.
     fn save_band(&self, gl: &CachedGl<'_>, pool_key: OutputPoolKey, grown: Rect) {
         let pool = &self.output_pools[&pool_key];
-        let save = pool.band_save_fbo.as_ref().expect("band_save_fbo");
+        let band = pool.band_view(grown);
         // SAFETY: the compositor's GL context is current for the whole frame.
         unsafe {
             gl.Disable(ffi::BLEND);
@@ -3687,7 +3775,14 @@ impl GlesPipeline {
             gl.UseProgram(self.copy_linear_prog.id);
             gl.ActiveTexture(ffi::TEXTURE0);
             gl.Uniform1i(self.copy_linear_prog.u_tex, 0);
-            self.region_pass(gl, pool.width, pool.height, pool.scene_fbo.tex, save, grown);
+            self.view_pass(
+                gl,
+                self.copy_linear_prog.u_uv_window,
+                (pool.width, pool.height),
+                &View::whole(&pool.scene_fbo),
+                &band,
+                grown,
+            );
         }
     }
 
@@ -3695,7 +3790,8 @@ impl GlesPipeline {
     /// slice only drew a backdrop for the blur, and what it drew on top read beyond `grown`.
     fn restore_band(&self, gl: &CachedGl<'_>, pool_key: OutputPoolKey, inner: Rect, grown: Rect) {
         let pool = &self.output_pools[&pool_key];
-        let save = pool.band_save_fbo.as_ref().expect("band_save_fbo");
+        let band = pool.band_view(grown);
+        let scene = View::whole(&pool.scene_fbo);
         // SAFETY: the compositor's GL context is current for the whole frame.
         unsafe {
             gl.Disable(ffi::BLEND);
@@ -3703,13 +3799,14 @@ impl GlesPipeline {
             gl.UseProgram(self.copy_linear_prog.id);
             gl.ActiveTexture(ffi::TEXTURE0);
             gl.Uniform1i(self.copy_linear_prog.u_tex, 0);
+            let out = (pool.width, pool.height);
             for strip in band_strips(inner, grown) {
-                self.region_pass(
+                self.view_pass(
                     gl,
-                    pool.width,
-                    pool.height,
-                    save.tex,
-                    &pool.scene_fbo,
+                    self.copy_linear_prog.u_uv_window,
+                    out,
+                    &band,
+                    &scene,
                     strip,
                 );
             }
@@ -3753,8 +3850,8 @@ impl GlesPipeline {
         active_scissor: Option<(GLint, GLint, GLint, GLint)>,
     ) {
         let pool = &self.output_pools[&pool_key];
-        let blurred_tex = if xray {
-            pool.xray.as_ref().expect("xray").fbo.tex
+        let blurred = if xray {
+            View::whole(&pool.xray.as_ref().expect("xray").fbo)
         } else {
             let mut region = rect.expand(blur.reach() + 16.0);
             if let Some((sx, sy, sw, sh)) = active_scissor {
@@ -3768,19 +3865,20 @@ impl GlesPipeline {
                     region = clipped;
                 }
             }
-            let dst = &pool.glass_fbos.as_ref().expect("glass_fbos").frost;
+            let region = self.fit_blur_region(pool_key, region);
+            let dst = self.frost_view(pool_key, region, false);
             self.encode_backdrop(gl, pool_key, region);
             self.kawase_blur(
                 gl,
                 pool_key,
                 blur.passes as usize,
                 blur.radius,
-                dst,
+                &dst,
                 region,
                 sample_box,
             );
             self.bind_scene(gl, pool_key, active_scissor);
-            dst.tex
+            dst
         };
         let (radius, exp) = clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent));
         let p = &self.backdrop_blur_prog;
@@ -3795,8 +3893,10 @@ impl GlesPipeline {
             gl.Uniform2f(p.u_quad_size, quad_size.0, quad_size.1);
             gl.Uniform2f(p.u_output_size, pool.width as f32, pool.height as f32);
             gl.ActiveTexture(ffi::TEXTURE0);
-            gl.BindTexture(ffi::TEXTURE_2D, blurred_tex);
+            gl.BindTexture(ffi::TEXTURE_2D, blurred.tex);
             gl.Uniform1i(p.u_blur_tex, 0);
+            let [su, sv, ou, ov] = blurred.win.uv_map();
+            gl.Uniform4f(p.u_blur_uv, su, sv, ou, ov);
             gl.Uniform1f(p.u_opacity, opacity);
             gl.Uniform2f(p.u_rect_size, quad_size.0, quad_size.1);
             gl.Uniform1f(p.u_corner_radius, radius);
@@ -3851,28 +3951,27 @@ impl GlesPipeline {
         }
     }
 
-    /// Draw `src` over `dst` with the current program, limited to `region` (top-left output pixels).
-    unsafe fn region_pass(
+    /// Draw `src` into `dst` with the current program, limited to `region` (top-left pixels of an
+    /// output of `out`): each texel of `dst` reads the point of `src` that targets over the whole
+    /// output would (`View`). `uv_window` is the program's `u_uv_window`.
+    unsafe fn view_pass(
         &self,
         gl: &CachedGl<'_>,
-        out_w: i32,
-        out_h: i32,
-        src: GLuint,
-        dst: &FboTarget,
+        uv_window: GLint,
+        out: (i32, i32),
+        src: &View,
+        dst: &View,
         region: Rect,
     ) {
-        let sx = dst.width as f32 / out_w.max(1) as f32;
-        let sy = dst.height as f32 / out_h.max(1) as f32;
-        let x0 = (region.x * sx).floor().max(0.0) as GLint;
-        let x1 = ((region.right() * sx).ceil() as GLint).min(dst.width);
-        let y0 = ((out_h as f32 - region.bottom()) * sy).floor().max(0.0) as GLint;
-        let y1 = (((out_h as f32 - region.y) * sy).ceil() as GLint).min(dst.height);
+        let [ou, ov, su, sv] = dst.win.read_map(&src.win);
+        let (x0, y0, x1, y1) = dst.win.texels(out, region);
         unsafe {
+            gl.Uniform4f(uv_window, ou, ov, su, sv);
             gl.BindFramebuffer(ffi::FRAMEBUFFER, dst.fbo);
-            gl.Viewport(0, 0, dst.width, dst.height);
+            gl.Viewport(0, 0, dst.win.alloc.0, dst.win.alloc.1);
             gl.Enable(ffi::SCISSOR_TEST);
             gl.Scissor(x0, y0, (x1 - x0).max(0), (y1 - y0).max(0));
-            gl.BindTexture(ffi::TEXTURE_2D, src);
+            gl.BindTexture(ffi::TEXTURE_2D, src.tex);
             gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
             gl.Disable(ffi::SCISSOR_TEST);
         }
@@ -3961,6 +4060,9 @@ impl GlesPipeline {
                 region = clipped;
             }
         }
+        let region = self.fit_blur_region(pool_key, region);
+        let sharp_view = View::at(&glass.sharp, (out_w, out_h), (out_w, out_h), region);
+        let frost_view = self.frost_view(pool_key, region, false);
 
         self.encode_backdrop(gl, pool_key, region);
         let (want, wide) = if material.liquid_glass {
@@ -3971,10 +4073,10 @@ impl GlesPipeline {
         };
         let has_frost = !material.liquid_glass || material.frost > 0.001;
         if has_frost {
-            self.frost_backdrop(gl, pool_key, want, &glass.frost, region, sample_box);
+            self.frost_backdrop(gl, pool_key, want, &frost_view, region, sample_box);
             if wide > 0.0 {
-                let frost_wide = glass.frost_wide.as_ref().expect("frost_wide");
-                self.frost_backdrop(gl, pool_key, wide, frost_wide, region, sample_box);
+                let frost_wide = self.frost_view(pool_key, region, true);
+                self.frost_backdrop(gl, pool_key, wide, &frost_wide, region, sample_box);
             }
         }
 
@@ -3993,6 +4095,10 @@ impl GlesPipeline {
             gl.Uniform2f(p.u_output_size, out_w as f32, out_h as f32);
             let sb = sample_box.unwrap_or(Rect::new(0.0, 0.0, out_w as f32, out_h as f32));
             gl.Uniform4f(p.u_sample_box, sb.x, sb.y, sb.right(), sb.bottom());
+            let [su, sv, ou, ov] = sharp_view.win.uv_map();
+            gl.Uniform4f(p.u_sharp_uv, su, sv, ou, ov);
+            let [su, sv, ou, ov] = frost_view.win.uv_map();
+            gl.Uniform4f(p.u_frost_uv, su, sv, ou, ov);
 
             for (unit, (tex, loc)) in [
                 (glass.sharp.tex, p.u_backdrop_tex),

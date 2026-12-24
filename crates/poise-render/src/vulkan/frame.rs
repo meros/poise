@@ -1411,6 +1411,8 @@ impl FrameContext<'_> {
                 u_corner_radius: radius,
                 u_squircle_exp: exponent,
                 u_effects: [blur.brightness, blur.contrast, blur.saturation, blur.noise],
+                // Vulkan's blur targets hold the whole output.
+                u_blur_uv: [1.0, 1.0, 0.0, 0.0],
             },
             &[blurred],
             Vertices::Quad,
@@ -1524,6 +1526,9 @@ impl FrameContext<'_> {
         let params = shaders::liquid_glass::Params {
             u_output_size: [out_w, out_h],
             u_sample_box: [sample.x, sample.y, sample.right(), sample.bottom()],
+            // Vulkan's copies hold the whole output.
+            u_sharp_uv: [1.0, 1.0, 0.0, 0.0],
+            u_frost_uv: [1.0, 1.0, 0.0, 0.0],
             u_surface_rect: [origin.x, origin.y, origin.w, origin.h],
             u_surface_src_uv: surface.map_or([0.0; 4], |t| t.source_uv(surface_src)),
             u_has_surface_tex: i32::from(surface.is_some()),

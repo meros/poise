@@ -54,6 +54,7 @@ pub(super) struct SurfaceTexProgram {
 pub(super) struct KawaseProgram {
     pub id: GLuint,
     pub u_tex: GLint,
+    pub u_uv_window: GLint,
     pub u_halfpixel: GLint,
     pub u_offset: GLint,
     pub u_uv_min: GLint,
@@ -78,6 +79,7 @@ pub(super) struct BackdropBlurProgram {
     pub u_corner_radius: GLint,
     pub u_squircle_exp: GLint,
     pub u_effects: GLint,
+    pub u_blur_uv: GLint,
 }
 
 pub(super) struct ShadowProgram {
@@ -99,6 +101,8 @@ pub(super) struct LiquidGlassProgram {
     pub u_quad_size: GLint,
     pub u_output_size: GLint,
     pub u_sample_box: GLint,
+    pub u_sharp_uv: GLint,
+    pub u_frost_uv: GLint,
     pub u_backdrop_tex: GLint,
     pub u_frost_tex: GLint,
     pub u_frost_wide_tex: GLint,
@@ -141,6 +145,7 @@ pub(super) struct LiquidGlassProgram {
 pub(super) struct EncodeProgram {
     pub id: GLuint,
     pub u_tex: GLint,
+    pub u_uv_window: GLint,
 }
 
 pub(super) struct PresentProgram {
@@ -291,6 +296,8 @@ pub(super) fn build_liquid_glass_program(gl: &ffi::Gles2, id: GLuint) -> LiquidG
         u_quad_size: uniform_loc(gl, id, "u_quad_size"),
         u_output_size: uniform_loc(gl, id, "u_output_size"),
         u_sample_box: uniform_loc(gl, id, "u_sample_box"),
+        u_sharp_uv: uniform_loc(gl, id, "u_sharp_uv"),
+        u_frost_uv: uniform_loc(gl, id, "u_frost_uv"),
         u_backdrop_tex: uniform_loc(gl, id, "u_backdrop_tex"),
         u_frost_tex: uniform_loc(gl, id, "u_frost_tex"),
         u_frost_wide_tex: uniform_loc(gl, id, "u_frost_wide_tex"),

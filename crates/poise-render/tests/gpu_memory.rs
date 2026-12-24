@@ -162,8 +162,12 @@ fn blur_makes_two_copies_and_the_pyramid_and_trim_frees_them() {
     let mut gpu = renderer();
     let memory = draw(&mut gpu, &scene(Effect::Blur));
     assert!(memory.blur_pyramid > 0, "{memory:?}");
-    // sharp and a half-size frost; the wide frost is glass's alone.
-    assert_eq!(memory.glass, RGBA8 + FROST, "{memory:?}");
+    // sharp and a half-size frost, each holding only the region the blur reads; the wide frost
+    // is glass's alone.
+    assert!(
+        memory.glass > 0 && memory.glass < RGBA8 + FROST,
+        "{memory:?}"
+    );
 
     // Still in use: a trim that keeps what was used in the last minute frees nothing.
     gpu.backend
@@ -182,13 +186,18 @@ fn blur_makes_two_copies_and_the_pyramid_and_trim_frees_them() {
 
     // Drawn again, the blur makes what it needs again.
     let again = draw(&mut gpu, &scene(Effect::Blur));
-    assert_eq!(again.glass, RGBA8 + FROST, "{again:?}");
+    assert_eq!(again.glass, memory.glass, "{again:?}");
 }
 
 #[test]
 fn glass_makes_the_wide_frost_too() {
     let mut gpu = renderer();
     let memory = draw(&mut gpu, &scene(Effect::Glass));
-    assert_eq!(memory.glass, RGBA8 + 2 * FROST, "{memory:?}");
+    let blur_only = draw(&mut renderer(), &scene(Effect::Blur)).glass;
+    assert!(
+        memory.glass > blur_only,
+        "{memory:?}, a blur alone {blur_only}"
+    );
+    assert!(memory.glass < RGBA8 + 2 * FROST, "{memory:?}");
     assert!(memory.blur_pyramid > 0, "{memory:?}");
 }

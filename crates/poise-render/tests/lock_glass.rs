@@ -611,13 +611,13 @@ fn a_lock_at_rest_frees_the_desktop_and_the_unlock_draws_it_again() {
         "the clock frame after the release",
     );
     let locked = gpu.backend.gpu_memory();
-    // Here the lock card has glass as the panel does, so the lock makes the same full-output
-    // targets again; never more.
+    // The lock card has glass as the panel does; its copies hold only the region it reads, so
+    // never more than copies over the whole output, and the scene is the desktop's.
+    let (w, h) = (OUTPUT.w as u64, OUTPUT.h as u64);
+    let whole_glass = w * h * 4 + 2 * w.div_ceil(2) * h.div_ceil(2) * 4;
     assert!(
-        locked.total <= with_desktop.total,
-        "the lock alone holds no more than the desktop: {} vs {} bytes",
-        locked.total,
-        with_desktop.total
+        locked.glass < whole_glass && locked.scene == with_desktop.scene,
+        "the lock holds only its region: {locked:?}, whole-output copies {whole_glass} bytes"
     );
 
     // Unlocked: the desktop again, as before the lock.

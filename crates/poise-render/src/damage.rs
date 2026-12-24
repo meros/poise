@@ -45,6 +45,44 @@ pub fn partial_backdrop_reads(
     reads
 }
 
+/// The size, in whole output pixels, of the largest region a blur or glass of this frame reads:
+/// what the blur and glass targets must hold (`targets::RegionSize`). The whole output when an
+/// x-ray blur is drawn, whose cache is made from all of it; `None` when nothing reads.
+pub fn backdrop_need(
+    graph: &RenderGraph,
+    origin_x: f32,
+    origin_y: f32,
+    scale: f32,
+    (out_w, out_h): (i32, i32),
+) -> Option<(i32, i32)> {
+    let full = Rect::new(0.0, 0.0, out_w as f32, out_h as f32);
+    let mut need: Option<(i32, i32)> = None;
+    for pass in &graph.passes {
+        let (PassKind::MainComposite { ops } | PassKind::OffscreenGroup { ops, .. }) = &pass.kind
+        else {
+            continue;
+        };
+        for op in ops {
+            let reach = match op {
+                DrawOp::BackdropBlurOverlay { xray: true, .. } => return Some((out_w, out_h)),
+                DrawOp::BackdropBlurOverlay { blur, .. } => blur.reach() + 16.0,
+                DrawOp::LiquidGlassOverlay { material, .. } => {
+                    material.backdrop_reach() * scale + 16.0
+                }
+                _ => continue,
+            };
+            // A little more than the draws grow their regions by: they round outwards.
+            if let Some(footprint) = op_physical_bounds(op, origin_x, origin_y, scale)
+                && let Some(region) = footprint.expand(reach + 4.0).intersection(full)
+            {
+                let size = (region.w.ceil() as i32 + 1, region.h.ceil() as i32 + 1);
+                need = Some(need.map_or(size, |n| (n.0.max(size.0), n.1.max(size.1))));
+            }
+        }
+    }
+    need
+}
+
 /// The damage `slice` snapped out to whole pixels, and that grown by the reach of every read
 /// that meets it, when any does. A read is counted once the grown rectangle meets it, and its
 /// reach adds to the others', since a blur above a blur reads what the lower one drew.

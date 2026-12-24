@@ -88,6 +88,24 @@ void main() {
 }
 "#;
 
+/// [`FULLSCREEN_VERT_SHADER`] for passes between targets that hold regions (`gles::pool::View`):
+/// the source is read at `v_uv = xy + a_pos * zw`; zero, the default, reads it as a whole.
+/// GLES only: the Vulkan renderer's targets are whole.
+pub const REGION_VERT_SHADER: &str = r#"#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 a_pos;
+
+uniform vec4 u_uv_window;
+
+out vec2 v_uv;
+
+void main() {
+    gl_Position = vec4(a_pos * 2.0 - 1.0, 0.0, 1.0);
+    v_uv = all(equal(u_uv_window.zw, vec2(0.0))) ? a_pos : u_uv_window.xy + a_pos * u_uv_window.zw;
+}
+"#;
+
 /// Shared $C^2$ superellipse squircle SDF + screen-space derivative `|∇f|` anti-aliasing helper.
 macro_rules! squircle_sdf_glsl {
     () => {
@@ -917,6 +935,7 @@ uniform vec2 u_rect_size;
 uniform float u_corner_radius;
 uniform float u_squircle_exp;
 uniform vec4 u_effects; // brightness, contrast, saturation, noise
+uniform vec4 u_blur_uv;  // texture coordinate = screen uv * xy + zw (the target holds a region)
 
 out vec4 frag_color;
 "#,
@@ -943,7 +962,7 @@ void main() {
             discard;
         }
     }
-    vec3 c = texture(u_blur_tex, v_screen_uv).rgb;
+    vec3 c = texture(u_blur_tex, clamp(v_screen_uv * u_blur_uv.xy + u_blur_uv.zw, 0.0, 1.0)).rgb;
     c = mix(vec3(dot(c, vec3(0.3086, 0.6094, 0.0820))), c, u_effects.z);
     c = (c - 0.5) * u_effects.y + 0.5;
     c += u_effects.x - 1.0 + noise_at(v_screen_uv) * u_effects.w;
@@ -1051,6 +1070,8 @@ uniform "#,
 
 uniform vec2 u_output_size;         // (W, H) in physical pixels
 uniform vec4 u_sample_box;          // (x0, y0, x1, y1) top-left pixels the backdrop is read in
+uniform vec4 u_sharp_uv;            // texture coordinate of the sharp copy = uv * xy + zw
+uniform vec4 u_frost_uv;            // the same for both frost copies
 uniform vec4 u_surface_rect;        // (x, y, w, h) of the owning surface in top-left pixels
 uniform vec4 u_surface_src_uv;      // (u0, v0, u_span, v_span)
 uniform int u_has_surface_tex;
@@ -1106,23 +1127,24 @@ const float EDGE_KEYLINE = 0.28;
 const float LIP_PX = 7.0;
 const float LIP_W = 5.0;
 
-vec2 buffer_uv(vec2 p) {
+vec2 buffer_uv(vec2 p, vec4 window) {
     // What is underneath is read only inside the sample box (a clip's inside, else the output).
     p = clamp(p, u_sample_box.xy + 0.5, max(u_sample_box.zw - 0.5, u_sample_box.xy + 0.5));
-    vec2 uv = p / u_output_size;
-    return clamp(vec2(uv.x, 1.0 - uv.y), 0.0, 1.0);
+    vec2 uv = clamp(p / u_output_size, 0.0, 1.0);
+    // The copies hold the region this glass reads: `window` maps the output to them.
+    return clamp(vec2(uv.x, 1.0 - uv.y) * window.xy + window.zw, 0.0, 1.0);
 }
 
 vec3 sharp_at(vec2 p) {
-    return texture(u_backdrop_tex, buffer_uv(p)).rgb;
+    return texture(u_backdrop_tex, buffer_uv(p, u_sharp_uv)).rgb;
 }
 
 vec3 frosted_at(vec2 p) {
-    return texture(u_frost_tex, buffer_uv(p)).rgb;
+    return texture(u_frost_tex, buffer_uv(p, u_frost_uv)).rgb;
 }
 
 vec3 frosted_wide_at(vec2 p) {
-    return texture(u_frost_wide_tex, buffer_uv(p)).rgb;
+    return texture(u_frost_wide_tex, buffer_uv(p, u_frost_uv)).rgb;
 }
 
 vec3 backdrop_at(vec2 p, float extra_blur) {

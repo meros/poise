@@ -1,0 +1,225 @@
+#![cfg(feature = "gles")]
+//! Blur and glass targets hold only the region that a frame reads (`gles::pool::View`,
+//! `targets::RegionSize`): the picture is the one a renderer that never drew before draws, while
+//! glass moves and while a region grows, and moving glass makes no targets.
+
+use std::collections::{BTreeMap, HashMap};
+
+use poise_math::Rect;
+use poise_render::gles::{OffscreenGlesRenderer, target_allocations};
+use poise_render::png::RgbaFrame;
+use poise_render::{KmsCapabilities, RenderGraph};
+use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
+use poise_wm::{LayerEffects, WindowBlur};
+
+const W: u32 = 640;
+const H: u32 = 400;
+const OUTPUT: Rect = Rect {
+    x: 0.0,
+    y: 0.0,
+    w: W as f32,
+    h: H as f32,
+};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Effect {
+    Blur,
+    Glass,
+}
+
+fn buffer(id: u64, w: u32, h: u32, opaque: bool) -> BufferHandle {
+    BufferHandle {
+        id,
+        width: w,
+        height: h,
+        opaque,
+        generation: 1,
+    }
+}
+
+/// A patterned wallpaper, so that a blur that reads the wrong place shows, and one translucent
+/// window at `window` with `effect` behind it.
+fn scene(effect: Effect, window: Rect) -> SceneGraph {
+    let mut scene = SceneGraph::new();
+    let wall = scene.surfaces.create_surface();
+    scene
+        .surfaces
+        .commit_buffer(wall, Some(buffer(1, W, H, true)), vec![]);
+    let node = scene.add_node(
+        scene.root,
+        SceneNodeKind::LayerSurface {
+            surface: wall,
+            namespace: "wallpaper".into(),
+        },
+        OUTPUT,
+    );
+    scene.get_mut(node).unwrap().z_index = -500;
+
+    let surface = scene.surfaces.create_surface();
+    scene
+        .surfaces
+        .commit_buffer(surface, Some(buffer(2, 64, 64, false)), vec![]);
+    let kind = match effect {
+        Effect::Blur => {
+            let blur = WindowBlur {
+                enabled: true,
+                passes: 2,
+                radius: 5.0,
+                ..WindowBlur::default()
+            };
+            let blur_node = scene.add_node(
+                scene.root,
+                SceneNodeKind::BackdropBlur {
+                    surface,
+                    blur,
+                    xray: false,
+                },
+                window,
+            );
+            scene.get_mut(blur_node).unwrap().z_index = 9;
+            SceneNodeKind::SurfaceInstance {
+                surface,
+                window: None,
+                use_frozen_snapshot: false,
+            }
+        }
+        Effect::Glass => {
+            let mut fx = LayerEffects::default();
+            fx.apply_directives("liquid_glass enable; liquid_glass_frost 0.35")
+                .expect("directives");
+            scene.set_layer_effects(BTreeMap::from([("panel".to_string(), fx)]));
+            scene
+                .surfaces
+                .set_layer_namespace(surface, Some("panel".to_string()));
+            scene.surfaces.set_effect_shape(
+                surface,
+                SurfaceEffectShapeState::Explicit(vec![EffectShape {
+                    rect: Rect::new(0.0, 0.0, window.w, window.h),
+                    radii: [16.0; 4],
+                    feather: 1.0,
+                }]),
+            );
+            SceneNodeKind::LayerSurface {
+                surface,
+                namespace: "panel".into(),
+            }
+        }
+    };
+    let node = scene.add_node(scene.root, kind, window);
+    scene.get_mut(node).unwrap().z_index = 10;
+    scene
+}
+
+fn renderer() -> OffscreenGlesRenderer {
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let mut wall = Vec::with_capacity((W * H * 4) as usize);
+    for y in 0..H {
+        for x in 0..W {
+            let check = ((x / 24) + (y / 24)) % 2 == 0;
+            let v = if check { 220 } else { 30 };
+            wall.extend_from_slice(&[v, (x * 255 / W) as u8, (y * 255 / H) as u8, 255]);
+        }
+    }
+    gpu.import_rgba(1, W, H, &wall).expect("upload");
+    gpu.import_rgba(2, 64, 64, &vec![60; 64 * 64 * 4])
+        .expect("upload");
+    gpu
+}
+
+fn draw(gpu: &mut OffscreenGlesRenderer, scene: &SceneGraph) -> RgbaFrame {
+    let graph = RenderGraph::compile_for_output(
+        scene,
+        OUTPUT,
+        vec![OUTPUT],
+        KmsCapabilities::default(),
+        None,
+    );
+    let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
+    let result = gpu.render_rgba_with_age(&graph, &textures, 0);
+    gpu.textures = textures;
+    result.expect("render").1
+}
+
+fn worst_delta(a: &RgbaFrame, b: &RgbaFrame) -> u8 {
+    a.data
+        .iter()
+        .zip(&b.data)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap()
+}
+
+/// One renderer draws every frame, a fresh one each frame alone: the pictures are the same, so
+/// nothing that earlier frames left in the targets shows.
+fn same_as_fresh(effect: Effect, windows: &[Rect]) -> u64 {
+    let mut gpu = renderer();
+    let mut made = 0;
+    for (i, &window) in windows.iter().enumerate() {
+        let s = scene(effect, window);
+        let start = target_allocations();
+        let kept = draw(&mut gpu, &s);
+        if i > 0 {
+            made += target_allocations() - start;
+        }
+        let fresh = draw(&mut renderer(), &s);
+        let delta = worst_delta(&kept, &fresh);
+        assert!(
+            delta <= 1,
+            "{effect:?} frame {i} at {window:?}: {delta} off a fresh renderer"
+        );
+    }
+    made
+}
+
+#[test]
+fn moving_glass_and_blur_draw_the_same_and_make_no_targets() {
+    for effect in [Effect::Glass, Effect::Blur] {
+        // From the middle, where its region is largest (near an edge the output cuts it), all
+        // over the output.
+        let windows: Vec<Rect> = [(220.0, 140.0), (10.0, 30.0), (420.0, 260.0), (300.0, 20.0)]
+            .into_iter()
+            .chain((0..6).map(|i| (10.0 + i as f32 * 70.0, 270.0 - i as f32 * 45.0)))
+            .map(|(x, y)| Rect::new(x, y, 200.0, 120.0))
+            .collect();
+        let made = same_as_fresh(effect, &windows);
+        assert_eq!(made, 0, "{effect:?}: moving made {made} targets");
+    }
+}
+
+#[test]
+fn a_growing_region_draws_the_same_and_makes_few_targets() {
+    for effect in [Effect::Glass, Effect::Blur] {
+        let windows: Vec<Rect> = (0..10)
+            .map(|i| {
+                let t = i as f32 / 9.0;
+                Rect::new(
+                    (1.0 - t) * 260.0,
+                    (1.0 - t) * 160.0,
+                    120.0 + t * 520.0,
+                    80.0 + t * 320.0,
+                )
+            })
+            .collect();
+        let made = same_as_fresh(effect, &windows);
+        // Each remake makes the three copies and both Kawase chains (five levels each) anew.
+        let per_remake = 3 + 2 * 5;
+        assert!(
+            made <= 5 * per_remake,
+            "{effect:?}: growing made {made} targets"
+        );
+    }
+}
+
+#[test]
+fn small_glass_holds_less_than_the_whole_output() {
+    let mut gpu = renderer();
+    draw(
+        &mut gpu,
+        &scene(Effect::Glass, Rect::new(200.0, 150.0, 120.0, 60.0)),
+    );
+    let memory = gpu.backend().gpu_memory();
+    // Over the whole output: a sharp copy and two half-size frost copies.
+    let whole = u64::from(W * H * 4) + 2 * u64::from((W / 2) * (H / 2) * 4);
+    assert!(memory.glass > 0, "{memory:?}");
+    assert!(memory.glass < whole, "{memory:?}");
+}
