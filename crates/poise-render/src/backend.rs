@@ -5,7 +5,7 @@ use thiserror::Error;
 use crate::graph::{PassKind, RenderGraph};
 use crate::png::RgbaFrame;
 
-/// User/CLI preference for selecting Poise's Plane 4 GPU renderer backend.
+/// User/CLI preference for selecting Poise's GPU renderer backend.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RendererPreference {
@@ -41,7 +41,7 @@ impl RendererPreference {
     }
 }
 
-/// Concrete Plane 4 renderer backend active at runtime.
+/// Concrete renderer backend active at runtime.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ActiveRendererKind {
@@ -177,7 +177,7 @@ pub struct FrameStats {
     pub missing_textures: usize,
     /// True when the output frame was rendered in HDR / wide-gamut mode.
     pub hdr_active: bool,
-    /// Which Plane 4 renderer executed this frame.
+    /// Which renderer executed this frame.
     pub renderer_kind: ActiveRendererKind,
     /// Where the frame's CPU time went, for the slow frame log.
     pub cpu: FrameCpuTimes,

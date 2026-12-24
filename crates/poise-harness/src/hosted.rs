@@ -103,7 +103,7 @@ impl HostedDesk {
         poise_command(self.tmp.path(), args)
     }
 
-    /// Ask the host, as `poise-switch` does. `None` when it is gone.
+    /// Ask the host, as `poise-host ctl` does. `None` when it is gone.
     #[must_use]
     pub fn ask(&self, request: &Value) -> Option<Value> {
         let mut sock = UnixStream::connect(self.wayland_socket.with_extension("host")).ok()?;

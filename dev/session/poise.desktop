@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Poise
-Comment=Tiling Wayland compositor with Liquid Glass
+Comment=Tiling Wayland compositor
 Exec=poise-session
 TryExec=poise
 Type=Application

@@ -8,7 +8,7 @@ Poise implements the wlroots-style capture protocols, so the usual tools work un
 | `ext-image-capture-source-v1` (output and `ext-foreign-toplevel-list` window sources) | newer `grim`, OBS `wlrobs`, `xdg-desktop-portal-wlr` ≥ 0.8 |
 | `ext-image-copy-capture-v1` (shm + DMA-BUF, damage, `paint_cursors`) | same |
 
-Captures are rendered through the normal Plane 4 GLES pipeline (`crates/poise-backend/src/protocols/screencopy.rs`):
+Captures are drawn by the renderer that draws the screen, GLES or Vulkan (`crates/poise-backend/src/protocols/screencopy.rs`):
 SHM buffers via an offscreen texture + readback, DMA-BUF buffers by rendering straight into the
 client's buffer (zero-copy into PipeWire). While the session is locked every capture is an opaque black frame:
 neither the desktop nor the lock screen leaves the compositor. Window (toplevel) captures contain only the window's
@@ -30,7 +30,8 @@ grim -c ~/with-cursor.png             # include the pointer
 Needs PipeWire, `xdg-desktop-portal` and `xdg-desktop-portal-wlr` running in the user session.
 
 1. **Environment.** Poise sets `XDG_CURRENT_DESKTOP=poise:sway:wlroots` for everything it spawns, and on the DRM
-   backend exports `WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE SWAYSOCK I3SOCK` with
+   backend exports `WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE SWAYSOCK I3SOCK` (and `DISPLAY` and
+   `XDG_SESSION_ID` when they are set) with
    `dbus-update-activation-environment --systemd` and starts `poise-session.target` at startup
    (`PoiseState::start_systemd_session`; `POISE_SYSTEMD_SESSION=0` opts out), so D-Bus-activated portals find the
    compositor. The nested backend does not export: it must not take over the host session's portals.

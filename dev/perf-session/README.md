@@ -1,9 +1,9 @@
 # The performance round's real-screen sitting
 
-What the benchmarks cannot measure: the owner's laptop (eDP-1 at 120 Hz, DP at 60 Hz) under
+What the benchmarks cannot measure: a laptop with a second screen (eDP-1 at 120 Hz, DP at 60 Hz) under
 the session's own Poise. One sitting of about 45 minutes, plus a passive part. Each step is one
 Fyr Run card; the agent posts them in this order and reads the results itself. Every script
-changes nothing in the session and restores what it touches (PSR, VRR) when it stops.
+restores what it touches (PSR, VRR) when it stops. Part A leaves the focus on the last screen.
 
 Before: main installed and switched to (`nix profile upgrade poise && poise-host ctl switch`),
 unlocked, on mains power for A and D, on battery for B. Build present-watch once:

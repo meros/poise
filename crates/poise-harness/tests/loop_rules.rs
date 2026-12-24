@@ -1,4 +1,4 @@
-//! Step 7a of docs/ENGINE_AND_SHELL.md, "The loop": what changes nothing in the world draws
+//! The loop (docs/ENGINE_AND_SHELL.md, "The loop"): what changes nothing in the world draws
 //! nothing and rebuilds nothing, and what does change is still drawn.
 //!
 //! The counters are process-wide (`poise_backend::counters`), so the tests here take turns.

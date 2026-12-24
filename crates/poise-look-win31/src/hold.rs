@@ -1,5 +1,5 @@
-//! The settle rule in the 3.1 look (docs/ENGINE_AND_SHELL.md, "Step 7c"). The engine holds a
-//! layout change until its clients have answered; meanwhile the windows it holds, and the tiled
+//! The settle rule in the 3.1 look (docs/ENGINE_AND_SHELL.md, "The settle rule"). The engine holds
+//! a layout change until its clients have answered; meanwhile the windows it holds, and the tiled
 //! windows of their spaces, stay where they were last drawn, and a new window it holds is not
 //! drawn. When it lets them go they all jump to their new places in one frame: the 3.1 look does
 //! not animate.

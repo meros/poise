@@ -1,4 +1,5 @@
-//! M3b: the live overview, driven by touchpad swipes (docs/ENGINE_AND_SHELL.md, "M3b").
+//! The live overview, driven by touchpad swipes (docs/ENGINE_AND_SHELL.md, "The overview and
+//! swipes").
 //!
 //! The clock is the test's (`poise_tick`), so the fingers' speed is exact: updates sent without a
 //! tick between them have no speed, and a tick between two updates sets it.

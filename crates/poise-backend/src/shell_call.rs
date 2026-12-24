@@ -1,6 +1,6 @@
-//! A call to the shell and what follows it (contract 1, step 8): the shell gets an event, the
-//! engine runs the effects it asked for in order, tells clients the plan inside one transaction
-//! (step 7c), and draws.
+//! A call to the shell and what follows it (contract 1): the shell gets an event, the
+//! engine runs the effects it asked for in order, tells clients the plan inside one transaction,
+//! and draws.
 
 use poise_math::Point;
 use poise_shell::{Effect, Effects, PointerWarp, Shell};

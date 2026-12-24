@@ -1,4 +1,5 @@
-# Sourced by run-tty.sh and run-vkms.sh before they change the GL variables.
+# Sourced by run-tty.sh, run-vkms.sh and the package's wrapper (flake.nix) before they change the GL
+# variables.
 #
 # Records each variable's current value in POISE_ORIG_<VAR> (empty = unset, "=v" = set to v), so
 # Poise gives its children the original environment (crates/poise-host/src/child_env.rs, which

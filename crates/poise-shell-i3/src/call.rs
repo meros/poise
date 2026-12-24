@@ -1,5 +1,5 @@
 //! What the i3 shell does with its WM's events and its own actions inside a call from the engine
-//! (contract 1, step 8): the shell's half of each, and [`Effect`]s for the engine's half.
+//! (contract 1): the shell's half of each, and [`Effect`]s for the engine's half.
 
 use poise_config::{FocusOnWindowActivation, InputAction};
 use poise_math::Point;

@@ -523,7 +523,7 @@ fn a_returning_window_without_content_gives_its_place_back() {
 }
 
 /// After a restore the first settle sends configures to the returned windows, and they form one
-/// transaction (the settle rule, step 7c). A client that never answers holds that layout only
+/// transaction (the settle rule). A client that never answers holds that layout only
 /// until the timeout: then every returned window is drawn at its tile.
 #[test]
 fn a_returning_window_that_never_answers_holds_the_layout_only_until_the_timeout() {

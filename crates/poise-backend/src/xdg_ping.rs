@@ -11,7 +11,7 @@
 //!
 //! The Sway IPC tree has no field for this (`urgent` means something else), so it is not there.
 //! A "not responding" look (dimming the window, a title suffix) would need the look to read this
-//! state per window; that belongs after v0.8 step 3, when the look gets its own input.
+//! state per window. It is not built.
 //!
 //! Pings are per client, not per window: one `xdg_wm_base` answers for all its windows, so a
 //! client with a ping in flight is not pinged again.
