@@ -335,7 +335,7 @@ The owner's direction: finish, land and enable what is built; start no new featu
 10. **Group H** (`train/h`): the other windows fade out as soon as a window goes fullscreen, Vulkan takes less GPU time per frame than GLES, a screen plugged in or out keeps an output command that still waits. In progress.
 11. **Then**: Vulkan V6 (numbers for the owner).
 
-Ready to land: dragging tiled windows with the mouse (`feat/tiled-drag`, [TILED_DRAG.md](TILED_DRAG.md)).
+Queued: dragging tiled windows with the mouse, after the performance round ([TILED_DRAG.md](TILED_DRAG.md)).
 
 The order between two groups that are ready at once can change; the goal lead decides.
 
