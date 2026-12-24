@@ -17,14 +17,20 @@ mkdir -p "$STATE_DIR"
 find "$STATE_DIR" -maxdepth 1 -type f \( -name 'poise.*log' -o -name 'run-tty-*.log' -o -name 'crash-*.log' \) \
     -mmin -1440 -exec cp {} "$OUT_DIR/" \; 2>/dev/null || true
 
-journalctl --no-pager -o short-precise --since "$SINCE" -t poise >"$OUT_DIR/journal-poise.txt" 2>&1 || true
-journalctl --no-pager -o short-precise --since "$SINCE" _COMM=poise >>"$OUT_DIR/journal-poise.txt" 2>&1 || true
+# What Poise and its host are called: the kernel cuts names at 15 characters, and the packaged
+# binary behind Nix's wrapper is `.poise-wrapped`.
+COMMS=(poise .poise-wrapped poise-host .poise-host-wra)
+MATCHES=(SYSLOG_IDENTIFIER=poise + SYSLOG_IDENTIFIER=poise-session)
+for comm in "${COMMS[@]}"; do MATCHES+=(+ "_COMM=$comm"); done
+# One query, so that a line that several of these match comes once and in its place.
+journalctl --no-pager -o short-precise --since "$SINCE" "${MATCHES[@]}" \
+    >"$OUT_DIR/journal-poise.txt" 2>&1 || true
 journalctl --no-pager -o short-precise --since "$SINCE" -k \
     | grep -iE 'drm|xe |xe:|i915|gpu|hang|reset|dp-|edp|mst|seat|suspend|resume|PM:' \
     >"$OUT_DIR/journal-kernel-drm.txt" 2>&1 || true
 journalctl --no-pager -o short-precise --since "$SINCE" -u systemd-logind \
     >"$OUT_DIR/journal-logind.txt" 2>&1 || true
-coredumpctl --no-pager list poise >"$OUT_DIR/coredumps.txt" 2>&1 || true
+coredumpctl --no-pager list "${COMMS[@]}" >"$OUT_DIR/coredumps.txt" 2>&1 || true
 
 {
     echo "# $(date -Is) $(uname -a)"
