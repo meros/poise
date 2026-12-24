@@ -415,22 +415,39 @@ impl AppearanceConfig {
         if look != LookKind::Edge {
             return out;
         }
-        let set = self.explicit;
-        let or = |set: bool, field: &mut f32, value: f32| {
-            if !set {
+        // What differs from the default was set too, by code instead of a config file.
+        let (set, plain) = (self.explicit, Self::default());
+        let or = |set: bool, field: &mut f32, plain: f32, value: f32| {
+            if !set && *field == plain {
                 *field = value;
             }
         };
-        or(set.border_width, &mut out.border_width, 2.0);
-        or(set.corner_radius, &mut out.corner_radius, 16.0);
-        or(set.corner_exponent, &mut out.corner_exponent, 2.0);
+        or(
+            set.border_width,
+            &mut out.border_width,
+            plain.border_width,
+            2.0,
+        );
+        or(
+            set.corner_radius,
+            &mut out.corner_radius,
+            plain.corner_radius,
+            16.0,
+        );
+        or(
+            set.corner_exponent,
+            &mut out.corner_exponent,
+            plain.corner_exponent,
+            2.0,
+        );
         or(
             set.animation_duration_ms,
             &mut out.animation_duration_ms,
+            plain.animation_duration_ms,
             300.0,
         );
-        or(set.open_scale, &mut out.open_scale, 0.96);
-        if !set.shadows {
+        or(set.open_scale, &mut out.open_scale, plain.open_scale, 0.96);
+        if !set.shadows && out.shadow.enabled == plain.shadow.enabled {
             out.shadow.enabled = true;
         }
         out
@@ -877,6 +894,14 @@ mod tests {
         assert_eq!((edge.border_width, edge.corner_radius), (1.0, 14.0));
         assert_eq!(edge.open_scale, 0.96);
         assert!(!edge.shadow.enabled);
+
+        // Set by code, as tests do.
+        let edge = AppearanceConfig {
+            border_width: 0.0,
+            ..AppearanceConfig::default()
+        }
+        .for_look(LookKind::Edge);
+        assert_eq!((edge.border_width, edge.corner_radius), (0.0, 16.0));
     }
 
     #[test]
