@@ -1,0 +1,152 @@
+//! A switch from an older build to this one, and back. It needs that build:
+//!
+//! `POISE_OLD=$HOME/.nix-profile/bin/poise cargo nextest run -p poise-harness \
+//!  --test live_switch_old_build --run-ignored all`
+
+use poise_harness::hosted::HostedDesk;
+use poise_harness::input_client::InputTestClient;
+use serde_json::{Value, json};
+
+fn switch(desk: &HostedDesk, command: &[String]) {
+    let mut args = vec!["switch", "--"];
+    args.extend(command.iter().map(String::as_str));
+    let (ok, reply) = desk.ctl(&args);
+    assert!(ok, "{reply}");
+}
+
+/// Each window by its title and the workspace it is on.
+fn places(desk: &HostedDesk) -> Vec<(String, String)> {
+    let json = desk.ipc().get_tree_json().expect("get_tree");
+    let mut found = Vec::new();
+    collect(&serde_json::from_str(&json).expect("tree"), "", &mut found);
+    found.sort();
+    found
+}
+
+fn collect(node: &Value, workspace: &str, found: &mut Vec<(String, String)>) {
+    let name = node["name"].as_str().unwrap_or_default();
+    let workspace = if node["type"] == "workspace" {
+        name
+    } else {
+        workspace
+    };
+    if node["pid"].is_number() {
+        found.push((name.to_owned(), workspace.to_owned()));
+    }
+    for list in ["nodes", "floating_nodes"] {
+        for child in node[list].as_array().into_iter().flatten() {
+            collect(child, workspace, found);
+        }
+    }
+}
+
+/// The owner can go to every window: it takes the focus on a workspace that a screen shows.
+fn all_in_reach(desk: &HostedDesk, apps: &mut [(&str, InputTestClient)]) {
+    for (name, app) in apps {
+        app.roundtrip();
+        let reply = desk.command(&format!("[title=^{name}$] focus"));
+        assert!(reply.contains("true"), "{name}: {reply}");
+        let window = desk.windows().into_iter().find(|w| w.0 == *name);
+        let (_, _, [_, _, w, h], focused) = window.unwrap_or_else(|| panic!("{name} is gone"));
+        assert!(focused && w > 0 && h > 0, "{name}: {focused} {w}x{h}");
+        let shown = desk.workspaces().into_iter().find(|w| w.focused).unwrap();
+        assert!(
+            shown.visible && !shown.output.is_empty(),
+            "{name}: {shown:?}"
+        );
+        let place = places(desk).into_iter().find(|(title, _)| title == name);
+        assert_eq!(place.unwrap().1, shown.name, "{name}");
+    }
+}
+
+#[test]
+#[ignore = "needs an older build of Poise in POISE_OLD"]
+fn a_window_on_an_agents_hidden_workspace_stays_in_reach() {
+    let old = std::env::var("POISE_OLD").expect("POISE_OLD, the program of an older build");
+    let desk = HostedDesk::start_with(&["--probation", "0", "--switch-limit", "20"], &[]);
+    let new: Vec<String> =
+        serde_json::from_value(desk.status()["command"].clone()).expect("command");
+    let config = desk.dir().join("config");
+    std::fs::write(&config, "xwayland disable\n").expect("config");
+    let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
+    let home = format!("HOME={}", path(desk.dir()));
+    let state = format!("XDG_STATE_HOME={}", path(desk.dir()));
+    let old: Vec<String> = [
+        "env",
+        &home,
+        &state,
+        "POISE_LOG_JOURNAL=0",
+        &old,
+        "--headless",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain([
+        "--config".into(),
+        path(&config),
+        "--ipc-socket".into(),
+        path(&desk.ipc_socket),
+        "--ai-socket".into(),
+        path(&desk.ai_socket),
+    ])
+    .collect();
+    switch(&desk, &old);
+
+    let mut apps = Vec::new();
+    for name in ["mine", "floats", "hidden"] {
+        let mut app = InputTestClient::connect(&desk.wayland_socket);
+        app.open_toplevel(name);
+        app.roundtrip();
+        apps.push((name, app));
+    }
+    let _ = desk.command("[title=^floats$] floating enable");
+    let mut ai = desk.ai();
+    ai.call_raw(
+        "ai.create_agent_workspace",
+        json!({ "name": "agent:x", "owner": "x", "width": 800.0, "height": 600.0 }),
+    )
+    .expect("the older build has agents' workspaces");
+    let windows = ai.get_desktop().expect("desktop").windows;
+    let hidden = windows
+        .iter()
+        .find(|w| w.title == "hidden")
+        .expect("hidden");
+    ai.call_raw(
+        "ai.move_window_to_workspace",
+        json!({ "window_id": hidden.id, "workspace": "agent:x" }),
+    )
+    .expect("move");
+    let _ = desk.command("[title=^mine$] focus");
+    // Poise reports its state at most every 16 ms.
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(100));
+    wait();
+    eprintln!("in the older build: {:?}", places(&desk));
+
+    let expected: Vec<(String, String)> = [("floats", "1"), ("hidden", "agent:x"), ("mine", "1")]
+        .map(|(name, ws)| (name.to_owned(), ws.to_owned()))
+        .into();
+    switch(&desk, &new);
+    assert_eq!(places(&desk), expected);
+    let focused: Vec<_> = desk.windows().into_iter().filter(|w| w.3).collect();
+    assert_eq!(focused.len(), 1, "{focused:?}");
+    assert_eq!(focused[0].0, "mine", "the switch moved the focus");
+    all_in_reach(&desk, &mut apps);
+    let mut app = InputTestClient::connect(&desk.wayland_socket);
+    app.open_toplevel("later");
+    app.roundtrip();
+    apps.push(("later", app));
+    let _ = desk.command("[title=^later$] move container to workspace 7");
+    let before = places(&desk);
+    wait();
+
+    let (ok, reply) = desk.ctl(&["back"]);
+    assert!(ok, "{reply}");
+    assert_eq!(desk.status()["command"], json!(old));
+    assert_eq!(places(&desk), before);
+    all_in_reach(&desk, &mut apps);
+    wait();
+
+    switch(&desk, &new);
+    assert_eq!(places(&desk), before);
+    all_in_reach(&desk, &mut apps);
+}
