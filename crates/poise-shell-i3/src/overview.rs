@@ -521,6 +521,7 @@ mod tests {
             shown: Shown::Normal,
             in_fullscreen: false,
             view: None,
+            carried: None,
             motion: Motion::Jump,
             in_focus: false,
             focused_inactive: false,

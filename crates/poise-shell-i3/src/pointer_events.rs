@@ -205,6 +205,9 @@ impl ShellI3 {
             self.drag_motion(eng, at, fx);
             return Handled::Yes;
         }
+        if self.carry_tile(at, fx) {
+            return Handled::Yes;
+        }
         let outcome = self.dispatch_routed(eng, InputEvent::PointerMotion { pos: at }, fx);
         if self.pointer_motion(eng.scene(), at) {
             fx.push(Effect::Redraw);
@@ -277,7 +280,15 @@ impl ShellI3 {
             self.end_drag(eng, fx);
             return Handled::Yes;
         }
-        // Configured `floating_modifier` + Left/Right drag to move/resize floating windows.
+        if let Some(held) = self.tile_button() {
+            // Another button changes nothing while the tile is held.
+            if !pressed && held == button {
+                self.drop_tile(eng, fx);
+            }
+            return Handled::Yes;
+        }
+        // Configured `floating_modifier` + Left/Right drag to move/resize floating windows, and
+        // to move tiles.
         if pressed
             && let Some(is_resize) = self.floating_modifier_drag(button, modifiers)
             && let Some(win) = poise_input::hit_test(eng.scene(), at).and_then(|h| h.window_id)
@@ -295,7 +306,9 @@ impl ShellI3 {
                     }
                 })
             };
-            if self.begin_drag(eng, win, edges, fx) {
+            if self.begin_drag(eng, win, edges, fx)
+                || (!is_resize && self.begin_tile_drag(eng, win, button, fx))
+            {
                 return Handled::Yes;
             }
         }

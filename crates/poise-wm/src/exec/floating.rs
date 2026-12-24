@@ -114,7 +114,7 @@ impl WmState {
     }
 
     /// Where the hotspot of the cursor is drawn: `pointer`, on a whole pixel of its output.
-    fn drawn_pointer(&self, pointer: Point) -> Point {
+    pub(crate) fn drawn_pointer(&self, pointer: Point) -> Point {
         self.output_at(pointer)
             .and_then(|id| self.outputs.get(&id))
             .map_or(pointer, |o| {

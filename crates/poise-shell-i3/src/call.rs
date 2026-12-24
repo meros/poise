@@ -62,6 +62,10 @@ impl ShellI3 {
                 return;
             }
             Event::WindowClosed { window, .. } => self.forget_drag_of(*window, fx),
+            // The lock takes the pointer, and the release with it.
+            Event::LockChanged => {
+                self.cancel_tile_drag(fx);
+            }
             _ => {}
         }
         let events = self.deliver(eng.world(), ev);
@@ -154,6 +158,7 @@ impl ShellI3 {
         }
         self.ai_record_timeline(&events, now_ms);
         self.ipc.events.extend(events);
+        self.check_tile_drag(fx);
     }
 
     /// Do the shell's actions; what is the engine's goes into `fx`.

@@ -14,6 +14,7 @@ use poise_types::{OutputId, WindowId};
 use crate::id::{NodeId, WorkspaceId};
 use crate::layout::LayoutEngineKind;
 use crate::state::WmState;
+use crate::tiled_drag::TiledDrag;
 use crate::tree::{
     Container, HideEdgeBorders, LayoutMode, SmartBorders, WindowMeta, Workspace, WorkspaceKind,
 };
@@ -81,7 +82,7 @@ pub(super) fn desktop(
     }));
     items.sort_by_key(|(height, _)| *height);
 
-    let previews = wm
+    let mut previews: Vec<Preview> = wm
         .snap
         .preview
         .iter()
@@ -100,6 +101,7 @@ pub(super) fn desktop(
             })
         })
         .collect();
+    previews.extend(builder.drag_previews());
     let selection = builder.selection();
     let resize = builder.resize();
     let mut desktop = Desktop {
@@ -303,9 +305,19 @@ impl Builder<'_> {
         let (_, _, w, h) = content.to_i32_rounded();
         let tiled = !fullscreen && !floating;
         let space = self.space_of(container);
-        let in_focus = wm
-            .focused_node
-            .is_some_and(|f| f == id || wm.has_ancestor(id, f));
+        // A carried tile looks focused, and is once it is dropped. No client is told before that.
+        let drag = wm.tiled_drag();
+        let carried = drag.filter(|d| d.window() == meta.window);
+        let in_focus = match drag {
+            Some(_) => carried.is_some(),
+            None => wm
+                .focused_node
+                .is_some_and(|f| f == id || wm.has_ancestor(id, f)),
+        };
+        let (space, shown) = match carried {
+            Some(drag) => (self.carry_space(drag).or(space), Shown::Normal),
+            None => (space, shown),
+        };
         Placement {
             window: meta.window,
             space,
@@ -318,10 +330,14 @@ impl Builder<'_> {
             shown,
             in_fullscreen: wm.fullscreen_ancestor(id).is_some(),
             // Around the center of `outer`. The look draws it so; nothing else changes.
-            view: (meta.view_scale != 1.0).then_some(View {
-                scale: meta.view_scale,
-                ..View::REST
-            }),
+            view: match carried {
+                Some(drag) => Some(drag.view(outer)),
+                None => (meta.view_scale != 1.0).then_some(View {
+                    scale: meta.view_scale,
+                    ..View::REST
+                }),
+            },
+            carried: carried.map(|drag| drag.held(outer)),
             motion: Motion::Jump,
             in_focus,
             focused_inactive: !in_focus
@@ -333,7 +349,7 @@ impl Builder<'_> {
             sticky: wm.is_sticky(wm.toplevel(id)),
             scratchpad: wm.scratchpad.contains(&wm.toplevel(id)),
             urgent: meta.urgent,
-            lifted: tiled && wm.is_lifted(id),
+            lifted: tiled && drag.map_or_else(|| wm.is_lifted(id), |_| carried.is_some()),
             plan: WindowPlan {
                 size: SizeRule::Exact(Size::new(w.max(1) as f32, h.max(1) as f32)),
                 output,
@@ -351,6 +367,55 @@ impl Builder<'_> {
             },
             frame,
         }
+    }
+
+    /// The space a carried tile is in: that of what is shown on the output under the pointer, the
+    /// still one of a strip. So it is on the screen wherever it is carried to.
+    fn carry_space(&self, drag: &TiledDrag) -> Option<poise_desktop::SpaceId> {
+        let ws = self.wm.outputs.get(&drag.output()?)?.active_workspace;
+        Some(self.still_space_of(ws))
+    }
+
+    /// The space of `ws` that does not scroll.
+    fn still_space_of(&self, ws: WorkspaceId) -> poise_desktop::SpaceId {
+        if self.wm.workspaces.get(&ws).and_then(viewport_of).is_some() {
+            super::still_space(ws)
+        } else {
+            ws.into()
+        }
+    }
+
+    /// The place a carried tile left, and the one it goes to.
+    fn drag_previews(&self) -> Vec<Preview> {
+        let wm = self.wm;
+        let Some(drag) = wm.tiled_drag() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if let Some(container) = wm
+            .window_to_node
+            .get(&drag.window())
+            .and_then(|id| wm.containers.get(id))
+            && wm.is_workspace_shown(container.workspace)
+            && self.shown(container.id) == Shown::Normal
+        {
+            out.push(Preview {
+                space: self.space_of(container),
+                rect: container.rect,
+                kind: PreviewKind::Well,
+            });
+        }
+        if let Some((_, landing)) = drag.landing()
+            && wm.is_workspace_shown(landing.workspace)
+        {
+            let space = Some(self.still_space_of(landing.workspace));
+            let mut add = |rect, kind| out.push(Preview { space, rect, kind });
+            add(landing.rect, PreviewKind::Drop);
+            if let Some(title) = landing.title {
+                add(title, PreviewKind::DropTitle);
+            }
+        }
+        out
     }
 
     /// The side the next window opens at, when `container` has the focus and is alone in a split
@@ -689,9 +754,14 @@ impl Builder<'_> {
     }
 
     /// Layer of a window, low to high: peeking workspaces, tiles, what floats, fullscreen, and
-    /// dialogs of what is fullscreen. These are the heights that the reconciler draws at.
+    /// dialogs of what is fullscreen, and what the pointer carries. These are the heights that the reconciler draws at.
     fn height(&self, id: NodeId, raised: bool) -> i32 {
         let wm = self.wm;
+        let carried = wm.tiled_drag().map(TiledDrag::window);
+        let window = || wm.containers.get(&id)?.as_leaf().map(|m| m.window);
+        if carried.is_some() && window() == carried {
+            return 1000;
+        }
         let presented = wm
             .workspace_of(id)
             .and_then(|ws| self.presented.get(&ws).copied())

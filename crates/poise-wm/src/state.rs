@@ -311,6 +311,8 @@ pub struct WmState {
     pub layout_rev: u64,
     /// Active floating toplevel undergoing interactive drag/resize, if any.
     pub(crate) active_floating_drag: Option<NodeId>,
+    /// The tile that the pointer carries, if any.
+    pub(crate) tiled_drag: Option<crate::tiled_drag::TiledDrag>,
     /// The tiled container the user moved last: drawn above the other tiles while it passes
     /// them, and left there, where at rest it overlaps nothing.
     pub(crate) lifted: Option<NodeId>,
@@ -400,6 +402,7 @@ impl WmState {
             previous_workspace_id: None,
             layout_rev: 0,
             active_floating_drag: None,
+            tiled_drag: None,
             lifted: None,
             snap: crate::snap::Snap::default(),
             active_binding_trigger: None,
@@ -1813,6 +1816,7 @@ impl WmState {
             previous_workspace_id: self.previous_workspace_id,
             layout_rev: self.layout_rev,
             active_floating_drag: self.active_floating_drag,
+            tiled_drag: None,
             lifted: self.lifted,
             snap: self.snap.clone(),
             active_binding_trigger: self.active_binding_trigger.clone(),
@@ -2465,6 +2469,7 @@ impl WmState {
         for ws in changes.dirty_layout {
             self.relayout_workspace(ws, events);
         }
+        self.refresh_tiled_drag();
     }
 
     /// Run `cmd`; tree commands act on `selected`, or on what is focused.
