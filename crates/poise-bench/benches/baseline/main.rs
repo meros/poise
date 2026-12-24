@@ -53,6 +53,7 @@ focus_follows_mouse yes
 floating_modifier Mod4 normal
 bindsym Mod4+1 workspace number 1
 bindsym Mod4+2 workspace number 2
+bindsym Mod4+f fullscreen toggle
 bindsym Mod4+g resize grow width 10 px
 bindsym Mod4+s resize shrink width 10 px
 bindsym Mod4+Left focus left
@@ -63,6 +64,7 @@ bindsym Mod4+Right focus right
 const KEY_1: u32 = 2;
 const KEY_2: u32 = 3;
 const KEY_S: u32 = 31;
+const KEY_F: u32 = 33;
 const KEY_G: u32 = 34;
 const KEY_X: u32 = 45;
 const KEY_LEFT: u32 = 105;
@@ -646,6 +648,14 @@ impl Scene<'_> {
             |_, input, i| {
                 input.binding(if i % 2 == 0 { KEY_2 } else { KEY_1 });
             },
+        );
+        // The focused window to fullscreen and back (the transition, the configures of it and of
+        // the windows it covers, the frames), with time to come to rest after each.
+        self.cost(
+            "fullscreen_in_out",
+            4 * scale,
+            Duration::from_millis(800),
+            |_, input, _| input.binding(KEY_F),
         );
         self.cost("client_commit_60hz", 60 * scale, FRAME, |app, _, _| {
             app.commit(0)
