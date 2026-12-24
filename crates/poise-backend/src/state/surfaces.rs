@@ -13,7 +13,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, RectangleKind,
     RegionAttributes, SubsurfaceCachedState, SurfaceAttributes, SurfaceData, TraversalAction,
-    add_pre_commit_hook, get_parent, with_states, with_surface_tree_downward,
+    add_pre_commit_hook, get_parent, get_role, with_states, with_surface_tree_downward,
 };
 use smithay::wayland::drm_syncobj::DrmSyncobjCachedState;
 use smithay::wayland::fractional_scale::{self, FractionalScaleHandler};
@@ -796,10 +796,21 @@ impl CompositorHandler for PoiseState {
 
 impl FractionalScaleHandler for PoiseState {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        // Without a role yet, it will most likely open on the focused output.
-        let scale = self
-            .surface_output(&surface)
-            .map_or_else(|| self.focused_output_scale(), |(_, scale)| scale);
+        let scale = if let Some((_, scale)) = self.surface_output(&surface) {
+            scale
+        } else {
+            // GTK 4 keeps this object of a pen's cursor when it frees the pen on
+            // `zwp_tablet_v2.removed`, and crashes on any event for it. A live switch from a build
+            // up to 0.8 sends `removed`. Such a cursor gets no role again, so no scale either;
+            // whatever else gets a role hears its scale then.
+            if surface.client().is_some_and(|c| self.is_returning(&c))
+                && get_role(&surface).is_none()
+            {
+                return;
+            }
+            // Without a role yet, it will most likely open on the focused output.
+            self.focused_output_scale()
+        };
         Self::set_surface_preferred_scale(&surface, f64::from(scale));
     }
 }
