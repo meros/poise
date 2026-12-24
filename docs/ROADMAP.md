@@ -329,8 +329,10 @@ The owner's direction: finish, land and enable what is built; start no new featu
 4. **Train c1** (`feat/v0.8-s8-trait-shell`): step 8 phase B, `fix/stale-tiled-rect` (also: a lone scrolling column fills the screen), `feat/open-below`, `fix/tile-backdrop`, `fix/glass-needs-buffer`, `fix/switch-keeps-runtime-settings`, `fix/lock-first-frame-limit`. Landed, `main` `0b04c3ca`.
 5. **Group C**: Mesa 26.3 and Rust 1.99.1, the first tick after idle, `perf/drag-step` (drag parts 2 and 3), `perf/build-cache` (gate worktree, faster tests, `poise-bench`), efficiency F, cleanup part 3. Landed with train c1, `main` `0b04c3ca`; HDR and VRR moved to group D.
 6. **Group D**: HDR (built, off by default, parked), VRR (fullscreen only), Vulkan V2 (partial damage, targets per output, shared damage rules) and V3 (dmabufs and fences), the wallpaper decoded off the drawing thread, the host keeping apps that a slow exit would lose, lints, and "Edge, lift, glass" as the default look (`poise_look` changes the look at run time). Landed, `main` `e237f6e6`. After it, one full baseline on main when the queue is calm; 7a's timings come from it and close the v0.8 table.
-7. **Group E**: fullscreen motion, GPU memory released while locked, the `state.rs` split, Vulkan V4, test and gate repairs, and this ROADMAP update.
-8. **Then**: Vulkan V5 (DRM with fallback) and V6 (numbers for the owner).
+7. **Group E** (`train/e`): windows no longer stretch while others open or close, fullscreen motion, GPU memory released while locked, the `state.rs` split, Vulkan V4 and V5 (DRM with fallback, opt-in), runtime settings kept over a switch, test and gate repairs. Landed, `main` `1480c197`; `baselines/v0.9.json` re-recorded on it.
+8. **Group F** (`train/f`): SDR scene targets in sRGB8 and half-size frost, blur and glass targets only as large as their region (GLES and Vulkan), the fade for apps that quit by themselves, cheaper scene nodes, the Vulkan trial scripts, group E's baseline recording. Landed, `main` `5ca81fcc`. Open: `release_frees_gpu_memory` fails on the owner's laptop, also on an earlier commit that passed before; cause unknown.
+9. **Group G** (`train/g`): cheaper pointer motion, the measuring scripts for a session on the real screens (`dev/perf-session`), follow-ups to the edge look, the bench built with the installed Poise's features. In progress.
+10. **Then**: Vulkan V6 (numbers for the owner).
 
 Queued: dragging tiled windows with the mouse, after the performance round ([TILED_DRAG.md](TILED_DRAG.md)).
 
