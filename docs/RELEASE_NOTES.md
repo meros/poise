@@ -60,6 +60,10 @@ The first version meant for every day, for people who like sway.
 - GTK 4 programs, bars and lock screens too, crashed at a live switch when a pen device was present,
   and when a touchscreen went away with a finger on them. Both are faults in GTK 4; Poise now works
   around them. One limit stays: [going back to an older build](LIVE_SWITCH.md#what-survives).
+- Apps keep touch also when Poise ends twice in quick succession, before the touchscreen is back.
+  Losing it could crash GTK 4 programs.
+- Poise no longer crashes at the very end of shutting down. It was seen with software drawing, and
+  nothing was lost.
 - Waybar and swayr work: Poise answers in the same words as sway. Which programs were tried is in
   [SWAY_PARITY.md](SWAY_PARITY.md#programs-for-sway).
 - `output <name> transform 90` and `270` turn the screen the same way as in sway. Before, they
