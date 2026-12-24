@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use poise_config::{AgentPeekStyle, InputAction, Keymap};
 use poise_desktop::ItemKey;
 use poise_input::{HitResult, Modifiers, SceneHit, hit_test, hit_test_scene};
-use poise_look_fx::SceneReconciler;
+use poise_look_edge::SceneReconciler;
 
 mod agent_hud_draw;
 mod command_palette_draw;
@@ -2367,7 +2367,7 @@ impl CompositionModeStack {
 
 #[cfg(test)]
 mod tests {
-    use poise_look_fx::ReconcilerConfig;
+    use poise_look_edge::ReconcilerConfig;
     use poise_testkit::Fx;
 
     use super::*;

@@ -1728,7 +1728,7 @@ pub fn snapped_src(src: Rect, world: Rect, scale: f32, snapped: (f32, f32)) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poise_look_fx::ReconcilerConfig;
+    use poise_look_edge::ReconcilerConfig;
     use poise_testkit::Fx;
     use poise_wm::WmState;
 

@@ -3,7 +3,7 @@
 //! Run with `cargo nextest run -p poise-render --features gles --test llvmpipe_wakeups
 //! --run-ignored all --no-capture`.
 
-use poise_look_fx::ReconcilerConfig;
+use poise_look_edge::ReconcilerConfig;
 use poise_math::Rect;
 use poise_render::RenderGraph;
 use poise_render::gles::OffscreenGlesRenderer;

@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_desktop::{Desktop, Item, ItemKey, LookMetrics, Motion, Shown, StyleOverrides};
-use poise_look_fx::ReconcilerConfig;
+use poise_look_edge::ReconcilerConfig;
 use poise_math::{Rect, Size};
 use poise_presence::AgentStatus;
 use poise_scene::{SceneGraph, SceneNodeKind, SpotlightConfig};

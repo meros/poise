@@ -1,7 +1,7 @@
 //! The look "Edge, lift, glass" (`docs/LOOK_EDGE.md`): which window has a ring, what is lifted,
 //! what its titles are, and that nothing is left moving once a change is over.
 
-use poise_look_fx::{EdgeStyle, ReconcilerConfig};
+use poise_look_edge::{EdgeStyle, ReconcilerConfig};
 use poise_math::{Rect, Srgba};
 use poise_scene::{SceneGraph, SceneNode, SceneNodeKind};
 use poise_testkit::Fx;

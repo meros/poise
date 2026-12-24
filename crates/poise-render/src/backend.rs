@@ -597,7 +597,7 @@ mod tests {
 
     #[test]
     fn window_effects_leave_fullscreen_to_direct_scanout() {
-        use poise_look_fx::{EdgeStyle, ReconcilerConfig};
+        use poise_look_edge::{EdgeStyle, ReconcilerConfig};
         use poise_testkit::Fx;
         use poise_wm::{WindowBlur, WmCommand, WmState};
 
@@ -721,7 +721,7 @@ mod tests {
 
     #[test]
     fn per_window_effects_preserve_fullscreen_direct_scanout_and_glass_tab_strip_compiles() {
-        use poise_look_fx::{EdgeStyle, ReconcilerConfig};
+        use poise_look_edge::{EdgeStyle, ReconcilerConfig};
         use poise_testkit::Fx;
         use poise_wm::{LayoutMode, WindowBlur, WmCommand, WmState};
 

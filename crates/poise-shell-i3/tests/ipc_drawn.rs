@@ -13,7 +13,7 @@
 //! decoded with the types of `swayipc`.
 
 use poise_ipc::{IpcMessage, IpcRouter, IpcSessionInfo, MessageType};
-use poise_look_fx::ReconcilerConfig;
+use poise_look_edge::ReconcilerConfig;
 use poise_math::Rect;
 use poise_shell_i3::ipc::{DrawnFrames, ShellIpc, drawn_frames};
 use poise_testkit::Fx;

@@ -17,7 +17,7 @@ use mirror::Mirror as Gpu;
 use poise_ai::{
     PaneConstraint, PaneRole, PinnedEdge, dry_run_solved_layout, solve_spatial_constraints,
 };
-use poise_look_fx::{EdgeStyle, ReconcilerConfig, SceneReconciler};
+use poise_look_edge::{EdgeStyle, ReconcilerConfig, SceneReconciler};
 use poise_math::{Oklch, Rect, Size, Srgba};
 use poise_presence::ProvenanceKind;
 use poise_render::{DrawOp, PassKind, RenderGraph, RgbaFrame};
@@ -674,7 +674,7 @@ fn golden_overview_live_windows() {
     assert_eq!(overview.tiles.len(), 4);
     let world = poise_testkit::world_of(&wm);
     let held = std::collections::BTreeSet::new();
-    let around = poise_look_fx::Surroundings {
+    let around = poise_look_edge::Surroundings {
         held: &held,
         layer_effects: &wm.layer_effects,
     };
