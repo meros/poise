@@ -1339,6 +1339,9 @@ struct GpuReading {
     total: u64,
     resident: u64,
     purgeable: u64,
+    /// Memory whose buffers still wait on a fence: never counted purgeable. Mesa's buffers share
+    /// the GPU address space's fences, so one open fence makes all of them active.
+    active: u64,
 }
 
 impl GpuReading {
@@ -1352,8 +1355,8 @@ impl std::fmt::Display for GpuReading {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "total {} KiB, resident {}, purgeable {}",
-            self.total, self.resident, self.purgeable
+            "total {} KiB, resident {}, purgeable {}, active {}",
+            self.total, self.resident, self.purgeable, self.active
         )
     }
 }
@@ -1372,6 +1375,7 @@ fn gpu_reading() -> GpuReading {
             total: sum("drm-total-"),
             resident: sum("drm-resident-"),
             purgeable: sum("drm-purgeable-"),
+            active: sum("drm-active-"),
         };
         if reading.held() > most.held() || (most.total == 0 && reading.total > 0) {
             most = reading;
@@ -1436,15 +1440,17 @@ fn release_frees_gpu_memory() {
     let started = std::time::Instant::now();
     gpu.release_rebuildable().unwrap();
     let took = started.elapsed();
-    // Mesa keeps freed buffers in its cache: older Mesa for a second, letting them go at a later
-    // free (the trim below); Mesa 26 on `xe` marks them purgeable, which `GpuReading::held` leaves
-    // out.
+    // Mesa keeps freed buffers in its cache. At a free more than one whole second later (its clock
+    // counts seconds) it marks them purgeable, which `GpuReading::held` leaves out; the trim below
+    // is that free.
     let at_once = gpu_reading();
     std::thread::sleep(std::time::Duration::from_millis(2500));
     gpu.renderer
         .with_context(|gl| unsafe { poise_render::gles::trim_freed_buffers(gl) })
         .unwrap();
-    let after = gpu_reading();
+    // The trim's own texture is bound into the address space whose fences every buffer of Mesa
+    // shares: until that bind is done, fdinfo counts the marked buffers active, not purgeable.
+    let (after, idle) = gpu_reading_once_idle(std::time::Duration::from_secs(1));
     let started = std::time::Instant::now();
     gpu.render_graph(&graph).expect("render again");
     let report = format!(
@@ -1460,9 +1466,28 @@ fn release_frees_gpu_memory() {
         "the reading is empty: fdinfo showed no GPU memory after the first frame\n{report}"
     );
     assert!(
+        idle,
+        "the GPU memory was still active a second after the trim\n{report}"
+    );
+    assert!(
         after.held() < before.held(),
         "nothing was freed or marked purgeable\n{report}"
     );
+}
+
+/// Reads until no memory waits on a fence, at most `limit`; false if it still did then.
+fn gpu_reading_once_idle(limit: std::time::Duration) -> (GpuReading, bool) {
+    let until = std::time::Instant::now() + limit;
+    loop {
+        let reading = gpu_reading();
+        if reading.active == 0 {
+            return (reading, true);
+        }
+        if std::time::Instant::now() >= until {
+            return (reading, false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 /// A window scaled to 0.5 by a transform on its group (as a layout's `move_view` does) keeps its
