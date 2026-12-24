@@ -209,10 +209,20 @@ impl DamageTracker {
                 vec![output_bounds]
             };
         }
-        self.rects
+        let mut out = Vec::with_capacity(self.rects.len());
+        for r in self
+            .rects
             .iter()
             .filter_map(|r| r.intersection(output_bounds))
-            .collect()
+        {
+            // One rectangle that holds the whole output is all the damage there is: the others
+            // would only be compared with every blur and glass region of the frame.
+            if r == output_bounds {
+                return vec![output_bounds];
+            }
+            out.push(r);
+        }
+        out
     }
 
     /// Clear all accumulated damage after every output has consumed it.
@@ -232,6 +242,22 @@ impl DamageTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rectangle over the whole output makes the rest of the damage needless.
+    #[test]
+    fn damage_over_the_whole_output_is_one_rectangle() {
+        let mut tracker = DamageTracker::new();
+        let output = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let _ = tracker.take_clipped(output);
+        tracker.add_rect(Rect::new(10.0, 10.0, 50.0, 50.0));
+        tracker.add_rect(Rect::new(-20.0, -20.0, 2000.0, 1000.0));
+        tracker.add_rect(Rect::new(100.0, 100.0, 50.0, 50.0));
+        assert_eq!(tracker.take_clipped(output), vec![output]);
+
+        tracker.add_rect(Rect::new(10.0, 10.0, 50.0, 50.0));
+        tracker.add_rect(Rect::new(100.0, 100.0, 50.0, 50.0));
+        assert_eq!(tracker.take_clipped(output).len(), 2);
+    }
 
     #[test]
     fn blur_damage_expands_intersecting_damage() {
