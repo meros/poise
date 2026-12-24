@@ -280,9 +280,26 @@ fn what(request: &ApprovalRequest, wm: &WmState) -> String {
         return request.summary.clone();
     };
     let app = app_of(wm, WindowId(window));
+    if method == "capture_window" {
+        // Which one matters here: it may be on another workspace.
+        let node = wm.window_to_node.get(&WindowId(window));
+        let title = node.and_then(|n| Some(&wm.containers.get(n)?.as_leaf()?.title));
+        return match title.filter(|t| !t.is_empty() && short(t) != app) {
+            Some(title) => format!("Take a picture of {app}, “{}”", short(title)),
+            None => format!("Take a picture of {app}"),
+        };
+    }
     match params["text"].as_str().filter(|_| method == "type_text") {
         Some(text) => format!("Type “{text}” into {app}"),
         None => (request.summary).replace(&format!("window #{window}"), &app),
+    }
+}
+
+/// A name that an app chose, cut: a long one must not take the owner's yes key away.
+fn short(name: &str) -> String {
+    match name.char_indices().nth(60) {
+        Some((at, _)) => format!("{}…", &name[..at]),
+        None => name.to_owned(),
     }
 }
 
@@ -290,8 +307,8 @@ fn app_of(wm: &WmState, window: WindowId) -> String {
     let node = wm.window_to_node.get(&window);
     node.and_then(|n| wm.containers.get(n)?.as_leaf())
         .map(|m| match m.app_id.as_str() {
-            "" => m.title.clone(),
-            app => app.to_string(),
+            "" => short(&m.title),
+            app => short(app),
         })
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| format!("window #{}", window.raw()))

@@ -881,3 +881,31 @@ fn an_agent_cannot_approve_its_own_request() {
     let desktop = owner.get_desktop().expect("desktop");
     assert_eq!(desktop.active_workspace.as_deref(), Some("7"));
 }
+
+#[test]
+fn a_picture_of_a_window_waits_for_the_owner() {
+    use poise_ai::{AgentCapabilities, Capability, WindowCaptureResult};
+    use serde_json::json;
+
+    let comp = HeadlessCompositor::start(1280, 720);
+    let mut app = WaylandTestClient::connect(&comp.wayland_socket);
+    app.open_toplevel("app", "app");
+    let mut owner = comp.ai();
+    let window = owner.get_desktop().expect("desktop").windows[0].id;
+    let caps =
+        AgentCapabilities::read_only().with_require_approval_for(vec![Capability::CaptureWindow]);
+    let token = owner.mint_token("eye", Some(caps), None, Some(60_000));
+    let mut agent = comp.ai();
+    (agent.authenticate(&token.expect("mint").token)).expect("authenticate");
+
+    let ask = json!({ "window_id": window });
+    let asked = agent.call_raw("ai.capture_window", ask).expect("queued");
+    let id = asked["approval_id"].as_str().expect("it waits").to_owned();
+    let fetch = json!({ "window_id": window, "approval_id": id });
+    let early = agent.call_raw("ai.capture_window", fetch.clone());
+    assert_eq!(early.expect("still waits")["status"], "pending");
+    owner.approve_request(&id).expect("yes");
+    let picture = agent.call_raw("ai.capture_window", fetch).expect("picture");
+    let picture: WindowCaptureResult = serde_json::from_value(picture).expect("a picture");
+    assert!(picture.width > 0 && !picture.png_base64.is_empty());
+}

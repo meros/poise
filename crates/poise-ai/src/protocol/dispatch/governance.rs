@@ -9,8 +9,8 @@ use super::super::dto::{
 };
 use super::{dispatch_rpc_inner, expire_stale_approvals, parse_params, require_cap};
 use crate::approval::{
-    ApprovalResolveResult, ApprovalStatus, ApproveRequestParams, ListApprovalsParams,
-    RejectRequestParams, SetFocusGuardParams,
+    ApprovalQueuedResult, ApprovalResolveResult, ApprovalStatus, ApproveRequestParams,
+    ListApprovalsParams, RejectRequestParams, SetFocusGuardParams,
 };
 use crate::audit::AuditOutcome;
 use crate::capabilities::{AgentCapabilities, Capability};
@@ -41,6 +41,61 @@ pub(super) fn try_dispatch<B: AiControlBackend>(
         return None;
     }
     Some(dispatch(id, req, session, backend, bypass_gates))
+}
+
+fn is_capture(method: &str) -> bool {
+    matches!(method, "ai.capture_window" | "poise.capture_window")
+}
+
+/// The answer to an agent that comes back for the picture of its request `approval_id`: the
+/// picture as it was when the owner said yes, once, or that it still waits.
+pub(super) fn fetch_approved_picture<B: AiControlBackend>(
+    id: &Value,
+    session: &SessionIdentity,
+    backend: &mut B,
+    approval_id: &str,
+    window_id: u64,
+) -> Result<Value, Box<JsonRpcResponse>> {
+    expire_stale_approvals(backend);
+    let fail = |code, message| Err(Box::new(JsonRpcResponse::err(id.clone(), code, message)));
+    let now_ms = backend.now_ms();
+    let request = backend.approval_queue().get(approval_id).filter(|r| {
+        is_capture(&r.method)
+            && r.agent_id == session.agent_id
+            && r.token_id == session.token_id
+            && r.target_windows == [window_id]
+    });
+    let Some(request) = request.cloned() else {
+        return fail(
+            ERR_NOT_FOUND,
+            format!("you have no request `{approval_id}` for a picture of window {window_id}"),
+        );
+    };
+    match request.status {
+        ApprovalStatus::Pending => Ok(json!(ApprovalQueuedResult {
+            queued: true,
+            approval_id: request.id,
+            status: request.status.as_str().to_string(),
+            summary: request.summary,
+            reason: request.reason,
+        })),
+        ApprovalStatus::Approved => {
+            let picture = (backend.approval_queue_mut()).take_picture(approval_id, now_ms);
+            picture.map_or_else(
+                || {
+                    fail(
+                        ERR_NOT_FOUND,
+                        format!("the picture of `{approval_id}` was fetched, or is too old"),
+                    )
+                },
+                Ok,
+            )
+        }
+        ApprovalStatus::Rejected | ApprovalStatus::Expired => fail(
+            ERR_PERMISSION_DENIED,
+            format!("request `{approval_id}` is {}", request.status.as_str()),
+        ),
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -150,9 +205,17 @@ fn dispatch<B: AiControlBackend>(
             let exec_result =
                 dispatch_rpc_inner(id, &replay_req, &mut replay_session, backend, true);
 
-            let exec_value = exec_result?;
+            let mut execution_result = Some(exec_result?);
 
             let now_ms = backend.now_ms();
+            // A picture is for the agent that asked, not for who says yes.
+            if is_capture(&pending_req.method)
+                && let Some(picture) = execution_result.take()
+            {
+                backend
+                    .approval_queue_mut()
+                    .keep_picture(&pending_req.id, picture, now_ms);
+            }
             let resolved = backend
                 .approval_queue_mut()
                 .mark_approved(&pending_req.id, session.agent_id.clone(), now_ms)
@@ -179,7 +242,7 @@ fn dispatch<B: AiControlBackend>(
                 agent_id: resolved.agent_id,
                 summary: resolved.summary,
                 reason: resolved.reason,
-                execution_result: Some(exec_value),
+                execution_result,
             }))
         }
         "ai.reject_request" | "poise.reject_request" => {

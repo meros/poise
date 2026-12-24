@@ -171,7 +171,14 @@ pub struct ApprovalQueue {
     capacity: usize,
     next_seq: u64,
     requests: VecDeque<ApprovalRequest>,
+    /// Pictures the owner said yes to, until their agents fetch them: the id of the request, when
+    /// it was taken, and the picture.
+    pictures: VecDeque<(String, u64, Value)>,
 }
+
+/// How many approved pictures wait for their agents, and for how long.
+const MAX_PICTURES: usize = 4;
+const PICTURE_MS: u64 = 120_000;
 
 impl Default for ApprovalQueue {
     fn default() -> Self {
@@ -186,7 +193,29 @@ impl ApprovalQueue {
             capacity: capacity.max(1),
             next_seq: 1,
             requests: VecDeque::new(),
+            pictures: VecDeque::new(),
         }
+    }
+
+    /// Keep the picture that the owner said yes to in request `id`, for the agent that asked.
+    pub fn keep_picture(&mut self, id: &str, picture: Value, now_ms: u64) {
+        self.drop_old_pictures(now_ms);
+        while self.pictures.len() >= MAX_PICTURES {
+            self.pictures.pop_front();
+        }
+        self.pictures.push_back((id.to_owned(), now_ms, picture));
+    }
+
+    /// The picture of request `id`, once.
+    pub fn take_picture(&mut self, id: &str, now_ms: u64) -> Option<Value> {
+        self.drop_old_pictures(now_ms);
+        let at = self.pictures.iter().position(|(of, ..)| of == id)?;
+        self.pictures.remove(at).map(|(.., picture)| picture)
+    }
+
+    fn drop_old_pictures(&mut self, now_ms: u64) {
+        self.pictures
+            .retain(|(_, taken, _)| now_ms.saturating_sub(*taken) < PICTURE_MS);
     }
 
     #[must_use]

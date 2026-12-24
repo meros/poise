@@ -589,7 +589,8 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "window_id": { "type": "integer", "description": "Poise WindowId to capture" },
                     "max_width": { "type": "integer", "description": "Optional aspect-preserving max output width in pixels" },
-                    "if_changed_since_hash": { "type": "string", "description": "Optional 16-char hex dhash64; when matching the live frame, returns unchanged: true and omits PNG data" }
+                    "if_changed_since_hash": { "type": "string", "description": "Optional 16-char hex dhash64; when matching the live frame, returns unchanged: true and omits PNG data" },
+                    "approval_id": { "type": "string", "description": "When an earlier call answered that it waits for the owner's approval: its approval_id, to fetch that picture, once" }
                 }
             }
         }),

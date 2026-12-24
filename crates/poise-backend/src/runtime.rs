@@ -844,6 +844,35 @@ mod tests {
         assert_eq!(labels(&state)[0], "claude asks: Run commands: exec a⏎□b□");
     }
 
+    /// The title is the app's: it is named, and a long one leaves the owner the yes key.
+    #[test]
+    fn a_request_for_a_picture_names_the_window() {
+        let (_tmp, _runtime, mut state) = waiting_agent("exec a");
+        let shell = i3(&mut state);
+        let (window, _) = shell.wm.open_window("t".repeat(300), "bank");
+        let queue = &mut shell.ai.approval_queue;
+        queue.mark_rejected("apr-1", None, "owner", 10_000).unwrap();
+        queue.enqueue(
+            "claude",
+            Some("tok-1".to_string()),
+            "ai.capture_window",
+            serde_json::json!({ "window_id": window.raw() }).to_string(),
+            String::new(),
+            None,
+            vec![window.raw()],
+            10_000,
+            None,
+            None,
+            std::collections::BTreeMap::new(),
+            None,
+        );
+        show(&mut state, 0);
+        let labels = labels(&state);
+        let line = format!("claude asks: Take a picture of bank, “{}…”", "t".repeat(60));
+        assert_eq!(labels[0], line);
+        assert!(labels[1].contains(": yes"), "{labels:?}");
+    }
+
     /// An output command waits for the backend. A screen plugged in or out meanwhile lays the
     /// outputs out again with what the command sets; a reload goes back to the config.
     #[test]

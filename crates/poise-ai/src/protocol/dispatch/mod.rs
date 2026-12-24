@@ -37,6 +37,23 @@ pub(super) fn require_cap(
         .map_err(|msg| Box::new(JsonRpcResponse::err(id.clone(), ERR_PERMISSION_DENIED, msg)))
 }
 
+/// Watching a window for changes takes many pictures. Where each one needs a yes, there is only
+/// `capture_window`.
+pub(super) fn refuse_unapproved_watching(
+    id: &Value,
+    caps: &AgentCapabilities,
+) -> Result<(), Box<JsonRpcResponse>> {
+    if caps.requires_approval(Capability::CaptureWindow) {
+        return Err(Box::new(JsonRpcResponse::err(
+            id.clone(),
+            ERR_PERMISSION_DENIED,
+            "each picture needs the owner's yes, so a window cannot be watched for changes; use \
+             capture_window",
+        )));
+    }
+    Ok(())
+}
+
 pub(super) fn require_workspace_scope(
     id: &Value,
     caps: &AgentCapabilities,
@@ -559,7 +576,9 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
             }
         }
         "ai.wait_for_visual_change" | "poise.wait_for_visual_change" => {
-            if let Err(err) = require_cap(&id, &session.capabilities, Capability::CaptureWindow) {
+            if let Err(err) = require_cap(&id, &session.capabilities, Capability::CaptureWindow)
+                .and_then(|()| refuse_unapproved_watching(&id, &session.capabilities))
+            {
                 SessionRpcOutcome::Reply(*err)
             } else {
                 match parse_params::<WaitForVisualChangeParams>(&id, &req.params) {

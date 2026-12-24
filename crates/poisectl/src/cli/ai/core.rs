@@ -20,7 +20,9 @@ pub(super) fn try_run(sub: &str, rest: &[String], client: &mut AiClient) -> bool
         }
         "capture" => {
             if rest.len() < 2 {
-                eprintln!("usage: poisectl ai capture <window_id> <out.png> [--max-width <px>]");
+                eprintln!(
+                    "usage: poisectl ai capture <window_id> <out.png> [--max-width <px>] [--approval-id <id>]"
+                );
                 std::process::exit(2);
             }
             let window_id: u64 = rest[0].parse().unwrap_or_else(|_| {
@@ -29,6 +31,7 @@ pub(super) fn try_run(sub: &str, rest: &[String], client: &mut AiClient) -> bool
             });
             let out_path = PathBuf::from(&rest[1]);
             let mut max_width: Option<u32> = None;
+            let mut approval_id: Option<String> = None;
             let mut idx = 2;
             while idx < rest.len() {
                 match rest[idx].as_str() {
@@ -43,18 +46,35 @@ pub(super) fn try_run(sub: &str, rest: &[String], client: &mut AiClient) -> bool
                         }));
                         idx += 2;
                     }
+                    "--approval-id" => {
+                        let Some(value) = rest.get(idx + 1) else {
+                            eprintln!("missing value for --approval-id");
+                            std::process::exit(2);
+                        };
+                        approval_id = Some(value.clone());
+                        idx += 2;
+                    }
                     other => {
                         eprintln!("unknown argument for capture: {other}");
                         std::process::exit(2);
                     }
                 }
             }
-            let cap = client
-                .capture_window(window_id, max_width)
-                .unwrap_or_else(|e| {
-                    eprintln!("poisectl ai capture: {e}");
-                    std::process::exit(1);
-                });
+            let params = serde_json::json!({
+                "window_id": window_id, "max_width": max_width, "approval_id": approval_id,
+            });
+            let fail = |e: &dyn std::fmt::Display| -> ! {
+                eprintln!("poisectl ai capture: {e}");
+                std::process::exit(1);
+            };
+            let reply = (client.call_raw("ai.capture_window", params)).unwrap_or_else(|e| fail(&e));
+            if let Some(waits) = reply["approval_id"].as_str() {
+                fail(&format!(
+                    "waits for the owner's yes; then run the same again with --approval-id {waits}"
+                ));
+            }
+            let cap: poise_ai::WindowCaptureResult =
+                serde_json::from_value(reply).unwrap_or_else(|e| fail(&e));
             let png_bytes = base64::decode(&cap.png_base64).unwrap_or_else(|e| {
                 eprintln!("poisectl ai capture: invalid base64 PNG: {e}");
                 std::process::exit(1);

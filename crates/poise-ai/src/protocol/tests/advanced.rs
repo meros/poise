@@ -506,3 +506,130 @@ fn approval_queue_gates_executes_rejects_and_enforces_focus_guard() {
     };
     assert_eq!(run_resp.error.unwrap().code, ERR_PERMISSION_DENIED);
 }
+
+/// An agent whose pictures wait for a yes, and the owner.
+fn photographer() -> (SessionIdentity, SessionIdentity, MockBackend) {
+    let mut backend = MockBackend::new();
+    let mut owner = SessionIdentity::local_admin(1, 0);
+    let mint = json!({
+        "agent_id": "a", "preset": "observer", "require_approval_for": ["capture_window"],
+    });
+    let minted = call(&mut owner, &mut backend, "ai.mint_token", mint);
+    let mut agent = SessionIdentity::local_admin(2, 0);
+    let token = json!({ "token": minted["result"]["token"] });
+    call(&mut agent, &mut backend, "ai.authenticate", token);
+    (agent, owner, backend)
+}
+
+#[test]
+fn a_picture_waits_for_a_yes_and_goes_to_the_agent_that_asked_once() {
+    let (mut agent, mut owner, mut backend) = photographer();
+    for method in ["ai.capture_window", "poise.capture_window"] {
+        let asked = call(&mut agent, &mut backend, method, json!({ "window_id": 1 }));
+        assert_eq!(asked["result"]["queued"], true, "{asked}");
+        assert!(asked["result"]["png_base64"].is_null());
+        let approval = asked["result"]["approval_id"].as_str().unwrap().to_owned();
+        let fetch = json!({ "window_id": 1, "approval_id": approval });
+        let early = call(&mut agent, &mut backend, method, fetch.clone());
+        assert_eq!(early["result"]["status"], "pending", "{early}");
+
+        let yes = json!({ "id": approval });
+        let yes = call(&mut owner, &mut backend, "ai.approve_request", yes);
+        assert_eq!(yes["result"]["status"], "approved", "{yes}");
+        assert!(
+            yes["result"]["execution_result"].is_null(),
+            "not the owner's: {yes}"
+        );
+
+        // Another agent, another window: nothing.
+        let mut other = SessionIdentity::local_admin(3, 0);
+        let stolen = call(&mut other, &mut backend, method, fetch.clone());
+        assert_eq!(stolen["error"]["code"], ERR_NOT_FOUND, "{stolen}");
+        let wrong = json!({ "window_id": 2, "approval_id": approval });
+        let wrong = call(&mut agent, &mut backend, method, wrong);
+        assert_eq!(wrong["error"]["code"], ERR_NOT_FOUND, "{wrong}");
+
+        let picture = call(&mut agent, &mut backend, method, fetch.clone());
+        assert!(picture["result"]["png_base64"].is_string(), "{picture}");
+        let again = call(&mut agent, &mut backend, method, fetch);
+        assert_eq!(again["error"]["code"], ERR_NOT_FOUND, "{again}");
+    }
+}
+
+#[test]
+fn a_picture_that_was_refused_or_is_old_is_not_given() {
+    let (mut agent, mut owner, mut backend) = photographer();
+    let ask = |agent: &mut SessionIdentity, backend: &mut MockBackend| {
+        let asked = call(
+            agent,
+            backend,
+            "ai.capture_window",
+            json!({ "window_id": 1 }),
+        );
+        asked["result"]["approval_id"].clone()
+    };
+    let refused = ask(&mut agent, &mut backend);
+    call(
+        &mut owner,
+        &mut backend,
+        "ai.reject_request",
+        json!({ "id": refused }),
+    );
+    let fetch = json!({ "window_id": 1, "approval_id": refused });
+    let reply = call(&mut agent, &mut backend, "ai.capture_window", fetch);
+    assert_eq!(reply["error"]["code"], ERR_PERMISSION_DENIED, "{reply}");
+
+    let old = ask(&mut agent, &mut backend);
+    call(
+        &mut owner,
+        &mut backend,
+        "ai.approve_request",
+        json!({ "id": old }),
+    );
+    backend.clock_ms += 120_000;
+    let fetch = json!({ "window_id": 1, "approval_id": old });
+    let reply = call(&mut agent, &mut backend, "ai.capture_window", fetch);
+    assert_eq!(reply["error"]["code"], ERR_NOT_FOUND, "{reply}");
+
+    // The other ways to see a window do not go around it.
+    for method in [
+        "ai.capture_window_diff",
+        "poise.capture_window_diff",
+        "ai.wait_for_visual_change",
+        "poise.wait_for_visual_change",
+    ] {
+        let reply = call(&mut agent, &mut backend, method, json!({ "window_id": 1 }));
+        assert_eq!(
+            reply["error"]["code"], ERR_PERMISSION_DENIED,
+            "{method}: {reply}"
+        );
+    }
+}
+
+#[test]
+fn a_right_that_cannot_wait_for_a_yes_is_refused_when_asked_to() {
+    for right in ["read_tree", "annotate"] {
+        let mut backend = MockBackend::new();
+        let mut owner = SessionIdentity::local_admin(1, 0);
+        let caps = json!({ "read_tree": true, "require_approval_for": [right] });
+        for (method, params) in [
+            (
+                "ai.mint_token",
+                json!({ "agent_id": "a", "require_approval_for": [right] }),
+            ),
+            (
+                "ai.mint_token",
+                json!({ "agent_id": "a", "capabilities": caps }),
+            ),
+            ("ai.hello", json!({ "capabilities": caps })),
+        ] {
+            let reply = call(&mut owner, &mut backend, method, params);
+            let message = reply["error"]["message"].as_str().unwrap_or_default();
+            assert!(
+                message.contains(right) && message.contains("inject_input"),
+                "{reply}"
+            );
+        }
+        assert!(owner.capabilities.require_approval_for.is_empty());
+    }
+}
