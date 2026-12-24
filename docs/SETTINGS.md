@@ -107,9 +107,9 @@ SwayFX. Not supported: `default_dim_inactive`, `dim_inactive_colors.*`, `titleba
 
 **Input.** Poise has one set of settings for all keyboards, one for all mice and one for all
 touchpads. Use `type:keyboard`, `type:pointer` and `type:touchpad`. A setting for one device by its
-name applies to every device of that kind, and Poise warns about it; only `map_to_output` is for
-the device you name. A touchpad without the word
-`touchpad` in its name counts as a mouse there: use `type:touchpad`.
+name applies to every device of that kind, and Poise warns about it; only `map_to_output` is for the
+device you name. A touchpad without the word `touchpad` in its name counts as a mouse there: use
+`type:touchpad`.
 
 | Reaches | Settings |
 | --- | --- |
@@ -366,8 +366,6 @@ on.
 
 `renderer` is `"auto"`, `"gles"` or `"vulkan"`. `auto` is GLES today. `poise --renderer` wins over
 it.
-
-<!-- 0.9: if Vulkan becomes the default, change `auto` here, in VULKAN.md and in the release notes. -->
 
 ## Environment variables
 

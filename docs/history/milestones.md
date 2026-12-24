@@ -335,8 +335,7 @@ The owner's direction: finish, land and enable what is built; start no new featu
 10. **Group H** (`train/h`): the other windows fade out as soon as a window goes fullscreen, Vulkan takes less GPU time per frame than GLES, a screen plugged in or out keeps an output command that still waits. Landed, `main` `c1bca6cb`.
 11. **Group I** (`train/i`): window motion stops at its last invisible half pixel, a wake from dark screens brings back only what it draws, a frame that stood still no longer frees its own Vulkan target, dev scripts restore the screen settings they found, a drag check on the virtual card that no longer fails on a busy machine. Landed, `main` `7d8974b3`.
 12. **Group J** (`train/j`): the fx look is removed, "Edge, lift, glass" is Poise's look (win31 stays), the crate is `poise-look-edge`, `baselines/v0.9.json` recorded in edge; a window without a shadow casts none. Landed as `da40876f`.
-
-Queued: dragging tiled windows with the mouse, after the performance round ([TILED_DRAG.md](../TILED_DRAG.md)).
+13. **Group K** (`train/k`): the AI features shrink to a core (read the desktop, run commands, take pictures, type, approvals), and a token gives only the rights it names; settings without effect say so in `--check-config` and the log; code, scripts and flags that nothing used are gone; all pages rewritten for what Poise does today, with this history split off and release notes for 0.9. Landed, `main` `30392ef3`.
 
 The order between two groups that are ready at once can change; the goal lead decides.
 
@@ -345,7 +344,7 @@ The order between two groups that are ready at once can change; the goal lead de
 - `gles_window_open/1` +34 %, `gles_window_close/1` +23 %: more draws per frame; the cause is not proven, suspects `286a0be7` and `04f9ea1a`.
 - `pointer_1000hz/1` +21 %, `/10` +10 %.
 - `workspace_switch` +13 to +14 %: its second frame is real.
-- `release_frees_gpu_memory` fails at times on the owner's laptop; cause unknown.
+- `release_frees_gpu_memory` failed at times on the owner's laptop. Found on 24 December: Mesa gives a freed buffer back only at a free more than one whole second later, and the test read while a buffer was still in use. Poise now trims twice, and the test waits (`b637f390`, `b85078a2`, group L).
 
 Also open, not against group B: Vulkan uses more GPU memory than GLES (57.1 against 36.7 MB by our own count with 1 window), and `fullscreen_in_out` takes 32 to 44 frames per toggle (not traced yet).
 

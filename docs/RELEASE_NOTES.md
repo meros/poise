@@ -37,7 +37,6 @@ The first version meant for every day, for people who like sway.
 - fix/light-dark: "**Light and dark.** `client.focused` and the others work as commands too. When your
   panel sends new colours, rings and titles fade to them. They stay over a live switch; a reload
   puts the config's own back."
-- Vulkan as the default renderer
 -->
 
 **What changed, if you ran Poise before**
@@ -52,6 +51,11 @@ The first version meant for every day, for people who like sway.
   tools instead of 62. An old name answers that it was removed in Poise 0.9. A hidden workspace of
   an agent becomes an ordinary one at the switch, so no window is lost.
 - Snapping is on. `floating_snap off` turns it off.
+- After an unlock the keyboard is back in the window that had it, also when the pointer is over
+  another one.
+- The wallpaper is scaled 5 to 10 times faster. The first picture after a switch waits for it.
+- Services that an earlier login left behind are stopped before Poise starts. A password prompt
+  (polkit agent) could stop working because of them.
 - The refresh rate varies only while something fullscreen covers the screen.
   `output <name> adaptive_sync on` is as sway does it.
 
@@ -59,7 +63,6 @@ The first version meant for every day, for people who like sway.
 
 - Poise has run every day on one laptop only, with Intel graphics and NixOS.
 - HDR is off, and gives a black picture on that laptop's own screen.
-- A test on giving back graphics memory fails now and then, and the cause is not known.
 - One graphics card, and one set of settings for each kind of input device.
 - The Vulkan renderer works, but it is not the default: `poise --renderer vulkan`.
 - How much power Poise uses, and how it does beside other compositors, has not been measured on a
