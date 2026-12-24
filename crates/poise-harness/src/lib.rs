@@ -85,6 +85,25 @@ pub mod wlrfx_client {
 use wlrfx_client::wlrfx_background_effect_shape_manager_v1::WlrfxBackgroundEffectShapeManagerV1;
 use wlrfx_client::wlrfx_background_effect_shape_v1::WlrfxBackgroundEffectShapeV1;
 
+/// Move a window, by its id, to `workspace` with a command: the active workspace stays.
+///
+/// # Panics
+/// When the window is unknown or the command fails.
+pub fn ai_move_window(ai: &mut AiClient, window: u64, workspace: &str) {
+    let desktop = ai.get_desktop().expect("get_desktop");
+    let node = desktop
+        .windows
+        .iter()
+        .find(|w| w.id == window)
+        .expect("the window to move")
+        .node_id;
+    let command = format!("[con_id={node}] move container to workspace {workspace}");
+    let done = ai
+        .run_commands(&command, None, false)
+        .expect("move the window");
+    assert!(done.failures.is_empty(), "{:?}", done.failures);
+}
+
 /// Live isolated headless Poise compositor instance managed by a test.
 pub struct HeadlessCompositor {
     tmp: TempDir,

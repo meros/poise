@@ -11,6 +11,7 @@ mod focus;
 pub mod history;
 pub mod id;
 pub mod layout;
+mod no_effect;
 pub mod placement;
 pub mod session;
 pub mod snap;
@@ -33,13 +34,12 @@ pub use command::{
     Unit, WmCommand, parse_assign_rule, parse_command_list, parse_for_window_rule,
     parse_sway_commands, parse_workspace_num,
 };
-pub use criteria::{WindowCriteria, criteria_match, pattern_matches};
+pub use criteria::{WindowCriteria, pattern_matches};
 pub use exec::{FLOATING_MIN, FocusWrapping, Grab};
 pub use glass::{FillKey, GlassSurfaceKind, LayerEffects, parse_hex_rgb};
 pub use history::{
     CommandPreview, DEFAULT_HISTORY_CAPACITY, HistoryEntrySummary, HistoryStepOutcome, LayoutDiff,
-    TransactionOutcome, WindowRectDiff, WmCheckpoint, WmHistory, WmRollbackToken, WmSnapshot,
-    WorkspaceChange,
+    TransactionOutcome, WindowRectDiff, WmCheckpoint, WmHistory, WmSnapshot, WorkspaceChange,
 };
 pub use id::{NodeId, OutputId, WindowId, WorkspaceId};
 pub use layer::{
@@ -48,9 +48,13 @@ pub use layer::{
 };
 pub use layout::{
     Adjust, Column, ColumnWidth, DEFAULT_TAB_BAR_HEIGHT, EngineCommand, EngineOutcome, EngineState,
-    EngineView, FocusStep, LayoutEngine, LayoutEngineKind, LayoutTreeNode, ManualTreeLayout,
-    MasterStackLayout, MoveStep, ResizeStep, ScrollCommand, ScrollingLayout, Spacing, Viewport,
-    WidthChange, arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
+    EngineView, FocusStep, LayoutEngine, LayoutEngineKind, ManualTreeLayout, MasterStackLayout,
+    MoveStep, ResizeStep, ScrollCommand, ScrollingLayout, Spacing, Viewport, WidthChange,
+    arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
+};
+pub use no_effect::{
+    BACKGROUND_FALLBACK, BORDER_NORMAL, NoEffect, TRANSFORM_DIRECTION,
+    layer_effects_without_effect, without_effect,
 };
 pub use output::{
     AdaptiveSync, DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform,
@@ -69,7 +73,7 @@ pub use tiled_drop::{DropTarget, Landing};
 pub use tree::{
     AgentAnnotation, BindingEventInfo, Container, ContainerKind, FullscreenMode, HideEdgeBorders,
     InputDeviceInfo, LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta,
-    WindowRule, WindowShell, Workspace, WorkspaceKind,
+    WindowRule, WindowShell, Workspace,
 };
 pub use wallpaper::Wallpaper;
 pub use window_effects::{MAX_BLUR_PASSES, WindowBlur, WindowShadow};

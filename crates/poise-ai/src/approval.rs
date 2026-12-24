@@ -171,7 +171,14 @@ pub struct ApprovalQueue {
     capacity: usize,
     next_seq: u64,
     requests: VecDeque<ApprovalRequest>,
+    /// Pictures the owner said yes to, until their agents fetch them: the id of the request, when
+    /// it was taken, and the picture.
+    pictures: VecDeque<(String, u64, Value)>,
 }
+
+/// How many approved pictures wait for their agents, and for how long.
+const MAX_PICTURES: usize = 4;
+const PICTURE_MS: u64 = 120_000;
 
 impl Default for ApprovalQueue {
     fn default() -> Self {
@@ -186,7 +193,29 @@ impl ApprovalQueue {
             capacity: capacity.max(1),
             next_seq: 1,
             requests: VecDeque::new(),
+            pictures: VecDeque::new(),
         }
+    }
+
+    /// Keep the picture that the owner said yes to in request `id`, for the agent that asked.
+    pub fn keep_picture(&mut self, id: &str, picture: Value, now_ms: u64) {
+        self.drop_old_pictures(now_ms);
+        while self.pictures.len() >= MAX_PICTURES {
+            self.pictures.pop_front();
+        }
+        self.pictures.push_back((id.to_owned(), now_ms, picture));
+    }
+
+    /// The picture of request `id`, once.
+    pub fn take_picture(&mut self, id: &str, now_ms: u64) -> Option<Value> {
+        self.drop_old_pictures(now_ms);
+        let at = self.pictures.iter().position(|(of, ..)| of == id)?;
+        self.pictures.remove(at).map(|(.., picture)| picture)
+    }
+
+    fn drop_old_pictures(&mut self, now_ms: u64) {
+        self.pictures
+            .retain(|(_, taken, _)| now_ms.saturating_sub(*taken) < PICTURE_MS);
     }
 
     #[must_use]
@@ -292,28 +321,9 @@ impl ApprovalQueue {
         self.requests.iter_mut().find(|r| r.id == id)
     }
 
-    /// Most recently queued `Pending` request (used by `"approve pending"` / HUD `a`/`x`).
-    #[must_use]
-    pub fn latest_pending(&self) -> Option<&ApprovalRequest> {
-        self.requests.iter().rev().find(|r| r.is_pending())
-    }
-
-    /// Most recently queued `Pending` request targeting `window_id`.
-    #[must_use]
-    pub fn latest_pending_for_window(&self, window_id: u64) -> Option<&ApprovalRequest> {
-        self.requests
-            .iter()
-            .rev()
-            .find(|r| r.is_pending() && r.target_windows.contains(&window_id))
-    }
-
-    /// Most recently queued `Pending` request targeting `workspace`.
-    #[must_use]
-    pub fn latest_pending_for_workspace(&self, workspace: &str) -> Option<&ApprovalRequest> {
-        self.requests
-            .iter()
-            .rev()
-            .find(|r| r.is_pending() && r.target_workspace.as_deref() == Some(workspace))
+    /// The requests that wait for an answer, the oldest first.
+    pub fn pending(&self) -> impl Iterator<Item = &ApprovalRequest> {
+        self.requests.iter().filter(|r| r.is_pending())
     }
 
     /// Whether another `Pending` request (other than `exclude_id`) still targets `window_id`.
@@ -443,7 +453,7 @@ mod tests {
             None,
         );
         assert_eq!(r2.id, "apr-2");
-        assert_eq!(q.latest_pending().map(|r| r.id.as_str()), Some("apr-2"));
+        assert_eq!(q.pending().last().map(|r| r.id.as_str()), Some("apr-2"));
 
         // Expire r1 at t=2_000.
         let expired = q.expire_stale(2_000);
@@ -467,7 +477,7 @@ mod tests {
         let _r3 = q.enqueue(
             "agent-a",
             None,
-            "ai.solve_layout",
+            "ai.run_commands",
             "{}",
             "Solve layout",
             Some("1".into()),

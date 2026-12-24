@@ -388,9 +388,4 @@ impl ShellI3 {
         }
         Some(Vec::new())
     }
-
-    /// Escape closes an open system menu. Returns whether it did.
-    pub fn close_system_menu(&mut self) -> bool {
-        self.system_menu.take().is_some()
-    }
 }

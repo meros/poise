@@ -3,7 +3,6 @@
 //! Zero Wayland, Smithay, or GPU dependencies.
 
 pub mod bindings;
-mod peek;
 pub mod sway;
 mod sway_input;
 
@@ -11,8 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub use bindings::{
-    AgentPeekStyle, GestureBinding, GestureOutcome, InputAction, Keybinding, Keymap, SwitchBinding,
-    default_keymap,
+    GestureBinding, GestureOutcome, InputAction, Keybinding, Keymap, SwitchBinding, default_keymap,
 };
 use poise_input::{KeyCombo, Modifiers};
 use poise_math::{Oklch, SpringConfig};
@@ -174,28 +172,6 @@ impl<'de> Deserialize<'de> for FocusOnWindowActivation {
     }
 }
 
-/// Sway `mouse_warping output|container|none`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MouseWarping {
-    #[default]
-    Output,
-    Container,
-    None,
-}
-
-impl MouseWarping {
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "output" => Some(Self::Output),
-            "container" => Some(Self::Container),
-            "none" | "off" => Some(Self::None),
-            _ => None,
-        }
-    }
-}
-
 /// Sway `floating_modifier <mod|none> [normal|inverse]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -326,7 +302,7 @@ pub struct AppearanceConfig {
     pub floating_border_width: Option<f32>,
     /// Sway `smart_borders on|no_gaps|off`.
     pub smart_borders: SmartBorders,
-    /// Sway `hide_edge_borders [--i3] none|vertical|horizontal|both|smart|smart_no_gaps`.
+    /// Sway `hide_edge_borders none|smart|smart_no_gaps`.
     pub hide_edge_borders: HideEdgeBorders,
     pub corner_radius: f32,
     /// Corner shape: `2.0` is a circular arc, `3.2` the Poise squircle.
@@ -415,22 +391,39 @@ impl AppearanceConfig {
         if look != LookKind::Edge {
             return out;
         }
-        let set = self.explicit;
-        let or = |set: bool, field: &mut f32, value: f32| {
-            if !set {
+        // What differs from the default was set too, by code instead of a config file.
+        let (set, plain) = (self.explicit, Self::default());
+        let or = |set: bool, field: &mut f32, plain: f32, value: f32| {
+            if !set && *field == plain {
                 *field = value;
             }
         };
-        or(set.border_width, &mut out.border_width, 2.0);
-        or(set.corner_radius, &mut out.corner_radius, 16.0);
-        or(set.corner_exponent, &mut out.corner_exponent, 2.0);
+        or(
+            set.border_width,
+            &mut out.border_width,
+            plain.border_width,
+            2.0,
+        );
+        or(
+            set.corner_radius,
+            &mut out.corner_radius,
+            plain.corner_radius,
+            16.0,
+        );
+        or(
+            set.corner_exponent,
+            &mut out.corner_exponent,
+            plain.corner_exponent,
+            2.0,
+        );
         or(
             set.animation_duration_ms,
             &mut out.animation_duration_ms,
+            plain.animation_duration_ms,
             300.0,
         );
-        or(set.open_scale, &mut out.open_scale, 0.96);
-        if !set.shadows {
+        or(set.open_scale, &mut out.open_scale, plain.open_scale, 0.96);
+        if !set.shadows && out.shadow.enabled == plain.shadow.enabled {
             out.shadow.enabled = true;
         }
         out
@@ -452,8 +445,6 @@ pub struct PoiseConfig {
     pub focus_on_window_activation: FocusOnWindowActivation,
     /// Sway `floating_modifier <mod|none> [normal|inverse]`.
     pub floating_modifier: FloatingModifierConfig,
-    /// Sway `mouse_warping output|container|none`.
-    pub mouse_warping: MouseWarping,
     pub layout: LayoutConfig,
     pub appearance: AppearanceConfig,
     pub input: InputConfig,
@@ -517,7 +508,6 @@ impl Default for PoiseConfig {
             focus_wrapping: poise_wm::FocusWrapping::default(),
             focus_on_window_activation: FocusOnWindowActivation::Smart,
             floating_modifier: FloatingModifierConfig::default(),
-            mouse_warping: MouseWarping::default(),
             layout: LayoutConfig::default(),
             appearance: AppearanceConfig::default(),
             input: InputConfig::default(),
@@ -785,8 +775,7 @@ impl PoiseConfig {
             behavior_changed: self.focus_follows_mouse != next.focus_follows_mouse
                 || self.focus_wrapping != next.focus_wrapping
                 || self.focus_on_window_activation != next.focus_on_window_activation
-                || self.floating_modifier != next.floating_modifier
-                || self.mouse_warping != next.mouse_warping,
+                || self.floating_modifier != next.floating_modifier,
         }
     }
 
@@ -877,6 +866,14 @@ mod tests {
         assert_eq!((edge.border_width, edge.corner_radius), (1.0, 14.0));
         assert_eq!(edge.open_scale, 0.96);
         assert!(!edge.shadow.enabled);
+
+        // Set by code, as tests do.
+        let edge = AppearanceConfig {
+            border_width: 0.0,
+            ..AppearanceConfig::default()
+        }
+        .for_look(LookKind::Edge);
+        assert_eq!((edge.border_width, edge.corner_radius), (0.0, 16.0));
     }
 
     #[test]

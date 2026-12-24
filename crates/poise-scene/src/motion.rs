@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use poise_math::{Mat4, Point, Rect, Spring, SpringConfig, SpringRect, SpringUnit};
+use poise_math::{Mat4, Point, Spring, SpringConfig, SpringUnit};
 
 use crate::graph::{SceneGraph, SceneNodeId};
 
@@ -112,6 +112,22 @@ struct ViewMotion {
 }
 
 impl ViewMotion {
+    /// The offset is within a quarter of a physical pixel of its target and slow, on outputs of
+    /// `rest_scale`, and the scale has come to rest. An offset counts as drawn at the scale it
+    /// rests at, so a zoomed-in view needs to come nearer.
+    fn offset_may_rest(&self, rest_scale: f64) -> bool {
+        let [x, y, scale, _] = &self.springs;
+        if scale.value != scale.target || scale.velocity != 0.0 {
+            return false;
+        }
+        let px = rest_scale * scale.target.abs().max(1.0);
+        let distance = crate::graph::REST_PHYSICAL_PX / px;
+        let speed = crate::graph::REST_PHYSICAL_PX_PER_S / px;
+        [x, y]
+            .iter()
+            .all(|s| (s.value - s.target).abs() <= distance && s.velocity.abs() <= speed)
+    }
+
     fn view(&self) -> NodeView {
         NodeView::from_array(self.springs.map(|s| s.value))
     }
@@ -130,23 +146,17 @@ impl ViewMotion {
 /// What the scene keeps about motion beside its nodes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Motions {
-    held_rects: BTreeMap<SceneNodeId, VelocityTracker<4>>,
     views: BTreeMap<SceneNodeId, ViewMotion>,
 }
 
 impl Motions {
     pub(crate) fn forget(&mut self, id: SceneNodeId) {
-        self.held_rects.remove(&id);
         self.views.remove(&id);
     }
 
     pub(crate) fn is_animating(&self) -> bool {
         self.views.values().any(|v| !v.is_settled())
     }
-}
-
-fn rect_array(r: Rect) -> [f64; 4] {
-    [r.x, r.y, r.w, r.h].map(f64::from)
 }
 
 /// Spring settings for the channels of a view: offsets in pixels, scale and opacity normalized.
@@ -156,62 +166,6 @@ fn view_configs(config: SpringConfig) -> [SpringConfig; 4] {
 }
 
 impl SceneGraph {
-    /// Move node `id` to `target` in the way `transition` says.
-    pub fn move_rect(
-        &mut self,
-        id: SceneNodeId,
-        target: Rect,
-        transition: Transition,
-        now_ms: u64,
-    ) {
-        let Some(node) = self.get(id) else {
-            return;
-        };
-        let (current, running) = (node.local_rect, node.anim_rect);
-        let held = match transition {
-            Transition::Follow => {
-                self.motion
-                    .held_rects
-                    .entry(id)
-                    .or_default()
-                    .record(now_ms, rect_array(target));
-                None
-            }
-            Transition::Jump => {
-                self.motion.held_rects.remove(&id);
-                None
-            }
-            Transition::Spring(_) => self.motion.held_rects.remove(&id),
-        };
-        let Transition::Spring(config) = transition else {
-            if current != target || running.is_some() {
-                let node = self.get_mut(id).expect("checked");
-                node.local_rect = target;
-                node.anim_rect = None;
-            }
-            return;
-        };
-        let velocity = held.map(|track| track.velocity(now_ms));
-        let mut spring = match (running, velocity) {
-            (Some(spring), None) => spring,
-            _ => SpringRect::new(current, config),
-        };
-        if let Some(v) = velocity {
-            [
-                spring.x.velocity,
-                spring.y.velocity,
-                spring.w.velocity,
-                spring.h.velocity,
-            ] = v;
-        }
-        spring.set_config(config);
-        spring.set_target(target);
-        let unchanged = running == Some(spring) || (running.is_none() && spring.is_settled());
-        if !unchanged {
-            self.get_mut(id).expect("checked").anim_rect = Some(spring);
-        }
-    }
-
     /// Show node `id` moved by `view.offset`, scaled by `view.scale` around `pivot` and faded to
     /// `view.opacity`, in the way `transition` says. This takes over the node's transform and
     /// opacity.
@@ -351,15 +305,27 @@ impl SceneGraph {
 
     /// Advance the springs of views by `dt_secs`. Returns whether any still runs.
     pub(crate) fn step_views(&mut self, dt_secs: f64) -> bool {
+        let rest_scale = self.rest_scale;
         let mut running = false;
         let mut shown = Vec::new();
         for (&id, motion) in &mut self.motion.views {
             if motion.is_settled() {
                 continue;
             }
+            let mut still = false;
             for spring in &mut motion.springs {
-                running |= spring.step(dt_secs);
+                still |= spring.step(dt_secs);
             }
+            // The offset rests within a share of a physical pixel, as node places do
+            // ([`crate::graph::REST_PHYSICAL_PX`]), but only once the scale rests: while a view
+            // zooms, its offset moves with it as one motion. Scale and opacity keep their rest.
+            if still && motion.offset_may_rest(rest_scale) {
+                for spring in &mut motion.springs[..2] {
+                    spring.snap_to(spring.target);
+                }
+                still = motion.springs.iter().any(|s| !s.is_settled());
+            }
+            running |= still;
             shown.push((id, motion.transform(), motion.view().opacity));
         }
         for (id, transform, opacity) in shown {
@@ -373,7 +339,7 @@ impl SceneGraph {
 mod tests {
     use super::*;
     use crate::graph::SceneNodeKind;
-    use poise_math::LinearRgba;
+    use poise_math::{LinearRgba, Rect};
 
     const SPRING: SpringConfig = SpringConfig {
         stiffness: 400.0,
@@ -390,80 +356,79 @@ mod tests {
         (scene, id)
     }
 
-    fn at(x: f32) -> Rect {
-        Rect::new(x, 0.0, 100.0, 100.0)
-    }
-
-    /// Dragged 16 px every 16 ms: 1000 px per second.
-    fn drag(scene: &mut SceneGraph, id: SceneNodeId, until_ms: u64) {
-        for t in (0..=until_ms).step_by(16) {
-            scene.move_rect(id, at(t as f32), Transition::Follow, t);
+    fn view_at(x: f32, scale: f32) -> NodeView {
+        NodeView {
+            offset: Point::new(x, 0.0),
+            scale,
+            opacity: 1.0,
         }
     }
 
+    /// A view that slides 1500 px (a workspace) rests once its offset is within a quarter pixel
+    /// and slow, many frames before its spring would on its own, and exactly at its target.
     #[test]
-    fn a_flick_keeps_its_speed() {
+    fn a_sliding_view_rests_within_a_quarter_pixel() {
         let (mut scene, id) = scene();
-        drag(&mut scene, id, 160);
-        let node = scene.get(id).expect("node");
-        assert_eq!(node.local_rect, at(160.0));
-        assert!(node.anim_rect.is_none(), "what is held does not lag");
+        let config = SpringConfig::snappy();
+        scene.move_view(id, view_at(0.0, 1.0), Point::ZERO, Transition::Jump, 0);
+        scene.move_view(
+            id,
+            view_at(1500.0, 1.0),
+            Point::ZERO,
+            Transition::Spring(config),
+            0,
+        );
+        let mut frames = 0;
+        while scene.step_views(1.0 / 60.0) {
+            frames += 1;
+            assert!(frames < 600);
+        }
+        let mut plain = Spring::new(0.0, config);
+        plain.set_target(1500.0);
+        let mut plain_frames = 0;
+        while plain.step(1.0 / 60.0) {
+            plain_frames += 1;
+        }
+        assert!(
+            frames + 8 <= plain_frames,
+            "{frames} against {plain_frames}"
+        );
+        assert_eq!(scene.node_view(id).unwrap().offset.x, 1500.0);
+    }
 
-        scene.move_rect(id, at(400.0), Transition::Spring(SPRING), 170);
-        let spring = scene.get(id).and_then(|n| n.anim_rect).expect("spring");
-        assert_eq!(spring.x.value, 160.0);
-        // From 64 px at 64 ms to 160 px at 160 ms: the last 100 ms.
-        assert_eq!(spring.x.velocity, 1000.0);
-        assert_eq!((spring.y.velocity, spring.w.velocity), (0.0, 0.0));
-
-        // It goes on as that spring says, to the millisecond.
-        let mut expected = spring.x;
-        expected.step(0.016);
-        scene.tick_f64(0.016);
-        assert_eq!(
-            scene.get(id).expect("node").local_rect.x,
-            expected.value as f32
+    /// While a view still zooms, its offset is not snapped even when near and slow: the two
+    /// are one motion, and the picture would jump.
+    #[test]
+    fn a_zooming_view_keeps_its_offset_moving() {
+        let (mut scene, id) = scene();
+        let config = SpringConfig::snappy();
+        scene.move_view(id, view_at(0.0, 1.0), Point::ZERO, Transition::Jump, 0);
+        scene.move_view(
+            id,
+            view_at(0.1, 0.5),
+            Point::ZERO,
+            Transition::Spring(config),
+            0,
+        );
+        assert!(scene.step_views(1.0 / 600.0));
+        let view = scene.node_view(id).unwrap();
+        assert!(view.scale > 0.5, "still zooming: {}", view.scale);
+        assert_ne!(
+            view.offset.x, 0.1,
+            "the offset did not snap while the scale moved"
         );
     }
 
     #[test]
-    fn what_was_held_still_settles_without_speed() {
-        let (mut scene, id) = scene();
-        drag(&mut scene, id, 160);
-        scene.move_rect(id, at(400.0), Transition::Spring(SPRING), 160 + REST_MS);
-        let spring = scene.get(id).and_then(|n| n.anim_rect).expect("spring");
-        assert_eq!(spring.x.velocity, 0.0);
-
-        // Held twice at the same time: the later place counts.
+    fn a_tracker_takes_the_later_place_and_starts_again_when_the_clock_goes_back() {
         let mut track = VelocityTracker::<1>::default();
         track.record(0, [0.0]);
         track.record(10, [5.0]);
         track.record(10, [20.0]);
         assert_eq!(track.velocity(10), [2000.0]);
-        // A clock that goes back starts again.
+        assert_eq!(track.velocity(10 + REST_MS), [0.0], "held still");
         track.record(5, [0.0]);
         assert_eq!(track.velocity(5), [0.0]);
-    }
-
-    #[test]
-    fn a_jump_forgets_the_speed_and_a_new_target_keeps_the_running_one() {
-        let (mut scene, id) = scene();
-        drag(&mut scene, id, 160);
-        scene.move_rect(id, at(500.0), Transition::Jump, 170);
-        scene.move_rect(id, at(0.0), Transition::Spring(SPRING), 171);
-        let spring = scene.get(id).and_then(|n| n.anim_rect).expect("spring");
-        assert_eq!((spring.x.value, spring.x.velocity), (500.0, 0.0));
-
-        scene.tick_f64(0.05);
-        let running = scene.get(id).and_then(|n| n.anim_rect).expect("spring").x;
-        assert!(running.velocity < 0.0);
-        scene.move_rect(id, at(300.0), Transition::Spring(SPRING), 230);
-        let spring = scene.get(id).and_then(|n| n.anim_rect).expect("spring").x;
-        assert_eq!(
-            (spring.value, spring.velocity),
-            (running.value, running.velocity)
-        );
-        assert_eq!(spring.target, 300.0);
     }
 
     #[test]

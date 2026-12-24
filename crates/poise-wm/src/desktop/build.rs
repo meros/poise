@@ -15,9 +15,7 @@ use crate::id::{NodeId, WorkspaceId};
 use crate::layout::LayoutEngineKind;
 use crate::state::WmState;
 use crate::tiled_drag::TiledDrag;
-use crate::tree::{
-    Container, HideEdgeBorders, LayoutMode, SmartBorders, WindowMeta, Workspace, WorkspaceKind,
-};
+use crate::tree::{Container, HideEdgeBorders, LayoutMode, SmartBorders, WindowMeta, Workspace};
 use crate::workspace_transform::WorkspaceTransform;
 
 pub(super) fn desktop(
@@ -71,13 +69,13 @@ pub(super) fn desktop(
 
     let mut items: Vec<(i32, Item)> = Vec::with_capacity(windows.len() + groups.len());
     items.extend(windows.into_iter().map(|(id, p)| {
-        let height = builder.height(id, p.frame.style.raise);
+        let height = builder.height(id);
         (height, Item::Window(p))
     }));
     // Titles are above all windows of their layer. The slots are drawn one above the strip they
     // sit on, and after a window at the same height.
     items.extend(groups.into_iter().map(|(id, g)| {
-        let height = titles_height(builder.height(id, false)) + 1;
+        let height = titles_height(builder.height(id)) + 1;
         (height, Item::Group(g))
     }));
     items.sort_by_key(|(height, _)| *height);
@@ -164,14 +162,9 @@ fn away_transform(wm: &WmState, ws: WorkspaceId) -> Option<&WorkspaceTransform> 
 /// scrolls one.
 fn space(wm: &WmState, ws: &Workspace, strip: bool) -> Space {
     let output = ws.output.filter(|o| wm.outputs.contains_key(o));
-    let full = match &ws.kind {
-        WorkspaceKind::Agent { logical_size, .. } => {
-            Rect::from_origin_size(Point::ZERO, *logical_size)
-        }
-        WorkspaceKind::User => wm
-            .workspace_output_rect(ws.id)
-            .unwrap_or_else(|| wm.workspace_area(ws.id)),
-    };
+    let full = wm
+        .workspace_output_rect(ws.id)
+        .unwrap_or_else(|| wm.workspace_area(ws.id));
     let view_at = |(scale, dx, dy): (f32, f32, f32), alpha: f32| View {
         offset: Point::new(dx, dy),
         scale: scale.max(0.01),
@@ -755,8 +748,9 @@ impl Builder<'_> {
     }
 
     /// Layer of a window, low to high: peeking workspaces, tiles, what floats, fullscreen, and
-    /// dialogs of what is fullscreen, and what the pointer carries. These are the heights that the reconciler draws at.
-    fn height(&self, id: NodeId, raised: bool) -> i32 {
+    /// dialogs of what is fullscreen, and what the pointer carries. These are the heights that the
+    /// reconciler draws at.
+    fn height(&self, id: NodeId) -> i32 {
         let wm = self.wm;
         let carried = wm.tiled_drag().map(TiledDrag::window);
         let window = || wm.containers.get(&id)?.as_leaf().map(|m| m.window);
@@ -767,7 +761,6 @@ impl Builder<'_> {
             .workspace_of(id)
             .and_then(|ws| self.presented.get(&ws).copied())
             .unwrap_or(Presented::Plainly);
-        let boost = if raised { 260 } else { 0 };
         let fullscreen = wm.fullscreen_ancestor(id).is_some();
         let floating = self.floating_index(id);
         let step = |band: usize, most: usize| {
@@ -782,12 +775,12 @@ impl Builder<'_> {
             Presented::Transformed if fullscreen => 10,
             _ if fullscreen => 500,
             // What the user moved last is above the other tiles and their titles.
-            _ if floating.is_none() && wm.is_lifted(id) => 30 + boost,
-            _ if floating.is_none() => 10 + boost,
+            _ if floating.is_none() && wm.is_lifted(id) => 30,
+            _ if floating.is_none() => 10,
             // Above what is fullscreen on any output it passes, and the dialogs of that.
             _ if wm.is_held_floating(id) => 700,
             _ if wm.is_above_fullscreen(id) => 510 + step(140, 10),
-            _ => 100 + step(140, 10) + boost,
+            _ => 100 + step(140, 10),
         }
     }
 

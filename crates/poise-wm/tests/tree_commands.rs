@@ -4,7 +4,7 @@
 //! `T[..]` is tabbed, `S[..]` stacked, ` ~ x` floats, `x!` is fullscreen and `x$` sticky.
 //! `poise-harness/tests/sway_parity.rs` checks the same commands against a real sway.
 
-use poise_math::{Point, Rect, Size};
+use poise_math::{Point, Rect};
 use poise_wm::{
     ContainerChange, ContainerKind, LayoutMode, NodeId, WindowId, WmCommand, WmEvent, WmState,
     WorkspaceId, parse_sway_commands,
@@ -1015,26 +1015,6 @@ fn daily_commands_on_an_engine_workspace_lose_no_window() {
 }
 
 #[test]
-fn agent_windows_never_take_the_focus() {
-    let mut desk = Desk::build("open a");
-    let (agent, _) = desk
-        .wm
-        .create_agent_workspace("agent:x", "x", Size::new(800.0, 600.0))
-        .expect("agent workspace");
-    for name in ["p", "q"] {
-        desk.wm
-            .open_window_on_workspace(agent, name, name)
-            .expect("open");
-    }
-    desk.run(
-        "[title=q] focus; [title=q] move left; [title=q] splitv; [title=q] fullscreen toggle global; \
-         [title=q] fullscreen disable; [title=p] floating enable",
-    );
-    assert_eq!(desk.tree(), "H[a*]");
-    assert_eq!(desk.named("agent:x"), "H[V[q]] ~ p");
-}
-
-#[test]
 fn undo_brings_the_tree_back() {
     let mut desk = Desk::build(CROSS);
     let before = desk.all();
@@ -1122,7 +1102,7 @@ const COMMANDS: &[&str] = &[
     "[title=%] fullscreen toggle",
     "[title=%] split toggle",
     "[title=%] move container to workspace 3",
-    "[title=%] move container to workspace agent",
+    "[title=%] move container to workspace named",
     "[title=%] swap container with mark m",
     "[title=%] scratchpad show",
     "[tiling] focus next",
@@ -1135,7 +1115,6 @@ const COMMANDS: &[&str] = &[
     "plug",
     "master",
     "manual",
-    "agent",
     "scrolling",
     "poise_layout column_width cycle",
     "poise_layout scroll 300",
@@ -1149,9 +1128,6 @@ const COMMANDS: &[&str] = &[
 #[test]
 fn a_switch_after_undoing_an_unplug_keeps_the_tree() {
     let mut desk = Desk::new(2);
-    let _ = desk
-        .wm
-        .create_agent_workspace("agent", "x", Size::new(800.0, 600.0));
     for text in ["move workspace to output right", "splith"] {
         let commands = parse_sway_commands(text).expect("valid command");
         desk.wm.apply_transaction(text, commands);
@@ -1182,9 +1158,6 @@ proptest! {
 /// after each one.
 fn replay(steps: &[(usize, usize)]) -> Result<(), TestCaseError> {
     let mut desk = Desk::new(2);
-    let _ = desk
-        .wm
-        .create_agent_workspace("agent", "x", Size::new(800.0, 600.0));
     let mut names = 0;
     let mut history = Vec::new();
     for &(step, pick) in steps {
@@ -1199,18 +1172,6 @@ fn replay(steps: &[(usize, usize)]) -> Result<(), TestCaseError> {
                 if !desk.windows.is_empty() {
                     let window = desk.windows.remove(pick % desk.windows.len());
                     desk.wm.close_window(window);
-                }
-            }
-            "agent" => {
-                if let Some(ws) = desk.wm.find_workspace_by_name("agent") {
-                    let user = desk.wm.focused_node;
-                    let (window, _) = desk
-                        .wm
-                        .open_window_on_workspace(ws, format!("w{names}"), "agent")
-                        .expect("agent window");
-                    desk.windows.push(window);
-                    names += 1;
-                    prop_assert_eq!(desk.wm.focused_node, user);
                 }
             }
             "unplug" => {
@@ -1317,7 +1278,6 @@ fn replay_named(steps: &[(&str, usize)]) -> Result<(), TestCaseError> {
 #[test]
 fn a_failed_move_after_a_replug_keeps_the_empty_workspace() {
     replay_named(&[
-        ("agent", 0),
         ("open", 0),
         ("focus right", 0),
         ("open", 0),

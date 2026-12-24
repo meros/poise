@@ -15,7 +15,6 @@ default = ["ai"]
 ai = ["dep:poise-ai"]
 
 [dependencies]
-calloop = { workspace = true }
 poise-ai = { workspace = true, optional = true }
 poise-config = { workspace = true }
 poise-desktop = { workspace = true }

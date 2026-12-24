@@ -47,6 +47,40 @@ find_poise() {
     SOCK=${socks[0]}
 }
 ctl() { as_user "$CTL" -s "$SOCK" "$@"; }
+# What `output $1 adaptive_sync` is set to: off, fullscreen or on. Sway's `adaptive_sync_status`
+# only says whether the rate varies now, which `fullscreen` (the default) mostly answers with no.
+vrr_setting() {
+    ctl debug dump | "$PY" -c '
+import json, sys
+outs = [o for g in json.load(sys.stdin)["backend"]["gpus"] for o in g["outputs"]]
+setting = next(o["adaptive_sync"] for o in outs if o["name"] == sys.argv[1])
+if setting not in ("off", "fullscreen", "on"):
+    sys.exit(f"unknown adaptive_sync setting: {setting}")
+print(setting)' "$1"
+}
+# Set `output $1 adaptive_sync` back to $2 and read it again, since a command that Poise refuses
+# does not fail here.
+restore_vrr() {
+    local now i
+    for i in 1 2 3 4 5; do
+        ctl "output $1 adaptive_sync $2" > /dev/null || true
+        now=$(vrr_setting "$1" 2>/dev/null) || now=unknown
+        if [ "$now" = "$2" ]; then echo "$1 adaptive_sync back to $2"; return; fi
+        sleep 0.2
+    done
+    echo "WARNING: $1 adaptive_sync is $now, it was $2. Put it back with:" >&2
+    echo "  poisectl 'output $1 adaptive_sync $2'" >&2
+    return 1
+}
+# Run $1 once when the script ends, also after Ctrl-C, a kill or an error. Another Ctrl-C does
+# not cut it short, and what fails in it does not skip the rest.
+restore_at_exit() {
+    # shellcheck disable=SC2064 # the name, now
+    trap "trap '' INT TERM HUP; set +e; $1" EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+}
 locked() { [[ "$(ctl debug dump)" == *'"session_locked": true'* ]]; }
 
 # present-watch from this checkout's release build (cargo build --release -p poise-harness

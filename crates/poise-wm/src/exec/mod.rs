@@ -17,6 +17,7 @@ pub use navigation::FocusWrapping;
 
 use crate::command::{CommandError, WmCommand};
 use crate::id::{NodeId, WorkspaceId};
+use crate::no_effect::has_title_placeholder;
 use crate::state::{ContainerChange, WmEvent, WmState};
 
 pub(crate) type CommandResult = Result<(), CommandError>;
@@ -159,7 +160,9 @@ impl WmState {
                 self.edit_window(target, |meta| meta.border_none = none)
             }
             WmCommand::SetTitleFormat(format) => {
-                self.edit_window(target, |meta| meta.title_format = Some(format.clone()))
+                // Placeholders are not filled in: the window's own title is better than `%title`.
+                let fixed = (!has_title_placeholder(&format)).then_some(format);
+                self.edit_window(target, |meta| meta.title_format.clone_from(&fixed))
             }
             WmCommand::SetWindowBlur(on) => {
                 let default_on = self.default_blur_enabled;

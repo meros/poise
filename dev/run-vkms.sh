@@ -107,6 +107,7 @@ export XDG_SESSION_TYPE=wayland
 export LIBSEAT_BACKEND=noop
 export POISE_SYSTEMD_SESSION=0
 export POISE_LOG_JOURNAL=0
+export POISE_TEST_LIGHT_FAILURES=1
 RESTORE_DELAY_MS="${VKMS_RESTORE_DELAY_MS:-10000}"
 ((RESTORE_DELAY_MS > 0)) && export POISE_TEST_GPU_RESTORE_DELAY_MS="$RESTORE_DELAY_MS"
 export POISE_LOG="${POISE_LOG:-info,poise_backend=debug,smithay=warn}"
@@ -257,16 +258,20 @@ if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" ]]; then
     ipc 'poise_key 125 1'
     ipc 'poise_button 272 1'
     ipc 'poise_key 125 0'
-    # Two seconds of motion, several reports to a refresh.
+    # Two seconds of motion, several reports to a refresh. A busy machine draws fewer frames in
+    # that time, so there it goes on until there are enough to check, for 20 s at most.
+    held_frames() { dump | jq -r "[$outputs[].held_check.frames] | add"; }
     drag_from=${EPOCHREALTIME/[.,]/}
+    drag_us=0
     i=0
-    while ((${EPOCHREALTIME/[.,]/} - drag_from < 2000000)); do
+    while ((drag_us < 2000000)) || { ((drag_us < 20000000)) && (($(held_frames) <= 20)); }; do
         i=$((i + 1))
         d=$((i % 40 < 20 ? 3 : -3))
         ipc "seat - cursor move $d 1; seat - cursor move $d 0; seat - cursor move $d 0"
         ipc "seat - cursor move $d -1; seat - cursor move $d 0"
+        drag_us=$((${EPOCHREALTIME/[.,]/} - drag_from))
     done
-    drag_ms=$(((${EPOCHREALTIME/[.,]/} - drag_from) / 1000))
+    drag_ms=$((drag_us / 1000))
     ipc 'poise_button 272 0'
     sleep 0.5
     dump >"$OUT/dump.json"
@@ -379,6 +384,108 @@ cp "$OUT/dump.json" "$OUT/dump-power.json"
 check "no flip timeouts or present errors after power changes" \
     "$outputs | all(.stats.flip_timeouts == 0 and .stats.present_errors == 0)"
 
+# Dark for so long that the screens' buffers and the windows' textures are freed (10 s), and shorter.
+# The first frame after the first long one fails, as if there were no memory: the screen must light
+# a moment later. Every window is back at once, and as it was.
+# That failure is the one present error the later checks allow.
+dark_cycle() { # dark_cycle <seconds dark> <command while dark, or :>; sets LIT_MS
+    ipc 'output * power off'
+    sleep "$1"
+    $2
+    local t
+    t="$(date +%s%N)"
+    ipc 'output * power on'
+    for _ in $(seq 1 100); do
+        dump >"$OUT/dump.json"
+        jq -e "$outputs | length > 0 and all(.lit)" "$OUT/dump.json" >/dev/null && break
+        sleep 0.02
+    done
+    LIT_MS=$((($(date +%s%N) - t) / 1000000))
+}
+SWAYLOCK="$(command -v swaylock || true)"
+if [[ -z "$SWAYLOCK" ]]; then
+    SWAYLOCK="$(cd "$ROOT" && timeout 120 nix build --no-link --print-out-paths --inputs-from . nixpkgs#swaylock 2>/dev/null || true)"
+    [[ -n "$SWAYLOCK" ]] && SWAYLOCK="$SWAYLOCK/bin/swaylock"
+fi
+freed() { grep -c "freed the dark screens' buffers" "$LOG" || true; }
+shot() { WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 20 "$GRIM" "$1" 2>>"$OUT/grim.log"; }
+if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" && -x "$GRIM" ]]; then
+    STILL=()
+    for i in 1 2 3; do
+        env -u LD_LIBRARY_PATH LIBGL_ALWAYS_SOFTWARE=1 WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 180 "$TERM_BIN" \
+            -e sh -c "printf '\\033[?25l'; seq $i 7 300; sleep 180" >>"$OUT/clients.log" 2>&1 &
+        STILL+=($!)
+    done
+    sleep 3
+    # The window under the pointer has the focus from here on: an unlock gives it that anyway.
+    ipc seat - cursor move 1 1
+    ipc seat - cursor move -1 -1
+    sleep 1
+    shot "$OUT/before-dark.png"
+    was="$(freed)"
+    dark_cycle 12 :
+    dump >"$OUT/dump.json"
+    check "a screen that fails to light at first is lit after all" "$outputs | all(.lit)"
+    expect "it failed as asked" 1 "$(grep -c 'KMS frame present failed: POISE_TEST_LIGHT_FAILURES' "$LOG" || true)"
+    expect "the dark screens' buffers were freed" $((was + 1)) "$(freed)"
+    sleep 1
+    shot "$OUT/after-dark.png"
+    check "the windows are as they were ($LIT_MS ms, one failure)" \
+        "$(cmp -s "$OUT/before-dark.png" "$OUT/after-dark.png" && echo true || echo false)"
+    for s in 3 12 3 12 15; do
+        dark_cycle "$s" :
+        say "     lit $LIT_MS ms after $s s dark"
+        check "every window is drawn at once after $s s dark" "$outputs | all(.lit and .stats.missing_textures == 0)"
+        sleep 0.5
+        shot "$OUT/after-dark-$s.png"
+        check "the windows are as they were after $s s dark" \
+            "$(cmp -s "$OUT/before-dark.png" "$OUT/after-dark-$s.png" && echo true || echo false)"
+    done
+    # The same under a lock: lock, dark, light, unlock. The lock screen comes first, then the windows.
+    if [[ -x "$SWAYLOCK" ]]; then
+        env -u LD_LIBRARY_PATH WAYLAND_DISPLAY="$WAYLAND_NAME" "$SWAYLOCK" -C /dev/null -c 202020 \
+            >>"$OUT/swaylock.log" 2>&1 &
+        locker=$!
+        for _ in $(seq 1 50); do
+            dump >"$OUT/dump.json"
+            jq -e '.session_locked == true' "$OUT/dump.json" >/dev/null && break
+            sleep 0.1
+        done
+        dark_cycle 12 :
+        check "lit and still locked after a dark lock ($LIT_MS ms)" \
+            ".session_locked == true and ($outputs | all(.lit and .stats.missing_textures == 0))"
+        kill -USR1 "$locker"
+        wait "$locker" 2>/dev/null || true
+        sleep 1
+        dump >"$OUT/dump.json"
+        check "every window is drawn at once after the unlock" \
+            ".session_locked == false and ($outputs | all(.stats.missing_textures == 0))"
+        shot "$OUT/after-dark-lock.png"
+        check "the windows are as they were after the unlock" \
+            "$(cmp -s "$OUT/before-dark.png" "$OUT/after-dark-lock.png" && echo true || echo false)"
+    else
+        say "skip the dark lock: no swaylock"
+    fi
+    # A screen unplugged, and one plugged in, while all are dark and their buffers are gone.
+    plug="/sys/kernel/config/vkms/${VKMS_INSTANCE:-poise}/connectors/connector1/status"
+    if [[ -w "$plug" ]]; then
+        connected="$(cat "$plug")"
+        unplug() { echo 2 >"$plug"; sleep 1; }
+        replug() { echo 1 >"$plug"; sleep 1; }
+        dark_cycle 12 unplug
+        check "one screen is left and lit after an unplug in the dark" "$outputs | length == 1 and all(.lit)"
+        dark_cycle 12 replug
+        sleep 1
+        dump >"$OUT/dump.json"
+        check "both screens are lit after a plug in the dark" "$outputs | length == $CONNECTED and all(.lit)"
+        echo "$connected" >"$plug"
+    else
+        say "skip the unplug in the dark: $plug is not writable"
+    fi
+    kill "${STILL[@]}" 2>/dev/null || true
+    wait "${STILL[@]}" 2>/dev/null || true
+fi
+
 # The renderer. Without a request it is GLES and Vulkan is not even looked for. A Vulkan that cannot
 # draw at start, or fails twice while it draws, leaves the screens to GLES with the reason in the dump.
 renderer='.backend.renderer'
@@ -437,7 +544,7 @@ if ((RESTORE_DELAY_MS > 0)); then
             { say "FAIL $1: nothing drawn after the restore"; FAILS=$((FAILS + 1)); }
         dump >"$OUT/dump.json"
         check "$1: session active, input let through, no flip timeouts or present errors" \
-            ".backend.state.session_active == true and .backend.state.input_held == false and ($outputs | all(.stats.flip_timeouts == 0 and .stats.present_errors == 0))"
+            ".backend.state.session_active == true and .backend.state.input_held == false and ($outputs | all(.stats.flip_timeouts == 0) and (map(.stats.present_errors) | add) <= 1)"
     }
     restore_round "return"
     expect "the layout is the same after a return" "$before" "$(layout)"
@@ -464,11 +571,6 @@ fi
 # 6. Session lock, last because it stays locked. One output is off; then a second locker takes over
 # from a killed one with every output off, and a third while the outputs go off and on. `locked` must
 # come after a lock frame on each lit output, not from the timeout that covers broken outputs.
-SWAYLOCK="$(command -v swaylock || true)"
-if [[ -z "$SWAYLOCK" ]]; then
-    SWAYLOCK="$(cd "$ROOT" && timeout 120 nix build --no-link --print-out-paths --inputs-from . nixpkgs#swaylock 2>/dev/null || true)"
-    [[ -n "$SWAYLOCK" ]] && SWAYLOCK="$SWAYLOCK/bin/swaylock"
-fi
 if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
     confirmed_locks() { grep -c 'confirmed locked' "$LOG" || true; }
     lock_check() { # lock_check <number of locks confirmed since $LOCKS> <description>
@@ -624,7 +726,7 @@ if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
     check "locked and idle draws nothing ($locked_frames frames before 3 s)" \
         "[$outputs[].stats.frames_presented] | add <= $locked_frames + 2"
     check "no flip timeouts or present errors while locked" \
-        "$outputs | all(.stats.flip_timeouts == 0 and .stats.present_errors == 0)"
+        "$outputs | all(.stats.flip_timeouts == 0) and (map(.stats.present_errors) | add) <= 1"
     if ((RESTORE_DELAY_MS > 0)); then
         restore_round "locked return"
         check "locked return: still locked" ".session_locked == true"

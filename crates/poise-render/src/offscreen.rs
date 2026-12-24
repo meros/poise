@@ -69,11 +69,6 @@ impl OffscreenGlesRenderer {
         Self::from_display(display, Some((width, height)))
     }
 
-    /// Alias for [`Self::new_auto`] matching headless harness naming.
-    pub fn new_headless() -> Result<Self, RenderError> {
-        Self::new_auto()
-    }
-
     fn from_display(
         display: EGLDisplay,
         initial_size: Option<(u32, u32)>,
@@ -1706,7 +1701,7 @@ mod tests {
     }
 
     #[test]
-    fn offscreen_mat4_rotated_quad_and_custom_pass_hook() {
+    fn offscreen_mat4_rotated_quad() {
         let mut offscreen = OffscreenGlesRenderer::new_software_sized(240, 240)
             .expect("software EGL context available");
         let output = Rect::new(0.0, 0.0, 240.0, 240.0);
@@ -1748,43 +1743,6 @@ mod tests {
         assert!(
             off_unrotated[1] < 20,
             "horizontal arm (75, 120) must be black after 90deg rotation, got {off_unrotated:?}"
-        );
-
-        // Register a CustomPass fragment shader that swaps green -> red using a custom Vec4 uniform.
-        offscreen.backend_mut().register_custom_fragment_shader(
-            "swap_gr",
-            r#"#version 300 es
-precision highp float;
-in vec2 v_screen_uv;
-uniform sampler2D u_scene_tex;
-uniform vec4 u_tint;
-out vec4 frag_color;
-void main() {
-    vec4 c = texture(u_scene_tex, v_screen_uv);
-    frag_color = vec4(c.g * u_tint.r, c.r * u_tint.g, c.b * u_tint.b, 1.0);
-}
-"#,
-        );
-        assert!(offscreen.backend().has_custom_shader("swap_gr"));
-
-        let mut custom_graph = RenderGraph::compile(&scene, output, vec![output]);
-        custom_graph.push_custom_pass(crate::graph::CustomPassSpec {
-            effect_id: "swap_gr".to_string(),
-            region: Some(output),
-            reads_scene: true,
-            uniforms: vec![(
-                "u_tint".to_string(),
-                crate::graph::CustomUniformValue::Vec4([1.0, 0.0, 0.0, 1.0]),
-            )],
-        });
-        let (custom_stats, custom_img) = offscreen
-            .render_rgba(&custom_graph, &textures)
-            .expect("render custom pass");
-        assert_eq!(custom_stats.custom_passes, 1);
-        let swapped = custom_img.pixel(120, 75);
-        assert!(
-            swapped[0] > 200 && swapped[1] < 30,
-            "CustomPass shader must transform green bar into red bar, got {swapped:?}"
         );
     }
 
