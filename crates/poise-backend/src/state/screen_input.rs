@@ -52,6 +52,13 @@ impl ScreenDevice {
         format!("{}:{}:{name}", self.vendor, self.product)
     }
 
+    /// Whether the device at `sys_path` (in `/sys/devices`) is part of the computer. Sway tells
+    /// them apart the same way.
+    #[must_use]
+    pub fn is_builtin(sys_path: &std::path::Path) -> bool {
+        !sys_path.to_string_lossy().contains("/usb")
+    }
+
     /// The `type:` of sway's `input` selectors.
     const fn input_type(&self) -> &'static str {
         match self.kind {
@@ -564,6 +571,17 @@ mod tests {
             ..Hold::plain(Point::new(10.0, 10.0), Point::new(3.0, 4.0))
         };
         assert_eq!(hold.local(Point::new(15.0, 0.0)), Point::new(13.0, -1.0));
+    }
+
+    #[test]
+    fn a_device_on_usb_is_not_builtin() {
+        let builtin = |path: &str| ScreenDevice::is_builtin(path.as_ref());
+        assert!(builtin(
+            "/sys/devices/pci0000:00/0000:00:10.0/0018:056A:53E1.0001/input/input6/event6"
+        ));
+        assert!(!builtin(
+            "/sys/devices/pci0000:00/0000:00:14.0/usb3/3-1/3-1:1.0/0003:0001:0002.0004/input/input20/event20"
+        ));
     }
 
     #[test]

@@ -2667,8 +2667,7 @@ impl DrmRuntime {
                 name: device.name().to_owned(),
                 vendor: device.id_vendor(),
                 product: device.id_product(),
-                // As sway tells them apart.
-                builtin: path.is_ok_and(|p| !p.to_string_lossy().contains("/usb")),
+                builtin: path.is_ok_and(|p| ScreenDevice::is_builtin(&p)),
             });
             self.screen_devices.push((device.clone(), kind, id));
         }
