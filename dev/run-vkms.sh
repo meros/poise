@@ -257,16 +257,20 @@ if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" ]]; then
     ipc 'poise_key 125 1'
     ipc 'poise_button 272 1'
     ipc 'poise_key 125 0'
-    # Two seconds of motion, several reports to a refresh.
+    # Two seconds of motion, several reports to a refresh. A busy machine draws fewer frames in
+    # that time, so there it goes on until there are enough to check, for 20 s at most.
+    held_frames() { dump | jq -r "[$outputs[].held_check.frames] | add"; }
     drag_from=${EPOCHREALTIME/[.,]/}
+    drag_us=0
     i=0
-    while ((${EPOCHREALTIME/[.,]/} - drag_from < 2000000)); do
+    while ((drag_us < 2000000)) || { ((drag_us < 20000000)) && (($(held_frames) <= 20)); }; do
         i=$((i + 1))
         d=$((i % 40 < 20 ? 3 : -3))
         ipc "seat - cursor move $d 1; seat - cursor move $d 0; seat - cursor move $d 0"
         ipc "seat - cursor move $d -1; seat - cursor move $d 0"
+        drag_us=$((${EPOCHREALTIME/[.,]/} - drag_from))
     done
-    drag_ms=$(((${EPOCHREALTIME/[.,]/} - drag_from) / 1000))
+    drag_ms=$((drag_us / 1000))
     ipc 'poise_button 272 0'
     sleep 0.5
     dump >"$OUT/dump.json"
