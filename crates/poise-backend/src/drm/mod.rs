@@ -2112,25 +2112,8 @@ impl DrmRuntime {
                     "freed the hidden desktop's GPU memory"
                 );
             }
-            hidden_release::Step::Trim => {
-                if let Some(gpu) = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id)) {
-                    // SAFETY: `with_context` makes the renderer's context current.
-                    let _ = gpu
-                        .renderer
-                        .with_context(|gl| unsafe { poise_render::gles::trim_freed_buffers(gl) })
-                        .map_err(|err| warn!("trimming freed GPU buffers failed: {err}"));
-                    // What hidden windows had uploaded went to the GPU with the release, and the
-                    // freed images waited for it. No frame may come for a long time to free them.
-                    if let Some(scene) = &mut gpu.vulkan {
-                        scene.release_uploads();
-                    }
-                }
-                let after = self.primary_gpu_memory();
-                info!(
-                    gpu_total_kib = after.map(|m| m.total_kib),
-                    gpu_evicted_kib = after.map(GpuMemory::evicted_kib),
-                    "let Mesa give the hidden desktop's buffers back"
-                );
+            hidden_release::Step::Trim { round } => {
+                self.trim_freed_buffers(round, "the hidden desktop's");
             }
             hidden_release::Step::Shown => {
                 for gpu in self.gpus.values_mut() {
@@ -2143,18 +2126,51 @@ impl DrmRuntime {
         self.step_dark_release(state);
     }
 
+    /// After a release, let go of what it freed (`hidden_release`: round 1 has Mesa mark its
+    /// cached buffers purgeable, round 2 has it close them).
+    fn trim_freed_buffers(&mut self, round: u8, whose: &str) {
+        if let Some(gpu) = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id)) {
+            // SAFETY: `with_context` makes the renderer's context current.
+            let _ = gpu
+                .renderer
+                .with_context(|gl| unsafe { poise_render::gles::trim_freed_buffers(gl) })
+                .map_err(|err| warn!("trimming freed GPU buffers failed: {err}"));
+            // What hidden windows had uploaded went to the GPU with the release, and the
+            // freed images waited for it. No frame may come for a long time to free them.
+            if let Some(scene) = &mut gpu.vulkan {
+                scene.release_uploads();
+            }
+        }
+        let after = self.primary_gpu_memory();
+        info!(
+            round,
+            gpu_total_kib = after.map(|m| m.total_kib),
+            gpu_purgeable_kib = after.map(|m| m.purgeable_kib),
+            gpu_evicted_kib = after.map(GpuMemory::evicted_kib),
+            "let Mesa give {whose} buffers back"
+        );
+    }
+
     /// Frees the screens' own buffers once all screens have been dark for a while, with what an
-    /// earlier release under the lock left or the lock screen has made since.
+    /// earlier release under the lock left or the lock screen has made since. The swapchain's
+    /// GBM buffers are scanout buffers, which Mesa never caches: they close at once (once idle).
+    /// The rest of the release (effect targets) goes through Mesa's cache like any other, so the
+    /// two trims follow here as well.
     fn step_dark_release(&mut self, state: &mut PoiseState) {
         let dark = !self.presenters().any(|p| p.power.lit());
-        if self.dark_release.step(dark, Instant::now()) != hidden_release::Step::Release {
-            return;
-        }
-        if let Some(took) = self.free_rebuildable(state, true) {
-            info!(
-                took_ms = took.as_millis() as u64,
-                "freed the dark screens' buffers"
-            );
+        match self.dark_release.step(dark, Instant::now()) {
+            hidden_release::Step::Release => {
+                if let Some(took) = self.free_rebuildable(state, true) {
+                    info!(
+                        took_ms = took.as_millis() as u64,
+                        "freed the dark screens' buffers"
+                    );
+                }
+            }
+            hidden_release::Step::Trim { round } => {
+                self.trim_freed_buffers(round, "the dark screens'");
+            }
+            hidden_release::Step::Nothing | hidden_release::Step::Shown => {}
         }
     }
 
