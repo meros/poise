@@ -3,17 +3,20 @@
 //! The desktop says at once what is fullscreen and what that covers ([`Shown::Covered`]). On
 //! screen the window still has to get there, so until it does:
 //!
-//! - what it covers stays drawn, in place and in full, below it: windows, titles and panels;
+//! - the windows and titles it covers fade out in place, below it, as soon as it starts
+//!   ([`FADE_MS`]), and back in when it leaves;
+//! - the panels it covers stay in full below it until it covers them;
 //! - it is drawn above all of that, on the way back too, until it is in its place;
 //! - its border, corners and shadow go as far as the window has come ([`Crossing::dress`]).
 //!
-//! When the window covers its output and lets nothing through, the rest goes unseen. Through a
-//! translucent one it shows, so there it fades out first ([`FADE_MS`]). At rest nothing of this
-//! is left: no node is drawn below a fullscreen window, so it can go straight to the display.
+//! When the window covers its output and lets nothing through, the panels go unseen, and what is
+//! below is back at once when it leaves. Through a translucent one all of it shows, so there it
+//! fades. At rest nothing of this is left: no node is drawn below a fullscreen window, so it can
+//! go straight to the display.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_desktop::{Desktop, GroupId, Item, Panels, Placement, Shown, SpaceId};
+use poise_desktop::{Desktop, Group, GroupId, Item, ItemKey, Panels, Placement, Shown, SpaceId};
 use poise_math::Rect;
 use poise_scene::{SceneGraph, SceneNodeId};
 use poise_shell::World;
@@ -21,7 +24,7 @@ use poise_types::{OutputId, WindowId};
 
 use crate::reconciler::SceneReconciler;
 
-/// How long what lies below a translucent window fades once that covers it.
+/// How long what something fullscreen covers takes to fade, out or in.
 const FADE_MS: f32 = 120.0;
 /// Height of panels below what comes or goes: under anything fullscreen, over all the rest.
 const Z_PANELS: i32 = 480;
@@ -51,6 +54,14 @@ fn apart(a: Rect, b: Rect) -> f32 {
         + (a.y - b.y).abs()
         + (a.right() - b.right()).abs()
         + (a.bottom() - b.bottom()).abs()
+}
+
+/// Whether `drawn` covers all of `place`, but for a pixel at its edges.
+fn fills(drawn: Rect, place: Rect) -> bool {
+    let inside = place.inset(1.0);
+    drawn
+        .intersection(inside)
+        .is_some_and(|i| i.approx_eq(inside, 0.01))
 }
 
 impl Crossing {
@@ -88,11 +99,40 @@ impl Crossing {
     }
 }
 
-/// What is still drawn below something fullscreen on one output.
-#[derive(Debug, Clone, Copy)]
-struct Under {
+/// Something that fades out below a fullscreen window, or back in. Eased out both ways, and it
+/// can turn round at any opacity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Shade {
     opacity: f32,
-    at_ms: u64,
+    to: f32,
+}
+
+impl Shade {
+    fn at(opacity: f32) -> Self {
+        Self {
+            opacity,
+            to: opacity,
+        }
+    }
+
+    fn running(self) -> bool {
+        self.opacity != self.to
+    }
+
+    /// On towards `to`. One that rested until now starts with this pass.
+    fn step(&mut self, to: f32, passed_ms: f32) {
+        if self.running() {
+            let part = passed_ms / FADE_MS;
+            // Quick first, slow at the end: the distance left is the square of the time left.
+            let left = |far: f32| (far.sqrt() - part).max(0.0).powi(2);
+            self.opacity = if to < self.opacity {
+                left(self.opacity)
+            } else {
+                1.0 - left(1.0 - self.opacity)
+            };
+        }
+        self.to = to;
+    }
 }
 
 /// What the look keeps of windows that are fullscreen, come to it or leave it.
@@ -105,7 +145,13 @@ pub(crate) struct Covers {
     /// Groups that were fullscreen, while their windows are on the way back.
     leaving_groups: BTreeSet<GroupId>,
     /// Outputs that something fullscreen does not cover yet.
-    under: BTreeMap<OutputId, Under>,
+    under: BTreeMap<OutputId, Shade>,
+    /// Windows and titles that fade out below something fullscreen, or back in.
+    shades: BTreeMap<ItemKey, Shade>,
+    /// The same for the blur behind the windows that are fullscreen themselves, or were.
+    blurs: BTreeMap<WindowId, Shade>,
+    /// When the last pass was.
+    at_ms: u64,
     panels: BTreeMap<OutputId, Panels>,
     /// Where a window that crosses into another space was drawn on screen.
     drawn_at: Vec<(WindowId, Rect)>,
@@ -114,7 +160,11 @@ pub(crate) struct Covers {
 impl Covers {
     /// Whether something comes, goes, or is still seen below what came.
     pub(crate) fn running(&self) -> bool {
-        !self.crossings.is_empty() || !self.under.is_empty() || !self.panels.is_empty()
+        !self.crossings.is_empty()
+            || !self.under.is_empty()
+            || !self.panels.is_empty()
+            || !self.shades.is_empty()
+            || !self.blurs.is_empty()
     }
 
     pub(crate) fn crossing(&mut self, window: WindowId) -> Option<&mut Crossing> {
@@ -127,7 +177,7 @@ impl Covers {
 
     /// Whether a pass that only moves the clock has nothing to draw on `window`.
     pub(crate) fn at_rest(&self, window: WindowId) -> bool {
-        !self.is_crossing(window) && (self.under.is_empty() || !self.full.contains(&window))
+        !self.is_crossing(window) && !self.blurs.contains_key(&window)
     }
 
     fn any_leaving(&self) -> bool {
@@ -204,6 +254,8 @@ impl SceneReconciler {
     ) {
         let mut covers = std::mem::take(&mut self.covers);
         let animates = self.config.animate_layout;
+        let passed = now_ms.saturating_sub(covers.at_ms) as f32;
+        covers.at_ms = now_ms;
         let on_screen = |p: &Placement| {
             p.shown != Shown::Hidden
                 && p.view.is_none_or(|v| v.is_visible())
@@ -216,6 +268,23 @@ impl SceneReconciler {
             .filter(|p| p.in_fullscreen && covers.full.contains(&p.window) && on_screen(p))
             .map(|p| p.space)
             .collect();
+        // Outputs that something stops to cover with this pass, and whether nobody saw what is
+        // below until now, as it was opaque.
+        let uncovered: Vec<(OutputId, bool)> = covers
+            .full
+            .iter()
+            .filter(|w| desktop.placement(**w).is_none_or(|p| !p.in_fullscreen))
+            .filter_map(|w| Some((*w, self.drawn_place(*w, scene)?)))
+            .flat_map(|(w, d)| {
+                let opaque = self.is_drawn_whole(w) && !self.lets_through(w, scene);
+                world
+                    .outputs()
+                    .filter(move |(_, o)| o.rect.intersects(d.goal))
+                    .map(move |(id, o)| (id, opaque && fills(d.drawn, o.rect)))
+            })
+            .collect();
+        let unseen_on = |id: OutputId| uncovered.contains(&(id, true));
+        self.step_blurs(&mut covers, desktop, held, passed, &on_screen);
         let mut full = BTreeSet::new();
         // Where something fullscreen arrives.
         let mut arrives: Vec<OutputId> = Vec::new();
@@ -296,13 +365,23 @@ impl SceneReconciler {
         }
 
         for output in arrives {
-            covers.under.insert(
-                output,
-                Under {
-                    opacity: 1.0,
-                    at_ms: now_ms,
-                },
-            );
+            covers.under.entry(output).or_insert(Shade::at(1.0));
+        }
+        self.step_shades(
+            &mut covers,
+            desktop,
+            world,
+            held,
+            scene,
+            passed,
+            &unseen_on,
+            &on_screen,
+        );
+        // Panels that were hidden below something translucent come back with the windows there.
+        for &(id, unseen) in &uncovered {
+            if animates && !unseen && !covers.panels.contains_key(&id) {
+                covers.under.entry(id).or_insert(Shade::at(0.0));
+            }
         }
         covers.under.retain(|id, under| {
             let Some(output) = world.output(*id) else {
@@ -318,7 +397,11 @@ impl SceneReconciler {
                 })
                 .collect();
             if covering.is_empty() {
-                return false;
+                if !animates || unseen_on(*id) {
+                    return false;
+                }
+                under.step(1.0, passed);
+                return under.running();
             }
             if !animates {
                 // Nothing moves: the window is there as soon as it is drawn at its new size.
@@ -331,30 +414,20 @@ impl SceneReconciler {
                 let place = self
                     .drawn_place(p.window, scene)
                     .filter(|_| self.is_drawn_whole(p.window));
-                let reached = |d: DrawnPlace| {
-                    let inside = d.goal.inset(1.0);
-                    d.goal.approx_eq(p.outer, 0.5)
-                        && d.drawn
-                            .intersection(inside)
-                            .is_some_and(|i| i.approx_eq(inside, 0.01))
-                };
+                let reached =
+                    |d: DrawnPlace| d.goal.approx_eq(p.outer, 0.5) && fills(d.drawn, d.goal);
                 there &= place.is_some_and(reached);
                 rests &= place.is_some_and(|d| reached(d) && d.settled)
                     && !covers.crossings.contains_key(&p.window)
                     && !self.has_active_resize_crossfade(p.window);
-                lets_through |= self
-                    .surface_for_window(p.window)
-                    .and_then(|s| scene.surfaces.get(s))
-                    .is_none_or(poise_scene::SurfaceSource::is_translucent);
+                lets_through |= self.lets_through(p.window, scene);
             }
-            let passed = now_ms.saturating_sub(under.at_ms) as f32;
-            under.at_ms = now_ms;
             if !there {
-                under.opacity = 1.0;
+                under.step(1.0, passed);
             } else if lets_through {
-                under.opacity = (under.opacity - passed / FADE_MS).max(0.0);
+                under.step(0.0, passed);
             } else if rests {
-                under.opacity = 0.0;
+                *under = Shade::at(0.0);
             }
             // Something fullscreen is at rest only when all of it is.
             under.opacity > 0.0 || !rests
@@ -362,29 +435,173 @@ impl SceneReconciler {
         self.covers = covers;
     }
 
-    /// How much of something in `space` shows that is `shown` so: a covered one shows as long as
-    /// what covers it is not there.
-    pub(crate) fn shows(&self, desktop: &Desktop, shown: Shown, space: Option<SpaceId>) -> f32 {
-        match shown {
+    /// Whether what is below `window` can be seen through it.
+    fn lets_through(&self, window: WindowId, scene: &SceneGraph) -> bool {
+        // The picture that is drawn: the engine gives one that closes a surface of its own.
+        self.drawn_surface(window, scene)
+            .and_then(|s| scene.surfaces.get(s))
+            .is_none_or(poise_scene::SurfaceSource::is_translucent)
+    }
+
+    /// The blur behind windows that become fullscreen, or stop being it.
+    fn step_blurs(
+        &self,
+        covers: &mut Covers,
+        desktop: &Desktop,
+        held: &BTreeSet<WindowId>,
+        passed: f32,
+        on_screen: &impl Fn(&Placement) -> bool,
+    ) {
+        for p in desktop.placements() {
+            let full = p.plan.states.fullscreen;
+            let was = covers.full.contains(&p.window);
+            // An own node of something that is fullscreen as a whole keeps its blur.
+            if p.in_fullscreen != was
+                && p.in_fullscreen == full
+                && self.was_drawn(p.window)
+                && !covers.blurs.contains_key(&p.window)
+            {
+                covers
+                    .blurs
+                    .insert(p.window, Shade::at(if full { 1.0 } else { 0.0 }));
+            }
+        }
+        covers.blurs.retain(|w, shade| {
+            let Some(p) = desktop.placement(*w).filter(|p| on_screen(p)) else {
+                return false;
+            };
+            let to = if p.plan.states.fullscreen { 0.0 } else { 1.0 };
+            if !self.config.animate_layout {
+                return to < 1.0 && held.contains(w);
+            }
+            shade.step(to, passed);
+            shade.running()
+        });
+    }
+
+    /// What something fullscreen covers fades out as soon as that is on its way, and back in when
+    /// it goes.
+    #[allow(clippy::too_many_arguments)]
+    fn step_shades(
+        &self,
+        covers: &mut Covers,
+        desktop: &Desktop,
+        world: &World,
+        held: &BTreeSet<WindowId>,
+        scene: &SceneGraph,
+        passed: f32,
+        unseen_on: &impl Fn(OutputId) -> bool,
+        on_screen: &impl Fn(&Placement) -> bool,
+    ) {
+        for item in &desktop.items {
+            let (seen, unseen) = match item {
+                Item::Window(p) => (self.was_drawn(p.window), self.was_under_cover(p.window)),
+                Item::Group(g) => {
+                    let mut tabs = g.slots.iter().filter_map(|s| s.window);
+                    (
+                        tabs.clone().any(|w| self.was_drawn(w)),
+                        tabs.any(|w| self.was_under_cover(w)),
+                    )
+                }
+            };
+            let start = match item.shown() {
+                Shown::Covered if seen => 1.0,
+                Shown::Normal if unseen => 0.0,
+                _ => continue,
+            };
+            covers.shades.entry(item.key()).or_insert(Shade::at(start));
+        }
+        if covers.shades.is_empty() {
+            return;
+        }
+        let mut shades = std::mem::take(&mut covers.shades);
+        for item in &desktop.items {
+            let key = item.key();
+            let Some(shade) = shades.get_mut(&key) else {
+                continue;
+            };
+            let space = item.space();
+            let output = space.and_then(|s| desktop.space(s)?.output);
+            let stays = match item.shown() {
+                Shown::Covered if self.space_visible(desktop, space, scene) => {
+                    let rect = output.and_then(|o| world.output(o)).map(|o| o.rect);
+                    let over = |p: &&Placement| {
+                        p.in_fullscreen
+                            && p.shown == Shown::Normal
+                            && rect.is_some_and(|r| p.outer.intersects(r))
+                            && on_screen(p)
+                    };
+                    let mut over = desktop.placements().filter(over);
+                    if self.config.animate_layout {
+                        // A window that opens fades in over all of it, so that waits.
+                        let there = |w| {
+                            self.drawn_place(w, scene)
+                                .filter(|_| self.is_drawn_whole(w))
+                        };
+                        let mut comes = false;
+                        let hidden = over.any(|p| {
+                            there(p.window).is_some_and(|d| {
+                                comes = true;
+                                rect.is_some_and(|r| fills(d.drawn, r))
+                                    && !self.lets_through(p.window, scene)
+                            })
+                        });
+                        shade.step(if comes { 0.0 } else { shade.opacity }, passed);
+                        !hidden && shade.opacity > 0.0
+                    } else {
+                        // Nothing moves: it is there as soon as it is drawn at its new size.
+                        over.any(|p| held.contains(&p.window))
+                    }
+                }
+                Shown::Normal => {
+                    self.config.animate_layout
+                        && self.space_visible(desktop, space, scene)
+                        && output.is_none_or(|o| !unseen_on(o))
+                        && {
+                            shade.step(1.0, passed);
+                            shade.running()
+                        }
+                }
+                _ => false,
+            };
+            if stays {
+                covers.shades.insert(key, *shade);
+            }
+        }
+    }
+
+    /// How much of `item` shows: less than all of it while it is `shown` covered by something
+    /// fullscreen, or was until just now.
+    fn shows(&self, item: ItemKey, shown: Shown) -> f32 {
+        let rest = match shown {
             Shown::Normal => 1.0,
-            Shown::Covered => space
-                .and_then(|s| desktop.space(s)?.output)
-                .and_then(|o| self.covers.under.get(&o))
-                .map_or(0.0, |u| u.opacity),
-            Shown::Hidden | Shown::Minimised => 0.0,
+            Shown::Covered => 0.0,
+            Shown::Hidden | Shown::Minimised => return 0.0,
+        };
+        self.covers.shades.get(&item).map_or(rest, |s| s.opacity)
+    }
+
+    pub(crate) fn window_shows(&self, p: &Placement) -> f32 {
+        self.shows(ItemKey::Window(p.window), p.shown)
+    }
+
+    pub(crate) fn group_shows(&self, g: &Group) -> f32 {
+        self.shows(ItemKey::Group(g.id), g.shown)
+    }
+
+    pub(crate) fn item_shows(&self, item: &Item) -> f32 {
+        match item {
+            Item::Window(p) => self.window_shows(p),
+            Item::Group(g) => self.group_shows(g),
         }
     }
 
     /// How much of the blur behind `p` shows. A fullscreen window has none at rest: it goes with
     /// the windows below it.
     pub(crate) fn blur_shows(&self, p: &Placement) -> f32 {
-        if !p.plan.states.fullscreen {
-            return 1.0;
-        }
-        p.plan
-            .output
-            .and_then(|o| self.covers.under.get(&o))
-            .map_or(0.0, |u| u.opacity)
+        let rest = if p.plan.states.fullscreen { 0.0 } else { 1.0 };
+        let shade = self.covers.blurs.get(&p.window);
+        shade.map_or(rest, |s| s.opacity)
     }
 
     /// After the windows are drawn: how the panels of each output are.
@@ -452,6 +669,34 @@ mod tests {
         radius: 0.0,
         parts: 0.0,
     };
+
+    #[test]
+    fn a_fade_is_quick_first_and_over_in_time() {
+        let mut shade = Shade::at(1.0);
+        shade.step(0.0, 5000.0);
+        assert_eq!(shade.opacity, 1.0, "it starts with the pass that says so");
+        shade.step(0.0, FADE_MS / 2.0);
+        assert!((shade.opacity - 0.25).abs() < 1e-4, "{shade:?}");
+        shade.step(0.0, FADE_MS / 2.0 + 0.1);
+        assert_eq!(shade.opacity, 0.0);
+        assert!(!shade.running());
+    }
+
+    #[test]
+    fn a_fade_turns_round_where_it_is() {
+        let mut shade = Shade::at(1.0);
+        shade.step(0.0, 0.0);
+        shade.step(0.0, 40.0);
+        let turned = shade.opacity;
+        shade.step(1.0, 1.0);
+        assert!(
+            shade.opacity > turned && shade.opacity < turned + 0.03,
+            "{turned} to {shade:?}"
+        );
+        shade.step(1.0, FADE_MS);
+        assert_eq!(shade.opacity, 1.0);
+        assert!(!shade.running());
+    }
 
     #[test]
     fn the_frame_goes_as_far_as_the_window_has_come() {
