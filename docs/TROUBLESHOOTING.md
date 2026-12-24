@@ -21,6 +21,8 @@ Try them in this order.
 | The screen stays black after a login | On a console: `touch ~/.config/poise/no-vulkan`, and log in again. Then GLES draws |
 | Still not | Choose another session in the login screen |
 
+If `~/.config/poise` does not exist, make it first: `mkdir -p ~/.config/poise`.
+
 Do not run `pkill poise`: a Poise that is asked to stop ends the session. To test a crash, take
 `poise_pid` from `poise-host ctl status` and `kill -9` it.
 

@@ -12,8 +12,8 @@ elsewhere. A Vulkan that draws in software, as in a virtual machine, is never ch
 ## Choose GLES
 
 ```sh
-touch ~/.config/poise/no-vulkan     # GLES from the next start of Poise
-rm ~/.config/poise/no-vulkan        # Vulkan again
+mkdir -p ~/.config/poise && touch ~/.config/poise/no-vulkan     # GLES from the next start of Poise
+rm ~/.config/poise/no-vulkan                                    # Vulkan again
 ```
 
 While the file exists, `auto` is GLES; what is in it does not matter. Poise looks for it whenever it
