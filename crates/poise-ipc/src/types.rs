@@ -167,13 +167,14 @@ pub struct IpcVersion {
     pub variant: String,
 }
 
+/// The version of this build: the workspace's, from `Cargo.toml`.
 impl Default for IpcVersion {
     fn default() -> Self {
         Self {
-            major: 0,
-            minor: 2,
-            patch: 0,
-            human_readable: "poise 0.2.0".to_string(),
+            major: env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap_or(0),
+            minor: env!("CARGO_PKG_VERSION_MINOR").parse().unwrap_or(0),
+            patch: env!("CARGO_PKG_VERSION_PATCH").parse().unwrap_or(0),
+            human_readable: concat!("poise ", env!("CARGO_PKG_VERSION")).to_string(),
             variant: "poise".to_string(),
         }
     }

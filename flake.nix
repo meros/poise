@@ -16,6 +16,9 @@
 
       pkgsFor = system: nixpkgs.legacyPackages.${system};
 
+      # The version is set in Cargo.toml only.
+      inherit ((builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package) version;
+
       runtimeDepsFor =
         pkgs: with pkgs; [
           wayland
@@ -86,7 +89,7 @@
           commonArgs = {
             inherit src;
             pname = "poise";
-            version = "0.2.0";
+            inherit version;
             strictDeps = true;
             nativeBuildInputs = nativeBuildDepsFor pkgs;
             buildInputs = runtimeDepsFor pkgs;
@@ -217,7 +220,7 @@
           commonArgs = {
             inherit src;
             pname = "poise";
-            version = "0.2.0";
+            inherit version;
             strictDeps = true;
             nativeBuildInputs = nativeBuildDepsFor pkgs;
             buildInputs = runtimeDepsFor pkgs;
@@ -278,7 +281,7 @@
           fmt = craneLib.cargoFmt {
             inherit src;
             pname = "poise";
-            version = "0.2.0";
+            inherit version;
           };
 
           # Reads only the workspace's own manifests, so it needs neither vendored crates nor network.
