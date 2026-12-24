@@ -3,15 +3,34 @@
 Poise can draw with OpenGL ES 3 (GLES) or with Vulkan. Both draw the same picture from the same
 shader sources.
 
-```sh
-poise --renderer gles          # or: renderer = "gles" in config.toml
-```
-
-**`auto`, the default, is Vulkan** where a real graphics card supports what Poise needs, and GLES
-elsewhere.
+**`auto`, the default, is Vulkan** where a real graphics card can do all that Poise needs, and GLES
+elsewhere. A Vulkan that draws in software, as in a virtual machine, is never chosen by itself.
 
 `poisectl debug dump` says which one draws, under `backend.renderer`: `asked_for`, `active`,
 `device`, and `why_not` when Vulkan should draw and GLES does.
+
+## Choose GLES
+
+```sh
+touch ~/.config/poise/no-vulkan     # GLES from the next start of Poise
+rm ~/.config/poise/no-vulkan        # Vulkan again
+```
+
+While the file exists, `auto` is GLES; what is in it does not matter. Poise looks for it whenever it
+starts: at a login, at a live switch and after a crash.
+
+- **For one login:** make the file, log in, and delete it. When the picture is black, make it on a
+  text console (Ctrl+Alt+F2).
+- **For good:** leave it there.
+- **Now, with your apps open:** make or delete the file, then `poise-host ctl switch`.
+
+`--renderer vulkan`, and `renderer = "vulkan"` in `config.toml`, win over the file. A session that
+was switched with `--renderer vulkan` keeps that until the next login. Do not make a `config.toml`
+only for `renderer = "gles"`: Poise then reads that file **instead of** your sway config.
+
+Poise also goes to GLES by itself. When a start with Vulkan gets no picture, or Poise ends
+unexpectedly twice within 10 minutes while Vulkan draws, the next start uses GLES. That lasts until
+the computer starts again or Poise is upgraded.
 
 ## Why Vulkan is the default
 
@@ -26,6 +45,7 @@ and the owner chose to release without them.
 | GPU memory | the kernel's count at most 10 % above GLES | Met at rest and at the peak: below GLES with 1, 10 and 40 windows (98 against 106 MB with 1). For about 10 s after drawing with 1 window it is 11 % above |
 | Real use | three normal days with sleep, lock, replug and the big screen, without an error | **Not done.** In use on one laptop since 23 December 2026 |
 | Sleep and wake | the first frame is no slower than with GLES | **Not done.** Once, after 9 hours with dark screens, 0.35 s of drawing |
+| A login with Vulkan | (not on the list then) | **Not done** on a real screen. Every real start with Vulkan so far took over a running session |
 | Fallback | a Vulkan that cannot start, and one that fails while it draws, end in GLES | Tested on the virtual card |
 
 The numbers come from paired, alternating runs without a screen, on one laptop with Intel graphics.
