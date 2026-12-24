@@ -230,6 +230,10 @@ impl Device {
         self.throw(Garbage::Buffer(buffer));
     }
 
+    pub fn retired(&self) -> usize {
+        self.trash.borrow().len()
+    }
+
     /// Destroys what was retired and is no longer in use.
     pub fn collect(&self) -> Result<(), RenderError> {
         if self.trash.borrow().is_empty() {
