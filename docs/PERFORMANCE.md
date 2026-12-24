@@ -27,6 +27,7 @@ Each scene repeats a step at a fixed rate and reads the compositor thread's coun
 | `tiled_resize_40hz` | `resize grow/shrink width 10 px` from a binding, at the rate of a held key; not with one window |
 | `workspace_switch` | Mod4+2 or Mod4+1, every 800 ms |
 | `client_commit_60hz` | one window draws a new buffer and asks for a frame callback |
+| `tiled_drag`, `tiled_drag_1000hz` | a tile carried over the others ([TILED_DRAG.md](TILED_DRAG.md)), one motion a frame and one a millisecond; the same path as `floating_drag` |
 | `idle` | 30 s without input, all three sizes at once |
 
 For each step: instructions in user space (`perf_event_open`, on both kinds of cores), allocations (a counting global allocator, compositor thread only), scene rebuilds (passes in which the look drew the desktop anew, `SceneReconciler::reconcile`; until step 7a every `PoiseState::sync_scene` call counted), frames drawn, configures the client got, and the thread's CPU time (median and p95 of the steps, and per frame). For idle: how often the thread woke up (its voluntary context switches), and its CPU time.

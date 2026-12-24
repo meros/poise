@@ -1544,9 +1544,15 @@ impl SceneReconciler {
                     || (n.carried && p.carried.is_none())
             });
             let frame = self.edge_frame(p, desktop, goal.border, moving, now_ms);
+            // On the small copy the ring keeps its width on screen: it grows outwards.
+            let ring_out = match (p.carried, p.view) {
+                (Some(_), Some(view)) => border_w * (1.0 / view.scale.max(0.1) - 1.0),
+                _ => 0.0,
+            };
+            let ring_clip = outer_clip.map(|_| self.config.window_corner(corner_radius + ring_out));
             let border_kind = SceneNodeKind::HaloOutline {
                 color: frame.ring,
-                thickness: border_w,
+                thickness: border_w + ring_out,
                 rim_highlight: 0.0,
             };
 
@@ -1956,7 +1962,7 @@ impl SceneReconciler {
                 0,
                 frame.ring_opacity,
                 None,
-                outer_clip,
+                ring_clip,
                 Mat4::IDENTITY,
                 border_kind,
             );
@@ -1978,7 +1984,7 @@ impl SceneReconciler {
                 (entry.group_node, target_rect),
                 (entry.blur_node, content_rect),
                 (entry.shadow_node, shadow_rect),
-                (entry.border_node, target_rect),
+                (entry.border_node, target_rect.expand(ring_out)),
                 (entry.surface_node, content_rect),
             ] {
                 set_node_rect(scene, id, rect, animate_rect, active_spring);
@@ -2032,6 +2038,7 @@ impl SceneReconciler {
                 outer: target_rect,
                 content: content_rect,
                 border_w,
+                ring_out,
                 radius: outer_clip.map_or(0.0, |c| c.radius),
                 parts: dress.parts,
                 animate: animate_rect,
@@ -2169,6 +2176,7 @@ impl SceneReconciler {
             outer: p.outer,
             content: p.content,
             border_w,
+            ring_out: 0.0,
             radius: seen.last_outer_clip.map_or(0.0, |c| c.radius),
             parts: seen.dress.parts,
             animate: false,

@@ -571,7 +571,7 @@ impl Panel {
 /// The height of the place a carried tile left: below the lowest tile, above the wallpaper.
 const Z_WELL: i32 = 9;
 /// How dark that place is.
-const WELL: f32 = 0.34;
+const WELL: f32 = 0.55;
 
 const GROUP: SceneNodeKind = SceneNodeKind::Group {
     offscreen_required: false,
@@ -692,6 +692,8 @@ pub(crate) struct Place {
     pub(crate) outer: Rect,
     pub(crate) content: Rect,
     pub(crate) border_w: f32,
+    /// How far the ring reaches out of `outer`.
+    pub(crate) ring_out: f32,
     /// Radius of the outer corners, 0 for sharp ones.
     pub(crate) radius: f32,
     /// How much shows of the lines around the window.
@@ -1153,10 +1155,10 @@ impl SceneReconciler {
         let (color, strength) = outside_line(frame.ring);
         Draw::line(
             (color, strength * frame.ring_opacity * at.parts),
-            at.outer.expand(1.0),
+            at.outer.expand(1.0 + at.ring_out),
             0,
         )
-        .clip(around(at.radius))
+        .clip(around(at.radius + at.ring_out))
         .put(scene, at.group, &mut w.line, framed, spring);
         // The hairline lies under the ring, on the inside of the room that the ring has.
         let (color, strength) = palette.hairline;
