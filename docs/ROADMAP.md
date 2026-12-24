@@ -338,6 +338,15 @@ Queued: dragging tiled windows with the mouse, after the performance round ([TIL
 
 The order between two groups that are ready at once can change; the goal lead decides.
 
+**Open regressions against group B** (measured 24 Dec on group G; instructions unless it says otherwise):
+
+- `gles_window_open/1` +34 %, `gles_window_close/1` +23 %: more draws per frame; the cause is not proven, suspects `286a0be7` and `04f9ea1a`.
+- `pointer_1000hz/1` +21 %, `/10` +10 %.
+- `workspace_switch` +13 to +14 %: its second frame is real.
+- `release_frees_gpu_memory` fails at times on the owner's laptop; cause unknown.
+
+Also open, not against group B: Vulkan's GPU time per frame is 10 to 51 % over GLES in most scenes (measured before the damage slices were joined with a cap), and `fullscreen_in_out` takes 32 to 44 frames per toggle (not traced yet).
+
 | Milestone | Branch | Status |
 | --- | --- | --- |
 | `v0.2` Unified Daily Driver | `main` (`37db949`) | Shipped |
@@ -415,3 +424,5 @@ The order between two groups that are ready at once can change; the goal lead de
 | HDR10 output (`hdr on`) | `main` (`e237f6e6`, group D) | Built, off by default, parked: black screen on the owner's eDP 1.5 laptop panel even with the panel's HDR registers set; cause open (maybe Poise's 10-bit output), next step an off-screen read-back on the real GPU; starts off after a crash, a hang or a fallback |
 | VRR on by default where the screen supports it | `main` (`e237f6e6`, group D) | Shipped; fullscreen only (the owner decided); real-screen check pending |
 | Vulkan renderer on the real screen (`docs/VULKAN.md`): V1 shared shaders and every draw op, V2 damage and memory, V3 dmabufs and fences, V4 nested, V5 DRM with fallback, V6 numbers for the owner. GLES stays the default | `vulkan/plan-parity`, `vulkan/v2-damage-outputs` | V1 shipped in group B (`44cc5e0e`), V2 and V3 in group D (`e237f6e6`); V4 and V5 in group E (`1480c197`), region targets in group F (`5ca81fcc`); V6 is left; GLES stays the default |
+| Overlapping damage slices are joined before drawing, when the joined one covers at most 1.25 times the pixels. Against group G without it: open and close at 40 windows -21 % instructions and -18 % GPU time per frame on GLES (Vulkan -14 % GPU time), `gles_client_commit_60hz/10` -62 % and `gles_floating_drag/1` -53 % instructions | `train/g` (group G) | In progress |
+| Pointer motion no longer hashes every window's surfaces: `pointer_1000hz/10` 64.8k to 51.6k instructions | `train/g` (group G) | In progress |
