@@ -252,7 +252,7 @@ let
 
       def ends_in_gles(how):
           machine.wait_until_succeeds(
-              user(dump) + " | jq -e '.backend.renderer | .active == \"gles\" and .why_not != null'", timeout=guard(60)
+              user(dump) + " | jq -e '.backend.renderer | .active == \"gles\" and (.why_not != null or .asked_for == \"gles\")'", timeout=guard(60)
           )
           session_up(POISE)
           pid = machine.succeed(f"pgrep -u alice -f '{POISE}'").split()
@@ -262,6 +262,7 @@ let
           renderer = json.loads(machine.succeed(user(dump)))["backend"]["renderer"]
           assert renderer["active"] == "gles", (how, renderer)
           print(f"{how}: {renderer}")
+          return renderer
 
       for how in ["crash", "hang", "crash-late"]:
           with subtest(f"a login whose Vulkan fails with '{how}' ends in GLES, and so does the next"):
@@ -273,7 +274,9 @@ let
               ends_in_gles(how)
               log_out(POISE)
               login()
-              ends_in_gles(f"{how}, next login")
+              renderer = ends_in_gles(f"{how}, next login")
+              # Asked for `auto` again, and refused by what the last start wrote down.
+              assert renderer["asked_for"] == "auto" and renderer["why_not"], renderer
               log_out(POISE)
               machine.succeed("rm -f /home/alice/start-limit /home/alice/vulkan-fail")
 
