@@ -1,5 +1,5 @@
 {
-  description = "Poise — a modern, visually refined Wayland tiling compositor built in Rust";
+  description = "Poise: a tiling Wayland compositor that reads sway's config and keeps apps open over a new version";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -208,7 +208,7 @@
         }
       );
 
-      # A vkms card on its own seat for dev/run-vkms.sh (see docs/DOGFOODING.md).
+      # A vkms card on its own seat for dev/run-vkms.sh (see docs/TESTING_AND_HARNESS.md).
       nixosModules.vkms = ./nix/vkms.nix;
 
       checks = forAllSystems (

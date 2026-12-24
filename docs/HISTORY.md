@@ -1,8 +1,8 @@
 # History
 
-How Poise became what it is: old plans, measurements and decisions, as they were written at the time.
-**Nothing here says what Poise does today.** Names, file paths and line numbers are from that time, and
-many no longer exist. For today, start at the [README](../README.md).
+How Poise became what it is: old plans, measurements and decisions, as they were written at the
+time. **Nothing here says what Poise does today.** Names, file paths and line numbers are from that
+time, and many no longer exist. For today, start at the [README](../README.md).
 
 | Page | What it holds |
 | --- | --- |
@@ -16,5 +16,5 @@ many no longer exist. For today, start at the [README](../README.md).
 | [dogfooding.md](history/dogfooding.md) | The recipes and checklists of the first weeks on a real screen, with what was confirmed |
 | [sota-gaps.md](history/sota-gaps.md) | Poise beside sway, niri, Hyprland, KWin, Mutter and COSMIC in December 2026 |
 
-The "first laptop" in these pages has an Intel Lunar Lake processor, a built-in 2880x1800 OLED screen
-with 120 Hz, and an external 4K screen.
+The "first laptop" in these pages has an Intel Lunar Lake processor, a built-in 2880x1800 OLED
+screen with 120 Hz, and an external 4K screen.

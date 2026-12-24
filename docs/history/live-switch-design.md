@@ -203,7 +203,7 @@ Each phase is useful alone and has a point to stop at.
    extra hop shows in input latency.
 2. **Real screen.** The host owns libseat and the devices; frozen frame instead of black. Checked on vkms, then by
    the owner in `poise-try`. *Built*; see
-   [Phase 2](#phase-2-the-host-owns-the-seat-design-being-built).
+   [Phase 2](#phase-2-the-host-owns-the-seat-built-checked-on-vkms).
 3. **`poise-switch`.** One command, health check, automatic fallback. Used in `poise-try` first.
 4. **Login session.** `poise-session` uses the host; crashes keep the apps. *Built*; see
    [Phase 4](#phase-4-the-login-session). Then a shorter freeze.

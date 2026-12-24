@@ -1,25 +1,27 @@
 # Hardware
 
-Poise has run as a daily session on one kind of computer: a laptop with an Intel Lunar Lake processor (`xe`
-driver), a 2880x1800 120 Hz screen and an external 4K screen. Everything else is untested. This page says what Poise
-needs from the hardware and what its limits are.
+Poise has run as a daily session on one kind of computer: a laptop with an Intel Lunar Lake
+processor (`xe` driver), a 2880x1800 120 Hz screen and an external 4K screen. Everything else is
+untested. This page says what Poise needs from the hardware and what its limits are.
 
 ## Graphics
 
-- **One card.** Poise drives the screens of the first graphics card. Connectors on another one are left out, with a
-  line in the log.
-- **A graphics reset.** With `--renderer vulkan` Poise starts the renderer again, and goes to GLES when that fails
-  twice within a minute. The GLES renderer is not repaired: Poise has to start again.
+- **One card.** Poise drives the screens of the first graphics card. Connectors on another one are
+  left out, with a line in the log.
+- **A graphics reset.** With `--renderer vulkan` Poise starts the renderer again, and goes to GLES
+  when that fails twice within a minute. The GLES renderer is not repaired: Poise has to start
+  again.
 - **A lost page flip** is noticed after 500 ms, and the screen starts again.
-- **Direct scanout.** A fullscreen window that covers the screen and is opaque goes straight to the screen, with
-  nothing drawn above it. It has been seen on the external 4K screen only. `direct_scanout_frames` in
-  `poisectl debug dump` counts it.
+- **Direct scanout.** A fullscreen window that covers the screen and is opaque goes straight to the
+  screen, with nothing drawn above it. It has been seen on the external 4K screen only.
+  `direct_scanout_frames` in `poisectl debug dump` counts it.
 
 ## Screens
 
 - **Mode.** Poise takes the mode that the screen prefers, which can be the slower one. For 120 Hz:
   `output eDP-1 mode 2880x1800@120Hz`. `swaymsg -t get_outputs` lists the modes.
-- **Scale.** Without a setting it follows from the size and the resolution. `output eDP-1 scale 1.5` sets it.
+- **Scale.** Without a setting it follows from the size and the resolution. `output eDP-1 scale 1.5`
+  sets it.
 - **Docks and hubs.** A screen behind one can come back under another connector name. Settings by
   `"<make> <model> <serial>"` follow the screen.
 
@@ -33,23 +35,24 @@ needs from the hardware and what its limits are.
 | `on` | Always, as in sway |
 | `off` | Never |
 
-It has not been looked at on a real screen yet. Why not always: on a quiet desktop the screen falls to its lowest
-rate between frames, which makes some OLED screens flicker, and Intel's driver turns off panel self refresh
-meanwhile.
+It has not been looked at on a real screen yet. Why not always: on a quiet desktop the screen falls
+to its lowest rate between frames, which makes some OLED screens flicker, and Intel's driver turns
+off panel self refresh meanwhile.
 
-- A fullscreen window that stands still, such as a terminal, has it on too. If that flickers, use `off`.
+- A fullscreen window that stands still, such as a terminal, has it on too. If that flickers, use
+  `off`.
 - `get_outputs` says `adaptive_sync_status: enabled` only while the rate really varies.
 - When the kernel refuses it, the screen goes on at its fixed rate.
 - Intel's `xe` driver does not offer it behind a DisplayPort MST dock.
 
 ## HDR
 
-`output <name> hdr on` turns HDR10 on, where the screen and the driver say they can. It is **off by default and
-parked**: on one laptop's built-in screen (eDP 1.5, Intel) the picture is black while it is on. There is no
-record of a correct HDR picture on any other screen.
+`output <name> hdr on` turns HDR10 on, where the screen and the driver say they can. It is **off by
+default and parked**: on one laptop's built-in screen (eDP 1.5, Intel) the picture is black while it
+is on. There is no record of a correct HDR picture on any other screen.
 
-**To get the picture back,** from another screen: `poisectl output eDP-1 hdr off`. Without one, press Ctrl+Alt+F3:
-Poise turns HDR off before the console shows. There, before you go back:
+**To get the picture back,** from another screen: `poisectl output eDP-1 hdr off`. Without one,
+press Ctrl+Alt+F3: Poise turns HDR off before the console shows. There, before you go back:
 
 ```sh
 poisectl -s "$(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock | head -1)" output eDP-1 hdr off
@@ -57,16 +60,16 @@ poisectl -s "$(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock | head -1)" output eDP-1 hdr 
 
 Take `hdr on` out of the config too. After a crash HDR always starts off.
 
-What is known: the kernel accepts everything and logs no error. The screen also has an HDR interface of Intel's
-own, which the kernel uses only up to eDP 1.4b. Writing its registers by hand while HDR was on did not help. The
-cause is not known, and Poise's own 10-bit picture has not been ruled out. The next step is to draw into such a buffer
-on the real card without a screen, and read it back. The whole search is in
-[hardware-probe.md](history/hardware-probe.md#hdr-on-the-built-in-panel).
+What is known: the kernel accepts everything and logs no error. The screen also has an HDR interface
+of Intel's own, which the kernel uses only up to eDP 1.4b. Writing its registers by hand while HDR
+was on did not help. The cause is not known, and Poise's own 10-bit picture has not been ruled out.
+The next step is to draw into such a buffer on the real card without a screen, and read it back. The
+whole search is in [hardware-probe.md](history/hardware-probe.md#hdr-on-the-built-in-panel).
 
 ## Input
 
-Keyboards, mice, touchpads and lid switches work, through libinput. There is one set of settings for each kind of
-device, not for each device.
+Keyboards, mice, touchpads and lid switches work, through libinput. There is one set of settings for
+each kind of device, not for each device.
 
 <!-- 0.9: rewrite when feat/touch-and-pen is on main. -->
 Touchscreens and pens do nothing yet.

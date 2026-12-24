@@ -12,18 +12,22 @@ Update this page when a branch lands. Move finished work out; do not let the pag
 | The old `fx` look goes away; `edge` and `win31` stay | `chore/remove-fx-look` |
 | Drag a tiled window to another place with the mouse ([plan](TILED_DRAG.md)) | `feat/tiled-drag` |
 | Touchscreen and pen | `feat/touch-and-pen` |
+| Apps hear their size and scale before the next frame | `feat/target-size-first` |
+| The AI features shrink to a core: read the desktop, run commands, take pictures, approvals | `chore/ai-core` |
+| Code and scripts that nothing uses go away | `chore/dead-ends` |
+| Settings without effect say so | `fix/settings-that-do-nothing` |
 | These pages, and the [release notes](RELEASE_NOTES.md) | `docs/first-nice-version` |
 
 ## Next
 
-1. **Measure on the real screen.** Everything measured so far ran without a screen, or on the kernel's
-   virtual one. Power, missed frames and delay on a laptop screen are not known. The tools are ready:
-   [`dev/perf-session`](../dev/perf-session/README.md), about 45 minutes, and the comparison with
-   sway, niri and Hyprland in [COMPARE.md](COMPARE.md), about 5 hours.
-2. **Decide the default renderer.** GLES or [Vulkan](VULKAN.md), after some days of normal use and with
-   numbers from the step before.
-3. **Check on the real screen what no test can see:** variable refresh rate under a fullscreen window,
-   a return after a long suspend, a monitor that comes back under another connector name.
+1. **Measure on the real screen.** Everything measured so far ran without a screen, or on the
+   kernel's virtual one. Power, missed frames and delay on a laptop screen are not known. The tools
+   are ready: [`dev/perf-session`](../dev/perf-session/README.md), about 45 minutes, and the
+   comparison with sway, niri and Hyprland in [COMPARE.md](COMPARE.md), about 5 hours.
+2. **Decide the default renderer.** GLES or [Vulkan](VULKAN.md), after some days of normal use and
+   with numbers from the step before.
+3. **Check on the real screen what no test can see:** variable refresh rate under a fullscreen
+   window, a return after a long suspend, a monitor that comes back under another connector name.
 
 ## Known problems
 
@@ -47,4 +51,5 @@ Update this page when a branch lands. Move finished work out; do not let the pag
 ## Before something lands
 
 `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo nextest run --workspace` and `nix flake check`. See [TESTING_AND_HARNESS.md](TESTING_AND_HARNESS.md).
+`cargo nextest run --workspace` and `nix flake check`. See
+[TESTING_AND_HARNESS.md](TESTING_AND_HARNESS.md).

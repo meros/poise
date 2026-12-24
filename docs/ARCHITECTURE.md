@@ -1,9 +1,11 @@
 # Architecture
 
-Poise is a Wayland compositor in Rust, built on [Smithay](https://github.com/Smithay/smithay). Smithay gives it the
-protocols, KMS, libinput and libseat. The window tree, the scene, the renderer's frame and the look are Poise's own.
+Poise is a Wayland compositor in Rust, built on [Smithay](https://github.com/Smithay/smithay).
+Smithay gives it the protocols, KMS, libinput and libseat. The window tree, the scene, the
+renderer's frame and the look are Poise's own.
 
-This page says which part does what. The contracts between the parts are in [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md).
+This page says which part does what. The contracts between the parts are in
+[ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md).
 
 - [The crates](#the-crates)
 - [From a key to a picture](#from-a-key-to-a-picture)
@@ -50,88 +52,109 @@ crates/
 └── poise-bench         the benchmark
 ```
 
-`dev/compare/client` holds the test client that [COMPARE.md](COMPARE.md) runs on several compositors.
+`dev/compare/client` holds the test client that [COMPARE.md](COMPARE.md) runs on several
+compositors.
 
-The crates above `poise-desktop` know nothing of those below. `poise-math`, `poise-types`, `poise-scene`, `poise-wm`,
-`poise-input`, `poise-ipc`, `poise-config` and `poise-ai` use no Smithay, no Wayland and no graphics library, so they build in moments and
-their tests need no screen.
+The crates above `poise-desktop` know nothing of those below. `poise-math`, `poise-types`,
+`poise-scene`, `poise-wm`, `poise-input`, `poise-ipc`, `poise-config` and `poise-ai` use no Smithay,
+no Wayland and no graphics library, so they build in moments and their tests need no screen.
 
 ## From a key to a picture
 
 1. libinput reports a key. The engine asks the shell first, and the shell finds a binding.
 2. The WM changes its tree. The shell asks the engine to redraw.
 3. The engine takes the shell's plan, and tells the windows their new sizes.
-4. The windows draw. When all have answered, or after 50 ms, the change applies
-   ([the settle rule](ENGINE_AND_SHELL.md#the-settle-rule)).
-5. The look compares the WM's new desktop with what it drew last, and gives the scene's nodes new goals.
+4. The windows draw. When all have answered, or after 50 ms, the change applies ([the settle
+   rule](ENGINE_AND_SHELL.md#the-settle-rule)).
+5. The look compares the WM's new desktop with what it drew last, and gives the scene's nodes new
+   goals.
 6. The render graph is made from the scene, for each screen and only for what changed.
 7. GLES or Vulkan draws it, and KMS shows it at the next refresh.
 8. Steps 6 and 7 go on until nothing moves. Then Poise sleeps.
 
 ## Window management
 
-`poise-wm` holds sway's model: outputs, workspaces, a tree of split, tabbed and stacked containers, floating windows, the
-scratchpad, marks, rules and focus history. It is compared with a real sway in tests: see [SWAY_PARITY.md](SWAY_PARITY.md).
-Each workspace may use another layout engine: see [LAYOUTS.md](LAYOUTS.md). `src/desktop/` turns the state into the `Desktop`
-that the look draws.
+`poise-wm` holds sway's model: outputs, workspaces, a tree of split, tabbed and stacked containers,
+floating windows, the scratchpad, marks, rules and focus history. It is compared with a real sway in
+tests: see [SWAY_PARITY.md](SWAY_PARITY.md). Each workspace may use another layout engine: see
+[LAYOUTS.md](LAYOUTS.md). `src/desktop/` turns the state into the `Desktop` that the look draws.
 
 ## The scene
 
-`poise-scene` keeps one graph of nodes for all screens. Each node has a rect, a transform, an opacity, a clip with round corners, and
-a goal that a spring takes it to.
+`poise-scene` keeps one graph of nodes for all screens. Each node has a rect, a transform, an
+opacity, a clip with round corners, and a goal that a spring takes it to.
 
-- A window's buffers live in a store beside the graph. Several nodes can show the same window without a copy, and the
-  client does not notice.
+- A window's buffers live in a store beside the graph. Several nodes can show the same window
+  without a copy, and the client does not notice.
 - A node keeps the last good picture of its window, for the time when the client has none.
 - The graph says which part of each screen changed, and only that is drawn.
 
 ## Input
 
-Hit-testing walks the scene as last drawn and turns the pointer's place back through each node's transform. So a window that is drawn
-small, moved or cloned takes clicks where it is seen.
+Hit-testing walks the scene as last drawn and turns the pointer's place back through each node's
+transform. So a window that is drawn small, moved or cloned takes clicks where it is seen.
 
-Overlays that change the desktop for a while are *modes* in `poise-shell-i3/src/mode.rs`: `OverviewMode`, `CommandPaletteMode`,
-`LayoutPreviewMode`, `TimelineScrubMode` and `AgentHudMode`, over `NormalMode`. They change what is drawn and take the input. The
-window tree changes only when the user picks something.
+Overlays that change the desktop for a while are *modes* in `poise-shell-i3/src/mode.rs`:
+`OverviewMode`, `CommandPaletteMode`, `LayoutPreviewMode`, `TimelineScrubMode` and `AgentHudMode`,
+over `NormalMode`. They change what is drawn and take the input. The window tree changes only when
+the user picks something.
 
 ## Drawing
 
 `poise-render` makes a graph of passes for each screen and frame:
 
-1. **Direct scanout.** A window that covers the screen, is opaque and has nothing above it goes to the screen without being drawn. The
-   pointer has a plane of its own. More planes for single windows exist in the code and are used where the driver accepts them.
-2. **Damage.** What changed grows by the reach of a blur over it. Nothing else is drawn. Windows hidden behind opaque ones are left out.
-3. **Blur, glass and shadows** are drawn into targets that are made when needed, and freed after 10 seconds without use. The blur
-   of a still wallpaper is kept.
-4. **The scene** is drawn in linear light: sRGB with 8 bits, and half floats while HDR or wide-gamut content is on the screen and for 10 seconds after.
-   See-through client content is blended in sRGB, as clients expect.
+1. **Direct scanout.** A window that covers the screen, is opaque and has nothing above it goes to
+   the screen without being drawn. The pointer has a plane of its own. More planes for single
+   windows exist in the code and are used where the driver accepts them.
+2. **Damage.** What changed grows by the reach of a blur over it. Nothing else is drawn. Windows
+   hidden behind opaque ones are left out.
+3. **Blur, glass and shadows** are drawn into targets that are made when needed, and freed after 10
+   seconds without use. The blur of a still wallpaper is kept.
+4. **The scene** is drawn in linear light: sRGB with 8 bits, and half floats while HDR or wide-gamut
+   content is on the screen and for 10 seconds after. See-through client content is blended in sRGB,
+   as clients expect.
 5. **The last pass** encodes for the screen and applies the night light.
 
-There are two renderers for the same graph. **GLES 3** is what `auto` means today. **Vulkan 1.3** draws when it is asked for, on a real screen,
-in a window and without a screen, and falls back to GLES: see [VULKAN.md](VULKAN.md). Text is shaped with `cosmic-text` and the system's fonts; Inter is
+There are two renderers for the same graph. **GLES 3** is what `auto` means today. **Vulkan 1.3**
+draws when it is asked for, on a real screen, in a window and without a screen, and falls back to
+GLES: see [VULKAN.md](VULKAN.md). Text is shaped with `cosmic-text` and the system's fonts; Inter is
 built in as the last resort.
 
 On a computer without a graphics driver Poise draws with Mesa's llvmpipe, on two threads.
 
 ## Colour and HDR
 
-Clients can say which colours their content has (`wp-color-management-v1`). Poise converts it into the scene and encodes for the screen. There
-are no ICC profiles.
+Clients can say which colours their content has (`wp-color-management-v1`). Poise converts it into
+the scene and encodes for the screen. There are no ICC profiles.
 
-**HDR10 outputs** (`output <name> hdr on|off`; unset: off, `HDR_BY_DEFAULT` in `drm/hdr.rs`). It is parked: see [HARDWARE.md](HARDWARE.md#hdr). `on` needs a connector with `HDR_OUTPUT_METADATA` and `BT2020_RGB`, an EDID that says PQ and 10 bits, and a 10-bit scanout format; else the output stays SDR. Peak, frame average, black and primaries come from the EDID.
+**HDR10 outputs** (`output <name> hdr on|off`; unset: off, `HDR_BY_DEFAULT` in `drm/hdr.rs`). It is
+parked: see [HARDWARE.md](HARDWARE.md#hdr). `on` needs a connector with `HDR_OUTPUT_METADATA` and
+`BT2020_RGB`, an EDID that says PQ and 10 bits, and a 10-bit scanout format; else the output stays
+SDR. Peak, frame average, black and primaries come from the EDID.
 
-- *Same scene as on an SDR output*: the scene is linear sRGB, and only the last pass differs. It gives SDR light the gamma 2.2 of an SDR panel, applies the gamma-control ramp, and encodes to BT.2020 PQ. The scene target is `RGBA16F` only while HDR or wide-gamut content is shown and for 10 s after it (`RenderGraph::needs_float_scene`, `scene_format_for`). Captures use the SDR encoding.
-- *SDR white*: `sdr_brightness <nits>|auto`. `auto` follows a backlight that counts in cd/m² (its maximum is the EDID's frame average), else 203. Whether such a panel also dims a PQ picture itself is not documented: `poise_hdr_dimming panel|poise` over IPC switches between the two assumptions.
-- *Switching*: the connector is switched only while its CRTC is dark, after a test commit, so no frame is shown with the wrong encoding. A refusal at the test, the switch or the first frame goes back to SDR and stands until the `hdr` setting changes. Poise's own VT switch turns HDR off first. After a crash the connector keeps PQ until the next compositor sets it.
-- *Check*: `dev/run-vkms-hdr.sh`. vkms has no HDR, so `POISE_TEST_HDR` pretends it and refuses it at one step.
+- *Same scene as on an SDR output*: the scene is linear sRGB, and only the last pass differs. It
+  gives SDR light the gamma 2.2 of an SDR panel, applies the gamma-control ramp, and encodes to
+  BT.2020 PQ. The scene target is `RGBA16F` only while HDR or wide-gamut content is shown and for 10
+  s after it (`RenderGraph::needs_float_scene`, `scene_format_for`). Captures use the SDR encoding.
+- *SDR white*: `sdr_brightness <nits>|auto`. `auto` follows a backlight that counts in cd/m² (its
+  maximum is the EDID's frame average), else 203. Whether such a panel also dims a PQ picture itself
+  is not documented: `poise_hdr_dimming panel|poise` over IPC switches between the two assumptions.
+- *Switching*: the connector is switched only while its CRTC is dark, after a test commit, so no
+  frame is shown with the wrong encoding. A refusal at the test, the switch or the first frame goes
+  back to SDR and stands until the `hdr` setting changes. Poise's own VT switch turns HDR off first.
+  After a crash the connector keeps PQ until the next compositor sets it.
+- *Check*: `dev/run-vkms-hdr.sh`. vkms has no HDR, so `POISE_TEST_HDR` pretends it and refuses it at
+  one step.
 
 ## Protocols and sockets
 
-- **Wayland.** The adapters are in `crates/poise-backend/src/`. A client from a sandbox (`wp-security-context-v1`) does not see the protocols for
-  capture, injected input and window lists. Not built: `ext-workspace`, `xdg-foreign`, `fifo`, `commit-timing`, `ext-background-effect`.
+- **Wayland.** The adapters are in `crates/poise-backend/src/`. A client from a sandbox
+  (`wp-security-context-v1`) does not see the protocols for capture, injected input and window
+  lists. Not built: `ext-workspace`, `xdg-foreign`, `fifo`, `commit-timing`,
+  `ext-background-effect`.
 - **`SWAYSOCK`** speaks sway's IPC, so `swaymsg`, bars and scripts work.
-- **`POISE_AI_SOCK`** is JSON-RPC for agents: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md). A program that connects without a token has all
-  rights, so any program of the same user can use it.
+- **`POISE_AI_SOCK`** is JSON-RPC for agents: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md). A
+  program that connects without a token has all rights, so any program of the same user can use it.
 
 There are no plugins and no scripts inside Poise.
 
@@ -140,13 +163,13 @@ There are no plugins and no scripts inside Poise.
 X11 apps (Steam, older Electron builds, Java/Wine tools) run through
 [`xwayland-satellite`](https://github.com/Supreeeme/xwayland-satellite), which Poise starts on
 demand (`crates/poise-backend/src/xwayland.rs`). Satellite is a rootless X11 window manager and
-Wayland client in one process: it runs `Xwayland`, manages its windows, and shows each one to
-Poise as an ordinary `xdg_toplevel` (menus, tooltips and override-redirect windows as
-`xdg_popup`). Poise never speaks X11 itself.
+Wayland client in one process: it runs `Xwayland`, manages its windows, and shows each one to Poise
+as an ordinary `xdg_toplevel` (menus, tooltips and override-redirect windows as `xdg_popup`). Poise
+never speaks X11 itself.
 
-**Why not Smithay's own `X11Wm`?** It needs a focus target that can also be an X11 window, through every path that
-handles input, focus and the lock, and it would bring X11's clipboard and window rules into Poise. Satellite keeps
-all of that in another process:
+**Why not Smithay's own `X11Wm`?** It needs a focus target that can also be an X11 window, through
+every path that handles input, focus and the lock, and it would bring X11's clipboard and window
+rules into Poise. Satellite keeps all of that in another process:
 
 | | Smithay `X11Wm` | xwayland-satellite (chosen) |
 | --- | --- | --- |
@@ -157,33 +180,33 @@ all of that in another process:
 | Extra program | none | `xwayland-satellite`, in the Nix package |
 
 The price is the X11 detail that does not survive: Poise cannot see `instance`, `window_role` and
-`_NET_WM_WINDOW_TYPE`. `poise-wm/src/placement.rs` still takes all hints, so another source would change only where they
-come from.
+`_NET_WM_WINDOW_TYPE`. `poise-wm/src/placement.rs` still takes all hints, so another source would
+change only where they come from.
 
 **Lazy start.** At startup Poise reserves the first free X display: `/tmp/.X<n>-lock` (taken over
 when its owner pid is dead), the `/tmp/.X11-unix/X<n>` socket and its abstract twin. `DISPLAY=:<n>`
 is set for every spawned command (`exec`, `exec_always`, bindings) and, on bare metal, exported to
-systemd and D-Bus activation with the other session variables (`start_systemd_session`).
-Nothing else runs: the first X11 connection wakes a calloop source, which starts `xwayland-satellite :<n> -listenfd <unix> -listenfd <abstract>` with the
-listening sockets inherited, so satellite (and the Xwayland it launches) accepts that same
-connection. If satellite exits, the sources are re-armed and the next X11 client starts it again;
-if it exits within 10 s of starting, re-arming backs off (1 s doubling to 60 s) so a broken install
-cannot crash-loop. Satellite needs `XDG_RUNTIME_DIR`; when the session has none (CI sandboxes),
-Poise gives it a private `0700` directory.
-Satellite gets the same sanitized environment as every launched app (`crates/poise-host/src/child_env.rs`): Xwayland
-loaded against Poise's Mesa build segfaults at startup.
-`xwayland disable` (Sway syntax, also `xwayland = "disable"` in TOML) reserves nothing and
+systemd and D-Bus activation with the other session variables (`start_systemd_session`). Nothing
+else runs: the first X11 connection wakes a calloop source, which starts
+`xwayland-satellite :<n> -listenfd <unix> -listenfd <abstract>` with the listening sockets
+inherited, so satellite (and the Xwayland it launches) accepts that same connection. If satellite
+exits, the sources are re-armed and the next X11 client starts it again; if it exits within 10 s of
+starting, re-arming backs off (1 s doubling to 60 s) so a broken install cannot crash-loop.
+Satellite needs `XDG_RUNTIME_DIR`; when the session has none (CI sandboxes), Poise gives it a
+private `0700` directory. Satellite gets the same sanitized environment as every launched app
+(`crates/poise-host/src/child_env.rs`): Xwayland loaded against Poise's Mesa build segfaults at
+startup. `xwayland disable` (Sway syntax, also `xwayland = "disable"` in TOML) reserves nothing and
 removes `DISPLAY` from children; `xwayland force` starts satellite at startup.
-`poisectl`/`swaymsg poise_xwayland` reports the display and whether satellite runs.
-The binary is taken from `$POISE_XWAYLAND_SATELLITE` or `PATH`; the Nix package wraps
-`xwayland-satellite` and `Xwayland` onto `PATH`.
+`poisectl`/`swaymsg poise_xwayland` reports the display and whether satellite runs. The binary is
+taken from `$POISE_XWAYLAND_SATELLITE` or `PATH`; the Nix package wraps `xwayland-satellite` and
+`Xwayland` onto `PATH`.
 
-**Which windows are X11.** Poise recognises satellite by the peer pid of its Wayland connection
-(the process Poise spawned). A private `WAYLAND_SOCKET` connection does not work: satellite starts
+**Which windows are X11.** Poise recognises satellite by the peer pid of its Wayland connection (the
+process Poise spawned). A private `WAYLAND_SOCKET` connection does not work: satellite starts
 Xwayland before it connects itself, and Xwayland inherits and steals it. Every toplevel of that
-client gets `shell: "xwayland"` in the tree. Its `app_id` is the X11 `WM_CLASS` class, which Poise reports as
-Sway does: `app_id: null`, `window_properties: {class, instance, title}`, and matches with
-`[class="..."]` criteria and `for_window [class="..."]` rules (`[app_id=...]` matches Wayland
+client gets `shell: "xwayland"` in the tree. Its `app_id` is the X11 `WM_CLASS` class, which Poise
+reports as Sway does: `app_id: null`, `window_properties: {class, instance, title}`, and matches
+with `[class="..."]` criteria and `for_window [class="..."]` rules (`[app_id=...]` matches Wayland
 windows only; `[shell="xwayland"]` matches all X11 windows).
 
 **Placement.** `poise_wm::placement::initial_placement` decides on the first commit of every
@@ -196,33 +219,34 @@ toplevel, Wayland or X11:
 | `WM_NORMAL_HINTS` min == max -> `xdg_toplevel` min/max size | floating, centred at that size |
 | everything else | tiled |
 
-`for_window` rules run afterwards and can override the result. `xdg_popup`s (Wayland and X11
-alike) are placed by `crates/poise-backend/src/popups.rs`: positioner geometry unconstrained
-against the parent's output, a scene node above windows and the `top` layer, and dismissal of
-grabbing popups on a click outside them.
+`for_window` rules run afterwards and can override the result. `xdg_popup`s (Wayland and X11 alike)
+are placed by `crates/poise-backend/src/popups.rs`: positioner geometry unconstrained against the
+parent's output, a scene node above windows and the `top` layer, and dismissal of grabbing popups on
+a click outside them.
 
 **X11 coordinates.** Wayland never tells a client where its window is, so to X11 clients every
 toplevel sits at its output's origin. Menus that toolkits place relative to their own window land
-correctly; an X11 app that positions windows at absolute root coordinates, or reads the position
-of another app's window, sees these coordinates and not Poise's layout.
+correctly; an X11 app that positions windows at absolute root coordinates, or reads the position of
+another app's window, sees these coordinates and not Poise's layout.
 
-**HiDPI policy.** Poise does not scale X11 windows itself. Satellite gives the X server one
-global scale: it picks the scale of the *smallest* output scale in use, renders X11 clients at
-that many physical pixels per logical pixel and has Poise scale the buffers through
-`wp_viewporter`, and publishes the matching `Xft/DPI` / `Gdk/WindowScalingFactor` through its
-XSETTINGS manager (it steps aside if another XSETTINGS manager runs). GTK and Qt X11 apps come
-out sharp at integer scales; on mixed-DPI setups text is sized for the lowest-DPI output, and
-apps that ignore XSETTINGS (Wine, some Java) need per-app settings (`GDK_SCALE`, `QT_SCALE_FACTOR`,
-Wine's DPI setting).
+**HiDPI policy.** Poise does not scale X11 windows itself. Satellite gives the X server one global
+scale: it picks the scale of the *smallest* output scale in use, renders X11 clients at that many
+physical pixels per logical pixel and has Poise scale the buffers through `wp_viewporter`, and
+publishes the matching `Xft/DPI` / `Gdk/WindowScalingFactor` through its XSETTINGS manager (it steps
+aside if another XSETTINGS manager runs). GTK and Qt X11 apps come out sharp at integer scales; on
+mixed-DPI setups text is sized for the lowest-DPI output, and apps that ignore XSETTINGS (Wine, some
+Java) need per-app settings (`GDK_SCALE`, `QT_SCALE_FACTOR`, Wine's DPI setting).
 
 ## poise-host
 
-In a login session a small process, `poise-host`, stands between the apps and Poise. It keeps the apps' connections, the sockets and the
-screens, so that Poise can be replaced or start again. See [LIVE_SWITCH.md](LIVE_SWITCH.md). Without it, Poise runs as any compositor.
+In a login session a small process, `poise-host`, stands between the apps and Poise. It keeps the
+apps' connections, the sockets and the screens, so that Poise can be replaced or start again. See
+[LIVE_SWITCH.md](LIVE_SWITCH.md). Without it, Poise runs as any compositor.
 
 ## Building fast
 
-- `mold` links, and debug information stays in its own files (`.cargo/config.toml`, `[profile.dev]`).
+- `mold` links, and debug information stays in its own files (`.cargo/config.toml`,
+  `[profile.dev]`).
 - Dependencies are optimised also in a debug build, so a debug Poise is usable.
 - Heavy dependencies stay in `poise-backend` and `poise-render`.
 - Nix builds the dependencies once (`crane`), and the checks share them.

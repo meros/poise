@@ -28,12 +28,12 @@ git clone <this repository> && cd poise
 nix profile add .
 ```
 
-This gives you `poise`, `poisectl` (its command line tool), `poise-host` and `poise-session` (what the
-login screen starts), and the X11 support. Panels, launchers, lock screens and terminals are your own
-choice, as with sway.
+This gives you `poise`, `poisectl` (its command line tool), `poise-host` and `poise-session` (what
+the login screen starts), and the X11 support. Panels, launchers, lock screens and terminals are
+your own choice, as with sway.
 
-There is no NixOS module for the login session, and no Home Manager module. To add the package to a NixOS
-configuration, use this flake's `packages.<system>.default` or its overlay.
+There is no NixOS module for the login session, and no Home Manager module. To add the package to a
+NixOS configuration, use this flake's `packages.<system>.default` or its overlay.
 
 ## Try it first
 
@@ -45,8 +45,8 @@ poise --nested --exec alacritty   # Poise in a window
 ```
 
 Without a config of its own, Poise reads `~/.config/sway/config`. In a window it does not run that
-file's `exec` lines. Your running compositor takes its own key bindings first, so a binding that both
-have may never reach the window.
+file's `exec` lines. Your running compositor takes its own key bindings first, so a binding that
+both have may never reach the window.
 
 ## Log in
 
@@ -57,23 +57,23 @@ have may never reach the window.
 services.displayManager.sessionPackages = [ poise ];   # the package from this flake
 ```
 
-**A login screen that starts one command** (greetd without a list) should start `poise-session`. With a
-log in the journal:
+**A login screen that starts one command** (greetd without a list) should start `poise-session`.
+With a log in the journal:
 
 ```sh
 exec systemd-cat -t poise-session poise-session
 ```
 
-At the login Poise runs your config's `exec` lines, gives the systemd user session its environment and
-starts `poise-session.target`. Log out with `exit` (Super+Shift+E without a config).
+At the login Poise runs your config's `exec` lines, gives the systemd user session its environment
+and starts `poise-session.target`. Log out with `exit` (Super+Shift+E without a config).
 
-**Take a way back with you.** Keep the old session in the login screen. If Poise does not come up, press
-Ctrl+Alt+F2, log in there and see [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+**Take a way back with you.** Keep the old session in the login screen. If Poise does not come up,
+press Ctrl+Alt+F2, log in there and see [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 ## Screen sharing
 
-Install `xdg-desktop-portal`, `xdg-desktop-portal-wlr` for the screen and `xdg-desktop-portal-gtk` for the
-rest. The package says which portal does what, so add it too. On NixOS:
+Install `xdg-desktop-portal`, `xdg-desktop-portal-wlr` for the screen and `xdg-desktop-portal-gtk`
+for the rest. The package says which portal does what, so add it too. On NixOS:
 
 ```nix
 xdg.portal = {
@@ -91,9 +91,10 @@ nix profile upgrade poise
 poise-host ctl switch
 ```
 
-Your apps stay open. `ctl switch` answers after about ten seconds, when the new build has shown that it
-runs. If it does not, the old one comes back without help. A login works too: the next one starts the
-new build. `poise-host` itself is only replaced at a login. More in [LIVE_SWITCH.md](LIVE_SWITCH.md).
+Your apps stay open. `ctl switch` answers after about ten seconds, when the new build has shown that
+it runs. If it does not, the old one comes back without help. A login works too: the next one starts
+the new build. `poise-host` itself is only replaced at a login. More in
+[LIVE_SWITCH.md](LIVE_SWITCH.md).
 
 ## Go back
 

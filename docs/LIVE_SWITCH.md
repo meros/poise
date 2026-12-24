@@ -1,6 +1,7 @@
 # Live switch
 
-Replace the running Poise with another build, or let a crashed one start again, while every app stays open.
+Replace the running Poise with another build, or let a crashed one start again, while every app
+stays open.
 
 - [Use it](#use-it)
 - [When a switch is refused](#when-a-switch-is-refused)
@@ -20,20 +21,21 @@ poise-host ctl back       # the build before; once more goes forward again
 poise-host ctl status     # what runs, as JSON
 ```
 
-The screens keep their last picture until the new build draws. `ctl switch` and `ctl back` answer when the new
-build has run for 10 seconds; `freeze_ms` in the answer says how long the picture stood still. The exit
-status is 0 when the asked build runs, 1 when the switch was refused or the old build came back, and 2 when
-there is no host or the command is wrong.
+The screens keep their last picture until the new build draws. `ctl switch` and `ctl back` answer
+when the new build has run for 10 seconds; `freeze_ms` in the answer says how long the picture stood
+still. The exit status is 0 when the asked build runs, 1 when the switch was refused or the old
+build came back, and 2 when there is no host or the command is wrong.
 
 `ctl` finds the host through `$WAYLAND_DISPLAY`. From a text console, name its socket:
 `poise-host --admin-socket $XDG_RUNTIME_DIR/wayland-1.host ctl switch`.
 
 `poise-host` itself, `poise-session` and the login screen are replaced at the next login only.
 
-To log in without the host, `touch ~/.config/poise/no-host`. Then a crash ends the session, as in sway.
+To log in without the host, `touch ~/.config/poise/no-host`. Then a crash ends the session, as in
+sway.
 
-**A command of your own.** `ctl switch -- <poise> <arguments>` starts exactly that. A later `ctl switch`
-without a command, and a restart after a crash, use the same arguments again.
+**A command of your own.** `ctl switch -- <poise> <arguments>` starts exactly that. A later
+`ctl switch` without a command, and a restart after a crash, use the same arguments again.
 
 **In a window**, to try it: `dev/run-hosted.sh --exec alacritty`, in a checkout.
 
@@ -67,8 +69,8 @@ Nothing stops, and `ctl` says why:
 | Animations | Jump to their end |
 | Night light (`wlr-gamma-control`) | The program is told, and has to set it again |
 
-**Settings.** What you set with a command since the config was read is kept, and nothing else: an edited
-config counts after a switch.
+**Settings.** What you set with a command since the config was read is kept, and nothing else: an
+edited config counts after a switch.
 
 | Set with a command | Kept |
 | --- | --- |
@@ -103,34 +105,37 @@ apps, panels, xwayland-satellite
       poise      any build
 ```
 
-`poise-host` has no graphics code and knows little: it must change rarely, since a bug in it ends the session.
+`poise-host` has no graphics code and knows little: it must change rarely, since a bug in it ends
+the session.
 
-- **The ledger.** The host reads the Wayland messages between each app and Poise, and keeps a list of the
-  objects that are alive. For the next Poise it makes them again: globals, objects, content, and then live
-  messages. An app's requests wait in its socket meanwhile. Poise sends its own protocol tables when it
-  connects, so a new protocol needs no new host. The exceptions are in `crates/poise-host/src/rules.rs`.
-- **Serials** keep rising from one Poise to the next. The host answers the configures it caused, and sends the frame
-  callbacks and buffer releases that the old Poise owed.
-- **The window state.** Poise sends a snapshot after changes, at most every 16 ms (250 ms while only the
-  pointer moves). A new Poise takes it over before the windows come back. A snapshot in a format it does
-  not know is ignored: the apps stay, in a fresh layout.
-- **The screens.** The host opens each graphics card once and keeps that file for the whole session. Poise
-  uses its copy only to show pictures. It draws through a file of its own, so the kernel frees its memory
-  when it dies. A new Poise takes the screens over without setting a mode, and the last picture stays until
-  its first frame.
-- **The lock.** The host remembers that the session is locked. A new Poise then starts locked. If Poise dies while
-  a lock was asked for but not yet shown, the host turns the picture off first.
+- **The ledger.** The host reads the Wayland messages between each app and Poise, and keeps a list
+  of the objects that are alive. For the next Poise it makes them again: globals, objects, content,
+  and then live messages. An app's requests wait in its socket meanwhile. Poise sends its own
+  protocol tables when it connects, so a new protocol needs no new host. The exceptions are in
+  `crates/poise-host/src/rules.rs`.
+- **Serials** keep rising from one Poise to the next. The host answers the configures it caused, and
+  sends the frame callbacks and buffer releases that the old Poise owed.
+- **The window state.** Poise sends a snapshot after changes, at most every 16 ms (250 ms while only
+  the pointer moves). A new Poise takes it over before the windows come back. A snapshot in a format
+  it does not know is ignored: the apps stay, in a fresh layout.
+- **The screens.** The host opens each graphics card once and keeps that file for the whole session.
+  Poise uses its copy only to show pictures. It draws through a file of its own, so the kernel frees
+  its memory when it dies. A new Poise takes the screens over without setting a mode, and the last
+  picture stays until its first frame.
+- **The lock.** The host remembers that the session is locked. A new Poise then starts locked. If
+  Poise dies while a lock was asked for but not yet shown, the host turns the picture off first.
 - **`SWAYSOCK` and X11.** The host owns both sockets and starts xwayland-satellite.
 
 The code: `crates/poise-host/src/`, on Poise's side `crates/poise-backend/src/host.rs` and
-`drm/host_session.rs`. Why it is built like this, and what was turned down, is in
-[the design](history/live-switch-design.md).
+`drm/host_session.rs`. Why it is built like this, and what was turned down, is in [the
+design](history/live-switch-design.md).
 
 ## Tests and numbers
 
-`crates/poise-harness/tests/live_switch*.rs` and `host_relay.rs` stop, hang and replace Poise under real
-clients, at random moments too. `dev/run-vkms-hosted.sh` does it on the kernel's virtual screens. Three VM checks
-in `nix flake check` go through a login, an update, a switch, a crash and a log-out.
+`crates/poise-harness/tests/live_switch*.rs` and `host_relay.rs` stop, hang and replace Poise under
+real clients, at random moments too. `dev/run-vkms-hosted.sh` does it on the kernel's virtual
+screens. Three VM checks in `nix flake check` go through a login, an update, a switch, a crash and a
+log-out.
 
 | Measured | Result |
 | --- | --- |

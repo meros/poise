@@ -4,12 +4,12 @@ The default look.
 
 ![A terminal, a calculator and the look edge](assets/edge.png)
 
-`poise_look win31` in a sway config, `[appearance] look = "win31"` in TOML, or `poise --look win31` chooses the other
-one: Windows 3.1, with grey frames, a title bar and a system menu on every window.
+`poise_look win31` in a sway config, `[appearance] look = "win31"` in TOML, or `poise --look win31`
+chooses the other one: Windows 3.1, with grey frames, a title bar and a system menu on every window.
 
-`poise_look` is also a command (`swaymsg poise_look win31`, a key binding): the other look draws from
-the next frame, and stays over a live switch or a crash until the config names a new look and is
-reloaded.
+`poise_look` is also a command (`swaymsg poise_look win31`, a key binding): the other look draws
+from the next frame, and stays over a live switch or a crash until the config names a new look and
+is reloaded.
 
 ## Three rules
 
@@ -41,15 +41,15 @@ Sizes are logical pixels.
 | Agent | A glass tag at the bottom right; when it needs the user, also a steady warning ring |
 
 Whether the desktop is light or dark is read from `client.unfocused` child_border. The glass is the
-material of `layer_effects "tab-strip"`, else of `"swaypplet-bar"` (a panel this look goes with), else a built-in one.
+material of `layer_effects "tab-strip"`, else of `"swaypplet-bar"` (a panel this look goes with),
+else a built-in one.
 
 ## Motion
 
-Windows open from 96 % in 300 ms and close in 200, a ring or a pill
-changes in 150 ms and a window is lifted in 300. A ring fades where it is; it never flies from one
-window to the next. Another tab shows in one frame. Nothing moves once a change is over, urgent
-rings and agents' tags included. Client content is never stretched
-([ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#never-stretch)).
+Windows open from 96 % in 300 ms and close in 200, a ring or a pill changes in 150 ms and a window
+is lifted in 300. A ring fades where it is; it never flies from one window to the next. Another tab
+shows in one frame. Nothing moves once a change is over, urgent rings and agents' tags included.
+Client content is never stretched ([ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#never-stretch)).
 
 ## What the config changes
 

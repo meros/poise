@@ -1,15 +1,15 @@
 # Layouts
 
-Layout is WM policy. It lives in `poise-wm` and reaches the look only as a `Desktop`
-(see [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md)).
+Layout is WM policy. It lives in `poise-wm` and reaches the look only as a `Desktop` (see
+[ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md)).
 
 ## Layout engines
 
 Each workspace has an engine (`Workspace::layout_engine`) and the state of every engine
 (`Workspace::engine_state`). An engine implements `LayoutEngine` (`crates/poise-wm/src/layout.rs`):
 
-- `arrange` sets the rects of the tiled windows and may update the engine's state. Groups in the tree of
-  an automatic engine get the rect around their windows (`arrange_workspace`);
+- `arrange` sets the rects of the tiled windows and may update the engine's state. Groups in the
+  tree of an automatic engine get the rect around their windows (`arrange_workspace`);
 - `focus`, `move_window` and `resize` answer `focus <dir>`, `move <dir>` and `resize` for a tiled
   window (`FocusStep`, `MoveStep`, `ResizeStep`; `Tree` means "do what i3 does");
 - `focus_changed` hears which window got the focus;
@@ -21,9 +21,9 @@ Each workspace has an engine (`Workspace::layout_engine`) and the state of every
 Windows always stay leaves of the workspace's tree, so IPC, marks, criteria, kill and focus history
 work the same for every engine. Floating windows are never an engine's.
 
-The state is plain data on the workspace. Undo snapshots and the live-switch session carry it with no
-extra code, and each engine keeps its own: switching to another engine and back finds things as they
-were. A workspace that never left the manual tree serializes exactly as before.
+The state is plain data on the workspace. Undo snapshots and the live-switch session carry it with
+no extra code, and each engine keeps its own: switching to another engine and back finds things as
+they were. A workspace that never left the manual tree serializes exactly as before.
 
 | Engine | `poise_engine` | State | Commands |
 | --- | --- | --- | --- |
@@ -60,22 +60,23 @@ bindsym Mod4+Ctrl+w poise_layout column_width cycle
 ### The scrolling strip
 
 Columns lie side by side on a strip that may be much wider than the output, as in niri and PaperWM.
-A window keeps its own size: a new window becomes a column right of the focused one, and nobody
-else is resized. A column is a part of the output's width (`1/3`, `1/2`, `2/3` by `cycle`) or a
-fixed number of pixels.
+A window keeps its own size: a new window becomes a column right of the focused one, and nobody else
+is resized. A column is a part of the output's width (`1/3`, `1/2`, `2/3` by `cycle`) or a fixed
+number of pixels.
 
 A column that is alone fills the output. When a second one opens it goes to its own width (half, for
 a new column), and when it is alone again it fills again. A width set by hand (`column_width`,
 `resize`) is kept, alone or not; `cycle`, `+N` and `-N` start from the width that is shown.
 
-- Container rects are in strip coordinates. Scrolling changes no rect and sends no configure.
-  A window that only moves along when a column opens next to it gets no configure either: a
-  configure carries a size, not a place.
-- The viewport reaches the look as `Space.view.offset` of the workspace, and the space is clipped
-  to its output (`Space.clip`). poise-look-fx cuts it with `clip_rect` on a still parent of the
-  space group, since a clip on the group itself would move with the viewport; nothing of a column
-  off screen is drawn or hit on a neighbouring output. Columns off screen stay in `Desktop.items` with their real rects, and stay live, so
-  the engine works out output enter and frame callbacks from where a window is drawn.
+- Container rects are in strip coordinates. Scrolling changes no rect and sends no configure. A
+  window that only moves along when a column opens next to it gets no configure either: a configure
+  carries a size, not a place.
+- The viewport reaches the look as `Space.view.offset` of the workspace, and the space is clipped to
+  its output (`Space.clip`). poise-look-fx cuts it with `clip_rect` on a still parent of the space
+  group, since a clip on the group itself would move with the viewport; nothing of a column off
+  screen is drawn or hit on a neighbouring output. Columns off screen stay in `Desktop.items` with
+  their real rects, and stay live, so the engine works out output enter and frame callbacks from
+  where a window is drawn.
 - Floating and fullscreen windows of a strip workspace are in a second, still space on the same
   output, which carries the workspace transform but not the viewport.
 - Focus keeps the focused column in view, scrolling as little as it takes.
@@ -105,28 +106,30 @@ quarter at a corner (within 15% of the output from it), and to the whole usable 
 Edges shared with another output have no zone. Gaps are kept. Dragged away again, the window gets
 back the size it had, under the pointer. Only moves snap.
 
-While a drag would snap, `Desktop.previews` holds a `Preview { kind: Snap }` with the target
-rect. The look draws it. Released over a zone, the window settles into place.
+While a drag would snap, `Desktop.previews` holds a `Preview { kind: Snap }` with the target rect.
+The look draws it. Released over a zone, the window settles into place.
 
-On by default (i3 and sway have no snapping). It touches only
-floating windows that are dragged with the pointer. Turn it off with `floating_snap off` (also `on` and
-`toggle`; sway config and command), or `layout.floating_snap = false` in TOML. sway refuses the line,
-so keep it out of a config that sway reads too; `swaymsg floating_snap off` lasts until a reload.
+On by default (i3 and sway have no snapping). It touches only floating windows that are dragged with
+the pointer. Turn it off with `floating_snap off` (also `on` and `toggle`; sway config and command),
+or `layout.floating_snap = false` in TOML. sway refuses the line, so keep it out of a config that
+sway reads too; `swaymsg floating_snap off` lasts until a reload.
 
 ## Settle hold
 
-A layout change from a key binding or a command waits until every window it resizes has drawn at
-its new size, so the screen never shows the change half done, but at most 50 ms: past that, a slow
+A layout change from a key binding or a command waits until every window it resizes has drawn at its
+new size, so the screen never shows the change half done, but at most 50 ms: past that, a slow
 window shows its old frame clipped, never stretched, until it catches up. Drags and held keys never
 wait. `settle_hold_ms <ms>` in a sway config, or `layout.settle_hold_ms = 50` in TOML; `0` shows
 every change at once. The whole rule: [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#the-settle-rule).
 
 ## Scaled windows
 
-`poise_window_scale <factor>|+<d>|-<d>|reset` shows a window smaller or larger than its place in the layout, between 0.1 and 4. The
-content stays live, and the app is not told: it keeps its size and does not draw anew. Clicks still reach the right place. It
-works with criteria too: `[app_id="mpv"] poise_window_scale 0.4`.
+`poise_window_scale <factor>|+<d>|-<d>|reset` shows a window smaller or larger than its place in the
+layout, between 0.1 and 4. The content stays live, and the app is not told: it keeps its size and
+does not draw anew. Clicks still reach the right place. It works with criteria too:
+`[app_id="mpv"] poise_window_scale 0.4`.
 
-The scale belongs to the window (`WindowMeta::view_scale`): undo and a live switch keep it, and there is no setting for it. IPC
-reports the place in the layout. A scaled window never goes straight to the screen as a fullscreen one can. It
-reaches the look as `Placement.view`, which the [overview](ENGINE_AND_SHELL.md#the-overview-and-swipes) uses too.
+The scale belongs to the window (`WindowMeta::view_scale`): undo and a live switch keep it, and
+there is no setting for it. IPC reports the place in the layout. A scaled window never goes straight
+to the screen as a fullscreen one can. It reaches the look as `Placement.view`, which the
+[overview](ENGINE_AND_SHELL.md#the-overview-and-swipes) uses too.

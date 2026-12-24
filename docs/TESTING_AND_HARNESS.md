@@ -19,8 +19,8 @@ cargo nextest run --workspace
 nix flake check                 # the same in a sandbox, the package, and VMs (needs KVM)
 ```
 
-`just check` adds the check of the [crate rules](ENGINE_AND_SHELL.md#crates). `dev/gate.sh <commit>` runs what the
-sandbox cannot: the tests on the real graphics card and on virtual screens.
+`just check` adds the check of the [crate rules](ENGINE_AND_SHELL.md#crates). `dev/gate.sh <commit>`
+runs what the sandbox cannot: the tests on the real graphics card and on virtual screens.
 
 ## The four levels
 
@@ -31,35 +31,41 @@ sandbox cannot: the tests on the real graphics card and on virtual screens.
 | 3. A whole Poise | `poise-harness` starts Poise without a screen, on sockets of its own, and drives it with real Wayland clients, keys, pointer and IPC | `just test-harness` |
 | 4. By hand | Poise in a window | `just nested` |
 
-`just update-goldens` draws the golden pictures again. Look at each one that changed before you commit it.
+`just update-goldens` draws the golden pictures again. Look at each one that changed before you
+commit it.
 
-Tests with `#[ignore]` need a graphics card, or measure something. `dev/gate.sh` runs those that need the card.
+Tests with `#[ignore]` need a graphics card, or measure something. `dev/gate.sh` runs those that
+need the card.
 
-`dev/run-sway-parity.sh` sends the same commands to Poise and to a real sway, and compares the trees:
-see [SWAY_PARITY.md](SWAY_PARITY.md).
+`dev/run-sway-parity.sh` sends the same commands to Poise and to a real sway, and compares the
+trees: see [SWAY_PARITY.md](SWAY_PARITY.md).
 
-`crates/poise-config/tests/settings_doc.rs` compares [SETTINGS.md](SETTINGS.md) with the parser. A new setting, command or default
-has to be in that page.
+`crates/poise-config/tests/settings_doc.rs` compares [SETTINGS.md](SETTINGS.md) with the parser. A
+new setting, command or default has to be in that page.
 
 ## Writing a harness test
 
 **Wait for a condition, never for a time.** Then a busy machine cannot fail the test.
 
-- Use `wait_until`, `pump_until`, `wait_for_size` and the others in `poise_harness::wait`. Their only limit is a guard
-  against a hang: 30 s, and 60 s for IPC, times `POISE_TEST_TIMEOUT_SCALE`. It counts only while the test process runs.
+- Use `wait_until`, `pump_until`, `wait_for_size` and the others in `poise_harness::wait`. Their
+  only limit is a guard against a hang: 30 s, and 60 s for IPC, times `POISE_TEST_TIMEOUT_SCALE`. It
+  counts only while the test process runs.
 - `pump(d)` makes at least one roundtrip for each 10 ms of `d`.
-- `pump_for` and `holds_within` are for checking that something does *not* happen. Load can make such a check weaker, never wrong.
-- A test that depends on Poise's own timers counts in Poise's time: an IPC event stream with a `SEND_TICK` mark, or `HeadlessCompositor::ai_call_armed`.
+- `pump_for` and `holds_within` are for checking that something does *not* happen. Load can make
+  such a check weaker, never wrong.
+- A test that depends on Poise's own timers counts in Poise's time: an IPC event stream with a
+  `SEND_TICK` mark, or `HeadlessCompositor::ai_call_armed`.
 
 ## Virtual screens
 
-`dev/run-vkms.sh` runs the real `poise --drm`: device discovery, KMS commits, buffers, page flips. It uses the kernel's
-virtual graphics card (vkms), so it needs no screen and no root, and never touches your card or your session. Run it before
-a change to `drm/` goes to a real screen.
+`dev/run-vkms.sh` runs the real `poise --drm`: device discovery, KMS commits, buffers, page flips.
+It uses the kernel's virtual graphics card (vkms), so it needs no screen and no root, and never
+touches your card or your session. Run it before a change to `drm/` goes to a real screen.
 
 Once, as root, one of:
 
-- a NixOS module: `imports = [ poise.nixosModules.vkms ]; services.poise-vkms = { enable = true; owner = "<you>"; };`
+- a NixOS module:
+  `imports = [ poise.nixosModules.vkms ]; services.poise-vkms = { enable = true; owner = "<you>"; };`
 - until the next start of the computer: `sudo dev/vkms-setup.sh` (`--teardown` removes it).
 
 Then:
@@ -72,10 +78,12 @@ dev/run-vkms-hosted.sh                 # under poise-host: crashes, switches, th
 dev/run-vkms-hdr.sh                    # HDR's switching, with a pretended HDR screen
 ```
 
-It checks that each screen has its own CRTC and shows frames, that the pointer alone draws new ones, and that nothing timed out
-or crashed. The card is on a udev seat of its own, `seat-vkms`, so your compositor ignores it.
+It checks that each screen has its own CRTC and shows frames, that the pointer alone draws new ones,
+and that nothing timed out or crashed. The card is on a udev seat of its own, `seat-vkms`, so your
+compositor ignores it.
 
-Not covered: a real driver's formats and timing, console switches, suspend and input devices. Drawing is in software.
+Not covered: a real driver's formats and timing, console switches, suspend and input devices.
+Drawing is in software.
 
 ## Beside your own session
 
@@ -85,13 +93,15 @@ Not covered: a real driver's formats and timing, console switches, suspend and i
 | `dev/run-hosted.sh` | Poise under `poise-host` in a window, to try a live switch |
 | `dev/isolated-session.sh <command>` | Runs a command with its own D-Bus and runtime directory, so that a panel or a lock screen in the test does not reach your session |
 
-Poise without a window: `dev/isolated-session.sh poise --offscreen --exec "<app>"`, and `poisectl poise_screenshot <file.png>` for a picture. Do
-not give a test your own config with its `exec` lines through `--run-startup`: they would act on your real session.
+Poise without a window: `dev/isolated-session.sh poise --offscreen --exec "<app>"`, and
+`poisectl poise_screenshot <file.png>` for a picture. Do not give a test your own config with its
+`exec` lines through `--run-startup`: they would act on your real session.
 
 ## On a real screen
 
-`dev/run-tty.sh`, on a free text console, builds Poise, checks the config and starts it. It stops a Poise that does not answer, and
-gives the console back. `POISE_BIN` uses a build that exists. The ways out are in [TROUBLESHOOTING.md](TROUBLESHOOTING.md#ways-out).
+`dev/run-tty.sh`, on a free text console, builds Poise, checks the config and starts it. It stops a
+Poise that does not answer, and gives the console back. `POISE_BIN` uses a build that exists. The
+ways out are in [TROUBLESHOOTING.md](TROUBLESHOOTING.md#ways-out).
 
 What only a real screen can show, after a change to screens, input or the session:
 
@@ -100,13 +110,15 @@ What only a real screen can show, after a change to screens, input or the sessio
 3. Unplug a screen and plug it in again. The windows survive, and the screen is back in its place.
 4. Go to another console and back, three times. Suspend, and wake up.
 5. Lock, let the screens go dark, press a key: only the lock screen shows.
-6. `poise-host ctl switch` and `ctl back`: the picture stands still for a moment, and everything is where it was.
+6. `poise-host ctl switch` and `ctl back`: the picture stands still for a moment, and everything is
+   where it was.
 7. Log out: the login screen is back.
 
 Then `dev/collect-logs.sh`.
 
 ## Real Chrome
 
-Start Chrome from the dev shell with `env -u LD_LIBRARY_PATH -u __EGL_VENDOR_LIBRARY_FILENAMES`. With the shell's values its graphics
-process crashes; after three times Chrome draws in software, and that hides every bug with GPU buffers. With
-`WAYLAND_DEBUG=1` its log must show `zwp_linux_buffer_params_v1.add`.
+Start Chrome from the dev shell with `env -u LD_LIBRARY_PATH -u __EGL_VENDOR_LIBRARY_FILENAMES`.
+With the shell's values its graphics process crashes; after three times Chrome draws in software,
+and that hides every bug with GPU buffers. With `WAYLAND_DEBUG=1` its log must show
+`zwp_linux_buffer_params_v1.add`.

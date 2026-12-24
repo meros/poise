@@ -1,28 +1,32 @@
 # Poise
 
-Poise is a tiling window manager for Linux: a Wayland compositor that reads your sway config, answers
-sway's IPC and keeps sway's window tree. It is written in Rust.
+Poise is a tiling window manager for Linux: a Wayland compositor that reads your sway config,
+answers sway's IPC and keeps sway's window tree. It is written in Rust.
 
 ![Poise with a terminal, a calculator and the default look](docs/assets/edge.png)
 
 **What it adds to sway:**
 
-- **A new version without logging out.** `poise-host ctl switch` replaces the running Poise while every app
-  stays open. A Poise that crashes starts again the same way.
-- **An overview** that follows four fingers on the touchpad, and workspaces that follow them sideways.
-- **Its own look**, [Edge, lift, glass](docs/LOOK_EDGE.md): the edge shows the focus, a shadow shows what is
-  loose. There is a Windows 3.1 look too.
-- **Two more layouts** beside sway's tree: master-stack and a scrolling strip. See [LAYOUTS.md](docs/LAYOUTS.md).
+- **A new version without logging out.** `poise-host ctl switch` replaces the running Poise while
+  every app stays open. A Poise that crashes starts again the same way.
+- **An overview** that follows four fingers on the touchpad, and workspaces that follow them
+  sideways.
+- **Its own look**, [Edge, lift, glass](docs/LOOK_EDGE.md): the edge shows the focus, a shadow shows
+  what is loose. There is a Windows 3.1 look too.
+- **Two more layouts** beside sway's tree: master-stack and a scrolling strip. See
+  [LAYOUTS.md](docs/LAYOUTS.md).
 - **Undo** for layout changes.
-- **An interface for AI agents**, with its own socket and an MCP server. See
+- **An interface for AI agents:** they can read the desktop, run commands and take pictures of
+  windows, and you decide what needs your approval. See
   [AI_NATIVE_GUIDE.md](docs/AI_NATIVE_GUIDE.md).
 
 ![The overview: every window of the workspace side by side](docs/assets/overview.png)
 
 ## Status
 
-Version 0.9. It is in daily use on one laptop with an Intel graphics chip and NixOS. Other hardware and
-other distributions have not been tried. What changed is in the [release notes](docs/RELEASE_NOTES.md).
+Version 0.9. It is in daily use on one laptop with an Intel graphics chip and NixOS. Other hardware
+and other distributions have not been tried. What changed is in the [release
+notes](docs/RELEASE_NOTES.md).
 
 ## Install
 
@@ -42,9 +46,9 @@ poise --nested --exec alacritty
 
 ## Settings
 
-Poise reads `~/.config/poise/config`, and without it `~/.config/sway/config`. `poise --check-config` tells
-you about every line that Poise does not apply as sway does. [SETTINGS.md](docs/SETTINGS.md) lists every
-setting and command with its default.
+Poise reads `~/.config/poise/config`, and without it `~/.config/sway/config`. `poise --check-config`
+tells you about every line that Poise does not apply as sway does. [SETTINGS.md](docs/SETTINGS.md)
+lists every setting and command with its default.
 
 ## A new version
 
@@ -60,7 +64,8 @@ A new build that crashes, hangs or does not start is replaced by the old one wit
 
 - **HDR** is off by default. On one laptop's built-in screen it gives a black picture.
 - **One graphics card.** Screens on a second one stay dark.
-- **Settings for one input device.** Poise has one set for all keyboards, one for mice and one for touchpads.
+- **Settings for one input device.** Poise has one set for all keyboards, one for mice and one for
+  touchpads.
 - **X11 apps** run through xwayland-satellite, which hides some X11 details from Poise.
 - **Colour profiles, zoom, screen readers:** not built.
 

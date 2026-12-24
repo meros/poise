@@ -2,7 +2,7 @@
 # seat so the running compositor on seat0 never sees it.
 #
 #   imports = [ poise.nixosModules.vkms ];
-#   services.poise-vkms = { enable = true; owner = "meros"; };
+#   services.poise-vkms = { enable = true; owner = "<you>"; };
 {
   config,
   lib,

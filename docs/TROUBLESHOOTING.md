@@ -37,23 +37,24 @@ For more detail, set `POISE_LOG` before Poise starts: `POISE_LOG=debug,smithay=i
 
 ## Common problems
 
-**A setting does nothing.** `poise --check-config` names every line that Poise reads but does not apply. The
-[settings page](SETTINGS.md) says what works.
+**A setting does nothing.** `poise --check-config` names every line that Poise reads but does not
+apply. The [settings page](SETTINGS.md) says what works.
 
-**Poise starts with the wrong keys, or no wallpaper.** The config did not load, and Poise took its defaults.
-The log says why, with the line. Correct it, then `poisectl reload`.
+**Poise starts with the wrong keys, or no wallpaper.** The config did not load, and Poise took its
+defaults. The log says why, with the line. Correct it, then `poisectl reload`.
 
-**A screen stays dark.** Poise drives one graphics card. The log names the screens that it leaves out.
-Otherwise look at the output in `poisectl debug dump`.
+**A screen stays dark.** Poise drives one graphics card. The log names the screens that it leaves
+out. Otherwise look at the output in `poisectl debug dump`.
 
-**X11 apps do not start.** `poisectl poise_xwayland` says which display they get and if xwayland-satellite runs.
-`xwayland disable` in the config turns X11 off.
+**X11 apps do not start.** `poisectl poise_xwayland` says which display they get and if
+xwayland-satellite runs. `xwayland disable` in the config turns X11 off.
 
-**Apps started from Poise use another graphics library than before.** They should not: Poise takes its own
-library paths out of their environment. Check with `env | grep LD_LIBRARY_PATH` in a terminal.
+**Apps started from Poise use another graphics library than before.** They should not: Poise takes
+its own library paths out of their environment. Check with `env | grep LD_LIBRARY_PATH` in a
+terminal.
 
-**An app asks for a password and nothing shows.** The polkit agent is your own to start, with an `exec` line
-or a systemd user service.
+**An app asks for a password and nothing shows.** The polkit agent is your own to start, with an
+`exec` line or a systemd user service.
 
 ### `poise-host` from another console
 
@@ -66,5 +67,6 @@ poise-host --admin-socket $XDG_RUNTIME_DIR/wayland-1.host ctl status
 
 ## Report a problem
 
-`dev/collect-logs.sh`, in a checkout, puts the logs into one file and prints its name. The file holds window titles and
-app names: look through it before you send it. Add what you did, what you saw, on which screen, and the time.
+`dev/collect-logs.sh`, in a checkout, puts the logs into one file and prints its name. The file
+holds window titles and app names: look through it before you send it. Add what you did, what you
+saw, on which screen, and the time.

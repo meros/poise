@@ -1,7 +1,8 @@
 # AI agents in Poise
 
-An agent can see the desktop, arrange windows, and work in a workspace of its own, through a socket (`POISE_AI_SOCK`, JSON-RPC
-2.0, one message per line) or through the MCP server `poisectl mcp` with 62 tools and 10 resources.
+An agent can see the desktop, arrange windows, and work in a workspace of its own, through a socket
+(`POISE_AI_SOCK`, JSON-RPC 2.0, one message per line) or through the MCP server `poisectl mcp` with
+62 tools and 10 resources.
 
 > **Any program that you run can use this socket with all rights.** A token limits only a program that uses one. So a token
 > keeps a well-behaved agent inside its limits; it does not protect you from a hostile program.
@@ -19,15 +20,18 @@ Every Poise session exports `POISE_AI_SOCK` automatically to spawned terminals a
 ```bash
 poisectl ai doctor
 ```
-It checks the connection, and shows the rights of this session, the focus guard, waiting approvals, handoffs, agent workspaces and counters.
+It checks the connection, and shows the rights of this session, the focus guard, waiting approvals,
+handoffs, agent workspaces and counters.
 
-For compact self-discovery of the active session (also available to agents via MCP tool `poise_describe_capabilities`):
+For compact self-discovery of the active session (also available to agents via MCP tool
+`poise_describe_capabilities`):
 ```bash
 poisectl ai describe
 ```
 
 ### Generate an MCP client config snippet
-Print a ready-to-paste `mcpServers` JSON config for Claude Desktop, Claude Code, Cursor, or any stdio MCP host:
+Print a ready-to-paste `mcpServers` JSON config for Claude Desktop, Claude Code, Cursor, or any
+stdio MCP host:
 
 ```bash
 # Local admin session (uses POISE_AI_SOCK from the environment)
@@ -43,13 +47,15 @@ poisectl ai mcp-config --preset sandboxed_runner --agent runner-1 --workspaces a
 # With POISE_AI_TOKEN set, it uses that token
 POISE_AI_TOKEN="poise_tok_..." poisectl mcp
 ```
-You can also pass `--ai-socket <PATH>` and `--token <TOKEN>` before `mcp` or `ai`. When `--token` is omitted, `poisectl` reads `POISE_AI_TOKEN` from the environment automatically.
+You can also pass `--ai-socket <PATH>` and `--token <TOKEN>` before `mcp` or `ai`. When `--token` is
+omitted, `poisectl` reads `POISE_AI_TOKEN` from the environment automatically.
 
 ---
 
 ## 2. Roles and tokens
 
-A program that connects without a token is `local-admin` and may do everything. To give an agent less, make a token with `--preset`:
+A program that connects without a token is `local-admin` and may do everything. To give an agent
+less, make a token with `--preset`:
 
 | Preset | `read_tree` & `capture_window` | `arrange_windows` & `annotate` | `spawn` | `inject_input` | Approval Gate | Workspace Sandbox |
 | --- | :---: | :---: | :---: | :---: | --- | --- |
@@ -83,7 +89,8 @@ poisectl ai audit --outcome denied --limit 20
 ## 3. The focus guard and approvals
 
 ### Focus guard
-While you type or move the pointer, and for a moment after, agents cannot change the window that you use, or a workspace that you protect. Their own workspaces stay open to them.
+While you type or move the pointer, and for a moment after, agents cannot change the window that you
+use, or a workspace that you protect. Their own workspaces stay open to them.
 
 ```bash
 poisectl ai focus-guard enable --cooldown-ms 2500 --protect-focused true --protect-workspace 1
@@ -93,9 +100,12 @@ poisectl ai focus-guard disable
 
 ### Approvals
 When a token's `require_approval_for` (e.g. `supervised_operator`) or Focus Guard defers an RPC:
-1. The RPC returns `{ "queued": true, "approval_id": "apr-1", "status": "pending" }` without executing.
-2. The window shows that it needs you (a tag and a steady warning ring in the look `edge`), and `approval.requested` is sent.
-3. Resolve from the CLI, natural language, MCP, or directly in the agent overlay (`Mod+Shift+A`) by pressing **`a`** (approve) or **`x`** (reject):
+1. The RPC returns `{ "queued": true, "approval_id": "apr-1", "status": "pending" }` without
+   executing.
+2. The window shows that it needs you (a tag and a steady warning ring in the look `edge`), and
+   `approval.requested` is sent.
+3. Resolve from the CLI, natural language, MCP, or directly in the agent overlay (`Mod+Shift+A`) by
+   pressing **`a`** (approve) or **`x`** (reject):
 
 ```bash
 poisectl ai approvals --status pending
@@ -107,7 +117,8 @@ poisectl ai reject apr-2 --reason "wait until build finishes"
 
 ## 4. Plain English, and the command palette (`Mod+P`)
 
-Poise understands a set of English phrases about windows, by their titles and app ids. It is a parser (`poise-ai/src/intent.rs`), not a language model, and nothing leaves the computer:
+Poise understands a set of English phrases about windows, by their titles and app ids. It is a
+parser (`poise-ai/src/intent.rs`), not a language model, and nothing leaves the computer:
 
 ```bash
 poisectl ai do "put terminal left 60% and browser right"
@@ -119,7 +130,8 @@ poisectl ai undo
 poisectl ai redo
 ```
 
-Press **`Mod+P`** (or run `poisectl ai palette "put editor left 65%"`) to open the palette. The layout that the text gives shows underneath while you type:
+Press **`Mod+P`** (or run `poisectl ai palette "put editor left 65%"`) to open the palette. The
+layout that the text gives shows underneath while you type:
 - **`Enter`** does it, as one step that undo takes back.
 - **`Escape`** closes it and changes nothing.
 
@@ -127,11 +139,16 @@ Press **`Mod+P`** (or run `poisectl ai palette "put editor left 65%"`) to open t
 
 ## 5. Agent workspaces, and the agent overlay (`Mod+Shift+A`)
 
-An agent can run apps in a workspace that no screen shows. Its windows go there without taking your focus ( `poisectl ai rule add ... --auto-create-agent-workspace --focus-policy no_focus`) and the agent types and clicks in them with input of its own (`ai.click_window`, `ai.type_text`, `ai.send_key`, `ai.scroll_window`).
+An agent can run apps in a workspace that no screen shows. Its windows go there without taking your
+focus ( `poisectl ai rule add ... --auto-create-agent-workspace --focus-policy no_focus`) and the
+agent types and clicks in them with input of its own (`ai.click_window`, `ai.type_text`,
+`ai.send_key`, `ai.scroll_window`).
 
 - Press **`Mod+Shift+A`** (or `poisectl ai hud`) to open the overlay:
-  - A live picture of each agent's windows with its state (`working`, `needs_approval`, `done`, `error`), the number of waiting approvals, and the focus guard.
-  - **`Left`/`Right`/`Tab`** select card · **`Enter`** peek/focus · **`a`** approve pending · **`x`** reject pending · **`u`** undo · **`Escape`** dismiss.
+  - A live picture of each agent's windows with its state (`working`, `needs_approval`, `done`,
+    `error`), the number of waiting approvals, and the focus guard.
+  - **`Left`/`Right`/`Tab`** select card · **`Enter`** peek/focus · **`a`** approve pending ·
+    **`x`** reject pending · **`u`** undo · **`Escape`** dismiss.
 - Show an agent's workspace on your screen, and keep your focus:
   ```bash
   poisectl ai peek agent:runner --style split
@@ -152,13 +169,15 @@ poisectl ai timeline restore 2 --preview
 poisectl ai telemetry
 ```
 
-Press **`Mod+Shift+T`** (or `poisectl ai timeline scrub on`) to go through them: `Left`/`Right` or `h`/`l` step, **`Enter`** brings one back (undo takes it away again), **`Escape`** cancels.
+Press **`Mod+Shift+T`** (or `poisectl ai timeline scrub on`) to go through them: `Left`/`Right` or
+`h`/`l` step, **`Enter`** brings one back (undo takes it away again), **`Escape`** cancels.
 
 ---
 
 ## 7. Pointing at things
 
-An agent can mark a place in a window, dim everything else, or lead you through steps. The look `win31` does not draw these:
+An agent can mark a place in a window, dim everything else, or lead you through steps. The look
+`win31` does not draw these:
 
 ```bash
 # Mark a part of a window
@@ -181,7 +200,9 @@ poisectl ai walkthrough stop
 
 ## 8. From one agent to another
 
-An agent can hand work to another: windows, a summary and a list. It needs the right `annotate`, and `read_tree` to list. The topic `handoff` sends `handoff.created`, `handoff.claimed` and `handoff.completed`:
+An agent can hand work to another: windows, a summary and a list. It needs the right `annotate`, and
+`read_tree` to list. The topic `handoff` sends `handoff.created`, `handoff.claimed` and
+`handoff.completed`:
 
 ```bash
 # Agent Alpha hands over to agent Beta
@@ -213,10 +234,22 @@ poisectl --token "$BETA_TOKEN" ai handoff complete hof-1 --resolution "Fixed off
   - `poise://desktop/telemetry` · `poise://desktop/overlays` · `poise://desktop/approvals`
   - `poise://desktop/handoffs`
 - **Key Tool Groups:**
-  - *Self-Discovery & Sessions:* `poise_describe_capabilities`, `poise_mint_token` (with `preset`), `poise_revoke_token`, `poise_list_sessions`, `poise_get_audit_log`, `poise_get_telemetry`
-  - *Multi-Agent Handoffs:* `poise_create_handoff`, `poise_list_handoffs`, `poise_claim_handoff`, `poise_complete_handoff`
-  - *Safety & Approvals:* `poise_list_approvals`, `poise_approve_request`, `poise_reject_request`, `poise_set_focus_guard`
-  - *Spatial Layout & Intents:* `poise_run_intent`, `poise_toggle_command_palette`, `poise_solve_layout`, `poise_arrange_workspace`, `poise_apply_recipe`, `poise_preview_layout`, `poise_commit_preview`, `poise_cancel_preview`, `poise_undo`, `poise_redo`
-  - *Observation & Vision:* `poise_get_desktop`, `poise_list_windows`, `poise_capture_window` (`dhash64` short-circuit), `poise_capture_window_diff`, `poise_wait_for_window`, `poise_wait_for_visual_change`
-  - *Sandboxed Automation:* `poise_create_agent_workspace`, `poise_destroy_agent_workspace`, `poise_peek_workspace`, `poise_send_key`, `poise_type_text`, `poise_click_window`, `poise_scroll_window`, `poise_run_workflow`
-  - *Profiles, Rules, Overlays & Time-Travel:* `poise_{save,apply,list,delete}_profile`, `poise_{add,remove,list}_rule`, `poise_{set,clear}_callouts`, `poise_set_spotlight`, `poise_{start,step,stop}_walkthrough`, `poise_timeline_{list,diff,mark,restore}`, `poise_scrub_timeline`, `poise_toggle_agent_hud`
+  - *Self-Discovery & Sessions:* `poise_describe_capabilities`, `poise_mint_token` (with `preset`),
+    `poise_revoke_token`, `poise_list_sessions`, `poise_get_audit_log`, `poise_get_telemetry`
+  - *Multi-Agent Handoffs:* `poise_create_handoff`, `poise_list_handoffs`, `poise_claim_handoff`,
+    `poise_complete_handoff`
+  - *Safety & Approvals:* `poise_list_approvals`, `poise_approve_request`, `poise_reject_request`,
+    `poise_set_focus_guard`
+  - *Spatial Layout & Intents:* `poise_run_intent`, `poise_toggle_command_palette`,
+    `poise_solve_layout`, `poise_arrange_workspace`, `poise_apply_recipe`, `poise_preview_layout`,
+    `poise_commit_preview`, `poise_cancel_preview`, `poise_undo`, `poise_redo`
+  - *Observation & Vision:* `poise_get_desktop`, `poise_list_windows`, `poise_capture_window`
+    (`dhash64` short-circuit), `poise_capture_window_diff`, `poise_wait_for_window`,
+    `poise_wait_for_visual_change`
+  - *Sandboxed Automation:* `poise_create_agent_workspace`, `poise_destroy_agent_workspace`,
+    `poise_peek_workspace`, `poise_send_key`, `poise_type_text`, `poise_click_window`,
+    `poise_scroll_window`, `poise_run_workflow`
+  - *Profiles, Rules, Overlays & Time-Travel:* `poise_{save,apply,list,delete}_profile`,
+    `poise_{add,remove,list}_rule`, `poise_{set,clear}_callouts`, `poise_set_spotlight`,
+    `poise_{start,step,stop}_walkthrough`, `poise_timeline_{list,diff,mark,restore}`,
+    `poise_scrub_timeline`, `poise_toggle_agent_hud`
