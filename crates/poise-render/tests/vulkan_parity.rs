@@ -667,6 +667,10 @@ fn nothing_of_the_last_frame_shows_through_the_background() {
     if let DrawOp::SolidRect { opacity, .. } = &mut faded {
         *opacity = 0.7;
     }
+    let mut see_through = surface(buffer(1, 200, 150, true), OUTPUT);
+    if let DrawOp::Surface { opacity, .. } = &mut see_through {
+        *opacity = 0.6;
+    }
     let colours = [
         None,
         Some(solid(OUTPUT, grey(1.0), None)),
@@ -674,6 +678,10 @@ fn nothing_of_the_last_frame_shows_through_the_background() {
         Some(solid(OUTPUT, grey(0.5), None)),
         Some(solid(OUTPUT, grey(1.0), Some(Squircle::smooth(20.0)))),
         Some(faded),
+        // No background at all: a window on every pixel is the lowest thing drawn.
+        Some(surface(buffer(2, 200, 150, false), OUTPUT)),
+        Some(surface(buffer(1, 200, 150, true), OUTPUT)),
+        Some(see_through),
     ];
     let loud = LinearRgba::new(1.0, 0.0, 1.0, 1.0);
     for scale in SCALES {
@@ -1114,20 +1122,41 @@ fn a_capture_does_not_show_in_the_next_partial_frame() {
     assert_eq!(vulkan.validation_messages(), Some(0));
 }
 
+/// Every kind of frame for the CPU has its own target. One that no frame has used for a while is
+/// freed by the frame that draws into another, which must still find its own.
 #[test]
-fn a_custom_shader_is_an_error_not_a_wrong_picture() {
-    let mut gpu = gpu();
-    let mut g = graph(1.0, vec![over_backdrop([])]);
-    g.push_custom_pass(poise_render::CustomPassSpec {
-        effect_id: "warp".to_string(),
-        region: None,
-        uniforms: vec![],
-        reads_scene: false,
-    });
-    let vulkan = gpu.vulkan.as_mut().unwrap();
-    let err = vulkan.render_rgba(&g).unwrap_err().to_string();
-    assert!(err.contains("warp"), "{err}");
-    // The next frame is fine again.
-    g.passes.pop();
-    draw(&mut gpu, &g);
+fn freeing_an_idle_read_back_target_leaves_the_others_alone() {
+    let mut vulkan = VulkanRenderBackend::new_validated(VulkanDevicePreference::Software).unwrap();
+    let t0 = Instant::now();
+    let g = graph(1.0, vec![PassKind::MainComposite { ops: vec![] }]);
+    let color = LinearRgba::new(1.0, 0.0, 0.0, 1.0);
+    let look = CaptureLook {
+        clear_color: color,
+        wallpaper: false,
+        size: (400, 300),
+    };
+
+    // The output's target idles, the capture's does not.
+    vulkan.set_fixed_time(Some(t0));
+    let (_, screen) = vulkan.render_rgba(&g).unwrap();
+    vulkan.set_fixed_time(Some(t0 + Duration::from_secs(6)));
+    let (_, capture) = vulkan.capture_rgba(&g, look).unwrap();
+    assert_ne!(screen.data, capture.data);
+    vulkan.set_fixed_time(Some(t0 + Duration::from_secs(12)));
+    let made = vulkan.target_allocations();
+    let (_, again) = vulkan.capture_rgba(&g, look).unwrap();
+    assert_eq!(again.data, capture.data);
+    assert_eq!(vulkan.target_allocations(), made, "its target was kept");
+
+    // Now the capture's idles, and the output's is new.
+    vulkan.set_fixed_time(Some(t0 + Duration::from_secs(67)));
+    let (_, again) = vulkan.render_rgba(&g).unwrap();
+    assert_eq!(again.data, screen.data);
+
+    // And a measured frame, which is not read back.
+    vulkan.set_fixed_time(Some(t0 + Duration::from_secs(70)));
+    vulkan.capture_rgba(&g, look).unwrap();
+    vulkan.set_fixed_time(Some(t0 + Duration::from_secs(135)));
+    vulkan.render_unread(&g).unwrap();
+    assert_eq!(vulkan.validation_messages(), Some(0));
 }

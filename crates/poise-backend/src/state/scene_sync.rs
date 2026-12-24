@@ -63,7 +63,7 @@ impl PoiseState {
         self.shell.get().drawn(&self.scene, self.now_ms())
     }
 
-    /// Whether a layout change waits for its clients (a transaction in flight, step 7c) or the
+    /// Whether a layout change waits for its clients (a transaction in flight) or the
     /// look waits to show a new window: the loop wakes for frames meanwhile, though nothing
     /// moves, so that the transaction applies on its timeout.
     #[must_use]
@@ -93,6 +93,9 @@ impl PoiseState {
     /// [`Self::sync_scene`] while the shell is out of `self` for a call.
     pub(crate) fn sync_scene_with(&mut self, shell: &mut dyn Shell, dt_secs: f32) {
         self.scene_sync_pending = false;
+        // Places and sizes rest within a share of a pixel of the densest output.
+        let densest = (self.outputs.values()).fold(1.0_f32, |m, o| m.max(o.scale.clamp(0.25, 8.0)));
+        self.scene.set_rest_scale(f64::from(densest));
         let now = self.now_ms();
         // The settle phase: a transaction whose clients all answered, or whose timeout passed,
         // applies now, and the look draws its windows at their new rects in this frame.
@@ -184,7 +187,7 @@ impl PoiseState {
             surfaces: &surfaces,
             now_ms: now,
         };
-        // The look runs only when what it reads changed, or something moves (step 7a).
+        // The look runs only when what it reads changed, or something moves.
         if shell.draw(&frame, &mut self.scene) {
             crate::counters::SCENE_SYNCS.fetch_add(1, Ordering::Relaxed);
             // Kept for what places itself on a window while the shell is out of its box for a
@@ -220,8 +223,8 @@ impl PoiseState {
         }
     }
 
-    /// Tell the clients what the shell's plan says (contract 1, step 8), inside the transaction
-    /// that the caller formed (step 7c):
+    /// Tell the clients what the shell's plan says (contract 1), inside the transaction
+    /// that the caller formed:
     /// - a window whose plan has a new serial (the WM asked to configure it) gets a configure,
     ///   also when it repeats the last one; its frame freezes until it answers;
     /// - every window whose size, fullscreen or tiled state changed without that gets one;
@@ -309,8 +312,8 @@ impl PoiseState {
         }
     }
 
-    /// Whether the look runs a timed effect (a window opening or closing, a resize crossfade, a
-    /// callout that animates or expires): the loop keeps drawing until it ends, as it does for
+    /// Whether the look runs a timed effect (a window opening or closing, a resize
+    /// crossfade): the loop keeps drawing until it ends, as it does for
     /// the scene's springs.
     #[must_use]
     pub fn look_animating(&self) -> bool {

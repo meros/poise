@@ -1,7 +1,6 @@
-//! Plane 4: Explicit Render Graph DAG, Direct Scanout & KMS Hardware Cursor analyzer,
-//! Liquid Glass / Dual-Kawase blur passes, Recording backend (Tier 2 tests), RGBA PNG
-//! golden-frame diffing, Stage 1 Smithay GLES3 backend, and Stage 2 Vulkan 1.3 linear
-//! `F16` / HDR10 backend.
+//! Drawing: the render graph made from a scene, the GLES and Vulkan renderers that draw it, blur
+//! and glass, text, and the plan for what goes straight to the screen (scanout and the hardware
+//! cursor). A recording backend and golden pictures are for the tests.
 
 pub mod backend;
 #[cfg(any(feature = "gles", feature = "vulkan"))]
@@ -34,9 +33,9 @@ pub use backend::{
     RenderError, RendererPreference,
 };
 pub use graph::{
-    CursorDescriptor, CursorPlanePlan, CustomPassSpec, CustomUniformValue, DrawOp, KmsCapabilities,
-    KmsScanoutPlan, OverlayPlanePlan, PassId, PassKind, PrimaryPlanePlan, RenderGraph, RenderPass,
-    ScanoutDemotionReason, SceneSpace, ramp_texels,
+    CursorDescriptor, CursorPlanePlan, DrawOp, KmsCapabilities, KmsScanoutPlan, OverlayPlanePlan,
+    PassId, PassKind, PrimaryPlanePlan, RenderGraph, RenderPass, ScanoutDemotionReason, SceneSpace,
+    ramp_texels,
 };
 #[cfg(any(feature = "gles", feature = "vulkan"))]
 pub use pipeline::{Plane4Renderer, RendererSelectionReport};

@@ -5,7 +5,7 @@ use thiserror::Error;
 use crate::graph::{PassKind, RenderGraph};
 use crate::png::RgbaFrame;
 
-/// User/CLI preference for selecting Poise's Plane 4 GPU renderer backend.
+/// User/CLI preference for selecting Poise's GPU renderer backend.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RendererPreference {
@@ -41,7 +41,7 @@ impl RendererPreference {
     }
 }
 
-/// Concrete Plane 4 renderer backend active at runtime.
+/// Concrete renderer backend active at runtime.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ActiveRendererKind {
@@ -142,23 +142,6 @@ impl HdrFrame {
         }
         out
     }
-
-    /// Pack `[0, 1]` encoded RGB channels into 10-bit-per-channel `A2R10G10B10` (`u32`) words
-    /// (`B` in bits `0..10`, `G` in `10..20`, `R` in `20..30`, `A` in `30..32`), matching
-    /// `DRM_FORMAT_XRGB2101010` / `ARGB2101010`.
-    #[must_use]
-    pub fn pack_argb2101010(&self) -> Vec<u32> {
-        let count = (self.width as usize).saturating_mul(self.height as usize);
-        let mut out = Vec::with_capacity(count);
-        for px in self.rgba_f32.chunks_exact(4) {
-            let r = (px[0].clamp(0.0, 1.0) * 1023.0).round() as u32;
-            let g = (px[1].clamp(0.0, 1.0) * 1023.0).round() as u32;
-            let b = (px[2].clamp(0.0, 1.0) * 1023.0).round() as u32;
-            let a = (px[3].clamp(0.0, 1.0) * 3.0).round() as u32;
-            out.push((b & 0x3FF) | ((g & 0x3FF) << 10) | ((r & 0x3FF) << 20) | ((a & 0x3) << 30));
-        }
-        out
-    }
 }
 
 #[derive(Debug, Error)]
@@ -184,8 +167,6 @@ pub struct FrameStats {
     pub culled_nodes: usize,
     /// Number of surfaces offloaded to dedicated KMS hardware overlay planes.
     pub overlay_planes: usize,
-    /// Number of custom fragment shader passes executed in this frame.
-    pub custom_passes: usize,
     /// True when partial-damage `GL_SCISSOR_TEST` restricted rendering to damaged regions.
     pub partial_damage_active: bool,
     /// Damage slices drawn grown by a blur's reach, with the pixels around them put back.
@@ -196,7 +177,7 @@ pub struct FrameStats {
     pub missing_textures: usize,
     /// True when the output frame was rendered in HDR / wide-gamut mode.
     pub hdr_active: bool,
-    /// Which Plane 4 renderer executed this frame.
+    /// Which renderer executed this frame.
     pub renderer_kind: ActiveRendererKind,
     /// Where the frame's CPU time went, for the slow frame log.
     pub cpu: FrameCpuTimes,
@@ -287,7 +268,6 @@ impl RenderBackend for RecordingBackend {
                 PassKind::OffscreenGroup { .. } => stats.offscreen_group_passes += 1,
                 PassKind::BackdropBlur { .. } => stats.blur_passes += 1,
                 PassKind::LiquidGlass { .. } => stats.liquid_glass_passes += 1,
-                PassKind::CustomPass(_) => stats.custom_passes += 1,
                 PassKind::MainComposite { ops } => stats.draw_op_count += ops.len(),
             }
         }

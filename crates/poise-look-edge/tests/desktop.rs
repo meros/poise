@@ -1,6 +1,6 @@
 //! `Desktop` against what is drawn and told: random command sequences run through the WM, then
 //! `DesktopCache` describes them and the look draws that. The desktop must agree with the WM and
-//! with what the look drew before it read the desktop (step 3b) on outer and content rects,
+//! with what the look drew before it read the desktop on outer and content rects,
 //! borders, title slots, focus and sizes; the scene must agree with the desktop on what is visible
 //! and the order it is drawn in.
 
@@ -10,7 +10,7 @@ use poise_desktop::{Desktop, Item, ItemKey, LookMetrics, Motion, Shown, StyleOve
 use poise_look_edge::ReconcilerConfig;
 use poise_math::{Rect, Size};
 use poise_presence::AgentStatus;
-use poise_scene::{SceneGraph, SceneNodeKind, SpotlightConfig};
+use poise_scene::{SceneGraph, SceneNodeKind};
 use poise_shell::{Edges, Focus, SizeRule};
 use poise_testkit::LookRig;
 use poise_types::{OutputId, WindowId};
@@ -32,7 +32,6 @@ const STEPS: &[&str] = &[
     "@close",
     "@annotate",
     "@unannotate",
-    "@spotlight",
     "@drag",
     "@drag-end",
     "@title",
@@ -94,7 +93,6 @@ struct World {
     windows: Vec<WindowId>,
     names: usize,
     annotated: BTreeSet<WindowId>,
-    spotlight: BTreeSet<WindowId>,
     reconciler: LookRig,
     scene: SceneGraph,
     cache: DesktopCache,
@@ -113,7 +111,6 @@ impl World {
             windows: Vec::new(),
             names: 0,
             annotated: BTreeSet::new(),
-            spotlight: BTreeSet::new(),
             reconciler: LookRig::new(config),
             scene: SceneGraph::new(),
             cache: DesktopCache::default(),
@@ -158,7 +155,6 @@ impl World {
                 if let Some(window) = picked {
                     self.windows.retain(|w| *w != window);
                     self.annotated.remove(&window);
-                    self.spotlight.remove(&window);
                     wm.close_window(window);
                 }
             }
@@ -176,13 +172,6 @@ impl World {
                     } else {
                         self.annotated.remove(&window);
                     }
-                }
-            }
-            "@spotlight" => {
-                if let Some(window) = self.pick(pick)
-                    && !self.spotlight.remove(&window)
-                {
-                    self.spotlight.insert(window);
                 }
             }
             "@drag" => {
@@ -254,19 +243,12 @@ impl World {
             .clone()
     }
 
-    /// What the shell turns annotations and the spotlight into.
+    /// What the shell turns annotations into.
     fn styles(&self) -> BTreeMap<WindowId, StyleOverrides> {
-        self.reconciler
-            .presence
-            .styles(&self.wm, &self.reconciler.overlays().spotlight)
+        self.reconciler.presence.styles(&self.wm)
     }
 
     fn draw(&mut self) {
-        self.reconciler.overlays_mut().spotlight = SpotlightConfig {
-            enabled: !self.spotlight.is_empty(),
-            focus_windows: self.spotlight.iter().copied().collect(),
-            ..SpotlightConfig::default()
-        };
         self.reconciler.reconcile(&self.wm, &mut self.scene, 0);
     }
 

@@ -1,4 +1,4 @@
-//! How the look shows the settle rule (docs/ENGINE_AND_SHELL.md, "Step 7c").
+//! How the look shows the settle rule (docs/ENGINE_AND_SHELL.md, "The settle rule").
 //!
 //! The rule is the engine's: one layout change sends configures to every window it affects, and
 //! applies on screen at once when every one of them has acked and committed its new size, or
@@ -193,7 +193,8 @@ impl Settle {
     }
 
     /// The height `window` is drawn at while it is new and `covered`: whether a shown tiled window
-    /// of its space, held or moving, still covers its rect. `None`: its normal height, from then on.
+    /// of its space, held or moving, still covers its rect. `None`: its normal height, from then
+    /// on.
     pub fn height_below(&mut self, window: WindowId, covered: bool) -> Option<i32> {
         if covered || self.opening.contains_key(&window) {
             return self.below.get(&window).copied();

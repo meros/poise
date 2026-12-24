@@ -517,10 +517,16 @@ fn shadows(style: &EdgeStyle, lift: f32, focused: bool) -> [WindowShadow; 2] {
     if let Some(own) = style.shadow {
         let mut color = own.color_for(focused);
         color.a *= lift.min(1.0);
-        let main = WindowShadow { color, ..own };
+        // The colour is chosen here: with `inactive_color` left in, a flat window without the
+        // focus would get that one, at its full strength.
+        let main = WindowShadow {
+            color,
+            inactive_color: None,
+            ..own
+        };
         let none = WindowShadow {
             color: Srgba::new(0.0, 0.0, 0.0, 0.0),
-            ..own
+            ..main
         };
         return [main, none];
     }
@@ -1894,6 +1900,31 @@ mod tests {
         assert_eq!(frost(&[old, new]), 0.2);
         assert_eq!(frost(&[old, new, strip]), 0.1);
         assert_eq!(frost(&[]), bar_glass().frost);
+    }
+
+    #[test]
+    fn a_flat_window_casts_none_of_the_shadow_that_the_config_shapes() {
+        let own = WindowShadow {
+            color: Srgba::new(0.0, 0.0, 0.0, 0.6),
+            inactive_color: Some(Srgba::new(0.0, 0.0, 0.0, 0.4)),
+            ..WindowShadow::default()
+        };
+        let style = EdgeStyle {
+            shadows: true,
+            shadow: Some(own),
+            ..EdgeStyle::default()
+        };
+        for (focused, full) in [(true, 0.6), (false, 0.4)] {
+            for (lift, want) in [(0.0, 0.0), (1.0, full)] {
+                let [main, contact] = shadows(&style, lift, focused);
+                assert_eq!(
+                    main.color_for(focused).a,
+                    want,
+                    "lift {lift}, focused {focused}"
+                );
+                assert_eq!(contact.color_for(focused).a, 0.0);
+            }
+        }
     }
 
     #[test]

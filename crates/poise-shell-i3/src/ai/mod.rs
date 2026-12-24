@@ -1,15 +1,14 @@
 //! The AI control plane of the i3 shell: the agents' socket (`POISE_AI_SOCK`), their tools, the
-//! runtime state behind them (sessions, audit, timeline, approvals, handoffs, focus guard), the
-//! event stream and the telemetry. Only with the `ai` feature; without it `crate::ai` is a set of
-//! zero-sized stubs and `poise-ai` is not compiled.
+//! runtime state behind them (sessions, audit, approvals, focus guard) and the event stream. Only
+//! with the `ai` feature; without it `crate::ai` is a set of zero-sized stubs and `poise-ai` is not
+//! compiled.
 //!
 //! The engine gives the tools what only it has through [`AiEngine`]: capture, injected input,
-//! the lock, layer surfaces and buffers, and the scene. Step 6c moved this here from the
-//! backend; see `docs/ENGINE_AND_SHELL.md`, Step 6.
+//! the lock, layer surfaces and buffers, and the scene.
 
 mod bridge;
 mod ipc;
-mod modes;
+mod prompt;
 mod virtual_input;
 
 use std::collections::BTreeMap;
@@ -20,25 +19,20 @@ use poise_shell::{Delivered, InjectRefused, Injection};
 use poise_wm::{LayoutDiff, WindowId, WmCommand, WmEvent, WmState};
 use serde_json::Value;
 
-pub use bridge::{AiRuntimeBridge, TelemetryBridge};
+pub use bridge::AiRuntimeBridge;
 pub use ipc::{
     AiIpcClient, AiIpcServer, PendingVisualWait, PendingWait, PoiseAiAdapter,
-    default_ai_socket_for_ipc, dispatch_local_approval_action, dispatch_local_palette_intent,
-    poll_ai_ipc,
-};
-pub use modes::{
-    commit_layout_preview, palette_spatial_preview, restore_timeline_keyframe_for_current_actor,
-    restore_timeline_keyframe_live, toggle_command_palette, toggle_timeline_scrub,
+    default_ai_socket_for_ipc, poll_ai_ipc,
 };
 pub use poise_ai::EventTopic;
 
 use crate::{ShellAction, ShellI3};
 
-/// A layer surface as the engine sees it, for the semantic snapshot (contract 1 since step 8).
+/// A layer surface as the engine sees it, for the semantic snapshot (contract 1).
 pub use poise_shell::LayerSurfaceInfo;
 
-/// What the AI tools need from the engine, and the parts of the shell the engine holds until the
-/// WM moves into the shell (step 8). The backend implements it for `PoiseState`.
+/// What the AI tools need from the engine, and the shell itself. The backend implements
+/// it for `PoiseState`.
 pub trait AiEngine {
     fn shell(&self) -> &ShellI3;
     fn shell_mut(&mut self) -> &mut ShellI3;
@@ -50,7 +44,7 @@ pub trait AiEngine {
     }
 
     fn now_ms(&self) -> u64;
-    /// Bring the scene up to date with the WM, the modes and the overlays now.
+    /// Bring the scene up to date with the WM and the modes now.
     fn sync_scene(&mut self);
     /// Tell clients, IPC and the event stream what `events` changed.
     fn process_wm_events(&mut self, events: Vec<WmEvent>);
@@ -72,7 +66,7 @@ pub trait AiEngine {
         injection: &Injection,
     ) -> Result<Delivered, InjectRefused>;
 
-    // The modes and overlays are the shell's (step 6d): tools reach them through `shell()`.
+    // The modes are the shell's: tools reach them through `shell()`.
     /// Do what the shell decided, in order: WM commands, drags, redraws, `mode.changed`.
     fn run_shell_actions(&mut self, actions: Vec<ShellAction>);
 
@@ -95,22 +89,6 @@ pub trait AiEngine {
         shell
             .ai
             .push_window_event(&shell.wm, now, topic, kind, window, payload);
-    }
-
-    /// Queue an event about `workspace`, for the sessions that may see it.
-    fn push_workspace_ai_event(
-        &mut self,
-        topic: EventTopic,
-        kind: impl Into<String>,
-        workspace: String,
-        window: Option<WindowId>,
-        payload: Value,
-    ) {
-        let now = self.now_ms();
-        let shell = self.shell_mut();
-        shell
-            .ai
-            .push_workspace_event(&shell.wm, now, topic, kind, workspace, window, payload);
     }
 
     /// A provenance pulse on `window`.

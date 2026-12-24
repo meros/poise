@@ -1,5 +1,4 @@
-//! IPC reports what the look draws, as sway does (step 6b, "IPC stays at today's values, on
-//! purpose" in `docs/ENGINE_AND_SHELL.md`):
+//! IPC reports what the look draws, as sway does:
 //!
 //! - (a) an agent window with `border none` draws a 3 px border, and says so;
 //! - (b) an agent window with the 2 px theme border draws 3 and says 3;
@@ -48,7 +47,7 @@ fn desktop() -> (WmState, LookRig, [WindowId; 3]) {
 }
 
 fn drawn(wm: &WmState, fx: &mut LookRig) -> DrawnFrames {
-    let styles = fx.presence.styles(wm, &fx.look.overlays().spotlight);
+    let styles = fx.presence.styles(wm);
     let metrics = fx.look.output_metrics(wm.outputs.keys().copied()).clone();
     let desktop = fx.cache.desktop(wm, &metrics, &styles);
     drawn_frames(&fx.look, desktop)

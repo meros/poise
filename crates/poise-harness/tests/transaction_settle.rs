@@ -1,4 +1,4 @@
-//! Tier 3: the settle rule (docs/ENGINE_AND_SHELL.md, "Step 7c"). One layout change sends
+//! Tier 3: the settle rule (docs/ENGINE_AND_SHELL.md, "The settle rule"). One layout change sends
 //! configures to every window it resizes, and applies on screen at once: when the last of them has
 //! acked its configure and committed, or after the 50 ms hold (`layout.settle_hold_ms`) for a
 //! client that does not. A continuous change (a pointer drag, or a change to a window that still

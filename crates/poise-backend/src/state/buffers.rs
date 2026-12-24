@@ -385,6 +385,17 @@ impl PoiseState {
         true
     }
 
+    /// Lets go of the textures of clients' dmabufs. A frame that shows one imports it again, which
+    /// copies nothing. Until then the GPU need not have it in memory to draw something else.
+    pub(crate) fn forget_dmabuf_textures(&mut self) {
+        for (id, buffer) in &self.committed_buffers {
+            if buffer.dmabuf.is_some() {
+                self.gles_textures.remove(id);
+                self.vulkan_textures.remove(id);
+            }
+        }
+    }
+
     /// Whether the renderer that draws has a texture of this client buffer.
     fn has_texture(&self, buffer_id: u64) -> bool {
         self.gles_textures.contains_key(&buffer_id) || self.vulkan_textures.contains(&buffer_id)

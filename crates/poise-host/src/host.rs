@@ -52,7 +52,7 @@ const NEVER_WORKED: i32 = 3;
 pub struct Options {
     /// Name in `$XDG_RUNTIME_DIR` or a path; `None` takes the first free `wayland-<n>`.
     pub socket: Option<String>,
-    /// Socket for `poise-switch`; `None` puts it beside the Wayland socket.
+    /// Socket for `poise-host ctl`; `None` puts it beside the Wayland socket.
     pub admin: Option<PathBuf>,
     /// Restart Poise when it does not answer for this long. Zero turns that off.
     pub hang_limit: Duration,
@@ -1417,7 +1417,7 @@ impl Host {
         }
     }
 
-    // ---- poise-switch -------------------------------------------------------------------------
+    // ---- poise-host ctl -----------------------------------------------------------------------
 
     fn accept_admin(&mut self) {
         let Ok((sock, _)) = self.admin_listener.accept() else {

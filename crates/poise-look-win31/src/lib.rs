@@ -1,5 +1,5 @@
 //! A Windows 3.1 look: the second look on contract 2, and the proof that the contract between a
-//! WM and a look is not shaped after SwayFX. See `docs/ENGINE_AND_SHELL.md`, step 4.
+//! WM and a look is not shaped after SwayFX. See `docs/ENGINE_AND_SHELL.md`.
 //!
 //! It reads a [`Desktop`] and nothing of any WM: grey bevelled frames with resize borders and
 //! corner notches, a blue title bar while the window is activated, a system-menu box, minimise and
@@ -33,7 +33,7 @@ pub use theme::{Rgb, Theme};
 use sync::{Synced, Tag};
 use theme::size;
 
-/// An output as the look needs it. Until `World` (step 5) the caller hands these over.
+/// An output as the look needs it. The caller hands these over.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OutputInfo {
     pub id: OutputId,
@@ -169,8 +169,7 @@ impl Win31Look {
         look
     }
 
-    /// Text can be measured outside of drawing (through `World` from step 5); until then the
-    /// caller passes the renderer's measure.
+    /// Measures text with the renderer's own measure, which the caller passes.
     #[must_use]
     pub fn with_measure(mut self, measure: Measure) -> Self {
         self.measure = measure;

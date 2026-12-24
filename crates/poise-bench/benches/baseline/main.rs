@@ -3,9 +3,10 @@
 //!
 //! The real headless compositor runs on its own thread and serves real Wayland clients. With the
 //! recording renderer it does all the CPU work of a frame up to the render graph and sends nothing
-//! to a GPU. With `--renderer gles` it also draws every frame with the GLES renderer on llvmpipe, at
-//! most once per refresh as DRM does (docs/EFFICIENCY.md, M1). `--renderer compare` draws with GLES
-//! and with Vulkan and prints the two beside each other (docs/VULKAN.md).
+//! to a GPU. With `--renderer gles` it also draws every frame with the GLES renderer (on the GPU,
+//! or on llvmpipe with `--device software`), at most once per refresh as DRM does
+//! (docs/history/efficiency.md, M1). `--renderer compare` draws with GLES and with Vulkan and
+//! prints the two beside each other (docs/VULKAN.md).
 
 mod client;
 mod gpu;
@@ -172,6 +173,17 @@ struct Compositor {
     gpu_base: u64,
 }
 
+/// `--wallpaper`: a picture behind the windows, for a comparison by hand. The scenes have none.
+static WALLPAPER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn config_text() -> String {
+    let mut text = CONFIG.to_owned();
+    if let Some(picture) = WALLPAPER.get() {
+        text += &format!("output * bg {picture} fill\n");
+    }
+    text
+}
+
 impl Compositor {
     fn start(options: Options, renderer: Renderer) -> Self {
         let (cpu, gles_hardware) = (options.cpu, options.gles_hardware);
@@ -180,7 +192,7 @@ impl Compositor {
         let cfg = HeadlessConfig {
             width: WIDTH,
             height: HEIGHT,
-            shell: poise_shell_i3::ShellI3::factory(parse_sway_config(CONFIG), None),
+            shell: poise_shell_i3::ShellI3::factory(parse_sway_config(&config_text()), None),
             wayland_socket_path: Some(dir.path().join("wayland")),
             ipc_socket: dir.path().join("sway.sock"),
             ai_socket: Some(dir.path().join("ai.sock")),
@@ -778,7 +790,7 @@ fn with_scene(
 
 /// An hour (or `minutes`) of mixed use on one GLES (or, with `--renderer vulkan`, Vulkan) compositor with 10 windows: commits, resizes,
 /// workspace switches, and windows that open and close. Heap and GPU memory are read each minute;
-/// it fails when the second half grows more than 5 % (docs/EFFICIENCY.md, M5).
+/// it fails when the second half grows more than 5 % (docs/history/efficiency.md, M5).
 fn soak(options: Options, minutes: u64) -> bool {
     let renderer = match options.renderers {
         [Renderer::Vulkan] => Renderer::Vulkan,
@@ -1038,6 +1050,7 @@ fn main() -> ExitCode {
             "--quick" => (runs, idle_secs, quick) = (1, 3, true),
             "--windows" => windows = Some(value().parse().expect("--windows: a number")),
             "--scene" => ONLY.set(value()).expect("--scene once"),
+            "--wallpaper" => WALLPAPER.set(value()).expect("--wallpaper once"),
             "--without-instructions" => without_instructions = true,
             "--allow-noisy" => allow_noisy = true,
             "--merge" => merge = true,
@@ -1066,7 +1079,7 @@ fn main() -> ExitCode {
             other => {
                 eprintln!("unknown argument {other}");
                 eprintln!(
-                    "usage: baseline [--runs N] [--quick] [--windows 1|10|40] [--renderer recording|gles|both|vulkan|compare] [--device gpu|software] [--save FILE [--merge] [--allow-noisy]] [--against FILE] [--soak MINUTES]"
+                    "usage: baseline [--runs N] [--quick] [--windows 1|10|40] [--renderer recording|gles|both|vulkan|compare] [--wallpaper FILE] [--device gpu|software] [--save FILE [--merge] [--allow-noisy]] [--against FILE] [--soak MINUTES]"
                 );
                 return ExitCode::FAILURE;
             }

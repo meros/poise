@@ -4,7 +4,7 @@
 //! Clients (`grim`, `xdg-desktop-portal-wlr`, OBS) attach a `wl_shm` or DMA-BUF `wl_buffer` and
 //! ask for a copy. Dispatch only validates and queues the copy; every backend's render loop
 //! then calls [`service_captures`] with its renderer, GLES or Vulkan, which renders the queued
-//! copies through the regular Plane 4 `RenderGraph` pipeline:
+//! copies through the regular `RenderGraph` pipeline:
 //!
 //! * SHM buffers: render into an offscreen texture, read back, convert into the client's format.
 //! * DMA-BUF buffers: bind the client's buffer as the render target (zero-copy for PipeWire).
@@ -194,11 +194,6 @@ impl ScreencopyState {
         } else {
             self.dmabuf = Some(CaptureDmabufInfo { device, formats });
         }
-    }
-
-    #[must_use]
-    pub fn dmabuf_info(&self) -> Option<&CaptureDmabufInfo> {
-        self.dmabuf.as_ref()
     }
 
     /// Number of copies waiting for the render loop (tests / IPC introspection).

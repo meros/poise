@@ -1,5 +1,5 @@
 //! `trait Shell` and `trait Engine`: the two sides of contract 1 (`docs/ENGINE_AND_SHELL.md`,
-//! Step 8).
+//! "Contract 1").
 //!
 //! The engine owns a `Box<dyn Shell>`. For each call it swaps in [`NoShell`] (zero-sized, so no
 //! allocation) and passes itself as `&mut dyn Engine`: the shell gets the engine's services, and
@@ -275,7 +275,7 @@ pub trait Engine {
     /// engine adds its subsurfaces and popups.
     fn window_surface(&self, window: WindowId) -> Option<SurfaceId>;
 
-    /// The windows that a transaction holds (step 7c): a configure is unanswered, and they keep
+    /// The windows that a transaction holds: a configure is unanswered, and they keep
     /// the rect and the frame they had until the whole layout change applies.
     fn held(&self) -> &BTreeSet<WindowId> {
         empty_windows()
@@ -344,7 +344,7 @@ pub trait Shell {
     fn plan(&mut self, world: &World, now_ms: u64) -> &Plan;
     /// Draw into the scene. `false`: nothing needed drawing.
     fn draw(&mut self, frame: &Frame<'_>, scene: &mut SceneGraph) -> bool;
-    /// How the scene is shown besides what was drawn (a mode's clone or peek), unless the session
+    /// How the scene is shown besides what was drawn (a mode's clone), unless the session
     /// is locked. The engine sets them each frame; the scene compares.
     fn overrides(&self, _frame: &Frame<'_>) -> Vec<SceneOverride> {
         Vec::new()

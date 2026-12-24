@@ -26,13 +26,11 @@ pub enum EventTopic {
     Layer,
     Mode,
     Input,
-    Overlay,
     Approval,
-    Handoff,
 }
 
 impl EventTopic {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 9] = [
         Self::Window,
         Self::Workspace,
         Self::Focus,
@@ -41,9 +39,7 @@ impl EventTopic {
         Self::Layer,
         Self::Mode,
         Self::Input,
-        Self::Overlay,
         Self::Approval,
-        Self::Handoff,
     ];
 
     #[must_use]
@@ -57,9 +53,7 @@ impl EventTopic {
             Self::Layer => "layer",
             Self::Mode => "mode",
             Self::Input => "input",
-            Self::Overlay => "overlay",
             Self::Approval => "approval",
-            Self::Handoff => "handoff",
         }
     }
 
@@ -74,11 +68,7 @@ impl EventTopic {
             "layer" | "layers" => Some(Self::Layer),
             "mode" | "modes" => Some(Self::Mode),
             "input" | "inputs" => Some(Self::Input),
-            "overlay" | "overlays" | "callout" | "callouts" | "spotlight" | "walkthrough" => {
-                Some(Self::Overlay)
-            }
             "approval" | "approvals" | "focus_guard" | "focus-guard" => Some(Self::Approval),
-            "handoff" | "handoffs" => Some(Self::Handoff),
             _ => None,
         }
     }
@@ -97,7 +87,7 @@ impl EventTopic {
             }
             let Some(topic) = Self::parse(trimmed) else {
                 return Err(format!(
-                    "unknown event topic `{trimmed}` (expected one of: window, workspace, focus, layout, annotation, layer, mode, input, overlay, approval, handoff, all)"
+                    "unknown event topic `{trimmed}` (expected one of: window, workspace, focus, layout, annotation, layer, mode, input, approval, all)"
                 ));
             };
             out.insert(topic);
@@ -500,12 +490,7 @@ pub fn translate_wm_event(
                 "name": name,
             }),
         }),
-        WmEvent::WorkspaceCreated {
-            workspace,
-            name,
-            is_agent,
-            owner,
-        } => Some(AiEvent {
+        WmEvent::WorkspaceCreated { workspace, name } => Some(AiEvent {
             seq: next_seq(),
             timestamp_ms,
             topic: EventTopic::Workspace,
@@ -518,8 +503,6 @@ pub fn translate_wm_event(
             payload: json!({
                 "workspace_id": workspace.0,
                 "name": name,
-                "kind": if *is_agent { "agent" } else { "user" },
-                "owner": owner,
             }),
         }),
         WmEvent::WorkspaceDestroyed {
@@ -642,54 +625,6 @@ pub fn translate_wm_event(
             annotation_status: None,
             payload: json!({ "overview_toggled": true }),
         }),
-        WmEvent::AgentHudToggled => Some(AiEvent {
-            seq: next_seq(),
-            timestamp_ms,
-            topic: EventTopic::Mode,
-            kind: "mode.changed".to_string(),
-            window_id: None,
-            app_id: None,
-            title: None,
-            workspace: None,
-            annotation_status: None,
-            payload: json!({ "agent_hud_toggled": true }),
-        }),
-        WmEvent::TimelineScrubToggled => Some(AiEvent {
-            seq: next_seq(),
-            timestamp_ms,
-            topic: EventTopic::Mode,
-            kind: "mode.changed".to_string(),
-            window_id: None,
-            app_id: None,
-            title: None,
-            workspace: None,
-            annotation_status: None,
-            payload: json!({ "timeline_scrub_toggled": true }),
-        }),
-        WmEvent::CommandPaletteToggled => Some(AiEvent {
-            seq: next_seq(),
-            timestamp_ms,
-            topic: EventTopic::Mode,
-            kind: "mode.changed".to_string(),
-            window_id: None,
-            app_id: None,
-            title: None,
-            workspace: None,
-            annotation_status: None,
-            payload: json!({ "command_palette_toggled": true }),
-        }),
-        WmEvent::AgentPeekRequested { workspace } => Some(AiEvent {
-            seq: next_seq(),
-            timestamp_ms,
-            topic: EventTopic::Mode,
-            kind: "mode.peek_requested".to_string(),
-            window_id: None,
-            app_id: None,
-            title: None,
-            workspace: Some(workspace.clone()),
-            annotation_status: None,
-            payload: json!({ "peek_workspace": workspace }),
-        }),
         WmEvent::TransactionCommitted {
             label,
             checkpoint_id,
@@ -755,11 +690,9 @@ mod tests {
     #[test]
     fn topic_parsing_supports_all_and_rejects_unknown() {
         let all = EventTopic::parse_list(&[]).unwrap();
-        assert_eq!(all.len(), 11);
+        assert_eq!(all.len(), 9);
         assert!(all.contains(&EventTopic::Input));
-        assert!(all.contains(&EventTopic::Overlay));
         assert!(all.contains(&EventTopic::Approval));
-        assert!(all.contains(&EventTopic::Handoff));
 
         let subset = EventTopic::parse_list(&["window".into(), "annotation".into()]).unwrap();
         assert!(subset.contains(&EventTopic::Window));

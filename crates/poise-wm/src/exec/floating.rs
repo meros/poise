@@ -148,7 +148,7 @@ impl WmState {
     /// tiled `arrange_workspace` or emitting `WmEvent::LayoutChanged`.
     ///
     /// Emits `WmEvent::ConfigureRequested` only for leaf windows whose dimensions changed so
-    /// 1000 Hz pointer motion never triggers relayout or timeline snapshot storms.
+    /// 1000 Hz pointer motion never triggers relayout or snapshot storms.
     pub fn update_floating_drag(
         &mut self,
         window: crate::id::WindowId,
@@ -239,7 +239,7 @@ impl WmState {
         events
     }
 
-    /// Finish an interactive floating drag/resize and emit a single layout/timeline checkpoint.
+    /// Finish an interactive floating drag/resize and emit a single layout checkpoint.
     pub fn end_floating_drag(&mut self, window: crate::id::WindowId) -> Vec<WmEvent> {
         let mut events = Vec::new();
         let active_top = self.active_floating_drag.take();
@@ -540,17 +540,10 @@ impl WmState {
             return;
         };
         let ws = c.workspace;
-        // An agent's window must never cover the outputs of the user.
-        let offscreen = self.workspaces.get(&ws).is_some_and(|w| w.kind.is_agent());
-        let mode = if offscreen && mode == FullscreenMode::Global {
-            FullscreenMode::Workspace
-        } else {
-            mode
-        };
         if c.fullscreen == mode || self.is_workspace_root(id) {
             return;
         }
-        if mode.is_fullscreen() && !offscreen {
+        if mode.is_fullscreen() {
             let covering = [self.global_fullscreen(), self.fullscreen_on(ws)];
             for other in covering.into_iter().flatten().filter(|o| *o != id) {
                 self.end_fullscreen(other, events);

@@ -1,5 +1,5 @@
 //! Key and switch bindings: which binding a key press means, as sway decides it, and what a
-//! binding does (v0.8 step 6a).
+//! binding does.
 //!
 //! The engine reads a key press through the keyboard's XKB state into [`KeyReadings`], in up to
 //! three ways tried in this order: the physical key (`bindcode`), the keysym on the key's first
@@ -19,13 +19,12 @@ use poise_input::{
 use poise_scene::SceneGraph;
 use poise_shell::{Effect, Effects, Engine, Handled, LockedBinding};
 use poise_wm::BindingEventInfo;
-use serde_json::json;
 use tracing::warn;
 use xkbcommon::xkb;
 
 use crate::ShellI3;
 use crate::mode::{InputEvent, ModeOutcome};
-use crate::pointer::{Notice, ShellAction};
+use crate::pointer::ShellAction;
 
 pub use poise_shell::{KeyId, KeyReadings, KeySource};
 
@@ -411,36 +410,11 @@ impl ShellI3 {
         let routed = self.route_input(&event, cx.scene);
         decision.actions.extend(routed.actions);
         let (forward, action) = match routed.outcome {
-            ModeOutcome::Action(action) | ModeOutcome::PopAction(action) => (false, Some(action)),
+            ModeOutcome::Action(action) => (false, Some(action)),
             ModeOutcome::Consumed => (false, None),
             ModeOutcome::Pop { commit } => (false, commit.map(InputAction::Wm)),
-            ModeOutcome::PopTransaction { label, commands } => (
-                false,
-                Some(InputAction::CommitTransaction { label, commands }),
-            ),
             ModeOutcome::ForwardToClient { .. } => (true, None),
         };
-        if let Some(label) = routed.preview_closed {
-            let change = if matches!(
-                action,
-                Some(
-                    InputAction::CommitTransaction { .. }
-                        | InputAction::RestoreTimelineKeyframe { .. }
-                )
-            ) {
-                "commit_preview"
-            } else {
-                "cancel_preview"
-            };
-            decision
-                .actions
-                .push(ShellAction::Notify(Notice::mode(json!({
-                    "action": change,
-                    "composition_mode": self.mode_stack.active_mode_name(),
-                    "preview_active": false,
-                    "preview_label": label,
-                }))));
-        }
         (forward, action)
     }
 
@@ -531,7 +505,7 @@ impl ShellI3 {
 
     /// What a binding's action does, when it is the shell's to say: WM commands, launching,
     /// a VT switch, a config reload and quitting. `None` for the actions the engine still runs
-    /// itself (transactions, the timeline, the palette, approvals and the modes).
+    /// itself (approvals and the modes).
     #[must_use]
     pub fn binding_actions(action: &InputAction) -> Option<Vec<ShellAction>> {
         let action = match action {
@@ -584,11 +558,14 @@ impl ShellI3 {
             self.wm.active_binding_trigger = decision.trigger;
         }
         match decision.action {
-            Some(action) => self.execute_input_action(eng, action, fx),
-            None => {
-                self.refresh_palette_preview();
-                fx.push(Effect::Redraw);
+            Some(InputAction::ApproveRequest) if key.from_device => {
+                self.answer_approval_prompt(eng, true, fx);
             }
+            Some(InputAction::RejectRequest) if key.from_device => {
+                self.answer_approval_prompt(eng, false, fx);
+            }
+            Some(action) => self.execute_input_action(eng, action, fx),
+            None => fx.push(Effect::Redraw),
         }
         self.wm.active_binding_trigger = None;
         self.arm_key_repeat(eng, fx);
@@ -672,6 +649,7 @@ pub struct KeyEvent<'a> {
     pub readings: &'a KeyReadings,
     pub pressed: bool,
     pub inhibitor: poise_shell::Inhibitor,
+    pub from_device: bool,
     pub held: bool,
 }
 

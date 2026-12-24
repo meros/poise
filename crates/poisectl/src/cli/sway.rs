@@ -48,6 +48,16 @@ pub fn run_sway_ipc(raw_args: Vec<String>) {
                 print_help();
                 return;
             }
+            // Options come before the command, which may have words like these of its own.
+            "-V" | "-v" | "--version" if payload_parts.is_empty() => {
+                println!("poisectl {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            "--" if payload_parts.is_empty() => payload_parts.extend(args.by_ref()),
+            other if other.starts_with('-') && payload_parts.is_empty() => {
+                eprintln!("poisectl: unknown option: {other} (see poisectl --help)");
+                std::process::exit(2);
+            }
             other => payload_parts.push(other.to_string()),
         }
     }

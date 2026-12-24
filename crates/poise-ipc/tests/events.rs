@@ -2,7 +2,7 @@
 //! stream of the client.
 
 use poise_ipc::{EventType, IpcRouter};
-use poise_math::{Rect, Size};
+use poise_math::Rect;
 use poise_wm::{WindowId, WmEvent, WmState};
 use swayipc_types::{
     BindingEvent, ModeEvent, Node, NodeLayout, NodeType, OutputEvent, TickEvent, WindowChange,
@@ -228,11 +228,6 @@ fn every_event_of_a_session_decodes() {
         let events = wm.close_window(window);
         step(&wm, events);
     }
-    let size = Size::new(800.0, 600.0);
-    let agent = wm.create_agent_workspace("agent-1", "me", size);
-    step(&wm, agent.expect("created").1);
-    let destroyed = wm.destroy_agent_workspace("agent-1");
-    step(&wm, destroyed.expect("destroyed"));
     let events = wm.remove_output(output);
     step(&wm, events);
 }

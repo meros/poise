@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::command::split_shell_tokens;
 use crate::id::NodeId;
 use crate::state::WmState;
-use crate::tree::{Container, WindowMeta, WindowShell};
+use crate::tree::{Container, WindowMeta};
 
 /// Stands for the value that the focused window has.
 const FOCUSED: &str = "__focused__";
@@ -276,27 +276,6 @@ fn join_around_equals(body: &str) -> String {
         out.push(c);
     }
     out
-}
-
-/// Window fields shared by `for_window [...]` rules and criteria. At least one must be given.
-///
-/// Follows sway: `app_id` only matches Wayland-native windows and `class` only X11 windows.
-#[must_use]
-pub fn criteria_match(
-    meta: &WindowMeta,
-    app_id: Option<&str>,
-    class: Option<&str>,
-    title: Option<&str>,
-    shell: Option<WindowShell>,
-) -> bool {
-    let ok = |pattern: Option<&str>, value: Option<&str>| {
-        pattern.is_none_or(|p| value.is_some_and(|v| pattern_matches(p, v)))
-    };
-    (app_id.is_some() || class.is_some() || title.is_some() || shell.is_some())
-        && ok(app_id, meta.wayland_app_id())
-        && ok(class, meta.x11_class())
-        && ok(title, Some(&meta.title))
-        && shell.is_none_or(|s| s == meta.shell)
 }
 
 impl WmState {

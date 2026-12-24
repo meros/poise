@@ -64,6 +64,11 @@ impl HiddenRelease {
         Step::Nothing
     }
 
+    /// Whether the memory was freed and nothing has been shown since.
+    pub(crate) const fn released(&self) -> bool {
+        self.released
+    }
+
     /// When `step` has something to do next if nothing else happens.
     pub(crate) fn next_wakeup(&self, now: Instant) -> Option<Duration> {
         let release = self

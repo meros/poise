@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -200,9 +200,24 @@ pub struct IpcServer {
     parked: VecDeque<(IpcClient, IpcMessage, VecDeque<IpcMessage>)>,
     loop_handle: Option<FdWatch>,
     listener_token: Option<WatchToken>,
+    /// What [`Self::note_without_effect`] logged.
+    without_effect: BTreeSet<&'static str>,
 }
 
 impl IpcServer {
+    /// Log what in `commands` is read and has no effect, once each. Whether there was anything
+    /// new.
+    pub(super) fn note_without_effect(&mut self, commands: &str) -> bool {
+        let mut new = false;
+        for found in poise_wm::without_effect(commands) {
+            if self.without_effect.insert(found.what) {
+                warn!("command `{}` {found}", found.what);
+                new = true;
+            }
+        }
+        new
+    }
+
     pub fn bind(path: impl AsRef<Path>) -> Result<Self, IpcError> {
         let socket_path = path.as_ref().to_path_buf();
         if socket_path.exists() {
@@ -220,6 +235,7 @@ impl IpcServer {
             parked: VecDeque::new(),
             loop_handle: None,
             listener_token: None,
+            without_effect: BTreeSet::new(),
         })
     }
 
@@ -365,15 +381,6 @@ impl IpcServer {
         client.detach_loop(self.loop_handle.as_ref());
     }
 
-    /// Number of connected clients subscribed to `event` (diagnostics and tests).
-    #[must_use]
-    pub fn subscriber_count(&self, event: EventType) -> usize {
-        self.clients
-            .iter()
-            .filter(|c| c.is_subscribed(event))
-            .count()
-    }
-
     /// Whether any client subscribed to an event.
     #[must_use]
     pub fn has_subscribers(&self) -> bool {
@@ -447,6 +454,19 @@ mod tests {
     use poise_ipc::MessageType;
 
     use super::*;
+
+    #[test]
+    fn a_command_without_effect_is_noted_once() {
+        let path = std::env::temp_dir().join(format!("poise-noted-{}.sock", std::process::id()));
+        let mut server = IpcServer::bind(&path).expect("bind");
+        assert!(!server.note_without_effect("border none; floating enable"));
+        assert!(server.note_without_effect("[app_id=x] opacity 0.5"));
+        assert!(!server.note_without_effect("opacity 0.7"), "said before");
+        assert!(server.note_without_effect("opacity 1, border pixel 4"));
+        assert_eq!(server.without_effect.len(), 2);
+        drop(server);
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn non_blocking_write_reply_queues_on_backpressure_and_drains_cleanly() {

@@ -1,11 +1,8 @@
 //! JSON-RPC 2.0 session dispatcher, capability/scope checks, approval gates, and domain routing.
 
 mod core;
-mod input_workflow;
-mod intent;
-mod overlays_governance;
-mod rules_timeline;
-mod workspaces;
+mod governance;
+mod input;
 
 use poise_math::Rect;
 use poise_wm::{WindowId, WmCommand, WmState};
@@ -38,6 +35,23 @@ pub(super) fn require_cap(
 ) -> Result<(), Box<JsonRpcResponse>> {
     caps.require(cap)
         .map_err(|msg| Box::new(JsonRpcResponse::err(id.clone(), ERR_PERMISSION_DENIED, msg)))
+}
+
+/// Watching a window for changes takes many pictures. Where each one needs a yes, there is only
+/// `capture_window`.
+pub(super) fn refuse_unapproved_watching(
+    id: &Value,
+    caps: &AgentCapabilities,
+) -> Result<(), Box<JsonRpcResponse>> {
+    if caps.requires_approval(Capability::CaptureWindow) {
+        return Err(Box::new(JsonRpcResponse::err(
+            id.clone(),
+            ERR_PERMISSION_DENIED,
+            "each picture needs the owner's yes, so a window cannot be watched for changes; use \
+             capture_window",
+        )));
+    }
+    Ok(())
 }
 
 pub(super) fn require_workspace_scope(
@@ -86,23 +100,10 @@ pub(in crate::protocol) fn check_commands_workspace_scope(
         match cmd {
             WmCommand::FocusWorkspace(ws)
             | WmCommand::FocusWorkspaceNumber(ws)
+            | WmCommand::FocusWorkspaceNoBackAndForth { name: ws, .. }
             | WmCommand::MoveToWorkspace(ws)
-            | WmCommand::MoveToWorkspaceNumber(ws)
-            | WmCommand::CreateAgentWorkspace { name: ws, .. }
-            | WmCommand::DestroyAgentWorkspace { name: ws } => {
+            | WmCommand::MoveToWorkspaceNumber(ws) => {
                 require_workspace_scope(id, caps, ws)?;
-            }
-            WmCommand::AssignWindowToWorkspace { window, workspace } => {
-                require_window_in_scope(id, caps, wm, *window)?;
-                require_workspace_scope(id, caps, workspace)?;
-            }
-            WmCommand::ApplyLayoutTree { workspace, root } => {
-                require_workspace_scope(id, caps, workspace)?;
-                if let Some(tree) = root {
-                    for win in tree.window_ids() {
-                        require_window_in_scope(id, caps, wm, win)?;
-                    }
-                }
             }
             WmCommand::FocusWindow(win)
             | WmCommand::CloseWindow(win)
@@ -130,15 +131,7 @@ pub(in crate::protocol) fn check_commands_workspace_scope(
                 }
                 require_workspace_scope(id, caps, new)?;
             }
-            WmCommand::WithCriteria { .. } | WmCommand::Nop(_) | WmCommand::Exec(_) => {}
-            // Ends the whole session, so it is never inside a workspace scope.
-            WmCommand::Exit => {
-                return Err(Box::new(JsonRpcResponse::err(
-                    id.clone(),
-                    ERR_PERMISSION_DENIED,
-                    "`exit` ends the session and is not allowed for a workspace-scoped agent",
-                )));
-            }
+            WmCommand::WithCriteria { .. } | WmCommand::Exec(_) => {}
             // Criteria say what this acts on; the preview below shows which workspaces that is.
             _ if selected => {}
             _ => {
@@ -181,146 +174,149 @@ pub(super) fn parse_params<T: for<'de> Deserialize<'de>>(
     })
 }
 
+/// How far a command goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// It arranges windows and workspaces; [`check_commands_workspace_scope`] sees which.
+    Windows,
+    /// The whole session: rules, settings, screens, keys, the pointer. Only for who has full
+    /// control ([`SessionIdentity::can_administer_tokens`]).
+    Session,
+}
+
+struct Needs {
+    capabilities: &'static [Capability],
+    reach: Reach,
+}
+
+/// What a session must have to run `command`. The list of what an agent with a token may run is
+/// the last one here; there is no catch-all, so that a new command has to be decided.
+fn command_needs(command: &WmCommand) -> Needs {
+    use Capability::{Annotate, ArrangeWindows, InjectInput, Spawn};
+    let (capabilities, reach): (&'static [Capability], Reach) = match command {
+        WmCommand::WithCriteria { inner, .. } => return command_needs(inner),
+        WmCommand::Exec(_) => (&[ArrangeWindows, Spawn], Reach::Windows),
+        WmCommand::AnnotateWindow { .. } => (&[ArrangeWindows, Annotate], Reach::Windows),
+        WmCommand::SeatCursor(_) => (&[ArrangeWindows, InjectInput], Reach::Session),
+        // A rule runs any command, `exec` too, on any workspace, also after a token is revoked.
+        WmCommand::ForWindow(_) => (
+            &[ArrangeWindows, Spawn, Annotate, InjectInput],
+            Reach::Session,
+        ),
+        WmCommand::Exit
+        // Bars take it as an order, and what Poise reads and drops comes as one too.
+        | WmCommand::Nop(_)
+        | WmCommand::SetFullscreen { global: true, .. }
+        | WmCommand::SetFloatingSnap(_)
+        | WmCommand::SetHideLoneTab(_)
+        | WmCommand::SetLook(_)
+        | WmCommand::SetGaps { .. }
+        | WmCommand::OutputPower { .. }
+        | WmCommand::OutputBackground { .. }
+        | WmCommand::OutputConfig { .. }
+        | WmCommand::SetBindingMode(_)
+        | WmCommand::ToggleOverview
+        | WmCommand::ReloadConfig
+        | WmCommand::LayerEffects { .. }
+        | WmCommand::WorkspaceTransform { .. }
+        | WmCommand::Undo
+        | WmCommand::Redo => (&[ArrangeWindows], Reach::Session),
+        WmCommand::Focus
+        | WmCommand::FocusDirection(_)
+        | WmCommand::FocusSibling { .. }
+        | WmCommand::FocusLayer(_)
+        | WmCommand::FocusParent
+        | WmCommand::FocusChild
+        | WmCommand::FocusWindow(_)
+        | WmCommand::ActivateTab { .. }
+        | WmCommand::CycleTab { .. }
+        | WmCommand::CloseWindow(_)
+        | WmCommand::Split(_)
+        | WmCommand::SplitToggle
+        | WmCommand::SplitNone
+        | WmCommand::SetLayout(_)
+        | WmCommand::LayoutDefault
+        | WmCommand::LayoutToggle(_)
+        | WmCommand::SetWorkspaceEngine(_)
+        | WmCommand::Layout(_)
+        | WmCommand::MoveDirection(_)
+        | WmCommand::MoveDirectionBy { .. }
+        | WmCommand::MovePosition { .. }
+        | WmCommand::ToggleFloating
+        | WmCommand::SetFloating(_)
+        | WmCommand::SetFullscreen { global: false, .. }
+        | WmCommand::ToggleSticky
+        | WmCommand::SetSticky(_)
+        | WmCommand::SetUrgent(_)
+        | WmCommand::SetBorderNone(_)
+        | WmCommand::SetTitleFormat(_)
+        | WmCommand::SetWindowBlur(_)
+        | WmCommand::SetWindowShadows(_)
+        | WmCommand::SetWindowScale(_)
+        | WmCommand::FocusWorkspace(_)
+        | WmCommand::FocusWorkspaceNumber(_)
+        | WmCommand::FocusWorkspaceNoBackAndForth { .. }
+        | WmCommand::MoveToWorkspace(_)
+        | WmCommand::MoveToWorkspaceNumber(_)
+        | WmCommand::MoveToOutput(_)
+        | WmCommand::MoveToMark(_)
+        | WmCommand::MoveWorkspaceToOutput(_)
+        | WmCommand::RenameWorkspace { .. }
+        | WmCommand::MoveToScratchpad
+        | WmCommand::ToggleScratchpad
+        | WmCommand::KillFocused
+        | WmCommand::Mark { .. }
+        | WmCommand::Unmark(_)
+        | WmCommand::FocusMark(_)
+        | WmCommand::SwapContainer(_)
+        | WmCommand::Resize { .. }
+        | WmCommand::ResizeSet { .. }
+        | WmCommand::FocusOutput(_)
+        | WmCommand::FocusOutputName(_) => (&[ArrangeWindows], Reach::Windows),
+    };
+    Needs {
+        capabilities,
+        reach,
+    }
+}
+
 pub(super) fn check_commands_capabilities(
     id: &Value,
-    caps: &AgentCapabilities,
+    session: &SessionIdentity,
     commands: &[WmCommand],
+    approved: bool,
 ) -> Result<(), Box<JsonRpcResponse>> {
-    require_cap(id, caps, Capability::ArrangeWindows)?;
-    for cmd in commands {
-        match cmd {
-            WmCommand::Exec(_) => require_cap(id, caps, Capability::Spawn)?,
-            WmCommand::AnnotateWindow { .. } => require_cap(id, caps, Capability::Annotate)?,
-            WmCommand::WithCriteria { inner, .. } => {
-                check_commands_capabilities(id, caps, std::slice::from_ref(inner.as_ref()))?;
-            }
-            _ => {}
+    require_cap(id, &session.capabilities, Capability::ArrangeWindows)?;
+    for needs in commands.iter().map(command_needs) {
+        // Checked before a request could wait for approval, with the session that made it.
+        if needs.reach == Reach::Session && !approved && !session.can_administer_tokens() {
+            return Err(Box::new(JsonRpcResponse::err(
+                id.clone(),
+                ERR_PERMISSION_DENIED,
+                "an agent with a token can run only commands that arrange windows and \
+                 workspaces, and `exec` with the right `spawn`",
+            )));
+        }
+        for cap in needs.capabilities {
+            require_cap(id, &session.capabilities, *cap)?;
         }
     }
     Ok(())
 }
 
-fn extract_audit_context(
-    method: &str,
-    params: &Value,
-    wm: &WmState,
-) -> (Option<String>, Vec<u64>, bool) {
+fn extract_audit_context(params: &Value, wm: &WmState) -> (Option<String>, Vec<u64>, bool) {
     let mut windows = Vec::new();
     if let Some(wid) = params.get("window_id").and_then(Value::as_u64) {
         windows.push(wid);
     }
-    if let Some(tw) = params.get("target_window").and_then(Value::as_u64) {
-        windows.push(tw);
-    }
-    if let Some(fw) = params.get("focus_window").and_then(Value::as_u64) {
-        windows.push(fw);
-    }
-    if let Some(arr) = params.get("windows").and_then(Value::as_array) {
-        for item in arr {
-            if let Some(w) = item.as_u64() {
-                windows.push(w);
-            }
-        }
-    }
-    if let Some(arr) = params.get("constraints").and_then(Value::as_array) {
-        for item in arr {
-            if let Some(w) = item.get("window_id").and_then(Value::as_u64) {
-                windows.push(w);
-            }
-        }
-    }
-    if let Some(steps) = params.get("steps").and_then(Value::as_array) {
-        for step in steps {
-            if let Some(w) = step.get("window_id").and_then(Value::as_u64) {
-                windows.push(w);
-            }
-            if let Some(tw) = step.get("target_window").and_then(Value::as_u64) {
-                windows.push(tw);
-            }
-            if let Some(callouts) = step.get("callouts").and_then(Value::as_array) {
-                for c in callouts {
-                    if let Some(w) = c.get("window_id").and_then(Value::as_u64) {
-                        windows.push(w);
-                    }
-                }
-            }
-            if let Some(spot) = step.get("spotlight") {
-                if let Some(fws) = spot.get("focus_windows").and_then(Value::as_array) {
-                    for w in fws {
-                        if let Some(id) = w.as_u64() {
-                            windows.push(id);
-                        }
-                    }
-                }
-                if let Some(frs) = spot.get("focus_regions").and_then(Value::as_array) {
-                    for pair in frs {
-                        if let Some(id) = pair.get(0).and_then(Value::as_u64) {
-                            windows.push(id);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if let Some(callouts) = params.get("callouts").and_then(Value::as_array) {
-        for c in callouts {
-            if let Some(w) = c.get("window_id").and_then(Value::as_u64) {
-                windows.push(w);
-            }
-        }
-    }
-    if let Some(fws) = params.get("focus_windows").and_then(Value::as_array) {
-        for w in fws {
-            if let Some(id) = w.as_u64() {
-                windows.push(id);
-            }
-        }
-    }
-    if let Some(frs) = params.get("focus_regions").and_then(Value::as_array) {
-        for pair in frs {
-            if let Some(id) = pair.get(0).and_then(Value::as_u64) {
-                windows.push(id);
-            }
-        }
-    }
-
     let workspace = params
         .get("workspace")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned)
         .or_else(|| {
-            if matches!(
-                method,
-                "ai.create_agent_workspace"
-                    | "poise.create_agent_workspace"
-                    | "ai.destroy_agent_workspace"
-                    | "poise.destroy_agent_workspace"
-            ) {
-                params
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned)
-            } else {
-                None
-            }
-        })
-        .or_else(|| {
             params
                 .get("filter")
                 .and_then(|f| f.get("workspace"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-        })
-        .or_else(|| {
-            params
-                .get("action")
-                .and_then(|a| a.get("assign_workspace"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-        })
-        .or_else(|| {
-            params
-                .get("assign_workspace")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned)
         })
@@ -333,13 +329,7 @@ fn extract_audit_context(
     let dry_run = params
         .get("dry_run")
         .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || (matches!(method, "ai.compile_intent" | "poise.compile_intent")
-            && params.get("execute").and_then(Value::as_bool) == Some(false)
-            && !params
-                .get("preview")
-                .and_then(Value::as_bool)
-                .unwrap_or(false));
+        .unwrap_or(false);
 
     (workspace, windows, dry_run)
 }
@@ -367,9 +357,6 @@ pub fn dispatch_session_rpc_with_identity_line<B: AiControlBackend>(
                 AuditOutcome::Failed,
                 Some(msg.clone()),
             );
-            backend
-                .telemetry_mut()
-                .record_rpc("<parse_error>", AuditOutcome::Failed);
             return SessionRpcOutcome::Reply(JsonRpcResponse::err(Value::Null, ERR_PARSE, msg));
         }
     };
@@ -396,8 +383,7 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
     }
 
     let now_ms = backend.now_ms();
-    let (mut workspace, mut windows, is_dry_run) =
-        extract_audit_context(&req.method, &req.params, backend.wm());
+    let (workspace, windows, is_dry_run) = extract_audit_context(&req.params, backend.wm());
 
     // Live token revocation / expiry check on every RPC for authenticated sessions.
     let is_auth_call = matches!(
@@ -420,13 +406,8 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
             AuditOutcome::Denied,
             Some(msg.clone()),
         );
-        backend
-            .telemetry_mut()
-            .record_rpc(&req.method, AuditOutcome::Denied);
         return SessionRpcOutcome::Reply(JsonRpcResponse::err(id, ERR_PERMISSION_DENIED, msg));
     }
-
-    backend.set_active_actor(Some(session.agent_id.clone()));
 
     let outcome = match req.method.as_str() {
         "ai.subscribe" | "poise.subscribe" => {
@@ -595,7 +576,9 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
             }
         }
         "ai.wait_for_visual_change" | "poise.wait_for_visual_change" => {
-            if let Err(err) = require_cap(&id, &session.capabilities, Capability::CaptureWindow) {
+            if let Err(err) = require_cap(&id, &session.capabilities, Capability::CaptureWindow)
+                .and_then(|()| refuse_unapproved_watching(&id, &session.capabilities))
+            {
                 SessionRpcOutcome::Reply(*err)
             } else {
                 match parse_params::<WaitForVisualChangeParams>(&id, &req.params) {
@@ -663,7 +646,6 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
                                                 next_height: h,
                                             },
                                         };
-                                        backend.telemetry_mut().record_visual_diff_wakeup();
                                         SessionRpcOutcome::Reply(JsonRpcResponse::ok(
                                             id,
                                             json!(VisualChangeWaitResult {
@@ -697,8 +679,6 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
         },
     };
 
-    backend.set_active_actor(None);
-
     // Record structured audit journal entry for every dispatched RPC.
     let (audit_outcome, detail) = match &outcome {
         SessionRpcOutcome::Reply(resp) => match &resp.error {
@@ -722,25 +702,7 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
                     .map(ToOwned::to_owned);
                 (AuditOutcome::PendingApproval, summary)
             }
-            None => {
-                if matches!(
-                    req.method.as_str(),
-                    "ai.run_workflow" | "poise.run_workflow"
-                ) && resp
-                    .result
-                    .as_ref()
-                    .and_then(|v| v.get("succeeded"))
-                    .and_then(Value::as_bool)
-                    == Some(false)
-                {
-                    (
-                        AuditOutcome::Failed,
-                        Some("workflow failed during execution".to_string()),
-                    )
-                } else {
-                    (AuditOutcome::Allowed, None)
-                }
-            }
+            None => (AuditOutcome::Allowed, None),
         },
         SessionRpcOutcome::Subscribed { .. }
         | SessionRpcOutcome::Unsubscribed { .. }
@@ -748,47 +710,6 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
         | SessionRpcOutcome::ArmVisualWait { .. } => (AuditOutcome::Allowed, None),
         SessionRpcOutcome::NoReply => return outcome,
     };
-
-    // Enrich audit window list with windows resolved by `ai.compile_intent` or handoff RPCs.
-    if let SessionRpcOutcome::Reply(resp) = &outcome
-        && let Some(result) = resp.result.as_ref()
-    {
-        if windows.is_empty()
-            && let Some(arr) = result
-                .get("compiled")
-                .and_then(|c| c.get("matched_windows"))
-                .and_then(Value::as_array)
-        {
-            for item in arr {
-                if let Some(w) = item.as_u64() {
-                    windows.push(w);
-                }
-            }
-        }
-        if matches!(
-            req.method.as_str(),
-            "ai.claim_handoff"
-                | "poise.claim_handoff"
-                | "ai.complete_handoff"
-                | "poise.complete_handoff"
-        ) {
-            if workspace.is_none() {
-                workspace = result
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
-            }
-            if windows.is_empty()
-                && let Some(arr) = result.get("windows").and_then(Value::as_array)
-            {
-                for item in arr {
-                    if let Some(w) = item.as_u64() {
-                        windows.push(w);
-                    }
-                }
-            }
-        }
-    }
 
     backend.audit_journal_mut().record(
         now_ms,
@@ -800,9 +721,6 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
         audit_outcome,
         detail,
     );
-    backend
-        .telemetry_mut()
-        .record_rpc(&req.method, audit_outcome);
 
     outcome
 }
@@ -952,7 +870,6 @@ pub(super) fn check_action_gates<B: AiControlBackend>(
         guard_windows,
     ) {
         FocusGuardVerdict::Block(reason) => {
-            backend.telemetry_mut().record_focus_guard_block();
             return Err(Box::new(JsonRpcResponse::err(
                 id.clone(),
                 ERR_PERMISSION_DENIED,
@@ -960,7 +877,6 @@ pub(super) fn check_action_gates<B: AiControlBackend>(
             )));
         }
         FocusGuardVerdict::DeferToApproval(reason) => {
-            backend.telemetry_mut().record_focus_guard_deferral();
             let queued = enqueue_approval_request(
                 req,
                 session,
@@ -1043,26 +959,9 @@ pub(super) fn collect_diff_target_windows(
 
 pub(super) fn collect_command_capabilities(commands: &[WmCommand]) -> Vec<Capability> {
     let mut caps = vec![Capability::ArrangeWindows];
-    for cmd in commands {
-        match cmd {
-            WmCommand::Exec(_) => {
-                if !caps.contains(&Capability::Spawn) {
-                    caps.push(Capability::Spawn);
-                }
-            }
-            WmCommand::AnnotateWindow { .. } => {
-                if !caps.contains(&Capability::Annotate) {
-                    caps.push(Capability::Annotate);
-                }
-            }
-            WmCommand::WithCriteria { inner, .. } => {
-                for sub in collect_command_capabilities(std::slice::from_ref(inner.as_ref())) {
-                    if !caps.contains(&sub) {
-                        caps.push(sub);
-                    }
-                }
-            }
-            _ => {}
+    for cap in commands.iter().flat_map(|c| command_needs(c).capabilities) {
+        if !caps.contains(cap) {
+            caps.push(*cap);
         }
     }
     caps
@@ -1078,27 +977,16 @@ pub(super) fn dispatch_rpc_inner<B: AiControlBackend>(
     if let Some(res) = core::try_dispatch(id, req, session, backend, bypass_gates) {
         return res;
     }
-    if let Some(res) = workspaces::try_dispatch(id, req, session, backend, bypass_gates) {
+    if let Some(res) = input::try_dispatch(id, req, session, backend, bypass_gates) {
         return res;
     }
-    if let Some(res) = input_workflow::try_dispatch(id, req, session, backend, bypass_gates) {
+    if let Some(res) = governance::try_dispatch(id, req, session, backend, bypass_gates) {
         return res;
-    }
-    if let Some(res) = rules_timeline::try_dispatch(id, req, session, backend, bypass_gates) {
-        return res;
-    }
-    if let Some(res) = overlays_governance::try_dispatch(id, req, session, backend, bypass_gates) {
-        return res;
-    }
-    if matches!(
-        req.method.as_str(),
-        "ai.compile_intent" | "poise.compile_intent"
-    ) {
-        return intent::dispatch_compile_intent(id, req, session, backend);
     }
     Err(Box::new(JsonRpcResponse::err(
         id.clone(),
         ERR_METHOD_NOT_FOUND,
-        format!("unknown method `{}`", req.method),
+        crate::removed::removed_message(&req.method)
+            .unwrap_or_else(|| format!("unknown method `{}`", req.method)),
     )))
 }

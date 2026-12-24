@@ -1,4 +1,4 @@
-//! The config, as the shell keeps it (v0.8 step 6a): what it sets in the WM and the look at start
+//! The config, as the shell keeps it: what it sets in the WM and the look at start
 //! and on a reload, and what it hands the engine (input settings, outputs, wallpaper, commands
 //! to start) as [`ShellAction`]s.
 

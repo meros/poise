@@ -130,7 +130,7 @@ pub struct DrmConfig {
     /// Read input devices with libinput. Off for a test run beside a real session: libinput on
     /// seat0 would read the owner's keyboard and pointer (input arrives via IPC/virtual input).
     pub libinput: bool,
-    /// Plane 4 GPU renderer preference (`auto`, `gles`, `vulkan`).
+    /// GPU renderer preference (`auto`, `gles`, `vulkan`).
     pub renderer: RendererPreference,
 }
 
@@ -336,6 +336,11 @@ struct DrmRuntime {
     gpu_restore: Option<(GpuRestore, RegistrationToken)>,
     /// Frees the desktop's GPU memory while a lock at rest or dark screens hide it.
     hidden_release: hidden_release::HiddenRelease,
+    /// The same for what only a lit screen needs: the screens' own buffers.
+    dark_release: hidden_release::HiddenRelease,
+    /// `POISE_TEST_LIGHT_FAILURES`: so many frames fail that would light a screen after its buffers
+    /// were freed, as if there were no memory for new ones.
+    test_light_failures: u32,
     /// What `--renderer` asks for.
     renderer: RendererPreference,
     /// The Vulkan device that `gpu_restore` brings back too.
@@ -562,6 +567,17 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
             .and_then(|v| PretendHdr::parse(&v)),
         gpu_restore: None,
         hidden_release: hidden_release::HiddenRelease::default(),
+        dark_release: hidden_release::HiddenRelease::default(),
+        test_light_failures: std::env::var("LIBSEAT_BACKEND")
+            .is_ok_and(|b| b == "noop")
+            .then(|| {
+                std::env::var("POISE_TEST_LIGHT_FAILURES")
+                    .ok()?
+                    .parse()
+                    .ok()
+            })
+            .flatten()
+            .unwrap_or(0),
         renderer: cfg.renderer,
         vulkan_waker: VulkanWaker::default(),
         vulkan_failed_at: None,
@@ -1833,6 +1849,17 @@ impl DrmRuntime {
 
     /// Take over `output <name> power on|off` requests and disable the CRTCs that are due.
     fn apply_output_power(&mut self, state: &mut PoiseState) {
+        if state.pending_output_power.iter().any(|(_, on)| *on)
+            && !self.presenters().any(|p| p.power.lit())
+        {
+            // What the kernel pushed out meanwhile comes back in the first frame, which waits.
+            let memory = self.primary_gpu_memory();
+            info!(
+                gpu_total_kib = memory.map(|m| m.total_kib),
+                gpu_evicted_kib = memory.map(GpuMemory::evicted_kib),
+                "lighting the screens"
+            );
+        }
         for (oid, on) in std::mem::take(&mut state.pending_output_power) {
             for p in self.presenters_mut().filter(|p| p.output_id == oid) {
                 p.power.set_wanted(on);
@@ -1988,7 +2015,7 @@ impl DrmRuntime {
         for gpu in self.gpus.values_mut() {
             gpu.drm.pause();
         }
-        self.release_gpu_memory();
+        self.release_gpu_memory(state);
         if let Some((restore, _)) = &mut self.gpu_restore {
             restore.leave();
         }
@@ -1996,13 +2023,13 @@ impl DrmRuntime {
 
     /// Free GPU memory that the next frame can make again, so less of it goes to swap while
     /// another session has the screens, and less comes back on return.
-    fn release_gpu_memory(&mut self) {
+    fn release_gpu_memory(&mut self, state: &mut PoiseState) {
         if self.gpu_restore.as_ref().is_some_and(|(r, _)| r.is_busy()) {
             // GL work now would wait for the helper.
             debug!("GPU restore still running; keeping GPU memory");
             return;
         }
-        let Some(took) = self.free_rebuildable(true) else {
+        let Some(took) = self.free_rebuildable(state, true) else {
             return;
         };
         // Mesa keeps what was freed in its cache as purgeable: the kernel drops it, not swaps it.
@@ -2015,12 +2042,15 @@ impl DrmRuntime {
         );
     }
 
-    /// Free the render targets, pyramids and dead texture imports of the primary GPU, which the
-    /// next frame makes again, and with `swapchains` the swapchains' buffers too (only while
+    /// Free the render targets, pyramids and texture imports of the primary GPU, which the next
+    /// frame makes again as far as it needs them, and with `swapchains` the swapchains' buffers too (only while
     /// nothing is on screen). `None` when there is no GPU to free on.
-    fn free_rebuildable(&mut self, swapchains: bool) -> Option<Duration> {
+    fn free_rebuildable(&mut self, state: &mut PoiseState, swapchains: bool) -> Option<Duration> {
         let gpu = self.primary_gpu_id.and_then(|id| self.gpus.get_mut(&id))?;
         let started = Instant::now();
+        // The GPU brings back every buffer it knows before it draws anything, also those of windows
+        // that the next frame does not show.
+        state.forget_dmabuf_textures();
         if let Err(err) = gpu.gles_backend.release_rebuildable(&mut gpu.renderer) {
             warn!("freeing render targets failed: {err}");
         }
@@ -2028,6 +2058,8 @@ impl DrmRuntime {
             warn!("freeing texture cache failed: {err}");
         }
         if let Some(scene) = &mut gpu.vulkan {
+            let wanted = &state.vulkan_textures;
+            scene.vk.retain_textures(|id| wanted.contains(&id));
             scene.vk.release_rebuildable();
             if let Err(err) = scene.vk.trim(Duration::ZERO) {
                 warn!("freeing Vulkan memory failed: {err}");
@@ -2049,7 +2081,7 @@ impl DrmRuntime {
 
     /// Free the hidden desktop's GPU memory once it has been hidden for a while
     /// (`hidden_release`), and note the frames that make it again when it shows.
-    fn step_hidden_release(&mut self, state: &PoiseState) {
+    fn step_hidden_release(&mut self, state: &mut PoiseState) {
         if self.gpu_restoring() || self.gpu_restore.as_ref().is_some_and(|(r, _)| r.is_busy()) {
             return;
         }
@@ -2058,7 +2090,7 @@ impl DrmRuntime {
             hidden_release::Step::Nothing => {}
             hidden_release::Step::Release => {
                 let before = self.primary_gpu_memory();
-                let Some(took) = self.free_rebuildable(false) else {
+                let Some(took) = self.free_rebuildable(state, false) else {
                     return;
                 };
                 info!(
@@ -2091,6 +2123,22 @@ impl DrmRuntime {
                     }
                 }
             }
+        }
+        self.step_dark_release(state);
+    }
+
+    /// Frees the screens' own buffers once all screens have been dark for a while, with what an
+    /// earlier release under the lock left or the lock screen has made since.
+    fn step_dark_release(&mut self, state: &mut PoiseState) {
+        let dark = !self.presenters().any(|p| p.power.lit());
+        if self.dark_release.step(dark, Instant::now()) != hidden_release::Step::Release {
+            return;
+        }
+        if let Some(took) = self.free_rebuildable(state, true) {
+            info!(
+                took_ms = took.as_millis() as u64,
+                "freed the dark screens' buffers"
+            );
         }
     }
 
@@ -2882,6 +2930,7 @@ impl DrmRuntime {
         wakeup = wakeup
             .into_iter()
             .chain(self.hidden_release.next_wakeup(now))
+            .chain(self.dark_release.next_wakeup(now))
             .min();
         // A failed power-on, and clients waiting for a frame on an output with no flip coming.
         for p in self.presenters() {
@@ -2972,7 +3021,13 @@ impl DrmRuntime {
         let started = Instant::now();
         let mut screen =
             ScreenRenderer::new(&mut gpu.vulkan, &mut gpu.renderer, &mut gpu.gles_backend);
-        let mut result = presenter.render_and_present(state, &mut screen);
+        let fails = !was_lit && self.dark_release.released() && self.test_light_failures > 0;
+        let mut result = if fails {
+            self.test_light_failures -= 1;
+            Err("POISE_TEST_LIGHT_FAILURES".to_string())
+        } else {
+            presenter.render_and_present(state, &mut screen)
+        };
         if screen.failed() {
             // Not the screen's fault. Vulkan fails twice at most, then GLES draws this.
             self.replace_vulkan(state, dev_id);

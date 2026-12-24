@@ -66,21 +66,6 @@ fn assert_refused<T: std::fmt::Debug>(what: &str, result: Result<T, AiClientErro
     }
 }
 
-/// A workflow stops at the refused step and returns no pixels.
-#[track_caller]
-fn assert_workflow_refused(ai: &mut AiClient, step: &Value) {
-    let report = ai
-        .call_raw(
-            "ai.run_workflow",
-            json!({ "atomic": true, "steps": [step] }),
-        )
-        .expect("workflow report");
-    assert_eq!(report["succeeded"], false, "{report}");
-    let text = report.to_string();
-    assert!(text.contains("session is locked"), "{text}");
-    assert!(!text.contains("png_base64"), "{text}");
-}
-
 #[test]
 fn locked_session_refuses_every_capture() {
     let comp = HeadlessCompositor::start_with_gles(640, 360, Default::default(), false);
@@ -101,10 +86,6 @@ fn locked_session_refuses_every_capture() {
     assert_refused(
         "visual wait",
         ai.wait_for_visual_change(win, Some("ffffffffffffffff"), None, Some(200)),
-    );
-    assert_workflow_refused(
-        &mut ai,
-        &json!({ "type": "capture_window", "window_id": win, "include_png": true }),
     );
     let png = tempfile::tempdir().unwrap();
     for cmd in ["poise_capture_png", "poise_screenshot"] {
@@ -196,10 +177,6 @@ fn locked_session_refuses_injected_input() {
     assert_refused("scroll", ai.scroll_window(win, 5.0, 5.0, 0.0, 15.0));
     assert_refused("key", ai.send_key(win, "Return", &[], KeyAction::Tap));
     assert_refused("text", ai.type_text(win, "rm -rf"));
-    assert_workflow_refused(
-        &mut ai,
-        &json!({ "type": "type_text", "window_id": win, "text": "ls" }),
-    );
     app.pump(Duration::from_millis(60));
     assert_eq!(app.state.pointer_events, vec![]);
     assert_eq!(app.state.keyboard_events, vec![]);
@@ -321,7 +298,7 @@ fn locked_bindings_still_run_and_others_do_not() {
     );
 }
 
-/// Behind the lock no key event reaches the shell (step 8): the engine matches the locked
+/// Behind the lock no key event reaches the shell: the engine matches the locked
 /// bindings itself and sends the shell only those.
 #[test]
 fn behind_the_lock_the_shell_gets_no_key_and_locked_bindings_run() {

@@ -142,18 +142,6 @@ impl HeadInfo {
     }
 }
 
-/// A fully resolved target state for one head.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ResolvedHead<'a> {
-    pub name: &'a str,
-    pub enabled: bool,
-    pub mode: OutputModeInfo,
-    pub position: (i32, i32),
-    pub scale: f64,
-    pub transform: OutputTransform,
-    pub adaptive_sync: AdaptiveSync,
-}
-
 /// Owned form of [`ResolvedHead`] carried between resolve and apply.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeadPlan {

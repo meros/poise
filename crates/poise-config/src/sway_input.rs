@@ -21,7 +21,7 @@ pub(crate) fn apply(
     val: Option<&str>,
 ) -> Result<(), String> {
     let input = &mut cfg.input;
-    let is_touchpad = selector.contains("touchpad");
+    let is_touchpad = selector.to_ascii_lowercase().contains("touchpad");
     let pointer_reach = if is_touchpad {
         Reach::Touchpads
     } else {

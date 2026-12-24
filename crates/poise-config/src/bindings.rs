@@ -1,12 +1,10 @@
 //! What a key, switch or gesture binding does in the i3 shell, and the bindings Poise has
 //! without a config. The matching itself is `poise-input`'s, generic over the action; these are
-//! the shell's types, so `poise-input` names no WM command (v0.8 step 6a).
+//! the shell's types, so `poise-input` names no WM command.
 
 use poise_input::{BindingAction, Modifiers};
-use poise_wm::{Direction, LayoutMode, LayoutToggle, SplitOrientation, WindowId, WmCommand};
+use poise_wm::{Direction, LayoutMode, LayoutToggle, SplitOrientation, WmCommand};
 use serde::{Deserialize, Serialize};
-
-pub use crate::peek::AgentPeekStyle;
 
 /// A key binding of the i3 shell.
 pub type Keybinding = poise_input::Keybinding<InputAction>;
@@ -28,40 +26,13 @@ pub enum InputAction {
         commands: Vec<WmCommand>,
         raw_command: String,
     },
-    /// Atomically commit a labeled multi-command transaction (recording one undo checkpoint).
-    CommitTransaction {
-        label: String,
-        commands: Vec<WmCommand>,
-    },
-    /// Atomically restore a historical timeline keyframe by sequence number (recording one undo checkpoint).
-    RestoreTimelineKeyframe {
-        seq: u64,
-        label: String,
-    },
     Spawn(String),
     ToggleOverview,
-    ToggleAgentHud,
-    ToggleTimelineScrub,
-    ToggleCommandPalette,
-    /// Commit a natural-language intent typed or selected inside the shell's command palette.
-    SubmitPaletteIntent {
-        query: String,
-    },
-    /// Approve a pending human-in-the-loop agent request from the shell's agent HUD (`a`).
-    ApprovePendingRequest {
-        workspace: Option<String>,
-        window: Option<WindowId>,
-    },
-    /// Reject a pending human-in-the-loop agent request from the shell's agent HUD (`x`).
-    RejectPendingRequest {
-        workspace: Option<String>,
-        window: Option<WindowId>,
-    },
+    /// Approve the agent's request that is on the screen (`poise_approve`). Only a key does it.
+    ApproveRequest,
+    /// Reject the agent's request that is on the screen (`poise_reject`). Only a key does it.
+    RejectRequest,
     ToggleClonePreview,
-    PeekWorkspace {
-        workspace: Option<String>,
-        style: AgentPeekStyle,
-    },
     SwitchVt(i32),
     Quit,
     ReloadConfig,
@@ -171,13 +142,6 @@ pub fn default_keymap(terminal: impl Into<String>) -> Keymap {
             InputAction::Wm(WmCommand::ToggleFloating),
         ),
         Keybinding::simple(Modifiers::SUPER, "tab", InputAction::ToggleOverview),
-        Keybinding::simple(Modifiers::SUPER_SHIFT, "a", InputAction::ToggleAgentHud),
-        Keybinding::simple(
-            Modifiers::SUPER_SHIFT,
-            "t",
-            InputAction::ToggleTimelineScrub,
-        ),
-        Keybinding::simple(Modifiers::SUPER, "p", InputAction::ToggleCommandPalette),
         Keybinding::simple(Modifiers::SUPER, "o", InputAction::ToggleClonePreview),
         Keybinding::simple(Modifiers::SUPER_SHIFT, "c", InputAction::ReloadConfig),
         Keybinding::simple(Modifiers::SUPER_SHIFT, "e", InputAction::Quit),

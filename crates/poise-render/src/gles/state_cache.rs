@@ -1,6 +1,6 @@
 //! Skips GL calls that would set a value already in place (step 7b part 2, item A in
-//! docs/EFFICIENCY.md). At 40 windows a frame makes 150 to 300 draws, each with its program and a
-//! dozen uniforms. Most of those uniforms hold the value they held at the last draw with that
+//! docs/history/efficiency.md). At 40 windows a frame makes 150 to 300 draws, each with its program
+//! and a dozen uniforms. Most of those uniforms hold the value they held at the last draw with that
 //! program (the output size, the colour transform, the texture unit). The driver checks and
 //! validates every call anyway: about 16 % of a GLES open on iris.
 //!
@@ -8,8 +8,8 @@
 //! - **Uniform values**, per (program, location). A uniform belongs to its program object, and
 //!   only Poise's own code sets uniforms on Poise's programs. Smithay, captures and imports use
 //!   their own programs, so they cannot change these values. A program id can come back only after
-//!   the program is deleted. Every `DeleteProgram` through [`CachedGl`] forgets all cached values,
-//!   and so does a new pipeline (context loss: `GlesRenderBackend` makes a new cache with it).
+//!   the program is deleted. A pipeline keeps its programs as long as it lives, and a new one
+//!   (context loss) comes with a new cache. Code that deletes a program must clear the cache.
 //! - **The current program**, within one [`CachedGl`] only. A `CachedGl` is made for each entry
 //!   into Poise's GL code (a frame, a capture, a trim) and starts with the program unknown. Code
 //!   outside Poise (Smithay's renderer, EGL image imports, the cursor) runs only between those
@@ -163,14 +163,6 @@ impl<'a> CachedGl<'a> {
         }
         unsafe { self.gl.UseProgram(program) };
         self.cache.program.set(Some(program));
-    }
-
-    pub(super) unsafe fn DeleteProgram(&self, program: GLuint) {
-        self.cache.values.borrow_mut().clear();
-        if self.cache.program.get() == Some(program) {
-            self.cache.program.set(None);
-        }
-        unsafe { self.gl.DeleteProgram(program) };
     }
 
     /// Whether `location` of the current program must be set to `small` (a scalar or vector of

@@ -1,11 +1,15 @@
 # The look "Edge, lift, glass"
 
-The default look. `poise_look edge|fx|win31` in a sway config, `[appearance] look = "fx"` in TOML, or
-`poise --look fx` chooses another; `fx` draws as SwayFX, as before.
+The default look.
 
-`poise_look fx` is also a command (`swaymsg poise_look fx`, a key binding): the other look draws from
-the next frame, and stays over a live switch or a crash until the config names a new look and is
-reloaded.
+![A terminal, a calculator and the look edge](assets/edge.png)
+
+`poise_look win31` in a sway config, `[appearance] look = "win31"` in TOML, or `poise --look win31`
+chooses the other one: Windows 3.1, with grey frames, a title bar and a system menu on every window.
+
+`poise_look` is also a command (`swaymsg poise_look win31`, a key binding): the other look draws
+from the next frame, and stays over a live switch or a crash until the config names a new look and
+is reloaded.
 
 ## Three rules
 
@@ -37,8 +41,8 @@ Sizes are logical pixels.
 | Agent | A glass tag at the bottom right; when it needs the user, also a steady warning ring |
 
 Whether the desktop is light or dark is read from `client.unfocused` child_border. The glass is the
-material `layer_effects "tab-strip"`, else `"posture-bar"` or `"swaypplet-bar"`
-(the shell's name before), else a copy of the shell's own.
+material of `layer_effects "tab-strip"`, else of `"posture-bar"`, else of `"swaypplet-bar"` (the bar of
+a panel this look goes with, under its new and its old name), else a built-in one.
 
 ## Light and dark
 
@@ -57,11 +61,10 @@ and tells clients so (the `workspace` event with `change: reload`): swaypplet th
 
 ## Motion
 
-swaypplet's curves and times: windows open from 96 % in 300 ms and close in 200, a ring or a pill
-changes in 150 ms and a window is lifted in 300. A ring fades where it is; it never flies from one
-window to the next. Another tab shows in one frame. Nothing moves once a change is over, urgent
-rings and agents' tags included. Client content is never stretched
-([ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md)).
+Windows open from 96 % in 300 ms and close in 200, a ring or a pill changes in 150 ms and a window
+is lifted in 300. A ring fades where it is; it never flies from one window to the next. Another tab
+shows in one frame. Nothing moves once a change is over, urgent rings and agents' tags included.
+Client content is never stretched ([ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#never-stretch)).
 
 ## What the config changes
 
@@ -70,13 +73,14 @@ The look's values hold only where the config says nothing.
 | Directive | In this look |
 | --- | --- |
 | `client.*` | Ring, quiet ring, urgent ring and split mark, as above. Title backgrounds are glass |
-| `default_border`, `border` | Width of the ring; `border none` has none |
+| `default_border` | Width of the ring |
+| `border none`, `border pixel` | Takes the ring away; gives it back at the width of `default_border` |
 | `corner_radius` | Outer radius |
 | `font` | Titles and tags |
 | `titlebar_padding` | Height of the titles, as in sway, and the room beside them. Without it 32 |
 | `title_align` | As in sway. Without it, centred |
 | `shadows disable` | No shadow at all |
-| `shadow_blur_radius`, `shadow_offset`, `shadow_color` | One shadow of that shape under every loose window, instead of the two above |
+| `shadow_blur_radius`, `shadow_offset`, `shadow_color`, `shadow_inactive_color` | One shadow of that shape under every loose window, instead of the two above |
 | `animation_duration_ms` | Time to open; closing takes two thirds |
 
 For the look as designed, leave out `default_border`, `corner_radius`, `titlebar_padding` and the
@@ -88,10 +92,9 @@ before `~/.config/sway/config`, so it can have a file without them. Note that ho
 
 ## In the code
 
-`crates/poise-look-fx/src/edge.rs` draws it. It is a way for the FX reconciler to draw
-(`ReconcilerConfig::edge`), so the springs, the settle rule and the cross-fades are the same code.
-`AppearanceConfig::for_look` holds the defaults. `crates/poise-harness/tests/edge_shot.rs` makes
-pictures of it from a sway config.
+`crates/poise-look-edge` draws it: `edge.rs` the rings, titles and shadows, `reconciler.rs` the
+springs, the settle rule and the cross-fades. `AppearanceConfig::for_look` holds the defaults.
+`crates/poise-harness/tests/edge_shot.rs` makes pictures of it from a sway config.
 
 A see-through line carries its strength as the opacity of its node, not in its colour: opacity is
 blended in sRGB as clients do it, a colour's alpha in linear light.

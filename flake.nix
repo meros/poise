@@ -1,5 +1,5 @@
 {
-  description = "Poise — a modern, visually refined Wayland tiling compositor built in Rust";
+  description = "Poise: a tiling Wayland compositor that reads sway's config and keeps apps open over a new version";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -59,6 +59,8 @@
           ttfFilter = path: _type: builtins.match ".*\\.ttf$" path != null;
           otfFilter = path: _type: builtins.match ".*\\.otf$" path != null;
           distFilter = path: _type: builtins.match ".*/dist(/.*)?" path != null;
+          # crates/poise-config/tests/settings_doc.rs compares it with the parser.
+          docsFilter = path: _type: builtins.match ".*/docs(/SETTINGS\\.md)?" path != null;
         in
         pkgs.lib.cleanSourceWith {
           src = ./.;
@@ -69,6 +71,7 @@
             || (ttfFilter path type)
             || (otfFilter path type)
             || (distFilter path type)
+            || (docsFilter path type)
             || (craneLib.filterCargoSources path type);
         };
     in
@@ -205,7 +208,7 @@
         }
       );
 
-      # A vkms card on its own seat for dev/run-vkms.sh (see docs/DOGFOODING.md).
+      # A vkms card on its own seat for dev/run-vkms.sh (see docs/TESTING_AND_HARNESS.md).
       nixosModules.vkms = ./nix/vkms.nix;
 
       checks = forAllSystems (
@@ -280,6 +283,15 @@
             pname = "poise";
             version = "0.2.0";
           };
+
+          # The scripts in dev/ that read or change the owner's session, on stand-ins for it.
+          dev-scripts =
+            pkgs.runCommand "poise-dev-scripts" { nativeBuildInputs = [ pkgs.python3 ]; }
+              ''
+                cp -r ${./dev} dev
+                python3 dev/test-dev-scripts.py
+                touch $out
+              '';
 
           # Reads only the workspace's own manifests, so it needs neither vendored crates nor network.
           crate-deps =

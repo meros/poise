@@ -209,7 +209,7 @@ impl OverviewMode {
 }
 
 /// The overview window under `pos` in the scene as last drawn. The one place where the overview
-/// hits; with contract 1's hit tags it reads `HitTag::Shell(n)` instead (step 8).
+/// hits; with contract 1's hit tags it reads `HitTag::Shell(n)` instead.
 #[must_use]
 pub fn overview_hit(tiles: &[WindowId], scene: &SceneGraph, pos: Point) -> Option<WindowId> {
     hit_test(scene, pos)

@@ -126,6 +126,7 @@ impl Rig {
             pressed: true,
             time_ms: 0,
             inhibitor: poise_shell::Inhibitor::default(),
+            from_device: true,
             held: false,
         })
     }

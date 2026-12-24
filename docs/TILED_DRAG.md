@@ -55,9 +55,3 @@ A lone window; the window's own place as the target; tabs and stacks, onto the s
 window; a scrolling or master-stack workspace; another output with another scale; a sticky or a
 fullscreen window; the dragged window or the target closing during the drag; a workspace switch, a
 lock and a live switch during the drag.
-
-## The two smaller pieces
-
-Both are done. `client.*` works as a command and fades ([LOOK_EDGE.md](LOOK_EDGE.md), "Light and
-dark"), and swaypplet sends step 11 of the accent as the child_border and the indicator of
-`client.focused` (`client_colors` in its `crates/ui/src/theme/sway.rs`).

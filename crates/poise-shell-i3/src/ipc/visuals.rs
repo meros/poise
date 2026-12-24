@@ -9,14 +9,6 @@ use serde_json::{Value, json};
 
 use crate::ShellI3;
 
-/// What the modes show, which are still in the backend (step 6d).
-#[derive(Debug, Clone, Default)]
-pub struct ModeFacts {
-    pub name: String,
-    pub preview_active: bool,
-    pub preview_label: Option<String>,
-}
-
 impl ShellI3 {
     /// The reply to `poise_inspect_visuals`, from the scene as the look last drew it.
     #[must_use]
@@ -25,7 +17,7 @@ impl ShellI3 {
         wm: &WmState,
         scene: &SceneGraph,
         presence: &Presence,
-        modes: &ModeFacts,
+        mode: &str,
         now: u64,
     ) -> Value {
         let fx = self.edge();
@@ -75,9 +67,7 @@ impl ShellI3 {
             .count();
         let glass_count = paint.iter().filter(|n| n.glass.is_some()).count();
         json!({
-            "mode": modes.name,
-            "preview_active": modes.preview_active,
-            "preview_label": modes.preview_label,
+            "mode": mode,
             "windows": windows,
             "clone_count": clone_count,
             "outline_count": outline_count,

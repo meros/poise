@@ -40,6 +40,8 @@ pub(crate) struct KeyRouter {
     /// Mouse buttons that are down, and whether clients saw the press.
     buttons: HashMap<u32, bool>,
     virtual_keyboards: HashMap<ObjectId, VirtualKeyboard>,
+    /// The key on its way comes from [`PoiseState::command_key`].
+    from_command: bool,
     /// The source number the next virtual keyboard gets; the seat keyboard is `KeyId::SEAT`.
     last_source: KeySource,
     /// Keys that are down.
@@ -168,6 +170,13 @@ impl PoiseState {
         self.finish_key();
     }
 
+    /// A key that a client sent as a command (`poise_key`). The shell hears that nobody pressed it.
+    pub(crate) fn command_key(&mut self, keycode: Keycode, state: KeyState, time_msec: u32) {
+        self.keys.from_command = true;
+        self.forward_key(keycode, state, time_msec);
+        self.keys.from_command = false;
+    }
+
     /// A key event from a real keyboard. The emergency exit comes before everything else, so it
     /// also works while input is held.
     pub fn physical_key(
@@ -260,7 +269,7 @@ impl PoiseState {
     }
 
     /// Run what the shell asked for on the last key event, now that the keyboard's filter is
-    /// done (contract 1, step 8).
+    /// done (contract 1).
     pub(crate) fn finish_key(&mut self) {
         self.with_shell(|shell, me| {
             let mut fx = std::mem::take(&mut me.keys.pending_fx);
@@ -295,7 +304,7 @@ impl PoiseState {
 
     /// Decide whether the client gets a key event. The shell decides, except behind the lock:
     /// there no key reaches the shell, and the engine matches the locked bindings itself.
-    fn route_key(&mut self, id: KeyId, readings: &KeyReadings, pressed: bool) -> bool {
+    pub(crate) fn route_key(&mut self, id: KeyId, readings: &KeyReadings, pressed: bool) -> bool {
         if pressed {
             self.keys.down.insert(id);
         } else {
@@ -315,6 +324,7 @@ impl PoiseState {
                 present: inhibitor.present,
                 active: inhibitor.active,
             },
+            from_device: id.source == KeyId::SEAT && !self.keys.from_command,
             held,
         };
         let handled = self.shell_event_in_filter(&event).is_handled();
@@ -404,6 +414,7 @@ impl PoiseState {
             pressed: false,
             time_ms: self.now_ms() as u32,
             inhibitor: Inhibitor::default(),
+            from_device: false,
             held: true,
         };
         self.call_shell(|shell, me, fx| {

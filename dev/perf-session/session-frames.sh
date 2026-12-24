@@ -5,7 +5,7 @@
 #   and unlock three times (4 min). Before and after each stage it saves every output's frame
 #   counters from `poisectl debug dump`; at the end it collects the journal's slow-frame and
 #   unlock lines of the whole sitting and a present-watch run of 15 s per output.
-# Runs as the owner or as root. Changes nothing in the session.
+# Runs as the owner or as root. Changes no setting; at the end the focus is on the last screen.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 find_poise

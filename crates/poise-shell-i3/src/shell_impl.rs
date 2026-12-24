@@ -1,4 +1,4 @@
-//! The i3 shell behind contract 1 (`trait Shell`, step 8): the engine holds it as a
+//! The i3 shell behind contract 1 (`trait Shell`): the engine holds it as a
 //! `Box<dyn Shell>` and calls it through the trait.
 
 use std::any::Any;
@@ -20,7 +20,6 @@ impl Shell for ShellI3 {
     fn start(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
         self.bind_sockets(eng.ipc_relayed());
         self.watch_sockets(eng);
-        self.ai_record_initial_timeline(eng.now_ms());
         for cmd in self.startup_commands() {
             fx.push(poise_shell::Effect::Spawn(cmd));
         }
@@ -34,6 +33,7 @@ impl Shell for ShellI3 {
                 pressed,
                 inhibitor,
                 held,
+                from_device,
                 ..
             } => {
                 let key = crate::bindings::KeyEvent {
@@ -42,6 +42,7 @@ impl Shell for ShellI3 {
                     pressed: *pressed,
                     inhibitor: *inhibitor,
                     held: *held,
+                    from_device: *from_device,
                 };
                 self.key_event(eng, &key, fx)
             }
@@ -113,11 +114,13 @@ impl Shell for ShellI3 {
                 }
                 Handled::No
             }
-            Event::Presented {
-                frame_us,
-                direct_scanout,
-            } => {
-                self.telemetry.record_frame(*frame_us, *direct_scanout);
+            Event::Presented { .. } => {
+                self.approval_prompt_presented(eng.now_ms());
+                Handled::No
+            }
+            Event::LockChanged => {
+                self.hide_approval_prompt();
+                self.world_event(eng, ev, fx);
                 Handled::No
             }
             Event::OutputPowered { output, power } => {
@@ -157,6 +160,7 @@ impl Shell for ShellI3 {
     }
 
     fn draw(&mut self, frame: &Frame<'_>, scene: &mut SceneGraph) -> bool {
+        self.update_approval_prompt(frame.world.locked());
         self.draw_desktop(frame.world, frame.held, scene, frame.now_ms)
     }
 
@@ -167,15 +171,18 @@ impl Shell for ShellI3 {
             .or_else(|| frame.world.outputs().next().map(|(id, _)| id))
             .and_then(|id| self.wm.outputs.get(&id))
             .map_or(Rect::new(0.0, 0.0, 1280.0, 720.0), |o| o.rect);
-        self.mode_stack
-            .scene_overrides(&self.wm, frame.surfaces, output)
+        let mut nodes = self
+            .mode_stack
+            .scene_overrides(&self.wm, frame.surfaces, output);
+        nodes.extend(self.approval_prompt_nodes());
+        nodes
     }
 
-    fn drawn(&self, _scene: &SceneGraph, now_ms: u64) -> Drawn {
+    fn drawn(&self, _scene: &SceneGraph, _now_ms: u64) -> Drawn {
         Drawn {
             settling: self.look.is_settling(),
             // A workspace swipe draws until the look has its spaces at rest.
-            animating: self.look.has_running_effects(now_ms) || self.swipe_active(),
+            animating: self.look.has_running_effects() || self.swipe_active(),
             overlay: self.mode_stack.active_mode_name() != "normal",
         }
     }
