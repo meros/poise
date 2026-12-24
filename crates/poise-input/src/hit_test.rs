@@ -135,7 +135,12 @@ fn test_surface_node(
     let hit_place = scene.hit_place(node.id);
     // The clips first: a rectangle or two, where the unprojection solves the node's transform.
     // Most windows under a moving pointer are out of their clip, and each motion tests them all.
-    if hit_place.is_none() && !node_clips_contain(node, world_point) {
+    // Before them, the box around the node (`world_bounds`, with a pixel for rounding): a
+    // point outside it is outside the node, whatever the clips say.
+    if hit_place.is_none()
+        && (!node.world_bounds.expand(1.0).contains(world_point)
+            || !node_clips_contain(node, world_point))
+    {
         return None;
     }
     let mut local = node.world_transform.unproject_to_z0(world_point)?;
