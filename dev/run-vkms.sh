@@ -752,7 +752,10 @@ else
 fi
 
 kill -0 "$POISE_PID" 2>/dev/null || { FAILS=$((FAILS + 1)); say "FAIL poise died during the checks"; }
-grep -qE 'panicked|SIGSEGV' "$LOG" && { FAILS=$((FAILS + 1)); say "FAIL panic/crash in $LOG"; }
+# Its end counts too.
+kill -TERM "$POISE_PID" 2>/dev/null || true
+for _ in $(seq 1 100); do kill -0 "$POISE_PID" 2>/dev/null || break; sleep 0.1; done
+grep -aqE 'panicked|fatal signal' "$LOG" && { FAILS=$((FAILS + 1)); say "FAIL panic/crash in $LOG"; }
 
 say "artifacts in $OUT"
 if ((FAILS)); then

@@ -47,7 +47,7 @@ fn main() {
     unsafe { poise_backend::driver_env::apply() };
 
     let mut sinks = logging::init(&state_dir);
-    // Flushed at the end of `main` and before `process::exit` (which skips drops), each time
+    // Flushed at the end of `main` and before `safety::leave` (which skips drops), each time
     // waiting at most `logging::FLUSH_LIMIT`.
     let log_guards = std::mem::take(&mut sinks.guards);
     safety::install_signal_handlers();
@@ -70,20 +70,21 @@ fn main() {
         Ok(Ok(())) => {
             info!("poise exited cleanly");
             logging::flush(log_guards, logging::FLUSH_LIMIT);
+            safety::leave(0);
         }
         Ok(Err(err)) => {
             error!("poise exited with error: {err}");
             safety::restore_vt();
             eprintln!("poise: {err}");
             logging::flush(log_guards, logging::FLUSH_LIMIT);
-            std::process::exit(1);
+            safety::leave(1);
         }
         Err(_) => {
             // The panic hook already logged, wrote the crash report and restored the VT;
             // unwinding dropped the DRM devices and the libseat session.
             safety::restore_vt();
             logging::flush(log_guards, logging::FLUSH_LIMIT);
-            std::process::exit(101);
+            safety::leave(101);
         }
     }
 }

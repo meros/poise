@@ -920,11 +920,16 @@ fn a_live_switch_ends_strokes_and_the_next_ones_work() {
         assert!(seen.iter().any(|e| e == "down"), "round {round}: {seen:?}");
         desk.kill_and_wait();
         app.sync();
-        devices();
         assert_eq!(app.touched(), ["cancel"], "round {round}");
         assert_eq!(app.penned(), ["up", "out"], "round {round}");
+        // It ends again before the devices are back, and has saved its state meanwhile.
+        desk.kill_and_wait();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        desk.kill_and_wait();
+        app.sync();
         let lost = |e: &&Event| e.name == "capabilities" && e.word(0) & 4 == 0;
         assert_eq!(app.c.events.iter().filter(lost).count(), 0, "round {round}");
+        devices();
     }
 }
 

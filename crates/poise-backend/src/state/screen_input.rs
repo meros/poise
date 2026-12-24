@@ -210,12 +210,6 @@ impl PoiseState {
         // unplugged screen takes the device away while a finger may be down.
     }
 
-    /// Whether a touchscreen is there now.
-    pub(crate) fn has_touchscreen(&self) -> bool {
-        let touch = |d: &Known| d.device.kind == ScreenInputKind::Touch;
-        self.screen_input.devices.iter().any(touch)
-    }
-
     /// Apps may use touch from the start: the last Poise had a touchscreen.
     pub(crate) fn expect_touchscreen(&mut self) {
         if self.seat.get_touch().is_none() {

@@ -104,6 +104,14 @@ pub fn request_shutdown() {
     wake_shutdown_fd();
 }
 
+/// End the process, after everything that matters is closed. The exit handlers of the libraries do
+/// not run: Mesa's free what the GPU helper thread may still be using, which corrupts the heap.
+pub fn leave(code: i32) -> ! {
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    // SAFETY: `_exit` has no preconditions.
+    unsafe { libc::_exit(code) }
+}
+
 extern "C" fn on_shutdown_signal(sig: libc::c_int) {
     SHUTDOWN_SIGNAL.store(sig, Ordering::Relaxed);
     SHUTDOWN_REQUESTED.store(true, Ordering::Relaxed);
