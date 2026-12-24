@@ -839,6 +839,14 @@ fn an_agent_cannot_approve_its_own_request() {
             assert!(sway.contains("only alone in a key binding"), "{sway}");
         }
     }
+    // Nor leave a rule that does it later, or end the session.
+    for commands in [
+        "for_window [app_id=.*] exec poisectl ai approve apr-1",
+        "exit",
+    ] {
+        let run = agent.call_raw("ai.run_commands", json!({ "commands": commands }));
+        assert!(run.is_err(), "run_commands {commands}: {run:?}");
+    }
     let bridge =
         SocketMcpBridge::connect_with_token(&comp.ai_socket, Some(&tokens[0])).expect("mcp");
     let mut mcp = McpServer::new(bridge);

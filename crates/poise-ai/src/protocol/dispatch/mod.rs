@@ -114,15 +114,7 @@ pub(in crate::protocol) fn check_commands_workspace_scope(
                 }
                 require_workspace_scope(id, caps, new)?;
             }
-            WmCommand::WithCriteria { .. } | WmCommand::Nop(_) | WmCommand::Exec(_) => {}
-            _ if command_needs(cmd).reach != Reach::Windows => {
-                return Err(Box::new(JsonRpcResponse::err(
-                    id.clone(),
-                    ERR_PERMISSION_DENIED,
-                    "this command acts on the whole session, so an agent that is limited to \
-                     workspaces cannot run it",
-                )));
-            }
+            WmCommand::WithCriteria { .. } | WmCommand::Exec(_) => {}
             // Criteria say what this acts on; the preview below shows which workspaces that is.
             _ if selected => {}
             _ => {
@@ -168,12 +160,11 @@ pub(super) fn parse_params<T: for<'de> Deserialize<'de>>(
 /// How far a command goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reach {
-    /// Windows and workspaces: [`check_commands_workspace_scope`] sees which.
+    /// It arranges windows and workspaces; [`check_commands_workspace_scope`] sees which.
     Windows,
-    /// The whole session: settings, screens, keys, the pointer.
+    /// The whole session: rules, settings, screens, keys, the pointer. Only for who has full
+    /// control ([`SessionIdentity::can_administer_tokens`]).
     Session,
-    /// The whole session, and beyond what a token can allow. No token gets it.
-    Owner,
 }
 
 struct Needs {
@@ -181,8 +172,8 @@ struct Needs {
     reach: Reach,
 }
 
-/// What a session must have to run `command`. Without a catch-all, so that a new command has to
-/// be decided here.
+/// What a session must have to run `command`. The list of what an agent with a token may run is
+/// the last one here; there is no catch-all, so that a new command has to be decided.
 fn command_needs(command: &WmCommand) -> Needs {
     use Capability::{Annotate, ArrangeWindows, InjectInput, Spawn};
     let (capabilities, reach): (&'static [Capability], Reach) = match command {
@@ -193,10 +184,13 @@ fn command_needs(command: &WmCommand) -> Needs {
         // A rule runs any command, `exec` too, on any workspace, also after a token is revoked.
         WmCommand::ForWindow(_) => (
             &[ArrangeWindows, Spawn, Annotate, InjectInput],
-            Reach::Owner,
+            Reach::Session,
         ),
-        WmCommand::Exit => (&[ArrangeWindows], Reach::Owner),
-        WmCommand::SetFloatingSnap(_)
+        WmCommand::Exit
+        // Bars take it as an order, and what Poise reads and drops comes as one too.
+        | WmCommand::Nop(_)
+        | WmCommand::SetFullscreen { global: true, .. }
+        | WmCommand::SetFloatingSnap(_)
         | WmCommand::SetHideLoneTab(_)
         | WmCommand::SetLook(_)
         | WmCommand::SetGaps { .. }
@@ -233,7 +227,7 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::MovePosition { .. }
         | WmCommand::ToggleFloating
         | WmCommand::SetFloating(_)
-        | WmCommand::SetFullscreen { .. }
+        | WmCommand::SetFullscreen { global: false, .. }
         | WmCommand::ToggleSticky
         | WmCommand::SetSticky(_)
         | WmCommand::SetUrgent(_)
@@ -261,8 +255,7 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::Resize { .. }
         | WmCommand::ResizeSet { .. }
         | WmCommand::FocusOutput(_)
-        | WmCommand::FocusOutputName(_)
-        | WmCommand::Nop(_) => (&[ArrangeWindows], Reach::Windows),
+        | WmCommand::FocusOutputName(_) => (&[ArrangeWindows], Reach::Windows),
     };
     Needs {
         capabilities,
@@ -274,14 +267,17 @@ pub(super) fn check_commands_capabilities(
     id: &Value,
     session: &SessionIdentity,
     commands: &[WmCommand],
+    approved: bool,
 ) -> Result<(), Box<JsonRpcResponse>> {
     require_cap(id, &session.capabilities, Capability::ArrangeWindows)?;
     for needs in commands.iter().map(command_needs) {
-        if needs.reach == Reach::Owner && session.token_id.is_some() {
+        // Checked before a request could wait for approval, with the session that made it.
+        if needs.reach == Reach::Session && !approved && !session.can_administer_tokens() {
             return Err(Box::new(JsonRpcResponse::err(
                 id.clone(),
                 ERR_PERMISSION_DENIED,
-                "an agent with a token cannot run `exit` or add a `for_window` rule",
+                "an agent with a token can run only commands that arrange windows and \
+                 workspaces, and `exec` with the right `spawn`",
             )));
         }
         for cap in needs.capabilities {

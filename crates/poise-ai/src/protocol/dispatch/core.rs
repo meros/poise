@@ -368,7 +368,7 @@ fn dispatch<B: AiControlBackend>(
                     format!("command parse error: {e}"),
                 ))
             })?;
-            check_commands_capabilities(id, session, &cmds)?;
+            check_commands_capabilities(id, session, &cmds, bypass_gates)?;
             check_commands_workspace_scope(id, caps, backend.wm(), &cmds)?;
             let label = params
                 .label
