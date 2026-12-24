@@ -209,9 +209,6 @@ pub struct Drawn {
     pub settling: bool,
     /// Something the shell drew moves by itself: keep drawing frames.
     pub animating: bool,
-    /// A number that changes when what the shell drew of windows changes (mapped, buffers,
-    /// subsurfaces): the engine rebuilds the foreign-toplevel list on it.
-    pub surface_facts: u64,
     /// The shell shows something that decides itself where the pointer goes (an overlay mode):
     /// the engine does not move pointer focus when the scene moves under a still cursor.
     pub overlay: bool,
@@ -354,6 +351,12 @@ pub trait Shell {
     }
     /// What the engine needs to know about what was drawn, at `now_ms`.
     fn drawn(&self, scene: &SceneGraph, now_ms: u64) -> Drawn;
+    /// A number that changes when what the shell drew of windows changes (mapped, buffers,
+    /// subsurfaces): the engine rebuilds the foreign-toplevel list on it. Apart from `drawn`,
+    /// which the engine reads on every pointer motion: this one walks every window.
+    fn surface_facts(&self, _scene: &SceneGraph) -> u64 {
+        0
+    }
     /// The first configure of `window`, which is in `world` but has not mapped: what it would
     /// get if it opened now. `fullscreen`: it asked to be fullscreen before it mapped, on that
     /// output if it named one. The shell changes nothing. `None`: the client picks its size.

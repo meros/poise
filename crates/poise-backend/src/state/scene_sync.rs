@@ -131,7 +131,7 @@ impl PoiseState {
         let foreign_key = (
             self.world.names_rev(),
             self.plan_rev,
-            shell.drawn(&self.scene, now).surface_facts,
+            shell.surface_facts(&self.scene),
             self.window_toplevels.len(),
         );
         if self.foreign_toplevels_key != Some(foreign_key) {

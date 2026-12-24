@@ -171,14 +171,17 @@ impl Shell for ShellI3 {
             .scene_overrides(&self.wm, frame.surfaces, output)
     }
 
-    fn drawn(&self, scene: &SceneGraph, now_ms: u64) -> Drawn {
+    fn drawn(&self, _scene: &SceneGraph, now_ms: u64) -> Drawn {
         Drawn {
             settling: self.look.is_settling(),
             // A workspace swipe draws until the look has its spaces at rest.
             animating: self.look.has_running_effects(now_ms) || self.swipe_active(),
-            surface_facts: self.look.surface_facts(scene),
             overlay: self.mode_stack.active_mode_name() != "normal",
         }
+    }
+
+    fn surface_facts(&self, scene: &SceneGraph) -> u64 {
+        self.look.surface_facts(scene)
     }
 
     fn anchor(&self, window: WindowId) -> Option<SceneNodeId> {

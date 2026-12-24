@@ -468,10 +468,11 @@ impl Shell for FloatShell {
     }
 
     fn drawn(&self, _scene: &SceneGraph, _now_ms: u64) -> Drawn {
-        Drawn {
-            surface_facts: self.look.revision(),
-            ..Drawn::default()
-        }
+        Drawn::default()
+    }
+
+    fn surface_facts(&self, _scene: &SceneGraph) -> u64 {
+        self.look.revision()
     }
 
     fn anchor(&self, window: WindowId) -> Option<SceneNodeId> {
