@@ -61,6 +61,14 @@ run() {
     PID=""
 }
 
+# A login before this one can have left graphical-session.target up (a sway whose log-out stops only
+# sway-session.target): its services, such as a polkit agent, would go on with that login's
+# XDG_SESSION_ID. Before Poise runs, so that it cannot meet the config's startup line, which may
+# start the same target: systemd would cancel one of the two.
+if [[ "${POISE_SYSTEMD_SESSION:-1}" != 0 ]] && command -v systemctl >/dev/null; then
+    timeout 10 systemctl --user stop graphical-session.target || say "stopping the last login's services failed"
+fi
+
 PLAIN=1
 if [[ "${POISE_HOST:-1}" == 0 || -e "${XDG_CONFIG_HOME:-$HOME/.config}/poise/no-host" ]]; then
     say "running Poise without poise-host, as asked"

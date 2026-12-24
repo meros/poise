@@ -312,6 +312,11 @@ pub enum WmCommand {
     Unmark(Option<String>),
     FocusMark(String),
     SwapContainer(SwapTarget),
+    /// Put a dragged tile where the pointer let it go, and focus it. No text command says this.
+    DropWindow {
+        window: WindowId,
+        target: crate::tiled_drop::DropTarget,
+    },
     /// `resize grow|shrink <edge> [<amount> [or <amount>]]`; shrinking is a negative amount.
     Resize {
         edge: ResizeEdge,

@@ -5,13 +5,16 @@ mod build;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_desktop::{Desktop, GroupId, Item, LookMetrics, Motion, Space, SpaceId, StyleOverrides};
+use poise_desktop::{
+    Desktop, GroupId, Item, LookMetrics, Motion, Space, SpaceId, StyleOverrides, View,
+};
 use poise_math::Rect;
 use poise_shell::Edges;
 use poise_types::{OutputId, WindowId};
 
 use crate::id::{NodeId, WorkspaceId};
 use crate::state::WmState;
+use crate::tiled_drag::TiledDrag;
 use crate::tree::{Container, HideEdgeBorders, SmartBorders, SmartGaps, Workspace};
 use crate::workspace_transform::WorkspaceTransform;
 
@@ -70,6 +73,15 @@ pub struct DesktopCache {
     moved: Option<Moved>,
 }
 
+/// Where the pointer took a held window, when nothing else is new.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    /// A floating window: its place.
+    Outer(Rect),
+    /// A carried tile: its view. The place it has in the layout stays.
+    View(View),
+}
+
 /// A held window that went to another place, and nothing else ([`DesktopCache::moved`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Moved {
@@ -94,13 +106,16 @@ impl DesktopCache {
         let changed = self.inputs.update(wm, metrics, styles);
         // The usual step of a drag: one place is new, so only that is written.
         if !changed
-            && let Some((window, outer)) = moved
-            && self.move_window(window, outer)
+            && let Some((window, step)) = moved
+            && self.move_window(window, step)
         {
             // What was resized last goes along when it is this window.
             let resized = wm.held_edges != Edges::NONE
                 || wm.last_resize.map(|(id, _)| id) == wm.active_floating_drag;
-            if resized && let Some(resize) = &mut self.desktop.resize {
+            if resized
+                && let Step::Outer(outer) = step
+                && let Some(resize) = &mut self.desktop.resize
+            {
                 resize.rect = outer;
             }
             debug_assert_eq!(
@@ -155,9 +170,9 @@ impl DesktopCache {
         self.moved
     }
 
-    /// Put `window` in the kept desktop at `outer`, its new place. `false`, with nothing
-    /// written, when a full build has more to say than that.
-    fn move_window(&mut self, window: WindowId, outer: Rect) -> bool {
+    /// Let `window` take `step` in the kept desktop. `false`, with nothing written, when a full
+    /// build has more to say than that.
+    fn move_window(&mut self, window: WindowId, step: Step) -> bool {
         // A view that says "back at scale 1" says so in one desktop only.
         let mut at = None;
         for (index, item) in self.desktop.items.iter().enumerate() {
@@ -171,6 +186,13 @@ impl DesktopCache {
         }
         let Some(Item::Window(p)) = at.and_then(|index| self.desktop.items.get_mut(index)) else {
             return false;
+        };
+        let outer = match step {
+            Step::Outer(outer) => outer,
+            Step::View(view) => {
+                p.view = Some(view);
+                return true;
+            }
         };
         let metrics = p.plan.output.and_then(|o| self.inputs.metrics.get(&o));
         let Some(metrics) = metrics else {
@@ -219,6 +241,7 @@ struct Inputs {
     transforms: BTreeMap<WorkspaceId, WorkspaceTransform>,
     settings: Settings,
     active_floating_drag: Option<NodeId>,
+    tiled_drag: Option<TiledDrag>,
     snap_preview: Option<crate::snap::SnapPreview>,
     snapped: Option<NodeId>,
     lifted: Option<NodeId>,
@@ -244,8 +267,16 @@ struct Settings {
 
 impl Inputs {
     /// Take over the place of the held window alone, when the hold goes on, it holds one window
-    /// and that kept its size. Returns that window and its place when the place is new.
-    fn follow_drag(&mut self, wm: &WmState) -> Option<(WindowId, Rect)> {
+    /// and that kept its size. Returns that window and its step when the place is new.
+    fn follow_drag(&mut self, wm: &WmState) -> Option<(WindowId, Step)> {
+        if let (Some(kept), Some(now)) = (&mut self.tiled_drag, &wm.tiled_drag) {
+            if kept == now || !kept.follow(now) {
+                return None;
+            }
+            let node = wm.window_to_node.get(&now.window())?;
+            let outer = wm.containers.get(node)?.rect;
+            return Some((now.window(), Step::View(now.view(outer))));
+        }
         let top = wm
             .active_floating_drag
             .filter(|top| self.active_floating_drag == Some(*top))?;
@@ -258,7 +289,7 @@ impl Inputs {
         }
         kept.rect = now.rect;
         kept.floating_rect = now.floating_rect;
-        Some((window, now.rect))
+        Some((window, Step::Outer(now.rect)))
     }
 
     /// Take over what is new. Returns whether anything is.
@@ -303,6 +334,7 @@ impl Inputs {
         changed |= take(&mut self.transforms, &wm.workspace_transforms);
         changed |= take(&mut self.settings, &settings);
         changed |= take(&mut self.active_floating_drag, &wm.active_floating_drag);
+        changed |= take(&mut self.tiled_drag, &wm.tiled_drag);
         changed |= take(&mut self.lifted, &wm.lifted);
         changed |= take(&mut self.snap_preview, &wm.snap.preview);
         changed |= take(&mut self.snapped, &wm.snap.snapped);
@@ -366,6 +398,7 @@ impl MotionContext<'_> {
                     if let Some(view) = p.view.as_mut() {
                         let last = views_before.get(&p.window);
                         view.motion = match last {
+                            _ if p.carried.is_some() => Motion::Follow,
                             Some(last) if last.same_place(view) => last.motion,
                             Some(_) => Motion::Settle,
                             None if before.is_some() => Motion::Settle,

@@ -291,9 +291,9 @@ touch ~/.config/poise/no-host             # next login is Poise without poise-ho
   session variables leave the systemd user manager, and greetd shows the greeter. Poise also stops
   `graphical-session.target` by name: xdg-desktop-portal's `Requisite=` on it keeps it running
   after both targets stop. Every service that is PartOf it would then keep the old login's
-  `XDG_SESSION_ID`, and a polkit agent with a stale id can't register, which breaks pkexec. A
-  login's first Poise also stops a `graphical-session.target` left over from before it starts its
-  own, which covers a sway log-out (Home Manager's line stops only `sway-session.target`). For sway
+  `XDG_SESSION_ID`, and a polkit agent with a stale id can't register, which breaks pkexec. `poise-session`
+  also stops a `graphical-session.target` left over from an earlier login before it starts Poise,
+  which covers a sway log-out (Home Manager's line stops only `sway-session.target`). For sway
   to Poise and sway to sway, end `wayland.windowManager.sway.systemd.extraCommands` with
   `systemctl --user stop sway-session.target graphical-session.target`.
 - **Config that does not parse:** Poise logs why and starts with the built-in defaults.

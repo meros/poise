@@ -1,57 +1,64 @@
-# Dragging tiled windows with the mouse: a brief
+# Dragging tiled windows with the mouse
 
-Status: queued behind the performance round (goal lead, 24 Dec 2026). Nothing is built. Two smaller
-pieces of the look [Edge, lift, glass](LOOK_EDGE.md) are at the end; each is a branch of its own.
+## Use
 
-## Goal
+Hold `floating_modifier` (Super by default) and press the left button on a tiled window. Move the
+mouse, and the window comes along as a small copy. A preview shows exactly where it lands. Let go.
 
-`floating_modifier` and the left button pick up a tiled window and put it down in another place, as
-sway does. Today that drag moves floating windows only.
+The modifier is always needed. sway also drags a tile by its title bar without it (`tiling_drag`, on by
+default); in Poise that does nothing.
+
+| Pointer over | What a drop does |
+| --- | --- |
+| The outer 30 % of a tile, on any side | The window goes to that side of it |
+| The centre of a tile | The two windows change places, as in sway |
+| A title of tabs or stacked windows | It goes in among them, next to that title |
+| The 30 px along the edge of a split | It goes beside the whole split |
+| An empty workspace, also on another output | It goes there |
+| Its own place, a panel, or nothing | Nothing changes |
+
+Escape gives the window back. So do a lock and a live switch. `poise_undo` takes a drop back in one
+step.
 
 ## What the user sees
 
-1. The window becomes a small live copy at 0.55 of its size under the pointer, carried: the deep
-   shadow, and the ring of the focus.
+1. The window is a live copy at 0.55 of its size, held at the point where it was picked up. It has
+   the shadow of what is carried, and the ring of the focus at its usual width.
 2. Its old place is a dark well. The other tiles stay where they are for the whole drag.
-3. Over another tile the preview shows where the window will be: glass, 24 % accent, a 2 px accent
-   line, as the snap preview has. Over an edge, that is the half a split would give.
-4. The centre of a tile is another zone than its edges. **Open:** follow sway there, and show it to
-   the owner before it is called done.
-5. Let go: the tree changes once and the tiles move there with the usual springs.
-6. Escape cancels. So does letting go where there is no target. The tree is then as it was, focus
-   and undo history included.
-
-The look's mockup shows the same drag; the owner has it, and it stays out of the repository.
+3. The preview is glass, 24 % accent, with a 2 px accent line, as the snap preview has. It shows
+   **the place the window gets**, worked out by doing the drop on a copy of the tree. That is half of
+   the tile when the drop splits it, and a third of the row when the window becomes a third column.
+4. At the drop the tree changes once, and the tiles move there with the usual springs. The copy grows
+   into its place from where it is.
 
 ## Rules
 
-- **The client is not told.** No configure from the press until the drop; then one for each window
-  whose size changed. The copy is the window's view scale, as `poise_window_scale` has it.
-- **Content is never stretched**, also from the drop until the client answers. Put the drag into
-  the harness test `never_stretch`.
-- **A step costs little.** It moves one window and maybe the preview; no layout and no new desktop.
-  The floating drag has the numbers to hold it against (`floating_drag`, `floating_drag_1000hz` and
-  their `edge_` twins in `just baseline`). Add a tiled drag beside them, and measure with
-  `--renderer gles` too: the recording renderer does not see what a frame costs to draw.
-- A press without motion changes nothing, and never reaches the client.
-- Other looks work too: `fx` and `win31` draw what the desktop says.
+- **The client is not told** from the press until the drop: no configure, no focus, no button. Then
+  each window whose size changed gets it at once.
+- **Content is never stretched**, also from the drop until the client answers
+  (`never_stretch.rs`, `dragged_tiles_*`).
+- **A step costs little.** It writes the view of one window: no layout and no new desktop. Only
+  another target makes a new preview. The scenes `tiled_drag` and `tiled_drag_1000hz` of
+  `just baseline` measure it beside `floating_drag`.
+- The window is picked up when the pointer is 4 px from the press. Let go before that, or where
+  nothing changes, it has the focus, as after any click.
+- A look draws what the desktop says: `Placement.view` and `Placement.carried` for the copy, and the
+  previews `Well`, `Drop` and `DropTitle`. `win31` draws outlines.
 
-## Where it goes
+## Where it is
 
-| Part | Now | Needed |
-| --- | --- | --- |
-| Press | `poise-shell-i3/src/pointer_events.rs`: `floating_modifier_drag` says move or resize, `begin_drag` starts it | Start one for a tile too |
-| State | `Drag` in the same file: "a floating window that follows the pointer" | A tiled kind, with the target under the pointer |
-| Escape | Not part of a drag | The key ends it and is not passed on |
-| Target | – | A pure function in `poise-wm`: tree and point to target. Test it with `proptest`: every point gives one target, and a drop keeps every window |
-| Drop | `poise-wm/src/exec/` | One command, so that undo takes one step back |
-| Following | `follow_drag` in `poise-wm/src/desktop/mod.rs`, `move_held_window` in `poise-look-fx` | The same shortcut for a scaled tile |
-| Preview | `poise_desktop::PreviewKind` has only `Snap` | The drop target, and the well |
-| Drawing | `poise-look-fx/src/edge.rs` (`draw_edge_window`, `Panel`) | The well; the rest is there |
+| Part | Code |
+| --- | --- |
+| Point to target, and where that puts the window | `poise-wm/src/tiled_drop.rs` |
+| What the pointer carries | `poise-wm/src/tiled_drag.rs` |
+| The drop, one command | `WmCommand::DropWindow`, `poise-wm/src/exec/drop.rs` |
+| Button, motion, Escape, lock | `poise-shell-i3/src/tile_drag.rs` |
+| The copy: its offset follows, its scale is a spring | `SceneGraph::carry_view`, `SceneReconciler::move_held_window` |
+| Well and preview | `draw_edge_previews` in `poise-look-edge/src/edge.rs` |
 
-## Cases to test
+Tests: `poise-wm/tests/tiled_drag.rs` (every point gives at most one target, a drop keeps every
+window), `poise-harness/tests/tiled_drag.rs` (real clients), and those of the look. Pictures:
+`a_tile_dragged_with_the_mouse` in `poise-harness/tests/edge_shot.rs`.
 
-A lone window; the window's own place as the target; tabs and stacks, onto the strip and onto the
-window; a scrolling or master-stack workspace; another output with another scale; a sticky or a
-fullscreen window; the dragged window or the target closing during the drag; a workspace switch, a
-lock and a live switch during the drag.
+Beyond sway: a window can also go above or below a whole group of tabs, and the gaps belong to the
+nearest tile. Not there: dropping on the title of a plain tile does not make tabs of the two.

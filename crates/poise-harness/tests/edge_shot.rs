@@ -82,3 +82,130 @@ fn the_edge_look_of_a_sway_config() {
     run("scratchpad show");
     shoot(&mut clients, "9-scratchpad");
 }
+
+/// The tile drag (docs/TILED_DRAG.md) with the same config: a drop at an edge, one in the
+/// centre and one on tabs, each with the pointer still down and after it was let go.
+#[test]
+#[ignore = "draws pictures of a given config; see the module docs"]
+fn a_tile_dragged_with_the_mouse() {
+    let var = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name}")));
+    let dir = var("POISE_EDGE_SHOT_DIR");
+    std::fs::create_dir_all(&dir).expect("the folder for the pictures");
+    let mut config = poise_config::PoiseConfig::load_file(var("POISE_EDGE_SHOT_CONFIG"))
+        .expect("load the config");
+    config.startup_exec.clear();
+    config.startup_exec_always.clear();
+    config.xwayland = poise_config::XwaylandMode::Disable;
+    poise_render::font::configure_fonts(poise_render::font::FontSettings {
+        source: poise_render::font::FontSource::System,
+        description: config.appearance.font.clone(),
+    });
+    let comp = HeadlessCompositor::start_with_gles(1440, 900, config, true);
+    let mut clients: Vec<(WaylandTestClient, [u8; 3], [u8; 3])> = Vec::new();
+    let settle = |clients: &mut Vec<(WaylandTestClient, [u8; 3], [u8; 3])>| {
+        for _ in 0..4 {
+            for (client, paper, ink) in clients.iter_mut() {
+                client.pump(Duration::from_millis(20));
+                draw_text(client, *paper, *ink);
+            }
+            for _ in 0..30 {
+                comp.tick_ms(16.0);
+            }
+        }
+    };
+    let shoot = |name: &str| {
+        let out = dir.join(format!("drag-{name}.png"));
+        comp.capture_png(&out);
+        eprintln!("{}", out.display());
+    };
+    for (title, paper, ink) in [
+        ("editor", [40, 40, 40], [168, 153, 132]),
+        ("terminal", [242, 229, 188], [80, 73, 69]),
+        ("log", [29, 32, 33], [104, 157, 106]),
+    ] {
+        let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+        client.open_toplevel(title, title);
+        clients.push((client, paper, ink));
+        settle(&mut clients);
+        if title == "terminal" {
+            comp.run_command("splitv");
+        }
+    }
+    let to = |x: f32, y: f32| {
+        comp.run_command(&format!("poise_motion_abs {x} {y}"));
+        comp.tick_ms(16.0);
+    };
+    let grab = || {
+        comp.run_command("poise_key 125 1");
+        comp.run_command("poise_button 272 1");
+        comp.run_command("poise_key 125 0");
+    };
+    let let_go = || comp.run_command("poise_button 272 0");
+
+    shoot("0-before");
+    // The log, bottom right, over the lower edge of the editor, and let go there.
+    to(1000.0, 600.0);
+    grab();
+    to(980.0, 600.0);
+    for _ in 0..3 {
+        comp.tick_ms(16.0);
+    }
+    shoot("1-picked-up");
+    for (x, y) in [(700.0, 640.0), (420.0, 760.0)] {
+        to(x, y);
+    }
+    settle(&mut clients);
+    shoot("2-edge-held");
+    let_go();
+    for _ in 0..7 {
+        comp.tick_ms(16.0);
+    }
+    shoot("3-edge-landing");
+    settle(&mut clients);
+    shoot("4-edge-dropped");
+
+    // From there into the centre of the terminal: the two change places.
+    to(300.0, 650.0);
+    grab();
+    to(700.0, 500.0);
+    to(1080.0, 450.0);
+    settle(&mut clients);
+    shoot("5-centre-held");
+    let_go();
+    settle(&mut clients);
+    shoot("6-centre-dropped");
+
+    // Onto the titles of tabs.
+    comp.run_command("[app_id=\"^editor$\"] focus");
+    comp.run_command("layout tabbed");
+    settle(&mut clients);
+    to(1080.0, 450.0);
+    grab();
+    to(700.0, 200.0);
+    to(300.0, 26.0);
+    settle(&mut clients);
+    shoot("7-tabs-held");
+    let_go();
+    settle(&mut clients);
+    shoot("8-tabs-dropped");
+}
+
+/// Lines like those of a text, at the size the client was last asked for.
+fn draw_text(client: &mut WaylandTestClient, paper: [u8; 3], ink: [u8; 3]) {
+    let (w, h) = client.state.last_configure_size.unwrap_or((600, 400));
+    let (w, h) = (w.max(1) as usize, h.max(1) as usize);
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        let line = y.saturating_sub(18) / 20;
+        // Words and gaps, another row of them on each line.
+        let end = 120 + line * 97 % 330;
+        let written = y >= 18 && y % 20 < 7 && y + 24 < h && line % 7 != 5;
+        for x in 0..w {
+            let word = (x + line * 31) % 67 < 56;
+            let on = written && x >= 20 + line % 3 * 16 && x < end.min(w - 1) && word;
+            let [r, g, b] = if on { ink } else { paper };
+            rgba.extend_from_slice(&[r, g, b, 255]);
+        }
+    }
+    client.commit_rgba_shm_buffer(w as u32, h as u32, &rgba);
+}

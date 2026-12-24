@@ -61,6 +61,14 @@ impl ShellI3 {
                 return;
             }
             Event::WindowClosed { window, .. } => self.forget_drag_of(*window, fx),
+            // The lock takes the pointer, and the release with it.
+            Event::LockChanged => {
+                self.cancel_tile_drag(fx);
+                // The release would drop it there and end that fullscreen.
+                if self.wm.is_held_over_fullscreen() {
+                    self.cancel_drag(eng, fx);
+                }
+            }
             _ => {}
         }
         let events = self.deliver(eng.world(), ev);
@@ -153,6 +161,7 @@ impl ShellI3 {
             }
         }
         self.ipc.events.extend(events);
+        self.check_tile_drag(fx);
     }
 
     /// Do the shell's actions; what is the engine's goes into `fx`.

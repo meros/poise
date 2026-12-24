@@ -70,22 +70,16 @@ const SESSION_TARGETS: &str = "poise-session.target graphical-session.target";
 
 /// Shell run once at bare-metal startup (`DISPLAY` is included when XWayland has set it).
 /// `XDG_SESSION_ID` lets user services find the logind session, which a polkit agent must name to
-/// register. `reset` first stops a `graphical-session.target` left over from an earlier login (a
-/// sway whose log-out stops only `sway-session.target`), so its services restart with this login's
-/// environment.
-fn systemd_session_start(reset: bool) -> String {
-    let reset = if reset {
-        "command -v systemctl >/dev/null 2>&1 && systemctl --user stop graphical-session.target; "
-    } else {
-        ""
-    };
-    format!(
-        "{reset}vars=\"WAYLAND_DISPLAY SWAYSOCK I3SOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE${{DISPLAY:+ DISPLAY}}${{XDG_SESSION_ID:+ XDG_SESSION_ID}}\"; \
+/// register. A `graphical-session.target` left over from an earlier login is stopped before Poise
+/// runs, by `dev/session/poise-session`: stopped here, it would race with the config's `exec` lines,
+/// one of which may start the same target (Home Manager's does), and systemd then drops one of the
+/// two jobs.
+const fn systemd_session_start() -> &'static str {
+    "vars=\"WAYLAND_DISPLAY SWAYSOCK I3SOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE${DISPLAY:+ DISPLAY}${XDG_SESSION_ID:+ XDG_SESSION_ID}\"; \
          if command -v dbus-update-activation-environment >/dev/null 2>&1; then \
          dbus-update-activation-environment --systemd $vars; \
          elif command -v systemctl >/dev/null 2>&1; then systemctl --user import-environment $vars; fi; \
          command -v systemctl >/dev/null 2>&1 && systemctl --user start --no-block poise-session.target"
-    )
 }
 
 /// Globals for desktop-ecosystem compatibility (see module docs).
@@ -248,12 +242,11 @@ impl PoiseState {
     /// Export the session environment to systemd/D-Bus activation and start
     /// `poise-session.target` (which binds `graphical-session.target`), so user services such as
     /// waybar, mako and kanshi start. Bare-metal sessions only; `POISE_SYSTEMD_SESSION=0` opts out.
-    /// The first Poise of a login first stops a `graphical-session.target` left by an earlier one.
     pub fn start_systemd_session(&self) {
         if std::env::var("POISE_SYSTEMD_SESSION").is_ok_and(|v| v == "0") {
             return;
         }
-        self.spawn_command(&systemd_session_start(self.is_first_start()));
+        self.spawn_command(systemd_session_start());
     }
 
     /// Stop the session targets and drop the session variables from the systemd user manager,
@@ -458,24 +451,15 @@ mod tests {
         );
     }
 
+    /// It would race with the config's startup line, which may start the same target.
     #[test]
-    fn only_the_first_start_resets_a_stale_graphical_session() {
-        let first = systemd_session_start(true);
-        let reset = first
-            .find("stop graphical-session.target")
-            .expect("first start stops a stale graphical-session.target");
-        let start = first.find("start --no-block poise-session.target").unwrap();
-        assert!(reset < start, "{first}");
-        assert!(!systemd_session_start(false).contains("graphical-session.target"));
+    fn a_start_stops_nothing() {
+        assert!(!systemd_session_start().contains(" stop "));
     }
 
     #[test]
     fn session_scripts_parse() {
-        for script in [
-            systemd_session_start(true),
-            systemd_session_start(false),
-            systemd_session_stop(),
-        ] {
+        for script in [systemd_session_start().to_string(), systemd_session_stop()] {
             let status = std::process::Command::new("sh")
                 .arg("-n")
                 .arg("-c")

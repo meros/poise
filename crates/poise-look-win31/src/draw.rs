@@ -74,7 +74,10 @@ pub(crate) fn wants(
             let key = item.key();
             let (item_tx, opacity) = match item {
                 Item::Window(p) => p.view.map_or((Mat4::IDENTITY, 1.0), |v| {
-                    (view_transform(&v, p.outer.center()), v.opacity)
+                    (
+                        view_transform(&v, p.carried.unwrap_or(p.outer.center())),
+                        v.opacity,
+                    )
                 }),
                 Item::Group(_) => (Mat4::IDENTITY, 1.0),
             };
