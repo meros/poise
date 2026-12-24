@@ -73,7 +73,7 @@ They are for a file that sway does not read: sway reports them as errors.
 | `mouse_warping` | Only `none`: the pointer never follows the focus |
 | `xwayland` | As sway. X11 apps run through xwayland-satellite |
 | `font` | As sway |
-| `client.focused`, `client.focused_inactive`, `client.unfocused`, `client.urgent` | The border colour (the fifth, `child_border`), and the split mark (`indicator`) of `client.focused`. See [LOOK_EDGE.md](LOOK_EDGE.md#what-the-config-changes) |
+| `client.focused`, `client.focused_inactive`, `client.unfocused`, `client.urgent` | In the look `edge`: the border colour, which is the fifth colour or, without it, the second. Of `client.focused` also the split mark, the fourth. Of `client.unfocused` a light border colour also gives a light desktop: dark text in the titles. The look `win31` uses none of them. See [LOOK_EDGE.md](LOOK_EDGE.md#what-the-config-changes) |
 | `client.placeholder`, `client.background` | Read, no effect, as in sway |
 | `titlebar_padding`, `title_align` | As sway |
 | `input`, `output`, `seat` | See [below](#input-output-and-seat) |
@@ -195,8 +195,8 @@ does `poise --check-config` for those in the config.
 | `--input-device` for `bindsym`, `bindcode` and `bindgesture` | The binding is for every device |
 | The criteria `[instance=...]` and `[id=...]` | They match no window |
 
-Two things pass without a line in the log. Of `client.focused` and the others, only the border
-colour and the focused split mark count. And a `blur*` or `shadow*` value out of range keeps the
+Two things pass without a line in the log. Of `client.focused` and the others, only the colours
+named [above](#sways-settings) count. And a `blur*` or `shadow*` value out of range keeps the
 default, as in SwayFX.
 
 **As a command**
@@ -224,7 +224,7 @@ These work in the config file only; change them there and `reload`: `input`, `se
 `client.unfocused` and `client.urgent` out of the list above (`client.placeholder` and
 `client.background` stay), and add to "Sway's and SwayFX's" commands:
 | `client.focused`, `client.focused_inactive`, `client.unfocused`, `client.urgent` | As the setting. The colours fade in, and stay until the next `reload`: see [LOOK_EDGE.md](LOOK_EDGE.md#light-and-dark) |
-Check then which of the five colours count (the row in "Sway's settings", and "Two things pass"). -->
+The colours that count are the same as in the config. -->
 
 ## Keys without a config
 
