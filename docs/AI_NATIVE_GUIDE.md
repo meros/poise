@@ -40,7 +40,7 @@ is the server itself. It reads the token from `POISE_AI_TOKEN`, or from `--token
 | `observer` | Yes | No | No | No | |
 | `layout_copilot` | Yes | Yes | No | No | |
 | `sandboxed_runner` | Yes | Yes | Yes | Yes | Nothing, but it must have `--workspaces` |
-| `supervised_operator` | Yes | Yes | Yes | Yes | To run commands, focus a window, type and click; not to undo, redo or mark a window |
+| `supervised_operator` | Yes | Yes | Yes | Yes | To run commands, undo, redo, focus a window, type and click; not to mark a window |
 | `admin` | Yes | Yes | Yes | Yes | Nothing, and it can approve for others |
 
 With `--workspaces` an agent sees and changes only the workspaces you name, and their windows. It
@@ -90,8 +90,9 @@ The window that a request is about gets a tag and a warning ring in the look `ed
 
 Off by default. When it is on, an agent gets a refusal if it changes the window that you use while
 you type or move the pointer, or for a moment after. A workspace that you protect is closed to
-agents in the same way, and the rest of the time what they do there waits for your yes. Undo, redo
-and marking a window pass the guard.
+agents in the same way, and the rest of the time what they do there waits for your yes. Undo and
+redo are refused while you type too, but the guard does not see which workspace they change. Marking
+a window is always allowed.
 
 ```bash
 poisectl ai focus-guard enable --cooldown-ms 2500 --protect-focused true --protect-workspace 1
@@ -102,8 +103,11 @@ poisectl ai focus-guard disable
 ## 5. What an agent does
 
 Commands are the sway and Poise commands of [SETTINGS.md](SETTINGS.md), run in one step that one
-undo takes back. With `dry_run` nothing changes, and the answer says what would. The `node_id` of a
-window in the snapshot is its `con_id` in a command: `[con_id=12] move container to workspace 9`.
+undo takes back. An agent with a token runs only those that arrange windows and workspaces, and
+`exec` when its role may start programs. The others are refused, such as `for_window`, `exit`,
+`reload`, `output` and `gaps`. Only a token of the role `admin` without `--workspaces` runs them
+all. With `dry_run` nothing changes, and the answer says what would. The `node_id` of a window in
+the snapshot is its `con_id` in a command: `[con_id=12] move container to workspace 9`.
 
 ```bash
 poisectl ai snapshot                              # all screens, workspaces and windows
