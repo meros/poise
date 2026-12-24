@@ -1,6 +1,6 @@
 //! `lock_fade on|off [<ms>]`: the lock screen fades over the live desktop.
 //!
-//! As in the owner's SwayFX (`swayfx-lock-crossfade.patch`), the lock client (swaypplet's locker)
+//! As in the owner's SwayFX (`swayfx-lock-crossfade.patch`), the lock client (posture's locker)
 //! runs the fade: it arms it with the command just before it locks, and ramps the
 //! `wp_alpha_modifier_v1` multiplier of its surfaces from 0 to 1, and back before it unlocks.
 //! Poise keeps the desktop in the scene meanwhile and draws the lock over it at that alpha
@@ -23,7 +23,7 @@
 //!
 //! # Sleep
 //!
-//! Poise does not watch for a coming suspend. On the way in none is needed: swaypplet holds its
+//! Poise does not watch for a coming suspend. On the way in none is needed: posture holds its
 //! sleep inhibitor until `locked`. On the way out nothing holds a suspend back, so one that falls
 //! into the few hundred milliseconds of the fade can leave the desktop on screen. That is the
 //! desktop of somebody who has just authenticated, and the unlock follows with or without a fade.

@@ -5,7 +5,7 @@
 #   dev/isolated-session.sh <command> [args...]
 #
 # One user has one session bus and one runtime directory, and desktop programs use both to find
-# "the" running instance: a second swaypplet would exit and hand its work to the first, take over
+# "the" running instance: a second Posture would exit and hand its work to the first, take over
 # its pid file, or answer on its notification name. With a private bus and directory the two
 # desktops do not see each other. Things that belong to the user and not to a desktop (PipeWire,
 # PulseAudio, the systemd user manager, the SSH agent) are linked in from the real directory.
@@ -52,7 +52,7 @@ for entry in "$REAL"/*; do
         # serves the real session.
         keyring | keyring-tpm.*) continue ;;
         # Compositors, and programs that keep one instance per desktop.
-        wayland-* | sway-ipc* | i3 | xwls-* | poise* | swaypplet* | elephant | pam-race.sock | Alacritty-*) continue ;;
+        wayland-* | sway-ipc* | i3 | xwls-* | poise* | posture* | swaypplet* | elephant | pam-race.sock | Alacritty-*) continue ;;
     esac
     if [[ "$name" == pulse ]]; then
         # libpulse refuses a directory that is a link.

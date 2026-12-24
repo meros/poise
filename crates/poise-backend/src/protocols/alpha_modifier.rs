@@ -1,6 +1,6 @@
 //! Server implementation of `wp_alpha_modifier_v1` (version 1).
 //!
-//! Lets glass clients (such as swaypplet) fade surface pixels AND compositor backdrop
+//! Lets glass clients (such as posture) fade surface pixels AND compositor backdrop
 //! frost/glass together via a single double-buffered multiplier.
 
 use std::sync::{Arc, Mutex};

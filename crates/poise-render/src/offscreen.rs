@@ -445,7 +445,7 @@ mod tests {
             "checkerboard baseline should have high variance, got {bare_var}"
         );
 
-        // Add swaypplet-style Liquid Glass layer surface.
+        // Add posture-style Liquid Glass layer surface.
         let mut fx = LayerEffects::default();
         fx.apply_directives(
             "liquid_glass enable; liquid_glass_surface convex_squircle; liquid_glass_refraction 1.50; \
@@ -454,7 +454,7 @@ mod tests {
              liquid_glass_fill_color #32302f; liquid_glass_fill_alpha 0.30",
         )
         .expect("valid directives");
-        scene.layer_effects.insert("swaypplet-bar".to_string(), fx);
+        scene.layer_effects.insert("posture-bar".to_string(), fx);
 
         // The client's own buffer, which shows nothing: only its glass is under test.
         let clear = offscreen
@@ -475,7 +475,7 @@ mod tests {
         );
         scene
             .surfaces
-            .set_layer_namespace(glass_surf, Some("swaypplet-bar".to_string()));
+            .set_layer_namespace(glass_surf, Some("posture-bar".to_string()));
         scene.surfaces.set_effect_shape(
             glass_surf,
             SurfaceEffectShapeState::Explicit(vec![EffectShape {
@@ -488,7 +488,7 @@ mod tests {
             scene.root,
             SceneNodeKind::LayerSurface {
                 surface: glass_surf,
-                namespace: "swaypplet-bar".to_string(),
+                namespace: "posture-bar".to_string(),
             },
             Rect::new(40.0, 40.0, 240.0, 120.0),
         );
@@ -515,10 +515,10 @@ mod tests {
         // 4. `shine` is the highlight's exponent, `specular` its strength: without strength the
         // exponent changes nothing (it once drew a white outline).
         let mut with = |directives: &str| {
-            let mut fx = scene.layer_effects["swaypplet-bar"].clone();
+            let mut fx = scene.layer_effects["posture-bar"].clone();
             fx.apply_directives(directives).unwrap();
             let mut scene = scene.clone();
-            scene.layer_effects.insert("swaypplet-bar".to_string(), fx);
+            scene.layer_effects.insert("posture-bar".to_string(), fx);
             let graph = RenderGraph::compile(&scene, output, vec![output]);
             offscreen.render_rgba(&graph, &textures).unwrap().1
         };
@@ -611,7 +611,7 @@ mod tests {
                  liquid_glass_fill_color none; liquid_glass_fill_alpha 0.0; liquid_glass_specular 0.2"
             ))
             .unwrap();
-            scene.layer_effects.insert("swaypplet-osd".to_string(), fx);
+            scene.layer_effects.insert("posture-osd".to_string(), fx);
 
             let surf = scene.surfaces.create_surface();
             scene.surfaces.commit_buffer(
@@ -637,7 +637,7 @@ mod tests {
                 scene.root,
                 SceneNodeKind::LayerSurface {
                     surface: surf,
-                    namespace: "swaypplet-osd".to_string(),
+                    namespace: "posture-osd".to_string(),
                 },
                 Rect::new(20.0, 20.0, 216.0, 88.0),
             );

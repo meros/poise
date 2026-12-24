@@ -1,6 +1,6 @@
 //! Server implementation of `wlrfx_background_effect_shape_v1` (version 2).
 //!
-//! Lets clients (such as swaypplet) pass exact sub-pixel rounded rectangles with
+//! Lets clients (such as posture) pass exact sub-pixel rounded rectangles with
 //! optional soft-edge feathering, double-buffered on `wl_surface.commit`.
 
 use std::sync::{Arc, Mutex};

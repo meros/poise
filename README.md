@@ -69,9 +69,6 @@ A new build that crashes, hangs or does not start is replaced by the old one wit
   touchpads.
 - **X11 apps** run through xwayland-satellite, which hides some X11 details from Poise.
 - **Colour profiles, zoom, screen readers:** not built.
-- **A test on giving back graphics memory** (`release_frees_gpu_memory`) fails now and then, and the
-  cause is not known.
-
 - **Touchscreens and pens** work, but are tested with simulated devices only, not on real screens.
   Poise has no on-screen keyboard and no touch gestures of its own.
 

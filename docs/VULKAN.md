@@ -10,23 +10,19 @@ poise --renderer vulkan        # or: renderer = "vulkan" in config.toml
 **`auto` is GLES today.** One user has run Vulkan as the daily renderer since 23 December 2026 and
 says that it seems to work. There are no numbers from a real screen yet.
 
-<!-- 0.9: if Vulkan becomes the default, change this, SETTINGS.md, ARCHITECTURE.md, `poise --help` and the release notes, and take
-     out the section on that. -->
-
 `poisectl debug dump` says which one draws, under `backend.renderer`: `asked_for`, `active`,
 `device`, and `why_not` when Vulkan was asked for and GLES draws.
 
 ## When Vulkan becomes the default
 
-The plan is Vulkan as the default in 0.9, if it still wins after a few normal days. It wins when
-every row is met; until then `auto` is GLES. Numbers come from paired, alternating runs with the GPU
-clock recorded, never from two different days.
+Not in 0.9. It becomes the default when every row is met; until then `auto` is GLES. Numbers come
+from paired, alternating runs with the GPU clock recorded, never from two different days.
 
 | What | Met when | State |
 | --- | --- | --- |
-| GPU time | edge, with a wallpaper, 1, 10 and 40 windows: no scene slower than GLES, after GLES gets its own fix for the blended background | without a wallpaper 14 to 29 % less, before that GLES fix |
+| GPU time | edge, with a wallpaper, 1, 10 and 40 windows: no scene slower than GLES | without a wallpaper 14 to 29 % less, before GLES drew a full background without blending; to be measured again |
 | CPU time | the same runs: no scene with more CPU time than GLES | to be measured with a wallpaper |
-| GPU memory | every MB beyond GLES explained, and the kernel's count at most 10 % above | 138.5 against 116.1 MB with 1 window |
+| GPU memory | every MB beyond GLES explained, and the kernel's count at most 10 % above | 138.5 against 116.1 MB with 1 window, before Vulkan gave back its upload memory; to be measured again |
 | Real use | three normal days with sleep, lock, replug and the big screen: no error, no fallback, no lost flip in the log | first night without errors, without sleep |
 | Waking | the first frame after dark screens is no slower than with GLES | 0.35 s of drawing after 9 hours, once |
 | Fallback | a Vulkan that cannot start, and one that fails while it draws, end in GLES | tested on the virtual card, to be run again on the final build |
@@ -41,7 +37,8 @@ buffers it has imported, so that a wake need not bring them back. GLES cannot: S
 imported dmabufs in a cache of its own for as long as the client has them, and offers no way to
 empty it.
 
-The change of the default is then a commit of its own.
+The change of the default is then a commit of its own. It also changes the text above, SETTINGS.md,
+ARCHITECTURE.md and `poise --help`.
 
 ## What to expect
 

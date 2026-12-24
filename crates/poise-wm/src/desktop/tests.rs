@@ -167,7 +167,7 @@ fn the_plan_has_every_window_and_the_focus() {
     assert_eq!(plan.focus, poise_shell::Focus::Window(WindowId(1)));
 }
 
-/// swaypplet's switcher fades out the workspace it came from while that one is still shown, then
+/// posture's switcher fades out the workspace it came from while that one is still shown, then
 /// switches. A plain switch back later shows every window of it at full opacity, and the grow of
 /// the picked workspace after the switch still has its transform to settle from.
 #[test]

@@ -13,8 +13,8 @@
 //! screen then), and it is freed once per hidden stretch. Then Mesa is asked twice, [`TRIM_AFTER`]
 //! apart, to let the freed buffers go (`trim_freed_buffers`). Mesa's cache (iris, 26.3) acts
 //! only at a free, on buffers freed more than one whole second before it, by a clock that counts
-//! whole seconds: the first trim marks them purgeable, the second closes them. Freed 1.5 s
-//! before, a buffer was one clock second old in about half the cases, and nothing was marked.
+//! whole seconds: the first trim marks buffers purgeable, the second closes those (measured: 45 MB).
+//! It does not reach all of them: some large buffers of the release were not marked.
 
 use std::time::{Duration, Instant};
 

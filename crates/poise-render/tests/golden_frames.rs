@@ -215,7 +215,7 @@ fn make_dashboard_buffer(w: u32, h: u32, hue_shift: f32) -> Vec<u8> {
     buf
 }
 
-/// Synthesize a transparent foreground overlay for a `swaypplet` glass dock & OSD card.
+/// Synthesize a transparent foreground overlay for a `posture` glass dock & OSD card.
 fn make_glass_hud_overlay(w: u32, h: u32, bar: Rect, osd: Rect) -> Vec<u8> {
     let mut buf = vec![0u8; (w * h * 4) as usize];
     let fill_pill = |buf: &mut [u8], px: Rect, rgba: [u8; 4]| {
@@ -700,7 +700,7 @@ fn golden_wlrfx_liquid_glass_cards() {
     let (w1, _) = wm.open_window("backdrop-a", "dashboard");
     let (w2, _) = wm.open_window("backdrop-b", "dashboard");
 
-    // Configure two swaypplet-style Liquid Glass layer namespaces via `apply_directives`.
+    // Configure two posture-style Liquid Glass layer namespaces via `apply_directives`.
     let mut bar_fx = LayerEffects::default();
     bar_fx
         .apply_directives(
@@ -712,7 +712,7 @@ fn golden_wlrfx_liquid_glass_cards() {
              liquid_glass_fill_color #1d2230; liquid_glass_fill_alpha 0.34",
         )
         .unwrap();
-    wm.layer_effects.insert("swaypplet-bar".to_string(), bar_fx);
+    wm.layer_effects.insert("posture-bar".to_string(), bar_fx);
 
     let mut osd_fx = LayerEffects::default();
     osd_fx
@@ -725,7 +725,7 @@ fn golden_wlrfx_liquid_glass_cards() {
              liquid_glass_fill_color #242938; liquid_glass_fill_alpha 0.28",
         )
         .unwrap();
-    wm.layer_effects.insert("swaypplet-osd".to_string(), osd_fx);
+    wm.layer_effects.insert("posture-osd".to_string(), osd_fx);
 
     let mut scene = SceneGraph::new();
     let mut reconciler = LookRig::new(ReconcilerConfig {
@@ -767,11 +767,11 @@ fn golden_wlrfx_liquid_glass_cards() {
     let bar_rect = Rect::new(110.0, 18.0, 420.0, 34.0);
     let osd_rect = Rect::new(170.0, 218.0, 300.0, 96.0);
 
-    // Add swaypplet-bar layer surface with explicit wlrfx rounded pill shape.
+    // Add posture-bar layer surface with explicit wlrfx rounded pill shape.
     let bar_surf = scene.surfaces.create_surface();
     scene
         .surfaces
-        .set_layer_namespace(bar_surf, Some("swaypplet-bar".to_string()));
+        .set_layer_namespace(bar_surf, Some("posture-bar".to_string()));
     scene.surfaces.set_effect_shape(
         bar_surf,
         SurfaceEffectShapeState::Explicit(vec![EffectShape {
@@ -782,11 +782,11 @@ fn golden_wlrfx_liquid_glass_cards() {
     );
     scene.surfaces.set_alpha_multiplier(bar_surf, 1.0);
 
-    // Add swaypplet-osd layer surface with feathered droplet shape + wp-alpha-modifier = 0.90.
+    // Add posture-osd layer surface with feathered droplet shape + wp-alpha-modifier = 0.90.
     let osd_surf = scene.surfaces.create_surface();
     scene
         .surfaces
-        .set_layer_namespace(osd_surf, Some("swaypplet-osd".to_string()));
+        .set_layer_namespace(osd_surf, Some("posture-osd".to_string()));
     scene.surfaces.set_effect_shape(
         osd_surf,
         SurfaceEffectShapeState::Explicit(vec![EffectShape {
@@ -829,7 +829,7 @@ fn golden_wlrfx_liquid_glass_cards() {
         scene.root,
         SceneNodeKind::LayerSurface {
             surface: bar_surf,
-            namespace: "swaypplet-bar".to_string(),
+            namespace: "posture-bar".to_string(),
         },
         OUTPUT,
     );
@@ -839,7 +839,7 @@ fn golden_wlrfx_liquid_glass_cards() {
         scene.root,
         SceneNodeKind::LayerSurface {
             surface: osd_surf,
-            namespace: "swaypplet-osd".to_string(),
+            namespace: "posture-osd".to_string(),
         },
         OUTPUT,
     );

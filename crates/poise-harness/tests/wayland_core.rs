@@ -64,18 +64,18 @@ fn real_wayland_clients_tile_split_focus_and_close() {
 }
 
 #[test]
-fn swaypplet_glass_surface_extensions_work_end_to_end() {
+fn posture_glass_surface_extensions_work_end_to_end() {
     let comp = HeadlessCompositor::start(1280, 720);
 
-    // Push swaypplet-style liquid glass material over SWAYSOCK `layer_effects`.
-    let cmd = r#"layer_effects "swaypplet-bar" "liquid_glass enable; liquid_glass_surface droplet; liquid_glass_refraction 1.50; liquid_glass_frost_radius 18.0; liquid_glass_fill_color #32302f; liquid_glass_fill_alpha 0.50""#;
+    // Push posture-style liquid glass material over SWAYSOCK `layer_effects`.
+    let cmd = r#"layer_effects "posture-bar" "liquid_glass enable; liquid_glass_surface droplet; liquid_glass_refraction 1.50; liquid_glass_frost_radius 18.0; liquid_glass_fill_color #32302f; liquid_glass_fill_alpha 0.50""#;
     let reply = comp.run_command(cmd);
     assert!(
         reply.contains("\"success\":true"),
         "layer_effects failed: {reply}"
     );
 
-    // Connect a real Wayland layer-shell client in namespace "swaypplet-bar"
+    // Connect a real Wayland layer-shell client in namespace "posture-bar"
     // and bind BOTH wlrfx_background_effect_shape_manager_v1 (v2) AND wp_alpha_modifier_v1!
     let mut bar = WaylandTestClient::connect(&comp.wayland_socket);
     assert!(
@@ -87,7 +87,7 @@ fn swaypplet_glass_surface_extensions_work_end_to_end() {
         "compositor must advertise wp_alpha_modifier_v1"
     );
 
-    bar.open_layer_surface("swaypplet-bar");
+    bar.open_layer_surface("posture-bar");
     bar.set_feathered_effect_shapes(&[EffectShape {
         rect: Rect::new(8.0, 4.0, 384.0, 40.0),
         radii: [16.0, 16.0, 16.0, 16.0],
@@ -168,7 +168,7 @@ fn card_at(x: f32) -> EffectShape {
     }
 }
 
-/// swaypplet's Helm, closed on a big screen and opened on a small one: its fade had begun before
+/// posture's Helm, closed on a big screen and opened on a small one: its fade had begun before
 /// the first buffer, and Poise drew the glass where the card was on the big screen.
 #[test]
 fn a_surface_shown_again_elsewhere_has_no_glass_at_the_old_place() {
@@ -260,7 +260,7 @@ fn gtk4_protocols_dmabuf_decoration_viewporter_fractional_scale_and_subsurfaces(
         "compositor must advertise wl_subcompositor"
     );
 
-    client.open_toplevel("gtk-app", "swaypplet");
+    client.open_toplevel("gtk-app", "posture");
     client.request_decoration();
     assert_eq!(
         client.state.decoration_mode,
@@ -295,12 +295,12 @@ fn layer_shell_geometry_exclusive_zone_keyboard_interactivity_and_input_clipping
     win.open_toplevel("terminal", "alacritty");
     assert_eq!(win.wait_for_size((1280, 720)), (1280, 720));
 
-    // Open a swaypplet top bar (height=40, margin.top=6, exclusive_zone=40) with a centered
+    // Open a posture top bar (height=40, margin.top=6, exclusive_zone=40) with a centered
     // pill input_region (x=400..880) so clicks outside the pill pass through.
     let mut bar = WaylandTestClient::connect(&comp.wayland_socket);
     bar.open_layer_surface_configured(
         zwlr_layer_shell_v1::Layer::Top,
-        "swaypplet-bar",
+        "posture-bar",
         zwlr_layer_surface_v1::Anchor::Top
             | zwlr_layer_surface_v1::Anchor::Left
             | zwlr_layer_surface_v1::Anchor::Right,
@@ -322,18 +322,18 @@ fn layer_shell_geometry_exclusive_zone_keyboard_interactivity_and_input_clipping
     // Clicking inside bar's pill input region (500, 20) gives OnDemand keyboard focus to bar!
     let click_bar: serde_json::Value =
         serde_json::from_str(&comp.run_command("poise_click 500 20")).unwrap();
-    assert_eq!(click_bar[0]["focused_layer"], "swaypplet-bar");
+    assert_eq!(click_bar[0]["focused_layer"], "posture-bar");
 
     // Clicking outside bar's pill input region (50, 20) passes through and clears layer focus!
     let click_outside: serde_json::Value =
         serde_json::from_str(&comp.run_command("poise_click 50 20")).unwrap();
     assert!(click_outside[0]["focused_layer"].is_null());
 
-    // Open a swaypplet-helm Overlay with KeyboardInteractivity::Exclusive -> immediately steals focus!
+    // Open a posture-helm Overlay with KeyboardInteractivity::Exclusive -> immediately steals focus!
     let mut helm = WaylandTestClient::connect(&comp.wayland_socket);
     helm.open_layer_surface_configured(
         zwlr_layer_shell_v1::Layer::Overlay,
-        "swaypplet-helm",
+        "posture-helm",
         zwlr_layer_surface_v1::Anchor::Top
             | zwlr_layer_surface_v1::Anchor::Bottom
             | zwlr_layer_surface_v1::Anchor::Left
@@ -346,7 +346,7 @@ fn layer_shell_geometry_exclusive_zone_keyboard_interactivity_and_input_clipping
     );
     let with_helm: serde_json::Value =
         serde_json::from_str(&comp.run_command("poise_inspect_layers")).unwrap();
-    assert_eq!(with_helm["keyboard_focus_layer"], "swaypplet-helm");
+    assert_eq!(with_helm["keyboard_focus_layer"], "posture-helm");
 
     // Destroying helm returns keyboard focus cleanly to the tiled window.
     helm.destroy_layer_surface();
@@ -361,7 +361,7 @@ fn layer_shell_exclusive_zone_reserves_bar_space_for_tiled_windows() {
 
     let mut bar = WaylandTestClient::connect(&comp.wayland_socket);
     bar.open_layer_surface_anchored(
-        "swaypplet-bar",
+        "posture-bar",
         zwlr_layer_surface_v1::Anchor::Top
             | zwlr_layer_surface_v1::Anchor::Left
             | zwlr_layer_surface_v1::Anchor::Right,
@@ -446,13 +446,13 @@ fn sway_ipc_daily_driver_queries_and_nop_binding_events() {
         .expect("get_seats");
     assert!(seats.payload_str().unwrap().contains("seat0"));
 
-    let _ = comp.run_command("mode swaypplet-jump");
+    let _ = comp.run_command("mode posture-jump");
     let state = ipc
         .send(poise_ipc::MessageType::GetBindingState, &[])
         .expect("get_binding_state");
-    assert!(state.payload_str().unwrap().contains("swaypplet-jump"));
+    assert!(state.payload_str().unwrap().contains("posture-jump"));
 
-    // swaypplet's Meta+Tab workspace switcher drives the row with `workspace_transform`.
+    // posture's Meta+Tab workspace switcher drives the row with `workspace_transform`.
     let tx_ok = comp.run_command(r#"workspace_transform "1" 0.8 0.85 -1061 0"#);
     assert!(
         tx_ok.contains("\"success\":true"),
@@ -471,9 +471,9 @@ fn sway_ipc_daily_driver_queries_and_nop_binding_events() {
 
     let mut sub = comp.ipc();
     assert!(sub.subscribe(&["binding"]).unwrap().contains("true"));
-    let _ = comp.run_command("nop swaypplet toggle");
+    let _ = comp.run_command("nop posture toggle");
     let ev = sub.next_event().expect("binding event");
-    assert!(ev.payload_str().unwrap().contains("nop swaypplet toggle"));
+    assert!(ev.payload_str().unwrap().contains("nop posture toggle"));
 }
 
 #[test]
@@ -685,13 +685,13 @@ fn tier3_real_wayland_clients_render_tiled_overview_and_glass_via_llvmpipe() {
         "bottom-right tile should be emerald: {br_mean:?}"
     );
 
-    let fx_cmd = r#"layer_effects "swaypplet-hud" "liquid_glass enable; liquid_glass_surface droplet; liquid_glass_frost_radius 18.0; liquid_glass_refraction 1.52; liquid_glass_fill_color #202634; liquid_glass_fill_alpha 0.30""#;
+    let fx_cmd = r#"layer_effects "posture-hud" "liquid_glass enable; liquid_glass_surface droplet; liquid_glass_frost_radius 18.0; liquid_glass_refraction 1.52; liquid_glass_fill_color #202634; liquid_glass_fill_alpha 0.30""#;
     assert!(comp.run_command(fx_cmd).contains("\"success\":true"));
 
     let mut hud = WaylandTestClient::connect(&comp.wayland_socket);
     hud.open_layer_surface_configured(
         zwlr_layer_shell_v1::Layer::Overlay,
-        "swaypplet-hud",
+        "posture-hud",
         zwlr_layer_surface_v1::Anchor::Top
             | zwlr_layer_surface_v1::Anchor::Bottom
             | zwlr_layer_surface_v1::Anchor::Left

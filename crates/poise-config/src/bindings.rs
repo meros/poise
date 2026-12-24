@@ -21,7 +21,7 @@ pub type GestureOutcome = poise_input::GestureOutcome<InputAction>;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum InputAction {
     Wm(WmCommand),
-    /// Execute a sequence of WM commands (e.g. `mode default; exec swaypplet-jump cancel`).
+    /// Execute a sequence of WM commands (e.g. `mode default; exec posture-jump cancel`).
     WmSequence {
         commands: Vec<WmCommand>,
         raw_command: String,

@@ -1,7 +1,7 @@
 //! Tier 3: a dropdown of a layer surface opens, above the Overlay layer it belongs to, at the
 //! place its positioner gives, at output scales 1, 1.5 and 2.
 //!
-//! The client is shaped like swaypplet's Helm settings (GTK4 with gtk4-layer-shell): an
+//! The client is shaped like posture's Helm settings (GTK4 with gtk4-layer-shell): an
 //! exclusive-keyboard Overlay layer surface. A `GtkDropDown` opens a `GtkPopover`, which is an
 //! `xdg_popup` made with a null parent (`xdg_surface.get_popup(None)`) and then given the layer
 //! surface as parent with `zwlr_layer_surface_v1.get_popup`, grabbed on the button press that
@@ -37,7 +37,7 @@ fn open_helm(comp: &HeadlessCompositor) -> WaylandTestClient {
     let mut helm = WaylandTestClient::connect(&comp.wayland_socket);
     helm.open_layer_surface_configured(
         zwlr_layer_shell_v1::Layer::Overlay,
-        "swaypplet",
+        "posture",
         zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Right,
         (40, 40, 0, 0),
         HELM,
