@@ -84,8 +84,8 @@ struct Snapshot {
     /// Poise learns it from here.
     #[serde(default)]
     outputs_off: Vec<String>,
-    /// A touchscreen was there. Its device comes back a moment after the apps may ask: see
-    /// `screen_device_removed` for why the capability must not go meanwhile.
+    /// Apps were told that there is touch. The device may be away now, or come back a moment after
+    /// they ask: see `screen_device_removed` for why the capability must not go.
     #[serde(default)]
     touchscreen: bool,
     /// What else commands and clients changed since the config was read.
@@ -839,7 +839,7 @@ impl PoiseState {
             shell,
             xkb_layout: self.xkb_layout_names().1 as u32,
             pointer: (self.pointer_pos.x, self.pointer_pos.y),
-            touchscreen: self.has_touchscreen(),
+            touchscreen: self.seat.get_touch().is_some(),
             outputs_off: self
                 .world
                 .outputs()
