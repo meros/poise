@@ -196,7 +196,9 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                        --seat <name>                 udev seat whose GPUs --drm drives (default: the libseat seat)\n  \
                        --drm-device <path>           Only open this DRM node on --drm (repeatable; e.g. a vkms card)\n  \
                        --no-libinput                 Open no input devices on --drm (input via IPC/virtual input)\n  \
-                       --renderer <auto|gles|vulkan> What draws (default: the config's renderer; auto is GLES)\n  \
+                       --renderer <auto|gles|vulkan> What draws (default: the config's renderer, else auto)\n  \
+                                                     auto: Vulkan on a real GPU, else GLES; always GLES while\n  \
+                                                     ~/.config/poise/no-vulkan exists\n  \
                        --width <px>                  Width without a real screen (default: 1280)\n  \
                        --height <px>                 Height without a real screen (default: 720)\n  \
                        --socket <name>               Wayland socket name\n  \

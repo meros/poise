@@ -70,9 +70,9 @@ The first version meant for every day, for people who like sway.
 - Poise has run every day on one laptop only, with Intel graphics and NixOS.
 - HDR is off, and gives a black picture on that laptop's own screen.
 - One graphics card, and one set of settings for each kind of input device.
-- Vulkan as the default is new. It has not been through several normal days, a real sleep and wake,
-  or a login on a real screen (only live switches): see
-  [VULKAN.md](VULKAN.md#why-vulkan-is-the-default).
+- Vulkan as the default is new. It has run on one kind of Intel graphics only, never on AMD or
+  NVIDIA. It has not been through several normal days, a real sleep and wake, or a login on a real
+  screen (only live switches): see [VULKAN.md](VULKAN.md#why-vulkan-is-the-default).
 - How much power Poise uses, and how it does beside other compositors, has not been measured on a
   real screen.
 

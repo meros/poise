@@ -65,6 +65,8 @@ pub struct VulkanCapabilities {
     pub device_name: String,
     pub api_version: (u32, u32, u32),
     pub is_software: bool,
+    /// A GPU that a virtual machine passes on. What really draws is not known.
+    pub is_virtual: bool,
     pub supports_f16_target: bool,
     pub supports_hdr10_format: bool,
     pub supports_dmabuf_import: bool,
