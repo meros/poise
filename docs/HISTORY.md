@@ -6,7 +6,7 @@ time, and many no longer exist. For today, start at the [README](../README.md).
 
 | Page | What it holds |
 | --- | --- |
-| [milestones.md](history/milestones.md) | The long roadmap up to group L (24 December 2026): what shipped, in which commit |
+| [milestones.md](history/milestones.md) | The long roadmap up to group M (24 December 2026): what shipped, in which commit |
 | [engine-and-shell-steps.md](history/engine-and-shell-steps.md) | The plan to split the engine from the window manager, and what each of its steps landed |
 | [efficiency.md](history/efficiency.md) | The search for wasted CPU, GPU and memory, landing by landing |
 | [performance-diary.md](history/performance-diary.md) | Every baseline that was recorded, with the reasons for each change |
