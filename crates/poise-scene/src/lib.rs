@@ -1,4 +1,5 @@
-//! Plane 2: Retained, transformable, multi-instanced scene graph.
+//! The scene: a graph that is kept between frames. Its nodes have transforms, and one surface can
+//! stand in several places.
 //!
 //! Zero Wayland, Smithay, OS, or GPU dependencies.
 

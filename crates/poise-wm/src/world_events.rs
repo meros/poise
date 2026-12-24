@@ -152,7 +152,7 @@ impl WmState {
 
     /// As in sway, windows are never maximised or minimised; the engine answers with the state
     /// they have. Moves and resizes with the pointer are still started by the backend
-    /// (`begin_floating_drag`) until the shell captures the pointer (step 8).
+    /// (`begin_floating_drag`) until the shell captures the pointer.
     fn window_request(&mut self, window: WindowId, request: Request) -> Vec<WmEvent> {
         match request {
             Request::Fullscreen {

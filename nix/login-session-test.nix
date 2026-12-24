@@ -1,6 +1,6 @@
 # Poise as a login session, end to end in a VM: greetd runs a session dispatcher that starts
 # poise-session when ~/.config/poise/use-poise-session exists and sway otherwise (the setup in
-# docs/DOGFOODING.md), with the startup line Home Manager writes into a sway config.
+# docs/history/dogfooding.md), with the startup line Home Manager writes into a sway config.
 #
 # poise-session runs Poise under poise-host. The test upgrades the user's profile and switches,
 # goes back, breaks builds, kills Poise and the host, and checks that an app and every session

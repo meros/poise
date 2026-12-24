@@ -202,7 +202,7 @@ pub(super) fn try_run(sub: &str, rest: &[String], client: &mut AiClient) -> bool
                         };
                         params.outcome = Some(AuditOutcome::parse(raw).unwrap_or_else(|| {
                             eprintln!(
-                                "invalid --outcome `{raw}` (expected allowed, denied, dry_run, or failed)"
+                                "invalid --outcome `{raw}` (expected allowed, denied, dry_run, pending_approval or failed)"
                             );
                             std::process::exit(2);
                         }));

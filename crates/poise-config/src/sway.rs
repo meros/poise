@@ -1935,7 +1935,7 @@ input "type:touchpad" {
   tap disabled
 }
 output "*" {
-  bg /home/meros/Pictures/wallpapers/beach-waves-4k.jpg fill
+  bg /home/user/Pictures/wallpapers/beach-waves-4k.jpg fill
 }
 mode "swaypplet-jump" {
   bindsym Escape mode default; exec swaypplet-jump cancel
@@ -1983,7 +1983,7 @@ layer_effects "swaypplet-bar" {
         assert_eq!(
             cfg.wallpaper.path.as_deref(),
             Some(std::path::Path::new(
-                "/home/meros/Pictures/wallpapers/beach-waves-4k.jpg"
+                "/home/user/Pictures/wallpapers/beach-waves-4k.jpg"
             ))
         );
         assert_eq!(cfg.window_rules.len(), 4);

@@ -54,13 +54,11 @@ pub enum ModeOutcome {
     Pop { commit: Option<WmCommand> },
 }
 
-/// Non-destructive composition mode trait.
-///
-/// Modes override scene presentation via `scene_overrides` and intercept input without
-/// mutating `poise-wm` until the user commits an action.
-/// The surface of a window, as the look keeps it until `World` (step 5).
+/// The surface of a window, as the look keeps it.
 pub type Surfaces<'a> = &'a dyn Fn(WindowId) -> Option<SurfaceId>;
 
+/// A composition mode: it changes how the scene is shown (`scene_overrides`) and takes input,
+/// and changes nothing in `poise-wm` until the user picks something.
 pub trait CompositionMode {
     fn name(&self) -> &'static str;
 

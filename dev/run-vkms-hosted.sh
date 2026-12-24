@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Live switch phase 2 on the virtual KMS card: poise-host owns the seat and the vkms card, Poise
+# Live switch on the virtual KMS card: poise-host owns the seat and the vkms card, Poise
 # runs `--drm` under it and is killed (kill -9) and replaced while real clients run. The screen must
 # keep its last frame (never dark), the apps must stay, a takeover must not modeset. Prints the
-# freeze per kill. See docs/LIVE_SWITCH.md, phase 2.
+# freeze per kill. See docs/LIVE_SWITCH.md.
 #
 #   dev/run-vkms-hosted.sh [--kills N] [--from DIR] [-- POISE ARGS]
 #

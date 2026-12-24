@@ -127,7 +127,7 @@ pub const HEAP_TRIM_AFTER: Duration = Duration::from_secs(10);
 
 /// Give the pages of freed heap memory back to the system. glibc keeps them after large
 /// transient buffers (a wallpaper decode, a capture, a reload), so a long session's heap grew to
-/// about 100 MB of mostly free memory that went to swap (docs/EFFICIENCY.md, item 14).
+/// about 100 MB of mostly free memory that went to swap (docs/history/efficiency.md, item 14).
 fn trim_heap() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: malloc_trim has no preconditions; it only releases free memory.

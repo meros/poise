@@ -2,7 +2,7 @@
 //!
 //! `build.rs` compiles `src/shaders.rs` to SPIR-V, and [`frame`] draws a `RenderGraph` with graphics
 //! pipelines step by step as `gles/mod.rs` does. `tests/vulkan_parity.rs` compares the two pixel by
-//! pixel. The plan, and what is still missing, is in `docs/VULKAN.md`.
+//! pixel. What it draws with, and what is still missing, is in `docs/VULKAN.md`.
 //!
 //! Each output keeps its scene and effect targets between frames ([`pool`]), so a frame draws only what
 //! changed. It draws into a screen's dmabuf and returns a fence, or into memory and waits. Client

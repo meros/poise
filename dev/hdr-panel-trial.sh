@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Shows HDR on the built-in Intel panel for about 8 s and sets, one after the other, the panel's own HDR
-# registers, which the kernel leaves alone on eDP 1.5 panels. docs/HARDWARE.md, "HDR on the built-in
-# panel", has the result of the run of 2026-12-23 (black in every step) and what the registers mean.
+# registers, which the kernel leaves alone on eDP 1.5 panels. docs/history/hardware-probe.md
+# has the result of the run of 2026-12-23 (black in every step) and what the registers mean.
 #
 #   as root, from a Poise login under poise-host, with a second screen on:  dev/hdr-panel-trial.sh
 #

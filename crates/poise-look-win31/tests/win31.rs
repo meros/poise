@@ -608,7 +608,7 @@ fn i3_desktop(look: &Win31Look) -> (WmState, Desktop, OutputId) {
     let (output, _) = wm.add_output("HEADLESS-1", OUTPUT, 1.0);
     wm.set_gaps(0.0, 0.0);
     let metrics = look.metrics(1.0);
-    // Until layout reads `LookMetrics.groups`, the backend sets this from the look (step 3b).
+    // As the shell does: the height comes from the look.
     wm.tab_bar_height = metrics.groups.values().next().unwrap().per_slot;
     let (editor, _) = wm.open_window("Write - LETTER.WRI", "write");
     let _ = wm.open_window("Terminal", "terminal");

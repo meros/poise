@@ -1,6 +1,6 @@
 //! `Desktop` against what is drawn and told: random command sequences run through the WM, then
 //! `DesktopCache` describes them and the look draws that. The desktop must agree with the WM and
-//! with what the look drew before it read the desktop (step 3b) on outer and content rects,
+//! with what the look drew before it read the desktop on outer and content rects,
 //! borders, title slots, focus and sizes; the scene must agree with the desktop on what is visible
 //! and the order it is drawn in.
 

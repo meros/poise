@@ -1,5 +1,5 @@
-//! Smithay Wayland protocol + backend adapter for Poise (headless, nested winit, offscreen GLES3,
-//! and bare-metal DRM/KMS + libinput + libseat).
+//! The engine: Wayland through Smithay, screens (DRM/KMS), devices (libinput, libseat), the lock
+//! and the loop. It can also run in a window, without a screen, or without drawing.
 
 pub use poise_host::child_env;
 pub mod counters;
