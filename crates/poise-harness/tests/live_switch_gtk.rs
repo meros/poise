@@ -76,7 +76,7 @@ impl Drop for Probe {
 
 fn ok(desk: &HostedDesk, cmd: &str) {
     let reply = desk.command(cmd);
-    assert!(reply.contains("\"success\":true"), "{cmd}: {reply}");
+    assert!(reply.contains("\"success\": true"), "{cmd}: {reply}");
 }
 
 fn devices(desk: &HostedDesk, what: &str, kinds: &[&str]) {

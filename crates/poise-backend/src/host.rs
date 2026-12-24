@@ -843,7 +843,9 @@ impl PoiseState {
             outputs_off: self
                 .world
                 .outputs()
-                .filter(|(id, _)| self.plan.outputs_off.contains(id))
+                .filter(|(id, _)| {
+                    self.plan.outputs_off.contains(id) && !self.failed_to_light.contains(id)
+                })
                 .map(|(_, o)| o.name.clone())
                 .collect(),
             settings: self.engine_settings(),

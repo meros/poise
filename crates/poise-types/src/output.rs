@@ -91,24 +91,28 @@ impl<'de> Deserialize<'de> for AdaptiveSync {
     }
 }
 
-/// `wl_output.transform` values in Sway's spelling (`normal`, `90`, `flipped-270`, ...).
+/// How a screen is turned: the values of `wl_output.transform`, which count against the clock.
+///
+/// In text (the config, `output` commands and `get_outputs`) the angle counts with the clock, as in
+/// sway: `transform 90` is [`Self::Rotate270`]. Programs that use the Wayland protocols (wlr-randr,
+/// kanshi) count against the clock, on sway too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum OutputTransform {
     #[default]
     Normal,
-    #[serde(rename = "90")]
+    #[serde(rename = "270")]
     Rotate90,
     #[serde(rename = "180")]
     Rotate180,
-    #[serde(rename = "270")]
+    #[serde(rename = "90")]
     Rotate270,
     Flipped,
-    #[serde(rename = "flipped-90")]
+    #[serde(rename = "flipped-270")]
     Flipped90,
     #[serde(rename = "flipped-180")]
     Flipped180,
-    #[serde(rename = "flipped-270")]
+    #[serde(rename = "flipped-90")]
     Flipped270,
 }
 
@@ -129,13 +133,13 @@ impl OutputTransform {
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "normal" | "0" => Self::Normal,
-            "90" => Self::Rotate90,
+            "90" => Self::Rotate270,
             "180" => Self::Rotate180,
-            "270" => Self::Rotate270,
+            "270" => Self::Rotate90,
             "flipped" => Self::Flipped,
-            "flipped-90" => Self::Flipped90,
+            "flipped-90" => Self::Flipped270,
             "flipped-180" => Self::Flipped180,
-            "flipped-270" => Self::Flipped270,
+            "flipped-270" => Self::Flipped90,
             _ => return None,
         })
     }
@@ -145,13 +149,13 @@ impl OutputTransform {
     pub const fn sway_name(self) -> &'static str {
         match self {
             Self::Normal => "normal",
-            Self::Rotate90 => "90",
+            Self::Rotate90 => "270",
             Self::Rotate180 => "180",
-            Self::Rotate270 => "270",
+            Self::Rotate270 => "90",
             Self::Flipped => "flipped",
-            Self::Flipped90 => "flipped-90",
+            Self::Flipped90 => "flipped-270",
             Self::Flipped180 => "flipped-180",
-            Self::Flipped270 => "flipped-270",
+            Self::Flipped270 => "flipped-90",
         }
     }
 
@@ -412,7 +416,7 @@ mod tests {
         assert_eq!(parse_output_directive(&["scale", "0"]), None);
         assert_eq!(
             parse_output_directive(&["transform", "flipped-90"]),
-            Some(OutputDirective::Transform(OutputTransform::Flipped90))
+            Some(OutputDirective::Transform(OutputTransform::Flipped270))
         );
         assert_eq!(
             parse_output_directive(&["adaptive_sync", "on"]),
@@ -482,6 +486,25 @@ mod tests {
                 OutputDirective::Scale(1.5),
             ]
         );
+    }
+
+    #[test]
+    fn angles_in_text_count_with_the_clock_as_in_sway() {
+        // What apps see on sway 1.12 after `output <name> transform <text>`.
+        for (text, wl) in [
+            ("normal", 0),
+            ("90", 3),
+            ("180", 2),
+            ("270", 1),
+            ("flipped", 4),
+            ("flipped-90", 7),
+            ("flipped-180", 6),
+            ("flipped-270", 5),
+        ] {
+            let turned = OutputTransform::parse(text).expect(text);
+            assert_eq!(turned.wl_value(), wl, "{text}");
+            assert_eq!(serde_json::to_value(turned).expect("text"), text);
+        }
     }
 
     #[test]

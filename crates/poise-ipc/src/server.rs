@@ -1,4 +1,4 @@
-use poise_wm::{NodeId, WindowId, WmCommand, WmEvent, WmState, WorkspaceId};
+use poise_wm::{NodeId, WindowId, WmEvent, WmState, WorkspaceId};
 use serde_json::json;
 
 use crate::protocol::{EventType, IpcError, IpcMessage, MessageType};
@@ -13,6 +13,8 @@ use crate::types::{
 pub struct IpcSessionInfo<'a> {
     /// Active composition mode (`normal`, `overview`, ...).
     pub mode_name: &'a str,
+    /// The binding modes of the config, for `GET_BINDING_MODES`.
+    pub binding_modes: &'a [&'a str],
     /// Raw config text for `GET_CONFIG`.
     pub config_text: &'a str,
     /// XKB layout descriptions (e.g. `"Swedish"`, `"English (US)"`), as waybar `sway/language`
@@ -28,6 +30,7 @@ impl Default for IpcSessionInfo<'_> {
     fn default() -> Self {
         Self {
             mode_name: "normal",
+            binding_modes: &[],
             config_text: "",
             xkb_layouts: &[],
             xkb_active_layout: 0,
@@ -131,9 +134,11 @@ impl IpcRouter {
                 })
             }
             MessageType::GetBindingModes => {
-                let mut modes: Vec<&str> = Vec::new();
-                for m in ["default", active_mode_name, wm.active_binding_mode.as_str()] {
-                    if !m.is_empty() && !modes.contains(&m) {
+                let mut modes = vec!["default"];
+                let active = [active_mode_name, wm.active_binding_mode.as_str()];
+                for &m in session.binding_modes.iter().chain(&active) {
+                    // `normal` is Poise's word for no mode of its own, such as the overview.
+                    if !m.is_empty() && m != "normal" && !modes.contains(&m) {
                         modes.push(m);
                     }
                 }
@@ -187,10 +192,10 @@ impl IpcRouter {
                 })
             }
             MessageType::Subscribe => {
-                let names: Vec<String> = serde_json::from_slice(&msg.payload)?;
+                let names = serde_json::from_slice::<Vec<String>>(&msg.payload);
                 let mut subscribed = Vec::new();
-                let mut all_valid = true;
-                for name in names {
+                let mut all_valid = names.is_ok();
+                for name in names.unwrap_or_default() {
                     if let Some(ev) = EventType::from_name(&name) {
                         subscribed.push(ev);
                     } else {
@@ -218,7 +223,12 @@ impl IpcRouter {
                 })
             }
             MessageType::GetBarConfig => {
-                let data = serde_json::to_vec(&json!([]))?;
+                // There are no bars: `bar` in the config is not supported.
+                let data = serde_json::to_vec(&if msg.payload.is_empty() {
+                    json!([])
+                } else {
+                    json!({ "success": false, "error": "No bar with that ID" })
+                })?;
                 Ok(IpcCommandOutcome {
                     reply: IpcMessage::new(MessageType::GetBarConfig, data),
                     wm_events: Vec::new(),
@@ -226,8 +236,8 @@ impl IpcRouter {
                 })
             }
             MessageType::Sync => {
-                let _ = WmCommand::Nop(None);
-                let data = serde_json::to_vec(&json!({ "success": true }))?;
+                // Sway answers so too: `sync` is for X11.
+                let data = serde_json::to_vec(&json!({ "success": false }))?;
                 Ok(IpcCommandOutcome {
                     reply: IpcMessage::new(MessageType::Sync, data),
                     wm_events: Vec::new(),
@@ -275,6 +285,18 @@ impl IpcRouter {
                     | WmEvent::WorkspaceMoved { .. }
             )
         })
+    }
+
+    /// Sway's first `tick` event, which a client gets when it subscribes to them: what it does
+    /// from then on is seen by the client.
+    #[must_use]
+    pub fn first_tick_event() -> IpcMessage {
+        IpcMessage::event(
+            EventType::Tick,
+            json!({ "first": true, "payload": "" })
+                .to_string()
+                .into_bytes(),
+        )
     }
 
     /// Sway `shutdown` event sent to subscribers when the compositor exits.

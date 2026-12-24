@@ -26,7 +26,7 @@ const MARGIN: i32 = 10;
 fn desk(scale: &str) -> HeadlessCompositor {
     let comp = HeadlessCompositor::start_with_gles(1280, 720, flat_config(), true);
     let reply = comp.run_command(&format!("output HEADLESS-1 scale {scale}"));
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
     let want: f64 = scale.parse().unwrap();
     wait::wait_for("the output to take its scale", || {
         comp.get_outputs()

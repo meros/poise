@@ -504,7 +504,8 @@ fn wlr_output_management_reports_heads_and_applies_test_and_apply() {
     });
     assert_eq!(r, "succeeded");
     let outs = wait_outputs(&comp, "rotated output", |o| {
-        output(o, "HEADLESS-1").transform == "90"
+        // `get_outputs` counts with the clock, the protocol against it, as on sway.
+        output(o, "HEADLESS-1").transform == "270"
     });
     let o = output(&outs, "HEADLESS-1");
     assert_eq!((o.rect.width, o.rect.height), (540, 960));

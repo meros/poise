@@ -340,7 +340,7 @@ fn frames_dir() -> Frames {
 
 fn ok(comp: &HeadlessCompositor, cmd: &str) {
     let reply = comp.run_command(cmd);
-    assert!(reply.contains("\"success\":true"), "{cmd}: {reply}");
+    assert!(reply.contains("\"success\": true"), "{cmd}: {reply}");
 }
 
 #[test]

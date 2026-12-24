@@ -28,7 +28,10 @@ fn tier3_ai_control_plane_off_workspace_capture_dry_run_undo_and_mcp() {
     c1.commit_rgba_shm_buffer(160, 100, &buf1);
 
     // Switch to workspace 2 and open browser + terminal windows.
-    assert!(comp.run_command("workspace 2").contains("\"success\":true"));
+    assert!(
+        comp.run_command("workspace 2")
+            .contains("\"success\": true")
+    );
     let mut c2 = WaylandTestClient::connect(&comp.wayland_socket);
     c2.open_toplevel("PR #99 - Firefox", "firefox");
     let crimson = [220u8, 44, 72, 255];

@@ -64,6 +64,8 @@ Left out of 0.9 so that it gets finished. What people miss most comes first afte
 | --- | --- |
 | Apps are not told a whole-number scale (`preferred_buffer_scale`) | An app opened with it could lose its windows when `poise-host` goes back to an older Poise. The host has to change first |
 | Settings and commands that are read and do nothing | Marked in [SETTINGS.md](SETTINGS.md), so that a config from sway still loads |
+| Some answers and events of sway: a change of the keyboard layout (Waybar shows the old one), a new workspace, and fields in the lists | Listed with the programs that were checked, in [SWAY_PARITY.md](SWAY_PARITY.md#programs-for-sway) |
+| `bar` and swaybar | Not built. Waybar works |
 | Buttons, rings and strips on drawing tablets | Not built |
 | Drag and drop with a finger | Not built |
 | Gestures on a touchscreen, for the overview and the workspaces | Not built |

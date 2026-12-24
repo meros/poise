@@ -170,6 +170,8 @@ pub struct PoiseState {
     /// DRM backend on a `noop` seat does.
     pub test_session_switch: Option<bool>,
     pub pending_output_power: Vec<(OutputId, bool)>,
+    /// Outputs that should be on, but whose last commit was refused.
+    pub(crate) failed_to_light: HashSet<OutputId>,
     /// Pointer targets from `seat - cursor move|set`. When `defer_pointer_warps` is set (DRM),
     /// the backend applies them like libinput motion; otherwise they apply at once.
     pub pending_pointer_warps: Vec<Point>,
@@ -499,6 +501,7 @@ impl PoiseState {
             input_held: false,
             test_session_switch: None,
             pending_output_power: Vec::new(),
+            failed_to_light: HashSet::new(),
             pending_pointer_warps: Vec::new(),
             defer_pointer_warps: false,
             wallpaper,

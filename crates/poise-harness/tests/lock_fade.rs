@@ -27,7 +27,7 @@ fn wait_for_phase(comp: &HeadlessCompositor, want: &str) {
 
 fn arm(comp: &HeadlessCompositor, ms: u32) {
     let reply = comp.run_command(&format!("lock_fade on {ms}"));
-    assert_eq!(reply, r#"[{"success":true}]"#);
+    assert_eq!(reply, r#"[ { "success": true } ]"#);
 }
 
 /// Ask for the lock and get its surface configured, without drawing.

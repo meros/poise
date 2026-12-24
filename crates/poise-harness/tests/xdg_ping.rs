@@ -83,7 +83,7 @@ fn a_client_that_stops_answering_is_reported_and_left_alone() {
     // Asking it to close pings it too (this client ignores the close).
     let sent = v["sent"].as_u64().unwrap();
     let reply = comp.run_command("[app_id=healthy] kill");
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
     let v = wait_ping(&comp, &mut healthy, "the close ping answered", |v| {
         v["answered"].as_u64() > Some(sent)
     });
@@ -119,7 +119,7 @@ fn a_client_that_stops_answering_is_reported_and_left_alone() {
 
     // Asking it to close does not kill it.
     let reply = comp.run_command("[app_id=frozen] kill");
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
     frozen.roundtrip();
     let tree = serde_json::to_string(&comp.get_tree()).unwrap();
     assert!(tree.contains("\"frozen\""), "the window is still there");

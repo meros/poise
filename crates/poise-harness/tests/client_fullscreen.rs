@@ -34,7 +34,7 @@ fn open(comp: &HeadlessCompositor, name: &str) -> InputTestClient {
 
 fn ok(comp: &HeadlessCompositor, command: &str) {
     let reply = comp.run_command(command);
-    assert!(!reply.contains("\"success\":false"), "{command}: {reply}");
+    assert!(!reply.contains("\"success\": false"), "{command}: {reply}");
 }
 
 fn wait(what: &str, mut done: impl FnMut() -> bool) {

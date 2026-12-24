@@ -55,7 +55,7 @@ impl Desk {
 
     fn run(&self, command: &str) {
         let reply = self.comp.run_command(command);
-        assert!(reply.contains("\"success\":true"), "{command}: {reply}");
+        assert!(reply.contains("\"success\": true"), "{command}: {reply}");
     }
 
     /// Every app draws at the size it was told last.
@@ -136,7 +136,7 @@ fn a_reload_changes_the_look_only_when_the_file_names_another() {
         dump["set_at_runtime"]["look"].clone()
     };
     let reply = comp.run_command("poise_look win31");
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
     assert_eq!(set(), "win31");
     write(&path, "gaps inner 4\ncorner_radius 3\n");
     comp.run_command("reload");

@@ -95,6 +95,17 @@ impl ShellI3 {
         }
     }
 
+    /// The binding modes that have bindings, in the order of the config.
+    pub(crate) fn binding_modes(&self) -> Vec<String> {
+        let mut modes: Vec<String> = Vec::new();
+        for binding in &self.keymap.bindings {
+            if !modes.contains(&binding.mode) {
+                modes.push(binding.mode.clone());
+            }
+        }
+        modes
+    }
+
     /// The config's `exec` and `exec_always` commands, for the first start of a session.
     #[must_use]
     pub fn startup_commands(&self) -> Vec<String> {

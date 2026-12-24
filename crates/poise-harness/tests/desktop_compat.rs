@@ -516,7 +516,7 @@ fn sway_ipc_parity_for_waybar_modules_and_i3ipc_clients() {
     // One socket that subscribes and keeps sending requests (i3ipc, `swaymsg -m`).
     let mut sub = comp.ipc();
     let reply = sub.subscribe(&["window", "workspace"]).expect("subscribe");
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
     let version = sub
         .send(MessageType::GetVersion, &[])
         .expect("request after subscribe");
@@ -657,11 +657,11 @@ fn sway_seat_cursor_move_and_set_move_the_pointer() {
     };
 
     let reply = comp.run_command("seat - cursor set 100 200");
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
     assert_eq!(pointer(), (100.0, 200.0));
 
     let reply = comp.run_command("seat seat0 cursor move 15 -20");
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
     assert_eq!(pointer(), (115.0, 180.0));
 
     // Clamped to the output layout, like real motion.

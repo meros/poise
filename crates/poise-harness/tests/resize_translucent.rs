@@ -176,7 +176,7 @@ impl<'a> Film<'a> {
             }
         }
         let reply = self.comp.run_command(cmd);
-        assert!(reply.contains("\"success\":true"), "{cmd}: {reply}");
+        assert!(reply.contains("\"success\": true"), "{cmd}: {reply}");
         let mut moving = 0;
         let mut wrong = Vec::new();
         let mut last = before.clone();
@@ -270,7 +270,7 @@ fn a_see_through_tile_shows_the_tile_it_moves_across() {
     };
     assert_eq!(red_through_black(&film.shot("before.png")), 0);
     let reply = comp.run_command("[app_id=black] focus, move left");
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
     let mut seen = Vec::new();
     for i in 0..FRAMES {
         seen.push(red_through_black(&film.shot(&format!("move-{i:03}.png"))));

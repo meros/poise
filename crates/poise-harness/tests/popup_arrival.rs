@@ -27,7 +27,7 @@ const MENU: (i32, i32, i32, i32) = (200, 120, 240, 160);
 fn desk() -> HeadlessCompositor {
     let comp = HeadlessCompositor::start_with_gles(1280, 720, flat_config(), true);
     let reply = comp.run_command("output HEADLESS-1 scale 1.5");
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
     wait::wait_for("the output to take its scale", || {
         comp.get_outputs()
             .iter()
@@ -226,7 +226,7 @@ fn rounded_config() -> PoiseConfig {
 fn rounded_desk() -> HeadlessCompositor {
     let comp = HeadlessCompositor::start_with_gles(1280, 720, rounded_config(), true);
     let reply = comp.run_command("output HEADLESS-1 scale 1.5");
-    assert!(reply.contains("\"success\":true"), "{reply}");
+    assert!(reply.contains("\"success\": true"), "{reply}");
     wait::wait_for("the output to take its scale", || {
         comp.get_outputs()
             .iter()
