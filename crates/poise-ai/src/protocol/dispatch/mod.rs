@@ -83,6 +83,7 @@ pub(in crate::protocol) fn check_commands_workspace_scope(
         match cmd {
             WmCommand::FocusWorkspace(ws)
             | WmCommand::FocusWorkspaceNumber(ws)
+            | WmCommand::FocusWorkspaceNoBackAndForth { name: ws, .. }
             | WmCommand::MoveToWorkspace(ws)
             | WmCommand::MoveToWorkspaceNumber(ws) => {
                 require_workspace_scope(id, caps, ws)?;
@@ -114,12 +115,12 @@ pub(in crate::protocol) fn check_commands_workspace_scope(
                 require_workspace_scope(id, caps, new)?;
             }
             WmCommand::WithCriteria { .. } | WmCommand::Nop(_) | WmCommand::Exec(_) => {}
-            // Ends the whole session, so it is never inside a workspace scope.
-            WmCommand::Exit => {
+            _ if command_needs(cmd).reach != Reach::Windows => {
                 return Err(Box::new(JsonRpcResponse::err(
                     id.clone(),
                     ERR_PERMISSION_DENIED,
-                    "`exit` ends the session and is not allowed for a workspace-scoped agent",
+                    "this command acts on the whole session, so an agent that is limited to \
+                     workspaces cannot run it",
                 )));
             }
             // Criteria say what this acts on; the preview below shows which workspaces that is.
@@ -164,20 +165,127 @@ pub(super) fn parse_params<T: for<'de> Deserialize<'de>>(
     })
 }
 
+/// How far a command goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// Windows and workspaces: [`check_commands_workspace_scope`] sees which.
+    Windows,
+    /// The whole session: settings, screens, keys, the pointer.
+    Session,
+    /// The whole session, and beyond what a token can allow. No token gets it.
+    Owner,
+}
+
+struct Needs {
+    capabilities: &'static [Capability],
+    reach: Reach,
+}
+
+/// What a session must have to run `command`. Without a catch-all, so that a new command has to
+/// be decided here.
+fn command_needs(command: &WmCommand) -> Needs {
+    use Capability::{Annotate, ArrangeWindows, InjectInput, Spawn};
+    let (capabilities, reach): (&'static [Capability], Reach) = match command {
+        WmCommand::WithCriteria { inner, .. } => return command_needs(inner),
+        WmCommand::Exec(_) => (&[ArrangeWindows, Spawn], Reach::Windows),
+        WmCommand::AnnotateWindow { .. } => (&[ArrangeWindows, Annotate], Reach::Windows),
+        WmCommand::SeatCursor(_) => (&[ArrangeWindows, InjectInput], Reach::Session),
+        // A rule runs any command, `exec` too, on any workspace, also after a token is revoked.
+        WmCommand::ForWindow(_) => (
+            &[ArrangeWindows, Spawn, Annotate, InjectInput],
+            Reach::Owner,
+        ),
+        WmCommand::Exit => (&[ArrangeWindows], Reach::Owner),
+        WmCommand::SetFloatingSnap(_)
+        | WmCommand::SetHideLoneTab(_)
+        | WmCommand::SetLook(_)
+        | WmCommand::SetGaps { .. }
+        | WmCommand::OutputPower { .. }
+        | WmCommand::OutputBackground { .. }
+        | WmCommand::OutputConfig { .. }
+        | WmCommand::SetBindingMode(_)
+        | WmCommand::ToggleOverview
+        | WmCommand::ReloadConfig
+        | WmCommand::LayerEffects { .. }
+        | WmCommand::WorkspaceTransform { .. }
+        | WmCommand::Undo
+        | WmCommand::Redo => (&[ArrangeWindows], Reach::Session),
+        WmCommand::Focus
+        | WmCommand::FocusDirection(_)
+        | WmCommand::FocusSibling { .. }
+        | WmCommand::FocusLayer(_)
+        | WmCommand::FocusParent
+        | WmCommand::FocusChild
+        | WmCommand::FocusWindow(_)
+        | WmCommand::ActivateTab { .. }
+        | WmCommand::CycleTab { .. }
+        | WmCommand::CloseWindow(_)
+        | WmCommand::Split(_)
+        | WmCommand::SplitToggle
+        | WmCommand::SplitNone
+        | WmCommand::SetLayout(_)
+        | WmCommand::LayoutDefault
+        | WmCommand::LayoutToggle(_)
+        | WmCommand::SetWorkspaceEngine(_)
+        | WmCommand::Layout(_)
+        | WmCommand::MoveDirection(_)
+        | WmCommand::MoveDirectionBy { .. }
+        | WmCommand::MovePosition { .. }
+        | WmCommand::ToggleFloating
+        | WmCommand::SetFloating(_)
+        | WmCommand::SetFullscreen { .. }
+        | WmCommand::ToggleSticky
+        | WmCommand::SetSticky(_)
+        | WmCommand::SetUrgent(_)
+        | WmCommand::SetBorderNone(_)
+        | WmCommand::SetTitleFormat(_)
+        | WmCommand::SetWindowBlur(_)
+        | WmCommand::SetWindowShadows(_)
+        | WmCommand::SetWindowScale(_)
+        | WmCommand::FocusWorkspace(_)
+        | WmCommand::FocusWorkspaceNumber(_)
+        | WmCommand::FocusWorkspaceNoBackAndForth { .. }
+        | WmCommand::MoveToWorkspace(_)
+        | WmCommand::MoveToWorkspaceNumber(_)
+        | WmCommand::MoveToOutput(_)
+        | WmCommand::MoveToMark(_)
+        | WmCommand::MoveWorkspaceToOutput(_)
+        | WmCommand::RenameWorkspace { .. }
+        | WmCommand::MoveToScratchpad
+        | WmCommand::ToggleScratchpad
+        | WmCommand::KillFocused
+        | WmCommand::Mark { .. }
+        | WmCommand::Unmark(_)
+        | WmCommand::FocusMark(_)
+        | WmCommand::SwapContainer(_)
+        | WmCommand::Resize { .. }
+        | WmCommand::ResizeSet { .. }
+        | WmCommand::FocusOutput(_)
+        | WmCommand::FocusOutputName(_)
+        | WmCommand::Nop(_) => (&[ArrangeWindows], Reach::Windows),
+    };
+    Needs {
+        capabilities,
+        reach,
+    }
+}
+
 pub(super) fn check_commands_capabilities(
     id: &Value,
-    caps: &AgentCapabilities,
+    session: &SessionIdentity,
     commands: &[WmCommand],
 ) -> Result<(), Box<JsonRpcResponse>> {
-    require_cap(id, caps, Capability::ArrangeWindows)?;
-    for cmd in commands {
-        match cmd {
-            WmCommand::Exec(_) => require_cap(id, caps, Capability::Spawn)?,
-            WmCommand::AnnotateWindow { .. } => require_cap(id, caps, Capability::Annotate)?,
-            WmCommand::WithCriteria { inner, .. } => {
-                check_commands_capabilities(id, caps, std::slice::from_ref(inner.as_ref()))?;
-            }
-            _ => {}
+    require_cap(id, &session.capabilities, Capability::ArrangeWindows)?;
+    for needs in commands.iter().map(command_needs) {
+        if needs.reach == Reach::Owner && session.token_id.is_some() {
+            return Err(Box::new(JsonRpcResponse::err(
+                id.clone(),
+                ERR_PERMISSION_DENIED,
+                "an agent with a token cannot run `exit` or add a `for_window` rule",
+            )));
+        }
+        for cap in needs.capabilities {
+            require_cap(id, &session.capabilities, *cap)?;
         }
     }
     Ok(())
@@ -836,26 +944,9 @@ pub(super) fn collect_diff_target_windows(
 
 pub(super) fn collect_command_capabilities(commands: &[WmCommand]) -> Vec<Capability> {
     let mut caps = vec![Capability::ArrangeWindows];
-    for cmd in commands {
-        match cmd {
-            WmCommand::Exec(_) => {
-                if !caps.contains(&Capability::Spawn) {
-                    caps.push(Capability::Spawn);
-                }
-            }
-            WmCommand::AnnotateWindow { .. } => {
-                if !caps.contains(&Capability::Annotate) {
-                    caps.push(Capability::Annotate);
-                }
-            }
-            WmCommand::WithCriteria { inner, .. } => {
-                for sub in collect_command_capabilities(std::slice::from_ref(inner.as_ref())) {
-                    if !caps.contains(&sub) {
-                        caps.push(sub);
-                    }
-                }
-            }
-            _ => {}
+    for cap in commands.iter().flat_map(|c| command_needs(c).capabilities) {
+        if !caps.contains(cap) {
+            caps.push(*cap);
         }
     }
     caps

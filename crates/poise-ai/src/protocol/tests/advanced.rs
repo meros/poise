@@ -24,6 +24,114 @@ fn workspace_scoped_agent_cannot_end_the_session() {
     assert!(check_commands_workspace_scope(&id, &AgentCapabilities::full(), &wm, &exit).is_ok());
 }
 
+/// The reply to `commands` from an agent whose token has `preset`, and the backend after it.
+fn run_as(preset: &str, workspaces: Value, method: &str, params: Value) -> (Value, MockBackend) {
+    let mut backend = MockBackend::new();
+    let mut admin = SessionIdentity::local_admin(1, 0);
+    let mut call = |session: &mut SessionIdentity, method: &str, params: Value| {
+        let line = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        match dispatch_session_rpc_with_identity_line(&line.to_string(), session, &mut backend) {
+            SessionRpcOutcome::Reply(reply) => serde_json::to_value(reply).unwrap(),
+            other => panic!("{method}: {other:?}"),
+        }
+    };
+    let mint = json!({ "agent_id": "a", "preset": preset, "allowed_workspaces": workspaces });
+    let minted = call(&mut admin, "ai.mint_token", mint);
+    let token = &minted["result"]["token"];
+    let mut agent = SessionIdentity::local_admin(2, 0);
+    let auth = call(&mut agent, "ai.authenticate", json!({ "token": token }));
+    assert_eq!(auth["result"]["authenticated"], true, "{auth}");
+    let reply = call(&mut agent, method, params);
+    (reply, backend)
+}
+
+fn is_denied(reply: &Value) -> bool {
+    reply["error"]["code"] == ERR_PERMISSION_DENIED
+}
+
+#[test]
+fn no_token_ends_the_session_or_leaves_a_rule_behind() {
+    for preset in ["layout_copilot", "supervised_operator", "admin"] {
+        for commands in [
+            "exit",
+            "[title=.*] exit",
+            "nop; exit",
+            "for_window [app_id=x] exec foo",
+            "for_window [app_id=x] floating enable",
+            "nop; for_window [app_id=x] exit",
+        ] {
+            let (reply, backend) = run_as(
+                preset,
+                Value::Null,
+                "ai.run_commands",
+                json!({ "commands": commands }),
+            );
+            assert!(is_denied(&reply), "{preset}, {commands}: {reply}");
+            assert!(backend.wm().window_rules.is_empty());
+        }
+    }
+    let mut backend = MockBackend::new();
+    let rule = r#"{"jsonrpc":"2.0","id":1,"method":"ai.run_commands","params":{"commands":"for_window [app_id=x] exec foo"}}"#;
+    // Without a token, but it gave up the right to start programs.
+    let mut narrowed = AgentCapabilities::full();
+    narrowed.spawn = false;
+    let reply = dispatch_rpc_line(rule, &mut narrowed, &mut backend).unwrap();
+    assert!(reply.error.is_some());
+    let reply = dispatch_rpc_line(rule, &mut AgentCapabilities::full(), &mut backend).unwrap();
+    assert!(reply.error.is_none(), "{reply:?}");
+    assert_eq!(backend.wm().window_rules.len(), 1);
+}
+
+#[test]
+fn an_agent_limited_to_a_workspace_cannot_act_on_the_whole_session() {
+    let mut backend = MockBackend::new();
+    let mut caps = AgentCapabilities::full().with_allowed_workspaces(vec!["1".to_string()]);
+    let mut run = |commands: &str| {
+        let line = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "ai.run_commands",
+            "params": { "commands": commands, "dry_run": true },
+        });
+        dispatch_rpc_line(&line.to_string(), &mut caps, &mut backend).unwrap()
+    };
+    let reply = run("splitv");
+    assert!(reply.error.is_none(), "its own workspace: {reply:?}");
+    for commands in [
+        "output * power off",
+        "output * scale 2",
+        "seat - cursor set 1 1",
+        "mode resize",
+        "reload",
+        "poise_undo",
+        "poise_redo",
+        "gaps inner all set 40",
+        "poise_overview",
+        "for_window [app_id=x] nop",
+        "[title=.*] exit",
+    ] {
+        let reply = run(commands);
+        let code = reply.error.as_ref().map(|e| e.code);
+        assert_eq!(code, Some(ERR_PERMISSION_DENIED), "{commands}: {reply:?}");
+    }
+}
+
+#[test]
+fn moving_the_pointer_needs_the_right_to_give_input() {
+    let params = json!({ "commands": "seat - cursor set 1 1" });
+    let (reply, _) = run_as("layout_copilot", Value::Null, "ai.run_commands", params);
+    assert!(is_denied(&reply), "{reply}");
+}
+
+#[test]
+fn undo_waits_for_the_owner_when_layout_changes_do() {
+    for method in ["ai.undo", "ai.redo"] {
+        let (reply, backend) = run_as("supervised_operator", Value::Null, method, json!({}));
+        assert_eq!(reply["result"]["queued"], true, "{method}: {reply}");
+        assert_eq!(backend.approval_queue().pending().count(), 1);
+        let (reply, _) = run_as("layout_copilot", Value::Null, method, json!({}));
+        assert!(reply["result"]["queued"].is_null(), "{method}: {reply}");
+    }
+}
+
 #[test]
 fn conditional_capture_and_visual_wait() {
     let mut backend = MockBackend::new();

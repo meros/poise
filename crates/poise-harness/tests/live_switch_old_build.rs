@@ -63,6 +63,9 @@ fn all_in_reach(desk: &HostedDesk, apps: &mut [(&str, InputTestClient)]) {
 #[ignore = "needs an older build of Poise in POISE_OLD"]
 fn a_window_on_an_agents_hidden_workspace_stays_in_reach() {
     let old = std::env::var("POISE_OLD").expect("POISE_OLD, the program of an older build");
+    // The build itself: the owner can install another one meanwhile.
+    let old = std::fs::canonicalize(old).expect("POISE_OLD");
+    let old = old.to_string_lossy().into_owned();
     let desk = HostedDesk::start_with(&["--probation", "0", "--switch-limit", "20"], &[]);
     let new: Vec<String> =
         serde_json::from_value(desk.status()["command"].clone()).expect("command");

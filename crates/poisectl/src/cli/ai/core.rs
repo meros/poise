@@ -89,17 +89,23 @@ pub(super) fn try_run(sub: &str, rest: &[String], client: &mut AiClient) -> bool
             );
         }
         "undo" => {
-            let res = client.undo().unwrap_or_else(|e| {
-                eprintln!("poisectl ai undo: {e}");
-                std::process::exit(1);
-            });
+            // As it comes: with a token it can also be "waits for approval".
+            let res = client
+                .call_raw("ai.undo", serde_json::json!({}))
+                .unwrap_or_else(|e| {
+                    eprintln!("poisectl ai undo: {e}");
+                    std::process::exit(1);
+                });
             println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
         }
         "redo" => {
-            let res = client.redo().unwrap_or_else(|e| {
-                eprintln!("poisectl ai redo: {e}");
-                std::process::exit(1);
-            });
+            // As it comes: with a token it can also be "waits for approval".
+            let res = client
+                .call_raw("ai.redo", serde_json::json!({}))
+                .unwrap_or_else(|e| {
+                    eprintln!("poisectl ai redo: {e}");
+                    std::process::exit(1);
+                });
             println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
         }
         "watch" => {

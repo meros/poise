@@ -368,7 +368,7 @@ fn dispatch<B: AiControlBackend>(
                     format!("command parse error: {e}"),
                 ))
             })?;
-            check_commands_capabilities(id, caps, &cmds)?;
+            check_commands_capabilities(id, session, &cmds)?;
             check_commands_workspace_scope(id, caps, backend.wm(), &cmds)?;
             let label = params
                 .label
@@ -419,6 +419,20 @@ fn dispatch<B: AiControlBackend>(
                     "global undo is disabled for workspace-scoped sessions",
                 )));
             }
+            if let GateDecision::Queued(queued) = check_action_gates(
+                id,
+                req,
+                session,
+                backend,
+                bypass_gates,
+                &[Capability::ArrangeWindows],
+                None,
+                &[],
+                Vec::new(),
+                "Take back the last layout change".to_string(),
+            )? {
+                return Ok(json!(queued));
+            }
             Ok(json!(backend.undo()))
         }
         "poise.redo" | "ai.redo" => {
@@ -429,6 +443,20 @@ fn dispatch<B: AiControlBackend>(
                     ERR_PERMISSION_DENIED,
                     "global redo is disabled for workspace-scoped sessions",
                 )));
+            }
+            if let GateDecision::Queued(queued) = check_action_gates(
+                id,
+                req,
+                session,
+                backend,
+                bypass_gates,
+                &[Capability::ArrangeWindows],
+                None,
+                &[],
+                Vec::new(),
+                "Do the layout change again that was taken back".to_string(),
+            )? {
+                return Ok(json!(queued));
             }
             Ok(json!(backend.redo()))
         }
