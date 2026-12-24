@@ -201,6 +201,16 @@ impl Mirror {
         .expect("upload the wallpaper");
     }
 
+    /// No wallpaper for both, as while none is loaded.
+    pub fn remove_wallpaper(&mut self) {
+        self.gles
+            .backend
+            .ensure_wallpaper(&mut self.gles.renderer, None, std::iter::empty());
+        if let Some(vulkan) = &mut self.vulkan {
+            vulkan.set_wallpaper_rgba(None).expect("remove");
+        }
+    }
+
     pub fn release_rebuildable(&mut self) -> Result<(), RenderError> {
         if let Some(vulkan) = &mut self.vulkan {
             vulkan.release_rebuildable();
