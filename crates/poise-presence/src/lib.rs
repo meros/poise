@@ -1,6 +1,6 @@
-//! How agents show on windows: the border and badge of a status and the spotlight's raise, as
+//! How agents show on windows: the border and badge of a status as
 //! [`StyleOverrides`] for the desktop, and what agents did to windows lately, for
-//! `poise_inspect_visuals`. The shell owns this; the look only sees borders, badges and raises,
+//! `poise_inspect_visuals`. The shell owns this; the look only sees borders and badges,
 //! never the word "agent". See `docs/ENGINE_AND_SHELL.md`.
 
 mod status;
@@ -8,7 +8,6 @@ mod status;
 use std::collections::BTreeMap;
 
 use poise_desktop::{Badge, StyleOverrides};
-use poise_scene::SpotlightConfig;
 use poise_wm::{WindowId, WmState};
 use serde::{Deserialize, Serialize};
 
@@ -128,15 +127,11 @@ impl Presence {
             .retain(|w, p| p.is_active_at(now_ms) && wm.window_to_node.contains_key(w));
     }
 
-    /// What the shell sets for single windows: the border and the badge of a status, and the raise
-    /// of what the spotlight shows. Windows without any of these are missing. Nothing in it changes
+    /// What the shell sets for single windows: the border and the badge of a status.
+    /// Windows without any of these are missing. Nothing in it changes
     /// with time alone, so the look need not run again while an agent works.
     #[must_use]
-    pub fn styles(
-        &self,
-        wm: &WmState,
-        spotlight: &SpotlightConfig,
-    ) -> BTreeMap<WindowId, StyleOverrides> {
+    pub fn styles(&self, wm: &WmState) -> BTreeMap<WindowId, StyleOverrides> {
         let mut styles: BTreeMap<WindowId, StyleOverrides> = BTreeMap::new();
         for (&window, &node) in &wm.window_to_node {
             let Some(meta) = wm.containers.get(&node).and_then(|c| c.as_leaf()) else {
@@ -158,20 +153,6 @@ impl Presence {
                 hue: status.hue(),
                 asks: matches!(status, AgentStatus::NeedsApproval | AgentStatus::Error),
             });
-        }
-        if spotlight.is_active() {
-            // A workspace that only peeks in beside the one shown keeps its order, and so does
-            // what is inside of something fullscreen.
-            for (&window, &node) in &wm.window_to_node {
-                let shown = wm
-                    .containers
-                    .get(&node)
-                    .is_some_and(|c| wm.is_workspace_shown(c.workspace));
-                let covers = wm.fullscreen_ancestor(node).is_some();
-                if shown && !covers && spotlight.touches_window(window) {
-                    styles.entry(window).or_default().raise = true;
-                }
-            }
         }
         styles
     }
@@ -201,29 +182,21 @@ mod tests {
     #[test]
     fn a_status_becomes_a_border_and_a_badge() {
         let (wm, w) = annotated("needs_approval");
-        let styles = Presence::default().styles(&wm, &SpotlightConfig::default());
+        let styles = Presence::default().styles(&wm);
         let style = &styles[&w];
         assert_eq!(style.min_border, Some(3.0));
         assert_eq!(
             style.badge.as_ref().map(|b| b.text.as_str()),
             Some("needs_approval")
         );
-        assert!(!style.raise);
     }
 
     #[test]
-    fn pulses_fade_and_spotlight_raises() {
-        let (wm, w) = annotated("working");
+    fn pulses_fade() {
+        let (_, w) = annotated("working");
         let mut presence = Presence::default();
         presence.trigger_with_duration(w, ProvenanceKind::Capture, 100, 1000);
-        let spotlight = SpotlightConfig {
-            enabled: true,
-            focus_windows: vec![w],
-            ..SpotlightConfig::default()
-        };
-        let styles = presence.styles(&wm, &spotlight);
         assert_eq!(presence.active_pulse(w, 100).map(|(_, i)| i), Some(1.0));
-        assert!(styles[&w].raise);
         assert!(presence.active_pulse(w, 1200).is_none());
     }
 }

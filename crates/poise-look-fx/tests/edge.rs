@@ -83,7 +83,7 @@ impl Rig {
     }
 
     fn still(&self) -> bool {
-        !self.fx.has_running_effects(self.now) && !self.scene.has_active_animations()
+        !self.fx.has_running_effects() && !self.scene.has_active_animations()
     }
 
     /// How much of the ring of `window` shows.

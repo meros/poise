@@ -44,7 +44,7 @@ pub trait AiEngine {
     }
 
     fn now_ms(&self) -> u64;
-    /// Bring the scene up to date with the WM, the modes and the overlays now.
+    /// Bring the scene up to date with the WM and the modes now.
     fn sync_scene(&mut self);
     /// Tell clients, IPC and the event stream what `events` changed.
     fn process_wm_events(&mut self, events: Vec<WmEvent>);
@@ -66,7 +66,7 @@ pub trait AiEngine {
         injection: &Injection,
     ) -> Result<Delivered, InjectRefused>;
 
-    // The modes and overlays are the shell's (step 6d): tools reach them through `shell()`.
+    // The modes are the shell's (step 6d): tools reach them through `shell()`.
     /// Do what the shell decided, in order: WM commands, drags, redraws, `mode.changed`.
     fn run_shell_actions(&mut self, actions: Vec<ShellAction>);
 

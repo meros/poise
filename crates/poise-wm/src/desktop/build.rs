@@ -70,13 +70,13 @@ pub(super) fn desktop(
 
     let mut items: Vec<(i32, Item)> = Vec::with_capacity(windows.len() + groups.len());
     items.extend(windows.into_iter().map(|(id, p)| {
-        let height = builder.height(id, p.frame.style.raise);
+        let height = builder.height(id);
         (height, Item::Window(p))
     }));
     // Titles are above all windows of their layer. The slots are drawn one above the strip they
     // sit on, and after a window at the same height.
     items.extend(groups.into_iter().map(|(id, g)| {
-        let height = titles_height(builder.height(id, false)) + 1;
+        let height = titles_height(builder.height(id)) + 1;
         (height, Item::Group(g))
     }));
     items.sort_by_key(|(height, _)| *height);
@@ -690,13 +690,12 @@ impl Builder<'_> {
 
     /// Layer of a window, low to high: peeking workspaces, tiles, what floats, fullscreen, and
     /// dialogs of what is fullscreen. These are the heights that the reconciler draws at.
-    fn height(&self, id: NodeId, raised: bool) -> i32 {
+    fn height(&self, id: NodeId) -> i32 {
         let wm = self.wm;
         let presented = wm
             .workspace_of(id)
             .and_then(|ws| self.presented.get(&ws).copied())
             .unwrap_or(Presented::Plainly);
-        let boost = if raised { 260 } else { 0 };
         let fullscreen = wm.fullscreen_ancestor(id).is_some();
         let floating = self.floating_index(id);
         let step = |band: usize, most: usize| {
@@ -711,10 +710,10 @@ impl Builder<'_> {
             Presented::Transformed if fullscreen => 10,
             _ if fullscreen => 500,
             // What the user moved last is above the other tiles and their titles.
-            _ if floating.is_none() && wm.is_lifted(id) => 30 + boost,
-            _ if floating.is_none() => 10 + boost,
+            _ if floating.is_none() && wm.is_lifted(id) => 30,
+            _ if floating.is_none() => 10,
             _ if wm.is_above_fullscreen(id) => 510 + step(140, 10),
-            _ => 100 + step(140, 10) + boost,
+            _ => 100 + step(140, 10),
         }
     }
 

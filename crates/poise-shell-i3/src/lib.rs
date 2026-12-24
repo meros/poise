@@ -5,7 +5,7 @@
 //! WM ([`ShellI3::event`]) and the look half (the one place
 //! that names a look, and the downcast to the edge look). Step 6c moved the AI control plane
 //! ([`ai`]) and the agents' presence on windows. Step 6d moved the composition
-//! modes ([`mode`]), the look's overlays, the pointer on the look's parts ([`pointer`]) and the
+//! modes ([`mode`]), the pointer on the look's parts ([`pointer`]) and the
 //! 3.1 system menu ([`system_menu`]). Step 6b moved Sway IPC here ([`ipc`]): the socket server,
 //! the routing of requests, the subscriptions and the queued events. Step 6a moved the config,
 //! the key and switch bindings ([`bindings`]) and what a reload changes ([`config`]). The WM
@@ -52,7 +52,7 @@ use poise_config::{Keymap, LookKind, PoiseConfig};
 use poise_desktop::{Desktop, Look, Panels, Surroundings};
 use poise_look_fx::{ReconcilerConfig, SceneReconciler};
 use poise_look_win31::Win31Look;
-use poise_scene::{OverlayState, SceneGraph};
+use poise_scene::SceneGraph;
 use poise_shell::{Event, PanelsUnder, World};
 use poise_types::{LayerEffects, OutputId};
 use poise_wm::{LayoutDiff, WindowId, WmCommand, WmEvent, WmState};
@@ -64,7 +64,7 @@ use poise_presence::{Presence, ProvenanceKind};
 pub struct ShellI3 {
     /// The look the config chose, made once at start.
     pub look: Box<dyn Look>,
-    /// Agent pulses, and the styles that agents and the spotlight give windows. Also without
+    /// Agent pulses, and the styles that agents give windows. Also without
     /// the `ai` feature: annotations come over sway IPC too.
     pub presence: Presence,
     /// The AI runtime state (zero-sized without the `ai` feature).
@@ -77,9 +77,6 @@ pub struct ShellI3 {
     ai_deadline: Option<std::time::Instant>,
     /// The composition modes: overview and clone preview.
     pub mode_stack: CompositionModeStack,
-    /// Spotlight, callouts and the walkthrough when the look draws none: the state still
-    /// answers the AI tools, and nothing is drawn.
-    no_overlays: OverlayState,
     pointer: pointer::PointerState,
     /// The 3.1 system menu, while it is open.
     pub system_menu: Option<OpenMenu>,
@@ -209,7 +206,6 @@ impl ShellI3 {
             ai_server: None,
             ai_deadline: None,
             mode_stack: CompositionModeStack::new(),
-            no_overlays: OverlayState::default(),
             pointer: pointer::PointerState::default(),
             system_menu: None,
             ipc: ipc::ShellIpc::default(),
@@ -297,27 +293,6 @@ impl ShellI3 {
         now_ms: u64,
     ) {
         self.presence.trigger(window, kind, now_ms);
-    }
-
-    /// Spotlight, callouts and the walkthrough.
-    #[must_use]
-    pub fn overlays(&self) -> &OverlayState {
-        self.look.overlays().unwrap_or(&self.no_overlays)
-    }
-
-    pub fn overlays_mut(&mut self) -> &mut OverlayState {
-        if self.look.overlays().is_some() {
-            self.look.overlays_mut().expect("the look has overlays")
-        } else {
-            &mut self.no_overlays
-        }
-    }
-
-    /// How many scene nodes the look draws for the overlays; none when it draws no overlays.
-    #[must_use]
-    pub fn overlay_node_count(&self) -> usize {
-        self.edge()
-            .map_or(0, SceneReconciler::projected_overlay_node_count)
     }
 
     /// Whether the space `workspace` shows is where it belongs on screen, not moving. A look that
@@ -435,7 +410,7 @@ impl ShellI3 {
         self.wm.set_clock_ms(now_ms);
         self.refresh_look_scales(world);
         self.presence.prune(&self.wm, now_ms);
-        let styles = self.presence.styles(&self.wm, &self.overlays().spotlight);
+        let styles = self.presence.styles(&self.wm);
         // The desktop and the layer effects are read while the rest of the shell draws; both
         // are out for the call (moving them allocates nothing).
         let mut cache = std::mem::take(&mut self.desktop_cache);
@@ -504,7 +479,7 @@ impl ShellI3 {
         frames: impl IntoIterator<Item = (WindowId, poise_math::Rect)>,
     ) -> Vec<(WindowId, (i32, i32))> {
         self.refresh_look_scales(world);
-        let styles = self.presence.styles(&self.wm, &self.overlays().spotlight);
+        let styles = self.presence.styles(&self.wm);
         let metrics = self.look.output_metrics(&self.look_scales);
         let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
         frames
@@ -540,7 +515,7 @@ impl ShellI3 {
     /// The WM's desktop as the look places it now (not the one shown in a mode).
     pub(crate) fn current_desktop(&mut self, world: &World) -> &poise_desktop::Desktop {
         self.refresh_look_scales(world);
-        let styles = self.presence.styles(&self.wm, &self.overlays().spotlight);
+        let styles = self.presence.styles(&self.wm);
         let metrics = self.look.output_metrics(&self.look_scales);
         self.desktop_cache.desktop(&self.wm, metrics, &styles)
     }
@@ -548,7 +523,7 @@ impl ShellI3 {
     /// The plan of the WM's desktop (not the one shown in a mode), with the configure serials.
     pub fn current_plan(&mut self, world: &World) -> &poise_shell::Plan {
         self.refresh_look_scales(world);
-        let styles = self.presence.styles(&self.wm, &self.overlays().spotlight);
+        let styles = self.presence.styles(&self.wm);
         let metrics = self.look.output_metrics(&self.look_scales);
         self.desktop_cache.desktop(&self.wm, metrics, &styles);
         let moved = self.desktop_cache.moved();
@@ -599,7 +574,7 @@ impl ShellI3 {
     /// for the windows that `events` closes.
     pub fn drawn_frames(&mut self, world: &World, events: &[WmEvent]) -> ipc::DrawnFrames {
         self.refresh_look_scales(world);
-        let styles = self.presence.styles(&self.wm, &self.overlays().spotlight);
+        let styles = self.presence.styles(&self.wm);
         let metrics = self.look.output_metrics(&self.look_scales);
         let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
         let drawn = ipc::drawn_frames(self.look.as_ref(), desktop);
@@ -666,8 +641,8 @@ impl ShellI3 {
         self.wm.set_gaps(self.wm.inner_gap, self.wm.outer_gap)
     }
 
-    /// Let `kind` draw from the next frame on. It takes over the surfaces and the overlays; what
-    /// the last look drew goes when it has drawn ([`Self::draw_if_changed`]). Lays nothing out.
+    /// Let `kind` draw from the next frame on. It takes over the surfaces; what the
+    /// last look drew goes when it has drawn ([`Self::draw_if_changed`]). Lays nothing out.
     pub(crate) fn replace_look(&mut self, config: &PoiseConfig, kind: LookKind) {
         tracing::info!(look = kind.as_str(), "another look");
         let animate = config.appearance.animate_layout;
@@ -683,11 +658,6 @@ impl ShellI3 {
             if let Some(surface) = self.look.surface_for_window(window) {
                 look.bind_surface(window, surface);
             }
-        }
-        if let Some(overlays) = look.overlays_mut() {
-            *overlays = std::mem::take(self.overlays_mut());
-        } else {
-            self.no_overlays = std::mem::take(self.overlays_mut());
         }
         self.system_menu = None;
         let metrics = look.output_metrics(&self.look_scales);
