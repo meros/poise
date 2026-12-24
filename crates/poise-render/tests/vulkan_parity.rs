@@ -1114,6 +1114,45 @@ fn a_capture_does_not_show_in_the_next_partial_frame() {
     assert_eq!(vulkan.validation_messages(), Some(0));
 }
 
+/// Every kind of frame for the CPU has its own target. One that no frame has used for a while is
+/// freed by the frame that draws into another, which must still find its own.
+#[test]
+fn freeing_an_idle_read_back_target_leaves_the_others_alone() {
+    let mut vulkan = VulkanRenderBackend::new_validated(VulkanDevicePreference::Software).unwrap();
+    let t0 = Instant::now();
+    let g = graph(1.0, vec![PassKind::MainComposite { ops: vec![] }]);
+    let color = LinearRgba::new(1.0, 0.0, 0.0, 1.0);
+    let look = CaptureLook {
+        clear_color: color,
+        wallpaper: false,
+        size: (400, 300),
+    };
+
+    // The output's target idles, the capture's does not.
+    vulkan.set_fixed_time(Some(t0));
+    let (_, screen) = vulkan.render_rgba(&g).unwrap();
+    vulkan.set_fixed_time(Some(t0 + Duration::from_secs(6)));
+    let (_, capture) = vulkan.capture_rgba(&g, look).unwrap();
+    assert_ne!(screen.data, capture.data);
+    vulkan.set_fixed_time(Some(t0 + Duration::from_secs(12)));
+    let made = vulkan.target_allocations();
+    let (_, again) = vulkan.capture_rgba(&g, look).unwrap();
+    assert_eq!(again.data, capture.data);
+    assert_eq!(vulkan.target_allocations(), made, "its target was kept");
+
+    // Now the capture's idles, and the output's is new.
+    vulkan.set_fixed_time(Some(t0 + Duration::from_secs(67)));
+    let (_, again) = vulkan.render_rgba(&g).unwrap();
+    assert_eq!(again.data, screen.data);
+
+    // And a measured frame, which is not read back.
+    vulkan.set_fixed_time(Some(t0 + Duration::from_secs(70)));
+    vulkan.capture_rgba(&g, look).unwrap();
+    vulkan.set_fixed_time(Some(t0 + Duration::from_secs(135)));
+    vulkan.render_unread(&g).unwrap();
+    assert_eq!(vulkan.validation_messages(), Some(0));
+}
+
 #[test]
 fn a_custom_shader_is_an_error_not_a_wrong_picture() {
     let mut gpu = gpu();
