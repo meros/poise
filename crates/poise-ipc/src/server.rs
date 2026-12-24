@@ -432,8 +432,9 @@ fn encode_event(
             (EventType::Output, json!({ "change": "unspecified" }))
         }
         WmEvent::ReloadRequested => (
-            EventType::Tick,
-            json!({ "first": false, "payload": "reload" }),
+            // As sway: a client that set something at run time sets it again.
+            EventType::Workspace,
+            json!({ "change": "reload", "old": null, "current": null }),
         ),
         _ => return None,
     };

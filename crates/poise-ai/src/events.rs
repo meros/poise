@@ -738,6 +738,7 @@ pub fn translate_wm_event(
         | WmEvent::SpawnRequested(_)
         | WmEvent::ReloadRequested
         | WmEvent::LookRequested(_)
+        | WmEvent::TitleColorsRequested(..)
         | WmEvent::ExitRequested
         | WmEvent::CursorWarpRequested(_)
         | WmEvent::WorkspaceTransformUpdated { .. } => None,

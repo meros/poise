@@ -11,8 +11,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::bindings::{GestureBinding, InputAction, Keybinding, SwitchBinding};
 use poise_input::{Modifiers, ShortcutsInhibitorPolicy, parse_gesture_spec};
-use poise_math::Srgba;
-use poise_types::{TitleAlign, TitleBars, TitleClass, TitleColors};
+use poise_types::{TitleAlign, TitleBars, TitleClass, TitleColors, parse_hex_rgba};
 use poise_wm::{
     FocusWrapping, HideEdgeBorders, LayoutMode, SmartBorders, SmartGaps, WorkspaceAssignment,
     parse_assign_rule, parse_for_window_rule, parse_output_directive, parse_sway_commands,
@@ -554,27 +553,20 @@ impl ParseCtx {
                 | "client.focused_inactive"
                 | "client.unfocused"
                 | "client.urgent" => {
-                    let class = match head {
-                        "client.focused" => TitleClass::Focused,
-                        "client.focused_inactive" => TitleClass::FocusedInactive,
-                        "client.unfocused" => TitleClass::Unfocused,
-                        _ => TitleClass::Urgent,
+                    let Some(class) = TitleClass::from_directive(head) else {
+                        continue;
                     };
-                    match client_colors(&tokens, class) {
+                    match TitleColors::parse(class, &tokens[1..]) {
                         Ok(colors) => {
                             let oklch = colors.child_border.to_linear().to_oklab().to_oklch();
                             if class == TitleClass::Focused {
                                 self.cfg.appearance.focused_border = oklch;
                             }
-                            let titles = self.titles();
-                            match class {
-                                TitleClass::Focused => titles.focused = colors,
-                                TitleClass::FocusedInactive => titles.focused_inactive = colors,
-                                TitleClass::Unfocused => titles.unfocused = colors,
-                                TitleClass::Urgent => titles.urgent = colors,
-                            }
+                            *self.titles().colors_mut(class) = colors;
                         }
-                        Err(message) => self.warn(current_file, line_no, head, message),
+                        Err(message) => {
+                            self.warn(current_file, line_no, head, format!("{message}, ignored"))
+                        }
                     }
                 }
                 "titlebar_padding" => {
@@ -1519,22 +1511,6 @@ fn apply_window_effect(cfg: &mut PoiseConfig, name: &str, args: &[String]) {
     }
 }
 
-fn parse_hex_rgba(s: &str) -> Option<Srgba> {
-    let hex = s.strip_prefix('#')?;
-    if hex.len() != 6 && hex.len() != 8 {
-        return None;
-    }
-    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-    let a = if hex.len() == 8 {
-        u8::from_str_radix(&hex[6..8], 16).ok()?
-    } else {
-        255
-    };
-    Some(Srgba::from_u8(r, g, b, a))
-}
-
 fn split_tokens(input: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut cur = String::new();
@@ -1574,37 +1550,6 @@ fn split_tokens(input: &str) -> Vec<String> {
     tokens
 }
 
-/// The colour around a window in a `client.*` line: `<class> <border> <background> <text>
-/// [<indicator> [<child_border>]]`. Sway uses the background when there is no child border.
-/// `client.<class> <border> <background> <text> [<indicator> [<child_border>]]`, as sway's
-/// `sway/commands/client.c` reads it: the indicator defaults per class, the child border to the
-/// background.
-fn client_colors(tokens: &[String], class: TitleClass) -> Result<TitleColors, String> {
-    let colors = &tokens[1..];
-    if !(3..=5).contains(&colors.len()) {
-        return Err(format!(
-            "expected 3 to 5 colours (border background text [indicator [child_border]]), got {}, ignored",
-            colors.len()
-        ));
-    }
-    let parsed: Vec<Srgba> = colors
-        .iter()
-        .map(|c| {
-            parse_hex_rgba(c).ok_or_else(|| format!("`{c}` is not a #rrggbb[aa] colour, ignored"))
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(TitleColors {
-        border: parsed[0],
-        background: parsed[1],
-        text: parsed[2],
-        indicator: parsed
-            .get(3)
-            .copied()
-            .unwrap_or_else(|| TitleBars::default_indicator(class)),
-        child_border: parsed.get(4).copied().unwrap_or(parsed[1]),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use poise_wm::{WindowBlur, WindowShadow};
@@ -1612,6 +1557,7 @@ mod tests {
     use crate::AccelProfile;
 
     use super::*;
+    use poise_math::Srgba;
 
     #[test]
     fn font_directive_sets_title_font_last_one_wins_and_survives_toml() {

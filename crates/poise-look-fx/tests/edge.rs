@@ -335,6 +335,35 @@ fn a_split_shows_where_the_next_window_opens() {
     assert!(!mark(&r));
 }
 
+/// Another palette, as when the desktop turns light: every ring gets there, and then nothing runs.
+#[test]
+fn other_colours_fade_in_and_come_to_rest() {
+    const LIGHT_RING: Srgba = Srgba::new(0.1, 0.3, 0.2, 1.0);
+    let mut r = Rig::new(true);
+    r.open("a");
+    let b = r.open("b");
+    r.pass(3000);
+    assert!(r.still());
+    let color = |r: &Rig| {
+        let id = r.fx.border_node_for_window(b).expect("drawn");
+        match r.scene.get(id).expect("in the scene").kind {
+            SceneNodeKind::HaloOutline { color, .. } => color,
+            _ => panic!("the ring is a line"),
+        }
+    };
+    let titles = r.fx.config.titles.as_mut().expect("titles");
+    titles.focused.child_border = LIGHT_RING;
+    r.draw();
+    assert!(!r.still());
+    r.pass(160);
+    assert!(!r.still());
+    let half = color(&r);
+    assert!(half != RING.to_linear() && half != LIGHT_RING.to_linear());
+    r.pass(360);
+    assert_eq!(color(&r), LIGHT_RING.to_linear());
+    assert!(r.still());
+}
+
 #[test]
 fn the_look_is_drawn_the_same_when_nothing_changed() {
     let mut r = Rig::new(true);

@@ -42,6 +42,9 @@ const TEXT_PX: f32 = 13.0;
 
 /// A change of state, such as a colour (swaypplet's `STATE`).
 const STATE_MS: f32 = 150.0;
+/// Another palette, as when the desktop turns light or dark (swaypplet's `PAGE`, over which its
+/// panels and their glass fade: both start when the same switch is made).
+const PALETTE_MS: f32 = 500.0;
 /// A window that is picked up or put down (swaypplet's `MOVE`).
 const LIFT_MS: f32 = 300.0;
 /// One breath of an urgent ring, and how many there are.
@@ -174,34 +177,67 @@ impl<T: Mix> Fade<T> {
     fn done(&self) -> bool {
         self.from == self.to
     }
+
+    /// As [`Self::head`], at the pace `ms`; one that is under way to `to` keeps its own.
+    fn head_in(&mut self, to: T, ms: f32, animate: bool, now_ms: u64) {
+        let turns = self.to != to;
+        self.head(to, animate, now_ms);
+        if turns {
+            self.ms = ms;
+        }
+    }
+
+    /// Head for `to` beside `lead`, which has been under way for a while, perhaps to its end.
+    fn head_beside<L: Mix>(&mut self, to: T, lead: &Fade<L>, animate: bool, now_ms: u64) {
+        self.head(to, animate, now_ms);
+        self.since = lead.since;
+        self.ms = lead.ms;
+    }
 }
 
 /// A ring: its colour, and how much of it shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Ring {
     color: LinearRgba,
+    /// The line just outside it ([`outside_line`]).
+    line: Paint,
     opacity: f32,
+}
+
+fn mix_linear(a: LinearRgba, b: LinearRgba, t: f32) -> LinearRgba {
+    if a == b {
+        return a;
+    }
+    let (p, q) = (a.to_oklab(), b.to_oklab());
+    poise_math::Oklab {
+        l: lerp(p.l, q.l, t),
+        a: lerp(p.a, q.a, t),
+        b: lerp(p.b, q.b, t),
+        alpha: lerp(p.alpha, q.alpha, t),
+    }
+    .to_linear_rgba()
+}
+
+fn mix_paint(a: Paint, b: Paint, t: f32) -> Paint {
+    (mix_linear(a.0, b.0, t), lerp(a.1, b.1, t))
 }
 
 impl Mix for Ring {
     fn mix(a: Self, b: Self, t: f32) -> Self {
         // One that is not there has no colour to come from.
-        let color = if a.opacity <= 0.0 {
-            b.color
+        let (color, line) = if a.opacity <= 0.0 {
+            (b.color, b.line)
         } else if b.opacity <= 0.0 {
-            a.color
+            (a.color, a.line)
         } else {
-            let (p, q) = (a.color.to_oklab(), b.color.to_oklab());
-            poise_math::Oklab {
-                l: lerp(p.l, q.l, t),
-                a: lerp(p.a, q.a, t),
-                b: lerp(p.b, q.b, t),
-                alpha: lerp(p.alpha, q.alpha, t),
-            }
-            .to_linear_rgba()
+            (
+                mix_linear(a.color, b.color, t),
+                mix_paint(a.line, b.line, t),
+            )
         };
         Self {
             color,
+            line,
             opacity: lerp(a.opacity, b.opacity, t),
         }
     }
@@ -227,7 +263,7 @@ type Paint = (LinearRgba, f32);
 
 /// The colours that are not the user's: swaypplet's neutrals and status colours, for a light or a
 /// dark desktop.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Tone {
     /// Text that matters, and other text.
     ink: Srgba,
@@ -246,6 +282,38 @@ struct Tone {
     /// The pill below the pointer, and that of the active tab.
     hover: f32,
     active: f32,
+    /// How light the dot of an agent's tag is.
+    dot: f32,
+}
+
+impl Mix for Tone {
+    fn mix(a: Self, b: Self, t: f32) -> Self {
+        // In sRGB, as a cross-fade of two pictures of the text and the glass mixes them.
+        let srgb = |a: Srgba, b: Srgba| {
+            Srgba::new(
+                lerp(a.r, b.r, t),
+                lerp(a.g, b.g, t),
+                lerp(a.b, b.b, t),
+                lerp(a.a, b.a, t),
+            )
+        };
+        let line = |a: Line, b: Line| (srgb(a.0, b.0), lerp(a.1, b.1, t));
+        Self {
+            ink: srgb(a.ink, b.ink),
+            ink_soft: srgb(a.ink_soft, b.ink_soft),
+            danger: srgb(a.danger, b.danger),
+            danger_dot: srgb(a.danger_dot, b.danger_dot),
+            warn: srgb(a.warn, b.warn),
+            glass: srgb(a.glass, b.glass),
+            glass_seen: srgb(a.glass_seen, b.glass_seen),
+            glass_rim: line(a.glass_rim, b.glass_rim),
+            hairline: line(a.hairline, b.hairline),
+            rim: line(a.rim, b.rim),
+            hover: lerp(a.hover, b.hover, t),
+            active: lerp(a.active, b.active, t),
+            dot: lerp(a.dot, b.dot, t),
+        }
+    }
 }
 
 const LIGHT: Tone = Tone {
@@ -261,6 +329,7 @@ const LIGHT: Tone = Tone {
     rim: (WHITE, 0.50),
     hover: 0.06,
     active: 0.11,
+    dot: 0.50,
 };
 
 const DARK: Tone = Tone {
@@ -276,6 +345,7 @@ const DARK: Tone = Tone {
     rim: (hex(0xeb_dbb2), 0.10),
     hover: 0.06,
     active: 0.13,
+    dot: 0.72,
 };
 
 fn luminance(c: LinearRgba) -> f32 {
@@ -318,16 +388,38 @@ fn outside_line(ring: LinearRgba) -> Paint {
 
 /// Every colour of a frame, from the `client.*` colours of the config. Converting them costs more
 /// than drawing with them: [`EdgeState::begin`] keeps them for the pass.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Palette {
     ring: LinearRgba,
+    /// The line outside the ring, and outside the indicator.
+    ring_line: Paint,
+    indicator_line: Paint,
+    /// The ring's colour in the gaps of a selected container.
+    gaps: LinearRgba,
     quiet: LinearRgba,
     urgent: LinearRgba,
     indicator: LinearRgba,
     /// [`Tone::hairline`] and [`Tone::rim`].
     hairline: Paint,
     rim: Paint,
-    tone: &'static Tone,
+    tone: Tone,
+}
+
+impl Mix for Palette {
+    fn mix(a: Self, b: Self, t: f32) -> Self {
+        Self {
+            ring: mix_linear(a.ring, b.ring, t),
+            ring_line: mix_paint(a.ring_line, b.ring_line, t),
+            indicator_line: mix_paint(a.indicator_line, b.indicator_line, t),
+            gaps: mix_linear(a.gaps, b.gaps, t),
+            quiet: mix_linear(a.quiet, b.quiet, t),
+            urgent: mix_linear(a.urgent, b.urgent, t),
+            indicator: mix_linear(a.indicator, b.indicator, t),
+            hairline: mix_paint(a.hairline, b.hairline, t),
+            rim: mix_paint(a.rim, b.rim, t),
+            tone: Tone::mix(a.tone, b.tone, t),
+        }
+    }
 }
 
 fn paint((color, opacity): Line) -> Paint {
@@ -338,27 +430,41 @@ impl Palette {
     fn of(config: &ReconcilerConfig) -> Self {
         let Some(titles) = &config.titles else {
             let ring = config.focused_border.to_linear_rgba();
-            return Self {
-                ring,
-                quiet: DARK.ink_soft.to_linear(),
-                urgent: DARK.danger_dot.to_linear(),
-                indicator: ring,
-                hairline: paint(DARK.hairline),
-                rim: paint(DARK.rim),
-                tone: &DARK,
-            };
+            let (quiet, urgent) = (DARK.ink_soft.to_linear(), DARK.danger_dot.to_linear());
+            return Self::new(ring, quiet, urgent, ring, DARK);
         };
         // Borders of windows without focus are near the background: they tell which it is.
         let light = titles.unfocused.child_border.to_linear().to_oklab().l > 0.6;
-        let tone = if light { &LIGHT } else { &DARK };
+        let border = |class| titles.colors(class).child_border.to_linear();
+        Self::new(
+            border(TitleClass::Focused),
+            border(TitleClass::FocusedInactive),
+            border(TitleClass::Urgent),
+            titles.focused.indicator.to_linear(),
+            if light { LIGHT } else { DARK },
+        )
+    }
+
+    fn new(
+        ring: LinearRgba,
+        quiet: LinearRgba,
+        urgent: LinearRgba,
+        indicator: LinearRgba,
+        tone: Tone,
+    ) -> Self {
+        let behind = if luminance(ring) < 0.18 {
+            LIGHT.glass_seen
+        } else {
+            DARK.glass_seen
+        };
         Self {
-            ring: titles.focused.child_border.to_linear(),
-            quiet: titles
-                .colors(TitleClass::FocusedInactive)
-                .child_border
-                .to_linear(),
-            urgent: titles.urgent.child_border.to_linear(),
-            indicator: titles.focused.indicator.to_linear(),
+            ring,
+            ring_line: outside_line(ring),
+            indicator_line: outside_line(indicator),
+            gaps: fill(ring.to_srgba(), SELECTION_FILL, behind),
+            quiet,
+            urgent,
+            indicator,
             hairline: paint(tone.hairline),
             rim: paint(tone.rim),
             tone,
@@ -457,6 +563,8 @@ struct TagNodes {
 #[derive(Debug, Clone)]
 struct EdgeWindow {
     ring: Fade<Ring>,
+    /// The palette that the ring is from ([`EdgeState::palettes`]).
+    palette: u32,
     lift: Fade<f32>,
     urgent_since: Option<u64>,
     /// Lifted only because it moves: look again when it arrives.
@@ -473,9 +581,10 @@ struct EdgeWindow {
 }
 
 impl EdgeWindow {
-    fn new(ring: Ring, lift: f32) -> Self {
+    fn new(ring: Ring, palette: u32, lift: f32) -> Self {
         Self {
             ring: Fade::at(ring, STATE_MS),
+            palette,
             lift: Fade::at(lift, LIFT_MS),
             urgent_since: None,
             moving: false,
@@ -608,14 +717,21 @@ pub(crate) struct EdgeState {
     several: bool,
     /// One of the windows is picked in an overview: only that one has a ring.
     choosing: bool,
-    /// The colours of the pass that drew last.
-    palette: Option<Palette>,
+    /// The colours, on their way to those of the config.
+    palette: Option<Fade<Palette>>,
+    /// The colours of this pass.
+    drawn: Option<Palette>,
+    /// How many palettes there have been.
+    palettes: u32,
+    /// The palette fades in this pass, or ends in it: everything has to be drawn.
+    recoloring: bool,
 }
 
 impl EdgeState {
     /// Whether something here still changes with time alone.
     pub(crate) fn running(&self) -> bool {
         self.resize_until.is_some()
+            || self.palette.is_some_and(|p| !p.done())
             || !self.changing.is_empty()
             || self
                 .strips
@@ -625,7 +741,7 @@ impl EdgeState {
 
     /// Whether a pass that only moves the clock has nothing to draw on `window`.
     pub(crate) fn at_rest(&self, window: WindowId) -> bool {
-        !self.changing.contains(&window)
+        !self.recoloring && !self.changing.contains(&window)
     }
 
     /// The nodes that are not in a window's group.
@@ -655,8 +771,17 @@ impl EdgeState {
     }
 
     /// Read what concerns all windows, before they are drawn.
-    pub(crate) fn begin(&mut self, desktop: &Desktop, config: &ReconcilerConfig) {
-        self.palette = Some(Palette::of(config));
+    pub(crate) fn begin(&mut self, desktop: &Desktop, config: &ReconcilerConfig, now_ms: u64) {
+        let wanted = Palette::of(config);
+        let palette = self
+            .palette
+            .get_or_insert_with(|| Fade::at(wanted, PALETTE_MS));
+        if palette.to != wanted {
+            palette.head(wanted, config.animate_layout, now_ms);
+            self.palettes += 1;
+        }
+        self.recoloring = !palette.done();
+        self.drawn = Some(palette.draw(now_ms));
         let mut shown = 0;
         self.choosing = false;
         for item in &desktop.items {
@@ -674,6 +799,7 @@ impl EdgeState {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct EdgeFrame {
     pub(crate) ring: LinearRgba,
+    ring_line: Paint,
     pub(crate) ring_opacity: f32,
     pub(crate) shadow: WindowShadow,
     contact: WindowShadow,
@@ -845,7 +971,7 @@ impl Draw {
 /// What a pane or a tag is drawn with.
 struct Brush<'a> {
     glass: &'a BTreeMap<String, LayerEffects>,
-    tone: &'static Tone,
+    tone: Tone,
     measure: Option<&'a dyn TextMeasure>,
     text_px: f32,
 }
@@ -865,7 +991,7 @@ impl Brush<'_> {
     ) {
         let radius = radius.min(rect.h * 0.5).min(rect.w * 0.5).max(0.0);
         let kind = SceneNodeKind::LiquidGlassRect {
-            material: Box::new(glass_of(self.glass, self.tone, rect.h.min(rect.w))),
+            material: Box::new(glass_of(self.glass, &self.tone, rect.h.min(rect.w))),
             radii: [radius; 4],
             feather: 0.75,
         };
@@ -981,8 +1107,7 @@ fn badge_dot(badge: &Badge, tone: &Tone) -> LinearRgba {
     if badge.asks {
         return tone.warn.to_linear();
     }
-    let l = if *tone == LIGHT { 0.50 } else { 0.72 };
-    poise_math::Oklch::new(l, 0.09, badge.hue, 1.0).to_linear_rgba()
+    poise_math::Oklch::new(tone.dot, 0.09, badge.hue, 1.0).to_linear_rgba()
 }
 
 /// What a tag says: its first letter large, as every word of the shell.
@@ -995,9 +1120,15 @@ fn sentence(text: &str) -> String {
 }
 
 impl SceneReconciler {
+    /// The colours to draw with now.
     fn palette(&self) -> Palette {
-        let made = || Palette::of(&self.config);
-        self.edge.palette.unwrap_or_else(made)
+        self.edge.drawn.unwrap_or_else(|| Palette::of(&self.config))
+    }
+
+    /// The colours that [`Self::palette`] is on its way to.
+    fn palette_ahead(&self) -> Palette {
+        let palette = self.edge.palette;
+        palette.map_or_else(|| Palette::of(&self.config), |p| p.to)
     }
 
     fn brush<'a>(&'a self, glass: &'a BTreeMap<String, LayerEffects>) -> Brush<'a> {
@@ -1020,11 +1151,12 @@ impl SceneReconciler {
         }
     }
 
-    /// The ring that `p` should have.
+    /// The ring that `p` should have. It fades by itself, so its colour is the one ahead.
     fn wanted_ring(&self, p: &Placement, desktop: &Desktop, border_w: f32) -> Ring {
-        let palette = self.palette();
+        let palette = self.palette_ahead();
         let ring = |color: LinearRgba, opacity: f32| Ring {
             color: LinearRgba { a: 1.0, ..color },
+            line: outside_line(color),
             opacity: opacity * color.a,
         };
         let style = &p.frame.style;
@@ -1076,12 +1208,20 @@ impl SceneReconciler {
             0.0
         };
 
+        let palettes = self.edge.palettes;
         let w = self
             .edge
             .windows
             .entry(p.window)
-            .or_insert_with(|| EdgeWindow::new(ring, lift));
-        w.ring.head(ring, animate, now_ms);
+            .or_insert_with(|| EdgeWindow::new(ring, palettes, lift));
+        match &self.edge.palette {
+            // One that was hidden meanwhile is as far as the others are.
+            Some(palette) if w.palette != palettes => {
+                w.palette = palettes;
+                w.ring.head_beside(ring, palette, animate, now_ms);
+            }
+            _ => w.ring.head_in(ring, STATE_MS, animate, now_ms),
+        }
         w.lift.head(lift, animate, now_ms);
         w.moving = crossing;
         w.urgent_since = match w.urgent_since {
@@ -1107,6 +1247,7 @@ impl SceneReconciler {
         }
         EdgeFrame {
             ring: ring.color,
+            ring_line: ring.line,
             ring_opacity: ring.opacity * breath,
             shadow,
             contact,
@@ -1136,7 +1277,7 @@ impl SceneReconciler {
         let inner = (at.radius - at.border_w).max(0.0);
 
         // The line outside the ring takes no room: it lies in the gap.
-        let (color, strength) = outside_line(frame.ring);
+        let (color, strength) = frame.ring_line;
         Draw::line(
             (color, strength * frame.ring_opacity * at.parts),
             at.outer.expand(1.0),
@@ -1186,7 +1327,7 @@ impl SceneReconciler {
                 Side::Top => Rect::new(cx - 22.0, at.outer.y - 1.0, 44.0, 5.0),
                 Side::Bottom => Rect::new(cx - 22.0, at.outer.bottom() - 4.0, 44.0, 5.0),
             };
-            Draw::line(outside_line(palette.indicator), mark.expand(1.0), 3)
+            Draw::line(palette.indicator_line, mark.expand(1.0), 3)
                 .round(3.5)
                 .put(scene, at.group, &mut w.mark_line, true, spring);
             Draw::solid(palette.indicator, mark, 3).round(2.5).put(
@@ -1240,7 +1381,7 @@ impl SceneReconciler {
                 width,
                 28.0,
             );
-            let words = (Some(badge_dot(badge, tone)), text.as_str(), "");
+            let words = (Some(badge_dot(badge, &tone)), text.as_str(), "");
             brush.tag(scene, at.group, &mut w.tag, rect, words, 4, true, spring);
         } else {
             remove_tag(scene, &mut w.tag);
@@ -1262,6 +1403,8 @@ impl SceneReconciler {
         }
         let brush = self.brush(glass);
         let tone = brush.tone;
+        // The fills fade by themselves.
+        let ahead = self.palette_ahead().tone;
         let align = self.config.edge.title_align;
         let pad = match &self.config.titles {
             Some(titles) if self.config.edge.title_padding => {
@@ -1318,9 +1461,9 @@ impl SceneReconciler {
                 };
                 let hovered = self.hovered_tab() == Some((g.id, slot.item));
                 let shows = if slot.active {
-                    tone.active
+                    ahead.active
                 } else if hovered {
-                    tone.hover
+                    ahead.hover
                 } else {
                     0.0
                 };
@@ -1371,7 +1514,7 @@ impl SceneReconciler {
                 let dot = if slot.urgent {
                     Some(tone.danger_dot.to_linear())
                 } else {
-                    badge.map(|b| badge_dot(b, tone))
+                    badge.map(|b| badge_dot(b, &tone))
                 };
                 let (weight, ink) = if slot.urgent {
                     (600, tone.danger)
@@ -1555,21 +1698,14 @@ impl SceneReconciler {
                 - 1;
             let parent = self.space_parent(selection.space, scene);
             let group = panel.show(scene, parent, ring, z, fade, now_ms);
-            let (color, strength) = outside_line(palette.ring);
-            let middle = if luminance(palette.ring) < 0.18 {
-                LIGHT.glass_seen
-            } else {
-                DARK.glass_seen
-            };
-            let gaps = fill(palette.ring.to_srgba(), SELECTION_FILL, middle);
-            Draw::solid(gaps, ring, 0).round(radius).put(
+            Draw::solid(palette.gaps, ring, 0).round(radius).put(
                 scene,
                 group,
                 &mut panel.solids[0],
                 true,
                 None,
             );
-            Draw::line((color, strength), ring.expand(1.0), 1)
+            Draw::line(palette.ring_line, ring.expand(1.0), 1)
                 .round(if radius > 0.0 { radius + 1.0 } else { 0.0 })
                 .put(scene, group, &mut panel.solids[1], true, None);
             Draw::outline(palette.ring, 2.0, ring, 2).round(radius).put(
@@ -1630,7 +1766,7 @@ impl SceneReconciler {
                     remove_aux_node(scene, &mut panel.solids[solid]);
                     continue;
                 };
-                Draw::line(outside_line(palette.ring), seam.expand(1.0), 0)
+                Draw::line(palette.ring_line, seam.expand(1.0), 0)
                     .round(4.0)
                     .put(scene, group, &mut panel.solids[line], true, spring);
                 Draw::solid(palette.ring, seam, 1).round(3.0).put(
@@ -1852,6 +1988,43 @@ mod tests {
         assert!((fade.now(1030) - half).abs() < 1e-6);
         assert!(fade.draw(1100) > 0.0 && !fade.done());
         assert!(fade.draw(1130) == 0.0 && fade.done());
+    }
+
+    #[test]
+    fn what_was_hidden_joins_a_fade_where_the_others_are() {
+        let mut lead = Fade::at(0.0_f32, PALETTE_MS);
+        let mut seen = Fade::at(0.0_f32, STATE_MS);
+        let mut hidden = seen;
+        lead.head(1.0, true, 1000);
+        seen.head_beside(1.0, &lead, true, 1000);
+        assert_eq!(seen.now(1200), lead.now(1200));
+        hidden.head_beside(1.0, &lead, true, 1200);
+        assert_eq!(hidden.now(1200), lead.now(1200));
+        // Shown long after, it is there at once.
+        let mut late = Fade::at(0.0_f32, STATE_MS);
+        late.head_beside(1.0, &lead, true, 90_000);
+        assert!(late.draw(90_000) == 1.0 && late.done());
+        // A change of focus is quick again.
+        seen.head_in(0.0, STATE_MS, true, 2000);
+        assert_eq!(seen.now(2150), 0.0);
+    }
+
+    #[test]
+    fn the_ends_of_a_palette_fade_are_exact() {
+        let palette = |tone: Tone, ring: u32| {
+            let c = |rgb| hex(rgb).to_linear();
+            Palette::new(c(ring), c(0xa8_9984), c(0xcc_241d), c(ring), tone)
+        };
+        let (dark, light) = (palette(DARK, 0xa0_dcac), palette(LIGHT, 0x2f_5d3a));
+        let mut fade = Fade::at(dark, PALETTE_MS);
+        fade.head(light, true, 1000);
+        let start = fade.draw(1000);
+        assert_eq!(start.tone, dark.tone);
+        assert!((start.ring.g - dark.ring.g).abs() < 1e-3);
+        let half = fade.draw(1100);
+        assert!(half != dark && half != light);
+        assert_eq!(fade.draw(1500), light);
+        assert!(fade.done());
     }
 
     #[test]

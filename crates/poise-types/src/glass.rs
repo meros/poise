@@ -294,6 +294,22 @@ pub fn parse_hex_rgb(s: &str) -> Option<[u8; 3]> {
     Some([channel(0)?, channel(2)?, channel(4)?])
 }
 
+/// `#rrggbb` or `#rrggbbaa`; opaque without the last two.
+#[must_use]
+pub fn parse_hex_rgba(s: &str) -> Option<poise_math::Srgba> {
+    let hex = s.strip_prefix('#')?;
+    if !matches!(hex.len(), 6 | 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let [r, g, b] = parse_hex_rgb(&hex[..6])?;
+    let a = if hex.len() == 8 {
+        u8::from_str_radix(&hex[6..], 16).ok()?
+    } else {
+        255
+    };
+    Some(poise_math::Srgba::from_u8(r, g, b, a))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

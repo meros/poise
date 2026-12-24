@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use poise_config::{AccelProfile, LookKind, PoiseConfig};
 use poise_look_fx::{EdgeStyle, ReconcilerConfig};
-use poise_types::OutputId;
+use poise_types::{OutputId, TitleBars, TitleClass, TitleColors};
 use poise_wm::{InputDeviceInfo, WmState};
 use tracing::{info, warn};
 
@@ -125,6 +125,11 @@ impl ShellI3 {
             warn!("config warning: {w}");
         }
         let diff = self.config.diff(&next);
+        // The config's own colours, also when it did not change; as sway, which starts anew.
+        self.title_colors_set.clear();
+        if let Some(edge) = self.edge_mut() {
+            edge.config.titles = next.appearance.for_look(LookKind::Edge).titles;
+        }
         let mut actions = Vec::new();
 
         if diff.layout_changed {
@@ -253,6 +258,23 @@ pub(crate) fn set_look(look: &mut ReconcilerConfig, config: &PoiseConfig) {
     look.animate_layout = appearance.animate_layout;
     look.animation_duration_ms = appearance.animation_duration_ms;
     look.open_scale = appearance.open_scale;
+}
+
+/// Draw with `colors` for `class`, whatever the config says.
+pub(crate) fn set_title_colors(
+    look: &mut ReconcilerConfig,
+    class: TitleClass,
+    colors: TitleColors,
+) {
+    let ring = look.focused_border.to_linear_rgba().to_srgba();
+    let titles = look.titles.get_or_insert_with(|| {
+        // The other classes stay as the look has them without a sway config.
+        let mut titles = TitleBars::default();
+        titles.focused.child_border = ring;
+        titles.focused.indicator = ring;
+        titles
+    });
+    *titles.colors_mut(class) = colors;
 }
 
 /// The input devices IPC `get_inputs` reports: one keyboard, pointer and touchpad with the

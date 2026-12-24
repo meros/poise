@@ -1,4 +1,4 @@
-use poise_types::LookKind;
+use poise_types::{LookKind, TitleClass, TitleColors};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -265,7 +265,13 @@ pub enum WmCommand {
     ForWindow(Box<WindowRule>),
     /// Toggle or set `hide_lone_tab` (`hide_lone_tab on|off|enable|disable|toggle`).
     SetHideLoneTab(Option<bool>),
-    /// `poise_look edge|fx|win31`: draw the desktop with another look from now on.
+    /// `client.<class> <border> <background> <text> [<indicator> [<child_border>]]`: these colours
+    /// from now on.
+    SetTitleColors {
+        class: TitleClass,
+        colors: TitleColors,
+    },
+    /// `poise_look edge|win31`: draw the desktop with another look from now on.
     SetLook(LookKind),
     FocusWorkspace(String),
     FocusWorkspaceNumber(String),
@@ -826,6 +832,16 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             _ => None,
         }
         .ok_or_else(|| expected("poise_look edge|win31")),
+        directive @ ("client.focused"
+        | "client.focused_inactive"
+        | "client.unfocused"
+        | "client.urgent") => TitleClass::from_directive(directive)
+            .ok_or_else(|| ParseCommandError::Unknown(cmd.to_string()))
+            .and_then(|class| {
+                TitleColors::parse(class, &rest)
+                    .map(|colors| WmCommand::SetTitleColors { class, colors })
+                    .map_err(|message| ParseCommandError::Invalid(format!("{directive}: {message}")))
+            }),
         "fullscreen" => {
             const SYNTAX: &str = "fullscreen [enable|disable|toggle] [global]";
             let args = lower(&rest);
@@ -996,10 +1012,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         | "opacity"
         | "max_render_time"
         | "shortcuts_inhibitor"
-        | "client.focused"
-        | "client.focused_inactive"
-        | "client.unfocused"
-        | "client.urgent"
+        // Sway reads these two and does nothing with them, either.
         | "client.placeholder"
         | "client.background"
         | "input" => Ok(WmCommand::Nop(None)),

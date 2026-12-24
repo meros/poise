@@ -6,6 +6,8 @@
 
 use poise_math::Srgba;
 
+use crate::glass::parse_hex_rgba;
+
 /// Where a title sits in its bar (`title_align left|center|right`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -61,11 +63,45 @@ impl TitleColors {
             child_border: Self::rgb(child),
         }
     }
+
+    /// The colours after `client.<class>`: `<border> <background> <text> [<indicator>
+    /// [<child_border>]]`, as `sway/commands/client.c` reads them. The indicator defaults per
+    /// class, the child border to the background.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with them, for the user.
+    pub fn parse(class: TitleClass, colors: &[impl AsRef<str>]) -> Result<Self, String> {
+        if !(3..=5).contains(&colors.len()) {
+            return Err(format!(
+                "expected 3 to 5 colours (border background text [indicator [child_border]]), got {}",
+                colors.len()
+            ));
+        }
+        let parsed: Vec<Srgba> = colors
+            .iter()
+            .map(|c| {
+                let c = c.as_ref();
+                parse_hex_rgba(c).ok_or_else(|| format!("`{c}` is not a #rrggbb[aa] colour"))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            border: parsed[0],
+            background: parsed[1],
+            text: parsed[2],
+            indicator: parsed
+                .get(3)
+                .copied()
+                .unwrap_or_else(|| TitleBars::default_indicator(class)),
+            child_border: parsed.get(4).copied().unwrap_or(parsed[1]),
+        })
+    }
 }
 
 /// Which colours a title or a window border takes, in sway's order of precedence
 /// (`container_get_current_colors`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TitleClass {
     Urgent,
     Focused,
@@ -75,6 +111,18 @@ pub enum TitleClass {
 }
 
 impl TitleClass {
+    /// The class that a `client.<class>` directive names.
+    #[must_use]
+    pub fn from_directive(directive: &str) -> Option<Self> {
+        match directive {
+            "client.focused" => Some(Self::Focused),
+            "client.focused_inactive" => Some(Self::FocusedInactive),
+            "client.unfocused" => Some(Self::Unfocused),
+            "client.urgent" => Some(Self::Urgent),
+            _ => None,
+        }
+    }
+
     /// Urgent comes first, then focused, then the container's last focused child.
     #[must_use]
     pub const fn of(urgent: bool, focused: bool, focused_inactive: bool) -> Self {
@@ -133,6 +181,15 @@ impl TitleBars {
             TitleClass::Focused => &self.focused,
             TitleClass::FocusedInactive => &self.focused_inactive,
             TitleClass::Unfocused => &self.unfocused,
+        }
+    }
+
+    pub const fn colors_mut(&mut self, class: TitleClass) -> &mut TitleColors {
+        match class {
+            TitleClass::Urgent => &mut self.urgent,
+            TitleClass::Focused => &mut self.focused,
+            TitleClass::FocusedInactive => &mut self.focused_inactive,
+            TitleClass::Unfocused => &mut self.unfocused,
         }
     }
 

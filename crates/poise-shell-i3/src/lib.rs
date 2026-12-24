@@ -60,7 +60,7 @@ use poise_scene::{OverlayState, SceneGraph};
 #[cfg(feature = "ai")]
 use poise_shell::WindowChanges;
 use poise_shell::{Event, PanelsUnder, World};
-use poise_types::{LayerEffects, OutputId};
+use poise_types::{LayerEffects, OutputId, TitleClass, TitleColors};
 use poise_wm::{LayoutDiff, WindowId, WmCommand, WmEvent, WmState};
 
 pub use poise_presence as presence;
@@ -109,6 +109,8 @@ pub struct ShellI3 {
     /// The source and mode of the last `output ... bg` command, until a reload brings another
     /// wallpaper.
     pub(crate) background_set: Option<(String, String)>,
+    /// The colours that `client.*` commands set, until a reload.
+    pub(crate) title_colors_set: Vec<(TitleClass, TitleColors)>,
     /// What `GET_CONFIG` answers: the loaded file's text ([`config::config_text`]).
     pub config_raw: String,
     /// The key and switch bindings, with every key under the name presses are read as.
@@ -237,6 +239,7 @@ impl ShellI3 {
             config,
             config_path,
             background_set: None,
+            title_colors_set: Vec::new(),
             keys: bindings::KeyRouter::default(),
             gestures: poise_input::GestureTracker::new(),
             gesture_claim: gesture::Claim::None,
@@ -709,6 +712,11 @@ impl ShellI3 {
             kind,
             animate && self.animate_after_restore.is_none(),
         );
+        if let Some(edge) = look.as_any_mut().downcast_mut::<SceneReconciler>() {
+            for (class, colors) in &self.title_colors_set {
+                config::set_title_colors(&mut edge.config, *class, *colors);
+            }
+        }
         for &window in self.wm.window_to_node.keys() {
             if let Some(surface) = self.look.surface_for_window(window) {
                 look.bind_surface(window, surface);
@@ -727,6 +735,15 @@ impl ShellI3 {
         let last = std::mem::replace(&mut self.look, look);
         // Two changes before a frame: only the first look drew anything.
         self.last_look.get_or_insert(last);
+    }
+
+    /// `client.<class>` as a command: these colours until a reload.
+    pub(crate) fn set_title_colors(&mut self, class: TitleClass, colors: TitleColors) {
+        self.title_colors_set.retain(|(set, _)| *set != class);
+        self.title_colors_set.push((class, colors));
+        if let Some(edge) = self.edge_mut() {
+            config::set_title_colors(&mut edge.config, class, colors);
+        }
     }
 
     /// The look that draws, whatever the config says by now.

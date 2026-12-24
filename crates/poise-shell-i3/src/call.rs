@@ -122,6 +122,9 @@ impl ShellI3 {
                     let events = self.change_look(*look);
                     self.handle_wm_events(eng, events, fx);
                 }
+                WmEvent::TitleColorsRequested(class, colors) => {
+                    self.set_title_colors(*class, *colors);
+                }
                 WmEvent::ExitRequested => {
                     info!("exit command received");
                     fx.push(Effect::Quit);

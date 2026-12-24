@@ -1318,7 +1318,7 @@ impl SceneReconciler {
         self.step_covers(desktop, world, around.held, scene, now_ms);
         self.update_heights(desktop);
         self.look_metrics();
-        self.edge.begin(desktop, &self.config);
+        self.edge.begin(desktop, &self.config, now_ms);
 
         let live_windows: BTreeSet<WindowId> = desktop.placements().map(|p| p.window).collect();
 

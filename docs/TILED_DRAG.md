@@ -58,15 +58,6 @@ lock and a live switch during the drag.
 
 ## The two smaller pieces
 
-**`client.*` at run time.** `client.focused` and the others are read from the config only. As a
-command they are accepted and do nothing (`poise-wm/src/command.rs`, `WmCommand::Nop`). swaypplet
-sends them when it turns light or dark, so the rings do not follow. Apply them to the title colours
-that the look reads (`ReconcilerConfig::titles`; `Palette::of` makes edge's colours from it in each
-pass), keep them over a live switch as `poise_look` is kept, and let a config reload put the
-config's own back. Then correct the row in [LIVE_SWITCH.md](LIVE_SWITCH.md).
-
-**Brighter borders from swaypplet.** That is the repository `swaypplet`, not this one:
-`client_colors` in `crates/ui/src/theme/sway.rs` gives `client.focused` the accent's background
-colour as its child_border, which is step 9. The look wants step 11, which stands out better as a
-2 px ring. Only child_border changes. sway's own borders get it too, so show the owner both. It has
-an effect in Poise only once the piece above is done.
+Both are done. `client.*` works as a command and fades ([LOOK_EDGE.md](LOOK_EDGE.md), "Light and
+dark"), and swaypplet sends step 11 of the accent as the child_border and the indicator of
+`client.focused` (`client_colors` in its `crates/ui/src/theme/sway.rs`).

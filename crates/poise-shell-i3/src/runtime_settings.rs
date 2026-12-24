@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 
 use poise_shell::config::or_default;
 use poise_shell::{Effect, Effects, Engine};
-use poise_types::{LookKind, Wallpaper};
+use poise_types::{LookKind, TitleClass, TitleColors, Wallpaper};
 use poise_wm::{WindowRule, WmState};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -38,6 +38,9 @@ pub(crate) struct RuntimeSettings {
     /// `poise_look` as a command.
     #[serde(deserialize_with = "or_default")]
     look: Option<LookKind>,
+    /// `client.<class>` as commands.
+    #[serde(deserialize_with = "or_default")]
+    title_colors: Vec<(TitleClass, TitleColors)>,
     /// `for_window` commands.
     #[serde(deserialize_with = "or_default")]
     window_rules: Vec<WindowRule>,
@@ -67,6 +70,12 @@ impl ShellI3 {
             hide_lone_tab: (wm.hide_lone_tab != config.appearance.hide_lone_tab)
                 .then_some(wm.hide_lone_tab),
             look: Some(self.running_look()).filter(|&look| look != config.appearance.look),
+            title_colors: {
+                let own = config.appearance.titles;
+                let set = self.title_colors_set.iter().copied();
+                set.filter(|(class, c)| own.is_none_or(|own| own.colors(*class) != c))
+                    .collect()
+            },
             window_rules: added_rules(wm, &config.window_rules),
             binding_mode: (wm.active_binding_mode != "default")
                 .then(|| wm.active_binding_mode.clone()),
@@ -84,6 +93,9 @@ impl ShellI3 {
     ) {
         if let Some((source, mode)) = settings.wallpaper {
             self.set_background(&source, &mode, fx);
+        }
+        for (class, colors) in settings.title_colors {
+            self.set_title_colors(class, colors);
         }
         let mut events = Vec::new();
         if let Some(look) = settings.look {
