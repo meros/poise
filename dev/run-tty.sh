@@ -2,7 +2,7 @@
 # Run Poise on bare metal from a spare Linux VT, with a log file, an IPC watchdog and a clean
 # fall back to the TTY whatever happens.
 #
-#   Ctrl+Alt+F3, log in, then:   ~/git/personal/poise/dev/run-tty.sh [poise args...]
+#   Ctrl+Alt+F3, log in, then:   dev/run-tty.sh [poise args...]
 #
 # Environment:
 #   POISE_BIN=<path>       use this binary instead of building (default: cargo build --release)
@@ -15,7 +15,7 @@
 #                          (default: --no-startup and POISE_SYSTEMD_SESSION=0, safe beside sway)
 #   POISE_LIBGLVND=<path>  libglvnd store path (default: from the flake's nixpkgs)
 #   POISE_HOST=1           run Poise under poise-host, which owns the seat and the screens
-#                          (live switch phase 2): a killed Poise keeps its last frame and the
+#                          (docs/LIVE_SWITCH.md): a killed Poise keeps its last frame and the
 #                          apps; the host's Wayland socket is wayland-poise-host, and
 #                          `poise-host --admin-socket $XDG_RUNTIME_DIR/wayland-poise-host.host ctl
 #                          status|switch|back|vt N` drives it. No watchdog: the host restarts a

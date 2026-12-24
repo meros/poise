@@ -208,7 +208,7 @@ pub fn dominant_edge_color(
     let inset = 2usize.min(w / 4).min(h / 4);
     let strip = 6usize;
     // At most about 1200 samples, bucketed by 5 bits a channel: one sort of a flat list, not a
-    // tree node per colour (a BTreeMap was 2.6 % of an open frame at 40 windows, step 7b).
+    // tree node per colour (a BTreeMap was 2.6 % of an open frame at 40 windows).
     let mut samples: Vec<(u32, [u8; 4])> = Vec::with_capacity(1280);
     let mut sample = |x: usize, y: usize| {
         let px = pixel(x, y);

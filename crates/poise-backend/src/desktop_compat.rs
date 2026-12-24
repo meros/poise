@@ -286,7 +286,7 @@ impl PoiseState {
         WindowId(key)
     }
 
-    /// Mirror Plane 1 window state into `zwlr_foreign_toplevel_management_v1` handles.
+    /// Mirror the WM's window state into `zwlr_foreign_toplevel_management_v1` handles.
     ///
     /// Like Sway, a toplevel is advertised once it is mapped (has a buffer) and withdrawn when it
     /// unmaps, so taskbars never show a half-initialised "Untitled" window.

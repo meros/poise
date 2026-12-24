@@ -1,7 +1,5 @@
-//! Tier 3 Wayland integration harness: runs a real headless `poise` compositor on isolated
-//! temporary Wayland & `SWAYSOCK` sockets and drives real `wayland-client` (`xdg-shell`,
-//! `wl_shm`, `zwlr_layer_shell_v1`, `wlrfx_background_effect_shape_v1` v2, `wp_alpha_modifier_v1`)
-//! clients end-to-end.
+//! Starts a whole Poise without a screen, on sockets of its own, and drives it with real Wayland
+//! clients, keys, pointer and IPC. How to write a test: `docs/TESTING_AND_HARNESS.md`.
 
 use std::io::Write;
 use std::os::fd::AsFd;
@@ -1054,7 +1052,7 @@ impl WaylandTestClient {
     }
 
     /// Ack a pending configure and commit, as a real client does once it has handled one: a
-    /// layout change waits for the commit after the ack (the settle rule, step 7c).
+    /// layout change waits for the commit after the ack (the settle rule).
     fn answer_configure(&mut self) {
         if let Some(serial) = self.state.pending_configure_serial.take()
             && let Some(xdg) = &self.state.xdg_surface

@@ -1,6 +1,6 @@
 # Dogfooding Poise on real hardware
 
-How to run Poise as a real session on the laptop (see [HARDWARE.md](HARDWARE.md)) without
+How to run Poise as a real session on the laptop (see [HARDWARE.md](hardware-probe.md)) without
 risking a black-screen lockup, and how to get logs back out when something breaks.
 
 ## Safety nets
@@ -8,7 +8,7 @@ risking a black-screen lockup, and how to get logs back out when something break
 | What | How |
 |---|---|
 | **Emergency exit** | **Ctrl+Alt+Shift+Escape**, hard-wired in the DRM backend before the keymap, so it works with any config, client grab or wedged WM state. It is ignored while the session is locked, because it would bypass the lock. |
-| **Black screen with HDR** | `hdr on` leaves this laptop's panel black ([HARDWARE.md](HARDWARE.md#hdr-on-the-built-in-panel)). From another screen: `poisectl output eDP-1 hdr off`. Otherwise Ctrl+Alt+F3, which turns HDR off before the console shows. |
+| **Black screen with HDR** | `hdr on` leaves this laptop's panel black ([HARDWARE.md](hardware-probe.md#hdr-on-the-built-in-panel)). From another screen: `poisectl output eDP-1 hdr off`. Otherwise Ctrl+Alt+F3, which turns HDR off before the console shows. |
 | VT switch | Ctrl+Alt+F1..F12, even while locked. From another VT: `pkill -TERM poise` (a clean shutdown). |
 | Signals | `SIGTERM`/`SIGINT`/`SIGHUP` shut down cleanly: KMS surfaces are dropped, then the libseat session. `SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGFPE`/`SIGABRT` put the VT back in text mode with a working keyboard (`KD_TEXT`, `K_UNICODE`, `VT_AUTO`) before the default action. |
 | Panics | The hook logs the panic with a backtrace, writes `$XDG_STATE_HOME/poise/crash-<unix-ts>.log`, restores the VT, then unwinds (DRM devices and the session drop normally). Exit code 101. |
@@ -45,7 +45,7 @@ The Nix wrapper and the `nix develop` shell give Poise its own Mesa through `LD_
 
 1. Keep the normal session (sway on VT1) running as the fallback.
 2. Press Ctrl+Alt+F3 and log in on the text console.
-3. Run `~/git/personal/poise/dev/run-tty.sh`. It builds a release binary, runs `poise --check-config`,
+3. Run `<checkout>/dev/run-tty.sh`. It builds a release binary, runs `poise --check-config`,
    then starts `poise --drm` with the watchdog. Pass extra args through, e.g. `dev/run-tty.sh --exec foot`.
    Set `POISE_BIN=/path/to/poise` to skip the build.
 4. To get out: Ctrl+Alt+Shift+Escape, the `exit` binding (Super+Shift+E by default), or Ctrl+Alt+F1
@@ -101,7 +101,7 @@ warnings do not change the exit code. The same warnings go to the log at start a
 
 ## Recipe: apps survive a Poise restart (`poise-host`, nested)
 
-Live switch phase 1 ([LIVE_SWITCH.md](LIVE_SWITCH.md)): Poise runs nested in sway under
+Live switch phase 1 ([LIVE_SWITCH.md](live-switch-design.md)): Poise runs nested in sway under
 `poise-host`, which keeps the apps open when Poise is killed or replaced. Build into the checkout only while `poise-try` is not running:
 
 ```sh
@@ -125,7 +125,7 @@ In the Alacritty in the nested window (`poise-host` is on its `PATH`; `H=poise-h
 
 ## Recipe: the first live switch in the login session
 
-The login session runs under `poise-host` ([LIVE_SWITCH.md](LIVE_SWITCH.md#phase-4-the-login-session)).
+The login session runs under `poise-host` ([LIVE_SWITCH.md](live-switch-design.md#phase-4-the-login-session)).
 A session that was started by an older package has no host, so the first time takes a log-out:
 
 1. `nix profile upgrade poise`, log out, log in. Way back if the login misbehaves:
@@ -146,14 +146,14 @@ If something is wrong: `journalctl -t poise-session -t poise -b`, `poise-host ct
 
 ## Recipe: apps survive a Poise crash on the real screens (`POISE_HOST=1 poise-try`)
 
-Live switch phase 2 ([LIVE_SWITCH.md](LIVE_SWITCH.md#phase-2-the-host-owns-the-seat-built-checked-on-vkms)):
+Live switch phase 2 ([LIVE_SWITCH.md](live-switch-design.md#phase-2-the-host-owns-the-seat-built-checked-on-vkms)):
 `poise-host` owns the seat and the screens, and Poise gets the devices from it. A killed or replaced
 Poise leaves its last frame on the screens, and every app stays open. Plain `poise-try` runs without
 the host.
 
 **Before you start**
 - Sway stays on VT1 as the way back.
-- Which build runs: with `poise-host` in the profile (`nix profile add ~/git/personal/poise` once,
+- Which build runs: with `poise-host` in the profile (`nix profile add <checkout>` once,
   `nix profile upgrade poise` for later builds; the package holds `poise-host` next to `poise`),
   `POISE_HOST=1 poise-try` runs the installed `poise-host` and `poise`. Without it, the checkout's
   `target/release`; build that while `poise-try` is not running:
@@ -164,7 +164,7 @@ the host.
 - Ctrl+Alt+F3, log in, then: `POISE_HOST=1 poise-try`. The host's control socket is
   `$XDG_RUNTIME_DIR/wayland-poise-host.host` inside the trial's runtime directory; in the trial's
   Alacritty: `H="poise-host --admin-socket $XDG_RUNTIME_DIR/wayland-poise-host.host"` (with the
-  checkout's build: `$HOME/git/personal/poise/target/release/poise-host` instead of `poise-host`),
+  checkout's build: `<checkout>/target/release/poise-host` instead of `poise-host`),
   then `$H ctl status` shows `seat.active: true`, Poise's pid and the apps. `command` is the
   store path of the Poise that runs, `given` the profile path it was started by.
 
@@ -210,7 +210,7 @@ One-time setup (root), either:
 - persistent: import the flake's NixOS module and rebuild:
   ```nix
   imports = [ poise.nixosModules.vkms ];
-  services.poise-vkms = { enable = true; owner = "meros"; };
+  services.poise-vkms = { enable = true; owner = "<you>"; };
   ```
 - until reboot: `sudo dev/vkms-setup.sh` (`--teardown` removes it).
 
@@ -254,13 +254,13 @@ actual GPU driver), VT switching, suspend, libinput devices. Rendering is llvmpi
 
 ## Adding Poise to the greeter (this host)
 
-This host logs in through **greetd + `swaypplet greet`** (`/etc/nixos/modules/nixos/desktop/wayland.nix`),
+This host logs in through **greetd + `swaypplet greet`**,
 not a display manager that reads `wayland-sessions/*.desktop`. greetd runs a single
 `SWAYPPLET_GREET_CMD`, the `session-dispatch` script, which picks the desktop per user. Poise is
 opt-in there by flag file, so sway stays the default:
 
 ```sh
-if [ "$(id -un)" = meros ] \
+if [ "$(id -un)" = <you> ] \
   && [ -e "$HOME/.config/poise/use-poise-session" ] \
   && command -v poise-session >/dev/null; then
   exec systemd-cat -t poise-session poise-session
@@ -273,7 +273,7 @@ The package holds everything the session needs: `poise`, `poisectl`, `poise-sess
 This repo has no remote, so it is installed in the user profile instead of as a NixOS flake input:
 
 ```sh
-nix profile add ~/git/personal/poise      # first time
+nix profile add <checkout>      # first time
 nix profile upgrade poise                 # later builds ...
 poise-host ctl switch                     # ... now, with every app open; or from the next login
 poise-host ctl back                       # the build before

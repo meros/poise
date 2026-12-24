@@ -1,6 +1,6 @@
 #![cfg(feature = "gles")]
-//! G2 (docs/EFFICIENCY.md): what the scene target format and a half-resolution frost do to the
-//! picture and to GPU memory, on the owner's two outputs: 2880x1800 at scale 2 and 3840x2160 at
+//! G2 (docs/history/efficiency.md): what the scene target format and a half-resolution frost do to
+//! the picture and to GPU memory, on the owner's two outputs: 2880x1800 at scale 2 and 3840x2160 at
 //! scale 1.5. Needs a GPU render node; prints a table and writes pictures to `$G2_OUT`
 //! (default: the system temp dir). Run as `gpu_reuse.rs` says.
 

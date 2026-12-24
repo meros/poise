@@ -59,7 +59,7 @@ pub struct HeadlessConfig {
     /// Draw every frame with the GLES renderer on `llvmpipe`, uploading client buffers the way
     /// DRM does, and draw at most once per refresh (60 Hz) as DRM does, instead of recording the
     /// render graph whenever there is damage. For the baseline benchmark's renderer numbers
-    /// (docs/EFFICIENCY.md, M1 and M6). Implies `enable_offscreen_gles`.
+    /// (docs/history/efficiency.md, M1 and M6). Implies `enable_offscreen_gles`.
     pub render_gles: bool,
     /// With `render_gles`: draw on the GPU's render node when there is one (the driver path DRM
     /// uses), not on llvmpipe, which does the GPU's work on the CPU.
@@ -177,7 +177,7 @@ impl BackendLoopHooks for HeadlessHooks {
         self.last_tick = Instant::now();
         if only_callbacks {
             // Nothing to draw: answer the frame callbacks at the frame rate, without a pass over
-            // the scene (step 7a).
+            // the scene.
             self.springs_ran = false;
             state.send_frame_callbacks();
             state.send_presentation_feedback();

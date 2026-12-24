@@ -216,9 +216,9 @@ pub struct PoiseState {
     pub frame_callbacks_waiting: bool,
     /// A commit or a configure ack changed the world: the full pass (`sync_scene`) runs once
     /// after the dispatch that carried it, not once per commit, so the acks of one layout change
-    /// from 40 windows cost one pass (step 7b). Any `sync_scene` in between clears it.
+    /// from 40 windows cost one pass. Any `sync_scene` in between clears it.
     pub scene_sync_pending: bool,
-    /// The settle rule (step 7c): the configures of one layout change, the clients' answers, and
+    /// The settle rule: the configures of one layout change, the clients' answers, and
     /// the windows whose shown layout waits for them.
     pub transactions: crate::transaction::Transactions,
     /// What `has_pending_frame_callbacks` found last, until a commit, a callback sent or a

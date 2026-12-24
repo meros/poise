@@ -724,7 +724,7 @@ impl CompositorHandler for PoiseState {
             if !just_materialized {
                 world_changed |= self.toplevel_committed(window_id, surface, sid);
             }
-            // A commit after an ack answers the transaction that waits for it (step 7c); the
+            // A commit after an ack answers the transaction that waits for it; the
             // last answer lets the settle phase apply the layout after this dispatch.
             world_changed |= self.transactions.commit(window_id);
             if self
@@ -764,8 +764,8 @@ impl CompositorHandler for PoiseState {
         }
 
         // A new buffer of the same size, or no buffer at all, is damage only: the scene, the
-        // look and the WM have nothing to do (step 7a). Anything that moved a scene node, a role
-        // or a window's state takes the full pass, once after this dispatch (step 7b).
+        // look and the WM have nothing to do. Anything that moved a scene node, a role
+        // or a window's state takes the full pass, once after this dispatch.
         if world_changed || self.scene.generation() != scene_gen {
             self.scene_sync_pending = true;
         }

@@ -1,4 +1,4 @@
-//! Sway IPC, the i3 shell's own control socket (step 6b of `docs/ENGINE_AND_SHELL.md`).
+//! Sway IPC, the i3 shell's own control socket (`docs/ENGINE_AND_SHELL.md`).
 //!
 //! The shell owns the socket, the framing, the subscriptions and the routing of every request:
 //! the Sway messages go to [`poise_ipc::IpcRouter`] and the WM, the shell's own `poise_*`

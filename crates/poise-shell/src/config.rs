@@ -1,6 +1,6 @@
 //! The engine's settings (contract 1). The shell builds an [`EngineConfig`] from its own config
 //! format and hands it to the engine at start and after a reload (`Effect::Configure`). See
-//! `docs/ENGINE_AND_SHELL.md`, Step 8.
+//! `docs/ENGINE_AND_SHELL.md`, "Contract 1".
 //!
 //! The data types moved here from `poise-config`, which re-exports them.
 
