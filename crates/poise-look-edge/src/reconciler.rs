@@ -3024,6 +3024,47 @@ mod tests {
     }
 
     #[test]
+    fn titles_go_left_to_the_middle_or_right_as_title_align_says() {
+        use poise_types::TitleAlign;
+        let place = |align| {
+            let mut wm = WmState::new();
+            wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+            let mut look = LookRig::new(ReconcilerConfig {
+                animate_layout: false,
+                edge: EdgeStyle {
+                    title_align: align,
+                    ..EdgeStyle::default()
+                },
+                text_measure: Some(Arc::new(FixedMeasure)),
+                ..ReconcilerConfig::default()
+            });
+            wm.take_look_metrics(&look.config.metrics());
+            wm.open_window("abcd", "foot");
+            wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::Tabbed));
+            wm.open_window("b", "foot");
+            let mut scene = SceneGraph::new();
+            look.reconcile(&wm, &mut scene, 0);
+            let paint = scene.collect_paint_order();
+            paint
+                .iter()
+                .find(
+                    |n| matches!(&n.kind, SceneNodeKind::TextLabel { text, .. } if text == "abcd"),
+                )
+                .expect("a title")
+                .local_rect
+                .x
+        };
+        let [left, center, right] =
+            [TitleAlign::Left, TitleAlign::Center, TitleAlign::Right].map(|a| place(Some(a)));
+        assert!(right - left > 100.0, "room to the right: {left} {right}");
+        assert!(
+            (center - (left + right) * 0.5).abs() <= 1.0,
+            "{left} {center} {right}"
+        );
+        assert_eq!(place(None), center, "in the middle when it is not set");
+    }
+
+    #[test]
     fn only_the_desktop_is_behind_a_window() {
         let mut wm = WmState::new();
         wm.add_output("eDP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
