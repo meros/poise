@@ -2410,8 +2410,34 @@ fn golden_window_blur_and_shadows() {
 /// the total less what is purgeable. Mesa keeps freed buffers in its cache and marks them
 /// purgeable (`xe` reports them as `drm-purgeable-*`), so the kernel drops them under memory
 /// pressure instead of swapping them; they still count in `drm-total-*`.
-fn gpu_memory_kib() -> u64 {
-    let mut most = 0;
+/// The GPU memory of this process's busiest DRM file in KiB, from fdinfo: total, resident and
+/// purgeable over every region.
+#[derive(Debug, Clone, Copy, Default)]
+struct GpuReading {
+    total: u64,
+    resident: u64,
+    purgeable: u64,
+}
+
+impl GpuReading {
+    /// What is held and not purgeable: what the release is meant to bring down.
+    fn held(self) -> u64 {
+        self.total.saturating_sub(self.purgeable)
+    }
+}
+
+impl std::fmt::Display for GpuReading {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "total {} KiB, resident {}, purgeable {}",
+            self.total, self.resident, self.purgeable
+        )
+    }
+}
+
+fn gpu_reading() -> GpuReading {
+    let mut most = GpuReading::default();
     for entry in std::fs::read_dir("/proc/self/fdinfo").unwrap().flatten() {
         let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
         let sum = |prefix: &str| -> u64 {
@@ -2420,9 +2446,38 @@ fn gpu_memory_kib() -> u64 {
                 .filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
                 .sum()
         };
-        most = most.max(sum("drm-total-").saturating_sub(sum("drm-purgeable-")));
+        let reading = GpuReading {
+            total: sum("drm-total-"),
+            resident: sum("drm-resident-"),
+            purgeable: sum("drm-purgeable-"),
+        };
+        if reading.held() > most.held() || (most.total == 0 && reading.total > 0) {
+            most = reading;
+        }
     }
     most
+}
+
+/// This process's cgroup: its memory.current, memory.high and memory.events, for a failure to
+/// show whether reclaim ran (Mesa's freed buffers and the kernel's shrinker meet there).
+fn cgroup_memory() -> String {
+    let Ok(line) = std::fs::read_to_string("/proc/self/cgroup") else {
+        return "no cgroup".into();
+    };
+    let path = line.trim().rsplit(':').next().unwrap_or("");
+    let dir = std::path::Path::new("/sys/fs/cgroup").join(path.trim_start_matches('/'));
+    let read = |name: &str| {
+        std::fs::read_to_string(dir.join(name)).map_or_else(
+            |_| "?".into(),
+            |v| v.split_whitespace().collect::<Vec<_>>().join(" "),
+        )
+    };
+    format!(
+        "cgroup {path}: memory.current {}, memory.high {}, memory.events {}",
+        read("memory.current"),
+        read("memory.high"),
+        read("memory.events")
+    )
 }
 
 /// Not a check of pixels: prints how much of the GPU memory is effect targets. Run on a real GPU:
@@ -2455,28 +2510,37 @@ fn release_frees_gpu_memory() {
     let graph = RenderGraph::compile(&scene, output, vec![output]);
 
     gpu.render_graph(&graph).expect("render");
-    let before = gpu_memory_kib();
+    let before = gpu_reading();
     let started = std::time::Instant::now();
     gpu.release_rebuildable().unwrap();
     let took = started.elapsed();
     // Mesa keeps freed buffers in its cache: older Mesa for a second, letting them go at a later
-    // free (the trim below); Mesa 26 on `xe` marks them purgeable, which `gpu_memory_kib` leaves
+    // free (the trim below); Mesa 26 on `xe` marks them purgeable, which `GpuReading::held` leaves
     // out.
-    let at_once = gpu_memory_kib();
+    let at_once = gpu_reading();
     std::thread::sleep(std::time::Duration::from_millis(2500));
     gpu.renderer
         .with_context(|gl| unsafe { poise_render::gles::trim_freed_buffers(gl) })
         .unwrap();
-    let after = gpu_memory_kib();
+    let after = gpu_reading();
     let started = std::time::Instant::now();
     gpu.render_graph(&graph).expect("render again");
-    println!(
-        "{}: {before} KiB, {at_once} after the release (took {took:?}), {after} after the trim; \
-         next frame {:?}",
+    let report = format!(
+        "{}: before: {before}; after the release (took {took:?}): {at_once}; after the trim: \
+         {after}; next frame {:?}\n{}",
         gpu.gl_renderer_name(),
-        started.elapsed()
+        started.elapsed(),
+        cgroup_memory()
     );
-    assert!(after < before);
+    println!("{report}");
+    assert!(
+        before.total > 0,
+        "the reading is empty: fdinfo showed no GPU memory after the first frame\n{report}"
+    );
+    assert!(
+        after.held() < before.held(),
+        "nothing was freed or marked purgeable\n{report}"
+    );
 }
 
 /// A window scaled to 0.5 by a transform on its group (as a layout's `move_view` does) keeps its
