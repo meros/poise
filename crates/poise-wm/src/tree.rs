@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use poise_math::{Rect, Size};
+use poise_math::Rect;
 use serde::{Deserialize, Serialize};
 
 use crate::command::Direction;
@@ -80,57 +80,12 @@ pub struct Output {
     pub adaptive_sync: bool,
 }
 
-/// Distinguishes user-facing workspaces bound to physical outputs from virtual/offscreen
-/// AI-agent workspaces with their own deterministic logical layout geometry.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum WorkspaceKind {
-    /// Standard user workspace bound to a physical or virtual output.
-    #[default]
-    User,
-    /// Sandboxed offscreen agent workspace decoupled from physical outputs.
-    Agent { owner: String, logical_size: Size },
-}
-
-impl WorkspaceKind {
-    #[must_use]
-    pub const fn is_agent(&self) -> bool {
-        matches!(self, Self::Agent { .. })
-    }
-
-    #[must_use]
-    pub fn owner(&self) -> Option<&str> {
-        match self {
-            Self::Agent { owner, .. } => Some(owner.as_str()),
-            Self::User => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn logical_size(&self) -> Option<Size> {
-        match self {
-            Self::Agent { logical_size, .. } => Some(*logical_size),
-            Self::User => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::User => "user",
-            Self::Agent { .. } => "agent",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
     pub id: WorkspaceId,
     pub name: String,
     pub num: Option<i32>,
     pub output: Option<OutputId>,
-    #[serde(default)]
-    pub kind: WorkspaceKind,
     pub root: NodeId,
     /// Floating containers, bottom to top. Each one is the root of its own small tree.
     pub floating: Vec<NodeId>,

@@ -14,9 +14,7 @@ use poise_types::{OutputId, WindowId};
 use crate::id::{NodeId, WorkspaceId};
 use crate::layout::LayoutEngineKind;
 use crate::state::WmState;
-use crate::tree::{
-    Container, HideEdgeBorders, LayoutMode, SmartBorders, WindowMeta, Workspace, WorkspaceKind,
-};
+use crate::tree::{Container, HideEdgeBorders, LayoutMode, SmartBorders, WindowMeta, Workspace};
 use crate::workspace_transform::WorkspaceTransform;
 
 pub(super) fn desktop(
@@ -162,14 +160,9 @@ fn away_transform(wm: &WmState, ws: WorkspaceId) -> Option<&WorkspaceTransform> 
 /// scrolls one.
 fn space(wm: &WmState, ws: &Workspace, strip: bool) -> Space {
     let output = ws.output.filter(|o| wm.outputs.contains_key(o));
-    let full = match &ws.kind {
-        WorkspaceKind::Agent { logical_size, .. } => {
-            Rect::from_origin_size(Point::ZERO, *logical_size)
-        }
-        WorkspaceKind::User => wm
-            .workspace_output_rect(ws.id)
-            .unwrap_or_else(|| wm.workspace_area(ws.id)),
-    };
+    let full = wm
+        .workspace_output_rect(ws.id)
+        .unwrap_or_else(|| wm.workspace_area(ws.id));
     let view_at = |(scale, dx, dy): (f32, f32, f32), alpha: f32| View {
         offset: Point::new(dx, dy),
         scale: scale.max(0.01),

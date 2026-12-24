@@ -87,18 +87,6 @@ pub(in crate::protocol) fn check_commands_workspace_scope(
             | WmCommand::MoveToWorkspaceNumber(ws) => {
                 require_workspace_scope(id, caps, ws)?;
             }
-            WmCommand::AssignWindowToWorkspace { window, workspace } => {
-                require_window_in_scope(id, caps, wm, *window)?;
-                require_workspace_scope(id, caps, workspace)?;
-            }
-            WmCommand::ApplyLayoutTree { workspace, root } => {
-                require_workspace_scope(id, caps, workspace)?;
-                if let Some(tree) = root {
-                    for win in tree.window_ids() {
-                        require_window_in_scope(id, caps, wm, win)?;
-                    }
-                }
-            }
             WmCommand::FocusWindow(win)
             | WmCommand::CloseWindow(win)
             | WmCommand::AnnotateWindow { window: win, .. } => {

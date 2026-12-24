@@ -540,17 +540,10 @@ impl WmState {
             return;
         };
         let ws = c.workspace;
-        // An agent's window must never cover the outputs of the user.
-        let offscreen = self.workspaces.get(&ws).is_some_and(|w| w.kind.is_agent());
-        let mode = if offscreen && mode == FullscreenMode::Global {
-            FullscreenMode::Workspace
-        } else {
-            mode
-        };
         if c.fullscreen == mode || self.is_workspace_root(id) {
             return;
         }
-        if mode.is_fullscreen() && !offscreen {
+        if mode.is_fullscreen() {
             let covering = [self.global_fullscreen(), self.fullscreen_on(ws)];
             for other in covering.into_iter().flatten().filter(|o| *o != id) {
                 self.end_fullscreen(other, events);

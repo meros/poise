@@ -46,9 +46,9 @@ pub use layer::{
 };
 pub use layout::{
     Adjust, Column, ColumnWidth, DEFAULT_TAB_BAR_HEIGHT, EngineCommand, EngineOutcome, EngineState,
-    EngineView, FocusStep, LayoutEngine, LayoutEngineKind, LayoutTreeNode, ManualTreeLayout,
-    MasterStackLayout, MoveStep, ResizeStep, ScrollCommand, ScrollingLayout, Spacing, Viewport,
-    WidthChange, arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
+    EngineView, FocusStep, LayoutEngine, LayoutEngineKind, ManualTreeLayout, MasterStackLayout,
+    MoveStep, ResizeStep, ScrollCommand, ScrollingLayout, Spacing, Viewport, WidthChange,
+    arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
 };
 pub use no_effect::{BACKGROUND_FALLBACK, BORDER_NORMAL, NoEffect, without_effect};
 pub use output::{
@@ -66,7 +66,7 @@ pub use tabs::{TabBarLayout, TabSlotLayout};
 pub use tree::{
     AgentAnnotation, BindingEventInfo, Container, ContainerKind, FullscreenMode, HideEdgeBorders,
     InputDeviceInfo, LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta,
-    WindowRule, WindowShell, Workspace, WorkspaceKind,
+    WindowRule, WindowShell, Workspace,
 };
 pub use wallpaper::Wallpaper;
 pub use window_effects::{MAX_BLUR_PASSES, WindowBlur, WindowShadow};

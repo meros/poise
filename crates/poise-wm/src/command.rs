@@ -5,8 +5,7 @@ use thiserror::Error;
 use crate::criteria::WindowCriteria;
 use crate::id::{NodeId, OutputId, WindowId};
 use crate::layout::{
-    Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, LayoutTreeNode, ScrollCommand,
-    WidthChange,
+    Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, ScrollCommand, WidthChange,
 };
 use crate::no_effect::has_title_placeholder;
 use crate::tree::{AgentAnnotation, LayoutMode, WindowRule, WindowShell};
@@ -372,29 +371,6 @@ pub enum WmCommand {
     AnnotateWindow {
         window: WindowId,
         annotation: AgentAnnotation,
-    },
-    /// Create (or resize) a sandboxed offscreen Agent Workspace decoupled from physical outputs.
-    CreateAgentWorkspace {
-        name: String,
-        owner: String,
-        width: f32,
-        height: f32,
-    },
-    /// Destroy a sandboxed offscreen Agent Workspace without disturbing the user's active workspace.
-    DestroyAgentWorkspace {
-        name: String,
-    },
-    /// Assign a specific managed window to a target workspace (user or agent) without switching
-    /// the user's active workspace or stealing human focus.
-    AssignWindowToWorkspace {
-        window: WindowId,
-        workspace: String,
-    },
-    /// Materialize a recursive layout tree onto `workspace` without stealing human focus
-    /// when targeting an inactive or offscreen workspace.
-    ApplyLayoutTree {
-        workspace: String,
-        root: Option<LayoutTreeNode>,
     },
 }
 

@@ -265,17 +265,8 @@ impl ShellI3 {
         }
         for cmd in commands {
             match cmd {
-                WmCommand::AnnotateWindow { window, .. }
-                | WmCommand::FocusWindow(window)
-                | WmCommand::AssignWindowToWorkspace { window, .. } => {
+                WmCommand::AnnotateWindow { window, .. } | WmCommand::FocusWindow(window) => {
                     windows.insert(*window);
-                }
-                WmCommand::ApplyLayoutTree {
-                    root: Some(tree), ..
-                } => {
-                    for win in tree.window_ids() {
-                        windows.insert(win);
-                    }
                 }
                 _ => {}
             }

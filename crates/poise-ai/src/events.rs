@@ -490,12 +490,7 @@ pub fn translate_wm_event(
                 "name": name,
             }),
         }),
-        WmEvent::WorkspaceCreated {
-            workspace,
-            name,
-            is_agent,
-            owner,
-        } => Some(AiEvent {
+        WmEvent::WorkspaceCreated { workspace, name } => Some(AiEvent {
             seq: next_seq(),
             timestamp_ms,
             topic: EventTopic::Workspace,
@@ -508,8 +503,6 @@ pub fn translate_wm_event(
             payload: json!({
                 "workspace_id": workspace.0,
                 "name": name,
-                "kind": if *is_agent { "agent" } else { "user" },
-                "owner": owner,
             }),
         }),
         WmEvent::WorkspaceDestroyed {
