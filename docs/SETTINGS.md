@@ -1,8 +1,8 @@
 # Settings
 
-Every setting and command that Poise knows, with its default. `crates/poise-config/tests/settings_doc.rs`
-compares this page with the parser: a setting that is missing here, or a wrong default, fails the
-tests.
+Every setting and command that Poise knows, with its default.
+`crates/poise-config/tests/settings_doc.rs` compares this page with the parser: a setting that is
+missing here, or a wrong default, fails the tests.
 
 - [The config file](#the-config-file)
 - [Settings that only Poise has](#settings-that-only-poise-has)
@@ -44,8 +44,8 @@ They are for a file that sway does not read: sway reports them as errors.
 | `floating_snap` | `on`, `off` | `on` | A floating window dragged to an edge or a corner of the screen takes half or a quarter of it |
 | `settle_hold_ms` | milliseconds | `50` | How long a layout change waits for the windows to draw at their new size. `0` never waits |
 
-`output` has two settings of Poise's own, `hdr` and `sdr_brightness`: see
-[Output](#input-output-and-seat).
+`output` has two additions of Poise's own, the value `adaptive_sync fullscreen` and the setting
+`sdr_brightness`: see [Output](#input-output-and-seat).
 
 ## Sway's settings
 
@@ -93,8 +93,8 @@ Any other setting gives the warning "unrecognized Sway directive" and changes no
 | `hide_lone_tab` | No title bar over a tab group with one window. Default off |
 | `layer_effects` | Blur and glass for the surfaces of a panel or launcher, by namespace: see below |
 
-`layer_effects "<namespace>" { ... }` takes `blur`, `blur_ignore_transparent`, `corner_radius` and the
-`liquid_glass*` settings of the SwayFX fork with liquid glass. `shadows`, `blur_xray` and
+`layer_effects "<namespace>" { ... }` takes `blur`, `blur_ignore_transparent`, `corner_radius` and
+the `liquid_glass*` settings of the SwayFX fork with liquid glass. `shadows`, `blur_xray` and
 `liquid_glass_debug` are read there and do nothing. One setting that is not known drops the whole
 block, with a warning.
 
@@ -104,9 +104,9 @@ SwayFX. Not supported: `default_dim_inactive`, `dim_inactive_colors.*`, `titleba
 
 ## Input, output and seat
 
-**Input.** Poise has one set of settings for all keyboards, one for all mice and one for all touchpads.
-Use `type:keyboard`, `type:pointer` and `type:touchpad`. A setting for one device by its name applies to
-every device of that kind, and Poise warns about it.
+**Input.** Poise has one set of settings for all keyboards, one for all mice and one for all
+touchpads. Use `type:keyboard`, `type:pointer` and `type:touchpad`. A setting for one device by its
+name applies to every device of that kind, and Poise warns about it.
 
 | Reaches | Settings |
 | --- | --- |
@@ -114,25 +114,26 @@ every device of that kind, and Poise warns about it.
 | Mice and touchpads | `natural_scroll`, `accel_profile`, `pointer_accel` |
 | Touchpads | `tap`, `dwt`, `middle_emulation`, `scroll_factor`, `click_method clickfinger`, `scroll_method two_finger` |
 
-Poise's touchpad defaults are its own, not libinput's: natural scrolling on, tap to click off, `flat`
-acceleration at 0.2, scroll factor 0.35. All other `input` settings of sway give a warning.
+Poise's touchpad defaults are its own, not libinput's: natural scrolling on, tap to click off,
+`flat` acceleration at 0.2, scroll factor 0.35. All other `input` settings of sway give a warning.
 
 <!-- 0.9: touchscreen and pen (feat/touch-and-pen): map_to_output, tool_mode, calibration_matrix.
      Add them here when the branch is on main or in its group. -->
 
-**Output.** One line can hold several settings. `<name>` is a connector, `"<make> <model> <serial>"` or `*`.
+**Output.** One line can hold several settings. `<name>` is a connector, `"<make> <model> <serial>"`
+or `*`.
 
 | Setting | In Poise |
 | --- | --- |
 | `mode`, `position`, `scale`, `transform`, `bg`, `enable`, `disable`, `toggle` | As sway |
-| `adaptive_sync` | `on`, `off` or `fullscreen`. Default `fullscreen`, where the screen supports it: only while a fullscreen window covers the screen |
+| `adaptive_sync` | `on` and `off` as sway. `fullscreen` is **Poise's own**, and the default where the screen supports it: only while a fullscreen window covers the screen |
 | `hdr` | `on` or `off`. Default `off`. See [HARDWARE.md](HARDWARE.md) before you turn it on |
-| `sdr_brightness` | How bright white is on an HDR screen, in cd/m², or `auto`. Default `auto` |
+| `sdr_brightness` | **Poise's own.** How bright white is on an HDR screen, in cd/m², or `auto`. Default `auto` |
 | `power`, `dpms` | Only as a command. In the config: a warning |
 | `max_render_time`, `allow_tearing`, `color_profile`, `render_bit_depth`, `scale_filter`, `subpixel`, `modeline`, `lock_exempt` | Ignored with a warning |
 
-**Seat.** `xcursor_theme <theme> [<size>]` and `shortcuts_inhibitor enable|disable` work as in sway. All
-others give a warning. As a command, `seat - cursor move|set <x> <y>` moves the pointer.
+**Seat.** `xcursor_theme <theme> [<size>]` and `shortcuts_inhibitor enable|disable` work as in sway.
+All others give a warning. As a command, `seat - cursor move|set <x> <y>` moves the pointer.
 
 ## Commands
 
@@ -153,8 +154,8 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `floating_snap on\|off\|toggle` | As the setting |
 
 The names without `poise_` work for `overview`, `agent_hud`, `timeline_scrub` and `command_palette`.
-Other commands that start with `poise_` (`poise_debug_dump`, `poise_inspect_*`, `poise_screenshot` and more)
-are for tests. They can change at any time.
+Other commands that start with `poise_` (`poise_debug_dump`, `poise_inspect_*`, `poise_screenshot`
+and more) are for tests. They can change at any time.
 
 ### Sway's and SwayFX's
 
@@ -176,10 +177,10 @@ are for tests. They can change at any time.
 These are accepted and do nothing, so that a script or rule that uses them goes on: `opacity`,
 `inhibit_idle`, `max_render_time`, `shortcuts_inhibitor`, `input`, `default_border`,
 `default_floating_border`, `corner_radius`, `animation_duration_ms`, `blur_passes`, `blur_radius`,
-`blur_xray`, `blur_noise`, `blur_brightness`, `blur_contrast`, `blur_saturation`, `shadow_blur_radius`,
-`shadow_color`, `shadow_inactive_color`, `shadow_offset` and `client.focused`, `client.focused_inactive`,
-`client.unfocused`, `client.urgent`, `client.placeholder`, `client.background`. Change them in the config
-and `reload`.
+`blur_xray`, `blur_noise`, `blur_brightness`, `blur_contrast`, `blur_saturation`,
+`shadow_blur_radius`, `shadow_color`, `shadow_inactive_color`, `shadow_offset` and `client.focused`,
+`client.focused_inactive`, `client.unfocused`, `client.urgent`, `client.placeholder`,
+`client.background`. Change them in the config and `reload`.
 
 ## Keys without a config
 
@@ -321,7 +322,8 @@ For what the file does not set, the look `edge` uses its own values: `border_wid
 `corner_radius` 16, `corner_exponent` 2, `animation_duration_ms` 300, `open_scale` 0.96, and shadows
 on.
 
-`renderer` is `"auto"`, `"gles"` or `"vulkan"`. `auto` is GLES today. `poise --renderer` wins over it.
+`renderer` is `"auto"`, `"gles"` or `"vulkan"`. `auto` is GLES today. `poise --renderer` wins over
+it.
 
 <!-- 0.9: if Vulkan becomes the default, change `auto` here, in VULKAN.md and in the release notes. -->
 
