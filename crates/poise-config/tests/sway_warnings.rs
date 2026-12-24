@@ -292,3 +292,55 @@ fn what_cannot_be_read_warns_in_a_mode_and_in_blur_too() {
     );
     assert!(only("blur_sparkle 3").contains("unrecognized Sway directive"));
 }
+
+#[test]
+fn a_mode_with_pango_markup_has_its_own_name_and_its_bindings() {
+    let src = "mode --pango_markup \"<b>resize</b>\" {\n  bindsym x kill\n}\n\
+               bindsym Mod4+r mode --pango_markup \"<b>resize</b>\"\n";
+    let parsed = parse_sway_config_with_base(src, None, None);
+    assert_eq!(parsed.warnings, []);
+    let bindings = &parsed.config.custom_keybindings;
+    assert_eq!(bindings[0].mode, "<b>resize</b>");
+    assert_eq!(
+        bindings[1].action,
+        poise_config::InputAction::Wm(poise_wm::WmCommand::SetBindingMode(
+            "<b>resize</b>".to_string()
+        ))
+    );
+}
+
+/// The setting before it stays, and the line is named.
+#[test]
+fn a_value_that_cannot_be_read_warns_and_changes_nothing() {
+    let src = "workspace_layout tabbed\nworkspace_layout tabs\n\
+               hide_lone_tab on\nhide_lone_tab maybe\n\
+               animation_duration_ms 120\nanimation_duration_ms fast\n";
+    let parsed = parse_sway_config_with_base(src, None, None);
+    let lines: Vec<_> = parsed.warnings.iter().map(|w| w.line).collect();
+    assert_eq!(lines, [2, 4, 6]);
+    let cfg = &parsed.config;
+    assert_eq!(cfg.layout.default_layout, poise_wm::LayoutMode::Tabbed);
+    assert!(cfg.appearance.hide_lone_tab);
+    assert_eq!(cfg.appearance.animation_duration_ms, 120.0);
+    assert_silent("workspace_layout default");
+}
+
+#[test]
+fn an_include_that_names_no_file_warns_and_an_empty_pattern_does_not() {
+    assert!(only("include /no/such/poise.conf").contains("no such file: /no/such/poise.conf"));
+    assert_silent("include /no/such/config.d/*");
+}
+
+#[test]
+fn layer_effects_and_a_turn_that_are_dropped_warn() {
+    let text = only("layer_effects \"bar\" {\n  shadows enable;\n  blur_xray disable;\n}\n");
+    assert!(text.contains("layer_effects shadows"), "{text}");
+    assert!(only("output X transform 90 clockwise").contains("not added to the current one"));
+}
+
+#[test]
+fn a_touchpad_is_one_however_its_name_is_written() {
+    let src = "input \"1739:0:SYNA_Touchpad\" natural_scroll disabled\n";
+    let input = parse_sway_config_with_base(src, None, None).config.input;
+    assert!(!input.touchpad.natural_scroll, "on by default");
+}
