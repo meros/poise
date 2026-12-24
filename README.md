@@ -1,7 +1,8 @@
 # Poise
 
 Poise is a tiling window manager for Linux: a Wayland compositor that reads your sway config,
-answers sway's IPC and keeps sway's window tree. It is written in Rust.
+answers sway's IPC and keeps sway's window tree. Inside, it is an engine with a sway-compatible
+desktop on top. It is written in Rust.
 
 ![Poise with a terminal, a calculator and the default look](docs/assets/edge.png)
 

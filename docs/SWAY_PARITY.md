@@ -7,6 +7,22 @@ select.
 
 A command that cannot be carried out gives `success: false` with a reason and changes nothing.
 
+## Two rules
+
+1. **What sway has a name for means what it means in sway.** This goes for commands and for IPC
+   messages. What only Poise has gets a name of its own that starts with `poise_`. The list of
+   [deliberate differences](#deliberate-differences) stays short.
+2. **What Poise cannot do gets an error, never a false success.**
+
+The rest does not belong in sway's protocol. Changing the version goes through `poise-host`'s own
+socket ([LIVE_SWITCH.md](LIVE_SWITCH.md)). Agents have theirs, `POISE_AI_SOCK`
+([AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md)).
+
+Not everything follows the rules yet. Some commands, such as `opacity` and `inhibit_idle`, report
+success and do nothing: [SETTINGS.md](SETTINGS.md#sways-and-swayfxs) lists them. A few of Poise's
+own names lack the prefix: `floating_snap`, `settle_hold_ms`, `lock_fade`, and short forms such as
+`overview`.
+
 ## Commands
 
 | Command | State in Poise |

@@ -29,6 +29,13 @@ Update this page when a branch lands. Move finished work out; do not let the pag
 3. **Check on the real screen what no test can see:** variable refresh rate under a fullscreen
    window, a return after a long suspend, a monitor that comes back under another connector name.
 
+After 0.9:
+
+- **Keep sway's protocol to what sway has.** The commands for looking inside Poise
+  (`poise_debug_dump`, `poise_inspect_*`) move out of it. What does nothing gives an error, and
+  Poise's own commands get the prefix `poise_`: see the [two rules](SWAY_PARITY.md#two-rules).
+- **Layouts that you describe in the settings.** An idea, not decided.
+
 ## Known problems
 
 | Problem | What is known |
