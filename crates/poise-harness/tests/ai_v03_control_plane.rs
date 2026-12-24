@@ -237,7 +237,7 @@ fn tier3_ai_control_plane_off_workspace_capture_dry_run_undo_and_mcp() {
             .as_array()
             .unwrap()
             .len(),
-        62
+        poise_ai::mcp_tool_definitions().len()
     );
     assert_eq!(
         responses[3].result.as_ref().unwrap()["resources"]
@@ -829,7 +829,7 @@ fn tier3_m3_agent_halos_provenance_and_ghost_layout_preview() {
             .as_array()
             .unwrap()
             .len(),
-        62
+        poise_ai::mcp_tool_definitions().len()
     );
 
     // Confirm MCP poise_commit_preview applied the SplitV layout!
@@ -1297,7 +1297,7 @@ fn tier3_m4_multi_agent_sandboxes_tokens_audit_and_spatial_solver() {
             .as_array()
             .unwrap()
             .len(),
-        62
+        poise_ai::mcp_tool_definitions().len()
     );
     assert_eq!(
         mcp_responses[2].result.as_ref().unwrap()["resources"]

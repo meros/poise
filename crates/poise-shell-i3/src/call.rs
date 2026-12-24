@@ -112,7 +112,6 @@ impl ShellI3 {
                 WmEvent::WindowCloseRequested { window } => fx.push(Effect::Close(*window)),
                 WmEvent::SpawnRequested(cmd) => fx.push(Effect::Spawn(cmd.clone())),
                 WmEvent::TimelineScrubToggled => self.toggle_timeline_scrub(eng, fx),
-                WmEvent::CommandPaletteToggled => self.toggle_command_palette(eng, fx),
                 WmEvent::WindowClosed { window, .. } => {
                     self.forget_window(*window);
                     self.ai.on_window_closed(*window);
@@ -248,21 +247,6 @@ impl ShellI3 {
                 self.push_mode_event(eng, payload);
             }
             InputAction::ToggleTimelineScrub => self.toggle_timeline_scrub(eng, fx),
-            InputAction::ToggleCommandPalette => self.toggle_command_palette(eng, fx),
-            InputAction::SubmitPaletteIntent { query } => {
-                crate::ai::dispatch_local_palette_intent(
-                    &mut ShellCall::new(self, eng, fx),
-                    &query,
-                );
-                fx.push(Effect::Redraw);
-                let payload = json!({
-                    "action": "palette_submit",
-                    "composition_mode": self.mode_stack.active_mode_name(),
-                    "command_palette_active": self.mode_stack.is_command_palette_active(),
-                    "query": query,
-                });
-                self.push_mode_event(eng, payload);
-            }
             InputAction::ApprovePendingRequest { workspace, window } => {
                 let mut call = ShellCall::new(self, eng, fx);
                 crate::ai::dispatch_local_approval_action(&mut call, true, workspace, window);
@@ -352,18 +336,6 @@ impl ShellI3 {
 
     #[cfg(not(feature = "ai"))]
     fn toggle_timeline_scrub(&mut self, _eng: &mut dyn Engine, _fx: &mut Effects) {}
-
-    #[cfg(feature = "ai")]
-    fn toggle_command_palette(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
-        let mut call = ShellCall::new(self, eng, fx);
-        let _ = crate::ai::toggle_command_palette(&mut call, None, None);
-    }
-
-    #[cfg(not(feature = "ai"))]
-    fn toggle_command_palette(&mut self, _eng: &mut dyn Engine, fx: &mut Effects) {
-        self.set_command_palette(None, None);
-        fx.push(Effect::Redraw);
-    }
 }
 
 /// The shell, the engine and the effects of one call: what the AI tools work on.

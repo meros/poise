@@ -25,7 +25,6 @@ pub mod ipc;
 pub mod mode;
 pub mod mode_actions;
 pub mod overview;
-pub mod palette;
 pub mod pointer;
 mod pointer_events;
 mod runtime_settings;
@@ -40,10 +39,9 @@ pub use config::wm_input_devices;
 pub use gesture::GestureRoute;
 pub use input::Routed;
 pub use mode::{
-    AgentHudCard, AgentHudCardKind, AgentHudMode, AgentPeekState, CommandPaletteMode,
-    CompositionMode, CompositionModeStack, InputEvent, LayoutPreviewMode, ModeOutcome, NormalMode,
-    OverviewMode, PaletteSuggestion, PointerButton, TimelineScrubKeyframe, TimelineScrubMode,
-    tab_child_node,
+    AgentHudCard, AgentHudCardKind, AgentHudMode, AgentPeekState, CompositionMode,
+    CompositionModeStack, InputEvent, LayoutPreviewMode, ModeOutcome, NormalMode, OverviewMode,
+    PointerButton, TimelineScrubKeyframe, TimelineScrubMode, tab_child_node,
 };
 pub use pointer::{DragEdges, Notice, ShellAction};
 pub use poise_config::AgentPeekStyle;
@@ -90,8 +88,7 @@ pub struct ShellI3 {
     ai_server: Option<ai::AiIpcServer>,
     /// When the earliest wait of an agent ends, as last told to the engine (a timer).
     ai_deadline: Option<std::time::Instant>,
-    /// The composition modes: overview, agent HUD, peek, clone preview, command palette,
-    /// timeline scrub and layout preview.
+    /// The composition modes: overview, agent HUD, peek, clone preview, timeline scrub and layout preview.
     pub mode_stack: CompositionModeStack,
     /// Spotlight, callouts and the walkthrough when the look draws none: the state still
     /// answers the AI tools, and nothing is drawn.

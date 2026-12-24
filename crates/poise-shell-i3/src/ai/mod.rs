@@ -23,12 +23,11 @@ use serde_json::Value;
 pub use bridge::{AiRuntimeBridge, TelemetryBridge};
 pub use ipc::{
     AiIpcClient, AiIpcServer, PendingVisualWait, PendingWait, PoiseAiAdapter,
-    default_ai_socket_for_ipc, dispatch_local_approval_action, dispatch_local_palette_intent,
-    poll_ai_ipc,
+    default_ai_socket_for_ipc, dispatch_local_approval_action, poll_ai_ipc,
 };
 pub use modes::{
-    commit_layout_preview, palette_spatial_preview, restore_timeline_keyframe_for_current_actor,
-    restore_timeline_keyframe_live, toggle_command_palette, toggle_timeline_scrub,
+    commit_layout_preview, restore_timeline_keyframe_for_current_actor,
+    restore_timeline_keyframe_live, toggle_timeline_scrub,
 };
 pub use poise_ai::EventTopic;
 

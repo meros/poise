@@ -1,22 +1,14 @@
-//! The AI halves of the timeline and the command palette: restoring a keyframe, the scrub mode's
-//! keyframes, the palette's tool result and its spatial preview. The modes themselves are the
-//! shell's (`crate::mode`, step 6d).
-
-use std::collections::BTreeSet;
+//! The AI half of the timeline: restoring a keyframe, and the scrub mode's keyframes. The mode
+//! itself is the shell's (`crate::mode`, step 6d).
 
 use crate::mode::{TimelineScrubKeyframe, TimelineScrubMode};
-use poise_ai::{
-    AiBackendError, CommandPaletteResult, EventTopic, IntentAction, PaneConstraint, PaneRole,
-    RuntimeDesktopInfo, TimelineError, TimelineKeyframe, TimelineScrubResult, WorkspaceRecipe,
-    build_semantic_snapshot, compile_intent_with_profiles, compile_recipe, dry_run_solved_layout,
-    solve_spatial_constraints,
-};
-use poise_wm::{LayoutDiff, TransactionOutcome, WindowId, WmState};
+use poise_ai::{AiBackendError, EventTopic, TimelineError, TimelineKeyframe, TimelineScrubResult};
+use poise_wm::TransactionOutcome;
 use serde_json::json;
 
-use super::{AiEngine, AiRuntimeBridge};
+use super::AiEngine;
 
-/// Apply the layout preview of the command palette (or restore its keyframe) as one undo step
+/// Apply the layout preview (or restore its keyframe) as one undo step
 /// and say so on the mode topic.
 pub fn commit_layout_preview<E: AiEngine>(state: &mut E) -> Option<TransactionOutcome> {
     let preview = state.shell_mut().mode_stack.take_layout_preview()?;
@@ -159,127 +151,4 @@ pub fn toggle_timeline_scrub<E: AiEngine>(
         }),
     );
     Ok(res)
-}
-
-/// Open or close the command palette, and tell the event stream.
-pub fn toggle_command_palette<E: AiEngine>(
-    state: &mut E,
-    enabled: Option<bool>,
-    initial_query: Option<String>,
-) -> CommandPaletteResult {
-    state
-        .shell_mut()
-        .set_command_palette(enabled, initial_query);
-    state.sync_scene();
-
-    let active = state.shell().mode_stack.is_command_palette_active();
-    let (query, suggestion_count, selected_index, has_spatial_preview, preview_summary) =
-        if let Some(pal) = state.shell().mode_stack.active_command_palette() {
-            (
-                pal.query.clone(),
-                pal.suggestions.len(),
-                pal.selected_index,
-                pal.preview_diff.is_some(),
-                pal.preview_summary.clone(),
-            )
-        } else {
-            (String::new(), 0, 0, false, None)
-        };
-
-    let res = CommandPaletteResult {
-        active,
-        composition_mode: state.shell().mode_stack.active_mode_name().to_string(),
-        query,
-        suggestion_count,
-        selected_index,
-        has_spatial_preview,
-        preview_summary,
-    };
-    state.push_ai_event(
-        EventTopic::Mode,
-        "mode.changed",
-        json!({
-            "composition_mode": res.composition_mode,
-            "command_palette_active": res.active,
-            "query": res.query,
-            "has_spatial_preview": res.has_spatial_preview,
-        }),
-    );
-    res
-}
-
-/// Compile `query` against the desktop and work out, without changing anything, the layout it
-/// would make when it is a spatial layout, a profile or a recipe.
-#[must_use]
-pub fn palette_spatial_preview(
-    ai: &AiRuntimeBridge,
-    wm: &WmState,
-    query: &str,
-) -> Option<(LayoutDiff, String, f32)> {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let snap = build_semantic_snapshot(wm, &RuntimeDesktopInfo::default());
-    let profiles = ai.profile_names();
-    let compiled = compile_intent_with_profiles(trimmed, &snap, &profiles).ok()?;
-    match compiled.plan {
-        IntentAction::SolveLayout(spec) => {
-            let ws_name = spec.workspace.or_else(|| {
-                wm.active_workspace_id()
-                    .and_then(|id| wm.workspaces.get(&id))
-                    .map(|w| w.name.clone())
-            })?;
-            let ws_id = wm.find_workspace_by_name(&ws_name)?;
-            let mut constraints = spec.constraints;
-            let explicit: BTreeSet<WindowId> = constraints.iter().map(|c| c.window_id).collect();
-            let mut extras: Vec<WindowId> = wm
-                .window_to_node
-                .iter()
-                .filter_map(|(&win, &nid)| {
-                    let c = wm.containers.get(&nid)?;
-                    if c.workspace != ws_id || wm.is_scratchpad_hidden(nid) || wm.is_floating(nid) {
-                        return None;
-                    }
-                    (!explicit.contains(&win)).then_some(win)
-                })
-                .collect();
-            extras.sort_by_key(|w| w.raw());
-            for win in extras {
-                constraints.push(PaneConstraint::new(win, PaneRole::Utility));
-            }
-            if constraints.is_empty() {
-                return None;
-            }
-            let bounds = wm.workspace_area(ws_id);
-            let solved = solve_spatial_constraints(bounds, wm.inner_gap, &constraints);
-            let diff = dry_run_solved_layout(wm, &ws_name, &solved);
-            Some((diff, compiled.summary, compiled.confidence))
-        }
-        IntentAction::ApplyProfile { name, workspace } => {
-            let plan = ai
-                .profiles
-                .compile_apply(wm, &name, workspace.as_deref())
-                .ok()?;
-            let diff = wm.dry_run_transaction(&plan.commands);
-            Some((diff, compiled.summary, compiled.confidence))
-        }
-        IntentAction::ApplyRecipe {
-            recipe,
-            workspace,
-            target_window,
-        } => {
-            let parsed = WorkspaceRecipe::parse(&recipe).ok()?;
-            let plan = compile_recipe(
-                wm,
-                parsed,
-                workspace.as_deref(),
-                target_window.map(WindowId),
-            )
-            .ok()?;
-            let diff = wm.dry_run_transaction(&plan.commands);
-            Some((diff, compiled.summary, compiled.confidence))
-        }
-        _ => None,
-    }
 }

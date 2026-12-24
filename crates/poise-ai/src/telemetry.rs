@@ -50,10 +50,6 @@ pub struct AiControlPlaneTelemetry {
     pub workflow_rollbacks: u64,
     pub visual_diff_trigger_wakeups: u64,
     #[serde(default)]
-    pub intents_compiled: u64,
-    #[serde(default)]
-    pub intents_executed: u64,
-    #[serde(default)]
     pub overlay_updates: u64,
     #[serde(default)]
     pub walkthrough_runs: u64,
@@ -113,8 +109,6 @@ pub struct TelemetryCollector {
     workflow_runs: u64,
     workflow_rollbacks: u64,
     visual_diff_trigger_wakeups: u64,
-    intents_compiled: u64,
-    intents_executed: u64,
     overlay_updates: u64,
     walkthrough_runs: u64,
     pending_approval_calls: u64,
@@ -154,8 +148,6 @@ impl TelemetryCollector {
             workflow_runs: 0,
             workflow_rollbacks: 0,
             visual_diff_trigger_wakeups: 0,
-            intents_compiled: 0,
-            intents_executed: 0,
             overlay_updates: 0,
             walkthrough_runs: 0,
             pending_approval_calls: 0,
@@ -243,14 +235,6 @@ impl TelemetryCollector {
     /// Record one commit-driven `ai.wait_for_visual_change` trigger wakeup.
     pub fn record_visual_diff_wakeup(&mut self) {
         self.visual_diff_trigger_wakeups = self.visual_diff_trigger_wakeups.saturating_add(1);
-    }
-
-    /// Record one compiled natural-language spatial intent (and whether it executed live).
-    pub fn record_intent(&mut self, executed: bool) {
-        self.intents_compiled = self.intents_compiled.saturating_add(1);
-        if executed {
-            self.intents_executed = self.intents_executed.saturating_add(1);
-        }
     }
 
     /// Record one overlay mutation (spatial callouts, spotlight dimming, or walkthrough step).
@@ -399,8 +383,6 @@ impl TelemetryCollector {
                 workflow_runs: self.workflow_runs,
                 workflow_rollbacks: self.workflow_rollbacks,
                 visual_diff_trigger_wakeups: self.visual_diff_trigger_wakeups,
-                intents_compiled: self.intents_compiled,
-                intents_executed: self.intents_executed,
                 overlay_updates: self.overlay_updates,
                 walkthrough_runs: self.walkthrough_runs,
                 pending_approval_calls: self.pending_approval_calls,

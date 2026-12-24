@@ -9,7 +9,6 @@ use crate::audit::{AuditOutcome, AuditQueryParams};
 use crate::capabilities::{AgentCapabilities, Capability};
 use crate::config_bundle::ConfigFormat;
 use crate::focus_guard::FocusGuardStatus;
-use crate::intent::{CommandPaletteResult, CompileIntentResult};
 use crate::session::{MintedTokenResult, SessionIdentity};
 use crate::telemetry::DesktopTelemetrySnapshot;
 use crate::timeline::{
@@ -398,114 +397,6 @@ fn v04_m4_timeline_rpcs_scrub_and_telemetry_work_end_to_end() {
     assert_eq!(tel.ai.capture_window_cache_hits, 1);
     assert!(tel.ai.total_rpc_calls >= 11);
     assert_eq!(tel.ai.dry_run_calls, 1);
-}
-
-#[test]
-fn compile_intent_enforces_capabilities_preview_execute_audit_and_telemetry() {
-    let mut backend = MockBackend::new();
-    let mut admin_caps = AgentCapabilities::full();
-
-    let orig_editor = backend.wm.window_rect(WindowId(1)).unwrap();
-    let orig_term = backend.wm.window_rect(WindowId(2)).unwrap();
-
-    // 1. Dry-run spatial intent -> compiles + returns LayoutDiff, zero mutation, logged as DryRun.
-    let dry_resp = dispatch_rpc_line(
-        r#"{"jsonrpc":"2.0","id":1,"method":"ai.compile_intent","params":{"text":"put terminal left 60% and editor right","dry_run":true}}"#,
-        &mut admin_caps,
-        &mut backend,
-    )
-    .unwrap();
-    let dry: CompileIntentResult = serde_json::from_value(dry_resp.result.unwrap()).unwrap();
-    assert!(dry.dry_run);
-    assert!(!dry.executed);
-    assert!(dry.diff.is_some());
-    assert_eq!(dry.compiled.matched_windows, vec![2, 1]);
-    assert_eq!(backend.wm.window_rect(WindowId(1)).unwrap(), orig_editor);
-    assert_eq!(backend.wm.window_rect(WindowId(2)).unwrap(), orig_term);
-
-    // 2. Preview spatial intent -> activates LayoutPreviewMode with zero mutation.
-    let prev_resp = dispatch_rpc_line(
-        r#"{"jsonrpc":"2.0","id":2,"method":"ai.compile_intent","params":{"text":"put terminal left 60% and editor right","preview":true}}"#,
-        &mut admin_caps,
-        &mut backend,
-    )
-    .unwrap();
-    let prev: CompileIntentResult = serde_json::from_value(prev_resp.result.unwrap()).unwrap();
-    assert!(prev.preview);
-    assert!(!prev.executed);
-    assert_eq!(prev.composition_mode.as_deref(), Some("layout_preview"));
-    assert!(backend.preview.is_some());
-    assert_eq!(backend.wm.window_rect(WindowId(2)).unwrap(), orig_term);
-
-    // 3. Execute live -> mutates geometry to 60%/40% with undo checkpoint!
-    let exec_resp = dispatch_rpc_line(
-        r#"{"jsonrpc":"2.0","id":3,"method":"ai.compile_intent","params":{"text":"put terminal left 60% and editor right","execute":true}}"#,
-        &mut admin_caps,
-        &mut backend,
-    )
-    .unwrap();
-    let exec: CompileIntentResult = serde_json::from_value(exec_resp.result.unwrap()).unwrap();
-    assert!(exec.executed);
-    assert!(exec.checkpoint_id.is_some());
-    let new_term = backend.wm.window_rect(WindowId(2)).unwrap();
-    let new_editor = backend.wm.window_rect(WindowId(1)).unwrap();
-    assert!(new_term.x < new_editor.x);
-    assert!(
-        new_term.w > new_editor.w * 1.35,
-        "expected ~60/40 split, got term={new_term:?}, editor={new_editor:?}"
-    );
-
-    // 4. Undo intent restores original geometry!
-    let undo_resp = dispatch_rpc_line(
-        r#"{"jsonrpc":"2.0","id":4,"method":"ai.compile_intent","params":{"text":"undo"}}"#,
-        &mut admin_caps,
-        &mut backend,
-    )
-    .unwrap();
-    let undo: CompileIntentResult = serde_json::from_value(undo_resp.result.unwrap()).unwrap();
-    assert!(undo.executed);
-    assert_eq!(backend.wm.window_rect(WindowId(1)).unwrap(), orig_editor);
-    assert_eq!(backend.wm.window_rect(WindowId(2)).unwrap(), orig_term);
-
-    // 5. Read-only capability session MUST be denied mutating intents!
-    let mut ro_caps = AgentCapabilities::read_only();
-    let denied = dispatch_rpc_line(
-        r#"{"jsonrpc":"2.0","id":5,"method":"ai.compile_intent","params":{"text":"tag terminal working"}}"#,
-        &mut ro_caps,
-        &mut backend,
-    )
-    .unwrap();
-    assert_eq!(denied.error.unwrap().code, ERR_PERMISSION_DENIED);
-
-    // 6. Toggle command palette RPC works cleanly.
-    let pal_resp = dispatch_rpc_line(
-        r#"{"jsonrpc":"2.0","id":6,"method":"ai.toggle_command_palette","params":{"enabled":true,"initial_query":"apply profile deep-code"}}"#,
-        &mut admin_caps,
-        &mut backend,
-    )
-    .unwrap();
-    let pal: CommandPaletteResult = serde_json::from_value(pal_resp.result.unwrap()).unwrap();
-    assert!(pal.active);
-    assert_eq!(pal.composition_mode, "command_palette");
-    assert_eq!(pal.query, "apply profile deep-code");
-
-    // 7. Verify AuditJournal & Telemetry counters recorded all calls accurately.
-    let tel = backend.telemetry.snapshot(2_000, &backend.wm, 0);
-    assert_eq!(tel.ai.intents_compiled, 4);
-    assert_eq!(tel.ai.intents_executed, 2);
-    let audit_all = backend.audit.query(&AuditQueryParams::default(), None);
-    assert!(
-        audit_all
-            .entries
-            .iter()
-            .any(|e| e.method == "ai.compile_intent" && e.outcome == AuditOutcome::DryRun)
-    );
-    assert!(
-        audit_all
-            .entries
-            .iter()
-            .any(|e| e.method == "ai.compile_intent" && e.outcome == AuditOutcome::Denied)
-    );
 }
 
 #[test]

@@ -792,11 +792,3 @@ pub(super) struct ToggleAgentHudParams {
     #[serde(default)]
     pub(super) enabled: Option<bool>,
 }
-
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct ToggleCommandPaletteParams {
-    #[serde(default)]
-    pub(super) enabled: Option<bool>,
-    #[serde(default)]
-    pub(super) initial_query: Option<String>,
-}

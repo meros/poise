@@ -51,8 +51,6 @@ pub fn print_help() {
            poisectl [--ai-socket PATH] [--token TOKEN] ai timeline restore <seq> [--dry-run] [--preview]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai timeline scrub [on|off|toggle] [--seq <n>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai telemetry\n  \
-           poisectl [--ai-socket PATH] [--token TOKEN] ai do \"<intent>\" [--preview|--dry-run]\n  \
-           poisectl [--ai-socket PATH] [--token TOKEN] ai palette [query] [--on|--off]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai callout set <window_id> <x> <y> <w> <h> [--id <id>] [--kind <highlight|bounding_box|pointer_beacon|callout_card>] [--accent <info|warning|success|urgent>] [--label <text>] [--step <n>] [--expires-ms <ms>] [--replace]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai callout clear [--window <id>] [--ids <id1,id2>]\n  \
            poisectl [--ai-socket PATH] [--token TOKEN] ai callout list\n  \

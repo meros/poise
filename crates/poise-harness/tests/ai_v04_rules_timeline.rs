@@ -324,7 +324,7 @@ fn tier3_v04_m3_semantic_rules_visual_diff_and_config_roundtrip() {
             .as_array()
             .unwrap()
             .len(),
-        62
+        poise_ai::mcp_tool_definitions().len()
     );
     assert_eq!(
         mcp_responses[2].result.as_ref().unwrap()["resources"]
@@ -706,7 +706,7 @@ fn tier3_v04_m4_timeline_time_travel_and_telemetry() {
             .as_array()
             .unwrap()
             .len(),
-        62
+        poise_ai::mcp_tool_definitions().len()
     );
     assert_eq!(
         mcp_responses[2].result.as_ref().unwrap()["resources"]

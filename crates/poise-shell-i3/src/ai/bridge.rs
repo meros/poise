@@ -311,13 +311,4 @@ impl AiRuntimeBridge {
             payload,
         });
     }
-
-    /// The names of the saved profiles, for the command palette's suggestions.
-    pub fn profile_names(&self) -> Vec<String> {
-        self.profiles
-            .list()
-            .into_iter()
-            .map(|p| p.name.clone())
-            .collect()
-    }
 }

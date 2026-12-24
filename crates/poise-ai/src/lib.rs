@@ -11,12 +11,12 @@ pub mod config_bundle;
 pub mod events;
 pub mod focus_guard;
 pub mod handoff;
-pub mod intent;
 pub mod mcp;
 pub mod overlay;
 pub mod profile;
 pub mod protocol;
 pub mod recipe;
+pub mod removed;
 pub mod rules;
 pub mod session;
 pub mod snapshot;
@@ -50,11 +50,6 @@ pub use handoff::{
     AgentHandoffStore, ClaimHandoffParams, CompleteHandoffParams, CreateHandoffParams,
     DEFAULT_HANDOFF_CAPACITY, HandoffError, HandoffItem, HandoffListResult, HandoffPacket,
     HandoffState, ListHandoffsParams,
-};
-pub use intent::{
-    CommandPaletteResult, CompileIntentParams, CompileIntentResult, CompiledIntent,
-    ConstraintLayoutSpec, IntentAction, IntentCompileError, compile_intent,
-    compile_intent_with_profiles,
 };
 pub use mcp::{
     MCP_PROTOCOL_VERSION, McpBridge, McpServer, RESOURCE_DESKTOP_APPROVALS, RESOURCE_DESKTOP_AUDIT,
@@ -93,6 +88,7 @@ pub use recipe::{
     ArrangeWorkspaceSpec, RecipeError, RecipeParams, RecipePlan, WorkspaceRecipe,
     compile_arrange_workspace, compile_recipe,
 };
+pub use removed::removed_message;
 pub use rules::{
     EvaluatedRuleAction, FocusPolicy, RuleAction, RuleError, RuleMatcher, SemanticRule,
     SemanticRuleEngine, glob_match,

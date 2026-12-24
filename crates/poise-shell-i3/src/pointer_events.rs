@@ -396,10 +396,7 @@ impl ShellI3 {
         let outcome = routed.outcome;
         match &outcome {
             ModeOutcome::Action(action) => self.execute_input_action(eng, action.clone(), fx),
-            ModeOutcome::Consumed => {
-                self.refresh_palette_preview();
-                fx.push(Effect::Redraw);
-            }
+            ModeOutcome::Consumed => fx.push(Effect::Redraw),
             ModeOutcome::ForwardToClient { .. }
             | ModeOutcome::Pop { .. }
             | ModeOutcome::PopAction(_)

@@ -16,7 +16,6 @@ use crate::audit::AuditJournal;
 use crate::config_bundle::AiStateBundle;
 use crate::focus_guard::{FocusGuard, FocusGuardStatus};
 use crate::handoff::{AgentHandoffStore, HandoffPacket};
-use crate::intent::CommandPaletteResult;
 use crate::overlay::{
     ClearCalloutsResult, OverlaySnapshot, OverlayState, SetCalloutsResult, SetSpotlightResult,
     SpatialCallout, SpotlightConfig, WalkthroughDirection, WalkthroughGuide, WalkthroughResult,
@@ -227,13 +226,6 @@ pub trait AiControlBackend {
         enabled: Option<bool>,
         seq: Option<u64>,
     ) -> Result<TimelineScrubResult, AiBackendError>;
-
-    /// Toggle or enter/exit non-destructive Liquid Glass Command Palette Mode (`CommandPaletteMode`).
-    fn toggle_command_palette(
-        &mut self,
-        enabled: Option<bool>,
-        initial_query: Option<String>,
-    ) -> CommandPaletteResult;
 
     /// Read-only access to the active spatial overlay state (callouts, spotlight, walkthrough).
     fn overlay_state(&self) -> &OverlayState;

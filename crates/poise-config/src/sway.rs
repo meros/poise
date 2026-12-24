@@ -1307,7 +1307,6 @@ fn command_to_action(cmd_str: &str) -> Option<InputAction> {
             poise_wm::WmCommand::ToggleOverview => InputAction::ToggleOverview,
             poise_wm::WmCommand::ToggleAgentHud => InputAction::ToggleAgentHud,
             poise_wm::WmCommand::ToggleTimelineScrub => InputAction::ToggleTimelineScrub,
-            poise_wm::WmCommand::ToggleCommandPalette => InputAction::ToggleCommandPalette,
             poise_wm::WmCommand::ReloadConfig => InputAction::ReloadConfig,
             poise_wm::WmCommand::Exit => InputAction::Quit,
             other => InputAction::Wm(other),

@@ -531,7 +531,7 @@ impl ShellI3 {
 
     /// What a binding's action does, when it is the shell's to say: WM commands, launching,
     /// a VT switch, a config reload and quitting. `None` for the actions the engine still runs
-    /// itself (transactions, the timeline, the palette, approvals and the modes).
+    /// itself (transactions, the timeline, approvals and the modes).
     #[must_use]
     pub fn binding_actions(action: &InputAction) -> Option<Vec<ShellAction>> {
         let action = match action {
@@ -585,10 +585,7 @@ impl ShellI3 {
         }
         match decision.action {
             Some(action) => self.execute_input_action(eng, action, fx),
-            None => {
-                self.refresh_palette_preview();
-                fx.push(Effect::Redraw);
-            }
+            None => fx.push(Effect::Redraw),
         }
         self.wm.active_binding_trigger = None;
         self.arm_key_repeat(eng, fx);

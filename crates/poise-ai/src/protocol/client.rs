@@ -31,7 +31,6 @@ use crate::handoff::{
     CompleteHandoffParams, CreateHandoffParams, HandoffListResult, HandoffPacket,
     ListHandoffsParams,
 };
-use crate::intent::{CommandPaletteResult, CompileIntentParams, CompileIntentResult};
 use crate::overlay::{
     ClearCalloutsParams, ClearCalloutsResult, OverlaySnapshot, SetCalloutsParams,
     SetCalloutsResult, SetSpotlightParams, SetSpotlightResult, StartWalkthroughParams,
@@ -868,29 +867,6 @@ impl AiClient {
 
     pub fn get_telemetry(&mut self) -> Result<DesktopTelemetrySnapshot, AiClientError> {
         let val = self.call_raw("ai.get_telemetry", json!({}))?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn compile_intent(
-        &mut self,
-        params: &CompileIntentParams,
-    ) -> Result<CompileIntentResult, AiClientError> {
-        let val = self.call_raw("ai.compile_intent", serde_json::to_value(params)?)?;
-        Ok(serde_json::from_value(val)?)
-    }
-
-    pub fn toggle_command_palette(
-        &mut self,
-        enabled: Option<bool>,
-        initial_query: Option<&str>,
-    ) -> Result<CommandPaletteResult, AiClientError> {
-        let val = self.call_raw(
-            "ai.toggle_command_palette",
-            json!({
-                "enabled": enabled,
-                "initial_query": initial_query,
-            }),
-        )?;
         Ok(serde_json::from_value(val)?)
     }
 

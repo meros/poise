@@ -42,11 +42,6 @@ pub enum InputAction {
     ToggleOverview,
     ToggleAgentHud,
     ToggleTimelineScrub,
-    ToggleCommandPalette,
-    /// Commit a natural-language intent typed or selected inside the shell's command palette.
-    SubmitPaletteIntent {
-        query: String,
-    },
     /// Approve a pending human-in-the-loop agent request from the shell's agent HUD (`a`).
     ApprovePendingRequest {
         workspace: Option<String>,
@@ -177,7 +172,6 @@ pub fn default_keymap(terminal: impl Into<String>) -> Keymap {
             "t",
             InputAction::ToggleTimelineScrub,
         ),
-        Keybinding::simple(Modifiers::SUPER, "p", InputAction::ToggleCommandPalette),
         Keybinding::simple(Modifiers::SUPER, "o", InputAction::ToggleClonePreview),
         Keybinding::simple(Modifiers::SUPER_SHIFT, "c", InputAction::ReloadConfig),
         Keybinding::simple(Modifiers::SUPER_SHIFT, "e", InputAction::Quit),

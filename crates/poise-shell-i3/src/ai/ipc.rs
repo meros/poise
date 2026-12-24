@@ -13,14 +13,14 @@ use poise_shell::{FdWatch, WatchToken};
 use poise_ai::{
     AgentAnnotation, AgentHandoffStore, AgentHudCardSummary, AgentHudResult, AgentSessionRegistry,
     AiBackendError, AiControlBackend, AiEvent, AiStateBundle, ApprovalQueue, ApprovalRequest,
-    AuditJournal, ClearCalloutsResult, CommandPaletteResult, ConfigImportResult, DesktopProfile,
-    EventFilter, EventTopic, FocusGuard, FocusGuardStatus, HandoffPacket, HistoryStepResult,
-    JsonRpcResponse, LayoutPreviewResult, ModeToggleResult, OverlaySnapshot, OverlayState,
-    PeekWorkspaceResult, PreviewCancelResult, PreviewCommitResult, ProfileError, ProfileStore,
-    RgbaBuffer, RuleError, RuntimeDesktopInfo, SemanticDesktopSnapshot, SemanticLayerSurface,
-    SemanticRule, SemanticRuleEngine, SessionIdentity, SessionRpcOutcome, SetCalloutsResult,
-    SetFocusGuardParams, SetSpotlightResult, SpatialCallout, SpotlightConfig, TelemetryCollector,
-    TimelineError, TimelineRecorder, TimelineRestoreResult, TimelineScrubResult, TransactionResult,
+    AuditJournal, ClearCalloutsResult, ConfigImportResult, DesktopProfile, EventFilter, EventTopic,
+    FocusGuard, FocusGuardStatus, HandoffPacket, HistoryStepResult, JsonRpcResponse,
+    LayoutPreviewResult, ModeToggleResult, OverlaySnapshot, OverlayState, PeekWorkspaceResult,
+    PreviewCancelResult, PreviewCommitResult, ProfileError, ProfileStore, RgbaBuffer, RuleError,
+    RuntimeDesktopInfo, SemanticDesktopSnapshot, SemanticLayerSurface, SemanticRule,
+    SemanticRuleEngine, SessionIdentity, SessionRpcOutcome, SetCalloutsResult, SetFocusGuardParams,
+    SetSpotlightResult, SpatialCallout, SpotlightConfig, TelemetryCollector, TimelineError,
+    TimelineRecorder, TimelineRestoreResult, TimelineScrubResult, TransactionResult,
     VirtualInputCommand, VirtualInputResult, VisualChangeWaitResult, VisualDiff, WaitResult,
     WalkthroughDirection, WalkthroughGuide, WalkthroughResult, WindowCaptureDiffResult,
     WindowCaptureResult, base64, build_overlay_snapshot, build_semantic_snapshot, compute_dhash64,
@@ -1563,14 +1563,6 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         super::modes::toggle_timeline_scrub(self.state, enabled, seq)
     }
 
-    fn toggle_command_palette(
-        &mut self,
-        enabled: Option<bool>,
-        initial_query: Option<String>,
-    ) -> CommandPaletteResult {
-        super::modes::toggle_command_palette(self.state, enabled, initial_query)
-    }
-
     fn overlay_state(&self) -> &OverlayState {
         self.state.shell().overlays()
     }
@@ -2037,34 +2029,6 @@ pub fn dispatch_local_approval_action<E: AiEngine>(
             method,
             code = err.code,
             "agent HUD approval action failed: {}",
-            err.message
-        );
-    }
-}
-
-/// Dispatch an interactive [`crate::CommandPaletteMode`] intent locally through the full
-/// `ai.compile_intent` pipeline so it inherits audit logging, undo checkpoints, timeline keyframes,
-/// provenance pulses, and telemetry counters.
-pub fn dispatch_local_palette_intent<E: AiEngine>(state: &mut E, query: &str) {
-    let req = poise_ai::JsonRpcRequest {
-        jsonrpc: poise_ai::JSONRPC_VERSION.to_string(),
-        id: Some(json!(0)),
-        method: "ai.compile_intent".to_string(),
-        params: json!({
-            "text": query,
-            "execute": true,
-        }),
-    };
-    let mut session = SessionIdentity::local_admin(0, state.now_ms());
-    let mut adapter = PoiseAiAdapter { state };
-    let outcome = dispatch_session_rpc_with_identity(&req, &mut session, &mut adapter);
-    if let SessionRpcOutcome::Reply(resp) = outcome
-        && let Some(err) = resp.error
-    {
-        warn!(
-            query,
-            code = err.code,
-            "command palette intent failed: {}",
             err.message
         );
     }

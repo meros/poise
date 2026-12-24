@@ -103,12 +103,6 @@ impl AiRuntimeBridge {
         _payload: serde_json::Value,
     ) {
     }
-
-    #[inline]
-    #[must_use]
-    pub fn profile_names(&self) -> Vec<String> {
-        Vec::new()
-    }
 }
 
 /// Derive a deterministic sibling `POISE_AI_SOCK` path next to `ipc_socket`.
@@ -147,6 +141,3 @@ pub fn dispatch_local_approval_action<E>(
     _window: Option<WindowId>,
 ) {
 }
-
-#[inline]
-pub fn dispatch_local_palette_intent<E>(_state: &mut E, _query: &str) {}

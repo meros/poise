@@ -2,7 +2,6 @@
 
 mod core;
 mod input_workflow;
-mod intent;
 mod overlays_governance;
 mod rules_timeline;
 mod workspaces;
@@ -333,13 +332,7 @@ fn extract_audit_context(
     let dry_run = params
         .get("dry_run")
         .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || (matches!(method, "ai.compile_intent" | "poise.compile_intent")
-            && params.get("execute").and_then(Value::as_bool) == Some(false)
-            && !params
-                .get("preview")
-                .and_then(Value::as_bool)
-                .unwrap_or(false));
+        .unwrap_or(false);
 
     (workspace, windows, dry_run)
 }
@@ -749,22 +742,10 @@ pub fn dispatch_session_rpc_with_identity<B: AiControlBackend>(
         SessionRpcOutcome::NoReply => return outcome,
     };
 
-    // Enrich audit window list with windows resolved by `ai.compile_intent` or handoff RPCs.
+    // Enrich audit window list with windows resolved by handoff RPCs.
     if let SessionRpcOutcome::Reply(resp) = &outcome
         && let Some(result) = resp.result.as_ref()
     {
-        if windows.is_empty()
-            && let Some(arr) = result
-                .get("compiled")
-                .and_then(|c| c.get("matched_windows"))
-                .and_then(Value::as_array)
-        {
-            for item in arr {
-                if let Some(w) = item.as_u64() {
-                    windows.push(w);
-                }
-            }
-        }
         if matches!(
             req.method.as_str(),
             "ai.claim_handoff"
@@ -1090,15 +1071,10 @@ pub(super) fn dispatch_rpc_inner<B: AiControlBackend>(
     if let Some(res) = overlays_governance::try_dispatch(id, req, session, backend, bypass_gates) {
         return res;
     }
-    if matches!(
-        req.method.as_str(),
-        "ai.compile_intent" | "poise.compile_intent"
-    ) {
-        return intent::dispatch_compile_intent(id, req, session, backend);
-    }
     Err(Box::new(JsonRpcResponse::err(
         id.clone(),
         ERR_METHOD_NOT_FOUND,
-        format!("unknown method `{}`", req.method),
+        crate::removed::removed_message(&req.method)
+            .unwrap_or_else(|| format!("unknown method `{}`", req.method)),
     )))
 }

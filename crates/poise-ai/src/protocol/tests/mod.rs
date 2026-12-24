@@ -13,7 +13,6 @@ use crate::audit::AuditJournal;
 use crate::config_bundle::AiStateBundle;
 use crate::focus_guard::{FocusGuard, FocusGuardStatus};
 use crate::handoff::{AgentHandoffStore, HandoffPacket};
-use crate::intent::CommandPaletteResult;
 use crate::overlay::{
     ClearCalloutsResult, OverlaySnapshot, OverlayState, SetCalloutsResult, SetSpotlightResult,
     SpatialCallout, SpotlightConfig, WalkthroughDirection, WalkthroughGuide, WalkthroughResult,
@@ -44,8 +43,6 @@ pub(super) struct MockBackend {
     pub(super) agent_hud: bool,
     pub(super) timeline_scrub: bool,
     pub(super) timeline_scrub_index: usize,
-    pub(super) command_palette: bool,
-    pub(super) command_palette_query: String,
     pub(super) pip: Option<WindowId>,
     pub(super) peek_workspace: Option<String>,
     pub(super) peek_style: Option<String>,
@@ -81,8 +78,6 @@ impl MockBackend {
             agent_hud: false,
             timeline_scrub: false,
             timeline_scrub_index: 0,
-            command_palette: false,
-            command_palette_query: String::new(),
             pip: None,
             peek_workspace: None,
             peek_style: None,
@@ -592,36 +587,6 @@ impl AiControlBackend for MockBackend {
             selected_keyframe,
             keyframes,
         })
-    }
-
-    fn toggle_command_palette(
-        &mut self,
-        enabled: Option<bool>,
-        initial_query: Option<String>,
-    ) -> CommandPaletteResult {
-        let active = match enabled {
-            Some(on) => on,
-            None => initial_query.is_some() || !self.command_palette,
-        };
-        self.command_palette = active;
-        if let Some(q) = initial_query {
-            self.command_palette_query = q;
-        } else if !active {
-            self.command_palette_query.clear();
-        }
-        CommandPaletteResult {
-            active,
-            composition_mode: if active {
-                "command_palette".to_string()
-            } else {
-                "normal".to_string()
-            },
-            query: self.command_palette_query.clone(),
-            suggestion_count: 6,
-            selected_index: 0,
-            has_spatial_preview: false,
-            preview_summary: None,
-        }
     }
 
     fn overlay_state(&self) -> &OverlayState {

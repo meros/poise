@@ -347,8 +347,6 @@ pub enum WmCommand {
     ToggleAgentHud,
     /// Toggle the non-destructive Interactive Timeline Scrubbing Mode (`poise_timeline_scrub`).
     ToggleTimelineScrub,
-    /// Toggle the native Liquid Glass Command Palette Mode (`poise_command_palette`).
-    ToggleCommandPalette,
     ReloadConfig,
     /// `exit`: end the session (what `swaymsg exit` and logout menus send).
     Exit,
@@ -409,6 +407,9 @@ pub enum ParseCommandError {
     Empty,
     #[error("unknown or unsupported command: `{0}`")]
     Unknown(String),
+    /// Poise had this command before 0.9.
+    #[error("`{0}` was removed in Poise 0.9")]
+    Removed(String),
     #[error("missing argument for `{0}`")]
     MissingArg(&'static str),
     /// The command is known, but not with these arguments.
@@ -934,7 +935,9 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         "poise_overview" | "overview" => Ok(WmCommand::ToggleOverview),
         "poise_agent_hud" | "agent_hud" => Ok(WmCommand::ToggleAgentHud),
         "poise_timeline_scrub" | "timeline_scrub" => Ok(WmCommand::ToggleTimelineScrub),
-        "poise_command_palette" | "command_palette" => Ok(WmCommand::ToggleCommandPalette),
+        name @ ("poise_command_palette" | "command_palette") => {
+            Err(ParseCommandError::Removed(name.to_string()))
+        }
         "poise_undo" => Ok(WmCommand::Undo),
         "poise_redo" => Ok(WmCommand::Redo),
         "poise_engine" => match rest.first().copied() {

@@ -269,12 +269,19 @@ pub(super) fn run_mcp_config_subcommand(
     );
 }
 
+/// The subcommands that went with the features Poise 0.9 dropped.
+const REMOVED: &[&str] = &["do", "intent", "palette"];
+
 pub fn run_ai_subcommand(ai_socket: Option<PathBuf>, token: Option<&str>, args: &[String]) {
     let Some(sub) = args.first().map(String::as_str) else {
         print_help();
         std::process::exit(2);
     };
     let rest = &args[1..];
+    if REMOVED.contains(&sub) {
+        eprintln!("`poisectl ai {sub}` was removed in Poise 0.9");
+        std::process::exit(2);
+    }
     if matches!(sub, "mcp-config" | "mcp_config") {
         run_mcp_config_subcommand(ai_socket, token, rest);
         return;

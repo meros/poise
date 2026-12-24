@@ -1,4 +1,4 @@
-//! Semantic auto-routing rules, config bundle export/import, timeline time-travel, telemetry, and command palette RPCs.
+//! Semantic auto-routing rules, config bundle export/import, timeline time-travel, and telemetry RPCs.
 
 use serde_json::{Value, json};
 
@@ -6,7 +6,7 @@ use super::super::backend::AiControlBackend;
 use super::super::dto::{
     AddRuleParams, ConfigExportResult, ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_NOT_FOUND,
     ERR_PERMISSION_DENIED, ExportConfigParams, ImportConfigParams, JsonRpcRequest, JsonRpcResponse,
-    RemoveRuleParams, RuleAddResult, RuleListResult, RuleRemoveResult, ToggleCommandPaletteParams,
+    RemoveRuleParams, RuleAddResult, RuleListResult, RuleRemoveResult,
 };
 use super::{expire_stale_approvals, parse_params, require_cap, require_workspace_scope};
 use crate::capabilities::Capability;
@@ -48,8 +48,6 @@ pub(super) fn try_dispatch<B: AiControlBackend>(
             | "poise.scrub_timeline"
             | "ai.get_telemetry"
             | "poise.get_telemetry"
-            | "ai.toggle_command_palette"
-            | "poise.toggle_command_palette"
     ) {
         return None;
     }
@@ -364,14 +362,6 @@ fn dispatch<B: AiControlBackend>(
                 focus_guard,
             );
             Ok(json!(snap))
-        }
-        "ai.toggle_command_palette" | "poise.toggle_command_palette" => {
-            require_cap(id, caps, Capability::ReadTree)?;
-            let params: ToggleCommandPaletteParams = parse_params(id, &req.params)?;
-            Ok(json!(backend.toggle_command_palette(
-                params.enabled,
-                params.initial_query
-            )))
         }
         _ => unreachable!("guarded by try_dispatch"),
     }

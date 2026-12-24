@@ -420,7 +420,7 @@ fn tier3_v04_m1_scoped_virtual_input_without_stealing_human_focus() {
             .as_array()
             .unwrap()
             .len(),
-        62
+        poise_ai::mcp_tool_definitions().len()
     );
     assert_eq!(mcp_responses[2].result.as_ref().unwrap()["isError"], false);
     assert_eq!(mcp_responses[3].result.as_ref().unwrap()["isError"], false);
@@ -796,7 +796,7 @@ fn tier3_v04_m2_workflows_profiles_and_agent_hud() {
             .as_array()
             .unwrap()
             .len(),
-        62
+        poise_ai::mcp_tool_definitions().len()
     );
     assert_eq!(
         mcp_responses[2].result.as_ref().unwrap()["resources"]

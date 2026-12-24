@@ -11,9 +11,9 @@ fn tier3_v05_m3_approval_queue_and_focus_guard() {
 
     use poise_ai::{
         AgentCapabilities, AiClientError, ApprovalListResult, ApprovalQueuedResult, ApprovalStatus,
-        AuditOutcome, AuditQueryParams, BTN_LEFT, Capability, CompileIntentParams,
-        ERR_PERMISSION_DENIED, EventTopic, FocusGuardStatus, JsonRpcResponse, McpServer,
-        PaneConstraint, PaneRole, RESOURCE_DESKTOP_APPROVALS, SocketMcpBridge, SolveLayoutParams,
+        AuditOutcome, AuditQueryParams, BTN_LEFT, Capability, ERR_PERMISSION_DENIED, EventTopic,
+        FocusGuardStatus, JsonRpcResponse, McpServer, PaneConstraint, PaneRole,
+        RESOURCE_DESKTOP_APPROVALS, SetFocusGuardParams, SocketMcpBridge, SolveLayoutParams,
         WindowId,
     };
     use serde_json::json;
@@ -272,17 +272,16 @@ fn tier3_v05_m3_approval_queue_and_focus_guard() {
         denied_audit.entries
     );
 
-    // 6. Human-Priority Focus Guard via natural-language intent `"enable focus guard"`,
-    //    real human click cooldown protection, and offscreen agent freedom!
+    // 6. Human-Priority Focus Guard: real human click cooldown protection, and offscreen agent freedom!
     let enable_fg = admin
-        .compile_intent(&CompileIntentParams {
-            text: "enable focus guard 5000ms".into(),
-            dry_run: false,
-            preview: false,
-            execute: Some(true),
+        .set_focus_guard(&SetFocusGuardParams {
+            enabled: true,
+            cooldown_ms: Some(5_000),
+            protect_focused_window: None,
+            protected_workspaces: None,
         })
-        .expect("intent enable focus guard");
-    assert!(enable_fg.executed);
+        .expect("enable focus guard");
+    assert!(enable_fg.enabled);
 
     let fg_snap = admin.get_desktop().expect("snapshot with focus guard");
     assert!(fg_snap.focus_guard.enabled);
@@ -345,7 +344,7 @@ fn tier3_v05_m3_approval_queue_and_focus_guard() {
     assert_eq!(agent_solve.workspace, "agent:runner");
 
     // 7. Queue a third click, inspect via MCP `poise://desktop/approvals` + tools, and
-    //    resolve via natural-language intent `"approve pending"`!
+    //    approve it!
     agent_client.clear_input_events();
     let click3_val = runner_ai
         .call_raw(
@@ -397,7 +396,7 @@ fn tier3_v05_m3_approval_queue_and_focus_guard() {
             .as_array()
             .unwrap()
             .len(),
-        62
+        poise_ai::mcp_tool_definitions().len()
     );
     assert_eq!(
         mcp_responses[2].result.as_ref().unwrap()["resources"]
@@ -419,16 +418,11 @@ fn tier3_v05_m3_approval_queue_and_focus_guard() {
             .any(|r| r.id == queued3.approval_id)
     );
 
-    // Resolve the pending click via natural-language intent `"approve pending"`!
-    let nl_approve = admin
-        .compile_intent(&CompileIntentParams {
-            text: "approve pending".into(),
-            dry_run: false,
-            preview: false,
-            execute: Some(true),
-        })
-        .expect("intent approve pending");
-    assert!(nl_approve.executed);
+    // Resolve the pending click.
+    let approved = admin
+        .approve_request(&queued3.approval_id)
+        .expect("approve pending");
+    assert_eq!(approved.status, ApprovalStatus::Approved);
 
     agent_client.pump(Duration::from_millis(60));
     assert!(
@@ -436,7 +430,7 @@ fn tier3_v05_m3_approval_queue_and_focus_guard() {
             .state
             .pointer_events
             .contains(&RecordedPointerEvent::Enter { x: 75.0, y: 50.0 }),
-        "intent 'approve pending' must deliver queued click at (75, 50): {:?}",
+        "the approved request must deliver queued click at (75, 50): {:?}",
         agent_client.state.pointer_events
     );
 
@@ -847,7 +841,10 @@ fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
     assert_eq!(desc_obs.role_presets.len(), 5);
     assert!(desc_obs.profiles.iter().any(|p| p == "deep-code"));
     assert!(desc_obs.recipes.iter().any(|r| r == "focus-code"));
-    assert_eq!(desc_obs.mcp_tool_count, 62);
+    assert_eq!(
+        desc_obs.mcp_tool_count,
+        poise_ai::mcp_tool_definitions().len()
+    );
     assert_eq!(desc_obs.mcp_resource_count, 10);
 
     let desc_sup = supervised
@@ -915,7 +912,7 @@ fn tier3_v05_m4_agent_presets_handoff_and_self_discovery() {
             .as_array()
             .unwrap()
             .len(),
-        62
+        poise_ai::mcp_tool_definitions().len()
     );
     assert_eq!(
         mcp_responses[2].result.as_ref().unwrap()["resources"]
