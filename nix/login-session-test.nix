@@ -102,6 +102,7 @@ let
           assert s["given"][0] == "${profile}/bin/poise", s
           assert s["command"][0] == "${poise}/bin/poise", s
           assert s["seat"]["active"] and s["seat"]["cards"] == 1, s
+          shows_a_picture()
           machine.screenshot("poise")
 
       app = start_app()
@@ -161,6 +162,7 @@ let
       with subtest("a killed Poise comes back"):
           machine.succeed(f"kill -KILL {s['poise_pid']}")
           s = ready(s["poise_pid"])
+          shows_a_picture()
           unharmed(before, app, "a kill")
 
       with subtest("a build that crashes or hangs gives way to the one before by itself"):
@@ -222,6 +224,7 @@ let
       def plain_poise(why):
           session_up(POISE)
           startup_line_holds()
+          shows_a_picture()
           machine.fail(f"pgrep -u alice -f '{HOST}'")
           machine.succeed(f"journalctl -t poise-session -b | grep -F '{why}'")
           log_out(POISE)
@@ -248,17 +251,19 @@ let
 
       # `auto` starts with Vulkan. A driver that hangs or crashes says nothing, so what the last
       # start wrote down must bring the next one up with GLES.
-      dump = "SWAYSOCK=$(ls -t /run/user/1000/sway-ipc.*.sock | head -n 1) timeout 5 poisectl debug dump"
-
       def ends_in_gles(how):
+          # Without a GPU it is GLES from the start. The late crash must have come twice.
+          why = {"crash": "drew no picture", "hang": "drew no picture", "crash-late": "twice"}[how.split(",")[0]]
           machine.wait_until_succeeds(
-              user(dump) + " | jq -e '.backend.renderer | .active == \"gles\" and (.why_not != null or .asked_for == \"gles\")'", timeout=guard(60)
+              user(dump) + f" | jq -e '.backend.renderer | .active == \"gles\" and (.asked_for == \"gles\" or (.why_not // \"\" | contains(\"{why}\")))'", timeout=guard(60)
           )
           session_up(POISE)
+          shows_a_picture()
           pid = machine.succeed(f"pgrep -u alice -f '{POISE}'").split()
           # Longer than the late crash takes: no loop.
           machine.sleep(15)
           assert machine.succeed(f"pgrep -u alice -f '{POISE}'").split() == pid, f"{how}: Poise started again"
+          shows_a_picture()
           renderer = json.loads(machine.succeed(user(dump)))["backend"]["renderer"]
           assert renderer["active"] == "gles", (how, renderer)
           print(f"{how}: {renderer}")
@@ -445,6 +450,14 @@ pkgs.testers.runNixOSTest {
             machine.sleep(1)
         for unit in ["sway-session.target", "probe-sway.service"]:
             machine.succeed(user(f"systemctl --user is-active {unit}"))
+
+    dump = "SWAYSOCK=$(ls -t /run/user/1000/sway-ipc.*.sock | head -n 1) timeout 5 poisectl debug dump"
+
+    def shows_a_picture():
+        # Poise can run well and leave the screen black: the kernel must have taken its frames.
+        machine.wait_until_succeeds(
+            user(dump) + " | jq -e '[.backend.gpus[].outputs[]] | length > 0 and all(.lit and .stats.frames_presented > 0)'", timeout=guard(30)
+        )
 
     def session_down(compositor):
         machine.wait_until_succeeds("pgrep -u greeter sleep", timeout=guard(30))
