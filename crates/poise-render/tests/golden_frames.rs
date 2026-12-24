@@ -410,7 +410,6 @@ fn golden_oklch_focus_borders() {
     let (w2, _) = wm.open_window("right", "foot");
 
     let focused_oklch = Oklch::new(0.78, 0.16, 235.0, 1.0);
-    let unfocused_oklch = Oklch::new(0.36, 0.02, 240.0, 1.0);
 
     let mut scene = SceneGraph::new();
     let mut reconciler = LookRig::new(ReconcilerConfig {
@@ -445,12 +444,11 @@ fn golden_oklch_focus_borders() {
         &make_terminal_buffer(r2.w.round() as u32, r2.h.round() as u32, [118, 206, 255]),
     );
 
-    // Frame A: w2 focused (cyan border on right, muted slate on left).
+    // Frame A: w2 focused (cyan ring on the right, none on the left).
     let g_right = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
     let (frame_right, _) = gpu.render_graph(&g_right).expect("render right focused");
 
     let expected_focus = focused_oklch.to_linear_rgba().to_srgba();
-    let expected_unfocus = unfocused_oklch.to_linear_rgba().to_srgba();
     // Sample inside the 4px border below the 1px top inner specular highlight rim.
     let b1 = frame_right.pixel((r1.x + r1.w * 0.5) as u32, r1.y as u32 + 3);
     let b2 = frame_right.pixel((r2.x + r2.w * 0.5) as u32, r2.y as u32 + 3);
@@ -462,8 +460,8 @@ fn golden_oklch_focus_borders() {
         "right focused Oklch border mismatch: got {b2:?}, expected {expected_focus:?}"
     );
     assert!(
-        (f32::from(b1[2]) / 255.0 - expected_unfocus.b).abs() < 0.04,
-        "left unfocused Oklch border mismatch: got {b1:?}, expected {expected_unfocus:?}"
+        f32::from(b1[2]) / 255.0 < expected_focus.b * 0.5,
+        "a window without the focus has no ring: got {b1:?}"
     );
 
     // Frame B: focus switches to w1 with warm amber Oklch border hue shift!
@@ -902,14 +900,14 @@ fn golden_wlrfx_liquid_glass_cards() {
 }
 
 #[test]
-fn golden_agent_halos_and_badges() {
+fn golden_agent_tags_and_rings() {
     let mut gpu = Gpu::new_software().expect("llvmpipe EGL init");
     let mut wm = WmState::new();
     wm.inner_gap = 10.0;
     wm.outer_gap = 2.0;
     wm.add_output("HEADLESS-1", OUTPUT, 1.0);
 
-    // 2x2 tiled grid showcasing all 4 canonical agent statuses + provenance pulse.
+    // 2x2 tiled grid showcasing all 4 canonical agent statuses.
     let (w1, _) = wm.open_window("worker-editor", "helix");
     let (w2, _) = wm.open_window("approval-terminal", "foot");
     wm.apply(WmCommand::FocusWindow(w1));
@@ -961,6 +959,10 @@ fn golden_agent_halos_and_badges() {
         border_width: 3.5,
         corner_radius: 11.0,
         animate_layout: false,
+        // As the compositor has it: a tag is as wide as its words.
+        text_measure: Some(std::sync::Arc::new(
+            poise_render::font::RendererTextMeasure::new(),
+        )),
         ..ReconcilerConfig::default()
     });
     reconciler.reconcile(&wm, &mut scene, 0);
@@ -1023,74 +1025,42 @@ fn golden_agent_halos_and_badges() {
         ),
     );
 
-    // Capture breathing trough at t=1800ms vs peak at t=600ms (without provenance pulse yet).
-    reconciler.reconcile(&wm, &mut scene, 1_800);
-    let (frame_trough, _) = gpu
-        .render_graph(&RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]))
-        .expect("render breathing trough");
+    // An agent at work, and what one just did, draw nothing that moves.
+    let mut at = |reconciler: &mut LookRig, t: u64| {
+        reconciler.reconcile(&wm, &mut scene, t);
+        gpu.render_graph(&RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]))
+            .expect("render agent tags")
+    };
+    let (before, _) = at(&mut reconciler, 1_800);
+    reconciler.trigger_provenance_pulse(w1, ProvenanceKind::Capture, 1_900);
+    let (frame, stats) = at(&mut reconciler, 2_000);
+    assert_eq!(frame.diff(&before, 0).unwrap().0.differing_pixels, 0);
 
-    reconciler.reconcile(&wm, &mut scene, 600);
-    let (frame_peak_no_pulse, _) = gpu
-        .render_graph(&RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]))
-        .expect("render breathing peak");
+    // Each window has its tag of glass.
+    assert_eq!(stats.liquid_glass_passes, 4);
 
-    let b1_trough = frame_trough.pixel((r1.x + r1.w * 0.5) as u32, r1.y as u32 + 1);
-    let b1_peak = frame_peak_no_pulse.pixel((r1.x + r1.w * 0.5) as u32, r1.y as u32 + 1);
+    // Only what waits for a person has a ring, in the colour of a warning.
+    let ring = |r: Rect| frame.pixel((r.x + r.w * 0.5) as u32, r.y as u32 + 2);
+    for r in [r2, r4] {
+        let px = ring(r);
+        assert!(
+            px[0] > 180 && px[0] > px[2] + 60,
+            "a ring that warns, got {px:?}"
+        );
+    }
+    let quiet = ring(r1);
     assert!(
-        b1_peak[1] > b1_trough[1] + 15,
-        "working cyan halo must breathe brighter at peak (t=600) vs trough (t=1800): trough={b1_trough:?} peak={b1_peak:?}"
-    );
-
-    // Trigger a live Visual Provenance Pulse (capture_window observation) on w1 at t=500ms,
-    // and render the final showcase frame at t=600ms!
-    reconciler.trigger_provenance_pulse(w1, ProvenanceKind::Capture, 500);
-    reconciler.reconcile(&wm, &mut scene, 600);
-    let graph = RenderGraph::compile(&scene, OUTPUT, vec![OUTPUT]);
-    let (frame, stats) = gpu
-        .render_graph(&graph)
-        .expect("render agent halos and badges");
-    assert_eq!(
-        stats.liquid_glass_passes, 4,
-        "expected 4 frosted Liquid Glass corner status pills"
-    );
-
-    // Provenance pulse adds a bright luminous rim around w1 compared to no-pulse frame.
-    let (pulse_diff, _) = frame.diff(&frame_peak_no_pulse, 6).unwrap();
-    assert!(
-        pulse_diff.differing_pixels > 100,
-        "provenance pulse rim should visibly highlight w1 perimeter"
-    );
-
-    // Verify distinct perceptually-uniform Oklch border hues on all 4 windows
-    // (sample inside the 3.5px border just below the 1px top specular highlight rim).
-    let px_working = frame.pixel((r1.x + r1.w * 0.5) as u32, r1.y as u32 + 2);
-    let px_approval = frame.pixel((r2.x + r2.w * 0.5) as u32, r2.y as u32 + 2);
-    let px_done = frame.pixel((r3.x + r3.w * 0.5) as u32, r3.y as u32 + 2);
-    let px_error = frame.pixel((r4.x + r4.w * 0.5) as u32, r4.y as u32 + 2);
-    assert!(
-        px_working[2] > 175 && px_working[1] > 175,
-        "working border should be luminous cyan/teal, got {px_working:?}"
-    );
-    assert!(
-        px_approval[0] > 210 && px_approval[1] > 150 && px_approval[0] > px_approval[2] + 60,
-        "needs_approval border should be warm amber/gold, got {px_approval:?}"
-    );
-    assert!(
-        px_done[1] > 175 && px_done[0] < 140,
-        "done border should be crisp emerald, got {px_done:?}"
-    );
-    assert!(
-        px_error[0] > 190 && px_error[1] < 130,
-        "error border should be coral/crimson, got {px_error:?}"
+        quiet.iter().take(3).all(|&c| c < 90),
+        "no ring, got {quiet:?}"
     );
 
     frame
         .assert_matches_golden(
-            golden_path("agent_halos_and_badges"),
+            golden_path("agent_tags_and_rings"),
             CHANNEL_TOL,
             MAX_DIFF_RATIO,
         )
-        .expect("agent halos and badges golden match");
+        .expect("agent tags and rings golden match");
 }
 
 #[test]
@@ -2181,6 +2151,10 @@ fn golden_tabbed_mode_tab_bar_and_titles() {
         border_width: 2.0,
         corner_radius: 10.0,
         animate_layout: false,
+        // As the compositor has it: the strip is as high as its font asks.
+        text_measure: Some(std::sync::Arc::new(
+            poise_render::font::RendererTextMeasure::new(),
+        )),
         ..ReconcilerConfig::default()
     });
     reconciler.set_hovered_tab(Some(poise_testkit::slot_key(&bars[0].tabs[1])));
