@@ -6,7 +6,7 @@ use std::io::Write;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 
-use poise_config::PoiseConfig;
+use poise_harness::common::still_config;
 use poise_harness::{HeadlessCompositor, wait};
 use serde_json::Value;
 use wayland_client::protocol::{
@@ -22,15 +22,6 @@ use wayland_protocols::wp::idle_inhibit::zv1::client::{
     zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
-
-fn config() -> PoiseConfig {
-    let mut cfg = PoiseConfig {
-        xwayland: poise_config::XwaylandMode::Disable,
-        ..PoiseConfig::default()
-    };
-    cfg.appearance.animate_layout = false;
-    cfg
-}
 
 fn idle(comp: &HeadlessCompositor) -> Value {
     let dump: Value =
@@ -58,7 +49,7 @@ fn run(comp: &HeadlessCompositor, cmd: &str) {
 
 #[test]
 fn a_hidden_inhibitor_does_not_keep_the_screen_awake() {
-    let comp = HeadlessCompositor::start_with_config(640, 360, config());
+    let comp = HeadlessCompositor::start_with_config(640, 360, still_config());
     let mut video = Client::connect(&comp.wayland_socket);
     video.open_toplevel("video");
     video.inhibit_idle();
@@ -125,7 +116,7 @@ fn a_hidden_inhibitor_does_not_keep_the_screen_awake() {
 /// screen awake. A video playing behind the lock screen does not.
 #[test]
 fn while_locked_only_a_lock_surface_inhibitor_counts() {
-    let comp = HeadlessCompositor::start_with_config(640, 360, config());
+    let comp = HeadlessCompositor::start_with_config(640, 360, still_config());
     let mut video = Client::connect(&comp.wayland_socket);
     video.open_toplevel("video");
     video.inhibit_idle();

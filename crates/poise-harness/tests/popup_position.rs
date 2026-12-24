@@ -6,6 +6,7 @@
 //! by its positioner relative to the parent's window geometry; the omnibox dropdown, which Chrome
 //! draws as a `wl_subsurface`, by `wl_subsurface.set_position` relative to the parent's surface.
 
+use poise_harness::common::{run, surface_origin_at};
 use poise_harness::{HeadlessCompositor, WaylandTestClient, wait};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::xdg::shell::client::{xdg_popup::XdgPopup, xdg_positioner};
@@ -33,11 +34,6 @@ fn desk() -> HeadlessCompositor {
     run(&comp, "gaps inner all set 10");
     run(&comp, "gaps outer all set 8");
     comp
-}
-
-fn run(comp: &HeadlessCompositor, command: &str) {
-    let reply = comp.run_command(command);
-    assert!(!reply.contains("\"success\":false"), "{command}: {reply}");
 }
 
 /// Open a Chrome-like window on the focused output, tiled beside another window.
@@ -107,34 +103,6 @@ fn configured(chrome: &WaylandTestClient, popup: &XdgPopup) -> (i32, i32, i32, i
         .find(|(p, _)| p == popup)
         .unwrap()
         .1
-}
-
-/// Where the pointer finds `surface`'s local (0, 0), in global logical coordinates: move to
-/// `global` (which must be over the surface) and read the surface-local enter position.
-fn surface_origin_at(
-    comp: &HeadlessCompositor,
-    client: &mut WaylandTestClient,
-    surface: &WlSurface,
-    global: (f64, f64),
-) -> (f64, f64) {
-    run(comp, "poise_motion_abs 1 1");
-    client.pump(std::time::Duration::from_millis(20));
-    client.state.pointer_enters.clear();
-    run(comp, &format!("poise_motion_abs {} {}", global.0, global.1));
-    assert!(
-        client.pump_until(|s| s.pointer_enters.iter().any(|(s, ..)| s == surface)),
-        "the pointer at {global:?} must be over the surface; enters: {:?}",
-        client.state.pointer_enters
-    );
-    let (_, x, y) = client
-        .state
-        .pointer_enters
-        .iter()
-        .rev()
-        .find(|(s, ..)| s == surface)
-        .unwrap()
-        .clone();
-    (global.0 - x, global.1 - y)
 }
 
 fn chrome_window_rect(comp: &HeadlessCompositor) -> (f64, f64, f64, f64) {

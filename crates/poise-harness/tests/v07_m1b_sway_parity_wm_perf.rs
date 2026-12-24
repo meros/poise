@@ -7,44 +7,15 @@
 //! - `SWAYSOCK` `SEND_TICK` -> `EventType::Tick`, `"old"` workspace node in `workspace` events,
 //!   and real `GET_INPUTS` / `GET_SEATS` metadata.
 
-use std::time::Duration;
-
 use poise_ai::AiClient;
 use poise_config::{FocusFollowsMouse, PoiseConfig};
 use poise_harness::HeadlessCompositor;
+use poise_harness::common::wait_for_node;
 use poise_harness::input_client::InputTestClient;
 use poise_harness::wait;
 use poise_ipc::{EventType, MessageType};
 use serde_json::Value;
 use wayland_protocols::xdg::shell::client::xdg_toplevel;
-
-fn find_node(node: &Value, app_id: &str) -> Option<Value> {
-    if node["app_id"] == app_id {
-        return Some(node.clone());
-    }
-    for key in ["nodes", "floating_nodes"] {
-        if let Some(arr) = node[key].as_array() {
-            for child in arr {
-                if let Some(found) = find_node(child, app_id) {
-                    return Some(found);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn wait_for_node(comp: &HeadlessCompositor, app_id: &str) -> Value {
-    let mut patience = wait::Patience::new();
-    loop {
-        let tree = serde_json::to_value(comp.get_tree()).expect("tree");
-        if let Some(node) = find_node(&tree, app_id) {
-            return node;
-        }
-        assert!(!patience.exhausted(), "{app_id} did not appear in tree");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
 
 /// A connection that is told about layout changes.
 fn layout_events(comp: &HeadlessCompositor) -> AiClient {
@@ -59,6 +30,22 @@ fn layout_changes(events: &mut AiClient) -> usize {
     events.get_desktop().expect("get_desktop");
     let seen = events.drain_buffered_events();
     seen.iter().filter(|e| e.kind == "layout.changed").count()
+}
+
+/// Wait until the only window is drawn at `x`, `width` wide: a drag holds a window where it is
+/// drawn, which is still its old place until the next frame.
+fn wait_until_drawn(comp: &HeadlessCompositor, x: i64, width: i64) {
+    wait::wait_for("the window to be drawn at its place", || {
+        let state: Value =
+            serde_json::from_str(&comp.run_command("poise_inspect_overview")).expect("json");
+        let drawn = &state["windows"][0]["drawn"];
+        let is = |i: usize, to: i64| {
+            drawn[i]
+                .as_f64()
+                .is_some_and(|v| (v - to as f64).abs() < 0.01)
+        };
+        is(0, x) && is(2, width)
+    });
 }
 
 #[test]
@@ -86,6 +73,7 @@ fn tier3_csd_move_and_resize_all_edges_with_one_layout_event() {
     let init_w = initial["rect"]["width"].as_i64().unwrap();
     let init_h = initial["rect"]["height"].as_i64().unwrap();
     assert_eq!((init_x, init_y, init_w, init_h), (300, 200, 400, 300));
+    wait_until_drawn(&comp, init_x, init_w);
 
     let mut ptr = InputTestClient::connect(&comp.wayland_socket);
     ptr.create_virtual_pointer();
@@ -122,6 +110,7 @@ fn tier3_csd_move_and_resize_all_edges_with_one_layout_event() {
     let cur_right = cur_x + moved["rect"]["width"].as_i64().unwrap();
     let cur_bottom = cur_y + moved["rect"]["height"].as_i64().unwrap();
 
+    wait_until_drawn(&comp, cur_x, init_w);
     ptr.virtual_pointer_motion_absolute(cur_x as u32, cur_y as u32, 1280, 720);
     app.request_toplevel_resize(2, xdg_toplevel::ResizeEdge::TopLeft);
     for step in 1..=10 {

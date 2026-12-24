@@ -5,6 +5,7 @@ pub use poise_host::child_env;
 pub mod counters;
 pub mod desktop_compat;
 pub mod dnd_icon;
+pub mod driver_env;
 pub mod drm;
 pub mod engine;
 pub mod headless;

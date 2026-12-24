@@ -43,6 +43,8 @@ fn main() {
     let raster_threads = software_raster_plan(&raw_args);
     // SAFETY: no other thread runs yet.
     unsafe { poise_backend::software_render::apply(&raster_threads) };
+    // SAFETY: as above; nothing has loaded Vulkan yet.
+    unsafe { poise_backend::driver_env::apply() };
 
     let mut sinks = logging::init(&state_dir);
     // Flushed at the end of `main` and before `process::exit` (which skips drops), each time
@@ -194,7 +196,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                        --seat <name>                 udev seat whose GPUs --drm drives (default: the libseat seat)\n  \
                        --drm-device <path>           Only open this DRM node on --drm (repeatable; e.g. a vkms card)\n  \
                        --no-libinput                 Open no input devices on --drm (input via IPC/virtual input)\n  \
-                       --renderer <auto|gles|vulkan> What draws (default: the config's renderer; auto is GLES)\n  \
+                       --renderer <auto|gles|vulkan> What draws (default: the config's renderer; auto is Vulkan, else GLES)\n  \
                        --width <px>                  Width without a real screen (default: 1280)\n  \
                        --height <px>                 Height without a real screen (default: 720)\n  \
                        --socket <name>               Wayland socket name\n  \

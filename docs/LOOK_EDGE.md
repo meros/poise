@@ -41,23 +41,26 @@ Sizes are logical pixels.
 | Agent | A glass tag at the bottom right; when it needs the user, also a steady warning ring |
 
 Whether the desktop is light or dark is read from `client.unfocused` child_border. The glass is the
-material of `layer_effects "tab-strip"`, else of `"posture-bar"`, else of `"swaypplet-bar"` (the bar of
-a panel this look goes with, under its new and its old name), else a built-in one.
+material of `layer_effects "tab-strip"`, else of `"posture-bar"`, else of `"swaypplet-bar"` (the bar
+of a panel this look goes with, under its new and its old name), else a built-in one.
 
 ## Light and dark
 
 swaypplet runs `client.focused`, `client.focused_inactive`, `client.unfocused` and `client.urgent`
 as commands when the desktop turns light or dark, and `layer_effects "tab-strip"` for the glass of
-the titles. Each command takes the colours that the config directive takes: `<border> <background>
-<text> [<indicator> [<child_border>]]`; one that cannot be read gives an error and changes nothing.
+the titles. Each command takes the colours that the config directive takes:
+`<border> <background> <text> [<indicator> [<child_border>]]`; one that cannot be read gives an
+error and changes nothing.
 
-Every colour goes to the new one in 500 ms, on the curve and over the time of swaypplet's own panels:
-rings, lines, titles, tags and previews. A workspace that is hidden meanwhile is as far as the rest
-when it comes. A second switch on the way turns round where the colours are. The rings and lines are
-mixed in Oklab, the text and glass in sRGB, as a cross-fade of two pictures of them would be.
+Every colour goes to the new one in 500 ms, on the curve and over the time of swaypplet's own
+panels: rings, lines, titles, tags and previews. A workspace that is hidden meanwhile is as far as
+the rest when it comes. A second switch on the way turns round where the colours are. The rings and
+lines are mixed in Oklab, the text and glass in sRGB, as a cross-fade of two pictures of them would
+be.
 
 The colours stay over a live switch and a crash. A `reload` puts the config's own back, as in sway,
-and tells clients so (the `workspace` event with `change: reload`): swaypplet then sends its own again.
+and tells clients so (the `workspace` event with `change: reload`): swaypplet then sends its own
+again.
 
 ## Motion
 

@@ -505,6 +505,13 @@ impl VulkanRenderBackend {
         self.dev.collect()
     }
 
+    /// All that this renderer has allocated for images and buffers, client textures too, as the
+    /// driver rounds it.
+    #[must_use]
+    pub fn allocated_bytes(&self) -> u64 {
+        self.dev.allocated()
+    }
+
     /// Images and buffers that are freed once the GPU is done with them.
     #[must_use]
     pub fn retired_count(&self) -> usize {

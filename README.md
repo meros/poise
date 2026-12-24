@@ -26,7 +26,8 @@ desktop on top. It is written in Rust.
 ## Status
 
 Version 0.9. It is in daily use on one laptop with an Intel graphics chip and NixOS. Other hardware
-and other distributions have not been tried. What changed is in the [release
+and other distributions have not been tried. Poise draws with Vulkan, and with OpenGL ES where
+Vulkan cannot start: see [VULKAN.md](docs/VULKAN.md). What changed is in the [release
 notes](docs/RELEASE_NOTES.md).
 
 ## Install

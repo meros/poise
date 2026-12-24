@@ -14,7 +14,8 @@ What is ready goes to `main` in groups, each after one run of all checks.
 | I (`train/i`) | Window motion stops at its last invisible half pixel; a wake from dark screens brings back only what it draws; a still frame keeps its Vulkan target; dev scripts put back the screen settings they found; a drag check on the virtual card that a busy machine does not fail | Landed, `7d8974b3` |
 | J (`train/j`) | The look `fx` goes away; `edge` and `win31` stay; the baseline is recorded in `edge`; a window without a shadow casts none | Landed, `da40876f` |
 | K (`train/k`) | The AI features shrink to a core: read the desktop, run commands, take pictures, type, approvals. A token gives only the rights it names. Settings without effect say so. Code and scripts that nothing uses go away. These pages, and the [release notes](RELEASE_NOTES.md) | Landed, `30392ef3` |
-| L (`train/l`) | Drag a tiled window with the mouse ([how](TILED_DRAG.md)); touchscreen and pen; the keyboard is back in the right window after an unlock; less graphics memory with Vulkan; a faster wallpaper and background; an old login's services stop before Poise starts; the test on giving back graphics memory is repaired; rings and titles follow when a panel turns light or dark; apps hear their size and scale before the next frame | In progress |
+| L (`train/l`) | Drag a tiled window with the mouse ([how](TILED_DRAG.md)); touchscreen and pen; the keyboard is back in the right window after an unlock; less graphics memory with Vulkan; a faster wallpaper and background; an old login's services stop before Poise starts; the test on giving back graphics memory is repaired; rings and titles follow when a panel turns light or dark; apps hear their size and scale before the next frame | Landed, `8f83a1d0` |
+| M (`train/m`) | A switch reads the new Poise into memory first, so a busy disk does not lengthen it; `poise-host` lets go of a graphics card that is unplugged; Vulkan's small allocations hold no large blocks, which puts its graphics memory below that of GLES; the benchmark reads the time to an opened window right; tests share their helpers | Landed, `580fa027` |
 
 Not in a group: the version number 0.9.0, last of all.
 
@@ -25,8 +26,8 @@ Not in a group: the version number 0.9.0, last of all.
    screen are not known. The tools are ready: [`dev/perf-session`](../dev/perf-session/README.md),
    about 45 minutes, and the comparison with sway, niri and Hyprland in [COMPARE.md](COMPARE.md),
    about 5 hours.
-2. **Decide the default renderer.** GLES or Vulkan: see [what has to be met
-   first](VULKAN.md#when-vulkan-becomes-the-default).
+2. **Use Vulkan for some normal days,** with sleep, lock and replug, and find why a frame after an
+   unlock can take up to 0.9 s: see [VULKAN.md](VULKAN.md#why-vulkan-is-the-default).
 3. **Check on the real screen what no test can see:** variable refresh rate under a fullscreen
    window, a return after a long suspend, a monitor that comes back under another connector name.
 
@@ -42,7 +43,7 @@ After 0.9:
 | Problem | What is known |
 | --- | --- |
 | HDR gives a black picture on one laptop's built-in screen | See [HARDWARE.md](HARDWARE.md#hdr). Off by default |
-| A graphics reset is not repaired with the GLES renderer | Vulkan starts itself again |
+| A graphics reset is not repaired with the GLES renderer | Vulkan, the default, starts itself again |
 | After a crash or a switch, a screen recording has to be started again | By design: see [LIVE_SWITCH.md](LIVE_SWITCH.md) |
 
 ## Parked

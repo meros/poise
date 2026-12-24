@@ -19,9 +19,9 @@ The first version meant for every day, for people who like sway.
   stretched. A slow app is waited for 50 ms at most.
 - **Two more layouts:** master-stack and a scrolling strip, for one workspace at a time.
 - **Snapping.** Drag a floating window to an edge or a corner for a half or a quarter of the screen.
-- **Light and dark.** `client.focused` and the others work as commands too. When your
-  panel sends new colours, rings and titles fade to them. They stay over a live switch; a reload
-  puts the config's own back.
+- **Light and dark.** `client.focused` and the others work as commands too. When your panel sends
+  new colours, rings and titles fade to them. They stay over a live switch; a reload puts the
+  config's own back.
 - **Undo** for layout changes.
 - **Agents.** AI agents can read the desktop, run commands and take pictures of windows, through a
   socket or an MCP server. An agent that uses a token has only the rights you give it, and can be
@@ -47,11 +47,16 @@ The first version meant for every day, for people who like sway.
   workspaces, handoffs between agents, callouts, spotlight and guided tours. The MCP server has 24
   tools instead of 62. An old name answers that it was removed in Poise 0.9. A hidden workspace of
   an agent becomes an ordinary one at the switch, so no window is lost.
+- Vulkan draws, and OpenGL ES where Vulkan cannot start. `renderer = "gles"` in `config.toml` goes
+  back.
 - Snapping is on. `floating_snap off` turns it off.
 - After an unlock the keyboard is back in the window that had it, also when the pointer is over
   another one.
 - Apps hear their new size and scale before the next frame is drawn, also while they are hidden.
 - The wallpaper is scaled 5 to 10 times faster. The first picture after a switch waits for it.
+- `poise-host ctl switch` reads the new Poise into memory before it stops the old one, so that a
+  busy disk does not make the pause long.
+- A graphics card that is unplugged is closed at once, not first at log-out.
 - Services that an earlier login left behind are stopped before Poise starts. A password prompt
   (polkit agent) could stop working because of them.
 - The refresh rate varies only while something fullscreen covers the screen.
@@ -62,7 +67,8 @@ The first version meant for every day, for people who like sway.
 - Poise has run every day on one laptop only, with Intel graphics and NixOS.
 - HDR is off, and gives a black picture on that laptop's own screen.
 - One graphics card, and one set of settings for each kind of input device.
-- The Vulkan renderer works, but it is not the default: `poise --renderer vulkan`.
+- Vulkan as the default is new. It has not been through several normal days, or a real sleep and
+  wake: see [VULKAN.md](VULKAN.md#why-vulkan-is-the-default).
 - How much power Poise uses, and how it does beside other compositors, has not been measured on a
   real screen.
 

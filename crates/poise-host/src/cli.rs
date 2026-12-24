@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::host::{Host, Options};
-use crate::sys;
+use crate::{read_ahead, sys};
 
 const USAGE: &str = "\
 poise-host: owns the connections of all apps, so that Poise can restart under them
@@ -18,9 +18,10 @@ USAGE:
   ctl talks to the host of $WAYLAND_DISPLAY (or --admin-socket <path> before ctl): `switch` starts
   a new Poise (without a command: the one the host was started with, looked up again, so a
   rebuilt binary or a `nix profile upgrade` is picked up), `back` returns to the build before. A
-  crashed Poise restarts as the same build. Both answer when the new build has run for as long as
-  the probation; if it fails before, the old one comes back by itself. A switch is refused while the
-  screen is locked, while another one runs, and when the new build rejects the config. `vt` switches VT, `session` acts as if the session
+  crashed Poise restarts as the same build. Both first read that build into memory, for 3 s at most,
+  and answer when it has run for as long as the probation; if it fails before, the old one comes
+  back by itself. A switch is refused while the screen is locked, while another one runs, and when
+  the new build rejects the config. `vt` switches VT, `session` acts as if the session
   went away or came back (test seats only).
 
 OPTIONS:
@@ -142,6 +143,18 @@ fn check_config(command: &[String]) -> Result<(), String> {
     ))
 }
 
+/// So that the picture stands still for a shorter time ([`crate::read_ahead`]).
+fn read_ahead(status: &serde_json::Value, next: &[String]) {
+    let pid = status["poise_pid"].as_i64().and_then(|p| p.try_into().ok());
+    let (Some(pid), Some(program)) = (pid, next.first()) else {
+        return;
+    };
+    let files = read_ahead::files(pid, program);
+    if !read_ahead::read(files, read_ahead::LIMIT) {
+        sys::log("the disk is busy: the picture may stand still for longer than usual");
+    }
+}
+
 /// `poise-host ctl ...`: one request to a running host; prints its answer.
 fn ctl(socket: Option<PathBuf>, args: &[String]) -> Result<bool, String> {
     let request = match args.first().map(String::as_str) {
@@ -175,14 +188,24 @@ fn ctl(socket: Option<PathBuf>, args: &[String]) -> Result<bool, String> {
         }
         format!("{}: {e}", path.display())
     };
-    if request["cmd"] == "switch" && request["back"] != true {
-        let next = if request["command"].is_array() {
+    if request["cmd"] == "switch" {
+        let mut status = ask(&path, &serde_json::json!({"cmd": "status"})).map_err(fail)?;
+        let back = request["back"] == true;
+        let next = if back {
+            status["previous"].take()
+        } else if request["command"].is_array() {
             request["command"].clone()
         } else {
-            ask(&path, &serde_json::json!({"cmd": "status"})).map_err(fail)?["given"].take()
+            status["given"].take()
         };
-        let next: Vec<String> = serde_json::from_value(next).map_err(|e| e.to_string())?;
-        check_config(&next)?;
+        let next: Option<Vec<String>> = serde_json::from_value(next).map_err(|e| e.to_string())?;
+        if !back {
+            check_config(next.as_deref().unwrap_or_default())?;
+        }
+        // Refused otherwise, so there is nothing to read for.
+        if status["locked"] == false && status["switching"] == false {
+            read_ahead(&status, next.as_deref().unwrap_or_default());
+        }
     }
     let reply = ask(&path, &request).map_err(fail)?;
     println!(

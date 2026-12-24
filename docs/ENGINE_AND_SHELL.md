@@ -163,8 +163,8 @@ for its new size, and shows the change when all have drawn it.
 **An app hears first.** The new size and scale leave Poise before the frame of the change is drawn.
 An app that waits for its frame callback in a tab or on a workspace out of sight gets one with its
 new size, and one when it comes into sight, so it can draw at once. That is at most one for each
-change, and never sooner than one refresh after the last. In sight, the next frame answers it. The first configure of a window has the scale of the output it
-opens on.
+change, and never sooner than one refresh after the last. In sight, the next frame answers it. The
+first configure of a window has the scale of the output it opens on.
 
 An answer is an `ack_configure` of the asked size or a later one, and the commit after it. A
 configure that says nothing new is not waited for.

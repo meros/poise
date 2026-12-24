@@ -12,6 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub mod capture;
+pub mod common;
 pub mod wait;
 
 use poise_ai::AiClient;
@@ -1160,16 +1161,15 @@ impl WaylandTestClient {
         }
     }
 
-    /// Wait for the next configure and return its size; after the hang guard, the last size.
+    /// Wait for the next configure and return the last size so far: (0, 0) when the compositor has
+    /// only let the client choose. The hang guard ends the wait too.
     pub fn wait_for_configure(&mut self) -> (i32, i32) {
         let start_count = self.state.configure_count;
         let mut patience = wait::Patience::new();
         while !patience.exhausted() {
             let _ = self.queue.roundtrip(&mut self.state);
-            if self.state.configure_count > start_count
-                && let Some(sz) = self.state.last_configure_size
-            {
-                return sz;
+            if self.state.configure_count > start_count {
+                break;
             }
             std::thread::sleep(wait::POLL);
         }

@@ -15,6 +15,7 @@ Try them in this order.
 | It still stands still | **Ctrl+Alt+Shift+Escape** ends Poise. It works with any config, but not while the screen is locked. Your apps close |
 | The keyboard does nothing | **Ctrl+Alt+F2** opens a text console, also while locked. Log in there and run `pkill -TERM poise-host` |
 | The picture is black after `hdr on` | Ctrl+Alt+F3: Poise turns HDR off before the console shows. Then see [HDR](HARDWARE.md#hdr) |
+| Something is drawn wrong | `renderer = "gles"` in `~/.config/poise/config.toml`, then `poise-host ctl switch`: see [VULKAN.md](VULKAN.md) |
 | A new build is worse than the old | `poise-host ctl back`. From a console: see [below](#poise-host-from-another-console) |
 | You cannot log in to Poise | On a console: `touch ~/.config/poise/no-host`, and log in again. Then Poise runs without `poise-host` |
 | Still not | Choose another session in the login screen |

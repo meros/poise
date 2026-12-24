@@ -84,6 +84,18 @@ impl HostSession {
         let _ = channel.flush();
     }
 
+    /// A card was unplugged. The host keeps its cards for the next Poise, and so must be told: an
+    /// open file keeps a dead card's driver, memory and name taken.
+    pub fn card_gone(&self, path: &Path) {
+        self.opened.borrow_mut().retain(|_, opened| opened != path);
+        let mut channel = self.channel.borrow_mut();
+        channel.send(&FromPoise::CloseDevice {
+            path: path.to_string_lossy().into_owned(),
+            gone: true,
+        });
+        let _ = channel.flush();
+    }
+
     /// With a test seat (`LIBSEAT_BACKEND=noop` in the host): act as if the session went away or
     /// came back. The host answers with `Pause` or `Activate`.
     pub fn test_session(&self, active: bool) {

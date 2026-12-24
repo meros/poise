@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use poise_backend::counters::SHELL_KEYS;
 use poise_config::PoiseConfig;
+use poise_harness::common::unlock;
 use poise_harness::hosted::HostedDesk;
 use poise_harness::input_client::InputTestClient;
 use poise_harness::{
@@ -218,16 +219,6 @@ fn lock(socket: &Path) -> WaylandTestClient {
         .ack_configure(serial);
     locker.commit_solid_shm_buffer(0xFF10_1014);
     locker
-}
-
-fn unlock(locker: &mut WaylandTestClient) {
-    locker
-        .state
-        .session_lock
-        .take()
-        .unwrap()
-        .unlock_and_destroy();
-    locker.pump(Duration::from_millis(60));
 }
 
 #[test]

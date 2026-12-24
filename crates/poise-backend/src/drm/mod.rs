@@ -22,6 +22,7 @@ mod late_draw;
 pub mod output;
 pub mod power;
 pub mod scanout;
+mod stall;
 pub mod vrr;
 
 use std::cell::RefCell;
@@ -306,6 +307,8 @@ struct DrmRuntime {
     session: SeatSession,
     libinput: Libinput,
     gpus: HashMap<libc::dev_t, GpuDevice>,
+    /// Every card that was opened, also one that could not be used.
+    opened_cards: HashMap<libc::dev_t, PathBuf>,
     primary_gpu_id: Option<libc::dev_t>,
     loop_handle: LoopHandle<'static, PoiseState>,
     session_active: bool,
@@ -559,6 +562,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         session,
         libinput,
         gpus: HashMap::new(),
+        opened_cards: HashMap::new(),
         primary_gpu_id: None,
         loop_handle: loop_handle.clone(),
         session_active: true,
@@ -984,6 +988,7 @@ impl DrmRuntime {
                 return;
             }
         };
+        rt.opened_cards.insert(dev_id, path.to_path_buf());
         let drm_fd = DrmDeviceFd::new(DeviceFd::from(fd));
         let hosted = rt.session.host().is_some();
         if rt.takeover.is_some() {
@@ -1368,6 +1373,11 @@ impl DrmRuntime {
     }
 
     fn remove_gpu_device(&mut self, state: &mut PoiseState, dev_id: libc::dev_t) {
+        if let Some(path) = self.opened_cards.remove(&dev_id)
+            && let Some(host) = self.session.host()
+        {
+            host.card_gone(&path);
+        }
         let Some(gpu) = self.gpus.remove(&dev_id) else {
             return;
         };
@@ -2154,6 +2164,13 @@ impl DrmRuntime {
             gpu_evicted_kib = after.map(GpuMemory::evicted_kib),
             "let Mesa give {whose} buffers back"
         );
+        // The rest of the total is the screens' own buffers and what the drivers keep.
+        if let Some(scene) = self
+            .primary_gpu_id
+            .and_then(|id| self.gpus.get(&id)?.vulkan.as_ref())
+        {
+            info!(memory = %scene.memory_json(), "what the renderer still holds, in bytes");
+        }
     }
 
     /// Frees the screens' own buffers once all screens have been dark for a while, with what an
@@ -3175,6 +3192,7 @@ impl DrmRuntime {
         }
         let was_lit = presenter.power.lit();
         let started = Instant::now();
+        let used = stall::ThreadUse::now();
         let mut screen =
             ScreenRenderer::new(&mut gpu.vulkan, &mut gpu.renderer, &mut gpu.gles_backend);
         let fails = !was_lit && self.dark_release.released() && self.test_light_failures > 0;
@@ -3223,10 +3241,14 @@ impl DrmRuntime {
             *unlogged += 1;
         } else if elapsed >= SLOW_FRAME {
             let steps = presenter.frame_steps;
+            let used = used.since();
             *last_log = Some(Instant::now());
             warn!(
                 output = %presenter.name,
                 total_ms = elapsed.as_millis() as u64,
+                cpu_ms = used.cpu.as_millis() as u64,
+                major_faults = used.major_faults,
+                memory_pressure_10s = stall::memory_pressure(),
                 not_logged_before = std::mem::take(unlogged),
                 import_ms = steps.import.as_millis() as u64,
                 draw_ms = steps.draw.as_millis() as u64,

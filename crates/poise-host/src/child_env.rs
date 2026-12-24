@@ -25,6 +25,8 @@ pub const SANITIZED_VARS: &[&str] = &[
     "__EGL_VENDOR_LIBRARY_FILENAMES",
     "GBM_BACKENDS_PATH",
     "LIBGL_DRIVERS_PATH",
+    // Set by Poise itself (`poise_backend::driver_env`).
+    "ANV_DEBUG",
 ];
 
 /// Prefix of the variables that remember a sanitized variable's pre-injection value.

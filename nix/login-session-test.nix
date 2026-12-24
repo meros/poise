@@ -116,6 +116,43 @@ let
           assert s["command"][0] == "${poise}/bin/poise", s
           unharmed(before, app, "going back")
 
+      with subtest("the host lets go of a mouse and a card that are unplugged, and takes them again"):
+          def holds(cards, inputs, when):
+              want = f".active and .cards == {cards} and .inputs == {inputs}"
+              machine.wait_until_succeeds(ctl("status") + f" | jq -e '.seat | {want}'", timeout=guard(30))
+              # No file of a device that is gone.
+              for pid in [status()["host_pid"], status()["poise_pid"]]:
+                  files = machine.succeed(f"ls -l /proc/{pid}/fd")
+                  assert "(deleted)" not in "".join(l for l in files.splitlines() if " /dev/" in l), f"{when}: {files}"
+
+          def monitor(command):
+              reply = machine.send_monitor_command(command)
+              assert "Error" not in reply, reply
+
+          inputs = status()["seat"]["inputs"]
+          assert inputs > 0
+          for round in range(3):
+              monitor(f"device_add usb-mouse,id=mouse{round}")
+              monitor(f"device_add bochs-display,bus=card-slot,id=card{round}")
+              holds(2, inputs + 1, "plugged in")
+              if round == 1:
+                  # A new Poise of the same build takes both over.
+                  upgrade("${first}")
+                  machine.succeed(ctl("switch"))
+                  ready()
+                  holds(2, inputs + 1, "after a switch")
+              if round == 2:
+                  # The devices go away with the session, as at a sleep, and come back.
+                  machine.succeed("chvt 6")
+                  machine.wait_until_succeeds(ctl("status") + " | jq -e '.seat.active | not'", timeout=guard(30))
+                  machine.succeed("chvt $(loginctl show-session $(loginctl show-user alice -P Display) -P VTNr)")
+                  holds(2, inputs + 1, "back from another VT")
+              monitor(f"device_del mouse{round}")
+              monitor(f"device_del card{round}")
+              holds(1, inputs, "unplugged")
+          s = ready()
+          unharmed(before, app, "unplugging")
+
       with subtest("a killed Poise comes back"):
           machine.succeed(f"kill -KILL {s['poise_pid']}")
           s = ready(s["poise_pid"])
@@ -238,7 +275,11 @@ pkgs.testers.runNixOSTest {
 
   nodes.machine = {
     virtualisation.memorySize = 2048;
-    virtualisation.qemu.options = [ "-vga none -device virtio-gpu-pci" ];
+    # The root port is a slot for the card that is plugged in while the session runs.
+    virtualisation.qemu.options = [
+      "-vga none -device virtio-gpu-pci"
+      "-device pcie-root-port,id=card-slot,chassis=1,mem-reserve=64M,pref64-reserve=64M"
+    ];
     hardware.graphics.enable = true;
     programs.sway.enable = true;
     # Poise comes from the user's profile only, as on the owner's machine.

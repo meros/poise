@@ -9,17 +9,14 @@
 //!
 //! Draws on the GPU's render node at 60 Hz, as the DRM backend does; skipped without one.
 
-use std::fs::OpenOptions;
-use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use poise_harness::HeadlessCompositor;
+use poise_harness::common::render_node;
 use smithay::backend::allocator::dmabuf::{AsDmabuf, Dmabuf};
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::{Allocator, Buffer as _, Fourcc, Modifier};
-use smithay::backend::drm::DrmDeviceFd;
-use smithay::utils::DeviceFd;
 use wayland_client::protocol::{wl_buffer, wl_compositor, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -97,15 +94,6 @@ delegate_noop!(Client: ignore wl_buffer::WlBuffer);
 delegate_noop!(Client: ignore ZwpLinuxDmabufV1);
 delegate_noop!(Client: ignore ZwpLinuxBufferParamsV1);
 delegate_noop!(Client: ignore xdg_toplevel::XdgToplevel);
-
-fn render_node() -> Option<DrmDeviceFd> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/dri/renderD128")
-        .ok()?;
-    Some(DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file))))
-}
 
 fn wl_dmabuf(client: &Client, qh: &QueueHandle<Client>, dmabuf: &Dmabuf) -> wl_buffer::WlBuffer {
     let params = client.dmabuf.as_ref().unwrap().create_params(qh, ());

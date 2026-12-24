@@ -8,9 +8,8 @@ untested. This page says what Poise needs from the hardware and what its limits 
 
 - **One card.** Poise drives the screens of the first graphics card. Connectors on another one are
   left out, with a line in the log.
-- **A graphics reset.** With `--renderer vulkan` Poise starts the renderer again, and goes to GLES
-  when that fails twice within a minute. The GLES renderer is not repaired: Poise has to start
-  again.
+- **A graphics reset.** Poise starts Vulkan again, and goes to GLES when that fails twice within a
+  minute. With `--renderer gles` the renderer is not repaired: Poise has to start again.
 - **A lost page flip** is noticed after 500 ms, and the screen starts again.
 - **Direct scanout.** A fullscreen window that covers the screen and is opaque goes straight to the
   screen, with nothing drawn above it. It has been seen on the external 4K screen only.

@@ -29,6 +29,7 @@ cargo bench -p poise-bench --bench baseline -- --quick    # one short run; decid
 | `--windows 1\|10\|40` | One number of windows only |
 | `--renderer recording\|gles\|vulkan\|both\|compare` | Who draws. `both`, the default, is recording and GLES. `compare` puts GLES and Vulkan side by side |
 | `--device software` | Draw with Mesa's software drivers |
+| `--rest <seconds>` | Also the most graphics memory during the scenes, and what is left this long after them |
 | `--soak <minutes>` | Ten windows in mixed use. Fails when memory grows more than 5 % in the second half |
 
 ## What it measures
@@ -56,7 +57,8 @@ renderer the memory on the graphics card.
 - **The recording renderer** makes the render graph and draws nothing. Its metrics have no prefix.
 - **GLES** draws every frame on the graphics card. Its metrics start with `gles_`, and count the
   work of the driver on Poise's thread.
-- **Vulkan** metrics start with `vulkan_`. No baseline has them, so they decide nothing.
+- **Vulkan** metrics start with `vulkan_`. No baseline has them, so they decide nothing, though
+  Vulkan is the default renderer. `--renderer compare` shows both.
 
 ## When it fails
 
