@@ -229,8 +229,13 @@ impl HeadPlan {
 pub enum RequestOrigin {
     /// Startup, reload or hotplug: lenient, a bad entry keeps the head as it is.
     Reconcile,
-    /// Sway IPC `output ...` (including switch bindings): strict, errors are logged.
-    Ipc,
+    /// Sway IPC `output ...` (including switch bindings): strict, errors are logged. The directives
+    /// are laid over the overrides when the request's turn comes, so that they add to what the
+    /// requests before it set.
+    Ipc {
+        names: Vec<String>,
+        directives: Vec<OutputDirective>,
+    },
     /// `zwlr_output_configuration_v1.apply`/`test`.
     Protocol {
         config: ZwlrOutputConfigurationV1,
@@ -240,6 +245,7 @@ pub enum RequestOrigin {
 
 #[derive(Debug)]
 pub struct OutputRequest {
+    /// The overrides once this is applied; for [`RequestOrigin::Ipc`] known when its turn comes.
     pub candidate: BTreeMap<String, OutputConfig>,
     pub test_only: bool,
     pub origin: RequestOrigin,
@@ -573,20 +579,13 @@ impl PoiseState {
             warn!(%target, "output command: no such output");
             return;
         }
-        let mut candidate = self.output_mgmt.overrides.clone();
-        for name in names {
-            let enabled = self.output_mgmt.heads.get(&name).is_some_and(|h| h.enabled);
-            let entry = candidate
-                .entry(name.clone())
-                .or_insert_with(|| OutputConfig::named(name));
-            for d in directives {
-                entry.apply_directive(d, enabled);
-            }
-        }
         self.output_mgmt.pending.push(OutputRequest {
-            candidate,
+            candidate: BTreeMap::new(),
             test_only: false,
-            origin: RequestOrigin::Ipc,
+            origin: RequestOrigin::Ipc {
+                names,
+                directives: directives.to_vec(),
+            },
         });
     }
 
@@ -613,7 +612,18 @@ impl PoiseState {
             self.flush_output_heads();
             return None;
         }
-        let request = om.pending.remove(next);
+        let mut request = om.pending.remove(next);
+        if let RequestOrigin::Ipc { names, directives } = &request.origin {
+            request.candidate = om.overrides.clone();
+            for name in names {
+                let enabled = om.heads.get(name).is_some_and(|h| h.enabled);
+                let entry = (request.candidate.entry(name.clone()))
+                    .or_insert_with(|| OutputConfig::named(name.clone()));
+                for d in directives {
+                    entry.apply_directive(d, enabled);
+                }
+            }
+        }
         if matches!(request.origin, RequestOrigin::Protocol { .. }) {
             // The serial below must count every change so far.
             self.flush_output_heads();
@@ -650,7 +660,7 @@ impl PoiseState {
     fn output_requester(&self, origin: &RequestOrigin) -> String {
         match origin {
             RequestOrigin::Reconcile => "config or hotplug".to_string(),
-            RequestOrigin::Ipc => "sway output command".to_string(),
+            RequestOrigin::Ipc { .. } => "sway output command".to_string(),
             RequestOrigin::Protocol { config, .. } => {
                 let pid = config.client().and_then(|c| self.pid_of(&c));
                 let name =

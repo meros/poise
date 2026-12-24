@@ -220,6 +220,25 @@ fn a_disabled_output_stays_disabled() {
     wait_facts(&desk, "enabled", is(true));
 }
 
+/// Output commands wait for the backend. One that comes while another waits adds to it: it does not
+/// take back what the other sets.
+#[test]
+fn output_commands_that_wait_together_all_count() {
+    let desk = HostedDesk::start_with(&["--probation", "0"], &["--second-output"]);
+    run(
+        &desk,
+        "output HEADLESS-1 pos 600 40; output HEADLESS-2 pos 0 0; output HEADLESS-1 scale 1.25",
+    );
+    let now = wait_facts(&desk, "all three", |f| {
+        output(f, "HEADLESS-1")["scale"] == 1.25 && output(f, "HEADLESS-2")["rect"]["x"] == 0
+    });
+    let first = &output(&now, "HEADLESS-1")["rect"];
+    assert_eq!((&first["x"], &first["y"]), (&json!(600), &json!(40)));
+    let set = &now["set_at_runtime"]["outputs"];
+    assert_eq!(set["HEADLESS-1"]["position"], json!([600, 40]), "{set}");
+    assert_eq!(set["HEADLESS-2"]["position"], json!([0, 0]), "{set}");
+}
+
 /// The next build reads its config: only what was set by command goes before it. A reload means the
 /// same after a switch as before one: the outputs go back to the config.
 #[test]
