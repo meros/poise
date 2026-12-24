@@ -74,9 +74,9 @@ Nothing stops, and `ctl` says why:
 | Animations | Jump to their end |
 | Night light (`wlr-gamma-control`) | The program is told, and has to set it again |
 
-**From a build before 24 December 2026, with a pen or a touchscreen:** keep pen and fingers off the
-screen during the first switch. Afterwards, `ctl back` to such a build, or a fallback to it, still
-crashes the GTK 4 programs that were open during that switch.
+**From a build before 0.9, with a pen or a touchscreen:** keep pen and fingers off the screen during
+the first switch. Afterwards, `ctl back` to such a build, or a fallback to it, still crashes the GTK
+4 programs that were open during that switch.
 
 **Settings.** What you set with a command since the config was read is kept, and nothing else: an
 edited config counts after a switch.
