@@ -42,7 +42,7 @@ fn run_as(preset: &str, method: &str, params: Value) -> (Value, MockBackend) {
 }
 
 /// What arranges no windows, in the forms it can be sent.
-const NOT_ARRANGING: [&str; 29] = [
+const NOT_ARRANGING: [&str; 30] = [
     "exec foo",
     "exec_always foo",
     "for_window [app_id=x] exec foo",
@@ -64,6 +64,7 @@ const NOT_ARRANGING: [&str; 29] = [
     "gaps inner all set 40",
     "layer_effects panel blur enable",
     "poise_look edge",
+    "client.focused #112233 #112233 #ffffff",
     "poise_undo",
     "poise_overview",
     "fullscreen enable global",

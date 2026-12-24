@@ -210,6 +210,7 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::SetFloatingSnap(_)
         | WmCommand::SetHideLoneTab(_)
         | WmCommand::SetLook(_)
+        | WmCommand::SetTitleColors { .. }
         | WmCommand::SetGaps { .. }
         | WmCommand::OutputPower { .. }
         | WmCommand::OutputBackground { .. }
