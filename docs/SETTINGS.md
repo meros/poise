@@ -59,7 +59,7 @@ They are for a file that sway does not read: sway reports them as errors.
 | `bindsym`, `bindcode` | As sway, with `--release`, `--locked`, `--inhibited`, `--to-code` and `--no-repeat`. Not for one device, nor for mouse buttons |
 | `bindswitch` | As sway, with `--locked` |
 | `bindgesture` | As sway, with `--exact`. Not for one device |
-| `mode` | As sway, but leave out `--pango_markup`: with it the mode gets the wrong name, without a warning |
+| `mode` | As sway. `--pango_markup` is read and does nothing |
 | `for_window`, `assign` | As sway. The criteria `urgent`, `window_role`, `window_type`, `tag` and `sandbox_*` are not supported |
 | `workspace` | Only `workspace <name> output <outputs>`. Gaps for one workspace are not supported |
 | `workspace_layout`, `workspace_auto_back_and_forth` | As sway |
@@ -107,8 +107,8 @@ SwayFX. Not supported: `default_dim_inactive`, `dim_inactive_colors.*`, `titleba
 
 **Input.** Poise has one set of settings for all keyboards, one for all mice and one for all
 touchpads. Use `type:keyboard`, `type:pointer` and `type:touchpad`. A setting for one device by its
-name applies to every device of that kind, and Poise warns about it. A touchpad whose name does not
-contain `touchpad` in small letters counts as a mouse there: use `type:touchpad`.
+name applies to every device of that kind, and Poise warns about it. A touchpad without the word
+`touchpad` in its name counts as a mouse there: use `type:touchpad`.
 
 | Reaches | Settings |
 | --- | --- |
@@ -195,11 +195,13 @@ does `poise --check-config` for those in the config.
 | `bindsym` and `bindcode` for mouse buttons | Nothing |
 | `--input-device` for `bindsym`, `bindcode` and `bindgesture` | The binding is for every device |
 | The criteria `[instance=...]` and `[id=...]` | They match no window |
+| `shadows`, `blur_xray` and `liquid_glass_debug` in `layer_effects` | Nothing |
+| `clockwise` and `anticlockwise` after `output <name> transform <angle>` | The angle counts from upright, not from now |
 
 Some things pass without a line in the log. Of `client.focused` and the others, only the colours
 named [above](#sways-settings) count. And a `blur*` or `shadow*` value out of range keeps the
-default, as in SwayFX. So does an `include` that finds no file, or a wrong word after
-`workspace_layout`, `hide_lone_tab` or `animation_duration_ms`.
+default, as in SwayFX. An `include` with `*`, `?` or `[` that finds no file is silent too, as in
+sway.
 
 **As a command**
 
