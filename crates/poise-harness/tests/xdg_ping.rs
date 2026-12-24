@@ -5,7 +5,7 @@ use std::io::Write;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 
-use poise_config::PoiseConfig;
+use poise_harness::common::still_config;
 use poise_harness::input_client::InputTestClient;
 use poise_harness::{HeadlessCompositor, wait};
 use serde_json::Value;
@@ -16,15 +16,6 @@ use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noo
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 const BTN_LEFT: u32 = 0x110;
-
-fn config() -> PoiseConfig {
-    let mut cfg = PoiseConfig {
-        xwayland: poise_config::XwaylandMode::Disable,
-        ..PoiseConfig::default()
-    };
-    cfg.appearance.animate_layout = false;
-    cfg
-}
 
 fn ping(comp: &HeadlessCompositor) -> Value {
     let dump: Value =
@@ -59,7 +50,7 @@ fn unresponsive_apps(v: &Value) -> Vec<String> {
 
 #[test]
 fn a_client_that_stops_answering_is_reported_and_left_alone() {
-    let comp = HeadlessCompositor::start_with_config(640, 360, config());
+    let comp = HeadlessCompositor::start_with_config(640, 360, still_config());
 
     // A healthy client is pinged when it gets the focus and answers.
     let mut healthy = Client::connect(&comp.wayland_socket);

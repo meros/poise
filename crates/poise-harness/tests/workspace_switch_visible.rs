@@ -9,17 +9,13 @@
 use std::time::Duration;
 
 use poise_config::PoiseConfig;
+use poise_harness::common::{lock, run, unlock};
 use poise_harness::{HeadlessCompositor, WaylandTestClient, wait};
 use poise_render::RgbaFrame;
 use tempfile::TempDir;
 
 const RED: u32 = 0xFFD0_3020;
 const GREEN: u32 = 0xFF20_C040;
-
-fn run(comp: &HeadlessCompositor, command: &str) {
-    let reply = comp.run_command(command);
-    assert!(!reply.contains("\"success\":false"), "{command}: {reply}");
-}
 
 fn desk() -> HeadlessCompositor {
     let config = PoiseConfig {
@@ -66,42 +62,6 @@ fn is(px: [u8; 4], argb: u32) -> bool {
         .iter()
         .zip(want)
         .all(|(&got, want)| got.abs_diff(want) < 24)
-}
-
-/// Lock the session with a drawn lock surface and wait for `locked`.
-fn lock(comp: &HeadlessCompositor) -> WaylandTestClient {
-    let mut locker = WaylandTestClient::connect(&comp.wayland_socket);
-    let qh = locker.queue.handle();
-    let state = &mut locker.state;
-    let lock = state.session_lock_mgr.as_ref().unwrap().lock(&qh, ());
-    let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
-    let lock_surface = lock.get_lock_surface(&surface, state.output.as_ref().unwrap(), &qh, ());
-    state.surface = Some(surface);
-    state.session_lock = Some(lock);
-    state.lock_surface = Some(lock_surface);
-    assert!(
-        locker.pump_until(|s| s.session_locked_event && s.pending_lock_configure.is_some()),
-        "session must lock"
-    );
-    let (serial, _, _) = locker.state.pending_lock_configure.take().unwrap();
-    locker
-        .state
-        .lock_surface
-        .as_ref()
-        .unwrap()
-        .ack_configure(serial);
-    locker.commit_solid_shm_buffer(0xFF10_1014);
-    locker
-}
-
-fn unlock(locker: &mut WaylandTestClient) {
-    locker
-        .state
-        .session_lock
-        .take()
-        .unwrap()
-        .unlock_and_destroy();
-    locker.pump(Duration::from_millis(60));
 }
 
 #[test]

@@ -8,8 +8,8 @@
 //! show the neighbour cut short, so that the windows did overlap and the check saw something.
 
 use poise_config::PoiseConfig;
+use poise_harness::common::find_app;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
-use poise_ipc::IpcTreeNode;
 use poise_render::RgbaFrame;
 
 use std::path::PathBuf;
@@ -104,20 +104,10 @@ impl Solid {
     }
 }
 
-fn find<'a>(node: &'a IpcTreeNode, app_id: &str) -> Option<&'a IpcTreeNode> {
-    if node.app_id.as_deref() == Some(app_id) {
-        return Some(node);
-    }
-    node.nodes
-        .iter()
-        .chain(&node.floating_nodes)
-        .find_map(|n| find(n, app_id))
-}
-
 /// Where a window is at rest: its outer rect as `(x, y, w, h)`.
 fn rest(comp: &HeadlessCompositor, app_id: &str) -> (u32, u32, u32, u32) {
     let tree = comp.get_tree();
-    let r = find(&tree, app_id)
+    let r = find_app(&tree, app_id)
         .unwrap_or_else(|| panic!("{app_id} in the tree"))
         .rect;
     (r.x as u32, r.y as u32, r.width as u32, r.height as u32)

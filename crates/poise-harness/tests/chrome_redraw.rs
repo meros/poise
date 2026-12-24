@@ -14,24 +14,14 @@ use std::io::Write;
 use std::os::fd::AsFd;
 use std::time::Duration;
 
-use poise_config::PoiseConfig;
 use poise_harness::capture::CaptureClient;
+use poise_harness::common::flat_config;
 use poise_harness::{HeadlessCompositor, WaylandTestClient, wait};
 use wayland_client::protocol::wl_shm;
 use wayland_client::protocol::wl_surface::WlSurface;
 
 /// Chrome's shadow margin, in logical pixels.
 const MARGIN: i32 = 10;
-
-fn flat_config() -> PoiseConfig {
-    let mut config = PoiseConfig::default();
-    config.layout.inner_gap = 0.0;
-    config.layout.outer_gap = 0.0;
-    config.appearance.border_width = 0.0;
-    config.appearance.corner_radius = 0.0;
-    config.appearance.animate_layout = false;
-    config
-}
 
 fn desk(scale: &str) -> HeadlessCompositor {
     let comp = HeadlessCompositor::start_with_gles(1280, 720, flat_config(), true);

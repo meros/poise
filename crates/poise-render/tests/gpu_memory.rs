@@ -3,13 +3,17 @@
 //! targets are made when a frame first needs them, a plain blur makes no wide frost, and targets no
 //! frame needs any more are freed again.
 
+#[path = "support/buffer.rs"]
+mod buffer;
+
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
+use buffer::buffer;
 use poise_math::Rect;
 use poise_render::gles::{GpuMemory, OffscreenGlesRenderer};
 use poise_render::{KmsCapabilities, RenderGraph};
-use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
+use poise_scene::{EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
 use poise_wm::{LayerEffects, WindowBlur};
 
 const OUTPUT: Rect = Rect {
@@ -34,16 +38,6 @@ enum Effect {
     None,
     Blur,
     Glass,
-}
-
-fn buffer(id: u64, w: u32, h: u32, opaque: bool) -> BufferHandle {
-    BufferHandle {
-        id,
-        width: w,
-        height: h,
-        opaque,
-        generation: 1,
-    }
 }
 
 /// A wallpaper and one translucent window over it, with `effect` behind the window.

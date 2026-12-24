@@ -5,6 +5,9 @@
 //! on the owner's two outputs, and that a larger output loads it again. Run as `gpu_reuse.rs`
 //! says.
 
+#[path = "support/render_node.rs"]
+mod render_node;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -15,40 +18,12 @@ use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::png::RgbaFrame;
 use poise_scene::SceneGraph;
 use poise_wm::wallpaper::Wallpaper;
+use render_node::render_node;
 
 const EDP: (u32, u32) = (2880, 1800);
 const DP: (u32, u32) = (3840, 2160);
 /// A camera-sized picture, larger than either output needs.
 const PICTURE: (u32, u32) = (6240, 4160);
-
-fn render_node(width: u32, height: u32) -> OffscreenGlesRenderer {
-    use smithay::backend::allocator::gbm::GbmDevice;
-    use smithay::backend::drm::DrmDeviceFd;
-    use smithay::backend::egl::EGLDisplay;
-    use smithay::utils::DeviceFd;
-    use std::os::fd::OwnedFd;
-
-    let mut nodes: Vec<_> = std::fs::read_dir("/dev/dri")
-        .expect("/dev/dri")
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with("renderD"))
-        })
-        .collect();
-    nodes.sort();
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(nodes.first().expect("a render node"))
-        .expect("open the render node");
-    let fd = DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file)));
-    let gbm = GbmDevice::new(fd).expect("GBM");
-    // SAFETY: `gbm` is a valid GBM device; the display keeps its own clone of it.
-    let display = unsafe { EGLDisplay::new(gbm) }.expect("EGL on GBM");
-    OffscreenGlesRenderer::from_egl_display_sized(display, width, height).expect("GLES")
-}
 
 /// Like a photograph: smooth sky-like gradients, soft waves of a few periods, and soft-edged
 /// shapes. Nothing finer than a few source pixels, as in a picture taken through a lens.

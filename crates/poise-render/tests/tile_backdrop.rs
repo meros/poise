@@ -2,6 +2,9 @@
 //! nothing under it, it keeps the x-ray blur of the desktop, which is cached. It goes from one to
 //! the other without a jump, and a partial redraw leaves nothing stale.
 
+#[path = "support/worst_delta.rs"]
+mod worst_delta;
+
 #[path = "support/mirror.rs"]
 mod mirror;
 
@@ -12,6 +15,7 @@ use poise_math::{LinearRgba, Rect, Squircle};
 use poise_render::{DrawOp, FrameStats, PassKind, RenderGraph, RgbaFrame};
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SceneNodeKind};
 use poise_types::WindowBlur;
+use worst_delta::worst_delta;
 
 const OUT: Rect = Rect::new(0.0, 0.0, 640.0, 360.0);
 const WALLPAPER: u64 = 1;
@@ -180,15 +184,6 @@ fn crossing(gpu: &mut Mirror, backdrop: Backdrop, dx: f32) -> RgbaFrame {
     gpu.render_uploaded(&stage.graph()).expect("render")
 }
 
-fn largest_step(a: &RgbaFrame, b: &RgbaFrame) -> u8 {
-    a.data
-        .iter()
-        .zip(&b.data)
-        .map(|(a, b)| a.abs_diff(*b))
-        .max()
-        .unwrap()
-}
-
 fn overlays(graph: &RenderGraph) -> (usize, usize) {
     let mut count = (0, 0);
     for pass in &graph.passes {
@@ -213,10 +208,10 @@ fn a_tile_over_another_window_looks_like_a_floating_one() {
         let floating = crossing(&mut gpu, Backdrop::Floating, dx);
         let wallpaper = crossing(&mut gpu, Backdrop::Wallpaper, dx);
         assert!(
-            largest_step(&wallpaper, &floating) > 15,
+            worst_delta(&wallpaper, &floating) > 15,
             "the window below must matter for this test"
         );
-        let off = largest_step(&tile, &floating);
+        let off = worst_delta(&tile, &floating);
         assert!(off <= 1, "moved by {dx}: off by {off} from a floating one");
     }
 }
@@ -235,7 +230,7 @@ fn tiles_at_rest_keep_the_cached_blur_of_the_desktop() {
     }
     let rest = crossing(&mut gpu, Backdrop::Tile, 0.0);
     let wallpaper = crossing(&mut gpu, Backdrop::Wallpaper, 0.0);
-    assert_eq!(largest_step(&rest, &wallpaper), 0);
+    assert_eq!(worst_delta(&rest, &wallpaper), 0);
 }
 
 /// The see-through tile stands still and the patterned one slides out from under it, so that all
@@ -360,7 +355,7 @@ fn a_partial_redraw_of_moving_tiles_leaves_nothing_stale() {
             let (stats, partial) = drawn.expect("render");
             partial_frames += usize::from(stats.partial_damage_active);
             let full = fresh.render_uploaded(&stage.graph()).unwrap();
-            let off = largest_step(&partial, &full);
+            let off = worst_delta(&partial, &full);
             assert!(
                 off <= 2,
                 "frame {i}, {d} px, top moves {top_moves}: off by {off}"

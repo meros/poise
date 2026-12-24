@@ -7,44 +7,15 @@
 //! - `SWAYSOCK` `SEND_TICK` -> `EventType::Tick`, `"old"` workspace node in `workspace` events,
 //!   and real `GET_INPUTS` / `GET_SEATS` metadata.
 
-use std::time::Duration;
-
 use poise_ai::AiClient;
 use poise_config::{FocusFollowsMouse, PoiseConfig};
 use poise_harness::HeadlessCompositor;
+use poise_harness::common::wait_for_node;
 use poise_harness::input_client::InputTestClient;
 use poise_harness::wait;
 use poise_ipc::{EventType, MessageType};
 use serde_json::Value;
 use wayland_protocols::xdg::shell::client::xdg_toplevel;
-
-fn find_node(node: &Value, app_id: &str) -> Option<Value> {
-    if node["app_id"] == app_id {
-        return Some(node.clone());
-    }
-    for key in ["nodes", "floating_nodes"] {
-        if let Some(arr) = node[key].as_array() {
-            for child in arr {
-                if let Some(found) = find_node(child, app_id) {
-                    return Some(found);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn wait_for_node(comp: &HeadlessCompositor, app_id: &str) -> Value {
-    let mut patience = wait::Patience::new();
-    loop {
-        let tree = serde_json::to_value(comp.get_tree()).expect("tree");
-        if let Some(node) = find_node(&tree, app_id) {
-            return node;
-        }
-        assert!(!patience.exhausted(), "{app_id} did not appear in tree");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
 
 /// A connection that is told about layout changes.
 fn layout_events(comp: &HeadlessCompositor) -> AiClient {

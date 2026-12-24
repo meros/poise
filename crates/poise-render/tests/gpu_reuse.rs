@@ -3,14 +3,21 @@
 //! mipmap pyramids over the byte budget are not built again every frame while two outputs draw
 //! them, and blur targets made again after an idle spell cost no missed frame.
 
+#[path = "support/buffer.rs"]
+mod buffer;
+#[path = "support/render_node.rs"]
+mod render_node;
+
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use buffer::buffer;
 use poise_math::Rect;
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{KmsCapabilities, RenderGraph};
-use poise_scene::{BufferHandle, SceneGraph, SceneNodeKind};
+use poise_scene::{SceneGraph, SceneNodeKind};
 use poise_wm::WindowBlur;
+use render_node::render_node;
 
 /// The laptop's panel and an external screen to its right, in logical pixels at scale 1.
 const LAPTOP: Rect = Rect {
@@ -25,16 +32,6 @@ const EXTERNAL: Rect = Rect {
     w: 2560.0,
     h: 1440.0,
 };
-
-fn buffer(id: u64, w: u32, h: u32, opaque: bool) -> BufferHandle {
-    BufferHandle {
-        id,
-        width: w,
-        height: h,
-        opaque,
-        generation: 1,
-    }
-}
 
 fn wallpaper(scene: &mut SceneGraph, id: u64, output: Rect) {
     let wall = scene.surfaces.create_surface();
@@ -214,36 +211,6 @@ fn steady_frames_allocate_no_render_targets() {
         );
         gpu.textures = textures;
     }
-}
-
-/// A GLES renderer on the first GPU render node through GBM, as the DRM backend makes it.
-fn render_node(width: u32, height: u32) -> OffscreenGlesRenderer {
-    use smithay::backend::allocator::gbm::GbmDevice;
-    use smithay::backend::drm::DrmDeviceFd;
-    use smithay::backend::egl::EGLDisplay;
-    use smithay::utils::DeviceFd;
-    use std::os::fd::OwnedFd;
-
-    let mut nodes: Vec<_> = std::fs::read_dir("/dev/dri")
-        .expect("/dev/dri")
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with("renderD"))
-        })
-        .collect();
-    nodes.sort();
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(nodes.first().expect("a render node"))
-        .expect("open the render node");
-    let fd = DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file)));
-    let gbm = GbmDevice::new(fd).expect("GBM");
-    // SAFETY: `gbm` is a valid GBM device; the display keeps its own clone of it.
-    let display = unsafe { EGLDisplay::new(gbm) }.expect("EGL on GBM");
-    OffscreenGlesRenderer::from_egl_display_sized(display, width, height).expect("GLES")
 }
 
 /// Both outputs with a wallpaper and blurred windows over it, as the owner runs them: two on the

@@ -12,6 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub mod capture;
+pub mod common;
 pub mod wait;
 
 use poise_ai::AiClient;
