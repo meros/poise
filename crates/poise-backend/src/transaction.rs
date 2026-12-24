@@ -1,4 +1,4 @@
-//! The settle rule (docs/ENGINE_AND_SHELL.md, "Step 7c"): sway's transactions.
+//! The settle rule (docs/ENGINE_AND_SHELL.md, "The settle rule"): sway's transactions.
 //!
 //! One layout change (a plan build: [`Transactions::begin`] to [`Transactions::finish`]) sends a
 //! configure to every window it resizes or restates. Those configures form one transaction, and

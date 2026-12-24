@@ -1,5 +1,5 @@
 //! A Windows 3.1 look: the second look on contract 2, and the proof that the contract between a
-//! WM and a look is not shaped after SwayFX. See `docs/ENGINE_AND_SHELL.md`, step 4.
+//! WM and a look is not shaped after SwayFX. See `docs/ENGINE_AND_SHELL.md`.
 //!
 //! It reads a [`Desktop`] and nothing of any WM: grey bevelled frames with resize borders and
 //! corner notches, a blue title bar while the window is activated, a system-menu box, minimise and

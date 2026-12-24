@@ -9,8 +9,8 @@
 # swaypplet and the one in sway do not meet. No idle manager or polkit agent; the lock key and lid
 # start swaypplet's lock screen directly (dev/trial-bin/loginctl).
 # POISE_TRY_PANEL=0 starts Poise without swaypplet. POISE_HOST=1 runs it under poise-host (live
-# switch on the real screens; see dev/run-tty.sh and docs/DOGFOODING.md), with the installed
-# poise and poise-host when the profile has them, else the checkout's target/release.
+# switch on the real screens; see dev/run-tty.sh and docs/TESTING_AND_HARNESS.md), with the
+# installed poise and poise-host when the profile has them, else the checkout's target/release.
 # POISE_BIN=<path> picks the Poise either way.
 set -euo pipefail
 

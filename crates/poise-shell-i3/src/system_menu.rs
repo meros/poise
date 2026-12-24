@@ -1,6 +1,6 @@
-//! The Windows 3.1 system menu: an overlay of the shell (see `docs/ENGINE_AND_SHELL.md`, step 6,
-//! (d)). The shell keeps which window it is open on, its entries, the highlight and what each
-//! entry does; the 3.1 look draws it in its own style and hits its entries.
+//! The Windows 3.1 system menu: an overlay of the shell. The shell keeps which window it is open
+//! on, its entries, the highlight and what each entry does; the 3.1 look draws it in its own style
+//! and hits its entries.
 //!
 //! A single click on a window's box opens the menu, a double click closes the window, as in 3.1.
 //! An entry acts when the button is released on it. A click anywhere else closes the menu and

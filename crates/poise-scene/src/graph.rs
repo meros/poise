@@ -170,7 +170,7 @@ pub struct SceneNode {
     pub hit: HitTag,
 }
 
-/// Who a pointer hit on a scene node belongs to (contract 1, `docs/ENGINE_AND_SHELL.md` Step 8).
+/// Who a pointer hit on a scene node belongs to (contract 1, `docs/ENGINE_AND_SHELL.md`).
 /// The engine hit-tests the scene as last drawn and gives the shell the tag; a client gets the
 /// event only for client content.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -1182,8 +1182,8 @@ impl SceneGraph {
 
     /// The paint order, and for each of its nodes what the damage diff compares. Built again
     /// only when the graph changed, and then each node's resolved entry is reused while the node,
-    /// its surface and what it inherits stay the same (docs/EFFICIENCY.md, step 7b): a frame
-    /// that moves one window resolves that window's nodes, not the desktop's.
+    /// its surface and what it inherits stay the same (docs/history/efficiency.md, step 7b): a
+    /// frame that moves one window resolves that window's nodes, not the desktop's.
     fn paint_order_and_damage(&self) -> PaintAndDamage {
         let key = self.cache_key();
         let mut cache = self

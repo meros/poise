@@ -1,4 +1,4 @@
-//! How the look shows the settle rule (docs/ENGINE_AND_SHELL.md, "Step 7c").
+//! How the look shows the settle rule (docs/ENGINE_AND_SHELL.md, "The settle rule").
 //!
 //! The rule is the engine's: one layout change sends configures to every window it affects, and
 //! applies on screen at once when every one of them has acked and committed its new size, or

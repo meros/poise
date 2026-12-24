@@ -3,7 +3,7 @@
 //! The host opened the libseat session and keeps it when Poise ends, so a DRM card stays open
 //! (with the last frame on the screen) while the next Poise starts. This type implements Smithay's
 //! `Session` over the host, so libinput and the DRM backend open devices the same way as with
-//! libseat. See `docs/LIVE_SWITCH.md`, phase 2.
+//! libseat. See `docs/LIVE_SWITCH.md`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

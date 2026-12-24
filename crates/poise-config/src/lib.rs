@@ -231,7 +231,7 @@ pub struct LayoutConfig {
     /// `settle_hold_ms` (Poise): how long a discrete layout change (a key binding, a command, a
     /// window that opens or closes) waits at most for its windows to draw at their new size
     /// before it shows anyway, with a slow window's old frame clipped and never stretched
-    /// (`docs/ENGINE_AND_SHELL.md`, "Step 7c"). `0` shows every change at once, as before step 7c.
+    /// (`docs/ENGINE_AND_SHELL.md`, "The settle rule"). `0` shows every change at once.
     pub settle_hold_ms: u64,
 }
 

@@ -1,6 +1,6 @@
 //! Skips GL calls that would set a value already in place (step 7b part 2, item A in
-//! docs/EFFICIENCY.md). At 40 windows a frame makes 150 to 300 draws, each with its program and a
-//! dozen uniforms. Most of those uniforms hold the value they held at the last draw with that
+//! docs/history/efficiency.md). At 40 windows a frame makes 150 to 300 draws, each with its program
+//! and a dozen uniforms. Most of those uniforms hold the value they held at the last draw with that
 //! program (the output size, the colour transform, the texture unit). The driver checks and
 //! validates every call anyway: about 16 % of a GLES open on iris.
 //!

@@ -1,5 +1,5 @@
 //! The i3 shell: Poise's i3 WM and its look, on the engine's contract 1
-//! (see `docs/ENGINE_AND_SHELL.md`, Crates and Step 6).
+//! (see `docs/ENGINE_AND_SHELL.md`).
 //!
 //! Step 6.0 moved two things here from `poise-backend`: the seam where `World` events reach the
 //! WM ([`ShellI3::event`], which runs the semantic rules first) and the look half (the one place

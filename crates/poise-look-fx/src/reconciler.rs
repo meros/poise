@@ -1259,7 +1259,7 @@ impl SceneReconciler {
     /// `only_time_moved`: nothing the look reads changed since the last pass, only the clock (an
     /// open or close transition, a crossfade, springs). A window that nothing animates is then
     /// left as it is: drawing it again would write what it already holds. At 40 windows that was
-    /// most of the cost of each frame of a transition (docs/EFFICIENCY.md, step 7b item 0).
+    /// most of the cost of each frame of a transition (docs/history/efficiency.md, step 7b item 0).
     #[allow(clippy::too_many_lines)]
     fn reconcile_nodes(
         &mut self,

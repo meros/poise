@@ -1,5 +1,5 @@
 //! `trait Shell` and `trait Engine`: the two sides of contract 1 (`docs/ENGINE_AND_SHELL.md`,
-//! Step 8).
+//! "Contract 1").
 //!
 //! The engine owns a `Box<dyn Shell>`. For each call it swaps in [`NoShell`] (zero-sized, so no
 //! allocation) and passes itself as `&mut dyn Engine`: the shell gets the engine's services, and
