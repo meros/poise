@@ -3,7 +3,10 @@
 //! GLES and Vulkan, whatever their drivers tell.
 
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 /// An open device and an engine of it, such as `rcs`.
 type Engine = (String, String);
@@ -23,6 +26,35 @@ pub struct Gpu {
     engines: BTreeMap<Engine, Work>,
     /// Buffers that are allocated and that Mesa does not merely keep for later.
     pub bytes: u64,
+}
+
+/// The most memory this process holds while it runs, read every 20 ms on its own thread.
+pub struct Peak {
+    done: Arc<AtomicBool>,
+    thread: JoinHandle<u64>,
+}
+
+impl Peak {
+    pub fn watch() -> Self {
+        let done = Arc::new(AtomicBool::new(false));
+        let seen = done.clone();
+        let thread = std::thread::spawn(move || {
+            let mut most = 0;
+            while !seen.load(Ordering::Relaxed) {
+                most = most.max(Gpu::read().map_or(0, |g| g.bytes));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            most
+        });
+        Self { done, thread }
+    }
+
+    pub fn stop(self) -> u64 {
+        self.done.store(true, Ordering::Relaxed);
+        self.thread
+            .join()
+            .expect("the thread that reads the memory")
+    }
 }
 
 impl Gpu {

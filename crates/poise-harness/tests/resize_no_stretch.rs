@@ -13,8 +13,8 @@
 //! (one axis grows while the other shrinks), a floating resize and fullscreen.
 
 use poise_config::PoiseConfig;
+use poise_harness::common::find_app;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
-use poise_ipc::IpcTreeNode;
 use poise_render::RgbaFrame;
 
 use std::path::PathBuf;
@@ -120,19 +120,9 @@ struct Area {
     y1: u32,
 }
 
-fn find<'a>(node: &'a IpcTreeNode, app_id: &str) -> Option<&'a IpcTreeNode> {
-    if node.app_id.as_deref() == Some(app_id) {
-        return Some(node);
-    }
-    node.nodes
-        .iter()
-        .chain(&node.floating_nodes)
-        .find_map(|n| find(n, app_id))
-}
-
 fn outer(comp: &HeadlessCompositor, app_id: &str) -> Area {
     let tree = comp.get_tree();
-    let r = find(&tree, app_id)
+    let r = find_app(&tree, app_id)
         .unwrap_or_else(|| panic!("{app_id} in the tree"))
         .rect;
     Area {

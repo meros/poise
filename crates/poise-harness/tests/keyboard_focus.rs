@@ -3,47 +3,13 @@
 
 use std::time::Duration;
 
+use poise_harness::common::{lock, unlock};
 use poise_harness::{ClientState, HeadlessCompositor, RecordedKeyboardEvent, WaylandTestClient};
 use serde_json::Value;
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 fn dump(comp: &HeadlessCompositor) -> Value {
     serde_json::from_str(&comp.run_command("poise_debug_dump")).expect("debug dump json")
-}
-
-fn lock(comp: &HeadlessCompositor) -> WaylandTestClient {
-    let mut locker = WaylandTestClient::connect(&comp.wayland_socket);
-    let qh = locker.queue.handle();
-    let state = &mut locker.state;
-    let lock = state.session_lock_mgr.as_ref().unwrap().lock(&qh, ());
-    let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
-    let lock_surface = lock.get_lock_surface(&surface, state.output.as_ref().unwrap(), &qh, ());
-    state.surface = Some(surface);
-    state.session_lock = Some(lock);
-    state.lock_surface = Some(lock_surface);
-    assert!(
-        locker.pump_until(|s| s.session_locked_event && s.pending_lock_configure.is_some()),
-        "session must lock"
-    );
-    let (serial, _, _) = locker.state.pending_lock_configure.take().unwrap();
-    locker
-        .state
-        .lock_surface
-        .as_ref()
-        .unwrap()
-        .ack_configure(serial);
-    locker.commit_solid_shm_buffer(0xFF10_1014);
-    locker
-}
-
-fn unlock(locker: &mut WaylandTestClient) {
-    locker
-        .state
-        .session_lock
-        .take()
-        .unwrap()
-        .unlock_and_destroy();
-    locker.pump(Duration::from_millis(60));
 }
 
 fn entered(state: &ClientState) -> bool {

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use poise_harness::common::run;
 use poise_harness::{HeadlessCompositor, Told, WaylandTestClient};
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
 
@@ -70,11 +71,6 @@ fn set_up(comp: &HeadlessCompositor) {
         s.contains(&2.0) && s.contains(&1.25)
     });
     run(comp, "focus output HEADLESS-1");
-}
-
-fn run(comp: &HeadlessCompositor, command: &str) {
-    let reply = comp.run_command(command);
-    assert!(!reply.contains("\"success\":false"), "{command}: {reply}");
 }
 
 fn open(comp: &HeadlessCompositor, name: &str) -> WaylandTestClient {

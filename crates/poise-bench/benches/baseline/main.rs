@@ -147,6 +147,8 @@ struct Options {
     /// Where the compositor thread runs.
     cpu: Option<usize>,
     idle: Duration,
+    /// With `--rest`: how long after a scene the memory at rest is read; its peak is read too.
+    rest: Option<Duration>,
     quick: bool,
     /// Only the grid with this many windows.
     windows: Option<usize>,
@@ -431,10 +433,13 @@ impl Scene<'_> {
             let before = self.comp.probe.read();
             let start = Instant::now();
             self.app.open();
-            let drawn = self
-                .app
-                .pump_until(TIMEOUT, |_| FRAMES.load(Ordering::Relaxed) > before.frames);
-            assert!(drawn, "no frame after a window opened");
+            // The frame may be counted after its last message to the client, which would then
+            // sleep until the timeout: look again every millisecond.
+            while !self.app.pump_until(Duration::from_millis(1), |_| {
+                FRAMES.load(Ordering::Relaxed) > before.frames
+            }) {
+                assert!(start.elapsed() < TIMEOUT, "no frame after a window opened");
+            }
             shown_us.push(start.elapsed().as_nanos() as f64 / 1e3);
             wait_quiet(self.app, rest);
             open = open.plus(self.comp.probe.read().since(before));
@@ -792,9 +797,19 @@ fn measure_once(options: Options) -> Metrics {
                     scene.put("start", "ms", start_ms);
                 }
                 scene.memory("heap_bytes", heap_base);
+                let peak = options.rest.map(|_| gpu::Peak::watch());
                 scene.run(options.quick);
+                if let Some(peak) = peak {
+                    let bytes = peak.stop().saturating_sub(scene.comp.gpu_base);
+                    scene.put("memory", "kernel_gpu_peak_bytes", bytes as f64);
+                }
                 settle(scene.app);
                 scene.memory("heap_end_bytes", heap_base);
+                if let Some(rest) = options.rest {
+                    // What an upload or a cache still held just after the scene is gone by then.
+                    scene.app.pump_to(Instant::now() + rest);
+                    scene.memory("heap_rest_bytes", heap_base);
+                }
                 let peak = (probe::heap_peak() - heap_base) as f64;
                 scene.put("memory", "heap_peak_bytes", peak);
                 scene.tiled_drag(options.quick);
@@ -1078,6 +1093,9 @@ fn pick_cores() -> (Option<usize>, Option<usize>) {
 }
 
 fn main() -> ExitCode {
+    // As Poise's own `main` does.
+    // SAFETY: no other thread runs yet, and nothing has loaded Vulkan.
+    unsafe { poise_backend::driver_env::apply() };
     let mut runs = 5;
     let mut idle_secs = 30;
     let mut quick = false;
@@ -1085,6 +1103,7 @@ fn main() -> ExitCode {
     let mut renderers: &'static [Renderer] = &[Renderer::Recording, Renderer::Gles];
     let mut save = None;
     let mut allow_noisy = false;
+    let mut rest = None;
     let mut merge = false;
     let mut against = None;
     let mut soak_minutes = None;
@@ -1101,6 +1120,7 @@ fn main() -> ExitCode {
             "--windows" => windows = Some(value().parse().expect("--windows: a number")),
             "--scene" => ONLY.set(value()).expect("--scene once"),
             "--wallpaper" => WALLPAPER.set(value()).expect("--wallpaper once"),
+            "--rest" => rest = Some(value().parse().expect("--rest: seconds")),
             "--without-instructions" => without_instructions = true,
             "--allow-noisy" => allow_noisy = true,
             "--merge" => merge = true,
@@ -1187,6 +1207,7 @@ fn main() -> ExitCode {
     let options = Options {
         cpu: compositor_cpu,
         idle: Duration::from_secs(idle_secs),
+        rest: rest.map(Duration::from_secs),
         quick,
         windows,
         renderers,

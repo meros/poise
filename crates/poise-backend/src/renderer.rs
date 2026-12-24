@@ -352,6 +352,8 @@ impl VulkanScene {
         serde_json::json!({
             "renderer": self.vk.gpu_memory(),
             "client_textures": self.vk.client_texture_memory(),
+            "allocated": self.vk.allocated_bytes(),
+            "waiting_for_the_gpu": self.vk.retired_count(),
         })
     }
 
@@ -661,6 +663,13 @@ impl Offscreen {
         match self {
             Self::Gles(gles) => gles.gl_renderer_name(),
             Self::Vulkan(scene) => &scene.vk.capabilities().device_name,
+        }
+    }
+
+    /// Gives back the memory of uploads while nothing is drawn. GLES leaves that to its driver.
+    pub(crate) fn release_uploads(&mut self) {
+        if let Self::Vulkan(scene) = self {
+            scene.release_uploads();
         }
     }
 

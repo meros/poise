@@ -21,11 +21,12 @@ poise-host ctl back       # the build before; once more goes forward again
 poise-host ctl status     # what runs, as JSON
 ```
 
-The screens keep their last picture until the new build draws. `ctl switch` and `ctl back` answer
-when the new build has run for 10 seconds; `freeze_ms` in the answer says how long the picture stood
-still. The exit status is 0 when the asked build runs, 1 when the switch was refused or the old
-build came back, and 2 when there is no host, the command is wrong, or the new build does not run or
-does not accept the config.
+The screens keep their last picture until the new build draws. Before that, `ctl` reads the new
+build into memory, for 3 seconds at most, so that a busy disk does not hold the picture.
+`ctl switch` and `ctl back` answer when the new build has run for 10 seconds; `freeze_ms` in the
+answer says how long the picture stood still. The exit status is 0 when the asked build runs, 1 when
+the switch was refused or the old build came back, and 2 when there is no host, the command is
+wrong, or the new build does not run or does not accept the config.
 
 `ctl` finds the host through `$WAYLAND_DISPLAY`. From a text console, name its socket:
 `poise-host --admin-socket $XDG_RUNTIME_DIR/wayland-1.host ctl switch`.

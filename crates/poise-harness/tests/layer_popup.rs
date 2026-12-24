@@ -7,6 +7,7 @@
 //! surface as parent with `zwlr_layer_surface_v1.get_popup`, grabbed on the button press that
 //! opened it. Poise ignored `get_popup`, so the popup had no parent and was never shown.
 
+use poise_harness::common::{run, surface_origin_at};
 use poise_harness::{HeadlessCompositor, WaylandTestClient, wait};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::xdg::shell::client::{xdg_popup::XdgPopup, xdg_positioner};
@@ -16,11 +17,6 @@ const HELM: (u32, u32) = (600, 400);
 /// The dropdown button, in layer-surface coordinates.
 const BUTTON: (i32, i32, i32, i32) = (300, 100, 280, 40);
 const MENU: (i32, i32) = (280, 200);
-
-fn run(comp: &HeadlessCompositor, command: &str) {
-    let reply = comp.run_command(command);
-    assert!(!reply.contains("\"success\":false"), "{command}: {reply}");
-}
 
 fn desk(scale: f64) -> HeadlessCompositor {
     let comp = HeadlessCompositor::start(2560, 1440);
@@ -47,33 +43,6 @@ fn open_helm(comp: &HeadlessCompositor) -> WaylandTestClient {
     );
     helm.pump(std::time::Duration::from_millis(80));
     helm
-}
-
-/// Where the pointer finds `surface`'s local (0, 0), in global logical coordinates.
-fn surface_origin_at(
-    comp: &HeadlessCompositor,
-    client: &mut WaylandTestClient,
-    surface: &WlSurface,
-    global: (f64, f64),
-) -> (f64, f64) {
-    run(comp, "poise_motion_abs 1 1");
-    client.pump(std::time::Duration::from_millis(20));
-    client.state.pointer_enters.clear();
-    run(comp, &format!("poise_motion_abs {} {}", global.0, global.1));
-    assert!(
-        client.pump_until(|s| s.pointer_enters.iter().any(|(s, ..)| s == surface)),
-        "the pointer at {global:?} must be over the surface; enters: {:?}",
-        client.state.pointer_enters
-    );
-    let (_, x, y) = client
-        .state
-        .pointer_enters
-        .iter()
-        .rev()
-        .find(|(s, ..)| s == surface)
-        .unwrap()
-        .clone();
-    (global.0 - x, global.1 - y)
 }
 
 /// Click the dropdown button and open its menu the way GTK4 with gtk4-layer-shell does.

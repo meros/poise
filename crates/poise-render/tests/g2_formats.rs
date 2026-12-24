@@ -4,15 +4,22 @@
 //! scale 1.5. Needs a GPU render node; prints a table and writes pictures to `$G2_OUT`
 //! (default: the system temp dir). Run as `gpu_reuse.rs` says.
 
+#[path = "support/buffer.rs"]
+mod buffer;
+#[path = "support/render_node.rs"]
+mod render_node;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use buffer::buffer;
 use poise_math::Rect;
 use poise_render::gles::{OffscreenGlesRenderer, TargetFormat};
 use poise_render::png::RgbaFrame;
 use poise_render::{KmsCapabilities, RenderGraph};
-use poise_scene::{BufferHandle, SceneGraph, SceneNodeKind};
+use poise_scene::{SceneGraph, SceneNodeKind};
 use poise_wm::WindowBlur;
+use render_node::render_node;
 
 struct Output {
     name: &'static str,
@@ -42,45 +49,6 @@ const FORMATS: [TargetFormat; 4] = [
     TargetFormat::Srgb8A8,
     TargetFormat::Rgba8,
 ];
-
-fn render_node(width: u32, height: u32) -> OffscreenGlesRenderer {
-    use smithay::backend::allocator::gbm::GbmDevice;
-    use smithay::backend::drm::DrmDeviceFd;
-    use smithay::backend::egl::EGLDisplay;
-    use smithay::utils::DeviceFd;
-    use std::os::fd::OwnedFd;
-
-    let mut nodes: Vec<_> = std::fs::read_dir("/dev/dri")
-        .expect("/dev/dri")
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with("renderD"))
-        })
-        .collect();
-    nodes.sort();
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(nodes.first().expect("a render node"))
-        .expect("open the render node");
-    let fd = DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file)));
-    let gbm = GbmDevice::new(fd).expect("GBM");
-    // SAFETY: `gbm` is a valid GBM device; the display keeps its own clone of it.
-    let display = unsafe { EGLDisplay::new(gbm) }.expect("EGL on GBM");
-    OffscreenGlesRenderer::from_egl_display_sized(display, width, height).expect("GLES")
-}
-
-fn buffer(id: u64, w: u32, h: u32, opaque: bool) -> BufferHandle {
-    BufferHandle {
-        id,
-        width: w,
-        height: h,
-        opaque,
-        generation: 1,
-    }
-}
 
 /// The exact client colours checked: greys at every 17th level, the darkest levels one by one,
 /// white, and a few saturated colours.

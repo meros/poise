@@ -54,6 +54,9 @@ The first version meant for every day, for people who like sway.
   another one.
 - Apps hear their new size and scale before the next frame is drawn, also while they are hidden.
 - The wallpaper is scaled 5 to 10 times faster. The first picture after a switch waits for it.
+- `poise-host ctl switch` reads the new Poise into memory before it stops the old one, so that a
+  busy disk does not make the pause long.
+- A graphics card that is unplugged is closed at once, not first at log-out.
 - Services that an earlier login left behind are stopped before Poise starts. A password prompt
   (polkit agent) could stop working because of them.
 - The refresh rate varies only while something fullscreen covers the screen.
