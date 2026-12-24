@@ -40,14 +40,21 @@ pub struct ScreenDevice {
 }
 
 impl ScreenDevice {
-    /// Sway's identifier, as `input` settings name the device.
+    /// Sway's identifier, as `input` settings name the device. Sway replaces byte by byte: `®` is
+    /// two underscores.
     #[must_use]
     pub fn identifier(&self) -> String {
         let name: String = self
             .name
             .trim()
-            .chars()
-            .map(|c| if c.is_ascii_graphic() { c } else { '_' })
+            .bytes()
+            .map(|b| {
+                if b.is_ascii_graphic() {
+                    char::from(b)
+                } else {
+                    '_'
+                }
+            })
             .collect();
         format!("{}:{}:{name}", self.vendor, self.product)
     }
@@ -586,13 +593,34 @@ mod tests {
 
     #[test]
     fn identifiers_are_sways() {
-        let device = ScreenDevice {
-            kind: ScreenInputKind::Touch,
-            name: " Some Touch\u{7}Panel ".into(),
-            vendor: 1386,
-            product: 21473,
-            builtin: true,
+        let identifier = |vendor, product, name: &str| {
+            let name = name.into();
+            ScreenDevice {
+                kind: ScreenInputKind::Touch,
+                name,
+                vendor,
+                product,
+                builtin: true,
+            }
+            .identifier()
         };
-        assert_eq!(device.identifier(), "1386:21473:Some_Touch_Panel");
+        // Devices of real sway configs.
+        for (vendor, product, name, want) in [
+            (1, 2, " Some Touch\u{7}Panel ", "1:2:Some_Touch_Panel"),
+            (
+                1386,
+                21473,
+                "Wacom quicki2c-hid 056A:53E1 Finger",
+                "1386:21473:Wacom_quicki2c-hid_056A:53E1_Finger",
+            ),
+            (
+                9589,
+                29696,
+                "Weida Hi-Tech CoolTouch® System",
+                "9589:29696:Weida_Hi-Tech_CoolTouch___System",
+            ),
+        ] {
+            assert_eq!(identifier(vendor, product, name), want);
+        }
     }
 }

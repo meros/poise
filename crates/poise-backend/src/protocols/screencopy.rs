@@ -196,11 +196,6 @@ impl ScreencopyState {
         }
     }
 
-    #[must_use]
-    pub fn dmabuf_info(&self) -> Option<&CaptureDmabufInfo> {
-        self.dmabuf.as_ref()
-    }
-
     /// Number of copies waiting for the render loop (tests / IPC introspection).
     #[must_use]
     pub fn pending_count(&self) -> usize {

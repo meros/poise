@@ -1,4 +1,4 @@
-//! `poise_inspect_visuals`: what the FX look draws for agent status, provenance and the modes.
+//! `poise_inspect_visuals`: what the edge look draws for agent status, provenance and the modes.
 
 use std::collections::HashSet;
 
@@ -9,14 +9,6 @@ use serde_json::{Value, json};
 
 use crate::ShellI3;
 
-/// What the modes show, which are still in the backend (step 6d).
-#[derive(Debug, Clone, Default)]
-pub struct ModeFacts {
-    pub name: String,
-    pub preview_active: bool,
-    pub preview_label: Option<String>,
-}
-
 impl ShellI3 {
     /// The reply to `poise_inspect_visuals`, from the scene as the look last drew it.
     #[must_use]
@@ -25,10 +17,10 @@ impl ShellI3 {
         wm: &WmState,
         scene: &SceneGraph,
         presence: &Presence,
-        modes: &ModeFacts,
+        mode: &str,
         now: u64,
     ) -> Value {
-        let fx = self.fx();
+        let fx = self.edge();
         let paint = scene.collect_paint_order();
         let visible = |id| scene.get(id).is_some_and(|n| n.visible);
         let mut windows = Vec::new();
@@ -45,23 +37,19 @@ impl ShellI3 {
                     SceneNodeKind::HaloOutline { color, .. } => Some(color),
                     _ => None,
                 });
-            let halo_visible = fx
-                .and_then(|fx| fx.halo_node_for_window(win))
+            let ring_visible = fx
+                .and_then(|fx| fx.border_node_for_window(win))
                 .is_some_and(visible);
-            let badge_visible = fx
-                .and_then(|fx| fx.badge_node_for_window(win))
-                .is_some_and(visible);
-            let provenance_node_visible = fx
-                .and_then(|fx| fx.pulse_node_for_window(win))
+            let tag_visible = fx
+                .and_then(|fx| fx.tag_node_for_window(win))
                 .is_some_and(visible);
             let pulse = presence.active_pulse(win, now);
             windows.push(json!({
                 "window_id": win.raw(),
                 "status": status.map(AgentStatus::as_str),
                 "border_color": border_color,
-                "halo_visible": halo_visible,
-                "badge_visible": badge_visible,
-                "provenance_visible": provenance_node_visible,
+                "ring_visible": ring_visible,
+                "tag_visible": tag_visible,
                 "provenance_kind": pulse.map(|(p, _)| p.kind.as_str()),
                 "provenance_intensity": pulse.map(|(_, i)| i),
             }));
@@ -79,9 +67,7 @@ impl ShellI3 {
             .count();
         let glass_count = paint.iter().filter(|n| n.glass.is_some()).count();
         json!({
-            "mode": modes.name,
-            "preview_active": modes.preview_active,
-            "preview_label": modes.preview_label,
+            "mode": mode,
             "windows": windows,
             "clone_count": clone_count,
             "outline_count": outline_count,

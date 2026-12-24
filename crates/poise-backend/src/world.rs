@@ -1,7 +1,7 @@
 //! The engine's side of contract 1: [`World`] changes in the protocol handlers, and each change
 //! goes to the shell inline as a [`poise_shell::Event`] (see `docs/ENGINE_AND_SHELL.md`, The loop).
 //!
-//! The shell is `poise_shell_i3::ShellI3`: it runs the semantic rules and passes everything to
+//! The shell is `poise_shell_i3::ShellI3`: it passes everything to
 //! the WM, which the backend still holds. The AI bridge only forgets a closed window's captures.
 
 use poise_math::Rect;

@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use poise_config::{AccelProfile, LookKind, PoiseConfig};
-use poise_look_fx::{EdgeStyle, ReconcilerConfig};
+use poise_look_edge::{EdgeStyle, ReconcilerConfig};
 use poise_types::OutputId;
 use poise_wm::{InputDeviceInfo, WmState};
 use tracing::{info, warn};
@@ -145,11 +145,11 @@ impl ShellI3 {
             if look != self.running_look() {
                 self.replace_look(&next, look);
             }
-            if let Some(fx) = self.fx_mut() {
-                set_look(&mut fx.config, &next, look);
+            if let Some(edge) = self.edge_mut() {
+                set_look(&mut edge.config, &next);
             }
-            if let Some(fx) = self.fx() {
-                let metrics = fx.config.metrics();
+            if let Some(edge) = self.edge() {
+                let metrics = edge.config.metrics();
                 self.wm.take_look_metrics(&metrics);
             }
             actions.push(ShellAction::DamageAll);
@@ -229,11 +229,11 @@ pub(crate) fn set_appearance(wm: &mut WmState, config: &PoiseConfig, look: LookK
     wm.default_shadows_enabled = appearance.shadow.enabled;
 }
 
-/// Give the look `kind` its settings, at start and at every reload.
-pub(crate) fn set_look(look: &mut ReconcilerConfig, config: &PoiseConfig, kind: LookKind) {
+/// Give the edge look its settings, at start and at every reload.
+pub(crate) fn set_look(look: &mut ReconcilerConfig, config: &PoiseConfig) {
     let explicit = config.appearance.explicit;
-    let appearance = config.appearance.for_look(kind);
-    look.edge = (kind == LookKind::Edge).then(|| EdgeStyle {
+    let appearance = config.appearance.for_look(LookKind::Edge);
+    look.edge = EdgeStyle {
         title_padding: explicit.title_padding,
         title_align: appearance
             .titles
@@ -241,18 +241,15 @@ pub(crate) fn set_look(look: &mut ReconcilerConfig, config: &PoiseConfig, kind: 
             .map(|t| t.align),
         shadows: appearance.shadow.enabled,
         shadow: explicit.shadow_shape.then_some(appearance.shadow),
-    });
+    };
     look.spring = appearance.spring_config();
     look.border_width = appearance.border_width;
-    look.tab_bar_height = appearance.tab_bar_height;
     look.titles = appearance.titles;
     look.font = appearance.font;
     look.corner_radius = appearance.corner_radius;
     look.corner_exponent = appearance.corner_exponent;
     look.focused_border = appearance.focused_border;
-    look.unfocused_border = appearance.unfocused_border;
     look.blur = appearance.blur;
-    look.shadow = appearance.shadow;
     look.animate_layout = appearance.animate_layout;
     look.animation_duration_ms = appearance.animation_duration_ms;
     look.open_scale = appearance.open_scale;

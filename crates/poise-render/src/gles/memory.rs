@@ -34,7 +34,6 @@ impl GpuMemory {
                 + glass.frost_wide.as_ref().map_or(0, fbo_bytes);
         }
         self.xray += pool.xray.as_ref().map_or(0, |x| fbo_bytes(&x.fbo));
-        self.snapshot += pool.scene_snapshot_fbo.as_ref().map_or(0, fbo_bytes);
         self.band_save += pool.band_save_fbo.as_ref().map_or(0, fbo_bytes);
     }
 }

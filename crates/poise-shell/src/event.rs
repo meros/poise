@@ -65,6 +65,9 @@ pub enum Event {
         /// The shortcuts inhibitor of the surface with keyboard focus. The shell toggles it with
         /// `Effect::ToggleShortcutsInhibitor`.
         inhibitor: crate::Inhibitor,
+        /// It comes from a keyboard of the session, not from a client's virtual keyboard or a
+        /// command. What only the owner may do takes no other key.
+        from_device: bool,
         /// The session has gone away (a VT switch, suspend) and nobody sees where input goes:
         /// the client never gets the key, and only a VT switch should run.
         held: bool,

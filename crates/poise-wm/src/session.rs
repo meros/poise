@@ -170,7 +170,7 @@ impl WmState {
             workspace.output = home.or(stays).copied();
             if home.is_some() {
                 self.workspace_home.remove(id);
-            } else if workspace.output.is_none() && !workspace.kind.is_agent() {
+            } else if workspace.output.is_none() {
                 workspace.output = fallback;
                 let name = session.outputs.iter().find(|o| Some(o.id) == old);
                 if let Some(output) = name {

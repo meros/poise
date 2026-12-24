@@ -25,7 +25,7 @@ pub(crate) fn apply(
         return map_to_output(&mut cfg.input.map_to_output, selector, val);
     }
     let input = &mut cfg.input;
-    let is_touchpad = selector.contains("touchpad");
+    let is_touchpad = selector.to_ascii_lowercase().contains("touchpad");
     let pointer_reach = if is_touchpad {
         Reach::Touchpads
     } else {

@@ -5,9 +5,9 @@ use thiserror::Error;
 use crate::criteria::WindowCriteria;
 use crate::id::{NodeId, OutputId, WindowId};
 use crate::layout::{
-    Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, LayoutTreeNode, ScrollCommand,
-    WidthChange,
+    Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, ScrollCommand, WidthChange,
 };
+use crate::no_effect::has_title_placeholder;
 use crate::tree::{AgentAnnotation, LayoutMode, WindowRule, WindowShell};
 use crate::workspace_transform::WorkspaceTransformTarget;
 
@@ -265,7 +265,7 @@ pub enum WmCommand {
     ForWindow(Box<WindowRule>),
     /// Toggle or set `hide_lone_tab` (`hide_lone_tab on|off|enable|disable|toggle`).
     SetHideLoneTab(Option<bool>),
-    /// `poise_look edge|fx|win31`: draw the desktop with another look from now on.
+    /// `poise_look edge|win31`: draw the desktop with another look from now on.
     SetLook(LookKind),
     FocusWorkspace(String),
     FocusWorkspaceNumber(String),
@@ -343,12 +343,6 @@ pub enum WmCommand {
     SetBindingMode(String),
     Exec(String),
     ToggleOverview,
-    /// Toggle the native Liquid Glass Agent Command Deck HUD (`poise_agent_hud`).
-    ToggleAgentHud,
-    /// Toggle the non-destructive Interactive Timeline Scrubbing Mode (`poise_timeline_scrub`).
-    ToggleTimelineScrub,
-    /// Toggle the native Liquid Glass Command Palette Mode (`poise_command_palette`).
-    ToggleCommandPalette,
     ReloadConfig,
     /// `exit`: end the session (what `swaymsg exit` and logout menus send).
     Exit,
@@ -378,29 +372,6 @@ pub enum WmCommand {
         window: WindowId,
         annotation: AgentAnnotation,
     },
-    /// Create (or resize) a sandboxed offscreen Agent Workspace decoupled from physical outputs.
-    CreateAgentWorkspace {
-        name: String,
-        owner: String,
-        width: f32,
-        height: f32,
-    },
-    /// Destroy a sandboxed offscreen Agent Workspace without disturbing the user's active workspace.
-    DestroyAgentWorkspace {
-        name: String,
-    },
-    /// Assign a specific managed window to a target workspace (user or agent) without switching
-    /// the user's active workspace or stealing human focus.
-    AssignWindowToWorkspace {
-        window: WindowId,
-        workspace: String,
-    },
-    /// Materialize a recursive layout tree onto `workspace` without stealing human focus
-    /// when targeting an inactive or offscreen workspace.
-    ApplyLayoutTree {
-        workspace: String,
-        root: Option<LayoutTreeNode>,
-    },
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -409,6 +380,12 @@ pub enum ParseCommandError {
     Empty,
     #[error("unknown or unsupported command: `{0}`")]
     Unknown(String),
+    /// Poise had this command before 0.9.
+    #[error("`{0}` was removed in Poise 0.9")]
+    Removed(String),
+    /// Answers to an agent's request, which only the owner's key gives.
+    #[error("`{0}` works only alone in a key binding")]
+    KeyOnly(String),
     #[error("missing argument for `{0}`")]
     MissingArg(&'static str),
     /// The command is known, but not with these arguments.
@@ -513,7 +490,9 @@ pub fn parse_for_window_rule(line: &str) -> Result<WindowRule, ParseCommandError
             WmCommand::SetFloating(v) => rule.floating = Some(*v),
             WmCommand::SetSticky(v) => rule.sticky = Some(*v),
             WmCommand::SetBorderNone(v) => rule.border_none = Some(*v),
-            WmCommand::SetTitleFormat(fmt) => rule.title_format = Some(fmt.clone()),
+            WmCommand::SetTitleFormat(fmt) => {
+                rule.title_format = (!has_title_placeholder(fmt)).then(|| fmt.clone());
+            }
             _ => {}
         }
     }
@@ -622,7 +601,7 @@ pub fn parse_command_list(input: &str) -> (Vec<WmCommand>, Option<ParseCommandEr
     (cmds, None)
 }
 
-fn split_unquoted(input: &str, delim: char) -> Vec<&str> {
+pub(crate) fn split_unquoted(input: &str, delim: char) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut quote: Option<char> = None;
     let mut escaped = false;
@@ -702,7 +681,9 @@ pub(crate) fn split_shell_tokens(input: &str) -> Vec<String> {
 }
 
 /// A leading `[criteria]` and what comes after it.
-fn parse_criteria_prefix(cmd: &str) -> Result<Option<(WindowCriteria, &str)>, ParseCommandError> {
+pub(crate) fn parse_criteria_prefix(
+    cmd: &str,
+) -> Result<Option<(WindowCriteria, &str)>, ParseCommandError> {
     let Some(inside) = cmd.trim_start().strip_prefix('[') else {
         return Ok(None);
     };
@@ -732,6 +713,36 @@ fn parse_criteria_prefix(cmd: &str) -> Result<Option<(WindowCriteria, &str)>, Pa
     ))
 }
 
+/// Commands that are read without an error and do nothing. [`crate::without_effect`] says so.
+pub(crate) const READ_AND_DROPPED: [&str; 26] = [
+    "corner_radius",
+    "shadow_blur_radius",
+    "shadow_color",
+    "shadow_inactive_color",
+    "shadow_offset",
+    "blur_passes",
+    "blur_radius",
+    "blur_xray",
+    "blur_noise",
+    "blur_brightness",
+    "blur_contrast",
+    "blur_saturation",
+    "animation_duration_ms",
+    "default_border",
+    "default_floating_border",
+    "inhibit_idle",
+    "opacity",
+    "max_render_time",
+    "shortcuts_inhibitor",
+    "client.focused",
+    "client.focused_inactive",
+    "client.unfocused",
+    "client.urgent",
+    "client.placeholder",
+    "client.background",
+    "input",
+];
+
 fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
     let tokens = split_shell_tokens(cmd);
     let head = tokens.first().ok_or(ParseCommandError::Empty)?;
@@ -759,7 +770,8 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             Ok(WmCommand::Exec(unquoted.to_string()))
         }
         "mode" => {
-            let name = rest.first().ok_or(ParseCommandError::MissingArg("mode"))?;
+            let mut words = rest.iter().filter(|w| **w != "--pango_markup");
+            let name = words.next().ok_or(ParseCommandError::MissingArg("mode"))?;
             Ok(WmCommand::SetBindingMode((*name).to_string()))
         }
         "split" => match lower(&rest).as_slice() {
@@ -825,7 +837,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             [name] => LookKind::parse(name).map(WmCommand::SetLook),
             _ => None,
         }
-        .ok_or_else(|| expected("poise_look edge|fx|win31")),
+        .ok_or_else(|| expected("poise_look edge|win31")),
         "fullscreen" => {
             const SYNTAX: &str = "fullscreen [enable|disable|toggle] [global]";
             let args = lower(&rest);
@@ -932,9 +944,15 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         }
         "workspace_transform" => parse_workspace_transform(&tokens[1..]),
         "poise_overview" | "overview" => Ok(WmCommand::ToggleOverview),
-        "poise_agent_hud" | "agent_hud" => Ok(WmCommand::ToggleAgentHud),
-        "poise_timeline_scrub" | "timeline_scrub" => Ok(WmCommand::ToggleTimelineScrub),
-        "poise_command_palette" | "command_palette" => Ok(WmCommand::ToggleCommandPalette),
+        name @ ("poise_command_palette"
+        | "command_palette"
+        | "poise_agent_hud"
+        | "agent_hud"
+        | "poise_timeline_scrub"
+        | "timeline_scrub") => Err(ParseCommandError::Removed(name.to_string())),
+        name @ ("poise_approve" | "poise_reject") => {
+            Err(ParseCommandError::KeyOnly(name.to_string()))
+        }
         "poise_undo" => Ok(WmCommand::Undo),
         "poise_redo" => Ok(WmCommand::Redo),
         "poise_engine" => match rest.first().copied() {
@@ -976,33 +994,8 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         "poise_layout" => parse_engine_command(&rest)
             .map(WmCommand::Layout)
             .ok_or_else(|| ParseCommandError::Unknown(cmd.to_string())),
-        // Accept harmless sway styling/config commands passed over IPC cleanly.
-        "corner_radius"
-        | "shadow_blur_radius"
-        | "shadow_color"
-        | "shadow_inactive_color"
-        | "shadow_offset"
-        | "blur_passes"
-        | "blur_radius"
-        | "blur_xray"
-        | "blur_noise"
-        | "blur_brightness"
-        | "blur_contrast"
-        | "blur_saturation"
-        | "animation_duration_ms"
-        | "default_border"
-        | "default_floating_border"
-        | "inhibit_idle"
-        | "opacity"
-        | "max_render_time"
-        | "shortcuts_inhibitor"
-        | "client.focused"
-        | "client.focused_inactive"
-        | "client.unfocused"
-        | "client.urgent"
-        | "client.placeholder"
-        | "client.background"
-        | "input" => Ok(WmCommand::Nop(None)),
+        // Sway configs and scripts have these, so they are no errors ([`crate::without_effect`]).
+        dropped if READ_AND_DROPPED.contains(&dropped) => Ok(WmCommand::Nop(None)),
         "seat" => Ok(parse_seat_cursor(&rest).map_or(WmCommand::Nop(None), WmCommand::SeatCursor)),
         _ => Err(ParseCommandError::Unknown(cmd.to_string())),
     }

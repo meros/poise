@@ -604,11 +604,6 @@ impl GlyphAtlas {
         self.generation
     }
 
-    #[must_use]
-    pub fn cached_glyph_count(&self) -> usize {
-        self.cache.len()
-    }
-
     /// Return and clear the pending dirty region to upload to the GPU atlas texture.
     pub fn take_dirty_rect(&mut self) -> Option<AtlasDirtyRect> {
         self.dirty_rect.take()

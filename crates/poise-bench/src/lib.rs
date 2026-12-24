@@ -49,6 +49,24 @@ pub fn check_writable(path: &Path) -> Result<(), String> {
     }
 }
 
+/// The look that the scenes are drawn in, as a baseline names it.
+pub const LOOK: &str = "edge";
+
+/// Refuse a baseline that was not drawn in [`LOOK`]. Until 0.9 the plain scene names were the
+/// look `fx`, and the files said nothing of it: comparing with them compares two looks.
+///
+/// # Errors
+/// What is wrong with the file.
+pub fn check_look(baseline: &serde_json::Value) -> Result<(), String> {
+    match baseline["look"].as_str() {
+        Some(LOOK) => Ok(()),
+        Some(other) => Err(format!("it was drawn in the look {other}, not {LOOK}")),
+        None => Err(format!(
+            "it does not say that it was drawn in the look {LOOK}: it is from before 0.9"
+        )),
+    }
+}
+
 /// Gated metrics that may vary between runs even on a calm machine, by name prefix: they are
 /// shown but never decide, so their spread does not stop a save and they do not gate.
 ///
@@ -109,6 +127,13 @@ mod tests {
             "{}",
             workspace_root().display()
         );
+    }
+
+    #[test]
+    fn a_baseline_in_another_look_is_refused() {
+        assert!(check_look(&serde_json::json!({ "look": "edge", "metrics": {} })).is_ok());
+        assert!(check_look(&serde_json::json!({ "look": "win31" })).is_err());
+        assert!(check_look(&serde_json::json!({ "metrics": {} })).is_err());
     }
 
     #[test]

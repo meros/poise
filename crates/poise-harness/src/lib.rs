@@ -85,6 +85,25 @@ pub mod wlrfx_client {
 use wlrfx_client::wlrfx_background_effect_shape_manager_v1::WlrfxBackgroundEffectShapeManagerV1;
 use wlrfx_client::wlrfx_background_effect_shape_v1::WlrfxBackgroundEffectShapeV1;
 
+/// Move a window, by its id, to `workspace` with a command: the active workspace stays.
+///
+/// # Panics
+/// When the window is unknown or the command fails.
+pub fn ai_move_window(ai: &mut AiClient, window: u64, workspace: &str) {
+    let desktop = ai.get_desktop().expect("get_desktop");
+    let node = desktop
+        .windows
+        .iter()
+        .find(|w| w.id == window)
+        .expect("the window to move")
+        .node_id;
+    let command = format!("[con_id={node}] move container to workspace {workspace}");
+    let done = ai
+        .run_commands(&command, None, false)
+        .expect("move the window");
+    assert!(done.failures.is_empty(), "{:?}", done.failures);
+}
+
 /// Live isolated headless Poise compositor instance managed by a test.
 pub struct HeadlessCompositor {
     tmp: TempDir,
@@ -115,7 +134,6 @@ impl HeadlessCompositor {
 
     pub fn plain_config() -> PoiseConfig {
         let mut config = PoiseConfig::default();
-        config.appearance.look = poise_config::LookKind::Fx;
         // Zero gaps so exact integer tile fractions (e.g. 1280/2 = 640) are effortless to assert.
         config.layout.inner_gap = 0.0;
         config.layout.outer_gap = 0.0;
@@ -217,7 +235,6 @@ impl HeadlessCompositor {
             xwayland: poise_config::XwaylandMode::Disable,
             ..PoiseConfig::default()
         };
-        config.appearance.look = poise_config::LookKind::Fx;
         config.appearance.animate_layout = false;
         change(&mut config);
         Self::start_cfg(HeadlessConfig {

@@ -30,7 +30,7 @@ ENGINE = {
     "poise-host",
 }
 WM = {"poise-wm", "poise-wm-i3"}
-LOOK = {"poise-look-fx", "poise-look-win31"}
+LOOK = {"poise-look-edge", "poise-look-win31"}
 OTHER = {
     "poise-desktop",
     "poise-ai",

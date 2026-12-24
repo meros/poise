@@ -13,44 +13,6 @@ mod scrolling;
 pub use master_stack::MasterStackLayout;
 pub use scrolling::{Column, ColumnWidth, ScrollingLayout};
 
-/// Generic recursive container tree specification (`SplitH`/`SplitV` branches and weighted leaves)
-/// materialized onto a workspace via [`crate::WmCommand::ApplyLayoutTree`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum LayoutTreeNode {
-    Leaf {
-        window_id: WindowId,
-        weight: f32,
-    },
-    Branch {
-        layout: LayoutMode,
-        weight: f32,
-        children: Vec<LayoutTreeNode>,
-    },
-}
-
-impl LayoutTreeNode {
-    /// Collect all leaf [`WindowId`]s in deterministic pre-order.
-    pub fn collect_windows(&self, out: &mut Vec<WindowId>) {
-        match self {
-            Self::Leaf { window_id, .. } => out.push(*window_id),
-            Self::Branch { children, .. } => {
-                for child in children {
-                    child.collect_windows(out);
-                }
-            }
-        }
-    }
-
-    /// Return all leaf [`WindowId`]s in deterministic pre-order.
-    #[must_use]
-    pub fn window_ids(&self) -> Vec<WindowId> {
-        let mut ids = Vec::new();
-        self.collect_windows(&mut ids);
-        ids
-    }
-}
-
 /// Default logical height of a single tab/stack title bar row in pixels.
 pub const DEFAULT_TAB_BAR_HEIGHT: f32 = 26.0;
 

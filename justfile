@@ -5,7 +5,7 @@ default:
 
 # Tier 1: pure logic & property tests (<1-2s incremental)
 test-core:
-    cargo nextest run -p poise-math -p poise-types -p poise-wm -p poise-scene -p poise-look-fx -p poise-input -p poise-ipc -p poise-config
+    cargo nextest run -p poise-math -p poise-types -p poise-wm -p poise-scene -p poise-look-edge -p poise-input -p poise-ipc -p poise-config
 
 # Tier 2: render graph DAG, recording backend, and golden frames on llvmpipe and Lavapipe
 test-render:
@@ -31,6 +31,7 @@ check: check-deps
 # Dependency direction between the workspace crates (docs/ENGINE_AND_SHELL.md), and the bench's features
 check-deps:
     python3 dev/test-check-crate-deps.py
+    python3 dev/test-dev-scripts.py
     python3 dev/check-crate-deps.py
     python3 dev/check-bench-features.py
 

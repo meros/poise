@@ -424,19 +424,6 @@ impl WmState {
         self.scratchpad.push(id);
     }
 
-    /// Hide a single window in the scratchpad, without its fullscreen state, and have it remember
-    /// the workspace `ws`.
-    pub(crate) fn park_in_scratchpad(&mut self, id: NodeId, ws: WorkspaceId) {
-        if let Some(c) = self.containers.get_mut(&id) {
-            c.fullscreen = FullscreenMode::None;
-            if c.floating_rect.is_empty() {
-                c.floating_rect = c.rect;
-            }
-        }
-        self.detach_to_scratchpad(id);
-        self.rehome_hidden(id, ws);
-    }
-
     /// Change the workspace that a hidden scratchpad container remembers.
     pub(crate) fn rehome_hidden(&mut self, id: NodeId, ws: WorkspaceId) {
         for n in self.subtree(id) {
@@ -470,14 +457,6 @@ impl WmState {
         } else {
             1.0
         }
-    }
-
-    /// Append a new, empty branch to `parent`.
-    pub(crate) fn add_branch(&mut self, parent: NodeId, layout: LayoutMode) -> NodeId {
-        let ws = self.containers[&parent].workspace;
-        let id = self.new_branch(ws, layout);
-        self.add_child(parent, id);
-        id
     }
 
     /// Put `id` next to `fixed`, in whatever list that is in.
@@ -788,12 +767,6 @@ impl WmState {
     pub fn check_invariants(&self) -> Result<(), String> {
         let mut reachable = BTreeSet::new();
         for (ws_id, ws) in &self.workspaces {
-            if ws.kind.is_agent() && ws.output.is_some() {
-                return Err(format!(
-                    "agent workspace {ws_id} (`{}`) must not be bound to a physical output",
-                    ws.name
-                ));
-            }
             let root = self
                 .containers
                 .get(&ws.root)
@@ -877,19 +850,11 @@ impl WmState {
                 Err("active workspace has windows but focused_node is None".to_string())
             };
         };
-        let c = self
-            .containers
-            .get(&id)
-            .ok_or_else(|| format!("focused_node {id} does not exist"))?;
+        if !self.containers.contains_key(&id) {
+            return Err(format!("focused_node {id} does not exist"));
+        }
         if self.is_scratchpad_hidden(id) {
             return Err(format!("focused_node {id} is hidden in the scratchpad"));
-        }
-        if self
-            .workspaces
-            .get(&c.workspace)
-            .is_some_and(|w| w.kind.is_agent())
-        {
-            return Err(format!("focused_node {id} is on an agent workspace"));
         }
         if let Some(cover) = self.obstructing_fullscreen(id) {
             return Err(format!("focused_node {id} is hidden by fullscreen {cover}"));

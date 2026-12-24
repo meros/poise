@@ -179,21 +179,6 @@ impl DamageTracker {
         }
     }
 
-    /// Expand any damage rect intersecting a blurred region by `blur_radius`
-    /// so Dual-Kawase blur halos never leave stale edges.
-    pub fn expand_for_blur(&mut self, blur_region: Rect, blur_radius: f32) {
-        if self.full_damage || blur_radius <= 0.0 || blur_region.is_empty() {
-            return;
-        }
-        let mut expanded = Vec::new();
-        for r in &self.rects {
-            if let Some(hit) = r.intersection(blur_region) {
-                expanded.push(hit.expand(blur_radius));
-            }
-        }
-        self.rects.extend(expanded);
-    }
-
     #[must_use]
     pub fn is_dirty(&self) -> bool {
         self.full_damage || !self.rects.is_empty()
@@ -257,22 +242,6 @@ mod tests {
         tracker.add_rect(Rect::new(10.0, 10.0, 50.0, 50.0));
         tracker.add_rect(Rect::new(100.0, 100.0, 50.0, 50.0));
         assert_eq!(tracker.take_clipped(output).len(), 2);
-    }
-
-    #[test]
-    fn blur_damage_expands_intersecting_damage() {
-        let mut tracker = DamageTracker::new();
-        let output = Rect::new(0.0, 0.0, 1280.0, 720.0);
-        let _ = tracker.take_clipped(output);
-
-        tracker.add_rect(Rect::new(100.0, 100.0, 50.0, 50.0));
-        tracker.expand_for_blur(Rect::new(80.0, 80.0, 200.0, 200.0), 16.0);
-        let taken = tracker.take_clipped(output);
-        assert!(
-            taken
-                .iter()
-                .any(|r| r.approx_eq(Rect::new(84.0, 84.0, 82.0, 82.0), 0.1))
-        );
     }
 
     #[test]

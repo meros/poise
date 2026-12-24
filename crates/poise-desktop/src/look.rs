@@ -5,7 +5,7 @@ use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_math::{Point, Rect};
-use poise_scene::{OverlayState, SceneGraph, SceneNodeId, SurfaceId};
+use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
 use poise_shell::World;
 use poise_types::{LayerEffects, OutputId, WindowId};
 
@@ -120,10 +120,9 @@ pub trait Look: Any {
         false
     }
 
-    /// Whether the look runs a timed effect of its own (an open, close or resize animation, an
-    /// animated callout): the engine keeps drawing until it ends. A look without effects has none.
-    fn has_running_effects(&self, now_ms: u64) -> bool {
-        let _ = now_ms;
+    /// Whether the look runs a timed effect of its own (an open, close or resize
+    /// animation): the engine keeps drawing until it ends. A look without effects has none.
+    fn has_running_effects(&self) -> bool {
         false
     }
 
@@ -149,7 +148,7 @@ pub trait Look: Any {
     }
 
     /// The part under `point` on the scene as last drawn. A look whose parts the input layer
-    /// already finds (the FX look's tab slots) answers `None`.
+    /// already finds (the edge look's tab slots) answers `None`.
     fn part_at(&self, _scene: &SceneGraph, _point: Point) -> Option<PartAt> {
         None
     }
@@ -159,16 +158,7 @@ pub trait Look: Any {
         false
     }
 
-    /// Spotlight, callouts and the walkthrough. Shell overlays in the design (step 6); today the
-    /// FX look draws them, and a look without them answers `None`.
-    fn overlays(&self) -> Option<&OverlayState> {
-        None
-    }
-    fn overlays_mut(&mut self) -> Option<&mut OverlayState> {
-        None
-    }
-
-    /// For what only one look has, such as the FX look's config, until step 6 gives each look
+    /// For what only one look has, such as the edge look's config, until step 6 gives each look
     /// its own typed settings.
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;

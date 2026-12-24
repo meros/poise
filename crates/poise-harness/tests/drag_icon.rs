@@ -28,7 +28,6 @@ const BTN_LEFT: u32 = 0x110;
 
 fn flat_config() -> PoiseConfig {
     let mut config = PoiseConfig::default();
-    config.appearance.look = poise_config::LookKind::Fx;
     config.layout.inner_gap = 0.0;
     config.layout.outer_gap = 0.0;
     config.appearance.border_width = 0.0;

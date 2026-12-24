@@ -142,23 +142,6 @@ impl HdrFrame {
         }
         out
     }
-
-    /// Pack `[0, 1]` encoded RGB channels into 10-bit-per-channel `A2R10G10B10` (`u32`) words
-    /// (`B` in bits `0..10`, `G` in `10..20`, `R` in `20..30`, `A` in `30..32`), matching
-    /// `DRM_FORMAT_XRGB2101010` / `ARGB2101010`.
-    #[must_use]
-    pub fn pack_argb2101010(&self) -> Vec<u32> {
-        let count = (self.width as usize).saturating_mul(self.height as usize);
-        let mut out = Vec::with_capacity(count);
-        for px in self.rgba_f32.chunks_exact(4) {
-            let r = (px[0].clamp(0.0, 1.0) * 1023.0).round() as u32;
-            let g = (px[1].clamp(0.0, 1.0) * 1023.0).round() as u32;
-            let b = (px[2].clamp(0.0, 1.0) * 1023.0).round() as u32;
-            let a = (px[3].clamp(0.0, 1.0) * 3.0).round() as u32;
-            out.push((b & 0x3FF) | ((g & 0x3FF) << 10) | ((r & 0x3FF) << 20) | ((a & 0x3) << 30));
-        }
-        out
-    }
 }
 
 #[derive(Debug, Error)]
@@ -184,8 +167,6 @@ pub struct FrameStats {
     pub culled_nodes: usize,
     /// Number of surfaces offloaded to dedicated KMS hardware overlay planes.
     pub overlay_planes: usize,
-    /// Number of custom fragment shader passes executed in this frame.
-    pub custom_passes: usize,
     /// True when partial-damage `GL_SCISSOR_TEST` restricted rendering to damaged regions.
     pub partial_damage_active: bool,
     /// Damage slices drawn grown by a blur's reach, with the pixels around them put back.
@@ -287,7 +268,6 @@ impl RenderBackend for RecordingBackend {
                 PassKind::OffscreenGroup { .. } => stats.offscreen_group_passes += 1,
                 PassKind::BackdropBlur { .. } => stats.blur_passes += 1,
                 PassKind::LiquidGlass { .. } => stats.liquid_glass_passes += 1,
-                PassKind::CustomPass(_) => stats.custom_passes += 1,
                 PassKind::MainComposite { ops } => stats.draw_op_count += ops.len(),
             }
         }
@@ -597,9 +577,9 @@ mod tests {
 
     #[test]
     fn window_effects_leave_fullscreen_to_direct_scanout() {
-        use poise_look_fx::ReconcilerConfig;
-        use poise_testkit::Fx;
-        use poise_wm::{WindowBlur, WindowShadow, WmCommand, WmState};
+        use poise_look_edge::{EdgeStyle, ReconcilerConfig};
+        use poise_testkit::LookRig;
+        use poise_wm::{WindowBlur, WmCommand, WmState};
 
         let left = Rect::new(0.0, 0.0, 1920.0, 1080.0);
         let right = Rect::new(1920.0, 0.0, 1920.0, 1080.0);
@@ -609,6 +589,8 @@ mod tests {
         let (right_id, _) = wm.add_output("DP-2", right, 1.0);
         wm.focused_output = Some(right_id);
         let (neighbour, _) = wm.open_window("neighbour", "foot");
+        // A tile casts no shadow by itself.
+        wm.run_commands("shadows enable");
         wm.focused_output = Some(left_id);
         let (video, _) = wm.open_window("video", "mpv");
         wm.apply(WmCommand::FocusWindow(video));
@@ -619,15 +601,15 @@ mod tests {
         assert!(wm.window_rect(video).unwrap().approx_eq(left, 0.5));
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             blur: WindowBlur {
                 enabled: true,
                 ..WindowBlur::default()
             },
-            shadow: WindowShadow {
-                enabled: true,
-                ..WindowShadow::default()
+            edge: EdgeStyle {
+                shadows: true,
+                ..EdgeStyle::default()
             },
             ..ReconcilerConfig::default()
         });
@@ -719,9 +701,9 @@ mod tests {
 
     #[test]
     fn per_window_effects_preserve_fullscreen_direct_scanout_and_glass_tab_strip_compiles() {
-        use poise_look_fx::ReconcilerConfig;
-        use poise_testkit::Fx;
-        use poise_wm::{LayoutMode, WindowBlur, WindowShadow, WmCommand, WmState};
+        use poise_look_edge::{EdgeStyle, ReconcilerConfig};
+        use poise_testkit::LookRig;
+        use poise_wm::{LayoutMode, WindowBlur, WmCommand, WmState};
 
         let output = Rect::new(0.0, 0.0, 1280.0, 720.0);
         let mut wm = WmState::new();
@@ -737,15 +719,15 @@ mod tests {
         assert!(res.iter().all(Result::is_ok));
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             blur: WindowBlur {
                 enabled: false,
                 ..WindowBlur::default()
             },
-            shadow: WindowShadow {
-                enabled: false,
-                ..WindowShadow::default()
+            edge: EdgeStyle {
+                shadows: true,
+                ..EdgeStyle::default()
             },
             ..ReconcilerConfig::default()
         });

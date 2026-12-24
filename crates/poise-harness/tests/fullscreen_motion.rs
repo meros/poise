@@ -37,8 +37,8 @@ fn config(look: LookKind) -> PoiseConfig {
         },
         ..PoiseConfig::default()
     };
-    config.appearance.look = look;
     config.appearance.blur.enabled = false;
+    config.appearance.look = look;
     config
 }
 
@@ -105,14 +105,14 @@ struct Desk {
 }
 
 impl Desk {
-    fn new(look: LookKind) -> Self {
-        Self::with(look, RendererPreference::Gles)
+    fn new() -> Self {
+        Self::with(LookKind::Edge, RendererPreference::Gles)
     }
 
     fn with(look: LookKind, renderer: RendererPreference) -> Self {
         let keep = std::env::var("FULLSCREEN_FRAMES").ok().map(|dir| {
             let test = std::thread::current().name().unwrap_or("t").to_string();
-            let dir = PathBuf::from(dir).join(format!("{test}-{look:?}-{renderer:?}"));
+            let dir = PathBuf::from(dir).join(format!("{test}-{renderer:?}"));
             std::fs::create_dir_all(&dir).expect("a folder for the frames");
             dir
         });
@@ -311,8 +311,8 @@ fn assert_fades_out(label: &str, frames: &[RgbaFrame], spot: (u32, u32)) {
 const WHOLE: Box4 = (0, 0, W, H);
 
 /// In and out with the red window, all windows and the bar checked in every frame.
-fn in_and_out(look: LookKind, lag: usize, while_covered: Option<&str>) {
-    in_and_out_on(&Desk::new(look), lag, while_covered);
+fn in_and_out(lag: usize, while_covered: Option<&str>) {
+    in_and_out_on(&Desk::new(), lag, while_covered);
 }
 
 fn in_and_out_on(desk: &Desk, lag: usize, while_covered: Option<&str>) {
@@ -359,133 +359,121 @@ fn in_and_out_on(desk: &Desk, lag: usize, while_covered: Option<&str>) {
 }
 
 #[test]
-fn in_and_out_is_one_motion_in_edge() {
-    in_and_out(LookKind::Edge, 1, None);
-}
-
-#[test]
-fn in_and_out_is_one_motion_in_fx() {
-    in_and_out(LookKind::Fx, 1, None);
+fn in_and_out_is_one_motion() {
+    in_and_out(1, None);
 }
 
 #[test]
 fn in_and_out_is_one_motion_on_vulkan() {
-    for look in [LookKind::Edge, LookKind::Fx] {
-        in_and_out_on(&Desk::with(look, RendererPreference::Vulkan), 1, None);
-    }
+    in_and_out_on(
+        &Desk::with(LookKind::Edge, RendererPreference::Vulkan),
+        1,
+        None,
+    );
 }
 
 /// The client draws its new size long after the hold and the crossfade's wait are over.
 #[test]
 fn a_slow_client_moves_at_once_and_leaves_no_hole() {
-    in_and_out(LookKind::Edge, 30, None);
+    in_and_out(30, None);
 }
 
 #[test]
 fn a_layout_that_changed_under_cover_is_there_on_the_way_out() {
-    in_and_out(LookKind::Edge, 1, Some("[app_id=c] move up"));
+    in_and_out(1, Some("[app_id=c] move up"));
 }
 
 /// Toggled again on the way: on from where it is, with no jump, and back at its place.
 #[test]
 fn toggled_again_on_the_way_it_turns_round() {
-    for look in [LookKind::Edge, LookKind::Fx] {
-        let desk = Desk::new(look);
-        let (_bar, mut apps) = desk.three(RED);
-        let own = box_of(&desk.shot("rest"), RED).expect("a");
-        desk.run("[app_id=a] fullscreen enable");
-        let mut frames = desk.film("there", 7, &mut apps);
-        let turned = box_of(frames.last().unwrap(), RED).unwrap();
-        assert!(
-            turned.2 > own.2 + 40 && turned.2 < W - 40,
-            "midway: {turned:?}"
-        );
-        desk.run("[app_id=a] fullscreen disable");
-        frames.extend(desk.film("back", FRAMES, &mut apps));
-        assert_whole("turn", &frames, RED);
-        let boxes: Vec<_> = frames.iter().map(|f| box_of(f, RED).unwrap()).collect();
-        let most = (W - own.2) as i32 / 5 + 3;
-        let steps: Vec<i32> = boxes
-            .windows(2)
-            .map(|p| p[1].2 as i32 - p[0].2 as i32)
-            .collect();
-        assert!(
-            steps.iter().all(|s| s.abs() <= most),
-            "{look:?}: a jump in {steps:?}"
-        );
-        // It keeps its speed: the frame after the turn still goes on, or nearly stands.
-        assert!(steps[6] > -most / 2, "{look:?}: turned at once: {steps:?}");
-        assert_eq!(*boxes.last().unwrap(), own, "{look:?}");
-    }
+    let desk = Desk::new();
+    let (_bar, mut apps) = desk.three(RED);
+    let own = box_of(&desk.shot("rest"), RED).expect("a");
+    desk.run("[app_id=a] fullscreen enable");
+    let mut frames = desk.film("there", 7, &mut apps);
+    let turned = box_of(frames.last().unwrap(), RED).unwrap();
+    assert!(
+        turned.2 > own.2 + 40 && turned.2 < W - 40,
+        "midway: {turned:?}"
+    );
+    desk.run("[app_id=a] fullscreen disable");
+    frames.extend(desk.film("back", FRAMES, &mut apps));
+    assert_whole("turn", &frames, RED);
+    let boxes: Vec<_> = frames.iter().map(|f| box_of(f, RED).unwrap()).collect();
+    let most = (W - own.2) as i32 / 5 + 3;
+    let steps: Vec<i32> = boxes
+        .windows(2)
+        .map(|p| p[1].2 as i32 - p[0].2 as i32)
+        .collect();
+    assert!(steps.iter().all(|s| s.abs() <= most), "a jump in {steps:?}");
+    // It keeps its speed: the frame after the turn still goes on, or nearly stands.
+    assert!(steps[6] > -most / 2, "turned at once: {steps:?}");
+    assert_eq!(*boxes.last().unwrap(), own);
 }
 
 /// Siblings go as quickly under a see-through window, and come back as quickly, with no jump.
 #[test]
 fn a_see_through_window_has_its_siblings_fade_with_it() {
-    for look in [LookKind::Edge, LookKind::Fx] {
-        let desk = Desk::new(look);
-        let (_bar, mut apps) = desk.three(BLACK_80);
-        let rest = desk.shot("rest");
-        let spot = far_spot(&rest, OLIVE);
+    let desk = Desk::new();
+    let (_bar, mut apps) = desk.three(BLACK_80);
+    let rest = desk.shot("rest");
+    let spot = far_spot(&rest, OLIVE);
 
-        desk.run("[app_id=a] fullscreen enable");
-        let frames = desk.film("in", FRAMES, &mut apps);
-        let is = blue(&frames[..=FADED], spot);
-        assert!(is[0] < 60 && is.is_sorted(), "{look:?} in: {is:?}");
-        assert!(is[FADED].abs_diff(WALLPAPER) <= 6, "{look:?} in: {is:?}");
-        // Black at 80 % over the wallpaper, and nothing green in it.
-        let [_, g, b, _] = frames[FRAMES - 1].pixel(spot.0, spot.1);
-        assert!(b > 30 && b < 60 && g < 20, "{look:?}: {g} {b}");
+    desk.run("[app_id=a] fullscreen enable");
+    let frames = desk.film("in", FRAMES, &mut apps);
+    let is = blue(&frames[..=FADED], spot);
+    assert!(is[0] < 60 && is.is_sorted(), "in: {is:?}");
+    assert!(is[FADED].abs_diff(WALLPAPER) <= 6, "in: {is:?}");
+    // Black at 80 % over the wallpaper, and nothing green in it.
+    let [_, g, b, _] = frames[FRAMES - 1].pixel(spot.0, spot.1);
+    assert!(b > 30 && b < 60 && g < 20, "{g} {b}");
 
-        desk.settle(&mut apps);
-        desk.run("[app_id=a] fullscreen disable");
-        let frames = desk.film("out", FRAMES, &mut apps);
-        let olive: Vec<u8> = frames.iter().map(|f| f.pixel(spot.0, spot.1)[1]).collect();
-        assert!(olive[0] < 20, "{look:?} out: they pop in: {olive:?}");
-        assert!(olive[1] < olive[FADED], "{look:?} out: {olive:?}");
-        assert!(near(frames[FRAMES - 1].pixel(spot.0, spot.1), OLIVE, 3));
-        // The bar comes back with them.
-        let bar: Vec<u8> = frames.iter().map(|f| f.pixel(W / 2, 3)[0]).collect();
-        assert!(bar[0] < 40 && bar[2] > bar[0], "{look:?} out, bar: {bar:?}");
-        assert!(bar[1] < 0xB0, "{look:?} out: the bar pops in: {bar:?}");
-        assert!(near(frames[FRAMES - 1].pixel(W / 2, 3), BAR, 3));
-    }
+    desk.settle(&mut apps);
+    desk.run("[app_id=a] fullscreen disable");
+    let frames = desk.film("out", FRAMES, &mut apps);
+    let olive: Vec<u8> = frames.iter().map(|f| f.pixel(spot.0, spot.1)[1]).collect();
+    assert!(olive[0] < 20, "out: they pop in: {olive:?}");
+    assert!(olive[1] < olive[FADED], "out: {olive:?}");
+    assert!(near(frames[FRAMES - 1].pixel(spot.0, spot.1), OLIVE, 3));
+    // The bar comes back with them.
+    let bar: Vec<u8> = frames.iter().map(|f| f.pixel(W / 2, 3)[0]).collect();
+    assert!(bar[0] < 40 && bar[2] > bar[0], "out, bar: {bar:?}");
+    assert!(bar[1] < 0xB0, "out: the bar pops in: {bar:?}");
+    assert!(near(frames[FRAMES - 1].pixel(W / 2, 3), BAR, 3));
 }
 
 /// Undone while the siblings still fade, or just after: they come back from where they are. Also
 /// with a client that has not drawn anything new by then.
 #[test]
 fn undone_while_they_fade_they_come_back_from_where_they_are() {
-    for look in [LookKind::Edge, LookKind::Fx] {
-        for lag in [1, 30] {
-            for turn in [2, 4, 12] {
-                let desk = Desk::new(look);
-                let (_bar, mut apps) = desk.three(RED);
-                let rest = desk.shot("rest");
-                let spot = far_spot(&rest, OLIVE);
-                apps[0].lag = lag;
-                desk.run("[app_id=a] fullscreen enable");
-                let mut frames = desk.film(&format!("{lag}-{turn}-in"), turn, &mut apps);
-                desk.run("[app_id=a] fullscreen disable");
-                frames.extend(desk.film(&format!("{lag}-{turn}-out"), FRAMES, &mut apps));
-                let is = blue(&frames, spot);
-                let label = format!("{look:?}, lag {lag}, turned at {turn}: {is:?}");
-                // The first frame after the turn may be one more step of the way out.
-                let top = is.iter().copied().max().unwrap();
-                let at = is.iter().position(|b| *b == top).unwrap();
-                assert!(at <= turn + 1 && top > 75, "{label}");
-                assert!(turn > 9 || top < WALLPAPER - 10, "{label}");
-                assert!(is[..=at].is_sorted(), "{label}");
-                let back = &is[at.max(turn)..];
-                assert!(back.is_sorted_by(|a, b| a + 1 >= *b), "{label}");
-                assert!(
-                    back.windows(2).take(1).all(|p| p[0] - p[1] < 90),
-                    "jumps: {label}"
-                );
-                assert!(back[FADED + 1] < 45, "not back in time: {label}");
-                assert_whole("turn", &frames, RED);
-                assert_eq!(box_of(frames.last().unwrap(), RED), box_of(&rest, RED));
-            }
+    for lag in [1, 30] {
+        for turn in [2, 4, 12] {
+            let desk = Desk::new();
+            let (_bar, mut apps) = desk.three(RED);
+            let rest = desk.shot("rest");
+            let spot = far_spot(&rest, OLIVE);
+            apps[0].lag = lag;
+            desk.run("[app_id=a] fullscreen enable");
+            let mut frames = desk.film(&format!("{lag}-{turn}-in"), turn, &mut apps);
+            desk.run("[app_id=a] fullscreen disable");
+            frames.extend(desk.film(&format!("{lag}-{turn}-out"), FRAMES, &mut apps));
+            let is = blue(&frames, spot);
+            let label = format!("lag {lag}, turned at {turn}: {is:?}");
+            // The first frame after the turn may be one more step of the way out.
+            let top = is.iter().copied().max().unwrap();
+            let at = is.iter().position(|b| *b == top).unwrap();
+            assert!(at <= turn + 1 && top > 75, "{label}");
+            assert!(turn > 9 || top < WALLPAPER - 10, "{label}");
+            assert!(is[..=at].is_sorted(), "{label}");
+            let back = &is[at.max(turn)..];
+            assert!(back.is_sorted_by(|a, b| a + 1 >= *b), "{label}");
+            assert!(
+                back.windows(2).take(1).all(|p| p[0] - p[1] < 90),
+                "jumps: {label}"
+            );
+            assert!(back[FADED + 1] < 45, "not back in time: {label}");
+            assert_whole("turn", &frames, RED);
+            assert_eq!(box_of(frames.last().unwrap(), RED), box_of(&rest, RED));
         }
     }
 }
@@ -493,7 +481,7 @@ fn undone_while_they_fade_they_come_back_from_where_they_are() {
 /// And once more: out, in and out again within the fade.
 #[test]
 fn toggled_fast_nothing_jumps() {
-    let desk = Desk::new(LookKind::Edge);
+    let desk = Desk::new();
     let (_bar, mut apps) = desk.three(RED);
     let rest = desk.shot("rest");
     let spot = far_spot(&rest, OLIVE);
@@ -527,7 +515,7 @@ fn alike(a: &RgbaFrame, b: &RgbaFrame, right: u32) -> bool {
 /// Only what is on the output of the fullscreen window fades.
 #[test]
 fn another_output_stays_as_it_is() {
-    let desk = Desk::new(LookKind::Edge);
+    let desk = Desk::new();
     let (_bar, mut apps) = desk.three(RED);
     desk.run("poise_add_virtual_output TEST-2 640 400");
     desk.run("[app_id=a] focus, move container to output TEST-2");
@@ -549,7 +537,7 @@ fn another_output_stays_as_it_is() {
 /// Locked while the siblings fade: after the unlock only the window is there, and they come back.
 #[test]
 fn a_lock_in_the_middle_of_the_fade_leaves_nothing_half_way() {
-    let desk = Desk::new(LookKind::Edge);
+    let desk = Desk::new();
     let (_bar, mut apps) = desk.three(RED);
     let rest = desk.shot("rest");
     desk.run("[app_id=a] fullscreen enable");
@@ -582,7 +570,7 @@ fn a_lock_in_the_middle_of_the_fade_leaves_nothing_half_way() {
 /// A win31 window has no motion: in one frame it is there, and all else goes in that same frame.
 #[test]
 fn win31_changes_all_in_one_frame() {
-    let desk = Desk::new(LookKind::Win31);
+    let desk = Desk::with(LookKind::Win31, RendererPreference::Gles);
     let (_bar, mut apps) = desk.three(RED);
     let rest = desk.shot("rest");
     let spots = [GREEN, OLIVE, BAR].map(|c| (middle(box_of(&rest, c).expect("in view")), c));
@@ -605,14 +593,14 @@ fn win31_changes_all_in_one_frame() {
 
 /// No frame of `ways` in or out (what to do first, in, out) shows the wallpaper where the bar is,
 /// nor on the way out where a sibling is.
-fn check_ways(look: LookKind, ways: &[(&str, &str, &str)]) {
+fn check_ways(ways: &[(&str, &str, &str)]) {
     // Siblings fade on the way in; only the bar stays then.
     // Not only a line: the window's own edge may be blue.
     let blue = |f: &RgbaFrame, (x, y): (u32, u32)| {
         (y - 3..=y + 3).all(|y| (x - 3..=x + 3).all(|x| f.pixel(x, y)[2] > 90))
     };
     for (n, (first, way_in, way_out)) in ways.iter().enumerate() {
-        let desk = Desk::new(look);
+        let desk = Desk::new();
         let (_bar, mut apps) = desk.three(RED);
         if !first.is_empty() {
             desk.run(first);
@@ -644,10 +632,7 @@ fn check_ways(look: LookKind, ways: &[(&str, &str, &str)]) {
             );
             for (i, frame) in frames.iter().enumerate() {
                 let bad: Vec<_> = spots.iter().filter(|&&at| blue(frame, at)).collect();
-                assert!(
-                    bad.is_empty(),
-                    "{look:?}, {cmd}: frame {i} has holes at {bad:?}"
-                );
+                assert!(bad.is_empty(), "{cmd}: frame {i} has holes at {bad:?}");
             }
             before = after;
         }
@@ -682,90 +667,70 @@ const NESTED: [(&str, &str, &str); 3] = [
 ];
 
 #[test]
-fn no_way_in_or_out_cuts_out_what_is_below_in_edge() {
-    check_ways(LookKind::Edge, &ONE);
+fn no_way_in_or_out_cuts_out_what_is_below() {
+    check_ways(&ONE);
 }
 
 #[test]
-fn no_way_in_or_out_cuts_out_what_is_below_in_fx() {
-    check_ways(LookKind::Fx, &ONE);
-}
-
-#[test]
-fn no_nested_window_cuts_out_what_is_below_in_edge() {
-    check_ways(LookKind::Edge, &NESTED);
-}
-
-#[test]
-fn no_nested_window_cuts_out_what_is_below_in_fx() {
-    check_ways(LookKind::Fx, &NESTED);
+fn no_nested_window_cuts_out_what_is_below() {
+    check_ways(&NESTED);
 }
 
 /// The fullscreen window closes: it fades out over its siblings and the bar, which are there from
 /// the first frame.
 #[test]
 fn closing_a_fullscreen_window_shows_what_was_below_at_once() {
-    for look in [LookKind::Edge, LookKind::Fx] {
-        let desk = Desk::new(look);
-        let (_bar, mut apps) = desk.three(RED);
-        let rest = desk.shot("rest");
-        // Spots that a sibling or the bar covers all the way, also as the siblings grow.
-        let part = |c: u32, at: u32| {
-            let (l, t, r, b) = box_of(&rest, c).expect("in view");
-            ((l + (r - l) * at / 4, (t + b) / 2), c)
-        };
-        let spots = [part(GREEN, 1), part(OLIVE, 2), part(BAR, 2)];
-        desk.run("[app_id=a] fullscreen enable");
-        desk.settle(&mut apps);
-        drop(apps.remove(0));
-        let frames = desk.film("closed", FRAMES, &mut apps);
-        let mut half_way = 0;
-        for (i, frame) in frames.iter().enumerate() {
-            for ((x, y), c) in spots {
-                let is = frame.pixel(x, y);
-                assert!(
-                    is[2] < 90,
-                    "{look:?}: frame {i} shows the wallpaper: {is:?}"
-                );
-                half_way += usize::from(!near(is, c, 20) && !near(is, RED, 20));
-            }
-        }
-        assert!(half_way > 6, "{look:?}: it does not fade out");
+    let desk = Desk::new();
+    let (_bar, mut apps) = desk.three(RED);
+    let rest = desk.shot("rest");
+    // Spots that a sibling or the bar covers all the way, also as the siblings grow.
+    let part = |c: u32, at: u32| {
+        let (l, t, r, b) = box_of(&rest, c).expect("in view");
+        ((l + (r - l) * at / 4, (t + b) / 2), c)
+    };
+    let spots = [part(GREEN, 1), part(OLIVE, 2), part(BAR, 2)];
+    desk.run("[app_id=a] fullscreen enable");
+    desk.settle(&mut apps);
+    drop(apps.remove(0));
+    let frames = desk.film("closed", FRAMES, &mut apps);
+    let mut half_way = 0;
+    for (i, frame) in frames.iter().enumerate() {
         for ((x, y), c) in spots {
-            let is = frames[FRAMES - 1].pixel(x, y);
-            assert!(near(is, c, 6), "{look:?}: {is:?} is not {c:x}");
+            let is = frame.pixel(x, y);
+            assert!(is[2] < 90, "frame {i} shows the wallpaper: {is:?}");
+            half_way += usize::from(!near(is, c, 20) && !near(is, RED, 20));
         }
+    }
+    assert!(half_way > 6, "it does not fade out");
+    for ((x, y), c) in spots {
+        let is = frames[FRAMES - 1].pixel(x, y);
+        assert!(near(is, c, 6), "{is:?} is not {c:x}");
     }
 }
 
 /// It opens fullscreen: what is there stays until it is covered.
 #[test]
 fn a_window_that_opens_fullscreen_covers_before_it_hides() {
-    for look in [LookKind::Edge, LookKind::Fx] {
-        let desk = Desk::new(look);
-        let (_bar, mut apps) = desk.three(OLIVE);
-        desk.run("for_window [app_id=d] fullscreen enable");
-        let rest = desk.shot("rest");
-        let spots = [GREEN, BAR].map(|c| (middle(box_of(&rest, c).expect("in view")), c));
-        apps.push(App::open(&desk, "d", RED));
-        let frames = desk.film("open", FRAMES, &mut apps);
-        for (i, frame) in frames.iter().enumerate() {
-            for ((x, y), _) in spots {
-                let is = frame.pixel(x, y);
-                assert!(
-                    is[2] < 90,
-                    "{look:?}: frame {i} shows the wallpaper: {is:?}"
-                );
-            }
+    let desk = Desk::new();
+    let (_bar, mut apps) = desk.three(OLIVE);
+    desk.run("for_window [app_id=d] fullscreen enable");
+    let rest = desk.shot("rest");
+    let spots = [GREEN, BAR].map(|c| (middle(box_of(&rest, c).expect("in view")), c));
+    apps.push(App::open(&desk, "d", RED));
+    let frames = desk.film("open", FRAMES, &mut apps);
+    for (i, frame) in frames.iter().enumerate() {
+        for ((x, y), _) in spots {
+            let is = frame.pixel(x, y);
+            assert!(is[2] < 90, "frame {i} shows the wallpaper: {is:?}");
         }
-        assert_eq!(box_of(frames.last().unwrap(), RED), Some(WHOLE), "{look:?}");
     }
+    assert_eq!(box_of(frames.last().unwrap(), RED), Some(WHOLE));
 }
 
 /// The client asks for it itself, as a browser's video does.
 #[test]
 fn a_client_that_asks_gets_the_same_motion() {
-    let desk = Desk::new(LookKind::Edge);
+    let desk = Desk::new();
     let (_bar, mut apps) = desk.three(RED);
     let rest = desk.shot("rest");
     let own = box_of(&rest, RED).expect("a");
@@ -787,7 +752,7 @@ fn a_client_that_asks_gets_the_same_motion() {
 /// Input follows the last state at once.
 #[test]
 fn a_pointer_over_a_sibling_is_the_fullscreen_windows_from_the_start() {
-    let desk = Desk::new(LookKind::Edge);
+    let desk = Desk::new();
     let (_bar, mut apps) = desk.three(RED);
     let (x, y) = middle(box_of(&desk.shot("rest"), GREEN).expect("b"));
     desk.run("[app_id=a] fullscreen enable");

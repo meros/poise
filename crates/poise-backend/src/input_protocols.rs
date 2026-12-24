@@ -845,7 +845,7 @@ impl PoiseState {
                     smithay::backend::input::KeyState::Released
                 };
                 // evdev code -> XKB keycode (+8).
-                self.forward_key((nums[0] as u32 + 8).into(), state, t);
+                self.command_key((nums[0] as u32 + 8).into(), state, t);
                 Some(ok())
             }
             "poise_button" if nums.len() == 2 => {

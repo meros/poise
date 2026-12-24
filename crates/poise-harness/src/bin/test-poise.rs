@@ -19,7 +19,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // As in the real program: SIGTERM ends Poise in order.
     poise_backend::safety::install_signal_handlers();
     let mut config = PoiseConfig::default();
-    config.appearance.look = poise_config::LookKind::Fx;
     config.layout.inner_gap = 0.0;
     config.layout.outer_gap = 0.0;
     config.appearance.border_width = 0.0;

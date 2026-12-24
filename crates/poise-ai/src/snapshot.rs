@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use poise_math::{Rect, Size};
+use poise_math::Rect;
 use poise_wm::{
     AgentAnnotation, HistoryEntrySummary, LayoutEngineKind, LayoutMode, OutputId, WindowId,
     WmState, WorkspaceId,
@@ -35,12 +35,6 @@ pub struct SemanticWorkspace {
     pub name: String,
     pub num: Option<i32>,
     pub output: Option<String>,
-    /// `"user"` or `"agent"`.
-    pub kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub logical_size: Option<Size>,
     pub layout: String,
     pub layout_engine: LayoutEngineKind,
     pub focused: bool,
@@ -113,12 +107,6 @@ pub struct SemanticDesktopSnapshot {
     pub composition_mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pip_window: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub peek_workspace: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub peek_style: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preview_label: Option<String>,
     pub session_locked: bool,
     pub inner_gap: f32,
     pub outer_gap: f32,
@@ -137,9 +125,6 @@ pub struct RuntimeDesktopInfo {
     pub layer_surfaces: Vec<SemanticLayerSurface>,
     pub composition_mode: String,
     pub pip_window: Option<WindowId>,
-    pub peek_workspace: Option<String>,
-    pub peek_style: Option<String>,
-    pub preview_label: Option<String>,
     pub session_locked: bool,
     pub now_ms: u64,
     pub pending_approvals: usize,
@@ -257,9 +242,6 @@ pub fn build_semantic_snapshot(
                 name: ws.name.clone(),
                 num: ws.num,
                 output: output_name,
-                kind: ws.kind.as_str().to_string(),
-                owner: ws.kind.owner().map(ToOwned::to_owned),
-                logical_size: ws.kind.logical_size(),
                 layout: root_layout,
                 layout_engine: ws.layout_engine,
                 focused: active_ws_id == Some(ws.id),
@@ -292,9 +274,6 @@ pub fn build_semantic_snapshot(
         active_workspace,
         composition_mode,
         pip_window: runtime.pip_window.map(WindowId::raw),
-        peek_workspace: runtime.peek_workspace.clone(),
-        peek_style: runtime.peek_style.clone(),
-        preview_label: runtime.preview_label.clone(),
         session_locked: runtime.session_locked,
         inner_gap: wm.inner_gap,
         outer_gap: wm.outer_gap,

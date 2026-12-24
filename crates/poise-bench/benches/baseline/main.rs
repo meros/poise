@@ -40,7 +40,7 @@ pub const HEIGHT: u32 = 1080;
 
 /// Spelled out, so that a new default does not move the baselines.
 const CONFIG: &str = r#"
-poise_look fx
+poise_look edge
 xwayland disable
 gaps inner 8
 gaps outer 4
@@ -125,44 +125,12 @@ impl Renderer {
     }
 }
 
-/// Which look dresses the desktop.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Look {
-    /// Every scene runs in it.
-    Fx,
-    /// Poise's default. Without `--look` only the scenes where it adds work of its own run in it
-    /// (idle, opening and closing, dragging), with the recording renderer. Its metrics are
-    /// prefixed `edge_`.
-    Edge,
-}
-
-impl Look {
-    fn prefix(self) -> &'static str {
-        match self {
-            Self::Fx => "",
-            Self::Edge => "edge_",
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Fx => "fx",
-            Self::Edge => "edge",
-        }
-    }
-}
-
-/// The look and the renderer a metric was measured with, and its name without their prefixes.
-fn split(name: &str) -> (Look, Renderer, &str) {
-    let (look, name) = match name.strip_prefix(Look::Edge.prefix()) {
-        Some(rest) => (Look::Edge, rest),
-        None => (Look::Fx, name),
-    };
-    let (renderer, name) = [Renderer::Gles, Renderer::Vulkan]
+/// The renderer a metric was measured with, and its name without the prefix.
+fn split(name: &str) -> (Renderer, &str) {
+    [Renderer::Gles, Renderer::Vulkan]
         .into_iter()
         .find_map(|r| Some((r, name.strip_prefix(r.prefix())?)))
-        .unwrap_or((Renderer::Recording, name));
-    (look, renderer, name)
+        .unwrap_or((Renderer::Recording, name))
 }
 
 type Metrics = BTreeMap<String, f64>;
@@ -183,8 +151,6 @@ struct Options {
     renderers: &'static [Renderer],
     /// The drawing runs use the GPU (`true`), or llvmpipe and Lavapipe.
     gles_hardware: bool,
-    /// `--look`: every scene, in this look only.
-    look: Option<Look>,
 }
 
 impl Options {
@@ -206,19 +172,26 @@ struct Compositor {
     gpu_base: u64,
 }
 
-fn config_text(look: Look) -> String {
-    CONFIG.replace("poise_look fx", &format!("poise_look {}", look.name()))
+/// `--wallpaper`: a picture behind the windows, for a comparison by hand. The scenes have none.
+static WALLPAPER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn config_text() -> String {
+    let mut text = CONFIG.to_owned();
+    if let Some(picture) = WALLPAPER.get() {
+        text += &format!("output * bg {picture} fill\n");
+    }
+    text
 }
 
 impl Compositor {
-    fn start(options: Options, look: Look, renderer: Renderer) -> Self {
+    fn start(options: Options, renderer: Renderer) -> Self {
         let (cpu, gles_hardware) = (options.cpu, options.gles_hardware);
         let dir = TempDir::new().expect("temp dir");
         // No stop flag: with one, the headless loop polls it every 20 ms.
         let cfg = HeadlessConfig {
             width: WIDTH,
             height: HEIGHT,
-            shell: poise_shell_i3::ShellI3::factory(parse_sway_config(&config_text(look)), None),
+            shell: poise_shell_i3::ShellI3::factory(parse_sway_config(&config_text()), None),
             wayland_socket_path: Some(dir.path().join("wayland")),
             ipc_socket: dir.path().join("sway.sock"),
             ai_socket: Some(dir.path().join("ai.sock")),
@@ -377,17 +350,12 @@ struct Scene<'a> {
     input: &'a mut Input,
     metrics: &'a mut Metrics,
     windows: usize,
-    look: Look,
     renderer: Renderer,
 }
 
 impl Scene<'_> {
-    fn prefix(&self) -> String {
-        format!("{}{}", self.look.prefix(), self.renderer.prefix())
-    }
-
     fn put(&mut self, scene: &str, metric: &str, value: f64) {
-        let prefix = self.prefix();
+        let prefix = self.renderer.prefix();
         self.metrics
             .insert(format!("{prefix}{scene}/{}/{metric}", self.windows), value);
     }
@@ -429,7 +397,7 @@ impl Scene<'_> {
             return;
         }
         let rest = Duration::from_millis(300);
-        eprintln!("{}open_close/{}", self.prefix(), self.windows);
+        eprintln!("{}open_close/{}", self.renderer.prefix(), self.windows);
         settle(self.app);
         let (mut open, mut close) = (Usage::default(), Usage::default());
         let (mut open_configures, mut close_configures) = (0, 0);
@@ -537,7 +505,7 @@ impl Scene<'_> {
         if !wanted(scene) {
             return;
         }
-        eprintln!("{}{scene}/{}", self.prefix(), self.windows);
+        eprintln!("{}{scene}/{}", self.renderer.prefix(), self.windows);
         settle(self.app);
         let configures = self.app.state.configures;
         let gpu = self.read_gpu();
@@ -592,7 +560,7 @@ impl Scene<'_> {
         if !wanted(&format!("latency_{name}")) {
             return;
         }
-        eprintln!("{}latency_{name}/{}", self.prefix(), self.windows);
+        eprintln!("{}latency_{name}/{}", self.renderer.prefix(), self.windows);
         settle(self.app);
         let mut us = Vec::with_capacity(samples);
         for i in 0..samples {
@@ -723,11 +691,11 @@ impl Scene<'_> {
 }
 
 /// One compositor for each grid, all idle at the same time.
-fn idle(options: Options, look: Look, metrics: &mut Metrics) {
+fn idle(options: Options, metrics: &mut Metrics) {
     let mut sessions: Vec<_> = options
         .grids()
         .map(|grid| {
-            let comp = Compositor::start(options, look, Renderer::Recording);
+            let comp = Compositor::start(options, Renderer::Recording);
             let app = comp.open_grid(grid);
             (grid, comp, app)
         })
@@ -741,7 +709,7 @@ fn idle(options: Options, look: Look, metrics: &mut Metrics) {
     std::thread::sleep(poise_backend::runtime::HEAP_TRIM_AFTER + Duration::from_secs(1));
     for (((columns, rows), comp, _), sleeps) in sessions.iter().zip(settling) {
         metrics.insert(
-            format!("{}idle/{}/wakeups_settling", look.prefix(), columns * rows),
+            format!("idle/{}/wakeups_settling", columns * rows),
             (comp.probe.sleeps() - sleeps) as f64,
         );
     }
@@ -752,7 +720,7 @@ fn idle(options: Options, look: Look, metrics: &mut Metrics) {
     std::thread::sleep(options.idle);
     for (((columns, rows), comp, _), (sleeps, usage)) in sessions.iter().zip(before) {
         let used = comp.probe.read().since(usage);
-        let scene = format!("{}idle/{}", look.prefix(), columns * rows);
+        let scene = format!("idle/{}", columns * rows);
         let per_30s = 30.0 / options.idle.as_secs_f64();
         let wakeups = comp.probe.sleeps() - sleeps;
         metrics.insert(format!("{scene}/wakeups_per_30s"), wakeups as f64 * per_30s);
@@ -770,12 +738,11 @@ fn idle(options: Options, look: Look, metrics: &mut Metrics) {
 fn measure_once(options: Options) -> Metrics {
     let mut metrics = Metrics::new();
     let recording = options.renderers.contains(&Renderer::Recording);
-    let look = options.look.unwrap_or(Look::Fx);
     for &renderer in options.renderers {
         for grid in options.grids() {
             let heap_base = probe::heap_live();
             probe::reset_heap_peak();
-            with_scene(options, look, renderer, grid, &mut metrics, |scene| {
+            with_scene(options, renderer, grid, &mut metrics, |scene| {
                 settle(scene.app);
                 if renderer.draws() {
                     let start_ms = scene.comp.start.as_secs_f64() * 1e3;
@@ -792,21 +759,7 @@ fn measure_once(options: Options) -> Metrics {
         }
     }
     if recording && wanted("idle") {
-        idle(options, look, &mut metrics);
-    }
-    // The default look's own work: its lines and shadows follow every window that moves, and must
-    // not wake a desktop at rest.
-    if recording && options.look.is_none() {
-        for grid in options.grids() {
-            let drawn = Renderer::Recording;
-            with_scene(options, Look::Edge, drawn, grid, &mut metrics, |scene| {
-                scene.open_close(if options.quick { 3 } else { 6 });
-                scene.floating_drag(options.quick);
-            });
-        }
-        if wanted("idle") {
-            idle(options, Look::Edge, &mut metrics);
-        }
+        idle(options, &mut metrics);
     }
     metrics
 }
@@ -814,13 +767,12 @@ fn measure_once(options: Options) -> Metrics {
 /// Run `scenes` on a compositor of their own with `grid` windows open.
 fn with_scene(
     options: Options,
-    look: Look,
     renderer: Renderer,
     grid: (usize, usize),
     metrics: &mut Metrics,
     scenes: impl FnOnce(&mut Scene),
 ) {
-    let comp = Compositor::start(options, look, renderer);
+    let comp = Compositor::start(options, renderer);
     let mut app = comp.open_grid(grid);
     let mut input = Input::connect(&comp.socket());
     scenes(&mut Scene {
@@ -829,7 +781,6 @@ fn with_scene(
         input: &mut input,
         metrics,
         windows: grid.0 * grid.1,
-        look,
         renderer,
     });
     drop((app, input));
@@ -845,7 +796,7 @@ fn soak(options: Options, minutes: u64) -> bool {
         _ => Renderer::Gles,
     };
     let heap_base = probe::heap_live();
-    let comp = Compositor::start(options, options.look.unwrap_or(Look::Fx), renderer);
+    let comp = Compositor::start(options, renderer);
     let mut app = comp.open_grid((5, 2));
     let input = Input::connect(&comp.socket());
     let mut samples: Vec<(f64, f64)> = Vec::new();
@@ -945,7 +896,7 @@ fn report(
     }
     let steady = |name: &str| {
         let spread = baseline.and_then(|b| b["metrics"][name]["spread"].as_f64());
-        let comparable = same_gl || split(name).1 != Renderer::Gles;
+        let comparable = same_gl || split(name).0 != Renderer::Gles;
         gate_slack(name).filter(|_| {
             comparable && spread.is_some_and(|s| s <= STEADY) && !bench_save::known_noisy(name)
         })
@@ -981,11 +932,10 @@ fn report(
     }
     let recorded = baseline.and_then(|b| b["metrics"].as_object());
     for name in recorded.into_iter().flat_map(|m| m.keys()) {
-        // `--windows` measures one grid only, `--renderer` one renderer, `--look` one look.
+        // `--windows` measures one grid only, `--renderer` one renderer.
         let run = |name: &str| {
             let windows = name.split('/').nth(1).map(str::to_string);
-            let (look, renderer, _) = split(name);
-            (windows, look, renderer)
+            (windows, split(name).0)
         };
         let grid_measured = results.keys().any(|r| run(r) == run(name));
         if steady(name).is_some() && grid_measured && !results.contains_key(name) {
@@ -1006,14 +956,10 @@ fn compare(results: &BTreeMap<String, (f64, f64)>) {
     };
     let mut heading = Some(());
     for (name, &(vulkan, spread)) in results {
-        let (look, Renderer::Vulkan, metric) = split(name) else {
+        let (Renderer::Vulkan, metric) = split(name) else {
             continue;
         };
-        let gles = results.get(&format!(
-            "{}{}{metric}",
-            look.prefix(),
-            Renderer::Gles.prefix()
-        ));
+        let gles = results.get(&format!("{}{metric}", Renderer::Gles.prefix()));
         let Some(&(gles, gles_spread)) = gles.filter(|_| shown(metric)) else {
             continue;
         };
@@ -1093,7 +1039,6 @@ fn main() -> ExitCode {
     let mut soak_minutes = None;
     let mut gles_hardware = true;
     let mut without_instructions = false;
-    let mut look = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().unwrap_or_else(|| panic!("{arg} needs a value"));
@@ -1104,14 +1049,7 @@ fn main() -> ExitCode {
             "--quick" => (runs, idle_secs, quick) = (1, 3, true),
             "--windows" => windows = Some(value().parse().expect("--windows: a number")),
             "--scene" => ONLY.set(value()).expect("--scene once"),
-            // For a comparison by hand: every scene in one look.
-            "--look" => {
-                look = match value().as_str() {
-                    "fx" => Some(Look::Fx),
-                    "edge" => Some(Look::Edge),
-                    other => panic!("--look: fx or edge, not {other}"),
-                }
-            }
+            "--wallpaper" => WALLPAPER.set(value()).expect("--wallpaper once"),
             "--without-instructions" => without_instructions = true,
             "--allow-noisy" => allow_noisy = true,
             "--merge" => merge = true,
@@ -1140,7 +1078,7 @@ fn main() -> ExitCode {
             other => {
                 eprintln!("unknown argument {other}");
                 eprintln!(
-                    "usage: baseline [--runs N] [--quick] [--windows 1|10|40] [--renderer recording|gles|both|vulkan|compare] [--look fx|edge] [--device gpu|software] [--save FILE [--merge] [--allow-noisy]] [--against FILE] [--soak MINUTES]"
+                    "usage: baseline [--runs N] [--quick] [--windows 1|10|40] [--renderer recording|gles|both|vulkan|compare] [--wallpaper FILE] [--device gpu|software] [--save FILE [--merge] [--allow-noisy]] [--against FILE] [--soak MINUTES]"
                 );
                 return ExitCode::FAILURE;
             }
@@ -1164,6 +1102,10 @@ fn main() -> ExitCode {
         }
     }
     let baseline = against.map(|path: PathBuf| load(&path));
+    if let Some(Err(e)) = baseline.as_ref().map(bench_save::check_look) {
+        eprintln!("error: --against: {e}");
+        return ExitCode::FAILURE;
+    }
 
     // Wake up on time instead of up to 50 us late.
     // SAFETY: changes only this thread's timer slack.
@@ -1198,7 +1140,6 @@ fn main() -> ExitCode {
         windows,
         renderers,
         gles_hardware,
-        look,
     };
     let mut machine = machine();
     println!("machine: {machine}");
@@ -1267,6 +1208,10 @@ fn main() -> ExitCode {
         // Only this run's metrics change; the rest of the file stays (a scene measured again).
         let file = if merge {
             let mut old = load(&path);
+            if let Err(e) = bench_save::check_look(&old) {
+                eprintln!("error: --merge: {e}");
+                return ExitCode::FAILURE;
+            }
             let new: Value = serde_json::from_str(&file).expect("json");
             let (Some(metrics), Some(add)) =
                 (old["metrics"].as_object_mut(), new["metrics"].as_object())
@@ -1278,7 +1223,7 @@ fn main() -> ExitCode {
             // which then say what one scene leaves behind, not the whole run.
             let only = ONLY.get();
             for (name, value) in add {
-                let (.., scene) = split(name);
+                let (_, scene) = split(name);
                 if only.is_none_or(|o| scene.starts_with(o.as_str())) {
                     metrics.insert(name.clone(), value.clone());
                 }
@@ -1365,7 +1310,12 @@ fn results_json(
             (name.clone(), metric)
         })
         .collect();
-    let file = json!({ "machine": machine, "runs": runs.len(), "metrics": metrics });
+    let file = json!({
+        "machine": machine,
+        "look": bench_save::LOOK,
+        "runs": runs.len(),
+        "metrics": metrics,
+    });
     serde_json::to_string_pretty(&file).expect("json") + "\n"
 }
 

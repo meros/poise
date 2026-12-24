@@ -346,11 +346,6 @@ impl Mat3 {
     };
 
     #[must_use]
-    pub const fn from_rows(rows: [[f32; 3]; 3]) -> Self {
-        Self { rows }
-    }
-
-    #[must_use]
     fn from_f64_rows(rows: [[f64; 3]; 3]) -> Self {
         Self {
             rows: [
@@ -395,16 +390,6 @@ impl Mat3 {
             self.rows[0][2],
             self.rows[1][2],
             self.rows[2][2],
-        ]
-    }
-
-    /// Row-major `[[f32; 4]; 3]` layout for Vulkan `std140`/`std430` push constants & UBOs.
-    #[must_use]
-    pub const fn to_std140_rows(self) -> [[f32; 4]; 3] {
-        [
-            [self.rows[0][0], self.rows[0][1], self.rows[0][2], 0.0],
-            [self.rows[1][0], self.rows[1][1], self.rows[1][2], 0.0],
-            [self.rows[2][0], self.rows[2][1], self.rows[2][2], 0.0],
         ]
     }
 
@@ -741,22 +726,6 @@ impl ColorDescription {
     pub const fn srgb() -> Self {
         Self {
             primaries: PrimariesSpec::Named(NamedPrimaries::Srgb),
-            transfer: TransferFunction::Srgb,
-            luminances: LuminanceRange::SRGB,
-            mastering_display: None,
-            content_light_level: ContentLightLevel {
-                max_cll_nits: None,
-                max_fall_nits: None,
-            },
-            windows_scrgb: false,
-        }
-    }
-
-    /// Wide-gamut SDR Display-P3 image description.
-    #[must_use]
-    pub const fn display_p3() -> Self {
-        Self {
-            primaries: PrimariesSpec::Named(NamedPrimaries::DisplayP3),
             transfer: TransferFunction::Srgb,
             luminances: LuminanceRange::SRGB,
             mastering_display: None,

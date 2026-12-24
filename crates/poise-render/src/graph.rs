@@ -184,51 +184,14 @@ pub struct KmsScanoutPlan {
 
 impl KmsScanoutPlan {
     #[must_use]
-    pub fn is_direct_scanout(&self) -> bool {
-        matches!(self.primary, PrimaryPlanePlan::DirectScanout { .. })
-    }
-
-    #[must_use]
     pub fn uses_hardware_cursor(&self) -> bool {
         matches!(self.cursor, CursorPlanePlan::HardwarePlane { .. })
-    }
-
-    #[must_use]
-    pub fn has_overlays(&self) -> bool {
-        !self.overlays.is_empty()
     }
 
     #[must_use]
     pub fn overlay_count(&self) -> usize {
         self.overlays.len()
     }
-
-    #[must_use]
-    pub fn uses_async_flip(&self) -> bool {
-        self.async_flip
-    }
-}
-
-/// Typed uniform parameter attached to an extensible [`CustomPassSpec`].
-#[derive(Debug, Clone, PartialEq)]
-pub enum CustomUniformValue {
-    Float(f32),
-    Vec2([f32; 2]),
-    Vec4([f32; 4]),
-    Int(i32),
-}
-
-/// Extensible custom fragment shader pass descriptor attached to a compiled [`RenderGraph`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct CustomPassSpec {
-    /// Stable identifier of the fragment shader registered on the render backend.
-    pub effect_id: String,
-    /// Target region in global logical compositor coordinates (`None` = full output).
-    pub region: Option<Rect>,
-    /// Custom uniform values uploaded when executing the fragment shader.
-    pub uniforms: Vec<(String, CustomUniformValue)>,
-    /// When `true`, snapshots the linear `F16` scene buffer into `u_scene_tex` (unit 0) before drawing.
-    pub reads_scene: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -398,8 +361,6 @@ pub enum PassKind {
         effective_alpha: f32,
         scaled_frost_radius: f32,
     },
-    /// Extensible custom fragment shader pass registered on the GPU backend.
-    CustomPass(CustomPassSpec),
     /// Final output composition pass.
     MainComposite { ops: Vec<DrawOp> },
 }
@@ -550,19 +511,6 @@ impl RenderGraph {
             PassKind::DirectScanout { .. } => needs(&self.output_color),
             _ => false,
         })
-    }
-
-    /// Attach an extensible custom fragment shader pass to execute after the current final pass
-    /// in this render graph DAG (e.g. post-processing, color grading, or compositor overlays).
-    pub fn push_custom_pass(&mut self, spec: CustomPassSpec) -> PassId {
-        let depends_on = self.passes.last().map(|p| vec![p.id]).unwrap_or_default();
-        let id = PassId(self.passes.len());
-        self.passes.push(RenderPass {
-            id,
-            depends_on,
-            kind: PassKind::CustomPass(spec),
-        });
-        id
     }
 
     /// Compile `scene` for `output_rect` into an explicit pass DAG using default KMS capabilities.
@@ -1728,8 +1676,8 @@ pub fn snapped_src(src: Rect, world: Rect, scale: f32, snapped: (f32, f32)) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poise_look_fx::ReconcilerConfig;
-    use poise_testkit::Fx;
+    use poise_look_edge::ReconcilerConfig;
+    use poise_testkit::LookRig;
     use poise_wm::WmState;
 
     /// An outline's own opacity is part of its colour, as it is drawn at rest; only what it
@@ -1864,7 +1812,7 @@ mod tests {
         assert!(res.iter().all(Result::is_ok), "fullscreen on out2");
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             ..ReconcilerConfig::default()
         });
@@ -2330,25 +2278,5 @@ mod tests {
         );
         assert!(vsync_graph.direct_scanout);
         assert!(!vsync_graph.kms_plan.async_flip);
-    }
-
-    #[test]
-    fn push_custom_pass_appends_dependent_pass() {
-        let output = Rect::new(0.0, 0.0, 320.0, 200.0);
-        let scene = SceneGraph::new();
-        let mut graph = RenderGraph::compile(&scene, output, vec![output]);
-        let before_len = graph.passes.len();
-        let id = graph.push_custom_pass(CustomPassSpec {
-            effect_id: "invert".to_string(),
-            region: Some(output),
-            reads_scene: true,
-            uniforms: vec![("u_strength".into(), CustomUniformValue::Float(1.0))],
-        });
-        assert_eq!(graph.passes.len(), before_len + 1);
-        assert_eq!(graph.passes.last().unwrap().id, id);
-        assert!(matches!(
-            graph.passes.last().unwrap().kind,
-            PassKind::CustomPass(_)
-        ));
     }
 }

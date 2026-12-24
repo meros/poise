@@ -1,4 +1,4 @@
-//! Core session, auth, snapshot, capture, window/command, recipe, history, and mode RPCs.
+//! Core session, auth, snapshot, capture, window/command and history RPCs.
 
 use poise_wm::{AgentAnnotation, WindowId, WmCommand, parse_sway_commands};
 use serde_json::{Value, json};
@@ -8,20 +8,17 @@ use super::super::dto::{
     AI_PROTOCOL_VERSION, AnnotateResult, AnnotateWindowParams, AuthenticateParams,
     CaptureWindowDiffParams, CaptureWindowParams, CommandInput, ERR_INVALID_PARAMS, ERR_NOT_FOUND,
     ERR_PERMISSION_DENIED, FocusWindowParams, HelloParams, HelloResult, JsonRpcRequest,
-    JsonRpcResponse, ListWindowsParams, MintTokenParams, RecipeApplyResult, RevokeTokenParams,
-    RunCommandsParams, ToggleOverviewParams, TogglePipParams, TransactionResult,
+    JsonRpcResponse, ListWindowsParams, MintTokenParams, RevokeTokenParams, RunCommandsParams,
+    TransactionResult,
 };
 use super::{
     GateDecision, check_action_gates, check_commands_capabilities, check_commands_workspace_scope,
-    collect_command_capabilities, collect_diff_target_windows, parse_params, require_cap,
+    collect_command_capabilities, collect_diff_target_windows, enqueue_approval_request,
+    governance::fetch_approved_picture, parse_params, refuse_unapproved_watching, require_cap,
     require_window_in_scope, require_workspace_scope, window_workspace_name,
 };
 use crate::audit::AuditQueryParams;
 use crate::capabilities::{AgentCapabilities, Capability};
-use crate::recipe::{
-    ArrangeWorkspaceSpec, RecipeError, RecipeParams, WorkspaceRecipe, compile_arrange_workspace,
-    compile_recipe,
-};
 use crate::session::{AgentRolePreset, AuthenticateResult, SessionIdentity};
 use crate::snapshot::{HistorySummary, SemanticWindow, build_history_summary};
 use crate::vision::{DEFAULT_DIFF_TILE_SIZE, parse_dhash64};
@@ -58,23 +55,32 @@ pub(super) fn try_dispatch<B: AiControlBackend>(
             | "ai.focus_window"
             | "poise.run_commands"
             | "ai.run_commands"
-            | "poise.arrange_workspace"
-            | "ai.arrange_workspace"
-            | "poise.apply_recipe"
-            | "ai.apply_recipe"
             | "poise.undo"
             | "ai.undo"
             | "poise.redo"
             | "ai.redo"
             | "poise.annotate_window"
             | "ai.annotate_window"
-            | "poise.toggle_overview"
-            | "poise.toggle_pip"
-            | "ai.toggle_pip"
     ) {
         return None;
     }
     Some(dispatch(id, req, session, backend, bypass_gates))
+}
+
+/// A right that cannot wait for a yes must not look as if it did.
+fn check_can_wait(id: &Value, caps: &AgentCapabilities) -> Result<(), Box<JsonRpcResponse>> {
+    let cannot = (caps.require_approval_for.iter()).find(|cap| !cap.can_wait_for_approval());
+    cannot.map_or(Ok(()), |cap| {
+        Err(Box::new(JsonRpcResponse::err(
+            id.clone(),
+            ERR_INVALID_PARAMS,
+            format!(
+                "`{}` cannot wait for approval; only arrange_windows, spawn, inject_input and \
+                 capture_window can. Leave the right out instead",
+                cap.as_str()
+            ),
+        )))
+    })
 }
 
 #[allow(clippy::too_many_lines)]
@@ -90,6 +96,7 @@ fn dispatch<B: AiControlBackend>(
         "poise.hello" | "ai.hello" => {
             let params: HelloParams = parse_params(id, &req.params)?;
             if let Some(requested) = params.capabilities {
+                check_can_wait(id, &requested)?;
                 session.capabilities = session.capabilities.attenuate(requested);
             }
             let updated_caps = session.capabilities.clone();
@@ -139,6 +146,7 @@ fn dispatch<B: AiControlBackend>(
             if let Some(require_approval_for) = params.require_approval_for {
                 base_caps = base_caps.with_require_approval_for(require_approval_for);
             }
+            check_can_wait(id, &base_caps)?;
             let minted = backend
                 .session_registry_mut()
                 .mint_token_with_preset(
@@ -274,12 +282,40 @@ fn dispatch<B: AiControlBackend>(
             require_cap(id, caps, Capability::CaptureWindow)?;
             let params: CaptureWindowParams = parse_params(id, &req.params)?;
             require_window_in_scope(id, caps, backend.wm(), WindowId(params.window_id))?;
+            if let Some(approval_id) = &params.approval_id {
+                return fetch_approved_picture(id, session, backend, approval_id, params.window_id);
+            }
             let if_changed_hash = match params.if_changed_since_hash.as_deref() {
                 None => None,
                 Some(raw) => Some(parse_dhash64(raw).map_err(|msg| {
                     Box::new(JsonRpcResponse::err(id.clone(), ERR_INVALID_PARAMS, msg))
                 })?),
             };
+            // Not past the focus guard: a picture changes nothing for the owner.
+            if !bypass_gates && caps.requires_approval(Capability::CaptureWindow) {
+                let win = WindowId(params.window_id);
+                if !backend.wm().window_to_node.contains_key(&win) {
+                    return Err(Box::new(JsonRpcResponse::err(
+                        id.clone(),
+                        ERR_NOT_FOUND,
+                        format!("window {} not found", params.window_id),
+                    )));
+                }
+                let workspace = window_workspace_name(backend.wm(), win);
+                let queued = enqueue_approval_request(
+                    req,
+                    session,
+                    backend,
+                    format!("Take a picture of window #{}", params.window_id),
+                    workspace,
+                    vec![win],
+                    Some(
+                        "taken when the owner says yes; call again with this approval_id to get it"
+                            .to_string(),
+                    ),
+                );
+                return Ok(json!(queued));
+            }
             let cap = backend
                 .capture_window_with_options(
                     session.session_id,
@@ -294,11 +330,11 @@ fn dispatch<B: AiControlBackend>(
                         e.to_string(),
                     ))
                 })?;
-            backend.telemetry_mut().record_capture_window(cap.unchanged);
             Ok(json!(cap))
         }
         "ai.capture_window_diff" | "poise.capture_window_diff" => {
             require_cap(id, caps, Capability::CaptureWindow)?;
+            refuse_unapproved_watching(id, caps)?;
             let params: CaptureWindowDiffParams = parse_params(id, &req.params)?;
             require_window_in_scope(id, caps, backend.wm(), WindowId(params.window_id))?;
             let include_png = params.include_png.unwrap_or(true);
@@ -380,7 +416,7 @@ fn dispatch<B: AiControlBackend>(
                     format!("command parse error: {e}"),
                 ))
             })?;
-            check_commands_capabilities(id, caps, &cmds)?;
+            check_commands_capabilities(id, session, &cmds, bypass_gates)?;
             check_commands_workspace_scope(id, caps, backend.wm(), &cmds)?;
             let label = params
                 .label
@@ -422,162 +458,6 @@ fn dispatch<B: AiControlBackend>(
                 Ok(json!(res))
             }
         }
-        "poise.arrange_workspace" | "ai.arrange_workspace" => {
-            require_cap(id, caps, Capability::ArrangeWindows)?;
-            let spec: ArrangeWorkspaceSpec = parse_params(id, &req.params)?;
-            if let Some(ws) = spec.workspace.as_deref() {
-                require_workspace_scope(id, caps, ws)?;
-            }
-            for &wid in &spec.windows {
-                require_window_in_scope(id, caps, backend.wm(), WindowId(wid))?;
-            }
-            if let Some(fw) = spec.focus_window {
-                require_window_in_scope(id, caps, backend.wm(), WindowId(fw))?;
-            }
-            let plan = compile_arrange_workspace(backend.wm(), &spec).map_err(|e| {
-                let code = match e {
-                    RecipeError::WindowNotFound(_) => ERR_NOT_FOUND,
-                    _ => ERR_INVALID_PARAMS,
-                };
-                Box::new(JsonRpcResponse::err(id.clone(), code, e.to_string()))
-            })?;
-            check_commands_workspace_scope(id, caps, backend.wm(), &plan.commands)?;
-            if spec.dry_run {
-                let diff = backend.wm().dry_run_transaction(&plan.commands);
-                Ok(json!(TransactionResult {
-                    label: plan.label,
-                    dry_run: true,
-                    applied_commands: plan.commands.len(),
-                    checkpoint_id: None,
-                    diff,
-                    failures: Vec::new(),
-                }))
-            } else {
-                let (target_ws, target_wins) =
-                    collect_diff_target_windows(backend.wm(), &plan.commands);
-                let target_ws = spec.workspace.clone().or(target_ws);
-                if let GateDecision::Queued(queued) = check_action_gates(
-                    id,
-                    req,
-                    session,
-                    backend,
-                    bypass_gates,
-                    &[Capability::ArrangeWindows],
-                    target_ws,
-                    &target_wins,
-                    target_wins.clone(),
-                    format!("Arrange workspace ({})", plan.label),
-                )? {
-                    return Ok(json!(queued));
-                }
-                let res = backend
-                    .apply_transaction(plan.label, plan.commands)
-                    .map_err(|e| {
-                        Box::new(JsonRpcResponse::err(
-                            id.clone(),
-                            e.rpc_code(),
-                            e.to_string(),
-                        ))
-                    })?;
-                Ok(json!(res))
-            }
-        }
-        "poise.apply_recipe" | "ai.apply_recipe" => {
-            require_cap(id, caps, Capability::ArrangeWindows)?;
-            let params: RecipeParams = parse_params(id, &req.params)?;
-            if let Some(ws) = params.workspace.as_deref() {
-                require_workspace_scope(id, caps, ws)?;
-            }
-            if let Some(tw) = params.target_window {
-                require_window_in_scope(id, caps, backend.wm(), WindowId(tw))?;
-            }
-            let recipe = WorkspaceRecipe::parse(&params.recipe).map_err(|e| {
-                Box::new(JsonRpcResponse::err(
-                    id.clone(),
-                    ERR_INVALID_PARAMS,
-                    e.to_string(),
-                ))
-            })?;
-            let plan = compile_recipe(
-                backend.wm(),
-                recipe,
-                params.workspace.as_deref(),
-                params.target_window.map(WindowId),
-            )
-            .map_err(|e| {
-                let code = match e {
-                    RecipeError::WindowNotFound(_) | RecipeError::NoCandidateWindows(_) => {
-                        ERR_NOT_FOUND
-                    }
-                    _ => ERR_INVALID_PARAMS,
-                };
-                Box::new(JsonRpcResponse::err(id.clone(), code, e.to_string()))
-            })?;
-
-            // Strip annotation commands if session lacks `annotate` capability rather than failing
-            // a layout recipe needlessly, or enforce? Keep layout recipes smooth while respecting
-            // `annotate` strictly: only include AnnotateWindow when `caps.annotate` is granted.
-            let commands: Vec<WmCommand> = if caps.annotate {
-                plan.commands
-            } else {
-                plan.commands
-                    .into_iter()
-                    .filter(|c| !matches!(c, WmCommand::AnnotateWindow { .. }))
-                    .collect()
-            };
-            check_commands_workspace_scope(id, caps, backend.wm(), &commands)?;
-
-            if params.dry_run {
-                let diff = backend.wm().dry_run_transaction(&commands);
-                Ok(json!(RecipeApplyResult {
-                    recipe: recipe.name().to_string(),
-                    summary: plan.summary,
-                    dry_run: true,
-                    applied_commands: commands.len(),
-                    checkpoint_id: None,
-                    pip_window: plan.pip_window.map(WindowId::raw),
-                    diff,
-                }))
-            } else {
-                let (target_ws, target_wins) = collect_diff_target_windows(backend.wm(), &commands);
-                let target_ws = params.workspace.clone().or(target_ws);
-                if let GateDecision::Queued(queued) = check_action_gates(
-                    id,
-                    req,
-                    session,
-                    backend,
-                    bypass_gates,
-                    &[Capability::ArrangeWindows],
-                    target_ws,
-                    &target_wins,
-                    target_wins.clone(),
-                    format!("Apply recipe `{}`: {}", recipe.name(), plan.summary),
-                )? {
-                    return Ok(json!(queued));
-                }
-                let tx = backend
-                    .apply_transaction(plan.label, commands)
-                    .map_err(|e| {
-                        Box::new(JsonRpcResponse::err(
-                            id.clone(),
-                            e.rpc_code(),
-                            e.to_string(),
-                        ))
-                    })?;
-                if let Some(pip_win) = plan.pip_window {
-                    let _ = backend.toggle_pip(Some(pip_win));
-                }
-                Ok(json!(RecipeApplyResult {
-                    recipe: recipe.name().to_string(),
-                    summary: plan.summary,
-                    dry_run: false,
-                    applied_commands: tx.applied_commands,
-                    checkpoint_id: tx.checkpoint_id,
-                    pip_window: plan.pip_window.map(WindowId::raw),
-                    diff: tx.diff,
-                }))
-            }
-        }
         "poise.undo" | "ai.undo" => {
             require_cap(id, caps, Capability::ArrangeWindows)?;
             if caps.allowed_workspaces.is_some() {
@@ -586,6 +466,22 @@ fn dispatch<B: AiControlBackend>(
                     ERR_PERMISSION_DENIED,
                     "global undo is disabled for workspace-scoped sessions",
                 )));
+            }
+            // What it changes is not known before, so it counts as on a protected workspace.
+            let protected = backend.focus_guard().protected_workspaces.first().cloned();
+            if let GateDecision::Queued(queued) = check_action_gates(
+                id,
+                req,
+                session,
+                backend,
+                bypass_gates,
+                &[Capability::ArrangeWindows],
+                protected,
+                &[],
+                Vec::new(),
+                "Take back the last layout change".to_string(),
+            )? {
+                return Ok(json!(queued));
             }
             Ok(json!(backend.undo()))
         }
@@ -597,6 +493,22 @@ fn dispatch<B: AiControlBackend>(
                     ERR_PERMISSION_DENIED,
                     "global redo is disabled for workspace-scoped sessions",
                 )));
+            }
+            // What it changes is not known before, so it counts as on a protected workspace.
+            let protected = backend.focus_guard().protected_workspaces.first().cloned();
+            if let GateDecision::Queued(queued) = check_action_gates(
+                id,
+                req,
+                session,
+                backend,
+                bypass_gates,
+                &[Capability::ArrangeWindows],
+                protected,
+                &[],
+                Vec::new(),
+                "Do the layout change again that was taken back".to_string(),
+            )? {
+                return Ok(json!(queued));
             }
             Ok(json!(backend.redo()))
         }
@@ -651,44 +563,6 @@ fn dispatch<B: AiControlBackend>(
                 window_id: params.window_id,
                 annotations: next,
             }))
-        }
-        "poise.toggle_overview" => {
-            require_cap(id, caps, Capability::ArrangeWindows)?;
-            if caps.allowed_workspaces.is_some() {
-                return Err(Box::new(JsonRpcResponse::err(
-                    id.clone(),
-                    ERR_PERMISSION_DENIED,
-                    "global overview is disabled for workspace-scoped sessions",
-                )));
-            }
-            let params: ToggleOverviewParams = parse_params(id, &req.params)?;
-            Ok(json!(backend.toggle_overview(params.enabled)))
-        }
-        "poise.toggle_pip" | "ai.toggle_pip" => {
-            require_cap(id, caps, Capability::ArrangeWindows)?;
-            let params: TogglePipParams = parse_params(id, &req.params)?;
-            if caps.allowed_workspaces.is_some() {
-                match params.window_id {
-                    Some(wid) => require_window_in_scope(id, caps, backend.wm(), WindowId(wid))?,
-                    None => {
-                        return Err(Box::new(JsonRpcResponse::err(
-                            id.clone(),
-                            ERR_PERMISSION_DENIED,
-                            "global PiP toggle requires an in-scope window_id for workspace-scoped sessions",
-                        )));
-                    }
-                }
-            }
-            let res = backend
-                .toggle_pip(params.window_id.map(WindowId))
-                .map_err(|e| {
-                    Box::new(JsonRpcResponse::err(
-                        id.clone(),
-                        e.rpc_code(),
-                        e.to_string(),
-                    ))
-                })?;
-            Ok(json!(res))
         }
         _ => unreachable!("guarded by try_dispatch"),
     }
