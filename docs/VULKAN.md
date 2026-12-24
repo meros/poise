@@ -10,7 +10,8 @@ poise --renderer vulkan        # or: renderer = "vulkan" in config.toml
 **`auto` is GLES today.** One user has run Vulkan as the daily renderer since 23 December 2026 and
 says that it seems to work. There are no numbers from a real screen yet.
 
-<!-- 0.9: if Vulkan becomes the default, change this, SETTINGS.md, ARCHITECTURE.md and the release notes. -->
+<!-- 0.9: if Vulkan becomes the default, change this, SETTINGS.md, ARCHITECTURE.md, `poise --help` and the release notes.
+     train/i adds a section "When Vulkan becomes the default" to this page: keep it below this place while `auto` is GLES. -->
 
 `poisectl debug dump` says which one draws, under `backend.renderer`: `asked_for`, `active`,
 `device`, and `why_not` when Vulkan was asked for and GLES draws.
@@ -35,8 +36,6 @@ says that it seems to work. There are no numbers from a real screen yet.
   `damage.rs`, `geometry.rs` and `targets.rs`, used by both.
 - **`poise-host` has no graphics code,** and no Vulkan device lives on the screen file it shares.
 - **Every change passes the comparison** below.
-
-`CustomPass` shaders, which arrive as text while Poise runs, are not supported. Only tests use them.
 
 ## Buffers and waiting
 
