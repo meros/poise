@@ -4890,11 +4890,7 @@ mod tests {
                     );
                     before = is;
                 }
-                let rest = if drop {
-                    fx.content_of(&wm, w2, now)
-                } else {
-                    start
-                };
+                let rest = if drop { fx.content_of(&wm, w2) } else { start };
                 let (a, b) = (before.center(), rest.center());
                 let scroll = engine.is_some() && drop;
                 assert!(scroll || (a.x - b.x).abs() < 1.0, "{before:?} {rest:?}");
