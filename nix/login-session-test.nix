@@ -65,6 +65,11 @@ let
       && command -v poise-session >/dev/null; then
       # A machine busy with other builds starts Poise far slower than a laptop does.
       export POISE_HOST_START_LIMIT="$(cat "$HOME/start-limit" 2>/dev/null || echo 300)"
+      # How Vulkan fails in this login, if a subtest asks for it.
+      if [ -s "$HOME/vulkan-fail" ]; then
+        POISE_VULKAN_FAIL="$(cat "$HOME/vulkan-fail")"
+        export POISE_VULKAN_FAIL
+      fi
       exec ${pkgs.systemd}/bin/systemd-cat -t poise-session poise-session
     fi
     exec ${pkgs.systemd}/bin/systemd-cat -t sway sway
@@ -240,6 +245,37 @@ let
           login()
           machine.wait_until_succeeds(f"pkill -KILL -u alice -f '{HOST}'", timeout=guard(60))
           plain_poise("poise-host ended with status 137; starting Poise without it")
+
+      # `auto` starts with Vulkan. A driver that hangs or crashes says nothing, so what the last
+      # start wrote down must bring the next one up with GLES.
+      dump = "SWAYSOCK=$(ls -t /run/user/1000/sway-ipc.*.sock | head -n 1) timeout 5 poisectl debug dump"
+
+      def ends_in_gles(how):
+          machine.wait_until_succeeds(
+              user(dump) + " | jq -e '.backend.renderer | .active == \"gles\" and .why_not != null'", timeout=guard(60)
+          )
+          session_up(POISE)
+          pid = machine.succeed(f"pgrep -u alice -f '{POISE}'").split()
+          # Longer than the late crash takes: no loop.
+          machine.sleep(15)
+          assert machine.succeed(f"pgrep -u alice -f '{POISE}'").split() == pid, f"{how}: Poise started again"
+          renderer = json.loads(machine.succeed(user(dump)))["backend"]["renderer"]
+          assert renderer["active"] == "gles", (how, renderer)
+          print(f"{how}: {renderer}")
+
+      for how in ["crash", "hang", "crash-late"]:
+          with subtest(f"a login whose Vulkan fails with '{how}' ends in GLES, and so does the next"):
+              machine.succeed("rm -f /home/alice/.local/state/poise/vulkan-*.json")
+              machine.succeed(f"echo {how} > /home/alice/vulkan-fail")
+              if how == "hang":
+                  machine.succeed("echo 30 > /home/alice/start-limit")
+              login()
+              ends_in_gles(how)
+              log_out(POISE)
+              login()
+              ends_in_gles(f"{how}, next login")
+              log_out(POISE)
+              machine.succeed("rm -f /home/alice/start-limit /home/alice/vulkan-fail")
 
       with subtest("the opt-out file keeps the host out"):
           machine.succeed(f"touch {no_host}")
