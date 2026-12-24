@@ -217,34 +217,36 @@ fn a_press_without_motion_changes_nothing_and_no_client_hears_of_it() {
     d.assert_as(&before);
 }
 
-/// The keyboard moved the focus away while the pointer rested on the window.
+/// The keyboard moved the focus away while the pointer rested on the window. The hand is still,
+/// trembles, or carries the window and lets it go over its own place.
 #[test]
-fn a_press_without_motion_focuses_the_tile_when_the_button_comes_up() {
-    let mut d = Desk::new(2);
-    let rest = d.drawn();
-    d.to(middle(rest[1]));
-    d.run("focus left");
-    d.settle();
-    let focused = |d: &Desk| d.comp.run_command("poise_inspect_overview");
-    let first = d.apps[0].state.keyboard_focused;
-    assert!(
-        first && !d.apps[1].state.keyboard_focused,
-        "{}",
-        focused(&d)
-    );
-    let buttons = |d: &mut Desk| d.told().iter().map(|t| t.1).sum::<usize>();
-    let before = buttons(&mut d);
+fn a_tile_let_go_where_it_was_has_the_focus() {
+    for moved in [0.0, 1.0, 40.0] {
+        let mut d = Desk::new(2);
+        let rest = d.drawn();
+        let at = middle(rest[1]);
+        d.to(at);
+        d.run("focus left");
+        d.settle();
+        let focused = |d: &Desk| [0, 1].map(|i: usize| d.apps[i].state.keyboard_focused);
+        assert_eq!(focused(&d), [true, false]);
+        let buttons = |d: &mut Desk| d.told().iter().map(|t| t.1).sum::<usize>();
+        let before = buttons(&mut d);
 
-    d.key(KEY_SUPER, true);
-    d.button(true);
-    d.settle();
-    assert!(d.apps[0].state.keyboard_focused, "not before the release");
-    d.button(false);
-    d.key(KEY_SUPER, false);
-    d.settle();
-    assert!(!d.apps[0].state.keyboard_focused && d.apps[1].state.keyboard_focused);
-    assert_close(&d.drawn(), &rest);
-    assert_eq!(buttons(&mut d), before, "the click is not the client's");
+        d.key(KEY_SUPER, true);
+        d.button(true);
+        d.to((at.0 + moved, at.1));
+        d.settle();
+        let small = d.drawn()[1][2] < rest[1][2] * 0.9;
+        assert_eq!(small, moved > 4.0, "{moved} px: picked up?");
+        assert_eq!(focused(&d), [true, false], "not before the release");
+        d.button(false);
+        d.key(KEY_SUPER, false);
+        d.settle();
+        assert_eq!(focused(&d), [false, true], "{moved} px");
+        assert_close(&d.drawn(), &rest);
+        assert_eq!(buttons(&mut d), before, "the click is not the client's");
+    }
 }
 
 /// The output that the carried window is over goes, with the window's own place on it: nothing

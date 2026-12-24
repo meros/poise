@@ -579,6 +579,21 @@ fn a_focused_window_moved_into_a_split_of_a_stacked_workspace_is_seen() {
     assert!(desk.wm.is_window_visible(window));
 }
 
+/// The preview was on an empty workspace of an output that goes.
+#[test]
+fn an_output_that_goes_takes_the_target_with_it() {
+    let mut desk = Desk::build("open a; open b");
+    let before = desk.on(0);
+    desk.carry("a", Point::new(1500.0, 250.0));
+    assert!(desk.preview(PreviewKind::Drop).is_some());
+    let second = desk.wm.find_output_by_name("O1").expect("output");
+    desk.wm.remove_output(second);
+    assert_eq!(desk.preview(PreviewKind::Drop), None);
+    desk.wm.end_tiled_drag();
+    desk.check("drop");
+    assert_eq!(desk.on(0), before);
+}
+
 const COMMANDS: [&str; 16] = [
     "splitv",
     "splith",

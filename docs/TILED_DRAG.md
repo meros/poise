@@ -40,7 +40,8 @@ step.
 - **A step costs little.** It writes the view of one window: no layout and no new desktop. Only
   another target makes a new preview. The scenes `tiled_drag` and `tiled_drag_1000hz` of
   `just baseline` measure it beside `floating_drag`.
-- A press without motion moves nothing. It gives the window the focus when the button comes up.
+- The window is picked up when the pointer is 4 px from the press. Let go before that, or where
+  nothing changes, it has the focus, as after any click.
 - A look draws what the desktop says: `Placement.view` and `Placement.carried` for the copy, and the
   previews `Well`, `Drop` and `DropTitle`. `win31` draws outlines.
 

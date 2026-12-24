@@ -179,6 +179,8 @@ impl WmState {
 
     /// The pointer lets the tile go: it lands, as one step to undo, or stays without a target.
     pub fn end_tiled_drag(&mut self) -> Vec<WmEvent> {
+        // What changed since the last motion may have taken the target.
+        self.refresh_tiled_drag();
         let landing = self.tiled_drag.as_ref().and_then(|drag| drag.landing);
         let Some((target, _)) = landing else {
             self.cancel_tiled_drag();

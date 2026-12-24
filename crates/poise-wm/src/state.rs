@@ -765,6 +765,7 @@ impl WmState {
         if !returning.is_empty() {
             self.sync_focus_to_active_workspace(&mut events);
         }
+        self.refresh_tiled_drag();
         events.push(WmEvent::OutputAdded(output_id));
         events
     }
@@ -962,6 +963,7 @@ impl WmState {
             self.focused_output = fallback_output;
             self.sync_focus_to_active_workspace(&mut events);
         }
+        self.refresh_tiled_drag();
         events.push(WmEvent::OutputRemoved(output_id));
         events
     }

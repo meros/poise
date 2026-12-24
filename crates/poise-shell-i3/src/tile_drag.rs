@@ -9,13 +9,16 @@ use poise_wm::WmCommand;
 
 use crate::ShellI3;
 
+/// How far the pointer goes with the button down before it picks the tile up: a hand is not quite
+/// still when it clicks.
+const PICK_UP: f32 = 4.0;
+
 /// A tile that the pointer holds.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TileDrag {
     window: WindowId,
     button: u32,
-    /// Where the press was. The tile is picked up there by the first motion: a press without
-    /// motion only gives it the focus, when the button comes up.
+    /// Where the press was. The tile is picked up there once the pointer is [`PICK_UP`] away.
     pressed_at: Point,
     carried: bool,
 }
@@ -54,7 +57,8 @@ impl ShellI3 {
             return false;
         };
         if !drag.carried {
-            if at == drag.pressed_at {
+            let (x, y) = (at.x - drag.pressed_at.x, at.y - drag.pressed_at.y);
+            if x.hypot(y) < PICK_UP {
                 return true;
             }
             drag.carried = true;
@@ -69,21 +73,21 @@ impl ShellI3 {
         true
     }
 
-    /// The button came up: the tile lands. One that did not move gets the focus, as from any other
-    /// click. Returns whether one was held.
+    /// The button came up: the tile lands, and has the focus. One that stays where it was gets the
+    /// focus too, as from any other click, when it is in sight. Returns whether one was held.
     pub(crate) fn drop_tile(&mut self, eng: &mut dyn Engine, fx: &mut Effects) -> bool {
         let Some(drag) = self.tile_drag.take() else {
             return false;
         };
         fx.push(Effect::ReleasePointer);
         fx.push(Effect::Redraw);
-        let events = if drag.carried {
-            self.wm.end_tiled_drag()
-        } else if self.wm.is_draggable_tile(drag.window) {
-            self.wm.apply(WmCommand::FocusWindow(drag.window))
-        } else {
-            Vec::new()
-        };
+        let mut events = Vec::new();
+        if drag.carried {
+            events = self.wm.end_tiled_drag();
+        }
+        if self.wm.is_draggable_tile(drag.window) && self.wm.is_window_visible(drag.window) {
+            events.extend(self.wm.apply(WmCommand::FocusWindow(drag.window)));
+        }
         self.handle_wm_events(eng, events, fx);
         true
     }
