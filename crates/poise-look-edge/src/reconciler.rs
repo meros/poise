@@ -4766,9 +4766,10 @@ mod tests {
             groups.map(|id| kinds(scene, id)).collect::<Vec<_>>()
         };
         // On the window at the left, and on the strip of tabs at the right.
-        for (at, target) in [
-            (Point::new(320.0, 360.0), PreviewKind::Drop),
-            (Point::new(700.0, 10.0), PreviewKind::DropTitle),
+        for (at, target, drawn) in [
+            (Point::new(320.0, 360.0), PreviewKind::Drop, 3),
+            // Its title there as well.
+            (Point::new(700.0, 10.0), PreviewKind::DropTitle, 4),
         ] {
             let mut wm = WmState::new();
             wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
@@ -4796,7 +4797,11 @@ mod tests {
                 other.draw(&wm, &mut whole, now, 0.008);
             }
             let (dark, wanted) = (parts(&fx, &scene, carried), parts(&other, &whole, carried));
-            assert_eq!(dark.len(), 3, "{target:?}: a well, a target and the copy");
+            assert_eq!(
+                dark.len(),
+                drawn,
+                "{target:?}: a well, a target and the copy"
+            );
             fx.look.config.titles = Some(light);
             for step in 0..100_u8 {
                 let from = fx.cache.builds();
