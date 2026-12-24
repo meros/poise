@@ -60,6 +60,11 @@ The first version meant for every day, for people who like sway.
 - GTK 4 programs, bars and lock screens too, crashed at a live switch when a pen device was present,
   and when a touchscreen went away with a finger on them. Both are faults in GTK 4; Poise now works
   around them. One limit stays: [going back to an older build](LIVE_SWITCH.md#what-survives).
+- Waybar and swayr work: Poise answers in the same words as sway. Which programs were tried is in
+  [SWAY_PARITY.md](SWAY_PARITY.md#programs-for-sway).
+- `output <name> transform 90` and `270` turn the screen the same way as in sway. Before, they
+  turned it the other way, so change your config if you had turned the angle round.
+- A login on a computer without 3D graphics, such as a virtual machine, no longer stays black.
 - Services that an earlier login left behind are stopped before Poise starts. A password prompt
   (polkit agent) could stop working because of them.
 - The refresh rate varies only while something fullscreen covers the screen.
