@@ -152,7 +152,7 @@ impl ShellI3 {
             return Point::ZERO;
         };
         let Some(place) = self
-            .current_desktop(eng.world(), eng.now_ms())
+            .current_desktop(eng.world())
             .placement(window)
             .map(|p| p.content)
         else {

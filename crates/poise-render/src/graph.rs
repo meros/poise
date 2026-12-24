@@ -1728,8 +1728,8 @@ pub fn snapped_src(src: Rect, world: Rect, scale: f32, snapped: (f32, f32)) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poise_look_fx::ReconcilerConfig;
-    use poise_testkit::Fx;
+    use poise_look_edge::ReconcilerConfig;
+    use poise_testkit::LookRig;
     use poise_wm::WmState;
 
     /// An outline's own opacity is part of its colour, as it is drawn at rest; only what it
@@ -1864,7 +1864,7 @@ mod tests {
         assert!(res.iter().all(Result::is_ok), "fullscreen on out2");
 
         let mut scene = SceneGraph::new();
-        let mut reconciler = Fx::new(ReconcilerConfig {
+        let mut reconciler = LookRig::new(ReconcilerConfig {
             animate_layout: false,
             ..ReconcilerConfig::default()
         });

@@ -1590,7 +1590,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "poise-look-fx"
+name = "poise-look-edge"
 version = "0.1.0"
 dependencies = [
  "poise-desktop",
@@ -1646,7 +1646,7 @@ dependencies = [
  "image",
  "libc",
  "poise-ai",
- "poise-look-fx",
+ "poise-look-edge",
  "poise-math",
  "poise-presence",
  "poise-scene",
@@ -1704,7 +1704,7 @@ dependencies = [
  "poise-desktop",
  "poise-input",
  "poise-ipc",
- "poise-look-fx",
+ "poise-look-edge",
  "poise-look-win31",
  "poise-math",
  "poise-presence",
@@ -1726,7 +1726,7 @@ name = "poise-testkit"
 version = "0.1.0"
 dependencies = [
  "poise-desktop",
- "poise-look-fx",
+ "poise-look-edge",
  "poise-math",
  "poise-presence",
  "poise-scene",
@@ -1741,6 +1741,8 @@ version = "0.1.0"
 dependencies = [
  "poise-math",
  "serde",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]

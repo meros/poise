@@ -598,7 +598,7 @@ fn tier3_m3_agent_halos_provenance_and_ghost_layout_preview() {
         serde_json::from_str(reply.payload_str().unwrap()).expect("valid visuals json")
     };
 
-    // 1. Annotate windows -> verify Oklch halos & frosted Liquid Glass badges in live SceneGraph.
+    // 1. Annotate windows: each gets a tag of glass, and the one that asks a ring.
     ai.annotate_window(
         win_a.id,
         Some("AGENT"),
@@ -632,14 +632,13 @@ fn tier3_m3_agent_halos_provenance_and_ghost_layout_preview() {
         .find(|w| w["window_id"].as_u64() == Some(win_b.id))
         .expect("win_b visuals");
     assert_eq!(win_a_vis["status"].as_str(), Some("working"));
-    assert_eq!(win_a_vis["halo_visible"].as_bool(), Some(true));
-    assert_eq!(win_a_vis["badge_visible"].as_bool(), Some(true));
+    assert_eq!(win_a_vis["tag_visible"].as_bool(), Some(true));
     assert_eq!(win_b_vis["status"].as_str(), Some("needs_approval"));
-    assert_eq!(win_b_vis["halo_visible"].as_bool(), Some(true));
-    assert_eq!(win_b_vis["badge_visible"].as_bool(), Some(true));
+    assert_eq!(win_b_vis["ring_visible"].as_bool(), Some(true));
+    assert_eq!(win_b_vis["tag_visible"].as_bool(), Some(true));
     assert!(
         vis_ann["glass_count"].as_u64().unwrap_or(0) >= 2,
-        "expected >= 2 Liquid Glass badge pills in SceneGraph, got {vis_ann}"
+        "expected a tag of glass on both windows, got {vis_ann}"
     );
 
     // 2. Capture win_a -> verify Visual Provenance Pulse triggers on win_a!
@@ -653,7 +652,6 @@ fn tier3_m3_agent_halos_provenance_and_ghost_layout_preview() {
         .iter()
         .find(|w| w["window_id"].as_u64() == Some(win_a.id))
         .expect("win_a pulse visuals");
-    assert_eq!(win_a_pulse["provenance_visible"].as_bool(), Some(true));
     assert_eq!(win_a_pulse["provenance_kind"].as_str(), Some("capture"));
     assert!(
         win_a_pulse["provenance_intensity"].as_f64().unwrap_or(0.0) > 0.0,

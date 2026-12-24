@@ -13,10 +13,10 @@
 //! decoded with the types of `swayipc`.
 
 use poise_ipc::{IpcMessage, IpcRouter, IpcSessionInfo, MessageType};
-use poise_look_fx::ReconcilerConfig;
+use poise_look_edge::ReconcilerConfig;
 use poise_math::Rect;
 use poise_shell_i3::ipc::{DrawnFrames, ShellIpc, drawn_frames};
-use poise_testkit::Fx;
+use poise_testkit::LookRig;
 use poise_wm::{AgentAnnotation, WindowId, WmEvent, WmState};
 use swayipc_types::{Node, NodeBorder, NodeType, WindowChange, WindowEvent};
 
@@ -35,7 +35,7 @@ fn wm() -> WmState {
 
 /// Three tiles side by side with the 2 px theme border: a plain window, an agent with
 /// `border none` and an agent with the theme border.
-fn desktop() -> (WmState, Fx, [WindowId; 3]) {
+fn desktop() -> (WmState, LookRig, [WindowId; 3]) {
     let mut wm = wm();
     let plain = wm.open_window("plain", "plain").0;
     let bare = wm.open_window("bare", "bare").0;
@@ -43,12 +43,12 @@ fn desktop() -> (WmState, Fx, [WindowId; 3]) {
     let framed = wm.open_window("framed", "framed").0;
     let _ = wm.annotate_window(bare, agent());
     let _ = wm.annotate_window(framed, agent());
-    let fx = Fx::new(ReconcilerConfig::default());
+    let fx = LookRig::new(ReconcilerConfig::default());
     (wm, fx, [plain, bare, framed])
 }
 
-fn drawn(wm: &WmState, fx: &mut Fx) -> DrawnFrames {
-    let styles = fx.presence.styles(wm, &fx.look.overlays().spotlight, 0);
+fn drawn(wm: &WmState, fx: &mut LookRig) -> DrawnFrames {
+    let styles = fx.presence.styles(wm, &fx.look.overlays().spotlight);
     let metrics = fx.look.output_metrics(wm.outputs.keys().copied()).clone();
     let desktop = fx.cache.desktop(wm, &metrics, &styles);
     drawn_frames(&fx.look, desktop)
@@ -134,7 +134,7 @@ fn a_plain_border_none_says_none_and_keeps_the_thickness_as_sway() {
     let mut wm = wm();
     let _ = wm.open_window("bare", "bare");
     let _ = wm.run_commands("border none");
-    let mut fx = Fx::new(ReconcilerConfig::default());
+    let mut fx = LookRig::new(ReconcilerConfig::default());
     let now = drawn(&wm, &mut fx);
     let none = tree(&mut wm, Some(&now));
     let node = window(&none, "bare");
@@ -163,7 +163,7 @@ fn a_floating_border_none_keeps_the_floating_thickness() {
     let _ = wm.open_window("float", "float");
     let _ = wm.run_commands("floating enable");
     let _ = wm.run_commands("border none");
-    let mut fx = Fx::new(ReconcilerConfig::default());
+    let mut fx = LookRig::new(ReconcilerConfig::default());
     let drawn = drawn(&wm, &mut fx);
     let tree = tree(&mut wm, Some(&drawn));
     let node = window(&tree, "float");

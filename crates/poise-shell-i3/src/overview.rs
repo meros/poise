@@ -18,9 +18,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use poise_config::{InputAction, Keymap};
-use poise_desktop::{Desktop, Halo, Item, Motion, Shown, SpaceId, View};
+use poise_desktop::{Desktop, Item, Motion, Shown, SpaceId, View};
 use poise_input::hit_test;
-use poise_math::{Oklch, Point, Rect};
+use poise_math::{Point, Rect};
 use poise_scene::{SceneGraph, SceneOverride};
 use poise_types::{OutputId, WindowId};
 use poise_wm::{WmCommand, WmState};
@@ -456,9 +456,6 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-/// The highlight of the window under the pointer.
-const HOVER: Oklch = Oklch::new(0.78, 0.16, 235.0, 1.0);
-
 /// The desktop the look draws while the overview is up: `desktop` with every tile's view moved
 /// `mode.progress` of the way into its cell, the titles of groups on those spaces hidden (they
 /// cannot follow single windows), and the hovered window highlighted. Fills `mode.tiles`.
@@ -497,13 +494,6 @@ pub fn apply(
         });
         if mode.hovered == Some(p.window) {
             p.frame.style.chosen = true;
-            p.frame.style.accent = Some(HOVER);
-            p.frame.style.halo = Some(Halo {
-                color: HOVER,
-                expand: 12.0,
-                opacity: 0.6,
-                rim: None,
-            });
         }
     }
     for item in &mut desktop.items {

@@ -1,4 +1,4 @@
-//! The FX look behind the common [`Look`] interface that the backend holds.
+//! The look "Edge, lift, glass" behind the common [`Look`] interface that the backend holds.
 
 use std::any::Any;
 use std::collections::BTreeMap;

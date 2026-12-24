@@ -16,7 +16,7 @@
 //! cells, along rows and along columns, must have cells of `CELL` px. The window that opens or
 //! closes may zoom (the owner allows it): it draws in green, which the check leaves out.
 
-use poise_config::{LookKind, PoiseConfig};
+use poise_config::PoiseConfig;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use poise_render::RgbaFrame;
 
@@ -206,12 +206,11 @@ struct Desk {
 const WHOLE: usize = 36;
 
 impl Desk {
-    fn new(look: LookKind, scale: f64, decorated: bool) -> Self {
+    fn new(scale: f64, decorated: bool) -> Self {
         let mut config = PoiseConfig {
             xwayland: poise_config::XwaylandMode::Disable,
             ..PoiseConfig::default()
         };
-        config.appearance.look = look;
         config.layout.inner_gap = 8.0;
         config.layout.outer_gap = 12.0;
         if !decorated {
@@ -225,7 +224,7 @@ impl Desk {
             comp,
             scale,
             clients: Vec::new(),
-            name: format!("{look:?} at {scale}"),
+            name: format!("at {scale}"),
             frame: 0,
         };
         desk.ok(&format!("poise_set_scale {scale}"));
@@ -296,8 +295,8 @@ impl Desk {
     }
 
     /// Three tiles whose clients answer 1, 3 and 6 frames late, one of them a terminal.
-    fn three(look: LookKind, scale: f64, decorated: bool) -> Self {
-        let mut d = Self::new(look, scale, decorated);
+    fn three(scale: f64, decorated: bool) -> Self {
+        let mut d = Self::new(scale, decorated);
         d.open("a", Fit::Exact, 1);
         d.run("open a", 4);
         d.open("b", Fit::Cells, 3);
@@ -310,8 +309,8 @@ impl Desk {
 
 /// Opens and closes with one to four tiles, nested splits, tabs and a floating window, each
 /// watched to its end.
-fn opens_and_closes(look: LookKind, scale: f64) {
-    let mut d = Desk::new(look, scale, false);
+fn opens_and_closes(scale: f64) {
+    let mut d = Desk::new(scale, false);
     d.open("a", Fit::Exact, 1);
     d.all_measured();
     d.open("b", Fit::Cells, 4);
@@ -339,8 +338,8 @@ fn opens_and_closes(look: LookKind, scale: f64) {
 }
 
 /// Changes that come while the last one still runs.
-fn interrupted(look: LookKind, scale: f64) {
-    let mut d = Desk::three(look, scale, false);
+fn interrupted(scale: f64) {
+    let mut d = Desk::three(scale, false);
     for gap in [1, 3, 7, 12] {
         d.open("x", Fit::Exact, 2);
         d.run("x opens", gap);
@@ -358,8 +357,8 @@ fn interrupted(look: LookKind, scale: f64) {
 }
 
 /// Keyboard moves in the tree: swaps, into a split and out of it.
-fn moves(look: LookKind, scale: f64) {
-    let mut d = Desk::three(look, scale, false);
+fn moves(scale: f64) {
+    let mut d = Desk::three(scale, false);
     d.ok("[app_id=b] focus");
     for cmd in [
         "move right",
@@ -375,8 +374,8 @@ fn moves(look: LookKind, scale: f64) {
     }
 }
 
-fn layouts(look: LookKind, scale: f64) {
-    let mut d = Desk::three(look, scale, false);
+fn layouts(scale: f64) {
+    let mut d = Desk::three(scale, false);
     d.ok("[app_id=b] focus");
     for cmd in [
         "layout toggle split",
@@ -392,8 +391,8 @@ fn layouts(look: LookKind, scale: f64) {
 }
 
 /// Out of the tiles and back: floating, fullscreen, another workspace.
-fn floating_and_workspaces(look: LookKind, scale: f64) {
-    let mut d = Desk::three(look, scale, false);
+fn floating_and_workspaces(scale: f64) {
+    let mut d = Desk::three(scale, false);
     d.ok("[app_id=c] focus");
     for cmd in [
         "floating enable",
@@ -410,8 +409,8 @@ fn floating_and_workspaces(look: LookKind, scale: f64) {
 }
 
 /// Clients that answer after the settle limit, never, or with a size of their own.
-fn odd_clients(look: LookKind, scale: f64) {
-    let mut d = Desk::three(look, scale, false);
+fn odd_clients(scale: f64) {
+    let mut d = Desk::three(scale, false);
     d.clients[0].lag = Some(20);
     d.clients[1].lag = None;
     d.clients[2].fit = Fit::AtLeast(400, 300);
@@ -435,8 +434,8 @@ fn odd_clients(look: LookKind, scale: f64) {
 }
 
 /// Real title bars, rounded corners, and the look's own ring.
-fn decorated(look: LookKind, scale: f64) {
-    let mut d = Desk::three(look, scale, true);
+fn decorated(scale: f64) {
+    let mut d = Desk::three(scale, true);
     d.ok("[app_id=b] focus");
     d.change("border normal 2");
     d.change("move right");
@@ -450,8 +449,8 @@ fn decorated(look: LookKind, scale: f64) {
 }
 
 /// To an output of another scale and back, the first output watched.
-fn across_outputs(look: LookKind, scale: f64) {
-    let mut d = Desk::three(look, scale, false);
+fn across_outputs(scale: f64) {
+    let mut d = Desk::three(scale, false);
     d.ok("poise_add_virtual_output TEST-2 960 600");
     d.ok(&format!(
         "output TEST-2 scale {}",
@@ -462,23 +461,16 @@ fn across_outputs(look: LookKind, scale: f64) {
     d.run("back from the other output", WHOLE);
 }
 
-macro_rules! both_looks {
+macro_rules! tests {
     ($($test:ident = $what:ident($scale:literal);)+) => {$(
-        mod $test {
-            use super::LookKind;
-            #[test]
-            fn edge() {
-                super::$what(LookKind::Edge, $scale);
-            }
-            #[test]
-            fn fx() {
-                super::$what(LookKind::Fx, $scale);
-            }
+        #[test]
+        fn $test() {
+            $what($scale);
         }
     )+};
 }
 
-both_looks! {
+tests! {
     opens_and_closes_at_1 = opens_and_closes(1.0);
     opens_and_closes_at_1_5 = opens_and_closes(1.5);
     interrupted_at_1_5 = interrupted(1.5);

@@ -8,7 +8,7 @@
 use poise_config::InputConfig;
 use poise_desktop::{ItemKey, Part, ResizeEdge};
 use poise_input::SceneHit;
-use poise_look_fx::SceneReconciler;
+use poise_look_edge::SceneReconciler;
 use poise_look_win31::Target;
 use poise_math::Point;
 use poise_scene::SceneGraph;

@@ -46,12 +46,11 @@ impl Frames {
     }
 }
 
-fn base_config(kind: poise_config::LookKind) -> PoiseConfig {
+fn base_config() -> PoiseConfig {
     let mut config = PoiseConfig {
         xwayland: poise_config::XwaylandMode::Disable,
         ..PoiseConfig::default()
     };
-    config.appearance.look = kind;
     config.appearance.explicit = poise_config::Explicit {
         border_width: true,
         corner_radius: true,
@@ -68,8 +67,8 @@ fn base_config(kind: poise_config::LookKind) -> PoiseConfig {
     config
 }
 
-fn compositor(kind: poise_config::LookKind) -> HeadlessCompositor {
-    HeadlessCompositor::start_with_gles(W, H, base_config(kind), true)
+fn compositor() -> HeadlessCompositor {
+    HeadlessCompositor::start_with_gles(W, H, base_config(), true)
 }
 
 fn close(px: [u8; 4], want: [u8; 3], tol: u8) -> bool {
@@ -206,8 +205,9 @@ fn assert_applied(comp: &HeadlessCompositor, label: &str, want_content: bool) {
     }
 }
 
-fn a_new_window_that_commits_at_once_never_rings_over_the_old_one(kind: poise_config::LookKind) {
-    let comp = compositor(kind);
+#[test]
+fn a_new_window_that_commits_at_once_never_rings_over_the_old_one() {
+    let comp = compositor();
     let mut old = first(&comp);
     let mut new = second_without_buffer(&comp);
     new.commit_solid_shm_buffer(GREEN);
@@ -220,8 +220,9 @@ fn a_new_window_that_commits_at_once_never_rings_over_the_old_one(kind: poise_co
     assert_applied(&comp, "fast", true);
 }
 
-fn a_new_window_that_commits_late_never_rings_over_the_old_one(kind: poise_config::LookKind) {
-    let comp = compositor(kind);
+#[test]
+fn a_new_window_that_commits_late_never_rings_over_the_old_one() {
+    let comp = compositor();
     let mut old = first(&comp);
     let mut new = second_without_buffer(&comp);
     let _ = watch(&comp, "slow", Duration::from_millis(120), 6, |_| {
@@ -232,8 +233,9 @@ fn a_new_window_that_commits_late_never_rings_over_the_old_one(kind: poise_confi
     assert_applied(&comp, "slow", true);
 }
 
-fn a_new_window_that_never_commits_never_takes_space(kind: poise_config::LookKind) {
-    let comp = compositor(kind);
+#[test]
+fn a_new_window_that_never_commits_never_takes_space() {
+    let comp = compositor();
     let mut old = first(&comp);
     let _new = second_without_buffer(&comp);
     // Well past the settle timeout: a toplevel that never maps is not in the layout (as in sway).
@@ -251,14 +253,13 @@ fn a_new_window_that_never_commits_never_takes_space(kind: poise_config::LookKin
 }
 
 /// The open transition as the look draws it (`OpenAnim`): scale and alpha `ms` after it started.
-fn open_at(kind: poise_config::LookKind, ms: f32) -> (f32, f32) {
-    let look = PoiseConfig::default().appearance.for_look(kind);
+fn open_at(ms: f32) -> (f32, f32) {
+    let look = PoiseConfig::default()
+        .appearance
+        .for_look(poise_config::LookKind::Edge);
     let t = (ms / look.animation_duration_ms).clamp(0.0, 1.0);
-    let eased = match kind {
-        // `cubic-bezier(0, 0, 0, 1)`.
-        poise_config::LookKind::Edge => t.cbrt().powi(2) * (3.0 - 2.0 * t.cbrt()),
-        _ => 1.0 - (1.0 - t).powi(3),
-    };
+    // `cubic-bezier(0, 0, 0, 1)`.
+    let eased = t.cbrt().powi(2) * (3.0 - 2.0 * t.cbrt());
     (look.open_scale + (1.0 - look.open_scale) * eased, eased)
 }
 
@@ -289,8 +290,9 @@ fn old_right(frame: &RgbaFrame) -> u32 {
 /// The new window fades and zooms in from its first buffer on, below the old window that has not
 /// moved yet: what the old window uncovers shows the new one as far into its transition as the
 /// time since that buffer, and nothing of it is ever over the old one.
-fn a_new_window_opens_below_an_old_one_that_answers_late(kind: poise_config::LookKind) {
-    let comp = compositor(kind);
+#[test]
+fn a_new_window_opens_below_an_old_one_that_answers_late() {
+    let comp = compositor();
     let film = Frames::new();
     let mut old = first(&comp);
     let mut new = second_without_buffer(&comp);
@@ -317,7 +319,7 @@ fn a_new_window_opens_below_an_old_one_that_answers_late(kind: poise_config::Loo
         }
         if edge + 2 * BORDER as u32 + 4 < x {
             uncovered_at.get_or_insert(ms);
-            let (_, want) = open_at(kind, ms - 16.0);
+            let (_, want) = open_at(ms - 16.0);
             // Green over red, so what the old window's cross-fade leaves does not count.
             let px = frame.pixel(x, H / 2);
             let got = (f32::from(px[1]) - f32::from(px[0])) / f32::from(0xC0u8 - 0x20);
@@ -340,8 +342,9 @@ fn a_new_window_opens_below_an_old_one_that_answers_late(kind: poise_config::Loo
 
 /// The ring is the window's own: in every frame of the open and the close transition it has the
 /// content's centre, scale and alpha.
-fn the_ring_follows_the_window_as_it_opens_and_closes(kind: poise_config::LookKind) {
-    let comp = compositor(kind);
+#[test]
+fn the_ring_follows_the_window_as_it_opens_and_closes() {
+    let comp = compositor();
     let film = Frames::new();
     // A small window in the corner, far from the row that is measured: edge draws a ring only
     // where there is a choice of windows.
@@ -408,8 +411,9 @@ fn the_ring_follows_the_window_as_it_opens_and_closes(kind: poise_config::LookKi
 
 /// The new window takes its normal height with no jump: once it is opened and the old window has
 /// arrived, no later frame differs. With gaps and shadows as in a common config.
-fn no_jump_when_the_open_transition_ends(kind: poise_config::LookKind) {
-    let mut config = base_config(kind);
+#[test]
+fn no_jump_when_the_open_transition_ends() {
+    let mut config = base_config();
     config.layout.inner_gap = 4.0;
     config.appearance.border_width = 1.0;
     config.appearance.corner_radius = 14.0;
@@ -451,30 +455,3 @@ fn no_jump_when_the_open_transition_ends(kind: poise_config::LookKind) {
     let steps: Vec<u8> = frames.windows(2).map(|w| diff(&w[0], &w[1])).collect();
     println!("difference to the frame before: {steps:?}");
 }
-
-/// Every test here holds in both looks that move windows this way.
-macro_rules! both_looks {
-    ($($test:ident),+ $(,)?) => {
-        mod edge {
-            $(#[test]
-            fn $test() {
-                super::$test(poise_config::LookKind::Edge);
-            })+
-        }
-        mod fx {
-            $(#[test]
-            fn $test() {
-                super::$test(poise_config::LookKind::Fx);
-            })+
-        }
-    };
-}
-
-both_looks!(
-    a_new_window_that_commits_at_once_never_rings_over_the_old_one,
-    a_new_window_that_commits_late_never_rings_over_the_old_one,
-    a_new_window_that_never_commits_never_takes_space,
-    a_new_window_opens_below_an_old_one_that_answers_late,
-    no_jump_when_the_open_transition_ends,
-    the_ring_follows_the_window_as_it_opens_and_closes,
-);

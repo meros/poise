@@ -1,9 +1,9 @@
 //! The look "Edge, lift, glass" (`poise_look edge`, `docs/LOOK_EDGE.md`): a ring on the edge says
 //! which window has the focus, a shadow says what is loose, and glass is what is not a window.
 //!
-//! It is a way for [`SceneReconciler`](crate::SceneReconciler) to draw, not a look of its own:
-//! where windows go, the springs, the cross-fades and the settle rule are the reconciler's. This
-//! module draws what is on and around the windows.
+//! Where windows go, the springs, the cross-fades and the settle rule are the
+//! [`SceneReconciler`](crate::SceneReconciler)'s. This module draws what is on and around the
+//! windows.
 //!
 //! A line that lets something through carries its strength as the opacity of its node and not in
 //! its colour: the renderer blends an outline's opacity as clients and the mockup do, in sRGB,
@@ -19,8 +19,7 @@ use poise_math::{LinearRgba, Mat4, Rect, SpringConfig, Squircle, Srgba};
 use poise_scene::{HitTag, NodeView, SceneGraph, SceneNodeId, SceneNodeKind, TextFont, Transition};
 use poise_shell::Edges;
 use poise_types::{
-    GlassSurfaceKind, LayerEffects, TextMeasure, TitleAlign, TitleBars, TitleClass, WindowId,
-    WindowShadow,
+    GlassSurfaceKind, LayerEffects, TextMeasure, TitleAlign, TitleClass, WindowId, WindowShadow,
 };
 
 use crate::SceneReconciler;
@@ -368,12 +367,12 @@ impl Palette {
 }
 
 /// Height of one row of titles with the room below it.
-pub(crate) fn row_height(config: &ReconcilerConfig, style: &EdgeStyle) -> f32 {
+pub(crate) fn row_height(config: &ReconcilerConfig) -> f32 {
     let font = config.text_measure.as_ref().map_or(0.0, |m| {
         m.line_height(&TextFont::default(), text_px(config))
     });
     let strip = match &config.titles {
-        Some(titles) if style.title_padding => titles.bar_height(font),
+        Some(titles) if config.edge.title_padding => titles.bar_height(font),
         // As the default strip has it, at least 4 px above and below the text in its pill.
         _ => STRIP_H.max(font + 4.0 * STRIP_INSET),
     };
@@ -412,10 +411,16 @@ fn shadows(style: &EdgeStyle, lift: f32, focused: bool) -> [WindowShadow; 2] {
     if let Some(own) = style.shadow {
         let mut color = own.color_for(focused);
         color.a *= lift.min(1.0);
-        let main = WindowShadow { color, ..own };
+        // The colour is chosen here: with `inactive_color` left in, a flat window without the
+        // focus would get that one, at its full strength.
+        let main = WindowShadow {
+            color,
+            inactive_color: None,
+            ..own
+        };
         let none = WindowShadow {
             color: Srgba::new(0.0, 0.0, 0.0, 0.0),
-            ..own
+            ..main
         };
         return [main, none];
     }
@@ -636,6 +641,17 @@ impl EdgeState {
             .chain([&self.selection, &self.resize])
             .filter_map(|panel| panel.group)
             .chain(self.strips.values().flat_map(Strip::nodes))
+    }
+
+    /// The group nodes of the previews.
+    #[cfg(test)]
+    pub(crate) fn preview_groups(&self) -> impl Iterator<Item = SceneNodeId> + '_ {
+        self.previews.iter().filter_map(|(_, panel)| panel.group)
+    }
+
+    /// The glass of the tag on `window`.
+    pub(crate) fn tag_node(&self, window: WindowId) -> Option<SceneNodeId> {
+        self.windows.get(&window)?.tag.pane.glass
     }
 
     /// Its nodes went with its group, or go with the group's closing animation.
@@ -966,14 +982,13 @@ fn remove_tag(scene: &mut SceneGraph, tag: &mut TagNodes) {
     }
 }
 
-/// The dot of an agent's tag: its hue says what the agent does. The breathing of its lightness
-/// is left out, as nothing in this look moves while nothing happens.
+/// The dot of an agent's tag: its hue says what the agent does.
 fn badge_dot(badge: &Badge, tone: &Tone) -> LinearRgba {
     if badge.asks {
         return tone.warn.to_linear();
     }
     let l = if *tone == LIGHT { 0.50 } else { 0.72 };
-    poise_math::Oklch::new(l, 0.09, badge.dot.h, 1.0).to_linear_rgba()
+    poise_math::Oklch::new(l, 0.09, badge.hue, 1.0).to_linear_rgba()
 }
 
 /// What a tag says: its first letter large, as every word of the shell.
@@ -1044,7 +1059,7 @@ impl SceneReconciler {
         moving: bool,
         now_ms: u64,
     ) -> EdgeFrame {
-        let style = self.config.edge.unwrap_or_default();
+        let style = self.config.edge;
         let animate = self.config.animate_layout;
         let ring = self.wanted_ring(p, desktop, border_w);
         let floats = p.plan.states.tiled == Edges::NONE;
@@ -1253,10 +1268,10 @@ impl SceneReconciler {
         }
         let brush = self.brush(glass);
         let tone = brush.tone;
-        let align = self.config.edge.and_then(|e| e.title_align);
-        let pad = match (&self.config.titles, self.config.edge) {
-            (Some(TitleBars { padding_h, .. }), Some(e)) if e.title_padding => {
-                (padding_h - STRIP_INSET).max(4.0)
+        let align = self.config.edge.title_align;
+        let pad = match &self.config.titles {
+            Some(titles) if self.config.edge.title_padding => {
+                (titles.padding_h - STRIP_INSET).max(4.0)
             }
             _ => PILL_PAD,
         };
@@ -1724,6 +1739,31 @@ fn tag_place(r: &Resize, [upright, level]: [Option<Rect>; 2], width: f32, bounds
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flat_window_casts_none_of_the_shadow_that_the_config_shapes() {
+        let own = WindowShadow {
+            color: Srgba::new(0.0, 0.0, 0.0, 0.6),
+            inactive_color: Some(Srgba::new(0.0, 0.0, 0.0, 0.4)),
+            ..WindowShadow::default()
+        };
+        let style = EdgeStyle {
+            shadows: true,
+            shadow: Some(own),
+            ..EdgeStyle::default()
+        };
+        for (focused, full) in [(true, 0.6), (false, 0.4)] {
+            for (lift, want) in [(0.0, 0.0), (1.0, full)] {
+                let [main, contact] = shadows(&style, lift, focused);
+                assert_eq!(
+                    main.color_for(focused).a,
+                    want,
+                    "lift {lift}, focused {focused}"
+                );
+                assert_eq!(contact.color_for(focused).a, 0.0);
+            }
+        }
+    }
 
     #[test]
     fn the_outside_line_is_in_the_other_tone() {

@@ -165,4 +165,19 @@ mod tests {
             }
         );
     }
+
+    /// A build from before 0.9 may hand over the look that is gone.
+    #[test]
+    fn the_look_that_is_gone_becomes_edge() {
+        let read: RuntimeSettings =
+            serde_json::from_value(json!({ "inner_gap": 7.0, "look": "fx" })).unwrap();
+        assert_eq!(
+            read,
+            RuntimeSettings {
+                inner_gap: Some(7.0),
+                look: Some(LookKind::Edge),
+                ..RuntimeSettings::default()
+            }
+        );
+    }
 }

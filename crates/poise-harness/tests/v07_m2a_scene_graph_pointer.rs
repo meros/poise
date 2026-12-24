@@ -48,7 +48,6 @@ fn approx_point(actual: (f64, f64), expected: (f64, f64), eps: f64) -> bool {
 #[test]
 fn tier3_scaled_and_translated_workspace_delivers_exact_inverse_transformed_pointer_coords() {
     let mut cfg = PoiseConfig::default();
-    cfg.appearance.look = poise_config::LookKind::Fx;
     cfg.layout.inner_gap = 0.0;
     cfg.layout.outer_gap = 0.0;
     cfg.appearance.border_width = 0.0;
@@ -139,7 +138,6 @@ fn tier3_scaled_and_translated_workspace_delivers_exact_inverse_transformed_poin
 #[test]
 fn tier3_scaled_window_with_border_inset_delivers_exact_local_pos() {
     let mut cfg = PoiseConfig::default();
-    cfg.appearance.look = poise_config::LookKind::Fx;
     cfg.layout.inner_gap = 0.0;
     cfg.layout.outer_gap = 0.0;
     cfg.appearance.border_width = 10.0;

@@ -21,7 +21,7 @@ const TOLERANCE: u8 = 2;
 /// Premultiplied black at 80 %.
 const BLACK_80: u32 = 0xCC00_0000;
 
-fn compositor(look: poise_config::LookKind, blur: bool) -> HeadlessCompositor {
+fn compositor(blur: bool) -> HeadlessCompositor {
     let mut config = PoiseConfig {
         xwayland: poise_config::XwaylandMode::Disable,
         wallpaper: WallpaperConfig {
@@ -30,7 +30,6 @@ fn compositor(look: poise_config::LookKind, blur: bool) -> HeadlessCompositor {
         },
         ..PoiseConfig::default()
     };
-    config.appearance.look = look;
     config.appearance.explicit = poise_config::Explicit {
         border_width: true,
         corner_radius: true,
@@ -158,6 +157,17 @@ impl<'a> Film<'a> {
 
     /// Run `cmd` on a desktop at rest and check each frame until it is at rest again.
     fn check(&self, label: &str, cmd: &str, clients: &mut [&mut Terminal]) {
+        self.check_beside(label, cmd, &(0..0), clients);
+    }
+
+    /// [`Self::check`] of everything but `rows`.
+    fn check_beside(
+        &self,
+        label: &str,
+        cmd: &str,
+        rows: &std::ops::Range<u32>,
+        clients: &mut [&mut Terminal],
+    ) {
         let before = self.shot(&format!("{label}-before.png"));
         let mut at_rest: Vec<[u8; 4]> = Vec::new();
         for (_, c) in flat_spots(&before) {
@@ -174,7 +184,7 @@ impl<'a> Film<'a> {
             let frame = self.shot(&format!("{label}-{i:03}.png"));
             moving += usize::from(frame.data != last.data);
             let bad: Vec<_> = flat_spots(&frame)
-                .filter(|(_, c)| !at_rest.iter().any(|r| near(*r, *c)))
+                .filter(|((_, y), c)| !rows.contains(y) && !at_rest.iter().any(|r| near(*r, *c)))
                 .collect();
             if let Some(((x, y), c)) = bad.first() {
                 wrong.push(format!(
@@ -195,8 +205,8 @@ impl<'a> Film<'a> {
     }
 }
 
-fn run(look: poise_config::LookKind, margin: i32, blur: bool) {
-    let comp = compositor(look, blur);
+fn run(margin: i32, blur: bool) {
+    let comp = compositor(blur);
     let film = Film::new(&comp);
     let mut a = Terminal::open(&comp, "a", margin, BLACK_80);
     film.settle(&mut [&mut a]);
@@ -209,39 +219,45 @@ fn run(look: poise_config::LookKind, margin: i32, blur: bool) {
     comp.run_command("[app_id=a] floating disable");
     let mut b = Terminal::open(&comp, "b", margin, BLACK_80);
     film.settle(&mut [&mut a, &mut b]);
-    // Side by side, one grows while the other shrinks. A tile that is resized gets a tag with its
-    // size and a mark on the seam in edge, both with colours of their own: there both tiles
-    // shrink and grow with the gap between them.
-    let changes = if look == poise_config::LookKind::Edge {
-        ["gaps inner all set 60", "gaps inner all set 20"]
-    } else {
-        [
-            "[app_id=a] resize grow width 120 px",
-            "[app_id=a] resize shrink width 160 px",
-        ]
-    };
-    for (label, cmd) in ["first", "second"].into_iter().zip(changes) {
+    for (label, cmd) in [
+        ("shrink", "gaps inner all set 60"),
+        ("grow", "gaps inner all set 20"),
+    ] {
         film.check(label, cmd, &mut [&mut a, &mut b]);
+        film.settle(&mut [&mut a, &mut b]);
+    }
+    // Side by side, one grows while the other shrinks. The tag with the size and the mark on the
+    // seam have colours of their own: the rows they are in do not count.
+    let marked = H / 2 - 60..H / 2 + 60;
+    for (label, cmd) in [
+        ("first", "[app_id=a] resize grow width 120 px"),
+        ("second", "[app_id=a] resize shrink width 160 px"),
+    ] {
+        film.check_beside(label, cmd, &marked, &mut [&mut a, &mut b]);
         film.settle(&mut [&mut a, &mut b]);
     }
 }
 
-fn a_see_through_window_keeps_its_alpha_while_it_changes_size(look: poise_config::LookKind) {
-    run(look, 0, false);
+#[test]
+fn a_see_through_window_keeps_its_alpha_while_it_changes_size() {
+    run(0, false);
 }
 
-fn a_see_through_window_with_its_own_shadow_margin_keeps_its_alpha(look: poise_config::LookKind) {
-    run(look, 12, false);
+#[test]
+fn a_see_through_window_with_its_own_shadow_margin_keeps_its_alpha() {
+    run(12, false);
 }
 
-fn a_see_through_window_over_blur_keeps_its_alpha(look: poise_config::LookKind) {
-    run(look, 0, true);
+#[test]
+fn a_see_through_window_over_blur_keeps_its_alpha() {
+    run(0, true);
 }
 
 /// `Mod+arrow` on a see-through tile with blur: while it passes over its red neighbour, the red
 /// shows through it, as it does through a floating window. At rest neither is under the other.
-fn a_see_through_tile_shows_the_tile_it_moves_across(look: poise_config::LookKind) {
-    let comp = compositor(look, true);
+#[test]
+fn a_see_through_tile_shows_the_tile_it_moves_across() {
+    let comp = compositor(true);
     let film = Film::new(&comp);
     let mut red = Terminal::open(&comp, "red", 0, 0xFFFF_1010);
     let mut black = Terminal::open(&comp, "black", 0, BLACK_80);
@@ -269,28 +285,3 @@ fn a_see_through_tile_shows_the_tile_it_moves_across(look: poise_config::LookKin
     film.settle(&mut [&mut red, &mut black]);
     assert_eq!(red_through_black(&film.shot("after.png")), 0);
 }
-
-/// Every test here holds in both looks that move windows this way.
-macro_rules! both_looks {
-    ($($test:ident),+ $(,)?) => {
-        mod edge {
-            $(#[test]
-            fn $test() {
-                super::$test(poise_config::LookKind::Edge);
-            })+
-        }
-        mod fx {
-            $(#[test]
-            fn $test() {
-                super::$test(poise_config::LookKind::Fx);
-            })+
-        }
-    };
-}
-
-both_looks!(
-    a_see_through_tile_shows_the_tile_it_moves_across,
-    a_see_through_window_keeps_its_alpha_while_it_changes_size,
-    a_see_through_window_with_its_own_shadow_margin_keeps_its_alpha,
-    a_see_through_window_over_blur_keeps_its_alpha,
-);

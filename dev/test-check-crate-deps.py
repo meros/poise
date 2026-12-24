@@ -45,13 +45,13 @@ class CheckCrateDeps(unittest.TestCase):
 
     def test_wm_and_look_are_apart_in_both_directions_and_through_others(self):
         for wm in ("poise-wm", "poise-wm-i3"):
-            self.assertEqual(len(errors({wm: ["poise-look-fx"], "poise-look-fx": []})), 1)
-            self.assertEqual(len(errors({wm: [], "poise-look-fx": [wm]})), 1)
-            via = errors({wm: [], "poise-config": [wm], "poise-look-fx": ["poise-config"]})
-            self.assertIn(f"poise-look-fx -> poise-config -> {wm}", via[0])
+            self.assertEqual(len(errors({wm: ["poise-look-edge"], "poise-look-edge": []})), 1)
+            self.assertEqual(len(errors({wm: [], "poise-look-edge": [wm]})), 1)
+            via = errors({wm: [], "poise-config": [wm], "poise-look-edge": ["poise-config"]})
+            self.assertIn(f"poise-look-edge -> poise-config -> {wm}", via[0])
 
     def test_planned_crates_are_known_and_others_are_not(self):
-        planned = ["poise-types", "poise-shell", "poise-desktop", "poise-look-fx", "poise-shell-i3"]
+        planned = ["poise-types", "poise-shell", "poise-desktop", "poise-look-edge", "poise-shell-i3"]
         self.assertEqual(errors({name: [] for name in planned}), [])
         self.assertIn("which side", errors({"poise-new": []})[0])
 

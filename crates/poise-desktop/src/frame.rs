@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use poise_math::{Oklch, Rect, Size};
+use poise_math::{Rect, Size};
 use poise_shell::Edges;
 
 use crate::{GroupKind, PartSet};
@@ -43,12 +43,7 @@ pub struct StyleOverrides {
     pub hidden_edges: Edges,
     pub blur: Option<bool>,
     pub shadow: Option<bool>,
-    /// Colour of the border, in place of the theme's.
-    pub accent: Option<Oklch>,
-    pub halo: Option<Halo>,
     pub badge: Option<Badge>,
-    /// A short glow around the item that fades away.
-    pub pulse: Option<Pulse>,
     /// Draw above everything that is not raised, such as the veil of a spotlight. Nothing that is
     /// fullscreen is raised.
     pub raise: bool,
@@ -56,40 +51,14 @@ pub struct StyleOverrides {
     pub chosen: bool,
 }
 
-/// A soft glow behind the frame.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Halo {
-    pub color: Oklch,
-    /// How far it reaches outside of the frame, in logical pixels.
-    pub expand: f32,
-    pub opacity: f32,
-    pub rim: Option<Rim>,
-}
-
-/// A line on the frame that stands out.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Rim {
-    pub color: Oklch,
-    pub thickness: f32,
-    pub highlight: f32,
-}
-
 /// A small sign in a corner of the window, or a dot in its slot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Badge {
     pub text: String,
-    /// sRGB.
-    pub fill: [u8; 3],
-    pub dot: Oklch,
+    /// Hue of its dot, in degrees, as in Oklch.
+    pub hue: f32,
     /// It waits for the user.
     pub asks: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Pulse {
-    pub color: Oklch,
-    /// From 0 to 1.
-    pub intensity: f32,
 }
 
 /// What layout must know about a look. Plain data, made by the look for each output.
