@@ -414,5 +414,11 @@ if grep -q '^kill-lock-pending' "$OUT/freeze.txt"; then
 fi
 check "the CRTCs never went inactive unasked (no modeset)" "[[ ! -s $OUT/inactive.txt ]]"
 
+# 11. The end of Poise itself, also at the switches above. The first Poise may be an older build.
+kill -TERM "$HOST_PID" 2>/dev/null || true
+for _ in $(seq 1 100); do kill -0 "$HOST_PID" 2>/dev/null || break; sleep 0.1; done
+check "Poise never crashed by itself, also not while it ended" \
+    "! awk '/^poise-host: started/ { n++ } n > 1' $OUT/host.log | grep -aE 'fatal signal|panicked'"
+
 say "output in $OUT"
 ((FAILS == 0)) && say "PASS" || die "$FAILS checks failed"
