@@ -823,7 +823,8 @@ pub(crate) struct Place {
 
 /// A material as glass that is `height` high at its smallest.
 fn glass_of(config: &BTreeMap<String, LayerEffects>, tone: &Tone, height: f32) -> LayerEffects {
-    let own = ["tab-strip", "swaypplet-bar"]
+    // Posture's bar, also under the name from when it was swaypplet.
+    let own = ["tab-strip", "posture-bar", "swaypplet-bar"]
         .iter()
         .filter_map(|name| config.get(*name))
         .find(|fx| fx.has_backdrop_effect());
@@ -1869,6 +1870,31 @@ fn tag_place(r: &Resize, [upright, level]: [Option<Rect>; 2], width: f32, bounds
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn titles_take_the_glass_of_the_bar_under_either_name() {
+        // Each glass is told by its frost.
+        let frost = |names: &[(&str, f32)]| {
+            let config = names.iter().map(|&(name, frost)| {
+                let glass = LayerEffects {
+                    frost,
+                    ..bar_glass()
+                };
+                (name.to_string(), glass)
+            });
+            glass_of(&config.collect(), &DARK, 32.0).frost
+        };
+        let (strip, new, old) = (
+            ("tab-strip", 0.1),
+            ("posture-bar", 0.2),
+            ("swaypplet-bar", 0.3),
+        );
+        assert_eq!(frost(&[new]), 0.2);
+        assert_eq!(frost(&[old]), 0.3);
+        assert_eq!(frost(&[old, new]), 0.2);
+        assert_eq!(frost(&[old, new, strip]), 0.1);
+        assert_eq!(frost(&[]), bar_glass().frost);
+    }
 
     #[test]
     fn the_outside_line_is_in_the_other_tone() {

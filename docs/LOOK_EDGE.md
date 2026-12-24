@@ -37,7 +37,8 @@ Sizes are logical pixels.
 | Agent | A glass tag at the bottom right; when it needs the user, also a steady warning ring |
 
 Whether the desktop is light or dark is read from `client.unfocused` child_border. The glass is the
-material `layer_effects "tab-strip"`, else `"swaypplet-bar"`, else a copy of swaypplet's own.
+material `layer_effects "tab-strip"`, else `"posture-bar"` or `"swaypplet-bar"`
+(the shell's name before), else a copy of the shell's own.
 
 ## Light and dark
 
