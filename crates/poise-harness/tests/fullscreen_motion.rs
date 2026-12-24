@@ -1,15 +1,16 @@
-//! Tier 3: going fullscreen and back is one motion. The window grows from its own place over its
-//! siblings and the bar, which stay until it covers them, and on the way back they are there
-//! under it from the first frame.
+//! Tier 3: going fullscreen and back is one motion. The window grows from its own place. Its
+//! siblings fade out as it starts, in about 120 ms, and the bar stays until it is covered. On the
+//! way back all of that is there under an opaque window from the first frame, and fades in as
+//! quickly around one that never hid it.
 //!
 //! Every window, the bar and the wallpaper have a flat colour of their own, and only the
-//! wallpaper is blue. So a spot of a sibling that turns blue is a sibling that was cut out.
+//! wallpaper is blue. So how blue a spot of a sibling is says how far that has faded.
 //!
 //! `FULLSCREEN_FRAMES=<dir>` keeps every frame as a PNG.
 
 use poise_config::{LookKind, PoiseConfig, WallpaperConfig};
 use poise_harness::{HeadlessCompositor, RecordedPointerEvent, WaylandTestClient};
-use poise_render::RgbaFrame;
+use poise_render::{RendererPreference, RgbaFrame};
 use std::path::PathBuf;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
 
@@ -96,14 +97,18 @@ struct Desk {
 
 impl Desk {
     fn new(look: LookKind) -> Self {
+        Self::with(look, RendererPreference::Gles)
+    }
+
+    fn with(look: LookKind, renderer: RendererPreference) -> Self {
         let keep = std::env::var("FULLSCREEN_FRAMES").ok().map(|dir| {
             let test = std::thread::current().name().unwrap_or("t").to_string();
-            let dir = PathBuf::from(dir).join(format!("{test}-{look:?}"));
+            let dir = PathBuf::from(dir).join(format!("{test}-{look:?}-{renderer:?}"));
             std::fs::create_dir_all(&dir).expect("a folder for the frames");
             dir
         });
         Self {
-            comp: HeadlessCompositor::start_with_gles(W, H, config(look), true),
+            comp: HeadlessCompositor::start_with_renderer(W, H, config(look), renderer),
             keep,
         }
     }
@@ -263,11 +268,45 @@ fn assert_stays(label: &str, frames: &[RgbaFrame], spot: (u32, u32), argb: u32) 
     }
 }
 
+/// A spot of a sibling at the right edge of the output, which the red window reaches last.
+fn far_spot(rest: &RgbaFrame, argb: u32) -> (u32, u32) {
+    let (l, t, r, b) = box_of(rest, argb).expect("in view");
+    assert!(r - l > 80, "{argb:x} is {l} to {r}");
+    (r - 26, (t + b) / 2)
+}
+
+fn blue(frames: &[RgbaFrame], (x, y): (u32, u32)) -> Vec<u8> {
+    frames.iter().map(|f| f.pixel(x, y)[2]).collect()
+}
+
+const WALLPAPER: u8 = 0xE6;
+/// The first frame shows what was; 120 ms are seven and a half more, and one for the rounding.
+const FADED: usize = 9;
+
+/// The sibling at `spot` fades from the first frames on, quick first, and is gone in time, while
+/// the red window is still on its way.
+fn assert_fades_out(label: &str, frames: &[RgbaFrame], spot: (u32, u32)) {
+    let is = blue(&frames[..=FADED], spot);
+    assert!(is[0] < 60, "{label}: gone in the first frame: {is:?}");
+    assert!(is[3] > 100, "{label}: it lingers: {is:?}");
+    assert!(is.is_sorted(), "{label}: not one way: {is:?}");
+    assert!(is[1] < 200 && is[2] < 230, "{label}: cut, no fade: {is:?}");
+    assert!(
+        is[FADED].abs_diff(WALLPAPER) <= 3,
+        "{label}: still there after 120 ms: {is:?}"
+    );
+    let (_, _, right, _) = box_of(&frames[FADED], RED).expect("the red window");
+    assert!(right < W - 4, "{label}: the window is there, at {right}");
+}
+
 const WHOLE: Box4 = (0, 0, W, H);
 
 /// In and out with the red window, all windows and the bar checked in every frame.
 fn in_and_out(look: LookKind, lag: usize, while_covered: Option<&str>) {
-    let desk = Desk::new(look);
+    in_and_out_on(&Desk::new(look), lag, while_covered);
+}
+
+fn in_and_out_on(desk: &Desk, lag: usize, while_covered: Option<&str>) {
     let (_bar, mut apps) = desk.three(RED);
     let rest = desk.shot("rest");
     let own = box_of(&rest, RED).expect("a");
@@ -281,8 +320,10 @@ fn in_and_out(look: LookKind, lag: usize, while_covered: Option<&str>) {
     desk.run("[app_id=a] fullscreen enable");
     let frames = desk.film("in", FRAMES, &mut apps);
     let boxes: Vec<_> = frames.iter().map(|f| box_of(f, RED).unwrap()).collect();
-    for (spot, argb) in before {
-        assert_stays("in", &frames, spot, argb);
+    let [_, _, (bar, _)] = before;
+    assert_stays("in", &frames, bar, BAR);
+    for argb in [GREEN, OLIVE] {
+        assert_fades_out("in", &frames, far_spot(&rest, argb));
     }
     assert_whole("in", &frames, RED);
     assert_glides("in", &boxes, own, WHOLE);
@@ -318,6 +359,13 @@ fn in_and_out_is_one_motion_in_edge() {
 #[test]
 fn in_and_out_is_one_motion_in_fx() {
     in_and_out(LookKind::Fx, 1, None);
+}
+
+#[test]
+fn in_and_out_is_one_motion_on_vulkan() {
+    for look in [LookKind::Edge, LookKind::Fx] {
+        in_and_out_on(&Desk::with(look, RendererPreference::Vulkan), 1, None);
+    }
 }
 
 /// The client draws its new size long after the hold and the crossfade's wait are over.
@@ -364,49 +412,153 @@ fn toggled_again_on_the_way_it_turns_round() {
     }
 }
 
-/// A see-through window shows its sibling, not the wallpaper, all the way.
+/// Siblings go as quickly under a see-through window, and come back as quickly, with no jump.
 #[test]
-fn a_see_through_window_shows_what_is_under_it() {
+fn a_see_through_window_has_its_siblings_fade_with_it() {
     for look in [LookKind::Edge, LookKind::Fx] {
         let desk = Desk::new(look);
         let (_bar, mut apps) = desk.three(BLACK_80);
         let rest = desk.shot("rest");
-        let (x, y) = middle(box_of(&rest, GREEN).expect("b"));
-        let covered = |c: [u8; 4]| c[1] < 60;
-        // The far corner, clear of the bar and the round corners.
-        let far = |f: &RgbaFrame| f.pixel(W - 3, H - 40);
+        let spot = far_spot(&rest, GREEN);
 
         desk.run("[app_id=a] fullscreen enable");
         let frames = desk.film("in", FRAMES, &mut apps);
-        let mut seen_through = 0;
-        for (i, frame) in frames.iter().enumerate() {
-            let is = frame.pixel(x, y);
-            if frame.pixel(x, y) == rest.pixel(x, y) {
-                continue;
-            }
-            // The window's own border passes the spot too. Within a level or two: 8-bit scene
-            // targets round the same colour a level apart here and there.
-            let (l, r) = (frame.pixel(x - 5, y), frame.pixel(x + 5, y));
-            let flat = l.iter().zip(r).all(|(a, b)| a.abs_diff(b) <= 2);
-            if far(frame) == far(&rest) && flat && covered(is) {
-                seen_through += 1;
-                assert!(
-                    near(is, 0xFF06_2006, 5),
-                    "{look:?} in {i}: black at 80 % over green, not {is:?}"
-                );
-            }
-        }
-        assert!(seen_through > 1, "{look:?}: never seen on the way");
+        let is = blue(&frames[..=FADED], spot);
+        assert!(is[0] < 60 && is.is_sorted(), "{look:?} in: {is:?}");
+        assert!(is[FADED].abs_diff(WALLPAPER) <= 6, "{look:?} in: {is:?}");
+        // Black at 80 % over the wallpaper, and nothing green in it.
+        let [_, g, b, _] = frames[FRAMES - 1].pixel(spot.0, spot.1);
+        assert!(b > 30 && b < 60 && g < 20, "{look:?}: {g} {b}");
 
         desk.settle(&mut apps);
         desk.run("[app_id=a] fullscreen disable");
         let frames = desk.film("out", FRAMES, &mut apps);
-        for (i, frame) in frames.iter().enumerate().skip(1) {
-            let is = frame.pixel(x, y);
-            assert!(is[2] < 20 || near(is, GREEN, 6), "{look:?} out {i}: {is:?}");
-        }
-        assert!(near(frames.last().unwrap().pixel(x, y), GREEN, 3));
+        let green: Vec<u8> = frames.iter().map(|f| f.pixel(spot.0, spot.1)[1]).collect();
+        assert!(green[0] < 20, "{look:?} out: they pop in: {green:?}");
+        assert!(green[1] < green[FADED], "{look:?} out: {green:?}");
+        assert!(near(frames[FRAMES - 1].pixel(spot.0, spot.1), GREEN, 3));
+        // The bar comes back with them.
+        let bar: Vec<u8> = frames.iter().map(|f| f.pixel(W / 2, 3)[0]).collect();
+        assert!(bar[0] < 40 && bar[2] > bar[0], "{look:?} out, bar: {bar:?}");
+        assert!(bar[1] < 0xB0, "{look:?} out: the bar pops in: {bar:?}");
+        assert!(near(frames[FRAMES - 1].pixel(W / 2, 3), BAR, 3));
     }
+}
+
+/// Undone while the siblings still fade, or just after: they come back from where they are. Also
+/// with a client that has not drawn anything new by then.
+#[test]
+fn undone_while_they_fade_they_come_back_from_where_they_are() {
+    for look in [LookKind::Edge, LookKind::Fx] {
+        for lag in [1, 30] {
+            for turn in [2, 4, 12] {
+                let desk = Desk::new(look);
+                let (_bar, mut apps) = desk.three(RED);
+                let rest = desk.shot("rest");
+                let spots = [GREEN, OLIVE].map(|c| far_spot(&rest, c));
+                apps[0].lag = lag;
+                desk.run("[app_id=a] fullscreen enable");
+                let mut frames = desk.film(&format!("{lag}-{turn}-in"), turn, &mut apps);
+                desk.run("[app_id=a] fullscreen disable");
+                frames.extend(desk.film(&format!("{lag}-{turn}-out"), FRAMES, &mut apps));
+                for spot in spots {
+                    let is = blue(&frames, spot);
+                    let label = format!("{look:?}, lag {lag}, turned at {turn}: {is:?}");
+                    // The first frame after the turn may be one more step of the way out.
+                    let top = is.iter().copied().max().unwrap();
+                    let at = is.iter().position(|b| *b == top).unwrap();
+                    assert!(at <= turn + 1, "{label}");
+                    assert!(turn > 9 || top < WALLPAPER - 10, "{label}");
+                    assert!(is[..=at].is_sorted(), "{label}");
+                    let back = &is[at.max(turn)..];
+                    assert!(back.is_sorted_by(|a, b| a + 1 >= *b), "{label}");
+                    assert!(
+                        back.windows(2).take(1).all(|p| p[0] - p[1] < 90),
+                        "jumps: {label}"
+                    );
+                    assert!(back[FADED + 1] < 45, "not back in time: {label}");
+                }
+                assert_whole("turn", &frames, RED);
+                assert_eq!(box_of(frames.last().unwrap(), RED), box_of(&rest, RED));
+            }
+        }
+    }
+}
+
+/// And once more: out, in and out again within the fade.
+#[test]
+fn toggled_fast_nothing_jumps() {
+    let desk = Desk::new(LookKind::Edge);
+    let (_bar, mut apps) = desk.three(RED);
+    let rest = desk.shot("rest");
+    let spot = far_spot(&rest, GREEN);
+    let mut frames = Vec::new();
+    for cmd in ["enable", "disable", "enable", "disable"] {
+        desk.run(&format!("[app_id=a] fullscreen {cmd}"));
+        frames.extend(desk.film(&format!("{}-{cmd}", frames.len()), 3, &mut apps));
+    }
+    frames.extend(desk.film("rest", FRAMES, &mut apps));
+    let is = blue(&frames, spot);
+    assert!(
+        is.windows(2).all(|p| p[0].abs_diff(p[1]) < 100),
+        "a jump: {is:?}"
+    );
+    assert_eq!(
+        frames.last().unwrap().pixel(spot.0, spot.1),
+        rest.pixel(spot.0, spot.1)
+    );
+}
+
+/// Only what is on the output of the fullscreen window fades.
+#[test]
+fn another_output_stays_as_it_is() {
+    let desk = Desk::new(LookKind::Edge);
+    let (_bar, mut apps) = desk.three(RED);
+    desk.run("poise_add_virtual_output TEST-2 640 400");
+    desk.run("[app_id=a] focus, move container to output TEST-2");
+    desk.settle(&mut apps);
+    let rest = desk.shot("rest");
+    assert!(box_of(&rest, RED).is_none(), "a is on the other output");
+    for cmd in ["enable", "disable"] {
+        desk.run(&format!("[app_id=a] fullscreen {cmd}"));
+        for (i, frame) in desk.film(cmd, 30, &mut apps).iter().enumerate() {
+            assert!(frame.data == rest.data, "{cmd}: frame {i} changed");
+        }
+        assert_eq!(apps[0].wanted() == (640, 400), cmd == "enable");
+    }
+}
+
+/// Locked while the siblings fade: after the unlock only the window is there, and they come back.
+#[test]
+fn a_lock_in_the_middle_of_the_fade_leaves_nothing_half_way() {
+    let desk = Desk::new(LookKind::Edge);
+    let (_bar, mut apps) = desk.three(RED);
+    let rest = desk.shot("rest");
+    desk.run("[app_id=a] fullscreen enable");
+    desk.film("in", 3, &mut apps);
+    let mut locker = WaylandTestClient::connect(&desk.comp.wayland_socket);
+    let qh = locker.queue.handle();
+    let state = &mut locker.state;
+    let lock = state.session_lock_mgr.as_ref().unwrap().lock(&qh, ());
+    let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let output = state.output.as_ref().unwrap();
+    state.lock_surface = Some(lock.get_lock_surface(&surface, output, &qh, ()));
+    state.surface = Some(surface);
+    assert!(locker.pump_until(|s| s.pending_lock_configure.is_some()));
+    let (serial, w, h) = locker.state.pending_lock_configure.take().unwrap();
+    locker.state.last_configure_size = Some((w as i32, h as i32));
+    let lock_surface = locker.state.lock_surface.as_ref().unwrap();
+    lock_surface.ack_configure(serial);
+    locker.commit_solid_shm_buffer(0xFF10_1014);
+    assert!(locker.pump_until(|s| s.session_locked_event), "locked");
+    desk.settle(&mut apps);
+    lock.unlock_and_destroy();
+    let _ = locker.queue.roundtrip(&mut locker.state);
+    desk.settle(&mut apps);
+    assert_eq!(box_of(&desk.shot("unlocked"), RED), Some(WHOLE));
+    desk.run("[app_id=a] fullscreen disable");
+    desk.settle(&mut apps);
+    assert!(desk.shot("back").data == rest.data, "all is back");
 }
 
 /// A win31 window has no motion: in one frame it is there, and all else goes in that same frame.
@@ -433,9 +585,10 @@ fn win31_changes_all_in_one_frame() {
     }
 }
 
-/// No frame of `ways` in or out (what to do first, in, out) shows the wallpaper where a sibling
-/// or the bar is.
+/// No frame of `ways` in or out (what to do first, in, out) shows the wallpaper where the bar is,
+/// nor on the way out where a sibling is.
 fn check_ways(look: LookKind, ways: &[(&str, &str, &str)]) {
+    // Siblings fade on the way in; only the bar stays then.
     // Not only a line: the window's own edge may be blue.
     let blue = |f: &RgbaFrame, (x, y): (u32, u32)| {
         (y - 3..=y + 3).all(|y| (x - 3..=x + 3).all(|x| f.pixel(x, y)[2] > 90))
@@ -456,11 +609,21 @@ fn check_ways(look: LookKind, ways: &[(&str, &str, &str)]) {
             // Where neither rest shows the wallpaper, no frame does.
             let spots: Vec<_> = [&before, &after]
                 .into_iter()
-                .flat_map(|f| [GREEN, OLIVE, BAR].map(|c| box_of(f, c).map(middle)))
+                .flat_map(|f| {
+                    let what: &[u32] = if label == "in" {
+                        &[BAR]
+                    } else {
+                        &[GREEN, OLIVE, BAR]
+                    };
+                    what.iter().map(|&c| box_of(f, c).map(middle))
+                })
                 .flatten()
                 .filter(|&at| !blue(&before, at) && !blue(&after, at))
                 .collect();
-            assert!(spots.len() > 2, "{cmd}: nothing to look at");
+            assert!(
+                spots.len() > if label == "in" { 0 } else { 2 },
+                "{cmd}: nothing to look at"
+            );
             for (i, frame) in frames.iter().enumerate() {
                 let bad: Vec<_> = spots.iter().filter(|&&at| blue(frame, at)).collect();
                 assert!(
@@ -589,11 +752,12 @@ fn a_client_that_asks_gets_the_same_motion() {
     let rest = desk.shot("rest");
     let own = box_of(&rest, RED).expect("a");
     let green = middle(box_of(&rest, GREEN).expect("b"));
+    let far = far_spot(&rest, GREEN);
     let toplevel = apps[0].client.state.toplevel.clone().expect("toplevel");
     toplevel.set_fullscreen(None);
     apps[0].turn();
     let frames = desk.film("in", FRAMES, &mut apps);
-    assert_stays("in", &frames, green, GREEN);
+    assert_fades_out("in", &frames, far);
     let boxes: Vec<_> = frames.iter().map(|f| box_of(f, RED).unwrap()).collect();
     assert_glides("in", &boxes, own, WHOLE);
     toplevel.unset_fullscreen();
@@ -611,7 +775,7 @@ fn a_pointer_over_a_sibling_is_the_fullscreen_windows_from_the_start() {
     desk.run("[app_id=a] fullscreen enable");
     desk.step(&mut apps);
     assert!(
-        near(desk.shot("early").pixel(x, y), GREEN, 3),
+        desk.shot("early").pixel(x, y)[0] < 60,
         "the window is not there yet"
     );
     apps[0].client.clear_input_events();

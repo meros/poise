@@ -1262,7 +1262,7 @@ impl SceneReconciler {
         };
         for (index, item) in desktop.items.iter().enumerate() {
             let Item::Group(g) = item else { continue };
-            let shows = self.shows(desktop, g.shown, g.space);
+            let shows = self.group_shows(g);
             if g.slots.is_empty() || shows <= 0.0 || !self.space_visible(desktop, g.space, scene) {
                 continue;
             }

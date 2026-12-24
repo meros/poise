@@ -1022,6 +1022,27 @@ impl SceneReconciler {
         })
     }
 
+    /// Whether the last pass drew `window`.
+    pub(crate) fn was_drawn(&self, window: WindowId) -> bool {
+        let seen = self.window_visuals.get(&window);
+        seen.is_some_and(|v| v.last_visible)
+    }
+
+    /// Whether the last pass drew nothing of `window` because something fullscreen covered it.
+    pub(crate) fn was_under_cover(&self, window: WindowId) -> bool {
+        let seen = self.window_visuals.get(&window);
+        seen.is_some_and(|v| v.under_cover)
+    }
+
+    /// The surface whose picture is drawn for `window`.
+    pub(crate) fn drawn_surface(&self, window: WindowId, scene: &SceneGraph) -> Option<SurfaceId> {
+        scene
+            .get(self.window_nodes.get(&window)?.surface_node)?
+            .kind
+            .surface_id()
+            .or_else(|| self.surface_for_window(window))
+    }
+
     /// Whether `window` has opened: it does not wait for its first buffer, nor grow or fade in.
     pub(crate) fn is_drawn_whole(&self, window: WindowId) -> bool {
         !self.settle.is_opening(window) && !self.open_anims.contains_key(&window)
@@ -1035,7 +1056,7 @@ impl SceneReconciler {
 
     /// Whether `p` is drawn now.
     fn placement_visible(&self, desktop: &Desktop, p: &Placement, scene: &SceneGraph) -> bool {
-        self.shows(desktop, p.shown, p.space) > 0.0
+        self.window_shows(p) > 0.0
             && p.view.is_none_or(|v| v.is_visible())
             && self.space_visible(desktop, p.space, scene)
     }
@@ -1315,8 +1336,7 @@ impl SceneReconciler {
                 Item::Window(p) => p.in_fullscreen,
                 Item::Group(g) => g.in_fullscreen,
             };
-            let covered = item.shown() == Shown::Covered
-                && self.shows(desktop, Shown::Covered, item.space()) > 0.0;
+            let covered = item.shown() == Shown::Covered && self.item_shows(item) > 0.0;
             let raised = matches!(item, Item::Window(p) if p.frame.style.raise);
             let own = if fullscreen {
                 2
@@ -1633,7 +1653,7 @@ impl SceneReconciler {
                 && self.at_rest(win)
                 && self.window_visuals.get(&win).is_some_and(|pv| {
                     pv.last_visible == self.placement_visible(desktop, p, scene)
-                        && pv.last_shows == self.shows(desktop, p.shown, p.space)
+                        && pv.last_shows == self.window_shows(p)
                 })
             {
                 continue;
@@ -1674,8 +1694,8 @@ impl SceneReconciler {
             let placed_at_once = matches!(p.motion, Motion::Follow | Motion::Jump)
                 && prev_vis.is_some_and(|pv| pv.last_target_rect != target_rect);
             // What nobody sees below something fullscreen is in its place when it shows again.
-            let shows = self.shows(desktop, p.shown, p.space);
-            let under_cover = p.shown == Shown::Covered && shows <= 0.0;
+            let shows = self.window_shows(p);
+            let under_cover = matches!(p.shown, Shown::Covered | Shown::Normal) && shows <= 0.0;
             let unseen = under_cover || prev_vis.is_some_and(|pv| pv.under_cover);
             let animate_node = self.config.animate_layout
                 && (!in_moved_space || crossing)
@@ -3039,7 +3059,7 @@ impl SceneReconciler {
             let Item::Group(g) = item else {
                 continue;
             };
-            let shows = self.shows(desktop, g.shown, g.space);
+            let shows = self.group_shows(g);
             if g.slots.is_empty() || shows <= 0.0 || !self.space_visible(desktop, g.space, scene) {
                 continue;
             }
