@@ -352,7 +352,7 @@ pub enum PassKind {
         blur: WindowBlur,
         xray: bool,
     },
-    /// Swaypplet-compatible Liquid Glass pass driven by `wlrfx-background-effect-shape-v1`
+    /// Posture-compatible Liquid Glass pass driven by `wlrfx-background-effect-shape-v1`
     /// and `wp-alpha-modifier-v1` (frost radius scales down proportionally with `effective_alpha`).
     LiquidGlass {
         node_id: SceneNodeId,

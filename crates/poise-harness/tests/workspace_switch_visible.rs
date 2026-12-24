@@ -1,4 +1,4 @@
-//! Tier 3: a workspace that swaypplet's Meta+Tab switcher left faded out is drawn again when a
+//! Tier 3: a workspace that posture's Meta+Tab switcher left faded out is drawn again when a
 //! binding or IPC switches to it, on the owner's desk (a panel at scale 2, a monitor at 1.25),
 //! also with a lock and an unlock in between.
 //!
@@ -126,7 +126,7 @@ fn switch_back(with_lock: bool) {
     let px = middle(&comp, &dir, "start.png");
     assert!(is(px, RED), "workspace 1 at the start: {px:?}");
 
-    // swaypplet-jump on the panel: open the row, Tab to workspace 5, release Super.
+    // posture-jump on the panel: open the row, Tab to workspace 5, release Super.
     for cmd in [
         r#"workspace_transform "5" 0.8 0 1061 0"#,
         r#"workspace_transform "1" 0.8 1 0 0; workspace_transform "5" 0.8 0.85 1061 0"#,

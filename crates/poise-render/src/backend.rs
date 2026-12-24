@@ -354,11 +354,11 @@ mod tests {
         assert!(!s2.direct_scanout);
         scene.get_mut(win_node).unwrap().clip = None;
 
-        // Adding a swaypplet glass layer surface demotes direct scanout and emits LiquidGlass pass.
+        // Adding a posture glass layer surface demotes direct scanout and emits LiquidGlass pass.
         let mut fx = LayerEffects::default();
         fx.apply_directives("liquid_glass enable; liquid_glass_frost_radius 20")
             .unwrap();
-        scene.layer_effects.insert("swaypplet-osd".to_string(), fx);
+        scene.layer_effects.insert("posture-osd".to_string(), fx);
         let osd_surf = scene.surfaces.create_surface();
         scene.surfaces.commit_buffer(
             osd_surf,
@@ -384,7 +384,7 @@ mod tests {
             scene.root,
             SceneNodeKind::LayerSurface {
                 surface: osd_surf,
-                namespace: "swaypplet-osd".to_string(),
+                namespace: "posture-osd".to_string(),
             },
             Rect::new(810.0, 900.0, 300.0, 80.0),
         );

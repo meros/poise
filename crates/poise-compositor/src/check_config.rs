@@ -165,7 +165,7 @@ mod tests {
     #[test]
     fn first_word_skips_env_assignments() {
         assert_eq!(first_word("env FOO=1 foot --server"), Some("foot"));
-        assert_eq!(first_word("BAR=2 swaypplet"), Some("swaypplet"));
+        assert_eq!(first_word("BAR=2 posture"), Some("posture"));
     }
 
     #[test]

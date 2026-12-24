@@ -17,7 +17,7 @@ use crate::protocols::layer_shell::{
     LayerSurfaceConfig, PoiseLayerShellHandler, PoiseLayerSurface,
 };
 
-/// Layer-shell surface tracking for swaypplet glass overlays, bars, and OSDs.
+/// Layer-shell surface tracking for posture glass overlays, bars, and OSDs.
 pub struct TrackedLayerSurface {
     pub id: u64,
     pub layer_surface: PoiseLayerSurface,

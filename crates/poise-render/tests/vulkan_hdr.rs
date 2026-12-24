@@ -228,7 +228,7 @@ fn lavapipe_vulkan_liquid_glass_frost_refraction_and_v2_feather() {
          liquid_glass_fill_color #32302f; liquid_glass_fill_alpha 0.30",
     )
     .expect("valid glass directives");
-    scene.layer_effects.insert("swaypplet-bar".to_string(), fx);
+    scene.layer_effects.insert("posture-bar".to_string(), fx);
 
     // The client's own buffer, which shows nothing: only its glass is under test.
     vk.import_rgba8(2, 240, 120, &[0u8; 240 * 120 * 4], false)
@@ -247,7 +247,7 @@ fn lavapipe_vulkan_liquid_glass_frost_refraction_and_v2_feather() {
     );
     scene
         .surfaces
-        .set_layer_namespace(glass_surf, Some("swaypplet-bar".to_string()));
+        .set_layer_namespace(glass_surf, Some("posture-bar".to_string()));
     scene.surfaces.set_effect_shape(
         glass_surf,
         SurfaceEffectShapeState::Explicit(vec![EffectShape {
@@ -260,7 +260,7 @@ fn lavapipe_vulkan_liquid_glass_frost_refraction_and_v2_feather() {
         scene.root,
         SceneNodeKind::LayerSurface {
             surface: glass_surf,
-            namespace: "swaypplet-bar".to_string(),
+            namespace: "posture-bar".to_string(),
         },
         Rect::new(40.0, 40.0, 240.0, 120.0),
     );

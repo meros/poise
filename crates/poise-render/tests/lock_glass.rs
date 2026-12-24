@@ -1,6 +1,6 @@
 //! The lock screen's glass bends the wallpaper and never the desktop.
 //!
-//! swaypplet's locker draws a transparent `ext-session-lock-v1` surface with its cards and asks
+//! posture's locker draws a transparent `ext-session-lock-v1` surface with its cards and asks
 //! the compositor for the glass behind them (`layer_effects "session-lock"`, as the owner's
 //! SwayFX does). The glass samples the scene drawn beneath it, so the locked scene must have
 //! nothing beneath it but the wallpaper: the compositor's own (`output * bg`) and the
@@ -46,14 +46,14 @@ const WINDOW: Rect = Rect {
     w: 880.0,
     h: 520.0,
 };
-/// A glass panel (swaypplet) on the top plane.
+/// A glass panel (posture) on the top plane.
 const PANEL: Rect = Rect {
     x: 0.0,
     y: 0.0,
     w: 1280.0,
     h: 40.0,
 };
-/// The lock card, as swaypplet's locker lays it out.
+/// The lock card, as posture's locker lays it out.
 const CARD: Rect = Rect {
     x: 400.0,
     y: 210.0,
@@ -235,7 +235,7 @@ fn build(scale: f32, desktop: bool, lock_glass: bool) -> Desk {
     let panel = commit(&mut scene, 3, (pw, ph), true, PANEL);
     let lock = commit(&mut scene, LOCK_BUFFER, (ow, oh), false, OUTPUT);
 
-    let mut fx = BTreeMap::from([("swaypplet".to_string(), owner_glass(""))]);
+    let mut fx = BTreeMap::from([("posture".to_string(), owner_glass(""))]);
     if lock_glass {
         fx.insert(
             SESSION_LOCK_NAMESPACE.to_string(),
@@ -248,7 +248,7 @@ fn build(scale: f32, desktop: bool, lock_glass: bool) -> Desk {
         .set_layer_namespace(bg, Some("mpvpaper".to_string()));
     scene
         .surfaces
-        .set_layer_namespace(panel, Some("swaypplet".to_string()));
+        .set_layer_namespace(panel, Some("posture".to_string()));
     for (s, r) in [(panel, PANEL), (lock, CARD)] {
         scene.surfaces.set_effect_shape(
             s,
@@ -284,7 +284,7 @@ fn build(scale: f32, desktop: bool, lock_glass: bool) -> Desk {
             scene.root,
             SceneNodeKind::LayerSurface {
                 surface: panel,
-                namespace: "swaypplet".into(),
+                namespace: "posture".into(),
             },
             PANEL,
         );

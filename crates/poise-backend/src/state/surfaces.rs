@@ -344,7 +344,7 @@ impl PoiseState {
     }
 
     fn sync_surface_attributes(&mut self, surface: &WlSurface, sid: SurfaceId) {
-        // Apply double-buffered swaypplet glass surface extensions atomically on commit.
+        // Apply double-buffered posture glass surface extensions atomically on commit.
         if let Some(alpha) = commit_surface_alpha(surface) {
             self.scene.surfaces.set_alpha_multiplier(sid, alpha);
         }
