@@ -340,6 +340,45 @@ impl SurfaceDraw {
     }
 }
 
+/// Whether a rect of `size` drawn with `transform` covers every pixel. At a fractional scale its
+/// edge may round to just inside the last one.
+fn covers(transform: Mat4, size: (f32, f32), canvas: Canvas) -> bool {
+    let at = transform.cols[3];
+    let r = Rect::new(at[0], at[1], size.0, size.1).expand(1e-3);
+    let [w, h] = canvas.size_f32();
+    transform.is_pure_2d_translation()
+        && r.x <= 0.0
+        && r.y <= 0.0
+        && r.right() >= w
+        && r.bottom() >= h
+}
+
+/// Whether the first thing drawn is one opaque colour on every pixel, as the desktop's own
+/// background is.
+fn starts_with_a_background(graph: &RenderGraph, canvas: Canvas) -> bool {
+    let first = graph.passes.iter().find_map(|pass| match &pass.kind {
+        PassKind::MainComposite { ops } => Some(ops.first()),
+        PassKind::DirectScanout { .. } => Some(None),
+        _ => None,
+    });
+    let Some(Some(DrawOp::SolidRect {
+        rect,
+        world_transform,
+        color,
+        opacity,
+        clip: None,
+        ..
+    })) = first
+    else {
+        return false;
+    };
+    let r = canvas.to_phys(*rect);
+    world_transform.is_pure_2d_translation()
+        && *opacity >= 1.0
+        && color.a >= 1.0
+        && covers(Mat4::translation(r.x, r.y, 0.0), (r.w, r.h), canvas)
+}
+
 impl FrameContext<'_> {
     /// Draws what `plan` says of `graph` into the scene and presents it to `output`.
     pub fn render(
@@ -444,9 +483,10 @@ impl FrameContext<'_> {
             rec.copy(self.dev, scene, saved, area.into_iter(), (-x, -y));
             stats.blur_band_slices += 1;
         }
-        // The wallpaper covers every pixel, so the clear is only for a scene that was never drawn:
-        // on Intel's Xe2 it doubles the cost of the draw that follows.
-        let load = if self.wallpaper.is_some() && scene.state.get() != ImageState::Undefined {
+        // Under a background that covers every pixel, the clear is only for a scene that was never
+        // drawn: on Intel's Xe2 it doubles the cost of the draw that follows.
+        let covered = self.wallpaper.is_some() || starts_with_a_background(graph, canvas);
+        let load = if covered && scene.state.get() != ImageState::Undefined {
             Load::Keep
         } else {
             Load::Clear(clear)
@@ -958,6 +998,13 @@ impl FrameContext<'_> {
         // An outline fades as the client content inside it does.
         let program = if border_thickness > 0.0 && opacity < 0.999 {
             Program::SolidFetch
+        } else if sharp
+            && border_thickness <= 0.0
+            && opacity >= 1.0
+            && color.a >= 1.0
+            && covers(transform, size, canvas)
+        {
+            Program::SolidOver
         } else {
             Program::Solid
         };
@@ -1057,6 +1104,13 @@ impl FrameContext<'_> {
         // Only a translucent sRGB client blends differently.
         let program = if d.srgb_blend && (!d.opaque || d.opacity < 0.999) {
             Program::SurfaceFetch
+        } else if d.opaque
+            && d.opacity >= 1.0
+            && d.clip.is_none()
+            && d.fill_key.is_none()
+            && covers(d.transform, d.size, canvas)
+        {
+            Program::SurfaceOver
         } else {
             Program::Surface
         };
