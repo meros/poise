@@ -28,7 +28,9 @@ The first version meant for every day, for people who like sway.
   while locked.
 
 <!-- 0.9: lines from other branches. Take one in when its branch is on main or in its group, else delete it.
-- feat/tiled-drag: dragging tiled windows with the mouse
+- feat/tiled-drag: "**Drag a tiled window with the mouse.** Hold Super and the left button, and move.
+  A preview shows where it lands: beside a window, in its place, among tabs, or on an empty
+  workspace, also on another screen. Escape gives it back." (Super is `floating_modifier`.)
 - feat/touch-and-pen: "**Touchscreens and pens** work, with `map_to_output` as in sway. Tested with
   simulated devices only, not on real screens." Then delete "Touchscreens and pens do nothing" below.
 - Vulkan as the default renderer

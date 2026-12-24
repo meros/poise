@@ -114,6 +114,12 @@ the pointer. Turn it off with `floating_snap off` (also `on` and `toggle`; sway 
 or `layout.floating_snap = false` in TOML. sway refuses the line, so keep it out of a config that
 sway reads too; `swaymsg floating_snap off` lasts until a reload.
 
+<!-- 0.9: when feat/tiled-drag is on main or in its group:
+## Dragging a tile
+
+`floating_modifier` and the left button pick up a tiled window. It lands beside another, in its
+place, among tabs, or on an empty workspace: see [TILED_DRAG.md](TILED_DRAG.md). -->
+
 ## Settle hold
 
 A layout change from a key binding or a command waits until every window it resizes has drawn at its
