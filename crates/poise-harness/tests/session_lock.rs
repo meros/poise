@@ -348,9 +348,11 @@ fn behind_the_lock_the_shell_gets_no_key_and_locked_bindings_run() {
     );
 }
 
-/// Three tiles side by side, each with its own client: the pointer rests on the first, and the
-/// keyboard is on the third, moved there with the keyboard.
+/// Three tiles side by side, each with its own client. They opened under a pointer that did not
+/// move: it rests on the first, and the keyboard is on the third, the newest. The shell never
+/// heard that the pointer is over the first, so a motion there would focus it.
 fn pointer_on_the_first_keyboard_on_the_third(comp: &HeadlessCompositor) -> [InputTestClient; 3] {
+    comp.run_command("poise_motion_abs 200 300");
     let mut tiles = ["win-a", "win-b", "win-c"].map(|title| {
         let mut client = InputTestClient::connect(&comp.wayland_socket);
         client.bind_pointer();
@@ -358,14 +360,6 @@ fn pointer_on_the_first_keyboard_on_the_third(comp: &HeadlessCompositor) -> [Inp
         client.open_toplevel(title);
         client
     });
-    comp.run_command("poise_motion_abs 600 300");
-    comp.run_command("poise_motion_abs 200 300");
-    assert!(
-        tiles[0].wait_until(|s| s.keyboard_focused && s.pointer_inside),
-        "focus follows the mouse here"
-    );
-    comp.run_command("focus right");
-    comp.run_command("focus right");
     assert!(tiles[2].wait_until(|s| s.keyboard_focused));
     assert!(tiles[0].wait_until(|s| !s.keyboard_focused && s.pointer_inside));
     tiles
