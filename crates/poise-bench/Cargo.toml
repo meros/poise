@@ -15,7 +15,8 @@ workspace = true
 poise-backend = { workspace = true }
 poise-config = { workspace = true }
 poise-ipc = { workspace = true }
-poise-shell-i3 = { workspace = true }
+# With what the installed Poise has: dev/check-bench-features.py.
+poise-shell-i3 = { workspace = true, features = ["ai"] }
 libc = { workspace = true }
 serde_json = { workspace = true }
 smithay = { workspace = true }

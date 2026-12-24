@@ -302,6 +302,20 @@
                 touch $out
               '';
 
+          # Resolves the dependencies' features, so it needs the vendored crates, but builds nothing.
+          bench-features = craneLib.mkCargoDerivation (
+            commonArgs
+            // {
+              cargoArtifacts = null;
+              doInstallCargoArtifacts = false;
+              pnameSuffix = "-bench-features";
+              nativeBuildInputs = [ pkgs.python3 ];
+              buildInputs = [ ];
+              buildPhaseCargoCommand = "python3 ${./dev/check-bench-features.py}";
+              installPhaseCommand = "touch $out";
+            }
+          );
+
           clippy = craneLib.cargoClippy (
             devCommonArgs
             // {

@@ -309,7 +309,7 @@ Main's first-frame jump happens in every animation that starts from rest. Giving
 The cause is not known. These changed between the two recordings:
 - Poise itself, groups C to E.
 - The compiler, rustc 1.99.0 to 1.99.1, and the system's Mesa or kernel (`1f821571` moved nixpkgs to the owner's system).
-- How the bench is built: a package of its own since `a21a56c6`, and without the shell's `ai` feature. The installed Poise has that feature on.
+- How the bench is built: a package of its own since `a21a56c6`, and without the shell's `ai` feature. The installed Poise has that feature on, and group B's bench had it. The bench has it again since the commit after this recording, and `dev/check-bench-features.py` (in `just check` and `nix flake check`) keeps the features equal, so compare a new run with group B, not with this recording.
 
 For the same reason the lower heap numbers (5 to 78 % down) are not shown to be a gain in Poise.
 
