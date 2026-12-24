@@ -25,9 +25,7 @@ Not in a group: the version number 0.9.0, last of all.
    screen are not known. The tools are ready: [`dev/perf-session`](../dev/perf-session/README.md),
    about 45 minutes, and the comparison with sway, niri and Hyprland in [COMPARE.md](COMPARE.md),
    about 5 hours.
-2. **Decide the default renderer.** GLES or Vulkan: see [what has to be met
-   first](VULKAN.md#when-vulkan-becomes-the-default).
-3. **Check on the real screen what no test can see:** variable refresh rate under a fullscreen
+2. **Check on the real screen what no test can see:** variable refresh rate under a fullscreen
    window, a return after a long suspend, a monitor that comes back under another connector name.
 
 After 0.9:
@@ -42,7 +40,7 @@ After 0.9:
 | Problem | What is known |
 | --- | --- |
 | HDR gives a black picture on one laptop's built-in screen | See [HARDWARE.md](HARDWARE.md#hdr). Off by default |
-| A graphics reset is not repaired with the GLES renderer | Vulkan starts itself again |
+| A graphics reset is not repaired with the GLES renderer | Vulkan, the default, starts itself again |
 | After a crash or a switch, a screen recording has to be started again | By design: see [LIVE_SWITCH.md](LIVE_SWITCH.md) |
 
 ## Parked

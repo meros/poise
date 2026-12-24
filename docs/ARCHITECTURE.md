@@ -114,10 +114,10 @@ something.
    as clients expect.
 5. **The last pass** encodes for the screen and applies the night light.
 
-There are two renderers for the same graph. **GLES 3** is what `auto` means today. **Vulkan 1.3**
-draws when it is asked for, on a real screen, in a window and without a screen, and falls back to
-GLES: see [VULKAN.md](VULKAN.md). Text is shaped with `cosmic-text` and the system's fonts; Inter is
-built in as the last resort.
+There are two renderers for the same graph. **Vulkan 1.3** is what `auto` means, on a real screen,
+in a window and without a screen. **GLES 3** draws where Vulkan cannot start, after it failed twice
+within a minute, and when it is asked for: see [VULKAN.md](VULKAN.md). Text is shaped with
+`cosmic-text` and the system's fonts; Inter is built in as the last resort.
 
 On a computer without a graphics driver Poise draws with Mesa's llvmpipe, on two threads (not with
 `--headless` and `--offscreen`).

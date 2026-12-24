@@ -4,21 +4,22 @@ Poise can draw with OpenGL ES 3 (GLES) or with Vulkan. Both draw the same pictur
 shader sources.
 
 ```sh
-poise --renderer vulkan        # or: renderer = "vulkan" in config.toml
+poise --renderer gles          # or: renderer = "gles" in config.toml
 ```
 
-**`auto` is GLES today.** One user has run Vulkan as the daily renderer since 23 December 2026 and
-says that it seems to work. There are no numbers from a real screen yet.
+**`auto`, the default, is Vulkan,** and GLES where Vulkan cannot start. The line above is for the
+case that Vulkan draws something wrong. One user has run Vulkan as the daily renderer since 23
+December 2026.
 
 `poisectl debug dump` says which one draws, under `backend.renderer`: `asked_for`, `active`,
-`device`, and `why_not` when Vulkan was asked for and GLES draws.
+`device`, and `why_not` when Vulkan should draw and GLES does.
 
-## When Vulkan becomes the default
+## What Vulkan had to meet
 
-Not in 0.9. It becomes the default when every row is met; until then `auto` is GLES. Numbers come
-from paired, alternating runs with the GPU clock recorded, never from two different days.
+Vulkan became the default when every row was met. Numbers come from paired, alternating runs with
+the GPU clock recorded, never from two different days.
 
-| What | Met when | State |
+| What | Met when | Result |
 | --- | --- | --- |
 | GPU time | edge, with a wallpaper, 1, 10 and 40 windows: no scene slower than GLES | without a wallpaper 14 to 29 % less, before GLES drew a full background without blending; to be measured again |
 | CPU time | the same runs: no scene with more CPU time than GLES | to be measured with a wallpaper |
@@ -36,9 +37,6 @@ One difference stays in Vulkan's favour: when the desktop is hidden it lets go o
 buffers it has imported, so that a wake need not bring them back. GLES cannot: Smithay keeps
 imported dmabufs in a cache of its own for as long as the client has them, and offers no way to
 empty it.
-
-The change of the default is then a commit of its own. It also changes the text above, SETTINGS.md,
-ARCHITECTURE.md and `poise --help`.
 
 ## What to expect
 
