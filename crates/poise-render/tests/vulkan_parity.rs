@@ -667,6 +667,10 @@ fn nothing_of_the_last_frame_shows_through_the_background() {
     if let DrawOp::SolidRect { opacity, .. } = &mut faded {
         *opacity = 0.7;
     }
+    let mut see_through = surface(buffer(1, 200, 150, true), OUTPUT);
+    if let DrawOp::Surface { opacity, .. } = &mut see_through {
+        *opacity = 0.6;
+    }
     let colours = [
         None,
         Some(solid(OUTPUT, grey(1.0), None)),
@@ -674,6 +678,10 @@ fn nothing_of_the_last_frame_shows_through_the_background() {
         Some(solid(OUTPUT, grey(0.5), None)),
         Some(solid(OUTPUT, grey(1.0), Some(Squircle::smooth(20.0)))),
         Some(faded),
+        // No background at all: a window on every pixel is the lowest thing drawn.
+        Some(surface(buffer(2, 200, 150, false), OUTPUT)),
+        Some(surface(buffer(1, 200, 150, true), OUTPUT)),
+        Some(see_through),
     ];
     let loud = LinearRgba::new(1.0, 0.0, 1.0, 1.0);
     for scale in SCALES {
