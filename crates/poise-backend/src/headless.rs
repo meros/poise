@@ -140,6 +140,12 @@ impl HeadlessHooks {
 }
 
 impl BackendLoopHooks for HeadlessHooks {
+    fn on_quiet(&mut self) {
+        if let Some(offscreen) = &mut self.offscreen {
+            offscreen.release_uploads();
+        }
+    }
+
     fn answer_engine_commands(&mut self, state: &mut PoiseState) {
         state.answer_engine_commands(self.offscreen.as_mut(), None);
     }
