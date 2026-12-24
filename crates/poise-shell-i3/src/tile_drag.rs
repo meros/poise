@@ -5,6 +5,7 @@
 use poise_math::Point;
 use poise_shell::{Effect, Effects, Engine};
 use poise_types::WindowId;
+use poise_wm::WmCommand;
 
 use crate::ShellI3;
 
@@ -14,7 +15,7 @@ pub(crate) struct TileDrag {
     window: WindowId,
     button: u32,
     /// Where the press was. The tile is picked up there by the first motion: a press without
-    /// motion changes nothing.
+    /// motion only gives it the focus, when the button comes up.
     pressed_at: Point,
     carried: bool,
 }
@@ -68,14 +69,21 @@ impl ShellI3 {
         true
     }
 
-    /// The button came up: the tile lands. Returns whether one was held.
+    /// The button came up: the tile lands. One that did not move gets the focus, as from any other
+    /// click. Returns whether one was held.
     pub(crate) fn drop_tile(&mut self, eng: &mut dyn Engine, fx: &mut Effects) -> bool {
-        if self.tile_drag.take().is_none() {
+        let Some(drag) = self.tile_drag.take() else {
             return false;
-        }
+        };
         fx.push(Effect::ReleasePointer);
         fx.push(Effect::Redraw);
-        let events = self.wm.end_tiled_drag();
+        let events = if drag.carried {
+            self.wm.end_tiled_drag()
+        } else if self.wm.is_draggable_tile(drag.window) {
+            self.wm.apply(WmCommand::FocusWindow(drag.window))
+        } else {
+            Vec::new()
+        };
         self.handle_wm_events(eng, events, fx);
         true
     }

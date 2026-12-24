@@ -217,6 +217,76 @@ fn a_press_without_motion_changes_nothing_and_no_client_hears_of_it() {
     d.assert_as(&before);
 }
 
+/// The keyboard moved the focus away while the pointer rested on the window.
+#[test]
+fn a_press_without_motion_focuses_the_tile_when_the_button_comes_up() {
+    let mut d = Desk::new(2);
+    let rest = d.drawn();
+    d.to(middle(rest[1]));
+    d.run("focus left");
+    d.settle();
+    let focused = |d: &Desk| d.comp.run_command("poise_inspect_overview");
+    let first = d.apps[0].state.keyboard_focused;
+    assert!(
+        first && !d.apps[1].state.keyboard_focused,
+        "{}",
+        focused(&d)
+    );
+    let buttons = |d: &mut Desk| d.told().iter().map(|t| t.1).sum::<usize>();
+    let before = buttons(&mut d);
+
+    d.key(KEY_SUPER, true);
+    d.button(true);
+    d.settle();
+    assert!(d.apps[0].state.keyboard_focused, "not before the release");
+    d.button(false);
+    d.key(KEY_SUPER, false);
+    d.settle();
+    assert!(!d.apps[0].state.keyboard_focused && d.apps[1].state.keyboard_focused);
+    assert_close(&d.drawn(), &rest);
+    assert_eq!(buttons(&mut d), before, "the click is not the client's");
+}
+
+/// The output that the carried window is over goes, with the window's own place on it: nothing
+/// stays small, and the drag can end.
+#[test]
+fn an_output_that_goes_leaves_no_copy_behind() {
+    for from_second in [false, true] {
+        let mut d = Desk::new(2);
+        d.run("poise_add_virtual_output TEST-2 1920 1080");
+        d.run("output HEADLESS-1 pos 0 0");
+        d.run(&format!("output TEST-2 scale 1.5 pos {W} 0"));
+        if from_second {
+            d.run("move container to output TEST-2");
+        }
+        d.settle();
+        let at = middle(d.drawn()[1]);
+        assert_eq!(at.0 > W, from_second);
+        d.grab(at);
+        d.to((1700.0, 300.0));
+        d.settle();
+        d.run("poise_remove_virtual_output TEST-2");
+        d.settle();
+        d.button(false);
+        d.settle();
+        let now = d.drawn();
+        assert!(
+            now.iter()
+                .all(|r| r[0] + r[2] <= W && r[3] > 340.0 && r[2] > 300.0),
+            "both on the output that is left: {now:?}"
+        );
+        assert!(now[0][0] != now[1][0] || now[0][1] != now[1][1], "{now:?}");
+        // The next drag works.
+        d.grab(middle(now[1]));
+        d.to(middle(now[0]));
+        d.settle();
+        assert!((d.drawn()[1][2] / now[1][2] - 0.55).abs() < 0.01, "a copy");
+        d.button(false);
+        d.settle();
+        assert_close(&d.drawn(), &[now[1], now[0]]);
+    }
+}
+
 #[test]
 fn escape_gives_the_tile_back_and_is_not_passed_on() {
     let mut d = Desk::new(2);
@@ -395,6 +465,15 @@ fn a_live_switch_gives_the_tile_back() {
     send(format!("poise_motion_abs {x} {y}"));
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(desk.windows(), before);
+    // Drawn there at full size too: nothing stays a copy.
+    let v: Value = serde_json::from_str(&desk.command("poise_inspect_overview")).expect("json");
+    for shown in v["windows"].as_array().expect("windows") {
+        let width = shown["drawn"][2].as_f64().expect("a number");
+        assert!(
+            (width - w).abs() < 20.0,
+            "{shown}, and its place is {w} wide"
+        );
+    }
     for app in &mut apps {
         app.roundtrip();
     }
