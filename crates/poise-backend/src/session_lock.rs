@@ -137,11 +137,14 @@ impl PoiseState {
 
     /// After the unlock the pointer is over the window under it again, without waiting for a
     /// motion. Call once the scene shows the windows.
+    ///
+    /// The mouse did not move, so the shell hears of no motion: with `focus_follows_mouse` one
+    /// would take the keyboard from the window that had it before the lock.
     pub(crate) fn return_pointer_from_lock_surface(&mut self) {
         self.cursor_status = CursorImageStatus::default_named();
         self.cursor_dirty = true;
-        let time = self.now_ms() as u32;
-        self.forward_pointer_motion_unconstrained(self.pointer_pos, time);
+        self.idle_notifier_state.notify_activity(&self.seat);
+        self.rebase_pointer();
     }
 }
 
