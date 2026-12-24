@@ -58,7 +58,8 @@ The look's values hold only where the config says nothing.
 | Directive | In this look |
 | --- | --- |
 | `client.*` | Ring, quiet ring, urgent ring and split mark, as above. Title backgrounds are glass |
-| `default_border`, `border` | Width of the ring; `border none` has none |
+| `default_border` | Width of the ring |
+| `border none`, `border pixel` | Takes the ring away; gives it back at the width of `default_border` |
 | `corner_radius` | Outer radius |
 | `font` | Titles and tags |
 | `titlebar_padding` | Height of the titles, as in sway, and the room beside them. Without it 32 |
