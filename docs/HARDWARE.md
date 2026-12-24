@@ -8,6 +8,8 @@ untested. This page says what Poise needs from the hardware and what its limits 
 
 - **One card.** Poise drives the screens of the first graphics card. Connectors on another one are
   left out, with a line in the log.
+- **Vulkan** draws by default, and has run on Intel Lunar Lake with Mesa 26.3.2 only. AMD and NVIDIA
+  have never been tried. How to choose OpenGL ES: [VULKAN.md](VULKAN.md#choose-gles).
 - **A graphics reset.** Poise starts Vulkan again, and goes to GLES when that fails twice within a
   minute. With `--renderer gles` the renderer is not repaired: Poise has to start again.
 - **A lost page flip** is noticed after 500 ms, and the screen starts again.

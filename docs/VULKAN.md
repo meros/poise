@@ -4,7 +4,8 @@ Poise can draw with OpenGL ES 3 (GLES) or with Vulkan. Both draw the same pictur
 shader sources.
 
 **`auto`, the default, is Vulkan** where a real graphics card can do all that Poise needs, and GLES
-elsewhere. A Vulkan that draws in software, as in a virtual machine, is never chosen by itself.
+elsewhere. A Vulkan that draws in software is never chosen by itself, nor a graphics card that a
+virtual machine passes on.
 
 `poisectl debug dump` says which one draws, under `backend.renderer`: `asked_for`, `active`,
 `device`, and `why_not` when Vulkan should draw and GLES does.
@@ -28,9 +29,17 @@ starts: at a login, at a live switch and after a crash.
 was switched with `--renderer vulkan` keeps that until the next login. Do not make a `config.toml`
 only for `renderer = "gles"`: Poise then reads that file **instead of** your sway config.
 
-Poise also goes to GLES by itself. When a start with Vulkan gets no picture, or Poise ends
-unexpectedly twice within 10 minutes while Vulkan draws, the next start uses GLES. That lasts until
-the computer starts again or Poise is upgraded.
+Poise also goes to GLES by itself:
+
+- **A start with Vulkan drew no picture,** or **Poise ended unexpectedly twice within 10 minutes**
+  while Vulkan drew. The next starts use GLES, until the computer starts again or Poise is upgraded.
+  When the start froze the whole computer, GLES also draws for the whole next boot. The note on this
+  is `~/.local/state/poise/vulkan-<seat>.json`, such as `vulkan-seat0.json`: delete it, and the next
+  start tries Vulkan.
+- **`poise-host` gave up at a login,** after 30 seconds without a picture or several crashes. The
+  login session then starts Poise without it, with GLES.
+
+`why_not` and the log say which of these it was.
 
 ## Why Vulkan is the default
 
@@ -48,9 +57,10 @@ and the owner chose to release without them.
 | A login with Vulkan | (not on the list then) | **Not done** on a real screen. Every real start with Vulkan so far took over a running session |
 | Fallback | a Vulkan that cannot start, and one that fails while it draws, end in GLES | Tested on the virtual card |
 
-The numbers come from paired, alternating runs without a screen, on one laptop with Intel graphics.
-On that laptop two frames took 0.3 and 0.9 s shortly after an unlock on 24 December. The cause is
-not known; the log now says what such a frame waited for.
+The numbers come from paired, alternating runs without a screen, on one laptop with Intel Lunar Lake
+graphics and Mesa 26.3.2. **On AMD and NVIDIA Vulkan has never been tried.** On that laptop two
+frames took 0.3 and 0.9 s shortly after an unlock on 24 December. The cause is not known; the log
+now says what such a frame waited for.
 
 One difference stays in Vulkan's favour: when the desktop is hidden it lets go of the clients'
 buffers it has imported, so that a wake need not bring them back. GLES cannot: Smithay keeps
@@ -105,7 +115,8 @@ and the memory is then back where it was.
 - `tests/vulkan_parity.rs` does it for each kind of drawing by itself, at scales 1, 1.5 and 2.
 - All of them run with the Khronos validation layer and fail on any message.
 - `dev/run-vkms.sh -- --renderer vulkan` drives virtual screens.
-  `POISE_VULKAN_FAIL=start|frame|lost` forces each failure.
+  `POISE_VULKAN_FAIL=start|frame|lost|crash|hang|crash-late` forces each failure, and
+  `POISE_TEST_AUTO_SOFTWARE=1` lets `auto` take a software Vulkan.
 - `dev/try-vulkan.sh` opens a Vulkan session in a window. `POISE_TEST_RENDERER=vulkan` runs the
   drawing harness tests on it.
 - `cargo bench -p poise-bench --bench baseline -- --renderer compare` prints both side by side: see
