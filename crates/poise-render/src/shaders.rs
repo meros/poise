@@ -88,9 +88,9 @@ void main() {
 }
 "#;
 
-/// [`FULLSCREEN_VERT_SHADER`] for passes between targets that hold regions (`gles::pool::View`):
-/// the source is read at `v_uv = xy + a_pos * zw`; zero, the default, reads it as a whole.
-/// GLES only: the Vulkan renderer's targets are whole.
+/// [`FULLSCREEN_VERT_SHADER`] for passes between targets that hold regions
+/// (`targets::GridWindow`): the source is read at `v_uv = xy + a_pos * zw`; zero, the default,
+/// reads it as a whole.
 pub const REGION_VERT_SHADER: &str = r#"#version 300 es
 precision highp float;
 

@@ -1,14 +1,18 @@
-#![cfg(feature = "gles")]
-//! Blur and glass targets hold only the region that a frame reads (`gles::pool::View`,
+//! Blur and glass targets hold only the region that a frame reads (`targets::GridWindow`,
 //! `targets::RegionSize`): the picture is the one a renderer that never drew before draws, while
-//! glass moves and while a region grows, and moving glass makes no targets.
+//! glass moves and while a region grows, and moving glass makes no targets. Both renderers draw
+//! every frame, and must agree on the picture and on the memory.
 
-use std::collections::{BTreeMap, HashMap};
+#[path = "support/mirror.rs"]
+mod mirror;
 
+use std::collections::BTreeMap;
+
+use mirror::Mirror;
 use poise_math::Rect;
-use poise_render::gles::{OffscreenGlesRenderer, target_allocations};
+use poise_render::gles::target_allocations;
 use poise_render::png::RgbaFrame;
-use poise_render::{KmsCapabilities, RenderGraph};
+use poise_render::{KmsCapabilities, RenderGraph, TargetFormat};
 use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
 use poise_wm::{LayerEffects, WindowBlur};
 
@@ -65,6 +69,8 @@ fn scene(effect: Effect, window: Rect) -> SceneGraph {
                 enabled: true,
                 passes: 2,
                 radius: 5.0,
+                // Its hash gives other values on another driver.
+                noise: 0.0,
                 ..WindowBlur::default()
             };
             let blur_node = scene.add_node(
@@ -110,8 +116,8 @@ fn scene(effect: Effect, window: Rect) -> SceneGraph {
     scene
 }
 
-fn renderer() -> OffscreenGlesRenderer {
-    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+fn renderer() -> Mirror {
+    let mut gpu = Mirror::new_software().expect("llvmpipe and Lavapipe");
     let mut wall = Vec::with_capacity((W * H * 4) as usize);
     for y in 0..H {
         for x in 0..W {
@@ -126,7 +132,13 @@ fn renderer() -> OffscreenGlesRenderer {
     gpu
 }
 
-fn draw(gpu: &mut OffscreenGlesRenderer, scene: &SceneGraph) -> RgbaFrame {
+/// One frame of `gpu`, by each of its renderers.
+struct Drawn {
+    gles: RgbaFrame,
+    vulkan: RgbaFrame,
+}
+
+fn draw(gpu: &mut Mirror, scene: &SceneGraph) -> Drawn {
     let graph = RenderGraph::compile_for_output(
         scene,
         OUTPUT,
@@ -134,10 +146,17 @@ fn draw(gpu: &mut OffscreenGlesRenderer, scene: &SceneGraph) -> RgbaFrame {
         KmsCapabilities::default(),
         None,
     );
-    let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
-    let result = gpu.render_rgba_with_age(&graph, &textures, 0);
-    gpu.textures = textures;
-    result.expect("render").1
+    let gles = gpu.render_uploaded(&graph).expect("render");
+    let vulkan = gpu.vulkan().render_rgba(&graph).expect("render").1;
+    let memory = (gpu.backend().gpu_memory(), gpu.vulkan().gpu_memory());
+    assert_eq!(memory.0.glass, memory.1.glass, "{memory:?}");
+    assert_eq!(memory.0.blur_pyramid, memory.1.blur_pyramid, "{memory:?}");
+    Drawn { gles, vulkan }
+}
+
+/// Targets made so far, by GLES and by Vulkan.
+fn made(gpu: &mut Mirror) -> [u64; 2] {
+    [target_allocations(), gpu.vulkan().target_allocations()]
 }
 
 fn worst_delta(a: &RgbaFrame, b: &RgbaFrame) -> u8 {
@@ -151,24 +170,34 @@ fn worst_delta(a: &RgbaFrame, b: &RgbaFrame) -> u8 {
 
 /// One renderer draws every frame, a fresh one each frame alone: the pictures are the same, so
 /// nothing that earlier frames left in the targets shows.
-fn same_as_fresh(effect: Effect, windows: &[Rect]) -> u64 {
+///
+/// Returns the targets that GLES and Vulkan made after the first frame.
+fn same_as_fresh(effect: Effect, windows: &[Rect]) -> [u64; 2] {
     let mut gpu = renderer();
-    let mut made = 0;
+    let mut after_first = [0; 2];
     for (i, &window) in windows.iter().enumerate() {
         let s = scene(effect, window);
-        let start = target_allocations();
+        let start = made(&mut gpu);
         let kept = draw(&mut gpu, &s);
         if i > 0 {
-            made += target_allocations() - start;
+            let end = made(&mut gpu);
+            for k in 0..2 {
+                after_first[k] += end[k] - start[k];
+            }
         }
         let fresh = draw(&mut renderer(), &s);
-        let delta = worst_delta(&kept, &fresh);
-        assert!(
-            delta <= 1,
-            "{effect:?} frame {i} at {window:?}: {delta} off a fresh renderer"
-        );
+        for (name, kept, fresh) in [
+            ("GLES", &kept.gles, &fresh.gles),
+            ("Vulkan", &kept.vulkan, &fresh.vulkan),
+        ] {
+            let delta = worst_delta(kept, fresh);
+            assert!(
+                delta <= 1,
+                "{name} {effect:?} frame {i} at {window:?}: {delta} off a fresh renderer"
+            );
+        }
     }
-    made
+    after_first
 }
 
 #[test]
@@ -182,7 +211,7 @@ fn moving_glass_and_blur_draw_the_same_and_make_no_targets() {
             .map(|(x, y)| Rect::new(x, y, 200.0, 120.0))
             .collect();
         let made = same_as_fresh(effect, &windows);
-        assert_eq!(made, 0, "{effect:?}: moving made {made} targets");
+        assert_eq!(made, [0; 2], "{effect:?}: moving made {made:?} targets");
     }
 }
 
@@ -204,8 +233,8 @@ fn a_growing_region_draws_the_same_and_makes_few_targets() {
         // Each remake makes the three copies and both Kawase chains (five levels each) anew.
         let per_remake = 3 + 2 * 5;
         assert!(
-            made <= 5 * per_remake,
-            "{effect:?}: growing made {made} targets"
+            made.iter().all(|&n| n <= 5 * per_remake),
+            "{effect:?}: growing made {made:?} targets"
         );
     }
 }
@@ -217,9 +246,30 @@ fn small_glass_holds_less_than_the_whole_output() {
         &mut gpu,
         &scene(Effect::Glass, Rect::new(200.0, 150.0, 120.0, 60.0)),
     );
+    // `draw` checks that Vulkan holds the same.
     let memory = gpu.backend().gpu_memory();
     // Over the whole output: a sharp copy and two half-size frost copies.
     let whole = u64::from(W * H * 4) + 2 * u64::from((W / 2) * (H / 2) * 4);
     assert!(memory.glass > 0, "{memory:?}");
     assert!(memory.glass < whole, "{memory:?}");
+}
+
+/// As sessions draw, in 8 bit sRGB, and with full-size frost copies: the grid of a target is not
+/// always the output's, and its size is not always even.
+#[test]
+fn regions_match_in_each_format_and_frost_size() {
+    for (format, half_frost) in [
+        (TargetFormat::Srgb8A8, true),
+        (TargetFormat::Srgb8A8, false),
+        (TargetFormat::Rgba16F, false),
+    ] {
+        let mut gpu = renderer();
+        gpu.set_scene_format(format);
+        gpu.set_half_frost(half_frost);
+        for effect in [Effect::Glass, Effect::Blur] {
+            for (x, y) in [(203.0, 151.0), (7.0, 5.0), (431.0, 277.0)] {
+                draw(&mut gpu, &scene(effect, Rect::new(x, y, 181.0, 97.0)));
+            }
+        }
+    }
 }

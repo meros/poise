@@ -66,5 +66,9 @@ name = "crossfade_alpha"
 required-features = ["gles", "vulkan"]
 
 [[test]]
+name = "region_targets"
+required-features = ["gles", "vulkan"]
+
+[[test]]
 name = "tile_backdrop"
 required-features = ["gles", "vulkan"]

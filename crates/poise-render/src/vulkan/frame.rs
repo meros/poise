@@ -11,9 +11,9 @@ use poise_scene::{EffectShape, MAX_EFFECT_SHAPES};
 use poise_types::{FillKey, FontFamily, GlassSurfaceKind, LayerEffects, WindowBlur};
 
 use super::device::{Device, Image, ImageState};
-use super::geometry::{parse_hex_linear_rgb, region_scissor, scale_clip};
+use super::geometry::{parse_hex_linear_rgb, scale_clip};
 use super::pipelines::{Pipelines, Program};
-use super::pool::{EffectTargets, FramePlan, OutputPool, Slice};
+use super::pool::{EffectTargets, FramePlan, OutputPool, Slice, View};
 use super::recorder::{Load, Recorder, Vertices};
 use super::shaders::{self, Block, NoParams};
 use super::{TEXT_VERTEX_FLOATS, Texture};
@@ -434,11 +434,14 @@ impl FrameContext<'_> {
             clip: None,
         };
         // The pixels that are drawn only for a blur to read, and put back after.
-        let band = slice.inner.zip(slice.area).zip(self.pool.band.as_ref());
+        let band = slice.inner.zip(slice.area).and_then(|(inner, grown)| {
+            let saved = self.pool.band_view(grown)?;
+            Some(((inner, grown), saved.image, saved.win.origin))
+        });
         let (w, h) = (scene.width as i32, scene.height as i32);
-        if let Some(((_, grown), saved)) = band {
+        if let Some(((_, grown), saved, (x, y))) = band {
             let area = rect_to_gl_scissor(grown, w, h, false);
-            rec.copy(self.dev, scene, saved, area.into_iter());
+            rec.copy(self.dev, scene, saved, area.into_iter(), (-x, -y));
             stats.blur_band_slices += 1;
         }
         rec.open(
@@ -491,10 +494,11 @@ impl FrameContext<'_> {
         }
         self.draw_cursor(rec, graph, canvas, colors)?;
         rec.close(self.dev);
-        if let Some(((inner, grown), saved)) = band {
-            let strips =
-                band_strips(inner, grown).filter_map(|r| rect_to_gl_scissor(r, w, h, false));
-            rec.copy(self.dev, saved, scene, strips);
+        if let Some(((inner, grown), saved, (x, y))) = band {
+            let strips = band_strips(inner, grown)
+                .filter_map(|r| rect_to_gl_scissor(r, w, h, false))
+                .map(|(sx, sy, sw, sh)| (sx - x, sy - y, sw, sh));
+            rec.copy(self.dev, saved, scene, strips, (x, y));
         }
         Ok(())
     }
@@ -535,7 +539,8 @@ impl FrameContext<'_> {
                         let all = Rect::new(0.0, 0.0, fw, fh);
                         rec.close(self.dev);
                         self.encode_backdrop(rec, all)?;
-                        self.kawase_blur(rec, blur.passes as usize, blur.radius, xray, all, None)?;
+                        let xray = View::whole(xray);
+                        self.kawase_blur(rec, blur.passes as usize, blur.radius, &xray, all, None)?;
                         self.reopen_scene(rec, limits);
                         stats.blur_passes += 1;
                     }
@@ -1266,101 +1271,92 @@ impl FrameContext<'_> {
         )
     }
 
-    /// Runs a fullscreen `program` from `src` into `region` (output pixels) of `dst`.
+    /// Runs `program` from `src` into `region` (output pixels) of `dst`: each texel reads the point
+    /// that targets over the whole output would.
     fn region_pass<F: Block>(
         &self,
         rec: &mut Recorder,
         program: Program,
         frag: &F,
-        src: &Image,
-        dst: &Image,
+        src: &View<'_>,
+        dst: &View<'_>,
         region: Rect,
     ) -> Result<(), RenderError> {
-        let area: Scissor = region_scissor(
-            region,
-            (self.pool.scene.width, self.pool.scene.height),
-            (dst.width, dst.height),
-        );
-        if area.2 == 0 || area.3 == 0 {
+        let (x0, y0, x1, y1) = dst.win.texels(self.pool.out(), region);
+        if x1 <= x0 || y1 <= y0 {
             return Ok(());
         }
-        rec.use_image(self.dev, src, ImageState::Sampled);
-        rec.open(self.dev, dst, Load::Keep, Some(area));
-        self.draw(rec, program, &NoParams, frag, &[src], Vertices::Quad)?;
+        let window = shaders::region_vert::Params {
+            u_uv_window: dst.win.read_map(&src.win),
+        };
+        let area: Scissor = (x0, y0, x1 - x0, y1 - y0);
+        rec.use_image(self.dev, src.image, ImageState::Sampled);
+        rec.open(self.dev, dst.image, Load::Keep, Some(area));
+        self.draw(rec, program, &window, frag, &[src.image], Vertices::Quad)?;
         rec.close(self.dev);
         Ok(())
     }
 
     /// Copies `region` of the scene, encoded as sRGB, to where blur and glass read it.
     fn encode_backdrop(&self, rec: &mut Recorder, region: Rect) -> Result<(), RenderError> {
-        let effects = self.effects()?;
         self.region_pass(
             rec,
             Program::EncodeSrgb,
             &NoParams,
-            &self.pool.scene,
-            &effects.sharp,
+            &View::whole(&self.pool.scene),
+            &self.effects()?.sharp_view(self.pool.out(), region),
             region,
         )
     }
 
-    /// Dual-kawase blur of the encoded backdrop into `dst`: `levels` halvings and back up.
+    /// Dual-kawase blur of the encoded backdrop into `dst`: `levels` halvings and back up. Every
+    /// target holds only `region`, with the texels that one over the whole output would have there,
+    /// so the blur is the same wherever the region is.
     fn kawase_blur(
         &self,
         rec: &mut Recorder,
         levels: usize,
         offset: f32,
-        dst: &Image,
+        dst: &View<'_>,
         region: Rect,
         sample_box: Option<Rect>,
     ) -> Result<(), RenderError> {
         let effects = self.effects()?;
         let levels = levels.clamp(1, MAX_KAWASE_LEVELS);
-        // Under a clip every tap stays a whole source texel inside it, so the blur never reads
-        // what the clip hides.
-        let (ow, oh) = (self.pool.scene.width as f32, self.pool.scene.height as f32);
-        let uv_box = |src: &Image| -> ([f32; 2], [f32; 2]) {
-            let Some(b) = sample_box else {
-                return ([0.0; 2], [1.0; 2]);
-            };
-            let axis = |lo: f32, hi: f32, t: f32| {
-                let (a, b) = (lo + t, hi - t);
-                if a <= b {
-                    (a, b)
-                } else {
-                    ((lo + hi) * 0.5, (lo + hi) * 0.5)
-                }
-            };
-            let (u0, u1) = axis(b.x / ow, b.right() / ow, 1.0 / src.width as f32);
-            let (v0, v1) = axis(
-                1.0 - b.bottom() / oh,
-                1.0 - b.y / oh,
-                1.0 / src.height as f32,
-            );
-            ([u0, v0], [u1, v1])
+        let out = self.pool.out();
+        // Half a target texel, in the source's texture coordinates.
+        let halfpixel = |src: &View<'_>, target: &View<'_>| {
+            let [su, sv, _, _] = src.win.uv_map();
+            [
+                0.5 / target.win.full.0 as f32 * su,
+                0.5 / target.win.full.1 as f32 * sv,
+            ]
         };
-        let halfpixel = |t: &Image| [0.5 / t.width as f32, 0.5 / t.height as f32];
-        let mut src = &effects.sharp;
-        for target in &effects.down[..levels] {
-            let (lo, hi) = uv_box(src);
+        let mut src = effects.sharp_view(out, region);
+        for k in 0..levels {
+            let target = EffectTargets::level(&effects.down, k, out, region);
+            let (lo, hi) = tap_box(&src, out, region, sample_box);
             let params = shaders::kawase_down::Params {
-                u_halfpixel: halfpixel(target),
+                u_halfpixel: halfpixel(&src, &target),
                 u_offset: offset,
                 u_uv_min: lo,
                 u_uv_max: hi,
             };
-            self.region_pass(rec, Program::KawaseDown, &params, src, target, region)?;
+            self.region_pass(rec, Program::KawaseDown, &params, &src, &target, region)?;
             src = target;
         }
-        for target in effects.up[..levels - 1].iter().rev().chain([dst]) {
-            let (lo, hi) = uv_box(src);
+        let up = (0..levels - 1)
+            .rev()
+            .map(|k| EffectTargets::level(&effects.up, k, out, region));
+        for target in up.chain([*dst]) {
+            let (lo, hi) = tap_box(&src, out, region, sample_box);
             let params = shaders::kawase_up::Params {
-                u_halfpixel: halfpixel(target),
+                u_halfpixel: halfpixel(&src, &target),
                 u_offset: offset,
                 u_uv_min: lo,
                 u_uv_max: hi,
             };
-            self.region_pass(rec, Program::KawaseUp, &params, src, target, region)?;
+            self.region_pass(rec, Program::KawaseUp, &params, &src, &target, region)?;
             src = target;
         }
         Ok(())
@@ -1382,23 +1378,25 @@ impl FrameContext<'_> {
     ) -> Result<(), RenderError> {
         rec.close(self.dev);
         let blurred = if xray {
-            self.pool.xray.as_ref().ok_or_else(missing_target)?
+            View::whole(self.pool.xray.as_ref().ok_or_else(missing_target)?)
         } else {
             let reach = blur.reach() + 16.0;
             let effects = self.effects()?;
             let region = limits.reached(rect.expand(reach), reach, canvas.size);
+            let region = self.pool.fit(region);
+            let frost = effects.frost_view(&effects.frost, self.pool.out(), region);
             self.encode_backdrop(rec, region)?;
             self.kawase_blur(
                 rec,
                 blur.passes as usize,
                 blur.radius,
-                &effects.frost,
+                &frost,
                 region,
                 limits.clip,
             )?;
-            &effects.frost
+            frost
         };
-        rec.use_image(self.dev, blurred, ImageState::Sampled);
+        rec.use_image(self.dev, blurred.image, ImageState::Sampled);
         self.reopen_scene(rec, limits);
         let (radius, exponent) = clip_params(clip);
         self.draw(
@@ -1411,10 +1409,9 @@ impl FrameContext<'_> {
                 u_corner_radius: radius,
                 u_squircle_exp: exponent,
                 u_effects: [blur.brightness, blur.contrast, blur.saturation, blur.noise],
-                // Vulkan's blur targets hold the whole output.
-                u_blur_uv: [1.0, 1.0, 0.0, 0.0],
+                u_blur_uv: blurred.win.uv_map(),
             },
-            &[blurred],
+            &[blurred.image],
             Vertices::Quad,
         )
     }
@@ -1499,6 +1496,11 @@ impl FrameContext<'_> {
         let wide_target = effects.frost_wide.as_ref().ok_or_else(missing_target)?;
         let reach = material.backdrop_reach() * scale + 16.0;
         let region = limits.reached(bounds.expand(reach), reach, canvas.size);
+        let region = self.pool.fit(region);
+        let out = self.pool.out();
+        let sharp = effects.sharp_view(out, region);
+        let frost = effects.frost_view(&effects.frost, out, region);
+        let frost_wide = effects.frost_view(wide_target, out, region);
         rec.close(self.dev);
         self.encode_backdrop(rec, region)?;
         let (want, wide) = if material.liquid_glass {
@@ -1511,9 +1513,9 @@ impl FrameContext<'_> {
         if has_frost {
             // SceneFX's two-pass dual kawase.
             let offset = |radius: f32| (radius / 4.0).max(1.0);
-            self.kawase_blur(rec, 2, offset(want), &effects.frost, region, limits.clip)?;
+            self.kawase_blur(rec, 2, offset(want), &frost, region, limits.clip)?;
             if wide > 0.0 {
-                self.kawase_blur(rec, 2, offset(wide), wide_target, region, limits.clip)?;
+                self.kawase_blur(rec, 2, offset(wide), &frost_wide, region, limits.clip)?;
             }
         }
         for image in [&effects.sharp, &effects.frost, wide_target] {
@@ -1526,9 +1528,8 @@ impl FrameContext<'_> {
         let params = shaders::liquid_glass::Params {
             u_output_size: [out_w, out_h],
             u_sample_box: [sample.x, sample.y, sample.right(), sample.bottom()],
-            // Vulkan's copies hold the whole output.
-            u_sharp_uv: [1.0, 1.0, 0.0, 0.0],
-            u_frost_uv: [1.0, 1.0, 0.0, 0.0],
+            u_sharp_uv: sharp.win.uv_map(),
+            u_frost_uv: frost.win.uv_map(),
             u_surface_rect: [origin.x, origin.y, origin.w, origin.h],
             u_surface_src_uv: surface.map_or([0.0; 4], |t| t.source_uv(surface_src)),
             u_has_surface_tex: i32::from(surface.is_some()),
@@ -1651,6 +1652,44 @@ impl FrameContext<'_> {
         rec.close(self.dev);
         Ok(())
     }
+}
+
+/// Where a blur's taps of `src` stay, in its texture coordinates. Under a clip (`sample_box`) every
+/// tap is a whole source texel inside it, so the blur never reads what the clip hides. Nor is one
+/// beyond the texels of `region`, all that was drawn into `src`.
+fn tap_box(
+    src: &View<'_>,
+    out: (i32, i32),
+    region: Rect,
+    sample_box: Option<Rect>,
+) -> ([f32; 2], [f32; 2]) {
+    let ordered = |lo: f32, hi: f32| {
+        if lo <= hi {
+            (lo, hi)
+        } else {
+            ((lo + hi) * 0.5, (lo + hi) * 0.5)
+        }
+    };
+    let (ow, oh) = (out.0 as f32, out.1 as f32);
+    let (u, v) = sample_box.map_or(((0.0, 1.0), (0.0, 1.0)), |b| {
+        let (tu, tv) = (1.0 / src.win.full.0 as f32, 1.0 / src.win.full.1 as f32);
+        (
+            ordered(b.x / ow + tu, b.right() / ow - tu),
+            ordered(1.0 - b.bottom() / oh + tv, 1.0 - b.y / oh - tv),
+        )
+    });
+    let [su, sv, ou, ov] = src.win.uv_map();
+    let (aw, ah) = (src.win.alloc.0 as f32, src.win.alloc.1 as f32);
+    let (x0, y0, x1, y1) = src.win.texels(out, region);
+    let (u0, u1) = ordered(
+        (u.0 * su + ou).max((x0 as f32 + 0.5) / aw),
+        (u.1 * su + ou).min((x1 as f32 - 0.5) / aw),
+    );
+    let (v0, v1) = ordered(
+        (v.0 * sv + ov).max((y0 as f32 + 0.5) / ah),
+        (v.1 * sv + ov).min((y1 as f32 - 0.5) / ah),
+    );
+    ([u0, v0], [u1, v1])
 }
 
 fn missing_target() -> RenderError {

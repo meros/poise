@@ -1,6 +1,7 @@
 //! What an output keeps between frames: its scene, the targets of its effects and what the last
 //! frame drew. The rules are the GLES renderer's (`gles/pool.rs`).
 
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use ash::vk;
@@ -13,13 +14,16 @@ use super::pipelines::EFFECT_FORMAT;
 use super::recorder::Recorder;
 use crate::backend::RenderError;
 use crate::damage::{
-    DamageHistory, blur_band, damage_covers_full_output, partial_backdrop_reads,
+    DamageHistory, backdrop_need, blur_band, damage_covers_full_output, partial_backdrop_reads,
     physical_damage_rects,
 };
 use crate::geometry::rect_to_gl_scissor;
 use crate::graph::{CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph};
 use crate::memory::GpuMemory;
-use crate::targets::{MAX_KAWASE_LEVELS, OutputPoolKey, TargetFormat, idle_since};
+use crate::targets::{
+    GridWindow, MAX_KAWASE_LEVELS, OutputPoolKey, RegionSize, TargetFormat, fit_region, frost_full,
+    idle_since, kawase_full, region_alloc,
+};
 
 pub(super) const fn vk_format(format: TargetFormat) -> vk::Format {
     match format {
@@ -30,7 +34,32 @@ pub(super) const fn vk_format(format: TargetFormat) -> vk::Format {
     }
 }
 
-/// Encoded copies of the scene and the blur pyramid.
+/// A target as the part of its grid over the whole output that a region needs.
+#[derive(Clone, Copy)]
+pub(super) struct View<'a> {
+    pub image: &'a Image,
+    pub win: GridWindow,
+}
+
+impl<'a> View<'a> {
+    /// All of `image`, whose grid it is.
+    pub fn whole(image: &'a Image) -> Self {
+        let win = GridWindow::whole(size_of(image));
+        Self { image, win }
+    }
+
+    /// `image` as the part of grid `full` that holds `region` of an output of `out` pixels.
+    fn at(image: &'a Image, full: (i32, i32), out: (i32, i32), region: Rect) -> Self {
+        let win = GridWindow::at(size_of(image), full, out, region);
+        Self { image, win }
+    }
+}
+
+fn size_of(image: &Image) -> (i32, i32) {
+    (image.width as i32, image.height as i32)
+}
+
+/// Encoded copies of the scene and the blur pyramid, each large enough for a region ([`View`]).
 pub(super) struct EffectTargets {
     pub sharp: Image,
     pub frost: Image,
@@ -38,6 +67,10 @@ pub(super) struct EffectTargets {
     pub frost_wide: Option<Image>,
     pub down: Vec<Image>,
     pub up: Vec<Image>,
+    /// The grid of both frost copies.
+    frost_full: (i32, i32),
+    /// The region size, in output pixels, these were made for.
+    size: (i32, i32),
 }
 
 impl EffectTargets {
@@ -55,6 +88,22 @@ impl EffectTargets {
             .chain(self.frost_wide)
             .chain(self.down)
             .chain(self.up)
+    }
+}
+
+impl EffectTargets {
+    pub fn sharp_view(&self, out: (i32, i32), region: Rect) -> View<'_> {
+        View::at(&self.sharp, out, out, region)
+    }
+
+    /// `frost`, one of the two copies, for `region`.
+    pub fn frost_view<'a>(&self, frost: &'a Image, out: (i32, i32), region: Rect) -> View<'a> {
+        View::at(frost, self.frost_full, out, region)
+    }
+
+    /// Level `k` of `down` or `up`.
+    pub fn level<'a>(chain: &'a [Image], k: usize, out: (i32, i32), region: Rect) -> View<'a> {
+        View::at(&chain[k], kawase_full(out, k), out, region)
     }
 }
 
@@ -175,6 +224,14 @@ pub(super) struct OutputPool {
     /// The scene's pixels around a damage slice, kept while a partial frame draws the slice grown
     /// by the reach of a blur, and put back outside the slice afterwards.
     pub band: Option<Image>,
+    /// The region size `band` was made for.
+    band_size: (i32, i32),
+    /// The sizes the blur targets and the band need.
+    blur_region: RegionSize,
+    band_region: RegionSize,
+    /// A region larger than the blur targets, seen by a draw: the next frame makes them large
+    /// enough.
+    missed: Cell<(i32, i32)>,
     pub groups: Vec<GroupTarget>,
     xray_key: Option<XrayKey>,
     /// `None`: the scene holds nothing a partial frame could build on.
@@ -202,6 +259,10 @@ impl OutputPool {
             effects: None,
             xray: None,
             band: None,
+            band_size: (0, 0),
+            blur_region: RegionSize::default(),
+            band_region: RegionSize::default(),
+            missed: Cell::new((0, 0)),
             groups: Vec::new(),
             xray_key: None,
             drawn: None,
@@ -251,7 +312,17 @@ impl OutputPool {
         }
         if needs.blur {
             self.blur_used = Some(now);
-            self.ensure_effects(dev, half_frost, stale)?;
+            let (_, _, scale) = frame::output_size(graph);
+            let (ox, oy) = (graph.output_rect.x, graph.output_rect.y);
+            let out = self.out();
+            // The x-ray blur is made from the whole output.
+            let need = backdrop_need(graph, ox, oy, scale, out)
+                .filter(|_| !needs.xray)
+                .unwrap_or(out);
+            let missed = self.missed.take();
+            let need = (need.0.max(missed.0), need.1.max(missed.1));
+            let size = self.blur_region.size_for(need, out, now);
+            self.ensure_effects(dev, half_frost, size, stale)?;
         }
         if needs.wide {
             self.wide_used = Some(now);
@@ -304,22 +375,20 @@ impl OutputPool {
         Ok(())
     }
 
-    /// With `half_frost` the blurred copies have half the width and height: they hold nothing finer
-    /// than the blur, and the shaders sample them by their place on the screen.
+    /// The targets for blurs of regions up to `size`. With `half_frost` the blurred copies have half
+    /// the width and height: they hold nothing finer than the blur, and the shaders sample them by
+    /// their place on the screen.
     fn ensure_effects(
         &mut self,
         dev: &Device,
         half_frost: bool,
+        size: (i32, i32),
         stale: &mut Vec<Image>,
     ) -> Result<(), RenderError> {
-        let (w, h) = (self.scene.width, self.scene.height);
-        let frost = if half_frost {
-            (w.div_ceil(2), h.div_ceil(2))
-        } else {
-            (w, h)
-        };
+        let out = self.out();
+        let frost_full = frost_full(out, half_frost);
         if let Some(e) = &self.effects {
-            if (e.frost.width, e.frost.height) == frost {
+            if e.frost_full == frost_full && e.size == size {
                 return Ok(());
             }
             stale.extend(
@@ -332,17 +401,18 @@ impl OutputPool {
         }
         // Kept here until all are made, so an error half way frees them.
         let mut made: Vec<Image> = Vec::with_capacity(2 + 2 * MAX_KAWASE_LEVELS);
-        let levels = (1..=MAX_KAWASE_LEVELS).map(|i| ((w >> i).max(1), (h >> i).max(1)));
-        let wanted = [((w, h), EFFECT_FORMAT), (frost, EFFECT_FORMAT)]
+        let levels = (0..MAX_KAWASE_LEVELS).map(|i| kawase_full(out, i));
+        let wanted = [(out, EFFECT_FORMAT), (frost_full, EFFECT_FORMAT)]
             .into_iter()
             .chain(
                 levels
                     .clone()
                     .chain(levels)
-                    .map(|size| (size, self.scene.format)),
+                    .map(|full| (full, self.scene.format)),
             );
-        for ((w, h), format) in wanted {
-            match dev.create_image(w, h, format, ImageKind::Target) {
+        for (full, format) in wanted {
+            let (w, h) = region_alloc(size, full, out);
+            match dev.create_image(w as u32, h as u32, format, ImageKind::Target) {
                 Ok(image) => made.push(image),
                 Err(e) => {
                     stale.append(&mut made);
@@ -360,8 +430,64 @@ impl OutputPool {
             frost_wide: None,
             down,
             up,
+            frost_full,
+            size,
         });
         Ok(())
+    }
+
+    /// The band for grown slices of up to `need` output pixels.
+    fn ensure_band(
+        &mut self,
+        dev: &Device,
+        need: (i32, i32),
+        now: Instant,
+    ) -> Result<(), RenderError> {
+        self.band_used = Some(now);
+        let out = self.out();
+        let size = self.band_region.size_for(need, out, now);
+        if self.band_size != size
+            && let Some(old) = self.band.take()
+        {
+            dev.retire_image(old);
+        }
+        if self.band.is_none() {
+            let (w, h) = region_alloc(size, out, out);
+            let format = self.scene.format;
+            self.band = Some(dev.create_image(w as u32, h as u32, format, ImageKind::Target)?);
+            self.band_size = size;
+        }
+        Ok(())
+    }
+
+    /// The output's size in pixels.
+    pub fn out(&self) -> (i32, i32) {
+        size_of(&self.scene)
+    }
+
+    /// `region` (output pixels from the top left) cut to what the blur targets hold. A frame makes
+    /// them large enough for all it draws; a region that is larger keeps the part around its
+    /// middle, and the next frame makes them larger.
+    pub fn fit(&self, region: Rect) -> Rect {
+        let size = self.effects.as_ref().map_or((0, 0), |e| e.size);
+        let (fitted, whole) = fit_region(region, size, self.out());
+        if !whole {
+            let missed = self.missed.get();
+            self.missed.set((
+                missed.0.max(region.w.ceil() as i32),
+                missed.1.max(region.h.ceil() as i32),
+            ));
+            tracing::debug!(?region, ?size, "a blur region is larger than its targets");
+        }
+        fitted
+    }
+
+    /// The band as the part of the scene that holds `grown`.
+    pub fn band_view(&self, grown: Rect) -> Option<View<'_>> {
+        let out = self.out();
+        self.band
+            .as_ref()
+            .map(|band| View::at(band, out, out, grown))
     }
 
     /// A blur writes only the region it needs and may sample a little beyond it, so new targets
@@ -443,16 +569,12 @@ impl OutputPool {
                 }
             }
         }
-        if slices.iter().any(|s| s.inner.is_some()) {
-            self.band_used = Some(now);
-            if self.band.is_none() {
-                self.band = Some(dev.create_image(
-                    self.scene.width,
-                    self.scene.height,
-                    self.scene.format,
-                    ImageKind::Target,
-                )?);
-            }
+        let grown = slices.iter().filter(|s| s.inner.is_some());
+        let need = grown.filter_map(|s| s.area).fold((0, 0), |n, r| {
+            (n.0.max(r.w.ceil() as i32), n.1.max(r.h.ceil() as i32))
+        });
+        if need != (0, 0) {
+            self.ensure_band(dev, need, now)?;
         }
 
         let age = match redraw {
@@ -487,6 +609,7 @@ impl OutputPool {
     /// Frees what no frame has needed for `after`.
     pub fn release_idle(&mut self, now: Instant, after: Duration, freed: &mut Vec<Image>) {
         if idle_since(self.blur_used, now, after) {
+            self.blur_region.reset();
             freed.extend(
                 self.effects
                     .take()
@@ -503,6 +626,7 @@ impl OutputPool {
         }
         if idle_since(self.band_used, now, after) {
             freed.extend(self.band.take());
+            self.band_region.reset();
         }
         while self
             .groups

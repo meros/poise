@@ -42,6 +42,8 @@ enum Vertex {
     Quad,
     Text,
     Fullscreen,
+    /// From one target that holds a region to another.
+    Region,
 }
 
 impl Program {
@@ -60,9 +62,9 @@ impl Program {
             Self::WindowShadow => (Vertex::Quad, shaders::window_shadow::SPV),
             Self::LiquidGlass => (Vertex::Quad, shaders::liquid_glass::SPV),
             Self::Lanczos => (Vertex::Fullscreen, shaders::lanczos::SPV),
-            Self::KawaseDown => (Vertex::Fullscreen, shaders::kawase_down::SPV),
-            Self::KawaseUp => (Vertex::Fullscreen, shaders::kawase_up::SPV),
-            Self::EncodeSrgb => (Vertex::Fullscreen, shaders::encode_srgb::SPV),
+            Self::KawaseDown => (Vertex::Region, shaders::kawase_down::SPV),
+            Self::KawaseUp => (Vertex::Region, shaders::kawase_up::SPV),
+            Self::EncodeSrgb => (Vertex::Region, shaders::encode_srgb::SPV),
             Self::Present => (Vertex::Fullscreen, shaders::present::SPV),
         }
     }
@@ -282,6 +284,7 @@ fn build(
         Vertex::Quad => shaders::quad_vert::SPV,
         Vertex::Text => shaders::text_vert::SPV,
         Vertex::Fullscreen => shaders::fullscreen_vert::SPV,
+        Vertex::Region => shaders::region_vert::SPV,
     };
     let vert = module(dev, vert_spv)?;
     let frag = match module(dev, frag_spv) {
