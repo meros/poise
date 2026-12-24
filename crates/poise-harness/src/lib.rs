@@ -113,7 +113,7 @@ impl HeadlessCompositor {
         })
     }
 
-    fn plain_config() -> PoiseConfig {
+    pub fn plain_config() -> PoiseConfig {
         let mut config = PoiseConfig::default();
         config.appearance.look = poise_config::LookKind::Fx;
         // Zero gaps so exact integer tile fractions (e.g. 1280/2 = 640) are effortless to assert.
@@ -257,7 +257,25 @@ impl HeadlessCompositor {
         })
     }
 
+    /// With the options an installed Poise has: it takes no commands that act as a touchscreen or
+    /// a pen.
+    pub fn start_as_installed(width: u32, height: u32) -> Self {
+        Self::start_exactly(HeadlessConfig {
+            width,
+            height,
+            shell: poise_shell_i3::ShellI3::factory(Self::plain_config(), None),
+            ..HeadlessConfig::default()
+        })
+    }
+
     fn start_cfg(cfg: HeadlessConfig) -> Self {
+        Self::start_exactly(HeadlessConfig {
+            test_screen_input: true,
+            ..cfg
+        })
+    }
+
+    fn start_exactly(cfg: HeadlessConfig) -> Self {
         let tmp = TempDir::new().expect("create temp runtime dir");
         let wayland_socket = tmp.path().join("wayland-poise-test");
         let ipc_socket = tmp.path().join("swaysock-poise-test");

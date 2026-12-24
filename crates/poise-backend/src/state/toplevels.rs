@@ -245,7 +245,8 @@ impl XdgShellHandler for PoiseState {
         _seat: WlSeat,
         _serial: smithay::utils::Serial,
     ) {
-        if self.is_session_locked() {
+        // A drag ends when the button comes up, which a finger or a pen in the app has not.
+        if self.is_session_locked() || self.pressed_without_button() {
             return;
         }
         let Some(&window) = self.surface_to_window.get(&surface.wl_surface().id()) else {
@@ -264,7 +265,8 @@ impl XdgShellHandler for PoiseState {
         _serial: smithay::utils::Serial,
         edges: xdg_toplevel::ResizeEdge,
     ) {
-        if self.is_session_locked() {
+        // A drag ends when the button comes up, which a finger or a pen in the app has not.
+        if self.is_session_locked() || self.pressed_without_button() {
             return;
         }
         let Some(edges) = xdg_resize_edges(edges) else {

@@ -27,7 +27,7 @@ use poise_shell::{Gesture, GesturePhase, Handled};
 use serde_json::json;
 use smithay::input::keyboard::XkbConfig;
 use smithay::input::pointer::{
-    AxisFrame, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
+    AxisFrame, CursorImageStatus, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
     GesturePinchEndEvent, GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent,
     GestureSwipeUpdateEvent, RelativeMotionEvent,
 };
@@ -241,6 +241,7 @@ impl PoiseState {
 
     /// Absolute pointer motion (nested winit, tablets, `poise_click`, virtual pointer absolute).
     pub fn forward_pointer_motion(&mut self, pos: Point, time_msec: u32) {
+        self.pointer_is_back(false);
         let last_abs = self.input_protocols.last_absolute.replace(pos);
         if let Some(active) = self.active_pointer_constraint() {
             match active.kind {
@@ -278,6 +279,7 @@ impl PoiseState {
         dy_unaccel: f64,
         utime: u64,
     ) {
+        self.pointer_is_back(false);
         let time_msec = (utime / 1000) as u32;
         let target = Point::new(
             self.pointer_pos.x + dx as f32,
@@ -816,6 +818,11 @@ impl PoiseState {
         let nums: Vec<f64> = tokens.clone().filter_map(|t| t.parse().ok()).collect();
         let t = self.now_ms() as u32;
         let ok = || json!([{ "success": true }]).to_string();
+        if self.screen_input.test_commands
+            && let Some(done) = self.screen_input_test_command(cmd)
+        {
+            return Some(json!([{ "success": done }]).to_string());
+        }
         match head {
             "poise_motion_rel" if nums.len() == 2 => {
                 self.forward_relative_pointer_motion(
@@ -976,6 +983,7 @@ impl PoiseState {
         json!({
             "pointer": { "x": self.pointer_pos.x, "y": self.pointer_pos.y },
             "pointer_focus_surface_id": pointer_focus,
+            "cursor_hidden": matches!(self.cursor_status, CursorImageStatus::Hidden),
             "constraint": constraint,
             "shortcuts_inhibitor": {
                 "present": inhibitor.present,

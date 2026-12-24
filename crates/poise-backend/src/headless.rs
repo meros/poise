@@ -70,6 +70,9 @@ pub struct HeadlessConfig {
     /// How long a fading lock may take to its first frame, when a test must not depend on the
     /// speed of the machine. `None`: as in a real session.
     pub lock_first_frame_limit: Option<Duration>,
+    /// Take the commands that act as a touchscreen or a pen (`poise_test_touch` and the like). Only
+    /// for the test harness; no option of the installed Poise sets it.
+    pub test_screen_input: bool,
 }
 
 impl Default for HeadlessConfig {
@@ -97,6 +100,7 @@ impl Default for HeadlessConfig {
             gles_hardware: false,
             renderer: RendererPreference::Auto,
             lock_first_frame_limit: None,
+            test_screen_input: false,
         }
     }
 }
@@ -341,6 +345,7 @@ where
         state.init_dmabuf_from_vulkan(scene, None);
     }
     state.lock_fade.first_frame_limit = cfg.lock_first_frame_limit;
+    state.screen_input.test_commands = cfg.test_screen_input;
     if let Some(device) = &cfg.syncobj_device {
         state.init_dmabuf_v3(vec![Format {
             code: Fourcc::Argb8888,

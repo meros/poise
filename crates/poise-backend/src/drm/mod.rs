@@ -49,7 +49,9 @@ use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event as InputEventTrait,
     GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent,
     InputEvent as SmithayInputEvent, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
-    PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent,
+    PointerMotionEvent, ProximityState, Switch, SwitchState, SwitchToggleEvent,
+    TabletToolButtonEvent, TabletToolEvent, TabletToolProximityEvent, TabletToolTipEvent,
+    TabletToolTipState, TouchEvent,
 };
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
 use smithay::backend::renderer::gles::{GlesRenderer, ffi};
@@ -62,7 +64,7 @@ use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{self, UdevBackend, UdevEvent};
 use smithay::input::pointer::AxisFrame;
 use smithay::reexports::drm::control::{Device as ControlDevice, Mode, ResourceHandles, connector, crtc};
-use smithay::reexports::input::{self as libinput_rs, Libinput};
+use smithay::reexports::input::{self as libinput_rs, DeviceCapability, Libinput};
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
@@ -88,7 +90,7 @@ use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
 use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
 use crate::spring_clock::spring_step;
-use crate::state::PoiseState;
+use crate::state::{PenAxes, PenEvent, PoiseState, ScreenDevice, ScreenInputKind};
 use poise_types::{AdaptiveSync, OutputModeInfo, OutputTransform};
 
 /// Animation tick pacing interval when springs are actively moving and no VBlank is pending.
@@ -322,6 +324,8 @@ struct DrmRuntime {
     last_health_log: Instant,
     /// Live libinput devices, re-configured when the input config generation changes.
     input_devices: Vec<libinput_rs::Device>,
+    /// Those of them that are touchscreens or take pens, with the number the state knows them by.
+    screen_devices: Vec<(libinput_rs::Device, ScreenInputKind, u32)>,
     applied_input_generation: u64,
     /// `state.keyboard_leds` generation last set on the libinput keyboards.
     applied_led_generation: u64,
@@ -551,6 +555,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         ignored_secondary_gpus: HashSet::new(),
         last_health_log: Instant::now(),
         input_devices: Vec::new(),
+        screen_devices: Vec::new(),
         applied_input_generation: 0,
         applied_led_generation: 0,
         device_allowlist,
@@ -2451,7 +2456,8 @@ impl DrmRuntime {
         state: &mut PoiseState,
         event: SmithayInputEvent<LibinputInputBackend>,
     ) {
-        if !self.session_active {
+        // Suspending libinput removes every device.
+        if !self.session_active && !matches!(event, SmithayInputEvent::DeviceRemoved { .. }) {
             return;
         }
         // While nothing is drawn, only keys (VT switch, emergency exit) and buttons (to drop
@@ -2593,14 +2599,133 @@ impl DrmRuntime {
                     std::slice::from_mut(&mut device),
                     state.keyboard_leds.state(),
                 );
+                self.add_screen_device(state, &device);
                 self.input_devices.push(device);
             }
             SmithayInputEvent::DeviceRemoved { device } => {
                 debug!(device = %device.name(), "libinput device removed");
                 state.world_device_removed(&device);
                 self.input_devices.retain(|d| *d != device);
+                self.remove_screen_device(state, &device);
+            }
+            SmithayInputEvent::TouchDown { event } => {
+                if let Some(id) = self.screen_device(&event.device(), ScreenInputKind::Touch) {
+                    let (x, y) = (event.x_transformed(1), event.y_transformed(1));
+                    state.touch_down(id, event.slot().into(), x, y, event.time_msec());
+                }
+            }
+            SmithayInputEvent::TouchMotion { event } => {
+                if let Some(id) = self.screen_device(&event.device(), ScreenInputKind::Touch) {
+                    let (x, y) = (event.x_transformed(1), event.y_transformed(1));
+                    state.touch_motion(id, event.slot().into(), x, y, event.time_msec());
+                }
+            }
+            SmithayInputEvent::TouchUp { event } => {
+                if let Some(id) = self.screen_device(&event.device(), ScreenInputKind::Touch) {
+                    state.touch_up(id, event.slot().into(), event.time_msec());
+                }
+            }
+            // Also a palm, and a finger while a pen of the same screen is near it.
+            SmithayInputEvent::TouchCancel { event } => {
+                if let Some(id) = self.screen_device(&event.device(), ScreenInputKind::Touch) {
+                    state.touch_cancel(id, event.slot().into(), event.time_msec());
+                }
+            }
+            SmithayInputEvent::TouchFrame { .. } => state.touch_frame(),
+            SmithayInputEvent::TabletToolProximity { event } => {
+                let near = event.state() == ProximityState::In;
+                self.pen(state, &event, |state, pen| state.pen_near(pen, near));
+            }
+            SmithayInputEvent::TabletToolAxis { event } => {
+                self.pen(state, &event, |state, pen| state.pen_moved(pen));
+            }
+            SmithayInputEvent::TabletToolTip { event } => {
+                let down = TabletToolTipEvent::tip_state(&event) == TabletToolTipState::Down;
+                self.pen(state, &event, |state, pen| state.pen_tip(pen, down));
+            }
+            SmithayInputEvent::TabletToolButton { event } => {
+                let pressed = TabletToolButtonEvent::button_state(&event) == ButtonState::Pressed;
+                self.pen(state, &event, |state, pen| {
+                    state.pen_button(pen, event.button(), pressed);
+                });
             }
             _ => {}
+        }
+    }
+
+    fn add_screen_device(&mut self, state: &mut PoiseState, device: &libinput_rs::Device) {
+        for (capability, kind) in [
+            (DeviceCapability::Touch, ScreenInputKind::Touch),
+            (DeviceCapability::TabletTool, ScreenInputKind::Pen),
+        ] {
+            if !device.has_capability(capability) {
+                continue;
+            }
+            let path = std::fs::canonicalize(format!("/sys/class/input/{}", device.sysname()));
+            let id = state.screen_device_added(ScreenDevice {
+                kind,
+                name: device.name().to_owned(),
+                vendor: device.id_vendor(),
+                product: device.id_product(),
+                // As sway tells them apart.
+                builtin: path.is_ok_and(|p| !p.to_string_lossy().contains("/usb")),
+            });
+            self.screen_devices.push((device.clone(), kind, id));
+        }
+    }
+
+    fn remove_screen_device(&mut self, state: &mut PoiseState, device: &libinput_rs::Device) {
+        let (gone, left): (Vec<_>, Vec<_>) = std::mem::take(&mut self.screen_devices)
+            .into_iter()
+            .partition(|(d, ..)| d == device);
+        self.screen_devices = left;
+        for (_, _, id) in gone {
+            // Two of the same model share a number.
+            if !self.screen_devices.iter().any(|(.., other)| *other == id) {
+                state.screen_device_removed(id);
+            }
+        }
+    }
+
+    fn screen_device(&self, device: &libinput_rs::Device, kind: ScreenInputKind) -> Option<u32> {
+        let mut all = self.screen_devices.iter();
+        all.find(|(d, k, _)| d == device && *k == kind)
+            .map(|(.., id)| *id)
+    }
+
+    /// Hand a pen's event to the state, and redraw the cursor, which follows the pen.
+    fn pen<E: TabletToolEvent<LibinputInputBackend>>(
+        &mut self,
+        state: &mut PoiseState,
+        event: &E,
+        handle: impl FnOnce(&mut PoiseState, &PenEvent),
+    ) {
+        let Some(device) = self.screen_device(&event.device(), ScreenInputKind::Pen) else {
+            return;
+        };
+        let tilted = event.tilt_x_has_changed() || event.tilt_y_has_changed();
+        let axes = PenAxes {
+            pressure: event.pressure_has_changed().then(|| event.pressure()),
+            distance: event.distance_has_changed().then(|| event.distance()),
+            tilt: tilted.then(|| event.tilt()),
+            rotation: event.rotation_has_changed().then(|| event.rotation()),
+            slider: event.slider_has_changed().then(|| event.slider_position()),
+            wheel: event
+                .wheel_has_changed()
+                .then(|| (event.wheel_delta(), event.wheel_delta_discrete())),
+        };
+        let pen = PenEvent {
+            device,
+            tool: event.tool(),
+            at: (event.x_transformed(1), event.y_transformed(1)),
+            delta: (event.delta_x(), event.delta_y()),
+            axes,
+            time: event.time_msec(),
+        };
+        let before = state.pointer_pos;
+        handle(state, &pen);
+        if state.pointer_pos != before {
+            self.mark_cursor_dirty_for_motion(state, before, state.pointer_pos);
         }
     }
 

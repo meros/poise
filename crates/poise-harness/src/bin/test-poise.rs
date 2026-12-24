@@ -6,7 +6,7 @@ use std::time::Duration;
 use poise_backend::HeadlessConfig;
 use poise_backend::headless::run_headless;
 use poise_backend::host::{Pretend, take_host_fd};
-use poise_config::{InputAction, Keybinding, LookKind, PoiseConfig, XwaylandMode};
+use poise_config::{InputAction, Keybinding, LookKind, OutputMapping, PoiseConfig, XwaylandMode};
 use poise_input::Modifiers;
 use poise_wm::WmCommand;
 
@@ -29,7 +29,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     config.appearance.shadow.enabled = false;
     config.appearance.corner_radius = 0.0;
     config.xwayland = XwaylandMode::Disable;
-    let mut cfg = HeadlessConfig::default();
+    let mut cfg = HeadlessConfig {
+        test_screen_input: true,
+        ..HeadlessConfig::default()
+    };
     let mut float_shell = false;
     let mut slow_exit = Duration::ZERO;
     let mut pretend = Pretend::default();
@@ -50,6 +53,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     LookKind::parse(&look).ok_or(format!("unknown look {look}"))?;
             }
             "--second-output" => cfg.more_outputs = vec![("HEADLESS-2".into(), 800, 600)],
+            // The screen that every touchscreen and pen belongs to.
+            "--map-input" => config.input.map_to_output.push(OutputMapping {
+                input: "*".into(),
+                output: value()?,
+            }),
             "--inner-gap" => config.layout.inner_gap = value()?.parse()?,
             // A config with a binding mode: Escape leaves it.
             "--binding-mode" => config.custom_keybindings.push(Keybinding {

@@ -140,11 +140,10 @@ impl SeatHandler for PoiseState {
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
-        self.cursor_status = image;
-        self.cursor_dirty = true;
-        if let CursorImageStatus::Surface(surface) = &self.cursor_status {
+        if let CursorImageStatus::Surface(surface) = &image {
             self.update_surface_output(surface);
         }
+        self.set_cursor_image(image);
     }
 
     fn led_state_changed(
@@ -155,8 +154,6 @@ impl SeatHandler for PoiseState {
         self.on_led_state_changed(led_state);
     }
 }
-
-impl smithay::wayland::tablet_manager::TabletSeatHandler for PoiseState {}
 
 delegate_cursor_shape!(PoiseState);
 delegate_idle_notify!(PoiseState);

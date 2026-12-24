@@ -210,6 +210,9 @@ impl SessionLockHandler for PoiseState {
                 "ext-session-lock-v1 lock requested; clearing regular client focus and hiding scene"
             ),
         }
+        // Before the lock holds: apps hear that their fingers and pens are gone, and what a finger
+        // drags is let go.
+        self.let_go_of_screen_input();
         if self.shell_pointer_capture {
             // Ends the drag as releasing the button does.
             self.forward_pointer_button(0x110, false, self.now_ms() as u32);
@@ -244,6 +247,7 @@ impl SessionLockHandler for PoiseState {
 
     fn unlock(&mut self) {
         info!("ext-session-lock-v1 unlocked; restoring workspace scene and keyboard focus");
+        self.let_go_of_screen_input();
         self.drop_lock_surfaces();
         self.session_lock = SessionLockStatus::Unlocked;
         self.lock_fade.end();

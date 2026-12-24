@@ -22,6 +22,7 @@ Poise treats **fast feedback loops** and **deterministic testing** as first-clas
      - Surface creation, commit, configure handshake, and snapshot async transactions.
      - Tiling geometry verification (actual `xdg_toplevel.configure` sizes match `poise-wm` layout).
      - Synthetic pointer/keyboard input injection verifying focus, clicks, drags, and Exposé/cloned-surface hit-testing.
+     - A simulated touchscreen and pen (`poise_test_screen_device`, `poise_test_touch`, `poise_test_pen`; `tests/touch_and_pen.rs`). Only the harness can turn these commands on (`HeadlessConfig::test_screen_input`); an installed Poise refuses them.
      - `SWAYSOCK` IPC queries (`get_tree`, `get_workspaces`, `get_outputs`) and commands (`split`, `focus`, `move`, `layout`, `floating`).
      - The same command sequences in Poise and in a real headless sway, comparing `get_tree` after every step (`tests/sway_parity.rs`). Needs a sway binary, so it only runs through `dev/run-sway-parity.sh [random sequences] [seed]`; see [SWAY_PARITY.md](SWAY_PARITY.md).
 

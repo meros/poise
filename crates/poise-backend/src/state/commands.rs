@@ -304,7 +304,8 @@ impl PoiseState {
             let reply = json!([{ "success": true }]).to_string();
             return Some(reply);
         } else if let Some(rest) = trimmed.strip_prefix("poise_add_virtual_output ") {
-            // Simulated hotplug for virtual backends: `poise_add_virtual_output NAME W H`.
+            // Simulated hotplug for virtual backends:
+            // `poise_add_virtual_output NAME W H [SERIAL]`.
             let parts: Vec<&str> = rest.split_whitespace().collect();
             if let [name, w, h, ..] = parts.as_slice()
                 && let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>())
@@ -320,7 +321,7 @@ impl PoiseState {
                     name: (*name).to_string(),
                     make: "Poise".to_string(),
                     model: "Virtual".to_string(),
-                    serial: String::new(),
+                    serial: parts.get(3).copied().unwrap_or_default().to_string(),
                     physical_mm: (0, 0),
                     modes: vec![mode],
                     current_mode: None,

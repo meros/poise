@@ -128,8 +128,7 @@ impl PoiseState {
             pointer.unset_grab(self, event.serial, event.time);
         }
         // The window's own cursor image goes too.
-        self.cursor_status = CursorImageStatus::default_named();
-        self.cursor_dirty = true;
+        self.set_cursor_image(CursorImageStatus::default_named());
         let focus = self.lock_surface_focus_at(self.pointer_pos);
         pointer.motion(self, focus, &event);
         pointer.frame(self);
@@ -138,8 +137,10 @@ impl PoiseState {
     /// After the unlock the pointer is over the window under it again, without waiting for a
     /// motion. Call once the scene shows the windows.
     pub(crate) fn return_pointer_from_lock_surface(&mut self) {
-        self.cursor_status = CursorImageStatus::default_named();
-        self.cursor_dirty = true;
+        self.set_cursor_image(CursorImageStatus::default_named());
+        if self.screen_input.pointer_away {
+            return;
+        }
         let time = self.now_ms() as u32;
         self.forward_pointer_motion_unconstrained(self.pointer_pos, time);
     }

@@ -1,9 +1,10 @@
 //! Sway's `input <selector> <setting> <value>`.
 //!
 //! Poise keeps one set of settings for all keyboards, one for all mice and one for all touchpads.
+//! `map_to_output` is kept per selector, for touchscreens and pens.
 //! Whatever it does not apply as written comes back as the text of a warning.
 
-use crate::{AccelProfile, PoiseConfig};
+use crate::{AccelProfile, OutputMapping, PoiseConfig};
 
 /// The devices a setting reaches.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,6 +21,9 @@ pub(crate) fn apply(
     key: &str,
     val: Option<&str>,
 ) -> Result<(), String> {
+    if key == "map_to_output" {
+        return map_to_output(&mut cfg.input.map_to_output, selector, val);
+    }
     let input = &mut cfg.input;
     let is_touchpad = selector.contains("touchpad");
     let pointer_reach = if is_touchpad {
@@ -125,6 +129,33 @@ pub(crate) fn apply(
     check_reach(selector, key, reach)
 }
 
+/// The device behind an identifier is not known yet, so one that is no touchscreen or pen gets no
+/// warning.
+fn map_to_output(
+    all: &mut Vec<OutputMapping>,
+    selector: &str,
+    val: Option<&str>,
+) -> Result<(), String> {
+    let Some(output) = val.filter(|v| !v.is_empty()) else {
+        return Err("no output given, ignored".to_string());
+    };
+    if selector
+        .strip_prefix("type:")
+        .is_some_and(|t| !matches!(t, "touch" | "tablet_tool"))
+    {
+        return Err(
+            "only touchscreens (type:touch) and pens (type:tablet_tool) belong to an output, \
+             ignored"
+                .to_string(),
+        );
+    }
+    all.push(OutputMapping {
+        input: selector.to_string(),
+        output: output.to_string(),
+    });
+    Ok(())
+}
+
 fn not_supported(effect: &str) -> String {
     format!("not supported by Poise, ignored: {effect}")
 }
@@ -132,10 +163,12 @@ fn not_supported(effect: &str) -> String {
 /// What happens with a setting that sway has and Poise does not. `None` if sway has no such setting.
 fn effect_without_support(key: &str, is_touchpad: bool) -> Option<&'static str> {
     Some(match key {
-        "map_to_output" | "map_to_region" | "map_from_region" => {
-            "the device is not mapped, and touch and pen input does nothing yet"
+        "map_to_region" => "a touchscreen or pen covers a whole output, see map_to_output",
+        "map_from_region" => "the whole touchscreen or tablet is used",
+        "tool_mode" => {
+            "a pen points at a place on the screen, a tablet's mouse moves the pointer from where \
+             it is"
         }
-        "tool_mode" => "pen input does nothing yet",
         "scroll_method" if is_touchpad => "touchpads always scroll with two fingers",
         "events" => "the device stays enabled",
         "calibration_matrix"

@@ -24,12 +24,12 @@ fn assert_silent(src: &str) {
 
 #[test]
 fn a_warning_names_file_line_setting_and_effect() {
-    let text = only("\ninput type:touch {\n  map_to_output eDP-1\n}\n");
+    let text = only("\ninput type:touch {\n  map_to_region 0 0 1 1\n}\n");
     assert!(
-        text.starts_with("/etc/sway/config:3: input type:touch map_to_output: not supported"),
+        text.starts_with("/etc/sway/config:3: input type:touch map_to_region: not supported"),
         "{text}"
     );
-    assert!(text.contains("not mapped"), "{text}");
+    assert!(text.contains("whole output"), "{text}");
     let no_file = parse_sway_config_with_base("bogus 1", None, None).warnings;
     assert!(no_file[0].to_string().starts_with("line 1: bogus: "));
 }
@@ -61,7 +61,6 @@ fn every_sway_input_setting_without_support_warns_once() {
         "events disabled",
         "left_handed enabled",
         "map_from_region 0x0 1x1",
-        "map_to_output eDP-1",
         "map_to_region 0 0 10 10",
         "rotation_angle 90",
         "scroll_button button2",
@@ -191,4 +190,28 @@ fn other_dropped_directives_warn() {
     assert_silent("font pango:monospace 8\nfont pango:Sans Medium 10");
     // sway ignores these two as well.
     assert_silent("client.background #ffffff\nclient.placeholder #000000 #000000 #ffffff");
+}
+
+#[test]
+fn map_to_output_is_applied_for_touchscreens_and_pens() {
+    let src = "input type:touch map_to_output eDP-1\n\
+               input * map_to_output *\n\
+               input 1386:21473:Some_Pen map_to_output \"Some Maker Model 1 0x01\"\n\
+               input type:tablet_tool map_to_output DP-1\n\
+               input type:tablet_tool map_to_output DP-2\n";
+    assert_silent(src);
+    let cfg = parse_sway_config_with_base(src, None, None).config;
+    let output = |id, ty| cfg.input.output_for_input(id, ty);
+    assert_eq!(output("1:2:Panel", "touch"), Some("eDP-1"));
+    assert_eq!(output("1:2:Pen", "tablet_tool"), Some("DP-2"));
+    assert_eq!(
+        output("1386:21473:Some_Pen", "tablet_tool"),
+        Some("Some Maker Model 1 0x01")
+    );
+    assert_eq!(output("1:2:Other", "pointer"), Some("*"));
+
+    let mouse = only("input type:pointer map_to_output eDP-1");
+    assert!(mouse.contains("only touchscreens"), "{mouse}");
+    let none = only("input type:touch {\nmap_to_output\n}");
+    assert!(none.contains("no output given"), "{none}");
 }
