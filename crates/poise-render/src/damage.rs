@@ -147,8 +147,8 @@ pub fn band_strips(inner: Rect, grown: Rect) -> impl Iterator<Item = Rect> {
         .filter(|r| r.w > 0.0 && r.h > 0.0)
 }
 
-/// Clamp logical damage rects into output-relative physical pixel rects, joining those that overlap
-/// or cost no more pixels joined ([`join_slices`]), into a bounded list (`<= 8` rects; if more than
+/// Clamp logical damage rects into output-relative physical pixel rects, joining those that cost
+/// few more pixels joined ([`join_slices`]), into a bounded list (`<= 8` rects; if more than
 /// 8, collapses to their bounding union to avoid draw-call fanout).
 #[must_use]
 pub fn physical_damage_rects(
@@ -188,9 +188,14 @@ pub fn physical_damage_rects(
     rects
 }
 
-/// Join the rectangles that overlap, or that cover no more pixels joined than apart, until none
-/// do. A renderer draws each rectangle as its own slice and runs every op under it again, so two
-/// slices that overlap cost the CPU twice and the GPU the overlap twice.
+/// Most pixels a join may add, as a share of what the two rectangles cover apart.
+const JOIN_SLACK: f32 = 1.25;
+
+/// Join two rectangles while their bounding box covers at most [`JOIN_SLACK`] times the pixels
+/// they cover together (nested, mostly overlapping or touching ones), until none do. A renderer
+/// draws each rectangle as its own slice and runs every op under it again, so overlapping slices
+/// cost the CPU twice and the GPU the overlap twice; thin strips that cross or meet in an L stay
+/// apart, since their bounding box would draw and blur much more than they do.
 fn join_slices(rects: &mut Vec<Rect>) {
     let area = |r: Rect| r.w * r.h;
     let mut i = 0;
@@ -200,7 +205,8 @@ fn join_slices(rects: &mut Vec<Rect>) {
         while j < rects.len() {
             let (a, b) = (rects[i], rects[j]);
             let both = a.union(b);
-            if a.intersects(b) || area(both) <= area(a) + area(b) {
+            let overlap = a.intersection(b).map_or(0.0, area);
+            if area(both) <= JOIN_SLACK * (area(a) + area(b) - overlap) {
                 rects[i] = both;
                 rects.swap_remove(j);
                 joined = true;
@@ -289,6 +295,32 @@ mod tests {
         ];
         let slices = physical_damage_rects(&damage, output, 1.0, 1000, 800);
         assert_eq!(slices.len(), 2, "{slices:?}");
+    }
+
+    /// Thin strips that cross, or meet in an L (a large window's border at a focus change), stay
+    /// apart: their bounding box would draw and blur most of the output.
+    #[test]
+    fn crossing_and_corner_strips_stay_apart() {
+        let output = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let cross = [
+            Rect::new(0.0, 500.0, 1920.0, 20.0),
+            Rect::new(900.0, 0.0, 20.0, 1080.0),
+        ];
+        let slices = physical_damage_rects(&cross, output, 1.0, 1920, 1080);
+        assert_eq!(slices.len(), 2, "{slices:?}");
+
+        // The four border strips of a window over most of the output.
+        let border = [
+            Rect::new(10.0, 10.0, 1900.0, 4.0),
+            Rect::new(10.0, 1066.0, 1900.0, 4.0),
+            Rect::new(10.0, 10.0, 4.0, 1060.0),
+            Rect::new(1906.0, 10.0, 4.0, 1060.0),
+        ];
+        let slices = physical_damage_rects(&border, output, 1.0, 1920, 1080);
+        let drawn: f32 = slices.iter().map(|r| r.w * r.h).sum();
+        assert_eq!(slices.len(), 4, "{slices:?}");
+        let strips: f32 = border.iter().map(|r| r.w * r.h).sum();
+        assert!(drawn <= strips, "{drawn} pixels for strips of {strips}");
     }
 
     /// Two slices that share an edge cost no more pixels as one.
