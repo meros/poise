@@ -10,7 +10,7 @@ use smithay::backend::allocator::dmabuf::AsDmabuf;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::{Fourcc, Modifier, Slot, Swapchain};
 use smithay::backend::drm::DrmDeviceFd;
-use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
+use smithay::backend::renderer::gles::{GlesError, GlesRenderer, GlesTexture};
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::{Frame, ImportDma, ImportMem, Renderer, Texture};
 use smithay::backend::winit::WinitGraphicsBackend;
@@ -128,11 +128,13 @@ fn copy_to_window(
     picture: &GlesTexture,
     done: &SyncPoint,
 ) -> Result<(), String> {
+    let failed = |e: GlesError| format!("window: {e}");
+    // Before the window is bound: the wait makes the context current without the window's surface.
+    window.renderer().wait(done).map_err(failed)?;
     let size = window.window_size();
     let (renderer, mut target) = window.bind().map_err(|e| format!("window: {e}"))?;
     let mut copy = || {
         let mut frame = renderer.render(&mut target, size, Transform::Flipped180)?;
-        frame.wait(done)?;
         let whole = picture.size();
         let at = Rectangle::from_size((whole.w, whole.h).into());
         frame.render_texture_from_to(
@@ -148,7 +150,7 @@ fn copy_to_window(
         )?;
         frame.finish().map(|_| ())
     };
-    copy().map_err(|e: smithay::backend::renderer::gles::GlesError| format!("window: {e}"))
+    copy().map_err(failed)
 }
 
 /// Buffers on the GPU at `node` that Vulkan can draw into and `renderer` can read.

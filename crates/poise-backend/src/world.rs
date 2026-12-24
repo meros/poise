@@ -327,6 +327,7 @@ impl PoiseState {
         window: WindowId,
         surface: &WlSurface,
     ) -> Option<ToplevelSurface> {
+        self.keep_last_picture(window);
         self.surface_to_window.remove(&surface.id());
         self.transactions.forget(window);
         let toplevel = self.window_toplevels.remove(&window);

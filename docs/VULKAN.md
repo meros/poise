@@ -155,7 +155,9 @@ Vulkan loader.
   return the restore thread also submits to the Vulkan queue, so the drawing thread does not wait for the
   kernel to bring that memory back.
 - **Tests.** `POISE_VULKAN_FAIL=start` or `=frame` forces a failure at start, `=lost` one in every
-  renderer's 31st frame. `dev/run-vkms.sh -- --renderer vulkan` checks each. `POISE_TEST_RENDERER=vulkan` runs the
+  renderer's 31st frame. `dev/run-vkms.sh -- --renderer vulkan` checks each. `dev/try-vulkan.sh` opens a
+  Vulkan session in a window, and the ignored harness test `vulkan_window_gpu` does so on a real GPU without a
+  screen. `POISE_TEST_RENDERER=vulkan` runs the
   harness tests that draw on Vulkan.
 
 ## Landings
@@ -169,7 +171,7 @@ Each lands alone, leaves GLES untouched, and can be the last one.
 | **V3** | Rendering into and sampling from dmabufs, YUV, partial shm uploads, sync_file in and out, frames in flight | the same | V1 |
 | **V4** | The backend draws through one interface with two implementations. `--renderer vulkan` works offscreen and nested; fallback at start; screencopy and screenshots | `poise-backend`: nested, screencopy, `state.rs` texture maps | V2, V3, step 8 phase B |
 | **V5** | DRM: Vulkan draws the swapchain and KMS waits on its fence. Fallback at start and after a lost device, VT switch, memory release, HDR10, `poise-host` takeover. Proved on vkms | `poise-backend/src/drm` | V4, R, the HDR and variable refresh landings |
-| **V6** | Measurements, a `poise-try` recipe for the owner, then the question about the default | bench, docs | V5 |
+| **V6** | Measurements (`just baseline --renderer compare`, [PERFORMANCE.md](PERFORMANCE.md)), a `poise-try` recipe for the owner, then the question about the default | bench, docs | V5 |
 
 **Order with the rest of Poise.** V1 after step 7c. The Mesa bump after R and G2. V2 to V6 after efficiency
 F, and V5 also after the HDR and variable refresh landings.

@@ -696,8 +696,9 @@ impl RenderGraph {
         let mut main_deps = Vec::new();
         let mut mipmap_passes: BTreeMap<SurfaceId, PassId> = BTreeMap::new();
         let mut unique_sources = BTreeMap::<SurfaceId, ()>::new();
-        let mut expanded_damage = initial_damage;
-        let mut ops = Vec::new();
+        let mut expanded_damage = without_covered(initial_damage);
+        // Hardly ever more than an operation for each node.
+        let mut ops = Vec::with_capacity(paint_list.len() + 4);
         let mut consumed_by_group: HashSet<usize> = HashSet::new();
         let mut xray_blur = paint_list
             .iter()
@@ -1330,6 +1331,22 @@ fn backdrop_opacities(node: &ResolvedNode) -> (f32, f32) {
     }
     let over = (1.0 - real) * node.opacity;
     (1.0 - (1.0 - node.opacity) / (1.0 - over), over)
+}
+
+/// `damage` without the rectangles that another one covers. The parts of a window that moves lie
+/// inside its shadow, and each rectangle is compared with every blur region.
+fn without_covered(mut damage: Vec<Rect>) -> Vec<Rect> {
+    let mut i = 0;
+    while i < damage.len() {
+        let covered = (damage.iter().enumerate())
+            .any(|(j, d)| j != i && rect_covers(*d, damage[i]) && !damage[i].is_empty());
+        if covered {
+            damage.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    damage
 }
 
 /// Grow the damage that meets `region` by `radius`, because a backdrop read there changes as far

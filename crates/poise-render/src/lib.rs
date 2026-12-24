@@ -14,6 +14,7 @@ mod geometry;
 #[cfg(feature = "gles")]
 pub mod gles;
 pub mod graph;
+pub mod memory;
 #[cfg(feature = "gles")]
 pub mod offscreen;
 #[cfg(any(feature = "gles", feature = "vulkan"))]
