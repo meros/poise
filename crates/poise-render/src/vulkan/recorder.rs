@@ -862,28 +862,29 @@ impl Recorder {
         }
     }
 
-    /// Copies the `areas` of `src` to the same places in `dst`, which has its size and format.
+    /// Copies the `areas` of `src` to `dst`, which has its format, each moved by `by`.
     pub fn copy(
         &mut self,
         dev: &Device,
         src: &Image,
         dst: &Image,
         areas: impl Iterator<Item = Scissor>,
+        by: (i32, i32),
     ) {
         let regions: Vec<vk::ImageCopy> = areas
             .map(rect2d)
             .filter(|r| r.extent.width > 0 && r.extent.height > 0)
             .map(|r| {
-                let at = vk::Offset3D {
-                    x: r.offset.x,
-                    y: r.offset.y,
+                let at = |(dx, dy): (i32, i32)| vk::Offset3D {
+                    x: r.offset.x + dx,
+                    y: r.offset.y + dy,
                     z: 0,
                 };
                 vk::ImageCopy::default()
                     .src_subresource(COLOR_LAYER)
-                    .src_offset(at)
+                    .src_offset(at((0, 0)))
                     .dst_subresource(COLOR_LAYER)
-                    .dst_offset(at)
+                    .dst_offset(at(by))
                     .extent(vk::Extent3D {
                         width: r.extent.width,
                         height: r.extent.height,
