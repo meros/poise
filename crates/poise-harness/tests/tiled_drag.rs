@@ -208,9 +208,10 @@ fn the_copy_is_under_the_pointer_in_every_frame_on_both_outputs() {
 /// instead of walking the desktop (the drag shortcut, docs/history/efficiency.md). The counter is
 /// process-wide, and nextest runs each test in a process of its own.
 #[test]
-fn a_carried_tile_step_patches_the_paint_order() {
+fn a_carried_tile_step_patches_the_paint_order_and_the_graph() {
     use std::sync::atomic::Ordering;
-    let d = Desk::new(2);
+    // Three tiles: a paint order of one or two windows compiles its graph in full, which is faster.
+    let d = Desk::new(3);
     let [x, y, w, h] = d.drawn()[1];
     let grip = (x + w / 4.0, y + h / 4.0);
     d.grab(grip);
@@ -225,6 +226,7 @@ fn a_carried_tile_step_patches_the_paint_order() {
         d.comp.tick_ms(16.0);
     }
     let before = poise_backend::counters::PAINT_PATCHES.load(Ordering::Relaxed);
+    let graphs_before = poise_backend::counters::GRAPH_PATCHES.load(Ordering::Relaxed);
     let steps = 40_u32;
     for p in between(at, (900.0, 420.0), steps) {
         d.to(p);
@@ -234,6 +236,12 @@ fn a_carried_tile_step_patches_the_paint_order() {
     assert!(
         patched >= u64::from(steps) * 9 / 10,
         "{patched} of {steps} steps of the copy patched the paint order"
+    );
+    // The render graph follows by a patch too, unless culling or a blur changes with the step.
+    let graphs = poise_backend::counters::GRAPH_PATCHES.load(Ordering::Relaxed) - graphs_before;
+    assert!(
+        graphs >= u64::from(steps) * 8 / 10,
+        "{graphs} of {steps} steps of the copy patched the render graph"
     );
 }
 

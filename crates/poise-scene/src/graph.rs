@@ -373,6 +373,10 @@ struct PaintOrderCache {
     patched: Vec<usize>,
     /// Times `nodes` was patched rather than built (for telemetry and tests).
     patches: u64,
+    /// `rebuilds` when `nodes` was last built by the whole walk, and for each entry when it was
+    /// last written: what changed since a revision ([`SceneGraph::paint_order_changes_since`]).
+    built: u64,
+    entry_revs: Vec<u64>,
 }
 
 impl Default for PaintOrderCache {
@@ -389,6 +393,8 @@ impl Default for PaintOrderCache {
             since: None,
             patched: Vec::new(),
             patches: 0,
+            built: 0,
+            entry_revs: Vec::new(),
         }
     }
 }
@@ -535,6 +541,8 @@ impl Clone for SceneGraph {
                     since: c.since,
                     patched: c.patched.clone(),
                     patches: c.patches,
+                    built: c.built,
+                    entry_revs: c.entry_revs.clone(),
                 })
             },
         );
@@ -635,6 +643,29 @@ impl SceneGraph {
     #[must_use]
     pub fn paint_order_cache_rebuilds(&self) -> u64 {
         self.paint_cache.lock().map_or(0, |c| c.rebuilds)
+    }
+
+    /// The paint order as it is now, its revision (the count of builds and patches), and whether
+    /// `changed` holds the entries written after revision `rev`: a renderer that kept what it made
+    /// of the paint order at `rev` makes those again (`poise_render::KeptGraph`). `false` when the
+    /// whole list was built anew after `rev`.
+    pub fn paint_order_changes_since(
+        &self,
+        rev: u64,
+        changed: &mut Vec<usize>,
+    ) -> (Arc<[ResolvedNode]>, u64, bool) {
+        let nodes = self.collect_paint_order();
+        let cache = (self.paint_cache.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        changed.clear();
+        if cache.built > rev || cache.entry_revs.len() != nodes.len() {
+            return (nodes, cache.rebuilds, false);
+        }
+        changed.extend(
+            (cache.entry_revs.iter().enumerate())
+                .filter(|&(_, &r)| r > rev)
+                .map(|(i, _)| i),
+        );
+        (nodes, cache.rebuilds, true)
     }
 
     /// Make the next paint order by the walk over the whole scene, not by a patch: for tests that
@@ -1488,6 +1519,10 @@ impl SceneGraph {
         cache.nodes = nodes.into();
         cache.damage = damage.into();
         cache.rebuilds = cache.rebuilds.wrapping_add(1);
+        cache.built = cache.rebuilds;
+        let (built, len) = (cache.built, cache.nodes.len());
+        cache.entry_revs.clear();
+        cache.entry_revs.resize(len, built);
         (Arc::clone(&cache.nodes), Arc::clone(&cache.damage))
     }
 
@@ -1625,10 +1660,12 @@ impl SceneGraph {
             }
             let nodes = Arc::get_mut(&mut cache.nodes).expect("the list is not shared");
             let keys = Arc::get_mut(&mut cache.damage).expect("the list is not shared");
+            let rev = cache.rebuilds.wrapping_add(1);
             for (k, (node, key)) in out.drain(..).zip(damage.drain(..)).enumerate() {
                 nodes[first + k] = node;
                 keys[first + k] = key;
                 cache.patched.push(first + k);
+                cache.entry_revs[first + k] = rev;
             }
         }
         true

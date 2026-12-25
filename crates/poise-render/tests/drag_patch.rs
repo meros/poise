@@ -5,7 +5,7 @@
 //! same render graph, which is what every renderer draws from.
 
 use poise_math::{LinearRgba, Mat4, Rect, Squircle, Srgba};
-use poise_render::RenderGraph;
+use poise_render::{KeptGraph, KmsCapabilities, RenderGraph};
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
 use poise_types::{WindowBlur, WindowId};
 
@@ -58,6 +58,8 @@ struct Pair {
     full: SceneGraph,
     windows: Vec<Win>,
     next_buffer: u64,
+    /// The graph the patching scene draws from, kept between frames.
+    kept: KeptGraph,
 }
 
 impl Pair {
@@ -142,6 +144,7 @@ impl Pair {
                     },
                     thickness: 2.0,
                     rim_highlight: 0.0,
+                    heavy: None,
                 },
                 local,
             );
@@ -199,8 +202,10 @@ impl Pair {
         });
     }
 
+    /// One frame of both: returns how many paint orders and graphs were patched.
     fn frame(&mut self, step: usize, seed: u64) -> (usize, usize) {
         let before = self.fast.paint_order_patches();
+        let graphs_before = self.kept.patches();
         self.full.walk_paint_order_in_full();
         let fast_damage = self.fast.commit_damage_diff();
         let full_damage = self.full.commit_damage_diff();
@@ -214,7 +219,16 @@ impl Pair {
         let fast_dirty = self.fast.damage.take_clipped(OUTPUT);
         let full_dirty = self.full.damage.take_clipped(OUTPUT);
         assert_eq!(fast_dirty, full_dirty, "seed {seed}, step {step}: dirty");
-        let fast_graph = RenderGraph::compile(&self.fast, OUTPUT, fast_dirty);
+        let fast_graph = self
+            .kept
+            .compile(
+                &self.fast,
+                OUTPUT,
+                fast_dirty,
+                KmsCapabilities::default(),
+                None,
+            )
+            .clone();
         let full_graph = RenderGraph::compile(&self.full, OUTPUT, full_dirty);
         assert_eq!(
             format!("{fast_graph:?}"),
@@ -222,7 +236,8 @@ impl Pair {
             "seed {seed}, step {step}: render graph"
         );
         let patched = self.fast.paint_order_patches() - before;
-        (patched as usize, fast_paint.len())
+        let graphs = self.kept.patches() - graphs_before;
+        (patched as usize, graphs as usize)
     }
 }
 
@@ -232,6 +247,7 @@ fn new_pair(rng: &mut Rng, windows: usize) -> Pair {
         full: SceneGraph::new(),
         windows: Vec::new(),
         next_buffer: 0,
+        kept: KeptGraph::new(),
     };
     pair.both(|scene| {
         let bg = scene.add_node(
@@ -257,12 +273,14 @@ fn new_pair(rng: &mut Rng, windows: usize) -> Pair {
 /// Drag steps alone: every frame after the first is a patch, and equal to the full walk.
 #[test]
 fn a_drag_step_patches_and_draws_as_the_full_walk() {
+    let (mut all_graphs, mut all_steps) = (0, 0);
     for seed in 1..=24_u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let count = [1, 10, 40][(seed % 3) as usize];
         let mut pair = new_pair(&mut rng, count);
         pair.frame(0, seed);
         let held = rng.below(count as u64) as usize;
+        let mut graphs = 0;
         for step in 1..=30 {
             let (dx, dy) = (rng.f(-40.0, 40.0), rng.f(-30.0, 30.0));
             if rng.chance(50) {
@@ -270,10 +288,21 @@ fn a_drag_step_patches_and_draws_as_the_full_walk() {
             } else {
                 pair.move_parts(held, dx, dy);
             }
-            let (patched, _) = pair.frame(step, seed);
+            let (patched, graph) = pair.frame(step, seed);
             assert_eq!(patched, 1, "seed {seed}, step {step}: a drag step patches");
+            graphs += graph;
+        }
+        // A single window compiles in full: that is faster than a patch.
+        if count > 1 {
+            all_graphs += graphs;
+            all_steps += 30;
         }
     }
+    // A blur that starts or stops showing behind the window is compiled in full.
+    assert!(
+        all_graphs > all_steps * 8 / 10,
+        "{all_graphs} of {all_steps} drag steps patched the render graph"
+    );
 }
 
 /// Any change, in any order: wherever the scene patches, it gives what the full walk gives, and it
@@ -281,6 +310,7 @@ fn a_drag_step_patches_and_draws_as_the_full_walk() {
 #[test]
 fn random_changes_patch_or_walk_and_always_match_the_full_walk() {
     let mut patched_frames = 0;
+    let mut patched_graphs = 0;
     let mut frames = 0;
     for seed in 1..=60_u64 {
         let mut rng = Rng(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) | 1);
@@ -341,8 +371,9 @@ fn random_changes_patch_or_walk_and_always_match_the_full_walk() {
                     }
                 }
             }
-            let (patched, _) = pair.frame(step, seed);
+            let (patched, graphs) = pair.frame(step, seed);
             patched_frames += patched.min(1);
+            patched_graphs += graphs;
             frames += 1;
         }
     }
@@ -350,6 +381,10 @@ fn random_changes_patch_or_walk_and_always_match_the_full_walk() {
     assert!(
         patched_frames > frames / 4 && patched_frames < frames * 9 / 10,
         "{patched_frames} of {frames} frames patched"
+    );
+    assert!(
+        patched_graphs > frames / 5,
+        "{patched_graphs} of {frames} render graphs patched"
     );
 }
 
@@ -398,7 +433,17 @@ fn a_patched_drag_draws_the_pixels_of_the_full_walk_with_gles() {
             gpus.try_into().ok().expect("three");
         let output = vec![OUTPUT];
         pair.frame(0, seed);
-        let first = RenderGraph::compile(&pair.fast, OUTPUT, output.clone());
+        let first = pair
+            .kept
+            .compile(
+                &pair.fast,
+                OUTPUT,
+                output.clone(),
+                KmsCapabilities::default(),
+                None,
+            )
+            .clone();
+        let mut graphs = 0;
         let mut last = draw(&mut patched_gpu, &first, 0);
         draw(
             &mut full_gpu,
@@ -419,11 +464,19 @@ fn a_patched_drag_draws_the_pixels_of_the_full_walk_with_gles() {
             );
             let fast_dirty = pair.fast.damage.take_clipped(OUTPUT);
             let full_dirty = pair.full.damage.take_clipped(OUTPUT);
-            let patched = draw(
-                &mut patched_gpu,
-                &RenderGraph::compile(&pair.fast, OUTPUT, fast_dirty),
-                1,
-            );
+            let kept = pair.kept.patches();
+            let graph = pair
+                .kept
+                .compile(
+                    &pair.fast,
+                    OUTPUT,
+                    fast_dirty,
+                    KmsCapabilities::default(),
+                    None,
+                )
+                .clone();
+            graphs += pair.kept.patches() - kept;
+            let patched = draw(&mut patched_gpu, &graph, 1);
             let full = draw(
                 &mut full_gpu,
                 &RenderGraph::compile(&pair.full, OUTPUT, full_dirty),
@@ -451,5 +504,6 @@ fn a_patched_drag_draws_the_pixels_of_the_full_walk_with_gles() {
             );
             last = patched;
         }
+        assert!(graphs >= 6, "seed {seed}: {graphs} of 12 graphs patched");
     }
 }

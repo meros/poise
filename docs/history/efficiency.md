@@ -403,6 +403,19 @@ with a blur, shadow, ring and surface each), per step: paint order and damage di
 frames is the next step for a drag (culling changes as the window uncovers others, so a kept graph
 needs its culling done again). The bench numbers wait for the round after 0.9.0.
 
+The render graph is kept too (`poise_render::KeptGraph`, used by the headless and DRM backends). The
+compile walks the paint order through one emitter per node and records, for each entry, its
+operations, passes, damage growths, the clip after it, and what culling reads of it. A frame whose
+paint order was only patched writes the changed entries again in place. Culling is decided again,
+front to back, only for entries that changed or that meet what a changed entry hid or read before
+or after, and that grows as decisions flip. The damage growths are replayed over the frame's damage.
+It compiles in full for direct scanout, a changed overlay set, an x-ray blur, an offscreen group, a
+mipmapped clone, an entry whose number of passes changes, other caps, and paint orders shorter than
+12 entries (one or two windows), which compile faster than they patch. Debug builds compare every
+patched graph with a full compile; the random test draws its patching scene through a kept graph.
+Measured once, same scene, scene and graph together per step: 1.65 → 1.65 µs at 1 window, 7.8 → 3.4 µs
+at 10, 29.3 → 4.3 µs at 40.
+
 ### Process and binary (in landing G)
 
 21. Release profile: `codegen-units = 1`, `incremental = false` for release, fat LTO evaluated against

@@ -17,3 +17,6 @@ pub static HELD_MOTIONS: AtomicU64 = AtomicU64::new(0);
 /// Paint orders that the scene patched where nodes changed instead of walking the whole scene
 /// (`SceneGraph::paint_order_patches`): a drag step is one. The count of the scene drawn last.
 pub static PAINT_PATCHES: AtomicU64 = AtomicU64::new(0);
+/// Render graphs patched where the paint order changed instead of compiled
+/// (`poise_render::KeptGraph`): a drag step is one. Counted by the headless backend.
+pub static GRAPH_PATCHES: AtomicU64 = AtomicU64::new(0);
