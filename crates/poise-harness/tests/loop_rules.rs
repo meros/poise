@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use poise_backend::counters::{FRAMES, SCENE_SYNCS};
+use poise_harness::input_client::InputTestClient;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -289,5 +290,92 @@ fn a_window_that_fades_in_is_drawn_to_the_end_without_help() {
         counts().0,
         frames_after,
         "the last frame the loop drew by itself shows the window at the end of its fade"
+    );
+}
+
+#[test]
+fn motions_while_a_window_fades_in_draw_no_frames_of_their_own() {
+    /// Long enough that every motion below lands inside the fade.
+    const FADE: Duration = Duration::from_secs(3);
+    const MOTIONS: u64 = 60;
+    let _turn = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut config = poise_config::PoiseConfig::default();
+    config.appearance.animate_layout = true;
+    config.appearance.animation_duration_ms = FADE.as_secs_f32() * 1000.0;
+    config.appearance.explicit.animation_duration_ms = true;
+    config.xwayland = poise_config::XwaylandMode::Disable;
+    let comp = HeadlessCompositor::start_with_config(1280, 720, config);
+    // As the bench's mouse does: virtual pointer motion, each in a dispatch of its own. (A
+    // `poise_motion_abs` command is a shell call, which runs a pass of its own.)
+    let mut client = InputTestClient::connect(&comp.wayland_socket);
+    client.bind_pointer();
+    client.create_virtual_pointer();
+    client.virtual_pointer_motion_absolute(100, 100, 1280, 720);
+    client.open_toplevel("fade");
+    client.pump_for(Duration::from_millis(100));
+
+    // The fade is drawn at the frame rate, and each frame looks again under the pointer. A
+    // motion that ran a pass of its own moved the look to its time, which damaged the screen:
+    // a 1000 Hz mouse drew a frame for each event.
+    let (frames, _) = counts();
+    let started = Instant::now();
+    for step in 0..MOTIONS {
+        let x = 120 + step as u32 * 7;
+        client.virtual_pointer_motion_absolute(x, 300, 1280, 720);
+    }
+    let took = started.elapsed();
+    let frames = counts().0 - frames;
+    assert!(
+        took < FADE,
+        "the motions took {took:?}, longer than the fade"
+    );
+    // One frame per 16.7 ms tick, and one more for a tick that was due as the motions began.
+    let ticks = (took.as_secs_f64() * 60.0).ceil() as u64 + 1;
+    assert!(
+        frames <= ticks,
+        "{MOTIONS} motions in {took:?} drew {frames} frames, more than the {ticks} ticks"
+    );
+    assert!(
+        ticks < MOTIONS,
+        "the motions took {took:?}, too slow to share frames, so this proves nothing"
+    );
+}
+
+#[test]
+fn a_focus_key_is_drawn_before_the_clock_moves() {
+    let _turn = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let config = poise_config::PoiseConfig {
+        xwayland: poise_config::XwaylandMode::Disable,
+        ..poise_config::PoiseConfig::default()
+    };
+    // The clock stands still unless the test moves it: whatever is drawn after the key was
+    // drawn in the pass the key ran, and not in a later one.
+    let comp = HeadlessCompositor::start_with_manual_clock(1280, 720, config);
+    let mut first = WaylandTestClient::connect(&comp.wayland_socket);
+    first.open_toplevel("first", "loop-rules");
+    first.pump(Duration::from_millis(100));
+    first.commit_solid_shm_buffer(0xFF20_4080);
+    let mut second = WaylandTestClient::connect(&comp.wayland_socket);
+    second.open_toplevel("second", "loop-rules");
+    second.pump(Duration::from_millis(100));
+    second.commit_solid_shm_buffer(0xFF60_6060);
+    first.pump(Duration::from_millis(50));
+    first.commit_solid_shm_buffer(0xFF20_4080);
+    second.pump(Duration::from_millis(50));
+    // Every open and move to its end.
+    comp.tick_ms(2000.0);
+    rest(&mut first);
+
+    let (frames, _) = counts();
+    let _ = comp.run_command("focus left");
+    rest(&mut first);
+    let (frames_after, _) = counts();
+    assert!(
+        frames_after > frames,
+        "the ring that moves with the focus shows a first step at once"
     );
 }
