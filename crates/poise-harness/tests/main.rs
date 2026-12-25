@@ -1,0 +1,110 @@
+//! All tests in this folder are one program. Each file is a module of it.
+//!
+//! One program links the compositor once. A program for each file linked it 79 times, which was
+//! most of the time, memory and disk of a test build.
+//!
+//! One file: `cargo nextest run -p poise-harness overview::`. nextest runs every test in a process
+//! of its own, so a test may set variables of its process. Plain `cargo test` would mix them.
+
+mod activation;
+mod ai_socket_setting;
+mod ai_v03_control_plane;
+mod ai_v04_virtual_input;
+mod ai_v04_visual_diff;
+mod ai_v05_governance;
+mod child_env;
+mod chrome_redraw;
+mod client_disconnect;
+mod client_fullscreen;
+mod closing_fade;
+mod color_management;
+mod desktop_compat;
+mod disconnect_log;
+mod dmabuf_release;
+mod dmabuf_steady_imports;
+mod drag_follows_pointer;
+mod drag_icon;
+mod edge_shot;
+mod explicit_sync;
+mod floating_snap;
+mod fullscreen_motion;
+mod get_config;
+mod host_relay;
+mod idle_inhibit;
+mod keyboard_focus;
+mod keyboard_leds;
+mod layer_popup;
+mod light_dark;
+mod live_switch;
+mod live_switch_gtk;
+mod live_switch_hostile;
+mod live_switch_lock;
+mod live_switch_old_build;
+mod live_switch_protocols;
+mod live_switch_session;
+mod live_switch_settings;
+mod live_switch_sync;
+mod lock_fade;
+mod logout;
+mod look_choice;
+mod look_retro;
+mod loop_rules;
+mod moved_on_top;
+mod never_stretch;
+mod open_settle;
+mod output_enter_leave;
+mod output_management;
+mod overview;
+mod per_output_scale;
+mod pointer_rebase;
+mod popup_arrival;
+mod popup_position;
+mod resize_no_stretch;
+mod resize_translucent;
+mod runtime_lifecycle;
+mod screencopy;
+mod sdr_targets;
+mod selection_after_focus_loss;
+mod session_lock;
+mod shell_float;
+mod stage;
+mod sway_parity;
+mod sway_shortcuts;
+mod target_size_first;
+mod tiled_drag;
+mod title_bars_shot;
+mod touch_and_pen;
+mod transaction_settle;
+mod tree_ipc;
+mod unknown_values;
+mod unmapped_toplevel;
+mod v07_m1b_sway_parity_wm_perf;
+mod v07_m2a_scene_graph_pointer;
+mod vulkan_renderer;
+mod vulkan_window_gpu;
+mod wayland_core;
+mod window_capture;
+mod workspace_switch_visible;
+mod xdg_ping;
+mod xwayland;
+
+/// Cargo no longer finds the files of this folder by itself: one that is not named above would
+/// never run, and nothing would say so.
+#[test]
+fn every_test_file_is_in_this_program() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests");
+    let named = include_str!("main.rs");
+    let missing: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .filter_map(|entry| {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            name.strip_suffix(".rs").map(str::to_owned)
+        })
+        .filter(|module| module != "main")
+        .filter(|module| !named.lines().any(|line| line == format!("mod {module};")))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "add `mod <name>;` to tests/main.rs for {missing:?}"
+    );
+}

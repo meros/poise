@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+autotests = false
 
 [lints]
 workspace = true
@@ -36,47 +37,7 @@ poise-look-edge = { workspace = true }
 poise-testkit = { workspace = true }
 poise-wm = { workspace = true, features = ["test-support"] }
 
-# These draw with both renderers and compare (tests/support/mirror.rs).
+# One program for all test files: see tests/main.rs.
 [[test]]
-name = "blur_partial_damage"
-required-features = ["gles", "vulkan"]
-
-[[test]]
-name = "damage_churn"
-required-features = ["gles", "vulkan"]
-
-[[test]]
-name = "golden_frames"
-required-features = ["gles", "vulkan"]
-
-[[test]]
-name = "hdr_output"
-required-features = ["gles", "vulkan"]
-
-[[test]]
-name = "lock_glass"
-required-features = ["gles", "vulkan"]
-
-[[test]]
-name = "vulkan_parity"
-required-features = ["gles", "vulkan"]
-
-[[test]]
-name = "vulkan_dmabuf"
-required-features = ["gles", "vulkan"]
-
-[[test]]
-name = "crossfade_alpha"
-required-features = ["gles", "vulkan"]
-
-[[test]]
-name = "region_targets"
-required-features = ["gles", "vulkan"]
-
-[[test]]
-name = "tile_backdrop"
-required-features = ["gles", "vulkan"]
-
-[[test]]
-name = "gpu_load"
-required-features = ["gles", "vulkan"]
+name = "render"
+path = "tests/main.rs"

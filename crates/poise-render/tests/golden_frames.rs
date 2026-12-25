@@ -4,11 +4,10 @@
 //! shaders + backdrop-sampling `wlrfx-background-effect-shape-v1` Liquid Glass) and compares
 //! them against checked-in PNG baselines in `crates/poise-render/tests/goldens/`.
 //!
-//! Run with `POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-render --features gles,vulkan --test golden_frames`
+//! Run with `POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-render --features gles,vulkan golden_frames::`
 //! to regenerate golden PNGs after intentional visual refinements.
 
-#[path = "support/mirror.rs"]
-mod mirror;
+use crate::support::mirror;
 
 use std::path::PathBuf;
 
@@ -1407,7 +1406,7 @@ fn cgroup_memory() -> String {
 }
 
 /// Not a check of pixels: prints how much of the GPU memory is effect targets. Run on a real GPU:
-/// `cargo test -p poise-render --test golden_frames -- --ignored --nocapture release_frees`
+/// `cargo test -p poise-render --test render -- --ignored --nocapture release_frees`
 #[test]
 #[ignore = "needs a GPU whose driver reports its memory"]
 fn release_frees_gpu_memory() {

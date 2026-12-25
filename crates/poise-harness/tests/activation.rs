@@ -528,7 +528,7 @@ fn an_app_without_tokens_is_known_by_its_process() {
     // In a shell in a shell: not the process that Poise started.
     let me = std::env::current_exe().expect("exe");
     desk.run(&format!(
-        "exec sh -c '{APP}={} {} --ignored --exact app_process && true' && true",
+        "exec sh -c '{APP}={} {} --ignored --exact activation::app_process && true' && true",
         dir.path().display(),
         me.display()
     ));

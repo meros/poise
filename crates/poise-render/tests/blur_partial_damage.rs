@@ -5,8 +5,7 @@
 //! glass's refraction read the backdrop well beyond it, where the scene still holds the finished
 //! frame (glass included), so the rectangle used to show.
 
-#[path = "support/mirror.rs"]
-mod mirror;
+use crate::support::mirror;
 
 use std::collections::{BTreeMap, HashMap};
 

@@ -2,8 +2,7 @@
 //! the light an SDR screen gives it, HDR content goes above it, and the scene target's change
 //! between 8 bits and half floats is not seen.
 
-#[path = "support/mirror.rs"]
-mod mirror;
+use crate::support::mirror;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

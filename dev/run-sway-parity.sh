@@ -14,4 +14,4 @@ fi
 export POISE_SWAY_BIN
 export POISE_PARITY_RUNS=${1:-40}
 export POISE_PARITY_SEED=${2:-1}
-exec nix develop -c cargo test -p poise-harness --test sway_parity -- --nocapture
+exec nix develop -c cargo test -p poise-harness --test harness sway_parity:: -- --nocapture

@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+autotests = false
 
 [lints]
 workspace = true
@@ -37,3 +38,8 @@ tracing-subscriber = { workspace = true }
 [dev-dependencies]
 poise-wm = { workspace = true, features = ["test-support"] }
 x11rb = { workspace = true }
+
+# One program for all test files: see tests/main.rs.
+[[test]]
+name = "harness"
+path = "tests/main.rs"

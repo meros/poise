@@ -35,6 +35,12 @@ on virtual screens.
 `just update-goldens` draws the golden pictures again. Look at each one that changed before you
 commit it.
 
+The test files of `poise-harness` are one program, and so are those of `poise-render`: linking the
+compositor for each file took most of a test build. A new file needs a line `mod <name>;` in
+`tests/main.rs`, and a test fails until it is there. Run one file by its module's name:
+`cargo nextest run -p poise-harness overview::`. Use nextest, which gives every test a process of
+its own; some tests set variables of their process.
+
 Tests with `#[ignore]` need a graphics card, or measure something. `dev/gate.sh` runs most of those
 that need the card.
 
