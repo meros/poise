@@ -683,7 +683,9 @@ impl Scene<'_> {
                 app.play(true);
             }
         });
-        let pictures = (self.app.state.played - played) as f64 / self.windows as f64;
+        // With the one on workspace 2.
+        let windows = (self.windows + 1) as f64;
+        let pictures = (self.app.state.played - played) as f64 / windows;
         self.put("overview_live", "pictures", pictures / steps as f64);
         self.app.play(false);
         self.input.binding(KEY_O);
