@@ -357,7 +357,7 @@ fn a_window_fades_out_the_same_on_vulkan() {
 /// Every frame is drawn, as on a screen, with the textures of the session.
 #[test]
 fn nothing_stays_of_many_windows_that_go_at_once() {
-    let comp = HeadlessCompositor::start_drawing_on_the_gpu_with(1280, 800, |config| {
+    let comp = HeadlessCompositor::start_drawing_in_software_with(1280, 800, |config| {
         config.appearance.animate_layout = true;
     });
     let desk = Desk { comp, keep: None };

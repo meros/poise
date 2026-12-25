@@ -60,6 +60,12 @@ new setting, command or default has to be in that page.
   pen: see `tests/touch_and_pen.rs`. Only the harness can turn them on
   (`HeadlessConfig::test_screen_input`); an installed Poise refuses them.
 
+**Draw in software unless the test is about the GPU.** This goes for scripts that take pictures too.
+Programs on the GPU share locks in its driver, so a test there can stop the frames of the desktop
+it runs beside ([VULKAN.md](VULKAN.md), "Single long frames"). `start_with_gles` and
+`start_drawing_in_software_with` use llvmpipe; `start_drawing_on_the_gpu` is for tests of the
+driver, of GPU buffers and of speed.
+
 ## Virtual screens
 
 `dev/run-vkms.sh` runs the real `poise --drm`: device discovery, KMS commits, buffers, page flips.
