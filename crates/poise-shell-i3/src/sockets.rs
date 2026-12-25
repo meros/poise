@@ -91,7 +91,7 @@ impl ShellI3 {
 
     /// The reply to `poise_inspect_overview`.
     fn inspect_overview(&self, eng: &dyn Engine) -> Value {
-        let overview = self.mode_stack.overview();
+        let overview = self.stage.overview();
         let scene = eng.scene();
         let windows: Vec<_> = self
             .wm
@@ -114,7 +114,7 @@ impl ShellI3 {
             "success": true,
             "settle_held": eng.held().iter().map(|w| w.raw()).collect::<Vec<_>>(),
             "active": overview.is_some(),
-            "mode": self.mode_stack.active_mode_name(),
+            "mode": self.stage.mode_name(),
             "progress": overview.map(|o| o.progress),
             "held": overview.is_some_and(OverviewMode::is_held),
             "hovered": overview.and_then(|o| o.hovered).map(WindowId::raw),
@@ -142,7 +142,7 @@ impl IpcHost for ShellCall<'_> {
     fn session_facts(&mut self) -> SessionFacts {
         let (xkb_layouts, xkb_active_layout) = self.eng.keyboard_layouts();
         SessionFacts {
-            mode_name: self.shell.mode_stack.active_mode_name().to_string(),
+            mode_name: self.shell.stage.mode_name().to_string(),
             binding_modes: self.shell.binding_modes(),
             config_text: self.shell.config_raw.clone(),
             xkb_layouts,
@@ -165,7 +165,7 @@ impl IpcHost for ShellCall<'_> {
     fn inspect_visuals(&mut self) -> Value {
         self.settle();
         let shell = &*self.shell;
-        let mode = shell.mode_stack.active_mode_name();
+        let mode = shell.stage.mode_name();
         let now = self.eng.now_ms();
         shell.inspect_visuals(&shell.wm, self.eng.scene(), &shell.presence, mode, now)
     }

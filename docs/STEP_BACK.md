@@ -58,7 +58,7 @@ only.
 | --- | --- | --- |
 | Overview | Poise | On the stage |
 | Swipe between workspaces | Poise | On the stage |
-| `workspace_transform` (Super+Tab) | Poise shows, Posture decides | On the stage; the command does not change |
+| `workspace_transform` (Super+Tab) | Poise shows, Posture decides | Stays in the window manager; the stage starts from it |
 | A tile dragged with the mouse | Poise | One carry |
 | A floating window dragged, and snap | Poise | One carry |
 | A strip that scrolls | Poise | Uses the fingers; its place stays with the layout |
@@ -95,8 +95,8 @@ each, with the same numbers.
 
 The only place in the shell that writes `Space.view`. It holds, for each output:
 
-- an **arrangement**: a `View` for each space. *Rest*; *side by side* (the swipe); *given* (what
-  `workspace_transform` says); *all* (the overview).
+- an **arrangement**: a `View` for each space. *Rest*; *given* (what `workspace_transform` says),
+  both from the window manager; *side by side* (the swipe); *all* (the overview).
 - **how far** it is from one arrangement to another, held by fingers or settling.
 
 It gives three things:
@@ -110,9 +110,19 @@ An arrangement is a function of the outputs and the list of workspaces, without 
 tested alone. Going from any arrangement to any other is one rule. So the overview can open from the
 middle of Super+Tab or of a swipe, and nothing has to know both.
 
-`WorkspaceTransform` leaves `WmState` for the stage: the window manager then knows no zoom of a
-workspace. Its state goes into the shell's part of the snapshot, so it survives a live switch as
-today. An older snapshot still loads.
+**`workspace_transform` stays in the window manager.** This document first said that its state should
+move to the stage. But a switch to a workspace clears it in the middle of a command list, as in
+`workspace 2; workspace_transform "1" 0.8 0 -1061 0`, and what it shows decides which windows are
+live. So the window manager is its right owner. The stage starts from the views in the window
+manager's desktop, which are *rest* or *given* already, and has no part that knows about
+`workspace_transform`.
+
+**One place decides at any time.** While the overview is up, that is the stage. It keeps the places
+that the workspaces had when it opened. A `workspace_transform` that comes meanwhile is kept by the
+window manager, moves nothing, and shows when the overview has closed. The overview starts from the
+window manager's places again when an output shows another workspace, or an output changes.
+`crates/poise-harness/tests/stage.rs` tests this, and that the overview opens from the middle of
+Super+Tab without a jump.
 
 ### Carry: the window in the hand
 
@@ -172,7 +182,7 @@ through step 4.
 | --- | --- | --- |
 | 1 | Fingers: one type, used by overview, swipe and strip | `overview.rs`, unit tests of both files |
 | 2 | Stage with *rest* and *side by side*; the overview as it is today moves in | `overview.rs`, `never_stretch.rs`, baseline within 10 % |
-| 3 | `workspace_transform` moves from the WM to the stage | Snapshot from an older build loads; `live_switch*.rs` |
+| 3 | The stage starts from where `workspace_transform` has the workspaces, and wins over it while the overview is up | `stage.rs` |
 | 4 | Carry: one state for both drags | `tiled_drag.rs`, `drag_follows_pointer.rs`, `drag_patch.rs` |
 | 5 | The arrangement *all*, names, arrows, `open\|close`, tap on Super. **Usable from here** | New: all workspaces in it, zero wake-ups at rest, no configures, each thing that cancels a tap |
 | 6 | Small pictures: the limit on callbacks, copies over several frames | New benchmark scene `overview` with 1, 10 and 40 windows |

@@ -94,7 +94,7 @@ pub(crate) enum Claim {
     Pending { what: Use, dx: f32, dy: f32 },
     /// The overview follows it.
     Overview,
-    /// The workspaces follow it ([`ShellI3::swipe`]).
+    /// The workspaces follow it ([`crate::swipe`]).
     Workspace,
     /// The strip scrolls with it.
     Strip(Fingers),
@@ -149,7 +149,7 @@ impl ShellI3 {
                         }
                     }
                     Claim::Overview => {
-                        if let Some(o) = self.mode_stack.overview_mut() {
+                        if let Some(o) = self.stage.overview_mut() {
                             o.follow(delta.y, t);
                         }
                         (
@@ -158,7 +158,7 @@ impl ShellI3 {
                         )
                     }
                     Claim::Workspace => {
-                        if let Some(s) = self.swipe.as_mut() {
+                        if let Some(s) = self.stage.swipe_mut() {
                             s.follow(delta.x, t);
                         }
                         (
@@ -237,19 +237,17 @@ impl ShellI3 {
         if kind != GestureKind::Swipe {
             return None;
         }
-        let mode = self.mode_stack.active_mode_name();
         let strip = self.config.strip_swipe_fingers;
         let on_strip = self
             .wm
             .active_workspace_id()
             .and_then(|id| self.wm.workspaces.get(&id))
             .is_some_and(|ws| ws.layout_engine == LayoutEngineKind::Scrolling);
-        if strip > 0 && fingers == strip && on_strip && mode == "normal" {
+        if strip > 0 && fingers == strip && on_strip && self.stage.overview().is_none() {
             return Some(Use::Strip);
         }
         let overview = self.config.overview_swipe_fingers;
-        (overview > 0 && fingers == overview && (mode == "normal" || mode == "overview"))
-            .then_some(Use::Overview)
+        (overview > 0 && fingers == overview).then_some(Use::Overview)
     }
 
     /// The first updates of a swipe the shell took showed its direction.
@@ -257,11 +255,9 @@ impl ShellI3 {
         let vertical = dy.abs() > dx.abs();
         match (what, vertical) {
             (Use::Overview, true) => {
-                let was_open = self.mode_stack.overview().is_some();
-                if !self.mode_stack.hold_overview(t) {
-                    return (Claim::None, GestureRoute::forward());
-                }
-                if let Some(o) = self.mode_stack.overview_mut() {
+                let was_open = self.stage.overview().is_some();
+                self.stage.hold_overview(t);
+                if let Some(o) = self.stage.overview_mut() {
                     o.follow(dy, t);
                 }
                 let mut actions = vec![ShellAction::Redraw];
@@ -271,12 +267,12 @@ impl ShellI3 {
                 }
                 (Claim::Overview, GestureRoute::taken(actions))
             }
-            (Use::Overview, false) if self.mode_stack.overview().is_none() => {
+            (Use::Overview, false) if self.stage.overview().is_none() => {
                 let Some(mut swipe) = WorkspaceSwipe::begin(&self.wm, t) else {
                     return (Claim::None, GestureRoute::forward());
                 };
                 swipe.follow(dx, t);
-                self.swipe = Some(swipe);
+                self.stage.begin_swipe(swipe);
                 (
                     Claim::Workspace,
                     GestureRoute::taken(vec![ShellAction::Redraw, ShellAction::DismissPopups]),
@@ -297,7 +293,7 @@ impl ShellI3 {
 
     /// The fingers let go of a workspace swipe: switch, or stay, and settle either way.
     fn swipe_release(&mut self, cancelled: bool, t: u32) -> GestureRoute {
-        let Some(swipe) = self.swipe.as_mut() else {
+        let Some(swipe) = self.stage.swipe_mut() else {
             return GestureRoute::taken(Vec::new());
         };
         let mut actions = Vec::new();
@@ -310,13 +306,7 @@ impl ShellI3 {
 
     /// The fingers let go of the overview: it settles open, or closes.
     fn overview_release(&mut self, cancelled: bool, time_ms: u32) -> GestureRoute {
-        let released = self
-            .mode_stack
-            .overview_mut()
-            .map(|o| o.release(cancelled, time_ms));
-        if released == Some(Released::Closed) {
-            self.mode_stack.close_overview();
-        }
+        let released = self.stage.release_overview(cancelled, time_ms);
         GestureRoute::taken(vec![
             ShellAction::Redraw,
             ShellAction::Notify(self.overview_notice(match released {
@@ -327,12 +317,11 @@ impl ShellI3 {
     }
 
     fn overview_notice(&self, action: &str) -> Notice {
-        let modes = &self.mode_stack;
         Notice::mode(json!({
             "action": action,
-            "composition_mode": modes.active_mode_name(),
-            "overview_active": modes.is_overview_active(),
-            "pip_window": modes.clone_preview_window().map(WindowId::raw),
+            "composition_mode": self.stage.mode_name(),
+            "overview_active": self.stage.overview().is_some(),
+            "pip_window": self.mode.clone_preview_window.map(WindowId::raw),
         }))
     }
 
@@ -340,13 +329,13 @@ impl ShellI3 {
     /// look has it at rest.
     #[must_use]
     pub fn swipe_active(&self) -> bool {
-        self.swipe.is_some()
+        self.stage.swipe().is_some()
     }
 
     /// The workspace swipe in progress, for diagnostics: how far the shown workspace is moved,
     /// and whether the fingers still hold it.
     #[must_use]
     pub fn swipe_state(&self) -> Option<(f32, bool)> {
-        self.swipe.as_ref().map(|s| (s.shift, s.is_held()))
+        self.stage.swipe().map(|s| (s.shift, s.is_held()))
     }
 }

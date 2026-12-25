@@ -3,8 +3,8 @@
 //!
 //! [`ShellI3`] owns the WM. [`ShellI3::event`] is where the engine's events reach it. This is the
 //! one place that names a look. Beside them: the config and what a reload changes ([`config`]), key
-//! and switch bindings ([`bindings`]), Sway IPC ([`ipc`]), the composition modes ([`mode`]), the
-//! pointer on the look's parts ([`pointer`]), the 3.1 system menu ([`system_menu`]) and the AI
+//! and switch bindings ([`bindings`]), Sway IPC ([`ipc`]), how the workspaces are
+//! shown ([`stage`]), what input means ([`mode`]), the pointer on the look's parts ([`pointer`]), the 3.1 system menu ([`system_menu`]) and the AI
 //! control plane ([`ai`]).
 
 #[cfg(feature = "ai")]
@@ -28,6 +28,7 @@ mod runtime_settings;
 mod session;
 mod shell_impl;
 mod sockets;
+pub mod stage;
 pub mod swipe;
 pub mod system_menu;
 mod tile_drag;
@@ -36,10 +37,8 @@ pub use bindings::{KeyContext, KeyDecision, KeyId, KeyReadings, KeySource, resol
 pub use config::wm_input_devices;
 pub use gesture::GestureRoute;
 pub use input::Routed;
-pub use mode::{
-    CompositionMode, CompositionModeStack, InputEvent, ModeOutcome, NormalMode, OverviewMode,
-    PointerButton, tab_child_node,
-};
+pub use mode::{InputEvent, ModeOutcome, NormalMode, PointerButton, tab_child_node};
+pub use overview::OverviewMode;
 pub use pointer::{DragEdges, Notice, ShellAction};
 pub use system_menu::{MenuCommand, OpenMenu};
 
@@ -73,8 +72,8 @@ pub struct ShellI3 {
     ai_server: Option<ai::AiIpcServer>,
     /// When the earliest wait of an agent ends, as last told to the engine (a timer).
     ai_deadline: Option<std::time::Instant>,
-    /// The composition modes: overview and clone preview.
-    pub mode_stack: CompositionModeStack,
+    /// What input means while the overview is not up, with the clone preview.
+    pub mode: NormalMode,
     pointer: pointer::PointerState,
     /// The 3.1 system menu, while it is open.
     pub system_menu: Option<OpenMenu>,
@@ -101,10 +100,8 @@ pub struct ShellI3 {
     gesture_claim: gesture::Claim,
     /// The look before this one, until this one has drawn: its nodes are still in the scene.
     last_look: Option<Box<dyn Look>>,
-    /// The desktop the look last drew, when the shell changed it (the overview, a swipe).
-    shown: ShownDesktop,
-    /// A swipe between workspaces, held or settling.
-    swipe: Option<swipe::WorkspaceSwipe>,
+    /// How the workspaces are shown: as the WM has them, in a swipe, or in the overview.
+    pub stage: stage::Stage,
     /// The engine's settings from the config, with the locked bindings of the keymap.
     engine: poise_shell::EngineConfig,
     /// For each of `engine.locked_bindings`, its index in `keymap.bindings`.
@@ -138,62 +135,6 @@ pub struct ShellI3 {
     world_next_window_id: u64,
 }
 
-/// What the drawn desktop is made of: the WM's build, the overview and the swipe.
-type ShownKey = (u64, Option<overview::OverviewKey>, Option<swipe::SwipeKey>);
-
-/// The desktop the look draws: the WM's, or the shell's copy of it. `look_builds` changes
-/// whenever what the look is given changes.
-#[derive(Debug, Default)]
-struct ShownDesktop {
-    key: Option<ShownKey>,
-    look_builds: u64,
-    desktop: Desktop,
-}
-
-impl ShownDesktop {
-    /// What the look should draw for the WM's `desktop` (build `builds`), with the modes'
-    /// overview, and its build number.
-    fn shown<'a>(
-        &'a mut self,
-        modes: &mut CompositionModeStack,
-        swipe: &mut Option<swipe::WorkspaceSwipe>,
-        desktop: &'a Desktop,
-        builds: Option<u64>,
-        world: &World,
-    ) -> (&'a Desktop, u64) {
-        let before = (
-            builds.unwrap_or(u64::MAX),
-            modes.overview().map(OverviewMode::key),
-            swipe.as_ref().map(swipe::WorkspaceSwipe::key),
-        );
-        let fresh = builds.is_none() || self.key != Some(before);
-        if fresh {
-            self.look_builds = self.look_builds.wrapping_add(1);
-        }
-        if before.1.is_none() && before.2.is_none() {
-            self.key = Some(before);
-            return (desktop, self.look_builds);
-        }
-        if fresh {
-            self.desktop.clone_from(desktop);
-            if let Some(s) = swipe.as_mut() {
-                s.apply(&mut self.desktop);
-            }
-            if let Some(overview) = modes.overview_mut() {
-                overview::apply(&mut self.desktop, overview, |o| {
-                    world.output(o).map(|info| info.rect)
-                });
-            }
-            self.key = Some((
-                before.0,
-                modes.overview().map(OverviewMode::key),
-                swipe.as_ref().map(swipe::WorkspaceSwipe::key),
-            ));
-        }
-        (&self.desktop, self.look_builds)
-    }
-}
-
 impl ShellI3 {
     /// The shell for `config`, read from `config_path`. `animate_layout` is the edge look's,
     /// which the backend decides.
@@ -207,7 +148,7 @@ impl ShellI3 {
             ai_socket_path: PathBuf::new(),
             ai_server: None,
             ai_deadline: None,
-            mode_stack: CompositionModeStack::new(),
+            mode: NormalMode::new(),
             pointer: pointer::PointerState::default(),
             system_menu: None,
             ipc: ipc::ShellIpc::default(),
@@ -220,8 +161,7 @@ impl ShellI3 {
             keys: bindings::KeyRouter::default(),
             gestures: poise_input::GestureTracker::new(),
             gesture_claim: gesture::Claim::None,
-            shown: ShownDesktop::default(),
-            swipe: None,
+            stage: stage::Stage::default(),
             engine: poise_shell::EngineConfig::default(),
             locked_binding_index: Vec::new(),
             wm: WmState::new(),
@@ -350,23 +290,20 @@ impl ShellI3 {
         if last_look.is_some() {
             self.set_animate_layout(false);
         }
-        self.end_settled_swipe(desktop, scene);
-        let drawn = (self.shown.key, self.shown.look_builds);
+        let edge = self.look.as_any().downcast_ref::<SceneReconciler>();
+        self.stage.end_settled_swipe(desktop, |id| {
+            edge.is_none_or(|edge| edge.space_settled(id, scene))
+        });
         let wm_builds = builds;
-        let (desktop, builds) = self.shown.shown(
-            &mut self.mode_stack,
-            &mut self.swipe,
-            desktop,
-            Some(builds),
-            world,
-        );
+        let (from, last) = self.stage.last_drawn();
+        let plain = self.stage.at_rest();
+        let (desktop, builds) = self.stage.show(desktop, builds, &self.wm, world);
         // Only the WM's own desktop, before and now: the overview and a swipe place windows
         // themselves.
-        if let (Some(moved), (Some((last, None, None)), from)) = (moved, drawn)
+        if let (Some(moved), Some(last)) = (moved, last)
+            && plain
             && builds != from
             && (moved.since..wm_builds).contains(&last)
-            && self.mode_stack.overview().is_none()
-            && self.swipe.is_none()
         {
             let revs = (from, builds);
             self.look
@@ -582,21 +519,6 @@ impl ShellI3 {
         let scales = || world.outputs().map(|(id, o)| (id, o.scale));
         if !self.look_scales.iter().map(|(&k, &v)| (k, v)).eq(scales()) {
             self.look_scales = scales().collect();
-        }
-    }
-
-    /// A swipe whose release has been drawn ends once the look has its spaces at rest: from
-    /// then on the WM's desktop shows the same.
-    fn end_settled_swipe(&mut self, desktop: &Desktop, scene: &SceneGraph) {
-        let Some(s) = &self.swipe else { return };
-        if !s.settle_drawn() {
-            return;
-        }
-        let edge = self.edge();
-        if s.spaces(desktop)
-            .all(|id| edge.is_none_or(|edge| edge.space_settled(id, scene)))
-        {
-            self.swipe = None;
         }
     }
 

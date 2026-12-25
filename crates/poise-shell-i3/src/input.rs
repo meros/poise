@@ -1,5 +1,6 @@
 //! Input through the shell's modes: keys, and pointer events that no part of the look took.
 
+use poise_config::InputAction;
 use poise_scene::SceneGraph;
 
 use crate::ShellI3;
@@ -27,9 +28,18 @@ impl ShellI3 {
                 actions,
             };
         }
-        let outcome = self
-            .mode_stack
-            .handle_event(event, &self.wm, scene, &self.keymap);
+        let outcome = match self.stage.overview_mut() {
+            Some(overview) => match overview.handle_event(event, scene, &self.keymap) {
+                ModeOutcome::Pop { commit } => {
+                    self.stage.close_overview();
+                    commit.map_or(ModeOutcome::Consumed, |command| {
+                        ModeOutcome::Action(InputAction::Wm(command))
+                    })
+                }
+                outcome => outcome,
+            },
+            None => self.mode.handle_event(event, &self.wm, scene, &self.keymap),
+        };
         Routed {
             outcome,
             actions: Vec::new(),

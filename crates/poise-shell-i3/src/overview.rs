@@ -2,7 +2,7 @@
 //! smaller by the look and never told so.
 //!
 //! The overview is the shell changing `view` on placements before the look runs
-//! (`docs/ENGINE_AND_SHELL.md`, contract 2). It is a composition mode: [`OverviewMode`] holds how
+//! (`docs/ENGINE_AND_SHELL.md`, contract 2), on the stage ([`crate::stage`]). [`OverviewMode`] holds how
 //! far it is open (`progress`, 0 closed to 1 open) and how that changes ([`Motion::Follow`] while
 //! fingers hold it, [`Motion::Settle`] after). [`apply`] turns a WM's desktop into the one the
 //! look draws. Clients get no configure and no new scale: `content`, `plan` and the desktop the
@@ -13,27 +13,22 @@
 //! scene measures, and the settle that follows starts at that speed: the windows keep the
 //! fingers' speed into their place.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use poise_config::{InputAction, Keymap};
 use poise_desktop::{Desktop, Item, Motion, Shown, SpaceId, View};
 use poise_input::hit_test;
 use poise_math::{Point, Rect};
-use poise_scene::{SceneGraph, SceneOverride};
+use poise_scene::SceneGraph;
 use poise_types::{OutputId, WindowId};
-use poise_wm::{WmCommand, WmState};
+use poise_wm::WmCommand;
 
 use crate::fingers::{Ends, Fingers};
-use crate::mode::{CompositionMode, InputEvent, ModeOutcome, PointerButton, Surfaces};
+use crate::mode::{InputEvent, ModeOutcome, PointerButton};
 
 /// Finger travel, in logical pixels, from closed to open.
 pub const SWIPE_DISTANCE: f32 = 300.0;
 /// Space kept free around the grid, and between its cells.
 const MARGIN: f32 = 48.0;
 const GAP: f32 = 24.0;
-
-/// Each overview gets its own number, so that one opened right after another closed draws anew.
-static EPOCH: AtomicU64 = AtomicU64::new(1);
 
 /// The overview as a mode: how far it is open, the window under the pointer or chosen with the
 /// arrow keys, and the grid as last drawn.
@@ -48,7 +43,6 @@ pub struct OverviewMode {
     pub hovered: Option<WindowId>,
     /// The windows in the grid, in reading order, as [`apply`] last laid them out.
     pub tiles: Vec<WindowId>,
-    epoch: u64,
 }
 
 impl Default for OverviewMode {
@@ -60,13 +54,12 @@ impl Default for OverviewMode {
             held: None,
             hovered: None,
             tiles: Vec::new(),
-            epoch: EPOCH.fetch_add(1, Ordering::Relaxed),
         }
     }
 }
 
-/// What the drawn overview depends on: its number, its progress, its motion, the hovered window.
-pub type OverviewKey = (u64, u32, Motion, Option<WindowId>);
+/// What the drawn overview depends on: its progress, its motion, the hovered window.
+pub type OverviewKey = (u32, Motion, Option<WindowId>);
 
 /// What a release did with the overview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,12 +120,7 @@ impl OverviewMode {
     /// draws again.
     #[must_use]
     pub fn key(&self) -> OverviewKey {
-        (
-            self.epoch,
-            self.progress.to_bits(),
-            self.motion,
-            self.hovered,
-        )
+        (self.progress.to_bits(), self.motion, self.hovered)
     }
 
     fn step(&mut self, forward: bool) {
@@ -167,23 +155,11 @@ pub fn overview_hit(tiles: &[WindowId], scene: &SceneGraph, pos: Point) -> Optio
         .filter(|w| tiles.contains(w))
 }
 
-impl CompositionMode for OverviewMode {
-    fn name(&self) -> &'static str {
-        "overview"
-    }
-
-    fn as_overview(&self) -> Option<&OverviewMode> {
-        Some(self)
-    }
-
-    fn as_overview_mut(&mut self) -> Option<&mut OverviewMode> {
-        Some(self)
-    }
-
-    fn handle_event(
+impl OverviewMode {
+    /// It takes every key and all of the pointer while it is up. `Pop` closes it.
+    pub fn handle_event(
         &mut self,
         event: &InputEvent,
-        _wm: &WmState,
         scene: &SceneGraph,
         keymap: &Keymap,
     ) -> ModeOutcome {
@@ -229,16 +205,6 @@ impl CompositionMode for OverviewMode {
             }
             _ => ModeOutcome::Consumed,
         }
-    }
-
-    /// The overview draws through the desktop ([`apply`]), not through scene overrides.
-    fn scene_overrides(
-        &self,
-        _wm: &WmState,
-        _surfaces: Surfaces<'_>,
-        _output_rect: Rect,
-    ) -> Vec<SceneOverride> {
-        Vec::new()
     }
 }
 

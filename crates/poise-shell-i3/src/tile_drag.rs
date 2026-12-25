@@ -114,7 +114,7 @@ impl ShellI3 {
         } else {
             self.wm.is_draggable_tile(drag.window)
         };
-        if !still || self.mode_stack.active_mode_name() != "normal" {
+        if !still || self.stage.overview().is_some() {
             self.cancel_tile_drag(fx);
         }
     }

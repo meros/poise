@@ -6,12 +6,11 @@
 //! release it switches to the workspace it would land nearest to, as the overview does
 //! ([`Fingers::landing`]), and every space settles from the speed the fingers had.
 //!
-//! Like the overview, this is the shell changing views before the look runs: here `Space.view`
-//! of the spaces of three workspaces. The WM switches workspace once, on release, so clients,
+//! It says where the spaces of three workspaces are shown; the stage ([`crate::stage`]) shows them
+//! there. The WM switches workspace once, on release, so clients,
 //! IPC and focus see one ordinary switch.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use poise_desktop::{Desktop, Motion, SpaceId, View};
 use poise_math::{Point, Rect};
@@ -19,8 +18,7 @@ use poise_types::OutputId;
 use poise_wm::{LayoutEngineKind, WmState, WorkspaceId};
 
 use crate::fingers::{Ends, Fingers};
-
-static EPOCH: AtomicU64 = AtomicU64::new(1);
+use crate::stage::Place;
 
 /// A workspace that takes part in a swipe.
 #[derive(Debug, Clone)]
@@ -45,11 +43,10 @@ pub struct WorkspaceSwipe {
     pub shift: f32,
     /// After the release: the workspace that settles in place, and whether a frame has drawn it.
     settle: Option<(WorkspaceId, bool)>,
-    epoch: u64,
 }
 
 /// What the drawn desktop depends on in a swipe.
-pub type SwipeKey = (u64, u32, bool);
+pub type SwipeKey = (u32, bool);
 
 impl WorkspaceSwipe {
     /// A swipe on the focused output, with the workspaces beside the shown one in sway's order
@@ -88,7 +85,6 @@ impl WorkspaceSwipe {
             next,
             shift: 0.0,
             settle: None,
-            epoch: EPOCH.fetch_add(1, Ordering::Relaxed),
         })
     }
 
@@ -131,7 +127,7 @@ impl WorkspaceSwipe {
 
     #[must_use]
     pub fn key(&self) -> SwipeKey {
-        (self.epoch, self.shift.to_bits(), self.settle.is_some())
+        (self.shift.to_bits(), self.settle.is_some())
     }
 
     /// The spaces this swipe moves.
@@ -174,18 +170,16 @@ impl WorkspaceSwipe {
         out
     }
 
-    /// Move the spaces of the swiped workspaces in `desktop`, cut to the output.
-    pub fn apply(&mut self, desktop: &mut Desktop) {
+    /// The workspaces side by side, cut to the output: where each of their spaces is shown now.
+    pub fn arrange(&mut self, desktop: &Desktop) -> Vec<(SpaceId, Place)> {
         let shifts = self.shifts();
         let motion = if self.settle.is_some() {
             Motion::Settle
         } else {
             Motion::Follow
         };
-        for space in &mut desktop.spaces {
-            let Some(member) = self.member_of(space.id) else {
-                continue;
-            };
+        let places = desktop.spaces.iter().filter_map(|space| {
+            let member = self.member_of(space.id)?;
             let shift = shifts.get(&member.id).copied().unwrap_or(0.0);
             // The strip space is drawn scrolled; the still space above it is not.
             let scroll = if space.id == SpaceId::from(member.id) {
@@ -193,18 +187,23 @@ impl WorkspaceSwipe {
             } else {
                 0.0
             };
-            space.view = View {
-                offset: Point::new(shift - scroll, 0.0),
-                scale: 1.0,
-                opacity: 1.0,
-                motion,
+            let place = Place {
+                view: View {
+                    offset: Point::new(shift - scroll, 0.0),
+                    scale: 1.0,
+                    opacity: 1.0,
+                    motion,
+                },
+                clip: self.area,
+                enter_from: None,
             };
-            space.clip = self.area;
-            space.enter_from = None;
-        }
+            Some((space.id, place))
+        });
+        let places = places.collect();
         if let Some((_, drawn)) = &mut self.settle {
             *drawn = true;
         }
+        places
     }
 
     /// Whether the release has been drawn: from then on the look can say when it is at rest.
@@ -233,7 +232,6 @@ mod tests {
             fingers: WorkspaceSwipe::fingers(1000.0, prev, next, 0),
             shift: 0.0,
             settle: None,
-            epoch: 0,
         }
     }
 
