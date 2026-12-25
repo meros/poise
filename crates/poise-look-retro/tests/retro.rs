@@ -602,6 +602,59 @@ fn previews_are_outlines_that_take_no_clicks() {
     );
 }
 
+/// The overview: one grey surface with the wallpaper only inside the pictures, and every name on
+/// it, also one as short as `1`. It is not cut by the renderer's rule for a desktop's background.
+#[test]
+fn the_overview_has_the_wallpaper_in_its_pictures_only() {
+    use poise_desktop::{Overview, Picture, PictureLabel, View};
+
+    let mut look = look();
+    let wm = TestWm::new(OutputId(1), OUTPUT);
+    let mut desktop = wm.desktop(&look.metrics(1.0));
+    let space = &mut desktop.spaces[0];
+    space.view.scale = 0.5;
+    space.picture = Some(Picture {
+        part: OUTPUT,
+        background: true,
+    });
+    let space = space.id;
+    desktop.overviews = vec![Overview {
+        output: wm.output,
+        rect: OUTPUT,
+        view: View::REST,
+        enter_from: View::REST,
+        labels: vec![PictureLabel {
+            space,
+            rect: Rect::new(160.0, 280.0, 320.0, 40.0),
+            key: None,
+            name: "1".to_string(),
+            note: String::new(),
+            current: true,
+        }],
+        mark: None,
+    }];
+    let mut engine = Engine::new();
+    let wallpaper = [40, 90, 160];
+    engine
+        .gpu
+        .set_wallpaper(&poise_types::Wallpaper::Color(wallpaper));
+    engine.draw(&mut look, &desktop, &outputs(wm.output), None);
+    let (frame, texts) = engine.render();
+    let near = |x: u32, y: u32, color: [u8; 3]| {
+        let at = frame.pixel(x, y);
+        assert!(
+            at[..3].iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 3),
+            "{at:?} at {x}, {y} is not {color:?}"
+        );
+    };
+    near(320, 180, wallpaper);
+    let grey = look.theme.shadow;
+    for (x, y) in [(2, 2), (100, 180), (320, 60), (637, 357)] {
+        near(x, y, [grey.0, grey.1, grey.2]);
+    }
+    assert_eq!(texts, 1, "the name is drawn");
+}
+
 /// The i3 WM, unchanged, with the retro look: tiles, a tabbed group and a floating window.
 fn i3_desktop(look: &RetroLook) -> (WmState, Desktop, OutputId) {
     let mut wm = WmState::new();

@@ -23,8 +23,13 @@ untested. This page says what Poise needs from the hardware and what its limits 
   `output eDP-1 mode 2880x1800@120Hz`. `swaymsg -t get_outputs` lists the modes.
 - **Scale.** Without a setting it follows from the size and the resolution. `output eDP-1 scale 1.5`
   sets it.
-- **Docks and hubs.** A screen behind one can come back under another connector name. Settings by
-  `"<make> <model> <serial>"` follow the screen.
+  A mode that the graphics card refuses does not leave the screen dark: Poise takes the same size
+  with a lower refresh rate, then smaller sizes. The log says what was refused and what was chosen,
+  and the next plug event tries the better mode again. The other screens are not touched.
+- **Docks and hubs.** A screen behind one can come back under another connector name. Its workspaces
+  and settings by `"<make> <model> <serial>"` follow the screen. Two equal screens that give no
+  serial number are told apart by their connectors. Another screen on a connector that stayed
+  connected, also one swapped during sleep, is read again when the kernel reports the change.
 
 ## Variable refresh rate
 

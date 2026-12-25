@@ -1,8 +1,10 @@
-use poise_types::{LookKind, TitleClass, TitleColors};
+use poise_types::setting::{border_width, number};
+use poise_types::{BadValue, LookKind, Setting, TitleClass, TitleColors};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::criteria::WindowCriteria;
+use crate::gaps::{GapChange, GapKind, parse_gap};
 use crate::id::{NodeId, OutputId, WindowId};
 use crate::layout::{
     Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, ScrollCommand, WidthChange,
@@ -253,6 +255,12 @@ pub enum WmCommand {
     /// `urgent enable|disable`: the window asks for attention, or no longer.
     SetUrgent(bool),
     SetBorderNone(bool),
+    /// `border pixel <n>`: a border of this width around the window.
+    SetBorderWidth(f32),
+    /// `opacity [set|plus|minus] <n>`.
+    SetOpacity(Adjust),
+    /// `dim_inactive <n>`: how much the window is dimmed without focus.
+    SetWindowDim(f32),
     SetTitleFormat(String),
     /// Per-window backdrop blur override (`blur enable|disable|toggle`); `None` toggles.
     SetWindowBlur(Option<bool>),
@@ -271,6 +279,9 @@ pub enum WmCommand {
         class: TitleClass,
         colors: TitleColors,
     },
+    /// A setting of how windows look: for all of them until a reload, or, for the ones that
+    /// windows can have too, for the window that criteria select.
+    Set(Box<Setting>),
     /// `poise_look edge|retro`: draw the desktop with another look from now on.
     SetLook(LookKind),
     FocusWorkspace(String),
@@ -332,6 +343,20 @@ pub enum WmCommand {
         inner: Option<f32>,
         outer: Option<f32>,
     },
+    /// `gaps <kind> all|current set|plus|minus|toggle <n>`.
+    ChangeGaps {
+        kind: GapKind,
+        /// Only on the focused workspace.
+        current: bool,
+        change: GapChange,
+        amount: f32,
+    },
+    /// `workspace <name> gaps <kind> <n>`.
+    NameGaps {
+        workspace: String,
+        kind: GapKind,
+        value: f32,
+    },
     FocusOutput(OutputId),
     FocusOutputName(String),
     OutputPower {
@@ -354,6 +379,14 @@ pub enum WmCommand {
     SetBindingMode(String),
     Exec(String),
     ToggleOverview,
+    /// `poise_overview open|close`.
+    ShowOverview(bool),
+    /// `poise_workspace_title <workspace> <text>`: what the overview calls it. `None` (no text)
+    /// goes back to its name.
+    SetWorkspaceTitle {
+        workspace: String,
+        title: Option<String>,
+    },
     ReloadConfig,
     /// `exit`: end the session (what `swaymsg exit` and logout menus send).
     Exit,
@@ -402,6 +435,9 @@ pub enum ParseCommandError {
     /// The command is known, but not with these arguments.
     #[error("{0}")]
     Invalid(String),
+    /// A setting does not take the value.
+    #[error(transparent)]
+    Value(#[from] BadValue),
 }
 
 /// Why a command that parsed could not be carried out. The text is what the client sees.
@@ -501,6 +537,7 @@ pub fn parse_for_window_rule(line: &str) -> Result<WindowRule, ParseCommandError
             WmCommand::SetFloating(v) => rule.floating = Some(*v),
             WmCommand::SetSticky(v) => rule.sticky = Some(*v),
             WmCommand::SetBorderNone(v) => rule.border_none = Some(*v),
+            WmCommand::SetBorderWidth(_) => rule.border_none = Some(false),
             WmCommand::SetTitleFormat(fmt) => {
                 rule.title_format = (!has_title_placeholder(fmt)).then(|| fmt.clone());
             }
@@ -725,24 +762,8 @@ pub(crate) fn parse_criteria_prefix(
 }
 
 /// Commands that are read without an error and do nothing. [`crate::without_effect`] says so.
-pub(crate) const READ_AND_DROPPED: [&str; 22] = [
-    "corner_radius",
-    "shadow_blur_radius",
-    "shadow_color",
-    "shadow_inactive_color",
-    "shadow_offset",
-    "blur_passes",
-    "blur_radius",
-    "blur_xray",
-    "blur_noise",
-    "blur_brightness",
-    "blur_contrast",
-    "blur_saturation",
-    "animation_duration_ms",
-    "default_border",
-    "default_floating_border",
+pub(crate) const READ_AND_DROPPED: [&str; 6] = [
     "inhibit_idle",
-    "opacity",
     "max_render_time",
     "shortcuts_inhibitor",
     "client.placeholder",
@@ -821,6 +842,9 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         }),
         "border" => match rest.first().copied() {
             Some("none") => Ok(WmCommand::SetBorderNone(true)),
+            Some("pixel" | "normal" | "csd") if rest.len() > 1 => border_width(&rest)
+                .map(WmCommand::SetBorderWidth)
+                .ok_or_else(|| bad_value("border", &rest, "must be 0 to 20")),
             Some("pixel" | "normal" | "csd" | "toggle") => Ok(WmCommand::SetBorderNone(false)),
             _ => Err(ParseCommandError::Unknown(cmd.to_string())),
         },
@@ -836,6 +860,12 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             &rest,
             "shadows enable|disable|toggle",
         )?)),
+        "opacity" => parse_opacity(&rest),
+        "dim_inactive" => match rest.as_slice() {
+            [word] => number(word, 0.0, 1.0).map(WmCommand::SetWindowDim),
+            _ => None,
+        }
+        .ok_or_else(|| bad_value("dim_inactive", &rest, "must be 0 to 1")),
         "hide_lone_tab" => Ok(WmCommand::SetHideLoneTab(parse_toggle(
             &rest,
             "hide_lone_tab on|off|enable|disable|toggle",
@@ -886,6 +916,19 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
                     })
                 }
                 ["number", name @ ..] => Ok(WmCommand::FocusWorkspaceNumber(name.join(" "))),
+                [name, "gaps", gap @ ..] => parse_gap(gap)
+                    .map(|(kind, value)| WmCommand::NameGaps {
+                        workspace: (*name).to_string(),
+                        kind,
+                        value,
+                    })
+                    .map_err(|bad| {
+                        ParseCommandError::Value(BadValue {
+                            name: format!("workspace {name} {}", bad.name),
+                            written: format!("workspace {name} {}", bad.written),
+                            ..bad
+                        })
+                    }),
                 // `workspace <name> output <outputs...>` is configuration, not a switch.
                 [_, "output", _, ..] => Ok(WmCommand::Nop(None)),
                 name if no_back_and_forth => Ok(WmCommand::FocusWorkspaceNoBackAndForth {
@@ -916,7 +959,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         }
         "move" => parse_move_command(&rest, cmd),
         "resize" => parse_resize_command(&rest),
-        "gaps" => parse_gaps_command(&rest, cmd),
+        "gaps" => parse_gaps_command(&rest),
         "output" => parse_output_command(&rest, cmd),
         "scratchpad" => match rest.first().copied() {
             Some("show") if rest.len() == 1 => Ok(WmCommand::ToggleScratchpad),
@@ -962,7 +1005,24 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             })
         }
         "workspace_transform" => parse_workspace_transform(&tokens[1..]),
-        "poise_overview" | "overview" => Ok(WmCommand::ToggleOverview),
+        "poise_overview" | "overview" => match rest.as_slice() {
+            [] | ["toggle"] => Ok(WmCommand::ToggleOverview),
+            ["open"] => Ok(WmCommand::ShowOverview(true)),
+            ["close"] => Ok(WmCommand::ShowOverview(false)),
+            _ => Err(ParseCommandError::Invalid(
+                "Expected 'poise_overview [toggle|open|close]'".to_string(),
+            )),
+        },
+        "poise_workspace_title" => match rest.as_slice() {
+            [workspace, text @ ..] => {
+                let text = text.join(" ");
+                Ok(WmCommand::SetWorkspaceTitle {
+                    workspace: (*workspace).to_string(),
+                    title: (!text.trim().is_empty()).then(|| text.trim().to_string()),
+                })
+            }
+            [] => Err(ParseCommandError::MissingArg("poise_workspace_title")),
+        },
         name @ ("poise_command_palette"
         | "command_palette"
         | "poise_agent_hud"
@@ -1013,6 +1073,10 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         "poise_layout" => parse_engine_command(&rest)
             .map(WmCommand::Layout)
             .ok_or_else(|| ParseCommandError::Unknown(cmd.to_string())),
+        name if Setting::NAMES.contains(&name) => match Setting::parse(name, &rest) {
+            Some(setting) => Ok(WmCommand::Set(Box::new(setting?))),
+            None => Err(ParseCommandError::Unknown(cmd.to_string())),
+        },
         // Sway configs and scripts have these, so they are no errors ([`crate::without_effect`]).
         dropped if READ_AND_DROPPED.contains(&dropped) => Ok(WmCommand::Nop(None)),
         "seat" => Ok(parse_seat_cursor(&rest).map_or(WmCommand::Nop(None), WmCommand::SeatCursor)),
@@ -1399,28 +1463,54 @@ fn parse_resize_set(mut args: &[&str]) -> Option<WmCommand> {
     })
 }
 
-fn parse_gaps_command(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
+fn bad_value(name: &str, args: &[&str], expects: &str) -> ParseCommandError {
+    ParseCommandError::Value(BadValue {
+        name: name.to_string(),
+        written: [&[name], args].concat().join(" "),
+        expects: expects.to_string(),
+    })
+}
+
+fn parse_opacity(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
+    let amount = |word: &str| number(word, 0.0, 1.0);
     match rest {
-        ["inner", "all", "set", val] | ["inner", "current", "set", val] | ["inner", val] => {
-            let n = val
-                .parse::<f32>()
-                .map_err(|_| ParseCommandError::Unknown(full.to_string()))?;
-            Ok(WmCommand::SetGaps {
-                inner: Some(n),
-                outer: None,
-            })
-        }
-        ["outer", "all", "set", val] | ["outer", "current", "set", val] | ["outer", val] => {
-            let n = val
-                .parse::<f32>()
-                .map_err(|_| ParseCommandError::Unknown(full.to_string()))?;
-            Ok(WmCommand::SetGaps {
-                inner: None,
-                outer: Some(n),
-            })
-        }
-        _ => Err(ParseCommandError::Unknown(full.to_string())),
+        [word] | ["set", word] => amount(word).map(Adjust::Set),
+        ["plus", word] => amount(word).map(Adjust::By),
+        ["minus", word] => amount(word).map(|n| Adjust::By(-n)),
+        _ => None,
     }
+    .map(WmCommand::SetOpacity)
+    .ok_or_else(|| bad_value("opacity", rest, "must be `[set|plus|minus]` with 0 to 1"))
+}
+
+/// `gaps <kind> all|current set|plus|minus|toggle <n>`, and `gaps <kind> <n>` as in a config.
+fn parse_gaps_command(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
+    let (scope, change, gap) = match rest {
+        [kind, scope, change, amount] => (*scope, *change, [*kind, *amount]),
+        [kind, amount] => ("all", "set", [*kind, *amount]),
+        _ => ("", "", ["", ""]),
+    };
+    let current = match scope {
+        "all" => Some(false),
+        "current" => Some(true),
+        _ => None,
+    };
+    let (Some(current), Some(change)) = (current, GapChange::parse(change)) else {
+        return Err(expected(
+            "gaps inner|outer|horizontal|vertical|top|right|bottom|left all|current \
+             set|plus|minus|toggle <amount>",
+        ));
+    };
+    let (kind, amount) = parse_gap(&gap).map_err(|bad| BadValue {
+        written: format!("gaps {}", rest.join(" ")),
+        ..bad
+    })?;
+    Ok(WmCommand::ChangeGaps {
+        kind,
+        current,
+        change,
+        amount,
+    })
 }
 
 /// `seat <name> cursor move|set <x> <y>`; other seat subcommands (config-time) are no-ops.

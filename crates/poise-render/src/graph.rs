@@ -201,9 +201,13 @@ pub enum DrawOp {
     /// physical pixels by the backend), until the next `Clip`. `None` lifts the clip. Backdrop
     /// materials under a clip also sample only inside it. Emitted from scene `clip_rect`s.
     Clip { rect: Option<Rect> },
-    /// The output's wallpaper once more, over what is drawn so far; black without a wallpaper.
+    /// The output's wallpaper once more, in `rect`; `plain` without a wallpaper.
     /// `rect` is the whole output.
-    Wallpaper { rect: Rect, opacity: f32 },
+    Wallpaper {
+        rect: Rect,
+        opacity: f32,
+        plain: LinearRgba,
+    },
     SolidRect {
         rect: Rect,
         local_rect: Rect,
@@ -956,10 +960,11 @@ impl Emitter<'_> {
                     clip: node.clip,
                 });
             }
-            SceneNodeKind::Wallpaper => {
+            SceneNodeKind::Wallpaper { plain } => {
                 self.ops.push(DrawOp::Wallpaper {
                     rect: node.world_bounds,
                     opacity: node.opacity,
+                    plain: *plain,
                 });
             }
             SceneNodeKind::TabSlot { color, .. } => {

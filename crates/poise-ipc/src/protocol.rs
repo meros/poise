@@ -64,6 +64,8 @@ pub enum EventType {
     Tick = EVENT_MASK | 7,
     BarStateUpdate = EVENT_MASK | 20,
     Input = EVENT_MASK | 21,
+    /// Poise's own: the overview opened or closed. Far from the numbers that sway gives out.
+    PoiseOverview = EVENT_MASK | 0x1000,
 }
 
 impl EventType {
@@ -80,6 +82,7 @@ impl EventType {
             "tick" => Some(Self::Tick),
             "bar_state_update" => Some(Self::BarStateUpdate),
             "input" => Some(Self::Input),
+            "poise_overview" => Some(Self::PoiseOverview),
             _ => None,
         }
     }

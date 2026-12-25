@@ -7,6 +7,7 @@ mod cover;
 mod edge;
 mod look;
 mod opening;
+mod overview;
 pub mod reconciler;
 pub mod settle;
 

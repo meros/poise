@@ -8,12 +8,12 @@
 //! Settings of windows and workspaces (a layout engine, `blur`, `poise_window_scale`,
 //! `workspace_transform`) are part of the tree, in [`poise_wm::WmSession`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use poise_shell::config::or_default;
 use poise_shell::{Effect, Effects, Engine};
-use poise_types::{LookKind, TitleClass, TitleColors, Wallpaper};
-use poise_wm::{WindowRule, WmState};
+use poise_types::{LookKind, Setting, TitleClass, TitleColors, Wallpaper};
+use poise_wm::{OutputRef, OwnGaps, SideGaps, WindowRule, WmState};
 use serde::{Deserialize, Serialize, Serializer};
 use tracing::warn;
 
@@ -31,6 +31,15 @@ pub(crate) struct RuntimeSettings {
     inner_gap: Option<f32>,
     #[serde(deserialize_with = "or_default")]
     outer_gap: Option<f32>,
+    /// `gaps top` and the like.
+    #[serde(deserialize_with = "or_default")]
+    side_gaps: Option<SideGaps>,
+    /// `workspace <name> gaps`.
+    #[serde(deserialize_with = "or_default")]
+    workspace_gaps: Option<BTreeMap<String, OwnGaps>>,
+    /// Settings of the look, as the commands that set them.
+    #[serde(deserialize_with = "those_that_read")]
+    settings: Vec<Setting>,
     #[serde(deserialize_with = "or_default")]
     floating_snap: Option<bool>,
     #[serde(deserialize_with = "or_default")]
@@ -52,6 +61,17 @@ pub(crate) struct RuntimeSettings {
     unplugged_off: BTreeSet<String>,
 }
 
+/// The settings of a list that this build knows too.
+fn those_that_read<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Setting>, D::Error> {
+    let lines: Vec<String> = or_default(from)?;
+    let read = |line: String| {
+        Setting::try_from(line)
+            .inspect_err(|err| warn!("a setting of the last Poise is left out: {err}"))
+            .ok()
+    };
+    Ok(lines.into_iter().filter_map(read).collect())
+}
+
 /// The look by the name that older builds know too.
 #[allow(clippy::ref_option)] // what serde calls
 fn look_for_any_build<S: Serializer>(look: &Option<LookKind>, out: S) -> Result<S::Ok, S::Error> {
@@ -69,8 +89,12 @@ impl ShellI3 {
         let wm = &self.wm;
         RuntimeSettings {
             wallpaper: self.background_set.clone(),
-            inner_gap: changed(wm.inner_gap, config.layout.inner_gap.max(0.0)),
-            outer_gap: changed(wm.outer_gap, config.layout.outer_gap.max(0.0)),
+            inner_gap: changed(wm.inner_gap, config.layout.inner_gap),
+            outer_gap: changed(wm.outer_gap, config.layout.outer_gap),
+            side_gaps: (wm.side_gaps != config.layout.side_gaps).then_some(wm.side_gaps),
+            workspace_gaps: (wm.workspace_gaps != config.workspace_gaps)
+                .then(|| wm.workspace_gaps.clone()),
+            settings: self.settings_set.clone(),
             floating_snap: (wm.snap.enabled != config.layout.floating_snap)
                 .then_some(wm.snap.enabled),
             hide_lone_tab: (wm.hide_lone_tab != config.appearance.hide_lone_tab)
@@ -85,7 +109,11 @@ impl ShellI3 {
             window_rules: added_rules(wm, &config.window_rules),
             binding_mode: (wm.active_binding_mode != "default")
                 .then(|| wm.active_binding_mode.clone()),
-            unplugged_off: wm.output_powered_off.clone(),
+            unplugged_off: wm
+                .output_powered_off
+                .iter()
+                .map(|o| o.port.clone())
+                .collect(),
         }
     }
 
@@ -107,6 +135,7 @@ impl ShellI3 {
         if let Some(look) = settings.look {
             events.extend(self.change_look(look));
         }
+        events.extend(self.change_settings(settings.settings));
         if let Some(on) = settings.floating_snap {
             self.wm.snap.enabled = on;
         }
@@ -126,20 +155,24 @@ impl ShellI3 {
             }
         }
         // One that was plugged in meanwhile is lit already.
-        let unplugged: Vec<String> = settings
+        let unplugged: Vec<OutputRef> = settings
             .unplugged_off
             .into_iter()
             .filter(|name| self.wm.find_output_by_name(name).is_none())
+            .map(OutputRef::port)
             .collect();
         self.wm.output_powered_off.extend(unplugged);
         if let Some(hide) = settings.hide_lone_tab {
             events.extend(self.wm.set_hide_lone_tab(hide));
         }
-        if settings.inner_gap.is_some() || settings.outer_gap.is_some() {
-            let inner = settings.inner_gap.unwrap_or(self.wm.inner_gap);
-            let outer = settings.outer_gap.unwrap_or(self.wm.outer_gap);
-            events.extend(self.wm.set_gaps(inner, outer));
+        let wm = &mut self.wm;
+        wm.inner_gap = settings.inner_gap.unwrap_or(wm.inner_gap);
+        wm.outer_gap = settings.outer_gap.unwrap_or(wm.outer_gap);
+        wm.side_gaps = settings.side_gaps.unwrap_or(wm.side_gaps);
+        if let Some(named) = settings.workspace_gaps {
+            wm.workspace_gaps = named;
         }
+        events.extend(wm.relayout_all());
         self.handle_wm_events(eng, events, fx);
     }
 
@@ -211,5 +244,194 @@ mod tests {
                 ..RuntimeSettings::default()
             }
         );
+    }
+
+    #[test]
+    fn settings_that_another_build_knows_are_left_out() {
+        let read: RuntimeSettings = serde_json::from_value(json!({
+            "settings": ["corner_radius 8", "sparkle 3", "blur_passes 99", "poise_edge lines off"],
+            "side_gaps": { "top": 3.0 },
+        }))
+        .unwrap();
+        assert_eq!(
+            read.settings,
+            [Setting::CornerRadius(8.0), Setting::Lines(false)]
+        );
+        assert_eq!(read.side_gaps.and_then(|s| s.top), Some(3.0));
+    }
+
+    const FILE: &str = "gaps inner 6\ngaps top 3\nworkspace 2 gaps inner 1\ncorner_radius 12\n\
+                        client.focused #ff0000 #ff0000 #ffffff\n";
+
+    /// A shell with [`FILE`], and the file.
+    fn shell() -> (ShellI3, tempfile::NamedTempFile) {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), FILE).unwrap();
+        let config = poise_config::PoiseConfig::load_file(file.path()).unwrap();
+        let mut shell = ShellI3::new(config, Some(file.path().to_owned()), true);
+        let screen = poise_math::Rect::new(0.0, 0.0, 1000.0, 600.0);
+        shell.wm.add_output("A", screen, 1.0);
+        shell.wm.open_window("one", "app");
+        (shell, file)
+    }
+
+    /// Run `line` as `swaymsg` does, and what the shell does with it. What it answers.
+    fn run(shell: &mut ShellI3, line: &str) -> Result<(), String> {
+        let (events, results) = shell.wm.run_commands(line);
+        for event in events {
+            match event {
+                poise_wm::WmEvent::SettingRequested(setting) => {
+                    shell.change_settings(vec![*setting]);
+                }
+                poise_wm::WmEvent::TitleColorsRequested(class, colors) => {
+                    shell.set_title_colors(class, colors);
+                }
+                _ => {}
+            }
+        }
+        for result in results {
+            result.map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// What the settings are now, and all that the look and the layout have of them.
+    fn state(shell: &ShellI3) -> String {
+        let edge = &shell.edge().expect("the look edge").config;
+        let wm = &shell.wm;
+        let gaps = (wm.inner_gap, wm.outer_gap, wm.side_gaps, &wm.workspace_gaps);
+        let own: Vec<_> = wm.workspaces.values().map(|w| w.gaps).collect();
+        format!(
+            "{edge:?} {gaps:?} {own:?} {} {:?} {} {:?}",
+            wm.border_width, wm.floating_border_width, wm.smart_corner_radius, wm.settings_now
+        )
+    }
+
+    /// Every setting as a command: it counts at once, and a reload brings the file's back.
+    #[test]
+    fn a_command_holds_until_a_reload() {
+        for line in [
+            "default_border pixel 7",
+            "default_floating_border pixel 0",
+            "corner_radius 3",
+            "smart_corner_radius on",
+            "blur_xray on",
+            "blur_passes 1",
+            "blur_radius 1",
+            "blur_noise 1",
+            "blur_brightness 2",
+            "blur_contrast 2",
+            "blur_saturation 2",
+            "shadow_blur_radius 9",
+            "shadow_offset 1 2",
+            "shadow_color #ff0000",
+            "shadow_inactive_color #ff0000",
+            "default_dim_inactive 0.5",
+            "dim_inactive_colors.unfocused #0000ff",
+            "dim_inactive_colors.urgent #0000ff",
+            "font pango:Sans Medium 14",
+            "title_align right",
+            "titlebar_padding 9 9",
+            "animation_duration_ms 0",
+            "poise_edge lone_ring on",
+            "poise_edge next_window always",
+            "poise_edge lines off",
+            "poise_edge tone light",
+            "poise_edge corner_shape 5",
+            "poise_edge shadows_under all",
+            "poise_edge tabs solid",
+            "poise_edge open_scale 0.5",
+            "poise_edge animation open off",
+            "poise_edge animation close 90",
+            "poise_edge animation move 90",
+            "poise_edge animation ring off",
+            "gaps inner all plus 5",
+            "gaps left all set 30",
+            "gaps outer current set 30",
+            "workspace 1 gaps outer -4",
+        ] {
+            let (mut shell, _file) = shell();
+            let before = state(&shell);
+            run(&mut shell, line).expect(line);
+            assert_ne!(state(&shell), before, "{line} did nothing");
+            // The colours of a command, and the setting of one, hold beside each other.
+            run(&mut shell, "client.focused #00ff00 #00ff00 #ffffff").unwrap();
+            run(&mut shell, "poise_edge lines on").unwrap();
+            let titles = shell.edge().unwrap().config.titles.unwrap();
+            assert_eq!(titles.focused.child_border.g, 1.0, "{line}");
+            let _ = shell.reload_config(None);
+            assert_eq!(state(&shell), before, "{line}: a reload goes back");
+            assert_eq!(shell.runtime_settings(), RuntimeSettings::default());
+        }
+    }
+
+    /// The same words as `--check-config`, and nothing changes.
+    #[test]
+    fn a_command_with_a_wrong_value_fails() {
+        for (line, wanted) in [
+            (
+                "corner_radius 200",
+                "corner_radius 200: must be 0 to 99, keeping 12",
+            ),
+            (
+                "poise_edge open_scale 2",
+                "poise_edge open_scale 2: must be 0.5 to 1, keeping 0.96",
+            ),
+            (
+                "poise_edge animation open 0",
+                "poise_edge animation open 0: must be off, or 1 to 5000 ms, keeping 300",
+            ),
+            (
+                "blur_passes 11",
+                "blur_passes 11: must be a whole number from 0 to 10, keeping 3",
+            ),
+            ("border pixel 21", "border pixel 21: must be 0 to 20"),
+            (
+                "opacity 1.1",
+                "opacity 1.1: must be `[set|plus|minus]` with 0 to 1",
+            ),
+            ("dim_inactive 2", "dim_inactive 2: must be 0 to 1"),
+        ] {
+            let (mut shell, _file) = shell();
+            let before = state(&shell);
+            let said = run(&mut shell, line).expect_err(line);
+            assert!(said.contains(wanted), "{said}");
+            assert_eq!(state(&shell), before, "{line}");
+        }
+        let (mut shell, _file) = shell();
+        run(&mut shell, "corner_radius 5").unwrap();
+        let said = run(&mut shell, "corner_radius -1").unwrap_err();
+        assert!(said.ends_with("keeping 5"), "{said}");
+        for line in [
+            "poise_edge glow 3",
+            "gaps inner all set 501",
+            "gaps around all set 1",
+        ] {
+            let before = state(&shell);
+            run(&mut shell, line).expect_err(line);
+            assert_eq!(state(&shell), before, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_reload_keeps_what_the_file_says_new() {
+        let (mut shell, file) = shell();
+        run(&mut shell, "corner_radius 5; default_dim_inactive 0.5").unwrap();
+        std::fs::write(file.path(), "corner_radius 30\n").unwrap();
+        let _ = shell.reload_config(None);
+        let edge = &shell.edge().unwrap().config;
+        assert_eq!((edge.corner_radius, edge.edge.dim.amount), (30.0, 0.0));
+    }
+
+    /// `animation_duration_ms` as a command must not wake the look while a live switch holds it.
+    #[test]
+    fn nothing_moves_while_the_apps_come_back() {
+        let (mut shell, _file) = shell();
+        shell.animate_after_restore = Some(true);
+        shell.set_animate_layout(false);
+        shell.change_settings(vec![Setting::CornerRadius(5.0)]);
+        assert!(!shell.animates_layout());
+        shell.change_settings(vec![Setting::AnimationDuration(0.0)]);
+        assert_eq!(shell.animate_after_restore, Some(false));
     }
 }

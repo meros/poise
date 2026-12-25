@@ -132,6 +132,11 @@ impl ShellI3 {
                     let events = self.change_look(*look);
                     self.handle_wm_events(eng, events, fx);
                 }
+                WmEvent::SettingRequested(setting) => {
+                    let events = self.change_settings(vec![(**setting).clone()]);
+                    self.handle_wm_events(eng, events, fx);
+                    fx.push(Effect::DamageAll);
+                }
                 WmEvent::TitleColorsRequested(class, colors) => {
                     self.set_title_colors(*class, *colors);
                 }

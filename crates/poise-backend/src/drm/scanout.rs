@@ -55,6 +55,7 @@ use crate::drm::output::{mode_refresh_mhz, mode_vblank};
 use crate::drm::power::OutputPower;
 use crate::drm::vrr::Vrr;
 use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
+use crate::outputs::TestRefusal;
 use crate::renderer::{CaptureRenderer, ScreenFrame, ScreenRenderer, VulkanScene};
 use crate::state::PoiseState;
 use crate::xcursor::{CursorThemeCache, named_cursor_signature};
@@ -470,6 +471,8 @@ pub struct KmsOutputPresenter {
     pub sdr_brightness: Option<f32>,
     /// Variable refresh rate: the setting, and whether it is on.
     pub vrr: Vrr,
+    /// Pretend that KMS refuses modes (tests only).
+    pub test_refusal: Option<TestRefusal>,
 }
 
 type SwapchainFormat = (Fourcc, Vec<Modifier>);
@@ -519,6 +522,24 @@ impl HeldCheck {
 /// Whether the kernel has a connector on the surface's CRTC (as of its last `reset_state`).
 fn crtc_is_lit(surface: &DrmSurface) -> bool {
     surface.current_connectors().into_iter().next().is_some()
+}
+
+/// Ask KMS whether `surface` can show `mode`, and have the next frame set it. The screen may
+/// already show it, after a takeover: then there is nothing to ask.
+pub fn test_mode(
+    surface: &DrmSurface,
+    mode: Mode,
+    pretend: Option<TestRefusal>,
+) -> Result<(), String> {
+    if pretend.is_some_and(|r| !r.late && r.refuses(&super::mode_info(&mode))) {
+        return Err("poise_test_refuse_modes".to_string());
+    }
+    if crtc_is_lit(surface) && surface.current_mode() == mode && surface.pending_mode() == mode {
+        return Ok(());
+    }
+    surface
+        .use_mode(mode)
+        .map_err(|e| format!("drm use_mode failed: {e}"))
 }
 
 impl KmsOutputPresenter {
@@ -670,6 +691,7 @@ impl KmsOutputPresenter {
             hdr_ramp: None,
             sdr_brightness: None,
             vrr: Vrr::new(AdaptiveSync::Off),
+            test_refusal: None,
         }
     }
 
@@ -944,13 +966,13 @@ impl KmsOutputPresenter {
             .map_err(|e| format!("KMS rejected transform {}: {e}", transform.sway_name()))
     }
 
-    /// Resize the primary swapchain when switching DRM modes.
+    /// Resize the primary swapchain when switching DRM modes. A mode that is refused changes
+    /// nothing.
     pub fn update_mode(&mut self, mode: Mode, scale: f32) -> Result<(), String> {
+        test_mode(&self.surface, mode, self.test_refusal)?;
         self.mode = mode;
         self.scale = scale.clamp(0.25, 8.0);
-        self.surface
-            .use_mode(mode)
-            .map_err(|e| format!("drm use_mode failed: {e}"))?;
+        self.power.try_now();
         self.vrr.configure(self.vrr.setting);
         let (w, h) = self.framebuffer_size();
         self.swapchain.resize(w, h);
@@ -2026,6 +2048,13 @@ impl KmsOutputPresenter {
         .is_ok()
     }
 
+    /// `poise_test_refuse_modes ... late`.
+    fn pretend_late_refusal(&self) -> bool {
+        self.test_refusal
+            .is_some_and(|r| r.late && r.refuses(&super::mode_info(&self.mode)))
+            && self.surface.commit_pending()
+    }
+
     fn submit_primary_no_cursor(
         &self,
         primary_fb: &KmsFramebuffer,
@@ -2062,6 +2091,10 @@ impl KmsOutputPresenter {
                 config: None,
             });
         }
+        if self.pretend_late_refusal() {
+            // As the kernel says it.
+            return Err("drm commit failed: poise_test_refuse_modes (os error 28)".to_string());
+        }
         if self.surface.commit_pending() {
             self.modesets.set(self.modesets.get() + 1);
             self.surface
@@ -2086,7 +2119,7 @@ impl KmsOutputPresenter {
         overlays: &[PreparedOverlay],
         cursor_geom: Option<(i32, i32)>,
     ) -> bool {
-        if self.hdr.pretend_refusal() {
+        if self.hdr.pretend_refusal() || self.pretend_late_refusal() {
             return false;
         }
         let mut planes = Vec::with_capacity(2 + self.overlay_planes.len());

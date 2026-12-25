@@ -18,7 +18,7 @@ The rest does not belong in sway's protocol. Changing the version goes through `
 socket ([LIVE_SWITCH.md](LIVE_SWITCH.md)). Agents have theirs, `POISE_AI_SOCK`
 ([AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md)).
 
-Not everything follows the rules yet. Some commands, such as `opacity` and `inhibit_idle`, report
+Not everything follows the rules yet. Some commands, such as `inhibit_idle`, report
 success and do nothing: the log says so once, and [SETTINGS.md](SETTINGS.md#read-but-without-effect)
 lists them. A few of Poise's own names lack the prefix: `floating_snap`, `settle_hold_ms`,
 `lock_fade`, short forms such as `overview`, and two additions under `output`:
@@ -40,6 +40,7 @@ lists them. A few of Poise's own names lack the prefix: `floating_snap`, `settle
 | `move [container\|window] [to] scratchpad`, `scratchpad show` | As sway, with whole containers and the same order of showing. |
 | `move [absolute] position <x> <y>\|center\|cursor\|mouse\|pointer` | As sway, in `px` and `ppt`. |
 | `move workspace [to] output <name\|direction\|current>` | As sway. |
+| `workspace <name> output <name \| "make model serial">...` | As sway. A workspace remembers the outputs it was on, best first, and returns to the best one that is connected. Unlike sway, equal monitors without a serial are told apart by their ports. |
 | `split h\|v\|t\|n` and the long forms, `splith`, `splitv`, `splitt` | As sway; `split none` removes the split around an only child. |
 | `layout default\|splith\|splitv\|tabbed\|stacking` | As sway; `default` returns to the last split layout. |
 | `layout toggle [split\|all]`, `layout toggle <list>` | As sway. |
@@ -50,6 +51,9 @@ lists them. A few of Poise's own names lack the prefix: `floating_snap`, `settle
 | `resize set [width] <n> [px\|ppt] [[height] <n> [px\|ppt]]` | As sway. |
 | `floating`, `sticky`, `fullscreen [enable\|disable\|toggle] [global]` | As sway, also for containers with children, and for whole workspaces (see below). |
 | `mark [--add\|--replace] [--toggle] <m>`, `unmark [<m>]` | As sway. |
+| `border none\|pixel [<n>]\|toggle` | As sway, `0` to `20`. `normal` and `csd` are read as `pixel`: there is no title bar on a single window, and `toggle` only gives the border back. |
+| `gaps <kind> all\|current set\|plus\|minus\|toggle <n>`, `workspace <name> gaps <kind> <n>` | As sway, with `inner`, `outer`, `horizontal`, `vertical`, `top`, `right`, `bottom` and `left`. `workspace <name> gaps` works at once too; in sway only for a workspace that is made later. More than `500` is refused. |
+| `opacity [set\|plus\|minus] <n>` | As sway, with window, border and shadow together. A result below `0` or above `1` is refused. |
 | `kill` | As sway: asks every window of the container to close. |
 | `workspace_layout`, `focus_wrapping` (config) | As sway. |
 | Lists with `;` and `,` | `;` ends the scope of criteria, `,` keeps the same matches. An invalid command ends the list, one that fails does not. |
@@ -62,6 +66,9 @@ match nothing.
 `get_tree` has sway's shape, with the focus order of every container, `floating`,
 `scratchpad_state`, the hidden `__i3` output for the scratchpad, and `representation`. Changes are
 announced as `window` events (`move`, `floating`, `fullscreen_mode`, `mark`).
+
+Poise's own event is `poise_overview`, with `change` `open` or `close`. Only a program that
+subscribes to it by that name gets it.
 
 `window` and `workspace` events always carry the full node. `close` and `empty` have it as it was
 before it went away. As in sway, there is no `window` event when nothing gets the focus.

@@ -6,6 +6,7 @@ missing here, or a wrong default, fails the tests.
 
 - [The config file](#the-config-file)
 - [Settings that only Poise has](#settings-that-only-poise-has)
+- [The look edge](#the-look-edge)
 - [Sway's settings](#sways-settings)
 - [SwayFX's settings](#swayfxs-settings)
 - [Input, output and seat](#input-output-and-seat)
@@ -33,6 +34,12 @@ and lines continued with `\` work as in sway.
 settings that Poise does not apply as written, once for each kind. The same warnings are in the log
 at start and at each `reload`.
 
+A value that does not fit is never bent into shape: the setting stays as it was, and the warning
+says what fits, as in `config:41: corner_radius 200: must be 0 to 99, keeping 16`. The same setting
+as a command fails with the same words and changes nothing.
+
+What a command changes stays over a live switch. A `reload` goes back to the file.
+
 ## Settings that only Poise has
 
 They are for a file that sway does not read: sway reports them as errors.
@@ -46,8 +53,41 @@ They are for a file that sway does not read: sway reports them as errors.
 | `floating_snap` | `on`, `off` | `on` | A floating window dragged to an edge or a corner of the screen takes half or a quarter of it |
 | `settle_hold_ms` | milliseconds | `50` | How long a layout change waits for the windows to draw at their new size. `0` never waits |
 
+`poise_edge` has a [section of its own](#the-look-edge).
+
 `output` has two additions of Poise's own, the value `adaptive_sync fullscreen` and the setting
 `sdr_brightness`: see [Output](#input-output-and-seat).
+
+## The look edge
+
+What only the look `edge` has. Write one line for each, or a block; in TOML the same keys are under
+`[appearance.edge]`. As a command the line works at once: `swaymsg poise_edge lines off`.
+
+```
+poise_edge {
+    lone_ring on
+    animation close 120
+    animation ring off
+}
+```
+
+| In `poise_edge` | Values | Default | What it does |
+| --- | --- | --- | --- |
+| `lone_ring` | `on`, `off` | `off` | A window that is alone on the screens has a ring too |
+| `next_window` | `off`, `200` to `10000`, `always` | `1400` | How long, in ms, the ring shows where the next window opens after you chose the side. `always`: whenever a side is chosen, so then a lone window has a ring too |
+| `lines` | `on`, `off` | `on` | The thin line outside the ring, and the thin lines round windows without one |
+| `tone` | `auto`, `light`, `dark` | `auto` | Whether lines, titles and tags are made for a light or a dark desktop. `auto` reads it from `client.unfocused` |
+| `corner_shape` | `circle`, `squircle`, `2` to `10` | `circle` | The shape of a corner. A higher number is squarer |
+| `shadows_under` | `loose`, `all` | `loose` | `all`: tiled windows have a shadow too |
+| `tabs` | `glass`, `solid` | `glass` | `solid`: titles in the colours of `client.*`, as sway draws them |
+| `open_scale` | `0.5` to `1` | `0.96` | How small a window starts when it opens, and ends when it closes |
+| `animation open` | `off`, `1` to `5000` | `300` | How long, in ms, a window takes to open |
+| `animation close` | `off`, `1` to `5000` | `200` | How long it takes to close |
+| `animation move` | `off`, `1` to `5000` | the usual spring | How long a window takes to a place 1000 pixels away, until it is at rest. Also for workspaces and previews. It never bounces |
+| `animation ring` | `off`, `1` to `5000` | `150` | How long the ring, a tab and the dimming take to change |
+
+`animation_duration_ms` sets `open`, and `close` at two thirds of it, when they have no line of
+their own. `animation_duration_ms 0` turns off everything that moves, whatever `animation` says.
 
 ## Sway's settings
 
@@ -58,16 +98,17 @@ They are for a file that sway does not read: sway reports them as errors.
 | `set`, `include` | As sway |
 | `exec`, `exec_always` | As sway. `exec_always` runs again at a `reload` |
 | `bindsym`, `bindcode` | As sway, with `--release`, `--locked`, `--inhibited`, `--to-code` and `--no-repeat`. Not for one device, nor for mouse buttons |
+| `bindsym --tap`, `bindcode --tap` | Poise's own flag. Runs when the key comes up within 400 ms and no other key, click, scroll or swipe came in between: `bindsym --tap Super_L poise_overview` |
 | `bindswitch` | As sway, with `--locked` |
 | `bindgesture` | As sway, with `--exact`. Not for one device |
 | `mode` | As sway. `--pango_markup` is read and does nothing |
 | `for_window`, `assign` | As sway. The criteria `urgent`, `window_role`, `window_type`, `tag` and `sandbox_*` are not supported |
-| `workspace` | Only `workspace <name> output <outputs>`. Gaps for one workspace are not supported |
+| `workspace` | `workspace <name> output <outputs>` and `workspace <name> gaps <kind> <n>`, as sway |
 | `workspace_layout`, `workspace_auto_back_and_forth` | As sway |
-| `gaps` | Only `gaps inner <n>` and `gaps outer <n>`. Default `4` and `0` |
+| `gaps` | As sway: `inner`, `outer`, `horizontal`, `vertical`, `top`, `right`, `bottom`, `left`, up to `500`. All but `inner` may be negative, to take back the inner gap at the edges. Default `gaps inner 4` and `gaps outer 0` |
 | `smart_gaps`, `smart_borders` | As sway |
 | `hide_edge_borders` | `none`, `smart` and `smart_no_gaps` |
-| `default_border`, `default_floating_border` | `none` or `pixel <width>`. Default `pixel 2` |
+| `default_border`, `default_floating_border` | `none` or `pixel <width>`, with `0` to `20`. Default `pixel 2`; floating windows as the others |
 | `floating_modifier` | As sway. Default `Mod4`; sway has none |
 | `floating_minimum_size`, `floating_maximum_size` | As sway |
 | `focus_follows_mouse`, `focus_wrapping` | As sway |
@@ -88,11 +129,17 @@ Any other setting gives the warning "unrecognized Sway directive" and changes no
 
 | Setting | In Poise |
 | --- | --- |
-| `corner_radius` | Outer radius of a window. Default 16 in the look `edge` |
-| `blur`, `blur_xray`, `blur_passes`, `blur_radius`, `blur_noise`, `blur_brightness`, `blur_contrast`, `blur_saturation` | Blur behind windows that let light through. As SwayFX, off by default |
+| `corner_radius` | Outer radius of a window, `0` to `99`. Default 16 in the look `edge` |
+| `smart_corner_radius` | `on`, `off`. Default off. `on`: a window that is alone and has no gap round it has square corners |
+| `blur`, `blur_xray` | `on`, `off`. Blur behind windows that let light through. As SwayFX, off by default |
+| `blur_passes`, `blur_radius` | `0` to `10`. Default 3 and 5 |
+| `blur_noise` | `0` to `1`. Default 0.02 |
+| `blur_brightness`, `blur_contrast`, `blur_saturation` | `0` to `2`. Default 0.9, 0.9 and 1.1 |
 | `shadows` | On by default in the look `edge`, under loose windows only. `shadows disable` turns every shadow off |
-| `shadow_blur_radius`, `shadow_offset`, `shadow_color`, `shadow_inactive_color` | One shadow of this shape in place of the look's own two |
-| `animation_duration_ms` | Time for a window to open. `0` turns animations off. Default 300 in the look `edge` |
+| `shadow_blur_radius`, `shadow_offset`, `shadow_color`, `shadow_inactive_color` | One shadow of this shape in place of the look's own two. The radius is `0` to `99`, the offset two numbers from `-99.9` to `99.9` |
+| `default_dim_inactive` | `0` to `1`. Default 0. How much of a colour lies over windows without the focus. Not over fullscreen ones |
+| `dim_inactive_colors.unfocused`, `dim_inactive_colors.urgent` | That colour, and the one for windows that ask for attention. Default `#000000` and `#900000` |
+| `animation_duration_ms` | Time for a window to open, `0` to `5000`. `0` turns animations off. Default 300 in the look `edge`. See [`animation`](#the-look-edge) for the others |
 | `hide_lone_tab` | No title bar over a tab group with one window. Default off |
 | `layer_effects` | Blur and glass for the surfaces of a panel or launcher, by namespace: see below |
 
@@ -101,9 +148,7 @@ the `liquid_glass*` settings of the SwayFX fork with liquid glass. `shadows`, `b
 `liquid_glass_debug` are read there and do nothing. One setting that is not known drops the whole
 block, with a warning.
 
-A `blur*` or `shadow*` setting with a value out of range keeps the default, without a warning, as in
-SwayFX. Not supported: `default_dim_inactive`, `dim_inactive_colors.*`, `titlebar_separator`,
-`scratchpad_minimize`.
+Not supported: `titlebar_separator`, `scratchpad_minimize`.
 
 ## Input, output and seat
 
@@ -147,7 +192,8 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | Command | What it does |
 | --- | --- |
 | `poise_look edge\|retro` | Changes the look at once. It stays, also over a live switch, until the config names another look and is reloaded |
-| `poise_overview` | Opens or closes the overview (`overview` works too) |
+| `poise_overview [toggle\|open\|close]` | Opens or closes the overview, all workspaces as small live pictures (`overview` works too) |
+| `poise_workspace_title <workspace> <text>` | What the overview calls that workspace. Without a text: its own name again |
 | `poise_engine manual\|master-stack\|scrolling` | Layout of the focused workspace: see [LAYOUTS.md](LAYOUTS.md) |
 | `poise_layout ...` | A change inside that layout: `master_count`, `master_ratio`, `column_width`, `scroll`, `center`, `consume`, `expel` |
 | `poise_window_scale <factor>\|+<d>\|-<d>\|reset` | Shows a window larger or smaller, without telling the app |
@@ -158,6 +204,32 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 Other commands that start with `poise_` (`poise_debug_dump`, `poise_inspect_*`, `poise_screenshot`
 and more) are for tests. They can change at any time.
 
+### Settings that are commands too
+
+These take the values of the setting, change it at once and hold until a `reload`:
+
+- `default_border`, `default_floating_border`, `font`, `title_align`, `titlebar_padding`
+- `corner_radius`, `smart_corner_radius`, `animation_duration_ms`, and every line of `poise_edge`
+- `blur_xray`, `blur_passes`, `blur_radius`, `blur_noise`, `blur_brightness`, `blur_contrast`,
+  `blur_saturation`
+- `shadow_blur_radius`, `shadow_offset`, `shadow_color`, `shadow_inactive_color`
+- `default_dim_inactive`, `dim_inactive_colors.unfocused`, `dim_inactive_colors.urgent`
+
+A new default for borders, blur, shadows or dimming does not reach a window that has its own.
+
+### For one window
+
+For the focused window, the one that criteria name (`swaymsg '[app_id="mpv"] opacity 0.8'`), or in a
+`for_window` rule:
+
+| Command | What it does |
+| --- | --- |
+| `border none\|pixel [<n>]` | No border, or one of `0` to `20` pixels. Without a number, the width of `default_border` |
+| `opacity [set\|plus\|minus] <n>` | How much of the window shows, `0` to `1`. What is behind it is blurred when blur is on |
+| `dim_inactive <n>` | As `default_dim_inactive`, for this window |
+| `blur on\|off\|toggle`, `shadows on\|off\|toggle` | Blur behind it, and a shadow under it, a tiled one too |
+| `corner_radius <n>` | Only with criteria or in `for_window`. Without them it is the setting for all windows |
+
 ### Sway's and SwayFX's
 
 | Command | In Poise |
@@ -167,11 +239,10 @@ and more) are for tests. They can change at any time.
 | `floating`, `sticky`, `fullscreen`, `scratchpad`, `mark`, `unmark`, `urgent` | As sway, but every app may ask for attention |
 | `title_format` | A fixed text for the title. Not with `%title` and the like |
 | `workspace`, `rename` | As sway. `workspace_auto_back_and_forth` counts for `workspace`, not for `move ... to workspace` |
-| `border` | `none` takes the border away, `pixel` gives it back |
-| `gaps` | Only `gaps inner\|outer [all\|current set] <n>`, and always for all workspaces |
+| `gaps` | As sway: `gaps <kind> all\|current set\|plus\|minus\|toggle <n>`, with the kinds of the setting. `current` is the focused workspace alone |
+| `workspace <name> gaps <kind> <n>` | As the setting |
 | `output` | `power on\|off\|toggle`, `bg`, and the settings above |
 | `seat` | Only `cursor move\|set` |
-| `blur`, `shadows` | For the focused window, or the one a `for_window` rule names |
 | `hide_lone_tab`, `layer_effects`, `workspace_transform` | As the SwayFX fork |
 | `lock_fade on\|off [<ms>]` | Only with `swaymsg`: a lock program sends it just before it locks, so that the lock screen fades in |
 | `client.focused`, `client.focused_inactive`, `client.unfocused`, `client.urgent` | As the setting, and the same colours count. They fade in, and stay until the next `reload`: see [LOOK_EDGE.md](LOOK_EDGE.md#light-and-dark) |
@@ -200,29 +271,24 @@ does `poise --check-config` for those in the config.
 | `clockwise` and `anticlockwise` after `output <name> transform <angle>` | The angle counts from upright, not from now |
 
 Some things pass without a line in the log. Of `client.focused` and the others, only the colours
-named [above](#sways-settings) count. And a `blur*` or `shadow*` value out of range keeps the
-default, as in SwayFX. An `include` with `*`, `?` or `[` that finds no file is silent too, as in
-sway.
+named [above](#sways-settings) count. An `include` with `*`, `?` or `[` that finds no file is silent
+too, as in sway.
 
 **As a command**
 
 | Command | What Poise does |
 | --- | --- |
-| `border pixel <n>` | Gives the border back at the width of `default_border` |
 | `border normal`, `border csd` | Read as `border pixel` |
 | `border toggle` | Only gives the border back |
 | `title_format` with `%title` and the like | The window keeps its own title |
 | `urgent deny` | The app may still ask for attention |
-| `opacity`, `inhibit_idle`, `max_render_time`, `shortcuts_inhibitor` | Nothing |
+| `inhibit_idle`, `max_render_time`, `shortcuts_inhibitor` | Nothing |
 | `output` with a part that Poise does not know | The other parts count |
 | `layer_effects` with an effect that Poise does not know | None of them counts |
 
 These work in the config file only; change them there and `reload`: `input`, `seat` (but for
-`cursor move` and `cursor set`), `workspace <name> output`, `default_border`,
-`default_floating_border`, `corner_radius`, `animation_duration_ms`, `blur_passes`, `blur_radius`,
-`blur_xray`, `blur_noise`, `blur_brightness`, `blur_contrast`, `blur_saturation`,
-`shadow_blur_radius`, `shadow_color`, `shadow_inactive_color`, `shadow_offset`. `client.placeholder`
-and `client.background` do nothing at all, as in sway.
+`cursor move` and `cursor set`) and `workspace <name> output`. `client.placeholder` and
+`client.background` do nothing at all, as in sway.
 
 ## Keys without a config
 
@@ -294,6 +360,7 @@ border_width = 2.0
 smart_borders = "off"
 hide_edge_borders = "none"
 corner_radius = 12.0
+smart_corner_radius = false
 corner_exponent = 3.2             # 2 is a circle, higher is squarer
 hide_lone_tab = false
 spring_stiffness = 420.0
@@ -317,6 +384,19 @@ enabled = false
 blur_radius = 20.0
 offset = [0.0, 0.0]
 color = { r = 0.0, g = 0.0, b = 0.0, a = 0.49803922 }
+
+[appearance.dim]
+amount = 0.0
+unfocused = { r = 0.0, g = 0.0, b = 0.0, a = 1.0 }
+urgent = { r = 0.5647059, g = 0.0, b = 0.0, a = 1.0 }
+
+[appearance.edge]                 # the keys of poise_edge
+lone_ring = false
+next_window = 1400.0
+lines = true
+tone = "auto"
+shadows_under = "loose"
+tabs = "glass"
 
 [input]
 xkb_layout = "us"
@@ -352,6 +432,11 @@ These have no default value and are left out above:
 | `appearance.font` | As sway's `font`: `"Sans Medium 10"`. Without it, the system's sans-serif |
 | `appearance.floating_border_width` | Number. Without it, `border_width` |
 | `appearance.shadow.inactive_color`, `appearance.titles` | Easier in sway's syntax |
+| `appearance.edge.corner_shape` | As in `poise_edge`. Without it, `corner_exponent` |
+| `appearance.edge.open_scale` | As in `poise_edge`. Without it, `appearance.open_scale` |
+| `[appearance.edge.animation]` | `open`, `close`, `move`, `ring`: a time in ms, or `"off"`. Without `move`, `spring_stiffness` counts |
+| `layout.side_gaps` | `{ top = 0, right = 0, bottom = 0, left = 0 }`, each in place of `outer_gap` |
+| `[workspace_gaps.<name>]` | `inner`, `top`, `right`, `bottom`, `left`, for one workspace |
 | `input.xkb_variant`, `input.xkb_options` | As sway |
 | `input.xcursor_theme` | `{ name = "...", size = 24 }` |
 | `wallpaper.path` | A picture, or `"#rrggbb"` with `mode = "solid_color"` |

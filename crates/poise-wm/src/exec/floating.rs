@@ -261,7 +261,7 @@ impl WmState {
                 Some((meta.window, c.rect))
             }));
             let spacing = crate::layout::Spacing {
-                inner_gap: self.inner_gap.max(0.0),
+                inner_gap: self.set_gaps_of(ws).inner,
                 tab_bar_height: self.tab_bar_height.max(0.0),
                 hide_lone_tab: self.hide_lone_tab,
             };

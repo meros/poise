@@ -301,6 +301,7 @@ impl TestWm {
                 pivot: self.area.center(),
                 view: View::REST,
                 enter_from: None,
+                picture: None,
             }],
             items,
             focus: self.focus.map_or(Focus::None, Focus::Window),

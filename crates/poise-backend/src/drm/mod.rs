@@ -85,7 +85,7 @@ use crate::drm::scanout::{KmsOutputPresenter, choose_swapchain_format};
 use crate::host::Pretend;
 use crate::keys::PhysicalKey;
 use crate::nested::flush_pending_shm_uploads_gles;
-use crate::outputs::{HeadCaps, HeadInfo, HeadPlan};
+use crate::outputs::{HeadCaps, HeadInfo, HeadPlan, Reread, TestMonitor, TestRefusal};
 use crate::protocols::screencopy::{CaptureTextures, record_damage, service_captures};
 use crate::renderer::{GlesScene, ScreenRenderer, VulkanScene, report_gles, start_vulkan};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
@@ -350,6 +350,8 @@ struct DrmRuntime {
     /// `LIBSEAT_BACKEND=noop`: nobody else can take the seat, so the IPC test command
     /// `poise_test_session` may pause and resume the session.
     test_session_switches: bool,
+    /// By port: monitors that only seem to be there (`poise_test_monitor`).
+    test_monitors: HashMap<String, TestMonitor>,
     /// Not the first Poise under `poise-host`: the screens show the last one's frames, and are
     /// taken over as they are (no outputs turned off, no modeset when the mode is the same).
     takeover: Option<Takeover>,
@@ -601,6 +603,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         // The host refuses itself when its seat is a real one.
         test_session_switches: hosted
             || std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop"),
+        test_monitors: HashMap::new(),
         takeover,
     }));
 
@@ -1480,8 +1483,12 @@ impl DrmRuntime {
             return;
         };
 
+        // What refused a mode may be gone now: another screen that took the bandwidth, a dock that
+        // was not ready.
+        state.try_refused_modes_again();
         let mut connected_now = HashSet::new();
         let mut new_heads = Vec::new();
+        let mut found = Vec::new();
         for &conn_handle in res_handles.connectors() {
             let Ok(info) = gpu.drm.get_connector(conn_handle, true) else {
                 continue;
@@ -1490,44 +1497,66 @@ impl DrmRuntime {
                 continue;
             }
             connected_now.insert(conn_handle);
-            if gpu.connectors.contains_key(&conn_handle) {
-                continue;
-            }
             let name = connector_name(&info);
-            let modes = info.modes().to_vec();
+            let pretend = self.test_monitors.get(&name);
+            let modes: Vec<Mode> = info
+                .modes()
+                .iter()
+                .filter(|m| pretend.is_none_or(|p| p.has_size(m.size())))
+                .copied()
+                .collect();
             if modes.is_empty() {
+                // One that was read before keeps what it had: a dock may still be waking up.
                 warn!(output = %name, "connected output reported no usable DRM modes");
                 continue;
             }
-            let head = describe_connector(&gpu.drm, &res_handles, conn_handle, &info, &name);
-            info!(
-                output = %name,
-                make = %head.make,
-                model = %head.model,
-                serial = %head.serial,
-                modes = head.modes.len(),
-                "DRM connector connected"
-            );
-            let hdr = connector_edid(&gpu.drm, conn_handle).and_then(|e| edid::parse_hdr(&e));
-            let backlight = hdr
-                .and_then(|h| h.kernel_max_nits)
-                .zip(backlight::connector_dir(conn_handle, &name))
-                .and_then(|(max, dir)| NitsBacklight::find(&dir, max));
-            if let Some(bl) = &backlight {
-                watch_backlight(&self.loop_handle, &name, &bl.watch_file());
-            }
-            gpu.connectors.insert(
+            let edid = connector_edid(&gpu.drm, conn_handle);
+            let mut head = describe_connector(
+                &gpu.drm,
+                &res_handles,
                 conn_handle,
-                ConnectorMeta {
-                    name,
-                    modes,
-                    hdr: hdr.as_ref().and_then(DisplayHdr::from_edid),
-                    backlight,
-                },
+                &info,
+                &name,
+                &modes,
+                edid.as_deref(),
             );
-            new_heads.push(head);
+            if let Some(pretend) = pretend {
+                head.make = "Poise".to_string();
+                head.model = "Pretend".to_string();
+                head.serial.clone_from(&pretend.serial);
+            }
+            // A connector can stay connected and still have another monitor: one that was swapped
+            // while the computer slept, or behind a dock.
+            if let Some(meta) = gpu.connectors.get_mut(&conn_handle)
+                && let Some(old) = state.output_mgmt.heads.get(&name)
+            {
+                let reread = match old.reread(&head) {
+                    Reread::Same if meta.modes != modes => Reread::NewModes,
+                    other => other,
+                };
+                match reread {
+                    Reread::Same => continue,
+                    Reread::NewModes => {
+                        info!(output = %name, modes = head.modes.len(), "the modes of the monitor changed");
+                        meta.modes = modes;
+                        if !head.is_identified() {
+                            head.make.clone_from(&old.make);
+                            head.model.clone_from(&old.model);
+                            head.serial.clone_from(&old.serial);
+                        }
+                        new_heads.push(head);
+                        continue;
+                    }
+                    Reread::OtherMonitor => {
+                        info!(output = %name, "another monitor on a port that stayed connected");
+                        connected_now.remove(&conn_handle);
+                    }
+                }
+            }
+            found.push((conn_handle, name, modes, edid, head));
         }
 
+        // First what went away, also where another monitor took its place.
         let disconnected: Vec<connector::Handle> = gpu
             .connectors
             .keys()
@@ -1551,6 +1580,35 @@ impl DrmRuntime {
             gone.push(meta.name);
         }
 
+        for (conn_handle, name, modes, edid, head) in found {
+            info!(
+                output = %name,
+                make = %head.make,
+                model = %head.model,
+                serial = %head.serial,
+                modes = head.modes.len(),
+                "DRM connector connected"
+            );
+            let hdr = edid.and_then(|e| edid::parse_hdr(&e));
+            let backlight = hdr
+                .and_then(|h| h.kernel_max_nits)
+                .zip(backlight::connector_dir(conn_handle, &name))
+                .and_then(|(max, dir)| NitsBacklight::find(&dir, max));
+            if let Some(bl) = &backlight {
+                watch_backlight(&self.loop_handle, &name, &bl.watch_file());
+            }
+            gpu.connectors.insert(
+                conn_handle,
+                ConnectorMeta {
+                    name,
+                    modes,
+                    hdr: hdr.as_ref().and_then(DisplayHdr::from_edid),
+                    backlight,
+                },
+            );
+            new_heads.push(head);
+        }
+
         for name in gone {
             state.unregister_head(&name);
         }
@@ -1567,7 +1625,7 @@ impl DrmRuntime {
             let result = match &job.plan {
                 Ok(plan) => {
                     let plan = plan.clone();
-                    self.apply_output_plan(state, &plan, job.test_only())
+                    self.apply_output_plan(state, &plan, job.test_only(), job.strict())
                 }
                 Err(_) => Ok(()),
             };
@@ -1595,14 +1653,7 @@ impl DrmRuntime {
         want: &HeadPlan,
     ) -> Option<Mode> {
         let meta = self.gpus.get(&dev)?.connectors.get(&conn)?;
-        meta.modes
-            .iter()
-            .filter(|m| {
-                let (w, h) = m.size();
-                u32::from(w) == want.mode.width && u32::from(h) == want.mode.height
-            })
-            .min_by_key(|m| mode_refresh_mhz(m).abs_diff(want.mode.refresh_mhz))
-            .copied()
+        find_kms_mode(&meta.modes, &want.mode)
     }
 
     /// Validate and (unless `test_only`) apply a resolved output plan to the hardware.
@@ -1611,6 +1662,7 @@ impl DrmRuntime {
         state: &mut PoiseState,
         plan: &[HeadPlan],
         test_only: bool,
+        strict: bool,
     ) -> Result<(), String> {
         let mut needs_crtc: HashMap<libc::dev_t, usize> = HashMap::new();
         let mut modes = HashMap::new();
@@ -1672,19 +1724,19 @@ impl DrmRuntime {
 
         let mut errors = Vec::new();
         for p in plan.iter().filter(|p| p.enabled) {
-            let (dev, conn, mode) = modes[&p.name];
+            let (dev, conn, _) = modes[&p.name];
             let lit = self
                 .gpus
                 .get(&dev)
                 .and_then(|g| g.connector_to_crtc.get(&conn).copied());
             match lit {
                 Some(crtc) => {
-                    if let Err(e) = self.reconfigure_drm_output(state, dev, crtc, mode, p) {
+                    if let Err(e) = self.reconfigure_drm_output(state, dev, crtc, p, strict) {
                         errors.push(format!("{}: {e}", p.name));
                     }
                 }
                 None => {
-                    if let Err(e) = self.enable_drm_output(state, dev, conn, mode, p) {
+                    if let Err(e) = self.enable_drm_output(state, dev, conn, p) {
                         errors.push(format!("{}: {e}", p.name));
                     }
                 }
@@ -1727,9 +1779,10 @@ impl DrmRuntime {
         state: &mut PoiseState,
         dev: libc::dev_t,
         crtc: crtc::Handle,
-        mode: Mode,
         p: &HeadPlan,
+        strict: bool,
     ) -> Result<(), String> {
+        let refusal = self.test_refusal(state, &p.name);
         let gpu = self.gpus.get_mut(&dev).ok_or("gpu gone")?;
         let presenter = gpu.outputs.get_mut(&crtc).ok_or("presenter gone")?;
         let backlight = gpu
@@ -1737,9 +1790,20 @@ impl DrmRuntime {
             .get(&presenter.connector)
             .and_then(|m| m.backlight.as_ref());
         configure_hdr(presenter, state, p, backlight);
-        if presenter.mode != mode {
-            presenter.update_mode(mode, p.scale as f32)?;
-        }
+        presenter.test_refusal = refusal;
+        let meta = gpu.connectors.get(&presenter.connector);
+        let modes = meta.map_or(&[][..], |m| &m.modes);
+        let mut p = p.clone();
+        // It keeps the mode it has when none of the others is taken.
+        state.settle_mode(&mut p, strict, |p| {
+            let mode = find_kms_mode(modes, &p.mode).ok_or("mode not available")?;
+            if presenter.mode == mode {
+                Ok(())
+            } else {
+                presenter.update_mode(mode, p.scale as f32)
+            }
+        })?;
+        let p = &p;
         presenter.scale = p.scale as f32;
         presenter.set_transform(p.transform);
         // The next frame turns it on or off; a refusal there falls back to the fixed rate.
@@ -1755,9 +1819,9 @@ impl DrmRuntime {
         state: &mut PoiseState,
         dev: libc::dev_t,
         conn: connector::Handle,
-        mode: Mode,
         p: &HeadPlan,
     ) -> Result<(), String> {
+        let refusal = self.test_refusal(state, &p.name);
         let gpu = self.gpus.get_mut(&dev).ok_or("gpu gone")?;
         let res_handles = gpu
             .drm
@@ -1786,10 +1850,23 @@ impl DrmRuntime {
                 })
             })
             .ok_or("no free compatible CRTC")?;
+        let modes = gpu.connectors.get(&conn).map_or(&[][..], |m| &m.modes);
+        let kms_mode = |p: &HeadPlan| {
+            find_kms_mode(modes, &p.mode).ok_or_else(|| "mode not available".to_string())
+        };
         let surface = gpu
             .drm
-            .create_surface(crtc_handle, mode, &[conn])
+            .create_surface(crtc_handle, kms_mode(p)?, &[conn])
             .map_err(|e| format!("create surface: {e}"))?;
+        let mut p = p.clone();
+        let settled = state.settle_mode(&mut p, false, |p| {
+            scanout::test_mode(&surface, kms_mode(p)?, refusal)
+        });
+        if let Err(err) = settled {
+            // The first frame tries the last one again, now and then.
+            warn!(output = %p.name, "{err}; the screen may stay dark");
+        }
+        let (p, mode) = (&p, kms_mode(&p)?);
         let gamma_size = gpu
             .drm
             .get_crtc(crtc_handle)
@@ -1823,6 +1900,7 @@ impl DrmRuntime {
             &renderer_formats,
             cursor_size,
         );
+        presenter.test_refusal = refusal;
         presenter.vrr.configure(p.adaptive_sync);
         if p.transform != OutputTransform::Normal {
             presenter.test_transform(p.transform)?;
@@ -1882,6 +1960,29 @@ impl DrmRuntime {
             gpu.outputs.insert(crtc_handle, presenter);
         }
         Ok(())
+    }
+
+    /// `poise_test_refuse_modes`, on a seat for tests only.
+    fn test_refusal(&self, state: &PoiseState, name: &str) -> Option<TestRefusal> {
+        let refusals = &state.output_mgmt.test_refusals;
+        refusals
+            .get(name)
+            .filter(|_| self.test_session_switches)
+            .copied()
+    }
+
+    /// `poise_test_monitor`: from now on this monitor seems to be on its port.
+    fn take_test_monitors(&mut self, state: &mut PoiseState) {
+        for monitor in std::mem::take(&mut state.output_mgmt.test_monitors) {
+            if !self.test_session_switches {
+                warn!("poise_test_monitor needs LIBSEAT_BACKEND=noop; ignored");
+                continue;
+            }
+            self.test_monitors.insert(monitor.port.clone(), monitor);
+            if let Some(dev) = self.primary_gpu_id {
+                self.scan_gpu_connectors(state, dev);
+            }
+        }
     }
 
     /// Write queued `wlr-gamma-control` ramps to the CRTCs (KMS `GAMMA_LUT` via the gamma ioctl).
@@ -3055,6 +3156,9 @@ impl DrmRuntime {
                 state.keyboard_leds.state(),
             );
         }
+        if !state.output_mgmt.test_monitors.is_empty() {
+            self.take_test_monitors(state);
+        }
         if !state.output_mgmt.pending.is_empty() || !state.output_mgmt.pending_gamma.is_empty() {
             self.process_output_requests(state);
         }
@@ -3130,6 +3234,10 @@ impl DrmRuntime {
     fn next_wakeup(&self, state: &PoiseState) -> Option<Duration> {
         if !self.session_active {
             return None;
+        }
+        // A frame showed that an output needs another mode.
+        if !state.output_mgmt.pending.is_empty() {
+            return Some(Duration::ZERO);
         }
         // A cursor moved by a command answered last in the turn (`poise_motion_*`) is drawn in
         // the next one, also on an idle screen, and so is what it holds.
@@ -3408,6 +3516,9 @@ impl DrmRuntime {
                     .commit_failed(&presenter.surface, &presenter.name)
                 {
                     state.set_vrr_active(presenter.output_id, false);
+                } else if health::is_refused_modeset(&err) && presenter.surface.commit_pending() {
+                    let mode = mode_info(&presenter.mode);
+                    state.frame_mode_refused(&presenter.name, mode);
                 }
                 if presenter.stats.record_present_error() {
                     warn!(
@@ -3615,43 +3726,56 @@ fn watch_backlight(loop_handle: &LoopHandle<'static, PoiseState>, name: &str, pa
     }
 }
 
-/// Build the head description of a newly connected connector (modes, EDID identity, caps).
+/// The timing on the connector for a mode of the plan.
+fn find_kms_mode(modes: &[Mode], want: &OutputModeInfo) -> Option<Mode> {
+    modes
+        .iter()
+        .filter(|m| {
+            let (w, h) = m.size();
+            u32::from(w) == want.width && u32::from(h) == want.height
+        })
+        .min_by_key(|m| mode_refresh_mhz(m).abs_diff(want.refresh_mhz))
+        .copied()
+}
+
+fn mode_info(mode: &Mode) -> OutputModeInfo {
+    let c = ModeCandidate::from_drm_mode(mode);
+    OutputModeInfo {
+        width: c.width,
+        height: c.height,
+        refresh_mhz: c.refresh_mhz,
+        preferred: c.preferred,
+    }
+}
+
+/// Build the head description of a connected connector (modes, EDID identity, caps).
 fn describe_connector(
     drm: &DrmDevice,
     res: &ResourceHandles,
     conn: connector::Handle,
     info: &connector::Info,
     name: &str,
+    kms_modes: &[Mode],
+    edid: Option<&[u8]>,
 ) -> HeadInfo {
     let mut modes: Vec<OutputModeInfo> = Vec::new();
-    for m in info.modes() {
-        let c = ModeCandidate::from_drm_mode(m);
-        let mi = OutputModeInfo {
-            width: c.width,
-            height: c.height,
-            refresh_mhz: c.refresh_mhz,
-            preferred: c.preferred,
-        };
+    for m in kms_modes {
+        let mi = mode_info(m);
         if !modes.iter().any(|x| {
             x.width == mi.width && x.height == mi.height && x.refresh_mhz == mi.refresh_mhz
         }) {
             modes.push(mi);
         }
     }
-    let candidates: Vec<ModeCandidate> = info
-        .modes()
-        .iter()
-        .map(ModeCandidate::from_drm_mode)
-        .collect();
+    let candidates: Vec<ModeCandidate> =
+        kms_modes.iter().map(ModeCandidate::from_drm_mode).collect();
     let preferred = select_mode_index(&candidates, None).map(|i| candidates[i]);
     let phys_mm = info.size().unwrap_or((0, 0));
     let auto_scale = preferred.map_or(1.0, |p| {
         f64::from(resolve_output_scale((p.width, p.height), phys_mm, None))
     });
 
-    let edid = connector_edid(drm, conn)
-        .and_then(|bytes| edid::parse_edid(&bytes))
-        .unwrap_or_default();
+    let edid = edid.and_then(edid::parse_edid).unwrap_or_default();
 
     let crtcs: Vec<crtc::Handle> = info
         .encoders()
@@ -3714,6 +3838,8 @@ fn describe_connector(
             kms_hdr: true,
         },
         order: 0,
+        refused: Vec::new(),
+        choose_mode: false,
     }
 }
 

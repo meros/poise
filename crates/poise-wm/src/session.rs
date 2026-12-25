@@ -2,16 +2,18 @@
 //!
 //! It holds the tree with what was set on its workspaces and windows. Other settings come from the
 //! config that the new Poise read, and from the backend for what commands changed since. Outputs
-//! are matched by name, because their ids belong to one process. Windows keep their ids; their
-//! containers stay empty until the apps are connected again ([`WmState::return_window`]).
+//! are matched by port and monitor, because their ids belong to one process. Windows keep their
+//! ids; their containers stay empty until the apps are connected again
+//! ([`WmState::return_window`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::homes::OutputRef;
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::state::{WmEvent, WmState};
-use crate::tree::{Container, ContainerKind, Workspace};
+use crate::tree::{Container, ContainerKind, Output, Workspace};
 use crate::workspace_transform::WorkspaceTransform;
 
 /// Raise this when an older Poise could misread a session of this one. Poise ignores sessions with
@@ -23,6 +25,18 @@ pub struct SessionOutput {
     pub id: OutputId,
     pub name: String,
     pub active_workspace: WorkspaceId,
+    /// `make model serial`; an older Poise does not say.
+    #[serde(default)]
+    pub monitor: Option<String>,
+}
+
+impl SessionOutput {
+    fn output_ref(&self) -> OutputRef {
+        OutputRef {
+            port: self.name.clone(),
+            monitor: self.monitor.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39,10 +53,17 @@ pub struct WmSession {
     pub focused_node: Option<NodeId>,
     #[serde(default)]
     pub previous_workspace: Option<String>,
+    /// The port of the first of `homes`, for an older Poise.
     #[serde(default)]
     pub workspace_home: BTreeMap<WorkspaceId, String>,
+    /// `last_active` by port, for an older Poise.
     #[serde(default)]
     pub output_last_active: BTreeMap<String, WorkspaceId>,
+    /// `None`: an older Poise wrote this.
+    #[serde(default)]
+    pub homes: Option<BTreeMap<WorkspaceId, Vec<OutputRef>>>,
+    #[serde(default)]
+    pub last_active: Option<Vec<(OutputRef, WorkspaceId)>>,
     /// The client that set them (`workspace_transform`) lives on and may take them back later.
     #[serde(default)]
     pub workspace_transforms: BTreeMap<WorkspaceId, WorkspaceTransform>,
@@ -64,6 +85,7 @@ impl WmState {
                     id: o.id,
                     name: o.name.clone(),
                     active_workspace: o.active_workspace,
+                    monitor: o.output_ref().monitor,
                 })
                 .collect(),
             workspaces: self.workspaces.clone(),
@@ -72,8 +94,23 @@ impl WmState {
             focused_output: self.focused_output,
             focused_node: self.focused_node,
             previous_workspace: self.previous_workspace.clone(),
-            workspace_home: self.workspace_home.clone(),
-            output_last_active: self.output_last_active.clone(),
+            workspace_home: self
+                .workspace_home
+                .iter()
+                .filter_map(|(id, homes)| Some((*id, homes.first()?.port.clone())))
+                .collect(),
+            output_last_active: self
+                .output_last_active
+                .iter()
+                .map(|(output, id)| (output.port.clone(), *id))
+                .collect(),
+            homes: Some(self.workspace_home.clone()),
+            last_active: Some(
+                self.output_last_active
+                    .iter()
+                    .map(|(output, id)| (output.clone(), *id))
+                    .collect(),
+            ),
             workspace_transforms: self
                 .workspace_transforms
                 .iter()
@@ -126,15 +163,17 @@ impl WmState {
     }
 
     fn take_session(&mut self, session: WmSession) {
-        let by_name: BTreeMap<String, OutputId> = self
-            .outputs
-            .values()
-            .map(|o| (o.name.clone(), o.id))
-            .collect();
         let now: BTreeMap<OutputId, OutputId> = session
             .outputs
             .iter()
-            .filter_map(|o| Some((o.id, *by_name.get(&o.name)?)))
+            .filter_map(|old| {
+                let old_ref = old.output_ref();
+                let same = self
+                    .outputs
+                    .values()
+                    .find(|o| o.output_ref().may_be(&old_ref))?;
+                Some((old.id, same.id))
+            })
             .collect();
         let fallback = session
             .focused_output
@@ -155,8 +194,19 @@ impl WmState {
             .values()
             .filter_map(|c| Some((c.as_leaf()?.window, c.id)))
             .collect();
-        self.workspace_home = session.workspace_home;
-        self.output_last_active = session.output_last_active;
+        self.workspace_home = session.homes.unwrap_or_else(|| {
+            let ports = session.workspace_home.into_iter();
+            ports
+                .map(|(id, p)| (id, vec![OutputRef::port(p)]))
+                .collect()
+        });
+        self.output_last_active = match session.last_active {
+            Some(last) => last.into_iter().collect(),
+            None => {
+                let ports = session.output_last_active.into_iter();
+                ports.map(|(p, id)| (OutputRef::port(p), id)).collect()
+            }
+        };
         self.previous_workspace = session.previous_workspace;
         self.previous_workspace_id = None;
         self.take_transforms(session.workspace_transforms);
@@ -166,44 +216,51 @@ impl WmState {
                 output.active_workspace = old.active_workspace;
             } else {
                 self.output_last_active
-                    .insert(old.name.clone(), old.active_workspace);
+                    .insert(old.output_ref(), old.active_workspace);
             }
         }
+        let mut gone = Vec::new();
         for (id, workspace) in &mut self.workspaces {
-            // A workspace waits for its home output only if that was missing in the session; an
-            // entry for an output that was there is left as it was, and moves nothing.
-            let home = self
-                .workspace_home
-                .get(id)
-                .filter(|n| !session.outputs.iter().any(|o| &o.name == *n))
-                .and_then(|n| by_name.get(n));
             let old = workspace.output;
-            let stays = old.and_then(|o| now.get(&o));
-            workspace.output = home.or(stays).copied();
-            if home.is_some() {
-                self.workspace_home.remove(id);
-            } else if workspace.output.is_none() {
+            workspace.output = old.and_then(|o| now.get(&o).copied());
+            if workspace.output.is_none() {
                 workspace.output = fallback;
-                let name = session.outputs.iter().find(|o| Some(o.id) == old);
-                if let Some(output) = name {
-                    self.workspace_home
-                        .entry(*id)
-                        .or_insert_with(|| output.name.clone());
-                }
+                let output = session.outputs.iter().find(|o| Some(o.id) == old);
+                gone.extend(output.map(|o| (*id, o.output_ref())));
             }
         }
-        // An output that was not there before shows what it showed last.
-        for output in self.outputs.values_mut() {
-            if session.outputs.iter().any(|o| o.name == output.name) {
-                continue;
+        for (id, output) in gone {
+            self.remember_home(id, output);
+        }
+        // An output that was not there before gets the workspaces that waited for it, and shows
+        // what it showed last. One that was there moves nothing.
+        let came: Vec<(OutputId, OutputRef)> = self
+            .outputs
+            .values()
+            .filter(|o| !now.values().any(|id| *id == o.id))
+            .map(|o| (o.id, Output::output_ref(o)))
+            .collect();
+        for (output, monitor) in came {
+            self.recognise_monitor(&monitor);
+            let returning: Vec<WorkspaceId> = self
+                .workspaces
+                .keys()
+                .copied()
+                .filter(|id| self.belongs_on(*id, &monitor))
+                .collect();
+            for id in returning {
+                if let Some(workspace) = self.workspaces.get_mut(&id) {
+                    workspace.output = Some(output);
+                }
+                self.forget_reached_home(id, &monitor);
             }
-            let shown = self.output_last_active.remove(&output.name);
-            let here = shown.filter(|w| {
-                self.workspaces
-                    .get(w)
-                    .is_some_and(|w| w.output == Some(output.id))
+            let shown = self.take_last_active(&monitor).filter(|w| {
+                let shown = self.workspaces.get(w);
+                shown.is_some_and(|w| w.output == Some(output))
             });
-            if let Some(workspace) = here {
+            if let Some(workspace) = shown
+                && let Some(output) = self.outputs.get_mut(&output)
+            {
                 output.active_workspace = workspace;
             }
         }

@@ -11,6 +11,20 @@
 - **An app opens on the workspace where you started it,** also when it is slow and you have gone on.
 - The look `win31` is now called `retro`. The old name still works in a config, in a command and
   over a live switch.
+- **The look can be set.** Every setting of borders, corners, blur, shadows, titles and motion works
+  as a command too, at once, and many also for one window: `swaymsg corner_radius 8`,
+  `for_window [app_id="mpv"] opacity 0.9`. A command holds until a reload, also over a live switch.
+  Nothing changes for a config without them. [SETTINGS.md](SETTINGS.md) has them all.
+- **Gaps as in sway:** for each side, for one workspace, negative ones, and with `plus`, `minus` and
+  `toggle`.
+- **`opacity` and `border pixel <n>`** do what they say. Before, they reported success and did
+  nothing.
+- **Dimming:** `default_dim_inactive 0.15` darkens windows without the focus.
+- **`poise_edge { ... }`** holds what only this look has: a ring for a lone window, the mark for the
+  next window, thin lines, light or dark, the shape of corners, shadows under tiles, solid tabs, and
+  the times of each motion.
+- **A value out of range says so,** with the file, the line and what fits, and the old value stays.
+  Before, some were bent to the nearest one or dropped without a word.
 
 ## 0.9
 

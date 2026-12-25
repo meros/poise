@@ -246,8 +246,13 @@ How the workspaces are shown is one part of the shell, the stage
   scrolls a strip. Both numbers are settings (`poise_overview_gesture`, `poise_strip_gesture`). The
   direction is decided after 12 pixels.
 - On release the speed decides where it lands: position plus 0.2 s of the speed.
-- While the overview is up, a press goes to the shell. Open menus close.
+- The overview is one camera on a grid of all workspaces of an output (`grid.rs`): one view for each
+  workspace, and one for the names below them. The first view of a workspace out of sight is where
+  the camera would see it from the workspace in front.
+- While the overview is up, a press, a scroll and a hover go to the shell, but for those on a panel.
+  Open menus close.
 - A `workspace_transform` that comes while the overview is up shows when it has closed.
 
-Not shown in the overview: windows behind another tab, windows under a fullscreen one, hidden
-workspaces and the scratchpad.
+Not shown in the overview: windows behind another tab, windows under a fullscreen one, the
+scratchpad, and the workspaces of an output with something fullscreen and without the focus. More in
+[STEP_BACK.md](STEP_BACK.md).

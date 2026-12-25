@@ -801,6 +801,7 @@ fn the_wallpaper_fades_in_over_the_desktop() {
                 let fade = DrawOp::Wallpaper {
                     rect: OUTPUT,
                     opacity,
+                    plain: LinearRgba::BLACK,
                 };
                 draw(&mut gpu, &graph(scale, vec![over_backdrop([fade])]));
             }

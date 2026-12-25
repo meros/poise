@@ -160,6 +160,9 @@ impl ShellI3 {
         }
         if self.stage.overview().is_some() {
             self.system_menu = None;
+            if crate::overview::on_panel(scene, pos) {
+                return None;
+            }
             self.pointer.captured = true;
             return Some(self.overview_press(scene, pos, button));
         }
@@ -258,19 +261,16 @@ impl ShellI3 {
     }
 
     /// A press while the overview is up: no client and no part of the look gets it. The left
-    /// button on a window focuses it and closes the overview; elsewhere it closes the overview.
+    /// button on a picture goes to that window or workspace; anywhere, it closes the overview.
     fn overview_press(&mut self, scene: &SceneGraph, pos: Point, button: u32) -> Vec<ShellAction> {
         if button != BTN_LEFT {
             return Vec::new();
         }
-        let picked = self
-            .stage
-            .overview()
-            .and_then(|o| crate::overview::overview_hit(&o.tiles, scene, pos));
+        let picked = self.stage.overview().and_then(|o| o.at(scene, pos));
         self.stage.close_overview();
         let mut actions = Vec::new();
-        if let Some(window) = picked {
-            actions.push(ShellAction::Wm(WmCommand::FocusWindow(window)));
+        if let Some(command) = picked.and_then(|t| crate::overview::go_to(t, &self.wm)) {
+            actions.push(ShellAction::Wm(command));
         }
         actions.push(ShellAction::Redraw);
         actions.push(ShellAction::Notify(crate::pointer::Notice::mode(
@@ -278,7 +278,7 @@ impl ShellI3 {
                 "action": if picked.is_some() { "overview_pick" } else { "overview_close" },
                 "composition_mode": self.stage.mode_name(),
                 "overview_active": false,
-                "picked_window": picked.map(WindowId::raw),
+                "picked_window": picked.and_then(crate::overview::Target::window).map(WindowId::raw),
             }),
         )));
         actions
@@ -349,12 +349,6 @@ impl ShellI3 {
                 self.retro().and_then(|l| l.hit_at(scene, pos)),
                 Some(Target::Menu | Target::MenuEntry(_))
             )
-    }
-
-    /// Whether the wheel may cycle tabs: only while no mode is up.
-    #[must_use]
-    pub fn takes_wheel(&self) -> bool {
-        self.stage.overview().is_none()
     }
 
     /// The wheel turned by `axis` (horizontal, vertical) at `pos`. Over a tab bar it cycles the

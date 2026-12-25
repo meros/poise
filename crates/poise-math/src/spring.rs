@@ -69,6 +69,16 @@ impl SpringConfig {
         Self::critically_damped_for(stiffness, SpringUnit::Pixels)
     }
 
+    /// Critically damped pixel-space spring that moves 1000 px in `ms`: from then on it is less
+    /// than half a pixel from its goal.
+    #[must_use]
+    pub fn critically_damped_in(ms: f64) -> Self {
+        // `(1 + x) e^-x = 0.5 / 1000`, where `x` is the frequency times the time.
+        const X: f64 = 9.998_710;
+        let frequency = X / (ms.max(1.0) / 1000.0);
+        Self::critically_damped(frequency * frequency)
+    }
+
     /// Critically damped spring ($\zeta = 1$) with unit-aware settle epsilon.
     #[must_use]
     pub fn critically_damped_for(stiffness: f64, unit: SpringUnit) -> Self {

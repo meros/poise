@@ -327,19 +327,23 @@ fn border_before_3b(wm: &WmState, border_width: f32, window: WindowId) -> f32 {
     if container.as_leaf().is_some_and(|meta| meta.border_none) && !has_agent_status {
         return 0.0;
     }
+    let own = container.as_leaf().and_then(|meta| meta.border_width);
     let base = if wm.is_floating(node_id) {
-        wm.floating_border_width.unwrap_or(border_width)
+        own.or(wm.floating_border_width).unwrap_or(border_width)
     } else {
         let tiled_count = wm.tiled_window_count(container.workspace);
         let suppress_smart = tiled_count <= 1 && {
-            let (inner, outer) = wm.effective_workspace_gaps(container.workspace);
-            let gaps_zero = inner <= 0.0 && outer <= 0.0;
+            let gaps_zero = wm.effective_workspace_gaps(container.workspace).is_none();
             matches!(wm.smart_borders, SmartBorders::On)
                 || (matches!(wm.smart_borders, SmartBorders::NoGaps) && gaps_zero)
                 || matches!(wm.hide_edge_borders, HideEdgeBorders::Smart)
                 || (matches!(wm.hide_edge_borders, HideEdgeBorders::SmartNoGaps) && gaps_zero)
         };
-        if suppress_smart { 0.0 } else { border_width }
+        if suppress_smart {
+            0.0
+        } else {
+            own.unwrap_or(border_width)
+        }
     };
     if has_agent_status {
         base.max(3.0)
