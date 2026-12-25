@@ -18,23 +18,19 @@ What is ready goes to `main` in groups, each after one run of all checks.
 | M (`train/m`) | A switch reads the new Poise into memory first, so a busy disk does not lengthen it; `poise-host` lets go of a graphics card that is unplugged; Vulkan's small allocations hold no large blocks, which puts its graphics memory below that of GLES; the benchmark reads the time to an opened window right; tests share their helpers | Landed, `580fa027` |
 | N (`train/n`) | Vulkan is the default, with GLES where it cannot draw and a file that chooses GLES; a live switch with a pen or a finger down no longer crashes GTK 4 programs; Waybar and swayr work, as Poise answers in sway's exact words; `transform 90` and `270` turn as in sway; a login without 3D graphics shows a picture; the log says what a slow frame waited for | Landed, `931bb3e6` |
 
-Version 0.9.0 itself comes after group N, with the new baseline and the last changes to these pages.
+Version 0.9.0 is `4d19ebd7`. After it:
+
+| Group | What is in it | State |
+| --- | --- | --- |
+| O (`train/o`) | A mouse that moves during a fade, and a focus ring that started a frame late, cost no extra pass; Vulkan keeps its small memory for the next allocation, so a resize makes 300 kernel objects instead of 3203; the lock screen stays when Poise crashes after a scale change; apps with explicit sync whose picture has grown survive a switch | Landed, `3cb0a749` |
+| O2 (`train/o2`) | Pinned windows and Super+Tab show the window itself, live; a mark on the focus ring shows where the next window opens, when asked, with a shader of its own | Landed, `d0e07864` |
+| P (`train/p`) | A drag step and a workspace switch take a fraction of the work: the scene patches the paint order where windows changed, the render graph is kept between frames and patched there, also over x-ray tiles ([how](history/efficiency.md#the-drag-shortcut-paint-order-and-damage-diff-patched-perfdrag-shortcut)); a ring that fades out of sight costs nothing; damage follows what is drawn in another order | Landing |
 
 ## Next
 
-1. **Measure on the real screen.** But for the time of a live switch, everything measured so far ran
-   without a screen, or on the kernel's virtual one. Power, missed frames and delay on a laptop
-   screen are not known. The tools are ready: [`dev/perf-session`](../dev/perf-session/README.md),
-   about 45 minutes, and the comparison with sway, niri and Hyprland in [COMPARE.md](COMPARE.md),
-   about 5 hours.
-2. **Land the fixes for what costs more in 0.9:** a mouse that moves during a fade, and the focus
-   ring that starts a frame late. Both are written (`perf/look-pass-per-frame`). See
-   [PERFORMANCE.md](PERFORMANCE.md#where-09-costs-more).
-3. **Keep Vulkan's small buffers from frame to frame.** Making them anew is why a held resize key
-   with 40 windows takes 16 to 18 % more CPU time than with GLES.
-4. **Use Vulkan for some normal days,** with sleep, lock and replug, and find why a frame after an
+1. **Use Vulkan for some normal days,** with sleep, lock and replug, and find why a frame after an
    unlock can take up to 0.9 s: see [VULKAN.md](VULKAN.md#why-vulkan-is-the-default).
-5. **Check on the real screen what no test can see:** variable refresh rate under a fullscreen
+2. **Check on the real screen what no test can see:** variable refresh rate under a fullscreen
    window, a return after a long suspend, a monitor that comes back under another connector name.
 
 After 0.9:
