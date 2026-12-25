@@ -6,6 +6,7 @@
 //! One file: `cargo nextest run -p poise-harness overview::`. nextest runs every test in a process
 //! of its own, so a test may set variables of its process. Plain `cargo test` would mix them.
 
+mod activation;
 mod ai_socket_setting;
 mod ai_v03_control_plane;
 mod ai_v04_virtual_input;
