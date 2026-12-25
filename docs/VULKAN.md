@@ -58,16 +58,37 @@ sleep, lock and replug were planned, and the owner chose to release without them
 
 The numbers are from `docs/baselines/v0.9-wallpaper.json`, recorded on 25 December 2026: paired,
 alternating runs without a screen, on one laptop with Intel Lunar Lake graphics and Mesa 26.3.2.
-**On AMD and NVIDIA Vulkan has never been tried.** On that laptop two frames took 0.3 and 0.9 s
-shortly after an unlock on 24 December, and their cause is not known. The log now says what such a
-frame waited for. By 15:05 on 25 December it had named 25 frames of 0.25 s or more, in six hours of
-use with two screens:
+**On AMD and NVIDIA Vulkan has never been tried.**
 
-- 20 were the first on a screen that lights up. The kernel took 0.24 to 0.47 s of each to set the
-  mode; in two of them Vulkan also drew for 0.15 and 0.2 s.
-- 5 were not, and are **not explained**. Four spent 0.28 to 0.35 s in drawing, three of them on the
-  processor for much of it, and one waited 0.43 s to take in a client's buffer. The desktop stops
-  for that long.
+**Single long frames.** The log names what a slow frame waited for. Known causes:
+
+- **A screen that lights up.** The kernel takes 0.24 to 0.47 s to set the mode. Twice it took 1.0
+  and 1.5 s, both while the system was being updated; that is not explained.
+- **Locks in the kernel's graphics driver.** Intel's `xe` has locks that all programs on the GPU
+  share. A program of low processor priority takes one and is pushed off the processor, and Poise
+  sleeps until that program runs again. In a test beside four such programs drawing stopped for 0.1
+  to 0.6 s at a time; beside the same programs at normal priority it slept for less than 0.03 s,
+  though it could still queue for the processor. A higher priority for Poise would not help, on the
+  processor or the GPU: it is asleep, and the GPU was not the slow part. Repeat it with
+  `crates/poise-render/tests/gpu_load.rs`.
+  - One lock is taken when memory that may be compressed is allocated (`xe_migrate_clear`). Keeping
+    clients' pictures out of such memory is left out: it costs 2 to 5 % more GPU time in every drag,
+    and gains nothing beside software tests. Beside four GPU programs it saved 0.7 to 1.3 s of waits
+    in 18 s; beside one, 12 runs of 10 s without it had 1 ms.
+  - One is part of every submission (`xe_hw_engine_group_get_mode`), and other programs hold it
+    while they make or drop a queue. Poise cannot avoid it.
+  - So a test that is not about the GPU draws in software. Beside four programs that did, no step
+    of a frame took more than 11 ms.
+- **A busy computer.** Beside one GPU program at idle priority, one at normal priority and none, a
+  step slept for more than 0.1 s twice, once and never, in 100 s of drawing each. None of the three
+  was a driver lock: two waited in the kernel for a client's buffer to be taken in
+  (`synchronize_rcu`, about as long in total in all three cases), one for memory.
+- **The disk.** When a page of Poise's own memory has to be read back while the disk is busy, Poise
+  waits for it: 0.5 s, seen once.
+
+**Not explained:** two frames of 0.28 and 0.35 s in which Poise itself was on the processor nearly
+all the time. In the test above, one step once ran for 0.2 s, about when the kernel was compressing
+memory to make room (`zswap_store`). That may be the same.
 
 Two more costs of 0.9, for the mouse and for the focus key, were seen in the benchmark without
 either renderer: see [PERFORMANCE.md](PERFORMANCE.md#where-09-costs-more).

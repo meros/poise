@@ -17,6 +17,8 @@ mod g2_formats;
 mod gl_state_cache;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod golden_frames;
+#[cfg(all(feature = "gles", feature = "vulkan"))]
+mod gpu_load;
 mod gpu_memory;
 mod gpu_reuse;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
