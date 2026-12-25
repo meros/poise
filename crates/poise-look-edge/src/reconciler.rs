@@ -423,6 +423,11 @@ pub struct SceneReconciler {
     background_node: Option<SceneNodeId>,
     window_nodes: BTreeMap<WindowId, WindowNodes>,
     window_surfaces: BTreeMap<WindowId, SurfaceId>,
+    /// Counts the changes of `window_surfaces`.
+    window_surfaces_rev: u64,
+    /// The last [`Self::surface_facts`]: the scene's surface generation and
+    /// `window_surfaces_rev` it was of, and the value. The engine asks twice a frame.
+    facts_memo: std::cell::Cell<Option<(u64, u64, u64)>>,
     window_visuals: BTreeMap<WindowId, WindowVisualState>,
     open_anims: BTreeMap<WindowId, OpenAnim>,
     resize_crossfades: BTreeMap<WindowId, ResizeCrossfadeAnim>,
@@ -480,6 +485,8 @@ impl SceneReconciler {
             background_node: None,
             window_nodes: BTreeMap::new(),
             window_surfaces: BTreeMap::new(),
+            window_surfaces_rev: 0,
+            facts_memo: std::cell::Cell::new(None),
             window_visuals: BTreeMap::new(),
             open_anims: BTreeMap::new(),
             resize_crossfades: BTreeMap::new(),
@@ -615,11 +622,13 @@ impl SceneReconciler {
 
     pub fn bind_surface(&mut self, window: WindowId, surface: SurfaceId) {
         self.window_surfaces.insert(window, surface);
+        self.window_surfaces_rev += 1;
         self.revision += 1;
     }
 
     pub fn unbind_surface(&mut self, window: WindowId) {
         self.window_surfaces.remove(&window);
+        self.window_surfaces_rev += 1;
         self.revision += 1;
     }
 
@@ -1172,8 +1181,27 @@ impl SceneReconciler {
 
     /// What `reconcile` reads of the windows' surfaces (which surface, whether it has a buffer
     /// and subsurfaces), and whether it is mapped, folded into one number.
+    /// Kept while no surface and no window's surface changed (a drag step changes neither).
     #[must_use]
     pub fn surface_facts(&self, scene: &SceneGraph) -> u64 {
+        let key = (scene.surfaces.generation(), self.window_surfaces_rev);
+        if let Some((generation, rev, facts)) = self.facts_memo.get()
+            && (generation, rev) == key
+        {
+            debug_assert_eq!(
+                facts,
+                self.surface_facts_anew(scene),
+                "a surface changed unseen"
+            );
+            return facts;
+        }
+        let facts = self.surface_facts_anew(scene);
+        self.facts_memo.set(Some((key.0, key.1, facts)));
+        facts
+    }
+
+    /// [`Self::surface_facts`] from the surfaces themselves.
+    fn surface_facts_anew(&self, scene: &SceneGraph) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = poise_scene::Fingerprint::default();
         for (&win, &sid) in &self.window_surfaces {
@@ -1305,6 +1333,7 @@ impl SceneReconciler {
             self.resize_crossfades.remove(&win);
             self.edge.forget(win);
             let sid = self.window_surfaces.remove(&win);
+            self.window_surfaces_rev += 1;
             if let Some(mut nodes) = self.window_nodes.remove(&win) {
                 // The close animation runs on the window group, at its layout place.
                 nodes.unwrap_view(scene);
@@ -1405,10 +1434,15 @@ impl SceneReconciler {
                 && (!in_moved_space || crossing)
                 && !placed_at_once
                 && !unseen;
-            let surface_id = *self
-                .window_surfaces
-                .entry(win)
-                .or_insert_with(|| scene.surfaces.create_surface());
+            let surface_id = match self.window_surfaces.get(&win) {
+                Some(&sid) => sid,
+                None => {
+                    let sid = scene.surfaces.create_surface();
+                    self.window_surfaces.insert(win, sid);
+                    self.window_surfaces_rev += 1;
+                    sid
+                }
+            };
 
             let has_buffer = scene
                 .surfaces
@@ -4608,6 +4642,61 @@ mod tests {
         wm.update_floating_drag(held, grown);
         assert!(!cheap.move_held(&wm, &mut scene, from, 0), "a resize");
         both(&wm, &mut cheap, &mut scene, 60);
+    }
+
+    /// The kept surface facts are what the surfaces say, after any change in any order: buffers
+    /// that come and go, subsurfaces, windows bound to other surfaces.
+    #[test]
+    fn kept_surface_facts_follow_every_surface_change() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let mut look = SceneReconciler::new(ReconcilerConfig::default());
+        let mut scene = SceneGraph::new();
+        let surfaces: Vec<SurfaceId> = (0..8).map(|_| scene.surfaces.create_surface()).collect();
+        let mut buffer = 0;
+        let mut kept = 0;
+        for step in 0..2000 {
+            let sid = surfaces[next(8) as usize];
+            match next(7) {
+                0 => look.bind_surface(WindowId(next(5)), sid),
+                1 => look.unbind_surface(WindowId(next(5))),
+                2 | 3 => {
+                    buffer += 1;
+                    scene.surfaces.commit_buffer(
+                        sid,
+                        Some(poise_scene::BufferHandle {
+                            id: buffer,
+                            width: 10,
+                            height: 10,
+                            opaque: true,
+                            generation: 1,
+                        }),
+                        vec![],
+                    );
+                }
+                4 => scene.surfaces.clear_buffers(sid),
+                5 => {
+                    let child = surfaces[next(8) as usize];
+                    let children = if next(2) == 0 { vec![] } else { vec![child] };
+                    scene.surfaces.set_subsurfaces(sid, children);
+                }
+                // Nothing changes: the kept value answers.
+                _ => kept += 1,
+            }
+            assert_eq!(
+                look.surface_facts(&scene),
+                look.surface_facts_anew(&scene),
+                "step {step}"
+            );
+            // Asked twice, as the engine does.
+            assert_eq!(look.surface_facts(&scene), look.surface_facts_anew(&scene));
+        }
+        assert!(kept > 100);
     }
 
     /// Two tiles beside each other, drawn and at rest.
