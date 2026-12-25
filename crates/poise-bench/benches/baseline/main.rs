@@ -108,8 +108,8 @@ enum Renderer {
     Recording,
     /// The GLES renderer on llvmpipe, paced at 60 Hz. Its metrics are prefixed `gles_`.
     Gles,
-    /// The Vulkan renderer, as the GLES one. Its metrics are prefixed `vulkan_`; no baseline has
-    /// them, so they do not gate.
+    /// The Vulkan renderer, as the GLES one. Its metrics are prefixed `vulkan_`; `both`
+    /// does not measure them.
     Vulkan,
 }
 

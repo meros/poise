@@ -53,6 +53,9 @@ The first version meant for every day, for people who like sway.
 - After an unlock the keyboard is back in the window that had it, also when the pointer is over
   another one.
 - Apps hear their new size and scale before the next frame is drawn, also while they are hidden.
+- Many things take less work than in version 0.8, but not all. In the benchmark an app's frame takes
+  8 to 39 % fewer instructions, and a resize with 40 windows 55 % fewer. A workspace switch takes
+  2.6 times more with 10 or 40 windows, because it is animated now.
 - The wallpaper is scaled 5 to 10 times faster. The first picture after a switch waits for it.
 - `poise-host ctl switch` reads the new Poise into memory before it stops the old one, so that a
   busy disk does not make the pause long.

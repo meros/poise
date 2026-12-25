@@ -57,8 +57,9 @@ renderer the memory on the graphics card.
 - **The recording renderer** makes the render graph and draws nothing. Its metrics have no prefix.
 - **GLES** draws every frame on the graphics card. Its metrics start with `gles_`, and count the
   work of the driver on Poise's thread.
-- **Vulkan** metrics start with `vulkan_`. No baseline has them, so they decide nothing, though
-  Vulkan is the default renderer. `--renderer compare` shows both.
+- **Vulkan,** the default renderer, has metrics that start with `vulkan_`. `just baseline` does not
+  measure them. `--renderer vulkan` does, and its counts then decide as the others do;
+  `--renderer compare` shows GLES and Vulkan side by side.
 
 ## When it fails
 
