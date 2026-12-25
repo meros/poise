@@ -584,6 +584,51 @@ if [[ -n "$WAYLAND_NAME" ]]; then
     fi
 fi
 
+# Another monitor on a port that stays connected, and modes that the card refuses: on the last output,
+# as if (vkms has neither EDIDs nor limits). The other outputs stay lit and are not set again.
+monitor() { # monitor <description> <serial> <mode it must show>
+    local want="$outputs | all(.lit) and any(.name == \"$last\" and (.mode | startswith(\"$3@\")))"
+    for _ in $(seq 1 50); do
+        dump >"$OUT/dump.json"
+        jq -e "$want" "$OUT/dump.json" >/dev/null && break
+        sleep 0.2
+    done
+    check "$1" "$want"
+    expect "$1: its serial" "$2" "$(timeout 5 "$CTL" -s "$IPC_SOCK" -r -t get_outputs |
+        jq -r --arg n "$last" '.[] | select(.name == $n) | .serial')"
+}
+others_modesets() { dump | jq -c --arg n "$last" "[$outputs[] | select(.name != \$n) | .modesets]"; }
+if ((${#NAMES[@]} > 1)); then
+    others="$(others_modesets)"
+    ipc poise_test_monitor "$last" S1 1024x768 800x600 640x480
+    sleep 1
+    monitor "another monitor on a connected port" S1 1024x768
+    ipc poise_test_monitor "$last" S2 800x600 640x480
+    sleep 1
+    monitor "a monitor with fewer modes" S2 800x600
+    ipc poise_test_monitor "$last" S2 1024x768 800x600 640x480
+    sleep 1
+    monitor "the same monitor with more modes" S2 1024x768
+    ipc poise_test_refuse_modes "$last" 800x600
+    ipc poise_test_monitor "$last" S3 1024x768 800x600 640x480
+    sleep 1
+    monitor "a lower mode when the test refuses the best" S3 800x600
+    ipc output "$last" mode 1024x768 || true
+    sleep 1
+    monitor "a mode that is asked for and refused changes nothing" S3 800x600
+    ipc poise_test_refuse_modes "$last" 640x480 late
+    ipc poise_test_monitor "$last" S4 1024x768 800x600 640x480
+    sleep 1
+    monitor "a lower mode when the first frame is refused" S4 640x480
+    ipc poise_test_refuse_modes "$last" off
+    ipc poise_test_monitor "$last" S5 1024x768 800x600 640x480
+    sleep 1
+    monitor "the best mode when nothing is refused" S5 1024x768
+    expect "no mode was set on the other outputs" "$others" "$(others_modesets)"
+else
+    say "skip the monitor on a connected port: one output only"
+fi
+
 # 6. Session lock, last because it stays locked. One output is off; then a second locker takes over
 # from a killed one with every output off, and a third while the outputs go off and on. `locked` must
 # come after a lock frame on each lit output, not from the timeout that covers broken outputs.
