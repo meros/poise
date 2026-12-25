@@ -50,6 +50,11 @@ After 0.9:
 
 ## Parked
 
+- **Speed work ended with group P,** as the owner is happy with it. Written and not landed:
+  `perf/kept-allocations` (`683a4526`). A frame that compiles the render graph in full allocates
+  more since graphs are kept: per event against v0.9, drags with one window 35 → 45, a client
+  commit at 10 windows 94 → 106 and at 40 202 → 226. With the branch: 30, 98 and 210. Instructions
+  are not worse.
 - **HDR** on screens where it stays black. [HARDWARE.md](HARDWARE.md#hdr) says what to try next.
 - **More than one graphics card.** Poise uses the first and ignores the others.
 - **Protocols that are missing:** `ext-workspace`, `xdg-foreign`, `fifo`, `commit-timing`,
