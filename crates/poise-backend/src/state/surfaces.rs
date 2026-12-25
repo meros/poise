@@ -145,6 +145,7 @@ impl PoiseState {
     pub(crate) fn forget_surface(&mut self, key: &ObjectId) {
         self.pending_toplevels.remove(key);
         self.toplevel_policy.forget_surface(key);
+        self.activation.forget_surface(key);
         self.forget_dnd_icon_surface(key);
         self.forget_hidden_cursor(key);
         // A client that quits can take the surface down before its toplevel.

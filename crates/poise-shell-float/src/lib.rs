@@ -341,7 +341,7 @@ impl FloatShell {
 
     fn request(&mut self, eng: &dyn Engine, window: WindowId, request: Request, fx: &mut Effects) {
         match request {
-            Request::Activate => self.raise(window, fx),
+            Request::Activate { by_user: true } => self.raise(window, fx),
             Request::Move => {
                 if let Some(i) = self.index(window) {
                     let at = eng.world().seat().pointer;

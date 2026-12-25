@@ -324,8 +324,10 @@ impl PoiseState {
         if let Some((surface, hold)) = under
             && pen.over.as_ref() == Some(&surface)
         {
-            pen.tool.tip_down(SERIAL_COUNTER.next_serial(), time);
-            pen.hold = Some((surface, hold));
+            let serial = SERIAL_COUNTER.next_serial();
+            pen.tool.tip_down(serial, time);
+            pen.hold = Some((surface.clone(), hold));
+            self.user_acted_on(Some(&surface), serial);
         }
     }
 
@@ -337,14 +339,11 @@ impl PoiseState {
         let time = event.time;
         let pen = &mut self.screen_input.pens[i];
         if pressed {
-            if pen.over.is_some() {
+            if let Some(over) = pen.over.clone() {
+                let serial = SERIAL_COUNTER.next_serial();
                 pen.buttons.push(button);
-                pen.tool.button(
-                    button,
-                    ButtonState::Pressed,
-                    SERIAL_COUNTER.next_serial(),
-                    time,
-                );
+                pen.tool.button(button, ButtonState::Pressed, serial, time);
+                self.user_acted_on(Some(&over), serial);
                 return;
             }
             // All side buttons together are one button.
