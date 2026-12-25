@@ -7,7 +7,7 @@ use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, Rect, RenderingIntent, Squircle,
     Srgba, SurfaceColorTransform, TransferFunction, gamut_conversion_matrix,
 };
-use poise_scene::{EffectShape, MAX_EFFECT_SHAPES};
+use poise_scene::{EffectShape, HeavySides, MAX_EFFECT_SHAPES};
 use poise_types::{FillKey, FontFamily, GlassSurfaceKind, LayerEffects, WindowBlur};
 
 use super::device::{Device, Image, ImageState};
@@ -22,8 +22,8 @@ use crate::damage::band_strips;
 use crate::edge_fill::edge_fill_texel;
 use crate::font::GlyphAtlas;
 use crate::geometry::{
-    Scissor, clipped_scissor, compute_scene_peak_ref, op_physical_bounds, quad_local_units,
-    quad_transform, rect_to_gl_scissor, snap_to_pixels, texture_quad_transform,
+    Outline, Scissor, clipped_scissor, compute_scene_peak_ref, op_physical_bounds,
+    quad_local_units, quad_transform, rect_to_gl_scissor, snap_to_pixels, texture_quad_transform,
 };
 use crate::graph::{CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, SceneSpace};
 use crate::targets::MAX_KAWASE_LEVELS;
@@ -671,7 +671,7 @@ impl FrameContext<'_> {
                     *opacity,
                     None,
                     0.0,
-                    0.0,
+                    Outline::default(),
                 )
             }
             DrawOp::SolidRect {
@@ -711,7 +711,7 @@ impl FrameContext<'_> {
                     *opacity,
                     clip,
                     rim,
-                    0.0,
+                    Outline::default(),
                 )
             }
             DrawOp::HaloOutline {
@@ -720,6 +720,7 @@ impl FrameContext<'_> {
                 world_transform,
                 color,
                 thickness,
+                heavy,
                 opacity,
                 clip,
                 rim_highlight,
@@ -728,7 +729,10 @@ impl FrameContext<'_> {
                     return Ok(());
                 }
                 let (m, size) = quad_transform(*local_rect, *rect, *world_transform, ox, oy, scale);
-                let k = quad_local_units(world_transform);
+                let heavy = heavy.map(|heavy| HeavySides {
+                    color: colors.ui(heavy.color),
+                    ..heavy
+                });
                 self.draw_solid(
                     rec,
                     canvas,
@@ -738,7 +742,7 @@ impl FrameContext<'_> {
                     *opacity,
                     quad_clip(*clip, world_transform),
                     *rim_highlight,
-                    (*thickness * scale * k).max(k),
+                    Outline::of(*thickness, heavy, scale, world_transform),
                 )
             }
             DrawOp::Text {
@@ -979,7 +983,7 @@ impl FrameContext<'_> {
         opacity: f32,
         clip: Option<Squircle>,
         rim_highlight: f32,
-        border_thickness: f32,
+        outline: Outline,
     ) -> Result<(), RenderError> {
         let (radius, exponent) = clip_params(clip);
         // A sharp rect that stays axis-aligned gets exact coverage; the quad grows by a pixel on
@@ -997,10 +1001,12 @@ impl FrameContext<'_> {
             (transform, size, [0.0; 2])
         };
         // An outline fades as the client content inside it does.
-        let program = if border_thickness > 0.0 && opacity < 0.999 {
+        let thickness = outline.thickness;
+        let (heavy, heavy_color) = outline.heavy.map_or(([0.0; 4], color), |h| (h.by, h.color));
+        let program = if thickness > 0.0 && opacity < 0.999 {
             Program::SolidFetch
         } else if sharp
-            && border_thickness <= 0.0
+            && thickness <= 0.0
             && opacity >= 1.0
             && color.a >= 1.0
             && covers(transform, size, canvas)
@@ -1020,7 +1026,9 @@ impl FrameContext<'_> {
                 u_squircle_exp: exponent,
                 u_opacity: opacity,
                 u_rim_highlight: rim_highlight,
-                u_border_thickness: border_thickness,
+                u_border_thickness: thickness,
+                u_heavy: heavy,
+                u_heavy_color: rgba(heavy_color),
                 u_rect_offset: offset,
                 u_sharp: i32::from(sharp),
             },
@@ -1049,7 +1057,7 @@ impl FrameContext<'_> {
             opacity,
             clip,
             0.0,
-            0.0,
+            Outline::default(),
         )
     }
 
@@ -1324,7 +1332,7 @@ impl FrameContext<'_> {
             1.0,
             None,
             0.0,
-            0.0,
+            Outline::default(),
         )
     }
 

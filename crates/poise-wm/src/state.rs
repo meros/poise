@@ -333,6 +333,9 @@ pub struct WmState {
     /// Monotonic counter bumped whenever an incremental `resize grow|shrink` command runs.
     /// Used by `SceneReconciler` to animate all affected siblings in lockstep on a snappy curve.
     pub resize_command_seq: u64,
+    /// Counts the times the user chose, with a split command, the side that the next window opens
+    /// at. A look shows it then.
+    pub split_command_seq: u64,
     /// Leaf windows resized by the latest incremental `resize grow|shrink` command.
     pub last_resized_windows: BTreeSet<WindowId>,
     /// The container that the latest resize command changed, and the edges it moved.
@@ -410,6 +413,7 @@ impl WmState {
             output_powered_off: BTreeSet::new(),
             disabled_outputs: Vec::new(),
             resize_command_seq: 0,
+            split_command_seq: 0,
             last_resized_windows: BTreeSet::new(),
             last_resize: None,
             held_edges: Edges::NONE,
@@ -1599,6 +1603,7 @@ impl WmState {
             output_powered_off: self.output_powered_off.clone(),
             disabled_outputs: self.disabled_outputs.clone(),
             resize_command_seq: self.resize_command_seq,
+            split_command_seq: self.split_command_seq,
             last_resized_windows: self.last_resized_windows.clone(),
             last_resize: self.last_resize,
             held_edges: self.held_edges,

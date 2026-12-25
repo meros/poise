@@ -16,7 +16,7 @@ use poise_render::{
     CaptureLook, CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, RenderPass, RgbaFrame,
     TargetFormat, VulkanDevicePreference, VulkanRenderBackend,
 };
-use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeId, SurfaceId};
+use poise_scene::{BufferHandle, EffectShape, HeavySides, SceneGraph, SceneNodeId, SurfaceId};
 use poise_types::{FontFamily, TextFont, Wallpaper};
 use poise_wm::{LayerEffects, WindowBlur};
 use worst_delta::worst_delta;
@@ -328,10 +328,17 @@ fn outlines_whole_and_faded() {
     let mut gpu = gpu();
     let rect = Rect::new(150.0, 90.0, 200.0, 150.0);
     for scale in SCALES {
-        for (opacity, clip) in [
-            (1.0, None),
-            (0.35, None),
-            (0.35, Some(Squircle::smooth(14.0))),
+        let heavy = HeavySides {
+            by: [0.0, 1.5, 4.0, 0.0],
+            color: LinearRgba::new(0.9, 0.3, 0.02, 1.0),
+        };
+        for (opacity, clip, heavy) in [
+            (1.0, None, None),
+            (0.35, None, None),
+            (0.35, Some(Squircle::smooth(14.0)), None),
+            (1.0, None, Some(heavy)),
+            (1.0, Some(Squircle::smooth(14.0)), Some(heavy)),
+            (0.35, Some(Squircle::smooth(14.0)), Some(heavy)),
         ] {
             let op = DrawOp::HaloOutline {
                 rect,
@@ -339,6 +346,7 @@ fn outlines_whole_and_faded() {
                 world_transform: at(rect),
                 color: LinearRgba::new(0.14, 0.34, 0.15, 1.0),
                 thickness: 3.0,
+                heavy,
                 opacity,
                 clip,
                 rim_highlight: 0.06,

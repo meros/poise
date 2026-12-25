@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use poise_desktop::{
-    Desktop, Frame, FrameKind, Group, GroupKind, Item, ItemKey, LookMetrics, Motion, PartKind,
-    PartSet, Placement, Preview, PreviewKind, Resize, Selection, Shown, Side, Slot, Space,
+    Desktop, Frame, FrameKind, Group, GroupKind, Item, ItemKey, LookMetrics, Motion, OpensAt,
+    PartKind, PartSet, Placement, Preview, PreviewKind, Resize, Selection, Shown, Slot, Space,
     StyleOverrides, View,
 };
 use poise_math::{Point, Rect, Size};
@@ -412,26 +412,13 @@ impl Builder<'_> {
         out
     }
 
-    /// The side the next window opens at, when `container` has the focus and is alone in a split
-    /// the user made, or alone on a workspace the user turned the other way.
-    fn opens_at(&self, container: &Container) -> Option<Side> {
-        let wm = self.wm;
-        if wm.focused_node != Some(container.id) || wm.is_floating(container.id) {
-            return None;
-        }
-        let parent = container.parent?;
-        let layout = wm.layout_of(parent)?;
-        let ws = wm.workspaces.get(&container.workspace)?;
-        let on_tree = ws.layout_engine == LayoutEngineKind::ManualTree;
-        let chosen = !wm.is_workspace_root(parent) || layout != wm.initial_layout(ws.output);
-        if !on_tree || !chosen || wm.children(parent).len() != 1 {
-            return None;
-        }
-        match layout {
-            LayoutMode::SplitH => Some(Side::Right),
-            LayoutMode::SplitV => Some(Side::Bottom),
-            LayoutMode::Tabbed | LayoutMode::Stacked => None,
-        }
+    /// The side the next window opens at, when `container` has the focus and is alone in its split.
+    fn opens_at(&self, container: &Container) -> Option<OpensAt> {
+        let side = self.wm.opens_beside(container.id)?;
+        (self.wm.focused_node == Some(container.id)).then_some(OpensAt {
+            side,
+            serial: self.wm.split_command_seq,
+        })
     }
 
     /// The selected container, when it holds several windows.

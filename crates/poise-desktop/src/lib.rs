@@ -80,6 +80,14 @@ pub enum Side {
     Bottom,
 }
 
+/// The side of a window that the next one opens at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpensAt {
+    pub side: Side,
+    /// Another number each time the user chooses the side, so that a look can tell when to show it.
+    pub serial: u64,
+}
+
 /// A shape the look draws to show what will happen.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Preview {
@@ -238,9 +246,8 @@ pub struct Placement {
     /// What gets the focus when the user goes back to its output, while the focus is on another
     /// output. At most one window of each output.
     pub resting_focus: bool,
-    /// Where the next window opens, when the user chose that with a split and this window is
-    /// alone in it.
-    pub opens_at: Option<Side>,
+    /// Where the next window opens, while this one has the focus and is alone in its split.
+    pub opens_at: Option<OpensAt>,
     /// It follows the user from workspace to workspace.
     pub sticky: bool,
     /// It is shown from the scratchpad, or parked there.

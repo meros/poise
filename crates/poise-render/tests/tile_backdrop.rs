@@ -97,6 +97,7 @@ impl Stage {
                 color: LinearRgba::new(0.05, 0.3, 0.9, 1.0),
                 thickness: 2.0,
                 rim_highlight: 0.0,
+                heavy: None,
             },
         ];
         let nodes = kinds

@@ -247,6 +247,8 @@ uniform float u_squircle_exp; // ~3.2 for C^2 squircle, 2.0 for circular
 uniform float u_opacity;
 uniform float u_rim_highlight;    // subtle 1px inner top specular rim on rounded borders
 uniform float u_border_thickness; // <= 0.0: solid fill; > 0.0: hollow C^2 squircle outline ring
+uniform vec4 u_heavy;         // how much wider the ring is at the left, top, right and bottom
+uniform vec4 u_heavy_color;   // of what is wider, as u_color
 uniform vec2 u_rect_offset;   // rect origin inside the quad (the quad is padded for sharp rects)
 uniform int u_sharp;          // 1: axis-aligned, unrounded: exact box-filter pixel coverage
 
@@ -286,6 +288,8 @@ void main() {
     vec2 h = max(0.5 * (abs(dFdx(p)) + abs(dFdy(p))), vec2(1e-4));
     float aa = sdf_aa_halfwidth(dist);
     float mask;
+    float own = 1.0; // how much of what is drawn here the ring's own width covers
+    bool heavy = any(greaterThan(u_heavy, vec4(0.0)));
     if (u_sharp == 1) {
         vec2 c = box_coverage(p, h, vec2(0.0), u_rect_size);
         mask = c.x * c.y;
@@ -294,13 +298,25 @@ void main() {
             vec2 inner = u_rect_size - t;
             if (inner.x > t.x && inner.y > t.y) {
                 vec2 ci = box_coverage(p, h, t, inner);
+                if (heavy) {
+                    own = mask - ci.x * ci.y;
+                    ci = box_coverage(p, h, t + u_heavy.xy, max(inner - u_heavy.zw, t + u_heavy.xy));
+                }
                 mask -= ci.x * ci.y;
+                own /= heavy ? max(mask, 1e-4) : 1.0;
             }
         }
     } else {
         mask = smoothstep(aa, -aa, dist);
         if (u_border_thickness > 0.001) {
             float inner_mask = smoothstep(-u_border_thickness - aa, -u_border_thickness + aa, dist);
+            if (heavy) {
+                own = inner_mask;
+                float edge = sd_squircle(p - u_heavy.xy, u_rect_size - u_heavy.xy - u_heavy.zw,
+                                         u_corner_radius, u_squircle_exp);
+                inner_mask = smoothstep(-u_border_thickness - aa, -u_border_thickness + aa, edge);
+                own /= max(inner_mask, 1e-4);
+            }
             mask *= inner_mask;
         }
     }
@@ -308,7 +324,8 @@ void main() {
         discard;
     }
 
-    vec3 rgb = u_color.rgb;
+    vec4 color = heavy ? mix(u_heavy_color, u_color, min(own, 1.0)) : u_color;
+    vec3 rgb = color.rgb;
     if (u_rim_highlight > 0.001 && (u_corner_radius > 0.5 || u_border_thickness > 0.001)) {
         // Subtle 1px HiDPI inner specular highlight biased toward the top edge.
         float rim = smoothstep(-2.0, -0.4, dist) * smoothstep(0.4, -0.4, dist);
@@ -323,9 +340,9 @@ void main() {
     float out_a = u_opacity + da * (1.0 - u_opacity);
     vec3 enc = srgb_encode(rgb) * u_opacity + srgb_encode(under) * da * (1.0 - u_opacity);
     vec3 lin = (out_a > 0.0001) ? srgb_to_linear(enc / out_a) * out_a : vec3(0.0);
-    frag_color = mix(dst, vec4(lin, out_a), clamp(u_color.a * mask, 0.0, 1.0));
+    frag_color = mix(dst, vec4(lin, out_a), clamp(color.a * mask, 0.0, 1.0));
 #else
-    float a = clamp(u_color.a * u_opacity * mask, 0.0, 1.0);
+    float a = clamp(color.a * u_opacity * mask, 0.0, 1.0);
     frag_color = vec4(rgb * a, a);
 #endif
 }

@@ -17,7 +17,7 @@ use mirror::Mirror as Gpu;
 use poise_look_edge::{EdgeStyle, ReconcilerConfig, SceneReconciler};
 use poise_math::{Oklch, Rect, Srgba};
 use poise_presence::ProvenanceKind;
-use poise_render::{DrawOp, PassKind, RenderGraph, RgbaFrame};
+use poise_render::{DrawOp, KmsCapabilities, PassKind, RenderGraph, RgbaFrame};
 use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
 use poise_shell_i3::OverviewMode;
 use poise_testkit::LookRig;
@@ -1642,4 +1642,87 @@ fn golden_edge_look_dark() {
     let ring = Srgba::new(0.62, 0.85, 0.66, 1.0);
     let unfocused = Srgba::new(0.24, 0.22, 0.21, 1.0);
     edge_look_frame(ring, unfocused, "edge_look_dark");
+}
+
+/// Where the next window opens (docs/LOOK_EDGE.md): below the window with the focus, as its ring
+/// is heavier there. `indicator` is the colour of what is heavier.
+fn next_window_frame(ring: Srgba, indicator: Srgba, unfocused: Srgba, scale: f32, name: &str) {
+    let mut gpu = Gpu::new_software().expect("headless llvmpipe EGL");
+    let sway = TitleBars::default();
+    let config = ReconcilerConfig {
+        corner_radius: 16.0,
+        corner_exponent: 2.0,
+        animate_layout: false,
+        titles: Some(TitleBars {
+            focused: TitleColors {
+                child_border: ring,
+                indicator,
+                ..sway.focused
+            },
+            unfocused: TitleColors {
+                child_border: unfocused,
+                ..sway.unfocused
+            },
+            ..sway
+        }),
+        ..ReconcilerConfig::default()
+    };
+    let output = Rect::new(0.0, 0.0, 360.0, 200.0);
+    let mut wm = WmState::new();
+    wm.add_output("DP-1", output, scale);
+    wm.set_gaps(4.0, 0.0);
+    wm.take_look_metrics(&config.metrics());
+    let (left, _) = wm.open_window("nvim", "nvim");
+    let (right, _) = wm.open_window("cargo test", "foot");
+    let mut scene = SceneGraph::new();
+    let mut reconciler = LookRig::new(config);
+    reconciler.reconcile(&wm, &mut scene, 0);
+    for (window, id) in [(left, 601), (right, 602)] {
+        let rect = wm.window_rect(window).expect("placed");
+        let (w, h) = (rect.w.round() as u32, rect.h.round() as u32);
+        let pixels = make_editor_buffer(w, h);
+        attach_window_buffer(&mut gpu, &mut scene, &reconciler, window, id, w, h, &pixels);
+    }
+    for result in wm.run_commands("splitv").1 {
+        result.expect("splitv");
+    }
+    reconciler.reconcile(&wm, &mut scene, 16);
+
+    let caps = KmsCapabilities {
+        scale,
+        ..KmsCapabilities::default()
+    };
+    let graph = RenderGraph::compile_for_output(&scene, output, vec![output], caps, None);
+    let frame = gpu.render_uploaded(&graph).expect("render the heavy ring");
+    frame
+        .assert_matches_golden(golden_path(name), CHANNEL_TOL, MAX_DIFF_RATIO)
+        .expect("next window golden match");
+}
+
+#[test]
+fn golden_next_window_light_at_scale_1_5() {
+    let ring = Srgba::new(0.17, 0.37, 0.24, 1.0);
+    let unfocused = Srgba::new(0.86, 0.85, 0.82, 1.0);
+    next_window_frame(ring, ring, unfocused, 1.5, "edge_next_window_light");
+}
+
+#[test]
+fn golden_next_window_dark_at_scale_2() {
+    let ring = Srgba::new(0.62, 0.85, 0.66, 1.0);
+    let unfocused = Srgba::new(0.24, 0.22, 0.21, 1.0);
+    next_window_frame(ring, ring, unfocused, 2.0, "edge_next_window_dark");
+}
+
+#[test]
+fn golden_next_window_in_its_own_colour() {
+    let ring = Srgba::new(0.62, 0.85, 0.66, 1.0);
+    let indicator = Srgba::new(1.0, 0.5, 0.1, 1.0);
+    let unfocused = Srgba::new(0.24, 0.22, 0.21, 1.0);
+    next_window_frame(
+        ring,
+        indicator,
+        unfocused,
+        1.0,
+        "edge_next_window_indicator",
+    );
 }

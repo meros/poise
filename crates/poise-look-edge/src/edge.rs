@@ -13,16 +13,19 @@ use std::collections::BTreeMap;
 
 use poise_desktop::{
     Badge, Desktop, FrameKind, GroupId, Item, ItemKey, Motion, Placement, Preview, PreviewKind,
-    Resize, Selection, Side, SpaceId,
+    Resize, Selection, SpaceId,
 };
 use poise_math::{LinearRgba, Mat4, Rect, SpringConfig, Squircle, Srgba};
-use poise_scene::{HitTag, NodeView, SceneGraph, SceneNodeId, SceneNodeKind, TextFont, Transition};
+use poise_scene::{
+    HeavySides, HitTag, NodeView, SceneGraph, SceneNodeId, SceneNodeKind, TextFont, Transition,
+};
 use poise_shell::Edges;
 use poise_types::{
     GlassSurfaceKind, LayerEffects, TextMeasure, TitleAlign, TitleClass, WindowId, WindowShadow,
 };
 
 use crate::SceneReconciler;
+use crate::opening::Opening;
 use crate::reconciler::{
     ReconcilerConfig, remove_aux_node, set_node_rect, shadow_rect, update_node_if_changed,
 };
@@ -406,9 +409,8 @@ fn outside_line(ring: LinearRgba) -> Paint {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Palette {
     ring: LinearRgba,
-    /// The line outside the ring, and outside the indicator.
+    /// The line outside the ring.
     ring_line: Paint,
-    indicator_line: Paint,
     /// The ring's colour in the gaps of a selected container.
     gaps: LinearRgba,
     quiet: LinearRgba,
@@ -425,7 +427,6 @@ impl Mix for Palette {
         Self {
             ring: mix_linear(a.ring, b.ring, t),
             ring_line: mix_paint(a.ring_line, b.ring_line, t),
-            indicator_line: mix_paint(a.indicator_line, b.indicator_line, t),
             gaps: mix_linear(a.gaps, b.gaps, t),
             quiet: mix_linear(a.quiet, b.quiet, t),
             urgent: mix_linear(a.urgent, b.urgent, t),
@@ -475,7 +476,6 @@ impl Palette {
         Self {
             ring,
             ring_line: outside_line(ring),
-            indicator_line: outside_line(indicator),
             gaps: fill(ring.to_srgba(), SELECTION_FILL, behind),
             quiet,
             urgent,
@@ -594,8 +594,8 @@ struct EdgeWindow {
     hairline: Option<SceneNodeId>,
     rim: Option<SceneNodeId>,
     contact: Option<SceneNodeId>,
-    mark: Option<SceneNodeId>,
-    mark_line: Option<SceneNodeId>,
+    /// Where the next window opens, while that shows.
+    opening: Option<Opening>,
     pin: Pane,
     pin_parts: [Option<SceneNodeId>; 4],
     tag: TagNodes,
@@ -613,8 +613,7 @@ impl EdgeWindow {
             hairline: None,
             rim: None,
             contact: None,
-            mark: None,
-            mark_line: None,
+            opening: None,
             pin: Pane::default(),
             pin_parts: [None; 4],
             tag: TagNodes::default(),
@@ -625,6 +624,7 @@ impl EdgeWindow {
     /// is over in time counts until a pass has drawn its end.
     fn changes(&self) -> bool {
         self.moving
+            || self.opening.is_some()
             || !self.ring.done()
             || !self.lift.done()
             || self.urgent_since.is_some_and(|t| t != BREATHED)
@@ -739,6 +739,10 @@ pub(crate) struct EdgeState {
     /// The last key resize seen, and until when its size shows.
     resize_seen: Option<u64>,
     resize_until: Option<u64>,
+    /// The last serial seen of [`poise_desktop::OpensAt`].
+    opening_seen: Option<u64>,
+    /// The user chose where the next window opens since the last pass.
+    opening_chosen: bool,
     /// Whether a ring tells anything: with more than one window on screen.
     several: bool,
     /// One of the windows is picked in an overview: only that one has a ring.
@@ -809,21 +813,30 @@ impl EdgeState {
         self.recoloring = !palette.done();
         self.drawn = Some(palette.draw(now_ms));
         let mut shown = 0;
+        let mut chosen = self.opening_seen.unwrap_or(0);
         self.choosing = false;
         for item in &desktop.items {
             let Item::Window(p) = item else { continue };
+            if let Some(opens) = p.opens_at {
+                chosen = opens.serial;
+            }
             if desktop.is_visible(item) {
                 shown += 1;
                 self.choosing |= p.frame.style.chosen;
             }
         }
         self.several = shown > 1;
+        // What was chosen before the look first drew is no news.
+        self.opening_chosen = self.opening_seen.is_some_and(|seen| seen != chosen);
+        self.opening_seen = Some(chosen);
     }
 }
 
 /// The frame of one window this frame, for the nodes that the reconciler itself keeps.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct EdgeFrame {
+    /// Where the next window opens: sides of the ring that are heavier.
+    pub(crate) heavy: Option<Box<HeavySides>>,
     pub(crate) ring: LinearRgba,
     ring_line: Paint,
     pub(crate) ring_opacity: f32,
@@ -932,6 +945,7 @@ impl Draw {
                 color,
                 thickness,
                 rim_highlight: 0.0,
+                heavy: None,
             },
             rect,
             z,
@@ -1224,7 +1238,7 @@ impl SceneReconciler {
     ) -> EdgeFrame {
         let style = self.config.edge;
         let animate = self.config.animate_layout;
-        let ring = self.wanted_ring(p, desktop, border_w);
+        let mut ring = self.wanted_ring(p, desktop, border_w);
         let floats = p.plan.states.tiled == Edges::NONE;
         let fullscreen = p.frame.kind == FrameKind::Fullscreen;
         let crossing = p.lifted && moving;
@@ -1247,11 +1261,30 @@ impl SceneReconciler {
         };
 
         let palettes = self.edge.palettes;
+        let chosen = self.edge.opening_chosen;
+        let spring = animate.then_some(self.config.spring);
+        // The new window is not drawn yet, and this one has not made room for it.
+        let waits = self.settle.is_held(p.window);
         let w = self
             .edge
             .windows
             .entry(p.window)
             .or_insert_with(|| EdgeWindow::new(ring, palettes, lift));
+        if border_w > 0.0
+            && !fullscreen
+            && chosen
+            && let Some(opens) = p.opens_at
+        {
+            Opening::choose(&mut w.opening, opens.side, now_ms);
+        }
+        if let Some(opening) = &mut w.opening {
+            opening.step(p.opens_at.map(|o| o.side), waits, spring, now_ms);
+            // Also a lone window has a ring for this, and one that waits keeps its own.
+            if opening.shows() && ring.opacity == 0.0 && border_w > 0.0 && !fullscreen {
+                ring.opacity = 1.0;
+            }
+        }
+        w.opening.take_if(|o| o.is_over());
         match &self.edge.palette {
             // One that was hidden meanwhile is as far as the others are.
             Some(palette) if w.palette != palettes => {
@@ -1275,6 +1308,8 @@ impl SceneReconciler {
             .filter(|t| *t != BREATHED)
             .map_or(1.0, |t| breath(t, now_ms));
         let [shadow, contact] = shadows(&style, w.lift.draw(now_ms), p.in_focus);
+        let indicator = self.edge.drawn.map_or(ring.color, |p| p.indicator);
+        let heavy = w.opening.as_ref().map(|o| o.heavy(indicator));
         let changes = w.changes();
         if changes != self.edge.changing.contains(&p.window) {
             if changes {
@@ -1284,6 +1319,7 @@ impl SceneReconciler {
             }
         }
         EdgeFrame {
+            heavy: heavy.map(Box::new),
             ring: ring.color,
             ring_line: ring.line,
             ring_opacity: ring.opacity * breath,
@@ -1355,30 +1391,6 @@ impl SceneReconciler {
                 at.visible && frame.contact.color.a > 0.001,
                 spring,
             );
-
-        // Where the next window opens.
-        if let Some(side) = p.opens_at.filter(|_| framed) {
-            let (cx, cy) = (at.outer.center().x, at.outer.center().y);
-            let mark = match side {
-                Side::Left => Rect::new(at.outer.x - 1.0, cy - 22.0, 5.0, 44.0),
-                Side::Right => Rect::new(at.outer.right() - 4.0, cy - 22.0, 5.0, 44.0),
-                Side::Top => Rect::new(cx - 22.0, at.outer.y - 1.0, 44.0, 5.0),
-                Side::Bottom => Rect::new(cx - 22.0, at.outer.bottom() - 4.0, 44.0, 5.0),
-            };
-            Draw::line(palette.indicator_line, mark.expand(1.0), 3)
-                .round(3.5)
-                .put(scene, at.group, &mut w.mark_line, true, spring);
-            Draw::solid(palette.indicator, mark, 3).round(2.5).put(
-                scene,
-                at.group,
-                &mut w.mark,
-                true,
-                spring,
-            );
-        } else {
-            remove_aux_node(scene, &mut w.mark);
-            remove_aux_node(scene, &mut w.mark_line);
-        }
 
         let brush = self.brush(glass);
         if p.sticky && framed {

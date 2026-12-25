@@ -316,23 +316,134 @@ fn a_resize_key_shows_the_size_for_a_moment() {
     assert!(r.still());
 }
 
+/// How much heavier the ring of `window` is at the left, top, right and bottom.
+fn heavy(r: &Rig, window: WindowId) -> [f32; 4] {
+    let id = r.fx.border_node_for_window(window).expect("drawn");
+    match &r.scene.get(id).expect("in the scene").kind {
+        SceneNodeKind::HaloOutline { heavy, .. } => heavy.as_ref().map_or([0.0; 4], |h| h.by),
+        other => panic!("the ring is a line, not {other:?}"),
+    }
+}
+
+const NONE: [f32; 4] = [0.0; 4];
+const RIGHT: [f32; 4] = [0.0, 0.0, 4.0, 0.0];
+const BELOW: [f32; 4] = [0.0, 0.0, 0.0, 4.0];
+
 #[test]
-fn a_split_shows_where_the_next_window_opens() {
+fn a_split_shows_where_the_next_window_opens_for_a_moment() {
+    let mut r = Rig::new(true);
+    r.open("a");
+    let b = r.open("b");
+    r.pass(3000);
+    assert!(r.still());
+    let nodes = r.scene.nodes.len();
+    assert_eq!(heavy(&r, b), NONE, "nobody chose a split");
+
+    r.run("splitv");
+    r.pass(100);
+    let coming = heavy(&r, b);
+    assert!(coming[3] > 0.2 && coming[3] < 3.8, "{coming:?}");
+    r.pass(900);
+    assert!((heavy(&r, b)[3] - 4.0).abs() < 0.1);
+    r.pass(1500);
+    assert_eq!(heavy(&r, b), NONE);
+    assert_eq!(r.scene.nodes.len(), nodes, "it leaves nothing behind");
+    assert!(r.still(), "nothing runs once it is gone");
+
+    // The same choice again is an answer again.
+    r.run("splitv");
+    r.pass(500);
+    assert!(heavy(&r, b)[3] > 3.0);
+    r.pass(3000);
+    // The split is there still, and that alone shows nothing.
+    r.run("focus left");
+    r.run("focus right");
+    r.pass(300);
+    assert_eq!(heavy(&r, b), NONE);
+}
+
+#[test]
+fn the_heavy_side_goes_round_the_corner_and_turns_back_where_it_is() {
+    let mut r = Rig::new(true);
+    r.open("a");
+    let b = r.open("b");
+    r.pass(3000);
+    r.run("splith");
+    r.pass(600);
+    assert!(heavy(&r, b)[2] > 3.5);
+    let mut last = heavy(&r, b);
+    for line in ["splitv", "splith", "splitv"] {
+        r.run(line);
+        for _ in 0..6 {
+            let now = heavy(&r, b);
+            for (now, last) in now.into_iter().zip(last) {
+                assert!((now - last).abs() < 0.9, "a jump: {last} to {now}");
+            }
+            last = now;
+            r.pass(16);
+        }
+        let [_, _, right, below] = last;
+        assert!(
+            right > 0.1 && below > 0.1,
+            "on both sides of the corner: {last:?}"
+        );
+    }
+}
+
+#[test]
+fn the_heavy_side_goes_when_the_next_window_opens_or_the_focus_moves() {
+    for line in [
+        None,
+        Some("focus left"),
+        Some("layout tabbed"),
+        Some("floating enable"),
+    ] {
+        let mut r = Rig::new(true);
+        r.open("a");
+        let b = r.open("b");
+        r.pass(3000);
+        r.run("splitv");
+        r.pass(500);
+        assert!(heavy(&r, b)[3] > 3.0);
+        match line {
+            Some(line) => r.run(line),
+            None => {
+                r.open("c");
+            }
+        }
+        r.pass(700);
+        assert_eq!(heavy(&r, b), NONE, "{line:?}");
+        r.pass(3000);
+        assert!(r.still());
+    }
+}
+
+#[test]
+fn a_lone_window_has_a_ring_while_it_shows_where_the_next_one_opens() {
+    let mut r = Rig::new(true);
+    let a = r.open("a");
+    r.pass(1000);
+    assert_eq!(r.ring(a), 0.0);
+    r.run("layout toggle split");
+    r.pass(600);
+    assert_eq!(r.ring(a), 1.0);
+    assert!(heavy(&r, a)[3] > 3.0);
+    r.pass(3000);
+    assert_eq!((r.ring(a), heavy(&r, a)), (0.0, NONE));
+}
+
+#[test]
+fn without_animations_the_heavy_side_is_there_at_once_and_goes_at_once() {
     let mut r = Rig::new(false);
     r.open("a");
     let b = r.open("b");
-    let mark = |r: &Rig| {
-        let parts = r.parts(b);
-        parts.iter().any(|n| {
-            matches!(n.kind, SceneNodeKind::SolidRect { .. })
-                && (n.local_rect.w, n.local_rect.h) == (44.0, 5.0)
-        })
-    };
-    assert!(!mark(&r), "nobody chose a split");
     r.run("splitv");
-    assert!(mark(&r));
-    r.open("c");
-    assert!(!mark(&r));
+    assert_eq!(heavy(&r, b), BELOW);
+    r.run("splith");
+    assert_eq!(heavy(&r, b), RIGHT);
+    r.pass(1500);
+    assert_eq!(heavy(&r, b), NONE);
+    assert!(r.still());
 }
 
 /// Another palette, as when the desktop turns light: every ring gets there, and then nothing runs.
@@ -372,7 +483,7 @@ fn the_look_is_drawn_the_same_when_nothing_changed() {
     r.open("b");
     r.run("splitv");
     r.run("sticky enable");
-    r.pass(1500);
+    r.pass(3000);
     let before = r.scene.collect_paint_order().to_vec();
     r.now += 60_000;
     r.draw();

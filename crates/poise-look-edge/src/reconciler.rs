@@ -448,7 +448,7 @@ pub struct SceneReconciler {
     /// What `reconcile` read the last time it ran.
     last_inputs: Option<LastInputs>,
     /// New windows not drawn yet, and the windows that keep their old rect meanwhile.
-    settle: Settle,
+    pub(crate) settle: Settle,
     /// The order windows are drawn in this frame, those that open last. Kept to reuse the memory.
     window_order: Vec<usize>,
 }
@@ -1487,6 +1487,7 @@ impl SceneReconciler {
                 color: frame.ring,
                 thickness: border_w + ring_out,
                 rim_highlight: 0.0,
+                heavy: frame.heavy.clone(),
             };
 
             let mut blur = self.config.blur;
@@ -1895,7 +1896,8 @@ impl SceneReconciler {
                 scene,
                 entry.border_node,
                 visible && border_w > 0.01 && frame.ring_opacity > 0.001,
-                0,
+                // A heavy side lies over the content.
+                if frame.heavy.is_some() { 2 } else { 0 },
                 frame.ring_opacity,
                 None,
                 ring_clip,

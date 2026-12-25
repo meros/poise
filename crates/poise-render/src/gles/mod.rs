@@ -31,7 +31,7 @@ use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, Rect, RenderingIntent, Squircle,
     Srgba, SurfaceColorTransform, TransferFunction, gamut_conversion_matrix,
 };
-use poise_scene::{EffectShape, MAX_EFFECT_SHAPES};
+use poise_scene::{EffectShape, HeavySides, MAX_EFFECT_SHAPES};
 use poise_types::{FontFamily, GlassSurfaceKind, LayerEffects, TextFont, Wallpaper, WindowBlur};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLsizei, GLuint};
@@ -59,8 +59,8 @@ use crate::damage::{
 use crate::edge_fill::{EDGE_SAMPLE, edge_fill_texel, sampled_edge_color};
 use crate::font::GlyphAtlas;
 use crate::geometry::{
-    clipped_scissor, compute_scene_peak_ref, op_physical_bounds, quad_local_units, quad_transform,
-    rect_to_gl_scissor, snap_to_pixels, texture_quad_transform,
+    Outline, clipped_scissor, compute_scene_peak_ref, op_physical_bounds, quad_local_units,
+    quad_transform, rect_to_gl_scissor, snap_to_pixels, texture_quad_transform,
 };
 use crate::graph::{
     CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, SceneSpace, ramp_texels,
@@ -1430,7 +1430,7 @@ impl GlesRenderBackend {
                             1.0,
                             None,
                             0.0,
-                            0.0,
+                            Outline::default(),
                             out_w,
                             out_h,
                         );
@@ -2331,7 +2331,7 @@ impl GlesPipeline {
                         *opacity,
                         None,
                         0.0,
-                        0.0,
+                        Outline::default(),
                         out_w,
                         out_h,
                     );
@@ -2379,7 +2379,7 @@ impl GlesPipeline {
                     *opacity,
                     phys_clip,
                     rim,
-                    0.0,
+                    Outline::default(),
                     out_w,
                     out_h,
                 );
@@ -2390,6 +2390,7 @@ impl GlesPipeline {
                 world_transform,
                 color,
                 thickness,
+                heavy,
                 opacity,
                 clip,
                 rim_highlight,
@@ -2397,6 +2398,10 @@ impl GlesPipeline {
                 if rect.w <= 0.0 || rect.h <= 0.0 || *opacity <= 0.001 || *thickness <= 0.001 {
                     return;
                 }
+                let heavy = heavy.map(|heavy| HeavySides {
+                    color: map_ui_color(heavy.color),
+                    ..heavy
+                });
                 let (xform, qsize) = quad_transform(
                     *local_rect,
                     *rect,
@@ -2414,10 +2419,7 @@ impl GlesPipeline {
                     *opacity,
                     phys_clip,
                     *rim_highlight,
-                    {
-                        let k = quad_local_units(world_transform);
-                        (*thickness * scale * k).max(k)
-                    },
+                    Outline::of(*thickness, heavy, scale, world_transform),
                     out_w,
                     out_h,
                 );
@@ -2600,7 +2602,7 @@ impl GlesPipeline {
                             *opacity,
                             phys_clip,
                             0.0,
-                            0.0,
+                            Outline::default(),
                             out_w,
                             out_h,
                         );
@@ -2694,7 +2696,7 @@ impl GlesPipeline {
                         *opacity,
                         phys_clip,
                         0.0,
-                        0.0,
+                        Outline::default(),
                         out_w,
                         out_h,
                     );
@@ -2808,7 +2810,7 @@ impl GlesPipeline {
         opacity: f32,
         clip: Option<Squircle>,
         rim_highlight: f32,
-        border_thickness: f32,
+        outline: Outline,
         out_w: i32,
         out_h: i32,
     ) {
@@ -2829,18 +2831,24 @@ impl GlesPipeline {
             (transform, quad_size, (0.0, 0.0))
         };
         // An outline fades as the client content inside it does, which blends in sRGB.
-        let fades = border_thickness > 0.0 && opacity < 0.999;
+        let thickness = outline.thickness;
+        let fades = thickness > 0.0 && opacity < 0.999;
         let fetch = self
             .surface_fetch
             .as_ref()
             .filter(|_| fades)
             .and_then(|f| Some((f.solid.as_ref()?, f.barrier)));
         let prog = fetch.map_or(&self.solid_prog, |(p, _)| p);
-        let (color, opacity) = if fades && fetch.is_none() {
-            fade_without_fetch(color, opacity)
-        } else {
-            (color, opacity)
+        let faded = |color| {
+            if fades && fetch.is_none() {
+                fade_without_fetch(color, opacity)
+            } else {
+                (color, opacity)
+            }
         };
+        let heavy = outline.heavy.map_or(([0.0; 4], color), |h| (h.by, h.color));
+        let ([left, top, right, bottom], (heavy_color, _)) = (heavy.0, faded(heavy.1));
+        let (color, opacity) = faded(color);
         unsafe {
             gl.UseProgram(prog.id);
             gl.UniformMatrix4fv(
@@ -2859,7 +2867,10 @@ impl GlesPipeline {
             gl.Uniform1f(prog.u_squircle_exp, exp);
             gl.Uniform1f(prog.u_opacity, opacity);
             gl.Uniform1f(prog.u_rim_highlight, rim_highlight);
-            gl.Uniform1f(prog.u_border_thickness, border_thickness);
+            gl.Uniform1f(prog.u_border_thickness, thickness);
+            gl.Uniform4f(prog.u_heavy, left, top, right, bottom);
+            let c = heavy_color;
+            gl.Uniform4f(prog.u_heavy_color, c.r, c.g, c.b, c.a);
             gl.BindVertexArray(self.vao);
             if let Some((_, barrier)) = fetch {
                 if let Some(barrier) = barrier {
@@ -2869,7 +2880,7 @@ impl GlesPipeline {
             } else {
                 // One opaque colour on every pixel blends with nothing.
                 let over = sharp
-                    && border_thickness <= 0.0
+                    && thickness <= 0.0
                     && opacity >= 1.0
                     && color.a >= 1.0
                     && covers_output(transform, quad_size, out_w, out_h);

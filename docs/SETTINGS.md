@@ -73,7 +73,7 @@ They are for a file that sway does not read: sway reports them as errors.
 | `mouse_warping` | Only `none`: the pointer never follows the focus |
 | `xwayland` | As sway. X11 apps run through xwayland-satellite |
 | `font` | As sway |
-| `client.focused`, `client.focused_inactive`, `client.unfocused`, `client.urgent` | In the look `edge`: the border colour, which is the fifth colour or, without it, the second. Of `client.focused` also the split mark, the fourth. Of `client.unfocused` a light border colour also gives a light desktop: dark text in the titles. The look `win31` uses none of them. See [LOOK_EDGE.md](LOOK_EDGE.md#what-the-config-changes) |
+| `client.focused`, `client.focused_inactive`, `client.unfocused`, `client.urgent` | In the look `edge`: the border colour, which is the fifth colour or, without it, the second. Of `client.focused` also the side where the next window opens, the fourth. Of `client.unfocused` a light border colour also gives a light desktop: dark text in the titles. The look `win31` uses none of them. See [LOOK_EDGE.md](LOOK_EDGE.md#what-the-config-changes) |
 | `client.placeholder`, `client.background` | Read, no effect, as in sway |
 | `titlebar_padding`, `title_align` | As sway |
 | `input`, `output`, `seat` | See [below](#input-output-and-seat) |

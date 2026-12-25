@@ -134,6 +134,7 @@ fn lavapipe_vulkan_f16_oklch_halos_and_squircle_clipping() {
             color: halo_color,
             thickness: 3.0,
             rim_highlight: 0.15,
+            heavy: None,
         },
         Rect::new(34.0, 34.0, 252.0, 132.0),
     );
@@ -736,6 +737,7 @@ fn lavapipe_vulkan_axis_aligned_rects_have_exact_pixel_coverage() {
             color: grey,
             thickness: 2.0,
             rim_highlight: 0.0,
+            heavy: None,
         },
         Rect::new(70.0, 30.0, 12.0, 10.0),
     );

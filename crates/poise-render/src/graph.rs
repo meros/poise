@@ -6,7 +6,8 @@ use poise_math::{
     RenderingIntent, Squircle, Srgba, SurfaceColorTransform, TransferFunction, whole_pixel,
 };
 use poise_scene::{
-    BufferHandle, EffectShape, ResolvedNode, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
+    BufferHandle, EffectShape, HeavySides, ResolvedNode, SceneGraph, SceneNodeId, SceneNodeKind,
+    SurfaceId,
 };
 use poise_types::{FillKey, LayerEffects, TextFont, WindowBlur};
 
@@ -217,6 +218,8 @@ pub enum DrawOp {
         world_transform: Mat4,
         color: LinearRgba,
         thickness: f32,
+        /// As in the scene: sides on which it is wider.
+        heavy: Option<HeavySides>,
         /// What it inherits from its window or space, which fades in sRGB as their content does.
         /// The outline's own opacity is in the alpha of `color`, which blends in linear light.
         opacity: f32,
@@ -797,6 +800,7 @@ impl RenderGraph {
                     color,
                     thickness,
                     rim_highlight,
+                    heavy,
                 } => {
                     let (own, inherited) =
                         split_opacity(node.opacity, scene.get(node.id).map(|n| n.opacity));
@@ -809,6 +813,13 @@ impl RenderGraph {
                             ..*color
                         },
                         thickness: *thickness,
+                        heavy: heavy.as_deref().map(|heavy| HeavySides {
+                            color: LinearRgba {
+                                a: heavy.color.a * own,
+                                ..heavy.color
+                            },
+                            ..*heavy
+                        }),
                         opacity: inherited,
                         clip: node.clip,
                         rim_highlight: *rim_highlight,
@@ -1699,6 +1710,7 @@ mod tests {
                 color: LinearRgba::new(0.2, 0.4, 0.6, 1.0),
                 thickness: 2.0,
                 rim_highlight: 0.0,
+                heavy: None,
             },
             Rect::new(10.0, 10.0, 100.0, 100.0),
         );

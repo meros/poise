@@ -197,6 +197,7 @@ impl ShellI3 {
                     color: amber.to_linear_rgba(),
                     thickness: 2.0,
                     rim_highlight: 0.0,
+                    heavy: None,
                 },
                 r,
             ),

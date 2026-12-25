@@ -23,6 +23,8 @@ pub(super) struct SolidProgram {
     pub u_opacity: GLint,
     pub u_rim_highlight: GLint,
     pub u_border_thickness: GLint,
+    pub u_heavy: GLint,
+    pub u_heavy_color: GLint,
     pub u_rect_offset: GLint,
     pub u_sharp: GLint,
 }
@@ -217,6 +219,8 @@ pub(super) fn build_solid_program(gl: &ffi::Gles2, id: GLuint) -> SolidProgram {
         u_opacity: uniform_loc(gl, id, "u_opacity"),
         u_rim_highlight: uniform_loc(gl, id, "u_rim_highlight"),
         u_border_thickness: uniform_loc(gl, id, "u_border_thickness"),
+        u_heavy: uniform_loc(gl, id, "u_heavy"),
+        u_heavy_color: uniform_loc(gl, id, "u_heavy_color"),
         u_rect_offset: uniform_loc(gl, id, "u_rect_offset"),
         u_sharp: uniform_loc(gl, id, "u_sharp"),
     }
