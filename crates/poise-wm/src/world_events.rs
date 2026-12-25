@@ -90,6 +90,7 @@ impl WmState {
         let Some(info) = world.window(window) else {
             return Vec::new();
         };
+        self.set_window_identifier(window, world.window_identifier(window));
         let mut events = Vec::new();
         if info.pid.is_some() {
             self.set_window_pid(window, info.pid);

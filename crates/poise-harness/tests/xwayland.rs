@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use poise_backend::xwayland::find_satellite;
 use poise_config::{PoiseConfig, XwaylandMode};
+use poise_harness::capture::CaptureClient;
 use poise_harness::{HeadlessCompositor, WaylandTestClient, wait};
 use poise_ipc::IpcTreeNode;
 use poise_wm::WindowRule;
@@ -304,6 +305,13 @@ fn x11_clients_tile_float_match_criteria_and_take_focus() {
         "X11 windows have no app_id (Sway semantics)"
     );
     assert_eq!(node.name.as_deref(), Some("x11 main"));
+    let listed = CaptureClient::connect(&comp.wayland_socket).listed();
+    let identifier = node.foreign_toplevel_identifier.as_ref();
+    assert_eq!(
+        identifier.and_then(|id| listed.get(id)).map(String::as_str),
+        Some("x11 main"),
+        "the tree and the toplevel list name an X11 window alike: {listed:?}"
+    );
     assert_eq!((node.rect.width, node.rect.height), (640, 720));
     assert!(node.focused, "the new X11 window is focused");
     assert!(

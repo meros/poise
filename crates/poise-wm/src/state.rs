@@ -1381,6 +1381,18 @@ impl WmState {
         events
     }
 
+    /// What other programs know the window by (`World::window_identifier`).
+    pub fn set_window_identifier(&mut self, window: WindowId, identifier: String) {
+        if let Some(meta) = self
+            .window_to_node
+            .get(&window)
+            .and_then(|n| self.containers.get_mut(n))
+            .and_then(Container::as_leaf_mut)
+        {
+            meta.foreign_toplevel_id = identifier;
+        }
+    }
+
     pub fn set_window_pid(&mut self, window: WindowId, pid: Option<i32>) {
         if let Some(&node_id) = self.window_to_node.get(&window)
             && let Some(meta) = self

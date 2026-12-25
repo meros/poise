@@ -28,7 +28,6 @@ use smithay::wayland::compositor::{CompositorClientState, CompositorState};
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::dmabuf::{DmabufGlobal, DmabufState};
 use smithay::wayland::drm_syncobj::DrmSyncobjState;
-use smithay::wayland::foreign_toplevel_list::{ForeignToplevelHandle, ForeignToplevelListState};
 use smithay::wayland::fractional_scale::FractionalScaleManagerState;
 use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
 use smithay::wayland::idle_notify::IdleNotifierState;
@@ -51,6 +50,7 @@ use crate::input_protocols::InputProtocolState;
 use crate::protocols::alpha_modifier::AlphaModifierGlobalState;
 use crate::protocols::color_management::ColorManagementState;
 use crate::protocols::effect_shape::EffectShapeGlobalState;
+use crate::protocols::foreign_toplevel_list::ForeignToplevelList;
 use crate::protocols::layer_shell::LayerShellGlobalState;
 use crate::protocols::screencopy::ScreencopyState;
 
@@ -139,7 +139,7 @@ pub struct PoiseState {
     pub idle_inhibitors: HashSet<ObjectId>,
     /// Which inhibitors are visible (`idle_inhibit.rs`).
     pub(crate) idle_inhibit: crate::idle_inhibit::IdleInhibit,
-    pub foreign_toplevel_list: ForeignToplevelListState,
+    pub foreign_toplevel_list: ForeignToplevelList,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
@@ -276,7 +276,6 @@ pub struct PoiseState {
     /// When each window last had its callbacks answered ahead of a frame (`let_draw_now`), in
     /// `now_ms`.
     pub(crate) let_draw_at: std::collections::BTreeMap<WindowId, u64>,
-    pub window_foreign_handles: HashMap<WindowId, ForeignToplevelHandle>,
     pub surface_to_window: HashMap<ObjectId, WindowId>,
     pub surface_to_id: HashMap<ObjectId, SurfaceId>,
     pub surface_id_to_wl: poise_scene::SurfaceMap<WlSurface>,
@@ -399,10 +398,7 @@ impl PoiseState {
         let idle_notifier_state = IdleNotifierState::new(&display_handle, loop_handle.clone());
         let fd_watch = crate::engine::LoopWatch::shared(loop_handle.clone());
         let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&display_handle);
-        let foreign_toplevel_list = ForeignToplevelListState::new_with_filter::<Self>(
-            &display_handle,
-            crate::desktop_compat::is_unsandboxed,
-        );
+        let foreign_toplevel_list = ForeignToplevelList::new(&display_handle);
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&display_handle);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&display_handle);
@@ -550,7 +546,6 @@ impl PoiseState {
             pending_toplevels: HashMap::new(),
             live_windows: std::collections::BTreeSet::new(),
             let_draw_at: std::collections::BTreeMap::new(),
-            window_foreign_handles: HashMap::new(),
             surface_to_window: HashMap::new(),
             surface_to_id: HashMap::new(),
             surface_id_to_wl: Default::default(),

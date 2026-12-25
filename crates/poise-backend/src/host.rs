@@ -55,6 +55,7 @@ const HOST_CLIENT_BUFFER: usize = 16 * 1024 * 1024;
 const ENGINE_KEYS: &[&str] = &[
     "windows",
     "next_window_id",
+    "window_token",
     "xkb_layout",
     "pointer",
     "outputs_off",
@@ -70,6 +71,10 @@ struct Snapshot {
     /// `wm` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     next_window_id: Option<u64>,
+    /// `World::window_token`. Without it (Poise 0.9.0 and older) every window gets a new
+    /// identifier; the clients of the foreign toplevel list hear that the old handle closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window_token: Option<String>,
     /// The shell's part (`Shell::snapshot`, a JSON object), its keys beside the engine's: for
     /// the i3 shell `wm` and `layer_effects`, as before step 8, so that a live switch to and
     /// from an older Poise keeps the session.
@@ -518,6 +523,9 @@ impl PoiseState {
         if let Some(next) = next {
             self.world.raise_window_ids(next);
         }
+        if let Some(token) = &snapshot.window_token {
+            self.world.keep_window_token(token);
+        }
         let bytes = serde_json::to_vec(&snapshot.shell).unwrap_or_default();
         self.call_shell(|shell, me, fx| shell.restore(me, &bytes, fx));
         if snapshot.touchscreen {
@@ -836,6 +844,7 @@ impl PoiseState {
                 .collect(),
             // The engine gives the window ids out; the next Poise goes on from its counter.
             next_window_id: Some(self.world.next_window_id()),
+            window_token: Some(self.world.window_token().to_owned()),
             shell,
             xkb_layout: self.xkb_layout_names().1 as u32,
             pointer: (self.pointer_pos.x, self.pointer_pos.y),

@@ -1,5 +1,6 @@
 //! A session under a real `poise-host` process, whose Poise tests can kill, hang and replace.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -241,6 +242,26 @@ impl HostedDesk {
         let tree: Value = serde_json::from_str(&json).expect("valid tree json");
         let mut found = Vec::new();
         collect_windows(&tree, &mut found);
+        found
+    }
+
+    /// The identifier of every window in the tree, with its title.
+    #[must_use]
+    pub fn identifiers(&self) -> BTreeMap<String, String> {
+        fn walk(node: &Value, found: &mut BTreeMap<String, String>) {
+            if let Some(id) = node["foreign_toplevel_identifier"].as_str() {
+                let name = node["name"].as_str().unwrap_or_default();
+                found.insert(id.to_owned(), name.to_owned());
+            }
+            for list in ["nodes", "floating_nodes"] {
+                for child in node[list].as_array().into_iter().flatten() {
+                    walk(child, found);
+                }
+            }
+        }
+        let json = self.ipc().get_tree_json().expect("get_tree");
+        let mut found = BTreeMap::new();
+        walk(&serde_json::from_str(&json).expect("tree json"), &mut found);
         found
     }
 
