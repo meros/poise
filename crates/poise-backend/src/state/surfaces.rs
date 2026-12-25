@@ -46,10 +46,22 @@ impl PoiseState {
     /// and unassigned bare test surfaces on the primary output).
     #[must_use]
     pub fn visible_surfaces_on_output(&self, output_id: OutputId) -> poise_scene::SurfaceSet {
-        let Some(output_rect) = self.output_rect_for(output_id) else {
-            return poise_scene::SurfaceSet::default();
-        };
+        let (mut visible, small) = self.surfaces_by_size_on_output(output_id);
+        visible.extend(small);
+        visible
+    }
+
+    /// The same in two parts: those shown at half their size or more anywhere on the output, and
+    /// those that are only in small pictures of the overview.
+    pub(super) fn surfaces_by_size_on_output(
+        &self,
+        output_id: OutputId,
+    ) -> (poise_scene::SurfaceSet, poise_scene::SurfaceSet) {
+        let mut small = poise_scene::SurfaceSet::default();
         let mut visible = poise_scene::SurfaceSet::default();
+        let Some(output_rect) = self.output_rect_for(output_id) else {
+            return (visible, small);
+        };
         let paint_list = self.scene.collect_paint_order();
         for node in paint_list.iter() {
             let matches_output = node
@@ -66,7 +78,13 @@ impl PoiseState {
                 _ => None,
             };
             if let Some(sid) = sid {
-                self.collect_surface_with_subsurfaces(sid, &mut visible);
+                let (sx, sy) = node.world_transform.approx_2d_scale();
+                let set = if sx.min(sy) < 0.5 {
+                    &mut small
+                } else {
+                    &mut visible
+                };
+                self.collect_surface_with_subsurfaces(sid, set);
             }
         }
 
@@ -122,7 +140,8 @@ impl PoiseState {
             }
         }
 
-        visible
+        small.retain(|sid| !visible.contains(sid));
+        (visible, small)
     }
 
     pub(super) fn collect_surface_with_subsurfaces(

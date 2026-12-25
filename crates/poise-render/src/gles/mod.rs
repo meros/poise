@@ -52,6 +52,7 @@ use self::programs::{
 };
 use self::state_cache::{CachedGl, GlStateCache};
 use crate::backend::{ActiveRendererKind, FrameStats, RenderError};
+use crate::copies::{self, COPY_BELOW, CopyOf, Wanted};
 use crate::damage::{
     backdrop_need, band_strips, blur_band, damage_covers_full_output, partial_backdrop_reads,
     physical_damage_rects,
@@ -60,7 +61,7 @@ use crate::edge_fill::{EDGE_SAMPLE, edge_fill_texel, sampled_edge_color};
 use crate::font::GlyphAtlas;
 use crate::geometry::{
     Outline, clipped_scissor, compute_scene_peak_ref, op_physical_bounds, quad_local_units,
-    quad_transform, rect_to_gl_scissor, snap_to_pixels, texture_quad_transform,
+    quad_transform, rect_to_gl_scissor, shown_size, snap_to_pixels, texture_quad_transform,
 };
 use crate::graph::{
     CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, SceneSpace, ramp_texels,
@@ -83,8 +84,8 @@ use crate::shaders::{
 };
 pub use crate::targets::{FLOAT_HOLD, OutputPoolKey, TargetFormat, scene_format_for};
 use crate::targets::{
-    MAX_KAWASE_LEVELS, MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE,
-    POOL_RELEASE_AFTER, RELEASE_AFTER, SceneFormats, fit_region, idle_since, kawase_full,
+    MAX_KAWASE_LEVELS, MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, POOL_RELEASE_AFTER,
+    RELEASE_AFTER, SceneFormats, fit_region, idle_since, kawase_full,
 };
 use crate::wallpaper::WallpaperSource;
 pub use crate::wallpaper::{WallpaperWaker, prefetch_wallpaper, wallpaper_upload_size};
@@ -400,7 +401,7 @@ struct GlesPipeline {
     /// When a frame last used each slot of `offscreen_group_fbos`.
     offscreen_group_used: Vec<Instant>,
     /// Cached Lanczos-2 downscale mipmap pyramids keyed by `BufferHandle::id`.
-    mipmap_cache: HashMap<u64, MipmapPyramid>,
+    mipmap_cache: HashMap<CopyOf, MipmapPyramid>,
 
     /// Tiny 32x32 scratch FBO for one-shot DMA-BUF edge-color sampling on grow animations.
     edge_sample_fbo: Option<FboTarget>,
@@ -994,23 +995,18 @@ impl GlesRenderBackend {
             // ── Pre-passes: Lanczos-2 MipmapDownscale & OffscreenGroup ──
             let mut offscreen_group_slots: HashMap<PassId, usize> = HashMap::new();
             let mut next_group_slot = 0usize;
+            pipe.make_copies(
+                gl,
+                graph,
+                textures,
+                wallpaper_tex.as_ref(),
+                &working_prim,
+                stats,
+            );
             for pass in &graph.passes {
                 match &pass.kind {
-                    PassKind::MipmapDownscale { buffer, .. } => {
+                    PassKind::MipmapDownscale { .. } | PassKind::WallpaperCopy { .. } => {
                         stats.mipmap_passes += 1;
-                        if let Some(tex) = textures.get(&buffer.id)
-                            && pipe.ensure_mipmap_pyramid(
-                                gl,
-                                buffer.id,
-                                tex,
-                                tex.opaque || buffer.opaque,
-                                &ColorDescription::srgb(),
-                                &working_prim,
-                                RenderingIntent::Perceptual,
-                            )
-                        {
-                            stats.mipmap_builds += 1;
-                        }
                     }
                     PassKind::OffscreenGroup { bounds, ops, .. } => {
                         stats.offscreen_group_passes += 1;
@@ -1276,6 +1272,7 @@ impl GlesRenderBackend {
                             }
                         }
                         PassKind::MipmapDownscale { .. }
+                        | PassKind::WallpaperCopy { .. }
                         | PassKind::OffscreenGroup { .. }
                         | PassKind::BackdropBlur { .. } => {}
                         PassKind::LiquidGlass { .. } => {
@@ -1986,7 +1983,7 @@ impl GlesPipeline {
                 fbo.destroy(gl);
             }
         }
-        let old: Vec<u64> = self
+        let old: Vec<CopyOf> = self
             .mipmap_cache
             .iter()
             .filter(|(_, p)| idle_since(Some(p.last_used), now, after))
@@ -2060,44 +2057,57 @@ impl GlesPipeline {
         Ok(())
     }
 
-    /// Build or reuse a linear `F16` separable Lanczos-2 downscale mipmap pyramid for `buffer_id`.
-    #[allow(clippy::too_many_arguments)]
-    fn ensure_mipmap_pyramid(
+    /// Makes the small copies `graph` draws from, as many as one frame may (`copies.rs`).
+    fn make_copies(
         &mut self,
         gl: &CachedGl<'_>,
-        buffer_id: u64,
-        imported: &ImportedTexture,
-        opaque: bool,
-        color_desc: &ColorDescription,
+        graph: &RenderGraph,
+        textures: &HashMap<u64, ImportedTexture>,
+        wallpaper: Option<&ImportedTexture>,
         working_prim: &ColorPrimaries,
-        intent: RenderingIntent,
-    ) -> bool {
-        let tex_id = imported.texture.tex_id();
-        if let Some(entry) = self.mipmap_cache.get_mut(&buffer_id)
-            && entry.tex_id == tex_id
-        {
-            entry.last_used_frame = self.frame_seq;
-            entry.last_used = self.now;
-            return false;
+        stats: &mut FrameStats,
+    ) {
+        let shown = wallpaper.map(|w| {
+            let pixels = u64::from(w.texture.width()) * u64::from(w.texture.height());
+            ((u64::from(w.texture.tex_id()), 0), pixels)
+        });
+        let mut missing = copies::wanted(graph, shown);
+        missing.retain(|w| {
+            let Some(pyramid) = self.mipmap_cache.get_mut(&w.of) else {
+                return true;
+            };
+            pyramid.last_used_frame = self.frame_seq;
+            pyramid.last_used = self.now;
+            pyramid.picture != w.picture
+        });
+        if missing.is_empty() {
+            return;
         }
-        if let Some(old) = self.mipmap_cache.remove(&buffer_id) {
-            old.destroy(gl);
-        }
-        while self.mipmap_cache.len() >= MAX_MIPMAP_CACHES {
-            let oldest = self
-                .mipmap_cache
-                .iter()
-                .min_by_key(|(_, p)| p.last_used_frame)
-                .map(|(k, _)| *k);
-            if let Some(k) = oldest
-                && let Some(evicted) = self.mipmap_cache.remove(&k)
+        let made = |of| self.mipmap_cache.get(&of).map(|p| p.made_in_frame);
+        let (make, wait) = copies::choose(missing, graph.output_rect, made);
+        stats.copies_wait_at = wait.iter().map(|w| w.at).collect();
+        for want in make {
+            let texture = match want.of {
+                CopyOf::Surface(_) => textures.get(&want.picture.0),
+                CopyOf::Wallpaper => wallpaper,
+            };
+            if let Some(texture) = texture
+                && self.make_copy(gl, want, texture, working_prim)
             {
-                evicted.destroy(gl);
-            } else {
-                break;
+                stats.mipmap_builds += 1;
             }
         }
+    }
 
+    /// Build a linear separable Lanczos-2 downscale pyramid of `imported`.
+    fn make_copy(
+        &mut self,
+        gl: &CachedGl<'_>,
+        want: Wanted,
+        imported: &ImportedTexture,
+        working_prim: &ColorPrimaries,
+    ) -> bool {
+        let opaque = imported.opaque || want.opaque;
         let src_w = imported.texture.width().max(1) as i32;
         let src_h = imported.texture.height().max(1) as i32;
         if src_w <= 2 && src_h <= 2 {
@@ -2108,7 +2118,11 @@ impl GlesPipeline {
         let Ok(base_fbo) = create_fbo(gl, src_w, src_h, self.scene_format) else {
             return false;
         };
-        let xform = SurfaceColorTransform::new(color_desc, working_prim, intent);
+        let xform = SurfaceColorTransform::new(
+            &ColorDescription::srgb(),
+            working_prim,
+            RenderingIntent::Perceptual,
+        );
         unsafe {
             gl.Disable(ffi::SCISSOR_TEST);
             gl.Disable(ffi::BLEND);
@@ -2189,16 +2203,15 @@ impl GlesPipeline {
         if levels.is_empty() {
             return false;
         }
-        {
-            self.mipmap_cache.insert(
-                buffer_id,
-                MipmapPyramid {
-                    tex_id,
-                    levels,
-                    last_used_frame: self.frame_seq,
-                    last_used: self.now,
-                },
-            );
+        let copy = MipmapPyramid {
+            picture: want.picture,
+            made_in_frame: self.frame_seq,
+            levels,
+            last_used_frame: self.frame_seq,
+            last_used: self.now,
+        };
+        if let Some(old) = self.mipmap_cache.insert(want.of, copy) {
+            old.destroy(gl);
         }
         true
     }
@@ -2261,6 +2274,25 @@ impl GlesPipeline {
             let crop_h = wp_w / dst_aspect;
             Rect::new(0.0, (wp_h - crop_h) * 0.5, wp_w, crop_h)
         };
+        if dst_w < src_crop.w * COPY_BELOW
+            && let Some(level) = self
+                .mipmap_cache
+                .get(&CopyOf::Wallpaper)
+                .and_then(|p| p.select_level(dst_w * wp_w / src_crop.w, dst_h * wp_h / src_crop.h))
+        {
+            self.draw_linear_fbo_tex(
+                gl,
+                Mat4::translation(dst.x, dst.y, 0.0),
+                (dst_w, dst_h),
+                level.tex,
+                wp.source_uv(Some(src_crop)),
+                opacity,
+                None,
+                out_w,
+                out_h,
+            );
+            return;
+        }
         let xform = SurfaceColorTransform::new(
             &ColorDescription::srgb(),
             working_prim,
@@ -2627,6 +2659,7 @@ impl GlesPipeline {
                 }
             }
             DrawOp::Surface {
+                surface,
                 buffer,
                 src_rect,
                 local_rect,
@@ -2655,14 +2688,14 @@ impl GlesPipeline {
                 let phys_clip = quad_clip(*clip, world_transform);
                 if let Some(tex) = textures.get(&buffer.id) {
                     // Use Lanczos-2 downscaled linear F16 pyramid when minified & mipmapped.
+                    let shown = shown_size(qsize, world_transform);
                     if *mipmapped
                         && fill_key.is_none()
                         && SceneSpace::is_sdr_light(color_description)
-                        && let Some(pyramid) = self.mipmap_cache.get(&buffer.id)
-                        && pyramid.tex_id == tex.texture.tex_id()
-                        && (qsize.0 < tex.texture.width() as f32 * 0.85
-                            || qsize.1 < tex.texture.height() as f32 * 0.85)
-                        && let Some(lvl) = pyramid.select_level(qsize.0, qsize.1)
+                        && let Some(pyramid) = self.mipmap_cache.get(&CopyOf::Surface(*surface))
+                        && (shown.0 < tex.texture.width() as f32 * 0.85
+                            || shown.1 < tex.texture.height() as f32 * 0.85)
+                        && let Some(lvl) = pyramid.select_level(shown.0, shown.1)
                     {
                         let uv = tex.source_uv(*src_rect);
                         self.draw_linear_fbo_tex(

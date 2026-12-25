@@ -429,6 +429,8 @@ pub struct KmsOutputPresenter {
     pub cursor_dirty: bool,
     /// Per-output accumulated scene damage (immune to multi-output damage clobber).
     pub pending_damage: DamageTracker,
+    /// Where the last drawn frame lacks small copies, which the next one makes.
+    copies_wait_at: Vec<Rect>,
     /// The output's render graph, patched where a drag step moved a window.
     kept_graph: poise_render::KeptGraph,
     /// Wanted power state and whether the CRTC is really on.
@@ -649,6 +651,7 @@ impl KmsOutputPresenter {
             needs_redraw: true,
             cursor_dirty: true,
             pending_damage: DamageTracker::new(),
+            copies_wait_at: Vec::new(),
             kept_graph: poise_render::KeptGraph::new(),
             power,
             gamma_stale: false,
@@ -1724,6 +1727,8 @@ impl KmsOutputPresenter {
         self.needs_redraw = false;
         self.cursor_dirty = false;
         self.pending_damage.clear();
+        self.pending_damage
+            .add_rects(std::mem::take(&mut self.copies_wait_at));
         self.last_direct_scanout = false;
         self.last_hardware_cursor = submitted_with_hw_cursor;
         self.last_overlay_count = overlay_count;
@@ -1804,6 +1809,7 @@ impl KmsOutputPresenter {
         self.frame_steps.draw += imported.elapsed();
         self.frame_steps.gl = frame_stats.cpu;
         self.stats.missing_textures += frame_stats.missing_textures as u64;
+        self.copies_wait_at = frame_stats.copies_wait_at;
         drop(target);
 
         // Export explicit GLES render finish fence and retain sampled client `RendererBuffer`s
@@ -1858,6 +1864,7 @@ impl KmsOutputPresenter {
         let (stats, done) = scene.draw_screen(graph, &frame)?;
         self.frame_steps.draw += imported.elapsed();
         self.stats.missing_textures += stats.missing_textures as u64;
+        self.copies_wait_at = stats.copies_wait_at;
 
         // The clients get their buffers back when Vulkan has read them. No fence means that it has.
         let fence = done.export();

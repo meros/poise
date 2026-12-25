@@ -69,6 +69,13 @@ pub fn quad_transform(
     }
 }
 
+/// How large a quad of `size` drawn by [`quad_transform`] is on the output, in its pixels: a quad
+/// that is scaled has the size it would have without.
+pub fn shown_size((w, h): (f32, f32), world_transform: &Mat4) -> (f32, f32) {
+    let (sx, sy) = world_transform.approx_2d_scale();
+    (w * sx, h * sy)
+}
+
 /// Local units per world unit of a quad drawn by [`quad_transform`]: 1 for a pure translation
 /// (the quad is drawn in world units), else the inverse of the world scale the scene folded into
 /// clip radii and border thickness (`min(sx, sy)`, as in poise-scene's `scale_squircle`).

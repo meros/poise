@@ -483,14 +483,19 @@ impl BackendLoopHooks for NestedHooks {
                         warn!("frame render+readback failed: {err}");
                     }
                 }
-            } else if let Err(err) = self.gles_backend.render_into_frame(
-                renderer,
-                &mut framebuffer,
-                &graph,
-                &state.gles_textures,
-            ) {
-                rendered = false;
-                warn!("frame render failed: {err}");
+            } else {
+                match self.gles_backend.render_into_frame(
+                    renderer,
+                    &mut framebuffer,
+                    &graph,
+                    &state.gles_textures,
+                ) {
+                    Ok(stats) => state.scene.damage.add_rects(stats.copies_wait_at),
+                    Err(err) => {
+                        rendered = false;
+                        warn!("frame render failed: {err}");
+                    }
+                }
             }
             true
         } else {
@@ -742,6 +747,7 @@ impl BackendLoopHooks for OffscreenHooks {
                     let frame_us =
                         frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
                     state.record_frame(frame_us, stats.direct_scanout);
+                    state.scene.damage.add_rects(stats.copies_wait_at);
                     state.confirm_session_lock(true);
                     if let Some(path) = screenshot_path {
                         save_screenshot(&img, &path);

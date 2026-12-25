@@ -31,15 +31,15 @@ use poise_math::{ColorPrimaries, LinearRgba, Rect};
 use tracing::{debug, info};
 
 use crate::backend::{ActiveRendererKind, FrameStats, HdrFrame, RenderError};
+use crate::copies::{self, CopyOf};
 use crate::edge_fill::{EDGE_SAMPLE, half_to_f32, sampled_edge_color};
 use crate::font::GlyphAtlas;
 use crate::graph::{DrawOp, PassKind, RenderGraph, ramp_texels};
 use crate::memory::{ClientTextureMemory, GpuMemory};
 use crate::png::RgbaFrame;
 use crate::targets::{
-    MAX_MIPMAP_CACHES, MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, OutputPoolKey,
-    POOL_RELEASE_AFTER, RELEASE_AFTER, SceneFormats, TargetFormat, UPLOAD_RELEASE_AFTER,
-    idle_since,
+    MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, OutputPoolKey, POOL_RELEASE_AFTER,
+    RELEASE_AFTER, SceneFormats, TargetFormat, UPLOAD_RELEASE_AFTER, idle_since,
 };
 pub use device::GpuWaker;
 use device::{Device, Image, ImageKind, ImageState};
@@ -200,7 +200,7 @@ struct Resources {
     pools: Vec<OutputPool>,
     /// Where frames for the CPU are drawn.
     memory: HashMap<MemoryKey, MemoryTarget>,
-    pyramids: HashMap<u64, Pyramid>,
+    pyramids: HashMap<CopyOf, Pyramid>,
     textures: HashMap<u64, Texture>,
     /// Client dmabufs seen lately. A client draws into a few buffers in turn, and each commit gives
     /// one of them a new id.
@@ -693,8 +693,6 @@ impl VulkanRenderBackend {
         } else {
             // What was made from the old picture.
             self.edge_colors.remove(&buffer_id);
-            let levels = self.res_mut().pyramids.remove(&buffer_id).map(|p| p.levels);
-            self.free(levels.into_iter().flatten());
         }
         let dev = &self.dev;
         let Resources {
@@ -786,8 +784,6 @@ impl VulkanRenderBackend {
         self.edge_colors.remove(&buffer_id);
         let res = self.res_mut();
         let old = res.textures.remove(&buffer_id);
-        let levels = res.pyramids.remove(&buffer_id).map(|p| p.levels);
-        self.free(levels.into_iter().flatten());
         self.free_texture(old);
     }
 
@@ -1101,7 +1097,7 @@ impl VulkanRenderBackend {
             renderer_kind: ActiveRendererKind::Vulkan,
             ..FrameStats::default()
         };
-        stats.mipmap_builds = self.build_pyramids(graph, key.output.format, now)?;
+        self.build_pyramids(graph, key.output.format, now, &mut stats)?;
 
         let shown = self.shown_dmabufs(graph);
         self.make_rgb_copies(graph)?;
@@ -1591,32 +1587,46 @@ impl VulkanRenderBackend {
 
     /// Makes the halved copies this frame's thumbnails lack. They stay for the next frames;
     /// [`Self::release_idle`] keeps them within a budget. Returns how many buffers were halved.
+    /// Makes the small copies `graph` draws from, as many as one frame may (`copies.rs`).
     fn build_pyramids(
         &mut self,
         graph: &RenderGraph,
         format: TargetFormat,
         now: Instant,
-    ) -> Result<usize, RenderError> {
+        stats: &mut FrameStats,
+    ) -> Result<(), RenderError> {
         let primaries = graph.working_primaries();
-        let mut builds = 0;
-        for pass in &graph.passes {
-            let PassKind::MipmapDownscale { buffer, .. } = &pass.kind else {
-                continue;
+        let frame_seq = self.frame_seq;
+        let res = self.res.as_mut().expect("resources live until drop");
+        let wallpaper = res.wallpaper.as_ref().map(|w| {
+            let pixels = u64::from(w.image.width) * u64::from(w.image.height);
+            ((res.wallpaper_id, 0), pixels)
+        });
+        let mut missing = copies::wanted(graph, wallpaper);
+        missing.retain(|w| {
+            let Some(pyramid) = res.pyramids.get_mut(&w.of) else {
+                return true;
             };
-            let frame_seq = self.frame_seq;
+            pyramid.last_used = now;
+            pyramid.last_used_frame = frame_seq;
+            pyramid.picture != w.picture || pyramid.primaries != primaries
+        });
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let made = |of| res.pyramids.get(&of).map(|p| p.made_in_frame);
+        let (make, wait) = copies::choose(missing, graph.output_rect, made);
+        stats.copies_wait_at = wait.iter().map(|w| w.at).collect();
+        for want in make {
             let res = self.res.as_mut().expect("resources live until drop");
-            let known = res.pyramids.get_mut(&buffer.id);
-            if let Some(pyramid) = known
-                && pyramid.primaries == primaries
-            {
-                pyramid.last_used = now;
-                pyramid.last_used_frame = frame_seq;
-                continue;
-            }
-            let Some(texture) = res.textures.get(&buffer.id) else {
+            let texture = match want.of {
+                CopyOf::Surface(_) => res.textures.get(&want.picture.0),
+                CopyOf::Wallpaper => res.wallpaper.as_ref(),
+            };
+            let Some(texture) = texture else {
                 continue;
             };
-            let opaque = texture.opaque || buffer.opaque;
+            let opaque = texture.opaque || want.opaque;
             let mut unused = Vec::new();
             let mut levels = Vec::new();
             let made = build_pyramid(
@@ -1634,34 +1644,22 @@ impl VulkanRenderBackend {
                 unused.append(&mut levels);
             }
             if !levels.is_empty() {
-                let old = res.pyramids.remove(&buffer.id);
+                let pyramid = Pyramid {
+                    levels,
+                    picture: want.picture,
+                    primaries,
+                    made_in_frame: frame_seq,
+                    last_used: now,
+                    last_used_frame: frame_seq,
+                };
+                let old = res.pyramids.insert(want.of, pyramid);
                 unused.extend(old.into_iter().flat_map(|p| p.levels));
-                while res.pyramids.len() >= MAX_MIPMAP_CACHES {
-                    let oldest = res
-                        .pyramids
-                        .iter()
-                        .min_by_key(|(_, p)| p.last_used_frame)
-                        .map(|(id, _)| *id);
-                    let Some(old) = oldest.and_then(|id| res.pyramids.remove(&id)) else {
-                        break;
-                    };
-                    unused.extend(old.levels);
-                }
-                res.pyramids.insert(
-                    buffer.id,
-                    Pyramid {
-                        levels,
-                        primaries,
-                        last_used: now,
-                        last_used_frame: frame_seq,
-                    },
-                );
-                builds += 1;
+                stats.mipmap_builds += 1;
             }
             self.free(unused);
             made?;
         }
-        Ok(builds)
+        Ok(())
     }
 }
 

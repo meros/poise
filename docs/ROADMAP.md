@@ -28,8 +28,8 @@ Version 0.9.0 is `4d19ebd7`. After it:
 | Settings of `edge` | sway's gaps, borders and `opacity`, SwayFX's effects and dimming, and `poise_edge`; all of them commands too, with warnings that name the range ([how](SETTINGS.md#the-look-edge)) | Landed |
 
 Work now lands as pull requests. On its way: **Step back**, an overview of all workspaces as small live
-pictures ([design](STEP_BACK.md)). Steps 1 to 5 are done, and it can be used. Next are its first frame
-with many windows, dragging windows in it, and typing to find one.
+pictures ([design](STEP_BACK.md)). Steps 1 to 6 are done: it can be used, and its small pictures are
+clear and cheap. Next are dragging windows in it, and typing to find one.
 
 ## Next
 

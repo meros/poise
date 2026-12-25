@@ -1,5 +1,6 @@
 //! Draws one compiled `RenderGraph`: the same steps as `gles/mod.rs`, on Vulkan.
 
+use crate::copies::{COPY_BELOW, CopyOf, Picture};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -23,7 +24,8 @@ use crate::edge_fill::edge_fill_texel;
 use crate::font::GlyphAtlas;
 use crate::geometry::{
     Outline, Scissor, clipped_scissor, compute_scene_peak_ref, op_physical_bounds,
-    quad_local_units, quad_transform, rect_to_gl_scissor, snap_to_pixels, texture_quad_transform,
+    quad_local_units, quad_transform, rect_to_gl_scissor, shown_size, snap_to_pixels,
+    texture_quad_transform,
 };
 use crate::graph::{CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, SceneSpace};
 use crate::targets::MAX_KAWASE_LEVELS;
@@ -34,6 +36,9 @@ const MISSING: LinearRgba = LinearRgba::new(0.012, 0.016, 0.025, 1.0);
 /// Halved copies of a window's buffer, for thumbnails.
 pub(super) struct Pyramid {
     pub levels: Vec<Image>,
+    /// What it is a copy of. The window can show a newer picture already.
+    pub picture: Picture,
+    pub made_in_frame: u64,
     /// What the levels' colours are relative to.
     pub primaries: ColorPrimaries,
     pub last_used: Instant,
@@ -71,7 +76,7 @@ pub(super) struct FrameContext<'a> {
     pub wallpaper: Option<&'a Texture>,
     pub cursor: Option<&'a Texture>,
     pub pool: &'a OutputPool,
-    pub pyramids: &'a HashMap<u64, Pyramid>,
+    pub pyramids: &'a HashMap<CopyOf, Pyramid>,
     pub edge_colors: &'a HashMap<u64, LinearRgba>,
     pub atlas: &'a Image,
     /// The graph's gamma-control ramp.
@@ -437,7 +442,7 @@ impl FrameContext<'_> {
             stats.blur_band_slices += repeated.blur_band_slices;
         }
         for pass in &graph.passes {
-            if let PassKind::MipmapDownscale { .. } = pass.kind {
+            if let PassKind::MipmapDownscale { .. } | PassKind::WallpaperCopy { .. } = pass.kind {
                 stats.mipmap_passes += 1;
             }
         }
@@ -533,6 +538,7 @@ impl FrameContext<'_> {
                 }
                 PassKind::LiquidGlass { .. } => stats.liquid_glass_passes += 1,
                 PassKind::MipmapDownscale { .. }
+                | PassKind::WallpaperCopy { .. }
                 | PassKind::OffscreenGroup { .. }
                 | PassKind::BackdropBlur { .. } => {}
             }
@@ -807,6 +813,7 @@ impl FrameContext<'_> {
                 )
             }
             DrawOp::Surface {
+                surface,
                 buffer,
                 src_rect,
                 local_rect,
@@ -837,11 +844,15 @@ impl FrameContext<'_> {
                     return self.draw_missing(rec, canvas, m, size, colors, *opacity, clip);
                 };
                 let (tw, th) = (tex.image.width as f32, tex.image.height as f32);
+                let shown = shown_size(size, world_transform);
                 if *mipmapped
                     && fill_key.is_none()
                     && SceneSpace::is_sdr_light(color_description)
-                    && (size.0 < tw * 0.85 || size.1 < th * 0.85)
-                    && let Some(level) = self.pyramids.get(&buffer.id).and_then(|p| p.select(size))
+                    && (shown.0 < tw * 0.85 || shown.1 < th * 0.85)
+                    && let Some(level) = self
+                        .pyramids
+                        .get(&CopyOf::Surface(*surface))
+                        .and_then(|p| p.select(shown))
                 {
                     let uv = tex.source_uv(*src_rect);
                     return self.draw_linear(rec, canvas, m, size, level, uv, *opacity, clip);
@@ -1311,12 +1322,17 @@ impl FrameContext<'_> {
             let ch = w / aspect;
             Rect::new(0.0, (h - ch) * 0.5, w, ch)
         };
-        let mut draw = SurfaceDraw::plain(
-            Mat4::translation(dst.x, dst.y, 0.0),
-            (dw, dh),
-            true,
-            srgb_to(colors),
-        );
+        let at = Mat4::translation(dst.x, dst.y, 0.0);
+        if dw < crop.w * COPY_BELOW
+            && let Some(level) = self
+                .pyramids
+                .get(&CopyOf::Wallpaper)
+                .and_then(|p| p.select((dw * w / crop.w, dh * h / crop.h)))
+        {
+            let uv = wallpaper.source_uv(Some(crop));
+            return self.draw_linear(rec, canvas, at, (dw, dh), level, uv, opacity, None);
+        }
+        let mut draw = SurfaceDraw::plain(at, (dw, dh), true, srgb_to(colors));
         draw.src = Some(crop);
         draw.opacity = opacity;
         self.draw_surface(rec, canvas, wallpaper, &draw)

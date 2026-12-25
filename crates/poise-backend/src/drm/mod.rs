@@ -2019,10 +2019,10 @@ impl DrmRuntime {
                 // A flip is coming: its vblank answers them.
                 continue;
             };
-            if !state.has_frame_callbacks_waiting(p.output_id) {
+            let Some(due_in) = state.frame_callbacks_due_in(p.output_id) else {
                 continue;
-            }
-            if now.saturating_duration_since(p.frame_done_at) >= interval {
+            };
+            if due_in.is_zero() && now.saturating_duration_since(p.frame_done_at) >= interval {
                 state.send_frame_callbacks_for_output(p.output_id, time_ms);
                 p.frame_done_at = now;
             } else {
@@ -3170,10 +3170,12 @@ impl DrmRuntime {
         for p in self.presenters() {
             let tick = p
                 .idle_frame_interval(DARK_FRAME_INTERVAL)
-                .filter(|_| {
-                    state.frame_callbacks_waiting && state.has_frame_callbacks_waiting(p.output_id)
-                })
-                .map(|i| i.saturating_sub(now.saturating_duration_since(p.frame_done_at)));
+                .filter(|_| state.frame_callbacks_waiting)
+                .and_then(|i| {
+                    let due_in = state.frame_callbacks_due_in(p.output_id)?;
+                    let left = i.saturating_sub(now.saturating_duration_since(p.frame_done_at));
+                    Some(left.max(due_in))
+                });
             wakeup = wakeup
                 .into_iter()
                 .chain(p.power.next_retry(now))

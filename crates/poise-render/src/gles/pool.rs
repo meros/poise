@@ -1,6 +1,7 @@
 //! Per-output FBO pools, per-output `XrayBlurCache`, Lanczos-2 mipmap pyramid cache
 //! and offscreen group FBO pool.
 
+use crate::copies::Picture;
 use std::ptr;
 use std::time::{Duration, Instant};
 
@@ -372,7 +373,9 @@ impl OutputFboPool {
 
 /// Cached Lanczos-2 downscaled linear `F16` mipmap pyramid for a single surface buffer.
 pub(super) struct MipmapPyramid {
-    pub tex_id: GLuint,
+    /// What it is a copy of. The window can show a newer picture already.
+    pub picture: Picture,
+    pub made_in_frame: u64,
     /// Progressively halved linear `F16` levels: `levels[0]` is 1/2x, `levels[1]` is 1/4x, etc.
     pub levels: Vec<FboTarget>,
     pub last_used_frame: u64,
