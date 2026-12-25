@@ -60,6 +60,76 @@ pub struct HeadInfo {
     pub caps: HeadCaps,
     /// Registration order (auto-layout places heads left to right in this order).
     pub order: u64,
+    /// Modes that the hardware refused. The best one below them is used instead, until something
+    /// changes ([`PoiseState::try_refused_modes_again`]).
+    pub refused: Vec<OutputModeInfo>,
+    /// Pick the mode as for a new head, instead of keeping the one it has.
+    pub choose_mode: bool,
+}
+
+/// A connector that stays connected, read again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reread {
+    Same,
+    /// The same monitor with other modes: the link got faster or slower, or a dock was slow.
+    NewModes,
+    /// Another monitor on the same port.
+    OtherMonitor,
+}
+
+/// `poise_test_refuse_modes`: pretend that the hardware takes nothing larger than this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TestRefusal {
+    pub width: u32,
+    pub height: u32,
+    /// Let the test pass and refuse the frame, as when screens share too little bandwidth.
+    pub late: bool,
+}
+
+impl TestMonitor {
+    #[must_use]
+    pub fn has_size(&self, (w, h): (u16, u16)) -> bool {
+        let size = (u32::from(w), u32::from(h));
+        self.modes.iter().any(|m| (m.width, m.height) == size)
+    }
+}
+
+impl TestRefusal {
+    #[must_use]
+    pub fn refuses(&self, mode: &OutputModeInfo) -> bool {
+        area(mode) > u64::from(self.width) * u64::from(self.height)
+    }
+}
+
+/// `poise_test_monitor`: pretend that this monitor is on the port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestMonitor {
+    pub port: String,
+    pub serial: String,
+    /// It has just these modes, the preferred one first.
+    pub modes: Vec<OutputModeInfo>,
+}
+
+/// A mode with fewer frames a second (films) is the last choice.
+const SLOW_MODE_MHZ: u32 = 29_000;
+
+fn area(m: &OutputModeInfo) -> u64 {
+    u64::from(m.width) * u64::from(m.height)
+}
+
+fn pixel_rate(m: &OutputModeInfo) -> u64 {
+    area(m) * u64::from(m.refresh_mhz)
+}
+
+fn same_mode(a: &OutputModeInfo, b: &OutputModeInfo) -> bool {
+    (a.width, a.height, a.refresh_mhz) == (b.width, b.height, b.refresh_mhz)
+}
+
+/// `1920x1080@60.000Hz`, for the log.
+#[must_use]
+pub fn mode_name(m: &OutputModeInfo) -> String {
+    let hz = f64::from(m.refresh_mhz) / 1000.0;
+    format!("{}x{}@{hz:.3}Hz", m.width, m.height)
 }
 
 /// What a backend can do with a head.
@@ -113,6 +183,46 @@ impl HeadInfo {
                     .max_by_key(|m| (u64::from(m.width) * u64::from(m.height), m.refresh_mhz))
             })
             .copied()
+    }
+
+    /// Whether the monitor said what it is.
+    #[must_use]
+    pub fn is_identified(&self) -> bool {
+        !(matches!(self.make.as_str(), "" | "Unknown") && self.serial.is_empty())
+    }
+
+    /// What `seen` means, which was read from the port of this head.
+    #[must_use]
+    pub fn reread(&self, seen: &Self) -> Reread {
+        let id = |h: &Self| (h.make.clone(), h.model.clone(), h.serial.clone());
+        if seen.is_identified() && id(self) != id(seen) {
+            Reread::OtherMonitor
+        } else if self.modes != seen.modes {
+            // Also a monitor that does not say now what it is: docks lose the EDID for a moment.
+            Reread::NewModes
+        } else {
+            Reread::Same
+        }
+    }
+
+    fn is_refused(&self, mode: &OutputModeInfo) -> bool {
+        self.refused.iter().any(|r| same_mode(r, mode))
+    }
+
+    /// `want`, or the best mode below it when the hardware refused it: the same size with a lower
+    /// refresh rate first, then smaller sizes. When all are refused, the last one tried.
+    #[must_use]
+    pub fn usable_mode(&self, want: OutputModeInfo) -> OutputModeInfo {
+        if !self.is_refused(&want) {
+            return want;
+        }
+        self.modes
+            .iter()
+            .filter(|m| !self.is_refused(m) && pixel_rate(m) < pixel_rate(&want))
+            .max_by_key(|m| (m.refresh_mhz >= SLOW_MODE_MHZ, area(m), m.refresh_mhz))
+            .or(self.refused.last())
+            .copied()
+            .unwrap_or(want)
     }
 
     /// The setting a wlr-output-management client means by on or off. "On" where it was already
@@ -181,13 +291,7 @@ impl HeadPlan {
             return None;
         }
         let line = |mode: Option<OutputModeInfo>, (x, y), scale: f64, transform, vrr| {
-            let mode = mode.map_or_else(
-                || "no mode".to_string(),
-                |m| {
-                    let hz = f64::from(m.refresh_mhz) / 1000.0;
-                    format!("{}x{}@{hz:.3}Hz", m.width, m.height)
-                },
-            );
+            let mode = mode.map_or_else(|| "no mode".to_string(), |m| mode_name(&m));
             let transform = OutputTransform::sway_name(transform);
             format!("{mode} pos {x},{y} scale {scale:.3} transform {transform} vrr {vrr}")
         };
@@ -234,6 +338,12 @@ pub enum RequestOrigin {
     },
 }
 
+impl RequestOrigin {
+    fn is_strict(&self) -> bool {
+        !matches!(self, Self::Reconcile | Self::Reload)
+    }
+}
+
 #[derive(Debug)]
 pub struct OutputRequest {
     /// The overrides once this is applied; for [`RequestOrigin::Ipc`] and
@@ -248,14 +358,21 @@ pub struct OutputRequest {
 pub struct OutputJob {
     pub request: OutputRequest,
     pub plan: Result<Vec<HeadPlan>, String>,
-    /// What the plan changes on lit heads ([`HeadPlan::change_for`]).
-    changes: Vec<String>,
+    /// What the plan changes on lit heads ([`HeadPlan::change_for`]), with the head's name and the
+    /// mode it gets.
+    changes: Vec<(String, OutputModeInfo, String)>,
 }
 
 impl OutputJob {
     #[must_use]
     pub fn test_only(&self) -> bool {
         self.request.test_only
+    }
+
+    /// Somebody asked for just this and hears of an error: a lit head then keeps what it has.
+    #[must_use]
+    pub fn strict(&self) -> bool {
+        self.request.origin.is_strict()
     }
 }
 
@@ -290,6 +407,10 @@ pub struct OutputManagement {
     pub hdr_dimming: crate::drm::backlight::HdrDimming,
     /// Lid switch state as last reported (`lid:on` = closed).
     pub lid_closed: Option<bool>,
+    /// By port ([`TestRefusal`]).
+    pub test_refusals: BTreeMap<String, TestRefusal>,
+    /// For the backend to take over ([`TestMonitor`]).
+    pub test_monitors: Vec<TestMonitor>,
 }
 
 /// For a Poise that follows one that crashed or hung: no output starts in HDR, so a crash that HDR
@@ -366,10 +487,20 @@ pub fn resolve_plan(
             Ok(p) => plans.push(p),
             Err(err) if strict => return Err(format!("{}: {err}", head.name)),
             Err(err) => {
-                warn!(output = %head.name, "ignoring output config: {err}");
-                plans.push(
-                    resolve_head(head, None, false).map_err(|e| format!("{}: {e}", head.name))?,
-                );
+                // A mode of another monitor costs only the mode, not the place and the scale.
+                let without_mode = cfg.map(|c| OutputConfig { mode: None, ..c });
+                let plan = match resolve_head(head, without_mode.as_ref(), false) {
+                    Ok(plan) => {
+                        warn!(output = %head.name, "ignoring the configured mode: {err}");
+                        plan
+                    }
+                    Err(_) => {
+                        warn!(output = %head.name, "ignoring output config: {err}");
+                        resolve_head(head, None, false)
+                            .map_err(|e| format!("{}: {e}", head.name))?
+                    }
+                };
+                plans.push(plan);
             }
         }
     }
@@ -415,7 +546,7 @@ fn resolve_head(
     let enabled = cfg.is_none_or(OutputConfig::is_enabled);
     let current_or_preferred = head
         .current_mode
-        .filter(|_| head.enabled)
+        .filter(|_| head.enabled && !head.choose_mode)
         .or_else(|| head.preferred_mode())
         .ok_or_else(|| "output reports no modes".to_string())?;
 
@@ -443,6 +574,7 @@ fn resolve_head(
         }
         None => current_or_preferred,
     };
+    let mode = head.usable_mode(mode);
     if enabled
         && !head.caps.mode_changes
         && head.enabled
@@ -522,10 +654,24 @@ impl PoiseState {
             head.output_id = existing.output_id;
             head.current_mode = existing.current_mode;
             head.position = existing.position;
-            head.scale = existing.scale;
+            // The automatic scale follows the modes.
+            let auto = (existing.scale - existing.auto_scale).abs() < 1e-6;
+            head.scale = if auto {
+                head.auto_scale
+            } else {
+                existing.scale
+            };
             head.transform = existing.transform;
             head.adaptive_sync = existing.adaptive_sync;
             head.vrr_active = existing.vrr_active;
+            head.choose_mode = existing.choose_mode;
+            if head.modes == existing.modes {
+                head.refused.clone_from(&existing.refused);
+            } else if !head.caps.custom_modes {
+                let has = |m: &OutputModeInfo| head.modes.iter().any(|x| same_mode(x, m));
+                head.choose_mode |= !existing.current_mode.as_ref().is_some_and(has)
+                    || head.preferred_mode() != existing.preferred_mode();
+            }
         } else {
             head.order = om.next_order;
             om.next_order += 1;
@@ -543,6 +689,74 @@ impl PoiseState {
         self.unplugging_output = false;
         self.output_mgmt.heads.remove(name);
         self.output_heads_changed();
+    }
+
+    /// A frame with a new mode was refused, although the test before passed: other screens took the
+    /// bandwidth meanwhile. Returns whether another mode follows.
+    pub(crate) fn frame_mode_refused(&mut self, name: &str, mode: OutputModeInfo) -> bool {
+        let Some(head) = self.output_mgmt.heads.get_mut(name) else {
+            return false;
+        };
+        // Once for each mode, so this ends.
+        if head.is_refused(&mode) {
+            return false;
+        }
+        head.refused.push(mode);
+        if head.modes.iter().all(|m| head.is_refused(m)) {
+            return false;
+        }
+        head.choose_mode = true;
+        let refused = mode_name(&mode);
+        warn!(output = %name, %refused, "the first frame was refused; trying a lower mode");
+        self.request_output_reconcile();
+        true
+    }
+
+    /// Something changed that may let a refused mode work: a plug event, or the session is back.
+    /// Takes effect with the next reconcile; a mode that is refused again changes nothing.
+    pub fn try_refused_modes_again(&mut self) {
+        for head in self.output_mgmt.heads.values_mut() {
+            if !std::mem::take(&mut head.refused).is_empty() {
+                head.choose_mode = true;
+            }
+        }
+    }
+
+    /// Find a mode for `p` that `take` accepts, from the planned one down, and leave it in `p`.
+    /// `only_this`: the planned one or none. Outputs beside it may have to move when the mode is
+    /// another one, so a reconcile follows then.
+    pub(crate) fn settle_mode(
+        &mut self,
+        p: &mut HeadPlan,
+        only_this: bool,
+        mut take: impl FnMut(&HeadPlan) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let want = p.mode;
+        loop {
+            let refused = match take(p) {
+                Ok(()) => break,
+                Err(err) => err,
+            };
+            let mode = mode_name(&p.mode);
+            if only_this {
+                return Err(format!("mode {mode} refused: {refused}"));
+            }
+            warn!(output = %p.name, %mode, "mode refused: {refused}");
+            let head = self.output_mgmt.heads.get_mut(&p.name).ok_or("head gone")?;
+            if !head.is_refused(&p.mode) {
+                head.refused.push(p.mode);
+            }
+            let next = head.usable_mode(want);
+            if head.is_refused(&next) {
+                return Err(format!("every mode was refused, {mode} last: {refused}"));
+            }
+            p.mode = next;
+        }
+        if p.mode != want {
+            info!(output = %p.name, wanted = %mode_name(&want), chosen = %mode_name(&p.mode), "using a lower mode");
+            self.request_output_reconcile();
+        }
+        Ok(())
     }
 
     /// Queue a lenient re-application of config + overrides to every head.
@@ -622,6 +836,14 @@ impl PoiseState {
             request.candidate = om.overrides.clone();
         }
         if let RequestOrigin::Ipc { names, directives } = &request.origin {
+            let asks_mode = |d: &OutputDirective| matches!(d, OutputDirective::Mode { .. });
+            if directives.iter().any(asks_mode) {
+                for name in names {
+                    if let Some(head) = om.heads.get_mut(name) {
+                        head.refused.clear();
+                    }
+                }
+            }
             for name in names {
                 let enabled = om.heads.get(name).is_some_and(|h| h.enabled);
                 let entry = (request.candidate.entry(name.clone()))
@@ -644,10 +866,7 @@ impl PoiseState {
                 changes: Vec::new(),
             });
         }
-        let strict = !matches!(
-            request.origin,
-            RequestOrigin::Reconcile | RequestOrigin::Reload
-        );
+        let strict = request.origin.is_strict();
         let plan = resolve_plan(
             &self.engine_config,
             &request.candidate,
@@ -657,7 +876,10 @@ impl PoiseState {
         let changes = plan
             .iter()
             .flatten()
-            .filter_map(|p| p.change_for(self.output_mgmt.heads.get(&p.name)?))
+            .filter_map(|p| {
+                let change = p.change_for(self.output_mgmt.heads.get(&p.name)?)?;
+                Some((p.name.clone(), p.mode, change))
+            })
             .collect();
         Some(OutputJob {
             request,
@@ -695,8 +917,12 @@ impl PoiseState {
             Ok(()) if !request.test_only => {
                 if !changes.is_empty() {
                     let by = self.output_requester(&request.origin);
-                    for change in &changes {
-                        info!(%by, "output changed: {change}");
+                    for (name, mode, change) in &changes {
+                        // Of a mode that was refused the log told already.
+                        let head = self.output_mgmt.heads.get(name);
+                        if head.is_some_and(|h| h.current_mode == Some(*mode)) {
+                            info!(%by, "output changed: {change}");
+                        }
                     }
                 }
                 self.output_mgmt.overrides = request.candidate;
@@ -727,6 +953,7 @@ impl PoiseState {
         &mut self,
         plan: &[HeadPlan],
         test_only: bool,
+        strict: bool,
     ) -> Result<(), String> {
         for p in plan {
             let head = self
@@ -742,6 +969,7 @@ impl PoiseState {
             return Ok(());
         }
         // Enable/reconfigure first so workspaces always have somewhere to go, then disable.
+        let mut errors = Vec::new();
         for p in plan.iter().filter(|p| p.enabled) {
             let Some(head) = self.output_mgmt.heads.get(&p.name) else {
                 continue;
@@ -749,25 +977,81 @@ impl PoiseState {
             if p.is_noop_for(head) {
                 continue;
             }
-            if head.enabled {
-                self.reconfigure_head(p);
-            } else {
-                self.enable_head(p);
+            let (lit, current) = (head.enabled, head.current_mode);
+            let refusal = self.output_mgmt.test_refusals.get(&p.name).copied();
+            let mut p = p.clone();
+            let settled = self.settle_mode(&mut p, strict && lit, |p| {
+                let refused = refusal.is_some_and(|r| r.refuses(&p.mode));
+                if refused && current != Some(p.mode) {
+                    Err("poise_test_refuse_modes".to_string())
+                } else {
+                    Ok(())
+                }
+            });
+            match settled {
+                Err(err) if lit => errors.push(format!("{}: {err}", p.name)),
+                _ if lit => self.reconfigure_head(&p),
+                _ => {
+                    self.enable_head(&p);
+                }
             }
         }
         for p in plan.iter().filter(|p| !p.enabled) {
             self.disable_head(&p.name);
         }
-        Ok(())
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+
+    /// `poise_test_monitor` on a virtual backend: read the port again, as the DRM backend does.
+    fn read_test_monitors(&mut self) {
+        for monitor in std::mem::take(&mut self.output_mgmt.test_monitors) {
+            let Some(head) = self.output_mgmt.heads.get(&monitor.port) else {
+                continue;
+            };
+            let mut seen = HeadInfo {
+                serial: monitor.serial,
+                modes: monitor.modes,
+                ..head.clone()
+            };
+            seen.caps.custom_modes = false;
+            self.port_read_again(seen);
+        }
+    }
+
+    /// `seen` is what the port of a known head says now.
+    fn port_read_again(&mut self, mut seen: HeadInfo) {
+        let Some(head) = self.output_mgmt.heads.get(&seen.name) else {
+            return;
+        };
+        let reread = head.reread(&seen);
+        info!(output = %seen.name, "port read again: {reread:?}");
+        match reread {
+            Reread::Same => return,
+            Reread::NewModes => {}
+            Reread::OtherMonitor => {
+                self.unregister_head(&seen.name);
+                seen.enabled = false;
+                seen.output_id = None;
+                seen.current_mode = None;
+                seen.refused.clear();
+            }
+        }
+        self.register_head(seen);
+        self.request_output_reconcile();
     }
 
     /// Drain and apply all queued requests on a virtual backend.
     pub fn process_virtual_output_requests(&mut self) {
+        self.read_test_monitors();
         while let Some(job) = self.next_output_job() {
             let result = match &job.plan {
                 Ok(plan) => {
                     let plan = plan.clone();
-                    self.apply_virtual_output_plan(&plan, job.test_only())
+                    self.apply_virtual_output_plan(&plan, job.test_only(), job.strict())
                 }
                 Err(_) => Ok(()),
             };
@@ -802,8 +1086,7 @@ impl PoiseState {
             plan.mode.height,
             plan.mode.refresh_mhz as i32,
             head.physical_mm,
-            &head.make,
-            &head.model,
+            [&head.make, &head.model, &head.serial],
             plan.position,
             plan.scale as f32,
         );
@@ -818,6 +1101,7 @@ impl PoiseState {
             h.scale = plan.scale;
             h.transform = plan.transform;
             h.adaptive_sync = plan.adaptive_sync;
+            h.choose_mode = false;
         }
         info!(output = %plan.name, "output enabled");
         self.output_heads_changed();
@@ -849,6 +1133,7 @@ impl PoiseState {
             h.scale = plan.scale;
             h.transform = plan.transform;
             h.adaptive_sync = plan.adaptive_sync;
+            h.choose_mode = false;
         }
         self.output_heads_changed();
     }
@@ -995,6 +1280,8 @@ mod tests {
                 kms_hdr: false,
             },
             order,
+            refused: Vec::new(),
+            choose_mode: false,
         }
     }
 
@@ -1239,5 +1526,103 @@ mod tests {
         assert!(!edp.enabled);
         assert!(dp.enabled);
         assert_eq!(dp.position, (0, 0));
+    }
+
+    #[test]
+    fn a_refused_mode_falls_back_step_by_step() {
+        let modes = vec![
+            mode(3840, 2160, 60_000, true),
+            mode(3840, 2160, 23_976, false),
+            mode(3840, 2160, 30_000, false),
+            mode(2560, 1440, 144_000, false),
+            mode(2560, 1440, 59_951, false),
+            mode(1920, 1080, 60_000, false),
+        ];
+        let mut h = head("DP-1", 0, modes.clone(), 1.0);
+        let want = modes[0];
+        assert_eq!(h.usable_mode(want), want);
+        let mut tried = vec![want];
+        while h.refused.len() < modes.len() {
+            h.refused.push(*tried.last().unwrap());
+            let next = h.usable_mode(want);
+            if h.is_refused(&next) {
+                break;
+            }
+            tried.push(next);
+        }
+        let sizes: Vec<_> = tried.iter().map(|m| (m.width, m.refresh_mhz)).collect();
+        // Not 1440p at 144 Hz, which needs more than the refused one. Films' rates come last.
+        assert_eq!(
+            sizes,
+            [
+                (3840, 60_000),
+                (3840, 30_000),
+                (2560, 59_951),
+                (1920, 60_000),
+                (3840, 23_976)
+            ]
+        );
+        // With all refused, the last one tried stays.
+        assert_eq!(h.usable_mode(want).refresh_mhz, 23_976);
+    }
+
+    #[test]
+    fn a_plan_leaves_out_refused_modes_also_from_the_config() {
+        let mut heads = heads();
+        let mut cfg = EngineConfig::default();
+        cfg.output_entry_mut("DP-1").mode = Some(OutputModeConfig {
+            width: 2560,
+            height: 1440,
+            refresh_mhz: Some(144_000),
+        });
+        let chosen = |heads: &BTreeMap<_, _>| {
+            let plan = resolve_plan(&cfg, &BTreeMap::new(), heads, false).unwrap();
+            (plan[0].mode.refresh_mhz, plan[1].mode.refresh_mhz)
+        };
+        assert_eq!(chosen(&heads), (120_000, 143_912));
+        let dp = heads.get_mut("DP-1").unwrap();
+        dp.refused.push(mode(2560, 1440, 143_912, false));
+        assert_eq!(chosen(&heads), (120_000, 59_951));
+    }
+
+    #[test]
+    fn a_mode_the_monitor_lacks_costs_only_the_mode() {
+        let mut cfg = EngineConfig::default();
+        let dp = cfg.output_entry_mut("DP-1");
+        dp.scale = Some(1.5);
+        dp.position = Some((5000, 0));
+        dp.mode = Some(OutputModeConfig {
+            width: 640,
+            height: 480,
+            refresh_mhz: None,
+        });
+        let plan = resolve_plan(&cfg, &BTreeMap::new(), &heads(), false).unwrap();
+        let dp = &plan[1];
+        assert_eq!(
+            (dp.mode.width, dp.scale, dp.position),
+            (2560, 1.5, (5000, 0))
+        );
+    }
+
+    #[test]
+    fn a_port_read_again_tells_monitors_and_modes_apart() {
+        let old = heads().remove("DP-1").unwrap();
+        assert_eq!(old.reread(&old.clone()), Reread::Same);
+        let mut fewer = old.clone();
+        fewer.modes.pop();
+        assert_eq!(old.reread(&fewer), Reread::NewModes);
+        let other = HeadInfo {
+            serial: "S2".into(),
+            ..old.clone()
+        };
+        assert_eq!(old.reread(&other), Reread::OtherMonitor);
+        // A dock that loses the EDID for a moment is not another monitor; one that was slow is.
+        let silent = HeadInfo {
+            make: "Unknown".into(),
+            model: "DP-1".into(),
+            ..fewer.clone()
+        };
+        assert_eq!(old.reread(&silent), Reread::NewModes);
+        assert_eq!(silent.reread(&old), Reread::OtherMonitor);
     }
 }

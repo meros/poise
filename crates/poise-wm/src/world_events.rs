@@ -35,7 +35,7 @@ impl WmState {
                 let events = self.remove_output(*output);
                 if *disabled {
                     // Enabling it again lights it (a lid that opens must show the panel).
-                    self.output_powered_off.remove(&last.name);
+                    self.output_powered_off.retain(|o| o.port != last.name);
                 }
                 events
             }

@@ -1,7 +1,7 @@
 //! Tier 1: workspace migration policy on output unplug / disable / replug (Sway semantics).
 
 use poise_math::Rect;
-use poise_wm::{OutputId, WmCommand, WmState, WorkspaceId};
+use poise_wm::{OutputId, OutputRef, WmCommand, WmState, WorkspaceId};
 use proptest::prelude::*;
 
 fn ws_named(wm: &WmState, name: &str) -> WorkspaceId {
@@ -115,17 +115,16 @@ fn a_focused_empty_workspace_that_goes_home_stays_in_view() {
 }
 
 #[test]
-fn explicit_move_to_output_forgets_hotplug_home() {
+fn explicit_move_to_output_goes_before_the_hotplug_home() {
     let (mut wm, edp, dp) = laptop_plus_external();
     wm.remove_output(dp);
     let ws2 = ws_named(&wm, "2");
     assert_eq!(
-        wm.workspace_home.get(&ws2).map(String::as_str),
-        Some("DP-1")
+        wm.workspace_home.get(&ws2),
+        Some(&vec![OutputRef::port("DP-1")])
     );
     wm.apply(WmCommand::FocusWorkspace("2".into()));
     wm.apply(WmCommand::MoveWorkspaceToOutput("eDP-1".into()));
-    assert!(!wm.workspace_home.contains_key(&ws2));
     wm.add_output("DP-1", Rect::new(1920.0, 0.0, 2560.0, 1440.0), 1.0);
     assert_eq!(wm.workspaces[&ws2].output, Some(edp));
     wm.check_invariants().unwrap();
@@ -159,6 +158,204 @@ fn removing_every_output_then_replugging_adopts_orphans() {
     let (dp2, _) = wm.add_output("DP-1", Rect::new(1920.0, 0.0, 2560.0, 1440.0), 1.0);
     assert_eq!(wm.workspaces[&ws_named(&wm, "2")].output, Some(dp2));
     assert!(output_named(&wm, "eDP-1").is_none());
+}
+
+/// Plug the monitor `Maker Screen <serial>` into `port`, right of the laptop.
+fn plug(wm: &mut WmState, port: &str, serial: &str) -> OutputId {
+    let rect = Rect::new(1920.0, 0.0, 2560.0, 1440.0);
+    let (id, _) = wm.add_output_detailed(port, "Maker", "Screen", serial, rect, 1.0, 60_000);
+    wm.check_invariants().unwrap();
+    id
+}
+
+fn unplug(wm: &mut WmState, port: &str) {
+    wm.remove_output(output_named(wm, port).expect("plugged in"));
+    wm.check_invariants().unwrap();
+}
+
+fn laptop() -> WmState {
+    let mut wm = WmState::new();
+    wm.add_output("eDP-1", Rect::new(0.0, 0.0, 1920.0, 1200.0), 1.0);
+    wm.open_window("on the laptop", "app");
+    wm
+}
+
+/// Workspace `name` with a window, on the output on `port`.
+fn work_on(wm: &mut WmState, port: &str, name: &str) {
+    wm.apply(WmCommand::FocusOutput(output_named(wm, port).unwrap()));
+    wm.apply(WmCommand::FocusWorkspace(name.into()));
+    wm.open_window(name, "app");
+}
+
+fn port_of(wm: &WmState, workspace: &str) -> String {
+    let output = wm.workspaces[&ws_named(wm, workspace)].output.unwrap();
+    wm.outputs[&output].name.clone()
+}
+
+#[test]
+fn workspaces_follow_a_monitor_to_another_port() {
+    let mut wm = laptop();
+    plug(&mut wm, "DP-1", "S1");
+    work_on(&mut wm, "DP-1", "5");
+    work_on(&mut wm, "DP-1", "6");
+    unplug(&mut wm, "DP-1");
+    assert_eq!(port_of(&wm, "5"), "eDP-1");
+
+    let dp = plug(&mut wm, "DP-7", "S1");
+    assert_eq!(port_of(&wm, "5"), "DP-7");
+    assert_eq!(port_of(&wm, "6"), "DP-7");
+    assert_eq!(port_of(&wm, "1"), "eDP-1");
+    assert_eq!(wm.outputs[&dp].active_workspace, ws_named(&wm, "6"));
+}
+
+#[test]
+fn two_monitors_that_change_ports_keep_their_workspaces() {
+    let mut wm = laptop();
+    plug(&mut wm, "DP-1", "S1");
+    plug(&mut wm, "DP-2", "S2");
+    work_on(&mut wm, "DP-1", "5");
+    work_on(&mut wm, "DP-2", "6");
+    unplug(&mut wm, "DP-1");
+    unplug(&mut wm, "DP-2");
+    // Each is on the port of the other now.
+    plug(&mut wm, "DP-1", "S2");
+    assert_eq!(port_of(&wm, "6"), "DP-1");
+    plug(&mut wm, "DP-2", "S1");
+    assert_eq!(port_of(&wm, "5"), "DP-2");
+    assert_eq!(port_of(&wm, "6"), "DP-1");
+}
+
+#[test]
+fn equal_monitors_without_serials_go_by_port_and_then_in_order() {
+    let mut wm = laptop();
+    plug(&mut wm, "DP-9", "");
+    plug(&mut wm, "DP-10", "");
+    work_on(&mut wm, "DP-9", "5");
+    work_on(&mut wm, "DP-10", "6");
+    // On the same ports, in the other order.
+    unplug(&mut wm, "DP-9");
+    unplug(&mut wm, "DP-10");
+    plug(&mut wm, "DP-10", "");
+    plug(&mut wm, "DP-9", "");
+    assert_eq!(
+        (port_of(&wm, "5"), port_of(&wm, "6")),
+        ("DP-9".into(), "DP-10".into())
+    );
+    // Both on new ports.
+    unplug(&mut wm, "DP-9");
+    unplug(&mut wm, "DP-10");
+    plug(&mut wm, "DP-11", "");
+    plug(&mut wm, "DP-12", "");
+    assert_eq!(
+        (port_of(&wm, "5"), port_of(&wm, "6")),
+        ("DP-11".into(), "DP-12".into())
+    );
+    // One of them alone, while the other stays.
+    unplug(&mut wm, "DP-11");
+    plug(&mut wm, "DP-13", "");
+    assert_eq!(
+        (port_of(&wm, "5"), port_of(&wm, "6")),
+        ("DP-13".into(), "DP-12".into())
+    );
+}
+
+#[test]
+fn a_workspace_knows_the_monitors_of_two_desks() {
+    let mut wm = laptop();
+    plug(&mut wm, "DP-1", "home");
+    work_on(&mut wm, "DP-1", "5");
+    unplug(&mut wm, "DP-1");
+    // Another monitor on the same port takes the workspace, as in sway.
+    plug(&mut wm, "DP-1", "office");
+    assert_eq!(port_of(&wm, "5"), "DP-1");
+    unplug(&mut wm, "DP-1");
+    plug(&mut wm, "DP-4", "office");
+    assert_eq!(port_of(&wm, "5"), "DP-4");
+    // The one it was on first is better, also while the other one is there.
+    plug(&mut wm, "DP-6", "home");
+    assert_eq!(port_of(&wm, "5"), "DP-6");
+    // A third monitor on a port that was theirs takes nothing from them.
+    unplug(&mut wm, "DP-4");
+    plug(&mut wm, "DP-4", "other");
+    assert_eq!(port_of(&wm, "5"), "DP-6");
+}
+
+#[test]
+fn another_monitor_on_the_port_does_not_come_up_dark() {
+    let mut wm = laptop();
+    let dp = plug(&mut wm, "DP-1", "S1");
+    wm.outputs.get_mut(&dp).unwrap().power = false;
+    unplug(&mut wm, "DP-1");
+    let other = plug(&mut wm, "DP-1", "S2");
+    assert!(wm.outputs[&other].power);
+    unplug(&mut wm, "DP-1");
+    let same = plug(&mut wm, "DP-3", "S1");
+    assert!(!wm.outputs[&same].power, "standby drops the link");
+}
+
+#[test]
+fn a_new_poise_knows_the_monitors_too() {
+    let mut old = laptop();
+    plug(&mut old, "DP-1", "S1");
+    work_on(&mut old, "DP-1", "5");
+    work_on(&mut old, "eDP-1", "1");
+    let while_plugged_in = old.session();
+    unplug(&mut old, "DP-1");
+    let while_away = old.session();
+    for session in [while_plugged_in, while_away] {
+        let json = serde_json::to_string(&session).unwrap();
+        let mut new = WmState::new();
+        new.add_output("eDP-1", Rect::new(0.0, 0.0, 1920.0, 1200.0), 1.0);
+        new.restore_session(serde_json::from_str(&json).unwrap())
+            .unwrap();
+        assert_eq!(port_of(&new, "5"), "eDP-1");
+        plug(&mut new, "DP-8", "S1");
+        assert_eq!(port_of(&new, "5"), "DP-8");
+
+        // It came on another port before the new Poise read the session.
+        let mut new = WmState::new();
+        new.add_output("eDP-1", Rect::new(0.0, 0.0, 1920.0, 1200.0), 1.0);
+        plug(&mut new, "DP-8", "S1");
+        new.restore_session(serde_json::from_str(&json).unwrap())
+            .unwrap();
+        new.check_invariants().unwrap();
+        assert_eq!(port_of(&new, "5"), "DP-8");
+    }
+}
+
+#[test]
+fn a_session_of_an_older_poise_goes_by_port() {
+    let mut old = laptop();
+    plug(&mut old, "DP-1", "S1");
+    work_on(&mut old, "DP-1", "5");
+    unplug(&mut old, "DP-1");
+    let mut session = old.session();
+    assert_eq!(session.workspace_home[&ws_named(&old, "5")], "DP-1");
+    session.homes = None;
+    session.last_active = None;
+    for output in &mut session.outputs {
+        output.monitor = None;
+    }
+    let mut new = WmState::new();
+    new.add_output("eDP-1", Rect::new(0.0, 0.0, 1920.0, 1200.0), 1.0);
+    new.restore_session(session).unwrap();
+    plug(&mut new, "DP-1", "S1");
+    assert_eq!(port_of(&new, "5"), "DP-1");
+}
+
+#[test]
+fn an_assignment_by_monitor_works_when_the_monitor_comes() {
+    let mut wm = laptop();
+    wm.apply(WmCommand::FocusWorkspace("5".into()));
+    wm.open_window("five", "app");
+    wm.workspace_outputs = vec![poise_wm::workspace_ops::WorkspaceAssignment {
+        workspace: "5".into(),
+        outputs: vec!["Maker Screen S1".into()],
+    }];
+    plug(&mut wm, "DP-2", "S9");
+    assert_eq!(port_of(&wm, "5"), "eDP-1");
+    plug(&mut wm, "DP-3", "S1");
+    assert_eq!(port_of(&wm, "5"), "DP-3");
 }
 
 #[derive(Debug, Clone)]

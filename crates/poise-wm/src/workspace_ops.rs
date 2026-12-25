@@ -277,8 +277,8 @@ impl WmState {
         let dst = self.resolve_output_target(target).ok_or_else(|| {
             CommandError::Failed(format!("Can't find output with name/direction '{target}'"))
         })?;
-        // An explicit move replaces any remembered hotplug home.
-        self.workspace_home.remove(&ws_id);
+        // It belongs there now, before the outputs that it waits for.
+        self.prefer_home(ws_id, dst);
         let src = self.workspaces.get(&ws_id).and_then(|ws| ws.output);
         if src == Some(dst) {
             return Ok(());
