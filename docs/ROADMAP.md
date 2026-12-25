@@ -27,8 +27,8 @@ Not in a group: the version number 0.9.0, last of all.
    screen are not known. The tools are ready: [`dev/perf-session`](../dev/perf-session/README.md),
    about 45 minutes, and the comparison with sway, niri and Hyprland in [COMPARE.md](COMPARE.md),
    about 5 hours.
-2. **See whether a real screen shows what the benchmark does:** 5 to 7 times more instructions for
-   each event of a 1000 Hz mouse, and 17 ms from the focus key to a frame. See
+2. **Land the fixes for what costs more in 0.9:** a mouse that moves during a fade, and the focus
+   ring that starts a frame late. Both are written (`perf/look-pass-per-frame`). See
    [PERFORMANCE.md](PERFORMANCE.md#where-09-costs-more).
 3. **Keep Vulkan's small buffers from frame to frame.** Making them anew is why a held resize key
    with 40 windows takes 16 to 18 % more CPU time than with GLES.
