@@ -653,6 +653,123 @@ fn hotplug_disable_and_lid_switch_migrate_workspaces_and_back() {
     );
 }
 
+fn ok(comp: &HeadlessCompositor, command: &str) {
+    let reply = comp.run_command(command);
+    assert!(reply.contains("true"), "{command}: {reply}");
+}
+
+fn size(outs: &[IpcOutput], name: &str) -> (u32, u32) {
+    let mode = &output(outs, name).current_mode;
+    (mode.width as u32, mode.height as u32)
+}
+
+#[test]
+fn workspaces_return_to_the_monitor_on_another_port() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    ok(&comp, "poise_add_virtual_output DP-1 1920 1080 S1");
+    ok(&comp, "poise_add_virtual_output DP-2 1920 1080 S2");
+    wait_ws_output(&comp, "2", "DP-1");
+    wait_ws_output(&comp, "3", "DP-2");
+    ok(&comp, "poise_remove_virtual_output DP-1");
+    ok(&comp, "poise_remove_virtual_output DP-2");
+    wait_ws_output(&comp, "2", "HEADLESS-1");
+    wait_ws_output(&comp, "3", "HEADLESS-1");
+    // The dock gave the first one the port of the second, and that one a new port.
+    ok(&comp, "poise_add_virtual_output DP-2 1920 1080 S1");
+    ok(&comp, "poise_add_virtual_output DP-5 1920 1080 S2");
+    wait_ws_output(&comp, "3", "DP-5");
+    assert_eq!(ws_output(&comp, "2"), "DP-2");
+    assert_eq!(ws_output(&comp, "1"), "HEADLESS-1");
+}
+
+#[test]
+fn a_workspace_assigned_to_a_monitor_goes_there_when_it_comes() {
+    let config = poise_config::sway::parse_sway_config(
+        "workspace 7 output \"Poise Virtual S1\"\nworkspace 8 output DP-9\n",
+    );
+    let comp = HeadlessCompositor::start_with_config(1280, 720, config);
+    ok(&comp, "poise_add_virtual_output DP-1 1920 1080 S1");
+    wait_ws_output(&comp, "7", "DP-1");
+    ok(&comp, "poise_add_virtual_output DP-9 1920 1080 S9");
+    wait_ws_output(&comp, "8", "DP-9");
+}
+
+#[test]
+fn another_monitor_on_a_connected_port_is_read_again() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    ok(&comp, "poise_add_virtual_output DP-1 3840 2160 S1");
+    wait_ws_output(&comp, "2", "DP-1");
+    let id = |outs: &[IpcOutput]| output(outs, "DP-1").serial.clone();
+    assert_eq!(id(&comp.get_outputs()), "S1");
+
+    // Never disconnected: another monitor, with other modes.
+    ok(&comp, "poise_test_monitor DP-1 S2 1920x1080 1280x720");
+    let outs = wait_outputs(&comp, "the new monitor", |o| {
+        o.iter().any(|x| x.name == "DP-1" && x.serial == "S2")
+    });
+    assert_eq!(size(&outs, "DP-1"), (1920, 1080));
+    assert_eq!(output(&outs, "DP-1").modes.len(), 2);
+
+    // The same monitor through a faster link: it gets its best mode, and its workspace stays.
+    let workspace = output(&outs, "DP-1").current_workspace.clone();
+    ok(
+        &comp,
+        "poise_test_monitor DP-1 S2 2560x1440 1920x1080 1280x720",
+    );
+    let outs = wait_outputs(&comp, "the best mode", |o| size(o, "DP-1") == (2560, 1440));
+    assert_eq!(output(&outs, "DP-1").current_workspace, workspace);
+
+    // The first monitor on another port still has its workspace.
+    ok(&comp, "poise_add_virtual_output DP-4 3840 2160 S1");
+    wait_ws_output(&comp, "2", "DP-4");
+}
+
+#[test]
+fn a_refused_mode_falls_back_and_the_other_screens_stay_lit() {
+    let comp = HeadlessCompositor::start(1280, 720);
+    ok(&comp, "poise_add_virtual_output DP-1 1024 768 S1");
+    ok(&comp, "poise_test_refuse_modes DP-1 1920x1080");
+    ok(
+        &comp,
+        "poise_test_monitor DP-1 S2 3840x2160@60 2560x1440@60 1920x1080@60 1280x720@60",
+    );
+    ok(&comp, "poise_add_virtual_output DP-2 1280 720 S3");
+    let outs = wait_outputs(&comp, "a lower mode", |o| {
+        o.iter().any(|x| x.name == "DP-2") && size(o, "DP-1") == (1920, 1080)
+    });
+    assert!(outs.iter().all(|o| o.active && o.power), "{outs:#?}");
+    // The one beside it stands where the chosen mode ends, not the wanted one.
+    let (left, right) = (output(&outs, "DP-1").rect, output(&outs, "DP-2").rect);
+    assert_eq!(right.x, left.x + left.width);
+
+    // Asked for by name, it is refused, and the screen keeps what works.
+    comp.run_command("output DP-1 mode 3840x2160");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(size(&comp.get_outputs(), "DP-1"), (1920, 1080));
+    // Another command for the output still works.
+    comp.run_command("output DP-1 scale 1.5");
+    let outs = wait_outputs(&comp, "scale", |o| output(o, "DP-1").scale == 1.5);
+    assert_eq!(size(&outs, "DP-1"), (1920, 1080));
+
+    // Nothing at all works: the others are not touched.
+    ok(&comp, "poise_test_refuse_modes DP-1 1x1");
+    ok(
+        &comp,
+        "poise_test_monitor DP-1 S4 3840x2160@60 2560x1440@60",
+    );
+    let outs = wait_outputs(&comp, "the new monitor", |o| {
+        o.iter().any(|x| x.serial == "S4")
+    });
+    for name in ["HEADLESS-1", "DP-2"] {
+        let other = output(&outs, name);
+        assert!(other.active && other.power, "{other:#?}");
+        assert_eq!(
+            (other.current_mode.width, other.current_mode.height),
+            (1280, 720)
+        );
+    }
+}
+
 /// The `done` events since the last call, once `cond` holds and nothing more is on its way.
 fn dones_after(
     c: &mut Client,

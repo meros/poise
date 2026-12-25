@@ -335,6 +335,8 @@ impl PoiseState {
                     output_id: None,
                     caps: Self::virtual_head_caps(),
                     order: 0,
+                    refused: Vec::new(),
+                    choose_mode: false,
                 });
                 self.request_output_reconcile();
                 self.process_virtual_output_requests();
@@ -343,6 +345,51 @@ impl PoiseState {
             }
             let reply = json!([{ "success": false, "error": "bad or duplicate output" }]);
             return Some(reply.to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("poise_test_monitor ") {
+            // Another monitor, or the same one with other modes, on a port that stays connected:
+            // `poise_test_monitor PORT SERIAL WxH[@HZ]...`.
+            let mut parts = rest.split_whitespace();
+            let port = parts
+                .next()
+                .filter(|p| self.output_mgmt.heads.contains_key(*p));
+            let serial = parts.next();
+            let modes: Option<Vec<_>> = parts.map(test_mode).collect();
+            let ok = if let (Some(port), Some(serial), Some(mut modes)) = (port, serial, modes)
+                && let Some(first) = modes.first_mut()
+            {
+                first.preferred = true;
+                let monitor = crate::outputs::TestMonitor {
+                    port: port.to_string(),
+                    serial: serial.to_string(),
+                    modes,
+                };
+                self.output_mgmt.test_monitors.push(monitor);
+                true
+            } else {
+                false
+            };
+            return Some(json!([{ "success": ok }]).to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("poise_test_refuse_modes ") {
+            // Hardware that takes no mode larger than this:
+            // `poise_test_refuse_modes PORT WxH [late] | PORT off`.
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            let ok = if let [port, "off"] = parts.as_slice() {
+                self.output_mgmt.test_refusals.remove(*port).is_some()
+            } else if let [port, size, late @ ..] = parts.as_slice()
+                && let Some(mode) = test_mode(size)
+            {
+                let refusal = crate::outputs::TestRefusal {
+                    width: mode.width,
+                    height: mode.height,
+                    late: late == ["late"],
+                };
+                let refusals = &mut self.output_mgmt.test_refusals;
+                refusals.insert((*port).to_string(), refusal);
+                true
+            } else {
+                false
+            };
+            return Some(json!([{ "success": ok }]).to_string());
         } else if let Some(name) = trimmed.strip_prefix("poise_remove_virtual_output ") {
             let name = name.trim().to_string();
             let ok = self.output_mgmt.heads.contains_key(&name);
@@ -368,4 +415,16 @@ impl PoiseState {
         }
         None
     }
+}
+
+/// `WxH` or `WxH@HZ`.
+fn test_mode(text: &str) -> Option<poise_types::OutputModeInfo> {
+    let (size, hz) = text.split_once('@').unwrap_or((text, "60"));
+    let (w, h) = size.split_once('x')?;
+    Some(poise_types::OutputModeInfo {
+        width: w.parse().ok()?,
+        height: h.parse().ok()?,
+        refresh_mhz: hz.parse::<u32>().ok()?.checked_mul(1_000)?,
+        preferred: false,
+    })
 }
