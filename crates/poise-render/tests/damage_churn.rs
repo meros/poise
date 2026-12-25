@@ -1,6 +1,8 @@
 //! A frame drawn only where the damage diff says must look like a full redraw, while nodes come,
 //! go, change order and change: a damage that misses something leaves old pixels behind. Each
-//! frame is drawn by both renderers ([`Mirror`]) and compared with a fresh full redraw.
+//! frame is drawn by both renderers ([`Mirror`]) and compared with a fresh full redraw. The partial
+//! frames come from a kept graph ([`KeptGraph`]), patched where only nodes changed in place, as the
+//! backends draw.
 
 #[path = "support/mirror.rs"]
 mod mirror;
@@ -9,7 +11,7 @@ use std::collections::HashMap;
 
 use mirror::Mirror;
 use poise_math::{LinearRgba, Rect, Srgba};
-use poise_render::{KmsCapabilities, RenderGraph, RgbaFrame};
+use poise_render::{KeptGraph, KmsCapabilities, RenderGraph, RgbaFrame};
 use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind};
 
 const OUTPUT: Rect = Rect {
@@ -132,7 +134,8 @@ fn render(gpu: &mut Mirror, graph: &RenderGraph, age: u8) -> RgbaFrame {
     frame
 }
 
-fn churn(seed: u64, frames: usize) {
+/// Returns how many partial frames were drawn from a patched graph.
+fn churn(seed: u64, frames: usize) -> u64 {
     let mut rng = Rng(seed);
     let mut scene = SceneGraph::new();
     let mut nodes = Vec::new();
@@ -143,7 +146,13 @@ fn churn(seed: u64, frames: usize) {
     let _ = scene.damage.take_clipped(OUTPUT);
     let (w, h) = (OUTPUT.w as u32, OUTPUT.h as u32);
     let mut gpu = Mirror::new_software_sized(w, h).expect("software renderers");
-    render(&mut gpu, &graph(&scene, vec![OUTPUT]), 0);
+    let mut kept = KeptGraph::new();
+    let caps = KmsCapabilities::default();
+    render(
+        &mut gpu,
+        kept.compile(&scene, OUTPUT, vec![OUTPUT], caps.clone(), None),
+        0,
+    );
     // Draws every frame in full, from nothing.
     let mut fresh = Mirror::new_software_sized(w, h).expect("software renderers");
 
@@ -156,7 +165,8 @@ fn churn(seed: u64, frames: usize) {
         if damage.is_empty() {
             continue;
         }
-        let partial = render(&mut gpu, &graph(&scene, damage.clone()), 1);
+        let partial_graph = kept.compile(&scene, OUTPUT, damage.clone(), caps.clone(), None);
+        let partial = render(&mut gpu, partial_graph, 1);
         let full = render(&mut fresh, &graph(&scene, vec![OUTPUT]), 0);
         // Shadows round a little differently when drawn in pieces: the mirror's tolerance for
         // effects. A leftover is far beyond it.
@@ -176,15 +186,22 @@ fn churn(seed: u64, frames: usize) {
             diff.diff_ratio() * 100.0
         );
     }
+    kept.patches()
 }
 
 #[test]
 fn partial_frames_match_full_redraws_while_nodes_come_go_and_reorder() {
+    let mut patched = 0;
     for seed in [
         0x9E37_79B9_7F4A_7C15,
         0xD1B5_4A32_D192_ED03,
         0x2545_F491_4F6C_DD1D,
     ] {
-        churn(seed, 60);
+        patched += churn(seed, 60);
     }
+    // Moves and new kinds are patched; nodes that come, go or change order compile in full.
+    assert!(
+        patched > 10,
+        "{patched} partial frames came from a patched graph"
+    );
 }
