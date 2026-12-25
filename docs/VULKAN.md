@@ -69,11 +69,20 @@ buffers it has imported, so that a wake need not bring them back. GLES cannot: S
 imported dmabufs in a cache of its own for as long as the client has them, and offers no way to
 empty it.
 
-Poise sets `ANV_DEBUG=no-slab` for itself, not for apps. It saves memory and costs CPU time: about
-11 small buffers for each frame become objects of their own in the kernel, about 0.5 ms while 40
-windows are resized, and nothing at rest. Buffers that are used again from frame to frame will end
-that, after 0.9. Intel's driver otherwise packs small allocations into blocks of 2 to 8 MB that stay
-almost empty, 30 to 50 MB in all. The numbers above are from Mesa 26.3.2. The drivers of 26.2.6 and
+Poise sets `ANV_DEBUG=no-slab` for itself, not for apps. Intel's driver otherwise packs small
+allocations into blocks of 2 to 8 MB that stay almost empty, 30 to 50 MB in all. Without them each
+small allocation is an object of its own in the kernel. In 0.9 a held resize key with 40 windows
+made 3203 of them in a run of the benchmark (`tiled_resize_40hz`, 40 windows), mostly the pictures
+of windows that change size at each step, and cost about 0.5 ms for each frame.
+
+After 0.9 the renderer keeps small memory it is done with (up to 1 MB each, 16 MB in all) for the
+next allocation of its type, and samples the edge colours of a frame in kept images with one wait
+for the GPU instead of one for each window. **Confirmed:** 300 kernel objects in that run instead
+of 3203. **Not confirmed:** the CPU time. The runs so far were made while the laptop was in use,
+with spreads of 20 to 58 %, and paired runs on a quiet machine are still to come. Memory at rest
+is as before (the renderer's own count the same, the kernel's within 2 %). While windows are
+resized the peak is 6 % higher, still below GLES, and just after it the kernel's count is 18 %
+higher until the desktop has been quiet for 10 s, when the kept memory is given back. The numbers above are from Mesa 26.3.2. The drivers of 26.2.6 and
 26.3.1 know the option too. A Mesa that does not know it skips the name without a word
 (`parse_debug_string`; tried with a name that does not exist), and the memory is then back where it
 was.
