@@ -321,6 +321,24 @@ For the same reason the lower heap numbers (5 to 78 % down) are not shown to be 
 
 In the recording of group E, `edge` needed 20 to 32 % more instructions than `fx` to open, close and drag windows; the goal was 10 %. In this one it needs 12 to 24 % fewer than it did then, which is between 8 % fewer and 6 % more than `fx` needed there. The two recordings are of different commits, and `fx` was not measured again. The scenes are `floating_drag`, `floating_drag_1000hz`, `window_open` and `window_close`, with the recording renderer.
 
+### Version 0.9: with Vulkan, and with a wallpaper
+
+`baselines/v0.9.json` was recorded again on 2026-12-25 with `--runs 3` at `931bb3e6` (group N), on a calm machine, and has Vulkan's metrics too. `baselines/v0.9-wallpaper.json` is the same commit with a picture behind the windows, GLES and Vulkan in turn; it gates nothing. What moved against the recording at `c1bca6cb` is in the commit, `b63fb628`.
+
+Against `baselines/v0.8.json` (recording renderer, instructions for one step):
+
+| Scene | v0.8 | v0.9 | |
+| --- | ---: | ---: | --- |
+| `client_commit_60hz/1`, `/10`, `/40` | 164 k, 453 k, 1.63 M | 151 k, 312 k, 0.998 M | 8, 31, 39 % fewer |
+| `tiled_resize_40hz/10`, `/40` | 8.04 M, 71.5 M | 6.42 M, 32.0 M | 20, 55 % fewer |
+| `pointer_1000hz/1` | 23.1 k | 29.3 k | 27 % more |
+| `pointer_1000hz/10`, `/40` | 73.7 k, 302 k | 506 k, 1.54 M | 6.9 and 5.1 times more: nearly every event now draws a frame in this bench, before only one in 12 to 23. For each frame it is 2.4 to 3.3 times fewer |
+| `workspace_switch/10`, `/40` | 1.30 M, 3.84 M | 3.39 M, 10.2 M | 2.6 and 2.7 times more: it is animated now, 6.5 frames instead of 2 |
+
+The times are **no comparison**: v0.8's were recorded under high load (its file says so), v0.9's on a calm machine. The median time from an input to the app was 0.15 to 0.18 ms then and is 0.05 to 0.23 ms now. From the focus key to a frame it was 0.5 to 1.0 ms and is 17.5 ms, one frame at 60 Hz; from the key to the next one it stayed at about 1 ms.
+
+Vulkan against GLES is in [VULKAN.md](../VULKAN.md#why-vulkan-is-the-default).
+
 ## Not covered
 
 GPU time, the DRM backend's own code (KMS, planes, pacing against real vblanks), multiple outputs, XWayland and layer-shell panels. The GLES run covers the renderer's CPU side and its GPU memory; `dev/compare` covers the DRM backend from the outside, memory included. Steps that change those parts need their own measurement.

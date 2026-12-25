@@ -41,24 +41,25 @@ Poise also goes to GLES by itself:
 
 ## Why Vulkan is the default
 
-Since 0.9, by the owner's decision of 24 December 2026. The measurements against GLES were met.
-**The trial in daily use was not done:** three normal days with sleep, lock and replug were planned,
-and the owner chose to release without them.
+Since 0.9, by the owner's decision of 24 December 2026. The measurements against GLES were met, but
+for the CPU time in one scene. **The trial in daily use was not done:** three normal days with
+sleep, lock and replug were planned, and the owner chose to release without them.
 
 | What | Asked for | Result |
 | --- | --- | --- |
-| GPU time | edge, with a wallpaper, 1, 10 and 40 windows: no scene slower than GLES | Met on 24 Dec 2026: 4 to 11 % less with 1 window, 3 to 11 % less with 10, about the same with 40 |
-| CPU time | the same runs: no scene with more CPU time than GLES | Met: the same or less. Opening and closing windows, and 1 window, vary much from run to run |
-| GPU memory | the kernel's count at most 10 % above GLES | Met at rest and at the peak: below GLES with 1, 10 and 40 windows (98 against 106 MB with 1). For about 10 s after drawing with 1 window it is 11 % above |
+| GPU time | edge, with a wallpaper, 1, 10 and 40 windows: no scene slower than GLES | Met: 2 to 14 % less for each frame with 1 window, 1 to 18 % less with 10. With 40, from 6 % less to 3 % more, which is within the spread, and 46 % less while tiles are resized |
+| CPU time | the same runs: no scene with more CPU time than GLES | **Met but for one:** a held resize key with 40 windows takes 16 to 18 % more (3.7 against 3.1 ms for each frame). The cause is not known. A tile dragged with a 1000 Hz mouse, 10 windows, took 21 % more in this recording and 5 % less in the one without a wallpaper. Elsewhere the same or less within the spread, which is often 20 % and more |
+| GPU memory | the kernel's count at most 10 % above GLES | Met: below GLES at the peak and at rest, with 1, 10 and 40 windows (117 against 131 MB at rest with 1). In a run on 24 December it was 11 % above for about 10 s after drawing with 1 window; this recording does not show that |
 | Real use | three normal days with sleep, lock, replug and the big screen, without an error | **Not done.** In use on one laptop since 23 December 2026 |
 | Sleep and wake | the first frame is no slower than with GLES | **Not done.** Once, after 9 hours with dark screens, 0.35 s of drawing |
 | A login with Vulkan | (not on the list then) | **Not done** on a real screen. Every real start with Vulkan so far took over a running session |
 | Fallback | a Vulkan that cannot start, and one that fails while it draws, end in GLES | Tested on the virtual card, and at logins in a virtual machine where Vulkan crashed or hung |
 
-The numbers come from paired, alternating runs without a screen, on one laptop with Intel Lunar Lake
-graphics and Mesa 26.3.2. **On AMD and NVIDIA Vulkan has never been tried.** On that laptop two
-frames took 0.3 and 0.9 s shortly after an unlock on 24 December. The cause is not known; the log
-now says what such a frame waited for.
+The numbers are from `docs/baselines/v0.9-wallpaper.json`, recorded on 25 December 2026: paired,
+alternating runs without a screen, on one laptop with Intel Lunar Lake graphics and Mesa 26.3.2.
+**On AMD and NVIDIA Vulkan has never been tried.** On that laptop two frames took 0.3 and 0.9 s
+shortly after an unlock on 24 December. The cause is not known; the log now says what such a frame
+waited for.
 
 One difference stays in Vulkan's favour: when the desktop is hidden it lets go of the clients'
 buffers it has imported, so that a wake need not bring them back. GLES cannot: Smithay keeps

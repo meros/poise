@@ -57,8 +57,9 @@ renderer the memory on the graphics card.
 - **The recording renderer** makes the render graph and draws nothing. Its metrics have no prefix.
 - **GLES** draws every frame on the graphics card. Its metrics start with `gles_`, and count the
   work of the driver on Poise's thread.
-- **Vulkan** metrics start with `vulkan_`. No baseline has them, so they decide nothing, though
-  Vulkan is the default renderer. `--renderer compare` shows both.
+- **Vulkan,** the default renderer, has metrics that start with `vulkan_`. `just baseline` does not
+  measure them. `--renderer vulkan` does, and its counts then decide as the others do;
+  `--renderer compare` shows GLES and Vulkan side by side.
 
 ## When it fails
 
@@ -86,9 +87,16 @@ cargo bench -p poise-bench --bench baseline -- --runs 3 --save docs/baselines/v0
 `--save` refuses a recording whose runs do not agree. In the same commit, say which numbers moved
 and why.
 
-`docs/baselines/v0.9.json` was recorded on 24 December 2026 on an Intel Core Ultra 7 258V, at commit
-`c1bca6cb`. Compare only with numbers from the same machine and the same graphics driver. Its times
-are no measure: part of it ran while the computer was busy.
+`docs/baselines/v0.9.json` is the one that gates. It was recorded on 25 December 2026 on an Intel
+Core Ultra 7 258V, at commit `931bb3e6`, on a calm computer on mains: the recording renderer and
+GLES, then Vulkan added with `--renderer vulkan --merge`, 3 runs each, without a wallpaper. Compare
+only with numbers from the same machine and the same graphics driver. `latency_open_to_frame` is no
+comparison with earlier files: before `580fa027` it often measured its own 2 s timeout.
+
+`docs/baselines/v0.9-wallpaper.json` is the same commit with a picture behind the windows, GLES and
+Vulkan in turn, and the memory at rest (`--renderer compare --rest 12 --wallpaper`). It gates
+nothing. The picture is made by `dev/bench-wallpaper.py` (3840 x 2560, seed 9); its hash is in the
+file.
 
 Every recording since the first, with what changed, is in [the diary](history/performance-diary.md).
 
