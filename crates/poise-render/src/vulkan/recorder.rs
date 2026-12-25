@@ -1014,8 +1014,14 @@ impl Recorder {
 
     /// Copies a whole image into `buffer`, for the CPU.
     pub fn read_back(&mut self, dev: &Device, image: &Image, buffer: &Buffer) {
+        self.read_back_at(dev, image, buffer, 0);
+    }
+
+    /// As [`Self::read_back`], into `buffer` from byte `offset` on.
+    pub fn read_back_at(&mut self, dev: &Device, image: &Image, buffer: &Buffer, offset: u64) {
         self.use_image(dev, image, ImageState::CopySrc);
         let region = [vk::BufferImageCopy::default()
+            .buffer_offset(offset)
             .image_subresource(COLOR_LAYER)
             .image_extent(vk::Extent3D {
                 width: image.width,

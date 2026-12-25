@@ -215,6 +215,17 @@ struct Resources {
     /// The last gamma-control ramp, one row, and what it was made from. It is kept while outputs
     /// without one draw, since an SDR output may take turns with an HDR one.
     ramp: Option<(Arc<[u16]>, Image)>,
+    edge_samples: EdgeSamples,
+}
+
+/// What edge colours are sampled in ([`VulkanRenderer::sample_edge_colors`]): an image for each
+/// buffer one frame samples, and one buffer they are all read back into. They are kept, so a
+/// resize that asks again at each step makes nothing new, and all of a frame's samples wait for
+/// the GPU once.
+#[derive(Default)]
+struct EdgeSamples {
+    images: Vec<Image>,
+    buffer: Option<device::Buffer>,
 }
 
 /// Which [`MemoryTarget`] a frame is drawn into.
@@ -373,6 +384,7 @@ impl VulkanRenderBackend {
                 cursor: None,
                 wallpaper_id: 0,
                 ramp: None,
+                edge_samples: EdgeSamples::default(),
             }),
             atlas,
             upload_whole_atlas: false,
@@ -492,7 +504,10 @@ impl VulkanRenderBackend {
         res.recorder.trim(&self.dev)?;
         res.recorder
             .release_spares(&self.dev, now, Duration::ZERO)?;
-        self.dev.collect()
+        self.retire_edge_samples();
+        self.dev.collect()?;
+        self.dev.release_spare_memory();
+        Ok(())
     }
 
     /// Frees the memory of uploads and what waited for the GPU, for when no frame comes that would
@@ -504,7 +519,10 @@ impl VulkanRenderBackend {
         res.recorder.flush_uploads(&self.dev)?;
         res.recorder
             .release_spares(&self.dev, now, Duration::ZERO)?;
-        self.dev.collect()
+        self.retire_edge_samples();
+        self.dev.collect()?;
+        self.dev.release_spare_memory();
+        Ok(())
     }
 
     /// All that this renderer has allocated for images and buffers, client textures too, as the
@@ -547,7 +565,21 @@ impl VulkanRenderBackend {
             .collect();
         let memory = std::mem::take(&mut res.memory);
         self.free(images);
+        self.retire_edge_samples();
         self.free_memory_targets(memory.into_values());
+        // What still waits for the GPU becomes spare when it is done. The next `release_uploads`
+        // empties the list, which the loop calls once it is quiet; the backends call this one
+        // without a `trim`.
+        self.dev.release_spare_memory();
+    }
+
+    /// Gives back what edge colours were sampled in; the next sampling makes it again.
+    fn retire_edge_samples(&mut self) {
+        let edge = std::mem::take(&mut self.res_mut().edge_samples);
+        self.free(edge.images);
+        if let Some(buffer) = edge.buffer {
+            self.dev.retire_buffer(buffer);
+        }
     }
 
     fn now(&self) -> Instant {
@@ -1364,6 +1396,7 @@ impl VulkanRenderBackend {
             cursor,
             wallpaper_id,
             ramp,
+            edge_samples: _,
         } = self.res.as_mut().expect("resources live until drop");
         let pool = pools
             .iter_mut()
@@ -1536,16 +1569,19 @@ impl VulkanRenderBackend {
                 }
             }
         }
-        for (id, src, opaque) in wanted {
-            let texture = &res.textures[&id];
-            let color = sample_edge_color(
-                &self.dev,
-                &res.pipelines,
-                &mut res.recorder,
-                texture,
-                opaque || texture.opaque,
-                src,
-            )?;
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let colors = sample_edge_colors(
+            &self.dev,
+            &res.pipelines,
+            &mut res.recorder,
+            &mut res.edge_samples,
+            wanted
+                .iter()
+                .map(|&(id, src, opaque)| (&res.textures[&id], opaque, src)),
+        )?;
+        for (&(id, ..), color) in wanted.iter().zip(colors) {
             if let Some(color) = color {
                 self.edge_colors.insert(id, color);
             }
@@ -1656,8 +1692,12 @@ impl Drop for VulkanRenderBackend {
                     .chain(res.pyramids.into_values().flat_map(|p| p.levels))
                     .chain(res.pools.into_iter().flat_map(OutputPool::into_images))
                     .chain(res.ramp.map(|(_, image)| image))
+                    .chain(res.edge_samples.images)
                     .chain([res.atlas_image]),
             );
+            if let Some(buffer) = res.edge_samples.buffer {
+                self.dev.retire_buffer(buffer);
+            }
             self.free_memory_targets(res.memory.into_values());
             let mut pipelines = res.pipelines;
             pipelines.destroy(&self.dev);
@@ -1812,52 +1852,61 @@ fn disjoint(
         .collect()
 }
 
-fn sample_edge_color(
+/// The edge colour of each of `wanted` (a texture, whether it is opaque, the crop): each is drawn
+/// into an image of its own and read back, in one submission that the CPU waits for once.
+fn sample_edge_colors<'a>(
     dev: &Device,
     pipelines: &Pipelines,
     rec: &mut Recorder,
-    texture: &Texture,
-    opaque: bool,
-    src: Option<Rect>,
-) -> Result<Option<LinearRgba>, RenderError> {
+    kept: &mut EdgeSamples,
+    wanted: impl ExactSizeIterator<Item = (&'a Texture, bool, Option<Rect>)>,
+) -> Result<Vec<Option<LinearRgba>>, RenderError> {
     let side = EDGE_SAMPLE;
-    let bytes = u64::from(side * side) * 8;
-    let mut buffer = dev.create_buffer(bytes, vk::BufferUsageFlags::TRANSFER_DST, true)?;
-    let linear = match dev.create_image(side, side, HALF_FLOAT, ImageKind::Scene) {
-        Ok(image) => image,
-        Err(err) => {
-            dev.retire_buffer(buffer);
-            return Err(err);
+    let each = u64::from(side * side) * 8;
+    let count = wanted.len();
+    while kept.images.len() < count {
+        kept.images
+            .push(dev.create_image(side, side, HALF_FLOAT, ImageKind::Scene)?);
+    }
+    let bytes = each * count as u64;
+    if kept.buffer.as_ref().is_none_or(|b| b.size < bytes) {
+        if let Some(old) = kept.buffer.take() {
+            dev.retire_buffer(old);
         }
-    };
-    let drawn = rec
-        .begin(dev)
-        .and_then(|()| {
-            frame::decode_texture(
-                dev,
-                pipelines,
-                rec,
-                texture,
-                opaque,
-                src,
-                &ColorPrimaries::SRGB,
-                &linear,
-            )
+        kept.buffer = Some(dev.create_buffer(bytes, vk::BufferUsageFlags::TRANSFER_DST, true)?);
+    }
+    let buffer = kept.buffer.as_mut().expect("made above");
+    rec.begin(dev)?;
+    let mut waits = Vec::new();
+    for ((texture, opaque, src), (i, image)) in wanted.zip(kept.images.iter().enumerate()) {
+        // What the image was last used for ran and was waited for, or never ran, if a sampling
+        // failed and its recording was dropped. It is cleared whole.
+        image.state.set(ImageState::Undefined);
+        frame::decode_texture(
+            dev,
+            pipelines,
+            rec,
+            texture,
+            opaque || texture.opaque,
+            src,
+            &ColorPrimaries::SRGB,
+            image,
+        )?;
+        rec.read_back_at(dev, image, buffer, each * i as u64);
+        waits.extend(texture.wait());
+    }
+    rec.submit_and_wait(dev, waits)?;
+    let read = &buffer.bytes_mut()[..bytes as usize];
+    Ok(read
+        .chunks_exact(each as usize)
+        .map(|sample| {
+            let pixels: Vec<[f32; 4]> = sample
+                .chunks_exact(8)
+                .map(|px| [0, 2, 4, 6].map(|i| half_to_f32(u16::from_ne_bytes([px[i], px[i + 1]]))))
+                .collect();
+            sampled_edge_color(&pixels)
         })
-        .and_then(|()| {
-            rec.read_back(dev, &linear, &buffer);
-            rec.submit_and_wait(dev, texture.wait().into_iter().collect())
-        });
-    let result = drawn.map(|()| {
-        let pixels: Vec<[f32; 4]> = buffer.bytes_mut()[..bytes as usize]
-            .chunks_exact(8)
-            .map(|px| [0, 2, 4, 6].map(|i| half_to_f32(u16::from_ne_bytes([px[i], px[i + 1]]))))
-            .collect();
-        sampled_edge_color(&pixels)
-    });
-    dev.retire_image(linear);
-    dev.retire_buffer(buffer);
-    result
+        .collect())
 }
 
 #[cfg(test)]
