@@ -41,6 +41,10 @@ name = "blur_partial_damage"
 required-features = ["gles", "vulkan"]
 
 [[test]]
+name = "damage_churn"
+required-features = ["gles", "vulkan"]
+
+[[test]]
 name = "golden_frames"
 required-features = ["gles", "vulkan"]
 
