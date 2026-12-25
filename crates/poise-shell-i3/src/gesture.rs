@@ -27,9 +27,10 @@ use poise_wm::{EngineCommand, LayoutEngineKind, ScrollCommand, WmCommand};
 use serde_json::json;
 
 use crate::ShellI3;
+use crate::fingers::{Ends, Fingers};
 use crate::overview::Released;
 use crate::pointer::{Notice, ShellAction};
-use crate::swipe::{Speed, WorkspaceSwipe};
+use crate::swipe::WorkspaceSwipe;
 
 /// Travel, in logical pixels, after which a swipe's direction is decided.
 const DECIDE_PX: f32 = 12.0;
@@ -95,8 +96,8 @@ pub(crate) enum Claim {
     Overview,
     /// The workspaces follow it ([`ShellI3::swipe`]).
     Workspace,
-    /// The strip scrolls with it: the travel so far, and its speed.
-    Strip { travel: f32, speed: Speed },
+    /// The strip scrolls with it.
+    Strip(Fingers),
 }
 
 const fn bind_kind(kind: GestureKind) -> BindKind {
@@ -165,11 +166,10 @@ impl ShellI3 {
                             GestureRoute::taken(vec![ShellAction::Redraw]),
                         )
                     }
-                    Claim::Strip { travel, mut speed } => {
-                        let travel = travel - delta.x;
-                        speed.push(t, travel);
+                    Claim::Strip(mut fingers) => {
+                        fingers.follow(-delta.x, t);
                         (
-                            Claim::Strip { travel, speed },
+                            Claim::Strip(fingers),
                             GestureRoute::taken(vec![scroll(ScrollCommand::By(-delta.x))]),
                         )
                     }
@@ -180,8 +180,8 @@ impl ShellI3 {
             GesturePhase::End { cancelled } => match std::mem::take(&mut self.gesture_claim) {
                 Claim::Overview => self.overview_release(cancelled, t),
                 Claim::Workspace => self.swipe_release(cancelled, t),
-                Claim::Strip { speed, .. } => {
-                    let v = if cancelled { 0.0 } else { speed.at(t) };
+                Claim::Strip(fingers) => {
+                    let v = if cancelled { 0.0 } else { fingers.speed(t) };
                     GestureRoute::taken(vec![scroll(ScrollCommand::Fling(v))])
                 }
                 // Too short to show a direction: the client gets all of it.
@@ -283,11 +283,10 @@ impl ShellI3 {
                 )
             }
             (Use::Strip, false) => {
-                let mut speed = Speed::default();
-                speed.push(t, 0.0);
-                speed.push(t, -dx);
+                let mut fingers = Fingers::hold(0.0, Ends::Free, t);
+                fingers.follow(-dx, t);
                 (
-                    Claim::Strip { travel: -dx, speed },
+                    Claim::Strip(fingers),
                     GestureRoute::taken(vec![scroll(ScrollCommand::By(-dx))]),
                 )
             }

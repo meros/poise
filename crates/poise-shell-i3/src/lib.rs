@@ -15,6 +15,7 @@ pub mod ai;
 pub mod bindings;
 pub mod call;
 pub mod config;
+pub mod fingers;
 pub mod gesture;
 pub mod input;
 pub mod ipc;

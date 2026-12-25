@@ -8,13 +8,11 @@
 //! look draws. Clients get no configure and no new scale: `content`, `plan` and the desktop the
 //! engine reads stay the WM's.
 //!
-//! A swipe sets `progress` from the fingers' travel. On release the shell measures the fingers'
-//! speed over the last 100 ms and opens when `progress + speed * FLICK_TAU_S` passes one half, so
-//! a short flick opens it and a slow, short drag does not. The look turns `Follow` into jumps the
+//! A swipe sets `progress` from the fingers' travel. On release it opens when it would land past
+//! one half ([`Fingers::landing`]), so a short flick opens it and a slow, short drag does not. The look turns `Follow` into jumps the
 //! scene measures, and the settle that follows starts at that speed: the windows keep the
 //! fingers' speed into their place.
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use poise_config::{InputAction, Keymap};
@@ -25,33 +23,17 @@ use poise_scene::{SceneGraph, SceneOverride};
 use poise_types::{OutputId, WindowId};
 use poise_wm::{WmCommand, WmState};
 
+use crate::fingers::{Ends, Fingers};
 use crate::mode::{CompositionMode, InputEvent, ModeOutcome, PointerButton, Surfaces};
 
 /// Finger travel, in logical pixels, from closed to open.
 pub const SWIPE_DISTANCE: f32 = 300.0;
-/// How far ahead a release looks at the fingers' speed, in seconds.
-pub const FLICK_TAU_S: f32 = 0.2;
-/// The fingers' speed is measured over this long before the release.
-const VELOCITY_WINDOW_MS: u32 = 100;
-/// Held still this long before the release, the fingers had no speed.
-const STILL_MS: u32 = 50;
 /// Space kept free around the grid, and between its cells.
 const MARGIN: f32 = 48.0;
 const GAP: f32 = 24.0;
 
 /// Each overview gets its own number, so that one opened right after another closed draws anew.
 static EPOCH: AtomicU64 = AtomicU64::new(1);
-
-/// The fingers on an overview swipe.
-#[derive(Debug, Clone)]
-struct Held {
-    /// `progress` when the fingers went down.
-    start: f32,
-    /// Upward travel since then, in logical pixels.
-    travel: f32,
-    /// `(time, progress)` of the last updates, oldest first.
-    samples: VecDeque<(u32, f32)>,
-}
 
 /// The overview as a mode: how far it is open, the window under the pointer or chosen with the
 /// arrow keys, and the grid as last drawn.
@@ -61,7 +43,7 @@ pub struct OverviewMode {
     pub progress: f32,
     /// `Follow` while the fingers hold it, `Settle` when it finds its place.
     pub motion: Motion,
-    held: Option<Held>,
+    held: Option<Fingers>,
     /// The highlighted window: under the pointer, or chosen with the arrow keys.
     pub hovered: Option<WindowId>,
     /// The windows in the grid, in reading order, as [`apply`] last laid them out.
@@ -107,11 +89,8 @@ impl OverviewMode {
 
     /// Fingers take hold of it where it is.
     pub fn hold(&mut self, time_ms: u32) {
-        self.held = Some(Held {
-            start: self.progress,
-            travel: 0.0,
-            samples: VecDeque::from([(time_ms, self.progress)]),
-        });
+        let ends = Ends::Stop { min: 0.0, max: 1.0 };
+        self.held = Some(Fingers::hold(self.progress, ends, time_ms));
         self.motion = Motion::Follow;
     }
 
@@ -122,47 +101,18 @@ impl OverviewMode {
 
     /// The fingers moved by `dy` (down is positive): up opens, down closes.
     pub fn follow(&mut self, dy: f32, time_ms: u32) {
-        let Some(held) = self.held.as_mut() else {
-            return;
-        };
-        held.travel -= dy;
-        self.progress = (held.start + held.travel / SWIPE_DISTANCE).clamp(0.0, 1.0);
-        held.samples.push_back((time_ms, self.progress));
-        while held
-            .samples
-            .front()
-            .is_some_and(|&(t, _)| time_ms.saturating_sub(t) > VELOCITY_WINDOW_MS)
-            && held.samples.len() > 2
-        {
-            held.samples.pop_front();
+        if let Some(held) = self.held.as_mut() {
+            self.progress = held.follow(-dy / SWIPE_DISTANCE, time_ms);
         }
-    }
-
-    /// How fast the fingers moved it at `time_ms`, in progress per second.
-    #[must_use]
-    pub fn velocity(&self, time_ms: u32) -> f32 {
-        let Some(held) = &self.held else {
-            return 0.0;
-        };
-        let (Some(&(t1, p1)), Some(&(t0, p0))) = (held.samples.back(), held.samples.front()) else {
-            return 0.0;
-        };
-        if time_ms.saturating_sub(t1) >= STILL_MS || t1 <= t0 {
-            return 0.0;
-        }
-        (p1 - p0) / ((t1 - t0) as f32 / 1000.0)
     }
 
     /// The fingers let go. A cancelled swipe goes back to where it started; otherwise the
     /// position and the speed decide.
     pub fn release(&mut self, cancelled: bool, time_ms: u32) -> Released {
-        let start = self.held.as_ref().map_or(self.progress, |h| h.start);
-        let ahead = if cancelled {
-            start
-        } else {
-            self.progress + self.velocity(time_ms) * FLICK_TAU_S
-        };
-        self.held = None;
+        let ahead = self
+            .held
+            .take()
+            .map_or(self.progress, |held| held.landing(cancelled, time_ms));
         self.motion = Motion::Settle;
         if ahead >= 0.5 {
             self.progress = 1.0;
