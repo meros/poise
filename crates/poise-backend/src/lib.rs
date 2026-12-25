@@ -2,6 +2,7 @@
 //! and the loop. It can also run in a window, without a screen, or without drawing.
 
 pub use poise_host::child_env;
+mod activation;
 pub mod auto_renderer;
 pub mod counters;
 pub mod desktop_compat;

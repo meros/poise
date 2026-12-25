@@ -159,7 +159,9 @@ impl PoiseState {
         let local = hold.start();
         // After the press: it may have given the client the keyboard, which it needs to copy
         // with this serial.
-        let serial = SERIAL_COUNTER.next_serial().into();
+        let serial = SERIAL_COUNTER.next_serial();
+        self.user_acted_on(Some(surface), serial);
+        let serial = serial.into();
         self.send_touch(&client, true, |t| {
             t.down(serial, time, surface, id, local.x.into(), local.y.into());
         });

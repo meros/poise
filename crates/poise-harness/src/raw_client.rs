@@ -195,6 +195,8 @@ impl RawClient {
                     self.next += 1;
                     self.next - 1
                 });
+                // An id that comes back is another object: what the old one heard is not its own.
+                self.events.retain(|e| e.object != new);
                 wire.push(Arg::NewId(new));
                 continue;
             }

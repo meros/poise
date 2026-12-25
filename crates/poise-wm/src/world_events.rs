@@ -68,16 +68,20 @@ impl WmState {
     }
 
     /// Put a window that the engine has just opened into the tree, with `options` from rules
-    /// outside the WM, and place it as its hints say: float dialogs and fixed sizes.
+    /// outside the WM, and place it as its hints say: float dialogs and fixed sizes. It goes to
+    /// the workspace where its app was started, unless `options` names another.
     pub fn window_opened(
         &mut self,
         world: &World,
         window: WindowId,
-        options: OpenWindowOptions,
+        mut options: OpenWindowOptions,
     ) -> Vec<WmEvent> {
         let Some(info) = world.window(window) else {
             return Vec::new();
         };
+        if options.started_at.is_none() {
+            options.started_at.clone_from(&info.started_at);
+        }
         let mut events =
             self.open_window_with_options(window, info.title.clone(), info.app_id.clone(), options);
         events.extend(self.place_opened_window(world, window));
@@ -174,7 +178,7 @@ impl WmState {
             | Request::Minimise
             | Request::Move
             | Request::Resize { .. }
-            | Request::Activate
+            | Request::Activate { .. }
             | Request::WindowMenu { .. } => Vec::new(),
         }
     }

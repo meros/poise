@@ -70,7 +70,8 @@ They are for a file that sway does not read: sway reports them as errors.
 | `default_border`, `default_floating_border` | `none` or `pixel <width>`. Default `pixel 2` |
 | `floating_modifier` | As sway. Default `Mod4`; sway has none |
 | `floating_minimum_size`, `floating_maximum_size` | As sway |
-| `focus_follows_mouse`, `focus_wrapping`, `focus_on_window_activation` | As sway |
+| `focus_follows_mouse`, `focus_wrapping` | As sway |
+| `focus_on_window_activation` | As sway. An app that asks without a click, key, touch or pen action behind it is only marked urgent: see [who comes forward](SWAY_PARITY.md#who-comes-forward-and-where-apps-open) |
 | `mouse_warping` | Only `none`: the pointer never follows the focus |
 | `xwayland` | As sway. X11 apps run through xwayland-satellite |
 | `font` | As sway |

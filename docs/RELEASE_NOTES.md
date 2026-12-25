@@ -5,6 +5,10 @@
 - **The socket for AI agents is off** until the config has `poise_ai_socket on`. If your agents use
   Poise, add that line before you update. A version up to 0.9.0 only writes a line about it in the
   log.
+- **An app comes forward only when you did something for it:** a clicked link, a notification, the
+  launcher. An app that asks by itself is marked urgent. Links in Alacritty need a small script now:
+  see [who comes forward](SWAY_PARITY.md#who-comes-forward-and-where-apps-open).
+- **An app opens on the workspace where you started it,** also when it is slow and you have gone on.
 - The look `win31` is now called `retro`. The old name still works in a config, in a command and
   over a live switch.
 

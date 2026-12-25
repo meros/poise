@@ -149,6 +149,35 @@ Not there yet: the criteria `urgent`, `window_role`, `window_type`, `tag` and th
 give an error. What Poise reads of sway's settings, and what it skips, is in
 [SETTINGS.md](SETTINGS.md#sways-settings).
 
+## Who comes forward, and where apps open
+
+An app can ask that its window come forward (`xdg-activation`). As in sway,
+`focus_on_window_activation` says what that does: `smart` gives it the focus on a workspace that
+shows and marks it urgent elsewhere, `focus` goes to it, `urgent` marks it, `none` does nothing. The
+app must show that you stand behind the request. Without that it is marked urgent (with `none`,
+nothing).
+
+You stand behind it when one of these made the token that the app shows:
+
+- an app in which you pressed a key or a button, or put down a finger or the pen, at most 10 seconds
+  before. Sway asks for the keyboard focus instead;
+- Poise, for what a binding or `swaymsg exec` starts. The app finds the token in
+  `XDG_ACTIVATION_TOKEN` and `DESKTOP_STARTUP_ID`. `exec --no-startup-id` sets both too; sway leaves
+  out the second.
+
+A token is good for one window, once, and for 10 seconds. `swaymsg '[...] focus'` and taskbars do
+not ask: they give the focus at once. A new window on the workspace in front of you still gets the
+focus, as in sway.
+
+**A terminal that sends no token** makes the browser ask by itself, so a clicked link only marks it
+urgent. Alacritty is one (0.17), foot is not. Let the terminal open links with a script that takes a
+token from `swaymsg exec` first. Never put the link itself in the `exec` command: a shell reads that.
+
+An app opens on the workspace where you started it, also when it is slow and you have gone on, and
+it does not take you there. It has 60 seconds (sway: 30). Poise knows it by its token, or as a
+child of the process it started; an X11 app only by its token. This is for the first window. An
+`assign` rule comes first.
+
 ## Programs for sway
 
 Checked on 24 December 2026 with the programs of the flake's nixpkgs, with sway's default config and

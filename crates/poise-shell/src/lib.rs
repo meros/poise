@@ -35,8 +35,8 @@ pub use shell::{
     WatchToken, default_ai_socket, ipc_relay_socket,
 };
 pub use world::{
-    DeviceKind, InputDevice, OutputHead, OutputInfo, Seat, WindowChanges, WindowCommit, WindowInfo,
-    World, X11Properties,
+    DeviceKind, InputDevice, OutputHead, OutputInfo, Place, Seat, WindowChanges, WindowCommit,
+    WindowInfo, World, X11Properties,
 };
 
 use poise_math::{Rect, Size};

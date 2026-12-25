@@ -212,6 +212,10 @@ impl Shell for ShellI3 {
         self.open_preview(world, window, fullscreen)
     }
 
+    fn place(&self) -> Option<poise_shell::Place> {
+        self.wm.place()
+    }
+
     fn poll(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
         self.poll_sockets(eng, fx);
     }
