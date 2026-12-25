@@ -673,11 +673,10 @@ impl PoiseState {
             RequestOrigin::Ipc { .. } => "sway output command".to_string(),
             RequestOrigin::Protocol { config, .. } => {
                 let pid = config.client().and_then(|c| self.pid_of(&c));
-                let name =
-                    pid.and_then(|p| std::fs::read_to_string(format!("/proc/{p}/comm")).ok());
+                let name = pid.and_then(crate::state::process_name);
                 format!(
                     "wlr-output-management client {} (pid {})",
-                    name.as_deref().map_or("unknown", str::trim),
+                    name.as_deref().unwrap_or("unknown"),
                     pid.map_or_else(|| "unknown".to_string(), |p| p.to_string()),
                 )
             }

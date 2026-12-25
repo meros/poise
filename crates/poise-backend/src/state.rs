@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use calloop::LoopHandle;
@@ -94,6 +95,49 @@ pub struct PoiseClientState {
     pub security_context: Option<smithay::wayland::security_context::SecurityContext>,
     /// Set for clients that `poise-host` handed over.
     pub host: Option<poise_host::control::ClientInfo>,
+    /// The process that connected, when it did so without `poise-host` in between.
+    pub pid: Option<i32>,
+    /// Its protocol error is in the log: one request can raise several.
+    pub error_logged: AtomicBool,
+}
+
+impl PoiseClientState {
+    /// The state of a client that connected on `stream`.
+    pub fn connected_on(stream: &UnixStream) -> Self {
+        Self {
+            pid: peer_pid(stream),
+            ..Self::default()
+        }
+    }
+
+    /// What to call the client in the log: its name and its process.
+    fn log_name(&self) -> String {
+        let pid = self.host.as_ref().map(|h| h.pid).or(self.pid);
+        let sandboxed = self
+            .security_context
+            .as_ref()
+            .and_then(|c| c.app_id.clone())
+            .or_else(|| self.host.as_ref()?.sandbox.as_ref()?.app_id.clone());
+        let name = sandboxed.or_else(|| process_name(pid?));
+        format!(
+            "{} (pid {})",
+            name.as_deref().unwrap_or("unknown"),
+            pid.map_or_else(|| "unknown".to_string(), |p| p.to_string()),
+        )
+    }
+}
+
+/// The process at the other end of `stream`, as the kernel knows it.
+fn peer_pid(stream: &UnixStream) -> Option<i32> {
+    smithay::reexports::rustix::net::sockopt::socket_peercred(stream)
+        .ok()
+        .map(|c| c.pid.as_raw_nonzero().get())
+}
+
+/// The kernel's short name (15 bytes at most) of a running process.
+pub(crate) fn process_name(pid: i32) -> Option<String> {
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    Some(name.trim().to_string())
 }
 
 impl ClientData for PoiseClientState {
@@ -102,6 +146,19 @@ impl ClientData for PoiseClientState {
     }
 
     fn disconnected(&self, client_id: ClientId, reason: DisconnectReason) {
+        if let DisconnectReason::ProtocolError(err) = &reason
+            && !self.error_logged.swap(true, Ordering::Relaxed)
+        {
+            // The app loses all its windows, and often says nothing itself.
+            warn!(
+                "disconnected {}: {}@{} error {}: {}",
+                self.log_name(),
+                err.object_interface,
+                err.object_id,
+                err.code,
+                err.message,
+            );
+        }
         debug!(?client_id, ?reason, "wayland client disconnected");
     }
 }

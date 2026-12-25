@@ -161,3 +161,43 @@ fn commit_waits_for_the_acquire_point() {
         "commit never applied after the GPU was done"
     );
 }
+
+/// Mesa's Vulkan makes two timelines for each buffer of a window, and new ones at every resize.
+/// The compositor imports each into its own file, and must let go of it when the app does.
+#[test]
+fn destroyed_timelines_leave_nothing_behind() {
+    let Some(device) = render_node() else {
+        eprintln!("skipping: no render node with syncobj eventfd support");
+        return;
+    };
+    // The compositor's file is this one, and the kernel gives out the lowest free handle, so the
+    // next handle tells how many objects the file holds.
+    let next_handle = || -> u32 {
+        let probe = device.create_syncobj(false).unwrap();
+        device.destroy_syncobj(probe).unwrap();
+        probe.into()
+    };
+    let comp = HeadlessCompositor::start_with_syncobj(device.clone());
+
+    let conn = Connection::from_socket(UnixStream::connect(&comp.wayland_socket).unwrap()).unwrap();
+    let mut queue = conn.new_event_queue::<Client>();
+    let qh = queue.handle();
+    let _registry = conn.display().get_registry(&qh, ());
+    let mut client = Client::default();
+    queue.roundtrip(&mut client).unwrap();
+    let manager = client.syncobj.clone().expect("syncobj manager");
+    let syncobj = device.create_syncobj(false).unwrap();
+    let fd = device.syncobj_to_fd(syncobj, false).unwrap();
+
+    let before = next_handle();
+    let timelines: Vec<_> = (0..50)
+        .map(|_| manager.import_timeline(fd.as_fd(), &qh, ()))
+        .collect();
+    queue.roundtrip(&mut client).unwrap();
+    assert_eq!(next_handle(), before + 50, "the compositor imported them");
+    for timeline in timelines {
+        timeline.destroy();
+    }
+    queue.roundtrip(&mut client).unwrap();
+    assert_eq!(next_handle(), before, "objects left in the compositor");
+}
