@@ -50,11 +50,6 @@ After 0.9:
 
 ## Parked
 
-- **Speed work ended with group P,** as the owner is happy with it. Written and not landed:
-  `perf/kept-allocations` (`683a4526`). A frame that compiles the render graph in full allocates
-  more since graphs are kept: per event against v0.9, drags with one window 35 → 45, a client
-  commit at 10 windows 94 → 106 and at 40 202 → 226. With the branch: 30, 98 and 210. Instructions
-  are not worse.
 - **HDR** on screens where it stays black. [HARDWARE.md](HARDWARE.md#hdr) says what to try next.
 - **More than one graphics card.** Poise uses the first and ignores the others.
 - **Protocols that are missing:** `ext-workspace`, `xdg-foreign`, `fifo`, `commit-timing`,
@@ -63,8 +58,8 @@ After 0.9:
 - **Colour profiles (ICC).**
 - **Speed work, stopped on 25 Dec 2026 because the speed is good enough now.** The goals of 10 times
   less CPU and 5 times less memory than 0.8 are not reached. A workspace switch with 40 windows
-  still takes more than twice the instructions of 0.8, mostly for the ring's fade. Memory against
-  0.8 is not measured. Two steps are parked:
+  takes about 1.9 times the instructions of 0.8 (7.26 M against 3.84 M, measured with group P),
+  mostly for the ring's fade. Memory against 0.8 is not measured. Three steps are parked:
   - **A WM revision counter** (`perf/wm-revision`, `caf33b29`, on top of group P). The desktop cache
     and the window styles skip their deep comparison when the WM has not changed. Debug builds still
     compare and fail when a change has no new revision. By a count of its calls it saves about 4 to
@@ -72,6 +67,10 @@ After 0.9:
     merged.
   - **Client commits and pointer frames reuse the kept render graph.** A commit would patch only its
     damage, and a frame that moves only the ring would patch the ring. Not started.
+  - **Fewer allocations when the render graph is compiled in full** (`perf/kept-allocations`,
+    `683a4526`). Such a frame allocates more since graphs are kept: per event against v0.9, a drag
+    with one window 35 → 45, a client commit at 10 windows 94 → 106 and at 40 202 → 226. With the
+    branch: 30, 98 and 210. Instructions are not worse. Written and tested, not merged.
 
 ## Missing, on purpose
 
