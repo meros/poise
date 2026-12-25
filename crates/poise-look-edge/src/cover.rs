@@ -253,7 +253,7 @@ impl SceneReconciler {
         now_ms: u64,
     ) {
         let mut covers = std::mem::take(&mut self.covers);
-        let animates = self.config.animate_layout;
+        let animates = self.config.moves();
         let passed = now_ms.saturating_sub(covers.at_ms) as f32;
         covers.at_ms = now_ms;
         let on_screen = |p: &Placement| {
@@ -471,7 +471,7 @@ impl SceneReconciler {
                 return false;
             };
             let to = if p.plan.states.fullscreen { 0.0 } else { 1.0 };
-            if !self.config.animate_layout {
+            if !self.config.moves() {
                 return to < 1.0 && held.contains(w);
             }
             shade.step(to, passed);
@@ -532,7 +532,7 @@ impl SceneReconciler {
                             && on_screen(p)
                     };
                     let mut over = desktop.placements().filter(over);
-                    if self.config.animate_layout {
+                    if self.config.moves() {
                         // A window that opens fades in over all of it, so that waits.
                         let there = |w| {
                             self.drawn_place(w, scene)
@@ -554,7 +554,7 @@ impl SceneReconciler {
                     }
                 }
                 Shown::Normal => {
-                    self.config.animate_layout
+                    self.config.moves()
                         && self.space_visible(desktop, space, scene)
                         && output.is_none_or(|o| !unseen_on(o))
                         && {

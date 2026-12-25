@@ -1245,7 +1245,8 @@ impl GlesRenderBackend {
 
                 // Optional aspect-fill desktop wallpaper rendered in linear F16 space.
                 if let Some(wp) = wallpaper_tex.as_ref() {
-                    pipe.draw_wallpaper(gl, wp, 1.0, &working_prim, out_w, out_h);
+                    let whole = Rect::new(0.0, 0.0, out_w as f32, out_h as f32);
+                    pipe.draw_wallpaper(gl, wp, whole, 1.0, &working_prim, out_w, out_h);
                 }
 
                 for pass in &graph.passes {
@@ -2236,11 +2237,13 @@ impl GlesPipeline {
         false
     }
 
-    /// Draw the wallpaper aspect-filled over the whole output, in linear F16 space.
+    /// Draw the wallpaper aspect-filled into `dst` (physical pixels), in linear F16 space.
+    #[allow(clippy::too_many_arguments)]
     fn draw_wallpaper(
         &mut self,
         gl: &CachedGl<'_>,
         wp: &ImportedTexture,
+        dst: Rect,
         opacity: f32,
         working_prim: &ColorPrimaries,
         out_w: i32,
@@ -2248,8 +2251,7 @@ impl GlesPipeline {
     ) {
         let wp_w = wp.texture.width().max(1) as f32;
         let wp_h = wp.texture.height().max(1) as f32;
-        let dst_w = out_w as f32;
-        let dst_h = out_h as f32;
+        let (dst_w, dst_h) = (dst.w, dst.h);
         let src_aspect = wp_w / wp_h;
         let dst_aspect = dst_w / dst_h;
         let src_crop = if src_aspect > dst_aspect {
@@ -2266,7 +2268,7 @@ impl GlesPipeline {
         );
         self.draw_surface(
             gl,
-            Mat4::IDENTITY,
+            Mat4::translation(dst.x, dst.y, 0.0),
             (dst_w, dst_h),
             wp,
             true,
@@ -2326,19 +2328,23 @@ impl GlesPipeline {
         };
 
         match op {
-            DrawOp::Wallpaper { rect, opacity } => {
+            DrawOp::Wallpaper {
+                rect,
+                opacity,
+                plain,
+            } => {
                 if *opacity <= 0.001 {
                     return;
                 }
+                let r = to_phys(*rect);
                 if let Some(wp) = wallpaper {
-                    self.draw_wallpaper(gl, wp, *opacity, working_prim, out_w, out_h);
+                    self.draw_wallpaper(gl, wp, r, *opacity, working_prim, out_w, out_h);
                 } else {
-                    let r = to_phys(*rect);
                     self.draw_solid_squircle(
                         gl,
                         Mat4::translation(r.x, r.y, 0.0),
                         (r.w, r.h),
-                        LinearRgba::BLACK,
+                        map_ui_color(*plain),
                         *opacity,
                         None,
                         0.0,

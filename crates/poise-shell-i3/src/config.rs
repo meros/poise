@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use poise_config::{AccelProfile, LookKind, PoiseConfig};
+use poise_config::{AccelProfile, AppearanceConfig, LookKind, PoiseConfig};
 use poise_look_edge::{EdgeStyle, ReconcilerConfig};
 use poise_types::{OutputId, TitleBars, TitleClass, TitleColors};
 use poise_wm::{InputDeviceInfo, WmState};
@@ -20,7 +20,7 @@ impl ShellI3 {
         let config = &self.config;
         set_layout(wm, config);
         wm.focus_wrapping = config.focus_wrapping;
-        set_appearance(wm, config, config.appearance.look);
+        set_appearance(wm, &config.appearance, config.appearance.look);
         wm.set_window_rules(config.window_rules.clone());
         wm.set_window_assigns(config.window_assigns.clone());
         wm.workspace_outputs = config.workspace_outputs.clone();
@@ -56,7 +56,7 @@ impl ShellI3 {
     #[must_use]
     pub fn factory(config: PoiseConfig, config_path: Option<PathBuf>) -> poise_shell::ShellFactory {
         poise_shell::ShellFactory::new(move |args| {
-            let animate = config.appearance.animate_layout;
+            let animate = config.appearance.animates();
             let mut shell = Self::new(config.clone(), config_path.clone(), animate);
             shell.ai_socket_asked = args.ai_socket_asked;
             shell.set_sockets(args.ipc_socket.clone(), args.ai_socket.clone());
@@ -160,8 +160,10 @@ impl ShellI3 {
             warn!("config warning: {w}");
         }
         let diff = self.config.diff(&next);
-        // The config's own colours, also when it did not change; as sway, which starts anew.
+        // The config's own settings, also when it did not change; as sway, which starts anew.
         self.title_colors_set.clear();
+        let restyle = !std::mem::take(&mut self.settings_set).is_empty() || diff.appearance_changed;
+        let respace = gaps_differ(&self.wm, &self.config) || diff.layout_changed;
         if let Some(edge) = self.edge_mut() {
             edge.config.titles = next.appearance.for_look(LookKind::Edge).titles;
         }
@@ -169,11 +171,14 @@ impl ShellI3 {
 
         if diff.layout_changed {
             set_layout(&mut self.wm, &next);
+        } else if respace {
+            set_gaps(&mut self.wm, &next);
         }
+        self.wm.forget_own_gaps();
         if diff.behavior_changed {
             self.wm.focus_wrapping = next.focus_wrapping;
         }
-        if diff.appearance_changed {
+        if restyle {
             poise_render::font::update_font_description(next.appearance.font.clone());
             // `--look` and `poise_look` as a command hold until the file names another look.
             let look = if next.appearance.look == self.config.appearance.look {
@@ -181,17 +186,15 @@ impl ShellI3 {
             } else {
                 next.appearance.look
             };
-            set_appearance(&mut self.wm, &next, look);
+            let hide_lone_tab = self.wm.hide_lone_tab;
+            set_appearance(&mut self.wm, &next.appearance, look);
+            if !diff.appearance_changed {
+                self.wm.hide_lone_tab = hide_lone_tab;
+            }
             if look != self.running_look() {
-                self.replace_look(&next, look);
+                self.replace_look(&next.appearance, look);
             }
-            if let Some(edge) = self.edge_mut() {
-                set_look(&mut edge.config, &next);
-            }
-            if let Some(edge) = self.edge() {
-                let metrics = edge.config.metrics();
-                self.wm.take_look_metrics(&metrics);
-            }
+            self.dress_edge(&next.appearance);
             actions.push(ShellAction::DamageAll);
         }
         if diff.window_rules_changed {
@@ -237,8 +240,8 @@ impl ShellI3 {
             self.wm.input_devices = wm_input_devices(&self.config);
             actions.push(ShellAction::ApplyInput(Box::new(self.config.input.clone())));
         }
-        if diff.layout_changed || diff.appearance_changed {
-            let events = self.wm.set_gaps(self.wm.inner_gap, self.wm.outer_gap);
+        if respace || restyle {
+            let events = self.wm.relayout_all();
             actions.push(ShellAction::WmEvents(events));
         }
         if diff.outputs_changed || diff.workspace_outputs_changed {
@@ -251,8 +254,7 @@ impl ShellI3 {
 
 fn set_layout(wm: &mut WmState, config: &PoiseConfig) {
     wm.default_layout = config.layout.default_layout;
-    wm.inner_gap = config.layout.inner_gap;
-    wm.outer_gap = config.layout.outer_gap;
+    set_gaps(wm, config);
     wm.smart_gaps = config.layout.smart_gaps;
     wm.workspace_auto_back_and_forth = config.layout.workspace_auto_back_and_forth;
     wm.floating_min_size = config.layout.floating_minimum_size;
@@ -260,8 +262,26 @@ fn set_layout(wm: &mut WmState, config: &PoiseConfig) {
     wm.snap.enabled = config.layout.floating_snap;
 }
 
-pub(crate) fn set_appearance(wm: &mut WmState, config: &PoiseConfig, look: LookKind) {
-    let appearance = config.appearance.for_look(look);
+/// The gaps that the config gives.
+fn set_gaps(wm: &mut WmState, config: &PoiseConfig) {
+    wm.inner_gap = config.layout.inner_gap;
+    wm.outer_gap = config.layout.outer_gap;
+    wm.side_gaps = config.layout.side_gaps;
+    wm.workspace_gaps.clone_from(&config.workspace_gaps);
+}
+
+/// Whether a command changed gaps since the config was read.
+fn gaps_differ(wm: &WmState, config: &PoiseConfig) -> bool {
+    wm.inner_gap != config.layout.inner_gap
+        || wm.outer_gap != config.layout.outer_gap
+        || wm.side_gaps != config.layout.side_gaps
+        || wm.workspace_gaps != config.workspace_gaps
+        || wm.workspaces.values().any(|w| !w.gaps.is_empty())
+}
+
+pub(crate) fn set_appearance(wm: &mut WmState, appearance: &AppearanceConfig, look: LookKind) {
+    wm.settings_now = std::sync::Arc::new(appearance.settings_now(look));
+    let appearance = appearance.for_look(look);
     wm.border_width = appearance.border_width;
     wm.floating_border_width = appearance.floating_border_width;
     wm.smart_borders = appearance.smart_borders;
@@ -269,12 +289,13 @@ pub(crate) fn set_appearance(wm: &mut WmState, config: &PoiseConfig, look: LookK
     wm.hide_lone_tab = appearance.hide_lone_tab;
     wm.default_blur_enabled = appearance.blur.enabled;
     wm.default_shadows_enabled = appearance.shadow.enabled;
+    wm.smart_corner_radius = appearance.smart_corner_radius;
 }
 
 /// Give the edge look its settings, at start and at every reload.
-pub(crate) fn set_look(look: &mut ReconcilerConfig, config: &PoiseConfig) {
-    let explicit = config.appearance.explicit;
-    let appearance = config.appearance.for_look(LookKind::Edge);
+pub(crate) fn set_look(look: &mut ReconcilerConfig, appearance: &AppearanceConfig) {
+    let explicit = appearance.explicit;
+    let appearance = appearance.for_look(LookKind::Edge);
     look.edge = EdgeStyle {
         title_padding: explicit.title_padding,
         title_align: appearance
@@ -283,8 +304,13 @@ pub(crate) fn set_look(look: &mut ReconcilerConfig, config: &PoiseConfig) {
             .map(|t| t.align),
         shadows: appearance.shadow.enabled,
         shadow: explicit.shadow_shape.then_some(appearance.shadow),
+        settings: appearance.edge,
+        dim: appearance.dim,
     };
-    look.spring = appearance.spring_config();
+    // Without a time for `move` nothing uses it but the overview and a swipe.
+    let spring = appearance.motion().spring;
+    look.spring = spring.unwrap_or_else(|| appearance.spring_config());
+    look.animate_layout = appearance.animates();
     look.border_width = appearance.border_width;
     look.titles = appearance.titles;
     look.font = appearance.font;
@@ -292,7 +318,6 @@ pub(crate) fn set_look(look: &mut ReconcilerConfig, config: &PoiseConfig) {
     look.corner_exponent = appearance.corner_exponent;
     look.focused_border = appearance.focused_border;
     look.blur = appearance.blur;
-    look.animate_layout = appearance.animate_layout;
     look.animation_duration_ms = appearance.animation_duration_ms;
     look.open_scale = appearance.open_scale;
 }

@@ -18,6 +18,12 @@ pub(crate) enum Key {
     Piece(ItemKey, u16),
     /// A line of the outline of `Desktop.previews[i]`, numbered.
     Preview(u16, u16),
+    /// The desktop behind the windows of a picture.
+    Picture(SpaceId),
+    /// A piece of what stands below a picture, numbered.
+    Label(SpaceId, u16),
+    /// A line around the picked one in the overview, numbered.
+    Mark(OutputId, u16),
     Menu(u16),
 }
 

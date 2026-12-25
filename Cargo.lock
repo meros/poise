@@ -1635,6 +1635,7 @@ dependencies = [
  "cosmic-text",
  "image",
  "libc",
+ "poise-config",
  "poise-look-edge",
  "poise-math",
  "poise-presence",
@@ -1705,6 +1706,7 @@ dependencies = [
  "serde",
  "serde_json",
  "swayipc-types",
+ "tempfile",
  "tracing",
  "xkbcommon",
 ]

@@ -13,6 +13,9 @@ pub trait BindingAction {
 
 impl BindingAction for String {}
 
+/// How long a key may be down for a `--tap` binding, in milliseconds.
+pub const TAP_MS: u64 = 400;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Keybinding<A> {
     pub mode: String,
@@ -21,6 +24,11 @@ pub struct Keybinding<A> {
     /// or [`keycode_key`] for a binding to a physical key.
     pub key: String,
     pub on_release: bool,
+    /// Poise's `bindsym --tap`: fires at the release of a key that was down for less than
+    /// [`TAP_MS`] while nothing else was pressed, clicked, scrolled or swiped. Only
+    /// [`Keymap::tap`] finds it.
+    #[serde(default)]
+    pub on_tap: bool,
     pub no_repeat: bool,
     pub locked: bool,
     /// Sway `bindsym --inhibited`: still fires while a client holds an active
@@ -42,6 +50,7 @@ impl<A> Keybinding<A> {
             modifiers,
             key: key.into(),
             on_release: false,
+            on_tap: false,
             no_repeat: false,
             locked: false,
             inhibited: false,
@@ -116,6 +125,7 @@ impl<A: BindingAction, C> Keymap<A, C> {
                 && b.modifiers == modifiers
                 && b.key == normalized
                 && b.on_release == !pressed
+                && !b.on_tap
                 && (!is_repeat || !b.no_repeat)
                 && (!is_locked || b.locked)
         })
@@ -133,6 +143,18 @@ impl<A: BindingAction, C> Keymap<A, C> {
         readings.iter().find_map(|r| {
             self.lookup_full(mode, r.modifiers, &r.key, pressed, false, is_locked)
                 .map(|b| (r, b))
+        })
+    }
+
+    /// The `--tap` binding of a key press, by the first reading that has one.
+    #[must_use]
+    pub fn tap(&self, mode: &str, readings: &[KeyReading]) -> Option<(KeyReading, &Keybinding<A>)> {
+        readings.iter().find_map(|r| {
+            let key = r.key.to_ascii_lowercase();
+            self.bindings
+                .iter()
+                .find(|b| b.on_tap && b.mode == mode && b.modifiers == r.modifiers && b.key == key)
+                .map(|b| (r.clone(), b))
         })
     }
 

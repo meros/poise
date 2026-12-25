@@ -12,12 +12,13 @@ use poise_scene::{
 };
 use poise_shell::{Edges, World};
 use poise_types::{
-    FontDescription, GlassSurfaceKind, LayerEffects, OutputId, TextMeasure, TitleBars, WindowBlur,
-    WindowId, WindowShadow,
+    FontDescription, GlassSurfaceKind, LayerEffects, MotionTime, OutputId, TextMeasure, TitleBars,
+    WindowBlur, WindowId, WindowShadow,
 };
 
 use crate::cover::{self, Covers, DrawnPlace, Dress};
 use crate::edge::{self, EdgeState, EdgeStyle, Place};
+use crate::overview::OverviewState;
 use crate::settle::Settle;
 
 /// Visual tuning for `SceneReconciler`.
@@ -127,6 +128,39 @@ impl Default for ReconcilerConfig {
 impl ReconcilerConfig {
     pub(crate) fn window_corner(&self, radius: f32) -> Squircle {
         Squircle::new(radius, self.corner_exponent)
+    }
+
+    /// Whether windows and workspaces glide to their places (`animation move`).
+    #[must_use]
+    pub fn moves(&self) -> bool {
+        let moving = self.edge.settings.animation.moving;
+        self.animate_layout && moving.is_none_or(|t| t.0 > 0.0)
+    }
+
+    /// A time of `animation`, else `other`; 0 when nothing moves at all.
+    fn time(&self, set: Option<MotionTime>, other: f32) -> f32 {
+        if !self.animate_layout || self.animation_duration_ms <= 0.0 {
+            return 0.0;
+        }
+        set.map_or(other, |t| t.0)
+    }
+
+    fn open_ms(&self) -> f32 {
+        self.time(
+            self.edge.settings.animation.open,
+            self.animation_duration_ms,
+        )
+    }
+
+    /// Windows take 300 ms to open and 200 to close.
+    fn close_ms(&self) -> f32 {
+        let other = self.animation_duration_ms * (2.0 / 3.0);
+        self.time(self.edge.settings.animation.close, other)
+    }
+
+    /// How long a ring, the fill of a tab and the dimming take to change.
+    pub(crate) fn ring_ms(&self) -> f32 {
+        self.time(self.edge.settings.animation.ring, edge::STATE_MS)
     }
 
     /// The size in pixels of the configured font, or of sway's default one.
@@ -444,6 +478,8 @@ pub struct SceneReconciler {
     pub(crate) edge: EdgeState,
     /// Windows that become fullscreen, or stop being it.
     pub(crate) covers: Covers,
+    /// The overview of the workspaces.
+    pub(crate) overview: OverviewState,
     metrics: (MetricsKey, LookMetrics),
     output_metrics: BTreeMap<OutputId, LookMetrics>,
     hovered_tab: Option<(GroupId, ItemKey)>,
@@ -497,6 +533,7 @@ impl SceneReconciler {
             heights: Vec::new(),
             edge: EdgeState::default(),
             covers: Covers::default(),
+            overview: OverviewState::default(),
             metrics,
             output_metrics: BTreeMap::new(),
             hovered_tab: None,
@@ -792,7 +829,7 @@ impl SceneReconciler {
     }
 
     pub(crate) fn spring_for(&self, motion: Motion) -> Transition {
-        if !self.config.animate_layout {
+        if !self.config.moves() {
             return Transition::Jump;
         }
         match motion {
@@ -891,6 +928,7 @@ impl SceneReconciler {
 
     /// Give the windows of `id` back to the root and drop its group and clip.
     fn drop_space_group(&mut self, id: SpaceId, scene: &mut SceneGraph) {
+        self.overview.drop_backing(id, scene);
         if let Some(group) = self.space_groups.remove(&id) {
             ungroup(scene, group);
         }
@@ -927,8 +965,12 @@ impl SceneReconciler {
             let at_place = target.offset == poise_math::Point::ZERO && target.scale == 1.0;
             // Kept to part of the desktop at rest, as a strip whose viewport is at its start.
             let clipped = target.is_visible() && all_outputs.is_some_and(|all| space.clip != all);
-            let moved = target.is_visible() && !(at_place && target.opacity == 1.0) || clipped;
-            let has_items = desktop.items.iter().any(|i| i.space() == Some(space.id));
+            let moved = target.is_visible() && !(at_place && target.opacity == 1.0)
+                || clipped
+                || space.picture.is_some();
+            // A picture shows its wallpaper, also with nothing on it.
+            let has_items = space.picture.is_some_and(|p| p.background)
+                || desktop.items.iter().any(|i| i.space() == Some(space.id));
             let seen = self.spaces_seen.get(&space.id).copied();
             let to = NodeView {
                 offset: target.offset,
@@ -1000,6 +1042,26 @@ impl SceneReconciler {
                         n.only_output = only_output;
                         n.local_rect = space.clip;
                     }
+                    // Unlike the clip above it, this one moves with the picture.
+                    let part = space.picture.map(|p| p.part);
+                    if let Some(n) = scene.get_mut(group)
+                        && n.clip_rect != part
+                    {
+                        n.clip_rect = part;
+                    }
+                    match space.picture.filter(|p| p.background) {
+                        Some(picture) => {
+                            self.overview.back(
+                                space.id,
+                                picture,
+                                self.config.background_color,
+                                space.clip,
+                                group,
+                                scene,
+                            );
+                        }
+                        None => self.overview.drop_backing(space.id, scene),
+                    }
                 }
             }
             self.spaces_seen.insert(
@@ -1013,10 +1075,11 @@ impl SceneReconciler {
         // Spaces that show moved are below what is at the root, in the order of their items.
         let mut z = Z_SPACES.0;
         let mut placed: Vec<SpaceId> = Vec::new();
-        for item in &desktop.items {
-            let Some(space) = item.space() else {
-                continue;
-            };
+        // A picture's wallpaper is below all that is on it, also in the still space of a strip.
+        let backed = desktop.spaces.iter();
+        let backed = backed.filter(|s| s.picture.is_some_and(|p| p.background));
+        let items = desktop.items.iter().filter_map(Item::space);
+        for space in backed.map(|s| s.id).chain(items) {
             let Some(&group) = self.space_groups.get(&space) else {
                 continue;
             };
@@ -1342,8 +1405,7 @@ impl SceneReconciler {
                     .get(nodes.surface_node)
                     .and_then(|n| n.kind.surface_id())
                     .or(sid);
-                let spawned_close = self.config.animate_layout
-                    && self.config.animation_duration_ms > 0.0
+                let spawned_close = self.config.close_ms() > 0.0
                     && prev_vis.is_some_and(|v| v.last_visible && v.had_buffer)
                     && sid.is_some_and(|s| {
                         self.try_spawn_closing_from_nodes(
@@ -1361,8 +1423,9 @@ impl SceneReconciler {
             }
         }
 
-        let open_duration_ms = self.config.animation_duration_ms.max(1.0);
-        let close_duration_ms = self.close_duration_ms();
+        let open_duration_ms = self.config.open_ms();
+        let close_duration_ms = self.config.close_ms();
+        let moves = self.config.moves();
         let open_scale_cfg = self.config.open_scale.clamp(0.5, 1.0);
 
         // A settle can end on its timeout with nothing else changed: then every window may move.
@@ -1434,6 +1497,9 @@ impl SceneReconciler {
                 && (!in_moved_space || crossing)
                 && !placed_at_once
                 && !unseen;
+            // Its picture grows and fades, and its rect glides: each has a time of its own.
+            let opens = animate_node && open_duration_ms > 0.0;
+            let glides = animate_node && moves;
             let surface_id = match self.window_surfaces.get(&win) {
                 Some(&sid) => sid,
                 None => {
@@ -1474,7 +1540,7 @@ impl SceneReconciler {
                 radius: if is_fullscreen {
                     0.0
                 } else {
-                    self.config.corner_radius
+                    style.corner_radius.unwrap_or(self.config.corner_radius)
                 },
                 parts: if is_fullscreen { 0.0 } else { 1.0 },
             };
@@ -1688,7 +1754,7 @@ impl SceneReconciler {
             };
 
             if is_new_window {
-                if animate_node && self.config.animation_duration_ms > 0.0 {
+                if opens {
                     if visible && has_buffer {
                         self.open_anims.insert(win, open_anim);
                         next_open_pending = false;
@@ -1697,7 +1763,7 @@ impl SceneReconciler {
                     }
                 }
             } else if next_open_pending {
-                if !animate_node || rect_size_changed {
+                if !opens || rect_size_changed {
                     // Already resized before first observed buffer or animations disabled.
                     next_open_pending = false;
                 } else if visible && has_buffer {
@@ -1706,7 +1772,7 @@ impl SceneReconciler {
                 }
             } else if let Some(pv) = prev_vis {
                 // Show / Hide on an already-mapped window (tab switch or scratchpad toggle).
-                if !pv.last_visible && visible && animate_node && has_buffer && !is_fullscreen {
+                if !pv.last_visible && visible && opens && has_buffer && !is_fullscreen {
                     // Another tab shows in one frame.
                     if is_floating {
                         self.open_anims.insert(win, open_anim);
@@ -1715,6 +1781,7 @@ impl SceneReconciler {
                     && !visible
                     && space_stays
                     && animate_node
+                    && close_duration_ms > 0.0
                     && pv.had_buffer
                     && !is_fullscreen
                     && p.shown != Shown::Covered
@@ -1734,11 +1801,11 @@ impl SceneReconciler {
                 }
             }
 
-            if !animate_node || !visible {
+            if !opens || !visible {
                 self.open_anims.remove(&win);
             }
             // A window going to or from fullscreen changes size like any other: it cross-fades.
-            if (!animate_node || !visible) && self.resize_crossfades.remove(&win).is_some() {
+            if (!glides || !visible) && self.resize_crossfades.remove(&win).is_some() {
                 scene.surfaces.clear_resize_snapshot(surface_id);
             }
 
@@ -1769,7 +1836,7 @@ impl SceneReconciler {
             let resized_by_key = p.motion == Motion::SettleFast
                 && prev_vis.is_some_and(|pv| pv.last_target_rect != target_rect);
 
-            if animate_node && visible && rect_size_changed && has_buffer {
+            if glides && visible && rect_size_changed && has_buffer {
                 if let Some(kind) = ResizeKind::classify(current_anim_rect, content_rect) {
                     // Adopt the pre-resize snapshot (reuse existing valid snapshot on rapid
                     // mid-flight interruptions if the client hasn't committed a fresh frame yet).
@@ -1795,10 +1862,12 @@ impl SceneReconciler {
                         _ => scene.surfaces.capture_resize_snapshot(surface_id),
                     };
                     if let Some(snapshot) = snapshot {
+                        let moving = self.config.edge.settings.animation.moving;
+                        let ms = moving.map_or(self.config.animation_duration_ms, |t| t.0);
                         let duration_ms = if resized_by_key {
-                            (self.config.animation_duration_ms * 0.35).max(50.0)
+                            (ms * 0.35).max(50.0)
                         } else {
-                            self.config.animation_duration_ms.max(80.0)
+                            ms.max(80.0)
                         };
                         self.resize_crossfades.insert(
                             win,
@@ -1831,6 +1900,8 @@ impl SceneReconciler {
             };
 
             let effective_alpha = (open_alpha * shows).clamp(0.0, 1.0);
+            // The blur stays whole: what shows through the window is still blurred.
+            let opacity = style.opacity.unwrap_or(1.0);
             let group_transform = if open_scaling {
                 Mat4::scale_around(open_scale, open_scale, target_rect.center())
             } else {
@@ -1920,7 +1991,7 @@ impl SceneReconciler {
                 entry.shadow_node,
                 want_shadow_visible,
                 0,
-                dress.parts,
+                dress.parts * opacity,
                 None,
                 outer_clip,
                 Mat4::IDENTITY,
@@ -1932,7 +2003,7 @@ impl SceneReconciler {
                 visible && border_w > 0.01 && frame.ring_opacity > 0.001,
                 // A heavy side lies over the content.
                 if frame.heavy.is_some() { 2 } else { 0 },
-                frame.ring_opacity,
+                frame.ring_opacity * opacity,
                 None,
                 ring_clip,
                 Mat4::IDENTITY,
@@ -1943,7 +2014,7 @@ impl SceneReconciler {
                 entry.surface_node,
                 visible,
                 1,
-                1.0,
+                opacity,
                 None,
                 inner_clip,
                 Mat4::IDENTITY,
@@ -1952,7 +2023,7 @@ impl SceneReconciler {
 
             // Animate or snap WindowGroup and primary children in lockstep in unscaled layout
             // space.
-            let animate_rect = animate_node && !open_scaling && !open_just_finished;
+            let animate_rect = glides && !open_scaling && !open_just_finished;
             for (id, rect) in [
                 (entry.group_node, target_rect),
                 (entry.blur_node, content_rect),
@@ -2013,6 +2084,7 @@ impl SceneReconciler {
                 border_w,
                 ring_out,
                 radius: outer_clip.map_or(0.0, |c| c.radius),
+                opacity,
                 parts: dress.parts,
                 animate: animate_rect,
                 spring: active_spring,
@@ -2034,6 +2106,7 @@ impl SceneReconciler {
                 .find(|o| o.contains(center))
                 .unwrap_or(output_rect)
         };
+        self.draw_overviews(desktop, scene, now_ms);
         self.draw_edge_panels(desktop, glass, bounds, scene, now_ms);
         self.place_panels(world, scene);
     }
@@ -2124,6 +2197,7 @@ impl SceneReconciler {
             border_w,
             ring_out: 0.0,
             radius: seen.last_outer_clip.map_or(0.0, |c| c.radius),
+            opacity: style.opacity.unwrap_or(1.0),
             parts: seen.dress.parts,
             animate: false,
             spring: self.config.spring,
@@ -2157,11 +2231,12 @@ impl SceneReconciler {
 
     fn step_closing_windows(&mut self, scene: &mut SceneGraph, now_ms: u64) {
         let mut idx = 0;
+        let closes = self.config.close_ms() > 0.0;
         while idx < self.closing_windows.len() {
             let anim = &self.closing_windows[idx];
             let t = ((now_ms.saturating_sub(anim.started_ms) as f32) / anim.duration_ms.max(1.0))
                 .clamp(0.0, 1.0);
-            if t >= 1.0 {
+            if t >= 1.0 || !closes {
                 let done = self.closing_windows.swap_remove(idx);
                 scene.remove_node(done.group_node);
                 continue;
@@ -2219,7 +2294,7 @@ impl SceneReconciler {
         } else {
             self.config.open_scale.clamp(0.5, 1.0)
         };
-        let duration_ms = self.close_duration_ms();
+        let duration_ms = self.config.close_ms();
         let center_rect = prev_vis.last_target_rect;
 
         let init_transform = if fade_only || (scale_start - 1.0).abs() <= 1e-4 {
@@ -2287,6 +2362,7 @@ impl SceneReconciler {
         };
         self.cancel_hiding_ghost(scene, win);
         scene.surfaces.freeze_current_frame(surface_id);
+        let opacity = scene.get(nodes.surface_node).map_or(1.0, |n| n.opacity);
 
         let fade_only = prev_vis.last_in_tabbed;
         let (scale_start, alpha_start) =
@@ -2320,15 +2396,22 @@ impl SceneReconciler {
             };
         }
         // Its shadow and ring go with it, as they were last drawn.
-        for id in [nodes.shadow_node, nodes.border_node] {
+        let dimmer = self.edge.dim_node(win);
+        for id in [nodes.shadow_node, nodes.border_node]
+            .into_iter()
+            .chain(dimmer)
+        {
             let Some(n) = scene.get(id).filter(|n| n.visible) else {
                 continue;
             };
             let rect = n.anim_rect.as_ref().map_or(n.local_rect, |s| s.target());
             let (kind, clip) = (n.kind.clone(), n.clip);
+            // The dimming lies over the content, as strong as it was.
+            let over = (Some(id) == dimmer).then_some((n.opacity, 2));
             let copy = scene.add_node(ghost_group, kind, rect);
             if let Some(n) = scene.get_mut(copy) {
                 n.clip = clip;
+                (n.opacity, n.z_index) = over.unwrap_or((opacity, 0));
             }
         }
         let ghost_surface = scene.add_node(
@@ -2342,6 +2425,7 @@ impl SceneReconciler {
         );
         if let Some(sn) = scene.get_mut(ghost_surface) {
             sn.z_index = 1;
+            sn.opacity = opacity;
             sn.clip = prev_vis.last_inner_clip;
         }
         self.closing_windows.push(ClosingWindowAnim {
@@ -2359,11 +2443,6 @@ impl SceneReconciler {
         });
     }
 
-    /// Posture's windows take 300 ms to open and 200 to close.
-    fn close_duration_ms(&self) -> f32 {
-        (self.config.animation_duration_ms * (2.0 / 3.0)).max(1.0)
-    }
-
     /// Take everything drawn out of the scene, as when another look takes over.
     pub fn clear(&mut self, scene: &mut SceneGraph) {
         let edge = std::mem::take(&mut self.edge);
@@ -2372,6 +2451,7 @@ impl SceneReconciler {
         let nodes = edge
             .nodes()
             .chain(self.closing_windows.drain(..).map(|w| w.group_node))
+            .chain(std::mem::take(&mut self.overview).nodes())
             .chain(self.background_node.take())
             .collect::<Vec<_>>();
         for (_, window) in std::mem::take(&mut self.window_nodes) {

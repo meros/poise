@@ -404,9 +404,9 @@ fn encode_event(
         WmEvent::WorkspaceMoved { workspace: id, .. } => {
             workspace("move", workspace_or_closed(batch, wm, *id)?, None)
         }
-        WmEvent::OverviewToggled => (
-            EventType::Mode,
-            json!({ "change": "overview", "pango_markup": false }),
+        WmEvent::OverviewShown(open) => (
+            EventType::PoiseOverview,
+            json!({ "change": if *open { "open" } else { "close" } }),
         ),
         WmEvent::BindingModeChanged { mode } => (
             EventType::Mode,

@@ -38,3 +38,4 @@ poise-math = { workspace = true }
 poise-testkit = { workspace = true }
 poise-wm = { workspace = true, features = ["test-support"] }
 swayipc-types = { workspace = true }
+tempfile = { workspace = true }

@@ -109,6 +109,7 @@ pub(super) fn desktop(
         items: items.into_iter().map(|(_, item)| item).collect(),
         focus: wm.focused_window().map_or(Focus::None, Focus::Window),
         previews,
+        overviews: Vec::new(),
     };
     // Live is what is drawn.
     let live: Vec<bool> = desktop
@@ -221,11 +222,12 @@ fn space(wm: &WmState, ws: &Workspace, strip: bool) -> Space {
         pivot: full.center(),
         view,
         enter_from,
+        picture: None,
     }
 }
 
 /// How far the engine of `ws` has scrolled its strip, if it has one.
-pub(super) fn viewport_of(ws: &Workspace) -> Option<f32> {
+pub(crate) fn viewport_of(ws: &Workspace) -> Option<f32> {
     ws.engine_state
         .engine(ws.layout_engine)
         .viewport()
@@ -245,8 +247,7 @@ fn hides_lone_border(wm: &WmState, ws: WorkspaceId) -> bool {
     if wm.tiled_window_count(ws) > 1 {
         return false;
     }
-    let (inner, outer) = wm.effective_workspace_gaps(ws);
-    let no_gaps = inner <= 0.0 && outer <= 0.0;
+    let no_gaps = wm.effective_workspace_gaps(ws).is_none();
     match (wm.smart_borders, wm.hide_edge_borders) {
         (SmartBorders::On, _) | (_, HideEdgeBorders::Smart) => true,
         (SmartBorders::NoGaps, _) | (_, HideEdgeBorders::SmartNoGaps) => no_gaps,
@@ -458,7 +459,11 @@ impl Builder<'_> {
             space: self.space_of(container),
             rect: container.rect,
             edges,
-            gap: if floats { 0.0 } else { wm.inner_gap.max(0.0) },
+            gap: if floats {
+                0.0
+            } else {
+                wm.set_gaps_of(container.workspace).inner
+            },
             share: share.filter(|s| *s > 0.0),
             held: held.is_some(),
             serial: wm.resize_command_seq,
@@ -483,24 +488,36 @@ impl Builder<'_> {
         } else {
             FrameKind::Normal
         };
-        let rule = if floating {
-            wm.floating_border_width
-        } else if self.hidden_borders.get(&container.workspace) == Some(&true) {
+        let rule = if !floating && self.hidden_borders.get(&container.workspace) == Some(&true) {
             Some(0.0)
         } else {
-            None
+            let floats = wm.floating_border_width.filter(|_| floating);
+            meta.border_width.or(floats)
         };
         if !bare {
             style.border_width = style.border_width.or(rule);
         }
         style.blur = style.blur.or(meta.blur);
         // As in SwayFX: no gaps, no shadows between the tiles.
-        let has_gaps = wm.inner_gap > 0.0 || wm.outer_gap > 0.0;
+        let has_gaps = !wm.set_gaps_of(container.workspace).is_none();
         style.shadow = if floating || has_gaps {
             style.shadow.or(meta.shadows)
         } else {
             Some(false)
         };
+        let fills_screen = !floating
+            && wm.smart_corner_radius
+            && wm.tiled_window_count(container.workspace) <= 1
+            && wm.effective_workspace_gaps(container.workspace).is_none();
+        let radius = if fills_screen {
+            Some(0.0)
+        } else {
+            meta.corner_radius
+        };
+        style.corner_radius = style.corner_radius.or(radius);
+        style.dim_inactive = style.dim_inactive.or(meta.dim_inactive);
+        let see_through = (meta.opacity < 1.0).then_some(meta.opacity);
+        style.opacity = style.opacity.or(see_through);
         let parts = PartSet::EMPTY.with(PartKind::Title).with(PartKind::Close);
         Frame {
             kind,

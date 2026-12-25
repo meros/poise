@@ -613,7 +613,7 @@ pub fn translate_wm_event(
             annotation_status: None,
             payload: json!({ "binding_mode": mode }),
         }),
-        WmEvent::OverviewToggled => Some(AiEvent {
+        WmEvent::OverviewRequested(_) => Some(AiEvent {
             seq: next_seq(),
             timestamp_ms,
             topic: EventTopic::Mode,
@@ -674,8 +674,12 @@ pub fn translate_wm_event(
         | WmEvent::ReloadRequested
         | WmEvent::LookRequested(_)
         | WmEvent::TitleColorsRequested(..)
+        | WmEvent::SettingRequested(_)
         | WmEvent::ExitRequested
         | WmEvent::CursorWarpRequested(_)
+        // The shell tells the agents itself, by whatever way it opens or closes.
+        | WmEvent::OverviewShown(_)
+        | WmEvent::WorkspaceTitleChanged { .. }
         | WmEvent::WorkspaceTransformUpdated { .. } => None,
     }
 }

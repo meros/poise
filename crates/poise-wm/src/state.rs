@@ -1,12 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use poise_desktop::Insets;
 use poise_math::{Point, Rect};
 use poise_shell::Edges;
+use poise_types::Setting;
 
 use crate::command::{
-    CommandError, CursorWarp, OutputPowerAction, WmCommand, parse_command_list, parse_workspace_num,
+    CommandError, CursorWarp, OutputPowerAction, ParseCommandError, WmCommand, parse_command_list,
+    parse_workspace_num,
 };
 use crate::exec::FocusWrapping;
+use crate::gaps::{Gaps, OwnGaps, SideGaps};
 use crate::glass::LayerEffects;
 use crate::history::{
     CommandPreview, HistoryStepOutcome, LayoutDiff, TransactionOutcome, WmCheckpoint, WmHistory,
@@ -92,9 +96,18 @@ pub enum WmEvent {
         change: ContainerChange,
     },
     SpawnRequested(String),
-    OverviewToggled,
+    /// `poise_overview` was run: open or close it, or the other of what it is.
+    OverviewRequested(Option<bool>),
+    /// The overview opened or closed, by whatever way.
+    OverviewShown(bool),
+    /// `poise_workspace_title` gave the workspace another title.
+    WorkspaceTitleChanged {
+        workspace: WorkspaceId,
+    },
     ReloadRequested,
     LookRequested(poise_types::LookKind),
+    /// A setting of how windows look, as a command: it holds until the config is read again.
+    SettingRequested(Box<poise_types::Setting>),
     /// `client.<class>` was run.
     TitleColorsRequested(poise_types::TitleClass, poise_types::TitleColors),
     /// `exit` was run: the compositor should shut down cleanly.
@@ -252,6 +265,10 @@ pub struct WmState {
     criteria_matches: Vec<NodeId>,
     pub inner_gap: f32,
     pub outer_gap: f32,
+    /// Where the outer gap differs by side, on all workspaces.
+    pub side_gaps: SideGaps,
+    /// `workspace <name> gaps ...`, by name.
+    pub workspace_gaps: BTreeMap<String, OwnGaps>,
     /// Sway `smart_gaps on|off|inverse_outer`.
     pub smart_gaps: SmartGaps,
     /// Configured default tiled border width in logical pixels (reported in IPC `current_border_width`).
@@ -262,6 +279,10 @@ pub struct WmState {
     pub smart_borders: SmartBorders,
     /// Sway `hide_edge_borders none|smart|smart_no_gaps`.
     pub hide_edge_borders: HideEdgeBorders,
+    /// SwayFX `smart_corner_radius`: a window that fills the screen has square corners.
+    pub smart_corner_radius: bool,
+    /// What each setting is now, for the text of a command that is refused. Set with the config.
+    pub settings_now: std::sync::Arc<BTreeMap<String, String>>,
     /// Sway `workspace_auto_back_and_forth yes|no`.
     pub workspace_auto_back_and_forth: bool,
     /// Sway `floating_minimum_size <w> x <h>` (`-1` = default `75x50`, `0` = unbounded).
@@ -373,11 +394,15 @@ impl WmState {
             criteria_matches: Vec::new(),
             inner_gap: 0.0,
             outer_gap: 0.0,
+            side_gaps: SideGaps::default(),
+            workspace_gaps: BTreeMap::new(),
             smart_gaps: SmartGaps::Off,
             border_width: 2.0,
             floating_border_width: None,
             smart_borders: SmartBorders::Off,
             hide_edge_borders: HideEdgeBorders::None,
+            smart_corner_radius: false,
+            settings_now: Default::default(),
             workspace_auto_back_and_forth: false,
             floating_min_size: (75, 50),
             floating_max_size: (-1, -1),
@@ -443,7 +468,13 @@ impl WmState {
 
     pub fn set_gaps(&mut self, inner_gap: f32, outer_gap: f32) -> Vec<WmEvent> {
         self.inner_gap = inner_gap.max(0.0);
-        self.outer_gap = outer_gap.max(0.0);
+        self.outer_gap = outer_gap;
+        self.side_gaps = SideGaps::default();
+        self.relayout_all()
+    }
+
+    /// Lay every workspace out again, after a setting changed.
+    pub fn relayout_all(&mut self) -> Vec<WmEvent> {
         let mut events = Vec::new();
         let ws_ids: Vec<WorkspaceId> = self.workspaces.keys().copied().collect();
         for ws_id in ws_ids {
@@ -522,16 +553,30 @@ impl WmState {
             .count()
     }
 
+    /// How many windows are on `ws`, also behind tabs and floating.
+    #[must_use]
+    pub fn window_count_on(&self, ws: WorkspaceId) -> usize {
+        let on = |id: &&NodeId| self.workspace_of(**id) == Some(ws);
+        let nodes = self.window_to_node.values().filter(on);
+        nodes.filter(|id| !self.is_scratchpad_hidden(**id)).count()
+    }
+
+    #[must_use]
+    pub fn window_title(&self, window: WindowId) -> Option<&str> {
+        let id = self.window_to_node.get(&window)?;
+        self.containers.get(id)?.as_leaf().map(|m| m.title.as_str())
+    }
+
     /// Width of the border of `id` when it is shown, whatever `border none`, fullscreen or smart
     /// borders say: the floating border for a floating container, else the theme's.
     #[must_use]
     pub fn border_thickness(&self, id: NodeId) -> f32 {
-        let width = if self.is_floating(id) {
-            self.floating_border_width.unwrap_or(self.border_width)
-        } else {
-            self.border_width
-        };
-        width.max(0.0)
+        let own = self
+            .containers
+            .get(&id)
+            .and_then(|c| c.as_leaf()?.border_width);
+        let floating = self.floating_border_width.filter(|_| self.is_floating(id));
+        own.or(floating).unwrap_or(self.border_width).max(0.0)
     }
 
     /// Effective border width in logical pixels for container `id`, honoring `border_none`,
@@ -548,17 +593,11 @@ impl WmState {
             return 0.0;
         }
         if self.is_floating(id) {
-            return self
-                .floating_border_width
-                .unwrap_or(self.border_width)
-                .max(0.0);
+            return self.border_thickness(id);
         }
         let tiled_count = self.tiled_window_count(c.workspace);
         if tiled_count <= 1 {
-            let effective_gaps_zero = {
-                let (inner, outer) = self.effective_workspace_gaps(c.workspace);
-                inner <= 0.0 && outer <= 0.0
-            };
+            let effective_gaps_zero = { self.effective_workspace_gaps(c.workspace).is_none() };
             let suppress = match self.smart_borders {
                 SmartBorders::On => true,
                 SmartBorders::NoGaps => effective_gaps_zero,
@@ -572,29 +611,28 @@ impl WmState {
                 return 0.0;
             }
         }
-        self.border_width.max(0.0)
+        self.border_thickness(id)
     }
 
     /// Effective `(inner_gap, outer_gap)` for `ws_id`, applying Sway's `smart_gaps` policy.
     #[must_use]
-    pub fn effective_workspace_gaps(&self, ws_id: WorkspaceId) -> (f32, f32) {
-        let inner = self.inner_gap.max(0.0);
-        let outer = self.outer_gap.max(0.0);
+    pub fn effective_workspace_gaps(&self, ws_id: WorkspaceId) -> Gaps {
+        let gaps = self.set_gaps_of(ws_id);
         let lone_tiled = self.tiled_window_count(ws_id) <= 1;
         match self.smart_gaps {
-            SmartGaps::Off => (inner, outer),
+            SmartGaps::Off => gaps,
             SmartGaps::On => {
                 if lone_tiled {
-                    (0.0, 0.0)
+                    Gaps::default()
                 } else {
-                    (inner, outer)
+                    gaps
                 }
             }
             SmartGaps::InverseOuter => {
                 if lone_tiled {
-                    (0.0, outer)
+                    Gaps { inner: 0.0, ..gaps }
                 } else {
-                    (inner, 0.0)
+                    Gaps::even(gaps.inner, 0.0)
                 }
             }
         }
@@ -1008,6 +1046,8 @@ impl WmState {
                 floating: Vec::new(),
                 layout_engine: LayoutEngineKind::ManualTree,
                 engine_state: Default::default(),
+                gaps: OwnGaps::default(),
+                title: None,
             },
         );
         ws_id
@@ -1097,6 +1137,10 @@ impl WmState {
             blur: None,
             shadows: None,
             view_scale: 1.0,
+            border_width: None,
+            corner_radius: None,
+            dim_inactive: None,
+            opacity: 1.0,
             urgent: false,
         }
     }
@@ -1575,11 +1619,15 @@ impl WmState {
             criteria_matches: self.criteria_matches.clone(),
             inner_gap: self.inner_gap,
             outer_gap: self.outer_gap,
+            side_gaps: self.side_gaps,
+            workspace_gaps: self.workspace_gaps.clone(),
             smart_gaps: self.smart_gaps,
             border_width: self.border_width,
             floating_border_width: self.floating_border_width,
             smart_borders: self.smart_borders,
             hide_edge_borders: self.hide_edge_borders,
+            smart_corner_radius: self.smart_corner_radius,
+            settings_now: self.settings_now.clone(),
             workspace_auto_back_and_forth: self.workspace_auto_back_and_forth,
             floating_min_size: self.floating_min_size,
             floating_max_size: self.floating_max_size,
@@ -1668,6 +1716,7 @@ impl WmState {
         self.focused_node = snapshot.focused_node;
         self.inner_gap = snapshot.inner_gap;
         self.outer_gap = snapshot.outer_gap;
+        self.side_gaps = snapshot.side_gaps;
         self.default_layout = snapshot.default_layout;
         self.active_binding_mode = snapshot.active_binding_mode;
         self.layer_effects = snapshot.layer_effects;
@@ -2228,9 +2277,24 @@ impl WmState {
             }
         }
         if let Some(error) = parse_error {
-            results.push(Err(CommandError::invalid(error.to_string())));
+            let mut text = error.to_string();
+            if let ParseCommandError::Value(bad) = &error
+                && let Some(now) = self.setting_now(&bad.name)
+            {
+                text = format!("{text}, keeping {now}");
+            }
+            results.push(Err(CommandError::invalid(text)));
         }
         (events, results)
+    }
+
+    /// What the setting `name` is now, as text.
+    fn setting_now(&self, name: &str) -> Option<String> {
+        match name {
+            "gaps inner" => Some(self.inner_gap.to_string()),
+            "gaps outer" => Some(self.outer_gap.to_string()),
+            _ => self.settings_now.get(name).cloned(),
+        }
     }
 
     /// Bring everything in line with the changed tree: focus, empty workspaces, and the layout
@@ -2272,8 +2336,27 @@ impl WmState {
                 }
             }
             WmCommand::Exec(command) => events.push(WmEvent::SpawnRequested(command)),
-            WmCommand::ToggleOverview => events.push(WmEvent::OverviewToggled),
+            WmCommand::ToggleOverview => events.push(WmEvent::OverviewRequested(None)),
+            WmCommand::ShowOverview(open) => events.push(WmEvent::OverviewRequested(Some(open))),
+            WmCommand::SetWorkspaceTitle { workspace, title } => {
+                let ws = self
+                    .find_workspace_by_name(&workspace)
+                    .and_then(|id| self.workspaces.get_mut(&id))
+                    .ok_or_else(|| {
+                        CommandError::failed(format!("No workspace is named '{workspace}'"))
+                    })?;
+                if ws.title != title {
+                    ws.title = title;
+                    events.push(WmEvent::WorkspaceTitleChanged { workspace: ws.id });
+                }
+            }
             WmCommand::SetLook(look) => events.push(WmEvent::LookRequested(look)),
+            // With criteria or in a rule it is about the window.
+            WmCommand::Set(setting)
+                if !(selected.is_some() && matches!(*setting, Setting::CornerRadius(_))) =>
+            {
+                events.push(WmEvent::SettingRequested(setting));
+            }
             WmCommand::SetTitleColors { class, colors } => {
                 events.push(WmEvent::TitleColorsRequested(class, colors));
             }
@@ -2363,6 +2446,17 @@ impl WmState {
                 let next_outer = outer.unwrap_or(self.outer_gap);
                 events.extend(self.set_gaps(next_inner, next_outer));
             }
+            WmCommand::ChangeGaps {
+                kind,
+                current,
+                change,
+                amount,
+            } => self.change_gaps(kind, current, change, amount, events)?,
+            WmCommand::NameGaps {
+                workspace,
+                kind,
+                value,
+            } => self.name_gaps(&workspace, kind, value, events),
             WmCommand::FocusOutput(out_id) => {
                 self.focus_output(out_id, events);
             }
@@ -2524,9 +2618,14 @@ impl WmState {
         };
         // As in sway, the inner gap also separates the windows from the edges of the workspace,
         // subject to `smart_gaps`.
-        let (inner, outer) = self.effective_workspace_gaps(ws_id);
-        let gap = outer + inner;
-        if gap > 0.0 { raw.inset(gap) } else { raw }
+        let [top, right, bottom, left] = self.effective_workspace_gaps(ws_id).edges();
+        Insets {
+            top,
+            right,
+            bottom,
+            left,
+        }
+        .apply(raw)
     }
 
     pub(crate) fn relayout_workspace(&mut self, ws_id: WorkspaceId, events: &mut Vec<WmEvent>) {
@@ -2554,9 +2653,9 @@ impl WmState {
             }
         }
 
-        let (effective_inner_gap, _) = self.effective_workspace_gaps(ws_id);
+        let inner_gap = self.effective_workspace_gaps(ws_id).inner;
         let spacing = Spacing {
-            inner_gap: effective_inner_gap,
+            inner_gap,
             tab_bar_height: self.tab_bar_height.max(0.0),
             hide_lone_tab: self.hide_lone_tab,
         };
@@ -3417,7 +3516,7 @@ mod tests {
 
         let n_main = wm.window_to_node[&w_main];
         // Single tiled window on ws1: smart_gaps omits gaps, smart_borders hides border.
-        assert_eq!(wm.effective_workspace_gaps(ws1), (0.0, 0.0));
+        assert_eq!(wm.effective_workspace_gaps(ws1), Gaps::default());
         assert_eq!(wm.effective_border_width(n_main), 0.0);
         assert_eq!(
             wm.window_rect(w_main).unwrap(),
@@ -3426,7 +3525,7 @@ mod tests {
 
         // Second tiled window restores gaps and border.
         let (w_second, _) = wm.open_window("term", "foot");
-        assert_eq!(wm.effective_workspace_gaps(ws1), (10.0, 20.0));
+        assert_eq!(wm.effective_workspace_gaps(ws1), Gaps::even(10.0, 20.0));
         assert_eq!(wm.effective_border_width(n_main), 3.0);
 
         // Floating window uses floating_border_width.

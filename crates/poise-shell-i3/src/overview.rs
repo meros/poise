@@ -1,37 +1,65 @@
-//! The live overview (M3b): every window of the shown workspaces in an Exposé grid, live, drawn
-//! smaller by the look and never told so.
+//! The overview ("Step back", docs/STEP_BACK.md): every workspace of an output, live, as a
+//! picture in a grid on that output. No window is told.
 //!
-//! The overview is the shell changing `view` on placements before the look runs
-//! (`docs/ENGINE_AND_SHELL.md`, contract 2), on the stage ([`crate::stage`]). [`OverviewMode`] holds how
-//! far it is open (`progress`, 0 closed to 1 open) and how that changes ([`Motion::Follow`] while
-//! fingers hold it, [`Motion::Settle`] after). [`apply`] turns a WM's desktop into the one the
-//! look draws. Clients get no configure and no new scale: `content`, `plan` and the desktop the
-//! engine reads stay the WM's.
+//! [`OverviewMode`] holds how far it is open (`progress`, 0 closed to 1 open), how that changes
+//! ([`Motion::Follow`] while fingers hold it, [`Motion::Settle`] after), and what is marked.
+//! [`OverviewMode::arrange`] turns the WM's desktop into the one the look draws: it writes one
+//! view for each space, from where the space was to its place in the grid ([`crate::grid`]), and
+//! says what is written below the pictures. `content`, `plan` and the desktop that the engine
+//! reads stay the WM's. The stage ([`crate::stage`]) calls it.
 //!
 //! A swipe sets `progress` from the fingers' travel. On release it opens when it would land past
-//! one half ([`Fingers::landing`]), so a short flick opens it and a slow, short drag does not. The look turns `Follow` into jumps the
-//! scene measures, and the settle that follows starts at that speed: the windows keep the
-//! fingers' speed into their place.
+//! one half ([`Fingers::landing`]), so a short flick opens it and a slow, short drag does not.
+//! The settle that follows starts at the speed of the fingers.
 
 use poise_config::{InputAction, Keymap};
-use poise_desktop::{Desktop, Item, Motion, Shown, SpaceId, View};
-use poise_input::hit_test;
+use poise_desktop::{
+    Desktop, ItemKey, Motion, Overview, Picture, PictureLabel, Shown, SpaceId, View,
+};
+use poise_input::{Modifiers, hit_test};
+use poise_look_edge::SceneReconciler;
 use poise_math::{Point, Rect};
 use poise_scene::SceneGraph;
+use poise_shell::World;
 use poise_types::{OutputId, WindowId};
-use poise_wm::WmCommand;
+use poise_wm::{BoundWorkspace, WindowCriteria, WmCommand, WmState, Workspace, WorkspaceId};
 
 use crate::fingers::{Ends, Fingers};
+use crate::grid::{Grid, between};
 use crate::mode::{InputEvent, ModeOutcome, PointerButton};
+use crate::stage::Place;
 
 /// Finger travel, in logical pixels, from closed to open.
 pub const SWIPE_DISTANCE: f32 = 300.0;
-/// Space kept free around the grid, and between its cells.
-const MARGIN: f32 = 48.0;
-const GAP: f32 = 24.0;
 
-/// The overview as a mode: how far it is open, the window under the pointer or chosen with the
-/// arrow keys, and the grid as last drawn.
+/// What can be marked and gone to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Window(WindowId),
+    /// A workspace with nothing on it.
+    Workspace(WorkspaceId),
+}
+
+impl Target {
+    #[must_use]
+    pub const fn window(self) -> Option<WindowId> {
+        match self {
+            Self::Window(w) => Some(w),
+            Self::Workspace(_) => None,
+        }
+    }
+}
+
+/// A target in the open grid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tile {
+    pub target: Target,
+    pub output: OutputId,
+    /// Where it is on screen when the overview is open.
+    pub rect: Rect,
+}
+
+/// The overview as a mode: how far it is open, what is marked, and the grid as last drawn.
 #[derive(Debug, Clone)]
 pub struct OverviewMode {
     /// 0 closed, 1 open. While held, where the fingers have it; after, where it settles to.
@@ -39,10 +67,28 @@ pub struct OverviewMode {
     /// `Follow` while the fingers hold it, `Settle` when it finds its place.
     pub motion: Motion,
     held: Option<Fingers>,
-    /// The highlighted window: under the pointer, or chosen with the arrow keys.
-    pub hovered: Option<WindowId>,
-    /// The windows in the grid, in reading order, as [`apply`] last laid them out.
-    pub tiles: Vec<WindowId>,
+    /// Under the pointer, chosen with the arrows, or what had the focus when it opened.
+    pub marked: Option<Target>,
+    /// What can be marked, in reading order, as last arranged.
+    pub tiles: Vec<Tile>,
+    /// Where the pictures are, as last arranged.
+    pub(crate) pictures: Vec<(WorkspaceId, Rect)>,
+    /// The keys that go to a workspace, read when it opens.
+    keys: Option<Vec<(BoundWorkspace, String)>>,
+    /// The window that had the focus when it was last arranged: the mark goes along with it.
+    focused: Option<Option<WindowId>>,
+    /// What stands below the pictures, and how many times that has changed.
+    pub(crate) labels: Vec<Words>,
+    label_changes: u64,
+}
+
+/// What stands below the picture of a workspace.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Words {
+    workspace: WorkspaceId,
+    pub key: Option<String>,
+    pub name: String,
+    pub note: String,
 }
 
 impl Default for OverviewMode {
@@ -52,14 +98,25 @@ impl Default for OverviewMode {
             progress: 1.0,
             motion: Motion::Settle,
             held: None,
-            hovered: None,
+            marked: None,
             tiles: Vec::new(),
+            pictures: Vec::new(),
+            keys: None,
+            focused: None,
+            labels: Vec::new(),
+            label_changes: 0,
         }
     }
 }
 
-/// What the drawn overview depends on: its progress, its motion, the hovered window.
-pub type OverviewKey = (u32, Motion, Option<WindowId>);
+/// What the drawn overview depends on besides the WM's desktop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OverviewKey {
+    progress: u32,
+    motion: Motion,
+    marked: Option<Target>,
+    labels: u64,
+}
 
 /// What a release did with the overview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,69 +163,338 @@ impl OverviewMode {
             .held
             .take()
             .map_or(self.progress, |held| held.landing(cancelled, time_ms));
-        self.motion = Motion::Settle;
         if ahead >= 0.5 {
             self.progress = 1.0;
+            self.motion = Motion::Settle;
             Released::Open
         } else {
-            self.progress = 0.0;
+            self.close();
             Released::Closed
         }
+    }
+
+    /// Everything goes back to where it is.
+    pub fn close(&mut self) {
+        self.held = None;
+        self.progress = 0.0;
+        self.motion = Motion::Settle;
     }
 
     /// What the drawn desktop depends on besides the WM's desktop: when it changes, the look
     /// draws again.
     #[must_use]
     pub fn key(&self) -> OverviewKey {
-        (self.progress.to_bits(), self.motion, self.hovered)
+        OverviewKey {
+            progress: self.progress.to_bits(),
+            motion: self.motion,
+            marked: self.marked,
+            labels: self.label_changes,
+        }
     }
 
-    fn step(&mut self, forward: bool) {
-        if self.tiles.is_empty() {
-            return;
+    /// The marked window, if a window is marked.
+    #[must_use]
+    pub fn marked_window(&self) -> Option<WindowId> {
+        self.marked?.window()
+    }
+
+    /// Read what the pictures are called and what has the focus, before the overview is drawn.
+    /// The mark goes along when the focus goes to another window.
+    pub fn read(&mut self, wm: &WmState, keymap: &Keymap) {
+        let focused = wm.focused_window();
+        if self.focused != Some(focused) {
+            self.focused = Some(focused);
+            self.marked = match (focused, wm.active_workspace_id()) {
+                (Some(window), _) => Some(Target::Window(window)),
+                (None, Some(workspace)) => Some(Target::Workspace(workspace)),
+                (None, None) => None,
+            };
         }
+        let keys = self.keys.get_or_insert_with(|| workspace_keys(keymap));
+        let marked = self.marked.and_then(Target::window).and_then(|w| {
+            let node = wm.window_to_node.get(&w)?;
+            Some((wm.workspace_of(*node)?, wm.window_title(w)?))
+        });
+        let words = wm.outputs.keys().flat_map(|&o| wm.workspaces_on_output(o));
+        let labels: Vec<Words> = words
+            .filter_map(|id| {
+                let ws = wm.workspaces.get(&id)?;
+                let key = key_of(keys, ws);
+                let note = match marked {
+                    Some((at, title)) if at == id => title.to_string(),
+                    _ => match wm.window_count_on(id) {
+                        0 => String::new(),
+                        1 => "1 window".to_string(),
+                        n => format!("{n} windows"),
+                    },
+                };
+                Some(Words {
+                    workspace: id,
+                    name: name_of(ws, key.as_deref()),
+                    key,
+                    note,
+                })
+            })
+            .collect();
+        if labels != self.labels {
+            self.labels = labels;
+            self.label_changes += 1;
+        }
+    }
+
+    /// Show the workspaces of every output as pictures: `desktop` has each space where it is
+    /// without the overview, and gets it where the overview has it now. An output with something
+    /// fullscreen and without the focus is left alone.
+    pub fn arrange(&mut self, desktop: &mut Desktop, wm: &WmState, world: &World) {
+        self.tiles.clear();
+        self.pictures.clear();
+        let t = self.progress.clamp(0.0, 1.0);
+        for (&output, info) in &wm.outputs {
+            let front = info.active_workspace;
+            if wm.focused_output != Some(output) && wm.is_output_covered(output) {
+                continue;
+            }
+            let rect = info.rect;
+            let usable = world.output(output).map_or(rect, |o| o.usable);
+            let places = wm.workspaces_on_output(output);
+            let Some(front) = places.iter().position(|w| *w == front) else {
+                continue;
+            };
+            let grid = Grid::new(rect, usable, places.len());
+            let mut labels = Vec::with_capacity(places.len());
+            for (i, &ws) in places.iter().enumerate() {
+                self.show_picture(desktop, wm, &grid, (ws, i, front), rect);
+                self.add_tiles(desktop, wm, &grid, (ws, i), output, rect);
+                self.pictures.push((ws, grid.pictures[i]));
+                if let Some(words) = self.labels.iter().find(|w| w.workspace == ws) {
+                    labels.push(PictureLabel {
+                        space: ws.into(),
+                        rect: grid.label(i),
+                        key: words.key.clone(),
+                        name: words.name.clone(),
+                        note: words.note.clone(),
+                        current: i == front,
+                    });
+                }
+            }
+            let near = grid.camera(front);
+            desktop.overviews.push(Overview {
+                output,
+                rect,
+                view: between(near, View::REST, t, self.motion),
+                enter_from: near,
+                labels,
+                mark: None,
+            });
+        }
+        if !self.tiles.iter().any(|t| Some(t.target) == self.marked) {
+            // What was marked is gone, or behind a tab: the first of the workspace in front.
+            let front = |t: &&Tile| match t.target {
+                Target::Workspace(ws) => Some(ws) == wm.active_workspace_id(),
+                Target::Window(w) => {
+                    let node = wm.window_to_node.get(&w).copied();
+                    node.and_then(|n| wm.workspace_of(n)) == wm.active_workspace_id()
+                }
+            };
+            self.marked = self
+                .tiles
+                .iter()
+                .find(front)
+                .or(self.tiles.first())
+                .map(|t| t.target);
+        }
+        if let Some(tile) = self.marked_tile()
+            && let Some(overview) = (desktop.overviews.iter_mut()).find(|o| o.output == tile.output)
+        {
+            overview.mark = Some(tile.rect);
+        }
+    }
+
+    /// Put the spaces of workspace `ws`, at place `i` of `grid`, where they are now.
+    fn show_picture(
+        &self,
+        desktop: &mut Desktop,
+        wm: &WmState,
+        grid: &Grid,
+        (ws, i, front): (WorkspaceId, usize, usize),
+        rect: Rect,
+    ) {
+        let t = self.progress.clamp(0.0, 1.0);
+        let strip = wm.strip_scroll(ws);
+        for space in &mut desktop.spaces {
+            if WorkspaceId::from(space.id) != ws {
+                continue;
+            }
+            let base = space.id == SpaceId::from(ws);
+            // The strip is drawn shifted by its scroll; the still space above it is not.
+            let scroll = strip.filter(|_| base).unwrap_or(0.0);
+            let shifted = |v: View| View {
+                offset: Point::new(v.offset.x - scroll * v.scale, v.offset.y),
+                ..v
+            };
+            let start = if space.view.is_visible() {
+                space.view
+            } else {
+                shifted(grid.near(i, front))
+            };
+            Place {
+                view: between(start, shifted(grid.far(i)), t, self.motion),
+                clip: rect,
+                enter_from: Some(start),
+            }
+            .put(space);
+            space.picture = Some(Picture {
+                part: Rect::new(rect.x + scroll, rect.y, rect.w, rect.h),
+                background: base,
+            });
+        }
+    }
+
+    /// What of workspace `ws` can be marked, by rows from the top and then from the left.
+    fn add_tiles(
+        &mut self,
+        desktop: &Desktop,
+        wm: &WmState,
+        grid: &Grid,
+        (ws, i): (WorkspaceId, usize),
+        output: OutputId,
+        rect: Rect,
+    ) {
+        let picture = grid.pictures[i];
+        let scale = picture.w / rect.w;
+        let strip = wm.strip_scroll(ws);
+        let first = self.tiles.len();
+        for p in desktop.placements() {
+            let Some(space) = p.space.filter(|s| WorkspaceId::from(*s) == ws) else {
+                continue;
+            };
+            if p.shown != Shown::Normal {
+                continue;
+            }
+            let scroll = strip.filter(|_| space == SpaceId::from(ws)).unwrap_or(0.0);
+            let drawn = Rect::new(
+                picture.x + (p.outer.x - scroll - rect.x) * scale,
+                picture.y + (p.outer.y - rect.y) * scale,
+                p.outer.w * scale,
+                p.outer.h * scale,
+            );
+            if let Some(rect) = drawn.intersection(picture)
+                && rect.w >= 1.0
+                && rect.h >= 1.0
+            {
+                self.tiles.push(Tile {
+                    target: Target::Window(p.window),
+                    output,
+                    rect,
+                });
+            }
+        }
+        self.tiles[first..]
+            .sort_by(|a, b| (a.rect.y.total_cmp(&b.rect.y)).then(a.rect.x.total_cmp(&b.rect.x)));
+        if self.tiles.len() == first {
+            self.tiles.push(Tile {
+                target: Target::Workspace(ws),
+                output,
+                rect: picture,
+            });
+        }
+    }
+
+    fn marked_tile(&self) -> Option<&Tile> {
+        let marked = self.marked?;
+        self.tiles.iter().find(|t| t.target == marked)
+    }
+
+    /// Mark the next one in reading order, going round.
+    fn step(&mut self, forward: bool) {
         let n = self.tiles.len();
         let at = self
-            .hovered
-            .and_then(|w| self.tiles.iter().position(|&t| t == w));
+            .tiles
+            .iter()
+            .position(|t| Some(t.target) == self.marked);
         let next = match (at, forward) {
+            _ if n == 0 => return,
             (Some(i), true) => (i + 1) % n,
             (Some(i), false) => (i + n - 1) % n,
             (None, true) => 0,
             (None, false) => n - 1,
         };
-        self.hovered = Some(self.tiles[next]);
+        self.marked = Some(self.tiles[next].target);
     }
 
-    /// The window to focus on Return: the highlighted one, else the first of the grid.
-    fn chosen(&self) -> Option<WindowId> {
-        self.hovered.or_else(|| self.tiles.first().copied())
+    /// Mark the nearest one in the direction (`dx`, `dy`), also on another output. What is
+    /// straight ahead comes before what is nearer but to the side.
+    fn go(&mut self, dx: f32, dy: f32) {
+        let Some(from) = self.marked_tile().map(|t| t.rect) else {
+            return self.step(true);
+        };
+        let far = |to: Rect| {
+            let (a, b) = (from.center(), to.center());
+            // How far ahead, and the free room between the two to the side.
+            let (ahead, aside) = if dx == 0.0 {
+                let gap = (to.x - from.right()).max(from.x - to.right());
+                ((b.y - a.y) * dy, gap)
+            } else {
+                let gap = (to.y - from.bottom()).max(from.y - to.bottom());
+                ((b.x - a.x) * dx, gap)
+            };
+            let across = if dx == 0.0 { b.x - a.x } else { b.y - a.y };
+            (ahead > 1.0).then(|| ahead + 3.0 * aside.max(0.0) + 0.1 * across.abs())
+        };
+        let near = self
+            .tiles
+            .iter()
+            .filter_map(|t| Some((far(t.rect)?, t.target)))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, target)) = near {
+            self.marked = Some(target);
+        }
     }
-}
 
-/// The overview window under `pos` in the scene as last drawn. The one place where the overview
-/// hits; with contract 1's hit tags it reads `HitTag::Shell(n)` instead.
-#[must_use]
-pub fn overview_hit(tiles: &[WindowId], scene: &SceneGraph, pos: Point) -> Option<WindowId> {
-    hit_test(scene, pos)
-        .and_then(|h| h.window_id)
-        .filter(|w| tiles.contains(w))
-}
+    /// What is under `pos` in the scene as last drawn: a window, also by its title among tabs,
+    /// or else the workspace whose picture it is.
+    #[must_use]
+    pub fn at(&self, scene: &SceneGraph, pos: Point) -> Option<Target> {
+        let hit = hit_test(scene, pos).and_then(|h| h.window_id);
+        let window = hit.or_else(|| match poise_input::hit_test_scene(scene, pos)? {
+            poise_input::SceneHit::Shell { tag, .. } => match SceneReconciler::slot_of_tag(tag)? {
+                (_, ItemKey::Window(w)) => Some(w),
+                (_, ItemKey::Group(_)) => None,
+            },
+            _ => None,
+        });
+        window.map(Target::Window).or_else(|| {
+            // Its frame, which not every look has a window's name on.
+            let frame = self.tiles.iter().rfind(|t| t.rect.contains(pos));
+            if let Some(tile) = frame {
+                return Some(tile.target);
+            }
+            let inside = |(_, r): &&(WorkspaceId, Rect)| r.contains(pos);
+            let picture = self.pictures.iter().find(inside)?;
+            Some(Target::Workspace(picture.0))
+        })
+    }
 
-impl OverviewMode {
     /// It takes every key and all of the pointer while it is up. `Pop` closes it.
     pub fn handle_event(
         &mut self,
         event: &InputEvent,
         scene: &SceneGraph,
         keymap: &Keymap,
+        wm: &WmState,
     ) -> ModeOutcome {
         match event {
+            InputEvent::PointerMotion { pos } | InputEvent::PointerButton { pos, .. }
+                if on_panel(scene, *pos) =>
+            {
+                ModeOutcome::ForwardToClient {
+                    hit: hit_test(scene, *pos),
+                }
+            }
             InputEvent::PointerMotion { pos } => {
-                if let Some(w) = overview_hit(&self.tiles, scene, *pos) {
-                    self.hovered = Some(w);
-                } else if !self.is_held() {
-                    self.hovered = None;
+                let at = self.at(scene, *pos);
+                if at.is_some() && self.tiles.iter().any(|t| Some(t.target) == at) {
+                    self.marked = at;
                 }
                 ModeOutcome::Consumed
             }
@@ -177,375 +503,203 @@ impl OverviewMode {
                 button: PointerButton::Left,
                 pressed: true,
             } => ModeOutcome::Pop {
-                commit: overview_hit(&self.tiles, scene, *pos).map(WmCommand::FocusWindow),
+                commit: (self.at(scene, *pos))
+                    .and_then(|t| go_to(t, wm))
+                    .map(InputAction::Wm),
             },
             InputEvent::Key {
                 modifiers,
                 key,
                 pressed: true,
-            } => {
-                if matches!(
-                    keymap.lookup(*modifiers, key),
-                    Some(InputAction::ToggleOverview)
-                ) || key.eq_ignore_ascii_case("escape")
-                {
-                    return ModeOutcome::Pop { commit: None };
-                }
-                if key.eq_ignore_ascii_case("return") || key.eq_ignore_ascii_case("kp_enter") {
-                    return ModeOutcome::Pop {
-                        commit: self.chosen().map(WmCommand::FocusWindow),
-                    };
-                }
-                match key.to_ascii_lowercase().as_str() {
-                    "h" | "left" | "k" | "up" => self.step(false),
-                    "l" | "right" | "j" | "down" | "tab" => self.step(true),
-                    _ => {}
-                }
-                ModeOutcome::Consumed
-            }
+            } => self.key_pressed(*modifiers, key, keymap, wm),
             _ => ModeOutcome::Consumed,
         }
     }
-}
 
-/// Where one window goes in the open overview.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Tile {
-    pub window: WindowId,
-    /// The view inside the window's space that puts it in its cell.
-    pub view: View,
-    /// The cell on screen.
-    pub cell: Rect,
-}
-
-/// A window of one output's grid: its layout rect and its space.
-type Member = (WindowId, Rect, SpaceId);
-
-/// The grid of the open overview: every window that is on screen, or would be if its strip were
-/// scrolled to it, of the spaces shown on an output, in a grid on that output. Reading order:
-/// rows by height, then left to right, as they were.
-#[must_use]
-pub fn tiles(desktop: &Desktop, output_rect: impl Fn(OutputId) -> Option<Rect>) -> Vec<Tile> {
-    // Per output, the windows with their space.
-    let mut per_output: Vec<(OutputId, Rect, Vec<Member>)> = Vec::new();
-    for item in &desktop.items {
-        let Item::Window(p) = item else { continue };
-        let Some(space_id) = p.space else { continue };
-        if p.shown != Shown::Normal || !desktop.is_visible(item) {
-            continue;
+    fn key_pressed(
+        &mut self,
+        modifiers: Modifiers,
+        key: &str,
+        keymap: &Keymap,
+        wm: &WmState,
+    ) -> ModeOutcome {
+        let bound = keymap.lookup(modifiers, key);
+        if matches!(bound, Some(InputAction::ToggleOverview)) {
+            return ModeOutcome::Pop { commit: None };
         }
-        let Some(space) = desktop.space(space_id) else {
-            continue;
+        let shift = modifiers.shift;
+        let others = Modifiers {
+            shift: false,
+            ..modifiers
         };
-        let Some(output) = space.output else { continue };
-        let Some(rect) = output_rect(output) else {
-            continue;
-        };
-        if p.outer.w < 1.0 || p.outer.h < 1.0 {
-            continue;
-        }
-        let at = if let Some(at) = per_output.iter().position(|(o, ..)| *o == output) {
-            at
-        } else {
-            per_output.push((output, rect, Vec::new()));
-            per_output.len() - 1
-        };
-        per_output[at].2.push((p.window, p.outer, space_id));
-    }
-
-    let mut out = Vec::new();
-    for (_, rect, mut windows) in per_output {
-        let on_screen = |outer: Rect, space: SpaceId| on_screen(desktop, space, outer);
-        let area = Rect::new(
-            rect.x + MARGIN,
-            rect.y + MARGIN,
-            (rect.w - 2.0 * MARGIN).max(1.0),
-            (rect.h - 2.0 * MARGIN).max(1.0),
-        );
-        let n = windows.len();
-        let (cols, rows) = best_grid(area, windows.iter().map(|w| w.1), n);
-        // Reading order: rows by the top of the window as drawn, then by its left edge.
-        windows.sort_by(|a, b| {
-            let (ra, rb) = (on_screen(a.1, a.2), on_screen(b.1, b.2));
-            ra.center()
-                .y
-                .total_cmp(&rb.center().y)
-                .then(ra.center().x.total_cmp(&rb.center().x))
-        });
-        let mut rows_of: Vec<Vec<(WindowId, Rect, SpaceId)>> = windows
-            .chunks(cols)
-            .map(<[(WindowId, Rect, SpaceId)]>::to_vec)
-            .collect();
-        for row in &mut rows_of {
-            row.sort_by(|a, b| {
-                on_screen(a.1, a.2)
-                    .center()
-                    .x
-                    .total_cmp(&on_screen(b.1, b.2).center().x)
-            });
-        }
-        let cell_w = (area.w - GAP * (cols as f32 - 1.0)) / cols as f32;
-        let cell_h = (area.h - GAP * (rows as f32 - 1.0)) / rows as f32;
-        for (r, row) in rows_of.iter().enumerate() {
-            // A short last row is centred.
-            let row_w = row.len() as f32 * cell_w + (row.len() as f32 - 1.0) * GAP;
-            let x0 = area.x + (area.w - row_w) / 2.0;
-            for (c, &(window, outer, space)) in row.iter().enumerate() {
-                let cell = Rect::new(
-                    x0 + c as f32 * (cell_w + GAP),
-                    area.y + r as f32 * (cell_h + GAP),
-                    cell_w,
-                    cell_h,
-                );
-                out.push(Tile {
-                    window,
-                    view: view_into(desktop, space, outer, cell),
-                    cell,
-                });
+        if others == Modifiers::NONE {
+            match key.to_ascii_lowercase().as_str() {
+                "escape" => return ModeOutcome::Pop { commit: None },
+                "return" | "kp_enter" => {
+                    let commit = self.marked.and_then(|t| go_to(t, wm)).map(InputAction::Wm);
+                    return ModeOutcome::Pop { commit };
+                }
+                "left" => self.go(-1.0, 0.0),
+                "right" => self.go(1.0, 0.0),
+                "up" => self.go(0.0, -1.0),
+                "down" => self.go(0.0, 1.0),
+                "tab" => self.step(!shift),
+                "iso_left_tab" => self.step(false),
+                // The keys of the machine, such as those for the volume, work as always.
+                name if name.starts_with("xf86") => {
+                    if let Some(action) = bound {
+                        return ModeOutcome::Action(action.clone());
+                    }
+                }
+                _ => {}
             }
+            return ModeOutcome::Consumed;
         }
-    }
-    out
-}
-
-/// The column and row count that shows the windows largest.
-fn best_grid(area: Rect, outers: impl Iterator<Item = Rect> + Clone, n: usize) -> (usize, usize) {
-    let mut best = (1, n.max(1));
-    let mut best_area = -1.0f32;
-    for cols in 1..=n.max(1) {
-        let rows = n.div_ceil(cols).max(1);
-        let cw = (area.w - GAP * (cols as f32 - 1.0)) / cols as f32;
-        let ch = (area.h - GAP * (rows as f32 - 1.0)) / rows as f32;
-        if cw <= 0.0 || ch <= 0.0 {
-            continue;
-        }
-        let shown: f32 = outers
-            .clone()
-            .map(|o| {
-                let k = (cw / o.w).min(ch / o.h).min(1.0);
-                o.w * o.h * k * k
-            })
-            .sum();
-        if shown > best_area + 0.5 {
-            best_area = shown;
-            best = (cols, rows);
-        }
-    }
-    best
-}
-
-/// Where `outer` of a window in `space` is on screen, with the space's view.
-fn on_screen(desktop: &Desktop, space: SpaceId, outer: Rect) -> Rect {
-    let Some(s) = desktop.space(space) else {
-        return outer;
-    };
-    let v = s.view;
-    let x = s.pivot.x + (outer.x - s.pivot.x) * v.scale + v.offset.x;
-    let y = s.pivot.y + (outer.y - s.pivot.y) * v.scale + v.offset.y;
-    Rect::new(x, y, outer.w * v.scale, outer.h * v.scale)
-}
-
-/// The view, inside the window's space, that draws `outer` centred in `cell`, as large as it
-/// fits and never larger than it is.
-fn view_into(desktop: &Desktop, space: SpaceId, outer: Rect, cell: Rect) -> View {
-    let (pivot, sv) = desktop
-        .space(space)
-        .map_or((Point::ZERO, View::REST), |s| (s.pivot, s.view));
-    let space_scale = if sv.scale > 0.0 { sv.scale } else { 1.0 };
-    let k = (cell.w / outer.w).min(cell.h / outer.h).min(1.0);
-    let c = cell.center();
-    // The cell's centre in the space's own coordinates.
-    let local = Point::new(
-        pivot.x + (c.x - sv.offset.x - pivot.x) / space_scale,
-        pivot.y + (c.y - sv.offset.y - pivot.y) / space_scale,
-    );
-    let center = outer.center();
-    View {
-        offset: Point::new(local.x - center.x, local.y - center.y),
-        scale: k / space_scale,
-        opacity: 1.0,
-        motion: Motion::Settle,
-    }
-}
-
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-
-/// The desktop the look draws while the overview is up: `desktop` with every tile's view moved
-/// `mode.progress` of the way into its cell, the titles of groups on those spaces hidden (they
-/// cannot follow single windows), and the hovered window highlighted. Fills `mode.tiles`.
-/// Nothing the engine reads changes: `outer`, `content` and `plan` are the WM's.
-pub fn apply(
-    desktop: &mut Desktop,
-    mode: &mut OverviewMode,
-    output_rect: impl Fn(OutputId) -> Option<Rect>,
-) {
-    let tiles = tiles(desktop, output_rect);
-    mode.tiles = tiles.iter().map(|t| t.window).collect();
-    if mode.hovered.is_some_and(|h| !mode.tiles.contains(&h)) {
-        mode.hovered = None;
-    }
-    let t = mode.progress.clamp(0.0, 1.0);
-    let mut spaces: Vec<SpaceId> = Vec::new();
-    for item in &mut desktop.items {
-        let Item::Window(p) = item else { continue };
-        let Some(tile) = tiles.iter().find(|t| t.window == p.window) else {
-            continue;
+        let Some(action) = bound else {
+            return ModeOutcome::Consumed;
         };
-        if let Some(s) = p.space
-            && !spaces.contains(&s)
-        {
-            spaces.push(s);
-        }
-        let from = p.view.unwrap_or(View::REST);
-        p.view = Some(View {
-            offset: Point::new(
-                lerp(from.offset.x, tile.view.offset.x, t),
-                lerp(from.offset.y, tile.view.offset.y, t),
-            ),
-            scale: lerp(from.scale, tile.view.scale, t),
-            opacity: lerp(from.opacity, 1.0, t),
-            motion: mode.motion,
-        });
-        if mode.hovered == Some(p.window) {
-            p.frame.style.chosen = true;
+        let action = self.aimed(action, wm);
+        if goes_to_a_workspace(&action) {
+            ModeOutcome::Pop {
+                commit: Some(action),
+            }
+        } else {
+            ModeOutcome::Action(action)
         }
     }
-    for item in &mut desktop.items {
-        if let Item::Group(g) = item
-            && g.space.is_some_and(|s| spaces.contains(&s))
-        {
-            g.shown = Shown::Hidden;
+
+    /// The user's binding `action`, with what moves or closes a window aimed at the marked one.
+    /// The others work on what has the focus, as always.
+    fn aimed(&self, action: &InputAction, wm: &WmState) -> InputAction {
+        let node = self
+            .marked_window()
+            .filter(|w| wm.focused_window() != Some(*w))
+            .and_then(|w| wm.window_to_node.get(&w));
+        let Some(node) = node else {
+            return action.clone();
+        };
+        let aim = |command: &WmCommand| match command {
+            WmCommand::MoveToWorkspace(_)
+            | WmCommand::MoveToWorkspaceNumber(_)
+            | WmCommand::MoveToOutput(_)
+            | WmCommand::MoveToMark(_)
+            | WmCommand::MoveToScratchpad
+            | WmCommand::KillFocused => WmCommand::WithCriteria {
+                criteria: Box::new(WindowCriteria {
+                    con_id: Some(node.raw()),
+                    ..WindowCriteria::default()
+                }),
+                same_match: false,
+                inner: Box::new(command.clone()),
+            },
+            other => other.clone(),
+        };
+        match action {
+            InputAction::Wm(command) => InputAction::Wm(aim(command)),
+            InputAction::WmSequence {
+                commands,
+                raw_command,
+            } => InputAction::WmSequence {
+                commands: commands.iter().map(aim).collect(),
+                raw_command: raw_command.clone(),
+            },
+            other => other.clone(),
         }
+    }
+}
+
+/// Go to `target`. `None` when the user is there: then the overview only closes.
+pub fn go_to(target: Target, wm: &WmState) -> Option<WmCommand> {
+    Some(match target {
+        Target::Window(w) if wm.focused_window() == Some(w) => return None,
+        Target::Window(w) => WmCommand::FocusWindow(w),
+        Target::Workspace(ws) if wm.active_workspace_id() == Some(ws) => return None,
+        Target::Workspace(ws) => WmCommand::FocusWorkspaceNoBackAndForth {
+            name: wm.workspaces.get(&ws)?.name.clone(),
+            by_number: false,
+        },
+    })
+}
+
+/// Whether a panel is under `pos`: it stays above the overview and works as always. What lies on
+/// the wallpaper is part of the pictures.
+#[must_use]
+pub fn on_panel(scene: &SceneGraph, pos: Point) -> bool {
+    hit_test(scene, pos)
+        .filter(|h| h.is_layer)
+        .and_then(|h| scene.get(h.node_id))
+        .is_some_and(|n| n.z_index >= 0)
+}
+
+fn goes_to_a_workspace(action: &InputAction) -> bool {
+    let goes = |c: &WmCommand| {
+        matches!(
+            c,
+            WmCommand::FocusWorkspace(_)
+                | WmCommand::FocusWorkspaceNumber(_)
+                | WmCommand::FocusWorkspaceNoBackAndForth { .. }
+        )
+    };
+    match action {
+        InputAction::Wm(command) => goes(command),
+        InputAction::WmSequence { commands, .. } => commands.iter().any(goes),
+        _ => false,
+    }
+}
+
+/// The keys that go to a workspace, as the user has bound them, with the text on the key.
+fn workspace_keys(keymap: &Keymap) -> Vec<(BoundWorkspace, String)> {
+    let bindings = keymap.bindings.iter().filter(|b| b.mode == "default");
+    bindings
+        .filter_map(|b| {
+            let workspace = BoundWorkspace::from_command(&b.raw_command)?;
+            Some((workspace, key_text(&b.key)?))
+        })
+        .collect()
+}
+
+/// What stands on the key named `key`. `None` for a key code, which tells nobody anything.
+fn key_text(key: &str) -> Option<String> {
+    let mut chars = key.chars();
+    match (chars.next()?, chars.next()) {
+        (c, None) => Some(c.to_uppercase().to_string()),
+        _ if key.chars().any(|c| !c.is_alphanumeric()) => None,
+        (first, _) => Some(first.to_uppercase().to_string() + &key[first.len_utf8()..]),
+    }
+}
+
+fn key_of(keys: &[(BoundWorkspace, String)], ws: &Workspace) -> Option<String> {
+    let goes = |b: &BoundWorkspace| {
+        b.name == ws.name
+            || (b.by_number && ws.num.is_some() && poise_wm::parse_workspace_num(&b.name) == ws.num)
+    };
+    keys.iter().find(|(b, _)| goes(b)).map(|(_, k)| k.clone())
+}
+
+/// What the workspace is called below its picture: the title it was given, or its name without
+/// the number, or the number when the key does not say it already.
+fn name_of(ws: &Workspace, key: Option<&str>) -> String {
+    if let Some(title) = &ws.title {
+        return title.clone();
+    }
+    let Some(num) = ws.num else {
+        return ws.name.clone();
+    };
+    let num = num.to_string();
+    let rest = ws.name.strip_prefix(&num).unwrap_or(&ws.name);
+    let rest = rest.trim_start_matches([':', ' ']);
+    if !rest.is_empty() {
+        rest.to_string()
+    } else if key == Some(num.as_str()) {
+        String::new()
+    } else {
+        num
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poise_desktop::{Frame, Placement, Space};
-    use poise_shell::WindowPlan;
-
-    fn placement(id: u64, outer: Rect) -> Item {
-        Item::Window(Placement {
-            window: WindowId(id),
-            space: Some(SpaceId(1)),
-            group: None,
-            outer,
-            content: outer,
-            shown: Shown::Normal,
-            in_fullscreen: false,
-            view: None,
-            carried: None,
-            motion: Motion::Jump,
-            in_focus: false,
-            focused_inactive: false,
-            resting_focus: false,
-            opens_at: None,
-            sticky: false,
-            scratchpad: false,
-            urgent: false,
-            lifted: false,
-            plan: WindowPlan {
-                size: poise_shell::SizeRule::Exact(poise_math::Size::new(outer.w, outer.h)),
-                output: Some(OutputId(1)),
-                states: poise_shell::WindowStates::default(),
-                decoration: poise_shell::Decoration::Server,
-                live: true,
-                serial: 0,
-                frame: Rect::default(),
-                shown_scale: 1.0,
-            },
-            frame: Frame {
-                kind: poise_desktop::FrameKind::Normal,
-                label: String::new(),
-                parts: poise_desktop::PartSet::default(),
-                style: poise_desktop::StyleOverrides::default(),
-            },
-        })
-    }
-
-    fn desktop(windows: &[Rect]) -> Desktop {
-        Desktop {
-            spaces: vec![Space {
-                id: SpaceId(1),
-                output: Some(OutputId(1)),
-                clip: Rect::new(0.0, 0.0, 1280.0, 720.0),
-                pivot: Point::new(640.0, 360.0),
-                view: View::REST,
-                enter_from: None,
-            }],
-            items: windows
-                .iter()
-                .enumerate()
-                .map(|(i, r)| placement(i as u64 + 1, *r))
-                .collect(),
-            ..Desktop::default()
-        }
-    }
-
-    const OUT: Rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
-
-    fn drawn(desktop: &Desktop, w: u64) -> Rect {
-        let p = desktop.placement(WindowId(w)).unwrap();
-        let v = p.view.unwrap_or(View::REST);
-        let c = p.outer.center();
-        let (w, h) = (p.outer.w * v.scale, p.outer.h * v.scale);
-        Rect::new(c.x + v.offset.x - w / 2.0, c.y + v.offset.y - h / 2.0, w, h)
-    }
-
-    #[test]
-    fn open_tiles_do_not_overlap_and_fit_the_output() {
-        let mut d = desktop(&[
-            Rect::new(0.0, 0.0, 640.0, 720.0),
-            Rect::new(640.0, 0.0, 640.0, 360.0),
-            Rect::new(640.0, 360.0, 640.0, 360.0),
-            Rect::new(100.0, 100.0, 900.0, 500.0),
-        ]);
-        let mut mode = OverviewMode::default();
-        apply(&mut d, &mut mode, |_| Some(OUT));
-        assert_eq!(mode.tiles.len(), 4);
-        let rects: Vec<Rect> = (1..=4).map(|w| drawn(&d, w)).collect();
-        for (i, a) in rects.iter().enumerate() {
-            assert!(
-                a.x >= OUT.x && a.y >= OUT.y && a.right() <= OUT.right() + 0.01,
-                "{a:?}"
-            );
-            assert!(a.bottom() <= OUT.bottom() + 0.01, "{a:?}");
-            for b in &rects[i + 1..] {
-                assert!(
-                    a.intersection(*b).is_none_or(|r| r.w * r.h < 0.01),
-                    "{a:?} {b:?}"
-                );
-            }
-        }
-        // Never larger than the window is.
-        for w in 1..=4 {
-            assert!(d.placement(WindowId(w)).unwrap().view.unwrap().scale <= 1.0);
-        }
-    }
-
-    #[test]
-    fn progress_moves_views_part_of_the_way() {
-        let base = desktop(&[
-            Rect::new(0.0, 0.0, 640.0, 720.0),
-            Rect::new(640.0, 0.0, 640.0, 720.0),
-        ]);
-        let mut open = base.clone();
-        apply(&mut open, &mut OverviewMode::default(), |_| Some(OUT));
-        let mut half = base.clone();
-        let mut mode = OverviewMode::held(0);
-        mode.follow(-SWIPE_DISTANCE / 2.0, 10);
-        assert!((mode.progress - 0.5).abs() < 1e-6);
-        apply(&mut half, &mut mode, |_| Some(OUT));
-        let o = open.placement(WindowId(1)).unwrap().view.unwrap();
-        let h = half.placement(WindowId(1)).unwrap().view.unwrap();
-        assert!((h.scale - (1.0 + o.scale) / 2.0).abs() < 1e-5);
-        assert!((h.offset.x - o.offset.x / 2.0).abs() < 1e-3);
-        assert_eq!(h.motion, Motion::Follow);
-        assert_eq!(o.motion, Motion::Settle);
-    }
 
     #[test]
     fn a_flick_opens_and_a_slow_short_drag_does_not() {
@@ -592,46 +746,29 @@ mod tests {
     }
 
     #[test]
-    fn a_scrolled_strip_space_has_its_view_undone() {
-        let mut d = desktop(&[
-            Rect::new(0.0, 0.0, 640.0, 720.0),
-            Rect::new(2000.0, 0.0, 640.0, 720.0),
-        ]);
-        d.spaces[0].view.offset = Point::new(-1500.0, 0.0);
-        apply(&mut d, &mut OverviewMode::default(), |_| Some(OUT));
-        // Drawn through the space's view, both land on the output.
-        for w in 1..=2 {
-            let r = drawn(&d, w);
-            let x = r.x - 1500.0;
-            assert!(x >= -0.01 && x + r.w <= 1280.01, "window {w} at {x}");
-        }
+    fn a_key_has_its_text_and_a_key_code_has_none() {
+        assert_eq!(key_text("n").as_deref(), Some("N"));
+        assert_eq!(key_text("1").as_deref(), Some("1"));
+        assert_eq!(key_text("space").as_deref(), Some("Space"));
+        assert_eq!(key_text("code:42"), None);
     }
 
     #[test]
-    fn hidden_windows_get_no_tile() {
-        let mut d = desktop(&[
-            Rect::new(0.0, 0.0, 640.0, 720.0),
-            Rect::new(640.0, 0.0, 640.0, 720.0),
-        ]);
-        if let Item::Window(p) = &mut d.items[1] {
-            p.shown = Shown::Hidden;
-        }
-        let mut mode = OverviewMode::default();
-        apply(&mut d, &mut mode, |_| Some(OUT));
-        assert_eq!(mode.tiles, vec![WindowId(1)]);
-        assert!(d.placement(WindowId(2)).unwrap().view.is_none());
-    }
-
-    #[test]
-    fn arrows_step_through_the_grid_and_return_picks() {
-        let mut mode = OverviewMode {
-            tiles: vec![WindowId(3), WindowId(1), WindowId(2)],
-            ..OverviewMode::default()
+    fn a_name_does_not_say_what_the_key_says() {
+        let ws = |name: &str, num| {
+            let mut wm = WmState::new();
+            wm.add_output("A", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+            let mut ws = wm.workspaces.values().next().unwrap().clone();
+            ws.name = name.to_string();
+            ws.num = num;
+            ws
         };
-        mode.step(true);
-        assert_eq!(mode.hovered, Some(WindowId(3)));
-        mode.step(false);
-        assert_eq!(mode.hovered, Some(WindowId(2)));
-        assert_eq!(mode.chosen(), Some(WindowId(2)));
+        assert_eq!(name_of(&ws("3", Some(3)), Some("3")), "");
+        assert_eq!(name_of(&ws("3", Some(3)), Some("E")), "3");
+        assert_eq!(name_of(&ws("3: mail", Some(3)), Some("3")), "mail");
+        assert_eq!(name_of(&ws("web", None), Some("W")), "web");
+        let mut titled = ws("3: mail", Some(3));
+        titled.title = Some("Taxes".into());
+        assert_eq!(name_of(&titled, Some("3")), "Taxes");
     }
 }

@@ -379,3 +379,29 @@ fn a_focus_key_is_drawn_before_the_clock_moves() {
         "the ring that moves with the focus shows a first step at once"
     );
 }
+
+#[test]
+fn an_open_overview_draws_nothing_by_itself() {
+    let _turn = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let config = poise_config::PoiseConfig {
+        xwayland: poise_config::XwaylandMode::Disable,
+        ..poise_config::PoiseConfig::default()
+    };
+    let comp = HeadlessCompositor::start_with_config(1280, 720, config);
+    let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+    client.open_toplevel("loop", "loop-rules");
+    client.commit_solid_shm_buffer(0xFF20_4080);
+    let _ = comp.run_command("workspace 2");
+    rest(&mut client);
+    let (frames, _) = counts();
+    let _ = comp.run_command("poise_overview open");
+    rest(&mut client);
+    let open = counts();
+    assert!(open.0 > frames, "it is drawn as it opens");
+    client.pump(Duration::from_secs(1));
+    assert_eq!(counts(), open, "an open overview at rest draws nothing");
+    let _ = comp.run_command("poise_overview close");
+    rest(&mut client);
+}
