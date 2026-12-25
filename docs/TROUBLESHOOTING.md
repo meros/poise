@@ -50,6 +50,10 @@ defaults. The log says why. Correct it, then `poisectl reload`.
 **A screen stays dark.** Poise drives one graphics card. The log names the screens that it leaves
 out. Otherwise look at the output in `poisectl debug dump`.
 
+**An app closes with all its windows.** If Poise disconnected it for a protocol or buffer error, the
+log has one line with the app and the reason: `journalctl -t poise -b | grep "disconnected "`.
+Without such a line the app went by itself.
+
 **X11 apps do not start.** `poisectl poise_xwayland` says which display they get and if
 xwayland-satellite runs. `xwayland disable` in the config turns X11 off.
 

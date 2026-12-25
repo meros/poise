@@ -485,6 +485,47 @@ fn text_input_and_input_method_go_on() {
     }
 }
 
+/// A browser has a text input for each of its views. All of them hear about the focus, and the one
+/// that the app enables gets the text, also when it is not the first.
+#[test]
+fn every_text_input_of_an_app_works() {
+    let desk = HostedDesk::start();
+    let mut ime = RawClient::connect(&desk.wayland_socket);
+    let seat = ime.global("wl_seat");
+    let manager = ime.global("zwp_input_method_manager_v2");
+    let method = ime.call(manager, "get_input_method", vec![A::O(seat)]);
+    ime.roundtrip();
+
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let seat = app.global("wl_seat");
+    let manager = app.global("zwp_text_input_manager_v3");
+    let first = app.call(manager, "get_text_input", vec![A::O(seat)]);
+    let second = app.call(manager, "get_text_input", vec![A::O(seat)]);
+    app.window("browser");
+    for round in 1..3 {
+        for input in [first, second] {
+            assert!(app.wait(|a| a.count(input, "enter") == round));
+        }
+        app.call(second, "enable", vec![]);
+        app.call(second, "commit", vec![]);
+        app.roundtrip();
+        assert!(ime.wait(|i| i.count(method, "activate") == round));
+        ime.roundtrip();
+        let dones = ime.count(method, "done") as u32;
+        ime.call(method, "commit_string", vec![A::S("é")]);
+        ime.call(method, "commit", vec![A::U(dones)]);
+        ime.roundtrip();
+        assert!(app.wait(|a| a.count(second, "commit_string") == round));
+        assert_eq!(app.count(first, "commit_string"), 0);
+        desk.kill_and_wait();
+        app.roundtrip();
+        ime.roundtrip();
+        for input in [first, second] {
+            assert_eq!(app.count(input, "leave"), round);
+        }
+    }
+}
+
 #[test]
 fn a_protocol_can_disappear() {
     let desk = HostedDesk::start();

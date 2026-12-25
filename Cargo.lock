@@ -2244,7 +2244,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 [[package]]
 name = "smithay"
 version = "0.7.1"
-source = "git+https://github.com/meros/smithay?rev=bc657cb470434f046dbc11137759bccd4d49ee66#bc657cb470434f046dbc11137759bccd4d49ee66"
+source = "git+https://github.com/meros/smithay?rev=b9002e3e755043e465eba6e56eb98a5b3a011bfa#b9002e3e755043e465eba6e56eb98a5b3a011bfa"
 dependencies = [
  "appendlist",
  "atomic_float",

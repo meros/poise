@@ -406,7 +406,7 @@ impl SecurityContextHandler for PoiseState {
                 .insert_source(source, move |stream, (), state: &mut PoiseState| {
                     let data = PoiseClientState {
                         security_context: Some(context.clone()),
-                        ..PoiseClientState::default()
+                        ..PoiseClientState::connected_on(&stream)
                     };
                     if let Err(err) = state.display_handle.insert_client(stream, Arc::new(data)) {
                         warn!("failed to insert sandboxed client: {err}");

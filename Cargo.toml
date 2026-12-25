@@ -141,8 +141,13 @@ strip = "debuginfo"
 incremental = true
 lto = "thin"
 
-# smithay 0.7.1 plus upstream master's PointerConstraintRef::deactivate fix: leaving a surface whose
-# lock or confinement is already inactive sent a second unlocked/unconfined. Drop this patch when a
-# smithay release carries the fix (any release after 0.7.1 that includes it).
+# smithay 0.7.1 plus fixes from upstream master (the fork's branch poise/v0.7.1-small-fixes). Drop
+# this patch when a smithay release carries them all:
+# - PointerConstraintRef::deactivate: leaving a surface whose lock or confinement is already inactive
+#   sent a second unlocked/unconfined.
+# - 0d49747f, 52a47d10: explicit sync left a kernel object behind for every frame shown directly, and
+#   for every timeline that an app destroyed.
+# - e68923f2: the mode is made again after sleep.
+# - ca932e04: all of an app's text inputs hear about the focus, not only the first.
 [patch.crates-io]
-smithay = { git = "https://github.com/meros/smithay", rev = "bc657cb470434f046dbc11137759bccd4d49ee66" }
+smithay = { git = "https://github.com/meros/smithay", rev = "b9002e3e755043e465eba6e56eb98a5b3a011bfa" }

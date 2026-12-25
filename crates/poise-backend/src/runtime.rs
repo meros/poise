@@ -172,9 +172,9 @@ impl SharedRuntime {
                     Generic::new(listener, Interest::READ, Mode::Level),
                     |_, listener, state| {
                         while let Ok((stream, _)) = listener.accept() {
-                            if let Err(err) = state
-                                .display_handle
-                                .insert_client(stream, Arc::new(PoiseClientState::default()))
+                            let data = PoiseClientState::connected_on(&stream);
+                            if let Err(err) =
+                                state.display_handle.insert_client(stream, Arc::new(data))
                             {
                                 error!("failed to insert Wayland client: {err}");
                             }
@@ -198,9 +198,9 @@ impl SharedRuntime {
                     Generic::new(socket, Interest::READ, Mode::Level),
                     |_, socket, state| {
                         while let Ok(Some(stream)) = socket.accept() {
-                            if let Err(err) = state
-                                .display_handle
-                                .insert_client(stream, Arc::new(PoiseClientState::default()))
+                            let data = PoiseClientState::connected_on(&stream);
+                            if let Err(err) =
+                                state.display_handle.insert_client(stream, Arc::new(data))
                             {
                                 error!("failed to insert Wayland client: {err}");
                             }
@@ -220,9 +220,9 @@ impl SharedRuntime {
                     Generic::new(socket, Interest::READ, Mode::Level),
                     |_, socket, state| {
                         while let Ok(Some(stream)) = socket.accept() {
-                            if let Err(err) = state
-                                .display_handle
-                                .insert_client(stream, Arc::new(PoiseClientState::default()))
+                            let data = PoiseClientState::connected_on(&stream);
+                            if let Err(err) =
+                                state.display_handle.insert_client(stream, Arc::new(data))
                             {
                                 error!("failed to insert Wayland client: {err}");
                             }
