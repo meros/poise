@@ -1,5 +1,8 @@
 # Where Poise falls short of the best compositors
 
+**Replaced on 25 December 2026 by [landscape-2026-12.md](landscape-2026-12.md).** This page is kept as
+it was.
+
 Reviewed 2026-12-20 against Poise `main` at `e86a15a`, and checked again on 2026-12-23 against the
 code of landing group A (`train/a`, `5967d43`). The other compositors were not read again. This is a
 list of gaps and an order to close them in, not a plan for how to build each one.

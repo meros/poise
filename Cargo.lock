@@ -1596,7 +1596,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "poise-look-win31"
+name = "poise-look-retro"
 version = "0.9.0"
 dependencies = [
  "poise-desktop",
@@ -1693,7 +1693,7 @@ dependencies = [
  "poise-input",
  "poise-ipc",
  "poise-look-edge",
- "poise-look-win31",
+ "poise-look-retro",
  "poise-math",
  "poise-presence",
  "poise-render",

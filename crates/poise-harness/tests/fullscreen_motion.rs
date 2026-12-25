@@ -567,10 +567,10 @@ fn a_lock_in_the_middle_of_the_fade_leaves_nothing_half_way() {
     assert!(alike(&desk.shot("back"), &rest, W), "all is back");
 }
 
-/// A win31 window has no motion: in one frame it is there, and all else goes in that same frame.
+/// A retro window has no motion: in one frame it is there, and all else goes in that same frame.
 #[test]
-fn win31_changes_all_in_one_frame() {
-    let desk = Desk::with(LookKind::Win31, RendererPreference::Gles);
+fn retro_changes_all_in_one_frame() {
+    let desk = Desk::with(LookKind::Retro, RendererPreference::Gles);
     let (_bar, mut apps) = desk.three(RED);
     let rest = desk.shot("rest");
     let spots = [GREEN, OLIVE, BAR].map(|c| (middle(box_of(&rest, c).expect("in view")), c));

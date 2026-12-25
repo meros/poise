@@ -111,7 +111,6 @@ pub struct SharedRuntime {
     pub loop_handle: LoopHandle<'static, PoiseState>,
     pub display: Display<PoiseState>,
     pub wayland_label: String,
-    pub ai_socket_path: PathBuf,
     /// The shell's IPC socket (`SWAYSOCK`).
     ipc_socket: PathBuf,
     host: Option<HostConnection>,
@@ -146,10 +145,8 @@ impl SharedRuntime {
     pub fn new(
         wayland_spec: WaylandSocketSpec,
         ipc_socket: &Path,
-        ai_socket: Option<&Path>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut display: Display<PoiseState> = Display::new()?;
-        let ai_socket_path = shell_args(ipc_socket, ai_socket).ai_socket;
 
         let event_loop: EventLoop<'static, PoiseState> = EventLoop::try_new()?;
         let loop_handle = event_loop.handle();
@@ -258,7 +255,6 @@ impl SharedRuntime {
             loop_handle,
             display,
             wayland_label,
-            ai_socket_path,
             ipc_socket: ipc_socket.to_path_buf(),
             host,
             cleanup_wayland_path,
@@ -526,12 +522,8 @@ mod tests {
         let wl_sock = tmp.path().join("wayland-test.sock");
         let ipc_sock = tmp.path().join("sway.sock");
         let ai_sock = tmp.path().join("ai.sock");
-        let runtime = SharedRuntime::new(
-            WaylandSocketSpec::ExplicitPath(wl_sock),
-            &ipc_sock,
-            Some(&ai_sock),
-        )
-        .expect("create shared runtime");
+        let runtime = SharedRuntime::new(WaylandSocketSpec::ExplicitPath(wl_sock), &ipc_sock)
+            .expect("create shared runtime");
         // Windows jump into place, as the backend tests have always had it.
         config.appearance.animate_layout = false;
         let shell = poise_shell_i3::ShellI3::factory(config, None)

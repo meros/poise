@@ -346,7 +346,7 @@ where
         &cfg.pretend,
         wayland_spec,
     )?;
-    let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
+    let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket)?;
 
     let mut state = PoiseState::new(
         runtime.display.handle(),
@@ -394,7 +394,6 @@ where
     info!(
         wayland = %runtime.wayland_label,
         swaysock = %cfg.ipc_socket.display(),
-        poise_ai_sock = %runtime.ai_socket_path.display(),
         width = cfg.width,
         height = cfg.height,
         offscreen = offscreen.as_ref().map_or("none", Offscreen::device_name),

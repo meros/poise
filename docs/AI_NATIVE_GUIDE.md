@@ -14,7 +14,15 @@ give it, and can be made to wait for your yes.
 
 ## 1. Start
 
-Every program that you start in Poise has `POISE_AI_SOCK`. See if it works, and what this connection
+The socket is off until you turn it on. Put this in Poise's config and reload it (or `ai_socket =
+true` in a TOML file):
+
+```
+poise_ai_socket on
+```
+
+Every program that you start in Poise after that has `POISE_AI_SOCK`. `off` and a reload close the
+socket and cut off who is connected. See if it works, and what this connection
 may do:
 
 ```bash

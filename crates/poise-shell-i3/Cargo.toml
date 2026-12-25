@@ -20,7 +20,7 @@ poise-desktop = { workspace = true }
 poise-input = { workspace = true }
 poise-ipc = { workspace = true }
 poise-look-edge = { workspace = true }
-poise-look-win31 = { workspace = true }
+poise-look-retro = { workspace = true }
 poise-math = { workspace = true }
 poise-presence = { workspace = true }
 poise-render = { workspace = true }

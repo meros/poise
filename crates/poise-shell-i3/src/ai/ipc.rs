@@ -802,8 +802,8 @@ impl<E: AiEngine> AiControlBackend for PoiseAiAdapter<'_, E> {
         let runtime = RuntimeDesktopInfo {
             window_buffers,
             layer_surfaces,
-            composition_mode: self.state.shell().mode_stack.active_mode_name().to_string(),
-            pip_window: self.state.shell().mode_stack.clone_preview_window(),
+            composition_mode: self.state.shell().stage.mode_name().to_string(),
+            pip_window: self.state.shell().mode.clone_preview_window,
             session_locked: self.state.is_session_locked(),
             now_ms,
             pending_approvals: self.state.shell().ai.approval_queue.pending_count(),

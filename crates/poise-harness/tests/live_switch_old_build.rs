@@ -211,3 +211,30 @@ fn windows_of_an_older_build_get_new_identifiers() {
     app.roundtrip();
     new_identifiers(&desk, &mut list, 3);
 }
+
+/// `poise_look` as a command goes over a switch in both directions, also when the older build
+/// knows the retro look only as `win31`.
+#[test]
+#[ignore = "needs an older build of Poise in POISE_OLD"]
+fn the_retro_look_goes_to_an_older_build_and_back() {
+    let desk = HostedDesk::start_with(&["--probation", "0", "--switch-limit", "20"], &[]);
+    let new: Vec<String> =
+        serde_json::from_value(desk.status()["command"].clone()).expect("command");
+    let old = old_build(&desk);
+    let look = || {
+        let dump: Value = serde_json::from_str(&desk.command("poise_debug_dump")).expect("json");
+        dump["set_at_runtime"]["look"].clone()
+    };
+    // Poise reports its state at most every 16 ms.
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(100));
+    let reply = desk.command("poise_look retro");
+    assert!(reply.contains("true"), "{reply}");
+    assert_eq!(look(), "retro");
+    wait();
+    switch(&desk, &old);
+    let there = look();
+    assert!(there == "win31" || there == "retro", "{there}");
+    wait();
+    switch(&desk, &new);
+    assert_eq!(look(), "retro");
+}

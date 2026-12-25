@@ -2233,7 +2233,7 @@ mod tests {
             scene.add_node(
                 root,
                 SceneNodeKind::TextLabel {
-                    text: "Program Manager 3.1".into(),
+                    text: "Program Overview 9".into(),
                     color: LinearRgba::new(1.0, 1.0, 1.0, 1.0),
                     font_size: 13.0,
                     font,

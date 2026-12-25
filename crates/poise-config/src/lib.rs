@@ -473,6 +473,9 @@ pub struct PoiseConfig {
     pub xwayland: XwaylandMode,
     /// GPU renderer selection (`auto`, `gles`, `vulkan`).
     pub renderer: RendererBackendConfig,
+    /// `poise_ai_socket on|off` (Poise): listen for AI agents on `POISE_AI_SOCK`. Off by default:
+    /// any program of the user has full control through it.
+    pub ai_socket: bool,
     /// Structured non-fatal warnings collected while parsing a Sway config file.
     #[serde(skip)]
     pub parse_warnings: Vec<ConfigWarning>,
@@ -526,6 +529,7 @@ impl Default for PoiseConfig {
             startup_exec_always: Vec::new(),
             xwayland: XwaylandMode::default(),
             renderer: RendererBackendConfig::default(),
+            ai_socket: false,
             parse_warnings: Vec::new(),
         }
     }
@@ -840,7 +844,7 @@ mod tests {
     #[test]
     fn the_edge_look_has_defaults_that_the_config_wins_over() {
         let plain = PoiseConfig::from_toml("").expect("valid toml").appearance;
-        assert_eq!(plain.for_look(LookKind::Win31), plain);
+        assert_eq!(plain.for_look(LookKind::Retro), plain);
         let edge = plain.for_look(LookKind::Edge);
         assert_eq!(
             (edge.border_width, edge.corner_radius, edge.corner_exponent),

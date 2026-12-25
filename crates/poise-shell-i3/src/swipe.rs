@@ -3,60 +3,22 @@
 //! A horizontal swipe with the overview's finger count moves the workspaces of the focused output
 //! sideways: the one shown follows the fingers and its neighbours come in beside it, live. Past
 //! the first or the last workspace the fingers pull against a rubber band (`poise_math`). On
-//! release the speed over the last 100 ms decides, as for the overview: the workspace that
-//! `shift + speed * FLICK_TAU_S` lands nearest to is switched to, and every space settles from the
-//! speed the fingers had.
+//! release it switches to the workspace it would land nearest to, as the overview does
+//! ([`Fingers::landing`]), and every space settles from the speed the fingers had.
 //!
-//! Like the overview, this is the shell changing views before the look runs: here `Space.view`
-//! of the spaces of three workspaces. The WM switches workspace once, on release, so clients,
+//! It says where the spaces of three workspaces are shown; the stage ([`crate::stage`]) shows them
+//! there. The WM switches workspace once, on release, so clients,
 //! IPC and focus see one ordinary switch.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::BTreeMap;
 
 use poise_desktop::{Desktop, Motion, SpaceId, View};
-use poise_math::{DEFAULT_RUBBER_BAND_RESISTANCE, Point, Rect, rubber_band_clamp};
+use poise_math::{Point, Rect};
 use poise_types::OutputId;
 use poise_wm::{LayoutEngineKind, WmState, WorkspaceId};
 
-/// How far ahead a release looks at the fingers' speed, in seconds.
-pub const FLICK_TAU_S: f32 = 0.2;
-const VELOCITY_WINDOW_MS: u32 = 100;
-const STILL_MS: u32 = 50;
-
-static EPOCH: AtomicU64 = AtomicU64::new(1);
-
-/// The fingers' positions over the last 100 ms, for their speed at the release.
-#[derive(Debug, Clone, Default)]
-pub struct Speed {
-    samples: VecDeque<(u32, f32)>,
-}
-
-impl Speed {
-    pub fn push(&mut self, time_ms: u32, at: f32) {
-        self.samples.push_back((time_ms, at));
-        while self
-            .samples
-            .front()
-            .is_some_and(|&(t, _)| time_ms.saturating_sub(t) > VELOCITY_WINDOW_MS)
-            && self.samples.len() > 2
-        {
-            self.samples.pop_front();
-        }
-    }
-
-    /// Units a second at `time_ms`; none when held still for 50 ms.
-    #[must_use]
-    pub fn at(&self, time_ms: u32) -> f32 {
-        let (Some(&(t1, p1)), Some(&(t0, p0))) = (self.samples.back(), self.samples.front()) else {
-            return 0.0;
-        };
-        if time_ms.saturating_sub(t1) >= STILL_MS || t1 <= t0 {
-            return 0.0;
-        }
-        (p1 - p0) / ((t1 - t0) as f32 / 1000.0)
-    }
-}
+use crate::fingers::{Ends, Fingers};
+use crate::stage::Place;
 
 /// A workspace that takes part in a swipe.
 #[derive(Debug, Clone)]
@@ -76,18 +38,15 @@ pub struct WorkspaceSwipe {
     from: Member,
     prev: Option<Member>,
     next: Option<Member>,
-    /// Where the fingers have it, before the rubber band.
-    raw: f32,
+    fingers: Fingers,
     /// How far the shown workspace is moved right, in logical pixels.
     pub shift: f32,
-    speed: Speed,
     /// After the release: the workspace that settles in place, and whether a frame has drawn it.
     settle: Option<(WorkspaceId, bool)>,
-    epoch: u64,
 }
 
 /// What the drawn desktop depends on in a swipe.
-pub type SwipeKey = (u64, u32, bool);
+pub type SwipeKey = (u32, bool);
 
 impl WorkspaceSwipe {
     /// A swipe on the focused output, with the workspaces beside the shown one in sway's order
@@ -115,49 +74,40 @@ impl WorkspaceSwipe {
                 scroll,
             })
         };
-        let mut speed = Speed::default();
-        speed.push(time_ms, 0.0);
+        let prev = at.checked_sub(1).and_then(|i| member(list[i]));
+        let next = list.get(at + 1).and_then(|&id| member(id));
         Some(Self {
             output,
             area,
             from: member(from)?,
-            prev: at.checked_sub(1).and_then(|i| member(list[i])),
-            next: list.get(at + 1).and_then(|&id| member(id)),
-            raw: 0.0,
+            fingers: Self::fingers(area.w, prev.is_some(), next.is_some(), time_ms),
+            prev,
+            next,
             shift: 0.0,
-            speed,
             settle: None,
-            epoch: EPOCH.fetch_add(1, Ordering::Relaxed),
         })
+    }
+
+    /// Left of the first workspace and right of the last, a rubber band.
+    fn fingers(width: f32, prev: bool, next: bool, time_ms: u32) -> Fingers {
+        let ends = Ends::Band {
+            min: if next { -width } else { 0.0 },
+            max: if prev { width } else { 0.0 },
+            size: width,
+        };
+        Fingers::hold(0.0, ends, time_ms)
     }
 
     /// The fingers moved right by `dx`.
     pub fn follow(&mut self, dx: f32, time_ms: u32) {
-        if self.settle.is_some() {
-            return;
+        if self.settle.is_none() {
+            self.shift = self.fingers.follow(dx, time_ms);
         }
-        self.raw += dx;
-        let w = self.area.w;
-        // Left of the first workspace and right of the last, a rubber band.
-        let lo = if self.next.is_some() { -w } else { 0.0 };
-        let hi = if self.prev.is_some() { w } else { 0.0 };
-        self.shift = rubber_band_clamp(
-            f64::from(self.raw),
-            f64::from(lo),
-            f64::from(hi),
-            f64::from(w),
-            DEFAULT_RUBBER_BAND_RESISTANCE,
-        ) as f32;
-        self.speed.push(time_ms, self.shift);
     }
 
     /// The fingers let go: the name of the workspace to switch to, if not the one shown.
     pub fn release(&mut self, cancelled: bool, time_ms: u32) -> Option<String> {
-        let ahead = if cancelled {
-            0.0
-        } else {
-            self.shift + self.speed.at(time_ms) * FLICK_TAU_S
-        };
+        let ahead = self.fingers.landing(cancelled, time_ms);
         let half = self.area.w / 2.0;
         let to = if ahead <= -half {
             self.next.as_ref()
@@ -177,7 +127,7 @@ impl WorkspaceSwipe {
 
     #[must_use]
     pub fn key(&self) -> SwipeKey {
-        (self.epoch, self.shift.to_bits(), self.settle.is_some())
+        (self.shift.to_bits(), self.settle.is_some())
     }
 
     /// The spaces this swipe moves.
@@ -220,18 +170,16 @@ impl WorkspaceSwipe {
         out
     }
 
-    /// Move the spaces of the swiped workspaces in `desktop`, cut to the output.
-    pub fn apply(&mut self, desktop: &mut Desktop) {
+    /// The workspaces side by side, cut to the output: where each of their spaces is shown now.
+    pub fn arrange(&mut self, desktop: &Desktop) -> Vec<(SpaceId, Place)> {
         let shifts = self.shifts();
         let motion = if self.settle.is_some() {
             Motion::Settle
         } else {
             Motion::Follow
         };
-        for space in &mut desktop.spaces {
-            let Some(member) = self.member_of(space.id) else {
-                continue;
-            };
+        let places = desktop.spaces.iter().filter_map(|space| {
+            let member = self.member_of(space.id)?;
             let shift = shifts.get(&member.id).copied().unwrap_or(0.0);
             // The strip space is drawn scrolled; the still space above it is not.
             let scroll = if space.id == SpaceId::from(member.id) {
@@ -239,18 +187,23 @@ impl WorkspaceSwipe {
             } else {
                 0.0
             };
-            space.view = View {
-                offset: Point::new(shift - scroll, 0.0),
-                scale: 1.0,
-                opacity: 1.0,
-                motion,
+            let place = Place {
+                view: View {
+                    offset: Point::new(shift - scroll, 0.0),
+                    scale: 1.0,
+                    opacity: 1.0,
+                    motion,
+                },
+                clip: self.area,
+                enter_from: None,
             };
-            space.clip = self.area;
-            space.enter_from = None;
-        }
+            Some((space.id, place))
+        });
+        let places = places.collect();
         if let Some((_, drawn)) = &mut self.settle {
             *drawn = true;
         }
+        places
     }
 
     /// Whether the release has been drawn: from then on the look can say when it is at rest.
@@ -276,11 +229,9 @@ mod tests {
             from: m(2),
             prev: prev.then(|| m(1)),
             next: next.then(|| m(3)),
-            raw: 0.0,
+            fingers: WorkspaceSwipe::fingers(1000.0, prev, next, 0),
             shift: 0.0,
-            speed: Speed::default(),
             settle: None,
-            epoch: 0,
         }
     }
 
@@ -297,7 +248,9 @@ mod tests {
     fn the_ends_pull_against_a_rubber_band() {
         let mut s = swipe(false, true);
         s.follow(400.0, 10);
-        assert!(s.shift > 0.0 && s.shift < 400.0 * DEFAULT_RUBBER_BAND_RESISTANCE as f32);
+        assert!(
+            s.shift > 0.0 && s.shift < 400.0 * poise_math::DEFAULT_RUBBER_BAND_RESISTANCE as f32
+        );
         // However far, it never reaches a workspace that is not there.
         s.follow(100_000.0, 20);
         assert!(s.shift < 1000.0);

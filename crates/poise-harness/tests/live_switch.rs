@@ -309,7 +309,7 @@ fn poise_host_ctl_reports_and_switches() {
     assert_eq!(names(&desk), ["app"]);
 }
 
-/// The Windows 3.1 look for a while: `ctl switch -- <the same command> --look win31`, then
+/// The retro look for a while: `ctl switch -- <the same command> --look retro`, then
 /// `ctl back`. Tiles, a floating window and other workspaces stay, and the apps go on drawing.
 #[test]
 fn a_switch_to_the_31_look_and_back_keeps_the_desktop() {
@@ -320,8 +320,8 @@ fn a_switch_to_the_31_look_and_back_keeps_the_desktop() {
             app.roundtrip();
         }
     }
-    // The focused tile has the 3.1 title bar, dark blue at the top of the screen.
-    fn is_win31(desk: &HostedDesk) -> bool {
+    // The focused tile has the retro title bar, dark blue at the top of the screen.
+    fn is_retro(desk: &HostedDesk) -> bool {
         let frame = desk.picture().expect("a picture");
         (0..frame.width).any(|x| {
             let p = frame.pixel(x, 6);
@@ -348,22 +348,23 @@ fn a_switch_to_the_31_look_and_back_keeps_the_desktop() {
     std::thread::sleep(Duration::from_millis(50));
     let before = (desk.windows(), format!("{:?}", desk.workspaces()));
     let edge = desk.status()["command"].clone();
-    assert!(!is_win31(&desk));
+    assert!(!is_retro(&desk));
 
-    let win31 = desk.poise_command(&["--gles", "--look", "win31"]);
+    // By its old name, which the host may still have in the command it runs.
+    let retro = desk.poise_command(&["--gles", "--look", "win31"]);
     let mut args = vec!["switch", "--"];
-    args.extend(win31.iter().map(String::as_str));
+    args.extend(retro.iter().map(String::as_str));
     assert!(desk.ctl(&args).0);
     draw(&mut apps);
-    assert!(is_win31(&desk), "not the 3.1 look");
-    // The host restarts what ran, so a crash stays in the 3.1 look.
+    assert!(is_retro(&desk), "not the retro look");
+    // The host restarts what ran, so a crash stays in the retro look.
     desk.kill_and_wait();
-    assert_eq!(desk.status()["command"], json!(win31));
+    assert_eq!(desk.status()["command"], json!(retro));
 
     assert!(desk.ctl(&["back"]).0);
     assert_eq!(desk.status()["command"], edge);
     draw(&mut apps);
-    assert!(!is_win31(&desk));
+    assert!(!is_retro(&desk));
     let after = (desk.windows(), format!("{:?}", desk.workspaces()));
     assert_eq!(after, before);
 }

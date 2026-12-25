@@ -1,4 +1,4 @@
-//! Colours and sizes of the look, in the spirit of the "Windows Default" scheme.
+//! Colours and sizes of the look, greys and a dark blue.
 
 use poise_math::{LinearRgba, Srgba};
 
@@ -37,8 +37,7 @@ pub struct Theme {
     pub icon_text: Rgb,
     /// Logical pixels.
     pub font_size: f32,
-    /// Titles, labels and menus. 3.1's System font is a bold bitmap face: here the sans-serif at
-    /// bold weight, drawn on whole pixels with hard edges.
+    /// Titles, labels and menus. The sans-serif at bold weight, drawn on whole pixels with hard edges.
     pub font: poise_scene::TextFont,
 }
 
@@ -71,7 +70,7 @@ impl Default for Theme {
     }
 }
 
-/// Sizes at scale 1, in logical pixels. [`crate::Win31Look::metrics`] rounds them to whole
+/// Sizes at scale 1, in logical pixels. [`crate::RetroLook::metrics`] rounds them to whole
 /// physical pixels for each scale.
 pub(crate) mod size {
     /// The resize border: a line, two pixels of face, a line.

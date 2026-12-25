@@ -39,7 +39,8 @@ They are for a file that sway does not read: sway reports them as errors.
 
 | Setting | Values | Default | What it does |
 | --- | --- | --- | --- |
-| `poise_look` | `edge`, `win31` | `edge` | Which look draws the desktop: [Edge, lift, glass](LOOK_EDGE.md) or Windows 3.1. `poise --look` wins over it |
+| `poise_look` | `edge`, `retro` | `edge` | Which look draws the desktop: [Edge, lift, glass](LOOK_EDGE.md) or Retro, in the style of early 1990s desktops. Its old name `win31` still works. `poise --look` wins over it |
+| `poise_ai_socket` | `on`, `off` | `off` | The socket for AI agents: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md). `poise --ai-socket <path>` turns it on too |
 | `poise_overview_gesture` | `2` to `5`, `off` | `4` | A vertical swipe with this many fingers opens the overview |
 | `poise_strip_gesture` | `2` to `5`, `off` | `3` | A horizontal swipe with this many fingers scrolls a workspace with the `scrolling` layout |
 | `floating_snap` | `on`, `off` | `on` | A floating window dragged to an edge or a corner of the screen takes half or a quarter of it |
@@ -73,7 +74,7 @@ They are for a file that sway does not read: sway reports them as errors.
 | `mouse_warping` | Only `none`: the pointer never follows the focus |
 | `xwayland` | As sway. X11 apps run through xwayland-satellite |
 | `font` | As sway |
-| `client.focused`, `client.focused_inactive`, `client.unfocused`, `client.urgent` | In the look `edge`: the border colour, which is the fifth colour or, without it, the second. Of `client.focused` also the side where the next window opens, the fourth. Of `client.unfocused` a light border colour also gives a light desktop: dark text in the titles. The look `win31` uses none of them. See [LOOK_EDGE.md](LOOK_EDGE.md#what-the-config-changes) |
+| `client.focused`, `client.focused_inactive`, `client.unfocused`, `client.urgent` | In the look `edge`: the border colour, which is the fifth colour or, without it, the second. Of `client.focused` also the side where the next window opens, the fourth. Of `client.unfocused` a light border colour also gives a light desktop: dark text in the titles. The look `retro` uses none of them. See [LOOK_EDGE.md](LOOK_EDGE.md#what-the-config-changes) |
 | `client.placeholder`, `client.background` | Read, no effect, as in sway |
 | `titlebar_padding`, `title_align` | As sway |
 | `input`, `output`, `seat` | See [below](#input-output-and-seat) |
@@ -144,7 +145,7 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 
 | Command | What it does |
 | --- | --- |
-| `poise_look edge\|win31` | Changes the look at once. It stays, also over a live switch, until the config names another look and is reloaded |
+| `poise_look edge\|retro` | Changes the look at once. It stays, also over a live switch, until the config names another look and is reloaded |
 | `poise_overview` | Opens or closes the overview (`overview` works too) |
 | `poise_engine manual\|master-stack\|scrolling` | Layout of the focused workspace: see [LAYOUTS.md](LAYOUTS.md) |
 | `poise_layout ...` | A change inside that layout: `master_count`, `master_ratio`, `column_width`, `scroll`, `center`, `consume`, `expel` |
@@ -259,6 +260,7 @@ startup_exec = []
 startup_exec_always = []
 xwayland = "enable"
 renderer = "auto"
+ai_socket = false
 
 # Lists and tables that are easier to write in sway's syntax.
 outputs = []
@@ -371,5 +373,5 @@ config in sway's syntax: see [VULKAN.md](VULKAN.md#choose-gles). `poise --render
 | `POISE_HOST` | on | `0`: the login session starts Poise without poise-host |
 | `POISE_SYSTEMD_SESSION` | on | `0`: Poise does not touch the systemd user session |
 | `POISE_XWAYLAND_SATELLITE` | found on `PATH` | The xwayland-satellite to use |
-| `SWAYSOCK`, `POISE_AI_SOCK`, `POISE_AI_TOKEN` | set by Poise, except the token | Where `poisectl` connects |
+| `SWAYSOCK`, `POISE_AI_SOCK`, `POISE_AI_TOKEN` | set by Poise, except the token | Where `poisectl` connects. `POISE_AI_SOCK` only with `poise_ai_socket on` |
 | `XCURSOR_THEME`, `XCURSOR_SIZE` | `default`, `24` | The pointer. `seat * xcursor_theme` wins |

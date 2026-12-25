@@ -1567,7 +1567,7 @@ mod tests {
         let mut atlas = GlyphAtlas::with_fonts(&FontSettings::default());
         let regular = TextFont::default();
         let bold = TextFont::default().with_weight(700);
-        let text = "Program Manager";
+        let text = "Program Overview";
         let face_weight = |atlas: &mut GlyphAtlas, font: &TextFont| {
             let buf = atlas.shape_single_line(text, font, 16.0, 20.0);
             let id = buf.layout_runs().next().unwrap().glyphs[0].font_id;

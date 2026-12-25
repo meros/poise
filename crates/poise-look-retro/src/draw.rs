@@ -117,7 +117,7 @@ pub(crate) fn wants(
             }
         }
 
-        // Previews, above the items of their space: 3.1 shows where a window goes as an outline
+        // Previews, above the items of their space: this look shows where a window goes as an outline
         // with no fill. With no XOR in the scene it is two lines, black outside and white inside,
         // which shows on any background. Nothing animates.
         let u = unit(scale);
@@ -503,7 +503,7 @@ impl Painter<'_> {
         let side = c.h;
         let mut x0 = c.x;
         let mut x1 = c.right();
-        // Double click closes in 3.1. A WM with a menu gets `Menu`, and so does a window that
+        // Double click closes. A WM with a menu gets `Menu`, and so does a window that
         // closes when the caller (the shell) has the menu; one without, but that closes, gets
         // `Close` for the same box.
         let menu_part = if parts.contains(PartKind::Menu)

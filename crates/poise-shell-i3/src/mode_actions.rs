@@ -13,29 +13,22 @@ use crate::pointer::{Notice, ShellAction};
 impl ShellI3 {
     /// A mode binding: overview, clone preview. `None` for any other action.
     pub fn mode_action(&mut self, action: &InputAction) -> Option<Vec<ShellAction>> {
-        let wm = &self.wm;
-        let modes = &mut self.mode_stack;
         let mut opened = false;
-        let payload = match action {
+        match action {
             InputAction::ToggleOverview => {
-                modes.toggle_overview();
-                opened = modes.is_overview_active();
-                json!({
-                    "composition_mode": modes.active_mode_name(),
-                    "overview_active": modes.is_overview_active(),
-                    "pip_window": modes.clone_preview_window().map(WindowId::raw),
-                })
+                self.stage.toggle_overview();
+                opened = self.stage.overview().is_some();
             }
             InputAction::ToggleClonePreview => {
-                modes.toggle_clone_preview(wm.focused_window());
-                json!({
-                    "composition_mode": modes.active_mode_name(),
-                    "overview_active": modes.is_overview_active(),
-                    "pip_window": modes.clone_preview_window().map(WindowId::raw),
-                })
+                self.mode.toggle_clone_preview(self.wm.focused_window());
             }
             _ => return None,
-        };
+        }
+        let payload = json!({
+            "composition_mode": self.stage.mode_name(),
+            "overview_active": self.stage.overview().is_some(),
+            "pip_window": self.mode.clone_preview_window.map(WindowId::raw),
+        });
         let mut actions = vec![ShellAction::Redraw];
         if opened {
             actions.push(ShellAction::DismissPopups);
@@ -46,9 +39,8 @@ impl ShellI3 {
 
     /// What the WM asked of the modes (the `overview` command). Returns whether it was one of those.
     pub fn wm_event(&mut self, event: &WmEvent) -> bool {
-        let modes = &mut self.mode_stack;
         match event {
-            WmEvent::OverviewToggled => modes.toggle_overview(),
+            WmEvent::OverviewToggled => self.stage.toggle_overview(),
             _ => return false,
         }
         true

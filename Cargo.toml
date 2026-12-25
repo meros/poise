@@ -8,7 +8,7 @@ members = [
     "crates/poise-wm",
     "crates/poise-scene",
     "crates/poise-look-edge",
-    "crates/poise-look-win31",
+    "crates/poise-look-retro",
     "crates/poise-input",
     "crates/poise-ipc",
     "crates/poise-config",
@@ -56,7 +56,7 @@ poise-wm = { path = "crates/poise-wm" }
 poise-scene = { path = "crates/poise-scene" }
 poise-host = { path = "crates/poise-host" }
 poise-look-edge = { path = "crates/poise-look-edge" }
-poise-look-win31 = { path = "crates/poise-look-win31" }
+poise-look-retro = { path = "crates/poise-look-retro" }
 poise-input = { path = "crates/poise-input" }
 poise-ipc = { path = "crates/poise-ipc" }
 poise-config = { path = "crates/poise-config" }

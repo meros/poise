@@ -1,7 +1,7 @@
-//! The 3.1 look on two WMs: the i3 WM, and a small test WM with minimise, maximise and a system
+//! The retro look on two WMs: the i3 WM, and a small test WM with minimise, maximise and a system
 //! menu. Golden frames from the offscreen renderer, and every part back from a pixel to its `Hit`.
 //!
-//! `POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-look-win31` writes the goldens anew.
+//! `POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-look-retro` writes the goldens anew.
 
 #[path = "../../poise-render/tests/support/mirror.rs"]
 mod mirror;
@@ -14,7 +14,7 @@ use mirror::Mirror;
 use poise_desktop::{
     Desktop, Item, ItemKey, Modifiers, Part, PartPointer, PointerAction, ResizeEdge, Shown,
 };
-use poise_look_win31::{OutputInfo, Target, Win31Look};
+use poise_look_retro::{OutputInfo, RetroLook, Target};
 use poise_math::{Point, Rect};
 use poise_render::{DrawOp, PassKind, RenderGraph, RgbaFrame};
 use poise_scene::{BufferHandle, SceneGraph, SurfaceId};
@@ -37,8 +37,8 @@ fn golden_path(name: &str) -> PathBuf {
         .join(format!("{name}.png"))
 }
 
-fn look() -> Win31Look {
-    Win31Look::default().with_measure(Box::new(poise_render::font::measure_text_width_in))
+fn look() -> RetroLook {
+    RetroLook::default().with_measure(Box::new(poise_render::font::measure_text_width_in))
 }
 
 /// A client that draws a white page with a few lines of "text".
@@ -119,15 +119,15 @@ impl Engine {
 
     fn draw(
         &mut self,
-        look: &mut Win31Look,
+        look: &mut RetroLook,
         desktop: &Desktop,
         outputs: &[OutputInfo],
-        menu: Option<&poise_look_win31::SystemMenu>,
+        menu: Option<&poise_look_retro::SystemMenu>,
     ) -> u64 {
         self.commit(desktop);
         let surfaces = self.surfaces.clone();
         let surface = move |w: WindowId| surfaces.get(&w).copied();
-        let input = poise_look_win31::Input {
+        let input = poise_look_retro::Input {
             desktop,
             outputs,
             surface: &surface,
@@ -162,7 +162,7 @@ fn outputs(id: OutputId) -> Vec<OutputInfo> {
     }]
 }
 
-fn part_at(look: &Win31Look, scene: &SceneGraph, x: f32, y: f32) -> Option<(ItemKey, Part)> {
+fn part_at(look: &RetroLook, scene: &SceneGraph, x: f32, y: f32) -> Option<(ItemKey, Part)> {
     match look.hit_at(scene, Point::new(x, y)) {
         Some(Target::Part { item, part, .. }) => Some((item, part)),
         _ => None,
@@ -227,8 +227,8 @@ fn floating_desktop() -> (TestWm, WindowId, WindowId, WindowId, WindowId) {
     let mut wm = TestWm::new(OutputId(1), OUTPUT);
     let clock = wm.open("Clock", Rect::new(380.0, 40.0, 220.0, 150.0));
     let calc = wm.open("Calculator", Rect::new(420.0, 200.0, 180.0, 100.0));
-    let notes = wm.open("Notepad - README.TXT", Rect::new(40.0, 30.0, 330.0, 220.0));
-    let files = wm.open("File Manager", Rect::new(200.0, 120.0, 260.0, 160.0));
+    let notes = wm.open("Notes - readme", Rect::new(40.0, 30.0, 330.0, 220.0));
+    let files = wm.open("Files", Rect::new(200.0, 120.0, 260.0, 160.0));
     wm.minimise(calc);
     wm.minimise(files);
     wm.raise(notes);
@@ -250,7 +250,7 @@ fn golden_floating_with_icons_and_system_menu() {
     // Two titles, two icon labels, and the menu's seven entries and two shortcuts.
     assert_eq!(texts, 2 + 2 + 7 + 2);
     frame
-        .assert_matches_golden(golden_path("win31_floating"), CHANNEL_TOL, MAX_DIFF_RATIO)
+        .assert_matches_golden(golden_path("retro_floating"), CHANNEL_TOL, MAX_DIFF_RATIO)
         .expect("floating golden");
 
     let clock_p = desktop.placement(clock).unwrap();
@@ -297,7 +297,7 @@ fn golden_maximised() {
     engine.draw(&mut look, &desktop, &outputs(wm.output), None);
     let (frame, _) = engine.render();
     frame
-        .assert_matches_golden(golden_path("win31_maximised"), CHANNEL_TOL, MAX_DIFF_RATIO)
+        .assert_matches_golden(golden_path("retro_maximised"), CHANNEL_TOL, MAX_DIFF_RATIO)
         .expect("maximised golden");
 }
 
@@ -336,7 +336,7 @@ fn every_part_of_the_test_wm_maps_back_to_its_hit() {
         );
     }
     assert_eq!(look.hit_at(scene, pts.client), Some(Target::Client(notes)));
-    // The title over the clock's title bar belongs to Notepad where they overlap, the clock's
+    // The title over the clock's title bar belongs to Notes where they overlap, the clock's
     // elsewhere.
     let c = desktop.placement(clock).unwrap();
     let cp = frame_points(c.outer, c.content);
@@ -380,7 +380,7 @@ fn the_test_wm_minimises_restores_maximises_and_closes_through_hits() {
     let outs = outputs(wm.output);
 
     let press =
-        |wm: &mut TestWm, look: &Win31Look, scene: &SceneGraph, at: Point, action| match look
+        |wm: &mut TestWm, look: &RetroLook, scene: &SceneGraph, at: Point, action| match look
             .hit_at(scene, at)
         {
             Some(target) => {
@@ -389,7 +389,7 @@ fn the_test_wm_minimises_restores_maximises_and_closes_through_hits() {
             }
             None => panic!("nothing at {at:?}"),
         };
-    let redraw = |wm: &TestWm, look: &mut Win31Look, engine: &mut Engine| {
+    let redraw = |wm: &TestWm, look: &mut RetroLook, engine: &mut Engine| {
         let desktop = wm.desktop(&metrics);
         engine.draw(look, &desktop, &outs, wm.system_menu().as_ref());
         desktop
@@ -473,7 +473,7 @@ fn the_test_wm_minimises_restores_maximises_and_closes_through_hits() {
     );
     assert_eq!(wm.state(notes), Some(State::Normal));
 
-    // A double click on the box closes, as in 3.1.
+    // A double click on the box closes.
     redraw(&wm, &mut look, &mut engine);
     press(
         &mut wm,
@@ -552,7 +552,7 @@ fn space_offset_and_clip_are_honoured() {
     );
 }
 
-/// `Desktop.previews` (M3a): a 3.1 outline with no fill, black outside and white inside, above the
+/// `Desktop.previews` (M3a): an outline with no fill, black outside and white inside, above the
 /// items of its space. It takes no clicks.
 #[test]
 fn previews_are_outlines_that_take_no_clicks() {
@@ -602,20 +602,20 @@ fn previews_are_outlines_that_take_no_clicks() {
     );
 }
 
-/// The i3 WM, unchanged, with the 3.1 look: tiles, a tabbed group and a floating window.
-fn i3_desktop(look: &Win31Look) -> (WmState, Desktop, OutputId) {
+/// The i3 WM, unchanged, with the retro look: tiles, a tabbed group and a floating window.
+fn i3_desktop(look: &RetroLook) -> (WmState, Desktop, OutputId) {
     let mut wm = WmState::new();
     let (output, _) = wm.add_output("HEADLESS-1", OUTPUT, 1.0);
     wm.set_gaps(0.0, 0.0);
     let metrics = look.metrics(1.0);
     // As the shell does: the height comes from the look.
     wm.tab_bar_height = metrics.groups.values().next().unwrap().per_slot;
-    let (editor, _) = wm.open_window("Write - LETTER.WRI", "write");
+    let (editor, _) = wm.open_window("Editor - letter", "editor");
     let _ = wm.open_window("Terminal", "terminal");
     let _ = wm.run_commands("splitv");
-    let _ = wm.open_window("Cardfile", "cardfile");
+    let _ = wm.open_window("Cards", "cards");
     let _ = wm.run_commands("layout tabbed");
-    let _ = wm.open_window("Paintbrush", "paint");
+    let _ = wm.open_window("Drawing", "drawing");
     let clock = wm.fresh_window_id();
     let _ = wm.open_window_with_options(
         clock,
@@ -642,7 +642,7 @@ fn golden_i3_with_the_31_look() {
     engine.draw(&mut look, &desktop, &outputs(output), None);
     let (frame, _) = engine.render();
     frame
-        .assert_matches_golden(golden_path("win31_i3"), CHANNEL_TOL, MAX_DIFF_RATIO)
+        .assert_matches_golden(golden_path("retro_i3"), CHANNEL_TOL, MAX_DIFF_RATIO)
         .expect("i3 golden");
 }
 

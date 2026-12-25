@@ -1,4 +1,4 @@
-//! A Windows 3.1 look: the second look on contract 2, and the proof that the contract between a
+//! A retro look, in the style of early 1990s desktops: the second look on contract 2, and the proof that the contract between a
 //! WM and a look is not shaped after SwayFX. See `docs/ENGINE_AND_SHELL.md`.
 //!
 //! It reads a [`Desktop`] and nothing of any WM: grey bevelled frames with resize borders and
@@ -8,7 +8,7 @@
 //! buttons. Nothing moves: [`Motion`](poise_desktop::Motion) is ignored and every change jumps.
 //! Edges are snapped to whole physical pixels of the output that a space is on.
 //!
-//! Every piece that means something carries a tag, and [`Win31Look::hit_at`] turns a position on
+//! Every piece that means something carries a tag, and [`RetroLook::hit_at`] turns a position on
 //! the last drawn scene back into the [`Hit`] that the WM acts on.
 
 use std::cell::RefCell;
@@ -115,7 +115,7 @@ impl Target {
 /// pixels, as the renderer draws it.
 pub type Measure = Box<dyn Fn(&str, &poise_scene::TextFont, f32) -> f32 + Send>;
 
-pub struct Win31Look {
+pub struct RetroLook {
     pub theme: Theme,
     measure: Measure,
     widths: RefCell<HashMap<(String, u32), f32>>,
@@ -130,25 +130,25 @@ pub struct Win31Look {
     /// the shell sets them before it draws.
     pub menu: Option<SystemMenu>,
     pub shell_menu: bool,
-    /// The engine's settle rule, as the 3.1 look shows it.
+    /// The engine's settle rule, as the retro look shows it.
     hold: hold::Hold,
 }
 
-impl Default for Win31Look {
+impl Default for RetroLook {
     fn default() -> Self {
         Self::new(Theme::default())
     }
 }
 
-impl std::fmt::Debug for Win31Look {
+impl std::fmt::Debug for RetroLook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Win31Look")
+        f.debug_struct("RetroLook")
             .field("theme", &self.theme)
             .finish_non_exhaustive()
     }
 }
 
-impl Win31Look {
+impl RetroLook {
     /// Without a way to measure text, titles are centred on a guess of their width.
     #[must_use]
     pub fn new(theme: Theme) -> Self {

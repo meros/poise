@@ -291,11 +291,33 @@ impl HeadlessCompositor {
         })
     }
 
+    /// With the config in `path`, which a `reload` reads again, and without `--ai-socket`: only
+    /// the config says whether there is a socket for agents.
+    pub fn start_from_config_alone(width: u32, height: u32, path: PathBuf) -> Self {
+        let config = PoiseConfig::load_file(&path).expect("config");
+        let shell = poise_shell_i3::ShellI3::factory(config, Some(path));
+        let cfg = HeadlessConfig {
+            width,
+            height,
+            shell,
+            ..HeadlessConfig::default()
+        };
+        Self::start_at(cfg, false)
+    }
+
     fn start_exactly(cfg: HeadlessConfig) -> Self {
+        Self::start_at(cfg, true)
+    }
+
+    fn start_at(cfg: HeadlessConfig, ai_socket_given: bool) -> Self {
         let tmp = TempDir::new().expect("create temp runtime dir");
         let wayland_socket = tmp.path().join("wayland-poise-test");
         let ipc_socket = tmp.path().join("swaysock-poise-test");
-        let ai_socket = tmp.path().join("poise-ai-test.sock");
+        let ai_socket = if ai_socket_given {
+            tmp.path().join("poise-ai-test.sock")
+        } else {
+            poise_shell::default_ai_socket(&ipc_socket)
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::channel::<()>();
 
@@ -308,7 +330,7 @@ impl HeadlessCompositor {
             renderer,
             wayland_socket_path: Some(wayland_socket.clone()),
             ipc_socket: ipc_socket.clone(),
-            ai_socket: Some(ai_socket.clone()),
+            ai_socket: ai_socket_given.then(|| ai_socket.clone()),
             stop_flag: Some(stop.clone()),
             ..cfg
         };

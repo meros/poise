@@ -14,7 +14,7 @@ use poise_shell::config::or_default;
 use poise_shell::{Effect, Effects, Engine};
 use poise_types::{LookKind, TitleClass, TitleColors, Wallpaper};
 use poise_wm::{WindowRule, WmState};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use tracing::warn;
 
 use crate::ShellI3;
@@ -36,8 +36,8 @@ pub(crate) struct RuntimeSettings {
     #[serde(deserialize_with = "or_default")]
     hide_lone_tab: Option<bool>,
     /// `poise_look` as a command.
-    #[serde(deserialize_with = "or_default")]
-    look: Option<LookKind>,
+    #[serde(deserialize_with = "or_default", serialize_with = "look_for_any_build")]
+    pub(crate) look: Option<LookKind>,
     /// `client.<class>` as commands.
     #[serde(deserialize_with = "or_default")]
     title_colors: Vec<(TitleClass, TitleColors)>,
@@ -50,6 +50,12 @@ pub(crate) struct RuntimeSettings {
     /// Outputs that were powered off when they were unplugged: they come back dark.
     #[serde(deserialize_with = "or_default")]
     unplugged_off: BTreeSet<String>,
+}
+
+/// The look by the name that older builds know too.
+#[allow(clippy::ref_option)] // what serde calls
+fn look_for_any_build<S: Serializer>(look: &Option<LookKind>, out: S) -> Result<S::Ok, S::Error> {
+    look.map(LookKind::handover_name).serialize(out)
 }
 
 fn changed(now: f32, config: f32) -> Option<f32> {
@@ -176,6 +182,20 @@ mod tests {
                 ..RuntimeSettings::default()
             }
         );
+    }
+
+    /// Retro travels as `win31`, which builds up to 0.9.0 know, and is read by both names.
+    #[test]
+    fn retro_travels_by_its_old_name() {
+        let retro = RuntimeSettings {
+            look: Some(LookKind::Retro),
+            ..RuntimeSettings::default()
+        };
+        assert_eq!(serde_json::to_value(&retro).unwrap()["look"], "win31");
+        for name in ["win31", "retro"] {
+            let read: RuntimeSettings = serde_json::from_value(json!({ "look": name })).unwrap();
+            assert_eq!(read, retro, "{name}");
+        }
     }
 
     /// A build from before 0.9 may hand over the look that is gone.

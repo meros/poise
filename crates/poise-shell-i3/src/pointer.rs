@@ -9,7 +9,7 @@ use poise_config::InputConfig;
 use poise_desktop::{ItemKey, Part, ResizeEdge};
 use poise_input::SceneHit;
 use poise_look_edge::SceneReconciler;
-use poise_look_win31::Target;
+use poise_look_retro::Target;
 use poise_math::Point;
 use poise_scene::SceneGraph;
 use poise_types::{Wallpaper, WindowId};
@@ -158,19 +158,15 @@ impl ShellI3 {
             }
             return Some(self.release_on_menu(scene, pos));
         }
-        if self.mode_stack.is_overview_active() {
+        if self.stage.overview().is_some() {
             self.system_menu = None;
             self.pointer.captured = true;
             return Some(self.overview_press(scene, pos, button));
         }
-        if self.mode_stack.active_mode_name() != "normal" {
-            self.system_menu = None;
-            return None;
-        }
         let menu_hit = self
             .system_menu
             .as_ref()
-            .and_then(|_| self.win31()?.hit_at(scene, pos));
+            .and_then(|_| self.retro()?.hit_at(scene, pos));
         if let Some(menu) = &mut self.system_menu {
             match menu_hit {
                 Some(Target::MenuEntry(i)) => {
@@ -268,10 +264,10 @@ impl ShellI3 {
             return Vec::new();
         }
         let picked = self
-            .mode_stack
+            .stage
             .overview()
             .and_then(|o| crate::overview::overview_hit(&o.tiles, scene, pos));
-        self.mode_stack.close_overview();
+        self.stage.close_overview();
         let mut actions = Vec::new();
         if let Some(window) = picked {
             actions.push(ShellAction::Wm(WmCommand::FocusWindow(window)));
@@ -280,7 +276,7 @@ impl ShellI3 {
         actions.push(ShellAction::Notify(crate::pointer::Notice::mode(
             serde_json::json!({
                 "action": if picked.is_some() { "overview_pick" } else { "overview_close" },
-                "composition_mode": self.mode_stack.active_mode_name(),
+                "composition_mode": self.stage.mode_name(),
                 "overview_active": false,
                 "picked_window": picked.map(WindowId::raw),
             }),
@@ -299,7 +295,7 @@ impl ShellI3 {
         let Some(pressed) = self.system_menu.as_mut().and_then(|m| m.pressed.take()) else {
             return Vec::new();
         };
-        let on = self.win31().and_then(|l| l.hit_at(scene, pos));
+        let on = self.retro().and_then(|l| l.hit_at(scene, pos));
         let Some(menu) = self.system_menu.as_ref() else {
             return Vec::new();
         };
@@ -330,7 +326,7 @@ impl ShellI3 {
             changed = true;
         }
         if self.system_menu.is_some() {
-            let entry = match self.win31().and_then(|l| l.hit_at(scene, pos)) {
+            let entry = match self.retro().and_then(|l| l.hit_at(scene, pos)) {
                 Some(Target::MenuEntry(i)) => Some(i),
                 _ => None,
             };
@@ -350,7 +346,7 @@ impl ShellI3 {
     pub fn pointer_over_menu(&self, scene: &SceneGraph, pos: Point) -> bool {
         self.system_menu.is_some()
             && matches!(
-                self.win31().and_then(|l| l.hit_at(scene, pos)),
+                self.retro().and_then(|l| l.hit_at(scene, pos)),
                 Some(Target::Menu | Target::MenuEntry(_))
             )
     }
@@ -358,7 +354,7 @@ impl ShellI3 {
     /// Whether the wheel may cycle tabs: only while no mode is up.
     #[must_use]
     pub fn takes_wheel(&self) -> bool {
-        self.mode_stack.active_mode_name() == "normal"
+        self.stage.overview().is_none()
     }
 
     /// The wheel turned by `axis` (horizontal, vertical) at `pos`. Over a tab bar it cycles the

@@ -53,7 +53,7 @@ step.
 - The window is picked up when the pointer is 4 px from the press. Let go before that, or where
   nothing changes, it has the focus, as after any click.
 - A look draws what the desktop says: `Placement.view` and `Placement.carried` for the copy, and the
-  previews `Well`, `Drop` and `DropTitle`. `win31` draws outlines.
+  previews `Well`, `Drop` and `DropTitle`. `retro` draws outlines.
 
 ## Where it is
 
@@ -62,7 +62,7 @@ step.
 | Point to target, and where that puts the window | `poise-wm/src/tiled_drop.rs` |
 | What the pointer carries | `poise-wm/src/tiled_drag.rs` |
 | The drop, one command | `WmCommand::DropWindow`, `poise-wm/src/exec/drop.rs` |
-| Button, motion, Escape, lock | `poise-shell-i3/src/tile_drag.rs` |
+| Button, motion, Escape, lock | `poise-shell-i3/src/carry.rs` |
 | The copy: its offset follows, its scale is a spring | `SceneGraph::carry_view`, `SceneReconciler::move_held_window` |
 | Well and preview | `draw_edge_previews` in `poise-look-edge/src/edge.rs` |
 

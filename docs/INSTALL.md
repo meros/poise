@@ -24,9 +24,11 @@ brings, and that has not been tried.
 ## Install
 
 ```sh
-git clone <this repository> && cd poise
-nix profile add .
+nix profile add github:meros/poise
 ```
+
+There is no binary cache: Nix builds Poise on your computer. From a checkout it is
+`git clone https://github.com/meros/poise && cd poise && nix profile add .`
 
 This gives you `poise`, `poisectl` (its command line tool), `poise-host` and `poise-session` (what
 the login screen starts), and the X11 support. Panels, launchers, lock screens and terminals are
@@ -86,8 +88,7 @@ xdg.portal = {
 ## Update
 
 ```sh
-git pull
-nix profile upgrade poise
+nix profile upgrade poise      # in a checkout, `git pull` first
 poise-host ctl switch
 ```
 
