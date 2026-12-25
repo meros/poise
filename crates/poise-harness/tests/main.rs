@@ -75,6 +75,7 @@ mod title_bars_shot;
 mod touch_and_pen;
 mod transaction_settle;
 mod tree_ipc;
+mod unknown_values;
 mod unmapped_toplevel;
 mod v07_m1b_sway_parity_wm_perf;
 mod v07_m2a_scene_graph_pointer;
