@@ -711,8 +711,10 @@ impl Drop for Device {
 
 /// Spare memory holds at most this much in all: a resize makes and frees a few small images and
 /// buffers each frame, and without the driver's slabs (`ANV_DEBUG=no-slab`) each would be a new
-/// kernel object. Emptied whenever the renderer lets go of memory, so rest is as before.
-const SPARE_BYTES: u64 = 8 << 20;
+/// kernel object. Emptied whenever the renderer lets go of memory, so rest is as before. A resize
+/// of 40 tiles frees about 11 MB of pictures a step: with 8 MB, 845 kernel objects a run of
+/// `tiled_resize_40hz/40`; with 16 MB, 300 (3203 without spare memory), for 8 MB more at the peak.
+const SPARE_BYTES: u64 = 16 << 20;
 /// Larger memory is never spare, as the driver's slabs held none.
 const SPARE_MAX_EACH: u64 = 1 << 20;
 
