@@ -63,7 +63,7 @@ Nothing stops, and `ctl` says why:
 | `swaymsg` and other clients of `SWAYSOCK` | Stay connected. They hear that workspaces, outputs and mode changed |
 | Session services, such as the bar and the idle manager | Not restarted |
 | Keyboard layout, Caps Lock, Num Lock, binding mode | Stay |
-| A locked screen | Stays locked, and shows no window at any moment |
+| A locked screen | Stays locked, and shows no window at any moment. The lock screen stays connected, also right after a change of scale or mode |
 | Screens that are off | Stay off |
 | `exec` lines of the config | Do not run again |
 | Open menus, drags | Close |
@@ -134,6 +134,9 @@ the session.
   picture stays until its first frame.
 - **The lock.** The host remembers that the session is locked. A new Poise then starts locked. If
   Poise dies while a lock was asked for but not yet shown, the host turns the picture off first.
+  After a change of scale, mode or transform the picture that the host replays can have the size from
+  before it. Poise takes such pictures from a lock screen until that has answered the new Poise
+  itself; by the protocol it would have to disconnect the lock screen.
 - **`SWAYSOCK` and X11.** The host owns both sockets and starts xwayland-satellite.
 
 The code: `crates/poise-host/src/`, on Poise's side `crates/poise-backend/src/host.rs` and

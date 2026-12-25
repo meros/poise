@@ -388,3 +388,199 @@ fn a_lock_that_nobody_holds_or_wants_is_dropped() {
     assert_eq!(desk.status()["locked"], false);
     assert!(appears(&desk, &mut app));
 }
+
+/// The size that the last `configure` asked for.
+fn asked_size(app: &RawClient, role: u32) -> (i32, i32) {
+    let last = app.of(role, "configure").last().expect("a configure");
+    (last.word(1) as i32, last.word(2) as i32)
+}
+
+impl Locker {
+    /// Wait until Poise asks for another size than `old`. The client acks and does not draw.
+    fn asked_for_other_than(&mut self, old: (i32, i32)) -> (i32, i32) {
+        let role = self.role;
+        let came = self.app.wait(|c| asked_size(c, role) != old);
+        assert!(
+            came,
+            "no new size after {old:?}; error: {:?}",
+            self.app.error
+        );
+        asked_size(&self.app, role)
+    }
+
+    /// Still connected, still holding the lock, and able to draw what Poise wants now.
+    fn holds(&mut self, desk: &HostedDesk) {
+        self.app.roundtrip();
+        assert!(self.app.error.is_none(), "{:?}", self.app.error);
+        assert_eq!(desk.status()["lock"], "locked");
+        assert_eq!(self.app.count(self.lock, "locked"), 1);
+        assert_eq!(self.app.count(self.lock, "finished"), 0);
+        let (w, h) = asked_size(&self.app, self.role);
+        self.app.draw(self.surface, w, h, 0xffff_0000);
+        self.app.roundtrip();
+        assert!(self.app.error.is_none(), "{:?}", self.app.error);
+    }
+}
+
+/// Poise dies between the new size it asks for and the picture in that size: the picture that the
+/// host has is of the old size.
+#[test]
+fn a_locker_that_has_not_drawn_its_new_size_stays() {
+    let (desk, mut app) = start();
+    let mut locker = Locker::locked(&desk);
+    for change in [
+        "scale 1.25",
+        "scale 1.5",
+        "mode 1000x600@60Hz",
+        "transform 90",
+        "scale 1",
+    ] {
+        eprintln!("--- {change}");
+        let old = asked_size(&locker.app, locker.role);
+        assert!(desk.command(&format!("output * {change}")).contains("true"));
+        locker.asked_for_other_than(old);
+        // The state is saved at most every 16 ms: the next Poise shall know of the change.
+        std::thread::sleep(Duration::from_millis(100));
+        let next = desk.kill();
+        watch_from(&desk, next);
+        locker.holds(&desk);
+    }
+    locker.unlock();
+    locker.app.roundtrip();
+    app.roundtrip();
+    assert_eq!(desk.status()["locked"], false);
+    assert!(appears(&desk, &mut app));
+}
+
+/// What the locker sent before it heard of the new Poise is in the size of the old one, frame after
+/// frame, and its answer to the old configure comes too late.
+#[test]
+fn frames_that_a_locker_sent_to_the_old_poise_do_not_end_it() {
+    let (desk, _app) = start();
+    let mut locker = Locker::locked(&desk);
+    let old = asked_size(&locker.app, locker.role);
+    // Poise stands still: neither this change nor the frames reach it before it dies.
+    let pid = desk.poise_pid();
+    assert!(desk.command("output * scale 1.25").contains("true"));
+    let new = locker.asked_for_other_than(old);
+    // The state is saved at most every 16 ms.
+    std::thread::sleep(Duration::from_millis(100));
+    signal(pid, libc::SIGSTOP);
+    let next = desk.generation() + 1;
+    signal(pid, libc::SIGKILL);
+    for (w, h) in [old, new, old, (400, 300)] {
+        locker.app.draw(locker.surface, w, h, 0xffff_0000);
+    }
+    locker.app.flush();
+    watch_from(&desk, next);
+    locker.holds(&desk);
+}
+
+/// Two screens with a scale each: one lock surface keeps its size, the other has a new one.
+#[test]
+fn a_locker_on_two_screens_stays() {
+    let (desk, _app) = start_with(&["--gles", "--second-output"]);
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let manager = app.global("ext_session_lock_manager_v1");
+    let outputs: Vec<(u32, u32)> = app.globals["wl_output"].clone();
+    assert_eq!(outputs.len(), 2);
+    let lock = app.call(manager, "lock", vec![]);
+    let screens: Vec<(u32, u32)> = outputs
+        .into_iter()
+        .map(|(name, version)| {
+            let output = app.bind("wl_output", name, version);
+            let surface = app.surface();
+            let args = vec![A::O(surface), A::O(output)];
+            (surface, app.call(lock, "get_lock_surface", args))
+        })
+        .collect();
+    for (surface, role) in &screens {
+        app.expect(*role, "configure");
+        let (w, h) = asked_size(&app, *role);
+        app.draw(*surface, w, h, 0xffff_0000);
+    }
+    app.expect(lock, "locked");
+    for change in [
+        "output HEADLESS-1 scale 1.25",
+        "output HEADLESS-2 scale 1.5",
+        "output HEADLESS-1 scale 2; output HEADLESS-2 scale 1",
+    ] {
+        let before: Vec<_> = screens.iter().map(|(_, r)| asked_size(&app, *r)).collect();
+        assert!(desk.command(change).contains("true"));
+        let asked = app.wait(|c| {
+            let now = screens.iter().map(|(_, r)| asked_size(c, *r));
+            let changed = now.zip(&before).filter(|(now, old)| now != *old).count();
+            changed == change.split(';').count()
+        });
+        assert!(asked, "{change}: no new size; error: {:?}", app.error);
+        // The state is saved at most every 16 ms: the next Poise shall know of the change.
+        std::thread::sleep(Duration::from_millis(100));
+        let next = desk.kill();
+        watch_from(&desk, next);
+        app.roundtrip();
+        assert_eq!(desk.status()["lock"], "locked", "{change}");
+        for (surface, role) in &screens {
+            let (w, h) = asked_size(&app, *role);
+            app.draw(*surface, w, h, 0xffff_0000);
+        }
+        app.roundtrip();
+        assert_eq!(app.count(lock, "finished"), 0, "{change}");
+    }
+    app.call(lock, "unlock_and_destroy", vec![]);
+    app.roundtrip();
+    assert_eq!(desk.status()["locked"], false);
+}
+
+/// The kill comes at any moment around the change, and the locker draws as fast as it can.
+#[test]
+fn a_crash_at_any_moment_around_a_change_keeps_the_locker() {
+    let (desk, _app) = start();
+    let mut locker = Locker::locked(&desk);
+    for (round, wait) in [0, 1, 3, 6, 10, 15, 20, 40].into_iter().enumerate() {
+        let scale = if round % 2 == 0 { "1.5" } else { "1" };
+        let next = desk.generation() + 1;
+        let pid = desk.poise_pid();
+        assert!(
+            desk.command(&format!("output * scale {scale}"))
+                .contains("true")
+        );
+        let kill_at = Instant::now() + Duration::from_millis(wait);
+        let mut killed = false;
+        while !killed || desk.generation() < next {
+            if !killed && Instant::now() >= kill_at {
+                signal(pid, libc::SIGKILL);
+                killed = true;
+            }
+            let (w, h) = asked_size(&locker.app, locker.role);
+            locker.app.draw(locker.surface, w, h, 0xffff_0000);
+            locker.app.pump(Duration::from_millis(1));
+            assert!(
+                locker.app.error.is_none(),
+                "{wait} ms: {:?}",
+                locker.app.error
+            );
+        }
+        watch_from(&desk, next);
+        locker.holds(&desk);
+    }
+}
+
+/// Only what came with the replay may have another size: a locker that has answered the new Poise
+/// is held to the protocol again.
+#[test]
+fn a_locker_with_a_wrong_size_is_still_refused_later() {
+    let (desk, _app) = start();
+    let mut locker = Locker::locked(&desk);
+    let next = desk.kill();
+    watch_from(&desk, next);
+    locker.holds(&desk);
+    let old = asked_size(&locker.app, locker.role);
+    assert!(desk.command("output * scale 1.25").contains("true"));
+    locker.asked_for_other_than(old);
+    locker.app.draw(locker.surface, old.0, old.1, 0xffff_0000);
+    let refused = locker.app.wait(|c| c.error.is_some());
+    assert!(refused, "a wrong size was accepted");
+    // Without its client the screen stays locked.
+    assert_eq!(desk.status()["locked"], true);
+    assert!(!shows_secret(&desk));
+}

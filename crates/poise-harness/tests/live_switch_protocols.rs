@@ -328,6 +328,59 @@ fn layer_surfaces_and_subsurfaces_come_back() {
     }
 }
 
+/// Poise dies after it asked for a new size and before the apps have drawn it. Windows and panels may
+/// have any size, also with a viewport that crops their picture.
+#[test]
+fn pictures_of_the_size_before_a_change_come_back() {
+    let desk = HostedDesk::start();
+    let mut bar = RawClient::connect(&desk.wayland_socket);
+    let shell = bar.global("zwlr_layer_shell_v1");
+    let surface = bar.surface();
+    let args = vec![A::O(surface), A::O(0), A::U(2), A::S("bar")];
+    let role = bar.call(shell, "get_layer_surface", args);
+    bar.call(role, "set_size", vec![A::U(0), A::U(30)]);
+    bar.call(role, "set_anchor", vec![A::U(1 | 4 | 8)]);
+    bar.call(role, "set_exclusive_zone", vec![A::I(30)]);
+    bar.call(surface, "commit", vec![]);
+    bar.expect(role, "configure");
+    bar.draw(surface, 1280, 30, 0xff11_2233);
+
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let w = app.window("app");
+    let viewporter = app.global("wp_viewporter");
+    let viewport = app.call(viewporter, "get_viewport", vec![A::O(w.surface)]);
+    let whole = [0.0, 0.0, 1280.0, 690.0].map(A::F);
+    app.call(viewport, "set_source", whole.into());
+    app.call(viewport, "set_destination", vec![A::I(1280), A::I(690)]);
+    app.draw(w.surface, 1280, 690, 0xff00_00ff);
+    settle(&desk, &mut [&mut bar, &mut app]);
+
+    for change in [
+        "scale 1.25",
+        "mode 1000x600@60Hz",
+        "transform 90",
+        "scale 1",
+    ] {
+        let configures = (bar.count(role, "configure"), app.count(w.xdg, "configure"));
+        assert!(desk.command(&format!("output * {change}")).contains("true"));
+        let asked = bar.wait(|c| c.count(role, "configure") > configures.0);
+        assert!(asked, "{change}: no new size for the panel");
+        let asked = app.wait(|c| c.count(w.xdg, "configure") > configures.1);
+        assert!(asked, "{change}: no new size for the window");
+        // The state is saved at most every 16 ms: the next Poise shall know of the change.
+        std::thread::sleep(Duration::from_millis(100));
+        desk.kill_and_wait();
+        settle(&desk, &mut [&mut bar, &mut app]);
+        assert_eq!((&bar.error, &app.error), (&None, &None), "{change}");
+        assert_eq!(bar.count(role, "closed"), 0, "{change}");
+        assert_eq!(desk.windows().len(), 1, "{change}");
+        // The pictures are still those from before the first change.
+        bar.call(surface, "commit", vec![]);
+        app.call(w.surface, "commit", vec![]);
+        settle(&desk, &mut [&mut bar, &mut app]);
+    }
+}
+
 #[test]
 fn a_pointer_lock_comes_back() {
     let desk = HostedDesk::start();

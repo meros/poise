@@ -147,8 +147,9 @@ fn check(mode: &str, args: &[&str], kinds: &[&str], used: bool) {
         ok(&desk, "output * scale 1.25");
         app.lives("another scale");
         ok(&desk, "output * scale 1.5");
-        app.lives("the first scale");
+        // No wait: the next Poise can come before the app has drawn at this scale.
     }
+    app.lives("the last scale");
 }
 
 fn switch_to(command: &[String]) -> Vec<&str> {

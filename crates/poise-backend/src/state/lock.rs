@@ -1,6 +1,7 @@
 //! The session lock (`ext-session-lock-v1`) and its surfaces.
 
 use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use poise_math::{Point, Rect};
@@ -13,7 +14,10 @@ use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_se
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, Resource, delegate_dispatch, delegate_global_dispatch};
-use smithay::utils::{Logical, Point as SmithayPoint, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point as SmithayPoint, SERIAL_COUNTER, Serial};
+use smithay::wayland::compositor::{
+    BufferAssignment, SurfaceAttributes, SurfaceData, add_pre_commit_hook, with_states,
+};
 use smithay::wayland::selection::data_device::set_data_device_focus;
 use smithay::wayland::selection::primary_selection::set_primary_focus;
 use smithay::wayland::session_lock::{ExtLockSurfaceUserData, LockSurface, SessionLockHandler, SessionLockManagerGlobalData, SessionLockManagerState, SessionLockState, SessionLocker};
@@ -26,6 +30,70 @@ pub struct TrackedLockSurface {
     pub lock_surface: LockSurface,
     pub surface_id: SurfaceId,
     pub output_id: OutputId,
+}
+
+/// On a lock surface that `poise-host` replays, until its client answers this Poise itself.
+///
+/// The picture of a lock surface must have the size that its client acked last, or the client is
+/// disconnected. In a replay the host acks for the client, and then sends the picture that the
+/// client drew for the last Poise. After a change of scale, mode or transform that picture has
+/// another size, and so do the frames that the client sent before it heard of this Poise. They are
+/// taken as they are: the screen stays locked, and around a smaller picture it shows what a lock
+/// without a picture shows.
+#[derive(Default)]
+struct ReplayedLockSurface {
+    /// The last configure that the host acked. Another one is acked by the client, and from there
+    /// on the protocol holds.
+    acked_by_host: Option<Serial>,
+    /// The buffer of the commit that Smithay is checking.
+    aside: Option<BufferAssignment>,
+}
+
+impl ReplayedLockSurface {
+    fn with<T>(states: &SurfaceData, f: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        let this = states.data_map.get::<Mutex<Self>>()?;
+        Some(f(&mut this.lock().unwrap_or_else(PoisonError::into_inner)))
+    }
+
+    /// Before Smithay's check: put a new buffer aside, so that its size is not looked at. That a
+    /// configure was acked, and that the buffer is not taken away, is still checked.
+    fn put_aside(surface: &WlSurface, returning: bool) {
+        with_states(surface, |states| {
+            let acked = acked_configure(states);
+            Self::with(states, |this| {
+                if returning || this.acked_by_host.is_none() {
+                    this.acked_by_host = acked;
+                }
+                if this.acked_by_host != acked {
+                    return;
+                }
+                let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+                let buffer = &mut attributes.pending().buffer;
+                if matches!(buffer, Some(BufferAssignment::NewBuffer(_))) {
+                    this.aside = buffer.take();
+                }
+            });
+        });
+    }
+
+    /// After Smithay's check.
+    fn put_back(surface: &WlSurface) {
+        with_states(surface, |states| {
+            if let Some(buffer) = Self::with(states, |this| this.aside.take()).flatten() {
+                let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+                attributes.pending().buffer = Some(buffer);
+            }
+        });
+    }
+}
+
+/// The configure that was acked last on a lock surface.
+fn acked_configure(states: &SurfaceData) -> Option<Serial> {
+    let attributes = states.data_map.get::<Mutex<_>>()?;
+    let mut attributes = attributes.lock().unwrap_or_else(PoisonError::into_inner);
+    // Smithay does not export the type of these attributes. This never runs: it says which they are.
+    let _ = |lock: &LockSurface| lock.get_pending_state(&mut attributes);
+    attributes.configure_serial
 }
 
 /// Lifecycle state of `ext-session-lock-v1`.
@@ -313,9 +381,10 @@ impl SessionLockHandler for PoiseState {
     }
 }
 
-/// Stands in for this part of Smithay's `delegate_session_lock!`: Smithay 0.7.1 reports an
-/// `unlock_and_destroy` on a lock that was never confirmed as an error, but still calls
-/// [`SessionLockHandler::unlock`], so any client could unlock the session.
+/// Stands in for this part of Smithay's `delegate_session_lock!`, for two reasons. A replayed lock
+/// surface needs [`ReplayedLockSurface`]. And Smithay 0.7.1 reports an `unlock_and_destroy` on a lock
+/// that was never confirmed as an error, but still calls [`SessionLockHandler::unlock`], so any
+/// client could unlock the session.
 impl Dispatch<ExtSessionLockV1, SessionLockState> for PoiseState {
     fn request(
         state: &mut Self,
@@ -336,9 +405,34 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for PoiseState {
             );
             return;
         }
+        let replayed = match &request {
+            ext_session_lock_v1::Request::GetLockSurface { surface, .. }
+                if state.is_returning(client) =>
+            {
+                Some(surface.clone())
+            }
+            _ => None,
+        };
+        // Hooks run in the order they are added: these two go around the one that Smithay adds.
+        if let Some(surface) = &replayed {
+            with_states(surface, |states| {
+                states
+                    .data_map
+                    .insert_if_missing_threadsafe(|| Mutex::new(ReplayedLockSurface::default()));
+            });
+            add_pre_commit_hook::<Self, _>(surface, |state, _, surface| {
+                let returning = surface.client().is_some_and(|c| state.is_returning(&c));
+                ReplayedLockSurface::put_aside(surface, returning);
+            });
+        }
         <SessionLockManagerState as Dispatch<ExtSessionLockV1, SessionLockState, Self>>::request(
             state, client, lock, request, data, display, data_init,
         );
+        if let Some(surface) = &replayed {
+            add_pre_commit_hook::<Self, _>(surface, |_, _, surface| {
+                ReplayedLockSurface::put_back(surface);
+            });
+        }
     }
 }
 
