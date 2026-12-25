@@ -77,6 +77,10 @@ pub(super) struct Device {
     targets_made: Cell<u64>,
     /// The size of every allocation that is not freed yet, without imported dmabufs.
     allocations: RefCell<HashMap<vk::DeviceMemory, u64>>,
+    /// With `POISE_VK_ALLOC_SITES` set: how many allocations each line that makes an image or a
+    /// buffer asked for, and how many bytes, logged when the device goes. To see which of them
+    /// make memory every frame.
+    sites: Option<RefCell<HashMap<&'static std::panic::Location<'static>, (u64, u64)>>>,
     /// Alignment of a uniform block's offset.
     pub uniform_align: u64,
     messenger: Option<(ash::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT)>,
@@ -146,6 +150,7 @@ impl Device {
             trash: RefCell::new(VecDeque::new()),
             targets_made: Cell::new(0),
             allocations: RefCell::default(),
+            sites: std::env::var_os("POISE_VK_ALLOC_SITES").map(|_| RefCell::default()),
             uniform_align: chosen.uniform_align,
             messenger,
             validation: log,
@@ -342,11 +347,18 @@ impl Device {
         })
     }
 
+    #[track_caller]
     fn allocate(
         &self,
         req: vk::MemoryRequirements,
         wants: &[vk::MemoryPropertyFlags],
     ) -> Result<vk::DeviceMemory, RenderError> {
+        if let Some(sites) = &self.sites {
+            let mut sites = sites.borrow_mut();
+            let (count, bytes) = sites.entry(std::panic::Location::caller()).or_default();
+            *count += 1;
+            *bytes += req.size;
+        }
         let index = wants
             .iter()
             .find_map(|w| self.memory_type(req.memory_type_bits, *w))
@@ -377,6 +389,7 @@ impl Device {
     }
 
     /// An image the GPU samples, and also draws to with `target`.
+    #[track_caller]
     pub fn create_image(
         &self,
         width: u32,
@@ -494,6 +507,7 @@ impl Device {
     }
 
     /// A buffer the CPU writes or reads, mapped for its whole life.
+    #[track_caller]
     pub fn create_buffer(
         &self,
         size: u64,
@@ -559,6 +573,14 @@ impl Device {
 
 impl Drop for Device {
     fn drop(&mut self) {
+        if let Some(sites) = &self.sites {
+            let mut sites: Vec<_> = sites.borrow().iter().map(|(at, n)| (*at, *n)).collect();
+            sites.sort_by_key(|(_, (count, _))| std::cmp::Reverse(*count));
+            for (at, (count, bytes)) in sites {
+                // Asked for by hand, for a terminal.
+                eprintln!("Vulkan allocations at {at}: {count}, {bytes} bytes");
+            }
+        }
         // SAFETY: the renderer destroyed everything else it made from the device before this, and
         // nothing runs on an idle device.
         self.wait_idle();
