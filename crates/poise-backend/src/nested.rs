@@ -545,7 +545,6 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
             || wayland_spec_from_opt(&cfg.wayland_socket),
         )?,
         &cfg.ipc_socket,
-        cfg.ai_socket.as_deref(),
     )?;
 
     let mut state = PoiseState::new(
@@ -642,16 +641,14 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
     info!(
         wayland_display = %runtime.wayland_label,
         swaysock = %cfg.ipc_socket.display(),
-        poise_ai_sock = %runtime.ai_socket_path.display(),
         width,
         height,
         "poise nested compositor ready"
     );
     println!(
-        "POISE_READY WAYLAND_DISPLAY={} SWAYSOCK={} POISE_AI_SOCK={}",
+        "POISE_READY WAYLAND_DISPLAY={} SWAYSOCK={}",
         runtime.wayland_label,
-        cfg.ipc_socket.display(),
-        runtime.ai_socket_path.display()
+        cfg.ipc_socket.display()
     );
 
     if cfg.run_config_exec {
@@ -788,7 +785,6 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
             || wayland_spec_from_opt(&cfg.wayland_socket),
         )?,
         &cfg.ipc_socket,
-        cfg.ai_socket.as_deref(),
     )?;
 
     let mut state = PoiseState::new(
@@ -813,16 +809,14 @@ pub fn run_offscreen_gles(cfg: NestedConfig) -> Result<(), Box<dyn std::error::E
     info!(
         wayland_display = %runtime.wayland_label,
         swaysock = %cfg.ipc_socket.display(),
-        poise_ai_sock = %runtime.ai_socket_path.display(),
         width = cfg.width,
         height = cfg.height,
         "poise offscreen GLES3 compositor ready"
     );
     println!(
-        "POISE_READY WAYLAND_DISPLAY={} SWAYSOCK={} POISE_AI_SOCK={}",
+        "POISE_READY WAYLAND_DISPLAY={} SWAYSOCK={}",
         runtime.wayland_label,
-        cfg.ipc_socket.display(),
-        runtime.ai_socket_path.display()
+        cfg.ipc_socket.display()
     );
 
     if cfg.run_config_exec {

@@ -4,10 +4,11 @@ The default look.
 
 ![A terminal, a calculator and the look edge](assets/edge.png)
 
-`poise_look win31` in a sway config, `[appearance] look = "win31"` in TOML, or `poise --look win31`
-chooses the other one: Windows 3.1, with grey frames, a title bar and a system menu on every window.
+`poise_look retro` in a sway config, `[appearance] look = "retro"` in TOML, or `poise --look retro`
+chooses the other one: Retro, in the style of early 1990s desktops, with grey frames, a title bar
+and a system menu on every window. Until 0.9.0 it was called `win31`, and that name still works.
 
-`poise_look` is also a command (`swaymsg poise_look win31`, a key binding): the other look draws
+`poise_look` is also a command (`swaymsg poise_look retro`, a key binding): the other look draws
 from the next frame, and stays over a live switch or a crash until the config names a new look and
 is reloaded.
 

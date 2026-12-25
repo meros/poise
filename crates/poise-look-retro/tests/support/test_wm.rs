@@ -1,11 +1,11 @@
 //! A small floating WM with what the i3 WM lacks: minimise and restore, maximise, and a system
-//! menu. It exists to give the 3.1 look a `Desktop` with minimised and maximised windows.
+//! menu. It exists to give the retro look a `Desktop` with minimised and maximised windows.
 
 use poise_desktop::{
     Desktop, Frame, FrameKind, Item, ItemKey, LookMetrics, Motion, Part, PartKind, PartSet,
     Placement, PointerAction, Shown, Space, SpaceId, StyleOverrides, View,
 };
-use poise_look_win31::{MenuEntry, SystemMenu};
+use poise_look_retro::{MenuEntry, SystemMenu};
 use poise_math::{Rect, Size};
 use poise_shell::{Decoration, Edges, Focus, SizeRule, WindowPlan, WindowStates};
 use poise_types::{OutputId, WindowId};

@@ -9,7 +9,7 @@
 //! - A held window keeps the rect (and the frozen frame) it was last drawn with, and so do the
 //!   tiled windows of its space, so the old layout stays on screen whole. When the engine lets
 //!   them go, they all take their new rects in one frame: springs where the look animates, a jump
-//!   in the Windows 3.1 look.
+//!   in the retro look.
 //! - A new window is drawn (content, border, focus ring, shadow, blur) from its first buffer on,
 //!   also while the engine holds the layout it maps into. While a shown tiled window of its space
 //!   that is held or moving still covers its rect, it is drawn below every such window, so nothing

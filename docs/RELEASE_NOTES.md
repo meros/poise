@@ -1,5 +1,13 @@
 # Release notes
 
+## After 0.9.0
+
+- **The socket for AI agents is off** until the config has `poise_ai_socket on`. If your agents use
+  Poise, add that line before you update. A version up to 0.9.0 only writes a line about it in the
+  log.
+- The look `win31` is now called `retro`. The old name still works in a config, in a command and
+  over a live switch.
+
 ## 0.9
 
 The first version meant for every day, for people who like sway.
@@ -12,7 +20,8 @@ The first version meant for every day, for people who like sway.
   starts the new build. Your apps stay open, in their places. `poise-host ctl back` returns to the
   old one. If Poise crashes, it starts again and the apps stay too.
 - **A look of its own.** A coloured line shows the focus, a shadow shows what floats, and glass is
-  for titles and previews. A Windows 3.1 look is there as well: `poise_look win31`.
+  for titles and previews. A look in the style of early 1990s desktops is there as well:
+  `poise_look retro`.
 - **An overview** of all windows with four fingers up on the touchpad, or Super+Tab. Four fingers
   sideways go to the next workspace.
 - **Layout changes in one piece.** The windows change size together, and their content is never

@@ -9,7 +9,7 @@ use poise_config::InputConfig;
 use poise_desktop::{ItemKey, Part, ResizeEdge};
 use poise_input::SceneHit;
 use poise_look_edge::SceneReconciler;
-use poise_look_win31::Target;
+use poise_look_retro::Target;
 use poise_math::Point;
 use poise_scene::SceneGraph;
 use poise_types::{Wallpaper, WindowId};
@@ -166,7 +166,7 @@ impl ShellI3 {
         let menu_hit = self
             .system_menu
             .as_ref()
-            .and_then(|_| self.win31()?.hit_at(scene, pos));
+            .and_then(|_| self.retro()?.hit_at(scene, pos));
         if let Some(menu) = &mut self.system_menu {
             match menu_hit {
                 Some(Target::MenuEntry(i)) => {
@@ -295,7 +295,7 @@ impl ShellI3 {
         let Some(pressed) = self.system_menu.as_mut().and_then(|m| m.pressed.take()) else {
             return Vec::new();
         };
-        let on = self.win31().and_then(|l| l.hit_at(scene, pos));
+        let on = self.retro().and_then(|l| l.hit_at(scene, pos));
         let Some(menu) = self.system_menu.as_ref() else {
             return Vec::new();
         };
@@ -326,7 +326,7 @@ impl ShellI3 {
             changed = true;
         }
         if self.system_menu.is_some() {
-            let entry = match self.win31().and_then(|l| l.hit_at(scene, pos)) {
+            let entry = match self.retro().and_then(|l| l.hit_at(scene, pos)) {
                 Some(Target::MenuEntry(i)) => Some(i),
                 _ => None,
             };
@@ -346,7 +346,7 @@ impl ShellI3 {
     pub fn pointer_over_menu(&self, scene: &SceneGraph, pos: Point) -> bool {
         self.system_menu.is_some()
             && matches!(
-                self.win31().and_then(|l| l.hit_at(scene, pos)),
+                self.retro().and_then(|l| l.hit_at(scene, pos)),
                 Some(Target::Menu | Target::MenuEntry(_))
             )
     }

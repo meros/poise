@@ -112,7 +112,7 @@ Rules:
 - Neither the WM nor the look knows the word "agent". `poise-presence` turns an agent's state into
   `StyleOverrides`.
 
-The looks are `edge`, the default, and `win31`. `poise_look` changes between them while Poise runs.
+The looks are `edge`, the default, and `retro`. `poise_look` changes between them while Poise runs.
 
 ## Crates
 
@@ -190,7 +190,7 @@ moves, swaps, resizes, windows that open or close, fullscreen, and a new scale.
   behind it, or the blurred windows while others move beneath it.
 
 Scaling is wanted, and allowed, in four places: `poise_window_scale`, the overview, windows that
-open and close, and `workspace_transform`. The look `win31` jumps and never animates.
+open and close, and `workspace_transform`. The look `retro` jumps and never animates.
 
 The code is in the look's cross-fade and the renderer's cross-fade shaders. `never_stretch` and
 `resize_no_stretch` check every frame.

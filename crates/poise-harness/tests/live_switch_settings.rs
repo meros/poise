@@ -107,6 +107,7 @@ fn what_commands_set_outlives_switch_crash_and_fallback() {
         "gaps outer all set 10",
         "floating_snap toggle",
         "hide_lone_tab toggle",
+        // Its name until 0.9.0.
         "poise_look win31",
         "client.focused #cfe3d0 #cfe3d0 #282828 #2f5d3a #2f5d3a",
         "client.unfocused #ebdbb2 #ebdbb2 #665c54 #d5c4a1 #d5c4a1",
@@ -135,7 +136,7 @@ fn what_commands_set_outlives_switch_crash_and_fallback() {
     assert_eq!(set["outer_gap"], 10.0);
     assert!(set["floating_snap"].is_boolean(), "{set}");
     assert!(set["hide_lone_tab"].is_boolean(), "{set}");
-    assert_eq!(set["look"], "win31");
+    assert_eq!(set["look"], "retro");
     let colors = set["title_colors"].as_array().expect("colours");
     let of: Vec<&Value> = colors.iter().map(|c| &c[0]).collect();
     assert_eq!(of, ["focused", "unfocused"], "{set}");

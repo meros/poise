@@ -271,7 +271,7 @@ pub enum WmCommand {
         class: TitleClass,
         colors: TitleColors,
     },
-    /// `poise_look edge|win31`: draw the desktop with another look from now on.
+    /// `poise_look edge|retro`: draw the desktop with another look from now on.
     SetLook(LookKind),
     FocusWorkspace(String),
     FocusWorkspaceNumber(String),
@@ -844,7 +844,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             [name] => LookKind::parse(name).map(WmCommand::SetLook),
             _ => None,
         }
-        .ok_or_else(|| expected("poise_look edge|win31")),
+        .ok_or_else(|| expected("poise_look edge|retro")),
         directive @ ("client.focused"
         | "client.focused_inactive"
         | "client.unfocused"

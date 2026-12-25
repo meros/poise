@@ -12,7 +12,7 @@ What is ready goes to `main` in groups, each after one run of all checks.
 | Group | What is in it | State |
 | --- | --- | --- |
 | I (`train/i`) | Window motion stops at its last invisible half pixel; a wake from dark screens brings back only what it draws; a still frame keeps its Vulkan target; dev scripts put back the screen settings they found; a drag check on the virtual card that a busy machine does not fail | Landed, `7d8974b3` |
-| J (`train/j`) | The look `fx` goes away; `edge` and `win31` stay; the baseline is recorded in `edge`; a window without a shadow casts none | Landed, `da40876f` |
+| J (`train/j`) | The look `fx` goes away; `edge` and `retro` stay; the baseline is recorded in `edge`; a window without a shadow casts none | Landed, `da40876f` |
 | K (`train/k`) | The AI features shrink to a core: read the desktop, run commands, take pictures, type, approvals. A token gives only the rights it names. Settings without effect say so. Code and scripts that nothing uses go away. These pages, and the [release notes](RELEASE_NOTES.md) | Landed, `30392ef3` |
 | L (`train/l`) | Drag a tiled window with the mouse ([how](TILED_DRAG.md)); touchscreen and pen; the keyboard is back in the right window after an unlock; less graphics memory with Vulkan; a faster wallpaper and background; an old login's services stop before Poise starts; the test on giving back graphics memory is repaired; rings and titles follow when a panel turns light or dark; apps hear their size and scale before the next frame | Landed, `8f83a1d0` |
 | M (`train/m`) | A switch reads the new Poise into memory first, so a busy disk does not lengthen it; `poise-host` lets go of a graphics card that is unplugged; Vulkan's small allocations hold no large blocks, which puts its graphics memory below that of GLES; the benchmark reads the time to an opened window right; tests share their helpers | Landed, `580fa027` |
@@ -60,17 +60,17 @@ After 0.9:
   less CPU and 5 times less memory than 0.8 are not reached. A workspace switch with 40 windows
   takes about 1.9 times the instructions of 0.8 (7.26 M against 3.84 M, measured with group P),
   mostly for the ring's fade. Memory against 0.8 is not measured. Three steps are parked:
-  - **A WM revision counter** (`perf/wm-revision`, `caf33b29`, on top of group P). The desktop cache
+  - **A WM revision counter** (kept outside this repository, on top of group P). The desktop cache
     and the window styles skip their deep comparison when the WM has not changed. Debug builds still
     compare and fail when a change has no new revision. By a count of its calls it saves about 4 to
     8 % of a commit, a drag step or a fade frame. It is written and its tests pass, but it is not
     merged.
   - **Client commits and pointer frames reuse the kept render graph.** A commit would patch only its
     damage, and a frame that moves only the ring would patch the ring. Not started.
-  - **Fewer allocations when the render graph is compiled in full** (`perf/kept-allocations`,
-    `683a4526`). Such a frame allocates more since graphs are kept: per event against v0.9, a drag
-    with one window 35 → 45, a client commit at 10 windows 94 → 106 and at 40 202 → 226. With the
-    branch: 30, 98 and 210. Instructions are not worse. Written and tested, not merged.
+  - **Fewer allocations when the render graph is compiled in full** (kept outside this repository).
+    Such a frame allocates more since graphs are kept: per event against v0.9, a drag with one
+    window 35 → 45, a client commit at 10 windows 94 → 106 and at 40 202 → 226. With the branch: 30,
+    98 and 210. Instructions are not worse. Written and tested, not merged.
 
 ## Missing, on purpose
 

@@ -132,7 +132,7 @@ mod tests {
     #[test]
     fn a_baseline_in_another_look_is_refused() {
         assert!(check_look(&serde_json::json!({ "look": "edge", "metrics": {} })).is_ok());
-        assert!(check_look(&serde_json::json!({ "look": "win31" })).is_err());
+        assert!(check_look(&serde_json::json!({ "look": "retro" })).is_err());
         assert!(check_look(&serde_json::json!({ "metrics": {} })).is_err());
     }
 

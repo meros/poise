@@ -42,6 +42,15 @@ impl ShellI3 {
             ai::poll(&mut server, &mut ShellCall::new(self, eng, fx));
             self.ai_server = Some(server);
         }
+        if std::mem::take(&mut self.ai_socket_stale) {
+            let had_one = self.ai_server.is_some();
+            self.apply_ai_socket();
+            if let (false, Some(server), Some(watch)) =
+                (had_one, &mut self.ai_server, eng.fd_watch())
+            {
+                server.attach_loop(watch);
+            }
+        }
         self.flush_ipc_events(eng);
         if let Some(server) = &mut self.ipc.server {
             server.sync_loop_sources();
@@ -151,7 +160,11 @@ impl IpcHost for ShellCall<'_> {
     }
 
     fn set_at_runtime(&mut self) -> serde_json::Value {
-        serde_json::to_value(self.shell.runtime_settings()).unwrap_or_default()
+        let settings = self.shell.runtime_settings();
+        let look = settings.look.map(poise_types::LookKind::as_str);
+        let mut value = serde_json::to_value(settings).unwrap_or_default();
+        value["look"] = json!(look);
+        value
     }
 
     fn drawn(&mut self, events: &[WmEvent]) -> DrawnFrames {

@@ -612,10 +612,19 @@ impl ParseCtx {
                             current_file,
                             line_no,
                             "poise_look",
-                            format!("expected edge or win31: {line}"),
+                            format!("expected edge or retro: {line}"),
                         );
                     }
                 }
+                "poise_ai_socket" => match tokens.get(1).and_then(|v| parse_sway_bool(v)) {
+                    Some(on) => self.cfg.ai_socket = on,
+                    None => self.warn(
+                        current_file,
+                        line_no,
+                        head,
+                        format!("expected on|off, ignored: {line}"),
+                    ),
+                },
                 "hide_lone_tab" => {
                     let on = tokens.get(1).and_then(|v| match v.as_str() {
                         "active" => Some(true),
@@ -2215,6 +2224,7 @@ floating_snap off
 settle_hold_ms 80
 poise_overview_gesture 3
 poise_strip_gesture off
+poise_ai_socket on
 smart_gaps inverse_outer
 smart_borders no_gaps
 hide_edge_borders smart_no_gaps
@@ -2248,6 +2258,11 @@ unknown_magic_directive 42
             })
         );
         assert!(cfg.floating_modifier.inverse);
+        assert!(cfg.ai_socket);
+        assert!(
+            !parse_sway_config("gaps inner 4").ai_socket,
+            "off by default"
+        );
         assert_eq!(cfg.layout.floating_minimum_size, (120, 90));
         assert_eq!(cfg.layout.floating_maximum_size, (1600, 900));
         assert!(cfg.layout.workspace_auto_back_and_forth);
