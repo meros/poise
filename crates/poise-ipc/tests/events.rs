@@ -40,6 +40,11 @@ fn decode(wm: &WmState, events: &[WmEvent]) -> Vec<Event> {
                 EventType::Binding => drop(parse::<BindingEvent>(payload)),
                 EventType::Output => drop(parse::<OutputEvent>(payload)),
                 EventType::Tick => drop(parse::<TickEvent>(payload)),
+                // Not sway's: swayipc has no type for it, and only who asks for it by name gets it.
+                EventType::PoiseOverview => {
+                    let event: serde_json::Value = parse(payload);
+                    assert!(event["change"] == "open" || event["change"] == "close");
+                }
                 other => panic!("unexpected event {other:?}"),
             }
             Event::Other
@@ -223,7 +228,7 @@ fn every_event_of_a_session_decodes() {
         let events = run(&mut wm, line);
         step(&wm, events);
     }
-    step(&wm, vec![WmEvent::OverviewToggled]);
+    step(&wm, vec![WmEvent::OverviewShown(true)]);
     for window in ids {
         let events = wm.close_window(window);
         step(&wm, events);

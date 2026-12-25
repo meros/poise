@@ -98,6 +98,9 @@ pub struct Workspace {
     /// What `gaps ... current` set here.
     #[serde(default, skip_serializing_if = "OwnGaps::is_empty")]
     pub gaps: OwnGaps,
+    /// What the overview calls it (`poise_workspace_title`), instead of its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// Structured AI-agent metadata attached to a managed window (used by `poise-ai`

@@ -62,7 +62,8 @@ impl WmState {
         self.workspaces.get(&ws).map(|w| w.root)
     }
 
-    pub(crate) fn workspace_of(&self, id: NodeId) -> Option<WorkspaceId> {
+    #[must_use]
+    pub fn workspace_of(&self, id: NodeId) -> Option<WorkspaceId> {
         self.containers.get(&id).map(|c| c.workspace)
     }
 
@@ -238,6 +239,13 @@ impl WmState {
             .values()
             .find(|c| c.fullscreen == FullscreenMode::Global)
             .map(|c| c.id)
+    }
+
+    /// How far the layout engine of `ws` has scrolled its strip, if it has one: its space is drawn
+    /// shifted left by that.
+    #[must_use]
+    pub fn strip_scroll(&self, ws: WorkspaceId) -> Option<f32> {
+        crate::desktop::viewport_of(self.workspaces.get(&ws)?)
     }
 
     /// Something fullscreen covers `output`: on its visible workspace, or on all outputs.

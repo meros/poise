@@ -14,13 +14,14 @@
 
 use std::collections::BTreeMap;
 
+use poise_config::Keymap;
 use poise_desktop::{Desktop, Space, SpaceId, View};
 use poise_math::Rect;
 use poise_shell::World;
 use poise_types::OutputId;
 use poise_wm::{WmState, WorkspaceId};
 
-use crate::overview::{self, OverviewKey, OverviewMode, Released};
+use crate::overview::{OverviewKey, OverviewMode, Released};
 use crate::swipe::{SwipeKey, WorkspaceSwipe};
 
 /// What the stage shows besides the WM's desktop. When it changes, the look draws again.
@@ -30,6 +31,7 @@ pub struct StageKey {
     begun: u64,
     swipe: Option<SwipeKey>,
     overview: Option<OverviewKey>,
+    leaving: Option<OverviewKey>,
 }
 
 /// Where the spaces were when the overview opened.
@@ -57,7 +59,7 @@ impl Place {
         }
     }
 
-    const fn put(self, space: &mut Space) {
+    pub(crate) const fn put(self, space: &mut Space) {
         space.view = self.view;
         space.clip = self.clip;
         space.enter_from = self.enter_from;
@@ -68,6 +70,11 @@ impl Place {
 #[derive(Debug, Default)]
 pub struct Stage {
     overview: Option<OverviewMode>,
+    /// The overview that closed last, until everything is back in its place, and whether that has
+    /// been drawn. It is no mode any more: input means what it means without it.
+    leaving: Option<(OverviewMode, bool)>,
+    /// Whether the overview was open when the programs were last told.
+    told_open: bool,
     /// A swipe between workspaces, held or settling.
     swipe: Option<WorkspaceSwipe>,
     begun: u64,
@@ -83,7 +90,7 @@ impl Stage {
     /// The WM's desktop is shown as it is.
     #[must_use]
     pub const fn at_rest(&self) -> bool {
-        self.overview.is_none() && self.swipe.is_none()
+        self.overview.is_none() && self.leaving.is_none() && self.swipe.is_none()
     }
 
     /// `overview` or `normal`, for IPC and the agents.
@@ -116,13 +123,29 @@ impl Stage {
 
     fn open_overview(&mut self, overview: OverviewMode) {
         self.begun += 1;
-        self.start = None;
+        if self.leaving.take().is_none() {
+            self.start = None;
+        }
         self.overview = Some(overview);
     }
 
     pub fn close_overview(&mut self) {
-        self.overview = None;
-        self.start = None;
+        if let Some(mut overview) = self.overview.take() {
+            overview.close();
+            self.leaving = Some((overview, false));
+        }
+    }
+
+    /// Whether the overview has opened or closed since the last time this was asked.
+    pub fn opened_or_closed(&mut self) -> Option<bool> {
+        let open = self.overview.is_some();
+        (std::mem::replace(&mut self.told_open, open) != open).then_some(open)
+    }
+
+    /// Something still finds its place, and the look has to be asked when it is there.
+    #[must_use]
+    pub const fn is_settling(&self) -> bool {
+        self.swipe.is_some() || self.leaving.is_some()
     }
 
     /// Fingers take the overview: from closed, or where it is.
@@ -156,15 +179,21 @@ impl Stage {
         self.swipe = Some(swipe);
     }
 
-    /// A swipe whose release has been drawn ends once the look has its spaces at rest, which
-    /// `settled` says: from then on the WM's desktop shows the same.
-    pub fn end_settled_swipe(&mut self, desktop: &Desktop, settled: impl Fn(SpaceId) -> bool) {
+    /// A swipe whose release has been drawn, and an overview that closed, end once the look has
+    /// the spaces at rest, which `settled` says: from then on the WM's desktop shows the same.
+    pub fn end_settled(&mut self, desktop: &Desktop, settled: impl Fn(SpaceId) -> bool) {
         if self
             .swipe
             .as_ref()
-            .is_some_and(|s| s.settle_drawn() && s.spaces(desktop).all(settled))
+            .is_some_and(|s| s.settle_drawn() && s.spaces(desktop).all(&settled))
         {
             self.swipe = None;
+        }
+        if self.leaving.as_ref().is_some_and(|(_, drawn)| *drawn)
+            && desktop.spaces.iter().all(|s| settled(s.id))
+        {
+            self.leaving = None;
+            self.start = None;
         }
     }
 
@@ -173,6 +202,7 @@ impl Stage {
             begun: self.begun,
             swipe: self.swipe.as_ref().map(WorkspaceSwipe::key),
             overview: self.overview.as_ref().map(OverviewMode::key),
+            leaving: self.leaving.as_ref().map(|(o, _)| o.key()),
         })
     }
 
@@ -193,7 +223,11 @@ impl Stage {
         builds: u64,
         wm: &WmState,
         world: &World,
+        keymap: &Keymap,
     ) -> (&'a Desktop, u64) {
+        if let Some(overview) = &mut self.overview {
+            overview.read(wm, keymap);
+        }
         let fresh = self.drawn != Some((builds, self.key()));
         if fresh {
             self.look_builds = self.look_builds.wrapping_add(1);
@@ -205,7 +239,7 @@ impl Stage {
         if fresh {
             self.desktop.clone_from(desktop);
             self.arrange(wm, world);
-            // The overview may have dropped a hover while it was laid out.
+            // What was marked may be gone.
             self.drawn = Some((builds, self.key()));
         }
         (&self.desktop, self.look_builds)
@@ -213,7 +247,7 @@ impl Stage {
 
     /// Put the spaces of the copy where this moment shows them.
     fn arrange(&mut self, wm: &WmState, world: &World) {
-        if self.overview.is_some() {
+        if self.overview.is_some() || self.leaving.is_some() {
             self.keep_start(wm);
         }
         if let Some(swipe) = &mut self.swipe {
@@ -224,9 +258,10 @@ impl Stage {
             }
         }
         if let Some(overview) = &mut self.overview {
-            overview::apply(&mut self.desktop, overview, |o| {
-                world.output(o).map(|info| info.rect)
-            });
+            overview.arrange(&mut self.desktop, wm, world);
+        } else if let Some((overview, drawn)) = &mut self.leaving {
+            overview.arrange(&mut self.desktop, wm, world);
+            *drawn = true;
         }
     }
 

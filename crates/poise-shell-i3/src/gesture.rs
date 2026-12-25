@@ -325,13 +325,6 @@ impl ShellI3 {
         }))
     }
 
-    /// A workspace swipe is drawn, held or settling: the engine keeps drawing frames until the
-    /// look has it at rest.
-    #[must_use]
-    pub fn swipe_active(&self) -> bool {
-        self.stage.swipe().is_some()
-    }
-
     /// The workspace swipe in progress, for diagnostics: how far the shown workspace is moved,
     /// and whether the fingers still hold it.
     #[must_use]

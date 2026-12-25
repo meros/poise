@@ -124,6 +124,7 @@ impl Shell for ShellI3 {
             }
             Event::LockChanged => {
                 self.hide_approval_prompt();
+                self.stage.close_overview();
                 self.world_event(eng, ev, fx);
                 Handled::No
             }
@@ -188,8 +189,8 @@ impl Shell for ShellI3 {
     fn drawn(&self, _scene: &SceneGraph, _now_ms: u64) -> Drawn {
         Drawn {
             settling: self.look.is_settling(),
-            // A workspace swipe draws until the look has its spaces at rest.
-            animating: self.look.has_running_effects() || self.swipe_active(),
+            // A swipe and an overview that closes draw until the look has the spaces at rest.
+            animating: self.look.has_running_effects() || self.stage.is_settling(),
             overlay: self.stage.overview().is_some(),
         }
     }

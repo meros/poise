@@ -109,6 +109,7 @@ pub(super) fn desktop(
         items: items.into_iter().map(|(_, item)| item).collect(),
         focus: wm.focused_window().map_or(Focus::None, Focus::Window),
         previews,
+        overviews: Vec::new(),
     };
     // Live is what is drawn.
     let live: Vec<bool> = desktop
@@ -221,11 +222,12 @@ fn space(wm: &WmState, ws: &Workspace, strip: bool) -> Space {
         pivot: full.center(),
         view,
         enter_from,
+        picture: None,
     }
 }
 
 /// How far the engine of `ws` has scrolled its strip, if it has one.
-pub(super) fn viewport_of(ws: &Workspace) -> Option<f32> {
+pub(crate) fn viewport_of(ws: &Workspace) -> Option<f32> {
     ws.engine_state
         .engine(ws.layout_engine)
         .viewport()

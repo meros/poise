@@ -336,3 +336,102 @@ fn where_the_next_window_opens() {
     }
     film("open-c", 700);
 }
+
+/// The overview of the workspaces (docs/STEP_BACK.md) with the same config: open, on the way, a
+/// mark on another workspace, and an empty one.
+#[test]
+#[ignore = "draws pictures of a given config; see the module docs"]
+fn the_overview_of_the_workspaces() {
+    let var = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name}")));
+    let dir = var("POISE_EDGE_SHOT_DIR");
+    std::fs::create_dir_all(&dir).expect("the folder for the pictures");
+    let mut config = poise_config::PoiseConfig::load_file(var("POISE_EDGE_SHOT_CONFIG"))
+        .expect("load the config");
+    config.startup_exec.clear();
+    config.startup_exec_always.clear();
+    config.xwayland = poise_config::XwaylandMode::Disable;
+    if let Ok(path) = std::env::var("POISE_EDGE_SHOT_WALLPAPER") {
+        config.wallpaper.path = Some(path.into());
+        config.wallpaper.mode = "fill".to_string();
+    }
+    poise_render::font::configure_fonts(poise_render::font::FontSettings {
+        source: poise_render::font::FontSource::System,
+        description: config.appearance.font.clone(),
+    });
+    let mut names = config.bound_workspaces().into_iter().map(|w| w.name);
+    let names: Vec<String> = names.by_ref().take(5).collect();
+    let vulkan = std::env::var_os("POISE_EDGE_SHOT_VULKAN").is_some();
+    let comp = if vulkan {
+        let vulkan = poise_render::RendererPreference::Vulkan;
+        HeadlessCompositor::start_with_renderer(1440, 900, config, vulkan)
+    } else {
+        HeadlessCompositor::start_with_gles(1440, 900, config, true)
+    };
+    let mut clients: Vec<(WaylandTestClient, [u8; 3], [u8; 3])> = Vec::new();
+    let settle = |clients: &mut Vec<(WaylandTestClient, [u8; 3], [u8; 3])>| {
+        for _ in 0..3 {
+            for (client, paper, ink) in clients.iter_mut() {
+                client.pump(Duration::from_millis(20));
+                draw_text(client, *paper, *ink);
+            }
+            for _ in 0..30 {
+                comp.tick_ms(16.0);
+            }
+        }
+    };
+    let shoot = |name: &str| {
+        let out = dir.join(format!("step-back-{name}.png"));
+        comp.capture_png(&out);
+        eprintln!("{}", out.display());
+    };
+    let papers = [
+        ([40, 40, 40], [168, 153, 132]),
+        ([242, 229, 188], [80, 73, 69]),
+        ([29, 32, 33], [104, 157, 106]),
+        ([250, 249, 246], [60, 90, 140]),
+    ];
+    let titles = [
+        "editor", "terminal", "Letters", "log", "Browser", "mixer", "notes",
+    ];
+    let mut next = 0;
+    for (i, count) in [2, 1, 3, 1, 0].into_iter().enumerate() {
+        comp.run_command(&format!("workspace {}", names[i]));
+        for n in 0..count {
+            let (paper, ink) = papers[next % papers.len()];
+            let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+            client.open_toplevel(titles[next], titles[next]);
+            next += 1;
+            clients.push((client, paper, ink));
+            settle(&mut clients);
+            if n == 1 {
+                comp.run_command("splitv");
+            }
+        }
+    }
+    comp.run_command(&format!(
+        "poise_workspace_title \"{}\" Taxes 2026",
+        names[1]
+    ));
+    comp.run_command(&format!("workspace {}", names[2]));
+    settle(&mut clients);
+    shoot("0-before");
+    comp.run_command("poise_overview open");
+    for (i, ms) in [48, 64, 96].into_iter().enumerate() {
+        comp.tick_ms(ms as f32);
+        shoot(&format!("1-opens-{i}"));
+    }
+    settle(&mut clients);
+    shoot("2-open");
+    // Down (108): the picture below.
+    comp.run_command("poise_key 108 1");
+    comp.run_command("poise_key 108 0");
+    settle(&mut clients);
+    shoot("3-down");
+    // Return (28): goes there.
+    comp.run_command("poise_key 28 1");
+    comp.run_command("poise_key 28 0");
+    comp.tick_ms(80.0);
+    shoot("4-goes-there");
+    settle(&mut clients);
+    shoot("5-there");
+}

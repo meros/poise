@@ -50,8 +50,8 @@ pub enum ModeOutcome {
     Action(InputAction),
     /// Nobody else gets it, such as a hover in the overview.
     Consumed,
-    /// Close the overview, and optionally run one WM command.
-    Pop { commit: Option<WmCommand> },
+    /// Close the overview, and then do this.
+    Pop { commit: Option<InputAction> },
 }
 
 /// The surface of a window, as the look keeps it.

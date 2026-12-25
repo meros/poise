@@ -1,6 +1,6 @@
 # Step back: the overview of all workspaces
 
-A design, not built yet. The owner chose it on 25 December 2026 among three: this one, a strip with
+Steps 1 to 5 are built, and the rest is a design. The owner chose it on 25 December 2026 among three: this one, a strip with
 one large workspace, and a grid of all windows. The reason: Super+Tab is already the strip, Posture's
 window search is already the large live windows with typing, and a map of everything was missing.
 
@@ -27,28 +27,29 @@ base. That comes first, in small steps that change nothing on the screen.
   the windows behind them do not. Typing finds them, and marks their title.
 - **Under each picture:** the key that goes there, the name, and the marked window's title or the
   number of windows. The workspace you came from has a filled key.
-- **Panels** stay in place at full size, above it. The layers `bottom` and `background` belong to
+- **Panels** stay in place at full size, above it, and get their clicks and scrolls. The layers `bottom` and `background` belong to
   each picture.
 - **Screens:** every screen shows its own workspaces. One with a fullscreen window is left alone,
   unless it has the focus: a film goes on.
+- **A click** on the frame or the title of a window counts as the window, and beside its windows as
+  the workspace. Nothing in a picture gets a click or a scroll.
 - **A lock** closes it. **A live switch** closes it, as today.
 
 ### Gestures and the key
 
-Three settings of the user change, in their Nix configuration and not in this repository:
+Two things change in the user's Nix configuration, not in this repository:
 
-- The four lines for four-finger swipes leave `libinput-gestures.conf`. That program reads the
-  touchpad itself, so Poise and it both act on the same swipe. Fullscreen and the scratchpad keep
-  their keys. Three fingers and the pinches stay.
-- `bindsym --release Super_L poise_overview`.
+- The four lines for four-finger swipes have left `libinput-gestures.conf`. That program reads the
+  touchpad itself, so Poise and it both acted on the same swipe.
+- `bindsym --tap Super_L poise_overview`, only in the config that Poise alone reads: sway does not
+  know `--tap`.
 
-A tap on Super works already (`keys_match_by_symbol_code_and_alias`): another key in between cancels
-it. **Only a key does.** Super held for a drag with the mouse, a click, a scroll or a swipe would
-open the overview at the release. So `KeyRouter` has to cancel the waiting binding on those too. This
-holds for every `--release` binding on a modifier alone, and gets a test for each.
+**`--tap` is Poise's own.** It runs at the release when the key was down for less than 400 ms and
+nothing else happened: no key, button, scroll, swipe, pinch or drag. This document first said
+`--release`. But Super held for a second shows Posture's sheet of keys, and its release would have
+opened the overview as well. `--release` stays as in sway, where only another key cancels it.
 
-The same binding must close the overview. Today `OverviewMode` looks for its binding at the press
-only.
+The same tap closes the overview: it is looked at before the overview gets its keys.
 
 ## The rule for who owns what
 
@@ -166,11 +167,10 @@ drag in the overview needs no new drop rules.
 | `poise_overview` | Opens or closes, as today |
 | `poise_overview open\|close` | One of the two |
 | `poise_workspace_title <workspace> <text>` | The name under the picture. Without it: the workspace's name without its number |
-| Event: the overview opened or closed | So that a panel can make room |
+| IPC event `poise_overview`, `{"change": "open"}` or `"close"` | So that a panel can make room |
 
 Posture sends the names of tasks, and `open` when the user presses the up arrow in Super+Tab. On
-sway it sends neither. The form of the event is settled with step 5, by the
-[two rules](SWAY_PARITY.md#two-rules) for what sway does not have.
+sway it sends neither. Before step 5 an overview came as sway's `mode` event, which it is not.
 
 ## Steps
 
@@ -192,7 +192,7 @@ In Posture, on its own and in any order: `live`, `feed`, `card`, `scene`, `view`
 the crate `jump` to one of their own, which pins, the peek and window search use. After step 5: names
 of tasks, and the up arrow in Super+Tab.
 
-In the user's settings, with step 5: the key and the gesture lines above.
+In the user's settings, with step 5: the key above.
 
 Size, as a guess: steps 1 to 4 about 1000 to 1500 lines, much of it moved; steps 5 to 8 about 1200
 to 1600. Nothing here is measured.

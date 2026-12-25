@@ -36,6 +36,8 @@ impl From<SpaceId> for WorkspaceId {
     }
 }
 
+pub(crate) use build::viewport_of;
+
 /// The still space of `ws`, above its strip.
 pub(crate) const fn still_space(ws: WorkspaceId) -> SpaceId {
     SpaceId(ws.raw() | STILL)

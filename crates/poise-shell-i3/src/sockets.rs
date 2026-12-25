@@ -84,6 +84,9 @@ impl ShellI3 {
 
     /// Send the WM events queued since the last time to IPC subscribers.
     fn flush_ipc_events(&mut self, eng: &dyn Engine) {
+        if let Some(open) = self.stage.opened_or_closed() {
+            self.ipc.events.push(WmEvent::OverviewShown(open));
+        }
         if self.ipc.events.is_empty() {
             return;
         }
@@ -126,8 +129,22 @@ impl ShellI3 {
             "mode": self.stage.mode_name(),
             "progress": overview.map(|o| o.progress),
             "held": overview.is_some_and(OverviewMode::is_held),
-            "hovered": overview.and_then(|o| o.hovered).map(WindowId::raw),
-            "tiles": overview.map(|o| o.tiles.iter().map(|w| w.raw()).collect::<Vec<_>>()),
+            "marked": overview.and_then(OverviewMode::marked_window).map(WindowId::raw),
+            "tiles": overview.map(|o| {
+                let windows = o.tiles.iter().filter_map(|t| t.target.window());
+                windows.map(WindowId::raw).collect::<Vec<_>>()
+            }),
+            "pictures": overview.map(|o| {
+                let pictures = o.pictures.iter().filter_map(|(ws, r)| {
+                    let name = &self.wm.workspaces.get(ws)?.name;
+                    Some(json!({ "workspace": name, "rect": [r.x, r.y, r.w, r.h] }))
+                });
+                pictures.collect::<Vec<_>>()
+            }),
+            "labels": overview.map(|o| {
+                let labels = o.labels.iter().map(|l| json!([l.key, l.name, l.note]));
+                labels.collect::<Vec<_>>()
+            }),
             "windows": windows,
             "focused": focused,
             "workspace": self

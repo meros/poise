@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use poise_desktop::{
-    Desktop, FrameKind, Group, Insets, Item, ItemKey, LookMetrics, Part, PartKind, Placement,
-    ResizeEdge, Shown, Slot, View,
+    Desktop, FrameKind, Group, Insets, Item, ItemKey, LookMetrics, Overview, Part, PartKind,
+    Placement, ResizeEdge, Shown, Slot, View,
 };
 use poise_math::{Mat4, Point, Rect};
 use poise_scene::SceneNodeKind;
@@ -23,12 +23,15 @@ pub(crate) fn wants(
     let desktop = input.desktop;
     let mut out = Vec::new();
     for output in input.outputs {
-        let mut bg = Want::new(
-            Key::Background(output.id),
-            None,
-            solid(theme.desktop),
-            output.rect,
-        );
+        let stepped_back = desktop.overviews.iter().any(|o| o.output == output.id);
+        // The overview's surface goes a little past the output: a renderer takes an opaque
+        // rectangle of just its size for the desktop, and shows the wallpaper instead.
+        let (color, rect) = if stepped_back {
+            (theme.shadow, output.rect.expand(4.0))
+        } else {
+            (theme.desktop, output.rect)
+        };
+        let mut bg = Want::new(Key::Background(output.id), None, solid(color), rect);
         bg.tag = Some(Tag::Desktop(output.id));
         out.push(bg);
     }
@@ -39,7 +42,10 @@ pub(crate) fn wants(
     // Where each drawn space is, for the menu.
     let mut placed: BTreeMap<ItemKey, (Mat4, f32)> = BTreeMap::new();
 
-    for space in &desktop.spaces {
+    // What a picture has behind its windows is below its other spaces, as the still one of a strip.
+    let (backed, others): (Vec<_>, Vec<_>) =
+        (desktop.spaces.iter()).partition(|s| s.picture.is_some_and(|p| p.background));
+    for space in backed.into_iter().chain(others) {
         if space.output.is_none() || !space.view.is_visible() {
             continue;
         }
@@ -64,8 +70,23 @@ pub(crate) fn wants(
         node.opacity = space.view.opacity.clamp(0.0, 1.0);
         // The scene cuts everything under the space to its clip, text and clients too. A view
         // that cannot be undone (scale 0) shows nothing.
-        node.clip_rect = Some(inverse_rect(space_tx, space.clip).unwrap_or_default());
+        // A picture is cut to its own part, which moves with it.
+        let clip = match space.picture {
+            Some(picture) => Some(picture.part),
+            None => inverse_rect(space_tx, space.clip),
+        };
+        node.clip_rect = Some(clip.unwrap_or_default());
         out.push(node);
+        if let Some(picture) = space.picture.filter(|p| p.background) {
+            out.push(Want::new(
+                Key::Picture(space.id),
+                Some(Key::Space(space.id)),
+                SceneNodeKind::Wallpaper {
+                    plain: theme.desktop.linear(),
+                },
+                picture.part,
+            ));
+        }
 
         for item in desktop.items.iter().filter(|i| i.space() == Some(space.id)) {
             if !drawn(item) {
@@ -154,6 +175,14 @@ pub(crate) fn wants(
         }
     }
 
+    for overview in &desktop.overviews {
+        let scale = scales
+            .get(&overview.output)
+            .copied()
+            .unwrap_or(fallback_scale);
+        overview_wants(&mut out, theme, measure, overview, scale);
+    }
+
     if let Some(menu) = input.menu {
         menu_wants(
             &mut out,
@@ -166,6 +195,93 @@ pub(crate) fn wants(
         );
     }
     out
+}
+
+/// The labels below the pictures, and the line around the picked one. This look does not move them
+/// along with the pictures: they stand where they belong once the overview is open.
+fn overview_wants(
+    out: &mut Vec<Want>,
+    theme: &Theme,
+    measure: &dyn Fn(&str, f32) -> f32,
+    overview: &Overview,
+    scale: f32,
+) {
+    if overview.view.opacity < 1.0 {
+        return;
+    }
+    let u = unit(scale);
+    let snap = |v: f32| (v * scale).round() / scale;
+    let whole = |r: Rect| {
+        let (x, y) = (snap(r.x), snap(r.y));
+        Rect::new(x, y, snap(r.right()) - x, snap(r.bottom()) - y)
+    };
+    for label in &overview.labels {
+        let mut n = 0u16;
+        let mut push = |kind: SceneNodeKind, rect: Rect| {
+            out.push(Want::new(
+                Key::Label(label.space, n),
+                None,
+                kind,
+                whole(rect),
+            ));
+            n += 1;
+        };
+        let words = |text: &str, color: Rgb| SceneNodeKind::TextLabel {
+            text: text.to_string(),
+            color: color.linear(),
+            font_size: theme.font_size,
+            font: theme.font.clone(),
+        };
+        let width = |text: &str| measure(text, theme.font_size).ceil() + u;
+        let row = label.rect;
+        let h = size::CAPTION;
+        let y = row.y + (row.h - h) * 0.5;
+        let mut x = row.x;
+        if let Some(key) = &label.key {
+            // A small caption: the active colour is the workspace the user is on.
+            let (fill, ink) = if label.current {
+                (theme.active_caption, theme.active_caption_text)
+            } else {
+                (theme.inactive_caption, theme.inactive_caption_text)
+            };
+            let text = width(key);
+            let cap = Rect::new(x, y, (text + 8.0).max(h), h);
+            push(solid(theme.line), cap);
+            push(
+                solid(fill),
+                Rect::new(cap.x + u, cap.y + u, cap.w - 2.0 * u, cap.h - 2.0 * u),
+            );
+            let at = Rect::new(cap.x + (cap.w - text) * 0.5, y, text, h);
+            push(words(key, ink), at);
+            x = cap.right() + 8.0;
+        }
+        for (text, color) in [
+            (&label.name, theme.highlight),
+            (&label.note, theme.icon_text),
+        ] {
+            let whole = width(text);
+            let w = whole.min(row.right() - x);
+            // Cut to less than this it says nothing. A short one, such as `1`, is whole.
+            if !text.is_empty() && w >= whole.min(h * 0.5) {
+                push(words(text, color), Rect::new(x, y, w, h));
+                x += w + 8.0;
+            }
+        }
+    }
+    if let Some(mark) = overview.mark {
+        let thick = 3.0 * u;
+        let r = whole(mark.expand(thick));
+        let sides = [
+            Rect::new(r.x, r.y, r.w, thick),
+            Rect::new(r.x, r.bottom() - thick, r.w, thick),
+            Rect::new(r.x, r.y + thick, thick, r.h - 2.0 * thick),
+            Rect::new(r.right() - thick, r.y + thick, thick, r.h - 2.0 * thick),
+        ];
+        for (n, side) in sides.into_iter().enumerate() {
+            let key = Key::Mark(overview.output, n as u16);
+            out.push(Want::new(key, None, solid(theme.active_caption), side));
+        }
+    }
 }
 
 /// Whether an item gets any node: hidden ones and those of a view that is not on screen do not.

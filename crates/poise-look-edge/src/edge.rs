@@ -720,7 +720,7 @@ const Z_WELL: i32 = 9;
 /// How dark that place is.
 const WELL: f32 = 0.55;
 
-const GROUP: SceneNodeKind = SceneNodeKind::Group {
+pub(crate) const GROUP: SceneNodeKind = SceneNodeKind::Group {
     offscreen_required: false,
 };
 
@@ -764,7 +764,7 @@ pub(crate) struct EdgeState {
     opening_chosen: bool,
     /// Whether a ring tells anything: with more than one window on screen.
     several: bool,
-    /// One of the windows is picked in an overview: only that one has a ring.
+    /// An overview is up: its mark says what is picked, and no window has a ring.
     choosing: bool,
     /// The colours, on their way to those of the config.
     palette: Option<Fade<Palette>>,
@@ -840,7 +840,7 @@ impl EdgeState {
         self.drawn = Some(palette.draw(now_ms));
         let mut shown = 0;
         let mut chosen = self.opening_seen.unwrap_or(0);
-        self.choosing = false;
+        self.choosing = desktop.overviews.iter().any(|o| o.view.opacity > 0.5);
         for item in &desktop.items {
             let Item::Window(p) = item else { continue };
             if let Some(opens) = p.opens_at {
@@ -848,7 +848,6 @@ impl EdgeState {
             }
             if desktop.is_visible(item) {
                 shown += 1;
-                self.choosing |= p.frame.style.chosen;
             }
         }
         self.several = shown > 1;
@@ -945,7 +944,7 @@ fn bar_glass() -> LayerEffects {
 
 /// One node: made when it is missing, written when it changed.
 #[derive(Debug, Clone)]
-struct Draw {
+pub(crate) struct Draw {
     kind: SceneNodeKind,
     rect: Rect,
     z: i32,
@@ -954,7 +953,7 @@ struct Draw {
 }
 
 impl Draw {
-    fn new(kind: SceneNodeKind, rect: Rect, z: i32) -> Self {
+    pub(crate) fn new(kind: SceneNodeKind, rect: Rect, z: i32) -> Self {
         Self {
             kind,
             rect,
@@ -964,12 +963,12 @@ impl Draw {
         }
     }
 
-    fn solid(color: LinearRgba, rect: Rect, z: i32) -> Self {
+    pub(crate) fn solid(color: LinearRgba, rect: Rect, z: i32) -> Self {
         Self::new(SceneNodeKind::SolidRect { color }, rect, z)
     }
 
     /// A line `thickness` wide on the inside of `rect`.
-    fn outline(color: LinearRgba, thickness: f32, rect: Rect, z: i32) -> Self {
+    pub(crate) fn outline(color: LinearRgba, thickness: f32, rect: Rect, z: i32) -> Self {
         Self::new(
             SceneNodeKind::HaloOutline {
                 color,
@@ -986,13 +985,13 @@ impl Draw {
         Self::outline(color, 1.0, rect, z).opacity(opacity)
     }
 
-    const fn opacity(mut self, opacity: f32) -> Self {
+    pub(crate) const fn opacity(mut self, opacity: f32) -> Self {
         self.opacity = opacity;
         self
     }
 
     /// Round corners as circles are, for what is not a window.
-    fn round(self, radius: f32) -> Self {
+    pub(crate) fn round(self, radius: f32) -> Self {
         self.clip((radius > 0.0).then(|| Squircle::new(radius, 2.0)))
     }
 
@@ -1002,7 +1001,7 @@ impl Draw {
     }
 
     /// Put it under `parent`; its rect jumps, or moves with `spring`.
-    fn put(
+    pub(crate) fn put(
         self,
         scene: &mut SceneGraph,
         parent: SceneNodeId,
@@ -1193,6 +1192,36 @@ fn sentence(text: &str) -> String {
 }
 
 impl SceneReconciler {
+    /// What is behind the pictures of an overview.
+    pub(crate) fn plain_surface(&self) -> LinearRgba {
+        self.palette().tone.glass.to_linear()
+    }
+
+    pub(crate) fn ring_color(&self) -> LinearRgba {
+        self.palette().ring
+    }
+
+    /// Text that matters, other text, and text on a fill of the first, on that surface.
+    pub(crate) fn label_colors(&self) -> (LinearRgba, LinearRgba, LinearRgba) {
+        let tone = self.palette().tone;
+        let [ink, soft, paper] = [tone.ink, tone.ink_soft, tone.glass].map(Srgba::to_linear);
+        (ink, soft, paper)
+    }
+
+    pub(crate) fn label_width(&self, text: &str, font: &TextFont) -> f32 {
+        self.brush(&BTreeMap::new()).text_width(text, font)
+    }
+
+    pub(crate) fn words(&self, text: &str, color: LinearRgba, font: &TextFont, rect: Rect) -> Draw {
+        let kind = SceneNodeKind::TextLabel {
+            text: text.to_string(),
+            color,
+            font_size: text_px(&self.config),
+            font: font.clone(),
+        };
+        Draw::new(kind, rect, 2)
+    }
+
     /// The colours to draw with now.
     fn palette(&self) -> Palette {
         self.edge.drawn.unwrap_or_else(|| Palette::of(&self.config))
@@ -1249,7 +1278,7 @@ impl SceneReconciler {
             ring(palette.urgent, 1.0)
         } else if style.badge.as_ref().is_some_and(|b| b.asks) {
             ring(palette.tone.warn.to_linear(), 1.0)
-        } else if style.chosen || (focused && tells) {
+        } else if focused && tells {
             ring(palette.ring, 1.0)
         } else if p.resting_focus && tells && !self.edge.choosing {
             ring(palette.quiet, QUIET)
@@ -1282,7 +1311,6 @@ impl SceneReconciler {
         let resized = desktop.resize.is_some_and(|r| r.held);
         let carried = p.scratchpad
             || p.carried.is_some()
-            || p.frame.style.chosen
             || crossing
             || (p.motion == Motion::Follow && !resized);
         let lift = if !allowed {

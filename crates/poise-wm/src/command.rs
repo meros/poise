@@ -379,6 +379,14 @@ pub enum WmCommand {
     SetBindingMode(String),
     Exec(String),
     ToggleOverview,
+    /// `poise_overview open|close`.
+    ShowOverview(bool),
+    /// `poise_workspace_title <workspace> <text>`: what the overview calls it. `None` (no text)
+    /// goes back to its name.
+    SetWorkspaceTitle {
+        workspace: String,
+        title: Option<String>,
+    },
     ReloadConfig,
     /// `exit`: end the session (what `swaymsg exit` and logout menus send).
     Exit,
@@ -997,7 +1005,24 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             })
         }
         "workspace_transform" => parse_workspace_transform(&tokens[1..]),
-        "poise_overview" | "overview" => Ok(WmCommand::ToggleOverview),
+        "poise_overview" | "overview" => match rest.as_slice() {
+            [] | ["toggle"] => Ok(WmCommand::ToggleOverview),
+            ["open"] => Ok(WmCommand::ShowOverview(true)),
+            ["close"] => Ok(WmCommand::ShowOverview(false)),
+            _ => Err(ParseCommandError::Invalid(
+                "Expected 'poise_overview [toggle|open|close]'".to_string(),
+            )),
+        },
+        "poise_workspace_title" => match rest.as_slice() {
+            [workspace, text @ ..] => {
+                let text = text.join(" ");
+                Ok(WmCommand::SetWorkspaceTitle {
+                    workspace: (*workspace).to_string(),
+                    title: (!text.trim().is_empty()).then(|| text.trim().to_string()),
+                })
+            }
+            [] => Err(ParseCommandError::MissingArg("poise_workspace_title")),
+        },
         name @ ("poise_command_palette"
         | "command_palette"
         | "poise_agent_hud"

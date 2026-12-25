@@ -1635,6 +1635,7 @@ dependencies = [
  "cosmic-text",
  "image",
  "libc",
+ "poise-config",
  "poise-look-edge",
  "poise-math",
  "poise-presence",

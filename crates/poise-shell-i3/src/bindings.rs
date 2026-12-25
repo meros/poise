@@ -442,7 +442,7 @@ impl ShellI3 {
         let (forward, action) = match routed.outcome {
             ModeOutcome::Action(action) => (false, Some(action)),
             ModeOutcome::Consumed => (false, None),
-            ModeOutcome::Pop { commit } => (false, commit.map(InputAction::Wm)),
+            ModeOutcome::Pop { commit } => (false, commit),
             ModeOutcome::ForwardToClient { .. } => (true, None),
         };
         (forward, action)

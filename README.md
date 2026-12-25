@@ -16,8 +16,8 @@ desktop on top. It is written in Rust.
 
 - **A new version without logging out.** `poise-host ctl switch` replaces the running Poise while
   every app stays open. A Poise that crashes starts again the same way.
-- **An overview** that follows four fingers on the touchpad, and workspaces that follow them
-  sideways.
+- **An overview** of all workspaces, small and live, that follows four fingers on the touchpad, and
+  workspaces that follow them sideways. A key can open it too: see [SETTINGS.md](docs/SETTINGS.md).
 - **Its own look**, [Edge, lift, glass](docs/LOOK_EDGE.md): the edge shows the focus, a shadow shows
   what is loose. There is a retro look too.
 - **Two more layouts** beside sway's tree: master-stack and a scrolling strip. See
@@ -27,7 +27,7 @@ desktop on top. It is written in Rust.
   and take pictures of windows. An agent that uses a token has only the rights you give it. It does
   not hold back a program that uses none: see [AI_NATIVE_GUIDE.md](docs/AI_NATIVE_GUIDE.md).
 
-![The overview: every window of the workspace side by side](docs/assets/overview.png)
+![The overview: every workspace as a small live picture, with its key and its name](docs/assets/overview.png)
 
 ## Status
 

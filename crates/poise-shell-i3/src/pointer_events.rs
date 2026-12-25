@@ -110,6 +110,7 @@ impl ShellI3 {
         // Configured `floating_modifier` + Left/Right drag to move/resize floating windows, and
         // to move tiles.
         if pressed
+            && self.stage.overview().is_none()
             && let Some(is_resize) = self.floating_modifier_drag(button, modifiers)
             && let Some(win) = poise_input::hit_test(eng.scene(), at).and_then(|h| h.window_id)
         {
@@ -193,10 +194,11 @@ impl ShellI3 {
     ) -> Handled {
         self.ai.record_human_input(eng.now_ms());
         self.no_tap();
-        // The wheel over a tab bar cycles its tabs without scrolling the client.
-        if !self.takes_wheel() {
-            return Handled::No;
+        // In the overview only a panel scrolls.
+        if self.stage.overview().is_some() {
+            return Handled::from_bool(!crate::overview::on_panel(eng.scene(), at));
         }
+        // The wheel over a tab bar cycles its tabs without scrolling the client.
         self.settle_scene(eng, fx);
         match self.pointer_axis(eng.scene(), at, (axis.horizontal, axis.vertical)) {
             Some(actions) => {

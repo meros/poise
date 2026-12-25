@@ -397,7 +397,7 @@ impl WmSnapshot {
             match ev {
                 WmEvent::SpawnRequested(cmd) => spawn_requests.push(cmd.clone()),
                 WmEvent::WindowCloseRequested { window } => close_requests.push(*window),
-                WmEvent::OverviewToggled => overview_toggled = true,
+                WmEvent::OverviewRequested(_) => overview_toggled = true,
                 _ => {}
             }
         }

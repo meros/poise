@@ -96,7 +96,14 @@ pub enum WmEvent {
         change: ContainerChange,
     },
     SpawnRequested(String),
-    OverviewToggled,
+    /// `poise_overview` was run: open or close it, or the other of what it is.
+    OverviewRequested(Option<bool>),
+    /// The overview opened or closed, by whatever way.
+    OverviewShown(bool),
+    /// `poise_workspace_title` gave the workspace another title.
+    WorkspaceTitleChanged {
+        workspace: WorkspaceId,
+    },
     ReloadRequested,
     LookRequested(poise_types::LookKind),
     /// A setting of how windows look, as a command: it holds until the config is read again.
@@ -544,6 +551,20 @@ impl WmState {
             .into_iter()
             .filter(|id| self.is_window(*id))
             .count()
+    }
+
+    /// How many windows are on `ws`, also behind tabs and floating.
+    #[must_use]
+    pub fn window_count_on(&self, ws: WorkspaceId) -> usize {
+        let on = |id: &&NodeId| self.workspace_of(**id) == Some(ws);
+        let nodes = self.window_to_node.values().filter(on);
+        nodes.filter(|id| !self.is_scratchpad_hidden(**id)).count()
+    }
+
+    #[must_use]
+    pub fn window_title(&self, window: WindowId) -> Option<&str> {
+        let id = self.window_to_node.get(&window)?;
+        self.containers.get(id)?.as_leaf().map(|m| m.title.as_str())
     }
 
     /// Width of the border of `id` when it is shown, whatever `border none`, fullscreen or smart
@@ -1026,6 +1047,7 @@ impl WmState {
                 layout_engine: LayoutEngineKind::ManualTree,
                 engine_state: Default::default(),
                 gaps: OwnGaps::default(),
+                title: None,
             },
         );
         ws_id
@@ -2314,7 +2336,20 @@ impl WmState {
                 }
             }
             WmCommand::Exec(command) => events.push(WmEvent::SpawnRequested(command)),
-            WmCommand::ToggleOverview => events.push(WmEvent::OverviewToggled),
+            WmCommand::ToggleOverview => events.push(WmEvent::OverviewRequested(None)),
+            WmCommand::ShowOverview(open) => events.push(WmEvent::OverviewRequested(Some(open))),
+            WmCommand::SetWorkspaceTitle { workspace, title } => {
+                let ws = self
+                    .find_workspace_by_name(&workspace)
+                    .and_then(|id| self.workspaces.get_mut(&id))
+                    .ok_or_else(|| {
+                        CommandError::failed(format!("No workspace is named '{workspace}'"))
+                    })?;
+                if ws.title != title {
+                    ws.title = title;
+                    events.push(WmEvent::WorkspaceTitleChanged { workspace: ws.id });
+                }
+            }
             WmCommand::SetLook(look) => events.push(WmEvent::LookRequested(look)),
             // With criteria or in a rule it is about the window.
             WmCommand::Set(setting)

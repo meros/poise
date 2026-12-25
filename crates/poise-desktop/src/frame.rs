@@ -47,8 +47,6 @@ pub struct StyleOverrides {
     /// How much of the window shows, frame and shadow included; `None` is all of it.
     pub opacity: Option<f32>,
     pub badge: Option<Badge>,
-    /// The one of several windows that is picked when the user lets go, as in an overview.
-    pub chosen: bool,
 }
 
 /// A small sign in a corner of the window, or a dot in its slot.
