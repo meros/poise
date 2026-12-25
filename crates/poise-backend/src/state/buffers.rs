@@ -19,17 +19,19 @@ use smithay::backend::allocator::{
 };
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::backend::egl::EGLDevice;
-use smithay::backend::renderer::ImportDma;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::sync::{Fence, SyncPoint};
 use smithay::backend::renderer::utils::{Buffer as RendererBuffer, RendererSurfaceStateUserData};
+use smithay::backend::renderer::{ImportDma, buffer_dimensions};
 use smithay::input::pointer::CursorImageStatus;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Buffer as BufferCoords, Rectangle};
 use smithay::wayland::buffer::BufferHandler;
-use smithay::wayland::compositor::{CompositorHandler, add_blocker, with_states};
+use smithay::wayland::compositor::{
+    BufferAssignment, CompositorHandler, SurfaceAttributes, add_blocker, with_states,
+};
 use smithay::wayland::dmabuf::{
     DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState,
     ImportNotifier, get_dmabuf,
@@ -40,6 +42,7 @@ use smithay::wayland::drm_syncobj::{
 };
 use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
 use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
+use smithay::wayland::viewporter::ViewportCachedState;
 use smithay::{delegate_dmabuf, delegate_drm_syncobj, delegate_shm, delegate_single_pixel_buffer};
 use tracing::{debug, info, warn};
 
@@ -345,6 +348,52 @@ impl PoiseState {
             }
             Err(err) => warn!("cannot watch a client's acquire point: {err}"),
         }
+    }
+
+    /// Give a replayed buffer back at once if the crop of its surface does not fit into it.
+    ///
+    /// `poise-host` replays the last few buffers with explicit sync and not only the newest, since
+    /// the old Poise may owe their release. It has set the state of the surface before, which is
+    /// that of the newest one. When the picture has grown, the crop (`wp_viewport.set_source`)
+    /// reaches outside of the older ones, and taking them would disconnect the client.
+    pub(super) fn skip_outgrown_replay(&self, surface: &WlSurface) {
+        if surface.client().is_none_or(|c| !self.is_returning(&c)) {
+            return;
+        }
+        let skipped = with_states(surface, |states| {
+            let crop = {
+                let mut viewport = states.cached_state.get::<ViewportCachedState>();
+                viewport.pending().src?
+            };
+            let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+            let attributes = attributes.pending();
+            let Some(BufferAssignment::NewBuffer(buffer)) = &attributes.buffer else {
+                return None;
+            };
+            let size = buffer_dimensions(buffer)?
+                .to_logical(attributes.buffer_scale, attributes.buffer_transform.into())
+                .to_f64();
+            if Rectangle::from_size(size).contains_rect(crop) {
+                return None;
+            }
+            let mut sync = states.cached_state.get::<DrmSyncobjCachedState>();
+            let sync = sync.pending();
+            let buffer = buffer.clone();
+            attributes.buffer = None;
+            // No points: the client has destroyed the object that they were set on.
+            Some(
+                match (sync.acquire_point.take(), sync.release_point.take()) {
+                    (Some(acquire), Some(release)) => {
+                        RendererBuffer::with_explicit(buffer, acquire, release)
+                    }
+                    _ => RendererBuffer::with_implicit(buffer),
+                },
+            )
+        });
+        if skipped.is_some() {
+            debug!(surface = ?surface.id(), "a replayed buffer is smaller than the crop; released");
+        }
+        // Dropping it releases it, and signals the release point.
     }
 
     /// Retain `buffers` (clones of `RendererBuffer`) until the GLES render finish `sync_point`

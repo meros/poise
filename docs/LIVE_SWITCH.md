@@ -125,6 +125,9 @@ the session.
   `crates/poise-host/src/rules.rs`.
 - **Serials** keep rising from one Poise to the next. The host answers the configures it caused, and
   sends the frame callbacks and buffer releases that the old Poise owed.
+- **Earlier pictures.** The host replays the last few buffers with explicit sync, as the old Poise may
+  owe their release. Those that are smaller than the crop of the newest one, as after a resize, are
+  given back at once and not shown.
 - **The window state.** Poise sends a snapshot after changes, at most every 16 ms (250 ms while only
   the pointer moves). A new Poise takes it over before the windows come back. A snapshot in a format
   it does not know is ignored: the apps stay, in a fresh layout.

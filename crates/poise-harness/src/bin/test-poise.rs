@@ -1,5 +1,7 @@
 //! A headless Poise as its own process, so that tests can kill it. See `poise_harness::hosted`.
 
+use std::fs::OpenOptions;
+use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -9,6 +11,8 @@ use poise_backend::host::{Pretend, take_host_fd};
 use poise_config::{InputAction, Keybinding, LookKind, OutputMapping, PoiseConfig, XwaylandMode};
 use poise_input::Modifiers;
 use poise_wm::WmCommand;
+use smithay::backend::drm::DrmDeviceFd;
+use smithay::utils::DeviceFd;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -44,6 +48,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--ai-socket" => cfg.ai_socket = Some(PathBuf::from(value()?)),
             "--exec" => cfg.exec_on_start = Some(value()?),
             "--gles" => cfg.enable_offscreen_gles = true,
+            // Explicit sync on this render node.
+            "--render-node" => {
+                let file = OpenOptions::new().read(true).write(true).open(value()?)?;
+                cfg.syncobj_device = Some(DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file))));
+            }
             "--xwayland" => config.xwayland = XwaylandMode::default(),
             "--shell-float" => float_shell = true,
             "--look" => {

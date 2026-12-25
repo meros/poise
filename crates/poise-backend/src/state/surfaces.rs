@@ -578,6 +578,8 @@ impl CompositorHandler for PoiseState {
 
     fn new_surface(&mut self, surface: &WlSurface) {
         add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
+            // First: what is not taken is not waited for.
+            state.skip_outgrown_replay(surface);
             state.wait_for_acquire_point(surface);
         });
     }
