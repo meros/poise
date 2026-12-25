@@ -414,8 +414,7 @@ impl PoiseState {
             height,
             60_000,
             (0, 0),
-            "Poise",
-            "Virtual",
+            ["Poise", "Virtual", ""],
             (0, 0),
             1.0,
         );

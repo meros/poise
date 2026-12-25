@@ -63,6 +63,8 @@ impl PoiseState {
             output_id: Some(output_id),
             caps,
             order: 0,
+            refused: Vec::new(),
+            choose_mode: false,
         };
         self.output_mgmt.heads.remove(&head.name);
         self.register_head(head);
@@ -134,8 +136,7 @@ impl PoiseState {
         physical_h: u32,
         refresh_mhz: i32,
         physical_mm: (i32, i32),
-        make: &str,
-        model: &str,
+        [make, model, serial]: [&str; 3],
         logical_pos: (i32, i32),
         scale: f32,
     ) -> OutputId {
@@ -174,7 +175,7 @@ impl PoiseState {
             name: name.to_string(),
             make: make.to_string(),
             model: model.to_string(),
-            serial: String::new(),
+            serial: serial.to_string(),
             rect: output_rect,
             usable: output_rect,
             scale,

@@ -26,6 +26,7 @@ Version 0.9.0 is `4d19ebd7`. After it:
 | O2 (`train/o2`) | Pinned windows and Super+Tab show the window itself, live; a mark on the focus ring shows where the next window opens, when asked, with a shader of its own | Landed, `d0e07864` |
 | P (`train/p`) | A drag step and a workspace switch take a fraction of the work: the scene patches the paint order where windows changed, the render graph is kept between frames and patched there, also over x-ray tiles ([how](history/efficiency.md#the-drag-shortcut-paint-order-and-damage-diff-patched-perfdrag-shortcut)); a ring that fades out of sight costs nothing; damage follows what is drawn in another order | Landed, `3112e3ea` |
 | Settings of `edge` | sway's gaps, borders and `opacity`, SwayFX's effects and dimming, and `poise_edge`; all of them commands too, with warnings that name the range ([how](SETTINGS.md#the-look-edge)) | Landed |
+| Monitors (`fix/monitor-identity-and-modes`) | Workspaces follow the monitor to another connector; another monitor on a connector that stayed connected is read again; a lower mode when the best one is refused ([how](HARDWARE.md#screens)) | Landed |
 
 Work now lands as pull requests. On its way: **Step back**, an overview of all workspaces as small live
 pictures ([design](STEP_BACK.md)). Steps 1 to 6 are done: it can be used, and its small pictures are
@@ -36,7 +37,8 @@ clear and cheap. Next are dragging windows in it, and typing to find one.
 1. **Use Vulkan for some normal days,** with sleep, lock and replug, and find why a frame after an
    unlock can take up to 0.9 s: see [VULKAN.md](VULKAN.md#why-vulkan-is-the-default).
 2. **Check on the real screen what no test can see:** variable refresh rate under a fullscreen
-   window, a return after a long suspend, a monitor that comes back under another connector name.
+   window, a return after a long suspend, and the dock: a monitor that comes back under another
+   connector name, one swapped during sleep, and a mode that the dock has no bandwidth for.
 
 After 0.9:
 

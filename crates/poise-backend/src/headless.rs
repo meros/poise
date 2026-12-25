@@ -385,8 +385,7 @@ where
             *h,
             60_000,
             (0, 0),
-            "Poise",
-            "Headless",
+            ["Poise", "Headless", ""],
             (x, 0),
             1.0,
         );
