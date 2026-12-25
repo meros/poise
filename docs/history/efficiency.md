@@ -386,8 +386,9 @@ ancestors pass down, and writes it over its own entries of the kept list, in pla
 then compares those entries alone and writes them into its snapshot. A held window, floating or a
 carried tile, is one subtree of five or so nodes. Whatever else changed builds the list anew, as
 before: a node that changed its height, its children or whether it shows, a buffer commit, more than
-64 changed nodes, an x-ray tile (its content below depends on the whole list), or an override that
-hides the base layer. `rebase_pointer` compares the count of builds and patches, not the list's
+64 changed nodes, or an override that hides the base layer. The x-ray tiles' content below depends on
+the whole list: after a patch it is worked out again for every tile (a scan of the list's rects), and
+the tiles whose share changed are written as changed entries too. `rebase_pointer` compares the count of builds and patches, not the list's
 address, which a patch keeps.
 
 Checked: in debug builds every patch is compared with the full walk. `poise-render/tests/drag_patch.rs`
@@ -409,12 +410,32 @@ operations, passes, damage growths, the clip after it, and what culling reads of
 paint order was only patched writes the changed entries again in place. Culling is decided again,
 front to back, only for entries that changed or that meet what a changed entry hid or read before
 or after, and that grows as decisions flip. The damage growths are replayed over the frame's damage.
-It compiles in full for direct scanout, a changed overlay set, an x-ray blur, an offscreen group, a
+An x-ray blur of the output stays with the entry that drew it (the first part of a window), and
+culling is decided again where "an x-ray blur is drawn in front" flips, which keeps what is not part
+of a window behind it. It compiles in full for direct scanout, a changed overlay set, an x-ray pass
+that changes its blur or its entry, an offscreen group, a
 mipmapped clone, an entry whose number of passes changes, other caps, and paint orders shorter than
 12 entries (one or two windows), which compile faster than they patch. Debug builds compare every
 patched graph with a full compile; the random test draws its patching scene through a kept graph.
 Measured once, same scene, scene and graph together per step: 1.65 → 1.65 µs at 1 window, 7.8 → 3.4 µs
 at 10, 29.3 → 4.3 µs at 40.
+
+The first bench run (25 Dec, `--runs 3` against v0.9.json) showed no gain: instructions per drag
+frame within ±5 % of v0.9 at every size. The shortcut never fired there (0 patches in 150 frames):
+the edge look gives every tiled window with blur an x-ray backdrop, and both the paint-order patch
+and the kept graph then gave up, while the test scenes had no such tiles. Both now patch with x-ray
+tiles (above), and so that a shortcut that never fires cannot pass again: the bench records
+`paint_patched` and `graph_patched` (patches per frame) for every scene and panics when a drag
+scene with 10 windows or more has none; the harness drags over the edge look's blurred tiles
+(`a_drag_over_blurred_tiles_patches_the_paint_order_and_the_graph`, which fails with 0 of 60
+patched when x-ray tiles turn the patch off); and the random scenes have x-ray tiles. In a quick
+recording run at 40 windows every drag frame patched, and instructions per event against the
+first run were 1.36 M → 0.88 M (floating_drag) and 2.18 M → 1.51 M (tiled_drag). The comparison
+with v0.9.json and e472c9f7 at `--runs 3` waits for its slot.
+
+Patching more also showed that a changed entry which stops taking part in culling (it no longer
+shows) kept its old culled flag; it drew nothing either way, but the graph's count of culled nodes
+differed from a full compile, which the debug comparison caught.
 
 ### Process and binary (in landing G)
 

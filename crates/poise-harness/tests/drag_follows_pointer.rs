@@ -257,6 +257,63 @@ fn a_drag_step_patches_the_paint_order_and_the_graph() {
     );
 }
 
+/// The same on the look the owner and the bench use: blur on, and tiles behind the held
+/// window, whose x-ray backdrops show the windows over them. Those backdrops follow the held
+/// window, and the shortcut must still take nearly every step: when x-ray tiles turned it off,
+/// the bench measured no gain at all while the test above passed.
+#[test]
+fn a_drag_over_blurred_tiles_patches_the_paint_order_and_the_graph() {
+    use std::sync::atomic::Ordering;
+    let mut cfg = config();
+    cfg.appearance.blur.enabled = true;
+    cfg.appearance.shadow.enabled = true;
+    let comp = HeadlessCompositor::start_with_manual_clock(W, H, cfg);
+    comp.run_command("floating_snap off");
+    // Tiles first; they keep their x-ray backdrops.
+    let mut tiles = Vec::new();
+    for i in 0..3 {
+        let mut app = InputTestClient::connect(&comp.wayland_socket);
+        app.open_toplevel(&format!("tile{i}"));
+        app.roundtrip();
+        tiles.push(app);
+    }
+    let mut app = InputTestClient::connect(&comp.wayland_socket);
+    app.open_toplevel("app");
+    app.roundtrip();
+    comp.run_command("floating enable, resize set 400 300, move absolute position 300 200");
+    let mut d = Drag {
+        comp,
+        app,
+        left_scale: 1.0,
+    };
+    d.settle();
+    d.to(420.0, 260.0);
+    d.grab(BTN_LEFT);
+    for i in 0..30 {
+        d.to(420.0 + f64::from(i), 260.0);
+        d.comp.tick_ms(16.0);
+    }
+    let before = poise_backend::counters::PAINT_PATCHES.load(Ordering::Relaxed);
+    let graphs_before = poise_backend::counters::GRAPH_PATCHES.load(Ordering::Relaxed);
+    // Across the tiles, so that what is under their backdrops changes on the way.
+    let steps = 60_u32;
+    for i in 0..steps {
+        d.to(450.0 + f64::from(i) * 11.0, 260.0 + f64::from(i) * 4.0);
+        d.comp.tick_ms(16.0);
+    }
+    let patched = poise_backend::counters::PAINT_PATCHES.load(Ordering::Relaxed) - before;
+    assert!(
+        patched >= u64::from(steps) * 9 / 10,
+        "{patched} of {steps} drag steps over blurred tiles patched the paint order"
+    );
+    let graphs = poise_backend::counters::GRAPH_PATCHES.load(Ordering::Relaxed) - graphs_before;
+    assert!(
+        graphs >= u64::from(steps) / 2,
+        "{graphs} of {steps} drag steps over blurred tiles patched the render graph"
+    );
+    drop(tiles);
+}
+
 #[test]
 fn a_window_grabbed_while_it_still_moves_does_not_jump() {
     let d = Drag::start(false);

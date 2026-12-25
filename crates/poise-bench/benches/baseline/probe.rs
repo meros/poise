@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
-use poise_backend::counters::{FRAMES, SCENE_SYNCS};
+use poise_backend::counters::{FRAMES, GRAPH_PATCHES, PAINT_PATCHES, SCENE_SYNCS};
 
 /// The system allocator. It counts allocations on threads that called [`count_allocations`], and
 /// the bytes live on the heap of the whole process (compositor and clients; the clients' share is
@@ -121,6 +121,9 @@ pub struct Usage {
     pub allocations: u64,
     pub frames: u64,
     pub scene_syncs: u64,
+    /// Frames whose paint order, and whose render graph, were patched rather than made anew.
+    pub paint_patches: u64,
+    pub graph_patches: u64,
 }
 
 impl Usage {
@@ -131,6 +134,8 @@ impl Usage {
             allocations: self.allocations + other.allocations,
             frames: self.frames + other.frames,
             scene_syncs: self.scene_syncs + other.scene_syncs,
+            paint_patches: self.paint_patches + other.paint_patches,
+            graph_patches: self.graph_patches + other.graph_patches,
         }
     }
 
@@ -141,6 +146,8 @@ impl Usage {
             allocations: self.allocations - earlier.allocations,
             frames: self.frames - earlier.frames,
             scene_syncs: self.scene_syncs - earlier.scene_syncs,
+            paint_patches: self.paint_patches.wrapping_sub(earlier.paint_patches),
+            graph_patches: self.graph_patches.wrapping_sub(earlier.graph_patches),
         }
     }
 }
@@ -194,6 +201,8 @@ impl Probe {
             allocations: self.allocations.load(Ordering::Relaxed),
             frames: FRAMES.load(Ordering::Relaxed),
             scene_syncs: SCENE_SYNCS.load(Ordering::Relaxed),
+            paint_patches: PAINT_PATCHES.load(Ordering::Relaxed),
+            graph_patches: GRAPH_PATCHES.load(Ordering::Relaxed),
         }
     }
 
