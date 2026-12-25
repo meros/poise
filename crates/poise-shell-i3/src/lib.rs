@@ -14,6 +14,7 @@ pub mod ai;
 pub mod ai;
 pub mod bindings;
 pub mod call;
+mod carry;
 pub mod config;
 pub mod fingers;
 pub mod gesture;
@@ -31,7 +32,6 @@ mod sockets;
 pub mod stage;
 pub mod swipe;
 pub mod system_menu;
-mod tile_drag;
 
 pub use bindings::{KeyContext, KeyDecision, KeyId, KeyReadings, KeySource, resolve_keymap};
 pub use config::wm_input_devices;
@@ -119,10 +119,8 @@ pub struct ShellI3 {
     /// For each window, how many times the WM asked to configure it: a configure is sent when
     /// this changes, also when nothing in it does (`WindowPlan::serial`).
     configure_serials: BTreeMap<WindowId, u64>,
-    /// A floating window that follows the pointer.
-    drag: Option<pointer_events::Drag>,
-    /// A tile that the pointer holds.
-    tile_drag: Option<tile_drag::TileDrag>,
+    /// The window that the pointer holds.
+    carry: Option<carry::Carry>,
     /// Where the pointer was last, for focus that follows it.
     pointer_over: pointer_events::PointerOver,
     serial_rev: u64,
@@ -170,8 +168,7 @@ impl ShellI3 {
             plan: poise_shell::Plan::default(),
             plan_key: None,
             configure_serials: BTreeMap::new(),
-            drag: None,
-            tile_drag: None,
+            carry: None,
             pointer_over: (None, None),
             serial_rev: 0,
             animate_after_restore: None,
@@ -489,7 +486,7 @@ impl ShellI3 {
             wp.states.resizing = Some(*window) == resizing;
         }
         self.plan.focused_output = self.wm.focused_output;
-        self.plan.dragging = self.drag.is_some() || self.tile_drag.is_some();
+        self.plan.dragging = self.carry.is_some();
         let off = self.wm.outputs.values().filter(|o| !o.power).map(|o| o.id);
         if !self.plan.outputs_off.iter().copied().eq(off.clone()) {
             self.plan.outputs_off = off.collect();
