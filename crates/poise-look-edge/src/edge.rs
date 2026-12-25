@@ -40,17 +40,17 @@ const PILL_PAD: f32 = 12.0;
 /// Size of text on glass, when no font is configured.
 const TEXT_PX: f32 = 13.0;
 
-/// A change of state, such as a colour (swaypplet's `STATE`).
+/// A change of state, such as a colour (Posture's `STATE`).
 const STATE_MS: f32 = 150.0;
 /// How far into it a change of state is in the pass that starts it: one frame at 120 Hz. One that
 /// started at its old value drew nothing in that pass, so a key that moved the focus was first
 /// shown a frame later, when the clock had moved (`focus_key_to_frame`, 1 ms in v0.8 and 17.5 ms
 /// headless in 0.9).
 const FIRST_STEP_MS: u64 = 8;
-/// Another palette, as when the desktop turns light or dark (swaypplet's `PAGE`, over which its
+/// Another palette, as when the desktop turns light or dark (Posture's `PAGE`, over which its
 /// panels and their glass fade: both start when the same switch is made).
 const PALETTE_MS: f32 = 500.0;
-/// A window that is picked up or put down (swaypplet's `MOVE`).
+/// A window that is picked up or put down (Posture's `MOVE`).
 const LIFT_MS: f32 = 300.0;
 /// One breath of an urgent ring, and how many there are.
 const BREATH_MS: u64 = 1100;
@@ -60,7 +60,7 @@ const BREATHED: u64 = u64::MAX;
 /// How long the size shows after the last press of a resize key.
 const RESIZE_TAG_MS: u64 = 600;
 
-/// swaypplet's curves (`crates/tokens/src/motion.rs`).
+/// Posture's curves (`crates/tokens/src/motion.rs`).
 const STANDARD: [f32; 4] = [0.2, 0.0, 0.0, 1.0];
 const DECELERATE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const ACCELERATE: [f32; 4] = [0.3, 0.0, 1.0, 1.0];
@@ -276,7 +276,7 @@ type Line = (Srgba, f32);
 /// A [`Line`] as it is drawn.
 type Paint = (LinearRgba, f32);
 
-/// The colours that are not the user's: swaypplet's neutrals and status colours, for a light or a
+/// The colours that are not the user's: Posture's neutrals and status colours, for a light or a
 /// dark desktop.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Tone {
@@ -873,7 +873,7 @@ fn glass_of(config: &BTreeMap<String, LayerEffects>, tone: &Tone, height: f32) -
     glass
 }
 
-/// The material swaypplet gives its bar, for a config without one.
+/// The material Posture gives its bar, for a config without one.
 fn bar_glass() -> LayerEffects {
     LayerEffects {
         liquid_glass: true,
@@ -1979,7 +1979,7 @@ mod tests {
 
     #[test]
     fn the_outside_line_is_in_the_other_tone() {
-        // swaypplet's accent step 11 in light and in dark, and the accent of the dark config.
+        // Posture's accent step 11 in light and in dark, and the accent of the dark config.
         let light = poise_math::Oklch::new(0.45, 0.08, 155.0, 1.0).to_linear_rgba();
         let dark = poise_math::Oklch::new(0.84, 0.09, 150.0, 1.0).to_linear_rgba();
         assert_eq!(outside_line(light), (WHITE.to_linear(), 0.60));

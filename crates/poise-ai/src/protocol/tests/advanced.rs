@@ -68,7 +68,7 @@ const NOT_ARRANGING: [&str; 30] = [
     "poise_undo",
     "poise_overview",
     "fullscreen enable global",
-    "nop swaypplet toggle",
+    "nop posture toggle",
     "splitv; exit",
     "splitv, exec foo",
     "[title=.*] exit",

@@ -46,20 +46,20 @@ of a panel this look goes with, under its new and its old name), else a built-in
 
 ## Light and dark
 
-swaypplet runs `client.focused`, `client.focused_inactive`, `client.unfocused` and `client.urgent`
+Posture runs `client.focused`, `client.focused_inactive`, `client.unfocused` and `client.urgent`
 as commands when the desktop turns light or dark, and `layer_effects "tab-strip"` for the glass of
 the titles. Each command takes the colours that the config directive takes:
 `<border> <background> <text> [<indicator> [<child_border>]]`; one that cannot be read gives an
 error and changes nothing.
 
-Every colour goes to the new one in 500 ms, on the curve and over the time of swaypplet's own
+Every colour goes to the new one in 500 ms, on the curve and over the time of Posture's own
 panels: rings, lines, titles, tags and previews. A workspace that is hidden meanwhile is as far as
 the rest when it comes. A second switch on the way turns round where the colours are. The rings and
 lines are mixed in Oklab, the text and glass in sRGB, as a cross-fade of two pictures of them would
 be.
 
 The colours stay over a live switch and a crash. A `reload` puts the config's own back, as in sway,
-and tells clients so (the `workspace` event with `change: reload`): swaypplet then sends its own
+and tells clients so (the `workspace` event with `change: reload`): Posture then sends its own
 again.
 
 ## Motion

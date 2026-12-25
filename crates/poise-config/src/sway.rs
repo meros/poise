@@ -1846,7 +1846,7 @@ client.focused #ff0000 #00ff00 nope
     }
 
     #[test]
-    fn parses_real_swayfx_swaypplet_config_subset() {
+    fn parses_real_swayfx_posture_config_subset() {
         let sample = r#"
 gaps inner 4
 gaps outer 0
@@ -1862,8 +1862,8 @@ focus_follows_mouse yes
 client.focused #689d6a99 #689d6a59 #ebdbb2 #689d6a #689d6a
 client.unfocused #00000000 #00000000 #a89984 #32302f #3c3836
 client.focused_inactive #ebdbb22e #ebdbb214 #ebdbb2 #a89984 #a89984
-bindsym --no-repeat Mod4+Tab exec swaypplet-jump step
-bindsym Mod4+space nop swaypplet toggle
+bindsym --no-repeat Mod4+Tab exec posture-jump step
+bindsym Mod4+space nop posture toggle
 bindsym Mod4+3 workspace number 17:w3
 bindsym --locked Mod4+Shift+o exec 'swaymsg "output * power on"'
 bindswitch --locked lid:on exec 'swaymsg -q "output * power off"; loginctl lock-session'
@@ -1883,8 +1883,8 @@ input "type:touchpad" {
 output "*" {
   bg /home/user/Pictures/wallpapers/beach-waves-4k.jpg fill
 }
-mode "swaypplet-jump" {
-  bindsym Escape mode default; exec swaypplet-jump cancel
+mode "posture-jump" {
+  bindsym Escape mode default; exec posture-jump cancel
 }
 for_window [app_id="pwvucontrol"] floating enable
 for_window [title="Picture in picture"] floating enable, sticky enable, border none
@@ -1892,7 +1892,7 @@ for_window [class="steam"] floating enable
 for_window [shell="xwayland"] border none
 xwayland force
 workspace "33:wp" output "eDP-1"
-layer_effects "swaypplet-bar" {
+layer_effects "posture-bar" {
   liquid_glass enable;
   liquid_glass_bezel 18;
   liquid_glass_surface droplet;
@@ -1948,7 +1948,7 @@ layer_effects "swaypplet-bar" {
                 outputs: vec!["eDP-1".into()],
             }]
         );
-        let bar_fx = cfg.layer_effects.get("swaypplet-bar").expect("bar glass");
+        let bar_fx = cfg.layer_effects.get("posture-bar").expect("bar glass");
         assert!(bar_fx.liquid_glass);
         assert_eq!(bar_fx.bezel, 18.0);
         assert_eq!(bar_fx.corner_radius, 19.0);
@@ -1960,7 +1960,7 @@ layer_effects "swaypplet-bar" {
         assert!(
             keymap
                 .lookup_full(
-                    "swaypplet-jump",
+                    "posture-jump",
                     Modifiers::NONE,
                     "escape",
                     true,

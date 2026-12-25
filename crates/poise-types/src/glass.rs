@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Height profile of a liquid-glass bevel (matches swaypplet `glass.rs` / `glass.nix`).
+/// Height profile of a liquid-glass bevel (matches Posture `glass.rs` / `glass.nix`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GlassSurfaceKind {
@@ -42,7 +42,7 @@ pub struct FillKey {
 }
 
 /// Complete per-namespace liquid-glass material and layer-effect configuration
-/// compatible with swaypplet's `layer_effects "<namespace>" "<directives>"` protocol.
+/// compatible with Posture's `layer_effects "<namespace>" "<directives>"` protocol.
 ///
 /// Parameters and defaults mean what they mean in the SceneFX `liquid_glass` patch (`struct
 /// liquid_glass_data`), so one config looks the same under SwayFX and Poise.
@@ -79,9 +79,9 @@ pub struct LayerEffects {
     pub fill_color: String,
     /// Authoritative fill alpha (`< 0.0` means inherit the surface's own alpha).
     pub fill_alpha: f32,
-    /// Colour a glass card paints only as a marker (`#32302f` in swaypplet), or `"none"`.
+    /// Colour a glass card paints only as a marker (`#32302f` in Posture), or `"none"`.
     pub fill_key: String,
-    /// Expected fill-key alpha painted by glass cards (`0.50` in swaypplet).
+    /// Expected fill-key alpha painted by glass cards (`0.50` in Posture).
     pub fill_key_alpha: f32,
     /// Tolerance for fill-key matching (`~1/255`); 0 turns the key off.
     pub fill_key_tolerance: f32,
@@ -126,7 +126,7 @@ impl Default for LayerEffects {
 
 impl LayerEffects {
     /// Merge a semicolon-separated `layer_effects` directive list onto `self`,
-    /// preserving any fields not mentioned (exact SwayFX/swaypplet `layer_criteria_add` semantics).
+    /// preserving any fields not mentioned (exact SwayFX/Posture `layer_criteria_add` semantics).
     pub fn apply_directives(&mut self, directives: &str) -> Result<(), String> {
         let mut next = self.clone();
         for item in directives.split(';') {
@@ -315,7 +315,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn merges_swaypplet_liquid_glass_directives_preserving_existing_flags() {
+    fn merges_posture_liquid_glass_directives_preserving_existing_flags() {
         let mut fx = LayerEffects::default();
         fx.apply_directives(
             "liquid_glass enable; corner_radius 18; blur_ignore_transparent enable",
@@ -324,7 +324,7 @@ mod tests {
         assert!(fx.liquid_glass);
         assert_eq!(fx.corner_radius, 18.0);
 
-        // Partial live-grading push from swaypplet must keep liquid_glass=true and corner_radius=18.
+        // Partial live-grading push from Posture must keep liquid_glass=true and corner_radius=18.
         fx.apply_directives(
             "liquid_glass_refraction 1.52; liquid_glass_frost 0.42; liquid_glass_surface droplet; liquid_glass_fill_color #32302f; liquid_glass_fill_alpha 0.50",
         )

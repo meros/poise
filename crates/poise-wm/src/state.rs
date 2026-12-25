@@ -278,7 +278,7 @@ pub struct WmState {
     pub default_shadows_enabled: bool,
     pub default_layout: LayoutMode,
     pub active_binding_mode: String,
-    /// Per-layer-shell-namespace glass & blur material state (swaypplet `layer_effects`).
+    /// Per-layer-shell-namespace glass & blur material state (Posture `layer_effects`).
     pub layer_effects: BTreeMap<String, LayerEffects>,
     /// Per-workspace compositor-side presentation transforms (`workspace_transform` command).
     pub workspace_transforms: BTreeMap<WorkspaceId, WorkspaceTransform>,
