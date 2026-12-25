@@ -76,3 +76,7 @@ required-features = ["gles", "vulkan"]
 [[test]]
 name = "tile_backdrop"
 required-features = ["gles", "vulkan"]
+
+[[test]]
+name = "gpu_load"
+required-features = ["gles", "vulkan"]
