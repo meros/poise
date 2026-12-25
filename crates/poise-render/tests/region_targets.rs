@@ -3,13 +3,10 @@
 //! glass moves and while a region grows, and moving glass makes no targets. Both renderers draw
 //! every frame, and must agree on the picture and on the memory.
 
-#[path = "support/buffer.rs"]
-mod buffer;
-#[path = "support/worst_delta.rs"]
-mod worst_delta;
+use crate::support::buffer;
+use crate::support::worst_delta;
 
-#[path = "support/mirror.rs"]
-mod mirror;
+use crate::support::mirror;
 
 use std::collections::BTreeMap;
 

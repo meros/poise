@@ -229,17 +229,29 @@ impl HeadlessCompositor {
         height: u32,
         change: impl FnOnce(&mut PoiseConfig),
     ) -> Self {
-        Self::start_on_the_gpu(width, height, RendererPreference::Gles, change)
+        Self::start_drawing_each_frame(width, height, true, RendererPreference::Gles, change)
     }
 
     /// The same with Vulkan, which also offers clients the GPU's dmabufs.
     pub fn start_drawing_on_the_gpu_with_vulkan(width: u32, height: u32) -> Self {
-        Self::start_on_the_gpu(width, height, RendererPreference::Vulkan, |_| {})
+        Self::start_drawing_each_frame(width, height, true, RendererPreference::Vulkan, |_| {})
     }
 
-    fn start_on_the_gpu(
+    /// Start drawing every frame at the pace of a screen as on the GPU, but on llvmpipe: for tests
+    /// of what Poise does around a frame. Work on the GPU holds up the frames of the desktop the
+    /// tests run beside.
+    pub fn start_drawing_in_software_with(
         width: u32,
         height: u32,
+        change: impl FnOnce(&mut PoiseConfig),
+    ) -> Self {
+        Self::start_drawing_each_frame(width, height, false, RendererPreference::Gles, change)
+    }
+
+    fn start_drawing_each_frame(
+        width: u32,
+        height: u32,
+        gpu: bool,
         renderer: RendererPreference,
         change: impl FnOnce(&mut PoiseConfig),
     ) -> Self {
@@ -254,7 +266,7 @@ impl HeadlessCompositor {
             height,
             shell: poise_shell_i3::ShellI3::factory(config, None),
             render_gles: true,
-            gles_hardware: true,
+            gles_hardware: gpu,
             renderer,
             ..HeadlessConfig::default()
         })

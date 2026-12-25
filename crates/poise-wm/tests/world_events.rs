@@ -205,3 +205,50 @@ fn the_stand_in_output_never_shares_an_id() {
     world.adopt_output(stand_in, output("headless-0", 0.0));
     assert!(world.add_output(output("B", 0.0)) > stand_in);
 }
+
+/// The engine names the place where the window's app was started ([`WmState::place`]).
+#[test]
+fn a_window_opens_where_its_app_was_started() {
+    let (mut world, mut wm) = desk();
+    let right = world.add_output(output("B", 1000.0));
+    wm.event(&world, &Event::OutputAdded { output: right });
+    let run = |wm: &mut WmState, command: &str| {
+        let (_, results) = wm.run_commands(command);
+        assert!(results.iter().all(Result::is_ok), "{command}: {results:?}");
+    };
+    let name = |wm: &WmState, window| {
+        let ws = wm.window_workspace(window).expect("workspace");
+        (wm.workspaces[&ws].name.clone(), wm.workspaces[&ws].output)
+    };
+    run(&mut wm, "focus output B");
+    run(&mut wm, "workspace 5:mail");
+    let place = wm.place();
+    // Left empty, so it is gone, and the focus is on the other output.
+    run(&mut wm, "workspace 6");
+    run(&mut wm, "focus output A");
+    let here = world.open_window(window("here"));
+    wm.event(&world, &Event::WindowOpened { window: here });
+
+    let started = |title: &str| WindowInfo {
+        started_at: place.clone(),
+        ..window(title)
+    };
+    for title in ["first", "second"] {
+        let slow = world.open_window(started(title));
+        wm.event(&world, &Event::WindowOpened { window: slow });
+        assert_eq!(name(&wm, slow), ("5:mail".into(), Some(right)));
+        assert_eq!(wm.focused_window(), Some(here));
+    }
+
+    // A rule comes first, and then the place is not made again.
+    let mut wm = WmState::new();
+    let mut world = World::new();
+    let only = world.add_output(output("A", 0.0));
+    wm.event(&world, &Event::OutputAdded { output: only });
+    let rule = poise_wm::parse_assign_rule("assign [title=\"^mine$\"] 7").expect("rule");
+    wm.set_window_assigns(vec![rule]);
+    let mine = world.open_window(started("mine"));
+    wm.event(&world, &Event::WindowOpened { window: mine });
+    assert_eq!(name(&wm, mine).0, "7");
+    assert!(wm.find_workspace_by_name("5:mail").is_none());
+}

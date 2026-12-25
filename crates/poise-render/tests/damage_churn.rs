@@ -4,8 +4,7 @@
 //! frames come from a kept graph ([`KeptGraph`]), patched where only nodes changed in place, as the
 //! backends draw.
 
-#[path = "support/mirror.rs"]
-mod mirror;
+use crate::support::mirror;
 
 use std::collections::HashMap;
 

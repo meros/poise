@@ -1,7 +1,7 @@
 //! A switch from an older build to this one, and back. It needs that build:
 //!
 //! `POISE_OLD=$HOME/.nix-profile/bin/poise cargo nextest run -p poise-harness \
-//!  --test live_switch_old_build --run-ignored all`
+//!  live_switch_old_build:: --run-ignored all`
 
 use std::os::unix::fs::PermissionsExt;
 

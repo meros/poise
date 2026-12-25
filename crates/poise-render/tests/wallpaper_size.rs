@@ -5,8 +5,7 @@
 //! on the owner's two outputs, and that a larger output loads it again. Run as `gpu_reuse.rs`
 //! says.
 
-#[path = "support/render_node.rs"]
-mod render_node;
+use crate::support::render_node;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -385,6 +385,7 @@ pub struct PoiseState {
     pub(crate) primary_offers: HashMap<ObjectId, Vec<String>>,
     /// Who held the keyboard when each serial was given out (see [`crate::selection_focus`]).
     focus_log: crate::selection_focus::FocusLog,
+    pub(crate) activation: crate::activation::Activation,
     pub popups: crate::popups::PopupTracker,
     pub toplevel_policy: crate::toplevel_policy::ToplevelPolicy,
 }
@@ -635,6 +636,7 @@ impl PoiseState {
             restored_selections: Vec::new(),
             primary_offers: HashMap::new(),
             focus_log: Default::default(),
+            activation: Default::default(),
             popups: Default::default(),
             toplevel_policy: Default::default(),
             output_mgmt: crate::outputs::OutputManagement::default(),
@@ -673,8 +675,28 @@ impl PoiseState {
     }
 
     /// Spawn a shell command with `WAYLAND_DISPLAY`, `SWAYSOCK`, `I3SOCK`, and Sway desktop env,
-    /// minus Poise's own library environment ([`crate::child_env`]).
-    pub fn spawn_command(&self, cmd_str: &str) {
+    /// minus Poise's own library environment ([`crate::child_env`]). Its first window opens where
+    /// a new one would open now.
+    pub fn spawn_command(&mut self, cmd_str: &str) {
+        let place = self.with_shell(|shell, _| shell.place());
+        self.spawn_app(cmd_str, place);
+    }
+
+    /// [`Self::spawn_command`], with the first window at `place`.
+    pub(crate) fn spawn_app(&mut self, cmd_str: &str, place: Option<poise_shell::Place>) {
+        let token = self.start_token(place);
+        // As sway: `DESKTOP_STARTUP_ID` is the same thing for X11 apps.
+        let env = [
+            ("XDG_ACTIVATION_TOKEN", token.as_str()),
+            ("DESKTOP_STARTUP_ID", token.as_str()),
+        ];
+        if let Some(pid) = self.spawn_with(cmd_str, &env) {
+            self.app_started(pid, token);
+        }
+    }
+
+    /// Spawn a shell command that opens no window. Returns its process id.
+    pub(crate) fn spawn_with(&self, cmd_str: &str, env: &[(&str, &str)]) -> Option<u32> {
         info!(command = %cmd_str, "spawning command");
         let mut child = Command::new("sh");
         child
@@ -686,12 +708,20 @@ impl PoiseState {
                 "XDG_CURRENT_DESKTOP",
                 crate::session_env::XDG_CURRENT_DESKTOP,
             )
-            .env("XDG_SESSION_TYPE", "wayland");
+            .env("XDG_SESSION_TYPE", "wayland")
+            // Never the ones that Poise was started with.
+            .env_remove("XDG_ACTIVATION_TOKEN")
+            .env_remove("DESKTOP_STARTUP_ID")
+            .envs(env.iter().copied());
         crate::child_env::sanitize_child_env(&mut child);
         crate::xcursor::apply_child_env(&mut child);
         self.apply_display_env(&mut child);
-        if let Err(err) = child.spawn() {
-            warn!(command = %cmd_str, "failed to spawn: {err}");
+        match child.spawn() {
+            Ok(child) => Some(child.id()),
+            Err(err) => {
+                warn!(command = %cmd_str, "failed to spawn: {err}");
+                None
+            }
         }
     }
 

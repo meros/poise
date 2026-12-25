@@ -5,7 +5,7 @@
 //!
 //! ```sh
 //! POISE_TITLE_SHOT_CONFIG=~/.config/sway/config POISE_TITLE_SHOT_OUT=/tmp/titles.png \
-//!   cargo nextest run -p poise-harness --test title_bars_shot --run-ignored only
+//!   cargo nextest run -p poise-harness title_bars_shot:: --run-ignored only
 //! ```
 
 use std::path::PathBuf;

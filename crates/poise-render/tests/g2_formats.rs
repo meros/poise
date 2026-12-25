@@ -4,10 +4,8 @@
 //! scale 1.5. Needs a GPU render node; prints a table and writes pictures to `$G2_OUT`
 //! (default: the system temp dir). Run as `gpu_reuse.rs` says.
 
-#[path = "support/buffer.rs"]
-mod buffer;
-#[path = "support/render_node.rs"]
-mod render_node;
+use crate::support::buffer;
+use crate::support::render_node;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

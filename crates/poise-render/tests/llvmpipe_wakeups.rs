@@ -1,6 +1,6 @@
 #![cfg(feature = "gles")]
 //! Measurement, not a gate: how often llvmpipe's rasterizer threads wake per small-damage frame.
-//! Run with `cargo nextest run -p poise-render --features gles --test llvmpipe_wakeups
+//! Run with `cargo nextest run -p poise-render --features gles llvmpipe_wakeups::
 //! --run-ignored all --no-capture`.
 
 use poise_look_edge::ReconcilerConfig;

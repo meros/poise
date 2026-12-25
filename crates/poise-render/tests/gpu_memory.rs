@@ -3,8 +3,7 @@
 //! targets are made when a frame first needs them, a plain blur makes no wide frost, and targets no
 //! frame needs any more are freed again.
 
-#[path = "support/buffer.rs"]
-mod buffer;
+use crate::support::buffer;
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;

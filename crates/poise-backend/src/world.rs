@@ -127,6 +127,7 @@ impl PoiseState {
         } else {
             self.toplevel_policy.decoration_wish(&surface.id())
         };
+        let started_at = self.started_at(surface, pid, take);
         WindowInfo {
             title,
             app_id,
@@ -141,6 +142,7 @@ impl PoiseState {
             urgent: false,
             size: says.size,
             has_content,
+            started_at,
         }
     }
 

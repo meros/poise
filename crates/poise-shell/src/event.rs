@@ -185,7 +185,11 @@ pub enum Request {
     Resize {
         edges: Edges,
     },
-    Activate,
+    /// The client asks that the window come forward (xdg-activation). `by_user`: a key, a click,
+    /// a touch or the pen stands behind it; else the client only wants attention.
+    Activate {
+        by_user: bool,
+    },
     /// Another program (a taskbar, through foreign toplevel management) asks that the window get
     /// the focus.
     Focus,
