@@ -279,8 +279,8 @@ fn median(mut v: Vec<f64>) -> f64 {
 /// were freed after an idle spell and are made again. Run on the machine whose numbers you want,
 /// with the system GL driver:
 ///
-/// `cargo test -p poise-render --features gles --release --test gpu_reuse --no-run`, then run the
-/// printed binary with `. nix/system-gl.sh` sourced and `--ignored --nocapture`.
+/// `cargo test -p poise-render --features gles --release --test render --no-run`, then run the
+/// printed binary with `. nix/system-gl.sh` sourced and `gpu_reuse:: --ignored --nocapture`.
 #[test]
 #[ignore = "needs a GPU render node; prints timings"]
 fn blur_targets_made_again_after_idle_cost_no_missed_frame() {

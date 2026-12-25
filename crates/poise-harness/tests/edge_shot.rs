@@ -5,7 +5,7 @@
 //!
 //! ```sh
 //! POISE_EDGE_SHOT_CONFIG=~/.config/sway/config POISE_EDGE_SHOT_DIR=/tmp/edge \
-//!   cargo nextest run -p poise-harness --test edge_shot --run-ignored only
+//!   cargo nextest run -p poise-harness edge_shot:: --run-ignored only
 //! ```
 
 use std::path::PathBuf;

@@ -50,22 +50,22 @@ main() {
     echo "gate: ${sha:0:12} in $GATE, logs in $LOGS"
 
     # The tests that open a render node, which the Nix sandbox does not have.
-    local file gpu=()
-    while read -r file; do gpu+=(--test "$(basename "$file" .rs)"); done \
-        < <(grep -l /dev/dri crates/poise-render/tests/*.rs crates/poise-harness/tests/*.rs)
-    [[ ${#gpu[@]} -gt 0 ]] || refuse "found no test that opens /dev/dri"
-    GPU_TESTS=(cargo nextest run -p poise-render -p poise-harness "${gpu[@]}")
+    # All of a crate's test files are one program, so a file is chosen by its module's name.
+    local tests=(cargo nextest run -p poise-render -p poise-harness --test render --test harness)
+    local gpu
+    gpu="$(modules_with /dev/dri)"
+    [[ -n "$gpu" ]] || refuse "found no test that opens /dev/dri"
+    GPU_TESTS=("${tests[@]}" -E "test(/^($gpu)::/)")
 
     # Tests left out of a normal run because they need a real GPU, by the words of their
     # `#[ignore]`. The other ignored tests measure or draw pictures and stay out. The same
     # packages as above, so that both runs use one build.
-    local ignored=()
-    while read -r file; do ignored+=(--test "$(basename "$file" .rs)"); done \
-        < <(grep -l '#\[ignore = "needs a GPU' crates/poise-render/tests/*.rs crates/poise-harness/tests/*.rs)
+    local ignored
+    ignored="$(modules_with '#\[ignore = "needs a GPU')"
     IGNORED_GPU_TESTS=()
     # Two at a time: they draw 4K pictures.
-    [[ ${#ignored[@]} -eq 0 ]] || IGNORED_GPU_TESTS=(cargo nextest run -p poise-render
-        -p poise-harness "${ignored[@]}" --run-ignored only --test-threads 2)
+    [[ -z "$ignored" ]] || IGNORED_GPU_TESTS=("${tests[@]}" -E "test(/^($ignored)::/)"
+        --run-ignored only --test-threads 2)
 
     # Its own package since poise-bench; older commits have it in poise-harness.
     local bench_dir
@@ -89,6 +89,12 @@ main() {
     if [[ $baseline == 1 && $ok == 1 ]]; then step baseline just baseline --runs 3 || ok=0; fi
     [[ $ok == 1 ]] || { echo "gate: FAIL ${sha:0:12}" >&2; exit 1; }
     echo "gate: PASS ${sha:0:12} (without nix flake check)"
+}
+
+# modules_with PATTERN: the names of the test files that hold it, as `a|b|c`.
+modules_with() {
+    grep -l "$1" crates/poise-render/tests/*.rs crates/poise-harness/tests/*.rs \
+        | sed 's|.*/||; s|\.rs$||' | sort -u | paste -sd'|'
 }
 
 # Always the dev shell of the commit itself: another caller's variables would make cargo rebuild.
