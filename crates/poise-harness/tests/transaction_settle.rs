@@ -285,16 +285,16 @@ fn a_held_layout_never_delays_the_lock() {
     assert!(held(&inspect(&p.comp)).is_empty(), "and applies on time");
 }
 
-/// The Windows 3.1 look holds the old layout too, and jumps to the new one when it applies.
+/// The retro look holds the old layout too, and jumps to the new one when it applies.
 #[test]
-fn the_win31_look_holds_then_jumps() {
-    let mut p = pair_resized_with(compositor_with(poise_config::LookKind::Win31));
+fn the_retro_look_holds_then_jumps() {
+    let mut p = pair_resized_with(compositor_with(poise_config::LookKind::Retro));
     answer(&mut p.b, GREEN);
     step(&p.comp, 16.0);
-    p.assert_held("win31, the left client has not answered");
+    p.assert_held("retro, the left client has not answered");
     answer(&mut p.a, RED);
     step(&p.comp, 16.0);
-    p.assert_applied("win31, both answered");
+    p.assert_applied("retro, both answered");
 }
 
 /// A frozen client holds only the change it is part of: a resize on another workspace applies as

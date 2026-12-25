@@ -219,17 +219,17 @@ for i in 1 2; do
     after_takeover "switch-$i"
 done
 
-# The Windows 3.1 look for a while (docs/LIVE_SWITCH.md, "Another look"): the command that runs, with
-# `--look win31` added, then back.
+# The retro look for a while (docs/LIVE_SWITCH.md, "Another look"): the command that runs, with
+# `--look retro` added, then back.
 mapfile -t RUNS < <(status | jq -r '.command[]')
 GRIM="$(command -v grim || true)"
 [[ -z "$GRIM" ]] && GRIM="$(cd "$ROOT" && timeout 120 nix build --no-link --print-out-paths --inputs-from . nixpkgs#grim 2>/dev/null || true)/bin/grim"
 [[ -x "$GRIM" ]] || { GRIM=""; say "skip pictures: no grim"; }
-for look in win31 edge; do
+for look in retro edge; do
     old="$POISE"
     t="$(now_ms)"
-    if [[ "$look" == win31 ]]; then
-        timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch -- "${RUNS[@]}" --look win31 >"$OUT/look-$look.json" || fail "switch to $look answered"
+    if [[ "$look" == retro ]]; then
+        timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch -- "${RUNS[@]}" --look retro >"$OUT/look-$look.json" || fail "switch to $look answered"
     else
         timeout 60 "$HOST" --admin-socket "$ADMIN" ctl back >"$OUT/look-$look.json" || fail "back to $look answered"
     fi

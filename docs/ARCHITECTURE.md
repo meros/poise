@@ -36,7 +36,7 @@ crates/
 ├── poise-desktop       contract 2: Desktop, Frame, LookMetrics, trait Look
 ├── poise-wm            sway's tree, workspaces, rules, layouts, commands, undo
 ├── poise-look-edge     the look "edge"
-├── poise-look-win31    the look "win31"
+├── poise-look-retro    the look "retro"
 ├── poise-config        the config file: sway's syntax and TOML
 ├── poise-ipc           sway's IPC messages
 ├── poise-ai            snapshots, tools, rights and the MCP server for agents

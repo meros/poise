@@ -338,16 +338,16 @@ fn other_finger_counts_stay_the_clients() {
 }
 
 #[test]
-fn the_win31_look_jumps_into_the_grid() {
+fn the_retro_look_jumps_into_the_grid() {
     let mut cfg = config();
-    cfg.appearance.look = LookKind::Win31;
+    cfg.appearance.look = LookKind::Retro;
     let comp = start(cfg);
     let (mut a, ida) = open(&comp, "a", 0xFF80_2020);
     let (mut b, idb) = open(&comp, "b", 0xFF20_8020);
     settle(&comp, &mut [&mut a, &mut b]);
     let before = inspect(&comp);
     run(&comp, "poise_overview");
-    // No tick: 3.1 draws the grid at once.
+    // No tick: the retro look draws the grid at once.
     let s = inspect(&comp);
     let (ra, rb) = (drawn(&s, ida), drawn(&s, idb));
     assert!(area(ra) < area(drawn(&before, ida)), "{s}");

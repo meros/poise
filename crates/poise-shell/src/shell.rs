@@ -467,8 +467,10 @@ impl Shell for NoShell {
 pub struct ShellArgs {
     /// The Sway IPC socket (`SWAYSOCK`).
     pub ipc_socket: PathBuf,
-    /// The agents' socket (`POISE_AI_SOCK`).
+    /// Where the agents' socket (`POISE_AI_SOCK`) goes, if the shell has one.
     pub ai_socket: PathBuf,
+    /// `--ai-socket` was given: the shell has that socket whatever its config says.
+    pub ai_socket_asked: bool,
 }
 
 impl ShellArgs {
@@ -479,6 +481,7 @@ impl ShellArgs {
         Self {
             ipc_socket: ipc_socket.to_path_buf(),
             ai_socket: ai_socket.map_or_else(|| default_ai_socket(ipc_socket), Into::into),
+            ai_socket_asked: ai_socket.is_some(),
         }
     }
 }
@@ -493,9 +496,14 @@ pub fn ipc_relay_socket(ipc_socket: &std::path::Path) -> PathBuf {
 }
 
 /// The agents' socket beside `ipc_socket` when no `--ai-socket` was given (so isolated
-/// harnesses in temporary folders never collide).
+/// harnesses in temporary folders never collide): `poise-ai.<id>.sock` beside
+/// `sway-ipc.<id>.sock`, so that it stays the same over a live switch.
 #[must_use]
 pub fn default_ai_socket(ipc_socket: &std::path::Path) -> PathBuf {
+    let name = ipc_socket.file_name().and_then(|n| n.to_str());
+    if let Some(id) = name.and_then(|n| n.strip_prefix("sway-ipc.")) {
+        return ipc_socket.with_file_name(format!("poise-ai.{id}"));
+    }
     let parent = ipc_socket
         .parent()
         .unwrap_or_else(|| std::path::Path::new("/tmp"));

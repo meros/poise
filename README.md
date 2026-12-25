@@ -4,6 +4,12 @@ Poise is a tiling window manager for Linux: a Wayland compositor that reads your
 answers sway's IPC and keeps sway's window tree. Inside, it is an engine with a sway-compatible
 desktop on top. It is written in Rust.
 
+> **Early, and one person's project.** Poise is in daily use on one laptop with Intel graphics and
+> NixOS, and has been tried on nothing else: not on AMD or NVIDIA, and not on another distribution.
+> A screen on a second graphics card stays dark. The first commit is from 18 December 2026, and much
+> of the code was written with AI. **No support is promised.** Keep another session to log in to, and
+> read [SCOPE.md](docs/SCOPE.md) for what Poise will not do.
+
 ![Poise with a terminal, a calculator and the default look](docs/assets/edge.png)
 
 **What it adds to sway:**
@@ -13,29 +19,29 @@ desktop on top. It is written in Rust.
 - **An overview** that follows four fingers on the touchpad, and workspaces that follow them
   sideways.
 - **Its own look**, [Edge, lift, glass](docs/LOOK_EDGE.md): the edge shows the focus, a shadow shows
-  what is loose. There is a Windows 3.1 look too.
+  what is loose. There is a retro look too.
 - **Two more layouts** beside sway's tree: master-stack and a scrolling strip. See
   [LAYOUTS.md](docs/LAYOUTS.md).
 - **Undo** for layout changes.
-- **An interface for AI agents:** they can read the desktop, run commands and take pictures of
-  windows. An agent that uses a token has only the rights you give it. It does not hold back a
-  program that uses none: see [AI_NATIVE_GUIDE.md](docs/AI_NATIVE_GUIDE.md).
+- **An interface for AI agents, off until you turn it on:** they can read the desktop, run commands
+  and take pictures of windows. An agent that uses a token has only the rights you give it. It does
+  not hold back a program that uses none: see [AI_NATIVE_GUIDE.md](docs/AI_NATIVE_GUIDE.md).
 
 ![The overview: every window of the workspace side by side](docs/assets/overview.png)
 
 ## Status
 
-Version 0.9. It is in daily use on one laptop with an Intel graphics chip and NixOS. Other hardware
-and other distributions have not been tried. Poise draws with Vulkan, and with OpenGL ES where
+Version 0.9. Poise draws with Vulkan, and with OpenGL ES where
 Vulkan cannot start: see [VULKAN.md](docs/VULKAN.md). What changed is in the [release
 notes](docs/RELEASE_NOTES.md).
 
 ## Install
 
-With Nix, on x86_64 or aarch64 Linux, from a checkout of this repository:
+With [Nix](https://nixos.org) and flakes, on x86_64 Linux (aarch64 is built from the same code, but
+nobody has run it). There are no ready-made packages, so this builds Poise on your computer:
 
 ```sh
-nix profile add .
+nix profile add github:meros/poise
 ```
 
 Then choose Poise in your login screen, or try it in a window first:
@@ -89,6 +95,7 @@ What differs from sway is in [SWAY_PARITY.md](docs/SWAY_PARITY.md). If something
 | [SWAY_PARITY.md](docs/SWAY_PARITY.md) | What differs from sway |
 | [AI_NATIVE_GUIDE.md](docs/AI_NATIVE_GUIDE.md) | Agents: sockets, tools, rights |
 | [RELEASE_NOTES.md](docs/RELEASE_NOTES.md) | What is new |
+| [SCOPE.md](docs/SCOPE.md) | What Poise says no to, and what to do with a bug |
 
 | For developers | |
 | --- | --- |
@@ -103,4 +110,4 @@ What differs from sway is in [SWAY_PARITY.md](docs/SWAY_PARITY.md). If something
 
 ## Licence
 
-[MIT](LICENSE)
+[MIT](LICENSE). Where the pictures and the font come from: [SOURCES.md](docs/assets/SOURCES.md).

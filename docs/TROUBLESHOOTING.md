@@ -72,5 +72,8 @@ poise-host --admin-socket $XDG_RUNTIME_DIR/wayland-1.host ctl status
 ## Report a problem
 
 `dev/collect-logs.sh`, in a checkout, puts the logs into one file and prints its name. The file
-holds window titles and app names: look through it before you send it. Add what you did, what you
-saw, on which screen, and the time.
+holds window titles and app names: look through it before you give it to anybody. Add what you did,
+what you saw, on which screen, and the time.
+
+There is no issue list yet, and no support is promised: see
+[SCOPE.md](SCOPE.md#if-something-breaks), which also says how to report a security problem.

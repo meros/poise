@@ -40,11 +40,13 @@ impl ShellI3 {
         engine.child_env = vec![
             ("SWAYSOCK".to_string(), ipc.clone()),
             ("I3SOCK".to_string(), ipc),
-            (
+        ];
+        if self.wants_ai_socket() {
+            engine.child_env.push((
                 "POISE_AI_SOCK".to_string(),
                 self.ai_socket_path.to_string_lossy().into_owned(),
-            ),
-        ];
+            ));
+        }
         engine.snapshot_format = poise_wm::SESSION_FORMAT;
         self.locked_binding_index = locked.into_iter().map(|(_, i)| i).collect();
         self.engine = engine;
@@ -56,6 +58,7 @@ impl ShellI3 {
         poise_shell::ShellFactory::new(move |args| {
             let animate = config.appearance.animate_layout;
             let mut shell = Self::new(config.clone(), config_path.clone(), animate);
+            shell.ai_socket_asked = args.ai_socket_asked;
             shell.set_sockets(args.ipc_socket.clone(), args.ai_socket.clone());
             Box::new(shell)
         })
@@ -69,8 +72,35 @@ impl ShellI3 {
         self.refresh_engine_config();
     }
 
-    /// Listen on the Sway IPC and agents' sockets of [`Self::set_sockets`], when the shell
-    /// starts (`Shell::start`); they wake the engine's loop from then on.
+    /// The agents' socket is off unless the config or `--ai-socket` asks for it, and always in a
+    /// build without the feature `ai`.
+    pub(crate) fn wants_ai_socket(&self) -> bool {
+        cfg!(feature = "ai") && (self.ai_socket_asked || self.config.ai_socket)
+    }
+
+    /// Open or close the agents' socket, as [`Self::wants_ai_socket`] says. Closing it drops its
+    /// clients.
+    pub(crate) fn apply_ai_socket(&mut self) {
+        if !self.wants_ai_socket() {
+            if self.ai_server.take().is_some() {
+                info!("the agents' socket is closed");
+            }
+        } else if self.ai_server.is_none() {
+            match crate::ai::AiIpcServer::bind(&self.ai_socket_path) {
+                Ok(server) => {
+                    info!(path = %self.ai_socket_path.display(), "the agents' socket is open");
+                    self.ai_server = Some(server);
+                }
+                Err(err) => tracing::error!(
+                    "cannot listen on the agents' socket {}: {err}",
+                    self.ai_socket_path.display()
+                ),
+            }
+        }
+    }
+
+    /// Listen on the Sway IPC socket of [`Self::set_sockets`], and on the agents' if it is on,
+    /// when the shell starts (`Shell::start`); they wake the engine's loop from then on.
     /// When `poise-host` relays the IPC socket (`relayed`), the shell listens beside it
     /// ([`poise_shell::ipc_relay_socket`]) and the host connects there for each client.
     pub fn bind_sockets(&mut self, relayed: bool) {
@@ -86,13 +116,7 @@ impl ShellI3 {
                 listens.display()
             ),
         }
-        match crate::ai::AiIpcServer::bind(&self.ai_socket_path) {
-            Ok(server) => self.ai_server = Some(server),
-            Err(err) => tracing::error!(
-                "cannot listen on the agents' socket {}: {err}",
-                self.ai_socket_path.display()
-            ),
-        }
+        self.apply_ai_socket();
     }
 
     /// The binding modes that have bindings, in the order of the config.
@@ -206,6 +230,8 @@ impl ShellI3 {
         let exec_always = next.startup_exec_always.clone();
         self.config = next;
         self.refresh_engine_config();
+        // Not here: an agent's own request may have asked for the reload.
+        self.ai_socket_stale = true;
 
         if diff.input_changed {
             self.wm.input_devices = wm_input_devices(&self.config);

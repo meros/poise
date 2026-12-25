@@ -1,5 +1,5 @@
-//! Tier 3: the i3 WM with the Windows 3.1 look (`appearance.look = "win31"`, `--look win31`).
-//! Configures leave room for the 3.1 title bar and border, presses on its parts reach the WM, and
+//! Tier 3: the i3 WM with the retro look (`appearance.look = "retro"`, `--look retro`).
+//! Configures leave room for the retro title bar and border, presses on its parts reach the WM, and
 //! the shell's system menu opens from the box.
 
 use std::time::Duration;
@@ -10,16 +10,16 @@ use poise_harness::{HeadlessCompositor, WaylandTestClient};
 
 const W: u32 = 1280;
 const H: u32 = 720;
-/// Of the 3.1 look at scale 1: the resize border, and the title bar with its line.
+/// Of the retro look at scale 1: the resize border, and the title bar with its line.
 const BORDER: i32 = 4;
 const TITLE: i32 = 19;
 
-fn win31() -> HeadlessCompositor {
+fn retro() -> HeadlessCompositor {
     let mut config = PoiseConfig::default();
     config.layout.inner_gap = 0.0;
     config.layout.outer_gap = 0.0;
     config.appearance.animate_layout = false;
-    config.appearance.look = LookKind::Win31;
+    config.appearance.look = LookKind::Retro;
     config.xwayland = poise_config::XwaylandMode::Disable;
     HeadlessCompositor::start_with_config(W, H, config)
 }
@@ -48,24 +48,24 @@ fn click(ptr: &mut InputTestClient, x: u32, y: u32) {
 
 #[test]
 fn a_lone_window_is_told_the_size_inside_the_31_frame() {
-    let comp = win31();
+    let comp = retro();
     let mut app = WaylandTestClient::connect(&comp.wayland_socket);
-    app.open_toplevel("Notepad", "notepad");
+    app.open_toplevel("Notes", "notes");
     let size = app.wait_for_size((W as i32 - 2 * BORDER, H as i32 - 2 * BORDER - TITLE));
     assert_eq!(size, (W as i32 - 2 * BORDER, H as i32 - 2 * BORDER - TITLE));
 }
 
 #[test]
 fn a_title_click_focuses_and_a_double_click_on_the_box_closes() {
-    let comp = win31();
+    let comp = retro();
     let mut left = WaylandTestClient::connect(&comp.wayland_socket);
-    left.open_toplevel("Write", "write");
+    left.open_toplevel("Editor", "editor");
     left.commit_solid_shm_buffer(0xffff_ffff);
     let mut right = WaylandTestClient::connect(&comp.wayland_socket);
-    right.open_toplevel("Cardfile", "cardfile");
+    right.open_toplevel("Cards", "cards");
     right.commit_solid_shm_buffer(0xffff_ffff);
     comp.tick_ms(16.0);
-    assert_eq!(find(&tree(&comp), "cardfile").unwrap()["focused"], true);
+    assert_eq!(find(&tree(&comp), "cards").unwrap()["focused"], true);
 
     let mut ptr = InputTestClient::connect(&comp.wayland_socket);
     ptr.create_virtual_pointer();
@@ -73,9 +73,9 @@ fn a_title_click_focuses_and_a_double_click_on_the_box_closes() {
     let title_y = (BORDER + TITLE / 2) as u32;
     click(&mut ptr, W / 4, title_y);
     comp.tick_ms(16.0);
-    assert_eq!(find(&tree(&comp), "write").unwrap()["focused"], true);
+    assert_eq!(find(&tree(&comp), "editor").unwrap()["focused"], true);
 
-    // One click on the box opens the system menu and does not close; two close, as in 3.1.
+    // One click on the box opens the system menu and does not close; two close.
     let box_x = (BORDER + 9) as u32;
     click(&mut ptr, box_x, title_y);
     comp.tick_ms(16.0);
@@ -100,21 +100,21 @@ fn the_compositor_draws_31_title_bars() {
     config.layout.inner_gap = 0.0;
     config.layout.outer_gap = 0.0;
     config.appearance.animate_layout = false;
-    config.appearance.look = LookKind::Win31;
+    config.appearance.look = LookKind::Retro;
     config.xwayland = poise_config::XwaylandMode::Disable;
     let comp = HeadlessCompositor::start_with_gles(W, H, config, true);
     let mut left = WaylandTestClient::connect(&comp.wayland_socket);
-    left.open_toplevel("Write - LETTER.WRI", "write");
+    left.open_toplevel("Editor - letter", "editor");
     left.commit_solid_shm_buffer(0xffff_ffff);
     let mut right = WaylandTestClient::connect(&comp.wayland_socket);
-    right.open_toplevel("Cardfile", "cardfile");
+    right.open_toplevel("Cards", "cards");
     right.commit_solid_shm_buffer(0xffff_ffff);
     // The left window answers the configure that makes room for the right one: the layout
     // applies then (the settle rule).
     left.pump(Duration::from_millis(20));
     comp.tick_ms(16.0);
-    let path = std::env::var_os("POISE_WIN31_SHOT").map_or_else(
-        || std::env::temp_dir().join("poise-win31-compositor.png"),
+    let path = std::env::var_os("POISE_RETRO_SHOT").map_or_else(
+        || std::env::temp_dir().join("poise-retro-compositor.png"),
         std::path::PathBuf::from,
     );
     let (frame, _) = comp.capture_png(&path);
@@ -128,7 +128,7 @@ fn the_compositor_draws_31_title_bars() {
     assert!(other[..3].iter().all(|c| *c > 230), "other title {other:?}");
 }
 
-/// The system menu is the shell's. Of the 3.1 look at scale 1, it opens below the
+/// The system menu is the shell's. Of the retro look at scale 1, it opens below the
 /// box at the content's top, one line inside its frame, with 18 px entries and an 8 px
 /// separator: Restore, Move, Size, Minimize, Maximize, a separator, Close.
 fn menu_entry_y(index: u32) -> u32 {
@@ -139,12 +139,12 @@ fn menu_entry_y(index: u32) -> u32 {
 
 #[test]
 fn a_click_on_the_box_opens_the_system_menu_and_its_entries_act() {
-    let comp = win31();
+    let comp = retro();
     let mut left = WaylandTestClient::connect(&comp.wayland_socket);
-    left.open_toplevel("Write", "write");
+    left.open_toplevel("Editor", "editor");
     left.commit_solid_shm_buffer(0xffff_ffff);
     let mut right = WaylandTestClient::connect(&comp.wayland_socket);
-    right.open_toplevel("Cardfile", "cardfile");
+    right.open_toplevel("Cards", "cards");
     right.commit_solid_shm_buffer(0xffff_ffff);
     comp.tick_ms(16.0);
 
@@ -155,7 +155,7 @@ fn a_click_on_the_box_opens_the_system_menu_and_its_entries_act() {
     click(&mut ptr, box_x, title_y);
     comp.tick_ms(16.0);
     assert_eq!(
-        find(&tree(&comp), "write").unwrap()["focused"],
+        find(&tree(&comp), "editor").unwrap()["focused"],
         true,
         "opening the menu focuses its window"
     );
@@ -176,9 +176,9 @@ fn a_click_on_the_box_opens_the_system_menu_and_its_entries_act() {
 
 #[test]
 fn a_click_outside_closes_the_menu_and_maximize_makes_the_window_fullscreen() {
-    let comp = win31();
+    let comp = retro();
     let mut app = WaylandTestClient::connect(&comp.wayland_socket);
-    app.open_toplevel("Notepad", "notepad");
+    app.open_toplevel("Notes", "notes");
     app.commit_solid_shm_buffer(0xffff_ffff);
     comp.tick_ms(16.0);
 
@@ -196,14 +196,14 @@ fn a_click_outside_closes_the_menu_and_maximize_makes_the_window_fullscreen() {
     comp.tick_ms(16.0);
     app.pump(Duration::from_millis(50));
     assert!(!app.state.close_requested, "the menu stayed open");
-    assert_eq!(find(&tree(&comp), "notepad").unwrap()["fullscreen_mode"], 0);
+    assert_eq!(find(&tree(&comp), "notes").unwrap()["fullscreen_mode"], 0);
 
     click(&mut ptr, box_x, title_y);
     comp.tick_ms(16.0);
     click(&mut ptr, 40, menu_entry_y(4));
     comp.tick_ms(16.0);
     assert_eq!(
-        find(&tree(&comp), "notepad").unwrap()["fullscreen_mode"],
+        find(&tree(&comp), "notes").unwrap()["fullscreen_mode"],
         1,
         "Maximize makes the i3 window fullscreen"
     );

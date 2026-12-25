@@ -1,13 +1,13 @@
-//! The Windows 3.1 system menu: an overlay of the shell. The shell keeps which window it is open
-//! on, its entries, the highlight and what each entry does; the 3.1 look draws it in its own style
+//! The retro system menu: an overlay of the shell. The shell keeps which window it is open
+//! on, its entries, the highlight and what each entry does; the retro look draws it in its own style
 //! and hits its entries.
 //!
-//! A single click on a window's box opens the menu, a double click closes the window, as in 3.1.
+//! A single click on a window's box opens the menu, a double click closes the window.
 //! An entry acts when the button is released on it. A click anywhere else closes the menu and
 //! does nothing more.
 
 use poise_desktop::ResizeEdge;
-use poise_look_win31::{MenuEntry, SystemMenu};
+use poise_look_retro::{MenuEntry, SystemMenu};
 use poise_types::WindowId;
 use poise_wm::{WmCommand, WmState};
 
@@ -25,7 +25,7 @@ pub enum MenuCommand {
 }
 
 impl MenuCommand {
-    /// The entries of the menu, in the order 3.1 shows them; `None` is a separator.
+    /// The entries of the menu, in the order they show; `None` is a separator.
     pub const ENTRIES: [Option<Self>; 7] = [
         Some(Self::Restore),
         Some(Self::Move),
@@ -85,7 +85,7 @@ impl MenuCommand {
                     global: false,
                 }),
             ],
-            // The window follows the pointer until the next click, as in 3.1.
+            // The window follows the pointer until the next click.
             Self::Move => vec![ShellAction::FocusAndDrag { window, edge: None }],
             Self::Size => vec![ShellAction::FocusAndDrag {
                 window,

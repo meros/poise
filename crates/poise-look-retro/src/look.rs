@@ -1,4 +1,4 @@
-//! The 3.1 look behind the common [`Look`] interface that the backend holds.
+//! The retro look behind the common [`Look`] interface that the backend holds.
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -9,9 +9,9 @@ use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
 use poise_shell::World;
 use poise_types::{OutputId, WindowId};
 
-use crate::{Input, OutputInfo, Target, Win31Look};
+use crate::{Input, OutputInfo, RetroLook, Target};
 
-impl Look for Win31Look {
+impl Look for RetroLook {
     fn output_metrics(
         &mut self,
         scales: &BTreeMap<OutputId, f32>,

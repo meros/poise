@@ -53,7 +53,7 @@ step.
 - The window is picked up when the pointer is 4 px from the press. Let go before that, or where
   nothing changes, it has the focus, as after any click.
 - A look draws what the desktop says: `Placement.view` and `Placement.carried` for the copy, and the
-  previews `Well`, `Drop` and `DropTitle`. `win31` draws outlines.
+  previews `Well`, `Drop` and `DropTitle`. `retro` draws outlines.
 
 ## Where it is
 

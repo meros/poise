@@ -96,31 +96,34 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 fn a_config_without_a_look_starts_with_edge() {
     let default = Desk::new(plain()).picture();
     assert!(same(&default, &Desk::with(LookKind::Edge)));
-    assert!(!same(&default, &Desk::with(LookKind::Win31)));
+    assert!(!same(&default, &Desk::with(LookKind::Retro)));
 }
 
 /// A look that took over draws what it draws from the start, with nothing of the last one left.
 #[test]
 fn another_look_takes_over_at_once_and_leaves_nothing_behind() {
     let edge = Desk::with(LookKind::Edge);
-    let win31 = Desk::with(LookKind::Win31);
+    let retro = Desk::with(LookKind::Retro);
     let mut desk = Desk::new(plain());
     assert!(same(&desk.picture(), &edge));
     for (name, want) in [
-        ("win31", &win31),
+        ("retro", &retro),
         ("edge", &edge),
-        ("win31", &win31),
+        ("retro", &retro),
         // The look that is gone.
         ("fx", &edge),
+        // The name that retro had.
+        ("win31", &retro),
+        ("edge", &edge),
     ] {
         desk.run(&format!("poise_look {name}"));
         assert!(same(&desk.picture(), want), "after poise_look {name}");
     }
     // Two in a row, before a frame.
-    desk.run("poise_look win31; poise_look edge");
+    desk.run("poise_look retro; poise_look edge");
     assert!(same(&desk.picture(), &edge));
     let reply = desk.comp.run_command("poise_look motif");
-    assert!(reply.contains("edge|win31"), "{reply}");
+    assert!(reply.contains("edge|retro"), "{reply}");
 }
 
 #[test]
@@ -135,19 +138,25 @@ fn a_reload_changes_the_look_only_when_the_file_names_another() {
             serde_json::from_str(&comp.run_command("poise_debug_dump")).expect("json");
         dump["set_at_runtime"]["look"].clone()
     };
-    let reply = comp.run_command("poise_look win31");
+    let reply = comp.run_command("poise_look retro");
     assert!(reply.contains("\"success\": true"), "{reply}");
-    assert_eq!(set(), "win31");
+    assert_eq!(set(), "retro");
     write(&path, "gaps inner 4\ncorner_radius 3\n");
     comp.run_command("reload");
-    assert_eq!(set(), "win31", "other settings changed");
+    assert_eq!(set(), "retro", "other settings changed");
     // A line from when there was another look reads as edge, which the config has already.
     write(&path, "poise_look fx\n");
     comp.run_command("reload");
-    assert_eq!(set(), "win31", "an old line names no other look");
-    write(&path, "poise_look win31\n");
-    comp.run_command("reload");
-    assert_eq!(set(), serde_json::Value::Null, "the look is the file's");
+    assert_eq!(set(), "retro", "an old line names no other look");
+    for name in ["win31", "retro"] {
+        write(&path, &format!("poise_look {name}\n"));
+        comp.run_command("reload");
+        assert_eq!(
+            set(),
+            serde_json::Value::Null,
+            "{name}: the look is the file's"
+        );
+    }
     write(&path, "gaps inner 4\n");
     comp.run_command("reload");
     assert_eq!(set(), serde_json::Value::Null);

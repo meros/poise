@@ -531,7 +531,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     };
     let libinput_backend = LibinputInputBackend::new(libinput.clone());
 
-    let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket, cfg.ai_socket.as_deref())?;
+    let mut runtime = SharedRuntime::new(wayland_spec, &cfg.ipc_socket)?;
     let loop_handle = runtime.loop_handle.clone();
 
     let mut poise = PoiseState::new_bare_metal(
@@ -680,17 +680,15 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         info!(
             wayland_display = %runtime.wayland_label,
             swaysock = %cfg.ipc_socket.display(),
-            poise_ai_sock = %runtime.ai_socket_path.display(),
             gpu_count = rt_ref.gpus.len(),
             output_count = poise.outputs.len(),
             "poise bare-metal DRM/KMS compositor ready"
         );
     }
     println!(
-        "POISE_READY WAYLAND_DISPLAY={} SWAYSOCK={} POISE_AI_SOCK={}",
+        "POISE_READY WAYLAND_DISPLAY={} SWAYSOCK={}",
         runtime.wayland_label,
-        cfg.ipc_socket.display(),
-        runtime.ai_socket_path.display()
+        cfg.ipc_socket.display()
     );
 
     // XWayland, or the apps the host hands over. The systemd session, `exec` lines and `--exec`

@@ -30,7 +30,9 @@ use crate::virtual_input::{KeyAction, PointerAction, VirtualInputResult, Virtual
 
 #[derive(Debug, Error)]
 pub enum AiClientError {
-    #[error("POISE_AI_SOCK environment variable is not set")]
+    #[error(
+        "POISE_AI_SOCK is not set: the socket for AI agents is off unless the config has `poise_ai_socket on`, and only programs started after that know it"
+    )]
     MissingSocketEnv,
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

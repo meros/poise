@@ -3,9 +3,9 @@
 //!
 //! [`ShellI3`] owns the WM. [`ShellI3::event`] is where the engine's events reach it. This is the
 //! one place that names a look. Beside them: the config and what a reload changes ([`config`]), key
-//! and switch bindings ([`bindings`]), Sway IPC ([`ipc`]), how the workspaces are
-//! shown ([`stage`]), what input means ([`mode`]), the pointer on the look's parts ([`pointer`]), the 3.1 system menu ([`system_menu`]) and the AI
-//! control plane ([`ai`]).
+//! and switch bindings ([`bindings`]), Sway IPC ([`ipc`]), how the workspaces are shown
+//! ([`stage`]), what input means ([`mode`]), the pointer on the look's parts ([`pointer`]), the
+//! retro system menu ([`system_menu`]) and the AI control plane ([`ai`]).
 
 #[cfg(feature = "ai")]
 pub mod ai;
@@ -48,7 +48,7 @@ use std::path::PathBuf;
 use poise_config::{Keymap, LookKind, PoiseConfig};
 use poise_desktop::{Desktop, Look, Panels, Surroundings};
 use poise_look_edge::{ReconcilerConfig, SceneReconciler};
-use poise_look_win31::Win31Look;
+use poise_look_retro::RetroLook;
 use poise_scene::SceneGraph;
 use poise_shell::{Event, PanelsUnder, World};
 use poise_types::{LayerEffects, OutputId, TitleClass, TitleColors};
@@ -70,12 +70,16 @@ pub struct ShellI3 {
     pub ai_socket_path: PathBuf,
     /// The agents' socket, once bound ([`ShellI3::bind_sockets`]).
     ai_server: Option<ai::AiIpcServer>,
+    /// `--ai-socket` was given, so the config does not turn the socket off.
+    ai_socket_asked: bool,
+    /// The config was read again: open or close the agents' socket at the next poll.
+    ai_socket_stale: bool,
     /// When the earliest wait of an agent ends, as last told to the engine (a timer).
     ai_deadline: Option<std::time::Instant>,
     /// What input means while the overview is not up, with the clone preview.
     pub mode: NormalMode,
     pointer: pointer::PointerState,
-    /// The 3.1 system menu, while it is open.
+    /// The retro system menu, while it is open.
     pub system_menu: Option<OpenMenu>,
     /// Sway IPC: `SWAYSOCK` and the events not yet sent to subscribers.
     pub ipc: ipc::ShellIpc,
@@ -145,6 +149,8 @@ impl ShellI3 {
             ai: ai::AiRuntimeBridge::new(),
             ai_socket_path: PathBuf::new(),
             ai_server: None,
+            ai_socket_asked: false,
+            ai_socket_stale: false,
             ai_deadline: None,
             mode: NormalMode::new(),
             pointer: pointer::PointerState::default(),
@@ -248,14 +254,14 @@ impl ShellI3 {
         }
     }
 
-    /// The 3.1 look, when it is the one chosen: for the system menu.
-    fn win31(&self) -> Option<&Win31Look> {
+    /// The retro look, when it is the one chosen: for the system menu.
+    fn retro(&self) -> Option<&RetroLook> {
         self.look.as_any().downcast_ref()
     }
 
     /// The look draws `desktop`, but only when the desktop (its build count `builds`),
     /// the world, the surroundings, its own state or a window's buffer presence changed, or
-    /// something moves. `true` when it drew. The 3.1 look, which has the system menu,
+    /// something moves. `true` when it drew. The retro look, which has the system menu,
     /// always draws. `moved`: what [`poise_wm::desktop::DesktopCache::moved`] says; when it covers
     /// all that is new since the last draw, the look may write that one window alone.
     #[allow(clippy::too_many_arguments)]
@@ -519,7 +525,7 @@ impl ShellI3 {
         }
     }
 
-    /// Close the menu of a window that went or lost focus, and hand the 3.1 look the menu to
+    /// Close the menu of a window that went or lost focus, and hand the retro look the menu to
     /// draw.
     fn prepare_menu(&mut self, desktop: &Desktop) {
         if let Some(menu) = &self.system_menu
@@ -530,8 +536,8 @@ impl ShellI3 {
             self.system_menu = None;
         }
         let menu = self.system_menu.as_ref().map(OpenMenu::drawn);
-        if let Some(win31) = self.look.as_any_mut().downcast_mut::<Win31Look>() {
-            win31.menu = menu;
+        if let Some(retro) = self.look.as_any_mut().downcast_mut::<RetroLook>() {
+            retro.menu = menu;
         }
     }
 
@@ -601,7 +607,7 @@ impl ShellI3 {
     pub(crate) fn running_look(&self) -> LookKind {
         match self.edge() {
             Some(_) => LookKind::Edge,
-            None => LookKind::Win31,
+            None => LookKind::Retro,
         }
     }
 
@@ -683,9 +689,9 @@ fn make_look(config: &PoiseConfig, kind: LookKind, animate_layout: bool) -> Box<
             fx.animate_layout = animate_layout;
             Box::new(SceneReconciler::new(fx))
         }
-        // The 3.1 look jumps: a new window is drawn as soon as it has a buffer, nothing settles.
-        LookKind::Win31 => {
-            let mut look = Win31Look::default()
+        // The retro look jumps: a new window is drawn as soon as it has a buffer, nothing settles.
+        LookKind::Retro => {
+            let mut look = RetroLook::default()
                 .with_measure(Box::new(poise_render::font::measure_text_width_in));
             // The shell has a system menu for every window that closes.
             look.shell_menu = true;

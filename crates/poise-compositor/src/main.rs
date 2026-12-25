@@ -163,10 +163,10 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             "--ai-socket" => ai_socket = args.next().map(PathBuf::from),
             "--config" => config_path = args.next().map(PathBuf::from),
             "--look" => {
-                let val = args.next().ok_or("--look requires edge|win31")?;
+                let val = args.next().ok_or("--look requires edge|retro")?;
                 look_override = Some(
                     poise_config::LookKind::parse(&val)
-                        .ok_or_else(|| format!("unknown look {val:?}; expected edge or win31"))?,
+                        .ok_or_else(|| format!("unknown look {val:?}; expected edge or retro"))?,
                 );
             }
             "--shell" => {
@@ -204,9 +204,9 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                        --height <px>                 Height without a real screen (default: 720)\n  \
                        --socket <name>               Wayland socket name\n  \
                        --ipc-socket <path>           Where the socket for swaymsg goes (SWAYSOCK)\n  \
-                       --ai-socket <path>            Where the socket for agents goes (POISE_AI_SOCK)\n  \
+                       --ai-socket <path>            Open the socket for AI agents (POISE_AI_SOCK) here.\n                                Without this, only when the config has poise_ai_socket on\n  \
                        --config <path>               Config file (default: poise/config.toml, poise/config or\n                                sway/config in ~/.config, the first that exists)\n  \
-                       --look <edge|win31>           Which look draws the desktop (default: config, else edge)\n  \
+                       --look <edge|retro>           Which look draws the desktop (default: config, else edge)\n  \
                        --shell <i3|float>            The shell: i3 (tiling, sway's config and IPC; default) or float\n  \
                        --exec <cmd>                  Run this command when Poise is ready\n  \
                        --host-fd <fd>                Run under poise-host, which passes this (see docs/LIVE_SWITCH.md)\n  \
@@ -287,7 +287,6 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|pid| u32::try_from(pid).ok())
         .unwrap_or_else(std::process::id);
     let default_ipc = PathBuf::from(&runtime).join(format!("sway-ipc.{uid}.{pid}.sock"));
-    let default_ai = PathBuf::from(&runtime).join(format!("poise-ai.{uid}.{pid}.sock"));
     let ipc_socket = ipc_socket.unwrap_or(default_ipc);
     let shell = if float_shell {
         info!("shell: float");
@@ -295,7 +294,6 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         poise_shell_i3::ShellI3::factory(config.clone(), loaded_config_path.clone())
     };
-    let ai_socket = Some(ai_socket.unwrap_or(default_ai));
 
     match resolved_mode {
         BackendMode::Drm => {
