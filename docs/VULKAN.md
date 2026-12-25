@@ -61,6 +61,9 @@ alternating runs without a screen, on one laptop with Intel Lunar Lake graphics 
 shortly after an unlock on 24 December. The cause is not known; the log now says what such a frame
 waited for.
 
+Two more costs of 0.9, for the mouse and for the focus key, were seen in the benchmark without
+either renderer: see [PERFORMANCE.md](PERFORMANCE.md#where-09-costs-more).
+
 One difference stays in Vulkan's favour: when the desktop is hidden it lets go of the clients'
 buffers it has imported, so that a wake need not bring them back. GLES cannot: Smithay keeps
 imported dmabufs in a cache of its own for as long as the client has them, and offers no way to

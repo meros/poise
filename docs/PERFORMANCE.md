@@ -61,6 +61,20 @@ renderer the memory on the graphics card.
   measure them. `--renderer vulkan` does, and its counts then decide as the others do;
   `--renderer compare` shows GLES and Vulkan side by side.
 
+## Where 0.9 costs more
+
+Three things in the baseline of 25 December 2026 got worse, or are worse with Vulkan. The first two
+are from the recording renderer, and it is not known yet whether a real screen shows them.
+
+| What | Compared with | 0.9 |
+| --- | --- | --- |
+| Instructions for each event of a 1000 Hz mouse, 10 and 40 windows (`pointer_1000hz`) | v0.8: 74 k and 302 k | 506 k and 1.54 M: 7 and 5 times more. In this bench nearly every event now draws a frame; in v0.8 one in 23 and one in 12 did |
+| From the focus key to the frame that shows it (`latency_focus_key_to_frame`, median) | v0.8: 0.5 ms with 10 windows, 1.0 ms with 40 | 17.4 and 17.7 ms, about one frame at 60 Hz. v0.8 was recorded on a busy machine, which does not explain a longer time now |
+| CPU time for each frame of a held resize key, 40 windows (`tiled_resize_40hz`) | GLES: 3.1 ms | Vulkan: 3.6 to 3.7 ms, 16 to 18 % more. The cause is not known |
+
+A workspace switch also takes 2.6 times more instructions than in v0.8 with 10 or 40 windows,
+because it is animated now.
+
 ## When it fails
 
 Only counts decide: instructions, allocations, redraws, configures, wakeups and memory. They do not
