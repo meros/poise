@@ -16,7 +16,7 @@ What is ready goes to `main` in groups, each after one run of all checks.
 | K (`train/k`) | The AI features shrink to a core: read the desktop, run commands, take pictures, type, approvals. A token gives only the rights it names. Settings without effect say so. Code and scripts that nothing uses go away. These pages, and the [release notes](RELEASE_NOTES.md) | Landed, `30392ef3` |
 | L (`train/l`) | Drag a tiled window with the mouse ([how](TILED_DRAG.md)); touchscreen and pen; the keyboard is back in the right window after an unlock; less graphics memory with Vulkan; a faster wallpaper and background; an old login's services stop before Poise starts; the test on giving back graphics memory is repaired; rings and titles follow when a panel turns light or dark; apps hear their size and scale before the next frame | Landed, `8f83a1d0` |
 | M (`train/m`) | A switch reads the new Poise into memory first, so a busy disk does not lengthen it; `poise-host` lets go of a graphics card that is unplugged; Vulkan's small allocations hold no large blocks, which puts its graphics memory below that of GLES; the benchmark reads the time to an opened window right; tests share their helpers | Landed, `580fa027` |
-| N (`train/n`) | Vulkan is the default, with GLES where it cannot draw and a file that chooses GLES; a live switch with a pen or a finger down no longer crashes GTK 4 programs; Waybar and swayr work, as Poise answers in sway's exact words; `transform 90` and `270` turn as in sway; a login without 3D graphics shows a picture; the log says what a slow frame waited for | In progress |
+| N (`train/n`) | Vulkan is the default, with GLES where it cannot draw and a file that chooses GLES; a live switch with a pen or a finger down no longer crashes GTK 4 programs; Waybar and swayr work, as Poise answers in sway's exact words; `transform 90` and `270` turn as in sway; a login without 3D graphics shows a picture; the log says what a slow frame waited for | Landed, `931bb3e6` |
 
 Not in a group: the version number 0.9.0, last of all.
 
@@ -27,11 +27,14 @@ Not in a group: the version number 0.9.0, last of all.
    screen are not known. The tools are ready: [`dev/perf-session`](../dev/perf-session/README.md),
    about 45 minutes, and the comparison with sway, niri and Hyprland in [COMPARE.md](COMPARE.md),
    about 5 hours.
-2. **Find why Vulkan needs 16 to 18 % more CPU time** than GLES for a held resize key with 40
-   windows.
-3. **Use Vulkan for some normal days,** with sleep, lock and replug, and find why a frame after an
+2. **Land the fixes for what costs more in 0.9:** a mouse that moves during a fade, and the focus
+   ring that starts a frame late. Both are written (`perf/look-pass-per-frame`). See
+   [PERFORMANCE.md](PERFORMANCE.md#where-09-costs-more).
+3. **Keep Vulkan's small buffers from frame to frame.** Making them anew is why a held resize key
+   with 40 windows takes 16 to 18 % more CPU time than with GLES.
+4. **Use Vulkan for some normal days,** with sleep, lock and replug, and find why a frame after an
    unlock can take up to 0.9 s: see [VULKAN.md](VULKAN.md#why-vulkan-is-the-default).
-4. **Check on the real screen what no test can see:** variable refresh rate under a fullscreen
+5. **Check on the real screen what no test can see:** variable refresh rate under a fullscreen
    window, a return after a long suspend, a monitor that comes back under another connector name.
 
 After 0.9:
