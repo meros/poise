@@ -60,8 +60,14 @@ The numbers are from `docs/baselines/v0.9-wallpaper.json`, recorded on 25 Decemb
 alternating runs without a screen, on one laptop with Intel Lunar Lake graphics and Mesa 26.3.2.
 **On AMD and NVIDIA Vulkan has never been tried.** On that laptop two frames took 0.3 and 0.9 s
 shortly after an unlock on 24 December, and their cause is not known. The log now says what such a
-frame waited for. On 25 December most of the slow frames were the first on a screen that lights up,
-and nearly all of their 0.25 to 0.5 s was the kernel setting the mode, not Vulkan drawing.
+frame waited for. By 15:10 on 25 December it had named 25 frames of 0.25 s or more, in six hours of
+use with two screens:
+
+- 20 were the first on a screen that lights up. The kernel took 0.24 to 0.47 s of each to set the
+  mode; in two of them Vulkan also drew for 0.15 and 0.2 s.
+- 5 were not, and are **not explained**. Four spent 0.28 to 0.35 s in drawing, three of them on the
+  processor for much of it, and one waited 0.43 s to take in a client's buffer. The desktop stops
+  for that long.
 
 Two more costs of 0.9, for the mouse and for the focus key, were seen in the benchmark without
 either renderer: see [PERFORMANCE.md](PERFORMANCE.md#where-09-costs-more).
