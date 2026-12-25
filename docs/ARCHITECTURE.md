@@ -94,9 +94,8 @@ opacity, a clip with round corners, and a goal that a spring takes it to.
 Hit-testing walks the scene as last drawn and turns the pointer's place back through each node's
 transform. So a window that is drawn small, moved or cloned takes clicks where it is seen.
 
-The overview is a *mode* over the normal one (`OverviewMode`, `poise-shell-i3/src/overview.rs`). A
-mode changes what is drawn and takes the input. The window tree changes only when the user picks
-something.
+The overview (`OverviewMode`, `poise-shell-i3/src/overview.rs`) changes what is drawn and takes the
+input while it is up. The window tree changes only when the user picks something.
 
 ## Drawing
 

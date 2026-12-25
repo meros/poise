@@ -232,9 +232,10 @@ keeps its speed. The WM and the look never handle a speed themselves: `SceneGrap
 
 ## The overview and swipes
 
-The overview is the shell setting `view` on the windows before the look draws
-(`crates/poise-shell-i3/src/overview.rs`). No client is told anything, and IPC reports the layout as
-it is.
+How the workspaces are shown is one part of the shell, the stage
+(`crates/poise-shell-i3/src/stage.rs`). It starts from the window manager's desktop and changes
+`view` on spaces and windows before the look draws, for a swipe or for the overview
+(`overview.rs`). No client is told anything, and IPC reports the layout as it is.
 
 - A touchpad gesture reaches the shell at its begin. The shell takes it, gives it to the client, or
   waits: then the engine keeps the steps, and replays them to the client if the shell lets the
@@ -246,6 +247,7 @@ it is.
   direction is decided after 12 pixels.
 - On release the speed decides where it lands: position plus 0.2 s of the speed.
 - While the overview is up, a press goes to the shell. Open menus close.
+- A `workspace_transform` that comes while the overview is up shows when it has closed.
 
 Not shown in the overview: windows behind another tab, windows under a fullscreen one, hidden
 workspaces and the scratchpad.

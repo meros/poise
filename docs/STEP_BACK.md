@@ -138,9 +138,8 @@ drag in the overview needs no new drop rules.
 
 - **Names, the search field, the marked window.** Only the overview has them, so they are a plain
   part of it: words and places in `Desktop`, which each look draws in its own way.
-- **`CompositionMode`.** The overview uses none of its `scene_overrides`, and is reached through
-  `as_overview`. The trait goes when the stage has the overview. Picture in picture stays a plain
-  function.
+- **`CompositionMode`.** The trait went with step 2, since the overview was its only overlay.
+  Picture in picture stays a plain function.
 
 ## Rules that must hold
 
