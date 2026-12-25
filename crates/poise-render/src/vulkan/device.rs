@@ -376,6 +376,7 @@ impl Device {
             } else {
                 site.made += 1;
                 site.bytes += req.size;
+                site.made_small += u64::from(spareable);
             }
         }
         if let Some(memory) = spare {
@@ -683,8 +684,9 @@ impl Drop for Device {
             for (at, site) in sites {
                 // Asked for by hand, for a terminal.
                 eprintln!(
-                    "Vulkan allocations at {at}: {} made ({} bytes), {} from spare memory",
-                    site.made, site.bytes, site.reused
+                    "Vulkan allocations at {at}: {} made ({} bytes, {} of them small enough to \
+                     be spare), {} from spare memory",
+                    site.made, site.bytes, site.made_small, site.reused
                 );
             }
         }
@@ -732,6 +734,8 @@ struct Site {
     /// New allocations, each a kernel object with `ANV_DEBUG=no-slab`.
     made: u64,
     bytes: u64,
+    /// Of `made`, those small enough to have been given spare memory: misses.
+    made_small: u64,
     /// Given spare memory.
     reused: u64,
 }
