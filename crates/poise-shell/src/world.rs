@@ -57,6 +57,19 @@ pub struct WindowInfo {
     pub size: (i32, i32),
     /// The window has a buffer.
     pub has_content: bool,
+    /// Where its app was started ([`crate::Shell::place`]), when the engine knows. Set before
+    /// the window opens, and never changed after.
+    pub started_at: Option<Place>,
+}
+
+/// Where a shell opens new windows at some moment. Only the shell reads it: the engine keeps it
+/// with an app that starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub id: u64,
+    /// To make the place again when it is gone.
+    pub name: String,
+    pub output: Option<OutputId>,
 }
 
 impl WindowInfo {

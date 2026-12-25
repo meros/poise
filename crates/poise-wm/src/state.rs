@@ -223,6 +223,8 @@ impl ContainerChange {
 pub struct OpenWindowOptions {
     /// Target workspace to open the window on (`None` uses the active workspace).
     pub target_workspace: Option<WorkspaceId>,
+    /// Where its app was started. An `assign` rule and [`Self::target_workspace`] come first.
+    pub started_at: Option<poise_shell::Place>,
     /// When true, do not focus the newly opened window even if placed on the active workspace.
     pub skip_focus: bool,
     /// Initial container marks attached before running `for_window` rules.
@@ -1122,6 +1124,31 @@ impl WmState {
         Ok((window_id, events))
     }
 
+    /// Where a new window would open now ([`Self::workspace_of_place`] finds it again).
+    #[must_use]
+    pub fn place(&self) -> Option<poise_shell::Place> {
+        let ws = self.workspaces.get(&self.active_workspace_id()?)?;
+        Some(poise_shell::Place {
+            id: ws.id.raw(),
+            name: ws.name.clone(),
+            output: ws.output,
+        })
+    }
+
+    /// The workspace that `place` names. An empty one goes away when it is left; then it is made
+    /// again, on its output while that is there (as sway's `launcher_ctx_get_workspace`).
+    fn workspace_of_place(&mut self, place: &poise_shell::Place) -> WorkspaceId {
+        let same = self.workspaces.keys().find(|id| id.raw() == place.id);
+        if let Some(&id) = same {
+            return id;
+        }
+        if let Some(id) = self.find_workspace_by_name(&place.name) {
+            return id;
+        }
+        let output = place.output.filter(|o| self.outputs.contains_key(o));
+        self.create_workspace_internal(place.name.clone(), output.or(self.focused_output))
+    }
+
     fn new_window_meta(&mut self, window: WindowId, title: String, app_id: String) -> WindowMeta {
         self.next_window_id = self.next_window_id.max(window.raw() + 1);
         WindowMeta {
@@ -1371,7 +1398,8 @@ impl WmState {
         meta.annotation = options.annotation;
         let has_initial_annotation = !meta.annotation.is_empty();
 
-        // Check explicit target workspace first, then Sway `assign [criteria] [→] [number] <workspace>`.
+        // An explicit target first, then Sway `assign [criteria] [→] [number] <workspace>`, then
+        // where the app was started.
         let (ws_id, assigned_by_sway) = if let Some(explicit_ws) = options
             .target_workspace
             .filter(|id| self.workspaces.contains_key(id))
@@ -1381,6 +1409,8 @@ impl WmState {
             self.matching_assign_for_meta(&meta, active_ws_id)
         {
             (self.find_or_create_workspace(&target_ws, by_number), true)
+        } else if let Some(place) = &options.started_at {
+            (self.workspace_of_place(place), false)
         } else {
             (active_ws_id, false)
         };

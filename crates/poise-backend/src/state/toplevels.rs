@@ -1,4 +1,4 @@
-//! Windows (`xdg_toplevel`): configures, requests, decoration and activation.
+//! Windows (`xdg_toplevel`): configures, requests and decoration.
 
 use poise_shell::{Edges, SizeRule, WindowPlan, WindowStates};
 use poise_types::WindowId;
@@ -11,8 +11,7 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::utils::Size as SmithaySize;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationHandler;
 use smithay::wayland::shell::xdg::{PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState};
-use smithay::wayland::xdg_activation::{XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData};
-use smithay::{delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell};
+use smithay::{delegate_xdg_decoration, delegate_xdg_shell};
 
 use super::PoiseState;
 
@@ -92,30 +91,6 @@ fn xdg_resize_edges(edge: xdg_toplevel::ResizeEdge) -> Option<Edges> {
         top,
         bottom,
     })
-}
-
-impl XdgActivationHandler for PoiseState {
-    fn activation_state(&mut self) -> &mut XdgActivationState {
-        &mut self.xdg_activation_state
-    }
-
-    fn request_activation(
-        &mut self,
-        _token: XdgActivationToken,
-        token_data: XdgActivationTokenData,
-        surface: WlSurface,
-    ) {
-        if token_data.timestamp.elapsed().as_secs() >= 10 {
-            return;
-        }
-        let Some(&win) = self.surface_to_window.get(&surface.id()) else {
-            return;
-        };
-        self.deliver(&poise_shell::Event::Request {
-            window: win,
-            request: poise_shell::Request::Activate,
-        });
-    }
 }
 
 impl XdgDecorationHandler for PoiseState {
@@ -288,7 +263,6 @@ impl XdgShellHandler for PoiseState {
     }
 }
 
-delegate_xdg_activation!(PoiseState);
 delegate_xdg_shell!(PoiseState);
 delegate_xdg_decoration!(PoiseState);
 /// The content size a window plan gives a client: exact, or 0 x 0 (the client picks).

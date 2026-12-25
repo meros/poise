@@ -409,6 +409,9 @@ impl PoiseState {
         if self.is_session_locked() {
             if let Some(pointer) = self.seat.get_pointer() {
                 let serial = SERIAL_COUNTER.next_serial();
+                if pressed {
+                    self.user_acted_on(pointer.current_focus().as_ref(), serial);
+                }
                 pointer.button(
                     self,
                     &smithay::input::pointer::ButtonEvent {
@@ -449,6 +452,9 @@ impl PoiseState {
         }
         if forward && let Some(pointer) = self.seat.get_pointer() {
             let serial = SERIAL_COUNTER.next_serial();
+            if pressed {
+                self.user_acted_on(pointer.current_focus().as_ref(), serial);
+            }
             pointer.button(
                 self,
                 &smithay::input::pointer::ButtonEvent {

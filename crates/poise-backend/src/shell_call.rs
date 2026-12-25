@@ -106,7 +106,10 @@ impl PoiseState {
             }
             // What the shell starts with waits for the backend to say it is time.
             Effect::Spawn(cmd) if self.shell_starting => self.startup_commands.push(cmd),
-            Effect::Spawn(cmd) => self.spawn_command(&cmd),
+            Effect::Spawn(cmd) => {
+                let place = shell.place();
+                self.spawn_app(&cmd, place);
+            }
             Effect::SwitchVt(vt) => {
                 info!(vt, "VT switch requested");
                 self.pending_vt_switch = Some(vt);
