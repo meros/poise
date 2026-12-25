@@ -24,7 +24,7 @@ Version 0.9.0 is `4d19ebd7`. After it:
 | --- | --- | --- |
 | O (`train/o`) | A mouse that moves during a fade, and a focus ring that started a frame late, cost no extra pass; Vulkan keeps its small memory for the next allocation, so a resize makes 300 kernel objects instead of 3203; the lock screen stays when Poise crashes after a scale change; apps with explicit sync whose picture has grown survive a switch | Landed, `3cb0a749` |
 | O2 (`train/o2`) | Pinned windows and Super+Tab show the window itself, live; a mark on the focus ring shows where the next window opens, when asked, with a shader of its own | Landed, `d0e07864` |
-| P (`train/p`) | A drag step and a workspace switch take a fraction of the work: the scene patches the paint order where windows changed, the render graph is kept between frames and patched there, also over x-ray tiles ([how](history/efficiency.md#the-drag-shortcut-paint-order-and-damage-diff-patched-perfdrag-shortcut)); a ring that fades out of sight costs nothing; damage follows what is drawn in another order | Landing |
+| P (`train/p`) | A drag step and a workspace switch take a fraction of the work: the scene patches the paint order where windows changed, the render graph is kept between frames and patched there, also over x-ray tiles ([how](history/efficiency.md#the-drag-shortcut-paint-order-and-damage-diff-patched-perfdrag-shortcut)); a ring that fades out of sight costs nothing; damage follows what is drawn in another order | Landed, `3112e3ea` |
 
 ## Next
 
