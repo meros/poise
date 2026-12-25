@@ -1046,8 +1046,37 @@ impl SceneGraph {
     /// Advance all analytical `f64` spring animations by `dt_secs` (`f64`).
     /// Returns `true` if any animation is still running.
     pub fn tick_f64(&mut self, dt_secs: f64) -> bool {
+        // Kept from the last mutation or tick: with no node spring running, a step moves none of
+        // them, and the walk over every node is left out (a frame of a look fade at 40 windows
+        // spent most of its tick there).
+        let springs = self.node_springs_running();
         self.ticks = self.ticks.wrapping_add(1);
         let views = self.step_views(dt_secs);
+        if !springs {
+            #[cfg(debug_assertions)]
+            for node in self.nodes.values() {
+                if let Some(spring) = &node.anim_rect {
+                    debug_assert!(
+                        node.local_rect.approx_eq(spring.current(), 0.01),
+                        "a resting rect spring of node {:?} is not where the node is",
+                        node.id
+                    );
+                }
+                if let Some(spring) = &node.anim_opacity {
+                    debug_assert!(
+                        (node.opacity - spring.value_f32().clamp(0.0, 1.0)).abs() <= 1e-4,
+                        "a resting opacity spring of node {:?} is not the node's opacity",
+                        node.id
+                    );
+                }
+            }
+            *self
+                .springs_running
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some((self.generation, self.ticks, false));
+            return views;
+        }
         let mut animating = false;
         let mut changed_nodes: Vec<(SceneNodeId, Rect, Rect)> = Vec::new();
         let rest_scale = self.rest_scale;
