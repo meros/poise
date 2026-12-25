@@ -364,9 +364,13 @@ struct PaintOrderCache {
     /// Counts the builds, to drop the entries of nodes that are no longer drawn.
     build_seq: u64,
     /// Whether `nodes` may be patched where nodes changed ([`SceneGraph::patch_paint_order`]):
-    /// no node of it depends on what lies elsewhere in the list (an x-ray tile's content below)
-    /// and no override hides the walk.
+    /// no override hides the walk.
     patchable: bool,
+    /// Whether `nodes` has x-ray backdrops, whose content below follows the other windows: a
+    /// patch redoes it for all of them.
+    tiles: bool,
+    /// Room for the shares of a patch, kept between frames.
+    shares: Vec<(usize, f32)>,
     /// The key at the last damage diff, while only patches changed `nodes` since: `patched`
     /// then names every entry that may differ from that diff's snapshot.
     since: Option<PaintCacheKey>,
@@ -390,6 +394,8 @@ impl Default for PaintOrderCache {
             resolved_global: None,
             build_seq: 0,
             patchable: false,
+            tiles: false,
+            shares: Vec::new(),
             since: None,
             patched: Vec::new(),
             patches: 0,
@@ -538,6 +544,8 @@ impl Clone for SceneGraph {
                     resolved_global: c.resolved_global,
                     build_seq: c.build_seq,
                     patchable: c.patchable,
+                    tiles: c.tiles,
+                    shares: Vec::new(),
                     since: c.since,
                     patched: c.patched.clone(),
                     patches: c.patches,
@@ -1512,8 +1520,9 @@ impl SceneGraph {
         }
         cache.resolved = resolved;
         cache.key = Some(key);
-        cache.patchable = !nodes.iter().any(|n| follows_content(&n.kind))
-            && !(self.overrides.iter()).any(|ov| matches!(ov, SceneOverride::HideBaseLayer { .. }));
+        cache.patchable =
+            !(self.overrides.iter()).any(|ov| matches!(ov, SceneOverride::HideBaseLayer { .. }));
+        cache.tiles = nodes.iter().any(|n| follows_content(&n.kind));
         cache.since = None;
         cache.patched.clear();
         cache.nodes = nodes.into();
@@ -1668,7 +1677,48 @@ impl SceneGraph {
                 cache.entry_revs[first + k] = rev;
             }
         }
+        if cache.tiles {
+            self.patch_content_below(cache);
+        }
         true
+    }
+
+    /// After a patch, the x-ray backdrops whose content below changed (another window moved
+    /// over or away from them, or they moved) are written with it, as the full walk would.
+    /// Re-walked entries come out of the walk without it.
+    fn patch_content_below(&self, cache: &mut PaintOrderCache) {
+        let rev = cache.rebuilds.wrapping_add(1);
+        let mut shares = std::mem::take(&mut cache.shares);
+        content_below_shares(&cache.nodes, &mut shares);
+        for &(i, share) in &shares {
+            let rewalked = cache.entry_revs[i] == rev;
+            if !rewalked && cache.nodes[i].content_below.to_bits() == share.to_bits() {
+                continue;
+            }
+            if rewalked && share <= 0.0 {
+                continue;
+            }
+            if Arc::get_mut(&mut cache.nodes).is_none() {
+                cache.nodes = Arc::from(&cache.nodes[..]);
+            }
+            if Arc::get_mut(&mut cache.damage).is_none() {
+                cache.damage = Arc::from(&cache.damage[..]);
+            }
+            let nodes = Arc::get_mut(&mut cache.nodes).expect("the list is not shared");
+            let keys = Arc::get_mut(&mut cache.damage).expect("the list is not shared");
+            let own = if rewalked {
+                keys[i].1
+            } else {
+                damage_key(&nodes[i]).1
+            };
+            nodes[i].content_below = share;
+            keys[i].1 = keyed_with_share(own, share);
+            if !rewalked {
+                cache.patched.push(i);
+                cache.entry_revs[i] = rev;
+            }
+        }
+        cache.shares = shares;
     }
 
     /// Resolve the paint order, reusing what `cache` holds (with the build's number) when given.
@@ -2687,18 +2737,48 @@ fn follows_content(kind: &SceneNodeKind) -> bool {
 /// Set [`ResolvedNode::content_below`] on the x-ray backdrops of a paint order, and make the
 /// damage diff see it: the whole backdrop changes with it, also when only the other window moved.
 fn mark_content_below(nodes: &mut [ResolvedNode], damage: &mut [(Rect, u64)]) {
+    let mut shares = Vec::new();
+    content_below_shares(nodes, &mut shares);
+    for (i, share) in shares {
+        if share > 0.0 {
+            nodes[i].content_below = share;
+            damage[i].1 = keyed_with_share(damage[i].1, share);
+        }
+    }
+}
+
+/// The damage key of an x-ray backdrop whose own key is `own` and whose content below is
+/// `share`: the key itself when there is none.
+fn keyed_with_share(own: u64, share: f32) -> u64 {
+    if share <= 0.0 {
+        return own;
+    }
+    let mut h = Fingerprint::default();
+    own.hash(&mut h);
+    hash_f32(&mut h, share);
+    h.finish()
+}
+
+/// For each x-ray backdrop of `nodes`, its index and the share of other windows' content below
+/// it (0 for none), into `shares`.
+fn content_below_shares(nodes: &[ResolvedNode], shares: &mut Vec<(usize, f32)>) {
+    shares.clear();
     let tiles = nodes.iter().filter(|n| follows_content(&n.kind)).count();
     if tiles == 0 {
         return;
     }
     // The windows' content met so far, back to front.
     let mut below: Vec<(SurfaceId, Rect, f32, Option<Rect>)> = Vec::with_capacity(tiles);
-    for (node, damage) in nodes.iter_mut().zip(damage) {
+    for (i, node) in nodes.iter().enumerate() {
+        let tile = follows_content(&node.kind);
         let visible = match node.clip_rect {
             Some(clip) => node.world_bounds.intersection(clip),
             None => Some(node.world_bounds),
         };
         let Some(rect) = visible else {
+            if tile {
+                shares.push((i, 0.0));
+            }
             continue;
         };
         match node.kind {
@@ -2707,7 +2787,7 @@ fn mark_content_below(nodes: &mut [ResolvedNode], damage: &mut [(Rect, u64)]) {
             | SceneNodeKind::CloneNode {
                 source: surface, ..
             } => below.push((surface, rect, node.opacity, node.only_output)),
-            SceneNodeKind::BackdropBlur { surface, .. } if follows_content(&node.kind) => {
+            SceneNodeKind::BackdropBlur { surface, .. } if tile => {
                 let share = below
                     .iter()
                     .filter(|(s, _, _, output)| {
@@ -2728,15 +2808,11 @@ fn mark_content_below(nodes: &mut [ResolvedNode], damage: &mut [(Rect, u64)]) {
                     .fold(0.0, f32::max);
                 // Less than a step of 8 bits is nothing, and nearly all is all: one blur, not two.
                 let share = match share {
-                    s if s < 1.0 / 255.0 => continue,
+                    s if s < 1.0 / 255.0 => 0.0,
                     s if s > 254.0 / 255.0 => 1.0,
                     s => s,
                 };
-                node.content_below = share;
-                let mut h = Fingerprint::default();
-                damage.1.hash(&mut h);
-                hash_f32(&mut h, share);
-                damage.1 = h.finish();
+                shares.push((i, share));
             }
             _ => {}
         }
