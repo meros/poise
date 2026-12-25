@@ -30,8 +30,8 @@ Not in a group: the version number 0.9.0, last of all.
 2. **See whether a real screen shows what the benchmark does:** 5 to 7 times more instructions for
    each event of a 1000 Hz mouse, and 17 ms from the focus key to a frame. See
    [PERFORMANCE.md](PERFORMANCE.md#where-09-costs-more).
-3. **Find why Vulkan needs 16 to 18 % more CPU time** than GLES for a held resize key with 40
-   windows.
+3. **Keep Vulkan's small buffers from frame to frame.** Making them anew is why a held resize key
+   with 40 windows takes 16 to 18 % more CPU time than with GLES.
 4. **Use Vulkan for some normal days,** with sleep, lock and replug, and find why a frame after an
    unlock can take up to 0.9 s: see [VULKAN.md](VULKAN.md#why-vulkan-is-the-default).
 5. **Check on the real screen what no test can see:** variable refresh rate under a fullscreen

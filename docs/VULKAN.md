@@ -48,7 +48,7 @@ sleep, lock and replug were planned, and the owner chose to release without them
 | What | Asked for | Result |
 | --- | --- | --- |
 | GPU time | edge, with a wallpaper, 1, 10 and 40 windows: no scene slower than GLES | Met: 2 to 14 % less for each frame with 1 window, 1 to 18 % less with 10. With 40, from 6 % less to 3 % more, which is within the spread, and 46 % less while tiles are resized |
-| CPU time | the same runs: no scene with more CPU time than GLES | **Met but for one:** a held resize key with 40 windows takes 16 to 18 % more (3.7 against 3.1 ms for each frame). The cause is not known. A tile dragged with a 1000 Hz mouse, 10 windows, took 21 % more in this recording and 5 % less in the one without a wallpaper. Elsewhere the same or less within the spread, which is often 20 % and more |
+| CPU time | the same runs: no scene with more CPU time than GLES | **Met but for one:** a held resize key with 40 windows takes 16 to 18 % more (3.7 against 3.1 ms for each frame), because of `no-slab`: see below. A tile dragged with a 1000 Hz mouse, 10 windows, took 21 % more in this recording and 5 % less in the one without a wallpaper. Elsewhere the same or less within the spread, which is often 20 % and more |
 | GPU memory | the kernel's count at most 10 % above GLES | Met: below GLES at the peak and at rest, with 1, 10 and 40 windows (117 against 131 MB at rest with 1). In a run on 24 December it was 11 % above for about 10 s after drawing with 1 window; this recording does not show that |
 | Real use | three normal days with sleep, lock, replug and the big screen, without an error | **Not done.** In use on one laptop since 23 December 2026 |
 | Sleep and wake | the first frame is no slower than with GLES | **Not done.** Once, after 9 hours with dark screens, 0.35 s of drawing |
@@ -69,11 +69,14 @@ buffers it has imported, so that a wake need not bring them back. GLES cannot: S
 imported dmabufs in a cache of its own for as long as the client has them, and offers no way to
 empty it.
 
-Poise sets `ANV_DEBUG=no-slab` for itself, not for apps. Intel's driver otherwise packs small
-allocations into blocks of 2 to 8 MB that stay almost empty, 30 to 50 MB in all. The numbers above
-are from Mesa 26.3.2. The drivers of 26.2.6 and 26.3.1 know the option too. A Mesa that does not
-know it skips the name without a word (`parse_debug_string`; tried with a name that does not exist),
-and the memory is then back where it was.
+Poise sets `ANV_DEBUG=no-slab` for itself, not for apps. It saves memory and costs CPU time: about
+11 small buffers for each frame become objects of their own in the kernel, about 0.5 ms while 40
+windows are resized, and nothing at rest. Buffers that are used again from frame to frame will end
+that, after 0.9. Intel's driver otherwise packs small allocations into blocks of 2 to 8 MB that stay
+almost empty, 30 to 50 MB in all. The numbers above are from Mesa 26.3.2. The drivers of 26.2.6 and
+26.3.1 know the option too. A Mesa that does not know it skips the name without a word
+(`parse_debug_string`; tried with a name that does not exist), and the memory is then back where it
+was.
 
 ## What to expect
 
