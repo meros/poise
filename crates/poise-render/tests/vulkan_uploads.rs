@@ -155,3 +155,39 @@ fn what_waits_for_a_hidden_windows_upload_is_freed_without_a_frame() {
     }
     gpu.draw(SIDE, 90);
 }
+
+/// A window resized step by step gets a new picture of another size at each step. What the steps
+/// freed may be kept for the next ones, but once the session is quiet all of it is given back.
+#[test]
+fn a_resize_leaves_no_memory_behind_once_quiet() {
+    let mut gpu = Uploader::new();
+    let before = gpu.vk.allocated_bytes();
+    // Small enough to be kept: under 1 MB each. Growing and shrinking.
+    for (step, side) in [96, 128, 160, 192, 224, 256, 224, 192, 160, 128]
+        .into_iter()
+        .enumerate()
+    {
+        gpu.wait(Duration::from_millis(25));
+        let grey = 40 + step as u8 * 10;
+        gpu.upload(side, grey);
+        gpu.draw(side, grey);
+    }
+    // Back to the picture it had.
+    gpu.upload(16, 50);
+    gpu.draw(16, 50);
+    let give_up = Instant::now() + Duration::from_secs(20);
+    loop {
+        gpu.vk.release_uploads().expect("release");
+        if gpu.vk.retired_count() == 0 {
+            break;
+        }
+        assert!(Instant::now() < give_up, "{}", gpu.vk.retired_count());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        gpu.vk.allocated_bytes(),
+        before,
+        "all the steps freed is given back"
+    );
+    assert!(gpu.held() <= SMALL, "{}", gpu.held());
+}

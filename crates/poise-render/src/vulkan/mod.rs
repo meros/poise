@@ -504,6 +504,7 @@ impl VulkanRenderBackend {
         res.recorder.trim(&self.dev)?;
         res.recorder
             .release_spares(&self.dev, now, Duration::ZERO)?;
+        self.retire_edge_samples();
         self.dev.collect()?;
         self.dev.release_spare_memory();
         Ok(())
@@ -518,6 +519,7 @@ impl VulkanRenderBackend {
         res.recorder.flush_uploads(&self.dev)?;
         res.recorder
             .release_spares(&self.dev, now, Duration::ZERO)?;
+        self.retire_edge_samples();
         self.dev.collect()?;
         self.dev.release_spare_memory();
         Ok(())
@@ -562,15 +564,22 @@ impl VulkanRenderBackend {
             .chain(screens.into_values().map(|s| s.image))
             .collect();
         let memory = std::mem::take(&mut res.memory);
-        let edge = std::mem::take(&mut res.edge_samples);
-        self.free(images.into_iter().chain(edge.images));
+        self.free(images);
+        self.retire_edge_samples();
+        self.free_memory_targets(memory.into_values());
+        // What still waits for the GPU becomes spare when it is done. The next `release_uploads`
+        // empties the list, which the loop calls once it is quiet; the backends call this one
+        // without a `trim`.
+        self.dev.release_spare_memory();
+    }
+
+    /// Gives back what edge colours were sampled in; the next sampling makes it again.
+    fn retire_edge_samples(&mut self) {
+        let edge = std::mem::take(&mut self.res_mut().edge_samples);
+        self.free(edge.images);
         if let Some(buffer) = edge.buffer {
             self.dev.retire_buffer(buffer);
         }
-        self.free_memory_targets(memory.into_values());
-        // What still waits for the GPU becomes spare when it is done, and the next
-        // `release_uploads` or `trim` frees that.
-        self.dev.release_spare_memory();
     }
 
     fn now(&self) -> Instant {
@@ -1870,6 +1879,9 @@ fn sample_edge_colors<'a>(
     rec.begin(dev)?;
     let mut waits = Vec::new();
     for ((texture, opaque, src), (i, image)) in wanted.zip(kept.images.iter().enumerate()) {
+        // What the image was last used for ran and was waited for, or never ran, if a sampling
+        // failed and its recording was dropped. It is cleared whole.
+        image.state.set(ImageState::Undefined);
         frame::decode_texture(
             dev,
             pipelines,
