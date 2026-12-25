@@ -53,14 +53,14 @@ sleep, lock and replug were planned, and the owner chose to release without them
 | Real use | three normal days with sleep, lock, replug and the big screen, without an error | **Not done.** In use on one laptop since 23 December 2026 |
 | Sleep and wake | the first frame is no slower than with GLES | Two short sleeps worked, 24 s and 5 s on 25 December 2026 (lid closed and opened), without a crash or a fallback. The first frame took 0.39 and 0.40 s, all but 0.02 s of it the kernel setting the screen's mode. **Not done:** a long sleep, and the same with GLES |
 | A live switch | (not on the list then) | Done on the laptop's own screen on 25 December 2026, from one Vulkan build to the next: no window lost, the first picture 0.33 s after the new Poise started |
-| A login with Vulkan | (not on the list then) | Done once: on 25 December 2026 after a restart of the computer, on the laptop's own screen (2880x1800, 120 Hz). The first picture came 1.9 s after Poise started, without a fallback, and the first 409 frames missed no refresh |
+| A login with Vulkan | (not on the list then) | Done twice, both on 25 December 2026 after a restart of the computer, without a fallback. The first time, on the laptop's own screen (2880x1800, 120 Hz), the first picture came 1.9 s after Poise started, and the first 409 frames missed no refresh |
 | Fallback | a Vulkan that cannot start, and one that fails while it draws, end in GLES | Tested on the virtual card, and at logins in a virtual machine where Vulkan crashed or hung |
 
 The numbers are from `docs/baselines/v0.9-wallpaper.json`, recorded on 25 December 2026: paired,
 alternating runs without a screen, on one laptop with Intel Lunar Lake graphics and Mesa 26.3.2.
 **On AMD and NVIDIA Vulkan has never been tried.** On that laptop two frames took 0.3 and 0.9 s
 shortly after an unlock on 24 December, and their cause is not known. The log now says what such a
-frame waited for. By 15:10 on 25 December it had named 25 frames of 0.25 s or more, in six hours of
+frame waited for. By 15:05 on 25 December it had named 25 frames of 0.25 s or more, in six hours of
 use with two screens:
 
 - 20 were the first on a screen that lights up. The kernel took 0.24 to 0.47 s of each to set the
