@@ -121,20 +121,22 @@ during the mode set, or the cause is another.
 - **Ruled out:** link bandwidth (SDR already runs 10 bits).
 - **Unlikely:** panel self refresh (off in SDR; not read in HDR), a wrong metadata blob (its values follow
   the EDID, from reading the code), a night-light ramp (none was running at the second trial).
-- **Not checked:** whether our own 10-bit picture is black. No test reads back what the GPU leaves in an
-  `XR30` scanout buffer; `hdr_output.rs` draws on llvmpipe in 8 bits.
+- **Ruled out on 2026-12-25:** our own 10-bit picture. `crates/poise-render/tests/hdr_gpu_readback.rs` draws
+  on the real card, with GLES and with Vulkan, into an `XR30` buffer of every layout, `4_TILED_LNL_CCS`
+  too, and reads the expected PQ codes back. It does not cover how the display engine reads the buffer.
+- **Not special to Poise (reading the 7.3.9 source):** that the panel goes dark for the switch. A change of
+  the HDR packets always forces a full mode set (`infoframes.enable` in `intel_pipe_config_compare`).
 - **Seen elsewhere:** an HP Spectre with an Intel GPU and a Samsung OLED
   [goes black in GNOME](https://discussion.fedoraproject.org/t/black-screen-when-turning-on-hdr-in-gnome/160877)
   and works in Windows. So it may not be Poise.
 
 Next, if this is taken up again:
 
-1. Draw a known desktop into an `XR30` buffer on the real GPU, off-screen, and read it back. Black: the fault
-   is ours.
-2. If the picture is right, try a kernel that uses Intel's HDR interface on eDP 1.5 while HDR is on, so the
-   registers are set in the mode set. `enable_dpcd_backlight=3` does not get there: the version check stands
-   before it.
-3. Only then another trial on the panel, 10 s at most.
+1. Show HDR with plain sway on the same panel: `dev/hdr-control-run.sh`. It reads the registers under sway and
+   under Poise. A picture with sway: the fault is in what Poise sets on the connector or the planes, and the
+   two readings are the place to look. Black with sway too: the fault is in the kernel or the panel.
+2. If it is the kernel, try one that uses Intel's HDR interface on eDP 1.5 while HDR is on, so the registers
+   are set in the mode set. `enable_dpcd_backlight=3` does not get there: the version check stands before it.
 
 ## Re-probing
 
