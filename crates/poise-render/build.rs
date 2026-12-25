@@ -57,6 +57,12 @@ fn stages() -> Vec<(&'static str, Stage, &'static str)> {
         ("region_vert", Vert, shaders::REGION_VERT_SHADER),
         ("solid", Frag, shaders::SOLID_SQUIRCLE_FRAG_SHADER),
         ("solid_fetch", Frag, shaders::SOLID_FETCH_NC_FRAG_SHADER),
+        ("solid_heavy", Frag, shaders::SOLID_HEAVY_FRAG_SHADER),
+        (
+            "solid_heavy_fetch",
+            Frag,
+            shaders::SOLID_HEAVY_FETCH_NC_FRAG_SHADER,
+        ),
         ("surface", Frag, shaders::SURFACE_TEX_2D_FRAG_SHADER),
         (
             "surface_fetch",

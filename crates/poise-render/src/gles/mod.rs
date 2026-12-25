@@ -45,10 +45,10 @@ pub use self::pool::target_allocations;
 use self::pool::{FboTarget, MipmapPyramid, OutputFboPool, View, XrayKey, create_fbo};
 use self::programs::{
     BackdropBlurProgram, CrossfadeProgram, EncodeProgram, KawaseProgram, LanczosProgram,
-    LiquidGlassProgram, PresentProgram, SavedGlState, ShadowProgram, SolidProgram,
-    SurfaceTexProgram, TextProgram, build_crossfade_program, build_liquid_glass_program,
-    build_solid_program, build_surface_tex_program, link_program, parse_hex_linear_rgb,
-    uniform_loc,
+    LiquidGlassProgram, PresentProgram, SavedGlState, ShadowProgram, SolidHeavyProgram,
+    SolidProgram, SurfaceTexProgram, TextProgram, build_crossfade_program,
+    build_liquid_glass_program, build_solid_heavy_program, build_solid_program,
+    build_surface_tex_program, link_program, parse_hex_linear_rgb, uniform_loc,
 };
 use self::state_cache::{CachedGl, GlStateCache};
 use crate::backend::{ActiveRendererKind, FrameStats, RenderError};
@@ -74,6 +74,7 @@ use crate::shaders::{
     FULLSCREEN_VERT_SHADER, KAWASE_DOWN_FRAG_SHADER, KAWASE_UP_FRAG_SHADER,
     LANCZOS2_DOWNSCALE_FRAG_SHADER, LIQUID_GLASS_EXT_FRAG_SHADER, LIQUID_GLASS_FRAG_SHADER,
     QUAD_VERT_SHADER, REGION_VERT_SHADER, SOLID_FETCH_FRAG_SHADER, SOLID_FETCH_NC_FRAG_SHADER,
+    SOLID_HEAVY_FETCH_FRAG_SHADER, SOLID_HEAVY_FETCH_NC_FRAG_SHADER, SOLID_HEAVY_FRAG_SHADER,
     SOLID_SQUIRCLE_FRAG_SHADER, SURFACE_TEX_2D_FETCH_FRAG_SHADER,
     SURFACE_TEX_2D_FETCH_NC_FRAG_SHADER, SURFACE_TEX_2D_FRAG_SHADER,
     SURFACE_TEX_EXT_FETCH_FRAG_SHADER, SURFACE_TEX_EXT_FETCH_NC_FRAG_SHADER,
@@ -264,6 +265,8 @@ struct SurfaceFetch {
     tex_ext: Option<SurfaceTexProgram>,
     /// A window's outline fading with the window.
     solid: Option<SolidProgram>,
+    /// The same with heavier sides.
+    solid_heavy: Option<SolidHeavyProgram>,
     /// Resize crossfades, `[2D/2D, EXT/EXT, 2D/EXT, EXT/2D]` as in `draw_crossfade_surface`.
     crossfade: [Option<CrossfadeProgram>; 4],
     /// Set for the non-coherent extension: called before each draw, so it reads what the
@@ -286,12 +289,13 @@ impl SurfaceFetch {
                 .into_owned()
         };
         let has = |name: &str| extensions.split_ascii_whitespace().any(|e| e == name);
-        let (frag_2d, frag_ext, frag_solid, frag_crossfade, barrier) =
+        let (frag_2d, frag_ext, frag_solid, frag_solid_heavy, frag_crossfade, barrier) =
             if has("GL_EXT_shader_framebuffer_fetch") {
                 (
                     SURFACE_TEX_2D_FETCH_FRAG_SHADER,
                     SURFACE_TEX_EXT_FETCH_FRAG_SHADER,
                     SOLID_FETCH_FRAG_SHADER,
+                    SOLID_HEAVY_FETCH_FRAG_SHADER,
                     CROSSFADE_FETCH_FRAG_SHADERS,
                     None,
                 )
@@ -308,6 +312,7 @@ impl SurfaceFetch {
                     SURFACE_TEX_2D_FETCH_NC_FRAG_SHADER,
                     SURFACE_TEX_EXT_FETCH_NC_FRAG_SHADER,
                     SOLID_FETCH_NC_FRAG_SHADER,
+                    SOLID_HEAVY_FETCH_NC_FRAG_SHADER,
                     CROSSFADE_FETCH_NC_FRAG_SHADERS,
                     Some(barrier),
                 )
@@ -325,13 +330,15 @@ impl SurfaceFetch {
             .then(|| link_program(gl, QUAD_VERT_SHADER, frag_ext).ok())
             .flatten()
             .map(|id| build_surface_tex_program(gl, id));
-        let solid = match link_program(gl, QUAD_VERT_SHADER, frag_solid) {
-            Ok(id) => Some(build_solid_program(gl, id)),
+        let outline = |frag| match link_program(gl, QUAD_VERT_SHADER, frag) {
+            Ok(id) => Some(id),
             Err(err) => {
                 warn!("framebuffer-fetch outline shader failed ({err}); blending approximately");
                 None
             }
         };
+        let solid = outline(frag_solid).map(|id| build_solid_program(gl, id));
+        let solid_heavy = outline(frag_solid_heavy).map(|id| build_solid_heavy_program(gl, id));
         let crossfade = std::array::from_fn(|i| {
             // Index 0 samples two 2D textures; the rest need external textures.
             (i == 0 || external)
@@ -347,6 +354,7 @@ impl SurfaceFetch {
             tex_2d,
             tex_ext,
             solid,
+            solid_heavy,
             crossfade,
             barrier,
         })
@@ -361,6 +369,7 @@ struct GlesPipeline {
     text_verts: Vec<f32>,
 
     solid_prog: SolidProgram,
+    solid_heavy_prog: SolidHeavyProgram,
     tex_2d_prog: SurfaceTexProgram,
     tex_ext_prog: Option<SurfaceTexProgram>,
     /// Surface programs that blend translucent sRGB pixels exactly, when the driver can fetch.
@@ -1579,6 +1588,7 @@ impl GlesRenderBackend {
 impl GlesPipeline {
     fn init(gl: &CachedGl<'_>) -> Result<Self, RenderError> {
         let solid_prog_id = link_program(gl, QUAD_VERT_SHADER, SOLID_SQUIRCLE_FRAG_SHADER)?;
+        let solid_heavy_id = link_program(gl, QUAD_VERT_SHADER, SOLID_HEAVY_FRAG_SHADER)?;
         let tex_2d_id = link_program(gl, QUAD_VERT_SHADER, SURFACE_TEX_2D_FRAG_SHADER)?;
         let tex_ext_id = match link_program(gl, QUAD_VERT_SHADER, SURFACE_TEX_EXT_FRAG_SHADER) {
             Ok(id) => Some(id),
@@ -1701,6 +1711,7 @@ impl GlesPipeline {
             text_vbo,
             text_verts: Vec::with_capacity(1024),
             solid_prog: build_solid_program(gl, solid_prog_id),
+            solid_heavy_prog: build_solid_heavy_program(gl, solid_heavy_id),
             tex_2d_prog: build_surface_tex_program(gl, tex_2d_id),
             tex_ext_prog: tex_ext_id.map(|id| build_surface_tex_program(gl, id)),
             surface_fetch: SurfaceFetch::init(gl, tex_ext_id.is_some()),
@@ -2833,12 +2844,21 @@ impl GlesPipeline {
         // An outline fades as the client content inside it does, which blends in sRGB.
         let thickness = outline.thickness;
         let fades = thickness > 0.0 && opacity < 0.999;
-        let fetch = self
-            .surface_fetch
-            .as_ref()
-            .filter(|_| fades)
-            .and_then(|f| Some((f.solid.as_ref()?, f.barrier)));
-        let prog = fetch.map_or(&self.solid_prog, |(p, _)| p);
+        let fetch = self.surface_fetch.as_ref().filter(|_| fades).and_then(|f| {
+            let ready = match outline.heavy {
+                Some(_) => f.solid_heavy.is_some(),
+                None => f.solid.is_some(),
+            };
+            ready.then_some(f)
+        });
+        let heavy = outline.heavy.map(|heavy| {
+            let of_fetch = fetch.and_then(|f| f.solid_heavy.as_ref());
+            (heavy, of_fetch.unwrap_or(&self.solid_heavy_prog))
+        });
+        let prog = match heavy {
+            Some((_, prog)) => &prog.solid,
+            None => (fetch.and_then(|f| f.solid.as_ref())).unwrap_or(&self.solid_prog),
+        };
         let faded = |color| {
             if fades && fetch.is_none() {
                 fade_without_fetch(color, opacity)
@@ -2846,8 +2866,6 @@ impl GlesPipeline {
                 (color, opacity)
             }
         };
-        let heavy = outline.heavy.map_or(([0.0; 4], color), |h| (h.by, h.color));
-        let ([left, top, right, bottom], (heavy_color, _)) = (heavy.0, faded(heavy.1));
         let (color, opacity) = faded(color);
         unsafe {
             gl.UseProgram(prog.id);
@@ -2868,12 +2886,15 @@ impl GlesPipeline {
             gl.Uniform1f(prog.u_opacity, opacity);
             gl.Uniform1f(prog.u_rim_highlight, rim_highlight);
             gl.Uniform1f(prog.u_border_thickness, thickness);
-            gl.Uniform4f(prog.u_heavy, left, top, right, bottom);
-            let c = heavy_color;
-            gl.Uniform4f(prog.u_heavy_color, c.r, c.g, c.b, c.a);
+            if let Some((heavy, prog)) = heavy {
+                let [left, top, right, bottom] = heavy.by;
+                gl.Uniform4f(prog.u_heavy, left, top, right, bottom);
+                let (c, _) = faded(heavy.color);
+                gl.Uniform4f(prog.u_heavy_color, c.r, c.g, c.b, c.a);
+            }
             gl.BindVertexArray(self.vao);
-            if let Some((_, barrier)) = fetch {
-                if let Some(barrier) = barrier {
+            if let Some(fetch) = fetch {
+                if let Some(barrier) = fetch.barrier {
                     barrier();
                 }
                 draw_quad(gl, true);

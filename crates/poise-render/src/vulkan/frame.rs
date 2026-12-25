@@ -1002,8 +1002,8 @@ impl FrameContext<'_> {
         };
         // An outline fades as the client content inside it does.
         let thickness = outline.thickness;
-        let (heavy, heavy_color) = outline.heavy.map_or(([0.0; 4], color), |h| (h.by, h.color));
-        let program = if thickness > 0.0 && opacity < 0.999 {
+        let fades = thickness > 0.0 && opacity < 0.999;
+        let program = if fades {
             Program::SolidFetch
         } else if sharp
             && thickness <= 0.0
@@ -1015,22 +1015,41 @@ impl FrameContext<'_> {
         } else {
             Program::Solid
         };
+        let quad = quad_params(&quad, quad_size, canvas.size_f32());
+        let params = shaders::solid::Params {
+            u_color: rgba(color),
+            u_rect_size: [size.0, size.1],
+            u_corner_radius: radius,
+            u_squircle_exp: exponent,
+            u_opacity: opacity,
+            u_rim_highlight: rim_highlight,
+            u_border_thickness: thickness,
+            u_rect_offset: offset,
+            u_sharp: i32::from(sharp),
+        };
+        let Some(heavy) = outline.heavy else {
+            return self.draw(rec, program, &quad, &params, &[], Vertices::Quad);
+        };
         self.draw(
             rec,
-            program,
-            &quad_params(&quad, quad_size, canvas.size_f32()),
-            &shaders::solid::Params {
-                u_color: rgba(color),
-                u_rect_size: [size.0, size.1],
-                u_corner_radius: radius,
-                u_squircle_exp: exponent,
-                u_opacity: opacity,
-                u_rim_highlight: rim_highlight,
-                u_border_thickness: thickness,
-                u_heavy: heavy,
-                u_heavy_color: rgba(heavy_color),
-                u_rect_offset: offset,
-                u_sharp: i32::from(sharp),
+            if fades {
+                Program::SolidHeavyFetch
+            } else {
+                Program::SolidHeavy
+            },
+            &quad,
+            &shaders::solid_heavy::Params {
+                u_color: params.u_color,
+                u_rect_size: params.u_rect_size,
+                u_corner_radius: params.u_corner_radius,
+                u_squircle_exp: params.u_squircle_exp,
+                u_opacity: params.u_opacity,
+                u_rim_highlight: params.u_rim_highlight,
+                u_border_thickness: params.u_border_thickness,
+                u_rect_offset: params.u_rect_offset,
+                u_sharp: params.u_sharp,
+                u_heavy: heavy.by,
+                u_heavy_color: rgba(heavy.color),
             },
             &[],
             Vertices::Quad,
