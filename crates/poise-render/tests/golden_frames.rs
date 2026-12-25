@@ -7,8 +7,7 @@
 //! Run with `POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-render --features gles,vulkan golden_frames::`
 //! to regenerate golden PNGs after intentional visual refinements.
 
-#[path = "support/mirror.rs"]
-mod mirror;
+use crate::support::mirror;
 
 use std::path::PathBuf;
 

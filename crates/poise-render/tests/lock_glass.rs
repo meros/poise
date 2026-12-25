@@ -11,8 +11,7 @@
 //!
 //! `POISE_LOCK_GLASS_DUMP=<dir>` saves each scale's locked frame there.
 
-#[path = "support/mirror.rs"]
-mod mirror;
+use crate::support::mirror;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;

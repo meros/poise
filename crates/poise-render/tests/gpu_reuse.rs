@@ -3,10 +3,8 @@
 //! mipmap pyramids over the byte budget are not built again every frame while two outputs draw
 //! them, and blur targets made again after an idle spell cost no missed frame.
 
-#[path = "support/buffer.rs"]
-mod buffer;
-#[path = "support/render_node.rs"]
-mod render_node;
+use crate::support::buffer;
+use crate::support::render_node;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

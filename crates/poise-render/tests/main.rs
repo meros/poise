@@ -26,6 +26,7 @@ mod llvmpipe_wakeups;
 mod lock_glass;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod region_targets;
+mod support;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod tile_backdrop;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
