@@ -5,6 +5,7 @@
 pub mod bindings;
 pub mod sway;
 mod sway_input;
+mod toml_check;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -21,10 +22,14 @@ pub use poise_shell::config::{
     OutputModeConfig, PointerConfig, ShortcutsInhibitorPolicy, TouchpadConfig, WallpaperConfig,
     XcursorTheme, XwaylandMode,
 };
-use poise_types::{FontDescription, TitleBars};
+use poise_types::{
+    CornerShape, EdgeSettings, FontDescription, MotionKind, MotionTime, Setting, TitleBars,
+    WindowDim,
+};
 use poise_wm::{
-    BoundWorkspace, HideEdgeBorders, LayerEffects, LayoutMode, SmartBorders, SmartGaps, Wallpaper,
-    WindowAssignRule, WindowBlur, WindowRule, WindowShadow, WorkspaceAssignment,
+    BoundWorkspace, HideEdgeBorders, LayerEffects, LayoutMode, OwnGaps, SideGaps, SmartBorders,
+    SmartGaps, Wallpaper, WindowAssignRule, WindowBlur, WindowRule, WindowShadow,
+    WorkspaceAssignment,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
@@ -213,7 +218,11 @@ impl FloatingModifierConfig {
 #[serde(default)]
 pub struct LayoutConfig {
     pub inner_gap: f32,
+    /// Negative to take back what the inner gap leaves at the edges.
     pub outer_gap: f32,
+    /// Sides with an outer gap of their own: `gaps top <n>` and the like.
+    #[serde(skip_serializing_if = "SideGaps::is_empty")]
+    pub side_gaps: SideGaps,
     pub default_layout: LayoutMode,
     /// Sway `smart_gaps on|off|inverse_outer`.
     pub smart_gaps: SmartGaps,
@@ -238,6 +247,7 @@ impl Default for LayoutConfig {
         Self {
             inner_gap: 4.0,
             outer_gap: 0.0,
+            side_gaps: SideGaps::default(),
             default_layout: LayoutMode::SplitH,
             smart_gaps: SmartGaps::Off,
             workspace_auto_back_and_forth: false,
@@ -305,6 +315,8 @@ pub struct AppearanceConfig {
     /// Sway `hide_edge_borders none|smart|smart_no_gaps`.
     pub hide_edge_borders: HideEdgeBorders,
     pub corner_radius: f32,
+    /// SwayFX `smart_corner_radius`: a window that fills the screen has square corners.
+    pub smart_corner_radius: bool,
     /// Corner shape: `2.0` is a circular arc, `3.2` the Poise squircle.
     pub corner_exponent: f32,
     /// Hide the tab/stack title bar when a tabbed or stacked container has only a single window
@@ -321,6 +333,10 @@ pub struct AppearanceConfig {
     pub focused_border: Oklch,
     pub blur: WindowBlur,
     pub shadow: WindowShadow,
+    /// `default_dim_inactive` and its colours.
+    pub dim: WindowDim,
+    /// `poise_edge { ... }`: what only the edge look has.
+    pub edge: EdgeSettings,
     /// Title and tab text font (sway `font pango:<families> [style] <size>`); `None` is the
     /// system's sans-serif. In TOML: `font = "Sans Medium 10"`.
     #[serde(
@@ -347,6 +363,7 @@ impl Default for AppearanceConfig {
             smart_borders: SmartBorders::Off,
             hide_edge_borders: HideEdgeBorders::None,
             corner_radius: 12.0,
+            smart_corner_radius: false,
             corner_exponent: 3.2,
             hide_lone_tab: false,
             spring_stiffness: 420.0,
@@ -356,6 +373,8 @@ impl Default for AppearanceConfig {
             focused_border: Oklch::new(0.74, 0.14, 235.0, 1.0),
             blur: WindowBlur::default(),
             shadow: WindowShadow::default(),
+            dim: WindowDim::default(),
+            edge: EdgeSettings::default(),
             font: None,
             titles: None,
             explicit: Explicit::default(),
@@ -426,6 +445,12 @@ impl AppearanceConfig {
         if !set.shadows && out.shadow.enabled == plain.shadow.enabled {
             out.shadow.enabled = true;
         }
+        if let Some(shape) = self.edge.corner_shape {
+            out.corner_exponent = shape.0;
+        }
+        if let Some(scale) = self.edge.open_scale {
+            out.open_scale = scale;
+        }
         out
     }
 
@@ -433,6 +458,191 @@ impl AppearanceConfig {
     pub fn spring_config(&self) -> SpringConfig {
         SpringConfig::critically_damped(f64::from(self.spring_stiffness))
     }
+
+    /// Whether anything moves at all. `animation_duration_ms 0` beats every other time.
+    #[must_use]
+    pub fn animates(&self) -> bool {
+        self.animate_layout && self.animation_duration_ms > 0.0
+    }
+
+    /// How long each kind of motion takes: `animation` in `poise_edge`, else what
+    /// `animation_duration_ms` and `spring_stiffness` give.
+    #[must_use]
+    pub fn motion(&self) -> Motion {
+        let set = self.edge.animation;
+        let or = |time: Option<MotionTime>, other: f32| time.map_or(other, |t| t.0);
+        Motion {
+            open_ms: or(set.open, self.animation_duration_ms),
+            close_ms: or(set.close, self.animation_duration_ms * 2.0 / 3.0),
+            ring_ms: or(set.ring, 150.0),
+            spring: match set.moving {
+                None => Some(self.spring_config()),
+                Some(MotionTime(ms)) => {
+                    (ms > 0.0).then(|| SpringConfig::critically_damped_in(f64::from(ms)))
+                }
+            },
+        }
+    }
+
+    /// The title bars, with the look's own colours when the config has none.
+    fn titles_mut(&mut self) -> &mut TitleBars {
+        let ring = self.focused_border;
+        self.titles.get_or_insert_with(|| {
+            let mut titles = TitleBars::default();
+            let ring = ring.to_linear_rgba().to_srgba();
+            titles.focused.child_border = ring;
+            titles.focused.indicator = ring;
+            titles
+        })
+    }
+
+    /// Take over one setting, of a config line or a command.
+    pub fn set(&mut self, setting: &Setting) {
+        match setting {
+            Setting::BorderWidth(w) => {
+                self.border_width = *w;
+                self.explicit.border_width = true;
+            }
+            Setting::FloatingBorderWidth(w) => self.floating_border_width = Some(*w),
+            Setting::CornerRadius(r) => {
+                self.corner_radius = *r;
+                self.explicit.corner_radius = true;
+            }
+            Setting::SmartCornerRadius(on) => self.smart_corner_radius = *on,
+            Setting::Blur(on) => self.blur.enabled = *on,
+            Setting::BlurXray(on) => self.blur.xray = *on,
+            Setting::BlurPasses(n) => self.blur.passes = *n,
+            Setting::BlurRadius(v) => self.blur.radius = *v,
+            Setting::BlurNoise(v) => self.blur.noise = *v,
+            Setting::BlurBrightness(v) => self.blur.brightness = *v,
+            Setting::BlurContrast(v) => self.blur.contrast = *v,
+            Setting::BlurSaturation(v) => self.blur.saturation = *v,
+            Setting::Shadows(on) => {
+                self.shadow.enabled = *on;
+                self.explicit.shadows = true;
+            }
+            Setting::ShadowBlurRadius(v) => {
+                self.shadow.blur_radius = *v;
+                self.explicit.shadow_shape = true;
+            }
+            Setting::ShadowOffset(offset) => {
+                self.shadow.offset = *offset;
+                self.explicit.shadow_shape = true;
+            }
+            Setting::ShadowColor(color) => {
+                self.shadow.color = *color;
+                self.explicit.shadow_shape = true;
+            }
+            Setting::ShadowInactiveColor(color) => {
+                self.shadow.inactive_color = Some(*color);
+                self.explicit.shadow_shape = true;
+            }
+            Setting::DimInactive(amount) => self.dim.amount = *amount,
+            Setting::DimColor(color) => self.dim.unfocused = *color,
+            Setting::DimUrgentColor(color) => self.dim.urgent = *color,
+            Setting::Font(font) => self.font = Some(font.clone()),
+            Setting::TitleAlign(align) => {
+                self.titles_mut().align = *align;
+                self.explicit.title_align = true;
+            }
+            Setting::TitlePadding([h, v]) => {
+                let titles = self.titles_mut();
+                (titles.padding_h, titles.padding_v) = (*h, *v);
+                self.explicit.title_padding = true;
+            }
+            Setting::AnimationDuration(ms) => {
+                self.animation_duration_ms = *ms;
+                self.explicit.animation_duration_ms = true;
+            }
+            Setting::LoneRing(on) => self.edge.lone_ring = *on,
+            Setting::NextWindow(next) => self.edge.next_window = *next,
+            Setting::Lines(on) => self.edge.lines = *on,
+            Setting::Tone(tone) => self.edge.tone = *tone,
+            Setting::CornerShape(shape) => self.edge.corner_shape = Some(*shape),
+            Setting::ShadowsUnder(under) => self.edge.shadows_under = *under,
+            Setting::Tabs(tabs) => self.edge.tabs = *tabs,
+            Setting::OpenScale(scale) => self.edge.open_scale = Some(*scale),
+            Setting::Animation(kind, time) => {
+                let set = &mut self.edge.animation;
+                *match kind {
+                    MotionKind::Open => &mut set.open,
+                    MotionKind::Close => &mut set.close,
+                    MotionKind::Move => &mut set.moving,
+                    MotionKind::Ring => &mut set.ring,
+                } = Some(*time);
+            }
+        }
+    }
+
+    /// What each setting is with `look`, by its name, for the text of a warning.
+    #[must_use]
+    pub fn settings_now(&self, look: LookKind) -> BTreeMap<String, String> {
+        let a = self.for_look(look);
+        let titles = a.titles.unwrap_or_default();
+        let motion = a.motion();
+        let time = |kind, ms| Setting::Animation(kind, MotionTime(ms));
+        let mut now: BTreeMap<String, String> = [
+            Setting::BorderWidth(a.border_width),
+            Setting::FloatingBorderWidth(a.floating_border_width.unwrap_or(a.border_width)),
+            Setting::CornerRadius(a.corner_radius),
+            Setting::SmartCornerRadius(a.smart_corner_radius),
+            Setting::Blur(a.blur.enabled),
+            Setting::BlurXray(a.blur.xray),
+            Setting::BlurPasses(a.blur.passes),
+            Setting::BlurRadius(a.blur.radius),
+            Setting::BlurNoise(a.blur.noise),
+            Setting::BlurBrightness(a.blur.brightness),
+            Setting::BlurContrast(a.blur.contrast),
+            Setting::BlurSaturation(a.blur.saturation),
+            Setting::Shadows(a.shadow.enabled),
+            Setting::ShadowBlurRadius(a.shadow.blur_radius),
+            Setting::ShadowOffset(a.shadow.offset),
+            Setting::ShadowColor(a.shadow.color),
+            Setting::ShadowInactiveColor(a.shadow.color_for(false)),
+            Setting::DimInactive(a.dim.amount),
+            Setting::DimColor(a.dim.unfocused),
+            Setting::DimUrgentColor(a.dim.urgent),
+            Setting::TitleAlign(titles.align),
+            Setting::TitlePadding([titles.padding_h, titles.padding_v]),
+            Setting::AnimationDuration(a.animation_duration_ms),
+            Setting::LoneRing(a.edge.lone_ring),
+            Setting::NextWindow(a.edge.next_window),
+            Setting::Lines(a.edge.lines),
+            Setting::Tone(a.edge.tone),
+            Setting::CornerShape(CornerShape(a.corner_exponent)),
+            Setting::ShadowsUnder(a.edge.shadows_under),
+            Setting::Tabs(a.edge.tabs),
+            Setting::OpenScale(a.open_scale),
+            time(MotionKind::Open, motion.open_ms),
+            time(MotionKind::Close, motion.close_ms),
+            time(MotionKind::Ring, motion.ring_ms),
+        ]
+        .iter()
+        .map(|setting| (setting.name().to_string(), setting.value()))
+        .collect();
+        let font = a.font.map(|f| f.to_pango_string());
+        now.insert(
+            "font".to_string(),
+            font.unwrap_or_else(|| "the system's font".to_string()),
+        );
+        let moving = a.edge.animation.moving;
+        now.insert(
+            "poise_edge animation move".to_string(),
+            moving.map_or("the usual spring".to_string(), |t| t.to_string()),
+        );
+        now
+    }
+}
+
+/// How long the edge look takes for each kind of motion; 0 is at once.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Motion {
+    pub open_ms: f32,
+    pub close_ms: f32,
+    /// A ring or a line that changes.
+    pub ring_ms: f32,
+    /// Moves and resizes; `None` is at once.
+    pub spring: Option<SpringConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -455,6 +665,9 @@ pub struct PoiseConfig {
     pub window_assigns: Vec<WindowAssignRule>,
     /// Sway `workspace <name> output <outputs...>`, in config order.
     pub workspace_outputs: Vec<WorkspaceAssignment>,
+    /// Sway `workspace <name> gaps <kind> <n>`, by name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspace_gaps: BTreeMap<String, OwnGaps>,
     pub layer_effects: BTreeMap<String, LayerEffects>,
     pub custom_keybindings: Vec<Keybinding>,
     pub switch_bindings: Vec<SwitchBinding>,
@@ -519,6 +732,7 @@ impl Default for PoiseConfig {
             window_rules: Vec::new(),
             window_assigns: Vec::new(),
             workspace_outputs: Vec::new(),
+            workspace_gaps: BTreeMap::new(),
             layer_effects: BTreeMap::new(),
             custom_keybindings: Vec::new(),
             switch_bindings: Vec::new(),
@@ -568,8 +782,15 @@ impl ConfigDiff {
 
 impl PoiseConfig {
     pub fn from_toml(src: &str) -> Result<Self, ConfigError> {
-        let mut cfg: Self = toml::from_str(src)?;
-        let file: toml::Table = toml::from_str(src)?;
+        let mut file: toml::Table = toml::from_str(src)?;
+        let warnings = toml_check::take_bad_values(src, &mut file);
+        // Without a bad value the text itself is read: its errors name the line.
+        let mut cfg: Self = if warnings.is_empty() {
+            toml::from_str(src)?
+        } else {
+            file.clone().try_into()?
+        };
+        cfg.parse_warnings = warnings;
         if let Some(appearance) = file.get("appearance").and_then(toml::Value::as_table) {
             cfg.appearance.explicit = Explicit::of_toml(appearance);
         }
@@ -590,7 +811,11 @@ impl PoiseConfig {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"));
         if is_toml {
             let text = std::fs::read_to_string(path)?;
-            Self::from_toml(&text)
+            let mut config = Self::from_toml(&text)?;
+            for warning in &mut config.parse_warnings {
+                warning.file = Some(path.to_path_buf());
+            }
+            Ok(config)
         } else {
             let parsed = sway::parse_sway_config_file(path)?;
             parsed.config.validate()?;
@@ -642,8 +867,10 @@ impl PoiseConfig {
                 self.input.shortcuts_inhibit_escape
             )));
         }
-        if self.layout.inner_gap < 0.0 || self.layout.outer_gap < 0.0 {
-            return Err(ConfigError::Validation("gaps must be >= 0".to_string()));
+        if self.layout.inner_gap < 0.0 {
+            return Err(ConfigError::Validation(
+                "the inner gap must be >= 0".to_string(),
+            ));
         }
         if self.appearance.border_width < 0.0 || self.appearance.corner_radius < 0.0 {
             return Err(ConfigError::Validation(
@@ -761,7 +988,8 @@ impl PoiseConfig {
     #[must_use]
     pub fn diff(&self, next: &Self) -> ConfigDiff {
         ConfigDiff {
-            layout_changed: self.layout != next.layout,
+            layout_changed: self.layout != next.layout
+                || self.workspace_gaps != next.workspace_gaps,
             appearance_changed: self.appearance != next.appearance,
             keymap_changed: self.terminal != next.terminal
                 || self.custom_keybindings != next.custom_keybindings
@@ -902,8 +1130,6 @@ mod tests {
         assert!(diff.layout_changed);
         assert!(diff.appearance_changed);
         assert!(diff.keymap_changed);
-
-        assert!(PoiseConfig::from_toml("[layout]\ninner_gap = -5.0").is_err());
 
         let with_outputs = PoiseConfig::from_toml(
             r#"

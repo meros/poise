@@ -127,10 +127,6 @@ fn command(segment: &str) -> Option<NoEffect> {
     let of = |what, instead| Some(NoEffect { what, instead });
     match (head.to_ascii_lowercase().as_str(), args) {
         ("border", ["normal" | "csd", ..]) => Some(BORDER_NORMAL),
-        ("border", ["pixel", _, ..]) => of(
-            "border pixel <width>",
-            "the width is that of default_border or default_floating_border",
-        ),
         ("border", ["toggle", ..]) => of("border toggle", "it only turns the border on"),
         ("title_format", format) if has_title_placeholder(&format.join(" ")) => of(
             "title_format with %title and the like",
@@ -170,23 +166,7 @@ fn command(segment: &str) -> Option<NoEffect> {
             )
         }
         ("input", _) => of("input", CONFIG_ONLY),
-        ("corner_radius", _) => of("corner_radius", CONFIG_ONLY),
-        ("shadow_blur_radius", _) => of("shadow_blur_radius", CONFIG_ONLY),
-        ("shadow_color", _) => of("shadow_color", CONFIG_ONLY),
-        ("shadow_inactive_color", _) => of("shadow_inactive_color", CONFIG_ONLY),
-        ("shadow_offset", _) => of("shadow_offset", CONFIG_ONLY),
-        ("blur_passes", _) => of("blur_passes", CONFIG_ONLY),
-        ("blur_radius", _) => of("blur_radius", CONFIG_ONLY),
-        ("blur_xray", _) => of("blur_xray", CONFIG_ONLY),
-        ("blur_noise", _) => of("blur_noise", CONFIG_ONLY),
-        ("blur_brightness", _) => of("blur_brightness", CONFIG_ONLY),
-        ("blur_contrast", _) => of("blur_contrast", CONFIG_ONLY),
-        ("blur_saturation", _) => of("blur_saturation", CONFIG_ONLY),
-        ("animation_duration_ms", _) => of("animation_duration_ms", CONFIG_ONLY),
-        ("default_border", _) => of("default_border", CONFIG_ONLY),
-        ("default_floating_border", _) => of("default_floating_border", CONFIG_ONLY),
         ("inhibit_idle", _) => of("inhibit_idle", UNSUPPORTED),
-        ("opacity", _) => of("opacity", UNSUPPORTED),
         ("max_render_time", _) => of("max_render_time", UNSUPPORTED),
         ("shortcuts_inhibitor", _) => of(
             "shortcuts_inhibitor for one window",
@@ -209,7 +189,6 @@ mod tests {
     #[test]
     fn a_command_that_does_nothing_succeeds_and_is_reported() {
         for (line, what) in [
-            ("border pixel 3", "border pixel <width>"),
             ("border normal", "border normal"),
             ("border csd", "border normal"),
             ("border toggle", "border toggle"),
@@ -217,7 +196,6 @@ mod tests {
             ("workspace 2 output DP-1", "workspace <name> output"),
             ("seat * hide_cursor 3000", "seat"),
             ("input * xkb_switch_layout next", "input"),
-            ("opacity 0.9", "opacity"),
             ("inhibit_idle fullscreen", "inhibit_idle"),
             ("layer_effects bar 'shadows on'", "layer_effects shadows"),
             (
@@ -251,6 +229,8 @@ mod tests {
         for line in [
             "border none",
             "border pixel",
+            "border pixel 3, opacity 0.9, corner_radius 4",
+            "poise_edge lines off",
             "urgent allow",
             "title_format \"🎵 Spotify\"",
             "for_window [title=\"Picture in picture\"] floating enable, sticky enable, border none",

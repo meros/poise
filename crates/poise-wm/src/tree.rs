@@ -4,6 +4,7 @@ use poise_math::Rect;
 use serde::{Deserialize, Serialize};
 
 use crate::command::Direction;
+use crate::gaps::OwnGaps;
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::layout::{EngineState, LayoutEngineKind};
 
@@ -94,6 +95,9 @@ pub struct Workspace {
     /// workspace that never left the manual tree, so its serialized form is as before.
     #[serde(default, skip_serializing_if = "EngineState::is_default")]
     pub engine_state: EngineState,
+    /// What `gaps ... current` set here.
+    #[serde(default, skip_serializing_if = "OwnGaps::is_empty")]
+    pub gaps: OwnGaps,
 }
 
 /// Structured AI-agent metadata attached to a managed window (used by `poise-ai`
@@ -151,6 +155,18 @@ pub struct WindowMeta {
     /// at (`WindowPlan::shown_scale`). It stays live, and Sway IPC reports the layout rect.
     #[serde(default = "unit_scale", skip_serializing_if = "is_unit_scale")]
     pub view_scale: f32,
+    /// `border pixel <n>`; `None` is the width of the other windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_width: Option<f32>,
+    /// `corner_radius <n>` for this window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_radius: Option<f32>,
+    /// `dim_inactive <n>`: how much this window is dimmed without focus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dim_inactive: Option<f32>,
+    /// `opacity <n>`: 1 is as the app draws it.
+    #[serde(default = "unit_scale", skip_serializing_if = "is_unit_scale")]
+    pub opacity: f32,
 }
 
 /// Bounds of [`WindowMeta::view_scale`].

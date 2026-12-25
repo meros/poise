@@ -80,20 +80,44 @@ long as it shows. Without animations it comes and goes in one frame.
 
 ## What the config changes
 
-The look's values hold only where the config says nothing.
+The look's values hold only where the config says nothing. Every line here also works as a command.
 
 | Directive | In this look |
 | --- | --- |
-| `client.*` | Ring, quiet ring, urgent ring and the side where the next window opens, as above. Title backgrounds are glass |
+| `client.*` | Ring, quiet ring, urgent ring and the side where the next window opens, as above. Title backgrounds are glass, but for `poise_edge tabs solid`, which takes border, background and text |
 | `default_border` | Width of the ring |
-| `border none`, `border pixel` | Takes the ring away; gives it back at the width of `default_border` |
-| `corner_radius` | Outer radius |
+| `border none`, `border pixel [<n>]` | Takes the ring of one window away; gives it back, with its own width or that of `default_border` |
+| `corner_radius`, `smart_corner_radius` | Outer radius; square corners for a window that fills the screen |
+| `default_dim_inactive`, `dim_inactive_colors.*` | A colour over the content of windows without the focus. It comes and goes with the ring |
+| `opacity` | Window, ring, lines and shadow together. The blur behind it stays whole |
 | `font` | Titles and tags |
 | `titlebar_padding` | Height of the titles, as in sway, and the room beside them. Without it 32 |
 | `title_align` | As in sway. Without it, centred |
 | `shadows disable` | No shadow at all |
 | `shadow_blur_radius`, `shadow_offset`, `shadow_color`, `shadow_inactive_color` | One shadow of that shape under every loose window, instead of the two above |
-| `animation_duration_ms` | Time to open; closing takes two thirds |
+| `animation_duration_ms` | Time to open; closing takes two thirds. `0` stops all motion |
+
+`poise_edge { ... }` holds what no other compositor has a name for:
+
+| Key | Default | What it changes |
+| --- | --- | --- |
+| `lone_ring` | `off` | A window that is alone has its ring too |
+| `next_window` | `1400` | How long the mark for the next window stays, `off`, or `always` |
+| `lines` | `on` | `off` leaves only the ring: no line outside it, no hairline and no rim |
+| `tone` | `auto` | `light` or `dark` instead of reading it from `client.unfocused` |
+| `corner_shape` | `circle` | `squircle`, or the number of the curve |
+| `shadows_under` | `loose` | `all`: tiles have the shadow of a floating window |
+| `tabs` | `glass` | `solid`: titles as sway colours them |
+| `open_scale` | `0.96` | Size at the start of opening and the end of closing |
+| `animation open\|close\|move\|ring` | `300`, `200`, a spring, `150` | A time in ms, or `off` |
+
+All values are in [SETTINGS.md](SETTINGS.md#the-look-edge). A setting that is off costs nothing: no
+node is drawn for it and no frame is made. When a time is set to `off` in the middle of a motion,
+the motion is at its end in the next frame.
+
+Left out on purpose: gradients, shaders, curves and springs of your own, and strengths of single
+lines. Times for lift, breathing and the change from light to dark have no setting either; they stop
+with `animation_duration_ms 0`.
 
 For the look as designed, leave out `default_border`, `corner_radius`, `titlebar_padding` and the
 `shadow_*` lines.

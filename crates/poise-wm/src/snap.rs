@@ -180,7 +180,7 @@ impl WmState {
             ];
             let zone = SnapZone::at(pointer, b, shared)?;
             let area = self.workspace_area(o.active_workspace);
-            let (gap, _) = self.effective_workspace_gaps(o.active_workspace);
+            let gap = self.effective_workspace_gaps(o.active_workspace).inner;
             Some(SnapPreview {
                 output,
                 zone,

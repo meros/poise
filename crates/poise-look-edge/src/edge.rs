@@ -21,7 +21,8 @@ use poise_scene::{
 };
 use poise_shell::Edges;
 use poise_types::{
-    GlassSurfaceKind, LayerEffects, TextMeasure, TitleAlign, TitleClass, WindowId, WindowShadow,
+    EdgeSettings, GlassSurfaceKind, LayerEffects, ShadowsUnder, TabStyle, TextMeasure, TitleAlign,
+    TitleBars, TitleClass, WindowDim, WindowId, WindowShadow,
 };
 
 use crate::SceneReconciler;
@@ -44,7 +45,7 @@ const PILL_PAD: f32 = 12.0;
 const TEXT_PX: f32 = 13.0;
 
 /// A change of state, such as a colour (Posture's `STATE`).
-const STATE_MS: f32 = 150.0;
+pub(crate) const STATE_MS: f32 = 150.0;
 /// How far into it a change of state is in the pass that starts it: one frame at 120 Hz. One that
 /// started at its old value drew nothing in that pass, so a key that moved the focus was first
 /// shown a frame later, when the clock had moved (`focus_key_to_frame`, 1 ms in v0.8 and 17.5 ms
@@ -84,6 +85,10 @@ pub struct EdgeStyle {
     pub shadows: bool,
     /// The shadow of every loose window, when the config describes one.
     pub shadow: Option<WindowShadow>,
+    /// `poise_edge`.
+    pub settings: EdgeSettings,
+    /// What lies over windows without the focus.
+    pub dim: WindowDim,
 }
 
 /// Where a `cubic-bezier(x1, y1, x2, y2)` is at `t`.
@@ -444,10 +449,16 @@ fn paint((color, opacity): Line) -> Paint {
 
 impl Palette {
     fn of(config: &ReconcilerConfig) -> Self {
+        let set = match config.edge.settings.tone {
+            poise_types::Tone::Auto => None,
+            poise_types::Tone::Light => Some(LIGHT),
+            poise_types::Tone::Dark => Some(DARK),
+        };
         let Some(titles) = &config.titles else {
             let ring = config.focused_border.to_linear_rgba();
-            let (quiet, urgent) = (DARK.ink_soft.to_linear(), DARK.danger_dot.to_linear());
-            return Self::new(ring, quiet, urgent, ring, DARK);
+            let tone = set.unwrap_or(DARK);
+            let (quiet, urgent) = (tone.ink_soft.to_linear(), tone.danger_dot.to_linear());
+            return Self::new(ring, quiet, urgent, ring, tone);
         };
         // Borders of windows without focus are near the background: they tell which it is.
         let light = titles.unfocused.child_border.to_linear().to_oklab().l > 0.6;
@@ -457,7 +468,7 @@ impl Palette {
             border(TitleClass::FocusedInactive),
             border(TitleClass::Urgent),
             titles.focused.indicator.to_linear(),
-            if light { LIGHT } else { DARK },
+            set.unwrap_or(if light { LIGHT } else { DARK }),
         )
     }
 
@@ -587,6 +598,8 @@ struct EdgeWindow {
     /// The palette that the ring is from ([`EdgeState::palettes`]).
     palette: u32,
     lift: Fade<f32>,
+    /// How much of [`WindowDim`] lies over it.
+    dim: Fade<f32>,
     urgent_since: Option<u64>,
     /// Lifted only because it moves: look again when it arrives.
     moving: bool,
@@ -594,6 +607,7 @@ struct EdgeWindow {
     hairline: Option<SceneNodeId>,
     rim: Option<SceneNodeId>,
     contact: Option<SceneNodeId>,
+    dimmer: Option<SceneNodeId>,
     /// Where the next window opens, while that shows.
     opening: Option<Opening>,
     pin: Pane,
@@ -602,17 +616,19 @@ struct EdgeWindow {
 }
 
 impl EdgeWindow {
-    fn new(ring: Ring, palette: u32, lift: f32) -> Self {
+    fn new(ring: Ring, palette: u32, lift: f32, dim: f32) -> Self {
         Self {
             ring: Fade::at(ring, STATE_MS),
             palette,
             lift: Fade::at(lift, LIFT_MS),
+            dim: Fade::at(dim, STATE_MS),
             urgent_since: None,
             moving: false,
             line: None,
             hairline: None,
             rim: None,
             contact: None,
+            dimmer: None,
             opening: None,
             pin: Pane::default(),
             pin_parts: [None; 4],
@@ -624,9 +640,10 @@ impl EdgeWindow {
     /// is over in time counts until a pass has drawn its end.
     fn changes(&self) -> bool {
         self.moving
-            || self.opening.is_some()
+            || self.opening.as_ref().is_some_and(Opening::changes)
             || !self.ring.done()
             || !self.lift.done()
+            || !self.dim.done()
             || self.urgent_since.is_some_and(|t| t != BREATHED)
     }
 }
@@ -714,6 +731,8 @@ struct Pill {
     /// How much of the fill shows.
     fill: Fade<f32>,
     slot: Option<SceneNodeId>,
+    /// The frame of a solid one.
+    edge: Option<SceneNodeId>,
     dot: Option<SceneNodeId>,
     text: Option<SceneNodeId>,
 }
@@ -794,6 +813,11 @@ impl EdgeState {
         self.windows.get(&window)?.tag.pane.glass
     }
 
+    /// What lies over `window` while it is dimmed.
+    pub(crate) fn dim_node(&self, window: WindowId) -> Option<SceneNodeId> {
+        self.windows.get(&window)?.dimmer
+    }
+
     /// Its nodes went with its group, or go with the group's closing animation.
     pub(crate) fn forget(&mut self, window: WindowId) {
         self.windows.remove(&window);
@@ -809,6 +833,8 @@ impl EdgeState {
         if palette.to != wanted {
             palette.head(wanted, config.animate_layout, now_ms);
             self.palettes += 1;
+        } else if !config.animate_layout {
+            palette.head(wanted, false, now_ms);
         }
         self.recoloring = !palette.done();
         self.drawn = Some(palette.draw(now_ms));
@@ -842,6 +868,8 @@ pub(crate) struct EdgeFrame {
     pub(crate) ring_opacity: f32,
     pub(crate) shadow: WindowShadow,
     contact: WindowShadow,
+    /// The colour over the window, and how much of it.
+    dim: (Srgba, f32),
 }
 
 /// Where a window is drawn, and how its nodes get there.
@@ -856,6 +884,8 @@ pub(crate) struct Place {
     pub(crate) ring_out: f32,
     /// Radius of the outer corners, 0 for sharp ones.
     pub(crate) radius: f32,
+    /// How much shows of the window itself (`opacity`).
+    pub(crate) opacity: f32,
     /// How much shows of the lines around the window.
     pub(crate) parts: f32,
     pub(crate) animate: bool,
@@ -1185,7 +1215,7 @@ impl SceneReconciler {
 
     /// How a panel fades in and out.
     fn panel_fade(&self) -> Transition {
-        if self.config.animate_layout {
+        if self.config.moves() {
             Transition::Spring(SpringConfig::critically_damped(
                 (self.config.spring.stiffness * 2.0).max(1.0),
             ))
@@ -1212,15 +1242,16 @@ impl SceneReconciler {
         };
         let style = &p.frame.style;
         let focused = p.in_focus && desktop.selection.is_none() && !self.edge.choosing;
+        let tells = self.edge.several || self.config.edge.settings.lone_ring;
         if border_w <= 0.0 || p.frame.kind == FrameKind::Fullscreen {
             ring(palette.ring, 0.0)
         } else if p.urgent {
             ring(palette.urgent, 1.0)
         } else if style.badge.as_ref().is_some_and(|b| b.asks) {
             ring(palette.tone.warn.to_linear(), 1.0)
-        } else if style.chosen || (focused && self.edge.several) {
+        } else if style.chosen || (focused && tells) {
             ring(palette.ring, 1.0)
-        } else if p.resting_focus && self.edge.several && !self.edge.choosing {
+        } else if p.resting_focus && tells && !self.edge.choosing {
             ring(palette.quiet, QUIET)
         } else {
             ring(palette.ring, 0.0)
@@ -1258,7 +1289,10 @@ impl SceneReconciler {
             0.0
         } else if carried {
             2.0
-        } else if floats || p.frame.style.shadow == Some(true) {
+        } else if floats
+            || p.frame.style.shadow == Some(true)
+            || style.settings.shadows_under == ShadowsUnder::All
+        {
             1.0
         } else {
             0.0
@@ -1266,20 +1300,27 @@ impl SceneReconciler {
 
         let palettes = self.edge.palettes;
         let chosen = self.edge.opening_chosen;
-        let spring = animate.then_some(self.config.spring);
+        let spring = (animate && self.config.moves()).then_some(self.config.spring);
+        let ring_ms = self.config.ring_ms();
+        let turns = animate && ring_ms > 0.0;
+        let next_window = style.settings.next_window;
+        let dim = if p.in_focus || fullscreen {
+            0.0
+        } else {
+            p.frame.style.dim_inactive.unwrap_or(style.dim.amount)
+        };
         // The new window is not drawn yet, and this one has not made room for it.
         let waits = self.settle.is_held(p.window);
         let w = self
             .edge
             .windows
             .entry(p.window)
-            .or_insert_with(|| EdgeWindow::new(ring, palettes, lift));
+            .or_insert_with(|| EdgeWindow::new(ring, palettes, lift, dim));
         if border_w > 0.0
             && !fullscreen
-            && chosen
             && let Some(opens) = p.opens_at
         {
-            Opening::choose(&mut w.opening, opens.side, now_ms);
+            Opening::point(&mut w.opening, opens.side, chosen, next_window, now_ms);
         }
         if let Some(opening) = &mut w.opening {
             opening.step(p.opens_at.map(|o| o.side), waits, spring, now_ms);
@@ -1295,8 +1336,9 @@ impl SceneReconciler {
                 w.palette = palettes;
                 w.ring.head_beside(ring, palette, animate, now_ms);
             }
-            _ => w.ring.head_in(ring, STATE_MS, animate, now_ms),
+            _ => w.ring.head_in(ring, ring_ms, turns, now_ms),
         }
+        w.dim.head_in(dim, ring_ms, turns, now_ms);
         w.lift.head(lift, animate, now_ms);
         w.moving = crossing;
         w.urgent_since = match w.urgent_since {
@@ -1315,6 +1357,12 @@ impl SceneReconciler {
         let [shadow, contact] = shadows(&style, w.lift.draw(now_ms), p.in_focus);
         let indicator = self.edge.drawn.map_or(ring.color, |p| p.indicator);
         let heavy = w.opening.as_ref().map(|o| o.heavy(indicator));
+        let dim_color = if p.urgent {
+            style.dim.urgent
+        } else {
+            style.dim.unfocused
+        };
+        let dim = w.dim.draw(now_ms);
         let changes = w.changes();
         if changes != self.edge.changing.contains(&p.window) {
             if changes {
@@ -1330,6 +1378,7 @@ impl SceneReconciler {
             ring_opacity: ring.opacity * breath,
             shadow,
             contact,
+            dim: (dim_color, dim),
         }
     }
 
@@ -1354,11 +1403,17 @@ impl SceneReconciler {
         // A sharp corner stays sharp on the lines around it.
         let around = |radius: f32| shape(if radius > 0.0 { radius + 1.0 } else { 0.0 });
         let inner = (at.radius - at.border_w).max(0.0);
+        let parts = at.parts * at.opacity;
+        let lines = if config.edge.settings.lines {
+            parts
+        } else {
+            0.0
+        };
 
         // The line outside the ring takes no room: it lies in the gap.
         let (color, strength) = frame.ring_line;
         Draw::line(
-            (color, strength * frame.ring_opacity * at.parts),
+            (color, strength * frame.ring_opacity * lines),
             at.outer.expand(1.0 + at.ring_out),
             0,
         )
@@ -1366,7 +1421,7 @@ impl SceneReconciler {
         .put(scene, at.group, &mut w.line, framed, spring);
         // The hairline lies under the ring, on the inside of the room that the ring has.
         let (color, strength) = palette.hairline;
-        Draw::line((color, strength * at.parts), at.content.expand(1.0), 0)
+        Draw::line((color, strength * lines), at.content.expand(1.0), 0)
             .clip(around(inner))
             .put(
                 scene,
@@ -1377,7 +1432,7 @@ impl SceneReconciler {
             );
         // Beside the ring it would be a second line.
         let (rim, strength) = palette.rim;
-        let rim = (rim, strength * (1.0 - frame.ring_opacity) * at.parts);
+        let rim = (rim, strength * (1.0 - frame.ring_opacity) * lines);
         Draw::line(rim, at.content, 2)
             .clip(shape(inner))
             .put(scene, at.group, &mut w.rim, framed, spring);
@@ -1388,6 +1443,7 @@ impl SceneReconciler {
             offset: frame.contact.offset,
         };
         Draw::new(contact, shadow_rect(at.outer, &frame.contact), -1)
+            .opacity(at.opacity)
             .clip(shape(at.radius))
             .put(
                 scene,
@@ -1396,6 +1452,18 @@ impl SceneReconciler {
                 at.visible && frame.contact.color.a > 0.001,
                 spring,
             );
+
+        // Over the content, and nothing at all where nothing is dimmed.
+        let (color, strength) = frame.dim;
+        if strength > 0.001 {
+            let over = dimming(color, strength);
+            Draw::solid(LinearRgba { a: 1.0, ..over }, at.content, 1)
+                .opacity(over.a * at.opacity)
+                .clip(shape(inner))
+                .put(scene, at.group, &mut w.dimmer, at.visible, spring);
+        } else {
+            remove_aux_node(scene, &mut w.dimmer);
+        }
 
         let brush = self.brush(glass);
         if p.sticky && framed {
@@ -1461,6 +1529,10 @@ impl SceneReconciler {
         // The fills fade by themselves.
         let ahead = self.palette_ahead().tone;
         let align = self.config.edge.title_align;
+        let solid = (self.config.edge.settings.tabs == TabStyle::Solid)
+            .then(|| self.config.titles.unwrap_or_default());
+        let ring_ms = self.config.ring_ms();
+        let turns = self.config.animate_layout && ring_ms > 0.0;
         let pad = match &self.config.titles {
             Some(titles) if self.config.edge.title_padding => {
                 (titles.padding_h - STRIP_INSET).max(4.0)
@@ -1493,7 +1565,18 @@ impl SceneReconciler {
                     scene.reparent(id, parent);
                 }
             }
-            brush.pane(scene, parent, &mut strip.pane, bar, 16.0, z, true, spring);
+            let solid = solid.as_ref();
+            if let Some(titles) = solid {
+                let colors = &titles.unfocused;
+                Draw::solid(colors.background.to_linear(), bar, z)
+                    .round(16.0)
+                    .put(scene, parent, &mut strip.pane.glass, true, spring);
+                Draw::line((colors.border.to_linear(), 1.0), bar, z)
+                    .round(16.0)
+                    .put(scene, parent, &mut strip.pane.rim, true, spring);
+            } else {
+                brush.pane(scene, parent, &mut strip.pane, bar, 16.0, z, true, spring);
+            }
 
             // Pills of tabs that went are removed; the others keep their nodes and their fade.
             let mut old = std::mem::take(&mut strip.pills);
@@ -1528,20 +1611,31 @@ impl SceneReconciler {
                         item: slot.item,
                         fill: Fade::at(shows, STATE_MS),
                         slot: None,
+                        edge: None,
                         dot: None,
                         text: None,
                     },
                     |known| old.swap_remove(known),
                 );
                 let spring = spring.filter(|_| known.is_some());
-                pill.fill
-                    .head_state(shows, self.config.animate_layout, now_ms);
+                pill.fill.head_in(shows, ring_ms, turns, now_ms);
                 let filled = pill.fill.draw(now_ms);
 
                 let (child, is_leaf) = match slot.item {
                     ItemKey::Window(w) => (w.raw(), true),
                     ItemKey::Group(g) => (g.raw(), false),
                 };
+                let colors = solid.map(|titles: &TitleBars| {
+                    titles.colors(if slot.urgent {
+                        TitleClass::Urgent
+                    } else if slot.focused {
+                        TitleClass::Focused
+                    } else if slot.active {
+                        TitleClass::FocusedInactive
+                    } else {
+                        TitleClass::Unfocused
+                    })
+                });
                 let kind = SceneNodeKind::TabSlot {
                     container: g.id.raw(),
                     child,
@@ -1549,7 +1643,11 @@ impl SceneReconciler {
                     is_leaf,
                     active: slot.active,
                     focused: slot.focused,
-                    color: fill(tone.ink, filled, tone.glass_seen),
+                    color: match colors {
+                        Some(c) if slot.active || slot.urgent => c.background.to_linear(),
+                        Some(c) => fill(c.text, filled, c.background),
+                        None => fill(tone.ink, filled, tone.glass_seen),
+                    },
                 };
                 let radius = PILL_RADIUS.min(rect.h * 0.5).min(rect.w * 0.5);
                 let id = Draw::new(kind, rect, z + 1).round(radius).put(
@@ -1559,6 +1657,13 @@ impl SceneReconciler {
                     true,
                     spring,
                 );
+                if let Some(c) = colors.filter(|_| slot.active || slot.urgent) {
+                    Draw::line((c.border.to_linear(), 1.0), rect, z + 2)
+                        .round(radius)
+                        .put(scene, parent, &mut pill.edge, true, spring);
+                } else {
+                    remove_aux_node(scene, &mut pill.edge);
+                }
                 let tag = HitTag::Shell(Self::tab_tag(g.id, slot.item));
                 if scene.get(id).is_some_and(|n| n.hit != tag)
                     && let Some(n) = scene.get_mut(id)
@@ -1568,7 +1673,7 @@ impl SceneReconciler {
 
                 let badge = slot.style.badge.as_ref();
                 let dot = if slot.urgent {
-                    Some(tone.danger_dot.to_linear())
+                    Some(colors.map_or(tone.danger_dot, |c| c.text).to_linear())
                 } else {
                     badge.map(|b| badge_dot(b, &tone))
                 };
@@ -1581,6 +1686,7 @@ impl SceneReconciler {
                 } else {
                     (400, tone.ink_soft)
                 };
+                let ink = colors.map_or(ink, |c| c.text);
                 let font = TextFont::default().with_weight(weight);
                 let dot_w = if dot.is_some() { 14.0 } else { 0.0 };
                 let pad = pad.min(rect.w * 0.25);
@@ -1749,6 +1855,7 @@ impl SceneReconciler {
     ) {
         let mut panel = std::mem::take(&mut self.edge.selection);
         let fade = self.panel_fade();
+        let lines = self.config.edge.settings.lines;
         let wanted = selection.filter(|s| self.space_visible(desktop, s.space, scene));
         if let Some(selection) = wanted {
             let palette = self.palette();
@@ -1781,7 +1888,7 @@ impl SceneReconciler {
             );
             Draw::line(palette.ring_line, ring.expand(1.0), 1)
                 .round(if radius > 0.0 { radius + 1.0 } else { 0.0 })
-                .put(scene, group, &mut panel.solids[1], true, None);
+                .put(scene, group, &mut panel.solids[1], lines, None);
             Draw::outline(palette.ring, 2.0, ring, 2).round(radius).put(
                 scene,
                 group,
@@ -1832,6 +1939,7 @@ impl SceneReconciler {
                 Transition::Spring(spring) if !resize.held && !fresh => Some(spring),
                 _ => None,
             };
+            let lines = self.config.edge.settings.lines;
             let [upright, level] = seams(&resize);
             for (index, seam) in [(0, upright), (2, level)] {
                 let [line, solid] = [index, index + 1];
@@ -1842,7 +1950,7 @@ impl SceneReconciler {
                 };
                 Draw::line(palette.ring_line, seam.expand(1.0), 0)
                     .round(4.0)
-                    .put(scene, group, &mut panel.solids[line], true, spring);
+                    .put(scene, group, &mut panel.solids[line], lines, spring);
                 Draw::solid(palette.ring, seam, 1).round(3.0).put(
                     scene,
                     group,
@@ -1876,7 +1984,9 @@ impl SceneReconciler {
 
 impl Pill {
     fn nodes(&self) -> impl Iterator<Item = SceneNodeId> + use<> {
-        [self.slot, self.dot, self.text].into_iter().flatten()
+        [self.slot, self.edge, self.dot, self.text]
+            .into_iter()
+            .flatten()
     }
 }
 
@@ -1938,6 +2048,22 @@ fn tag_place(r: &Resize, [upright, level]: [Option<Rect>; 2], width: f32, bounds
         (center.x - width * 0.5, center.y - H * 0.5)
     };
     Rect::new(x.round(), y.round(), width, H)
+}
+
+/// What lies over a window to dim it by `strength`. The renderer mixes it in linear light, where a
+/// number darkens much less than the same number does in sRGB, where SwayFX mixes. This one comes out
+/// as in sRGB: exactly on black and white content, close to it between them.
+fn dimming(color: Srgba, strength: f32) -> LinearRgba {
+    let part = (color.a * strength).clamp(0.0, 1.0);
+    let light = |of: f32| Srgba::new(of, of, of, 1.0).to_linear().r;
+    let a = 1.0 - light(1.0 - part);
+    let channel = |of: f32| light(of * part) / a.max(f32::EPSILON);
+    LinearRgba {
+        r: channel(color.r),
+        g: channel(color.g),
+        b: channel(color.b),
+        a,
+    }
 }
 
 #[cfg(test)]
@@ -2161,6 +2287,25 @@ mod tests {
         assert!(half != dark && half != light);
         assert_eq!(fade.draw(1500), light);
         assert!(fade.done());
+    }
+
+    #[test]
+    fn dimming_is_as_strong_as_its_number_says() {
+        let black = Srgba::new(0.0, 0.0, 0.0, 1.0);
+        for part in [0.1, 0.35, 0.8, 1.0] {
+            let over = dimming(black, part);
+            for content in [0.2, 0.5, 0.95, 1.0] {
+                let under = Srgba::new(content, content, content, 1.0).to_linear().r;
+                let seen = LinearRgba::new(under * (1.0 - over.a), 0.0, 0.0, 1.0);
+                let want = content * (1.0 - part);
+                assert!((seen.to_srgba().r - want).abs() < 0.03, "{part} {content}");
+            }
+        }
+        // Red over black content is that part of the red.
+        let over = dimming(hex(0x90_0000), 0.5);
+        let seen = LinearRgba::new(over.r * over.a, 0.0, 0.0, 1.0).to_srgba();
+        assert!((seen.r - 0.5 * f32::from(0x90_u8) / 255.0).abs() < 1e-3);
+        assert_eq!(dimming(black, 0.0).a, 0.0);
     }
 
     #[test]

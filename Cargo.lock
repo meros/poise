@@ -1705,6 +1705,7 @@ dependencies = [
  "serde",
  "serde_json",
  "swayipc-types",
+ "tempfile",
  "tracing",
  "xkbcommon",
 ]

@@ -105,6 +105,15 @@ fn what_commands_set_outlives_switch_crash_and_fallback() {
         "output HEADLESS-2 power off",
         "gaps inner all set 6",
         "gaps outer all set 10",
+        "gaps top all set 3",
+        "gaps inner current plus 2",
+        "workspace 7 gaps inner 1",
+        "corner_radius 8",
+        "default_dim_inactive 0.25",
+        "poise_edge lines off",
+        "poise_edge animation move 120",
+        "font pango:Sans Medium 11",
+        r#"[title="one"] border pixel 5"#,
         "floating_snap toggle",
         "hide_lone_tab toggle",
         // Its name until 0.9.0.
@@ -134,6 +143,18 @@ fn what_commands_set_outlives_switch_crash_and_fallback() {
     assert_eq!(set["wallpaper"], json!(["#204060", "solid_color"]));
     assert_eq!(set["inner_gap"], 6.0);
     assert_eq!(set["outer_gap"], 10.0);
+    assert_eq!(set["side_gaps"], json!({ "top": 3.0 }));
+    assert_eq!(set["workspace_gaps"], json!({ "7": { "inner": 1.0 } }));
+    assert_eq!(
+        set["settings"],
+        json!([
+            "corner_radius 8",
+            "default_dim_inactive 0.25",
+            "poise_edge lines off",
+            "poise_edge animation move 120",
+            "font Sans Medium 11",
+        ])
+    );
     assert!(set["floating_snap"].is_boolean(), "{set}");
     assert!(set["hide_lone_tab"].is_boolean(), "{set}");
     assert_eq!(set["look"], "retro");

@@ -1,12 +1,11 @@
 //! Where the next window opens: the ring of the focused window is heavier on that side, for a
-//! moment after the user chose it.
+//! moment after the user chose it, or always (`next_window`).
 
 use poise_desktop::Side;
 use poise_math::{LinearRgba, Spring, SpringConfig};
 use poise_scene::HeavySides;
+use poise_types::NextWindow;
 
-/// How long it stays after the user chose the side, with the time it takes to come.
-const SHOWN_MS: u64 = 1400;
 /// How much wider the ring is there.
 const DEPTH: f32 = 4.0;
 
@@ -15,7 +14,7 @@ const DEPTH: f32 = 4.0;
 pub(crate) struct Opening {
     /// How much wider the ring is at the left, top, right and bottom.
     sides: [Spring; 4],
-    /// The side it heads for, until the time beside it.
+    /// The side it heads for, until the time beside it; `u64::MAX` is for good.
     shown: Option<(Side, u64)>,
     /// The time that `sides` are at.
     now_ms: u64,
@@ -39,10 +38,34 @@ impl Opening {
         }
     }
 
-    /// The user chose `side`.
-    pub(crate) fn choose(this: &mut Option<Self>, side: Side, now_ms: u64) {
+    /// The next window opens at `side`; `chosen`: the user said so just now. What `shows` is with
+    /// the time it takes to come.
+    pub(crate) fn point(
+        this: &mut Option<Self>,
+        side: Side,
+        chosen: bool,
+        shows: NextWindow,
+        now_ms: u64,
+    ) {
+        let until = match shows {
+            NextWindow::Always => u64::MAX,
+            NextWindow::For(ms) if chosen => now_ms + ms as u64,
+            NextWindow::For(_) => {
+                // It was there for good until the setting changed.
+                if let Some(this) = this {
+                    this.shown.take_if(|(_, until)| *until == u64::MAX);
+                }
+                return;
+            }
+            NextWindow::Off => {
+                if let Some(this) = this {
+                    this.shown = None;
+                }
+                return;
+            }
+        };
         let this = this.get_or_insert_with(|| Self::new(now_ms));
-        this.shown = Some((side, now_ms + SHOWN_MS));
+        this.shown = Some((side, until));
     }
 
     /// Move on to `now_ms`, at once without a `spring`. `side` is where the next window opens
@@ -74,6 +97,12 @@ impl Opening {
     /// Whether the ring has a heavy side, or is getting one.
     pub(crate) const fn shows(&self) -> bool {
         self.shown.is_some()
+    }
+
+    /// Whether time alone still changes it.
+    pub(crate) fn changes(&self) -> bool {
+        self.shown.is_none_or(|(_, until)| until != u64::MAX)
+            || !self.sides.iter().all(Spring::is_settled)
     }
 
     /// Nothing is left to draw.

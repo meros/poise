@@ -459,10 +459,13 @@ mod tests {
     fn a_command_without_effect_is_noted_once() {
         let path = std::env::temp_dir().join(format!("poise-noted-{}.sock", std::process::id()));
         let mut server = IpcServer::bind(&path).expect("bind");
-        assert!(!server.note_without_effect("border none; floating enable"));
-        assert!(server.note_without_effect("[app_id=x] opacity 0.5"));
-        assert!(!server.note_without_effect("opacity 0.7"), "said before");
-        assert!(server.note_without_effect("opacity 1, border pixel 4"));
+        assert!(!server.note_without_effect("border none; opacity 0.5"));
+        assert!(server.note_without_effect("[app_id=x] inhibit_idle open"));
+        assert!(
+            !server.note_without_effect("inhibit_idle focus"),
+            "said before"
+        );
+        assert!(server.note_without_effect("inhibit_idle open, border normal"));
         assert_eq!(server.without_effect.len(), 2);
         drop(server);
         let _ = std::fs::remove_file(path);

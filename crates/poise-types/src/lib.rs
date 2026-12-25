@@ -8,6 +8,7 @@ pub mod id;
 pub mod layer;
 pub mod look;
 pub mod output;
+pub mod setting;
 pub mod text;
 pub mod title_bar;
 pub mod wallpaper;
@@ -25,7 +26,11 @@ pub use output::{
     AdaptiveSync, DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform,
     parse_output_directive, parse_output_directives, split_output_directives,
 };
+pub use setting::{
+    BadValue, CornerShape, EdgeAnimation, EdgeSettings, MotionKind, MotionTime, NextWindow,
+    Setting, ShadowsUnder, TabStyle, Tone,
+};
 pub use text::{FontFamily, TextFont, TextMeasure, TextRender};
 pub use title_bar::{TitleAlign, TitleBars, TitleClass, TitleColors};
 pub use wallpaper::Wallpaper;
-pub use window_effects::{MAX_BLUR_PASSES, WindowBlur, WindowShadow};
+pub use window_effects::{MAX_BLUR_PASSES, WindowBlur, WindowDim, WindowShadow};

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use poise_math::Rect;
 use serde::{Deserialize, Serialize};
 
+use crate::gaps::SideGaps;
 use crate::glass::LayerEffects;
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::state::{WmEvent, WmState};
@@ -109,6 +110,7 @@ pub struct WmSnapshot {
     pub focused_node: Option<NodeId>,
     pub inner_gap: f32,
     pub outer_gap: f32,
+    pub side_gaps: SideGaps,
     pub default_layout: LayoutMode,
     pub active_binding_mode: String,
     pub layer_effects: BTreeMap<String, LayerEffects>,
@@ -132,6 +134,7 @@ impl WmSnapshot {
             focused_node: wm.focused_node,
             inner_gap: wm.inner_gap,
             outer_gap: wm.outer_gap,
+            side_gaps: wm.side_gaps,
             default_layout: wm.default_layout,
             active_binding_mode: wm.active_binding_mode.clone(),
             layer_effects: wm.layer_effects.clone(),
@@ -259,6 +262,7 @@ impl WmSnapshot {
             && self.focused_node == other.focused_node
             && (self.inner_gap - other.inner_gap).abs() < 1e-4
             && (self.outer_gap - other.outer_gap).abs() < 1e-4
+            && self.side_gaps == other.side_gaps
             && self.default_layout == other.default_layout
             && self.active_binding_mode == other.active_binding_mode
             && self.layer_effects == other.layer_effects

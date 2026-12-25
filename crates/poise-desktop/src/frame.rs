@@ -40,6 +40,12 @@ pub struct StyleOverrides {
     pub min_border: Option<f32>,
     pub blur: Option<bool>,
     pub shadow: Option<bool>,
+    /// In place of the look's radius.
+    pub corner_radius: Option<f32>,
+    /// How much the look dims the window while it has no focus, in place of its own amount.
+    pub dim_inactive: Option<f32>,
+    /// How much of the window shows, frame and shadow included; `None` is all of it.
+    pub opacity: Option<f32>,
     pub badge: Option<Badge>,
     /// The one of several windows that is picked when the user lets go, as in an overview.
     pub chosen: bool,

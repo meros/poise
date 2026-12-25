@@ -12,6 +12,7 @@ use poise_math::Rect;
 use poise_shell::Edges;
 use poise_types::{OutputId, WindowId};
 
+use crate::gaps::{OwnGaps, SideGaps};
 use crate::id::{NodeId, WorkspaceId};
 use crate::state::WmState;
 use crate::tiled_drag::TiledDrag;
@@ -236,6 +237,7 @@ struct Inputs {
     /// Id, rect, usable area (what layer-shell panels leave) and the workspace shown.
     outputs: Vec<(OutputId, Rect, Rect, WorkspaceId)>,
     workspaces: BTreeMap<WorkspaceId, Workspace>,
+    workspace_gaps: BTreeMap<String, OwnGaps>,
     containers: BTreeMap<NodeId, Container>,
     scratchpad: Vec<NodeId>,
     transforms: BTreeMap<WorkspaceId, WorkspaceTransform>,
@@ -258,10 +260,12 @@ struct Settings {
     focused_node: Option<NodeId>,
     inner_gap: f32,
     outer_gap: f32,
+    side_gaps: SideGaps,
     smart_gaps: SmartGaps,
     floating_border_width: Option<f32>,
     smart_borders: SmartBorders,
     hide_edge_borders: HideEdgeBorders,
+    smart_corner_radius: bool,
     tab_bar_height: f32,
     hide_lone_tab: bool,
 }
@@ -312,10 +316,12 @@ impl Inputs {
             focused_node: wm.focused_node,
             inner_gap: wm.inner_gap,
             outer_gap: wm.outer_gap,
+            side_gaps: wm.side_gaps,
             smart_gaps: wm.smart_gaps,
             floating_border_width: wm.floating_border_width,
             smart_borders: wm.smart_borders,
             hide_edge_borders: wm.hide_edge_borders,
+            smart_corner_radius: wm.smart_corner_radius,
             tab_bar_height: wm.tab_bar_height,
             hide_lone_tab: wm.hide_lone_tab,
         };
@@ -330,6 +336,7 @@ impl Inputs {
         }
         // No short circuit: all of them have to be taken over.
         changed |= take(&mut self.workspaces, &wm.workspaces);
+        changed |= take(&mut self.workspace_gaps, &wm.workspace_gaps);
         changed |= take(&mut self.containers, &wm.containers);
         changed |= take(&mut self.scratchpad, &wm.scratchpad);
         changed |= take(&mut self.transforms, &wm.workspace_transforms);
