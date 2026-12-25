@@ -34,6 +34,7 @@ mod vulkan_dmabuf;
 mod vulkan_hdr;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod vulkan_parity;
+#[cfg(feature = "vulkan")]
 mod vulkan_uploads;
 mod wallpaper_background;
 mod wallpaper_size;
