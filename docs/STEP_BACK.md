@@ -156,7 +156,7 @@ drag in the overview needs no new drop rules.
   that the screen is not drawn again for each.
 - **The first frame is the risk.** Every window needs a small copy to look clear: about 7 MB for a
   full 2880x1800 window and 11 MB for 3840x2160, by arithmetic. Poise keeps 64 MB of them, and more
-  while they are in use. A window has one, drawn below 0.6 of its size, and so has the wallpaper. A
+  while they are in use. A window has one, drawn below half its size, and so has the wallpaper. A
   frame copies at most 12 million pixels, two such windows, nearest first (`copies.rs`); until its
   turn a window is drawn from the copy of what it showed before, or from its full picture.
 - **Animation time** is the look's, for windows that find their place. The overview has no setting

@@ -12,8 +12,8 @@ use poise_scene::SurfaceId;
 use crate::graph::{PassKind, RenderGraph};
 
 /// Drawn smaller than this, a window is drawn from its copy. Down to half, the GPU's own filter
-/// reads every pixel; the copies are a little earlier, so that they are there at half.
-pub const COPY_BELOW: f32 = 0.6;
+/// reads every pixel. A tile carried by its drag is a little larger, and needs none.
+pub const COPY_BELOW: f32 = 0.5;
 
 /// How many pixels of full pictures one frame may copy: two windows that fill a laptop's screen of
 /// 2880x1800. It always makes one copy, however large.
