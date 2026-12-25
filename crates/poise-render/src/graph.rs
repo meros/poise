@@ -663,25 +663,13 @@ impl RenderGraph {
         output_color: ColorDescription,
         mut rec: Option<&mut Recorded>,
     ) -> Self {
-        let (culled, culled_nodes, cull) =
+        let (culled, culled_nodes, cull, xray_seen) =
             compute_occlusion_culling(paint_list, output_rect, kms_plan.scale);
         let (overlays, overlay_node_indices) =
             plan_overlay_planes(paint_list, &culled, output_rect, caps);
         kms_plan.overlays = overlays;
 
-        let xray_blur = paint_list
-            .iter()
-            .enumerate()
-            .find_map(|(i, n)| match n.kind {
-                SceneNodeKind::BackdropBlur { blur, .. }
-                    if backdrop_opacities(n).1 > 0.0
-                        && !culled[i]
-                        && node_visible_on_output(n, output_rect) =>
-                {
-                    Some(blur)
-                }
-                _ => None,
-            });
+        let xray_blur = shared_xray_blur(paint_list, &culled, output_rect);
 
         let mut emit = Emitter {
             scene,
@@ -703,7 +691,8 @@ impl RenderGraph {
             xray_blur,
             current_clip: None,
         };
-        let patchable = emit.xray_blur.is_none();
+        // The node the x-ray blur of the whole output is drawn with: the first part of a window.
+        let mut xray_at = None;
         if let Some(rec) = rec.as_deref_mut() {
             rec.records.clear();
             rec.records.reserve(paint_list.len());
@@ -715,7 +704,11 @@ impl RenderGraph {
                 || !node_visible_on_output(node, output_rect));
             let (ops, passes) = (emit.ops.len(), emit.passes.len());
             if drawn {
+                let had_xray = emit.xray_blur.is_some();
                 emit.emit(node_idx);
+                if had_xray && emit.xray_blur.is_none() {
+                    xray_at = Some(node_idx);
+                }
             }
             if let Some(rec) = rec.as_deref_mut() {
                 rec.records.push(NodeRecord {
@@ -739,8 +732,7 @@ impl RenderGraph {
             ..
         } = emit;
         if let Some(rec) = rec {
-            rec.patchable = patchable
-                && consumed_by_group.is_empty()
+            rec.patchable = consumed_by_group.is_empty()
                 && mipmap_passes.is_empty()
                 && !passes
                     .iter()
@@ -748,6 +740,8 @@ impl RenderGraph {
             rec.growths = growths;
             rec.culled = culled;
             rec.cull = cull;
+            rec.xray_seen = xray_seen;
+            rec.xray = xray_blur.map(|blur| (blur, xray_at));
             rec.overlay = overlay_node_indices;
         }
         if current_clip.is_some() {
@@ -784,9 +778,48 @@ pub(crate) struct Recorded {
     /// For each entry of the paint order, what of the main pass and the passes it wrote.
     pub(crate) records: Vec<NodeRecord>,
     pub(crate) growths: Vec<(usize, Rect, f32)>,
-    /// Nothing in the graph depends on more than its own node (an x-ray blur, an offscreen group,
-    /// a shared mipmap pass), so that a node can be written again alone.
+    /// For each entry, whether an x-ray blur was drawn in front of it when culling decided it:
+    /// what is not part of a window is kept behind one.
+    pub(crate) xray_seen: Vec<bool>,
+    /// The x-ray blur of the whole output, and the entry it was drawn with.
+    pub(crate) xray: Option<(WindowBlur, Option<usize>)>,
+    /// Nothing in the graph depends on more than its own node (an offscreen group, a shared
+    /// mipmap pass) besides the x-ray blur, so that a node can be written again alone.
     pub(crate) patchable: bool,
+}
+
+/// The blur of the x-ray pass, which blurs the whole output once for every x-ray backdrop: the
+/// first x-ray backdrop that is drawn decides it.
+pub(crate) fn shared_xray_blur(
+    paint_list: &[ResolvedNode],
+    culled: &[bool],
+    output_rect: Rect,
+) -> Option<WindowBlur> {
+    paint_list
+        .iter()
+        .enumerate()
+        .find_map(|(i, n)| match n.kind {
+            SceneNodeKind::BackdropBlur { blur, .. }
+                if backdrop_opacities(n).1 > 0.0
+                    && !culled[i]
+                    && node_visible_on_output(n, output_rect) =>
+            {
+                Some(blur)
+            }
+            _ => None,
+        })
+}
+
+/// Whether a node is part of a window, which the x-ray pass is drawn before.
+pub(crate) fn part_of_window(kind: &SceneNodeKind) -> bool {
+    matches!(
+        kind,
+        SceneNodeKind::BackdropBlur { .. }
+            | SceneNodeKind::WindowShadow { .. }
+            | SceneNodeKind::HaloOutline { .. }
+            | SceneNodeKind::SurfaceInstance { .. }
+            | SceneNodeKind::CrossfadeSurface { .. }
+    )
 }
 
 /// What one entry of the paint order wrote into a graph.
@@ -853,15 +886,9 @@ impl Emitter<'_> {
                 rect: self.current_clip,
             });
         }
-        let of_window = matches!(
-            node.kind,
-            SceneNodeKind::BackdropBlur { .. }
-                | SceneNodeKind::WindowShadow { .. }
-                | SceneNodeKind::HaloOutline { .. }
-                | SceneNodeKind::SurfaceInstance { .. }
-                | SceneNodeKind::CrossfadeSurface { .. }
-        );
-        if of_window && let Some(blur) = self.xray_blur.take() {
+        if part_of_window(&node.kind)
+            && let Some(blur) = self.xray_blur.take()
+        {
             let pass_id = PassId(self.pass_base + self.passes.len());
             self.passes.push(RenderPass {
                 id: pass_id,
@@ -1565,8 +1592,9 @@ fn compute_occlusion_culling(
     paint_list: &[ResolvedNode],
     output_rect: Rect,
     scale: f32,
-) -> (Vec<bool>, usize, Vec<CullNode>) {
+) -> (Vec<bool>, usize, Vec<CullNode>, Vec<bool>) {
     let mut culled = vec![false; paint_list.len()];
+    let mut xray_seen = vec![false; paint_list.len()];
     let mut nodes = vec![CullNode::default(); paint_list.len()];
     let mut culled_count = 0usize;
     let mut occluders: Vec<Rect> = Vec::new();
@@ -1576,6 +1604,7 @@ fn compute_occlusion_culling(
 
     for (idx, node) in paint_list.iter().enumerate().rev() {
         let c = cull_node(node, output_rect, inv_scale);
+        xray_seen[idx] = xray_active;
         if c.takes_part {
             let needed_for_xray = xray_active && !c.is_window;
             if let Some(target) = c.target
@@ -1597,7 +1626,7 @@ fn compute_occlusion_culling(
         nodes[idx] = c;
     }
 
-    (culled, culled_count, nodes)
+    (culled, culled_count, nodes, xray_seen)
 }
 
 /// What culling reads of one node of a paint order: whether it takes part, the footprint it may

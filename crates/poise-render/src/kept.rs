@@ -12,8 +12,8 @@ use poise_scene::{ResolvedNode, SceneGraph, SceneNodeKind, SurfaceId};
 
 use crate::graph::{
     CullNode, Emitter, NodeRecord, Recorded, analyze_direct_scanout, cull_node,
-    expand_damage_for_region, node_visible_on_output, plan_cursor_plane, plan_overlay_planes,
-    subtract_rect,
+    expand_damage_for_region, node_visible_on_output, part_of_window, plan_cursor_plane,
+    plan_overlay_planes, shared_xray_blur, subtract_rect,
 };
 use crate::{
     CursorDescriptor, DrawOp, KmsCapabilities, KmsScanoutPlan, PassKind, PrimaryPlanePlan,
@@ -254,6 +254,7 @@ impl KeptGraph {
             || kept.caps != *caps
             || rec.records.len() != paint.len()
             || rec.cull.len() != paint.len()
+            || rec.xray_seen.len() != paint.len()
         {
             return false;
         }
@@ -287,22 +288,32 @@ impl KeptGraph {
         let scratch = &mut self.scratch;
         scratch.occluders.clear();
         scratch.reads.clear();
+        // Whether an x-ray blur is drawn in front: what is not part of a window stays behind it.
+        let mut xray_active = false;
         for j in (0..paint.len()).rev() {
             let c = &rec.cull[j];
+            let xray_flipped = rec.xray_seen[j] != xray_active;
+            rec.xray_seen[j] = xray_active;
             if !c.takes_part {
+                // Culling passes over it, as the full culling does: it is never culled.
+                if rec.culled[j] {
+                    rec.culled[j] = false;
+                    culled_count -= 1;
+                    if let Err(at) = redo.binary_search(&j) {
+                        redo.insert(at, j);
+                    }
+                }
                 continue;
             }
             let decide = redo.binary_search(&j).is_ok()
+                || (xray_flipped && !c.is_window)
                 || c.target.is_some_and(|t| moved.iter().any(|&m| meets(m, t)));
             if decide {
                 let culled = c.target.is_some_and(|target| {
-                    !scratch.reads.iter().any(|r| r.intersects(target))
+                    !(xray_active && !c.is_window)
+                        && !scratch.reads.iter().any(|r| r.intersects(target))
                         && covered(target, &scratch.occluders, &mut scratch.pieces)
                 });
-                // An x-ray blur keeps what is below it: such a graph is not kept.
-                if c.xray && !culled {
-                    return false;
-                }
                 if culled != rec.culled[j] {
                     rec.culled[j] = culled;
                     if culled {
@@ -319,6 +330,7 @@ impl KeptGraph {
             if !rec.culled[j] {
                 scratch.reads.extend_from_slice(&c.reads);
                 scratch.occluders.extend(c.occluder);
+                xray_active |= c.xray;
             }
         }
 
@@ -326,6 +338,20 @@ impl KeptGraph {
         if overlay != rec.overlay {
             return false;
         }
+        // The x-ray pass stays with the entry that drew it, or the graph is compiled anew.
+        let xray = shared_xray_blur(paint, &rec.culled, output_rect).map(|blur| {
+            let at = (0..paint.len()).find(|&i| {
+                !rec.culled[i]
+                    && !rec.overlay.contains(&i)
+                    && part_of_window(&paint[i].kind)
+                    && node_visible_on_output(&paint[i], output_rect)
+            });
+            (blur, at)
+        });
+        if xray != rec.xray {
+            return false;
+        }
+        let xray_at = xray.and_then(|(blur, at)| Some((blur, at?)));
 
         // Write each entry to do again, in paint order. One whose clip after it changed makes the
         // next one start from another clip, which may write a clip operation more or less.
@@ -377,7 +403,7 @@ impl KeptGraph {
                 growths: Vec::new(),
                 ops: Vec::new(),
                 consumed_by_group: HashSet::new(),
-                xray_blur: None,
+                xray_blur: xray_at.and_then(|(blur, at)| (at == j).then_some(blur)),
                 current_clip: entry,
             };
             if drawn {

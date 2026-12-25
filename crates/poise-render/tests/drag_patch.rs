@@ -6,7 +6,7 @@
 
 use poise_math::{LinearRgba, Mat4, Rect, Squircle, Srgba};
 use poise_render::{KeptGraph, KmsCapabilities, RenderGraph};
-use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
+use poise_scene::{BufferHandle, HeavySides, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
 use poise_types::{WindowBlur, WindowId};
 
 const OUTPUT: Rect = Rect {
@@ -79,6 +79,8 @@ impl Pair {
         let rounded = rng.chance(50);
         let clipped = rng.chance(20);
         let z = rng.below(4) as i32;
+        // As the edge look's tiles: a backdrop that shows the windows under it.
+        let xray = rng.chance(60);
         let blur = WindowBlur {
             enabled: true,
             passes: 2,
@@ -115,7 +117,7 @@ impl Pair {
                 SceneNodeKind::BackdropBlur {
                     surface,
                     blur,
-                    xray: false,
+                    xray,
                 },
                 local,
             );
@@ -241,6 +243,14 @@ impl Pair {
     }
 }
 
+/// The content below each x-ray tile of the paint order, in order.
+fn content_below(scene: &SceneGraph) -> Vec<u32> {
+    (scene.collect_paint_order().iter())
+        .filter(|n| matches!(n.kind, SceneNodeKind::BackdropBlur { xray: true, .. }))
+        .map(|n| n.content_below.to_bits())
+        .collect()
+}
+
 fn new_pair(rng: &mut Rng, windows: usize) -> Pair {
     let mut pair = Pair {
         fast: SceneGraph::new(),
@@ -274,6 +284,7 @@ fn new_pair(rng: &mut Rng, windows: usize) -> Pair {
 #[test]
 fn a_drag_step_patches_and_draws_as_the_full_walk() {
     let (mut all_graphs, mut all_steps) = (0, 0);
+    let mut tiles_changed = 0;
     for seed in 1..=24_u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let count = [1, 10, 40][(seed % 3) as usize];
@@ -281,6 +292,7 @@ fn a_drag_step_patches_and_draws_as_the_full_walk() {
         pair.frame(0, seed);
         let held = rng.below(count as u64) as usize;
         let mut graphs = 0;
+        let mut below = content_below(&pair.fast);
         for step in 1..=30 {
             let (dx, dy) = (rng.f(-40.0, 40.0), rng.f(-30.0, 30.0));
             if rng.chance(50) {
@@ -291,6 +303,11 @@ fn a_drag_step_patches_and_draws_as_the_full_walk() {
             let (patched, graph) = pair.frame(step, seed);
             assert_eq!(patched, 1, "seed {seed}, step {step}: a drag step patches");
             graphs += graph;
+            let now = content_below(&pair.fast);
+            if now != below {
+                tiles_changed += 1;
+            }
+            below = now;
         }
         // A single window compiles in full: that is faster than a patch.
         if count > 1 {
@@ -298,10 +315,75 @@ fn a_drag_step_patches_and_draws_as_the_full_walk() {
             all_steps += 30;
         }
     }
+    // The held window crossed x-ray tiles, whose content below the patch redid.
+    assert!(
+        tiles_changed >= 10,
+        "the content below x-ray tiles changed on {tiles_changed} drag steps"
+    );
     // A blur that starts or stops showing behind the window is compiled in full.
     assert!(
         all_graphs > all_steps * 8 / 10,
         "{all_graphs} of {all_steps} drag steps patched the render graph"
+    );
+}
+
+/// A ring that fades (its colour, frame by frame) and a window that fades (its group's opacity)
+/// change nodes in place: the paint order and the render graph are patched, and equal to the
+/// full walk.
+#[test]
+fn a_ring_or_window_fade_patches_and_draws_as_the_full_walk() {
+    let (mut graphs, mut steps) = (0, 0);
+    for seed in 1..=12_u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x51_7cc1_b727_220a) | 1);
+        let count = [10, 40][(seed % 2) as usize];
+        let mut pair = new_pair(&mut rng, count);
+        pair.frame(0, seed);
+        let w = pair.windows[rng.below(count as u64) as usize];
+        let ring = rng.chance(50);
+        // Half the rings fade their heavier sides in as well (the mark of the next window).
+        let heavy = rng.chance(50);
+        for step in 1..=30 {
+            let t = step as f32 / 30.0;
+            let sides = heavy.then(|| {
+                Box::new(HeavySides {
+                    by: [0.0, 6.0 * t, 0.0, 2.0 * t],
+                    color: LinearRgba {
+                        r: 0.9,
+                        g: 0.6,
+                        b: 0.2,
+                        a: t,
+                    },
+                })
+            });
+            if ring {
+                pair.both(|s| {
+                    s.get_mut(w.border).expect("in").kind = SceneNodeKind::HaloOutline {
+                        color: LinearRgba {
+                            r: 0.3 + 0.5 * t,
+                            g: 0.5,
+                            b: 0.9 - 0.5 * t,
+                            a: 1.0,
+                        },
+                        thickness: 2.0,
+                        rim_highlight: 0.0,
+                        heavy: sides.clone(),
+                    };
+                });
+            } else {
+                // Not to 0: a window that stops showing changes the paint order's length.
+                pair.both(|s| s.get_mut(w.group).expect("in").opacity = 1.0 - 0.8 * t);
+            }
+            let (patched, graph) = pair.frame(step, seed);
+            assert_eq!(patched, 1, "seed {seed}, step {step}: a fade step patches");
+            graphs += graph;
+            steps += 1;
+        }
+    }
+    // A fade that lets what is behind show through can change the culling and the blur: that is
+    // patched as well, unless the overlay planes or the x-ray pass change with it.
+    assert!(
+        graphs > steps * 8 / 10,
+        "{graphs} of {steps} fade steps patched the render graph"
     );
 }
 
@@ -326,7 +408,7 @@ fn random_changes_patch_or_walk_and_always_match_the_full_walk() {
                 }
                 let i = rng.below(pair.windows.len() as u64) as usize;
                 let w = pair.windows[i];
-                match rng.below(12) {
+                match rng.below(13) {
                     0..=3 => pair.move_window(i, rng.f(-60.0, 60.0), rng.f(-60.0, 60.0)),
                     4 => pair.move_parts(i, rng.f(-20.0, 20.0), rng.f(-20.0, 20.0)),
                     5 => {
@@ -360,6 +442,39 @@ fn random_changes_patch_or_walk_and_always_match_the_full_walk() {
                         });
                     }
                     9 => pair.add_window(&mut rng),
+                    12 => {
+                        // Heavier sides on, changed or off: the ring's kind, in place.
+                        let heavy = rng.chance(70).then(|| {
+                            let mut by = [0.0; 4];
+                            for side in &mut by {
+                                if rng.chance(50) {
+                                    *side = rng.f(1.0, 8.0);
+                                }
+                            }
+                            Box::new(HeavySides {
+                                by,
+                                color: LinearRgba {
+                                    r: rng.f(0.0, 1.0),
+                                    g: 0.5,
+                                    b: 0.3,
+                                    a: rng.f(0.3, 1.0),
+                                },
+                            })
+                        });
+                        pair.both(|s| {
+                            s.get_mut(w.border).expect("in").kind = SceneNodeKind::HaloOutline {
+                                color: LinearRgba {
+                                    r: 0.3,
+                                    g: 0.5,
+                                    b: 0.9,
+                                    a: 1.0,
+                                },
+                                thickness: 2.0,
+                                rim_highlight: 0.0,
+                                heavy: heavy.clone(),
+                            };
+                        });
+                    }
                     10 => {
                         pair.windows.remove(i);
                         pair.both(|s| s.remove_node(w.group));
