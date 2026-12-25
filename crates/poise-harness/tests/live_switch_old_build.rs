@@ -63,7 +63,7 @@ fn all_in_reach(desk: &HostedDesk, apps: &mut [(&str, InputTestClient)]) {
 
 #[test]
 #[ignore = "needs an older build of Poise in POISE_OLD"]
-fn a_window_on_an_agents_hidden_workspace_stays_in_reach() {
+fn a_window_on_a_hidden_workspace_stays_in_reach() {
     let old = std::env::var("POISE_OLD").expect("POISE_OLD, the program of an older build");
     // The build itself: the owner can install another one meanwhile.
     let old = std::fs::canonicalize(old).expect("POISE_OLD");
@@ -102,28 +102,36 @@ fn a_window_on_an_agents_hidden_workspace_stays_in_reach() {
     }
     let _ = desk.command("[title=^floats$] floating enable");
     let mut ai = desk.ai();
-    ai.call_raw(
+    // Poise 0.9 has no agents' workspaces any more: from there on it is an ordinary one.
+    let made = ai.call_raw(
         "ai.create_agent_workspace",
         json!({ "name": "agent:x", "owner": "x", "width": 800.0, "height": 600.0 }),
-    )
-    .expect("the older build has agents' workspaces");
-    let windows = ai.get_desktop().expect("desktop").windows;
-    let hidden = windows
-        .iter()
-        .find(|w| w.title == "hidden")
-        .expect("hidden");
-    ai.call_raw(
-        "ai.move_window_to_workspace",
-        json!({ "window_id": hidden.id, "workspace": "agent:x" }),
-    )
-    .expect("move");
+    );
+    let hidden_on = match made {
+        Ok(_) => {
+            let windows = ai.get_desktop().expect("desktop").windows;
+            let hidden = windows.iter().find(|w| w.title == "hidden");
+            ai.call_raw(
+                "ai.move_window_to_workspace",
+                json!({ "window_id": hidden.expect("hidden").id, "workspace": "agent:x" }),
+            )
+            .expect("move");
+            "agent:x"
+        }
+        Err(e) => {
+            assert!(e.to_string().contains("was removed"), "{e}");
+            let reply = desk.command("[title=^hidden$] move container to workspace 5");
+            assert!(reply.contains("true"), "{reply}");
+            "5"
+        }
+    };
     let _ = desk.command("[title=^mine$] focus");
     // Poise reports its state at most every 16 ms.
     let wait = || std::thread::sleep(std::time::Duration::from_millis(100));
     wait();
     eprintln!("in the older build: {:?}", places(&desk));
 
-    let expected: Vec<(String, String)> = [("floats", "1"), ("hidden", "agent:x"), ("mine", "1")]
+    let expected: Vec<(String, String)> = [("floats", "1"), ("hidden", hidden_on), ("mine", "1")]
         .map(|(name, ws)| (name.to_owned(), ws.to_owned()))
         .into();
     switch(&desk, &new);
