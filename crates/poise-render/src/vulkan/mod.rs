@@ -504,7 +504,9 @@ impl VulkanRenderBackend {
         res.recorder.trim(&self.dev)?;
         res.recorder
             .release_spares(&self.dev, now, Duration::ZERO)?;
-        self.dev.collect()
+        self.dev.collect()?;
+        self.dev.release_spare_memory();
+        Ok(())
     }
 
     /// Frees the memory of uploads and what waited for the GPU, for when no frame comes that would
@@ -516,7 +518,9 @@ impl VulkanRenderBackend {
         res.recorder.flush_uploads(&self.dev)?;
         res.recorder
             .release_spares(&self.dev, now, Duration::ZERO)?;
-        self.dev.collect()
+        self.dev.collect()?;
+        self.dev.release_spare_memory();
+        Ok(())
     }
 
     /// All that this renderer has allocated for images and buffers, client textures too, as the
@@ -564,6 +568,9 @@ impl VulkanRenderBackend {
             self.dev.retire_buffer(buffer);
         }
         self.free_memory_targets(memory.into_values());
+        // What still waits for the GPU becomes spare when it is done, and the next
+        // `release_uploads` or `trim` frees that.
+        self.dev.release_spare_memory();
     }
 
     fn now(&self) -> Instant {

@@ -75,8 +75,10 @@ pub(super) struct Device {
     trash: RefCell<VecDeque<(u64, Garbage)>>,
     /// Render targets made so far.
     targets_made: Cell<u64>,
-    /// The size of every allocation that is not freed yet, without imported dmabufs.
-    allocations: RefCell<HashMap<vk::DeviceMemory, u64>>,
+    /// Every allocation that is not freed yet, without imported dmabufs; the spare ones too.
+    allocations: RefCell<HashMap<vk::DeviceMemory, Allocation>>,
+    /// Small memory the GPU is done with, for the next allocation of its type ([`SPARE_BYTES`]).
+    spare: RefCell<Vec<Spare>>,
     /// With `POISE_VK_ALLOC_SITES` set: how many allocations each line that makes an image or a
     /// buffer asked for, and how many bytes, logged when the device goes. To see which of them
     /// make memory every frame.
@@ -150,6 +152,7 @@ impl Device {
             trash: RefCell::new(VecDeque::new()),
             targets_made: Cell::new(0),
             allocations: RefCell::default(),
+            spare: RefCell::default(),
             sites: std::env::var_os("POISE_VK_ALLOC_SITES").map(|_| RefCell::default()),
             uniform_align: chosen.uniform_align,
             messenger,
@@ -347,45 +350,104 @@ impl Device {
         })
     }
 
+    /// Memory for `req` of the first type `wants` finds. A small one may be spare memory, which
+    /// comes with its old contents and, if it was a buffer's, mapped. One that is not `spareable`
+    /// (an image that wants memory of its own) never is, and never becomes spare.
     #[track_caller]
     fn allocate(
         &self,
         req: vk::MemoryRequirements,
         wants: &[vk::MemoryPropertyFlags],
-    ) -> Result<vk::DeviceMemory, RenderError> {
+        spareable: bool,
+    ) -> Result<(vk::DeviceMemory, Option<NonNull<u8>>), RenderError> {
+        let index = wants
+            .iter()
+            .find_map(|w| self.memory_type(req.memory_type_bits, *w))
+            .ok_or_else(|| RenderError::Backend(format!("no Vulkan memory type for {wants:?}")))?;
+        let spareable = spareable && req.size <= SPARE_MAX_EACH;
+        if spareable && let Some(spare) = self.take_spare(index, req.size) {
+            return Ok((spare.memory, spare.mapped));
+        }
         if let Some(sites) = &self.sites {
             let mut sites = sites.borrow_mut();
             let (count, bytes) = sites.entry(std::panic::Location::caller()).or_default();
             *count += 1;
             *bytes += req.size;
         }
-        let index = wants
-            .iter()
-            .find_map(|w| self.memory_type(req.memory_type_bits, *w))
-            .ok_or_else(|| RenderError::Backend(format!("no Vulkan memory type for {wants:?}")))?;
         let info = vk::MemoryAllocateInfo::default()
             .allocation_size(req.size)
             .memory_type_index(index);
         // SAFETY: the index is one of this device's memory types.
         let memory = unsafe { self.raw.allocate_memory(&info, None) }
             .map_err(|e| vk_err("vkAllocateMemory", e))?;
-        self.allocations.borrow_mut().insert(memory, req.size);
-        Ok(memory)
+        self.allocations.borrow_mut().insert(
+            memory,
+            Allocation {
+                size: req.size,
+                index,
+                spareable,
+            },
+        );
+        Ok((memory, None))
+    }
+
+    /// The smallest spare memory of type `index` that holds `size` bytes, if it is at most twice
+    /// as large. Memory starts at offset 0, which every alignment allows.
+    fn take_spare(&self, index: u32, size: u64) -> Option<Spare> {
+        let mut spare = self.spare.borrow_mut();
+        let allocations = self.allocations.borrow();
+        let best = (0..spare.len())
+            .filter(|&i| {
+                let a = &allocations[&spare[i].memory];
+                a.index == index && (size..=size.saturating_mul(2)).contains(&a.size)
+            })
+            .min_by_key(|&i| allocations[&spare[i].memory].size)?;
+        Some(spare.swap_remove(best))
+    }
+
+    /// Bytes of spare memory.
+    fn spare_bytes(&self) -> u64 {
+        let allocations = self.allocations.borrow();
+        let spare = self.spare.borrow();
+        spare.iter().map(|s| allocations[&s.memory].size).sum()
     }
 
     /// # Safety
     ///
-    /// Nothing may use `memory` any more. It may be imported.
-    unsafe fn free(&self, memory: vk::DeviceMemory) {
+    /// Nothing may use `memory` any more. It may be imported. `mapped` is where it is mapped.
+    unsafe fn free(&self, memory: vk::DeviceMemory, mapped: Option<NonNull<u8>>) {
+        let size = self
+            .allocations
+            .borrow()
+            .get(&memory)
+            .filter(|a| a.spareable)
+            .map(|a| a.size);
+        if let Some(size) = size
+            && self.spare_bytes() + size <= SPARE_BYTES
+        {
+            self.spare.borrow_mut().push(Spare { memory, mapped });
+            return;
+        }
         self.allocations.borrow_mut().remove(&memory);
-        // SAFETY: the caller's promise.
+        // SAFETY: the caller's promise; freeing unmaps it.
         unsafe { self.raw.free_memory(memory, None) };
+    }
+
+    /// Frees all spare memory, as when nothing is drawn for a while.
+    pub fn release_spare_memory(&self) {
+        let spare = std::mem::take(&mut *self.spare.borrow_mut());
+        let mut allocations = self.allocations.borrow_mut();
+        for s in spare {
+            allocations.remove(&s.memory);
+            // SAFETY: spare memory is used by nothing.
+            unsafe { self.raw.free_memory(s.memory, None) };
+        }
     }
 
     /// Bytes allocated and not freed yet, as the driver rounds them: with padding, compression
     /// data and what waits for the GPU. Imported dmabufs and the driver's own memory are not here.
     pub fn allocated(&self) -> u64 {
-        self.allocations.borrow().values().sum()
+        self.allocations.borrow().values().map(|a| a.size).sum()
     }
 
     /// An image the GPU samples, and also draws to with `target`.
@@ -435,14 +497,25 @@ impl Device {
                 .raw
                 .create_image(&info, None)
                 .map_err(|e| vk_err("vkCreateImage", e))?;
+            let mut dedicated = vk::MemoryDedicatedRequirements::default();
+            let mut req = vk::MemoryRequirements2::default().push_next(&mut dedicated);
+            self.raw.get_image_memory_requirements2(
+                &vk::ImageMemoryRequirementsInfo2::default().image(raw),
+                &mut req,
+            );
+            let req = req.memory_requirements;
+            // An image the driver wants memory of its own for gets it, and gives it back.
+            let own = dedicated.prefers_dedicated_allocation == vk::TRUE
+                || dedicated.requires_dedicated_allocation == vk::TRUE;
             let memory = match self.allocate(
-                self.raw.get_image_memory_requirements(raw),
+                req,
                 &[
                     vk::MemoryPropertyFlags::DEVICE_LOCAL,
                     vk::MemoryPropertyFlags::empty(),
                 ],
+                !own,
             ) {
-                Ok(m) => m,
+                Ok((m, _)) => m,
                 Err(e) => {
                     self.raw.destroy_image(raw, None);
                     return Err(e);
@@ -472,7 +545,7 @@ impl Device {
                 }),
                 Err(e) => {
                     self.raw.destroy_image(raw, None);
-                    self.free(memory);
+                    self.free(memory, None);
                     Err(vk_err("image memory or view", e))
                 }
             }
@@ -490,7 +563,7 @@ impl Device {
             }
             self.raw.destroy_image_view(image.view, None);
             self.raw.destroy_image(image.raw, None);
-            self.free(image.memory);
+            self.free(image.memory, None);
         }
     }
 
@@ -502,7 +575,7 @@ impl Device {
         unsafe {
             self.raw.destroy_image_view(plane.view, None);
             self.raw.destroy_image(plane.raw, None);
-            self.free(plane.memory);
+            self.free(plane.memory, None);
         }
     }
 
@@ -532,27 +605,37 @@ impl Device {
                 .raw
                 .create_buffer(&info, None)
                 .map_err(|e| vk_err("vkCreateBuffer", e))?;
-            let memory = match self.allocate(self.raw.get_buffer_memory_requirements(raw), &wants) {
-                Ok(m) => m,
-                Err(e) => {
-                    self.raw.destroy_buffer(raw, None);
-                    return Err(e);
-                }
-            };
-            let mapped = self.raw.bind_buffer_memory(raw, memory, 0).and_then(|()| {
+            let (memory, was_mapped) =
+                match self.allocate(self.raw.get_buffer_memory_requirements(raw), &wants, true) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        self.raw.destroy_buffer(raw, None);
+                        return Err(e);
+                    }
+                };
+            // Spare memory that was a buffer's is mapped still, and may be mapped only once.
+            let mapped =
                 self.raw
-                    .map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
-            });
+                    .bind_buffer_memory(raw, memory, 0)
+                    .and_then(|()| match was_mapped {
+                        Some(ptr) => Ok(ptr),
+                        None => self
+                            .raw
+                            .map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
+                            .map(|ptr| {
+                                NonNull::new(ptr.cast()).expect("mapped memory is not null")
+                            }),
+                    });
             match mapped {
-                Ok(ptr) => Ok(Buffer {
+                Ok(mapped) => Ok(Buffer {
                     raw,
                     memory,
-                    mapped: NonNull::new(ptr.cast()).expect("mapped memory is not null"),
+                    mapped,
                     size: size.max(16),
                 }),
                 Err(e) => {
                     self.raw.destroy_buffer(raw, None);
-                    self.free(memory);
+                    self.free(memory, was_mapped);
                     Err(vk_err("buffer memory", e))
                 }
             }
@@ -566,7 +649,7 @@ impl Device {
         // SAFETY: the caller's promise; freeing the memory unmaps it.
         unsafe {
             self.raw.destroy_buffer(buffer.raw, None);
-            self.free(buffer.memory);
+            self.free(buffer.memory, Some(buffer.mapped));
         }
     }
 }
@@ -589,6 +672,7 @@ impl Drop for Device {
         // SAFETY: as above.
         unsafe {
             self.empty_trash(u64::MAX);
+            self.release_spare_memory();
             self.raw.destroy_semaphore(self.timeline, None);
             self.raw.destroy_device(None);
             if let Some((ext, m)) = &self.messenger {
@@ -597,6 +681,29 @@ impl Drop for Device {
             self.instance.destroy_instance(None);
         }
     }
+}
+
+/// Spare memory holds at most this much in all: a resize makes and frees a few small images and
+/// buffers each frame, and without the driver's slabs (`ANV_DEBUG=no-slab`) each would be a new
+/// kernel object. Emptied whenever the renderer lets go of memory, so rest is as before.
+const SPARE_BYTES: u64 = 8 << 20;
+/// Larger memory is never spare, as the driver's slabs held none.
+const SPARE_MAX_EACH: u64 = 1 << 20;
+
+/// What [`Device::allocate`] made.
+struct Allocation {
+    size: u64,
+    /// Its memory type.
+    index: u32,
+    /// It may become spare memory when freed.
+    spareable: bool,
+}
+
+/// Memory the GPU is done with, for another allocation.
+struct Spare {
+    memory: vk::DeviceMemory,
+    /// Where it is mapped, if it was a buffer's.
+    mapped: Option<NonNull<u8>>,
 }
 
 /// Guards a device's queue. It holds whether the device is still alive.
