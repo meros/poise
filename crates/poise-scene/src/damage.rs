@@ -102,22 +102,37 @@ impl DamageTracker {
         // position: no lookup by id (step 7b part 2, item C).
         if prev.len() == curr.len() && prev.iter().zip(curr).all(|(a, b)| a.id == b.id) {
             for (old, next) in prev.iter().zip(curr) {
-                self.diff_node(Some(old), next, &mut subrect_damage, &mut emitted);
+                self.diff_node(Some(old), next, false, &mut subrect_damage, &mut emitted);
             }
             return emitted;
         }
         type Fast = BuildHasherDefault<Fingerprint>;
-        let by_id: HashMap<SceneNodeId, &NodeDamageState, Fast> =
-            prev.iter().map(|s| (s.id, s)).collect();
+        let drawn: HashSet<SceneNodeId, Fast> = curr.iter().map(|s| s.id).collect();
+        // A node keeps its place when the nodes drawn in both frames are in the same order
+        // around it: one that comes or goes before it moves its index, not its place, and
+        // damages its own rect. Compared by index, one ring that showed damaged every node
+        // painted after it, the whole output once there were enough of them.
+        let mut by_id: HashMap<SceneNodeId, (&NodeDamageState, u32), Fast> =
+            HashMap::with_capacity_and_hasher(prev.len(), Fast::default());
+        for old in prev.iter().filter(|s| drawn.contains(&s.id)) {
+            let rank = by_id.len() as u32;
+            by_id.insert(old.id, (old, rank));
+        }
+        let mut rank = 0;
         for next in curr {
+            let old = by_id.get(&next.id).copied();
+            let reordered = old.is_some_and(|(_, was)| was != rank);
+            if old.is_some() {
+                rank += 1;
+            }
             self.diff_node(
-                by_id.get(&next.id).copied(),
+                old.map(|(o, _)| o),
                 next,
+                reordered,
                 &mut subrect_damage,
                 &mut emitted,
             );
         }
-        let drawn: HashSet<SceneNodeId, Fast> = curr.iter().map(|s| s.id).collect();
         for old in prev {
             if !drawn.contains(&old.id) && !old.world_aabb.is_empty() {
                 self.add_rect(old.world_aabb);
@@ -128,10 +143,12 @@ impl DamageTracker {
     }
 
     /// The damage of one node drawn now, against how it was drawn last (`None`: it was not).
-    fn diff_node(
+    /// `reordered`: it is drawn in another order with the nodes drawn both times.
+    pub(crate) fn diff_node(
         &mut self,
         old: Option<&NodeDamageState>,
         next: &NodeDamageState,
+        reordered: bool,
         subrect_damage: &mut impl FnMut(SceneNodeId, &NodeDamageState) -> Option<Vec<Rect>>,
         emitted: &mut Vec<Rect>,
     ) {
@@ -148,9 +165,7 @@ impl DamageTracker {
                     .into_iter()
                     .flatten(),
             );
-        } else if old.visual_fingerprint != next.visual_fingerprint
-            || old.paint_order != next.paint_order
-        {
+        } else if old.visual_fingerprint != next.visual_fingerprint || reordered {
             if !next.world_aabb.is_empty() {
                 self.add_rect(next.world_aabb);
                 emitted.push(next.world_aabb);
@@ -280,5 +295,45 @@ mod tests {
         assert_eq!(moved.len(), 1);
         assert!(moved[0].approx_eq(Rect::new(10.0, 20.0, 110.0, 80.0), 0.01));
         assert!(!tracker.is_full());
+    }
+
+    /// A node that starts or stops being drawn damages its own rect, not every node painted after
+    /// it.
+    #[test]
+    fn a_node_that_comes_damages_only_its_own_rect() {
+        let node = |id: u64, x: f32, order: u32| NodeDamageState {
+            id: SceneNodeId(id),
+            world_aabb: Rect::new(x, 0.0, 10.0, 10.0),
+            visual_fingerprint: id,
+            buffer: None,
+            paint_order: order,
+        };
+        let prev: Vec<_> = (0..100)
+            .map(|i| node(100 + i, i as f32 * 20.0, i as u32))
+            .collect();
+        let mut curr = vec![node(1, 5000.0, 0)];
+        curr.extend((0..100).map(|i| node(100 + i, i as f32 * 20.0, i as u32 + 1)));
+        let mut tracker = DamageTracker::new();
+        tracker.clear();
+        assert_eq!(
+            tracker.diff_snapshots(&prev, &curr, |_, _| None),
+            vec![curr[0].world_aabb]
+        );
+        assert!(!tracker.is_full());
+        // And it goes again.
+        let mut tracker = DamageTracker::new();
+        tracker.clear();
+        assert_eq!(
+            tracker.diff_snapshots(&curr, &prev, |_, _| None),
+            vec![curr[0].world_aabb]
+        );
+
+        // Two nodes that change places are damaged both, and the rest not.
+        let mut swapped = prev.clone();
+        swapped.swap(3, 4);
+        let mut tracker = DamageTracker::new();
+        tracker.clear();
+        let both = tracker.diff_snapshots(&prev, &swapped, |_, _| None);
+        assert_eq!(both, vec![prev[4].world_aabb, prev[3].world_aabb]);
     }
 }

@@ -384,6 +384,33 @@ impl Scene<'_> {
             .insert(format!("{prefix}{scene}/{}/{metric}", self.windows), value);
     }
 
+    /// A drag with windows around it must take the drag shortcut: a shortcut that never fires
+    /// on the real look (as when x-ray tiles turned it off) measures as no change at all.
+    fn expect_shortcut(&self, scene: &str) {
+        if self.windows < 10 {
+            return;
+        }
+        let prefix = self.renderer.prefix();
+        let share = |metric: &str| {
+            let key = format!("{prefix}{scene}/{}/{metric}", self.windows);
+            self.metrics.get(&key).copied().unwrap_or(0.0)
+        };
+        let paint = share("paint_patched");
+        assert!(
+            paint > 0.5,
+            "{prefix}{scene}/{}: {paint:.2} paint-order patches for each frame",
+            self.windows
+        );
+        if self.renderer == Renderer::Recording {
+            let graph = share("graph_patched");
+            assert!(
+                graph > 0.5,
+                "{scene}/{}: {graph:.2} render-graph patches for each frame",
+                self.windows
+            );
+        }
+    }
+
     fn put_usage(&mut self, scene: &str, usage: Usage, configures: u64, steps: usize) {
         let per_step = |total: u64| total as f64 / steps as f64;
         if self.comp.probe.counts_instructions() {
@@ -483,6 +510,7 @@ impl Scene<'_> {
             let (x, y) = circle(i + 1, 120.0);
             input.motion(x, y);
         });
+        self.expect_shortcut("tiled_drag");
         let ms = Duration::from_millis(1);
         self.cost("tiled_drag_1000hz", 1000 * scale, ms, |_, input, i| {
             let (x, y) = circle(i + 1, 1000.0);
@@ -517,6 +545,7 @@ impl Scene<'_> {
             let (x, y) = circle(i + 1, 120.0);
             input.motion(x, y);
         });
+        self.expect_shortcut("floating_drag");
         let ms = Duration::from_millis(1);
         self.cost("floating_drag_1000hz", 1000 * scale, ms, |_, input, i| {
             let (x, y) = circle(i + 1, 1000.0);
@@ -575,6 +604,8 @@ impl Scene<'_> {
             allocations,
             frames,
             scene_syncs,
+            paint_patches,
+            graph_patches,
         } = last.since(first);
         self.put_gpu(scene, gpu.as_ref(), steps, frames);
         let configures = self.app.state.configures - configures;
@@ -587,6 +618,11 @@ impl Scene<'_> {
                 "cpu_us_per_frame",
                 cpu_ns as f64 / 1e3 / frames as f64,
             );
+            // Patches of last frame's paint order and render graph for each frame (the drag
+            // shortcut, docs/history/efficiency.md): a frame may resolve its paint order more than
+            // once, and 0 means the shortcut never fired.
+            self.put(scene, "paint_patched", paint_patches as f64 / frames as f64);
+            self.put(scene, "graph_patched", graph_patches as f64 / frames as f64);
         }
         if self.comp.probe.counts_instructions() {
             self.put(scene, "instructions", per_step(instructions));

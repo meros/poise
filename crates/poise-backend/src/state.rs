@@ -281,6 +281,8 @@ pub struct PoiseState {
     pub surface_id_to_wl: poise_scene::SurfaceMap<WlSurface>,
     pub layer_surfaces: HashMap<ObjectId, TrackedLayerSurface>,
     pub subsurfaces: poise_scene::SurfaceMap<TrackedSubsurface>,
+    /// The list `sync_subsurface_rects` reuses for the nodes it moves.
+    subsurface_updates: Vec<surfaces::SubsurfaceUpdate>,
     pub focused_layer_surface: Option<ObjectId>,
     next_layer_id: u64,
     next_buffer_id: u64,
@@ -551,6 +553,7 @@ impl PoiseState {
             surface_id_to_wl: Default::default(),
             layer_surfaces: HashMap::new(),
             subsurfaces: Default::default(),
+            subsurface_updates: Vec::new(),
             focused_layer_surface: None,
             next_layer_id: 1,
             next_buffer_id: 1,

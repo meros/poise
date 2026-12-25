@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{
-    RecordingBackend, RenderBackend, RenderGraph, RendererPreference, VulkanDevicePreference,
+    KeptGraph, KmsCapabilities, RecordingBackend, RenderBackend, RendererPreference,
+    VulkanDevicePreference,
 };
 use tracing::{info, warn};
 
@@ -122,6 +123,8 @@ struct HeadlessHooks {
     force_tick: bool,
     /// [`HeadlessConfig::render_gles`]: `offscreen` draws every frame.
     render_gles: bool,
+    /// The output's render graph, patched where a drag step moved a window.
+    graph: KeptGraph,
 }
 
 impl HeadlessHooks {
@@ -227,12 +230,19 @@ impl BackendLoopHooks for HeadlessHooks {
         let dmg = state.scene.damage.take_clipped(out_rect);
         if !dmg.is_empty() || state.is_session_locked() {
             let frame_start = Instant::now();
-            let graph = RenderGraph::compile(&state.scene, out_rect, dmg);
+            let graph = self.graph.compile(
+                &state.scene,
+                out_rect,
+                dmg,
+                KmsCapabilities::default(),
+                None,
+            );
+            let graph = &*graph;
             let result = match self.offscreen.as_mut().filter(|_| self.render_gles) {
                 Some(Offscreen::Gles(gles)) => {
-                    ensure_graph_dmabufs_imported(&mut gles.renderer, state, &graph);
-                    let sampled = collect_graph_buffers(&graph, state);
-                    let result = gles.render_frame(&graph, &state.gles_textures);
+                    ensure_graph_dmabufs_imported(&mut gles.renderer, state, graph);
+                    let sampled = collect_graph_buffers(graph, state);
+                    let result = gles.render_frame(graph, &state.gles_textures);
                     if let Err(err) = &result {
                         warn!("headless GLES frame failed: {err}");
                     }
@@ -240,18 +250,19 @@ impl BackendLoopHooks for HeadlessHooks {
                     result
                 }
                 Some(Offscreen::Vulkan(scene)) => {
-                    let result = scene.draw_unread(state, &graph);
+                    let result = scene.draw_unread(state, graph);
                     if let Err(err) = &result {
                         warn!("headless Vulkan frame failed: {err}");
                     }
                     result
                 }
-                None => self.renderer.execute(&graph),
+                None => self.renderer.execute(graph),
             };
             let shown = result.is_ok();
             let direct_scanout = result.map_or(graph.direct_scanout, |stats| stats.direct_scanout);
             let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
             state.record_frame(frame_us, direct_scanout);
+            crate::counters::GRAPH_PATCHES.store(self.graph.patches(), Ordering::Relaxed);
             state.confirm_session_lock(shown);
         }
         state.send_frame_callbacks();
@@ -409,6 +420,7 @@ where
         stop_flag: cfg.stop_flag,
         force_tick: true,
         render_gles: cfg.render_gles,
+        graph: KeptGraph::new(),
     };
     runtime.run(&mut state, &mut hooks)
 }

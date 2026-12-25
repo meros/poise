@@ -429,6 +429,8 @@ pub struct KmsOutputPresenter {
     pub cursor_dirty: bool,
     /// Per-output accumulated scene damage (immune to multi-output damage clobber).
     pub pending_damage: DamageTracker,
+    /// The output's render graph, patched where a drag step moved a window.
+    kept_graph: poise_render::KeptGraph,
     /// Wanted power state and whether the CRTC is really on.
     pub power: OutputPower,
     /// The gamma ramp changed while the CRTC was off; write it once it is on.
@@ -647,6 +649,7 @@ impl KmsOutputPresenter {
             needs_redraw: true,
             cursor_dirty: true,
             pending_damage: DamageTracker::new(),
+            kept_graph: poise_render::KeptGraph::new(),
             power,
             gamma_stale: false,
             frame_done_at: Instant::now(),
@@ -1268,7 +1271,7 @@ impl KmsOutputPresenter {
         if damage.is_empty() && self.needs_redraw {
             damage.push(output_rect);
         }
-        let mut graph = RenderGraph::compile_for_output(
+        let mut graph = self.kept_graph.take(
             &state.scene,
             output_rect,
             damage.clone(),
@@ -1417,9 +1420,10 @@ impl KmsOutputPresenter {
             hardware_cursor_enabled: hw_cursor_active,
             ..caps.clone()
         };
-        let mut comp_graph = if graph.direct_scanout
-            || (!hw_cursor_active && graph.kms_plan.uses_hardware_cursor())
-        {
+        // Whether `comp_graph` is the kept one, which goes back once drawn.
+        let mut kept =
+            !(graph.direct_scanout || (!hw_cursor_active && graph.kms_plan.uses_hardware_cursor()));
+        let mut comp_graph = if !kept {
             RenderGraph::compile_composited_fallback(
                 &state.scene,
                 output_rect,
@@ -1450,6 +1454,7 @@ impl KmsOutputPresenter {
                         cursor,
                         ScanoutDemotionReason::AtomicTestRejected,
                     );
+                    kept = false;
                     Vec::new()
                 }
             }
@@ -1500,6 +1505,9 @@ impl KmsOutputPresenter {
             primary_src,
             primary_dst,
         );
+        if kept {
+            self.kept_graph.give_back(comp_graph);
+        }
 
         // Try atomic commit with primary + overlays + hardware cursor.
         let (final_fb, submitted_with_hw_cursor, final_overlays) = if !prepared_overlays.is_empty()

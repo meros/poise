@@ -376,6 +376,67 @@ Allocations per open: 3.6 k → 3.0 k at 1 window, 9.4 k → 5.5 k at 10, 30.0 k
 
 Expected order: paint order and damage diff first, together, since they are the only two that allocate with N. Then the two `Vec`s in the engine, then the hashes.
 
+### The drag shortcut: paint order and damage diff patched (`perf/drag-shortcut`)
+
+The first two rows above. The scene keeps a journal of the nodes changed since the paint order was
+made, with the height, parent, children and visibility each had before. When only such nodes
+changed (no node added, removed or moved to another parent, the same overrides, layer effects and
+surfaces), `SceneGraph::patch_paint_order` resolves each changed subtree again, from what its
+ancestors pass down, and writes it over its own entries of the kept list, in place. The damage diff
+then compares those entries alone and writes them into its snapshot. A held window, floating or a
+carried tile, is one subtree of five or so nodes. Whatever else changed builds the list anew, as
+before: a node that changed its height, its children or whether it shows, a buffer commit, more than
+64 changed nodes, or an override that hides the base layer. The x-ray tiles' content below depends on
+the whole list: after a patch it is worked out again for every tile (a scan of the list's rects), and
+the tiles whose share changed are written as changed entries too. `rebase_pointer` compares the count of builds and patches, not the list's
+address, which a patch keeps.
+
+Checked: in debug builds every patch is compared with the full walk. `poise-render/tests/drag_patch.rs`
+gives two scenes the same random changes (moves, opacity, height, visibility, commits, clips, windows
+opened and closed), one patching and one always walking, and compares paint order, damage and render
+graph after each frame, and with GLES the pixels, also against a full redraw. In the harness, every
+step of a floating drag and of a carried tile patched (`counters::PAINT_PATCHES`, 40 of 40).
+
+Measured once, in a release build of the test's scene without the bench (one held window among N
+with a blur, shadow, ring and surface each), per step: paint order and damage diff 1.2 µs → 1.2 µs at
+1 window, 6.6 µs → 1.7 µs at 10, 20.6 µs → 1.9 µs at 40. `RenderGraph::compile` of the same scene took
+0.3, 2.7 and 8.9 µs: at 10 windows and more it is now the larger part, and keeping the graph between
+frames is the next step for a drag (culling changes as the window uncovers others, so a kept graph
+needs its culling done again). The bench numbers wait for the round after 0.9.0.
+
+The render graph is kept too (`poise_render::KeptGraph`, used by the headless and DRM backends). The
+compile walks the paint order through one emitter per node and records, for each entry, its
+operations, passes, damage growths, the clip after it, and what culling reads of it. A frame whose
+paint order was only patched writes the changed entries again in place. Culling is decided again,
+front to back, only for entries that changed or that meet what a changed entry hid or read before
+or after, and that grows as decisions flip. The damage growths are replayed over the frame's damage.
+An x-ray blur of the output stays with the entry that drew it (the first part of a window), and
+culling is decided again where "an x-ray blur is drawn in front" flips, which keeps what is not part
+of a window behind it. It compiles in full for direct scanout, a changed overlay set, an x-ray pass
+that changes its blur or its entry, an offscreen group, a
+mipmapped clone, an entry whose number of passes changes, other caps, and paint orders shorter than
+12 entries (one or two windows), which compile faster than they patch. Debug builds compare every
+patched graph with a full compile; the random test draws its patching scene through a kept graph.
+Measured once, same scene, scene and graph together per step: 1.65 → 1.65 µs at 1 window, 7.8 → 3.4 µs
+at 10, 29.3 → 4.3 µs at 40.
+
+The first bench run (25 Dec, `--runs 3` against v0.9.json) showed no gain: instructions per drag
+frame within ±5 % of v0.9 at every size. The shortcut never fired there (0 patches in 150 frames):
+the edge look gives every tiled window with blur an x-ray backdrop, and both the paint-order patch
+and the kept graph then gave up, while the test scenes had no such tiles. Both now patch with x-ray
+tiles (above), and so that a shortcut that never fires cannot pass again: the bench records
+`paint_patched` and `graph_patched` (patches per frame) for every scene and panics when a drag
+scene with 10 windows or more has none; the harness drags over the edge look's blurred tiles
+(`a_drag_over_blurred_tiles_patches_the_paint_order_and_the_graph`, which fails with 0 of 60
+patched when x-ray tiles turn the patch off); and the random scenes have x-ray tiles. In a quick
+recording run at 40 windows every drag frame patched, and instructions per event against the
+first run were 1.36 M → 0.88 M (floating_drag) and 2.18 M → 1.51 M (tiled_drag). The comparison
+with v0.9.json and e472c9f7 at `--runs 3` waits for its slot.
+
+Patching more also showed that a changed entry which stops taking part in culling (it no longer
+shows) kept its old culled flag; it drew nothing either way, but the graph's count of culled nodes
+differed from a full compile, which the debug comparison caught.
+
 ### Process and binary (in landing G)
 
 21. Release profile: `codegen-units = 1`, `incremental = false` for release, fat LTO evaluated against

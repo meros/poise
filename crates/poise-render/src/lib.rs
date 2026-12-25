@@ -13,6 +13,7 @@ mod geometry;
 #[cfg(feature = "gles")]
 pub mod gles;
 pub mod graph;
+mod kept;
 pub mod memory;
 #[cfg(feature = "gles")]
 pub mod offscreen;
@@ -37,6 +38,7 @@ pub use graph::{
     PassId, PassKind, PrimaryPlanePlan, RenderGraph, RenderPass, ScanoutDemotionReason, SceneSpace,
     ramp_texels,
 };
+pub use kept::KeptGraph;
 #[cfg(any(feature = "gles", feature = "vulkan"))]
 pub use pipeline::{Plane4Renderer, RendererSelectionReport};
 pub use png::{GoldenDiff, PngError, RgbaFrame};

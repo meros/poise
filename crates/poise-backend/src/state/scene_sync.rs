@@ -118,14 +118,14 @@ impl PoiseState {
         if shell.retained_buffers().len() < retained_before {
             self.prune_unused_textures_with(shell);
         }
-        // Which bars hide follows what was drawn (a workspace switcher shows them).
-        let hidden = &shell.plan(&self.world, now).hidden_panels;
-        if self.plan.hidden_panels != *hidden {
-            self.plan.hidden_panels.clone_from(hidden);
+        // Which bars hide follows what was drawn (a workspace switcher shows them). One plan
+        // for both: each asks the desktop again.
+        let plan = shell.plan(&self.world, now);
+        if self.plan.hidden_panels != plan.hidden_panels {
+            self.plan.hidden_panels.clone_from(&plan.hidden_panels);
         }
-        let under = &shell.plan(&self.world, now).panels_under;
-        if self.plan.panels_under != *under {
-            self.plan.panels_under.clone_from(under);
+        if self.plan.panels_under != plan.panels_under {
+            self.plan.panels_under.clone_from(&plan.panels_under);
         }
         self.sync_panels();
         self.sync_subsurface_rects();
@@ -168,6 +168,7 @@ impl PoiseState {
             self.sync_ime_popup_rects();
         }
         let _ = self.scene.commit_damage_diff();
+        crate::counters::PAINT_PATCHES.store(self.scene.paint_order_patches(), Ordering::Relaxed);
         self.refresh_idle_inhibit();
     }
 
