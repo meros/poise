@@ -250,6 +250,16 @@ pub fn is_busy_error(err: &str) -> bool {
     err.contains("(os error 16)")
 }
 
+/// Whether the kernel refused the state of a frame that sets a mode (`EINVAL`, `ENOSPC`, `ERANGE`:
+/// no bandwidth, no clock, no link for it). Not when the device was busy or belongs to another.
+#[must_use]
+pub fn is_refused_modeset(err: &str) -> bool {
+    err.starts_with("drm commit failed")
+        && [22, 28, 34]
+            .iter()
+            .any(|errno| err.contains(&format!("(os error {errno})")))
+}
+
 /// Refresh period for a refresh rate in mHz (defaults to 60 Hz when unknown).
 #[must_use]
 pub fn refresh_period(refresh_mhz: u32) -> Duration {
@@ -320,6 +330,22 @@ mod tests {
             "drm page_flip failed: Invalid argument (os error 22)"
         ));
         assert!(!is_busy_error("render failed: (os error 160)"));
+    }
+
+    #[test]
+    fn only_a_refused_state_asks_for_another_mode() {
+        let refused = |errno| {
+            is_refused_modeset(&format!(
+                "drm commit failed: DRM access error: Error setting state on device \
+                 `Some(\"/dev/dri/card0\")` (os error {errno})"
+            ))
+        };
+        assert!(refused(22) && refused(28));
+        // Busy, and a device that belongs to another session now.
+        assert!(!refused(16) && !refused(13));
+        assert!(!is_refused_modeset(
+            "gles bind swapchain dmabuf failed: (os error 22)"
+        ));
     }
 
     #[test]

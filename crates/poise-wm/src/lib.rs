@@ -11,6 +11,7 @@ pub mod exec;
 mod focus;
 pub mod gaps;
 pub mod history;
+pub mod homes;
 pub mod id;
 pub mod layout;
 mod no_effect;
@@ -44,6 +45,7 @@ pub use history::{
     CommandPreview, DEFAULT_HISTORY_CAPACITY, HistoryEntrySummary, HistoryStepOutcome, LayoutDiff,
     TransactionOutcome, WindowRectDiff, WmCheckpoint, WmHistory, WmSnapshot, WorkspaceChange,
 };
+pub use homes::OutputRef;
 pub use id::{NodeId, OutputId, WindowId, WorkspaceId};
 pub use layer::{
     LayerAnchor, LayerArrangement, LayerExclusiveZone, LayerKeyboardInteractivity, LayerMargins,

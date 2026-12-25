@@ -40,6 +40,7 @@ lists them. A few of Poise's own names lack the prefix: `floating_snap`, `settle
 | `move [container\|window] [to] scratchpad`, `scratchpad show` | As sway, with whole containers and the same order of showing. |
 | `move [absolute] position <x> <y>\|center\|cursor\|mouse\|pointer` | As sway, in `px` and `ppt`. |
 | `move workspace [to] output <name\|direction\|current>` | As sway. |
+| `workspace <name> output <name \| "make model serial">...` | As sway. A workspace remembers the outputs it was on, best first, and returns to the best one that is connected. Unlike sway, equal monitors without a serial are told apart by their ports. |
 | `split h\|v\|t\|n` and the long forms, `splith`, `splitv`, `splitt` | As sway; `split none` removes the split around an only child. |
 | `layout default\|splith\|splitv\|tabbed\|stacking` | As sway; `default` returns to the last split layout. |
 | `layout toggle [split\|all]`, `layout toggle <list>` | As sway. |

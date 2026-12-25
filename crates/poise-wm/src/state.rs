@@ -16,6 +16,7 @@ use crate::history::{
     CommandPreview, HistoryStepOutcome, LayoutDiff, TransactionOutcome, WmCheckpoint, WmHistory,
     WmSnapshot,
 };
+use crate::homes::OutputRef;
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::layout::{
     DEFAULT_TAB_BAR_HEIGHT, LayoutEngineKind, Spacing, arrange_workspace, layout_subtree,
@@ -342,13 +343,14 @@ pub struct WmState {
     pub seat_name: String,
     /// Bounded transactional undo/redo checkpoint stack.
     pub history: WmHistory,
-    /// Output a workspace was evacuated from on unplug/disable; it returns there on replug.
-    pub workspace_home: BTreeMap<WorkspaceId, String>,
-    /// Workspace that was visible on an output name when it went away.
-    pub output_last_active: BTreeMap<String, WorkspaceId>,
-    /// Names of outputs that were powered off when they went away. Many monitors drop their link
-    /// in standby: such an output comes back powered off, until a `power on` covers its name.
-    pub output_powered_off: BTreeSet<String>,
+    /// Outputs that a workspace belongs to, best first: it was there when they went away. It goes
+    /// to a better one when that comes back ([`crate::homes`]). No entry: it belongs where it is.
+    pub workspace_home: BTreeMap<WorkspaceId, Vec<OutputRef>>,
+    /// Workspace that was visible on an output when it went away.
+    pub output_last_active: BTreeMap<OutputRef, WorkspaceId>,
+    /// Outputs that were powered off when they went away. Many monitors drop their link in
+    /// standby: such an output comes back powered off, until a `power on` covers its name.
+    pub output_powered_off: BTreeSet<OutputRef>,
     /// Connected but disabled outputs (listed by `get_outputs` with `active: false`).
     pub disabled_outputs: Vec<crate::output::DisabledOutput>,
     /// Monotonic counter bumped whenever an incremental `resize grow|shrink` command runs.
@@ -719,6 +721,8 @@ impl WmState {
         }
         self.disabled_outputs.retain(|d| d.name != name);
         let names = OutputNames::new(&name, &make, &model, &serial);
+        let monitor = OutputRef::new(&name, &make, &model, &serial);
+        self.recognise_monitor(&monitor);
 
         // Sway semantics: workspaces evacuated from this output (or pinned to it via
         // `workspace <ws> output <name>`) move back; orphaned workspaces are adopted.
@@ -726,7 +730,7 @@ impl WmState {
             .workspaces
             .values()
             .filter(|ws| {
-                self.workspace_home.get(&ws.id) == Some(&name)
+                self.belongs_on(ws.id, &monitor)
                     || self.is_assigned_to_new_output(&ws.name, &names)
                     || ws.output.is_none_or(|o| !self.outputs.contains_key(&o))
             })
@@ -741,7 +745,7 @@ impl WmState {
             .filter(|ws| returning.contains(ws));
         let in_view = focused.or_else(|| returning.iter().copied().find(shown));
         returning.retain(|ws| Some(*ws) == in_view || !shown(ws));
-        let remembered = self.output_last_active.remove(&name);
+        let remembered = self.take_last_active(&monitor);
         let active_ws = match in_view.or(remembered.filter(|w| returning.contains(w))) {
             Some(ws) => ws,
             None => match returning.first() {
@@ -757,10 +761,10 @@ impl WmState {
             },
         };
 
-        let power = !self.output_powered_off.remove(&name);
+        let power = !self.take_powered_off(&monitor);
         let output = Output {
             id: output_id,
-            name: name.clone(),
+            name,
             make,
             model,
             serial,
@@ -788,9 +792,7 @@ impl WmState {
                 }
                 ws.output = Some(output_id);
             }
-            if self.workspace_home.get(&ws_id) == Some(&name) {
-                self.workspace_home.remove(&ws_id);
-            }
+            self.forget_reached_home(ws_id, &monitor);
         }
         for prev in previous_owners {
             if prev != output_id && self.outputs.contains_key(&prev) {
@@ -975,10 +977,11 @@ impl WmState {
             .focused_output
             .filter(|o| self.outputs.contains_key(o))
             .or_else(|| self.outputs.keys().next().copied());
+        let monitor = removed.output_ref();
         self.output_last_active
-            .insert(removed.name.clone(), removed.active_workspace);
+            .insert(monitor.clone(), removed.active_workspace);
         if !removed.power {
-            self.output_powered_off.insert(removed.name.clone());
+            self.output_powered_off.insert(monitor.clone());
         }
         let migrated: Vec<WorkspaceId> = self
             .workspaces
@@ -995,9 +998,7 @@ impl WmState {
             self.relayout_workspace(spanning, &mut events);
         }
         for ws_id in migrated {
-            self.workspace_home
-                .entry(ws_id)
-                .or_insert_with(|| removed.name.clone());
+            self.remember_home(ws_id, monitor.clone());
             if let Some(ws) = self.workspaces.get_mut(&ws_id) {
                 ws.output = fallback_output;
             }
@@ -2470,7 +2471,7 @@ impl WmState {
                 if action == OutputPowerAction::On {
                     // Also for an output that is unplugged right now.
                     self.output_powered_off
-                        .retain(|name| target != "*" && *name != target);
+                        .retain(|o| target != "*" && !o.is_named(&target));
                 }
                 let target_ids: Vec<OutputId> = if target == "*" {
                     self.outputs.keys().copied().collect()

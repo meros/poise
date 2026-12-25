@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use poise_shell::config::or_default;
 use poise_shell::{Effect, Effects, Engine};
 use poise_types::{LookKind, Setting, TitleClass, TitleColors, Wallpaper};
-use poise_wm::{OwnGaps, SideGaps, WindowRule, WmState};
+use poise_wm::{OutputRef, OwnGaps, SideGaps, WindowRule, WmState};
 use serde::{Deserialize, Serialize, Serializer};
 use tracing::warn;
 
@@ -109,7 +109,11 @@ impl ShellI3 {
             window_rules: added_rules(wm, &config.window_rules),
             binding_mode: (wm.active_binding_mode != "default")
                 .then(|| wm.active_binding_mode.clone()),
-            unplugged_off: wm.output_powered_off.clone(),
+            unplugged_off: wm
+                .output_powered_off
+                .iter()
+                .map(|o| o.port.clone())
+                .collect(),
         }
     }
 
@@ -151,10 +155,11 @@ impl ShellI3 {
             }
         }
         // One that was plugged in meanwhile is lit already.
-        let unplugged: Vec<String> = settings
+        let unplugged: Vec<OutputRef> = settings
             .unplugged_off
             .into_iter()
             .filter(|name| self.wm.find_output_by_name(name).is_none())
+            .map(OutputRef::port)
             .collect();
         self.wm.output_powered_off.extend(unplugged);
         if let Some(hide) = settings.hide_lone_tab {

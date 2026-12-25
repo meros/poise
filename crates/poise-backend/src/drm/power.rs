@@ -83,6 +83,12 @@ impl OutputPower {
         wait
     }
 
+    /// Something changed (another mode): try a wanted output again at once.
+    pub const fn try_now(&mut self) {
+        self.failures = 0;
+        self.retry_at = None;
+    }
+
     /// Somebody else used the device (VT switch, suspend): take over the kernel's state, and try
     /// a wanted output again at once.
     pub const fn kernel_state_reset(&mut self, lit: bool) {
