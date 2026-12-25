@@ -185,7 +185,8 @@ impl WmState {
         } else {
             parent.rect.h
         };
-        let total = length - self.inner_gap * (siblings.len() - 1) as f32;
+        let gap = self.set_gaps_of(parent.workspace).inner;
+        let total = length - gap * (siblings.len() - 1) as f32;
         if total <= 0.0 || px == 0.0 {
             return false;
         }

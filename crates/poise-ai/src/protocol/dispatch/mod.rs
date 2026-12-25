@@ -212,6 +212,9 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::SetLook(_)
         | WmCommand::SetTitleColors { .. }
         | WmCommand::SetGaps { .. }
+        | WmCommand::Set(_)
+        | WmCommand::ChangeGaps { .. }
+        | WmCommand::NameGaps { .. }
         | WmCommand::OutputPower { .. }
         | WmCommand::OutputBackground { .. }
         | WmCommand::OutputConfig { .. }
@@ -248,6 +251,9 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::SetFullscreen { global: false, .. }
         | WmCommand::ToggleSticky
         | WmCommand::SetSticky(_)
+        | WmCommand::SetBorderWidth(_)
+        | WmCommand::SetOpacity(_)
+        | WmCommand::SetWindowDim(_)
         | WmCommand::SetUrgent(_)
         | WmCommand::SetBorderNone(_)
         | WmCommand::SetTitleFormat(_)

@@ -18,7 +18,7 @@ The rest does not belong in sway's protocol. Changing the version goes through `
 socket ([LIVE_SWITCH.md](LIVE_SWITCH.md)). Agents have theirs, `POISE_AI_SOCK`
 ([AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md)).
 
-Not everything follows the rules yet. Some commands, such as `opacity` and `inhibit_idle`, report
+Not everything follows the rules yet. Some commands, such as `inhibit_idle`, report
 success and do nothing: the log says so once, and [SETTINGS.md](SETTINGS.md#read-but-without-effect)
 lists them. A few of Poise's own names lack the prefix: `floating_snap`, `settle_hold_ms`,
 `lock_fade`, short forms such as `overview`, and two additions under `output`:
@@ -50,6 +50,9 @@ lists them. A few of Poise's own names lack the prefix: `floating_snap`, `settle
 | `resize set [width] <n> [px\|ppt] [[height] <n> [px\|ppt]]` | As sway. |
 | `floating`, `sticky`, `fullscreen [enable\|disable\|toggle] [global]` | As sway, also for containers with children, and for whole workspaces (see below). |
 | `mark [--add\|--replace] [--toggle] <m>`, `unmark [<m>]` | As sway. |
+| `border none\|pixel [<n>]\|toggle` | As sway, `0` to `20`. `normal` and `csd` are read as `pixel`: there is no title bar on a single window, and `toggle` only gives the border back. |
+| `gaps <kind> all\|current set\|plus\|minus\|toggle <n>`, `workspace <name> gaps <kind> <n>` | As sway, with `inner`, `outer`, `horizontal`, `vertical`, `top`, `right`, `bottom` and `left`. `workspace <name> gaps` works at once too; in sway only for a workspace that is made later. More than `500` is refused. |
+| `opacity [set\|plus\|minus] <n>` | As sway, with window, border and shadow together. A result below `0` or above `1` is refused. |
 | `kill` | As sway: asks every window of the container to close. |
 | `workspace_layout`, `focus_wrapping` (config) | As sway. |
 | Lists with `;` and `,` | `;` ends the scope of criteria, `,` keeps the same matches. An invalid command ends the list, one that fails does not. |

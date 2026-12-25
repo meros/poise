@@ -39,6 +39,41 @@ fn every_setting_of_the_sway_parser_is_documented() {
     assert_documented(&names);
 }
 
+/// These are not arms of the parser: `Setting::parse` reads them.
+#[test]
+fn every_setting_of_the_look_is_documented() {
+    let names = poise_types::Setting::NAMES.iter();
+    let names: Vec<String> = names.map(ToString::to_string).collect();
+    assert_documented(&names);
+    assert_documented(&poise_types::Setting::EDGE_KEYS.map(str::to_owned));
+}
+
+/// The defaults in the table of `poise_edge` are the ones a config without it gets.
+#[test]
+fn the_settings_of_edge_have_the_defaults_shown() {
+    let now = |src: &str| {
+        let parsed = parse_sway_config_with_base(src, None, None);
+        assert_eq!(parsed.warnings, [], "{src}");
+        parsed
+            .config
+            .appearance
+            .settings_now(poise_config::LookKind::Edge)
+    };
+    let table = DOC.split_once("| In `poise_edge` |").expect("the table").1;
+    let rows = table.lines().skip(2).take_while(|l| l.starts_with("| `"));
+    let mut seen = 0;
+    for row in rows {
+        let cells: Vec<&str> = row.split(" | ").collect();
+        let key = cells[0].trim_matches(['|', ' ', '`']);
+        seen += 1;
+        if key != "animation move" {
+            let set = format!("poise_edge {key} {}", cells[2].trim_matches('`'));
+            assert_eq!(now(&set), now(""), "{row}");
+        }
+    }
+    assert_eq!(seen, 12);
+}
+
 #[test]
 fn every_command_is_documented() {
     let src = include_str!("../../poise-wm/src/command.rs");
@@ -58,7 +93,7 @@ fn every_command_is_documented() {
     let dropped = src.split_once("const READ_AND_DROPPED").expect("the list");
     let dropped = dropped.1.split_once("];").expect("its end").0;
     names.extend(dropped.split('"').skip(1).step_by(2).map(str::to_owned));
-    assert!(names.len() > 70, "{names:?}");
+    assert!(names.len() > 55, "{names:?}");
     assert_documented(&names);
 }
 

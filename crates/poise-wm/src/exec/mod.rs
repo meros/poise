@@ -15,6 +15,8 @@ mod resize;
 pub use floating::{FLOATING_MIN, Grab};
 pub use navigation::FocusWrapping;
 
+use poise_types::Setting;
+
 use crate::command::{CommandError, WmCommand};
 use crate::id::{NodeId, WorkspaceId};
 use crate::no_effect::has_title_placeholder;
@@ -159,6 +161,33 @@ impl WmState {
             WmCommand::SetBorderNone(none) => {
                 self.edit_window(target, |meta| meta.border_none = none)
             }
+            WmCommand::SetBorderWidth(width) => self.edit_window(target, |meta| {
+                meta.border_none = false;
+                meta.border_width = Some(width);
+            }),
+            WmCommand::SetOpacity(adjust) => {
+                let now = self.first_window(target).map_or(1.0, |meta| meta.opacity);
+                let next = adjust.apply(now);
+                // As in sway, which refuses it too.
+                if !(-1e-4..=1.0 + 1e-4).contains(&next) {
+                    return Err(CommandError::failed(format!(
+                        "opacity would be {next}: must be 0 to 1, keeping {now}"
+                    )));
+                }
+                self.edit_window(target, |meta| meta.opacity = next.clamp(0.0, 1.0))
+            }
+            WmCommand::SetWindowDim(amount) => {
+                self.edit_window(target, |meta| meta.dim_inactive = Some(amount))
+            }
+            WmCommand::Set(setting) => match *setting {
+                Setting::CornerRadius(radius) => {
+                    self.edit_window(target, |meta| meta.corner_radius = Some(radius))
+                }
+                other => Err(CommandError::Invalid(format!(
+                    "`{}` is not a setting of one window",
+                    other.name()
+                ))),
+            },
             WmCommand::SetTitleFormat(format) => {
                 // Placeholders are not filled in: the window's own title is better than `%title`.
                 let fixed = (!has_title_placeholder(&format)).then_some(format);

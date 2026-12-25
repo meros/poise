@@ -11,12 +11,12 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::bindings::{GestureBinding, InputAction, Keybinding, SwitchBinding};
 use poise_input::{Modifiers, ShortcutsInhibitorPolicy, parse_gesture_spec};
-use poise_types::{TitleAlign, TitleBars, TitleClass, TitleColors, parse_hex_rgba};
+use poise_types::{BadValue, Setting, TitleBars, TitleClass, TitleColors};
 use poise_wm::{
     BACKGROUND_FALLBACK, BORDER_NORMAL, FocusWrapping, HideEdgeBorders, LayoutMode, NoEffect,
     SmartBorders, SmartGaps, TRANSFORM_DIRECTION, WorkspaceAssignment,
-    layer_effects_without_effect, parse_assign_rule, parse_for_window_rule, parse_output_directive,
-    parse_sway_commands, split_output_directives, without_effect,
+    layer_effects_without_effect, parse_assign_rule, parse_for_window_rule, parse_gap,
+    parse_output_directive, parse_sway_commands, set_gap, split_output_directives, without_effect,
 };
 
 use crate::{
@@ -58,6 +58,8 @@ enum BlockKind {
     Seat,
     /// Namespace and the line the block starts on.
     LayerEffects(String, usize),
+    /// `poise_edge { ... }`.
+    Edge,
     Ignored,
 }
 
@@ -234,6 +236,9 @@ impl ParseCtx {
                         }
                         layer_fx_buf.push(' ');
                     }
+                    BlockKind::Edge => {
+                        self.setting("poise_edge", &split_tokens(line), current_file, line_no);
+                    }
                     BlockKind::Ignored => {}
                 }
                 continue;
@@ -265,6 +270,7 @@ impl ParseCtx {
                         layer_fx_buf.clear();
                         block = Some(BlockKind::LayerEffects(ns, line_no));
                     }
+                    Some("poise_edge") => block = Some(BlockKind::Edge),
                     Some("bar") => {
                         self.warn(
                             current_file,
@@ -351,19 +357,21 @@ impl ParseCtx {
                     }
                     Err(err) => self.warn(current_file, line_no, "assign", err.to_string()),
                 },
-                "gaps" => match (
-                    tokens.get(1).map(String::as_str),
-                    tokens.get(2).and_then(|v| v.parse::<f32>().ok()),
-                ) {
-                    (Some("inner"), Some(v)) => self.cfg.layout.inner_gap = v.max(0.0),
-                    (Some("outer"), Some(v)) => self.cfg.layout.outer_gap = v.max(0.0),
-                    _ => self.warn(
-                        current_file,
-                        line_no,
-                        "gaps",
-                        format!("invalid gaps directive: {line}"),
-                    ),
-                },
+                "gaps" => {
+                    let args: Vec<&str> = tokens[1..].iter().map(String::as_str).collect();
+                    match parse_gap(&args) {
+                        Ok(gap) => {
+                            let layout = &mut self.cfg.layout;
+                            set_gap(
+                                &mut layout.inner_gap,
+                                &mut layout.outer_gap,
+                                &mut layout.side_gaps,
+                                gap,
+                            );
+                        }
+                        Err(bad) => self.bad_value(current_file, line_no, bad),
+                    }
+                }
                 "smart_gaps" => {
                     if let Some(mode) = tokens.get(1).and_then(|v| SmartGaps::parse(v)) {
                         self.cfg.layout.smart_gaps = mode;
@@ -411,54 +419,14 @@ impl ParseCtx {
                         );
                     }
                 }
-                "corner_radius" => {
-                    if let Some(r) = tokens.get(1).and_then(|v| v.parse::<f32>().ok()) {
-                        self.cfg.appearance.corner_radius = r.max(0.0);
-                        self.cfg.appearance.explicit.corner_radius = true;
-                    } else {
-                        self.warn(
-                            current_file,
-                            line_no,
-                            "corner_radius",
-                            format!("expected numeric radius: {line}"),
-                        );
+                name if Setting::NAMES.contains(&name) => {
+                    self.setting(name, &tokens[1..], current_file, line_no);
+                    if name.starts_with("default_")
+                        && matches!(tokens.get(1).map(String::as_str), Some("normal" | "csd"))
+                    {
+                        self.no_effect(current_file, line_no, BORDER_NORMAL);
                     }
                 }
-                name if name.starts_with("blur") || name.starts_with("shadow") => {
-                    if !apply_window_effect(&mut self.cfg, name, &tokens[1..]) {
-                        let message = format!("unrecognized Sway directive '{name}'");
-                        self.warn(current_file, line_no, name, message);
-                    }
-                }
-                "default_border" => match parse_border_width(&tokens[1..]) {
-                    Some(w) => {
-                        self.cfg.appearance.border_width = w;
-                        self.cfg.appearance.explicit.border_width = true;
-                        if matches!(tokens[1].as_str(), "normal" | "csd") {
-                            self.no_effect(current_file, line_no, BORDER_NORMAL);
-                        }
-                    }
-                    None => self.warn(
-                        current_file,
-                        line_no,
-                        "default_border",
-                        format!("invalid default_border directive: {line}"),
-                    ),
-                },
-                "default_floating_border" => match parse_border_width(&tokens[1..]) {
-                    Some(w) => {
-                        self.cfg.appearance.floating_border_width = Some(w);
-                        if matches!(tokens[1].as_str(), "normal" | "csd") {
-                            self.no_effect(current_file, line_no, BORDER_NORMAL);
-                        }
-                    }
-                    None => self.warn(
-                        current_file,
-                        line_no,
-                        "default_floating_border",
-                        format!("invalid default_floating_border directive: {line}"),
-                    ),
-                },
                 "floating_modifier" => match parse_floating_modifier(&tokens[1..]) {
                     Some(fm) => self.cfg.floating_modifier = fm,
                     None => self.warn(
@@ -656,20 +624,6 @@ impl ParseCtx {
                         );
                     }
                 }
-                "animation_duration_ms" => {
-                    if let Some(ms) = tokens.get(1).and_then(|v| v.parse::<f32>().ok()) {
-                        self.cfg.appearance.animation_duration_ms = ms.max(0.0);
-                        self.cfg.appearance.animate_layout = ms > 0.0;
-                        self.cfg.appearance.explicit.animation_duration_ms = true;
-                    } else {
-                        self.warn(
-                            current_file,
-                            line_no,
-                            head,
-                            format!("expected milliseconds, ignored: {line}"),
-                        );
-                    }
-                }
                 "client.focused"
                 | "client.focused_inactive"
                 | "client.unfocused"
@@ -690,33 +644,6 @@ impl ParseCtx {
                         }
                     }
                 }
-                "titlebar_padding" => {
-                    let read =
-                        |t: Option<&String>| t.and_then(|v| v.parse::<u16>().ok()).map(f32::from);
-                    let h = read(tokens.get(1));
-                    let v = if tokens.len() > 2 {
-                        read(tokens.get(2))
-                    } else {
-                        h
-                    };
-                    match (h, v, tokens.len()) {
-                        (Some(h), Some(v), 2 | 3) => {
-                            let titles = self.titles();
-                            titles.padding_h = h;
-                            titles.padding_v = v;
-                            self.cfg.appearance.explicit.title_padding = true;
-                        }
-                        _ => self.warn(
-                            current_file,
-                            line_no,
-                            head,
-                            format!(
-                                "expected `titlebar_padding <horizontal> [<vertical>]`, whole \
-                                 pixels, ignored: {line}"
-                            ),
-                        ),
-                    }
-                }
                 "titlebar_border_thickness" => {
                     if tokens.len() == 2 && tokens[1].parse::<u16>().is_ok() {
                         self.no_effect(current_file, line_no, TITLEBAR_BORDER);
@@ -729,18 +656,6 @@ impl ParseCtx {
                         );
                     }
                 }
-                "title_align" => match tokens.get(1).and_then(|v| TitleAlign::parse(v)) {
-                    Some(align) => {
-                        self.titles().align = align;
-                        self.cfg.appearance.explicit.title_align = true;
-                    }
-                    None => self.warn(
-                        current_file,
-                        line_no,
-                        head,
-                        format!("expected `title_align left|center|right`, ignored: {line}"),
-                    ),
-                },
                 "output" if tokens.len() >= 3 => {
                     self.apply_output(&tokens[1], &tokens[2..], current_file, line_no);
                 }
@@ -757,12 +672,28 @@ impl ParseCtx {
                             workspace,
                             outputs: tokens[3..].to_vec(),
                         });
+                    } else if tokens.len() >= 3 && tokens[2] == "gaps" {
+                        let args: Vec<&str> = tokens[3..].iter().map(String::as_str).collect();
+                        match parse_gap(&args) {
+                            Ok((kind, value)) => {
+                                let gaps = &mut self.cfg.workspace_gaps;
+                                let own = gaps.entry(tokens[1].clone()).or_default();
+                                own.set(kind, Some(value));
+                            }
+                            Err(bad) => {
+                                let directive = format!("workspace {} {}", tokens[1], bad.written);
+                                self.warn(current_file, line_no, directive, bad.expects);
+                            }
+                        }
                     } else {
                         self.warn(
                             current_file,
                             line_no,
                             "workspace",
-                            format!("only `workspace <name> output <outputs>` is supported, ignored: {line}"),
+                            format!(
+                                "only `workspace <name> output <outputs>` and `workspace <name> \
+                                 gaps <kind> <amount>` are supported, ignored: {line}"
+                            ),
                         );
                     }
                 }
@@ -782,18 +713,6 @@ impl ParseCtx {
                 }
                 "seat" if tokens.len() >= 3 => {
                     self.apply_seat(&tokens[2..], current_file, line_no);
-                }
-                "font" => {
-                    let value = line.trim_start().strip_prefix("font").unwrap_or("").trim();
-                    match poise_types::FontDescription::parse(value) {
-                        Some(desc) => self.cfg.appearance.font = Some(desc),
-                        None => self.warn(
-                            current_file,
-                            line_no,
-                            "font",
-                            format!("expected a font description: {line}"),
-                        ),
-                    }
                 }
                 "exec" => {
                     let arg = strip_exec_prefix(line, "exec");
@@ -832,6 +751,33 @@ impl ParseCtx {
                 }
             }
         }
+    }
+
+    /// A setting of how windows look: `name` and what comes after it.
+    fn setting(&mut self, name: &str, args: &[String], file: Option<&Path>, line: usize) {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        match Setting::parse(name, &args) {
+            Some(Ok(setting)) => self.cfg.appearance.set(&setting),
+            Some(Err(bad)) => self.bad_value(file, line, bad),
+            None => {}
+        }
+    }
+
+    /// Warn that a setting does not take the value, with the one that stays.
+    fn bad_value(&mut self, file: Option<&Path>, line: usize, bad: BadValue) {
+        let now = match bad.name.as_str() {
+            "gaps inner" => Some(self.cfg.layout.inner_gap.to_string()),
+            "gaps outer" => Some(self.cfg.layout.outer_gap.to_string()),
+            name => {
+                let appearance = &self.cfg.appearance;
+                appearance.settings_now(appearance.look).remove(name)
+            }
+        };
+        let message = match now {
+            Some(now) => format!("{}, keeping {now}", bad.expects),
+            None => bad.expects,
+        };
+        self.warn(file, line, bad.written, message);
     }
 
     fn apply_input(&mut self, selector: &str, tokens: &[String], file: Option<&Path>, line: usize) {
@@ -1074,17 +1020,6 @@ fn parse_sway_bool(s: &str) -> Option<bool> {
     match s.trim().to_ascii_lowercase().as_str() {
         "1" | "yes" | "on" | "true" | "enable" | "enabled" => Some(true),
         "0" | "no" | "off" | "false" | "disable" | "disabled" => Some(false),
-        _ => None,
-    }
-}
-
-fn parse_border_width(args: &[String]) -> Option<f32> {
-    match args.first().map(String::as_str) {
-        Some("none") => Some(0.0),
-        Some("pixel" | "normal" | "csd") => match args.get(1) {
-            Some(v) => v.parse::<f32>().ok().map(|n| n.max(0.0)),
-            None => Some(2.0),
-        },
         _ => None,
     }
 }
@@ -1616,68 +1551,6 @@ fn apply_output_directive(
     Err(format!("not supported by Poise, ignored: {effect}"))
 }
 
-/// SwayFX's `blur*` and `shadow*` directives. As there, a value out of range is ignored.
-/// `false` when there is no such directive.
-fn apply_window_effect(cfg: &mut PoiseConfig, name: &str, args: &[String]) -> bool {
-    let blur = &mut cfg.appearance.blur;
-    let shadow = &mut cfg.appearance.shadow;
-    let arg = args.first().map_or("", String::as_str);
-    let number = |index: usize, min: f32, max: f32| {
-        args.get(index)
-            .and_then(|v| v.parse::<f32>().ok())
-            .filter(|v| (min..=max).contains(v))
-    };
-    let switch = matches!(
-        arg,
-        "1" | "yes" | "on" | "true" | "enable" | "enabled" | "active"
-    );
-    let set = |field: &mut f32, value: Option<f32>| {
-        if let Some(v) = value {
-            *field = v;
-        }
-    };
-    match name {
-        "shadows" => cfg.appearance.explicit.shadows = true,
-        "shadow_blur_radius" | "shadow_offset" | "shadow_color" | "shadow_inactive_color" => {
-            cfg.appearance.explicit.shadow_shape = true;
-        }
-        _ => {}
-    }
-    match name {
-        "blur" => blur.enabled = switch,
-        "blur_xray" => blur.xray = switch,
-        "blur_passes" => {
-            if let Some(n) = arg.parse().ok().filter(|n| *n <= 10) {
-                blur.passes = n;
-            }
-        }
-        "blur_radius" => set(&mut blur.radius, number(0, 0.0, 10.0)),
-        "blur_noise" => set(&mut blur.noise, number(0, 0.0, 1.0)),
-        "blur_brightness" => set(&mut blur.brightness, number(0, 0.0, 2.0)),
-        "blur_contrast" => set(&mut blur.contrast, number(0, 0.0, 2.0)),
-        "blur_saturation" => set(&mut blur.saturation, number(0, 0.0, 2.0)),
-        "shadows" => shadow.enabled = switch,
-        "shadow_blur_radius" => set(&mut shadow.blur_radius, number(0, 0.0, 99.0)),
-        "shadow_offset" => {
-            if let (Some(x), Some(y)) = (number(0, -99.9, 99.9), number(1, -99.9, 99.9)) {
-                shadow.offset = [x, y];
-            }
-        }
-        "shadow_color" => {
-            if let Some(c) = parse_hex_rgba(arg) {
-                shadow.color = c;
-            }
-        }
-        "shadow_inactive_color" => {
-            if let Some(c) = parse_hex_rgba(arg) {
-                shadow.inactive_color = Some(c);
-            }
-        }
-        _ => return false,
-    }
-    true
-}
-
 fn split_tokens(input: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut cur = String::new();
@@ -1725,6 +1598,7 @@ mod tests {
 
     use super::*;
     use poise_math::Srgba;
+    use poise_types::{TitleAlign, parse_hex_rgba};
 
     #[test]
     fn font_directive_sets_title_font_last_one_wins_and_survives_toml() {

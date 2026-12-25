@@ -9,6 +9,7 @@ pub mod desktop;
 mod engine_ops;
 pub mod exec;
 mod focus;
+pub mod gaps;
 pub mod history;
 pub mod id;
 pub mod layout;
@@ -37,6 +38,7 @@ pub use command::{
 };
 pub use criteria::{WindowCriteria, pattern_matches};
 pub use exec::{FLOATING_MIN, FocusWrapping, Grab};
+pub use gaps::{GapChange, GapKind, Gaps, OwnGaps, SideGaps, parse_gap, set_gap};
 pub use glass::{FillKey, GlassSurfaceKind, LayerEffects, parse_hex_rgb};
 pub use history::{
     CommandPreview, DEFAULT_HISTORY_CAPACITY, HistoryEntrySummary, HistoryStepOutcome, LayoutDiff,

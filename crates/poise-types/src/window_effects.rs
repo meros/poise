@@ -53,6 +53,27 @@ impl WindowBlur {
     }
 }
 
+/// What lies over windows without focus: SwayFX `default_dim_inactive` and `dim_inactive_colors`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowDim {
+    /// How much of the colour covers the window; 0 is nothing.
+    pub amount: f32,
+    pub unfocused: Srgba,
+    /// Over windows that ask for attention.
+    pub urgent: Srgba,
+}
+
+impl Default for WindowDim {
+    fn default() -> Self {
+        Self {
+            amount: 0.0,
+            unfocused: Srgba::new(0.0, 0.0, 0.0, 1.0),
+            urgent: Srgba::new(144.0 / 255.0, 0.0, 0.0, 1.0),
+        }
+    }
+}
+
 /// Drop shadow around windows.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

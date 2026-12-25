@@ -512,3 +512,365 @@ fn the_look_is_drawn_the_same_when_nothing_changed() {
     r.draw();
     assert_eq!(before, r.scene.collect_paint_order().to_vec());
 }
+
+/// What a setting changes, and that it leaves the rest alone.
+mod settings {
+    use poise_scene::{BufferHandle, SceneNodeId};
+    use poise_types::{
+        CornerShape, MotionTime, NextWindow, ShadowsUnder, TabStyle, TitleClass, Tone,
+    };
+
+    use super::*;
+
+    impl Rig {
+        /// Another config, as a command or a reload makes it.
+        fn set(&mut self, change: impl FnOnce(&mut ReconcilerConfig)) {
+            change(&mut self.fx.config);
+            self.draw();
+        }
+
+        fn edge(&mut self, change: impl FnOnce(&mut poise_types::EdgeSettings)) {
+            self.set(|c| change(&mut c.edge.settings));
+        }
+
+        /// Every app draws at the size it has now.
+        fn commit(&mut self) {
+            let windows: Vec<_> = self.wm.window_to_node.keys().copied().collect();
+            for window in windows {
+                let Some(surface) = self.fx.surface_for_window(window) else {
+                    continue;
+                };
+                let size = self.wm.window_rect(window).expect("placed");
+                self.now += 1;
+                let buffer = BufferHandle {
+                    id: self.now * 1000 + window.raw(),
+                    width: size.w as u32 - 4,
+                    height: size.h as u32 - 4,
+                    opaque: true,
+                    generation: 1,
+                };
+                let surfaces = &mut self.scene.surfaces;
+                surfaces.commit_buffer(surface, Some(buffer), vec![]);
+            }
+            self.draw();
+        }
+
+        fn node(&self, id: Option<SceneNodeId>) -> &SceneNode {
+            self.scene.get(id.expect("drawn")).expect("in the scene")
+        }
+
+        fn group(&self, window: WindowId) -> &SceneNode {
+            self.node(self.fx.group_node_for_window(window))
+        }
+
+        /// Colour of what lies over the content of `window`, and its strength as a config says it.
+        fn dim(&self, window: WindowId) -> Option<poise_math::LinearRgba> {
+            let strength = |mix: f32| {
+                let kept = poise_math::LinearRgba::new(1.0 - mix, 0.0, 0.0, 1.0);
+                ((1.0 - kept.to_srgba().r) * 1000.0).round() / 1000.0
+            };
+            self.parts(window).into_iter().find_map(|n| match n.kind {
+                SceneNodeKind::SolidRect { color } => Some(poise_math::LinearRgba {
+                    a: strength(n.opacity),
+                    ..color
+                }),
+                _ => None,
+            })
+        }
+
+        /// The thin lines of `window`.
+        fn lines(&self, window: WindowId) -> usize {
+            let thin = |n: &&&SceneNode| matches!(n.kind, SceneNodeKind::HaloOutline { thickness, .. } if thickness == 1.0);
+            self.parts(window).iter().filter(thin).count()
+        }
+    }
+
+    #[test]
+    fn a_lone_window_can_have_a_ring() {
+        let mut r = Rig::new(false);
+        let a = r.open("a");
+        assert_eq!(r.ring(a), 0.0);
+        r.edge(|e| e.lone_ring = true);
+        assert_eq!(r.ring(a), 1.0);
+        r.edge(|e| e.lone_ring = false);
+        assert_eq!(r.ring(a), 0.0);
+    }
+
+    #[test]
+    fn without_lines_only_the_ring_is_left() {
+        let mut r = Rig::new(false);
+        let (a, b) = (r.open("a"), r.open("b"));
+        assert_eq!((r.lines(a), r.lines(b)), (2, 1));
+        r.edge(|e| e.lines = false);
+        assert_eq!((r.lines(a), r.lines(b)), (0, 0));
+        assert_eq!(r.ring(b), 1.0);
+    }
+
+    #[test]
+    fn the_tone_can_be_chosen() {
+        let mut r = Rig::new(false);
+        let a = r.open("a");
+        r.open("b");
+        let line = |r: &Rig| {
+            r.parts(a).iter().find_map(|n| match n.kind {
+                SceneNodeKind::HaloOutline { color, .. } => Some(color),
+                _ => None,
+            })
+        };
+        let dark = line(&r);
+        r.edge(|e| e.tone = Tone::Dark);
+        assert_eq!(line(&r), dark, "the colours of the test are dark ones");
+        r.edge(|e| e.tone = Tone::Light);
+        assert_ne!(line(&r), dark);
+    }
+
+    #[test]
+    fn tiles_can_have_a_shadow() {
+        let mut r = Rig::new(false);
+        let (a, b) = (r.open("a"), r.open("b"));
+        assert!(r.shadows(a).is_empty());
+        r.edge(|e| e.shadows_under = ShadowsUnder::All);
+        assert_eq!((r.shadows(a).len(), r.shadows(b).len()), (2, 2));
+        r.run("[app_id=a] shadows disable");
+        assert!(r.shadows(a).is_empty(), "a window's own setting wins");
+        r.set(|c| c.edge.shadows = false);
+        assert!(r.shadows(b).is_empty(), "`shadows disable` wins");
+    }
+
+    #[test]
+    fn solid_tabs_have_the_colours_of_the_config() {
+        let mut r = Rig::new(false);
+        r.open("a");
+        r.open("b");
+        r.run("layout tabbed");
+        assert_eq!(r.glass().len(), 1);
+        let texts = r.texts();
+        r.edge(|e| e.tabs = TabStyle::Solid);
+        assert!(r.glass().is_empty());
+        assert_eq!(r.texts(), texts);
+        let fills: Vec<_> = r
+            .nodes()
+            .into_iter()
+            .filter_map(|n| match n.kind {
+                SceneNodeKind::TabSlot { color, focused, .. } => Some((focused, color)),
+                _ => None,
+            })
+            .collect();
+        let titles = r.fx.config.titles.expect("set");
+        for (focused, color) in fills {
+            if focused {
+                let wanted = titles.colors(TitleClass::Focused).background.to_linear();
+                assert_eq!(color, wanted);
+            } else {
+                assert_eq!(color.a, 0.0, "the bar shows");
+            }
+        }
+        r.edge(|e| e.tabs = TabStyle::Glass);
+        assert_eq!(r.glass().len(), 1);
+    }
+
+    #[test]
+    fn the_mark_for_the_next_window_can_stay_away_or_stay() {
+        let mut r = Rig::new(true);
+        r.open("a");
+        let b = r.open("b");
+        r.pass(3000);
+        r.edge(|e| e.next_window = NextWindow::Off);
+        r.run("splitv");
+        r.pass(500);
+        assert_eq!(heavy(&r, b), NONE);
+
+        r.edge(|e| e.next_window = NextWindow::Always);
+        r.pass(5000);
+        assert!((heavy(&r, b)[3] - 4.0).abs() < 0.1);
+        assert!(r.still(), "it stays without a frame");
+        r.run("focus left");
+        r.pass(1500);
+        assert_eq!(heavy(&r, b), NONE);
+        r.run("focus right");
+        r.pass(1500);
+        assert!(heavy(&r, b)[3] > 3.9);
+
+        r.edge(|e| e.next_window = NextWindow::For(200.0));
+        r.pass(1500);
+        assert_eq!(heavy(&r, b), NONE);
+        assert!(r.still());
+        r.run("splitv");
+        r.pass(100);
+        r.edge(|e| e.next_window = NextWindow::Off);
+        r.pass(1500);
+        assert_eq!(heavy(&r, b), NONE);
+        assert!(r.still());
+    }
+
+    #[test]
+    fn windows_without_the_focus_can_be_dimmed() {
+        let mut r = Rig::new(true);
+        let (a, b) = (r.open("a"), r.open("b"));
+        r.pass(3000);
+        let nodes = r.scene.nodes.len();
+        r.set(|c| c.edge.dim.amount = 0.4);
+        r.pass(60);
+        let coming = r.dim(a).expect("dimmed").a;
+        assert!(coming > 0.0 && coming < 0.4, "{coming}");
+        r.pass(300);
+        assert_eq!(r.dim(a).map(|c| c.a), Some(0.4));
+        assert_eq!(r.dim(b), None);
+        assert_eq!(r.scene.nodes.len(), nodes + 1);
+        assert!(r.still());
+
+        r.run("focus left");
+        r.pass(300);
+        assert_eq!((r.dim(a), r.dim(b).map(|c| c.a)), (None, Some(0.4)));
+        r.run("[app_id=b] dim_inactive 0.7");
+        r.pass(300);
+        assert_eq!(r.dim(b).map(|c| c.a), Some(0.7));
+        r.wm.set_urgent(b, true);
+        r.pass(3000);
+        let red = r.dim(b).expect("dimmed");
+        assert!(red.r > 0.1 && red.g == 0.0, "{red:?}");
+        r.wm.set_urgent(b, false);
+
+        // Halfway to nothing, and at once.
+        r.run("[app_id=b] dim_inactive 0");
+        r.set(|c| c.edge.settings.animation.ring = Some(MotionTime(0.0)));
+        assert_eq!(r.dim(b), None);
+        assert_eq!(
+            r.scene.nodes.len(),
+            nodes,
+            "no node for a setting that is off"
+        );
+    }
+
+    #[test]
+    fn a_window_can_be_see_through() {
+        let mut r = Rig::new(false);
+        let (a, b) = (r.open("a"), r.open("b"));
+        r.commit();
+        r.run("opacity 0.5");
+        let surface = |r: &Rig, w| r.node(r.fx.node_for_window(w)).opacity;
+        assert_eq!((surface(&r, a), surface(&r, b)), (1.0, 0.5));
+        assert_eq!((r.ring(b), r.group(b).opacity), (0.5, 1.0));
+        r.run("opacity plus 0.25");
+        assert_eq!(surface(&r, b), 0.75);
+        assert!(
+            r.wm.run_commands("opacity plus 1").1[0].is_err(),
+            "too much"
+        );
+        r.run("opacity 1");
+        assert_eq!((surface(&r, b), r.ring(b)), (1.0, 1.0));
+    }
+
+    #[test]
+    fn corners_can_differ_by_window() {
+        let mut r = Rig::new(false);
+        let (a, b) = (r.open("a"), r.open("b"));
+        let corner = |r: &Rig, w| r.group(w).clip.map_or(0.0, |c| c.radius);
+        r.run("[app_id=b] corner_radius 4");
+        assert_eq!((corner(&r, a), corner(&r, b)), (16.0, 4.0));
+        r.run("[app_id=b] corner_radius 0");
+        assert_eq!(corner(&r, b), 0.0);
+        r.set(|c| c.corner_exponent = CornerShape::SQUIRCLE.0);
+        assert_eq!(r.group(a).clip.expect("round").exponent, 3.2);
+    }
+
+    type Change = Box<dyn Fn(&mut ReconcilerConfig)>;
+
+    /// How an animation is turned off: by itself, or with all of them.
+    fn off(kind: &str) -> [Change; 2] {
+        let kind = kind.to_owned();
+        [
+            Box::new(move |c| {
+                let set = &mut c.edge.settings.animation;
+                *match kind.as_str() {
+                    "open" => &mut set.open,
+                    "close" => &mut set.close,
+                    _ => &mut set.moving,
+                } = Some(MotionTime(0.0));
+            }),
+            // What the shell makes of `animation_duration_ms 0`.
+            Box::new(|c| {
+                c.animation_duration_ms = 0.0;
+                c.animate_layout = false;
+            }),
+        ]
+    }
+
+    #[test]
+    fn opening_turned_off_halfway_is_over() {
+        for change in off("open") {
+            let mut r = Rig::new(true);
+            r.open("a");
+            let b = r.open("b");
+            r.commit();
+            r.pass(64);
+            assert!(r.group(b).opacity < 1.0, "it opens");
+            r.set(change);
+            assert_eq!(r.group(b).opacity, 1.0);
+            assert_eq!(r.group(b).transform, poise_math::Mat4::IDENTITY);
+            // Another one is there at once.
+            let c = r.open("c");
+            r.commit();
+            assert_eq!(r.group(c).opacity, 1.0);
+        }
+    }
+
+    #[test]
+    fn closing_turned_off_halfway_is_over() {
+        for change in off("close") {
+            let mut r = Rig::new(true);
+            r.open("a");
+            let b = r.open("b");
+            r.commit();
+            r.pass(1000);
+            let nodes = r.scene.nodes.len();
+            r.wm.close_window(b);
+            r.draw();
+            r.pass(48);
+            assert_eq!(r.fx.closing_animation_count(), 1, "it closes");
+            r.set(change);
+            assert_eq!(r.fx.closing_animation_count(), 0);
+            assert!(r.scene.nodes.len() < nodes, "nothing of it is left");
+        }
+    }
+
+    /// The picture is never stretched meanwhile: the node takes the new size, and the app's old
+    /// buffer is drawn in it at its own (`never_stretch.rs`).
+    #[test]
+    fn moving_turned_off_halfway_is_there() {
+        for change in off("move") {
+            let mut r = Rig::new(true);
+            let a = r.open("a");
+            r.open("b");
+            r.commit();
+            r.pass(1000);
+            r.commit();
+            r.pass(1000);
+            r.run("layout toggle split");
+            r.pass(64);
+            let goal = r.wm.window_rect(a).expect("placed");
+            assert_ne!(r.group(a).local_rect, goal, "it moves");
+            r.set(change);
+            assert_eq!(r.group(a).local_rect, goal);
+            assert!(r.group(a).anim_rect.is_none());
+            assert!(!r.fx.has_active_resize_crossfade(a));
+            r.pass(3000);
+            assert!(r.still());
+        }
+    }
+
+    #[test]
+    fn a_time_for_moving_is_the_time() {
+        for ms in [100.0, 400.0] {
+            let spring = poise_math::SpringConfig::critically_damped_in(ms);
+            let mut s = poise_math::Spring::new(0.0, spring);
+            s.set_target(1000.0);
+            s.step(ms / 1000.0);
+            assert!((1000.0 - s.value_f32()).abs() <= 0.6, "{}", s.value_f32());
+            let mut early = poise_math::Spring::new(0.0, spring);
+            early.set_target(1000.0);
+            early.step(ms / 1000.0 * 0.8);
+            assert!((1000.0 - early.value_f32()).abs() > 1.0);
+        }
+    }
+}
