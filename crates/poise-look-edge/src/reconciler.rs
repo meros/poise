@@ -1476,7 +1476,7 @@ impl SceneReconciler {
                     .is_some_and(|s| !s.is_settled())
                     || (n.carried && p.carried.is_none())
             });
-            let frame = self.edge_frame(p, desktop, goal.border, moving, now_ms);
+            let frame = self.edge_frame(p, desktop, goal.border, moving, visible, now_ms);
             // On the small copy the ring keeps its width on screen: it grows outwards.
             let ring_out = match (p.carried, p.view) {
                 (Some(_), Some(view)) => border_w * (1.0 / view.scale.max(0.1) - 1.0),
@@ -2072,7 +2072,7 @@ impl SceneReconciler {
 
         let style = &p.frame.style;
         let border_w = self.metrics.1.border_width(p.frame.kind, style);
-        let frame = self.edge_frame(p, desktop, border_w, false, now_ms);
+        let frame = self.edge_frame(p, desktop, border_w, false, true, now_ms);
         for (id, rect) in [
             (entry.group_node, p.outer),
             (entry.blur_node, p.content),

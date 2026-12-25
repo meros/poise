@@ -1228,16 +1228,20 @@ impl SceneReconciler {
     }
 
     /// Work out ring and shadow of `p` for this frame. `moving`: it is on its way to its place.
+    /// `seen`: it is drawn this frame. A window out of sight (its workspace switched away) has
+    /// nothing to fade: its ring and shadow are at once where they head, and the loop makes no
+    /// frames for a fade that nobody sees.
     pub(crate) fn edge_frame(
         &mut self,
         p: &Placement,
         desktop: &Desktop,
         border_w: f32,
         moving: bool,
+        seen: bool,
         now_ms: u64,
     ) -> EdgeFrame {
         let style = self.config.edge;
-        let animate = self.config.animate_layout;
+        let animate = self.config.animate_layout && seen;
         let mut ring = self.wanted_ring(p, desktop, border_w);
         let floats = p.plan.states.tiled == Edges::NONE;
         let fullscreen = p.frame.kind == FrameKind::Fullscreen;
@@ -1297,7 +1301,8 @@ impl SceneReconciler {
         w.moving = crossing;
         w.urgent_since = match w.urgent_since {
             _ if !p.urgent => None,
-            _ if !animate => Some(BREATHED),
+            // It breathes while out of sight too: it is still to be seen when it shows.
+            _ if !self.config.animate_layout => Some(BREATHED),
             None => Some(now_ms),
             Some(t) if now_ms.saturating_sub(t) >= BREATH_MS * BREATHS => Some(BREATHED),
             since => since,
