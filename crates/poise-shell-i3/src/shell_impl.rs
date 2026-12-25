@@ -171,9 +171,12 @@ impl Shell for ShellI3 {
             .or_else(|| frame.world.outputs().next().map(|(id, _)| id))
             .and_then(|id| self.wm.outputs.get(&id))
             .map_or(Rect::new(0.0, 0.0, 1280.0, 720.0), |o| o.rect);
-        let mut nodes = self
-            .mode_stack
-            .scene_overrides(&self.wm, frame.surfaces, output);
+        // The overview shows no picture in picture.
+        let mut nodes = if self.stage.overview().is_some() {
+            Vec::new()
+        } else {
+            self.mode.scene_overrides(frame.surfaces, output)
+        };
         nodes.extend(self.approval_prompt_nodes());
         nodes
     }
@@ -183,7 +186,7 @@ impl Shell for ShellI3 {
             settling: self.look.is_settling(),
             // A workspace swipe draws until the look has its spaces at rest.
             animating: self.look.has_running_effects() || self.swipe_active(),
-            overlay: self.mode_stack.active_mode_name() != "normal",
+            overlay: self.stage.overview().is_some(),
         }
     }
 

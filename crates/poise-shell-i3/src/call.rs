@@ -112,8 +112,8 @@ impl ShellI3 {
             self.ai_translate(ev, now_ms);
             // The overview's requests are the shell's. An overview that opens takes
             // the screen from grabbing popups, as a click outside them would.
-            let was_overview = self.mode_stack.is_overview_active();
-            if self.wm_event(ev) && !was_overview && self.mode_stack.is_overview_active() {
+            let was_overview = self.stage.overview().is_some();
+            if self.wm_event(ev) && !was_overview && self.stage.overview().is_some() {
                 fx.push(Effect::DismissPopups);
             }
             match ev {

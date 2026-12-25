@@ -325,7 +325,7 @@ impl ShellI3 {
                         self.keymap
                             .bound_reading("default", &readings.binding, true, cx.locked)
                             .map(|(reading, _)| reading)
-                            .filter(|_| self.mode_stack.active_mode_name() != "normal")
+                            .filter(|_| self.stage.overview().is_some())
                     })
                     .unwrap_or(&readings.text)
                     .clone()
@@ -480,7 +480,7 @@ impl ShellI3 {
         const BTN_LEFT: u32 = 0x110;
         const BTN_RIGHT: u32 = 0x111;
         let modifier = &self.config.floating_modifier;
-        if self.mode_stack.is_overview_active() {
+        if self.stage.overview().is_some() {
             return None;
         }
         if !modifier.matches(modifiers) || !matches!(button, BTN_LEFT | BTN_RIGHT) {
