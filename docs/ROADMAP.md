@@ -18,7 +18,7 @@ What is ready goes to `main` in groups, each after one run of all checks.
 | M (`train/m`) | A switch reads the new Poise into memory first, so a busy disk does not lengthen it; `poise-host` lets go of a graphics card that is unplugged; Vulkan's small allocations hold no large blocks, which puts its graphics memory below that of GLES; the benchmark reads the time to an opened window right; tests share their helpers | Landed, `580fa027` |
 | N (`train/n`) | Vulkan is the default, with GLES where it cannot draw and a file that chooses GLES; a live switch with a pen or a finger down no longer crashes GTK 4 programs; Waybar and swayr work, as Poise answers in sway's exact words; `transform 90` and `270` turn as in sway; a login without 3D graphics shows a picture; the log says what a slow frame waited for | Landed, `931bb3e6` |
 
-Not in a group: the version number 0.9.0, last of all.
+Version 0.9.0 itself comes after group N, with the new baseline and the last changes to these pages.
 
 ## Next
 
