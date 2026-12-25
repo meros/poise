@@ -363,6 +363,16 @@ struct PaintOrderCache {
     resolved_global: Option<(u64, u64)>,
     /// Counts the builds, to drop the entries of nodes that are no longer drawn.
     build_seq: u64,
+    /// Whether `nodes` may be patched where nodes changed ([`SceneGraph::patch_paint_order`]):
+    /// no node of it depends on what lies elsewhere in the list (an x-ray tile's content below)
+    /// and no override hides the walk.
+    patchable: bool,
+    /// The key at the last damage diff, while only patches changed `nodes` since: `patched`
+    /// then names every entry that may differ from that diff's snapshot.
+    since: Option<PaintCacheKey>,
+    patched: Vec<usize>,
+    /// Times `nodes` was patched rather than built (for telemetry and tests).
+    patches: u64,
 }
 
 impl Default for PaintOrderCache {
@@ -375,8 +385,34 @@ impl Default for PaintOrderCache {
             resolved: FastMap::default(),
             resolved_global: None,
             build_seq: 0,
+            patchable: false,
+            since: None,
+            patched: Vec::new(),
+            patches: 0,
         }
     }
+}
+
+/// A node changed since the paint order was made, and what decided its place in that order then.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Touched {
+    id: SceneNodeId,
+    /// The generation of its first change since.
+    generation: u64,
+    parent: Option<SceneNodeId>,
+    z_index: i32,
+    shows: bool,
+    children: u64,
+}
+
+/// At most this many changed nodes are patched into a paint order; more build it anew.
+const JOURNAL_LIMIT: usize = 64;
+
+/// What identifies the list of `children` (their ids, in order).
+fn children_key(children: &[SceneNodeId]) -> u64 {
+    let mut h = Fingerprint::default();
+    children.hash(&mut h);
+    h.finish()
 }
 
 /// What a node resolved to in the last paint-order build, and everything that went into it
@@ -454,6 +490,12 @@ pub struct SceneGraph {
     paint_cache: Mutex<PaintOrderCache>,
     /// The generation at which each node last changed (itself, or the list of its children).
     node_revs: FastMap<SceneNodeId, u64>,
+    /// The nodes changed since the paint order was made, which a frame that moved a window
+    /// patches into it ([`Self::patch_paint_order`]).
+    journal: Vec<Touched>,
+    /// The generation of the last change the journal does not describe (nodes added, removed or
+    /// moved to another parent, overrides, layer effects): a paint order older than it is built anew.
+    structure_gen: u64,
     last_damage_snapshot: Option<Vec<NodeDamageState>>,
     last_damage_key: Option<PaintCacheKey>,
     pub(crate) motion: crate::motion::Motions,
@@ -489,6 +531,10 @@ impl Clone for SceneGraph {
                     resolved: c.resolved.clone(),
                     resolved_global: c.resolved_global,
                     build_seq: c.build_seq,
+                    patchable: c.patchable,
+                    since: c.since,
+                    patched: c.patched.clone(),
+                    patches: c.patches,
                 })
             },
         );
@@ -503,6 +549,8 @@ impl Clone for SceneGraph {
             layer_effects: self.layer_effects.clone(),
             paint_cache,
             node_revs: self.node_revs.clone(),
+            journal: self.journal.clone(),
+            structure_gen: self.structure_gen,
             last_damage_snapshot: self.last_damage_snapshot.clone(),
             last_damage_key: self.last_damage_key,
             motion: self.motion.clone(),
@@ -538,6 +586,45 @@ impl SceneGraph {
     fn touch(&mut self, id: SceneNodeId) {
         self.bump_generation();
         self.node_revs.insert(id, self.generation);
+        self.record_touch(id);
+    }
+
+    /// Note in the journal that node `id` changes now, with its place in the paint order as it
+    /// is before the change (the caller changes it after this).
+    fn record_touch(&mut self, id: SceneNodeId) {
+        let made = (self.paint_cache.get_mut())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .key
+            .map_or(0, |k| k.graph_gen);
+        // What the paint order already has needs no patch.
+        if self.journal.first().is_some_and(|t| t.generation <= made) {
+            self.journal.retain(|t| t.generation > made);
+        }
+        if self.journal.iter().any(|t| t.id == id) {
+            return;
+        }
+        let Some(node) = self.nodes.get(&id) else {
+            self.structure_changed();
+            return;
+        };
+        if self.journal.len() >= JOURNAL_LIMIT {
+            self.structure_changed();
+            return;
+        }
+        self.journal.push(Touched {
+            id,
+            generation: self.generation,
+            parent: node.parent,
+            z_index: node.z_index,
+            shows: node.shows(),
+            children: children_key(&node.children),
+        });
+    }
+
+    /// A change the journal does not describe: the next paint order is built anew.
+    fn structure_changed(&mut self) {
+        self.structure_gen = self.generation;
+        self.journal.clear();
     }
 
     fn node_rev(&self, id: SceneNodeId) -> u64 {
@@ -548,6 +635,20 @@ impl SceneGraph {
     #[must_use]
     pub fn paint_order_cache_rebuilds(&self) -> u64 {
         self.paint_cache.lock().map_or(0, |c| c.rebuilds)
+    }
+
+    /// Make the next paint order by the walk over the whole scene, not by a patch: for tests that
+    /// compare the two.
+    #[doc(hidden)]
+    pub fn walk_paint_order_in_full(&mut self) {
+        self.structure_changed();
+    }
+
+    /// How many of those were patches of the list where nodes changed, not walks of the whole
+    /// scene (for telemetry and tests).
+    #[must_use]
+    pub fn paint_order_patches(&self) -> u64 {
+        self.paint_cache.lock().map_or(0, |c| c.patches)
     }
 
     /// Walk up the ancestor chain of `id` to compute its accumulated world transform `Mat4`.
@@ -731,6 +832,8 @@ impl SceneGraph {
             layer_effects: BTreeMap::new(),
             paint_cache: Mutex::new(PaintOrderCache::default()),
             node_revs: FastMap::default(),
+            journal: Vec::new(),
+            structure_gen: 0,
             last_damage_snapshot: None,
             last_damage_key: None,
             motion: crate::motion::Motions::default(),
@@ -774,6 +877,7 @@ impl SceneGraph {
         }
         self.touch(parent);
         self.touch(id);
+        self.structure_changed();
         self.damage
             .add_rect(parent_wt.transform_rect_aabb(local_rect));
         id
@@ -814,6 +918,7 @@ impl SceneGraph {
         }
         self.touch(parent);
         self.touch(id);
+        self.structure_changed();
         for rect in [before, self.world_bounds(id)].into_iter().flatten() {
             self.damage.add_rect(rect);
         }
@@ -848,6 +953,7 @@ impl SceneGraph {
         self.hit_places.remove(&id);
         if let Some(node) = self.nodes.remove(&id) {
             self.bump_generation();
+            self.structure_changed();
             self.node_revs.remove(&id);
             if let Some(aabb) = removed_world_aabb {
                 self.damage.add_rect(aabb);
@@ -857,6 +963,7 @@ impl SceneGraph {
             {
                 parent.children.retain(|&c| c != id);
                 self.touch(parent_id);
+                self.structure_changed();
             }
             for child in node.children {
                 self.remove_node(child);
@@ -951,6 +1058,7 @@ impl SceneGraph {
         if self.layer_effects != effects {
             self.layer_effects = effects;
             self.bump_generation();
+            self.structure_changed();
             true
         } else {
             false
@@ -989,6 +1097,7 @@ impl SceneGraph {
         if self.overrides != overrides {
             self.overrides = overrides;
             self.bump_generation();
+            self.structure_changed();
         }
     }
 
@@ -997,6 +1106,7 @@ impl SceneGraph {
         let prev = std::mem::replace(&mut self.overrides, overrides);
         if prev != self.overrides {
             self.bump_generation();
+            self.structure_changed();
         }
         prev
     }
@@ -1110,6 +1220,8 @@ impl SceneGraph {
             self.bump_generation();
             for &(id, _, _) in &changed_nodes {
                 self.node_revs.insert(id, self.generation);
+                // Rects and opacity only: no node changes its place in the paint order.
+                self.record_touch(id);
             }
             // The parts of a window move together, under one parent.
             let mut above: Option<(SceneNodeId, Mat4)> = None;
@@ -1161,6 +1273,9 @@ impl SceneGraph {
         }
 
         let (paint_list, damage) = self.paint_order_and_damage();
+        if let Some(emitted) = self.diff_patched(key, &paint_list, &damage) {
+            return emitted;
+        }
         let curr: Vec<NodeDamageState> = paint_list
             .iter()
             .zip(damage.iter())
@@ -1215,7 +1330,93 @@ impl SceneGraph {
 
         self.last_damage_snapshot = Some(curr);
         self.last_damage_key = Some(self.cache_key());
+        self.diffed_at(key);
         emitted
+    }
+
+    /// The paint order of `key` was diffed: what is patched from now on differs from that.
+    fn diffed_at(&mut self, key: PaintCacheKey) {
+        let cache = (self.paint_cache.get_mut()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.key == Some(key) {
+            cache.since = Some(key);
+            cache.patched.clear();
+        }
+    }
+
+    /// The damage diff of a paint order that was only patched since the last diff: only the
+    /// patched entries are compared, and written into the snapshot. `None` when that cannot be
+    /// (the list was built anew, or the snapshot is of another list).
+    fn diff_patched(
+        &mut self,
+        key: PaintCacheKey,
+        paint_list: &[ResolvedNode],
+        damage: &[(Rect, u64)],
+    ) -> Option<Vec<Rect>> {
+        let cache = (self.paint_cache.get_mut()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let since = cache.since?;
+        if cache.key != Some(key) || self.last_damage_key != Some(since) {
+            return None;
+        }
+        let prev = self.last_damage_snapshot.as_mut()?;
+        if prev.len() != paint_list.len() {
+            return None;
+        }
+        let mut patched = std::mem::take(&mut cache.patched);
+        patched.sort_unstable();
+        patched.dedup();
+        if patched
+            .iter()
+            .any(|&i| prev.get(i).is_none_or(|p| p.id != paint_list[i].id))
+        {
+            cache.patched = patched;
+            return None;
+        }
+        let mut emitted = Vec::new();
+        let mut consumed_surfaces = Vec::new();
+        for &idx in &patched {
+            let node = &paint_list[idx];
+            let (world_aabb, visual_fingerprint) = damage[idx];
+            let next = NodeDamageState {
+                id: node.id,
+                world_aabb,
+                visual_fingerprint,
+                buffer: node.buffer,
+                paint_order: idx as u32,
+            };
+            let surfaces = &self.surfaces;
+            // A patched entry keeps its index: it is never reordered.
+            self.damage.diff_node(
+                Some(&prev[idx]),
+                &next,
+                false,
+                &mut |_, _| {
+                    let sid = node.surface_id()?;
+                    let src = surfaces.get(sid)?;
+                    if src.pending_damage.is_empty() {
+                        return None;
+                    }
+                    let buf = node.buffer?;
+                    if buf.width == 0 || buf.height == 0 {
+                        return None;
+                    }
+                    let world_rects: Vec<Rect> = (src.pending_damage.iter())
+                        .filter_map(|&d| node.buffer_damage_to_world(d))
+                        .collect();
+                    consumed_surfaces.push(sid);
+                    Some(world_rects)
+                },
+                &mut emitted,
+            );
+            prev[idx] = next;
+        }
+        for sid in consumed_surfaces {
+            let _ = self.surfaces.take_damage(sid);
+        }
+        patched.clear();
+        cache.patched = patched;
+        self.last_damage_key = Some(key);
+        cache.since = Some(key);
+        Some(emitted)
     }
 
     /// Compute or return the generation-cached flattened back-to-front paint list
@@ -1239,6 +1440,27 @@ impl SceneGraph {
         if cache.key == Some(key) {
             return (Arc::clone(&cache.nodes), Arc::clone(&cache.damage));
         }
+        if let Some(made) = cache.key
+            && made.surface_gen == key.surface_gen
+            && made.layer_effects_hash == key.layer_effects_hash
+            && made.overrides_hash == key.overrides_hash
+            && self.structure_gen <= made.graph_gen
+            && cache.patchable
+            && self.patch_paint_order(&mut cache, made.graph_gen)
+        {
+            #[cfg(debug_assertions)]
+            {
+                let (full, full_damage) = self.build_paint_order(None);
+                assert!(
+                    *full == *cache.nodes && *full_damage == *cache.damage,
+                    "a patched paint order differs from the full walk"
+                );
+            }
+            cache.key = Some(key);
+            cache.rebuilds = cache.rebuilds.wrapping_add(1);
+            cache.patches = cache.patches.wrapping_add(1);
+            return (Arc::clone(&cache.nodes), Arc::clone(&cache.damage));
+        }
         let global = (key.layer_effects_hash, key.overrides_hash);
         if cache.resolved_global != Some(global) {
             cache.resolved.clear();
@@ -1259,10 +1481,157 @@ impl SceneGraph {
         }
         cache.resolved = resolved;
         cache.key = Some(key);
+        cache.patchable = !nodes.iter().any(|n| follows_content(&n.kind))
+            && !(self.overrides.iter()).any(|ov| matches!(ov, SceneOverride::HideBaseLayer { .. }));
+        cache.since = None;
+        cache.patched.clear();
         cache.nodes = nodes.into();
         cache.damage = damage.into();
         cache.rebuilds = cache.rebuilds.wrapping_add(1);
         (Arc::clone(&cache.nodes), Arc::clone(&cache.damage))
+    }
+
+    /// Patch the paint order of `cache`, made at generation `made`, with the nodes changed since,
+    /// which the journal lists: each changed subtree is resolved again and written over its entries,
+    /// when it is drawn as as many entries as before, in the same order. A window that moves
+    /// changes its own nodes alone, and a frame of it costs those, not the desktop (the drag
+    /// shortcut, docs/history/efficiency.md). `false` when the paint order must be built anew:
+    /// a node changed its height, its children or whether it shows, or more changed than the
+    /// journal holds.
+    fn patch_paint_order(&self, cache: &mut PaintOrderCache, made: u64) -> bool {
+        let touched = self.journal.iter().filter(|t| t.generation > made);
+        let mut roots: Vec<SceneNodeId> = Vec::new();
+        for t in touched.clone() {
+            let Some(node) = self.nodes.get(&t.id) else {
+                return false;
+            };
+            if node.parent != t.parent
+                || node.z_index != t.z_index
+                || node.shows() != t.shows
+                || children_key(&node.children) != t.children
+                || t.id == self.root
+            {
+                return false;
+            }
+            // Under another changed node: that one's walk resolves it.
+            let up = |id: &SceneNodeId| self.nodes.get(id).and_then(|n| n.parent);
+            let under_changed = std::iter::successors(node.parent, up)
+                .take(64)
+                .any(|a| touched.clone().any(|o| o.id == a));
+            if !under_changed {
+                roots.push(t.id);
+            }
+        }
+        let ancestor_none: Arc<[ResolvedClip]> = Arc::from([]);
+        let mut chain: Vec<&SceneNode> = Vec::new();
+        let mut out = Vec::new();
+        let mut damage = Vec::new();
+        let mut members: Vec<SceneNodeId> = Vec::new();
+        for root in roots {
+            // What the root inherits, from the scene's root down, as the walk gives it.
+            chain.clear();
+            let mut at = self.nodes.get(&root).and_then(|n| n.parent);
+            while let Some(id) = at {
+                let Some(node) = self.nodes.get(&id) else {
+                    return false;
+                };
+                chain.push(node);
+                at = node.parent;
+                if chain.len() > 64 {
+                    return false;
+                }
+            }
+            if chain.last().is_none_or(|n| n.id != self.root) {
+                return false;
+            }
+            let mut inherited = Some((
+                Inherited {
+                    transform: Mat4::IDENTITY,
+                    opacity: 1.0,
+                    desaturation: 0.0,
+                    only_output: None,
+                    offscreen_clip: false,
+                    clip_rect: None,
+                },
+                Arc::clone(&ancestor_none),
+            ));
+            for node in chain.iter().rev() {
+                inherited = inherited.and_then(|(parent, clips)| {
+                    if !node.shows() {
+                        return None;
+                    }
+                    let (next, own) = self.inherit(node, parent, &clips)?;
+                    Some((next, own.unwrap_or(clips)))
+                });
+            }
+            out.clear();
+            damage.clear();
+            let node = self
+                .nodes
+                .get(&root)
+                .expect("a root of the patch is in the scene");
+            if let Some((parent, clips)) = inherited
+                && node.shows()
+            {
+                let mut walk = Walk {
+                    cache: None,
+                    out: &mut out,
+                    damage: &mut damage,
+                    level: Vec::new(),
+                };
+                self.walk_node(node, parent, &clips, &mut walk);
+            }
+            // Its entries before: they follow each other, as the walk goes depth first.
+            members.clear();
+            let mut stack = vec![root];
+            while let Some(id) = stack.pop() {
+                if members.len() >= JOURNAL_LIMIT {
+                    return false;
+                }
+                members.push(id);
+                if let Some(n) = self.nodes.get(&id) {
+                    stack.extend(n.children.iter().copied());
+                }
+            }
+            let mut first = None;
+            let mut count = 0;
+            for (i, entry) in cache.nodes.iter().enumerate() {
+                if members.contains(&entry.id) {
+                    if first.is_some_and(|f| f + count != i) {
+                        return false;
+                    }
+                    first.get_or_insert(i);
+                    count += 1;
+                }
+            }
+            if count != out.len() {
+                return false;
+            }
+            let Some(first) = first else {
+                continue;
+            };
+            let same_order = (cache.nodes[first..first + count].iter())
+                .zip(&out)
+                .all(|(a, b)| a.id == b.id);
+            if !same_order {
+                return false;
+            }
+            // Written in place when nothing else holds the list, as is usual between frames.
+            if Arc::get_mut(&mut cache.nodes).is_none() {
+                cache.nodes = Arc::from(&cache.nodes[..]);
+            }
+            if Arc::get_mut(&mut cache.damage).is_none() {
+                cache.damage = Arc::from(&cache.damage[..]);
+            }
+            let nodes = Arc::get_mut(&mut cache.nodes).expect("the list is not shared");
+            let keys = Arc::get_mut(&mut cache.damage).expect("the list is not shared");
+            for (k, (node, key)) in out.drain(..).zip(damage.drain(..)).enumerate() {
+                nodes[first + k] = node;
+                keys[first + k] = key;
+                cache.patched.push(first + k);
+            }
+        }
+        true
     }
 
     /// Resolve the paint order, reusing what `cache` holds (with the build's number) when given.
@@ -1399,21 +1768,22 @@ impl SceneGraph {
         (out, damage)
     }
 
-    fn walk_node<'a>(
-        &'a self,
-        node: &'a SceneNode,
+    /// What `node` passes to what is under it, given what it inherits, and the clip stack of its
+    /// own when it is a group with a clip. `None` when neither it nor anything under it is drawn
+    /// (a blur behind an opaque surface, or a clip that leaves nothing).
+    fn inherit(
+        &self,
+        node: &SceneNode,
         parent: Inherited,
         parent_clips: &Arc<[ResolvedClip]>,
-        walk: &mut Walk<'a, '_>,
-    ) {
-        let id = node.id;
+    ) -> Option<(Inherited, Option<Arc<[ResolvedClip]>>)> {
         if let SceneNodeKind::BackdropBlur { surface, .. } = node.kind
             && !self
                 .surfaces
                 .get(surface)
                 .is_some_and(crate::surface::SurfaceSource::is_translucent)
         {
-            return;
+            return None;
         }
         let world_transform = parent.transform * node.transform;
         let opacity = (parent.opacity * node.opacity).clamp(0.0, 1.0);
@@ -1431,7 +1801,7 @@ impl SceneGraph {
         };
         // Clipped away entirely: neither this node nor anything under it shows or is hit.
         if clip_rect.is_some_and(|c| c.w <= 0.0 || c.h <= 0.0) {
-            return;
+            return None;
         }
 
         // A group's clip bounds what is under it: one shared stack for all of its nodes.
@@ -1449,14 +1819,43 @@ impl SceneGraph {
         } else {
             None
         };
-        let ancestor_clips = group_clips.as_ref().unwrap_or(parent_clips);
-
         let child_offscreen_clip = match node.kind {
             SceneNodeKind::Group { offscreen_required } => {
                 parent.offscreen_clip || offscreen_required
             }
             _ => parent.offscreen_clip,
         };
+        let inherited = Inherited {
+            transform: world_transform,
+            opacity,
+            desaturation,
+            only_output,
+            offscreen_clip: child_offscreen_clip,
+            clip_rect,
+        };
+        Some((inherited, group_clips))
+    }
+
+    fn walk_node<'a>(
+        &'a self,
+        node: &'a SceneNode,
+        parent: Inherited,
+        parent_clips: &Arc<[ResolvedClip]>,
+        walk: &mut Walk<'a, '_>,
+    ) {
+        let id = node.id;
+        let Some((inherited, group_clips)) = self.inherit(node, parent, parent_clips) else {
+            return;
+        };
+        let Inherited {
+            transform: world_transform,
+            opacity,
+            desaturation,
+            only_output,
+            offscreen_clip: child_offscreen_clip,
+            clip_rect,
+        } = inherited;
+        let ancestor_clips = group_clips.as_ref().unwrap_or(parent_clips);
 
         if !matches!(node.kind, SceneNodeKind::Root | SceneNodeKind::Group { .. }) {
             let node_rev = self.node_rev(id);
@@ -1546,14 +1945,6 @@ impl SceneGraph {
             }
         }
 
-        let inherited = Inherited {
-            transform: world_transform,
-            opacity,
-            desaturation,
-            only_output,
-            offscreen_clip: child_offscreen_clip,
-            clip_rect,
-        };
         // Children paint by height, in the order they were added within one height.
         let first = walk.level.len();
         let children = node.children.iter().filter_map(|c| self.nodes.get(c));

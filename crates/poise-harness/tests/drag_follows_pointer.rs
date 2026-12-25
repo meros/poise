@@ -209,6 +209,33 @@ fn a_thousand_hertz_mouse_adds_nothing_up() {
     }
 }
 
+/// A drag step changes the held window's nodes alone, and the scene patches its paint order
+/// there instead of walking the desktop (the drag shortcut, docs/history/efficiency.md). The
+/// counter is process-wide, and nextest runs each test in a process of its own.
+#[test]
+fn a_drag_step_patches_the_paint_order() {
+    use std::sync::atomic::Ordering;
+    let d = Drag::start(false);
+    d.to(420.0, 260.0);
+    d.grab(BTN_LEFT);
+    // The window is lifted at first, which takes full passes.
+    for i in 0..30 {
+        d.to(420.0 + f64::from(i), 260.0);
+        d.comp.tick_ms(16.0);
+    }
+    let before = poise_backend::counters::PAINT_PATCHES.load(Ordering::Relaxed);
+    let steps = 40_u32;
+    for i in 0..steps {
+        d.to(450.0 + f64::from(i) * 7.0, 260.0 + f64::from(i) * 3.0);
+        d.comp.tick_ms(16.0);
+    }
+    let patched = poise_backend::counters::PAINT_PATCHES.load(Ordering::Relaxed) - before;
+    assert!(
+        patched >= u64::from(steps) * 9 / 10,
+        "{patched} of {steps} drag steps patched the paint order"
+    );
+}
+
 #[test]
 fn a_window_grabbed_while_it_still_moves_does_not_jump() {
     let d = Drag::start(false);

@@ -376,6 +376,33 @@ Allocations per open: 3.6 k → 3.0 k at 1 window, 9.4 k → 5.5 k at 10, 30.0 k
 
 Expected order: paint order and damage diff first, together, since they are the only two that allocate with N. Then the two `Vec`s in the engine, then the hashes.
 
+### The drag shortcut: paint order and damage diff patched (`perf/drag-shortcut`)
+
+The first two rows above. The scene keeps a journal of the nodes changed since the paint order was
+made, with the height, parent, children and visibility each had before. When only such nodes
+changed (no node added, removed or moved to another parent, the same overrides, layer effects and
+surfaces), `SceneGraph::patch_paint_order` resolves each changed subtree again, from what its
+ancestors pass down, and writes it over its own entries of the kept list, in place. The damage diff
+then compares those entries alone and writes them into its snapshot. A held window, floating or a
+carried tile, is one subtree of five or so nodes. Whatever else changed builds the list anew, as
+before: a node that changed its height, its children or whether it shows, a buffer commit, more than
+64 changed nodes, an x-ray tile (its content below depends on the whole list), or an override that
+hides the base layer. `rebase_pointer` compares the count of builds and patches, not the list's
+address, which a patch keeps.
+
+Checked: in debug builds every patch is compared with the full walk. `poise-render/tests/drag_patch.rs`
+gives two scenes the same random changes (moves, opacity, height, visibility, commits, clips, windows
+opened and closed), one patching and one always walking, and compares paint order, damage and render
+graph after each frame, and with GLES the pixels, also against a full redraw. In the harness, every
+step of a floating drag and of a carried tile patched (`counters::PAINT_PATCHES`, 40 of 40).
+
+Measured once, in a release build of the test's scene without the bench (one held window among N
+with a blur, shadow, ring and surface each), per step: paint order and damage diff 1.2 µs → 1.2 µs at
+1 window, 6.6 µs → 1.7 µs at 10, 20.6 µs → 1.9 µs at 40. `RenderGraph::compile` of the same scene took
+0.3, 2.7 and 8.9 µs: at 10 windows and more it is now the larger part, and keeping the graph between
+frames is the next step for a drag (culling changes as the window uncovers others, so a kept graph
+needs its culling done again). The bench numbers wait for the round after 0.9.0.
+
 ### Process and binary (in landing G)
 
 21. Release profile: `codegen-units = 1`, `incremental = false` for release, fat LTO evaluated against

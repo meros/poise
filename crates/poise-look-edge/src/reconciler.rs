@@ -4583,9 +4583,18 @@ mod tests {
             // Two motions before the frame count as one move.
             wm.update_floating_drag(held, at(f32::from(step) * 3.0, 0.0));
             wm.update_floating_drag(held, at(f32::from(step) * 5.0, f32::from(step) * 2.0));
+            let _ = scene.commit_damage_diff();
+            let patches = scene.paint_order_patches();
             assert!(
                 cheap.move_held(&wm, &mut scene, from, u64::from(step)),
                 "step {step} moves one window"
+            );
+            // The paint order follows by a patch where the window's nodes are, not a walk.
+            let _ = scene.commit_damage_diff();
+            assert_eq!(
+                scene.paint_order_patches(),
+                patches + 1,
+                "step {step} patches the paint order"
             );
             both(&wm, &mut cheap, &mut scene, 1);
         }

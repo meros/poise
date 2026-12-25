@@ -204,6 +204,39 @@ fn the_copy_is_under_the_pointer_in_every_frame_on_both_outputs() {
     assert!(undone[1][0] < W, "one step back: {undone:?}");
 }
 
+/// A step of the carried copy changes its view alone, and the scene patches its paint order there
+/// instead of walking the desktop (the drag shortcut, docs/history/efficiency.md). The counter is
+/// process-wide, and nextest runs each test in a process of its own.
+#[test]
+fn a_carried_tile_step_patches_the_paint_order() {
+    use std::sync::atomic::Ordering;
+    let d = Desk::new(2);
+    let [x, y, w, h] = d.drawn()[1];
+    let grip = (x + w / 4.0, y + h / 4.0);
+    d.grab(grip);
+    // The copy is made and shrinks at first, which takes full passes.
+    let mut at = grip;
+    for p in between(at, (600.0, 300.0), 30) {
+        d.to(p);
+        d.comp.tick_ms(16.0);
+        at = p;
+    }
+    for _ in 0..30 {
+        d.comp.tick_ms(16.0);
+    }
+    let before = poise_backend::counters::PAINT_PATCHES.load(Ordering::Relaxed);
+    let steps = 40_u32;
+    for p in between(at, (900.0, 420.0), steps) {
+        d.to(p);
+        d.comp.tick_ms(16.0);
+    }
+    let patched = poise_backend::counters::PAINT_PATCHES.load(Ordering::Relaxed) - before;
+    assert!(
+        patched >= u64::from(steps) * 9 / 10,
+        "{patched} of {steps} steps of the copy patched the paint order"
+    );
+}
+
 #[test]
 fn a_press_without_motion_changes_nothing_and_no_client_hears_of_it() {
     let mut d = Desk::new(2);

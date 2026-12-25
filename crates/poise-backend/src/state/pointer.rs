@@ -1,6 +1,5 @@
 //! The pointer: motion, buttons and scrolling to the shell or a client, and the cursor.
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use poise_math::Point;
@@ -19,8 +18,9 @@ use super::PoiseState;
 /// The state of [`PoiseState::rebase_pointer`].
 #[derive(Debug, Default)]
 pub(super) struct PointerRebase {
-    /// The paint list it last looked at (a `Weak`, so it keeps no frame alive).
-    paint: Option<std::sync::Weak<[poise_scene::ResolvedNode]>>,
+    /// The paint list it last looked at: the scene's count of paint-order builds and patches,
+    /// and its generation then. The list itself is patched in place where a window moved.
+    paint: Option<(u64, u64)>,
     /// The pointer position it last looked at.
     pos: Point,
     /// The surface the pointer was last sent over, and where on it.
@@ -220,19 +220,19 @@ impl PoiseState {
     /// the position on it did. It never moves keyboard focus: focus follows the mouse only when
     /// the mouse moves, as in sway.
     pub fn rebase_pointer(&mut self) {
-        let paint = self.scene.collect_paint_order();
-        let seen = self
-            .pointer_rebase
-            .paint
-            .as_ref()
-            .is_some_and(|last| std::ptr::eq(last.as_ptr(), Arc::as_ptr(&paint)))
-            && self.pointer_rebase.pos == self.pointer_pos;
+        // Brings the paint list up to date, which counts it.
+        drop(self.scene.collect_paint_order());
+        let paint = (
+            self.scene.paint_order_cache_rebuilds(),
+            self.scene.generation(),
+        );
+        let seen =
+            self.pointer_rebase.paint == Some(paint) && self.pointer_rebase.pos == self.pointer_pos;
         if seen || !self.scene_owns_pointer() {
             return;
         }
-        self.pointer_rebase.paint = Some(Arc::downgrade(&paint));
+        self.pointer_rebase.paint = Some(paint);
         self.pointer_rebase.pos = self.pointer_pos;
-        drop(paint);
         self.point_pointer_at_scene();
     }
 

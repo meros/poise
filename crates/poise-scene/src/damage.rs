@@ -144,7 +144,7 @@ impl DamageTracker {
 
     /// The damage of one node drawn now, against how it was drawn last (`None`: it was not).
     /// `reordered`: it is drawn in another order with the nodes drawn both times.
-    fn diff_node(
+    pub(crate) fn diff_node(
         &mut self,
         old: Option<&NodeDamageState>,
         next: &NodeDamageState,

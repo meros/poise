@@ -168,6 +168,7 @@ impl PoiseState {
             self.sync_ime_popup_rects();
         }
         let _ = self.scene.commit_damage_diff();
+        crate::counters::PAINT_PATCHES.store(self.scene.paint_order_patches(), Ordering::Relaxed);
         self.refresh_idle_inhibit();
     }
 
