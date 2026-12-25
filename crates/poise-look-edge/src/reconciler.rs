@@ -2323,7 +2323,7 @@ impl SceneReconciler {
         });
     }
 
-    /// swaypplet's windows take 300 ms to open and 200 to close.
+    /// Posture's windows take 300 ms to open and 200 to close.
     fn close_duration_ms(&self) -> f32 {
         (self.config.animation_duration_ms * (2.0 / 3.0)).max(1.0)
     }
@@ -2952,7 +2952,7 @@ mod tests {
                 .visible
         );
 
-        // Exact swaypplet-jump sequence: stage ws 2 off right edge, recede ws 1 left, pull ws 2
+        // Exact posture-jump sequence: stage ws 2 off right edge, recede ws 1 left, pull ws 2
         // center.
         let (_, res) = wm.run_commands(r#"workspace_transform "2" 0.8 0 1061 0"#);
         assert!(res.iter().all(Result::is_ok), "stage ws 2");
@@ -2969,7 +2969,7 @@ mod tests {
             r#"workspace_transform "1" 0.8 0.85 -1061 0; workspace_transform "2" 0.8 1 0 0"#,
         );
         assert!(res.iter().all(Result::is_ok), "open switcher row");
-        // Duplicate commands (as swaypplet sends) must not clobber staged entry.
+        // Duplicate commands (as Posture sends) must not clobber staged entry.
         let (_, res) = wm.run_commands(
             r#"workspace_transform "1" 0.8 0.85 -1061 0; workspace_transform "2" 0.8 1 0 0"#,
         );
@@ -3067,7 +3067,7 @@ mod tests {
         );
     }
 
-    /// swaypplet's switcher leaves every workspace it did not pick at alpha 0, the one it came
+    /// Posture's switcher leaves every workspace it did not pick at alpha 0, the one it came
     /// from included, while that one is still shown. A plain `workspace 1` later (a binding, not
     /// the switcher) must show that workspace's windows, as sway does.
     #[test]
@@ -3100,7 +3100,7 @@ mod tests {
             r#"workspace_transform "1" 0.8 1 0 0; workspace_transform "2" 0.8 0.85 1061 0"#,
             // Tab: ws 2 in the middle.
             r#"workspace_transform "1" 0.8 0.85 -1061 0; workspace_transform "2" 0.8 1 0 0"#,
-            // Commit, in swaypplet's order: the ones not picked fade out first, then the switch,
+            // Commit, in Posture's order: the ones not picked fade out first, then the switch,
             // then the picked one grows.
             r#"workspace_transform "1" 0.8 0 -1061 0; workspace 2; workspace_transform "2" 1 1 0 0"#,
         ];
@@ -4118,7 +4118,7 @@ mod tests {
         }
     }
 
-    /// A switcher fades workspace 1 out and workspace 2 in (swaypplet's Meta+Tab), as
+    /// A switcher fades workspace 1 out and workspace 2 in (Posture's Meta+Tab), as
     /// `poise-harness/tests/workspace_switch_visible.rs` does: the windows of a fading space are
     /// drawn or hidden as the space's fade, a spring in the scene, crosses zero, with nothing else
     /// changed. A pass that skips windows at rest must still see that.

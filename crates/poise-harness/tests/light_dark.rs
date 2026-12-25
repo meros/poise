@@ -9,7 +9,7 @@ use poise_harness::{HeadlessCompositor, WaylandTestClient};
 const W: u32 = 1000;
 const H: u32 = 600;
 
-/// What swaypplet sends, in this order.
+/// What Posture sends, in this order.
 const DARK: &str = "client.focused #2a4a3a #2a4a3a #ebdbb2 #a0dcac #a0dcac; \
     client.focused_inactive #32302f #32302f #d5c4a1 #7c6f64 #7c6f64; \
     client.unfocused #32302f #32302f #a89984 #504945 #504945; \

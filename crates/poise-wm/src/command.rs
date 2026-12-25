@@ -357,13 +357,13 @@ pub enum WmCommand {
     ReloadConfig,
     /// `exit`: end the session (what `swaymsg exit` and logout menus send).
     Exit,
-    /// SwayFX / swaypplet per-namespace glass and blur material update:
+    /// SwayFX / Posture per-namespace glass and blur material update:
     /// `layer_effects "<namespace>" "<semicolon-separated directives>"`.
     LayerEffects {
         namespace: String,
         directives: String,
     },
-    /// SwayFX / swaypplet workspace presentation transform:
+    /// SwayFX / Posture workspace presentation transform:
     /// `workspace_transform <name|current> <scale> <alpha> [<dx> <dy>]`.
     WorkspaceTransform {
         target: WorkspaceTransformTarget,
@@ -372,7 +372,7 @@ pub enum WmCommand {
         dx: f32,
         dy: f32,
     },
-    /// `nop <payload>` (used by swaypplet keybind hooks such as `nop swaypplet toggle`).
+    /// `nop <payload>` (used by Posture keybind hooks such as `nop posture toggle`).
     Nop(Option<String>),
     /// Undo the most recent transactional layout checkpoint (`poise_undo`).
     Undo,
@@ -448,7 +448,7 @@ pub fn parse_workspace_num(name: &str) -> Option<i32> {
 ///
 /// `;` separates commands and ends the scope of `[criteria]`; `,` separates commands that share
 /// the criteria before them. Neither counts inside quotes or brackets, so
-/// `layer_effects "swaypplet" "liquid_glass_refraction 1.4; liquid_glass_frost 0.3"` is one.
+/// `layer_effects "posture" "liquid_glass_refraction 1.4; liquid_glass_frost 0.3"` is one.
 pub fn parse_sway_commands(input: &str) -> Result<Vec<WmCommand>, ParseCommandError> {
     let (cmds, error) = parse_command_list(input);
     match error {
@@ -1635,17 +1635,17 @@ mod tests {
 
     #[test]
     fn parses_quoted_layer_effects_sequences() {
-        let cmd = r#"layer_effects "swaypplet-bar" "liquid_glass_refraction 1.45; liquid_glass_frost 0.35"; layer_effects "swaypplet" "liquid_glass enable; liquid_glass_surface droplet""#;
+        let cmd = r#"layer_effects "posture-bar" "liquid_glass_refraction 1.45; liquid_glass_frost 0.35"; layer_effects "posture" "liquid_glass enable; liquid_glass_surface droplet""#;
         let cmds = parse_sway_commands(cmd).expect("valid layer_effects");
         assert_eq!(
             cmds,
             vec![
                 WmCommand::LayerEffects {
-                    namespace: "swaypplet-bar".to_string(),
+                    namespace: "posture-bar".to_string(),
                     directives: "liquid_glass_refraction 1.45; liquid_glass_frost 0.35".to_string(),
                 },
                 WmCommand::LayerEffects {
-                    namespace: "swaypplet".to_string(),
+                    namespace: "posture".to_string(),
                     directives: "liquid_glass enable; liquid_glass_surface droplet".to_string(),
                 },
             ]
@@ -1655,7 +1655,7 @@ mod tests {
     #[test]
     fn parses_daily_driver_commands() {
         let cmds = parse_sway_commands(
-            r#"workspace number 17:w3; resize grow width 10px; [con_id=42] focus; mode default; nop swaypplet toggle; output * power off"#,
+            r#"workspace number 17:w3; resize grow width 10px; [con_id=42] focus; mode default; nop posture toggle; output * power off"#,
         )
         .expect("daily commands");
         assert_eq!(cmds.len(), 6);
