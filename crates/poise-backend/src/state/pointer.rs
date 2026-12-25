@@ -119,14 +119,11 @@ impl PoiseState {
             return;
         }
 
-        // A motion over a scene at rest hits the scene as last drawn and draws nothing (step
-        // 7a). While something moves (a window fading in under the pointer starts at opacity
-        // 0, where it is not hit) it settles the scene first: frames are drawn then anyway, and
-        // the pointer must find what is there now.
-        let drawn = self.shell_drawn();
-        if self.scene.has_active_animations() || drawn.animating || drawn.settling {
-            self.sync_scene(0.0);
-        }
+        // A motion hits the scene as last drawn and runs no pass of its own (step 7a). While
+        // something moves, frames come anyway, and each one looks again under the pointer
+        // ([`Self::rebase_pointer`]): a window fading in under it gets the pointer in the first
+        // frame where it can be hit. A pass here moved the look to the motion's time, which drew a
+        // frame for every event of a 1000 Hz mouse headless and ran a pass for each on a screen.
         if self.deliver_pointer_motion(time_msec).is_handled() {
             return;
         }

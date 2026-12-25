@@ -42,6 +42,11 @@ const TEXT_PX: f32 = 13.0;
 
 /// A change of state, such as a colour (swaypplet's `STATE`).
 const STATE_MS: f32 = 150.0;
+/// How far into it a fade is in the pass that starts it: one frame at 120 Hz. A fade that started
+/// at its old value drew nothing in that pass, so a key that moved the focus was first shown a
+/// frame later, when the clock had moved (`focus_key_to_frame`, 1 ms in v0.8 and 17.5 ms headless
+/// in 0.9).
+const FIRST_STEP_MS: u64 = 8;
 /// Another palette, as when the desktop turns light or dark (swaypplet's `PAGE`, over which its
 /// panels and their glass fade: both start when the same switch is made).
 const PALETTE_MS: f32 = 500.0;
@@ -162,7 +167,7 @@ impl<T: Mix> Fade<T> {
         } else if self.to != to {
             self.from = self.now(now_ms);
             self.to = to;
-            self.since = now_ms;
+            self.since = now_ms.saturating_sub(FIRST_STEP_MS);
         }
     }
 
