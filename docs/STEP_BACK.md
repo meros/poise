@@ -1,0 +1,203 @@
+# Step back: the overview of all workspaces
+
+A design, not built yet. The owner chose it on 25 December 2026 among three: this one, a strip with
+one large workspace, and a grid of all windows. The reason: Super+Tab is already the strip, Posture's
+window search is already the large live windows with typing, and a map of everything was missing.
+
+It also says how the features that show a window somewhere other than where it is get one shared
+base. That comes first, in small steps that change nothing on the screen.
+
+## Use
+
+| Do | What happens |
+| --- | --- |
+| Four fingers up | The workspace shrinks into its place in a grid of all workspaces of that screen. It follows the fingers |
+| Four fingers down, Escape | Back to where you were |
+| Four fingers sideways | The next workspace, as today |
+| Tap Super alone | Opens and closes it |
+| Click a window, or Enter | Goes there, with the focus on it |
+| Arrows | Mark the next window in that direction, also on the other screen |
+| Letters | Filter: windows that do not match fade. Escape empties the field first, then closes |
+| Super+letter, Super+Shift+letter | The user's own bindings work as always: go to that workspace, move the marked window there |
+| Drag a window | It lands exactly where the preview shows, also on another screen |
+| The empty last place | A click makes a new workspace, a drop moves the window there. It gets the lowest free number |
+
+- **Order:** as in the bar (sway's order), never the latest used, so that places stay put.
+- **Each picture is the whole workspace:** its layout, its gaps, its wallpaper. Titles of tabs show;
+  the windows behind them do not. Typing finds them, and marks their title.
+- **Under each picture:** the key that goes there, the name, and the marked window's title or the
+  number of windows. The workspace you came from has a filled key.
+- **Panels** stay in place at full size, above it. The layers `bottom` and `background` belong to
+  each picture.
+- **Screens:** every screen shows its own workspaces. One with a fullscreen window is left alone,
+  unless it has the focus: a film goes on.
+- **A lock** closes it. **A live switch** closes it, as today.
+
+### Gestures and the key
+
+Three settings of the user change, in their Nix configuration and not in this repository:
+
+- The four lines for four-finger swipes leave `libinput-gestures.conf`. That program reads the
+  touchpad itself, so Poise and it both act on the same swipe. Fullscreen and the scratchpad keep
+  their keys. Three fingers and the pinches stay.
+- `bindsym --release Super_L poise_overview`.
+
+A tap on Super works already (`keys_match_by_symbol_code_and_alias`): another key in between cancels
+it. **Only a key does.** Super held for a drag with the mouse, a click, a scroll or a swipe would
+open the overview at the release. So `KeyRouter` has to cancel the waiting binding on those too. This
+holds for every `--release` binding on a modifier alone, and gets a test for each.
+
+The same binding must close the overview. Today `OverviewMode` looks for its binding at the press
+only.
+
+## The rule for who owns what
+
+**If the real window moves, it is Poise. If it is a picture inside a panel, it is Posture.**
+
+| Feature | Owner | After this |
+| --- | --- | --- |
+| Overview | Poise | On the stage |
+| Swipe between workspaces | Poise | On the stage |
+| `workspace_transform` (Super+Tab) | Poise shows, Posture decides | On the stage; the command does not change |
+| A tile dragged with the mouse | Poise | One carry |
+| A floating window dragged, and snap | Poise | One carry |
+| A strip that scrolls | Poise | Uses the fingers; its place stays with the layout |
+| `poise_window_scale` | Poise | As it is: a setting of one window, kept with the window |
+| Picture in picture | Poise | As it is |
+| Super+Tab: which workspaces, in what order | Posture | As it is |
+| Pins, the bar's peek, window search | Posture | Share one crate for live pictures |
+| Screenshot of a window | Posture | As it is |
+
+Names and the search field are drawn by Poise's look, not by a panel on top. They have to move with
+the fingers, and a panel is another program that is a frame or more behind. It costs icons, and
+input methods: typing in the overview takes plain characters.
+
+Posture works on sway as before, since nothing it uses there changes. Poise works without Posture.
+
+## The shared base
+
+A part is shared only when two features that exist today use it.
+
+```text
+ fingers, keys ──▶ Stage ──▶ Desktop with views ──▶ look
+                    ▲  │
+        pointer ──▶ Carry ──▶ WM: what would a drop do?
+```
+
+### Fingers: how far, and how fast
+
+One type for "a finger holds a value": the travel, the rubber band, the speed over the last 100 ms,
+none after 50 ms at rest, and where it lands at the release (position plus 0.2 s of the speed).
+Used by the overview, the swipe and the strip. Today `overview.rs` and `swipe.rs` have the rule once
+each, with the same numbers.
+
+### Stage: how a workspace is shown
+
+The only place in the shell that writes `Space.view`. It holds, for each output:
+
+- an **arrangement**: a `View` for each space. *Rest*; *side by side* (the swipe); *given* (what
+  `workspace_transform` says); *all* (the overview).
+- **how far** it is from one arrangement to another, held by fingers or settling.
+
+It gives three things:
+
+- the `Desktop` that the look draws;
+- one key that changes when that changes. It takes the place of the pair of keys in `ShownKey` and
+  the two counters `EPOCH`;
+- the way back: which space is under a point, and where in that space.
+
+An arrangement is a function of the outputs and the list of workspaces, without state, so it can be
+tested alone. Going from any arrangement to any other is one rule. So the overview can open from the
+middle of Super+Tab or of a swipe, and nothing has to know both.
+
+`WorkspaceTransform` leaves `WmState` for the stage: the window manager then knows no zoom of a
+workspace. Its state goes into the shell's part of the snapshot, so it survives a live switch as
+today. An older snapshot still loads.
+
+### Carry: the window in the hand
+
+One state for what the pointer holds: pressed, picked up after 4 px, carried, dropped or given back.
+Today `drag` and `tile_drag` in `ShellI3` each have a part of it. The two keep what differs: a
+floating window really moves, a tile is a small copy.
+
+A carry asks the stage which workspace and which point is under the pointer, and the window manager
+what a drop there does (`tiled_drop`, unchanged: it works in the workspace's own coordinates). So a
+drag in the overview needs no new drop rules.
+
+### Not shared
+
+- **Names, the search field, the marked window.** Only the overview has them, so they are a plain
+  part of it: words and places in `Desktop`, which each look draws in its own way.
+- **`CompositionMode`.** The overview uses none of its `scene_overrides`, and is reached through
+  `as_overview`. The trait goes when the stage has the overview. Picture in picture stays a plain
+  function.
+
+## Rules that must hold
+
+- **Apps are told nothing** by the overview. A drop tells the windows whose size it changes, as any
+  move does. Nothing is stretched: a picture is scaled evenly.
+- **At rest it draws nothing** and sets no timer. A frame comes only when a shown app draws.
+- **One step of the fingers writes one view for each workspace,** not one for each window, and runs
+  no layout. A carried window stays one node group that moves, or group P's drag shortcut
+  (`crates/poise-render/src/kept.rs`) falls back to a full compile.
+- **Hidden windows draw only while shown.** They get no frame callbacks today, but for a client that
+  captures them (`state/frame_callbacks.rs`). The overview uses the same rule, and a picture below
+  half size gets at most about 10 a second.
+- **The first frame is the risk.** Every window needs a small copy to look clear: about 7 MB for a
+  full 2880x1800 window and 11 MB for 3840x2160, by arithmetic. Poise keeps 64 MB of them, and more
+  while they are in use. They are made over several frames, nearest first; until then the window is
+  drawn from its full picture.
+- **Animation time** is the look's, for windows that find their place. The overview has no setting
+  of its own. Without animations it opens in one frame with a key, and still follows fingers.
+
+## Commands for any program
+
+| Command or event | What |
+| --- | --- |
+| `poise_overview` | Opens or closes, as today |
+| `poise_overview open\|close` | One of the two |
+| `poise_workspace_title <workspace> <text>` | The name under the picture. Without it: the workspace's name without its number |
+| Event: the overview opened or closed | So that a panel can make room |
+
+Posture sends the names of tasks, and `open` when the user presses the up arrow in Super+Tab. On
+sway it sends neither. The form of the event is settled with step 5, by the
+[two rules](SWAY_PARITY.md#two-rules) for what sway does not have.
+
+## Steps
+
+Based on `main` after group P. Each step lands by itself, with all tests that exist today unchanged
+through step 4.
+
+| Step | What | Proof |
+| --- | --- | --- |
+| 1 | Fingers: one type, used by overview, swipe and strip | `overview.rs`, unit tests of both files |
+| 2 | Stage with *rest* and *side by side*; the overview as it is today moves in | `overview.rs`, `never_stretch.rs`, baseline within 10 % |
+| 3 | `workspace_transform` moves from the WM to the stage | Snapshot from an older build loads; `live_switch*.rs` |
+| 4 | Carry: one state for both drags | `tiled_drag.rs`, `drag_follows_pointer.rs`, `drag_patch.rs` |
+| 5 | The arrangement *all*, names, arrows, `open\|close`, tap on Super. **Usable from here** | New: all workspaces in it, zero wake-ups at rest, no configures, each thing that cancels a tap |
+| 6 | Small pictures: the limit on callbacks, copies over several frames | New benchmark scene `overview` with 1, 10 and 40 windows |
+| 7 | Drag in it, also between screens; the empty place | New: a drop lands where the preview was |
+| 8 | Typing | New: filter, Escape twice, Super+letter while open |
+
+In Posture, on its own and in any order: `live`, `feed`, `card`, `scene`, `view` and `gpu` move from
+the crate `jump` to one of their own, which pins, the peek and window search use. After step 5: names
+of tasks, and the up arrow in Super+Tab.
+
+In the user's settings, with step 5: the key and the gesture lines above.
+
+Size, as a guess: steps 1 to 4 about 1000 to 1500 lines, much of it moved; steps 5 to 8 about 1200
+to 1600. Nothing here is measured.
+
+## What others taught
+
+- [niri](https://github.com/niri-wm/niri/wiki/Overview): one camera, live windows, the user's keys
+  keep working. People ask for [names](https://github.com/niri-wm/niri/discussions/1530), a
+  [filter](https://github.com/niri-wm/niri/discussions/1827) and
+  [clear small pictures](https://github.com/niri-wm/niri/issues/1470).
+- KDE: two steps in one gesture cost it
+  [the big desktops to drag between](https://discuss.kde.org/t/plasma-6-0-4-new-overview-effect-causing-dizziness/15595),
+  and a new animation [no longer kept up with the fingers](https://bugs.kde.org/show_bug.cgi?id=476536).
+- GNOME [tested with users](https://blogs.gnome.org/shell-dev/2020/12/18/gnome-shell-ux-plans-for-gnome-40/):
+  sideways for workspaces, up and down for in and out.
+- Hyprland [dropped its overview plugin](https://github.com/hyprwm/hyprland-plugins/commits/main/hyprexpo)
+  as unmaintained in May 2026.
