@@ -1043,6 +1043,7 @@ impl PoiseConfig {
                 modifiers: Modifiers::CTRL_ALT,
                 key: format!("f{vt}"),
                 on_release: false,
+                on_tap: false,
                 no_repeat: true,
                 locked: true,
                 inhibited: true,

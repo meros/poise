@@ -95,6 +95,7 @@ impl ShellI3 {
     ) -> Handled {
         let now = eng.now_ms();
         self.ai.record_human_input(now);
+        self.no_tap();
         if !pressed && self.holds_floating() {
             self.end_drag(eng, fx);
             return Handled::Yes;
@@ -191,6 +192,7 @@ impl ShellI3 {
         fx: &mut Effects,
     ) -> Handled {
         self.ai.record_human_input(eng.now_ms());
+        self.no_tap();
         // The wheel over a tab bar cycles its tabs without scrolling the client.
         if !self.takes_wheel() {
             return Handled::No;

@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use poise_config::{InputAction, Keybinding, Keymap, PoiseConfig};
 use poise_input::{
-    BindingAction, InhibitRoute, InhibitorState, KeyReading, Modifiers, route_key_for_inhibitor,
+    BindingAction, InhibitRoute, InhibitorState, KeyReading, Modifiers, TAP_MS,
+    route_key_for_inhibitor,
 };
 use poise_scene::SceneGraph;
 use poise_shell::{Effect, Effects, Engine, Handled, LockedBinding};
@@ -65,6 +66,14 @@ struct Repeat {
     due_ms: u64,
 }
 
+/// A key with a `--tap` binding that is down.
+struct Tap {
+    key: KeyId,
+    reading: KeyReading,
+    action: InputAction,
+    pressed_ms: u64,
+}
+
 /// What happened to the keys that are down.
 #[derive(Default)]
 pub(crate) struct KeyRouter {
@@ -72,6 +81,8 @@ pub(crate) struct KeyRouter {
     intercepted: HashSet<KeyId>,
     /// The `--release` binding of the last press. Any other press cancels it.
     awaiting_release: Option<(KeyId, KeyReading)>,
+    /// The `--tap` binding of the key that went down last, until something else happens.
+    tap: Option<Tap>,
     repeat: Option<Repeat>,
 }
 
@@ -94,7 +105,7 @@ pub fn locked_bindings(keymap: &Keymap) -> Vec<(LockedBinding, usize)> {
     let mut out = Vec::new();
     for (i, b) in keymap.bindings.iter().enumerate() {
         let vt = b.action.switch_vt();
-        if !b.locked && vt.is_none() {
+        if (!b.locked && vt.is_none()) || b.on_tap {
             continue;
         }
         out.push((
@@ -174,7 +185,7 @@ fn resolve_keymap_inner(config: &PoiseConfig) -> Keymap {
         .rev()
         .filter(|b| {
             let trigger = (b.mode.clone(), b.modifiers, b.key.clone());
-            seen.insert((trigger, b.on_release, b.locked))
+            seen.insert((trigger, b.on_release, b.on_tap, b.locked))
         })
         .collect();
     unique.reverse();
@@ -253,6 +264,7 @@ impl ShellI3 {
         if pressed || self.keys.repeat.as_ref().is_some_and(|r| r.key == id) {
             self.keys.repeat = None;
         }
+        let tap = self.keys.tap.take_if(|tap| pressed || tap.key == id);
 
         if !pressed {
             // A client that saw the press always sees the release, or the key sticks there.
@@ -282,6 +294,15 @@ impl ShellI3 {
                     text
                 }
             };
+            // It comes before the modes: the key that opens the overview closes it too.
+            if let Some(tap) =
+                tap.filter(|tap| !cx.locked && cx.now_ms.saturating_sub(tap.pressed_ms) < TAP_MS)
+            {
+                decision.trigger = Some(binding_trigger(&tap.reading));
+                decision.forward = forward;
+                decision.action = Some(tap.action);
+                return decision;
+            }
             let (_, action) = self.dispatch_key(&reading, false, cx, &mut decision);
             if action.is_some() {
                 decision.trigger = Some(binding_trigger(&reading));
@@ -305,6 +326,15 @@ impl ShellI3 {
             return decision;
         }
 
+        // A client that inhibits shortcuts, such as a remote desktop, has the key for itself.
+        if !cx.locked && !(cx.inhibitor.present && cx.inhibitor.active) {
+            self.keys.tap = (self.keymap.tap(&mode, &readings.binding)).map(|(reading, b)| Tap {
+                key: id,
+                reading,
+                action: b.action.clone(),
+                pressed_ms: cx.now_ms,
+            });
+        }
         self.keys.awaiting_release = self
             .keymap
             .bound_reading(&mode, &readings.binding, false, cx.locked)
@@ -443,10 +473,16 @@ impl ShellI3 {
         Some(repeat.action.clone())
     }
 
+    /// The pointer or the touchpad did something: a key that is down is no tap any more.
+    pub(crate) fn no_tap(&mut self) {
+        self.keys.tap = None;
+    }
+
     /// Every key is about to be released by the engine (a VT switch): no repeat, no release
     /// binding.
     pub fn release_held_keys(&mut self) {
         self.keys.awaiting_release = None;
+        self.keys.tap = None;
         self.keys.repeat = None;
     }
 
@@ -460,6 +496,7 @@ impl ShellI3 {
     pub fn forget_key_source(&mut self, source: KeySource) {
         let keys = &mut self.keys;
         keys.intercepted.retain(|k| k.source != source);
+        keys.tap.take_if(|tap| tap.key.source == source);
         if keys.repeat.as_ref().is_some_and(|r| r.key.source == source) {
             keys.repeat = None;
         }
@@ -722,6 +759,39 @@ mod tests {
         let other = shell.route_key(KEY, &readings(Modifiers::NONE, "q"), true, &cx);
         assert!(other.forward);
         assert_eq!(other.action, None);
+    }
+
+    /// A `--tap` binding fires at a short press alone, and one that fires is still no press of a
+    /// `--release` binding.
+    #[test]
+    fn a_tap_is_a_short_press_with_nothing_in_between() {
+        let mut shell = shell("bindsym --tap Super_L poise_overview\n");
+        let engine = Engine::new();
+        let down = readings(Modifiers::NONE, "super_l");
+        let up = readings(Modifiers::SUPER, "super_l");
+        let mut tap = |held_ms: u64, between: fn(&mut ShellI3, &KeyContext<'_>)| {
+            let cx = engine.cx(InhibitorState::default(), 1000);
+            let press = shell.route_key(KEY, &down, true, &cx);
+            assert_eq!((press.forward, press.action), (true, None));
+            between(&mut shell, &cx);
+            let cx = engine.cx(InhibitorState::default(), 1000 + held_ms);
+            let release = shell.route_key(KEY, &up, false, &cx);
+            assert!(release.forward, "the client saw the press");
+            release.action
+        };
+        let nothing = |_: &mut ShellI3, _: &KeyContext<'_>| {};
+        assert_eq!(tap(100, nothing), Some(InputAction::ToggleOverview));
+        assert_eq!(tap(399, nothing), Some(InputAction::ToggleOverview));
+        assert_eq!(tap(400, nothing), None);
+        assert_eq!(tap(1000, nothing), None);
+        let letter = |shell: &mut ShellI3, cx: &KeyContext<'_>| {
+            let a = readings(Modifiers::SUPER, "a");
+            shell.route_key(KeyId::seat(31), &a, true, cx);
+            shell.route_key(KeyId::seat(31), &a, false, cx);
+        };
+        assert_eq!(tap(100, letter), None);
+        assert_eq!(tap(100, |shell, _| shell.no_tap()), None);
+        assert_eq!(tap(100, nothing), Some(InputAction::ToggleOverview));
     }
 
     #[test]

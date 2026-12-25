@@ -68,6 +68,10 @@ impl Shell for ShellI3 {
             } => self.pointer_button_event(eng, *button, *pressed, *at, *modifiers, fx),
             Event::PointerAxis { axis, at, .. } => self.pointer_axis_event(eng, *axis, *at, fx),
             Event::Gesture(gesture) => {
+                // A finger that only rests on the touchpad is a hold.
+                if gesture.kind != poise_shell::GestureKind::Hold {
+                    self.no_tap();
+                }
                 let route = self.gesture(gesture);
                 // A swipe the shell takes moves what it shows (a strip, the overview, the
                 // workspaces) also when the WM has no event for it.

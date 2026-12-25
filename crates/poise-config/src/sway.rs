@@ -1302,6 +1302,7 @@ fn parse_bindsym(line: &str, mode: &str) -> Option<Keybinding> {
     }
     let mut cursor = rest.trim();
     let mut on_release = false;
+    let mut on_tap = false;
     let mut no_repeat = false;
     let mut locked = false;
     let mut inhibited = false;
@@ -1311,6 +1312,7 @@ fn parse_bindsym(line: &str, mode: &str) -> Option<Keybinding> {
         let (flag, r) = cursor.split_once(char::is_whitespace)?;
         match flag {
             "--release" => on_release = true,
+            "--tap" => on_tap = true,
             "--no-repeat" => no_repeat = true,
             "--locked" => locked = true,
             "--inhibited" => inhibited = true,
@@ -1338,6 +1340,7 @@ fn parse_bindsym(line: &str, mode: &str) -> Option<Keybinding> {
         modifiers,
         key,
         on_release,
+        on_tap,
         no_repeat,
         locked,
         inhibited,
@@ -1871,6 +1874,7 @@ layer_effects "posture-bar" {
 bindcode --release Mod4+38 exec one
 bindsym --to-code --input-device=1:1:kbd Mod5+Mod4+a exec two
 bindcode Mod4+a exec not-a-code
+bindsym --tap Super_L poise_overview
 workspace 3 output DP-1 eDP-1
 bindsym Mod4+1 workspace number 1:web
 mode "x" {
@@ -1878,13 +1882,15 @@ mode "x" {
 }
 "#,
         );
-        let [code, sym, _, _] = &cfg.custom_keybindings[..] else {
+        let [code, sym, tap, _, _] = &cfg.custom_keybindings[..] else {
             panic!("{:?}", cfg.custom_keybindings);
         };
         assert_eq!(code.key, poise_input::keycode_key(38));
         assert!(code.on_release && !code.to_code);
         assert_eq!(sym.key, "a");
         assert!(sym.to_code && sym.modifiers.mod5 && sym.modifiers.super_key);
+        assert!(tap.on_tap && !tap.on_release && !sym.on_tap);
+        assert_eq!(tap.action, InputAction::ToggleOverview);
         assert_eq!(cfg.workspace_outputs[0].outputs, ["DP-1", "eDP-1"]);
         let bound = cfg.bound_workspaces();
         assert_eq!(bound.len(), 1, "only the default mode names workspaces");

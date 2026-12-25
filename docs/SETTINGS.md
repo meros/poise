@@ -98,6 +98,7 @@ their own. `animation_duration_ms 0` turns off everything that moves, whatever `
 | `set`, `include` | As sway |
 | `exec`, `exec_always` | As sway. `exec_always` runs again at a `reload` |
 | `bindsym`, `bindcode` | As sway, with `--release`, `--locked`, `--inhibited`, `--to-code` and `--no-repeat`. Not for one device, nor for mouse buttons |
+| `bindsym --tap`, `bindcode --tap` | Poise's own flag. Runs when the key comes up within 400 ms and no other key, click, scroll or swipe came in between: `bindsym --tap Super_L poise_overview` |
 | `bindswitch` | As sway, with `--locked` |
 | `bindgesture` | As sway, with `--exact`. Not for one device |
 | `mode` | As sway. `--pango_markup` is read and does nothing |
