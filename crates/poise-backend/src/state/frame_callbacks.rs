@@ -10,12 +10,31 @@ use smithay::wayland::presentation::PresentationFeedbackCachedState;
 use super::PoiseState;
 
 impl PoiseState {
-    /// Fire `wl_surface.frame` callbacks ONLY for surfaces visible on `output_id`, stamped with
-    /// `time_ms` (real kernel VBlank millisecond timestamp on DRM/KMS).
+    /// The surfaces whose clients draw at the pace of `output_id`: those visible on it, and its
+    /// windows out of sight that a client waits for a new picture of (a pinned workspace). Such a
+    /// window draws as often as its pictures are asked for, and not at all under a lock.
+    fn drawing_surfaces_on_output(&self, output_id: OutputId) -> poise_scene::SurfaceSet {
+        let mut surfaces = self.visible_surfaces_on_output(output_id);
+        if !self.is_session_locked() {
+            for window in self.screencopy.awaited_windows() {
+                let output = (self.window_plan(window).and_then(|p| p.output))
+                    .filter(|o| self.outputs.contains_key(o))
+                    .or(self.primary_output_id);
+                if output == Some(output_id)
+                    && let Some(sid) = self.window_surface_id(window)
+                {
+                    self.collect_surface_with_subsurfaces(sid, &mut surfaces);
+                }
+            }
+        }
+        surfaces
+    }
+
+    /// Fire `wl_surface.frame` callbacks ONLY for surfaces that draw at the pace of `output_id`
+    /// (visible on it, or captured out of sight), stamped with `time_ms` (real kernel VBlank millisecond timestamp on DRM/KMS).
     pub fn send_frame_callbacks_for_output(&self, output_id: OutputId, time_ms: u32) {
         self.callbacks_may_have_changed();
-        let visible = self.visible_surfaces_on_output(output_id);
-        for sid in visible {
+        for sid in self.drawing_surfaces_on_output(output_id) {
             let Some(wl_surf) = self.surface_id_to_wl.get(&sid) else {
                 continue;
             };
@@ -77,7 +96,7 @@ impl PoiseState {
     /// Whether a surface visible on `output_id` waits for a `wl_surface.frame` callback.
     #[must_use]
     pub fn has_frame_callbacks_waiting(&self, output_id: OutputId) -> bool {
-        self.visible_surfaces_on_output(output_id)
+        self.drawing_surfaces_on_output(output_id)
             .into_iter()
             .filter_map(|sid| self.surface_id_to_wl.get(&sid))
             .filter(|wl_surf| wl_surf.is_alive())

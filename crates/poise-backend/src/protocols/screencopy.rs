@@ -9,11 +9,18 @@
 //! * SHM buffers: render into an offscreen texture, read back, convert into the client's format.
 //! * DMA-BUF buffers: bind the client's buffer as the render target (zero-copy for PipeWire).
 //!
+//! A window is captured from its own surfaces, not from the screen: on a hidden workspace or
+//! under other windows it gives the same picture, a new one is due when the window itself draws
+//! (a pin on top of it does not count), and while a client waits for one the window gets its
+//! frame callbacks also out of sight.
+//!
 //! While the session is locked (`ext-session-lock-v1`) every capture yields an opaque black
-//! frame: neither desktop content nor lock surfaces leave the compositor.
+//! frame, and a window that a client has a picture of already gives none until the unlock: neither
+//! desktop content nor lock surfaces leave the compositor.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Mutex;
 
@@ -22,7 +29,7 @@ use calloop::{Interest, Mode as CalloopMode, PostAction};
 use poise_math::{LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::{DEFAULT_CLEAR_LINEAR, ImportedTexture};
 use poise_render::{KmsCapabilities, RenderGraph};
-use poise_scene::{SceneNodeId, SceneNodeKind, SceneOverride};
+use poise_scene::{SceneNodeId, SceneNodeKind, SceneOverride, SurfaceId};
 use poise_types::{OutputId, WindowId};
 use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::allocator::{Buffer as AllocatorBuffer, Fourcc};
@@ -55,7 +62,6 @@ use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
 };
 use smithay::wayland::dmabuf::get_dmabuf;
-use smithay::wayland::foreign_toplevel_list::ForeignToplevelHandle;
 use smithay::wayland::shm::{with_buffer_contents, with_buffer_contents_mut};
 use tracing::{debug, warn};
 
@@ -99,7 +105,8 @@ pub struct CaptureDmabufInfo {
     pub formats: Vec<(Fourcc, Vec<u64>)>,
 }
 
-/// Size and placement of one capture in global logical compositor space.
+/// Size and placement of one capture in global logical compositor space (of a window: in its own,
+/// from (0, 0)).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct CaptureGeometry {
     logical: Rect,
@@ -196,6 +203,14 @@ impl ScreencopyState {
         }
     }
 
+    /// The windows that a client waits for a new picture of.
+    pub(crate) fn awaited_windows(&self) -> impl Iterator<Item = WindowId> + '_ {
+        self.pending.iter().filter_map(|p| match p.source {
+            CaptureSource::Toplevel(window) => Some(window),
+            CaptureSource::Output(_) => None,
+        })
+    }
+
     /// Number of copies waiting for the render loop (tests / IPC introspection).
     #[must_use]
     pub fn pending_count(&self) -> usize {
@@ -237,27 +252,87 @@ fn source_geometry(
             })
         }
         CaptureSource::Toplevel(win) => {
-            let rect = state.window_plan(win).map(|p| p.frame)?;
-            if rect.w < 1.0 || rect.h < 1.0 {
+            let sid = state.window_surface_id(win)?;
+            let plan = state.window_plan(win);
+            let output_scale = plan
+                .and_then(|p| p.output)
+                .map_or(1.0, |o| state.output_scale(o));
+            let shown = state.scene.surfaces.get(sid).and_then(|s| s.shown(false));
+            let (w, h, scale) = match shown {
+                // The window without the shadow its client draws, in the pixels it drew.
+                Some((buffer, placement)) => {
+                    let content = placement.content_bounds(buffer);
+                    let drawn = (placement.sample_rect(buffer))
+                        .map_or(buffer.width as f32, |sample| sample.w);
+                    // One pixel stretched over the window: what shows is in the subsurfaces.
+                    let flat = buffer.width == 1 || buffer.height == 1;
+                    let scale = if flat || content.w <= 0.0 {
+                        output_scale
+                    } else {
+                        drawn / content.w
+                    };
+                    (content.w, content.h, scale)
+                }
+                // Back after a live switch and not drawn yet: `window_content` holds the capture.
+                None => {
+                    let frame = plan?.frame;
+                    (frame.w, frame.h, output_scale)
+                }
+            };
+            if w < 1.0 || h < 1.0 || scale <= 0.0 {
                 return None;
             }
-            let buffer = poise_shell::Engine::window_surface(state, win)
-                .and_then(|sid| state.scene.surfaces.get(sid))
-                .and_then(|s| s.effective_buffer(false));
-            let size = buffer.map_or(
-                (
-                    rect.w.round().max(1.0) as u32,
-                    rect.h.round().max(1.0) as u32,
-                ),
-                |b| (b.width.max(1), b.height.max(1)),
-            );
             Some(CaptureGeometry {
-                logical: rect,
-                size,
-                scale: size.0 as f32 / rect.w,
+                logical: Rect::new(0.0, 0.0, w, h),
+                size: (
+                    (w * scale).round().max(1.0) as u32,
+                    (h * scale).round().max(1.0) as u32,
+                ),
+                scale,
             })
         }
     }
+}
+
+/// The surfaces that make up the picture of `window` and where they lie in it, from the bottom up.
+/// Empty before the window has drawn.
+fn window_surfaces(state: &PoiseState, window: WindowId) -> Vec<(SurfaceId, Rect)> {
+    let Some(root) = state.window_surface_id(window) else {
+        return Vec::new();
+    };
+    let shown = state.scene.surfaces.get(root).and_then(|s| s.shown(false));
+    let Some((buffer, placement)) = shown else {
+        return Vec::new();
+    };
+    let content = placement.content_bounds(buffer);
+    let mut surfaces = vec![(root, Rect::new(0.0, 0.0, content.w, content.h))];
+    surfaces.extend(
+        (state.subsurface_rects(root).into_iter())
+            .map(|(sid, r)| (sid, Rect::new(r.x - content.x, r.y - content.y, r.w, r.h))),
+    );
+    surfaces
+}
+
+/// A number that changes when the picture of `window` does; `None` before it has drawn.
+fn window_content(state: &PoiseState, window: WindowId) -> Option<u64> {
+    let surfaces = window_surfaces(state, window);
+    if surfaces.is_empty() {
+        return None;
+    }
+    let mut hash = DefaultHasher::new();
+    for (sid, at) in surfaces {
+        let bits = |r: Rect| [r.x, r.y, r.w, r.h].map(f32::to_bits);
+        (sid, bits(at)).hash(&mut hash);
+        // Not the store's revision of the surface: Poise's own notes on it, such as a frame kept
+        // for a resize, change that too.
+        if let Some(surface) = state.scene.surfaces.get(sid) {
+            (surface.commit_count, surface.alpha_multiplier.to_bits()).hash(&mut hash);
+            if let Some((buffer, placement)) = surface.shown(false) {
+                (buffer.id, placement.sample_rect(buffer).map(bits)).hash(&mut hash);
+            }
+        }
+    }
+    Some(hash.finish())
 }
 
 /// Global logical damage rects → buffer-local physical rects of `geo`.
@@ -411,23 +486,22 @@ fn compile_capture(
             backdrop_color: LinearRgba::BLACK,
         }])
     } else if let CaptureSource::Toplevel(win) = source {
-        let sid = state.window_surface_id(win);
         let mut overrides = vec![SceneOverride::HideBaseLayer {
             backdrop_color: transparent,
         }];
-        if let Some(sid) = sid {
+        for (i, (sid, rect)) in window_surfaces(state, win).into_iter().enumerate() {
             overrides.push(SceneOverride::InjectNode {
-                id: SceneNodeId(u64::MAX - 90_000),
+                id: SceneNodeId(u64::MAX - 90_000 - i as u64),
                 kind: SceneNodeKind::SurfaceInstance {
                     surface: sid,
                     window: None,
                     use_frozen_snapshot: false,
                 },
-                local_rect: geo.logical,
+                local_rect: rect,
                 transform: Mat4::IDENTITY,
                 opacity: 1.0,
                 clip: None,
-                z_index: 10_000,
+                z_index: 10_000 + i as i32,
             });
         }
         Some(overrides)
@@ -533,6 +607,7 @@ pub(crate) fn record_damage(state: &mut PoiseState) {
     for session in &state.screencopy.sessions {
         if let Some(data) = session.data::<ExtSessionData>()
             && let Ok(mut inner) = data.inner.lock()
+            && !matches!(inner.source, Some(CaptureSource::Toplevel(_)))
         {
             push_damage(&mut inner.damage, &rects);
             if inner.paint_cursors {
@@ -581,6 +656,7 @@ pub fn service_captures(state: &mut PoiseState, renderer: &mut impl CaptureRende
     if state.screencopy.pending.is_empty() {
         return;
     }
+    let locked = state.is_session_locked();
     let pending = std::mem::take(&mut state.screencopy.pending);
     let mut keep = Vec::new();
     for p in pending {
@@ -591,16 +667,15 @@ pub fn service_captures(state: &mut PoiseState, renderer: &mut impl CaptureRende
             fail_capture(&p, ext_frame::FailureReason::Stopped);
             continue;
         };
+        let content = match p.source {
+            CaptureSource::Toplevel(window) => window_content(state, window),
+            CaptureSource::Output(_) => None,
+        };
         let ready = match &p.target {
             PendingTarget::Wlr { with_damage, .. } => !with_damage || damage_hits(&geo, &p.damage),
             PendingTarget::Ext { session, .. } => session
                 .data::<ExtSessionData>()
-                .and_then(|d| {
-                    d.inner
-                        .lock()
-                        .ok()
-                        .map(|i| i.needs_full || damage_hits(&geo, &i.damage))
-                })
+                .and_then(|d| d.inner.lock().ok().map(|i| i.is_due(&geo, content, locked)))
                 .unwrap_or(false),
         };
         if !ready {
@@ -625,6 +700,7 @@ pub fn service_captures(state: &mut PoiseState, renderer: &mut impl CaptureRende
                         };
                         i.damage.clear();
                         i.needs_full = false;
+                        i.given = content.filter(|_| !locked);
                         dmg
                     })
                 })
@@ -678,6 +754,13 @@ pub fn service_captures(state: &mut PoiseState, renderer: &mut impl CaptureRende
             Err(err) => {
                 drop(sampled_buffers);
                 warn!("screen capture failed: {err}");
+                // Nothing was given: the next try is not to wait for the window to draw.
+                if let PendingTarget::Ext { session, .. } = &p.target
+                    && let Some(data) = session.data::<ExtSessionData>()
+                    && let Ok(mut inner) = data.inner.lock()
+                {
+                    inner.needs_full = true;
+                }
                 fail_capture(&p, ext_frame::FailureReason::Unknown);
             }
         }
@@ -986,13 +1069,7 @@ fn window_for_foreign_handle(
     state: &PoiseState,
     handle: &ExtForeignToplevelHandleV1,
 ) -> Option<WindowId> {
-    let handle = ForeignToplevelHandle::from_resource(handle)?;
-    let ident = handle.identifier();
-    state
-        .window_foreign_handles
-        .iter()
-        .find(|(_, h)| h.identifier() == ident)
-        .map(|(win, _)| *win)
+    state.foreign_toplevel_list.window_of(handle)
 }
 
 impl Dispatch<ExtForeignToplevelImageCaptureSourceManagerV1, ()> for PoiseState {
@@ -1039,12 +1116,29 @@ struct ExtSessionInner {
     source: Option<CaptureSource>,
     paint_cursors: bool,
     size: (u32, u32),
-    /// Global logical damage since the last successful capture.
+    /// Global logical damage since the last successful capture (of an output).
     damage: Vec<Rect>,
+    /// The [`window_content`] the client has a picture of; `None` before the first one, and
+    /// after a black one.
+    given: Option<u64>,
     /// The next capture must be full (first frame, resize).
     needs_full: bool,
     frame_active: bool,
     stopped: bool,
+}
+
+impl ExtSessionInner {
+    /// Whether the client gets a new picture now. `content` is what a captured window shows.
+    fn is_due(&self, geo: &CaptureGeometry, content: Option<u64>, locked: bool) -> bool {
+        match self.source {
+            // Under a lock only a client without a picture gets one, and it is black.
+            Some(CaptureSource::Toplevel(_)) if locked => self.needs_full,
+            Some(CaptureSource::Toplevel(_)) => {
+                content.is_some() && (self.needs_full || self.given != content)
+            }
+            _ => self.needs_full || damage_hits(geo, &self.damage),
+        }
+    }
 }
 
 impl ExtSessionData {
@@ -1055,6 +1149,7 @@ impl ExtSessionData {
                 paint_cursors,
                 size,
                 damage: Vec::new(),
+                given: None,
                 needs_full: true,
                 frame_active: false,
                 stopped: source.is_none(),
@@ -1326,6 +1421,10 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, ExtFrameData> for PoiseState {
                     buffer,
                     damage: Vec::new(),
                 });
+                if matches!(source, CaptureSource::Toplevel(_)) {
+                    // Out of sight it may wait for a callback that nothing answered so far.
+                    state.frame_callbacks_waiting = true;
+                }
             }
             _ => {}
         }

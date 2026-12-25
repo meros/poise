@@ -1,6 +1,7 @@
 pub mod alpha_modifier;
 pub mod color_management;
 pub mod effect_shape;
+pub mod foreign_toplevel_list;
 pub mod foreign_toplevel_management;
 pub mod gamma_control;
 pub mod layer_shell;

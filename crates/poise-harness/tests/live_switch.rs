@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use poise_harness::WaylandTestClient;
+use poise_harness::capture::CaptureClient;
 use poise_harness::hosted::{HostedDesk, signal};
 use poise_harness::input_client::InputTestClient;
 use serde_json::{Value, json};
@@ -564,4 +565,48 @@ fn a_returning_window_that_never_answers_holds_the_layout_only_until_the_timeout
             "every returned window is drawn at its tile: {state}"
         );
     }
+}
+
+/// A client that holds the toplevel list over a switch hears that its handles closed, and gets
+/// new ones with the same identifiers on the same list.
+#[test]
+fn window_identifiers_survive_a_crash() {
+    let desk = HostedDesk::start();
+    let mut apps = Vec::new();
+    for name in ["a", "b"] {
+        let mut app = InputTestClient::connect(&desk.wayland_socket);
+        app.open_toplevel(name);
+        app.roundtrip();
+        apps.push(app);
+    }
+    let mut list = CaptureClient::connect(&desk.wayland_socket);
+    let before = desk.identifiers();
+    assert_eq!(before.len(), 2, "{before:?}");
+    assert_eq!(list.listed(), before);
+    let old: Vec<_> = list
+        .state
+        .identifiers
+        .iter()
+        .map(|(h, _)| h.clone())
+        .collect();
+    std::thread::sleep(Duration::from_millis(50));
+
+    desk.kill_and_wait();
+    for app in &mut apps {
+        app.roundtrip();
+    }
+    assert_eq!(desk.identifiers(), before);
+    let until = Instant::now() + T;
+    while list.listed() != before || list.state.identifiers.iter().any(|(h, _)| old.contains(h)) {
+        assert!(Instant::now() < until, "{:?}", list.listed());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(list.state.list_finished, 0, "the list goes on");
+
+    let mut c = InputTestClient::connect(&desk.wayland_socket);
+    c.open_toplevel("c");
+    c.roundtrip();
+    let after = desk.identifiers();
+    assert_eq!(after.len(), 3, "{after:?}");
+    assert_eq!(list.listed(), after);
 }

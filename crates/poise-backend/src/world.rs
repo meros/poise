@@ -199,10 +199,9 @@ impl PoiseState {
             .then(|| self.toplevel_policy.take_early_fullscreen(&surface.id()))
             .flatten();
 
-        let foreign = self
-            .foreign_toplevel_list
-            .new_toplevel::<Self>(&title, &app_id);
-        self.window_foreign_handles.insert(window_id, foreign);
+        let identifier = self.world.window_identifier(window_id);
+        self.foreign_toplevel_list
+            .add(window_id, identifier, &title, &app_id);
 
         self.surface_to_window.insert(surface.id(), window_id);
         self.window_toplevels.insert(window_id, toplevel);
@@ -259,26 +258,11 @@ impl PoiseState {
         sid: SurfaceId,
     ) -> bool {
         let says = client_says(surface);
-        let mut world_changed = false;
-        if let Some(handle) = self.window_foreign_handles.get(&window_id) {
-            let mut changed = false;
-            if let Some(ref t) = says.title
-                && handle.title() != *t
-            {
-                handle.send_title(t);
-                changed = true;
-            }
-            if let Some(ref a) = says.app_id
-                && handle.app_id() != *a
-            {
-                handle.send_app_id(a);
-                changed = true;
-            }
-            if changed {
-                handle.send_done();
-                world_changed = true;
-            }
-        }
+        let mut world_changed = self.foreign_toplevel_list.update(
+            window_id,
+            says.title.as_deref(),
+            says.app_id.as_deref(),
+        );
         let has_content = self
             .scene
             .surfaces
@@ -336,9 +320,7 @@ impl PoiseState {
         self.surface_to_window.remove(&surface.id());
         self.transactions.forget(window);
         let toplevel = self.window_toplevels.remove(&window);
-        if let Some(handle) = self.window_foreign_handles.remove(&window) {
-            handle.send_closed();
-        }
+        self.foreign_toplevel_list.remove(window);
         self.remove_wlr_foreign_toplevel(window);
         self.close_toplevel(window);
         toplevel

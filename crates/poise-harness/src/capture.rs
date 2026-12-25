@@ -58,6 +58,10 @@ pub struct CaptureState {
     pub toplevel_list: Option<ExtForeignToplevelListV1>,
     /// Foreign toplevel handles with their latest titles.
     pub toplevels: Vec<(ExtForeignToplevelHandleV1, String)>,
+    /// The identifier each of `toplevels` was announced with, by handle.
+    pub identifiers: Vec<(ExtForeignToplevelHandleV1, String)>,
+    /// How often the list was told to be `finished`.
+    pub list_finished: usize,
     pub events: CaptureEvents,
 }
 
@@ -281,13 +285,64 @@ impl CaptureClient {
                 .find(|(_, t)| t == title)
                 .map(|(h, _)| h.clone())
         });
+        self.toplevel_session(&handle)
+    }
+
+    /// The same for the toplevel announced with `identifier`, as a client that has it from the
+    /// Sway tree does.
+    pub fn ext_window_session(&mut self, identifier: &str) -> ExtImageCopyCaptureSessionV1 {
+        let handle = crate::wait::wait_for_some(&format!("toplevel {identifier} listed"), || {
+            let _ = self.queue.roundtrip(&mut self.state);
+            self.state
+                .identifiers
+                .iter()
+                .find(|(_, i)| i == identifier)
+                .map(|(h, _)| h.clone())
+        });
+        self.toplevel_session(&handle)
+    }
+
+    /// The identifier of every listed toplevel, with its title.
+    pub fn listed(&mut self) -> std::collections::BTreeMap<String, String> {
+        let _ = self.queue.roundtrip(&mut self.state);
+        let title = |h: &ExtForeignToplevelHandleV1| {
+            let of = self.state.toplevels.iter().find(|(t, _)| t == h);
+            of.map(|(_, title)| title.clone()).unwrap_or_default()
+        };
+        (self.state.identifiers.iter())
+            .map(|(h, identifier)| (identifier.clone(), title(h)))
+            .collect()
+    }
+
+    /// Ask `session` for a frame without waiting for it.
+    pub fn ask_ext(
+        &mut self,
+        session: &ExtImageCopyCaptureSessionV1,
+    ) -> (ExtImageCopyCaptureFrameV1, ShmTarget) {
+        let (w, h) = self.state.events.session_size.expect("session size");
+        let target = self.create_shm_target(w, h, wl_shm::Format::Argb8888);
+        self.state.events.ready = false;
+        self.state.events.failed = false;
+        self.state.events.damage.clear();
+        let frame = session.create_frame(&self.queue.handle(), ());
+        frame.attach_buffer(&target.buffer);
+        frame.damage_buffer(0, 0, w as i32, h as i32);
+        frame.capture();
+        let _ = self.queue.roundtrip(&mut self.state);
+        (frame, target)
+    }
+
+    fn toplevel_session(
+        &mut self,
+        handle: &ExtForeignToplevelHandleV1,
+    ) -> ExtImageCopyCaptureSessionV1 {
         let qh = self.queue.handle();
         let mgr = self
             .state
             .toplevel_source_mgr
             .as_ref()
             .expect("ext_foreign_toplevel_image_capture_source_manager_v1");
-        let source = mgr.create_source(&handle, &qh, ());
+        let source = mgr.create_source(handle, &qh, ());
         self.create_ext_session(&source)
     }
 
@@ -388,8 +443,12 @@ impl Dispatch<ExtForeignToplevelListV1, ()> for CaptureState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let ext_foreign_toplevel_list_v1::Event::Toplevel { toplevel } = event {
-            state.toplevels.push((toplevel, String::new()));
+        match event {
+            ext_foreign_toplevel_list_v1::Event::Toplevel { toplevel } => {
+                state.toplevels.push((toplevel, String::new()));
+            }
+            ext_foreign_toplevel_list_v1::Event::Finished => state.list_finished += 1,
+            _ => {}
         }
     }
 
@@ -413,7 +472,11 @@ impl Dispatch<ExtForeignToplevelHandleV1, ()> for CaptureState {
                     entry.1 = title;
                 }
             }
+            ext_foreign_toplevel_handle_v1::Event::Identifier { identifier } => {
+                state.identifiers.push((handle.clone(), identifier));
+            }
             ext_foreign_toplevel_handle_v1::Event::Closed => {
+                state.identifiers.retain(|(h, _)| h != handle);
                 state.toplevels.retain(|(h, _)| h != handle);
             }
             _ => {}

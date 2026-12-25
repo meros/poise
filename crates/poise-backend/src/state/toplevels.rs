@@ -9,11 +9,10 @@ use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::Size as SmithaySize;
-use smithay::wayland::foreign_toplevel_list::{ForeignToplevelListHandler, ForeignToplevelListState};
 use smithay::wayland::shell::xdg::decoration::XdgDecorationHandler;
 use smithay::wayland::shell::xdg::{PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState};
 use smithay::wayland::xdg_activation::{XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData};
-use smithay::{delegate_foreign_toplevel_list, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell};
+use smithay::{delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell};
 
 use super::PoiseState;
 
@@ -93,12 +92,6 @@ fn xdg_resize_edges(edge: xdg_toplevel::ResizeEdge) -> Option<Edges> {
         top,
         bottom,
     })
-}
-
-impl ForeignToplevelListHandler for PoiseState {
-    fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
-        &mut self.foreign_toplevel_list
-    }
 }
 
 impl XdgActivationHandler for PoiseState {
@@ -298,7 +291,6 @@ impl XdgShellHandler for PoiseState {
 delegate_xdg_activation!(PoiseState);
 delegate_xdg_shell!(PoiseState);
 delegate_xdg_decoration!(PoiseState);
-delegate_foreign_toplevel_list!(PoiseState);
 /// The content size a window plan gives a client: exact, or 0 x 0 (the client picks).
 pub(super) fn plan_size(wp: &WindowPlan) -> (i32, i32) {
     match wp.size {

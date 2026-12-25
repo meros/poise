@@ -125,7 +125,11 @@ impl PoiseState {
         visible
     }
 
-    fn collect_surface_with_subsurfaces(&self, sid: SurfaceId, out: &mut poise_scene::SurfaceSet) {
+    pub(super) fn collect_surface_with_subsurfaces(
+        &self,
+        sid: SurfaceId,
+        out: &mut poise_scene::SurfaceSet,
+    ) {
         if !out.insert(sid) {
             return;
         }
@@ -273,6 +277,35 @@ impl PoiseState {
         }
     }
 
+    /// The logical size of a subsurface; nothing without a buffer.
+    fn subsurface_size(&self, sid: SurfaceId) -> (f32, f32) {
+        (self.scene.surfaces.get(sid))
+            .and_then(|s| {
+                s.viewport_dst.or_else(|| {
+                    s.live_buffer.map(|b| {
+                        let sc = s.buffer_scale.max(1) as f32;
+                        (b.width as f32 / sc, b.height as f32 / sc)
+                    })
+                })
+            })
+            .unwrap_or((0.0, 0.0))
+    }
+
+    /// The subsurfaces of `root` from the bottom up, each with its place in the root surface.
+    pub(crate) fn subsurface_rects(&self, root: SurfaceId) -> Vec<(SurfaceId, Rect)> {
+        let mut subs: Vec<&TrackedSubsurface> = (self.subsurfaces.values())
+            .filter(|s| s.parent_surface == root)
+            .collect();
+        subs.sort_by_key(|s| s.z_order);
+        subs.iter()
+            .map(|s| {
+                let (w, h) = self.subsurface_size(s.surface_id);
+                (s.surface_id, Rect::new(s.offset.x, s.offset.y, w, h))
+            })
+            .filter(|(_, r)| !r.is_empty())
+            .collect()
+    }
+
     pub(super) fn sync_subsurface_rects(&mut self) {
         struct SubsurfaceUpdate {
             node_id: SceneNodeId,
@@ -312,17 +345,7 @@ impl PoiseState {
                     p.local_rect.x - content_offset.x,
                     p.local_rect.y - content_offset.y,
                 );
-                let src = self.scene.surfaces.get(sub.surface_id);
-                let (w, h) = src
-                    .and_then(|s| {
-                        s.viewport_dst.or_else(|| {
-                            s.live_buffer.map(|b| {
-                                let sc = s.buffer_scale.max(1) as f32;
-                                (b.width as f32 / sc, b.height as f32 / sc)
-                            })
-                        })
-                    })
-                    .unwrap_or((0.0, 0.0));
+                let (w, h) = self.subsurface_size(sub.surface_id);
                 let rect = Rect::new(origin.x + sub.offset.x, origin.y + sub.offset.y, w, h);
                 let vis = p.visible && w > 0.0 && h > 0.0;
                 Some(SubsurfaceUpdate {

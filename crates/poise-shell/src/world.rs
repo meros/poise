@@ -24,6 +24,8 @@ pub struct World {
     devices: Vec<InputDevice>,
     seat: Seat,
     now_ms: u64,
+    /// See [`World::window_identifier`].
+    window_token: String,
     next_window_id: u64,
     next_output_id: u64,
     names_rev: u64,
@@ -221,6 +223,21 @@ impl World {
         self.now_ms
     }
 
+    /// The name of window `id` for other programs: `foreign_toplevel_identifier` in the tree and
+    /// `identifier` in `ext_foreign_toplevel_list_v1`, which must be the same string. The protocol
+    /// allows 32 printable bytes and no string twice, also not from one Poise to the next: the
+    /// token tells sessions apart, and the ids count up within one.
+    #[must_use]
+    pub fn window_identifier(&self, id: WindowId) -> String {
+        format!("poise-{}-{}", self.window_token, id.0)
+    }
+
+    /// What makes this session's window identifiers its own. For the session.
+    #[must_use]
+    pub fn window_token(&self) -> &str {
+        &self.window_token
+    }
+
     /// The id the next window will get. For the session, so the next Poise goes on from it.
     #[must_use]
     pub const fn next_window_id(&self) -> u64 {
@@ -233,6 +250,7 @@ impl World {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            window_token: new_window_token(),
             next_window_id: 1,
             next_output_id: 1,
             ..Self::default()
@@ -259,6 +277,14 @@ impl World {
     /// No window gets an id below `next` from now on: a restored session named them.
     pub fn raise_window_ids(&mut self, next: u64) {
         self.next_window_id = self.next_window_id.max(next);
+    }
+
+    /// Go on with the window identifiers of a restored session. A token that would not make valid
+    /// identifiers is left alone.
+    pub fn keep_window_token(&mut self, token: &str) {
+        if token.len() == TOKEN_LEN && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            token.clone_into(&mut self.window_token);
+        }
     }
 
     /// Change a window and say what changed. Nothing happens for an unknown id.
@@ -418,6 +444,18 @@ impl World {
     }
 }
 
+/// Room for an id of 13 digits in an identifier of 32 bytes.
+const TOKEN_LEN: usize = 12;
+
+fn new_window_token() -> String {
+    // The standard library's hash keys are random, and need no crate.
+    let random = std::hash::BuildHasher::hash_one(
+        &std::collections::hash_map::RandomState::new(),
+        (std::process::id(), std::time::SystemTime::now()),
+    );
+    format!("{:0TOKEN_LEN$x}", random >> 16)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,6 +486,24 @@ mod tests {
         assert_eq!(world.add_output(output("A")), OutputId(2));
         world.adopt_output(OutputId(7), output("headless-0"));
         assert_eq!(world.add_output(output("B")), OutputId(8));
+    }
+
+    #[test]
+    fn identifiers_are_valid_and_differ_between_sessions() {
+        let (a, mut b) = (World::new(), World::new());
+        let far = WindowId(9_999_999_999_999);
+        for id in [WindowId(1), far] {
+            let name = a.window_identifier(id);
+            assert!(name.len() <= 32 && name.bytes().all(|c| c.is_ascii_graphic()));
+        }
+        assert_ne!(
+            a.window_identifier(WindowId(1)),
+            b.window_identifier(WindowId(1))
+        );
+        b.keep_window_token("no token");
+        assert_ne!(a.window_token(), b.window_token());
+        b.keep_window_token(a.window_token());
+        assert_eq!(a.window_identifier(far), b.window_identifier(far));
     }
 
     #[test]

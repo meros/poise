@@ -5,6 +5,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 
+use poise_harness::capture::CaptureClient;
 use poise_harness::hosted::HostedDesk;
 use poise_harness::input_client::InputTestClient;
 use serde_json::{Value, json};
@@ -61,16 +62,12 @@ fn all_in_reach(desk: &HostedDesk, apps: &mut [(&str, InputTestClient)]) {
     }
 }
 
-#[test]
-#[ignore = "needs an older build of Poise in POISE_OLD"]
-fn a_window_on_an_agents_hidden_workspace_stays_in_reach() {
+/// The command of the older build, for `desk`.
+fn old_build(desk: &HostedDesk) -> Vec<String> {
     let old = std::env::var("POISE_OLD").expect("POISE_OLD, the program of an older build");
     // The build itself: the owner can install another one meanwhile.
     let old = std::fs::canonicalize(old).expect("POISE_OLD");
     let old = old.to_string_lossy().into_owned();
-    let desk = HostedDesk::start_with(&["--probation", "0", "--switch-limit", "20"], &[]);
-    let new: Vec<String> =
-        serde_json::from_value(desk.status()["command"].clone()).expect("command");
     let config = desk.dir().join("config");
     std::fs::write(&config, "xwayland disable\n").expect("config");
     let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
@@ -82,7 +79,7 @@ fn a_window_on_an_agents_hidden_workspace_stays_in_reach() {
     );
     std::fs::write(&script, text).expect("script");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("script");
-    let old: Vec<String> = vec![
+    vec![
         path(&script),
         "--config".into(),
         path(&config),
@@ -90,7 +87,32 @@ fn a_window_on_an_agents_hidden_workspace_stays_in_reach() {
         path(&desk.ipc_socket),
         "--ai-socket".into(),
         path(&desk.ai_socket),
-    ];
+    ]
+}
+
+/// Builds up to 0.9.0 gave `poise-win-N` in the tree and another identifier in the list. A client
+/// that was there before the switch gets new ones, the same in both.
+fn new_identifiers(desk: &HostedDesk, list: &mut CaptureClient, windows: usize) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let tree = desk.identifiers();
+    assert_eq!(tree.len(), windows, "{tree:?}");
+    assert!(
+        tree.keys().all(|id| !id.starts_with("poise-win-")),
+        "{tree:?}"
+    );
+    while list.listed() != tree {
+        assert!(std::time::Instant::now() < until, "{:?}", list.listed());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+#[ignore = "needs an older build of Poise in POISE_OLD"]
+fn a_window_on_an_agents_hidden_workspace_stays_in_reach() {
+    let desk = HostedDesk::start_with(&["--probation", "0", "--switch-limit", "20"], &[]);
+    let new: Vec<String> =
+        serde_json::from_value(desk.status()["command"].clone()).expect("command");
+    let old = old_build(&desk);
     switch(&desk, &old);
 
     let mut apps = Vec::new();
@@ -150,4 +172,34 @@ fn a_window_on_an_agents_hidden_workspace_stays_in_reach() {
     switch(&desk, &new);
     assert_eq!(places(&desk), before);
     all_in_reach(&desk, &mut apps);
+}
+
+#[test]
+#[ignore = "needs an older build of Poise in POISE_OLD"]
+fn windows_of_an_older_build_get_new_identifiers() {
+    let desk = HostedDesk::start_with(&["--probation", "0", "--switch-limit", "20"], &[]);
+    let new: Vec<String> =
+        serde_json::from_value(desk.status()["command"].clone()).expect("command");
+    switch(&desk, &old_build(&desk));
+    let mut apps = Vec::new();
+    for name in ["a", "b"] {
+        let mut app = InputTestClient::connect(&desk.wayland_socket);
+        app.open_toplevel(name);
+        app.roundtrip();
+        apps.push(app);
+    }
+    let mut list = CaptureClient::connect(&desk.wayland_socket);
+    assert_eq!(list.listed().len(), 2);
+    // Poise reports its state at most every 16 ms.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+
+    switch(&desk, &new);
+    for app in &mut apps {
+        app.roundtrip();
+    }
+    new_identifiers(&desk, &mut list, 2);
+    let mut app = InputTestClient::connect(&desk.wayland_socket);
+    app.open_toplevel("later");
+    app.roundtrip();
+    new_identifiers(&desk, &mut list, 3);
 }
