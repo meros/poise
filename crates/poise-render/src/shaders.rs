@@ -229,8 +229,15 @@ vec3 decode_transfer(vec3 rgb, int code, float power_exp) {
 }
 
 /// $C^2$ squircle solid fill and Oklch window border shader (outputs premultiplied linear `F16`).
+///
+/// A ring with heavier sides ([`solid_heavy_frag_shader`]) has more GLSL after its uniforms, after
+/// the inside of a sharp and of a rounded ring, and before the colour is used. The plain shader has
+/// nothing there: every solid and ring on screen is drawn with it.
 macro_rules! solid_frag_shader {
     ($ext:literal) => {
+        solid_frag_shader!($ext, "", "", "", "")
+    };
+    ($ext:expr, $uniforms:literal, $sharp:literal, $rounded:literal, $color:literal) => {
         concat!(
             "#version 300 es\n",
             $ext,
@@ -249,7 +256,9 @@ uniform float u_rim_highlight;    // subtle 1px inner top specular rim on rounde
 uniform float u_border_thickness; // <= 0.0: solid fill; > 0.0: hollow C^2 squircle outline ring
 uniform vec2 u_rect_offset;   // rect origin inside the quad (the quad is padded for sharp rects)
 uniform int u_sharp;          // 1: axis-aligned, unrounded: exact box-filter pixel coverage
-
+"#,
+            $uniforms,
+            r#"
 // With framebuffer fetch `u_opacity` fades in sRGB over what is there, as in the surface shader, so
 // a window's outline fades as the content in it. Coverage and the colour's own alpha stay linear.
 #if defined(POISE_FETCH_NONCOHERENT)
@@ -294,21 +303,27 @@ void main() {
             vec2 inner = u_rect_size - t;
             if (inner.x > t.x && inner.y > t.y) {
                 vec2 ci = box_coverage(p, h, t, inner);
-                mask -= ci.x * ci.y;
+"#,
+            $sharp,
+            r#"                mask -= ci.x * ci.y;
             }
         }
     } else {
         mask = smoothstep(aa, -aa, dist);
         if (u_border_thickness > 0.001) {
             float inner_mask = smoothstep(-u_border_thickness - aa, -u_border_thickness + aa, dist);
-            mask *= inner_mask;
+"#,
+            $rounded,
+            r#"            mask *= inner_mask;
         }
     }
     if (mask <= 0.0005) {
         discard;
     }
 
-    vec3 rgb = u_color.rgb;
+"#,
+            $color,
+            r#"    vec3 rgb = u_color.rgb;
     if (u_rim_highlight > 0.001 && (u_corner_radius > 0.5 || u_border_thickness > 0.001)) {
         // Subtle 1px HiDPI inner specular highlight biased toward the top edge.
         float rim = smoothstep(-2.0, -0.4, dist) * smoothstep(0.4, -0.4, dist);
@@ -344,6 +359,47 @@ pub const SOLID_FETCH_FRAG_SHADER: &str = solid_frag_shader!(
 
 /// The same with non-coherent framebuffer fetch, after `glFramebufferFetchBarrierEXT`.
 pub const SOLID_FETCH_NC_FRAG_SHADER: &str = solid_frag_shader!(
+    "#extension GL_EXT_shader_framebuffer_fetch_non_coherent : require\n#define POISE_FETCH 1\n#define POISE_FETCH_NONCOHERENT 1\n"
+);
+
+/// [`solid_frag_shader`] for a ring that is wider on some sides (`HeavySides`), in another colour
+/// where it is.
+macro_rules! solid_heavy_frag_shader {
+    ($ext:literal) => {
+        solid_frag_shader!(
+            $ext,
+            r#"uniform vec4 u_heavy;         // how much wider the ring is at the left, top, right and bottom
+uniform vec4 u_heavy_color;   // of what is wider, as u_color
+float own = 1.0;              // how much of what is drawn here the ring's own width covers
+"#,
+            r#"                own = mask - ci.x * ci.y;
+                ci = box_coverage(p, h, t + u_heavy.xy, max(inner - u_heavy.zw, t + u_heavy.xy));
+                own /= max(mask - ci.x * ci.y, 1e-4);
+"#,
+            r#"            own = inner_mask;
+            float edge = sd_squircle(p - u_heavy.xy, u_rect_size - u_heavy.xy - u_heavy.zw,
+                                     u_corner_radius, u_squircle_exp);
+            inner_mask = smoothstep(-u_border_thickness - aa, -u_border_thickness + aa, edge);
+            own /= max(inner_mask, 1e-4);
+"#,
+            r#"    vec4 color = mix(u_heavy_color, u_color, min(own, 1.0));
+    // From here on, the colour is this one.
+#define u_color color
+"#
+        )
+    };
+}
+
+/// [`SOLID_SQUIRCLE_FRAG_SHADER`] for a ring with heavier sides.
+pub const SOLID_HEAVY_FRAG_SHADER: &str = solid_heavy_frag_shader!("");
+
+/// [`SOLID_FETCH_FRAG_SHADER`] for a ring with heavier sides.
+pub const SOLID_HEAVY_FETCH_FRAG_SHADER: &str = solid_heavy_frag_shader!(
+    "#extension GL_EXT_shader_framebuffer_fetch : require\n#define POISE_FETCH 1\n"
+);
+
+/// [`SOLID_FETCH_NC_FRAG_SHADER`] for a ring with heavier sides.
+pub const SOLID_HEAVY_FETCH_NC_FRAG_SHADER: &str = solid_heavy_frag_shader!(
     "#extension GL_EXT_shader_framebuffer_fetch_non_coherent : require\n#define POISE_FETCH 1\n#define POISE_FETCH_NONCOHERENT 1\n"
 );
 
@@ -1852,3 +1908,22 @@ void main() {
     frag_color = vec4(encoded, 1.0);
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every solid and ring on screen pays for what these hold: 3 % of the GPU time of a drag, when
+    /// they had the heavier sides.
+    #[test]
+    fn only_a_ring_with_heavier_sides_has_the_code_for_them() {
+        for plain in [
+            SOLID_SQUIRCLE_FRAG_SHADER,
+            SOLID_FETCH_FRAG_SHADER,
+            SOLID_FETCH_NC_FRAG_SHADER,
+        ] {
+            assert!(!plain.contains("u_heavy"));
+        }
+        assert!(SOLID_HEAVY_FRAG_SHADER.contains("u_heavy"));
+    }
+}

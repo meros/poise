@@ -3,6 +3,7 @@
 //! Targets hold their bottom row first, as GL's do, and a [`Scissor`] is in those rows.
 
 use poise_math::{Mat4, Rect};
+use poise_scene::HeavySides;
 
 use crate::graph::{DrawOp, PassKind, RenderGraph};
 
@@ -81,6 +82,29 @@ pub fn quad_local_units(world_transform: &Mat4) -> f32 {
         1.0
     } else {
         1.0 / s
+    }
+}
+
+/// How an outline is drawn, in the units of its quad.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Outline {
+    /// Its width; at 0 the shape is filled.
+    pub thickness: f32,
+    /// Sides on which it is wider.
+    pub heavy: Option<HeavySides>,
+}
+
+impl Outline {
+    /// Of a [`DrawOp::HaloOutline`]: never thinner than a pixel.
+    pub fn of(thickness: f32, heavy: Option<HeavySides>, scale: f32, world: &Mat4) -> Self {
+        let k = quad_local_units(world);
+        Self {
+            thickness: (thickness * scale * k).max(k),
+            heavy: heavy.map(|heavy| HeavySides {
+                by: heavy.by.map(|by| by * scale * k),
+                ..heavy
+            }),
+        }
     }
 }
 

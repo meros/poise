@@ -20,6 +20,9 @@ pub(super) enum Program {
     SolidOver,
     /// An outline that fades in sRGB over the pixel under it.
     SolidFetch,
+    /// These two draw an outline that is wider on some sides.
+    SolidHeavy,
+    SolidHeavyFetch,
     Surface,
     /// An opaque picture on every pixel, as [`Self::SolidOver`].
     SurfaceOver,
@@ -55,6 +58,8 @@ impl Program {
         match self {
             Self::Solid | Self::SolidOver => (Vertex::Quad, shaders::solid::SPV),
             Self::SolidFetch => (Vertex::Quad, shaders::solid_fetch::SPV),
+            Self::SolidHeavy => (Vertex::Quad, shaders::solid_heavy::SPV),
+            Self::SolidHeavyFetch => (Vertex::Quad, shaders::solid_heavy_fetch::SPV),
             Self::Surface | Self::SurfaceOver => (Vertex::Quad, shaders::surface::SPV),
             Self::SurfaceFetch => (Vertex::Quad, shaders::surface_fetch::SPV),
             Self::SurfaceYuv => (Vertex::Quad, shaders::surface_yuv::SPV),
@@ -78,6 +83,7 @@ impl Program {
         matches!(
             self,
             Self::Solid
+                | Self::SolidHeavy
                 | Self::Surface
                 | Self::SurfaceYuv
                 | Self::Crossfade
@@ -92,7 +98,11 @@ impl Program {
     pub fn fetches(self) -> bool {
         matches!(
             self,
-            Self::SolidFetch | Self::SurfaceFetch | Self::SurfaceFetchYuv | Self::CrossfadeFetch
+            Self::SolidFetch
+                | Self::SolidHeavyFetch
+                | Self::SurfaceFetch
+                | Self::SurfaceFetchYuv
+                | Self::CrossfadeFetch
         )
     }
 
@@ -115,10 +125,12 @@ impl Program {
         }
     }
 
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 21] = [
         Self::Solid,
         Self::SolidOver,
         Self::SolidFetch,
+        Self::SolidHeavy,
+        Self::SolidHeavyFetch,
         Self::Surface,
         Self::SurfaceOver,
         Self::SurfaceFetch,

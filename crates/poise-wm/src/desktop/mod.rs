@@ -246,6 +246,7 @@ struct Inputs {
     snapped: Option<NodeId>,
     lifted: Option<NodeId>,
     resize_command_seq: u64,
+    split_command_seq: u64,
     held_edges: Edges,
     metrics: BTreeMap<OutputId, LookMetrics>,
     styles: BTreeMap<WindowId, StyleOverrides>,
@@ -339,6 +340,7 @@ impl Inputs {
         changed |= take(&mut self.snap_preview, &wm.snap.preview);
         changed |= take(&mut self.snapped, &wm.snap.snapped);
         changed |= take(&mut self.resize_command_seq, &wm.resize_command_seq);
+        changed |= take(&mut self.split_command_seq, &wm.split_command_seq);
         changed |= take(&mut self.held_edges, &wm.held_edges);
         changed |= take(&mut self.metrics, metrics);
         changed |= take(&mut self.styles, styles);

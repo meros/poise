@@ -1784,6 +1784,7 @@ mod tests {
                     color: poise_math::Srgba::from_u8(rgb[0], rgb[1], rgb[2], 255).to_linear(),
                     thickness: 6.0,
                     rim_highlight: 0.0,
+                    heavy: None,
                 };
                 for (kind, x) in [(content, 8.0), (ring, 40.0)] {
                     let rect = Rect::new(x, 8.0, 16.0, 16.0);
@@ -1848,6 +1849,7 @@ mod tests {
                 color: white,
                 thickness: 2.0,
                 rim_highlight: 0.0,
+                heavy: None,
             },
             Rect::new(100.0, 30.0, 12.0, 10.0),
         );
@@ -2185,6 +2187,7 @@ mod tests {
                 color: LinearRgba::new(1.0, 1.0, 1.0, 1.0),
                 thickness: 8.0,
                 rim_highlight: 0.0,
+                heavy: None,
             },
             Rect::new(220.0, 20.0, 160.0, 160.0),
         );

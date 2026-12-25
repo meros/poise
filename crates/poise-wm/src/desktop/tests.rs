@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use poise_desktop::{FrameKind, FrameMetrics, Item, LookMetrics, Motion, Shown, StyleOverrides};
+use poise_desktop::{
+    FrameKind, FrameMetrics, Item, LookMetrics, Motion, Shown, Side, StyleOverrides,
+};
 use poise_math::Rect;
 use poise_types::{OutputId, WindowId};
 
@@ -623,4 +625,36 @@ fn a_window_below_a_fullscreen_one_is_covered_and_one_behind_a_tab_is_hidden() {
     );
     wm.run_commands("[title=a] fullscreen disable");
     assert_eq!(shown(&wm), [normal, normal, hidden, normal]);
+}
+
+#[test]
+fn only_the_user_says_again_where_the_next_window_opens() {
+    let mut wm = wm();
+    let mut cache = DesktopCache::default();
+    let mut opens = |wm: &WmState, window: WindowId| {
+        let desktop = cache.desktop(wm, &metrics(wm), &BTreeMap::new());
+        desktop.placement(window).expect("placed").opens_at
+    };
+    let (a, _) = wm.open_window("a", "a");
+    let first = opens(&wm, a).expect("a lone window has a side");
+    assert_eq!(first.side, Side::Right);
+    for (line, side) in [
+        ("layout toggle split", Side::Bottom),
+        ("splitv", Side::Bottom),
+        ("splith", Side::Right),
+    ] {
+        let before = opens(&wm, a).expect("alone").serial;
+        wm.run_commands(line);
+        let now = opens(&wm, a).expect("alone");
+        assert!(now.side == side && now.serial != before, "{line}: {now:?}");
+    }
+    // A window that opens or closes, and a layout of two windows, are no choice of a side.
+    let chosen = opens(&wm, a).expect("alone").serial;
+    let (b, _) = wm.open_window("b", "b");
+    assert_eq!((opens(&wm, a), opens(&wm, b)), (None, None));
+    wm.run_commands("layout toggle split");
+    wm.close_window(b);
+    assert_eq!(opens(&wm, a).expect("alone again").serial, chosen);
+    wm.run_commands("layout tabbed");
+    assert_eq!(opens(&wm, a), None);
 }

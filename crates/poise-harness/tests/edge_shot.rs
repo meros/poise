@@ -209,3 +209,130 @@ fn draw_text(client: &mut WaylandTestClient, paper: [u8; 3], ink: [u8; 3]) {
     }
     client.commit_rgba_shm_buffer(w as u32, h as u32, &rgba);
 }
+
+/// Where the next window opens (docs/LOOK_EDGE.md), frame by frame: it comes, stays a moment and
+/// goes, changes sides, is turned round on its way, and a window opens there.
+/// `POISE_EDGE_SHOT_LIGHT` takes light colours, `POISE_EDGE_SHOT_RUN` is more commands to run first,
+/// and `POISE_EDGE_SHOT_STILLS` leaves out the frames. A capture has scale 1; the golden pictures of
+/// poise-render have the others.
+#[test]
+#[ignore = "draws pictures of a given config; see the module docs"]
+fn where_the_next_window_opens() {
+    type Clients = Vec<(WaylandTestClient, [u8; 3], [u8; 3])>;
+    let var = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name}")));
+    let dir = var("POISE_EDGE_SHOT_DIR");
+    std::fs::create_dir_all(&dir).expect("the folder for the pictures");
+    let mut config = poise_config::PoiseConfig::load_file(var("POISE_EDGE_SHOT_CONFIG"))
+        .expect("load the config");
+    config.startup_exec.clear();
+    config.startup_exec_always.clear();
+    config.xwayland = poise_config::XwaylandMode::Disable;
+    let light = std::env::var_os("POISE_EDGE_SHOT_LIGHT").is_some();
+    let comp = HeadlessCompositor::start_with_gles(1000, 640, config, true);
+    if light {
+        comp.run_command("client.focused #2b5f3d #2b5f3d #ffffff #2b5f3d #2b5f3d");
+        comp.run_command("client.unfocused #dbd8d1 #dbd8d1 #282624 #dbd8d1 #dbd8d1");
+    }
+    if let Ok(commands) = std::env::var("POISE_EDGE_SHOT_RUN") {
+        comp.run_command(&commands);
+    }
+    comp.tick_ms(600.0);
+    let mut clients: Clients = Vec::new();
+    let settle = |clients: &mut Clients| {
+        for _ in 0..4 {
+            for (client, paper, ink) in clients.iter_mut() {
+                client.pump(Duration::from_millis(20));
+                draw_text(client, *paper, *ink);
+            }
+            for _ in 0..40 {
+                comp.tick_ms(16.0);
+            }
+        }
+    };
+    let open = |clients: &mut Clients, title: &str| {
+        let (paper, ink) = match (title, light) {
+            ("editor", false) => ([40, 40, 40], [168, 153, 132]),
+            ("editor", true) => ([252, 250, 246], [80, 73, 69]),
+            (_, false) => ([29, 32, 33], [104, 157, 106]),
+            (_, true) => ([244, 240, 230], [43, 95, 61]),
+        };
+        let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+        client.open_toplevel(title, title);
+        clients.push((client, paper, ink));
+    };
+    let shoot = |name: &str| {
+        comp.capture_png(dir.join(format!("{name}.png")));
+    };
+    // The frames of `ms`, 62.5 a second, raw in one file: PNGs cost a debug build a second each.
+    // `ffmpeg -f rawvideo -pixel_format rgba -video_size 1000x640 -framerate 62.5 -i in-out.rgba`
+    let film = |name: &str, ms: u32| {
+        let mut frames = Vec::new();
+        for _ in 0..ms / 16 {
+            frames.extend_from_slice(&comp.capture().data);
+            comp.tick_ms(16.0);
+        }
+        std::fs::write(dir.join(format!("{name}.rgba")), frames).expect("write the frames");
+    };
+    let only = std::env::var("POISE_EDGE_SHOT_STILLS").is_ok();
+
+    open(&mut clients, "editor");
+    settle(&mut clients);
+    shoot("0-lone");
+    comp.run_command("layout toggle split");
+    for _ in 0..40 {
+        comp.tick_ms(16.0);
+    }
+    shoot("1-lone-split");
+    settle(&mut clients);
+    comp.run_command("layout toggle split");
+    settle(&mut clients);
+    open(&mut clients, "terminal");
+    settle(&mut clients);
+    shoot("2-two");
+    comp.run_command("splith");
+    for _ in 0..40 {
+        comp.tick_ms(16.0);
+    }
+    shoot("3-right");
+    comp.run_command("splitv");
+    for _ in 0..40 {
+        comp.tick_ms(16.0);
+    }
+    shoot("4-below");
+    if only {
+        comp.run_command("resize set width 160 px");
+        settle(&mut clients);
+        comp.run_command("splith");
+        for _ in 0..40 {
+            comp.tick_ms(16.0);
+        }
+        shoot("5-small");
+        return;
+    }
+    settle(&mut clients);
+    comp.run_command("splith");
+    film("in-out", 1900);
+    settle(&mut clients);
+    comp.run_command("splith");
+    film("turn-a", 500);
+    comp.run_command("splitv");
+    film("turn-b", 500);
+    settle(&mut clients);
+    comp.run_command("splith");
+    film("half-a", 80);
+    comp.run_command("splitv");
+    film("half-b", 80);
+    comp.run_command("focus left");
+    film("half-c", 300);
+    comp.run_command("focus right");
+    settle(&mut clients);
+    comp.run_command("splitv");
+    film("open-a", 400);
+    open(&mut clients, "log");
+    film("open-b", 64);
+    for (client, paper, ink) in &mut clients {
+        client.pump(Duration::from_millis(30));
+        draw_text(client, *paper, *ink);
+    }
+    film("open-c", 700);
+}

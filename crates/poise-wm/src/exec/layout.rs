@@ -1,12 +1,44 @@
 //! `split` and `layout`.
 
+use poise_desktop::Side;
+
 use super::{CommandResult, Target};
 use crate::command::{CommandError, LayoutChoice, LayoutToggle};
 use crate::id::{NodeId, WorkspaceId};
+use crate::layout::LayoutEngineKind;
 use crate::state::WmState;
 use crate::tree::{FullscreenMode, LayoutMode};
 
 impl WmState {
+    /// The side of `id` that the next window opens at, when it is a tile alone in its split.
+    pub(crate) fn opens_beside(&self, id: NodeId) -> Option<Side> {
+        let parent = self.parent(id)?;
+        let ws = self.workspaces.get(&self.workspace_of(id)?)?;
+        if !self.is_window(id)
+            || self.is_floating(id)
+            || ws.layout_engine != LayoutEngineKind::ManualTree
+            || self.children(parent).len() != 1
+        {
+            return None;
+        }
+        match self.layout_of(parent)? {
+            LayoutMode::SplitH => Some(Side::Right),
+            LayoutMode::SplitV => Some(Side::Bottom),
+            LayoutMode::Tabbed | LayoutMode::Stacked => None,
+        }
+    }
+
+    /// The user chose how `target` is split: looks show where the next window opens, when that is
+    /// beside the window with the focus.
+    fn split_chosen(&mut self, target: Target) {
+        if let Some(id) = target.container
+            && self.focused_node == Some(id)
+            && self.opens_beside(id).is_some()
+        {
+            self.split_command_seq = self.split_command_seq.wrapping_add(1);
+        }
+    }
+
     pub(super) fn split(&mut self, target: Target, layout: LayoutMode) -> CommandResult {
         let Some(id) = target.container else {
             self.split_workspace(target.workspace, layout);
@@ -26,6 +58,7 @@ impl WmState {
         } else {
             self.wrap(id, layout);
         }
+        self.split_chosen(target);
         Ok(())
     }
 
@@ -154,6 +187,7 @@ impl WmState {
             self.dissolve(inner, only);
         }
         if next == now {
+            self.split_chosen(target);
             return Ok(());
         }
         let changed = match branch {
@@ -172,6 +206,7 @@ impl WmState {
             }
         };
         self.set_layout(changed, next);
+        self.split_chosen(target);
         Ok(())
     }
 

@@ -7,7 +7,7 @@ use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, Rect, RenderingIntent, Squircle,
     Srgba, SurfaceColorTransform, TransferFunction, gamut_conversion_matrix,
 };
-use poise_scene::{EffectShape, MAX_EFFECT_SHAPES};
+use poise_scene::{EffectShape, HeavySides, MAX_EFFECT_SHAPES};
 use poise_types::{FillKey, FontFamily, GlassSurfaceKind, LayerEffects, WindowBlur};
 
 use super::device::{Device, Image, ImageState};
@@ -22,8 +22,8 @@ use crate::damage::band_strips;
 use crate::edge_fill::edge_fill_texel;
 use crate::font::GlyphAtlas;
 use crate::geometry::{
-    Scissor, clipped_scissor, compute_scene_peak_ref, op_physical_bounds, quad_local_units,
-    quad_transform, rect_to_gl_scissor, snap_to_pixels, texture_quad_transform,
+    Outline, Scissor, clipped_scissor, compute_scene_peak_ref, op_physical_bounds,
+    quad_local_units, quad_transform, rect_to_gl_scissor, snap_to_pixels, texture_quad_transform,
 };
 use crate::graph::{CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, SceneSpace};
 use crate::targets::MAX_KAWASE_LEVELS;
@@ -671,7 +671,7 @@ impl FrameContext<'_> {
                     *opacity,
                     None,
                     0.0,
-                    0.0,
+                    Outline::default(),
                 )
             }
             DrawOp::SolidRect {
@@ -711,7 +711,7 @@ impl FrameContext<'_> {
                     *opacity,
                     clip,
                     rim,
-                    0.0,
+                    Outline::default(),
                 )
             }
             DrawOp::HaloOutline {
@@ -720,6 +720,7 @@ impl FrameContext<'_> {
                 world_transform,
                 color,
                 thickness,
+                heavy,
                 opacity,
                 clip,
                 rim_highlight,
@@ -728,7 +729,10 @@ impl FrameContext<'_> {
                     return Ok(());
                 }
                 let (m, size) = quad_transform(*local_rect, *rect, *world_transform, ox, oy, scale);
-                let k = quad_local_units(world_transform);
+                let heavy = heavy.map(|heavy| HeavySides {
+                    color: colors.ui(heavy.color),
+                    ..heavy
+                });
                 self.draw_solid(
                     rec,
                     canvas,
@@ -738,7 +742,7 @@ impl FrameContext<'_> {
                     *opacity,
                     quad_clip(*clip, world_transform),
                     *rim_highlight,
-                    (*thickness * scale * k).max(k),
+                    Outline::of(*thickness, heavy, scale, world_transform),
                 )
             }
             DrawOp::Text {
@@ -979,7 +983,7 @@ impl FrameContext<'_> {
         opacity: f32,
         clip: Option<Squircle>,
         rim_highlight: f32,
-        border_thickness: f32,
+        outline: Outline,
     ) -> Result<(), RenderError> {
         let (radius, exponent) = clip_params(clip);
         // A sharp rect that stays axis-aligned gets exact coverage; the quad grows by a pixel on
@@ -997,10 +1001,12 @@ impl FrameContext<'_> {
             (transform, size, [0.0; 2])
         };
         // An outline fades as the client content inside it does.
-        let program = if border_thickness > 0.0 && opacity < 0.999 {
+        let thickness = outline.thickness;
+        let fades = thickness > 0.0 && opacity < 0.999;
+        let program = if fades {
             Program::SolidFetch
         } else if sharp
-            && border_thickness <= 0.0
+            && thickness <= 0.0
             && opacity >= 1.0
             && color.a >= 1.0
             && covers(transform, size, canvas)
@@ -1009,20 +1015,41 @@ impl FrameContext<'_> {
         } else {
             Program::Solid
         };
+        let quad = quad_params(&quad, quad_size, canvas.size_f32());
+        let params = shaders::solid::Params {
+            u_color: rgba(color),
+            u_rect_size: [size.0, size.1],
+            u_corner_radius: radius,
+            u_squircle_exp: exponent,
+            u_opacity: opacity,
+            u_rim_highlight: rim_highlight,
+            u_border_thickness: thickness,
+            u_rect_offset: offset,
+            u_sharp: i32::from(sharp),
+        };
+        let Some(heavy) = outline.heavy else {
+            return self.draw(rec, program, &quad, &params, &[], Vertices::Quad);
+        };
         self.draw(
             rec,
-            program,
-            &quad_params(&quad, quad_size, canvas.size_f32()),
-            &shaders::solid::Params {
-                u_color: rgba(color),
-                u_rect_size: [size.0, size.1],
-                u_corner_radius: radius,
-                u_squircle_exp: exponent,
-                u_opacity: opacity,
-                u_rim_highlight: rim_highlight,
-                u_border_thickness: border_thickness,
-                u_rect_offset: offset,
-                u_sharp: i32::from(sharp),
+            if fades {
+                Program::SolidHeavyFetch
+            } else {
+                Program::SolidHeavy
+            },
+            &quad,
+            &shaders::solid_heavy::Params {
+                u_color: params.u_color,
+                u_rect_size: params.u_rect_size,
+                u_corner_radius: params.u_corner_radius,
+                u_squircle_exp: params.u_squircle_exp,
+                u_opacity: params.u_opacity,
+                u_rim_highlight: params.u_rim_highlight,
+                u_border_thickness: params.u_border_thickness,
+                u_rect_offset: params.u_rect_offset,
+                u_sharp: params.u_sharp,
+                u_heavy: heavy.by,
+                u_heavy_color: rgba(heavy.color),
             },
             &[],
             Vertices::Quad,
@@ -1049,7 +1076,7 @@ impl FrameContext<'_> {
             opacity,
             clip,
             0.0,
-            0.0,
+            Outline::default(),
         )
     }
 
@@ -1324,7 +1351,7 @@ impl FrameContext<'_> {
             1.0,
             None,
             0.0,
-            0.0,
+            Outline::default(),
         )
     }
 

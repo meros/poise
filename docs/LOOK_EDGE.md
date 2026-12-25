@@ -30,7 +30,7 @@ Sizes are logical pixels.
 | Lone window | No ring, while it is the only window on screen |
 | Fullscreen | Nothing at rest. On the way in and out, lines, corners and shadow go as far as the window has come |
 | Urgent | Ring in `client.urgent` child_border: two breaths of 1.1 s, then steady. Its tab has a red dot and semibold red text |
-| Next window | A 44×5 mark in `client.focused` indicator, only for a split the user chose |
+| Next window | The ring is 4 px wider on the side where it opens, and grows from one width to the other round the corners. What is wider has the colour of `client.focused` indicator. For 1.4 s after the user chose the side |
 | `focus parent` | One ring round the container, its colour at 62 % in the gaps; the windows keep hairlines |
 | Tabs | A glass capsule 32 high, 2 above the window; pills 24 high. The active one has a neutral fill and is semibold when its group has the focus. Stacked: one row for each window |
 | Floating | Shadow 0 8 26 at 26 % and 0 1 3 at 22 % |
@@ -69,13 +69,21 @@ is lifted in 300. A ring fades where it is; it never flies from one window to th
 shows in one frame. Nothing moves once a change is over, urgent rings and agents' tags included.
 Client content is never stretched ([ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#never-stretch)).
 
+Where the next window opens shows when the user chooses the side (`split`, `layout toggle split`),
+also when it is the side it was already, and not again until then: while the user works, it is
+away. The side of the ring swells and settles back on the spring that the windows move with, and
+another side takes over round the corner, from wherever the first one is. When the focus or the
+layout changes it goes early; when the next window opens, it goes along with the edge that makes
+room. It is the ring itself, so it is always where the window is. A lone window has a ring for as
+long as it shows. Without animations it comes and goes in one frame.
+
 ## What the config changes
 
 The look's values hold only where the config says nothing.
 
 | Directive | In this look |
 | --- | --- |
-| `client.*` | Ring, quiet ring, urgent ring and split mark, as above. Title backgrounds are glass |
+| `client.*` | Ring, quiet ring, urgent ring and the side where the next window opens, as above. Title backgrounds are glass |
 | `default_border` | Width of the ring |
 | `border none`, `border pixel` | Takes the ring away; gives it back at the width of `default_border` |
 | `corner_radius` | Outer radius |
@@ -96,7 +104,8 @@ before `~/.config/sway/config`, so it can have a file without them. Note that ho
 ## In the code
 
 `crates/poise-look-edge` draws it: `edge.rs` the rings, titles and shadows, `reconciler.rs` the
-springs, the settle rule and the cross-fades. `AppearanceConfig::for_look` holds the defaults.
+springs, the settle rule and the cross-fades, `opening.rs` where the next window opens.
+`AppearanceConfig::for_look` holds the defaults.
 `crates/poise-harness/tests/edge_shot.rs` makes pictures of it from a sway config.
 
 A see-through line carries its strength as the opacity of its node, not in its colour: opacity is

@@ -32,6 +32,16 @@ pub struct CrossfadeParams {
     pub edge_fill_alpha: f32,
 }
 
+/// Where an outline is wider than on its other sides: its inner edge is pulled in there, and round
+/// the corners it grows from one width to the other.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct HeavySides {
+    /// How much wider it is at the left, top, right and bottom.
+    pub by: [f32; 4],
+    /// The colour of what is wider.
+    pub color: LinearRgba,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SceneNodeKind {
     Root,
@@ -78,6 +88,8 @@ pub enum SceneNodeKind {
         color: LinearRgba,
         thickness: f32,
         rim_highlight: f32,
+        /// Sides on which it is wider than `thickness`.
+        heavy: Option<Box<HeavySides>>,
     },
     /// What lies behind the window of `surface`, blurred. Not painted while the surface is opaque.
     BackdropBlur {
@@ -1900,10 +1912,17 @@ fn scale_kind_geometry(kind: &SceneNodeKind, sx: f32, sy: f32) -> SceneNodeKind 
             color,
             thickness,
             rim_highlight,
+            heavy,
         } => SceneNodeKind::HaloOutline {
             color: *color,
             thickness: (*thickness) * s,
             rim_highlight: *rim_highlight,
+            heavy: heavy.as_deref().map(|heavy| {
+                Box::new(HeavySides {
+                    by: heavy.by.map(|by| by * s),
+                    ..*heavy
+                })
+            }),
         },
         SceneNodeKind::WindowShadow {
             color,
@@ -2071,10 +2090,17 @@ fn hash_kind(h: &mut Fingerprint, kind: &SceneNodeKind) {
             color,
             thickness,
             rim_highlight,
+            heavy,
         } => {
             hash_linear_rgba(h, *color);
             hash_f32(h, *thickness);
             hash_f32(h, *rim_highlight);
+            if let Some(heavy) = heavy {
+                hash_linear_rgba(h, heavy.color);
+                for by in heavy.by {
+                    hash_f32(h, by);
+                }
+            }
         }
         SceneNodeKind::BackdropBlur {
             surface,

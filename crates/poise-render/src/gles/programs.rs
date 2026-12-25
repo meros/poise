@@ -27,6 +27,13 @@ pub(super) struct SolidProgram {
     pub u_sharp: GLint,
 }
 
+/// [`SolidProgram`] for a ring with heavier sides.
+pub(super) struct SolidHeavyProgram {
+    pub solid: SolidProgram,
+    pub u_heavy: GLint,
+    pub u_heavy_color: GLint,
+}
+
 pub(super) struct SurfaceTexProgram {
     pub id: GLuint,
     pub u_transform: GLint,
@@ -219,6 +226,14 @@ pub(super) fn build_solid_program(gl: &ffi::Gles2, id: GLuint) -> SolidProgram {
         u_border_thickness: uniform_loc(gl, id, "u_border_thickness"),
         u_rect_offset: uniform_loc(gl, id, "u_rect_offset"),
         u_sharp: uniform_loc(gl, id, "u_sharp"),
+    }
+}
+
+pub(super) fn build_solid_heavy_program(gl: &ffi::Gles2, id: GLuint) -> SolidHeavyProgram {
+    SolidHeavyProgram {
+        solid: build_solid_program(gl, id),
+        u_heavy: uniform_loc(gl, id, "u_heavy"),
+        u_heavy_color: uniform_loc(gl, id, "u_heavy_color"),
     }
 }
 
