@@ -98,6 +98,7 @@ their own. `animation_duration_ms 0` turns off everything that moves, whatever `
 | `set`, `include` | As sway |
 | `exec`, `exec_always` | As sway. `exec_always` runs again at a `reload` |
 | `bindsym`, `bindcode` | As sway, with `--release`, `--locked`, `--inhibited`, `--to-code` and `--no-repeat`. Not for one device, nor for mouse buttons |
+| `bindsym --tap`, `bindcode --tap` | Poise's own flag. Runs when the key comes up within 400 ms and no other key, click, scroll or swipe came in between: `bindsym --tap Super_L poise_overview` |
 | `bindswitch` | As sway, with `--locked` |
 | `bindgesture` | As sway, with `--exact`. Not for one device |
 | `mode` | As sway. `--pango_markup` is read and does nothing |
@@ -190,7 +191,8 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | Command | What it does |
 | --- | --- |
 | `poise_look edge\|retro` | Changes the look at once. It stays, also over a live switch, until the config names another look and is reloaded |
-| `poise_overview` | Opens or closes the overview (`overview` works too) |
+| `poise_overview [toggle\|open\|close]` | Opens or closes the overview, all workspaces as small live pictures (`overview` works too) |
+| `poise_workspace_title <workspace> <text>` | What the overview calls that workspace. Without a text: its own name again |
 | `poise_engine manual\|master-stack\|scrolling` | Layout of the focused workspace: see [LAYOUTS.md](LAYOUTS.md) |
 | `poise_layout ...` | A change inside that layout: `master_count`, `master_ratio`, `column_width`, `scroll`, `center`, `consume`, `expel` |
 | `poise_window_scale <factor>\|+<d>\|-<d>\|reset` | Shows a window larger or smaller, without telling the app |

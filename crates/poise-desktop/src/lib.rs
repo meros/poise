@@ -42,6 +42,41 @@ pub struct Desktop {
     pub selection: Option<Selection>,
     /// The resize that runs, or the last one a key made.
     pub resize: Option<Resize>,
+    /// The outputs that show all their workspaces as pictures.
+    pub overviews: Vec<Overview>,
+}
+
+/// An output seen from further away: each of its workspaces is a picture ([`Space::picture`]) in
+/// a grid. Behind the pictures is one plain surface, and nothing else of the output but its
+/// panels shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Overview {
+    pub output: OutputId,
+    /// Where the output is.
+    pub rect: Rect,
+    /// How [`Self::labels`] and [`Self::mark`] are shown: at rest when the overview is open, and
+    /// moving with the pictures until then. It scales around the middle of `rect`, and its
+    /// opacity is how far the overview is open.
+    pub view: View,
+    /// The view to start from when the overview was not drawn last time.
+    pub enter_from: View,
+    pub labels: Vec<PictureLabel>,
+    /// The picked one of the windows, or a whole empty picture.
+    pub mark: Option<Rect>,
+}
+
+/// What stands below a picture.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PictureLabel {
+    pub space: SpaceId,
+    pub rect: Rect,
+    /// The key that goes there.
+    pub key: Option<String>,
+    pub name: String,
+    /// The title of the picked window, or how many windows there are.
+    pub note: String,
+    /// The user is there without the overview.
+    pub current: bool,
 }
 
 /// A selected container.
@@ -125,6 +160,18 @@ pub struct Space {
     /// Where a space that was out of sight comes in from. Start here when it is drawn now and was
     /// not drawn last time.
     pub enter_from: Option<View>,
+    /// The space is shown as a picture of its output.
+    pub picture: Option<Picture>,
+}
+
+/// A space as one picture, moved and scaled as a whole by [`Space::view`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Picture {
+    /// What of the space the picture has, in the space's own coordinates: nothing outside of it
+    /// is drawn.
+    pub part: Rect,
+    /// The wallpaper and what lies on it are drawn behind the space's windows, in `part`.
+    pub background: bool,
 }
 
 /// How something is shown compared with where it is.

@@ -18,6 +18,7 @@ mod carry;
 pub mod config;
 pub mod fingers;
 pub mod gesture;
+pub mod grid;
 pub mod input;
 pub mod ipc;
 pub mod mode;
@@ -297,13 +298,15 @@ impl ShellI3 {
             self.set_animate_layout(false);
         }
         let edge = self.look.as_any().downcast_ref::<SceneReconciler>();
-        self.stage.end_settled_swipe(desktop, |id| {
+        self.stage.end_settled(desktop, |id| {
             edge.is_none_or(|edge| edge.space_settled(id, scene))
         });
         let wm_builds = builds;
         let (from, last) = self.stage.last_drawn();
         let plain = self.stage.at_rest();
-        let (desktop, builds) = self.stage.show(desktop, builds, &self.wm, world);
+        let (desktop, builds) = self
+            .stage
+            .show(desktop, builds, &self.wm, world, &self.keymap);
         // Only the WM's own desktop, before and now: the overview and a swipe place windows
         // themselves.
         if let (Some(moved), Some(last)) = (moved, last)

@@ -86,6 +86,56 @@ fn tiles(state: &Value) -> Vec<u64> {
         .unwrap_or_default()
 }
 
+/// Evdev codes.
+const ESCAPE: u32 = 1;
+const TWO: u32 = 3;
+const TAB: u32 = 15;
+const RETURN: u32 = 28;
+const SHIFT: u32 = 42;
+const UP: u32 = 103;
+const LEFT: u32 = 105;
+const RIGHT: u32 = 106;
+const DOWN: u32 = 108;
+const SUPER: u32 = 125;
+
+fn key(comp: &HeadlessCompositor, code: u32, down: bool) {
+    run(comp, &format!("poise_key {code} {}", u8::from(down)));
+}
+
+fn press(comp: &HeadlessCompositor, code: u32) {
+    key(comp, code, true);
+    key(comp, code, false);
+}
+
+fn active(comp: &HeadlessCompositor) -> bool {
+    inspect(comp)["active"] == true
+}
+
+/// Where the picture of each workspace is.
+fn pictures(state: &Value) -> Vec<(String, [f64; 4])> {
+    let all = state["pictures"].as_array().expect("pictures");
+    let of = |p: &Value| {
+        let r = [0, 1, 2, 3].map(|i| p["rect"][i].as_f64().unwrap());
+        (p["workspace"].as_str().unwrap().to_string(), r)
+    };
+    all.iter().map(of).collect()
+}
+
+fn inside(inner: [f64; 4], outer: [f64; 4]) -> bool {
+    inner[0] >= outer[0] - 0.5
+        && inner[1] >= outer[1] - 0.5
+        && inner[0] + inner[2] <= outer[0] + outer[2] + 0.5
+        && inner[1] + inner[3] <= outer[1] + outer[3] + 0.5
+}
+
+/// [`config`] with these lines of a sway config.
+fn bound(lines: &str) -> PoiseConfig {
+    let parsed = poise_config::sway::parse_sway_config(&format!("set $mod Mod4\n{lines}"));
+    let mut config = config();
+    config.custom_keybindings = parsed.custom_keybindings;
+    config
+}
+
 fn overlap(a: [f64; 4], b: [f64; 4]) -> f64 {
     let w = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
     let h = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
@@ -206,11 +256,11 @@ fn clients_get_no_configure_and_no_click_and_a_click_picks() {
         "the overview configured a client"
     );
 
-    // Hover highlights the window under the pointer.
+    // The window under the pointer is marked.
     let s = inspect(&comp);
     let (x, y) = center(drawn(&s, ida));
     run(&comp, &format!("poise_motion_abs {x} {y}"));
-    assert_eq!(inspect(&comp)["hovered"].as_u64(), Some(ida));
+    assert_eq!(inspect(&comp)["marked"].as_u64(), Some(ida));
 
     // A click on a tile picks it: focus, and the overview closes. The client gets no click.
     let reply: Value = serde_json::from_str(&comp.run_command(&format!("poise_click {x} {y}")))
@@ -246,19 +296,17 @@ fn keys_pick_and_escape_closes() {
     assert_eq!(s["active"], false, "{s}");
     assert_eq!(s["focused"].as_u64(), Some(idb));
 
-    // Right (106) steps to the first tile, Return (28) picks it.
+    // What has the focus is marked. Left goes to the window beside it, Return picks it.
     run(&comp, "poise_overview");
-    let order = tiles(&inspect(&comp));
-    assert_eq!(order.len(), 2);
-    run(&comp, "poise_key 106 1");
-    run(&comp, "poise_key 106 0");
-    assert_eq!(inspect(&comp)["hovered"].as_u64(), Some(order[0]));
-    run(&comp, "poise_key 28 1");
-    run(&comp, "poise_key 28 0");
+    let s = inspect(&comp);
+    assert_eq!(tiles(&s), [ida, idb]);
+    assert_eq!(s["marked"].as_u64(), Some(idb));
+    press(&comp, LEFT);
+    assert_eq!(inspect(&comp)["marked"].as_u64(), Some(ida));
+    press(&comp, RETURN);
     let s = inspect(&comp);
     assert_eq!(s["active"], false);
-    assert_eq!(s["focused"].as_u64(), Some(order[0]));
-    assert!(order.contains(&ida));
+    assert_eq!(s["focused"].as_u64(), Some(ida));
 }
 
 #[test]
@@ -557,4 +605,320 @@ fn a_swipe_the_shell_lets_go_reaches_the_client_whole() {
     run(&comp, "poise_gesture swipe 3 2 1");
     assert!(app.wait_until(|s| s.swipe_ends.len() == 3));
     assert_eq!(app.state.swipe_begins, [3, 4, 3]);
+}
+
+const KEYS: &str = "bindsym $mod+1 workspace number 1\n\
+    bindsym $mod+2 workspace number 2\n\
+    bindsym $mod+Shift+2 move container to workspace number 2\n\
+    bindsym $mod+n workspace number 3\n\
+    bindsym $mod+Tab nop\n\
+    bindsym --tap Super_L poise_overview\n";
+
+#[test]
+fn every_workspace_is_a_picture_with_its_key_and_name() {
+    let comp = start(bound(KEYS));
+    let (mut a, ida) = open(&comp, "a", 0xFF80_2020);
+    let (mut b, idb) = open(&comp, "b", 0xFF20_8020);
+    run(&comp, "workspace number 2");
+    let (mut c, idc) = open(&comp, "c", 0xFF20_2080);
+    // The third one has nothing on it.
+    run(&comp, "workspace number 3");
+    run(&comp, "poise_workspace_title 2 Taxes 2026");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    run(&comp, "poise_overview open");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+
+    let s = inspect(&comp);
+    let pictures = pictures(&s);
+    let names: Vec<&str> = pictures.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["1", "2", "3"]);
+    for (i, (_, at)) in pictures.iter().enumerate() {
+        assert!(inside(*at, [0.0, 0.0, W, H]), "{s}");
+        assert!((at[2] / at[3] - W / H).abs() < 0.01, "not stretched: {s}");
+        for (_, other) in &pictures[i + 1..] {
+            assert_eq!(overlap(*at, *other), 0.0, "{s}");
+        }
+    }
+    // Every window is in the picture of its workspace, as large as the picture makes it.
+    for (id, n) in [(ida, 0), (idb, 0), (idc, 1)] {
+        assert!(inside(drawn(&s, id), pictures[n].1), "{s}");
+    }
+    let half = drawn(&s, ida)[2] / pictures[0].1[2];
+    assert!((half - 0.5).abs() < 0.01, "{s}");
+    assert_eq!(
+        s["labels"],
+        serde_json::json!([
+            ["1", "", "2 windows"],
+            ["2", "Taxes 2026", "1 window"],
+            ["N", "3", ""]
+        ])
+    );
+
+    // Without a title it has its own name again.
+    run(&comp, "poise_workspace_title 2");
+    comp.tick_ms(16.0);
+    assert_eq!(inspect(&comp)["labels"][1][1], "");
+}
+
+#[test]
+fn arrows_go_from_picture_to_picture_and_return_goes_there() {
+    let (comp, mut a, ida, mut b, idb) = two_workspaces();
+    run(&comp, "poise_overview open");
+    settle(&comp, &mut [&mut a, &mut b]);
+    let s = inspect(&comp);
+    assert_eq!(s["marked"].as_u64(), Some(ida));
+    // Two pictures of 16:9 fit best side by side on a screen of that shape.
+    let at = pictures(&s);
+    let (go, back, nowhere) = if at[1].1[0] > at[0].1[0] + 1.0 {
+        (RIGHT, LEFT, UP)
+    } else {
+        (DOWN, UP, LEFT)
+    };
+    for (code, marked) in [
+        (nowhere, ida),
+        (go, idb),
+        (go, idb),
+        (back, ida),
+        (TAB, idb),
+    ] {
+        press(&comp, code);
+        assert_eq!(inspect(&comp)["marked"].as_u64(), Some(marked), "{code}");
+    }
+    // Escape stays where the user was.
+    press(&comp, ESCAPE);
+    assert_eq!(workspace(&inspect(&comp)), "1");
+
+    run(&comp, "poise_overview open");
+    press(&comp, go);
+    press(&comp, RETURN);
+    settle(&comp, &mut [&mut a, &mut b]);
+    let s = inspect(&comp);
+    assert_eq!((active(&comp), workspace(&s).as_str()), (false, "2"));
+    assert_eq!(s["focused"].as_u64(), Some(idb));
+    assert!((area(drawn(&s, idb)) - W * H).abs() < 1.0, "{s}");
+}
+
+#[test]
+fn a_click_on_an_empty_workspace_goes_there() {
+    let comp = start(config());
+    let (mut a, _) = open(&comp, "a", 0xFF80_2020);
+    run(&comp, "workspace 2");
+    run(&comp, "poise_overview open");
+    settle(&comp, &mut [&mut a]);
+    // Workspace 2 is the empty one, and it is shown: a click there only closes.
+    let at = pictures(&inspect(&comp));
+    let (x, y) = center(at[1].1);
+    comp.run_command(&format!("poise_click {x} {y}"));
+    let s = inspect(&comp);
+    assert_eq!((active(&comp), workspace(&s).as_str()), (false, "2"));
+}
+
+#[test]
+fn the_users_own_keys_work_in_it() {
+    let comp = start(bound(KEYS));
+    let (mut a, ida) = open(&comp, "a", 0xFF80_2020);
+    let (mut b, idb) = open(&comp, "b", 0xFF20_8020);
+    run(&comp, "workspace number 2");
+    let (mut c, _) = open(&comp, "c", 0xFF20_2080);
+    run(&comp, "workspace number 1");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    run(&comp, "poise_overview open");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    assert_eq!(inspect(&comp)["marked"].as_u64(), Some(idb));
+
+    // Super+Shift+2 moves the marked window, not the one with the focus, and the overview stays.
+    press(&comp, LEFT);
+    assert_eq!(inspect(&comp)["marked"].as_u64(), Some(ida));
+    key(&comp, SUPER, true);
+    key(&comp, SHIFT, true);
+    press(&comp, TWO);
+    key(&comp, SHIFT, false);
+    key(&comp, SUPER, false);
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    let s = inspect(&comp);
+    assert_eq!((active(&comp), workspace(&s).as_str()), (true, "1"), "{s}");
+    assert_eq!(s["focused"].as_u64(), Some(idb));
+    let at = pictures(&s);
+    assert!(inside(drawn(&s, ida), at[1].1), "{s}");
+    assert!(inside(drawn(&s, idb), at[0].1), "{s}");
+
+    // Super+2 goes there.
+    key(&comp, SUPER, true);
+    press(&comp, TWO);
+    key(&comp, SUPER, false);
+    let s = inspect(&comp);
+    assert_eq!((active(&comp), workspace(&s).as_str()), (false, "2"), "{s}");
+}
+
+#[test]
+fn a_short_tap_on_super_opens_it_and_a_second_one_closes_it() {
+    let comp = start(bound(KEYS));
+    let (mut a, _) = open(&comp, "a", 0xFF80_2020);
+    settle(&comp, &mut [&mut a]);
+    let tap = |ms: f32| {
+        key(&comp, SUPER, true);
+        comp.tick_ms(ms);
+        key(&comp, SUPER, false);
+    };
+    tap(100.0);
+    assert!(active(&comp), "a short tap opens it");
+    tap(100.0);
+    assert!(!active(&comp), "a second one closes it");
+    // Held for a second, as for a sheet of all keys.
+    tap(1000.0);
+    assert!(!active(&comp), "a long press opens nothing");
+
+    // Whatever comes between the press and the release makes it no tap.
+    run(&comp, "poise_motion_abs 200 200");
+    for between in [
+        vec!["poise_key 15 1", "poise_key 15 0"],
+        vec!["poise_key 30 1", "poise_key 30 0"],
+        vec!["poise_button 272 1", "poise_button 272 0"],
+        vec![
+            "poise_button 272 1",
+            "poise_motion_abs 260 260",
+            "poise_button 272 0",
+        ],
+        vec!["poise_gesture swipe 3 0 -200"],
+        vec!["poise_gesture pinch 2 0 0 1.4"],
+    ] {
+        key(&comp, SUPER, true);
+        comp.tick_ms(50.0);
+        for command in &between {
+            run(&comp, command);
+        }
+        comp.tick_ms(50.0);
+        key(&comp, SUPER, false);
+        assert!(!active(&comp), "{between:?} is no tap");
+    }
+    tap(100.0);
+    assert!(active(&comp), "and then a tap opens it again");
+}
+
+#[test]
+fn a_scroll_with_super_held_opens_nothing() {
+    use poise_harness::input_client::InputTestClient;
+
+    let comp = start(bound(KEYS));
+    let mut mouse = InputTestClient::connect(&comp.wayland_socket);
+    mouse.bind_pointer();
+    mouse.create_virtual_pointer();
+    mouse.open_toplevel("mouse");
+    comp.tick_ms(400.0);
+    mouse.virtual_pointer_motion_absolute(300, 300, W as u32, H as u32);
+    assert!(mouse.wait_until(|s| s.pointer_inside));
+    let scrolls = |mouse: &mut InputTestClient| {
+        mouse.virtual_pointer_scroll(15.0);
+        mouse.pump_for(Duration::from_millis(50));
+        mouse.state.axis_events
+    };
+    key(&comp, SUPER, true);
+    assert_eq!(scrolls(&mut mouse), 1, "the window gets it");
+    key(&comp, SUPER, false);
+    assert!(!active(&comp));
+
+    // In the overview no window scrolls.
+    run(&comp, "poise_overview open");
+    assert_eq!(scrolls(&mut mouse), 1, "the window gets none");
+}
+
+#[test]
+fn open_and_close_say_which_and_programs_are_told() {
+    let comp = start(config());
+    let (mut a, _) = open(&comp, "a", 0xFF80_2020);
+    settle(&comp, &mut [&mut a]);
+    let mut events = comp.ipc();
+    let reply = events.subscribe(&["poise_overview"]).expect("subscribe");
+    assert!(reply.contains("true"), "{reply}");
+    for (command, open) in [
+        ("poise_overview open", true),
+        ("poise_overview open", true),
+        ("poise_overview close", false),
+        ("poise_overview close", false),
+        ("poise_overview", true),
+        ("poise_overview toggle", false),
+    ] {
+        run(&comp, command);
+        assert_eq!(active(&comp), open, "{command}");
+    }
+    // One event for each change, and none for a command that changed nothing.
+    for change in ["open", "close", "open", "close"] {
+        let event = events.next_event().expect("an event");
+        let payload: Value = serde_json::from_slice(&event.payload).unwrap();
+        assert_eq!(payload["change"], change);
+    }
+}
+
+#[test]
+fn a_lock_closes_it() {
+    let comp = start(config());
+    let (mut a, _) = open(&comp, "a", 0xFF80_2020);
+    settle(&comp, &mut [&mut a]);
+    run(&comp, "poise_overview open");
+    let mut locker = poise_harness::common::lock(&comp);
+    poise_harness::common::unlock(&mut locker);
+    comp.tick_ms(500.0);
+    assert!(!active(&comp));
+}
+
+#[test]
+fn every_screen_shows_its_own_and_a_film_goes_on() {
+    let comp = HeadlessCompositor::start_with_two_outputs(W as u32, H as u32, config());
+    let (mut a, ida) = open(&comp, "a", 0xFF80_2020);
+    run(&comp, "focus output HEADLESS-2");
+    let (mut b, idb) = open(&comp, "b", 0xFF20_8020);
+    run(&comp, "focus output HEADLESS-1");
+    settle(&comp, &mut [&mut a, &mut b]);
+    let screens = [[0.0, 0.0, W, H], [W, 0.0, W, H]];
+
+    run(&comp, "poise_overview open");
+    settle(&comp, &mut [&mut a, &mut b]);
+    let s = inspect(&comp);
+    let at = pictures(&s);
+    assert_eq!(at.len(), 2);
+    for (picture, screen) in at.iter().zip(screens) {
+        assert!(inside(picture.1, screen), "{s}");
+    }
+    // An arrow goes to the other screen, and Return goes there.
+    assert_eq!(s["marked"].as_u64(), Some(ida));
+    press(&comp, RIGHT);
+    assert_eq!(inspect(&comp)["marked"].as_u64(), Some(idb));
+    press(&comp, RETURN);
+    assert_eq!(inspect(&comp)["focused"].as_u64(), Some(idb));
+
+    // Something fullscreen on the screen without the focus stays as it is.
+    run(&comp, "fullscreen enable");
+    run(&comp, "focus output HEADLESS-1");
+    settle(&comp, &mut [&mut a, &mut b]);
+    run(&comp, "poise_overview open");
+    settle(&comp, &mut [&mut a, &mut b]);
+    let s = inspect(&comp);
+    assert_eq!(pictures(&s).len(), 1, "{s}");
+    assert_eq!(drawn(&s, idb), screens[1], "{s}");
+}
+
+#[test]
+fn a_panel_works_above_it() {
+    let comp = start(config());
+    let (mut a, _) = open(&comp, "a", 0xFF80_2020);
+    let mut panel = WaylandTestClient::connect(&comp.wayland_socket);
+    panel.open_layer_surface("bar");
+    panel.pump(Duration::from_millis(50));
+    settle(&comp, &mut [&mut a]);
+    run(&comp, "poise_overview open");
+    settle(&comp, &mut [&mut a]);
+    a.clear_input_events();
+    panel.clear_input_events();
+    let dump: Value = serde_json::from_str(&comp.run_command("poise_inspect_layers")).unwrap();
+    let rect = &dump["layers"][0]["rect"];
+    let at = ["x", "y", "w", "h"].map(|side| rect[side].as_f64().expect("where the panel is"));
+    let (x, y) = center(at);
+    run(&comp, &format!("poise_motion_abs {x} {y}"));
+    run(&comp, "poise_button 272 1");
+    run(&comp, "poise_button 272 0");
+    panel.pump(Duration::from_millis(50));
+    let buttons = panel.state.pointer_events.iter();
+    let buttons = buttons.filter(|e| matches!(e, RecordedPointerEvent::Button { .. }));
+    assert_eq!(buttons.count(), 2, "{:?}", panel.state.pointer_events);
+    assert!(active(&comp), "the overview stays up");
 }

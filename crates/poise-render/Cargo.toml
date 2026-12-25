@@ -28,6 +28,7 @@ ash = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 
 [dev-dependencies]
+poise-config = { workspace = true }
 libc = { workspace = true }
 poise-presence = { workspace = true }
 poise-shell-i3 = { workspace = true }

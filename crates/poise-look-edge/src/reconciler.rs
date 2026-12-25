@@ -18,6 +18,7 @@ use poise_types::{
 
 use crate::cover::{self, Covers, DrawnPlace, Dress};
 use crate::edge::{self, EdgeState, EdgeStyle, Place};
+use crate::overview::OverviewState;
 use crate::settle::Settle;
 
 /// Visual tuning for `SceneReconciler`.
@@ -477,6 +478,8 @@ pub struct SceneReconciler {
     pub(crate) edge: EdgeState,
     /// Windows that become fullscreen, or stop being it.
     pub(crate) covers: Covers,
+    /// The overview of the workspaces.
+    pub(crate) overview: OverviewState,
     metrics: (MetricsKey, LookMetrics),
     output_metrics: BTreeMap<OutputId, LookMetrics>,
     hovered_tab: Option<(GroupId, ItemKey)>,
@@ -530,6 +533,7 @@ impl SceneReconciler {
             heights: Vec::new(),
             edge: EdgeState::default(),
             covers: Covers::default(),
+            overview: OverviewState::default(),
             metrics,
             output_metrics: BTreeMap::new(),
             hovered_tab: None,
@@ -924,6 +928,7 @@ impl SceneReconciler {
 
     /// Give the windows of `id` back to the root and drop its group and clip.
     fn drop_space_group(&mut self, id: SpaceId, scene: &mut SceneGraph) {
+        self.overview.drop_backing(id, scene);
         if let Some(group) = self.space_groups.remove(&id) {
             ungroup(scene, group);
         }
@@ -960,8 +965,12 @@ impl SceneReconciler {
             let at_place = target.offset == poise_math::Point::ZERO && target.scale == 1.0;
             // Kept to part of the desktop at rest, as a strip whose viewport is at its start.
             let clipped = target.is_visible() && all_outputs.is_some_and(|all| space.clip != all);
-            let moved = target.is_visible() && !(at_place && target.opacity == 1.0) || clipped;
-            let has_items = desktop.items.iter().any(|i| i.space() == Some(space.id));
+            let moved = target.is_visible() && !(at_place && target.opacity == 1.0)
+                || clipped
+                || space.picture.is_some();
+            // A picture shows its wallpaper, also with nothing on it.
+            let has_items = space.picture.is_some_and(|p| p.background)
+                || desktop.items.iter().any(|i| i.space() == Some(space.id));
             let seen = self.spaces_seen.get(&space.id).copied();
             let to = NodeView {
                 offset: target.offset,
@@ -1033,6 +1042,26 @@ impl SceneReconciler {
                         n.only_output = only_output;
                         n.local_rect = space.clip;
                     }
+                    // Unlike the clip above it, this one moves with the picture.
+                    let part = space.picture.map(|p| p.part);
+                    if let Some(n) = scene.get_mut(group)
+                        && n.clip_rect != part
+                    {
+                        n.clip_rect = part;
+                    }
+                    match space.picture.filter(|p| p.background) {
+                        Some(picture) => {
+                            self.overview.back(
+                                space.id,
+                                picture,
+                                self.config.background_color,
+                                space.clip,
+                                group,
+                                scene,
+                            );
+                        }
+                        None => self.overview.drop_backing(space.id, scene),
+                    }
                 }
             }
             self.spaces_seen.insert(
@@ -1046,10 +1075,11 @@ impl SceneReconciler {
         // Spaces that show moved are below what is at the root, in the order of their items.
         let mut z = Z_SPACES.0;
         let mut placed: Vec<SpaceId> = Vec::new();
-        for item in &desktop.items {
-            let Some(space) = item.space() else {
-                continue;
-            };
+        // A picture's wallpaper is below all that is on it, also in the still space of a strip.
+        let backed = desktop.spaces.iter();
+        let backed = backed.filter(|s| s.picture.is_some_and(|p| p.background));
+        let items = desktop.items.iter().filter_map(Item::space);
+        for space in backed.map(|s| s.id).chain(items) {
             let Some(&group) = self.space_groups.get(&space) else {
                 continue;
             };
@@ -2076,6 +2106,7 @@ impl SceneReconciler {
                 .find(|o| o.contains(center))
                 .unwrap_or(output_rect)
         };
+        self.draw_overviews(desktop, scene, now_ms);
         self.draw_edge_panels(desktop, glass, bounds, scene, now_ms);
         self.place_panels(world, scene);
     }
@@ -2420,6 +2451,7 @@ impl SceneReconciler {
         let nodes = edge
             .nodes()
             .chain(self.closing_windows.drain(..).map(|w| w.group_node))
+            .chain(std::mem::take(&mut self.overview).nodes())
             .chain(self.background_node.take())
             .collect::<Vec<_>>();
         for (_, window) in std::mem::take(&mut self.window_nodes) {

@@ -125,6 +125,15 @@ impl PoiseState {
         // frame where it can be hit. A pass here moved the look to the motion's time, which drew a
         // frame for every event of a 1000 Hz mouse headless and ran a pass for each on a screen.
         if self.deliver_pointer_motion(time_msec).is_handled() {
+            // Over an overlay mode the pointer is on no client.
+            if self.shell_drawn().overlay
+                && let Some(pointer) = self.seat.get_pointer()
+                && !pointer.is_grabbed()
+                && pointer.current_focus().is_some()
+            {
+                self.forget_pointer_target();
+                self.send_pointer_focus(&pointer, None);
+            }
             return;
         }
         let hit = poise_input::hit_test(&self.scene, self.pointer_pos);

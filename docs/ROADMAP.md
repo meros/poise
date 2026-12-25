@@ -27,6 +27,10 @@ Version 0.9.0 is `4d19ebd7`. After it:
 | P (`train/p`) | A drag step and a workspace switch take a fraction of the work: the scene patches the paint order where windows changed, the render graph is kept between frames and patched there, also over x-ray tiles ([how](history/efficiency.md#the-drag-shortcut-paint-order-and-damage-diff-patched-perfdrag-shortcut)); a ring that fades out of sight costs nothing; damage follows what is drawn in another order | Landed, `3112e3ea` |
 | Settings of `edge` | sway's gaps, borders and `opacity`, SwayFX's effects and dimming, and `poise_edge`; all of them commands too, with warnings that name the range ([how](SETTINGS.md#the-look-edge)) | Landed |
 
+Work now lands as pull requests. On its way: **Step back**, an overview of all workspaces as small live
+pictures ([design](STEP_BACK.md)). Steps 1 to 5 are done, and it can be used. Next are its first frame
+with many windows, dragging windows in it, and typing to find one.
+
 ## Next
 
 1. **Use Vulkan for some normal days,** with sleep, lock and replug, and find why a frame after an

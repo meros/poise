@@ -18,5 +18,5 @@ pub use inhibit::{
     InhibitRoute, InhibitorState, KeyCombo, ShortcutsInhibitorPolicy, route_key_for_inhibitor,
 };
 pub use keymap::{
-    BindingAction, KeyReading, Keybinding, Keymap, Modifiers, SwitchBinding, keycode_key,
+    BindingAction, KeyReading, Keybinding, Keymap, Modifiers, SwitchBinding, TAP_MS, keycode_key,
 };

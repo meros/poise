@@ -66,6 +66,9 @@ match nothing.
 `scratchpad_state`, the hidden `__i3` output for the scratchpad, and `representation`. Changes are
 announced as `window` events (`move`, `floating`, `fullscreen_mode`, `mark`).
 
+Poise's own event is `poise_overview`, with `change` `open` or `close`. Only a program that
+subscribes to it by that name gets it.
+
 `window` and `workspace` events always carry the full node. `close` and `empty` have it as it was
 before it went away. As in sway, there is no `window` event when nothing gets the focus.
 

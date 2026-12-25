@@ -646,8 +646,8 @@ fn golden_overview_live_windows() {
         &make_dashboard_buffer(320, 180, 260.0),
     );
 
-    // The overview is the shell changing `view` on placements before the look runs: the
-    // windows are drawn small and live, the first one highlighted.
+    // The overview is the shell changing `view` on the spaces before the look runs: each
+    // workspace is a small, live picture, and the focused window is marked.
     let styles = reconciler.presence.styles(&wm);
     let metrics = reconciler
         .look
@@ -655,10 +655,10 @@ fn golden_overview_live_windows() {
         .clone();
     let mut desktop = reconciler.cache.desktop(&wm, &metrics, &styles).clone();
     let mut overview = OverviewMode::default();
-    overview.hovered = Some(w1);
-    poise_shell_i3::overview::apply(&mut desktop, &mut overview, |_| Some(OUTPUT));
-    assert_eq!(overview.tiles.len(), 4);
     let world = poise_testkit::world_of(&wm);
+    overview.read(&wm, &poise_config::default_keymap("foot"));
+    overview.arrange(&mut desktop, &wm, &world);
+    assert_eq!(overview.tiles.len(), 4);
     let held = std::collections::BTreeSet::new();
     let around = poise_look_edge::Surroundings {
         held: &held,

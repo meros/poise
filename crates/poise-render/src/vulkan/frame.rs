@@ -495,7 +495,9 @@ impl FrameContext<'_> {
         };
         rec.open(self.dev, scene, load, limits.scissor(canvas.size));
         if let Some(wallpaper) = self.wallpaper {
-            self.draw_wallpaper(rec, canvas, colors, wallpaper, 1.0)?;
+            let [w, h] = canvas.size_f32();
+            let whole = Rect::new(0.0, 0.0, w, h);
+            self.draw_wallpaper(rec, canvas, colors, wallpaper, whole, 1.0)?;
         }
         for pass in &graph.passes {
             match &pass.kind {
@@ -654,20 +656,24 @@ impl FrameContext<'_> {
             scale_clip(clip, scale * quad_local_units(world))
         };
         match op {
-            DrawOp::Wallpaper { rect, opacity } => {
+            DrawOp::Wallpaper {
+                rect,
+                opacity,
+                plain,
+            } => {
                 if *opacity <= 0.001 {
                     return Ok(());
                 }
-                if let Some(wallpaper) = self.wallpaper {
-                    return self.draw_wallpaper(rec, canvas, colors, wallpaper, *opacity);
-                }
                 let r = canvas.to_phys(*rect);
+                if let Some(wallpaper) = self.wallpaper {
+                    return self.draw_wallpaper(rec, canvas, colors, wallpaper, r, *opacity);
+                }
                 self.draw_solid(
                     rec,
                     canvas,
                     Mat4::translation(r.x, r.y, 0.0),
                     (r.w, r.h),
-                    LinearRgba::BLACK,
+                    colors.ui(*plain),
                     *opacity,
                     None,
                     0.0,
@@ -1285,17 +1291,18 @@ impl FrameContext<'_> {
         )
     }
 
-    /// The wallpaper, cropped to fill the output.
+    /// The wallpaper, cropped to fill `dst` (physical pixels of the canvas).
     fn draw_wallpaper(
         &self,
         rec: &mut Recorder,
         canvas: Canvas,
         colors: &Colors,
         wallpaper: &Texture,
+        dst: Rect,
         opacity: f32,
     ) -> Result<(), RenderError> {
         let (w, h) = (wallpaper.image.width as f32, wallpaper.image.height as f32);
-        let [dw, dh] = canvas.size_f32();
+        let (dw, dh) = (dst.w, dst.h);
         let aspect = dw / dh;
         let crop = if w / h > aspect {
             let cw = h * aspect;
@@ -1304,7 +1311,12 @@ impl FrameContext<'_> {
             let ch = w / aspect;
             Rect::new(0.0, (h - ch) * 0.5, w, ch)
         };
-        let mut draw = SurfaceDraw::plain(Mat4::IDENTITY, (dw, dh), true, srgb_to(colors));
+        let mut draw = SurfaceDraw::plain(
+            Mat4::translation(dst.x, dst.y, 0.0),
+            (dw, dh),
+            true,
+            srgb_to(colors),
+        );
         draw.src = Some(crop);
         draw.opacity = opacity;
         self.draw_surface(rec, canvas, wallpaper, &draw)

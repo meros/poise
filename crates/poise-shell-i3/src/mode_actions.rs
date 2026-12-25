@@ -40,7 +40,12 @@ impl ShellI3 {
     /// What the WM asked of the modes (the `overview` command). Returns whether it was one of those.
     pub fn wm_event(&mut self, event: &WmEvent) -> bool {
         match event {
-            WmEvent::OverviewToggled => self.stage.toggle_overview(),
+            WmEvent::OverviewRequested(open) => {
+                let is_open = self.stage.overview().is_some();
+                if open.is_none_or(|open| open != is_open) {
+                    self.stage.toggle_overview();
+                }
+            }
             _ => return false,
         }
         true

@@ -102,6 +102,8 @@ pub struct InputClientState {
     pub keyboard_focused: bool,
     pub keys: Vec<(u32, bool)>,
     pub buttons: Vec<(u32, bool)>,
+    /// How many scrolls it got.
+    pub axis_events: usize,
     pub swipe_begins: Vec<u32>,
     /// Every swipe update `(dx, dy)`, in order.
     pub swipe_updates: Vec<(f64, f64)>,
@@ -577,6 +579,18 @@ impl InputTestClient {
         self.roundtrip();
     }
 
+    /// Turn the wheel down by `amount`.
+    pub fn virtual_pointer_scroll(&mut self, amount: f64) {
+        let vp = self
+            .state
+            .virtual_pointer
+            .as_ref()
+            .expect("virtual pointer");
+        vp.axis(1, wl_pointer::Axis::VerticalScroll, amount);
+        vp.frame();
+        self.roundtrip();
+    }
+
     /// Issue `xdg_toplevel.move(seat, serial)` for client-side-decorated interactive move.
     pub fn request_toplevel_move(&mut self, serial: u32) {
         let seat = self.state.seat.clone().expect("wl_seat");
@@ -833,6 +847,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for InputClientState {
                 surface_y,
                 ..
             } => state.pointer_motions.push((surface_x, surface_y)),
+            wl_pointer::Event::Axis { .. } => state.axis_events += 1,
             wl_pointer::Event::Button {
                 serial,
                 button,
