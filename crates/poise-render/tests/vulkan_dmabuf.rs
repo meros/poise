@@ -4,8 +4,7 @@
 //! The buffers come from `/dev/udmabuf`. Where it cannot be opened (the Nix build sandbox) the tests
 //! that need one say so and do nothing.
 
-#[path = "support/mirror.rs"]
-mod mirror;
+use crate::support::mirror;
 
 use std::fs::File;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};

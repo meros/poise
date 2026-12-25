@@ -35,9 +35,9 @@ impl ShellI3 {
             }
             Event::Request {
                 window,
-                request: Request::Activate,
+                request: Request::Activate { by_user },
             } => {
-                let events = self.activation(*window);
+                let events = self.activation(*window, *by_user);
                 self.handle_wm_events(eng, events, fx);
                 return;
             }
@@ -78,16 +78,19 @@ impl ShellI3 {
     }
 
     /// A client asks for attention (xdg-activation), as sway's `view_request_activate`: it gets
-    /// the focus as `focus_on_window_activation` says, or is marked urgent.
-    fn activation(&mut self, window: WindowId) -> Vec<WmEvent> {
+    /// the focus as `focus_on_window_activation` says, or is marked urgent. Without the user
+    /// behind it (`by_user`) it never gets the focus (sway's `view_request_urgent`).
+    fn activation(&mut self, window: WindowId, by_user: bool) -> Vec<WmEvent> {
         let policy = self.config.focus_on_window_activation;
-        let should_focus = match policy {
+        let allowed = match policy {
             FocusOnWindowActivation::Focus => true,
-            FocusOnWindowActivation::Smart => {
-                self.wm.window_workspace(window) == self.wm.active_workspace_id()
-            }
+            FocusOnWindowActivation::Smart => self
+                .wm
+                .window_workspace(window)
+                .is_some_and(|ws| self.wm.is_workspace_shown(ws)),
             FocusOnWindowActivation::Urgent | FocusOnWindowActivation::None => false,
         };
+        let should_focus = by_user && allowed;
         match policy {
             _ if should_focus => self.wm.apply(WmCommand::FocusWindow(window)),
             FocusOnWindowActivation::None => Vec::new(),

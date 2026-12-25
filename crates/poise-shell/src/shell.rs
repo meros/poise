@@ -371,6 +371,11 @@ pub trait Shell {
     ) -> Option<OpenPreview> {
         None
     }
+    /// Where a new window would open now. The engine gives it back in
+    /// [`crate::WindowInfo::started_at`] of the window of an app that starts now.
+    fn place(&self) -> Option<crate::Place> {
+        None
+    }
     /// The node a window's popups and subsurfaces attach to: where its content is drawn.
     fn anchor(&self, _window: WindowId) -> Option<SceneNodeId> {
         None

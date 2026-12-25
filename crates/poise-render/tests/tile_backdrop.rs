@@ -2,11 +2,9 @@
 //! nothing under it, it keeps the x-ray blur of the desktop, which is cached. It goes from one to
 //! the other without a jump, and a partial redraw leaves nothing stale.
 
-#[path = "support/worst_delta.rs"]
-mod worst_delta;
+use crate::support::worst_delta;
 
-#[path = "support/mirror.rs"]
-mod mirror;
+use crate::support::mirror;
 
 use std::time::Instant;
 

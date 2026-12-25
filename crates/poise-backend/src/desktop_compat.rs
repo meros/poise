@@ -246,7 +246,7 @@ impl PoiseState {
         if std::env::var("POISE_SYSTEMD_SESSION").is_ok_and(|v| v == "0") {
             return;
         }
-        self.spawn_command(systemd_session_start());
+        self.spawn_with(systemd_session_start(), &[]);
     }
 
     /// Stop the session targets and drop the session variables from the systemd user manager,

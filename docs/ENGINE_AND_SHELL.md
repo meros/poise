@@ -56,7 +56,7 @@ fn restore(&mut self, eng: &mut dyn Engine, bytes: &[u8], fx: &mut Effects);
 ```
 
 - **`World`** (`src/world.rs`): for each window its title, app id, X11 class, process, parent, size
-  limits, whether it is urgent and has content. Outputs, devices, the seat, and whether the session
+  limits, where its app was started, whether it is urgent and has content. Outputs, devices, the seat, and whether the session
   is locked. Only the engine changes it.
 - **`Event`** (`src/event.rs`): a window opened, changed, closed or came back after a switch; a
   client's request; outputs and devices; keys, pointer, gestures, switches; timers and frames; the

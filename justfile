@@ -13,7 +13,7 @@ test-render:
 
 # Draw the golden pictures again
 update-goldens:
-    POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-render --features gles,vulkan --test golden_frames
+    POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-render --features gles,vulkan --test render golden_frames::
 
 # A whole Poise without a screen, with real Wayland clients
 test-harness:

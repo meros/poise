@@ -7,8 +7,7 @@
 //! first GPU render node when there is one (the laptop's iris; a sandbox without /dev/dri skips
 //! that part and says so). A debug build also checks the cache against `glGet` after every frame.
 
-#[path = "support/buffer.rs"]
-mod buffer;
+use crate::support::buffer;
 
 use buffer::buffer;
 use poise_math::{LinearRgba, Rect, Squircle, Srgba};

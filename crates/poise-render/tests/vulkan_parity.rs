@@ -1,11 +1,9 @@
 //! What no golden scene draws, by both renderers: every kind of op and pass by itself, at whole
 //! and fractional scales. `support/mirror.rs` has the rule the two pictures are held to.
 
-#[path = "support/worst_delta.rs"]
-mod worst_delta;
+use crate::support::worst_delta;
 
-#[path = "support/mirror.rs"]
-mod mirror;
+use crate::support::mirror;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

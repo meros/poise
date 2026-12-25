@@ -35,6 +35,12 @@ on virtual screens.
 `just update-goldens` draws the golden pictures again. Look at each one that changed before you
 commit it.
 
+The test files of `poise-harness` are one program, and so are those of `poise-render`: linking the
+compositor for each file took most of a test build. A new file needs a line `mod <name>;` in
+`tests/main.rs`, and a test fails until it is there. Run one file by its module's name:
+`cargo nextest run -p poise-harness overview::`. Use nextest, which gives every test a process of
+its own; some tests set variables of their process.
+
 Tests with `#[ignore]` need a graphics card, or measure something. `dev/gate.sh` runs most of those
 that need the card.
 
@@ -59,6 +65,12 @@ new setting, command or default has to be in that page.
 - `poise_test_screen_device`, `poise_test_touch` and `poise_test_pen` simulate a touchscreen and a
   pen: see `tests/touch_and_pen.rs`. Only the harness can turn them on
   (`HeadlessConfig::test_screen_input`); an installed Poise refuses them.
+
+**Draw in software unless the test is about the GPU.** This goes for scripts that take pictures too.
+Programs on the GPU share locks in its driver, so a test there can stop the frames of the desktop
+it runs beside ([VULKAN.md](VULKAN.md), "Single long frames"). `start_with_gles` and
+`start_drawing_in_software_with` use llvmpipe; `start_drawing_on_the_gpu` is for tests of the
+driver, of GPU buffers and of speed.
 
 ## Virtual screens
 

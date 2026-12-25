@@ -65,4 +65,4 @@ https://mozilla.github.io/webrtc-landing/gum_test.html → "Screen" offers the P
 (`poise_harness::capture::CaptureClient`) against the headless llvmpipe compositor: pixel equality with the
 compositor's own render plus a golden frame (`crates/poise-harness/tests/goldens/`), regions, `copy_with_damage`,
 toplevel sources and the session-lock blackout. Regenerate goldens with
-`POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-harness --test screencopy`.
+`POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-harness screencopy::`.

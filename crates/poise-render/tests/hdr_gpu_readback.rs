@@ -1,8 +1,7 @@
 //! What the GPU leaves in a 10-bit screen buffer of an HDR10 output, read back as the display engine
 //! would read it: drawn as the session does, into every layout GBM gives, at the size of a laptop panel.
 
-#[path = "support/mirror.rs"]
-mod mirror;
+use crate::support::mirror;
 
 use std::os::fd::{AsFd, AsRawFd};
 

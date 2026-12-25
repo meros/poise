@@ -132,8 +132,9 @@ impl PoiseState {
         };
         let serial = SERIAL_COUNTER.next_serial();
         let pressed = state == KeyState::Pressed;
+        let to = keyboard.current_focus();
 
-        keyboard.input::<(), _>(
+        let kept = keyboard.input::<(), _>(
             self,
             keycode,
             state,
@@ -167,6 +168,9 @@ impl PoiseState {
                 }
             },
         );
+        if pressed && kept.is_none() {
+            self.user_acted_on(to.as_ref(), serial);
+        }
         self.finish_key();
     }
 
@@ -552,6 +556,13 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for PoiseStat
                 }
             }
             _ => {}
+        }
+        if let zwp_virtual_keyboard_v1::Request::Key { state: 1, .. } = &request
+            && let Some(keyboard) = state.seat.get_keyboard()
+        {
+            // An input method hands real keys on this way. Smithay gives the key a later serial.
+            let to = keyboard.current_focus();
+            state.user_acted_on(to.as_ref(), SERIAL_COUNTER.next_serial());
         }
         <VirtualKeyboardManagerState as Dispatch<_, _, Self>>::request(
             state, client, keyboard, request, data, dh, data_init,
