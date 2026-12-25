@@ -153,7 +153,8 @@ give an error. What Poise reads of sway's settings, and what it skips, is in
 
 Checked on 24 December 2026 with the programs of the flake's nixpkgs, with sway's default config and
 with the owner's, and beside sway 1.12. Poise drew off screen: Vulkan on the real GPU, no real
-screen, keyboard or mouse.
+screen, keyboard or mouse. Waybar, swayr, autotiling, swayidle and swaylock passed again on 25
+December with the build of version 0.9.0.
 
 | Program | Result | Checked, and what differs from sway |
 | --- | --- | --- |
