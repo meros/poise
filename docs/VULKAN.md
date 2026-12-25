@@ -51,15 +51,17 @@ sleep, lock and replug were planned, and the owner chose to release without them
 | CPU time | the same runs: no scene with more CPU time than GLES | **Met but for one:** a held resize key with 40 windows takes 16 to 18 % more (3.7 against 3.1 ms for each frame), because of `no-slab`: see below. A tile dragged with a 1000 Hz mouse, 10 windows, took 21 % more in this recording and 5 % less in the one without a wallpaper. Elsewhere the same or less within the spread, which is often 20 % and more |
 | GPU memory | the kernel's count at most 10 % above GLES | Met: below GLES at the peak and at rest, with 1, 10 and 40 windows (117 against 131 MB at rest with 1). In a run on 24 December it was 11 % above for about 10 s after drawing with 1 window; this recording does not show that |
 | Real use | three normal days with sleep, lock, replug and the big screen, without an error | **Not done.** In use on one laptop since 23 December 2026 |
-| Sleep and wake | the first frame is no slower than with GLES | **Not done.** Once, after 9 hours with dark screens, 0.35 s of drawing |
+| Sleep and wake | the first frame is no slower than with GLES | Two short sleeps worked, 24 s and 5 s on 25 December 2026 (lid closed and opened), without a crash or a fallback. The first frame took 0.39 and 0.40 s, all but 0.02 s of it the kernel setting the screen's mode. **Not done:** a long sleep, and the same with GLES |
+| A live switch | (not on the list then) | Done on the laptop's own screen on 25 December 2026, from one Vulkan build to the next: no window lost, the first picture 0.33 s after the new Poise started |
 | A login with Vulkan | (not on the list then) | Done once: on 25 December 2026 after a restart of the computer, on the laptop's own screen (2880x1800, 120 Hz). The first picture came 1.9 s after Poise started, without a fallback, and the first 409 frames missed no refresh |
 | Fallback | a Vulkan that cannot start, and one that fails while it draws, end in GLES | Tested on the virtual card, and at logins in a virtual machine where Vulkan crashed or hung |
 
 The numbers are from `docs/baselines/v0.9-wallpaper.json`, recorded on 25 December 2026: paired,
 alternating runs without a screen, on one laptop with Intel Lunar Lake graphics and Mesa 26.3.2.
 **On AMD and NVIDIA Vulkan has never been tried.** On that laptop two frames took 0.3 and 0.9 s
-shortly after an unlock on 24 December. The cause is not known; the log now says what such a frame
-waited for.
+shortly after an unlock on 24 December, and their cause is not known. The log now says what such a
+frame waited for. On 25 December most of the slow frames were the first on a screen that lights up,
+and nearly all of their 0.25 to 0.5 s was the kernel setting the mode, not Vulkan drawing.
 
 Two more costs of 0.9, for the mouse and for the focus key, were seen in the benchmark without
 either renderer: see [PERFORMANCE.md](PERFORMANCE.md#where-09-costs-more).
@@ -78,8 +80,8 @@ of windows that change size at each step, and cost about 0.5 ms for each frame.
 After 0.9 the renderer keeps small memory it is done with (up to 1 MB each, 16 MB in all) for the
 next allocation of its type, and samples the edge colours of a frame in kept images with one wait
 for the GPU instead of one for each window. **Confirmed:** 300 kernel objects in that run instead
-of 3203. **Not confirmed:** the CPU time. The runs so far were made while the laptop was in use,
-with spreads of 20 to 58 %, and paired runs on a quiet machine are still to come. Memory at rest
+of 3203. **Not confirmed:** the CPU time. The runs were made while the laptop was in use, with
+spreads of 20 to 58 %, and none was made on a quiet machine. Memory at rest
 is as before (the renderer's own count the same, the kernel's within 2 %). While windows are
 resized the peak is 6 % higher, still below GLES, and just after it the kernel's count is 18 %
 higher until the desktop has been quiet for 10 s, when the kept memory is given back. The numbers above are from Mesa 26.3.2. The drivers of 26.2.6 and
