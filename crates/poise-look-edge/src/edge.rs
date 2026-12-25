@@ -42,10 +42,10 @@ const TEXT_PX: f32 = 13.0;
 
 /// A change of state, such as a colour (swaypplet's `STATE`).
 const STATE_MS: f32 = 150.0;
-/// How far into it a fade is in the pass that starts it: one frame at 120 Hz. A fade that started
-/// at its old value drew nothing in that pass, so a key that moved the focus was first shown a
-/// frame later, when the clock had moved (`focus_key_to_frame`, 1 ms in v0.8 and 17.5 ms headless
-/// in 0.9).
+/// How far into it a change of state is in the pass that starts it: one frame at 120 Hz. One that
+/// started at its old value drew nothing in that pass, so a key that moved the focus was first
+/// shown a frame later, when the clock had moved (`focus_key_to_frame`, 1 ms in v0.8 and 17.5 ms
+/// headless in 0.9).
 const FIRST_STEP_MS: u64 = 8;
 /// Another palette, as when the desktop turns light or dark (swaypplet's `PAGE`, over which its
 /// panels and their glass fade: both start when the same switch is made).
@@ -167,7 +167,7 @@ impl<T: Mix> Fade<T> {
         } else if self.to != to {
             self.from = self.now(now_ms);
             self.to = to;
-            self.since = now_ms.saturating_sub(FIRST_STEP_MS);
+            self.since = now_ms;
         }
     }
 
@@ -183,10 +183,20 @@ impl<T: Mix> Fade<T> {
         self.from == self.to
     }
 
-    /// As [`Self::head`], at the pace `ms`; one that is under way to `to` keeps its own.
-    fn head_in(&mut self, to: T, ms: f32, animate: bool, now_ms: u64) {
+    /// As [`Self::head`], for a change of state: drawn a first step on in the pass that makes it
+    /// ([`FIRST_STEP_MS`]).
+    fn head_state(&mut self, to: T, animate: bool, now_ms: u64) {
         let turns = self.to != to;
         self.head(to, animate, now_ms);
+        if turns && animate {
+            self.since = now_ms.saturating_sub(FIRST_STEP_MS);
+        }
+    }
+
+    /// As [`Self::head_state`], at the pace `ms`; one that is under way to `to` keeps its own.
+    fn head_in(&mut self, to: T, ms: f32, animate: bool, now_ms: u64) {
+        let turns = self.to != to;
+        self.head_state(to, animate, now_ms);
         if turns {
             self.ms = ms;
         }
@@ -1507,7 +1517,8 @@ impl SceneReconciler {
                     |known| old.swap_remove(known),
                 );
                 let spring = spring.filter(|_| known.is_some());
-                pill.fill.head(shows, self.config.animate_layout, now_ms);
+                pill.fill
+                    .head_state(shows, self.config.animate_layout, now_ms);
                 let filled = pill.fill.draw(now_ms);
 
                 let (child, is_leaf) = match slot.item {
@@ -2084,6 +2095,18 @@ mod tests {
         assert!((fade.now(1030) - half).abs() < 1e-6);
         assert!(fade.draw(1100) > 0.0 && !fade.done());
         assert!(fade.draw(1130) == 0.0 && fade.done());
+    }
+
+    #[test]
+    fn a_change_of_state_shows_a_first_step_at_once() {
+        let mut ring = Fade::at(0.0_f32, STATE_MS);
+        ring.head_in(1.0, STATE_MS, true, 1000);
+        let first = ring.draw(1000);
+        assert!(first > 0.0 && first < 1.0, "{first}");
+        assert!(ring.draw(1000 + STATE_MS as u64) == 1.0 && ring.done());
+        // At rest it is there at once, as before.
+        ring.head_in(0.0, STATE_MS, false, 2000);
+        assert!(ring.draw(2000) == 0.0 && ring.done());
     }
 
     #[test]
