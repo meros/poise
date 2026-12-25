@@ -35,7 +35,7 @@ base. That comes first, in small steps that change nothing on the screen.
 
 ### Gestures and the key
 
-Three settings of the user change, in his Nix configuration and not in this repository:
+Three settings of the user change, in their Nix configuration and not in this repository:
 
 - The four lines for four-finger swipes leave `libinput-gestures.conf`. That program reads the
   touchpad itself, so Poise and it both act on the same swipe. Fullscreen and the scratchpad keep
