@@ -52,7 +52,7 @@ sleep, lock and replug were planned, and the owner chose to release without them
 | GPU memory | the kernel's count at most 10 % above GLES | Met: below GLES at the peak and at rest, with 1, 10 and 40 windows (117 against 131 MB at rest with 1). In a run on 24 December it was 11 % above for about 10 s after drawing with 1 window; this recording does not show that |
 | Real use | three normal days with sleep, lock, replug and the big screen, without an error | **Not done.** In use on one laptop since 23 December 2026 |
 | Sleep and wake | the first frame is no slower than with GLES | **Not done.** Once, after 9 hours with dark screens, 0.35 s of drawing |
-| A login with Vulkan | (not on the list then) | **Not done** on a real screen. Every real start with Vulkan so far took over a running session |
+| A login with Vulkan | (not on the list then) | Done once: on 25 December 2026 after a restart of the computer, on the laptop's own screen (2880x1800, 120 Hz). The first picture came 1.9 s after Poise started, without a fallback, and the first 409 frames missed no refresh |
 | Fallback | a Vulkan that cannot start, and one that fails while it draws, end in GLES | Tested on the virtual card, and at logins in a virtual machine where Vulkan crashed or hung |
 
 The numbers are from `docs/baselines/v0.9-wallpaper.json`, recorded on 25 December 2026: paired,

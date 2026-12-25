@@ -83,8 +83,8 @@ The first version meant for every day, for people who like sway.
 - HDR is off, and gives a black picture on that laptop's own screen.
 - One graphics card, and one set of settings for each kind of input device.
 - Vulkan as the default is new. It has run on one kind of Intel graphics only, never on AMD or
-  NVIDIA. It has not been through several normal days, a real sleep and wake, or a login on a real
-  screen (only live switches): see [VULKAN.md](VULKAN.md#why-vulkan-is-the-default).
+  NVIDIA. A login on a real screen has worked once. It has not been through several normal days, or
+  a real sleep and wake: see [VULKAN.md](VULKAN.md#why-vulkan-is-the-default).
 - Three things cost more, by the benchmark. The causes are known, and the fixes come in the next
   version: see [PERFORMANCE.md](PERFORMANCE.md#where-09-costs-more).
   - Moving a 1000 Hz mouse while something fades, with 10 to 40 windows: 5 to 7 times more
