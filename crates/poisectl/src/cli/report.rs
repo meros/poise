@@ -29,7 +29,7 @@ journal-logind.txt          logins, sleep, and the lid
 coredumps.txt               crashes that the system kept (a list, not the memory)
 desktop.json                the running Poise: windows with their titles, screens, frame times
 config-check.txt            what is wrong in the config, line by line (not the whole config)
-computer.txt                kernel, versions, graphics cards, screens, sessions
+computer.txt                kernel, versions, graphics cards, screens, logins with user names
 ";
 
 /// The output of a program, or why there is none. Never waits long: a Poise that hangs is a
