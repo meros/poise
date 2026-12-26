@@ -108,6 +108,8 @@ pub struct SessionFacts {
     pub binding_modes: Vec<String>,
     /// The config text, for `GET_CONFIG`.
     pub config_text: String,
+    /// The config file, for `GET_VERSION`; empty without one.
+    pub config_path: String,
 }
 
 /// What the shell's IPC needs from the engine and from the parts of the shell that are still in
@@ -147,6 +149,7 @@ fn route(
         mode_name: &facts.mode_name,
         binding_modes: &binding_modes,
         config_text: &facts.config_text,
+        config_path: &facts.config_path,
         drawn: drawn.as_ref(),
     };
     IpcRouter::handle_message(msg, host.wm(), &session)

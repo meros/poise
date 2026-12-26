@@ -180,6 +180,9 @@ impl IpcHost for ShellCall<'_> {
             mode_name: self.shell.stage.mode_name().to_string(),
             binding_modes: self.shell.binding_modes(),
             config_text: self.shell.config_raw.clone(),
+            config_path: (self.shell.config_path.as_ref())
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
         }
     }
 

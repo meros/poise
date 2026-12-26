@@ -2,7 +2,7 @@ use poise_math::Rect;
 use poise_wm::InputDeviceInfo;
 use poise_wm::{
     ClosedWindow, ClosedWorkspace, Container, ContainerContext, ContainerKind, LayoutMode, NodeId,
-    Output, WmState, Workspace, WorkspaceId,
+    Output, OutputId, WmState, Workspace, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -88,6 +88,7 @@ pub struct IpcOutput {
     pub non_desktop: bool,
 }
 
+/// What clients read of an answer to `GET_WORKSPACES`, which has all of [`IpcTreeNode`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IpcWorkspace {
     pub id: u64,
@@ -176,6 +177,9 @@ pub struct IpcVersion {
     pub patch: u32,
     pub human_readable: String,
     pub variant: String,
+    /// Empty without a config file. The library swayipc takes no answer without this field.
+    #[serde(default)]
+    pub loaded_config_file_name: String,
 }
 
 /// The version of this build: the workspace's, from `Cargo.toml`.
@@ -187,6 +191,7 @@ impl Default for IpcVersion {
             patch: env!("CARGO_PKG_VERSION_PATCH").parse().unwrap_or(0),
             human_readable: concat!("poise ", env!("CARGO_PKG_VERSION")).to_string(),
             variant: "poise".to_string(),
+            loaded_config_file_name: String::new(),
         }
     }
 }
@@ -293,7 +298,7 @@ pub fn serialize_outputs(wm: &WmState) -> Vec<IpcOutput> {
                 o.modes.iter().map(mode_of).collect()
             };
             IpcOutput {
-                id: o.id.raw(),
+                id: output_ipc_id(o.id),
                 name: o.name.clone(),
                 make: o.make.clone(),
                 model: o.model.clone(),
@@ -351,30 +356,18 @@ pub fn serialize_outputs(wm: &WmState) -> Vec<IpcOutput> {
     out
 }
 
+/// Every workspace as in the tree, but without its windows, as sway answers `GET_WORKSPACES`. Here
+/// a workspace is `focused` also when one of its windows is.
 #[must_use]
-pub fn serialize_workspaces(wm: &WmState) -> Vec<IpcWorkspace> {
-    let focused_ws = wm.active_workspace_id();
+pub fn serialize_workspaces(wm: &WmState) -> Vec<IpcTreeNode> {
+    let focused = wm.active_workspace_id();
     wm.workspaces
-        .values()
-        .map(|ws| {
-            let output_name = ws
-                .output
-                .and_then(|oid| wm.outputs.get(&oid))
-                .map_or_else(|| "none".to_string(), |o| o.name.clone());
-            let visible = ws
-                .output
-                .and_then(|oid| wm.outputs.get(&oid))
-                .is_some_and(|o| o.active_workspace == ws.id);
-            IpcWorkspace {
-                id: ws.id.raw(),
-                num: ws.num.unwrap_or(-1),
-                name: ws.name.clone(),
-                visible,
-                focused: focused_ws == Some(ws.id),
-                urgent: ws_urgent(wm, ws),
-                output: output_name,
-                rect: IpcRect::from(wm.workspace_area(ws.id)),
-            }
+        .keys()
+        .filter_map(|&id| {
+            let mut node = workspace_without_windows(wm, id)?;
+            node.focused = focused == Some(id);
+            node.output.get_or_insert_with(|| "none".to_string());
+            Some(node)
         })
         .collect()
 }
@@ -405,6 +398,10 @@ const fn container_ipc_id(id: NodeId) -> u64 {
 
 const fn workspace_ipc_id(id: WorkspaceId) -> u64 {
     id.raw() + 10_000
+}
+
+const fn output_ipc_id(id: OutputId) -> u64 {
+    id.raw() + 1_000
 }
 
 const fn orientation(layout: LayoutMode) -> &'static str {
@@ -502,7 +499,7 @@ pub fn serialize_tree(wm: &WmState) -> IpcTreeNode {
         (wm.focused_output == Some(o.id), seq)
     };
     outputs.sort_by_key(|o| std::cmp::Reverse(last_focus(o)));
-    root.focus = outputs.iter().map(|o| o.id.raw() + 1_000).collect();
+    root.focus = outputs.iter().map(|o| output_ipc_id(o.id)).collect();
     root
 }
 
@@ -534,7 +531,7 @@ fn serialize_scratchpad(wm: &WmState, bounds: IpcRect) -> IpcTreeNode {
 fn serialize_output(wm: &WmState, out: &Output) -> IpcTreeNode {
     let ids = wm.workspaces_on_output(out.id);
     let name = Some(out.name.clone());
-    let mut node = IpcTreeNode::new(out.id.raw() + 1_000, "output", name, out.rect.into());
+    let mut node = IpcTreeNode::new(output_ipc_id(out.id), "output", name, out.rect.into());
     node.layout = "output".to_string();
     node.orientation = "none".to_string();
     node.percent = Some(1.0);
@@ -575,6 +572,19 @@ fn describe_workspace(
 }
 
 fn serialize_workspace(wm: &WmState, id: WorkspaceId) -> Option<IpcTreeNode> {
+    let mut node = workspace_without_windows(wm, id)?;
+    let ws = wm.workspaces.get(&id)?;
+    let describe = |ids: &[NodeId]| -> Vec<IpcTreeNode> {
+        ids.iter()
+            .filter_map(|id| serialize_container(wm, *id))
+            .collect()
+    };
+    node.nodes = describe(wm.containers.get(&ws.root)?.children());
+    node.floating_nodes = describe(&ws.floating);
+    Some(node)
+}
+
+fn workspace_without_windows(wm: &WmState, id: WorkspaceId) -> Option<IpcTreeNode> {
     let ws = wm.workspaces.get(&id)?;
     let root = wm.containers.get(&ws.root)?;
     let layout = root.layout_mode().unwrap_or(LayoutMode::SplitH);
@@ -590,13 +600,6 @@ fn serialize_workspace(wm: &WmState, id: WorkspaceId) -> Option<IpcTreeNode> {
         .copied()
         .collect();
     node.focus = focus_ids(wm, &children);
-    let describe = |ids: &[NodeId]| -> Vec<IpcTreeNode> {
-        ids.iter()
-            .filter_map(|id| serialize_container(wm, *id))
-            .collect()
-    };
-    node.nodes = describe(root.children());
-    node.floating_nodes = describe(&ws.floating);
     node.representation = (!root.children().is_empty()).then(|| representation(wm, ws.root));
     node.visible = Some(output.is_some_and(|o| o.active_workspace == id));
     node.urgent = ws_urgent(wm, ws);

@@ -362,8 +362,9 @@ fn a_keymap_file_takes_the_place_of_the_names() {
 
 #[test]
 fn a_touchscreen_covers_a_region_and_uses_a_part_of_itself() {
+    // A place in the window is a place on the screen.
     let desk = Desk::new(
-        "poise_edge animation open off\npoise_edge animation move off\ninput 1:2:Glass {\nmap_to_region 100 200 400 100\nmap_from_region 0.5x0.0 1.0x1.0\n}\n\
+        "gaps inner 0\ndefault_border none\npoise_edge animation open off\ninput 1:2:Glass {\nmap_to_region 100 200 400 100\nmap_from_region 0.5x0.0 1.0x1.0\n}\n\
          input 1:3:Glass map_from_region 0x0mm 100x100mm\n",
     );
     for glass in ["1:2:Glass", "1:3:Glass"] {
@@ -373,8 +374,6 @@ fn a_touchscreen_covers_a_region_and_uses_a_part_of_itself() {
     let seat = client.global("wl_seat");
     let touch = client.call(seat, "get_touch", vec![]);
     let window = client.window("app");
-    // Then a place in the window is a place on the screen.
-    desk.ok("fullscreen");
     client.draw(window.surface, 800, 600, 0xff33_66aa);
     client.roundtrip();
     // The test's touchscreens are 200 by 100 mm.

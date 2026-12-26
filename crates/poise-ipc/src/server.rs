@@ -18,8 +18,8 @@ pub struct IpcSessionInfo<'a> {
     pub binding_modes: &'a [&'a str],
     /// Raw config text for `GET_CONFIG`.
     pub config_text: &'a str,
-    /// XKB layout descriptions (e.g. `"Swedish"`, `"English (US)"`), as waybar `sway/language`
-    /// expects them in `xkb_layout_names`.
+    /// The path of the config file for `GET_VERSION`; empty without one.
+    pub config_path: &'a str,
     /// What the look draws for each window. `None` reports the WM's own border and a
     /// `window_rect` that is the whole container.
     pub drawn: Option<&'a DrawnFrames>,
@@ -31,6 +31,7 @@ impl Default for IpcSessionInfo<'_> {
             mode_name: "normal",
             binding_modes: &[],
             config_text: "",
+            config_path: "",
             drawn: None,
         }
     }
@@ -123,7 +124,10 @@ impl IpcRouter {
                 })
             }
             MessageType::GetVersion => {
-                let data = serde_json::to_vec(&IpcVersion::default())?;
+                let data = serde_json::to_vec(&IpcVersion {
+                    loaded_config_file_name: session.config_path.to_string(),
+                    ..IpcVersion::default()
+                })?;
                 Ok(IpcCommandOutcome {
                     reply: IpcMessage::new(MessageType::GetVersion, data),
                     wm_events: Vec::new(),
