@@ -164,15 +164,15 @@
             TMPDIR=/tmp exec ${pkgs.lib.getExe pkgs.sccache} "$@"
           '';
         in
-        {
-          default = pkgs.mkShell {
+        rec {
+          # What the checks on GitHub use (.github/workflows/): the default shell without the tools
+          # that only help a person.
+          ci = pkgs.mkShell {
             nativeBuildInputs =
               (nativeBuildDepsFor pkgs)
-              ++ [ sccache ]
               ++ (with pkgs; [
                 cargo
                 rustc
-                rust-analyzer
                 clippy
                 rustfmt
                 cargo-nextest
@@ -192,6 +192,13 @@
             # (crates/poise-host/src/child_env.rs).
             POISE_ORIG_LD_LIBRARY_PATH = "";
             POISE_ORIG___EGL_VENDOR_LIBRARY_FILENAMES = "";
+          };
+
+          default = ci.overrideAttrs (old: {
+            nativeBuildInputs = old.nativeBuildInputs ++ [
+              sccache
+              pkgs.rust-analyzer
+            ];
 
             # Share compiled dependencies (including Smithay) across git worktrees via sccache.
             # Poise's own crates are not shared: the key holds the worktree's path (dev/gate.sh).
@@ -207,7 +214,7 @@
                 sccache --start-server </dev/null >/dev/null 2>&1 || true
               fi
             '';
-          };
+          });
         }
       );
 
