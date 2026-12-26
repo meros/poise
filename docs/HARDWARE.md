@@ -1,8 +1,8 @@
 # Hardware
 
-Poise has run as a daily session on one kind of computer: a laptop with an Intel Lunar Lake
-processor (`xe` driver), a 2880x1800 120 Hz screen and an external 4K screen. Everything else is
-untested. This page says what Poise needs from the hardware and what its limits are.
+Poise is tested with an Intel Lunar Lake processor (`xe` driver), a 2880x1800 120 Hz screen and an
+external 4K screen. Everything else is untested. This page says what Poise needs from the hardware
+and what its limits are.
 
 ## Graphics
 
