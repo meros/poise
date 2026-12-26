@@ -9,8 +9,10 @@ use crate::command::{
     CommandError, CommandOutcome, OutputPowerAction, ParseCommandError, WmCommand,
     parse_commands_with_text,
 };
+use crate::criteria::WindowCriteria;
 use crate::glass::LayerEffectsError;
 use crate::id::{NodeId, OutputId};
+use crate::layout::LayoutEngineKind;
 use crate::no_effect::{NoEffect, without_effect};
 
 impl WmState {
@@ -92,16 +94,7 @@ impl WmState {
             WmCommand::ToggleOverview => events.push(WmEvent::OverviewRequested(None)),
             WmCommand::ShowOverview(open) => events.push(WmEvent::OverviewRequested(Some(open))),
             WmCommand::SetWorkspaceTitle { workspace, title } => {
-                let ws = self
-                    .find_workspace_by_name(&workspace)
-                    .and_then(|id| self.workspaces.get_mut(&id))
-                    .ok_or_else(|| {
-                        CommandError::failed(format!("No workspace is named '{workspace}'"))
-                    })?;
-                if ws.title != title {
-                    ws.title = title;
-                    events.push(WmEvent::WorkspaceTitleChanged { workspace: ws.id });
-                }
+                self.title_workspace(&workspace, title, events)?
             }
             WmCommand::SetLook(look) => events.push(WmEvent::LookRequested(look)),
             // With criteria or in a rule it is about the window.
@@ -115,15 +108,7 @@ impl WmState {
             }
             WmCommand::NoEffect(why) => return Err(CommandError::Failed(why)),
             WmCommand::CloseConfigError => events.push(WmEvent::ConfigErrorClosed),
-            WmCommand::ReloadConfig => {
-                if let Some(check) = &self.config_check.0
-                    && let Err(why) = check()
-                {
-                    events.push(WmEvent::ReloadRefused);
-                    return Err(CommandError::Failed(why));
-                }
-                events.push(WmEvent::ReloadRequested);
-            }
+            WmCommand::ReloadConfig => self.ask_reload(events)?,
             WmCommand::Exit => events.push(WmEvent::ExitRequested),
             WmCommand::Input { selector, change } => {
                 self.check_input(&selector, &change)?;
@@ -131,43 +116,11 @@ impl WmState {
             }
             WmCommand::HideCursor(set) => events.push(WmEvent::HideCursorRequested(set)),
             WmCommand::SeatCursor(warp) => events.push(WmEvent::CursorWarpRequested(warp)),
-            WmCommand::SetBindingMode(mode) => {
-                // As sway. Without the list there is nothing to compare with.
-                if !self.binding_modes.is_empty()
-                    && mode != "default"
-                    && !self.binding_modes.contains(&mode)
-                {
-                    return Err(CommandError::invalid(format!(
-                        "Unknown/invalid mode '{mode}'"
-                    )));
-                }
-                if self.active_binding_mode != mode {
-                    self.active_binding_mode = mode.clone();
-                    events.push(WmEvent::BindingModeChanged { mode });
-                }
-            }
+            WmCommand::SetBindingMode(mode) => self.enter_mode(mode, events)?,
             WmCommand::LayerEffects {
                 namespace,
                 directives,
-            } => {
-                let mut effects = self
-                    .layer_effects
-                    .get(&namespace)
-                    .cloned()
-                    .unwrap_or_default();
-                match effects.apply_directives(&directives) {
-                    Ok(()) => {
-                        self.layer_effects.insert(namespace.clone(), effects);
-                        events.push(WmEvent::LayerEffectsUpdated { namespace });
-                    }
-                    // As SwayFX. Posture asks with a wrong `motion` whether the compositor slides
-                    // its panels, and takes a failure for yes.
-                    Err(LayerEffectsError::Unknown(_)) => {}
-                    Err(err) => {
-                        return Err(CommandError::invalid(format!("layer_effects: {err}")));
-                    }
-                }
-            }
+            } => self.change_layer_effects(namespace, &directives, events)?,
             WmCommand::WorkspaceTransform {
                 target,
                 scale,
@@ -183,20 +136,7 @@ impl WmState {
                 events.extend(self.apply_private_rules());
             }
             WmCommand::SetPrivateLayer { namespace, private } => {
-                if self.private_layers.config.contains_key(&namespace) {
-                    return Err(CommandError::failed(format!(
-                        "poise_private_layer {namespace}: the config sets it"
-                    )));
-                }
-                match private {
-                    Some(on) => {
-                        (self.private_layers.commands).insert(namespace.clone(), on);
-                    }
-                    None => {
-                        self.private_layers.commands.remove(&namespace);
-                    }
-                }
-                events.push(WmEvent::LayerEffectsUpdated { namespace });
+                self.choose_private_layer(namespace, private, events)?
             }
             WmCommand::SetHideLoneTab(on) => {
                 let next = on.unwrap_or(!self.hide_lone_tab);
@@ -206,31 +146,8 @@ impl WmState {
                 criteria,
                 same_match,
                 inner,
-            } => {
-                if !same_match {
-                    self.criteria_matches = self.match_criteria(&criteria);
-                }
-                if self.criteria_matches.is_empty()
-                    && (criteria.instance.is_some() || criteria.id.is_some())
-                {
-                    return Err(CommandError::failed(format!(
-                        "No matching node: {}",
-                        crate::no_effect::X11_CRITERIA.instead
-                    )));
-                }
-                return self.run_on_matches(*inner, events);
-            }
-            WmCommand::SetWorkspaceEngine(engine) => {
-                let ws_id = self
-                    .active_workspace_id()
-                    .ok_or_else(|| CommandError::failed("No workspace is focused"))?;
-                if let Some(ws) = self.workspaces.get_mut(&ws_id) {
-                    ws.layout_engine = engine;
-                    // Nothing holds a strip that is not shown.
-                    ws.engine_state.scrolling.held = false;
-                }
-                self.mark_dirty(ws_id);
-            }
+            } => self.run_with_criteria(&criteria, same_match, *inner, events)?,
+            WmCommand::SetWorkspaceEngine(engine) => self.choose_engine(engine)?,
             WmCommand::Layout(cmd) => self.engine_command(&cmd, events)?,
             WmCommand::SetFloatingSnap(on) => {
                 self.snap.enabled = on.unwrap_or(!self.snap.enabled);
@@ -283,47 +200,10 @@ impl WmState {
                 self.focus_output(out_id, events);
             }
             WmCommand::OutputPower { target, action } => {
-                let gone = |o: &crate::OutputRef| o.is_named(&target);
-                // One that is unplugged can only be told to come back on.
-                if !(action == OutputPowerAction::On && self.output_powered_off.iter().any(gone)) {
-                    self.check_output(&target)?;
-                }
-                if action == OutputPowerAction::On {
-                    // Also for an output that is unplugged right now.
-                    self.output_powered_off
-                        .retain(|o| target != "*" && !o.is_named(&target));
-                }
-                let target_ids: Vec<OutputId> = if target == "*" {
-                    self.outputs.keys().copied().collect()
-                } else {
-                    self.find_output_by_name(&target).into_iter().collect()
-                };
-                for oid in target_ids {
-                    if let Some(out) = self.outputs.get_mut(&oid) {
-                        let next_power = match action {
-                            OutputPowerAction::On => true,
-                            OutputPowerAction::Off => false,
-                            OutputPowerAction::Toggle => !out.power,
-                        };
-                        out.power = next_power;
-                        events.push(WmEvent::OutputPowerChanged {
-                            output: oid,
-                            power: next_power,
-                        });
-                    }
-                }
+                self.power_outputs(&target, action, events)?
             }
             WmCommand::OutputBackground { target, path, mode } => {
-                self.check_output(&target)?;
-                match poise_types::Wallpaper::from_background(&path, &mode) {
-                    Some(poise_types::Wallpaper::Image(file)) if !file.exists() => {
-                        return Err(CommandError::failed(format!(
-                            "There is no picture at {}",
-                            file.display()
-                        )));
-                    }
-                    _ => events.push(WmEvent::BackgroundChanged { target, path, mode }),
-                }
+                self.ask_background(target, path, mode, events)?
             }
             WmCommand::Undo => {
                 let step = self.undo();
@@ -343,6 +223,201 @@ impl WmState {
                 events.push(WmEvent::OutputConfigRequested { target, directives });
             }
             tree_command => return self.run_tree_command(tree_command, selected, events),
+        }
+        Ok(())
+    }
+
+    /// `poise_workspace_title`.
+    fn title_workspace(
+        &mut self,
+        workspace: &str,
+        title: Option<String>,
+        events: &mut Vec<WmEvent>,
+    ) -> Result<(), CommandError> {
+        let ws = self
+            .find_workspace_by_name(workspace)
+            .and_then(|id| self.workspaces.get_mut(&id))
+            .ok_or_else(|| CommandError::failed(format!("No workspace is named '{workspace}'")))?;
+        if ws.title != title {
+            ws.title = title;
+            events.push(WmEvent::WorkspaceTitleChanged { workspace: ws.id });
+        }
+        Ok(())
+    }
+
+    /// `reload`, unless the config has an error.
+    fn ask_reload(&self, events: &mut Vec<WmEvent>) -> Result<(), CommandError> {
+        if let Some(check) = &self.config_check.0
+            && let Err(why) = check()
+        {
+            events.push(WmEvent::ReloadRefused);
+            return Err(CommandError::Failed(why));
+        }
+        events.push(WmEvent::ReloadRequested);
+        Ok(())
+    }
+
+    /// `mode`, unless the config has none with that name.
+    fn enter_mode(&mut self, mode: String, events: &mut Vec<WmEvent>) -> Result<(), CommandError> {
+        // As sway. Without the list there is nothing to compare with.
+        if !self.binding_modes.is_empty()
+            && mode != "default"
+            && !self.binding_modes.contains(&mode)
+        {
+            return Err(CommandError::invalid(format!(
+                "Unknown/invalid mode '{mode}'"
+            )));
+        }
+        if self.active_binding_mode != mode {
+            self.active_binding_mode = mode.clone();
+            events.push(WmEvent::BindingModeChanged { mode });
+        }
+        Ok(())
+    }
+
+    /// `layer_effects`: what `directives` name changes, and the rest stays.
+    fn change_layer_effects(
+        &mut self,
+        namespace: String,
+        directives: &str,
+        events: &mut Vec<WmEvent>,
+    ) -> Result<(), CommandError> {
+        let mut effects = self
+            .layer_effects
+            .get(&namespace)
+            .cloned()
+            .unwrap_or_default();
+        match effects.apply_directives(directives) {
+            Ok(()) => {
+                self.layer_effects.insert(namespace.clone(), effects);
+                events.push(WmEvent::LayerEffectsUpdated { namespace });
+            }
+            // As SwayFX. Posture asks with a wrong `motion` whether the compositor slides
+            // its panels, and takes a failure for yes.
+            Err(LayerEffectsError::Unknown(_)) => {}
+            Err(err) => {
+                return Err(CommandError::invalid(format!("layer_effects: {err}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// `poise_private_layer`; `None` leaves it to Poise.
+    fn choose_private_layer(
+        &mut self,
+        namespace: String,
+        private: Option<bool>,
+        events: &mut Vec<WmEvent>,
+    ) -> Result<(), CommandError> {
+        if self.private_layers.config.contains_key(&namespace) {
+            return Err(CommandError::failed(format!(
+                "poise_private_layer {namespace}: the config sets it"
+            )));
+        }
+        match private {
+            Some(on) => {
+                (self.private_layers.commands).insert(namespace.clone(), on);
+            }
+            None => {
+                self.private_layers.commands.remove(&namespace);
+            }
+        }
+        events.push(WmEvent::LayerEffectsUpdated { namespace });
+        Ok(())
+    }
+
+    /// Run `cmd` on what `criteria` match, or with `same_match` on what the command before matched.
+    fn run_with_criteria(
+        &mut self,
+        criteria: &WindowCriteria,
+        same_match: bool,
+        cmd: WmCommand,
+        events: &mut Vec<WmEvent>,
+    ) -> Result<(), CommandError> {
+        if !same_match {
+            self.criteria_matches = self.match_criteria(criteria);
+        }
+        if self.criteria_matches.is_empty()
+            && (criteria.instance.is_some() || criteria.id.is_some())
+        {
+            return Err(CommandError::failed(format!(
+                "No matching node: {}",
+                crate::no_effect::X11_CRITERIA.instead
+            )));
+        }
+        self.run_on_matches(cmd, events)
+    }
+
+    /// `poise_engine`, for the workspace in front.
+    fn choose_engine(&mut self, engine: LayoutEngineKind) -> Result<(), CommandError> {
+        let ws_id = self
+            .active_workspace_id()
+            .ok_or_else(|| CommandError::failed("No workspace is focused"))?;
+        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+            ws.layout_engine = engine;
+            // Nothing holds a strip that is not shown.
+            ws.engine_state.scrolling.held = false;
+        }
+        self.mark_dirty(ws_id);
+        Ok(())
+    }
+
+    /// `output <name>|* power`.
+    fn power_outputs(
+        &mut self,
+        target: &str,
+        action: OutputPowerAction,
+        events: &mut Vec<WmEvent>,
+    ) -> Result<(), CommandError> {
+        let gone = |o: &crate::OutputRef| o.is_named(target);
+        // One that is unplugged can only be told to come back on.
+        if !(action == OutputPowerAction::On && self.output_powered_off.iter().any(gone)) {
+            self.check_output(target)?;
+        }
+        if action == OutputPowerAction::On {
+            // Also for an output that is unplugged right now.
+            self.output_powered_off
+                .retain(|o| target != "*" && !o.is_named(target));
+        }
+        let target_ids: Vec<OutputId> = if target == "*" {
+            self.outputs.keys().copied().collect()
+        } else {
+            self.find_output_by_name(target).into_iter().collect()
+        };
+        for oid in target_ids {
+            if let Some(out) = self.outputs.get_mut(&oid) {
+                let next_power = match action {
+                    OutputPowerAction::On => true,
+                    OutputPowerAction::Off => false,
+                    OutputPowerAction::Toggle => !out.power,
+                };
+                out.power = next_power;
+                events.push(WmEvent::OutputPowerChanged {
+                    output: oid,
+                    power: next_power,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// `output <name> bg`, unless its picture is not there.
+    fn ask_background(
+        &self,
+        target: String,
+        path: String,
+        mode: String,
+        events: &mut Vec<WmEvent>,
+    ) -> Result<(), CommandError> {
+        self.check_output(&target)?;
+        match poise_types::Wallpaper::from_background(&path, &mode) {
+            Some(poise_types::Wallpaper::Image(file)) if !file.exists() => {
+                return Err(CommandError::failed(format!(
+                    "There is no picture at {}",
+                    file.display()
+                )));
+            }
+            _ => events.push(WmEvent::BackgroundChanged { target, path, mode }),
         }
         Ok(())
     }

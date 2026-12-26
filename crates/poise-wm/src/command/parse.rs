@@ -95,6 +95,7 @@ pub(crate) fn parse_commands_with_text(
     (cmds, None)
 }
 
+/// One command, by its first word. What takes more than a few lines to read has a function below.
 fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
     if let Some(found) = crate::no_effect::nothing_of(cmd) {
         return Ok(WmCommand::NoEffect(found.as_error()));
@@ -113,29 +114,13 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         "kill" => Ok(WmCommand::KillFocused),
         "reload" => Ok(WmCommand::ReloadConfig),
         "exit" => Ok(WmCommand::Exit),
-        "exec" | "exec_always" => {
-            let raw_arg = cmd[head.len()..].trim();
-            let raw_arg = raw_arg
-                .strip_prefix("--no-startup-id")
-                .map_or(raw_arg, str::trim);
-            let unquoted = strip_outer_quotes(raw_arg);
-            if unquoted.is_empty() {
-                return Err(ParseCommandError::MissingArg("exec"));
-            }
-            Ok(WmCommand::Exec(unquoted.to_string()))
-        }
+        "exec" | "exec_always" => parse_exec(cmd[head.len()..].trim()),
         "mode" => {
             let mut words = rest.iter().filter(|w| **w != "--pango_markup");
             let name = words.next().ok_or(ParseCommandError::MissingArg("mode"))?;
             Ok(WmCommand::SetBindingMode((*name).to_string()))
         }
-        "split" => match lower(&rest).as_slice() {
-            ["h" | "horizontal"] => Ok(WmCommand::Split(SplitOrientation::Horizontal)),
-            ["v" | "vertical"] => Ok(WmCommand::Split(SplitOrientation::Vertical)),
-            ["t" | "toggle"] => Ok(WmCommand::SplitToggle),
-            ["n" | "none"] => Ok(WmCommand::SplitNone),
-            _ => Err(expected("split horizontal|vertical|toggle|none")),
-        },
+        "split" => parse_split(&rest),
         "splith" => no_args(
             &rest,
             "splith",
@@ -167,15 +152,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             Some(on) => WmCommand::SetSticky(on),
             None => WmCommand::ToggleSticky,
         }),
-        "border" => match rest.first().copied() {
-            Some("none") => Ok(WmCommand::SetBorderNone(true)),
-            Some("pixel" | "normal" | "csd") if rest.len() > 1 => border_width(&rest)
-                .map(WmCommand::SetBorderWidth)
-                .ok_or_else(|| bad_value("border", &rest, "must be 0 to 20")),
-            Some("pixel" | "normal" | "csd") => Ok(WmCommand::SetBorderNone(false)),
-            Some("toggle") => Ok(WmCommand::ToggleBorder),
-            _ => Err(ParseCommandError::Unknown(cmd.to_string())),
-        },
+        "border" => parse_border(&rest, cmd),
         "title_format" => {
             let fmt = rest.join(" ");
             Ok(WmCommand::SetTitleFormat(fmt))
@@ -217,83 +194,10 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         directive @ ("client.focused"
         | "client.focused_inactive"
         | "client.unfocused"
-        | "client.urgent") => TitleClass::from_directive(directive)
-            .ok_or_else(|| ParseCommandError::Unknown(cmd.to_string()))
-            .and_then(|class| {
-                TitleColors::parse(class, &rest)
-                    .map(|colors| WmCommand::SetTitleColors { class, colors })
-                    .map_err(|message| {
-                        ParseCommandError::Invalid(format!("{directive}: {message}"))
-                    })
-            }),
-        "fullscreen" => {
-            const SYNTAX: &str = "fullscreen [enable|disable|toggle] [global]";
-            let args = lower(&rest);
-            let (args, global) = match args.as_slice() {
-                [args @ .., "global"] => (args, true),
-                args => (args, false),
-            };
-            let enable = if args.is_empty() {
-                None
-            } else {
-                parse_toggle(args, SYNTAX)?
-            };
-            Ok(WmCommand::SetFullscreen { enable, global })
-        }
-        "workspace" => {
-            let (no_back_and_forth, args) = match rest.as_slice() {
-                ["--no-auto-back-and-forth", args @ ..] => (true, args),
-                args => (false, args),
-            };
-            match args {
-                [] => Err(ParseCommandError::MissingArg("workspace")),
-                ["number"] => Err(ParseCommandError::MissingArg("workspace number")),
-                ["number", name @ ..] if no_back_and_forth => {
-                    Ok(WmCommand::FocusWorkspaceNoBackAndForth {
-                        name: name.join(" "),
-                        by_number: true,
-                    })
-                }
-                ["number", name @ ..] => Ok(WmCommand::FocusWorkspaceNumber(name.join(" "))),
-                [name, "gaps", gap @ ..] => parse_gap(gap)
-                    .map(|(kind, value)| WmCommand::NameGaps {
-                        workspace: (*name).to_string(),
-                        kind,
-                        value,
-                    })
-                    .map_err(|bad| {
-                        ParseCommandError::Value(BadValue {
-                            name: format!("workspace {name} {}", bad.name),
-                            written: format!("workspace {name} {}", bad.written),
-                            ..bad
-                        })
-                    }),
-                name if no_back_and_forth => Ok(WmCommand::FocusWorkspaceNoBackAndForth {
-                    name: name.join(" "),
-                    by_number: false,
-                }),
-                name => Ok(WmCommand::FocusWorkspace(name.join(" "))),
-            }
-        }
-        "rename" => {
-            let ["workspace", args @ ..] = rest.as_slice() else {
-                return Err(ParseCommandError::Unknown(cmd.to_string()));
-            };
-            let (old_is_number, args) = match args {
-                ["number", tail @ ..] if tail.first() != Some(&"to") => (true, tail),
-                _ => (false, args),
-            };
-            let to = args.iter().position(|a| *a == "to");
-            let (old, new) = match to {
-                Some(at) if at + 1 < args.len() => (&args[..at], &args[at + 1..]),
-                _ => return Err(ParseCommandError::Unknown(cmd.to_string())),
-            };
-            Ok(WmCommand::RenameWorkspace {
-                old: (!old.is_empty()).then(|| old.join(" ")),
-                old_is_number,
-                new: new.join(" "),
-            })
-        }
+        | "client.urgent") => parse_title_colors(directive, &rest, cmd),
+        "fullscreen" => parse_fullscreen(&rest),
+        "workspace" => parse_workspace(&rest),
+        "rename" => parse_rename(&rest, cmd),
         "move" => parse_move_command(&rest, cmd),
         "resize" => parse_resize_command(&rest),
         "gaps" => parse_gaps_command(&rest),
@@ -302,51 +206,12 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             Some("show") if rest.len() == 1 => Ok(WmCommand::ToggleScratchpad),
             _ => Err(expected("scratchpad show")),
         },
-        "mark" => {
-            const SYNTAX: &str = "mark [--add|--replace] [--toggle] <identifier>";
-            let (mut add, mut toggle) = (false, false);
-            let mut args = rest.as_slice();
-            while let [flag, tail @ ..] = args
-                && flag.starts_with("--")
-            {
-                match *flag {
-                    "--add" => add = true,
-                    "--replace" => add = false,
-                    "--toggle" => toggle = true,
-                    _ => return Err(expected(SYNTAX)),
-                }
-                args = tail;
-            }
-            if args.is_empty() {
-                return Err(expected(SYNTAX));
-            }
-            Ok(WmCommand::Mark {
-                mark: args.join(" "),
-                add,
-                toggle,
-            })
-        }
+        "mark" => parse_mark(&rest),
         "unmark" => Ok(WmCommand::Unmark(
             (!rest.is_empty()).then(|| rest.join(" ")),
         )),
         "swap" => parse_swap_command(&rest),
-        "layer_effects" => {
-            if tokens.len() < 3 {
-                return Err(ParseCommandError::MissingArg("layer_effects"));
-            }
-            let namespace = tokens[1].clone();
-            let directives = tokens[2..].join(" ");
-            // An effect with a name that nobody has is taken, with a warning: see `no_effect`.
-            if let Err(err @ LayerEffectsError::Value(_)) =
-                crate::LayerEffects::default().apply_directives(&directives)
-            {
-                return Err(ParseCommandError::Invalid(format!("layer_effects: {err}")));
-            }
-            Ok(WmCommand::LayerEffects {
-                namespace,
-                directives,
-            })
-        }
+        "layer_effects" => parse_layer_effects(&rest),
         "workspace_transform" => parse_workspace_transform(&tokens[1..]),
         "poise_overview" | "overview" => match rest.as_slice() {
             [] | ["toggle"] => Ok(WmCommand::ToggleOverview),
@@ -356,16 +221,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
                 "Expected 'poise_overview [toggle|open|close]'".to_string(),
             )),
         },
-        "poise_workspace_title" => match rest.as_slice() {
-            [workspace, text @ ..] => {
-                let text = text.join(" ");
-                Ok(WmCommand::SetWorkspaceTitle {
-                    workspace: (*workspace).to_string(),
-                    title: (!text.trim().is_empty()).then(|| text.trim().to_string()),
-                })
-            }
-            [] => Err(ParseCommandError::MissingArg("poise_workspace_title")),
-        },
+        "poise_workspace_title" => parse_workspace_title(&rest),
         name @ ("poise_command_palette"
         | "command_palette"
         | "poise_agent_hud"
@@ -377,42 +233,9 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         }
         "poise_undo" => Ok(WmCommand::Undo),
         "poise_redo" => Ok(WmCommand::Redo),
-        "poise_engine" => match rest.first().copied() {
-            Some("manual" | "manual-tree") => {
-                Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::ManualTree))
-            }
-            Some("master-stack" | "master") => {
-                Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::MasterStack))
-            }
-            Some("scrolling" | "scroll" | "strip") => {
-                Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::Scrolling))
-            }
-            _ => Err(ParseCommandError::Unknown(cmd.to_string())),
-        },
-        "floating_snap" => match rest.first().map(|w| w.to_ascii_lowercase()).as_deref() {
-            Some("on" | "yes" | "enable" | "true" | "1") => {
-                Ok(WmCommand::SetFloatingSnap(Some(true)))
-            }
-            Some("off" | "no" | "disable" | "false" | "0") => {
-                Ok(WmCommand::SetFloatingSnap(Some(false)))
-            }
-            Some("toggle") => Ok(WmCommand::SetFloatingSnap(None)),
-            _ => Err(ParseCommandError::Unknown(cmd.to_string())),
-        },
-        "poise_window_scale" => match rest.as_slice() {
-            ["reset"] => Ok(WmCommand::SetWindowScale(Adjust::Set(1.0))),
-            [word] => {
-                let value = word.parse::<f32>().ok().filter(|v| v.is_finite());
-                match value {
-                    Some(d) if word.starts_with(['+', '-']) => {
-                        Ok(WmCommand::SetWindowScale(Adjust::By(d)))
-                    }
-                    Some(v) if v > 0.0 => Ok(WmCommand::SetWindowScale(Adjust::Set(v))),
-                    _ => Err(ParseCommandError::Unknown(cmd.to_string())),
-                }
-            }
-            _ => Err(ParseCommandError::Unknown(cmd.to_string())),
-        },
+        "poise_engine" => parse_workspace_engine(&rest, cmd),
+        "floating_snap" => parse_floating_snap(&rest, cmd),
+        "poise_window_scale" => parse_window_scale(&rest, cmd),
         "poise_layout" => parse_engine_command(&rest)
             .map(WmCommand::Layout)
             .ok_or_else(|| ParseCommandError::Unknown(cmd.to_string())),
@@ -427,19 +250,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         },
         // They do nothing in sway either; there for i3 configs.
         "client.placeholder" | "client.background" => Ok(WmCommand::Nop(None)),
-        "input" => {
-            let (selector, words) = rest
-                .split_first()
-                .ok_or_else(|| expected("input <device> <setting> <value>"))?;
-            let change = InputChange::parse(selector, words).map_err(|problem| match problem {
-                InputProblem::Wrong(why) => ParseCommandError::Invalid(why),
-                InputProblem::Without(why) => ParseCommandError::Unsupported(why),
-            })?;
-            Ok(WmCommand::Input {
-                selector: (*selector).to_string(),
-                change: Box::new(change),
-            })
-        }
+        "input" => parse_input(&rest),
         "seat" if rest.get(1) == Some(&"hide_cursor") => HideCursor::parse(&rest[2..])
             .map(WmCommand::HideCursor)
             .map_err(ParseCommandError::Invalid),
@@ -454,6 +265,235 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         ))),
         _ => Err(ParseCommandError::Unknown(cmd.to_string())),
     }
+}
+
+fn parse_exec(command: &str) -> Result<WmCommand, ParseCommandError> {
+    let command = command
+        .strip_prefix("--no-startup-id")
+        .map_or(command, str::trim);
+    let unquoted = strip_outer_quotes(command);
+    if unquoted.is_empty() {
+        return Err(ParseCommandError::MissingArg("exec"));
+    }
+    Ok(WmCommand::Exec(unquoted.to_string()))
+}
+
+fn parse_split(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
+    match lower(rest).as_slice() {
+        ["h" | "horizontal"] => Ok(WmCommand::Split(SplitOrientation::Horizontal)),
+        ["v" | "vertical"] => Ok(WmCommand::Split(SplitOrientation::Vertical)),
+        ["t" | "toggle"] => Ok(WmCommand::SplitToggle),
+        ["n" | "none"] => Ok(WmCommand::SplitNone),
+        _ => Err(expected("split horizontal|vertical|toggle|none")),
+    }
+}
+
+fn parse_border(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
+    match rest.first().copied() {
+        Some("none") => Ok(WmCommand::SetBorderNone(true)),
+        Some("pixel" | "normal" | "csd") if rest.len() > 1 => border_width(rest)
+            .map(WmCommand::SetBorderWidth)
+            .ok_or_else(|| bad_value("border", rest, "must be 0 to 20")),
+        Some("pixel" | "normal" | "csd") => Ok(WmCommand::SetBorderNone(false)),
+        Some("toggle") => Ok(WmCommand::ToggleBorder),
+        _ => Err(ParseCommandError::Unknown(full.to_string())),
+    }
+}
+
+fn parse_title_colors(
+    directive: &str,
+    rest: &[&str],
+    full: &str,
+) -> Result<WmCommand, ParseCommandError> {
+    TitleClass::from_directive(directive)
+        .ok_or_else(|| ParseCommandError::Unknown(full.to_string()))
+        .and_then(|class| {
+            TitleColors::parse(class, rest)
+                .map(|colors| WmCommand::SetTitleColors { class, colors })
+                .map_err(|message| ParseCommandError::Invalid(format!("{directive}: {message}")))
+        })
+}
+
+fn parse_fullscreen(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
+    const SYNTAX: &str = "fullscreen [enable|disable|toggle] [global]";
+    let args = lower(rest);
+    let (args, global) = match args.as_slice() {
+        [args @ .., "global"] => (args, true),
+        args => (args, false),
+    };
+    let enable = if args.is_empty() {
+        None
+    } else {
+        parse_toggle(args, SYNTAX)?
+    };
+    Ok(WmCommand::SetFullscreen { enable, global })
+}
+
+fn parse_workspace(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
+    let (no_back_and_forth, args) = match rest {
+        ["--no-auto-back-and-forth", args @ ..] => (true, args),
+        args => (false, args),
+    };
+    match args {
+        [] => Err(ParseCommandError::MissingArg("workspace")),
+        ["number"] => Err(ParseCommandError::MissingArg("workspace number")),
+        ["number", name @ ..] if no_back_and_forth => Ok(WmCommand::FocusWorkspaceNoBackAndForth {
+            name: name.join(" "),
+            by_number: true,
+        }),
+        ["number", name @ ..] => Ok(WmCommand::FocusWorkspaceNumber(name.join(" "))),
+        [name, "gaps", gap @ ..] => parse_gap(gap)
+            .map(|(kind, value)| WmCommand::NameGaps {
+                workspace: (*name).to_string(),
+                kind,
+                value,
+            })
+            .map_err(|bad| {
+                ParseCommandError::Value(BadValue {
+                    name: format!("workspace {name} {}", bad.name),
+                    written: format!("workspace {name} {}", bad.written),
+                    ..bad
+                })
+            }),
+        name if no_back_and_forth => Ok(WmCommand::FocusWorkspaceNoBackAndForth {
+            name: name.join(" "),
+            by_number: false,
+        }),
+        name => Ok(WmCommand::FocusWorkspace(name.join(" "))),
+    }
+}
+
+fn parse_rename(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
+    let ["workspace", args @ ..] = rest else {
+        return Err(ParseCommandError::Unknown(full.to_string()));
+    };
+    let (old_is_number, args) = match args {
+        ["number", tail @ ..] if tail.first() != Some(&"to") => (true, tail),
+        _ => (false, args),
+    };
+    let to = args.iter().position(|a| *a == "to");
+    let (old, new) = match to {
+        Some(at) if at + 1 < args.len() => (&args[..at], &args[at + 1..]),
+        _ => return Err(ParseCommandError::Unknown(full.to_string())),
+    };
+    Ok(WmCommand::RenameWorkspace {
+        old: (!old.is_empty()).then(|| old.join(" ")),
+        old_is_number,
+        new: new.join(" "),
+    })
+}
+
+fn parse_mark(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
+    const SYNTAX: &str = "mark [--add|--replace] [--toggle] <identifier>";
+    let (mut add, mut toggle) = (false, false);
+    let mut args = rest;
+    while let [flag, tail @ ..] = args
+        && flag.starts_with("--")
+    {
+        match *flag {
+            "--add" => add = true,
+            "--replace" => add = false,
+            "--toggle" => toggle = true,
+            _ => return Err(expected(SYNTAX)),
+        }
+        args = tail;
+    }
+    if args.is_empty() {
+        return Err(expected(SYNTAX));
+    }
+    Ok(WmCommand::Mark {
+        mark: args.join(" "),
+        add,
+        toggle,
+    })
+}
+
+fn parse_layer_effects(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
+    if rest.len() < 2 {
+        return Err(ParseCommandError::MissingArg("layer_effects"));
+    }
+    let namespace = rest[0].to_string();
+    let directives = rest[1..].join(" ");
+    // An effect with a name that nobody has is taken, with a warning: see `no_effect`.
+    if let Err(err @ LayerEffectsError::Value(_)) =
+        crate::LayerEffects::default().apply_directives(&directives)
+    {
+        return Err(ParseCommandError::Invalid(format!("layer_effects: {err}")));
+    }
+    Ok(WmCommand::LayerEffects {
+        namespace,
+        directives,
+    })
+}
+
+fn parse_workspace_title(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
+    match rest {
+        [workspace, text @ ..] => {
+            let text = text.join(" ");
+            Ok(WmCommand::SetWorkspaceTitle {
+                workspace: (*workspace).to_string(),
+                title: (!text.trim().is_empty()).then(|| text.trim().to_string()),
+            })
+        }
+        [] => Err(ParseCommandError::MissingArg("poise_workspace_title")),
+    }
+}
+
+fn parse_workspace_engine(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
+    match rest.first().copied() {
+        Some("manual" | "manual-tree") => {
+            Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::ManualTree))
+        }
+        Some("master-stack" | "master") => {
+            Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::MasterStack))
+        }
+        Some("scrolling" | "scroll" | "strip") => {
+            Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::Scrolling))
+        }
+        _ => Err(ParseCommandError::Unknown(full.to_string())),
+    }
+}
+
+fn parse_floating_snap(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
+    match rest.first().map(|w| w.to_ascii_lowercase()).as_deref() {
+        Some("on" | "yes" | "enable" | "true" | "1") => Ok(WmCommand::SetFloatingSnap(Some(true))),
+        Some("off" | "no" | "disable" | "false" | "0") => {
+            Ok(WmCommand::SetFloatingSnap(Some(false)))
+        }
+        Some("toggle") => Ok(WmCommand::SetFloatingSnap(None)),
+        _ => Err(ParseCommandError::Unknown(full.to_string())),
+    }
+}
+
+fn parse_window_scale(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
+    match rest {
+        ["reset"] => Ok(WmCommand::SetWindowScale(Adjust::Set(1.0))),
+        [word] => {
+            let value = word.parse::<f32>().ok().filter(|v| v.is_finite());
+            match value {
+                Some(d) if word.starts_with(['+', '-']) => {
+                    Ok(WmCommand::SetWindowScale(Adjust::By(d)))
+                }
+                Some(v) if v > 0.0 => Ok(WmCommand::SetWindowScale(Adjust::Set(v))),
+                _ => Err(ParseCommandError::Unknown(full.to_string())),
+            }
+        }
+        _ => Err(ParseCommandError::Unknown(full.to_string())),
+    }
+}
+
+fn parse_input(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
+    let (selector, words) = rest
+        .split_first()
+        .ok_or_else(|| expected("input <device> <setting> <value>"))?;
+    let change = InputChange::parse(selector, words).map_err(|problem| match problem {
+        InputProblem::Wrong(why) => ParseCommandError::Invalid(why),
+        InputProblem::Without(why) => ParseCommandError::Unsupported(why),
+    })?;
+    Ok(WmCommand::Input {
+        selector: (*selector).to_string(),
+        change: Box::new(change),
+    })
 }
 
 /// Extract a leading i3/Sway workspace number from `"17:w3"` -> `Some(17)` or `"2"` -> `Some(2)`.

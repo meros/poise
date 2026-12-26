@@ -3,6 +3,7 @@
 use poise_config::PoiseConfig;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use poise_ipc::MessageType;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
 
 const W: u32 = 1280;
 const H: u32 = 720;
@@ -44,6 +45,25 @@ fn the_keys_are_on_the_screen_until_the_first_window() {
     drop(app);
     comp.tick_ms(1000.0);
     assert!(!shows_note(&comp));
+}
+
+/// One of the keys it names opens a launcher, in the same place.
+#[test]
+fn the_keys_make_room_for_a_launcher_and_come_back() {
+    let (comp, _home) = newcomer();
+    let mut bar = WaylandTestClient::connect(&comp.wayland_socket);
+    let edge = Anchor::Bottom | Anchor::Left | Anchor::Right;
+    bar.open_layer_surface_anchored("bar", edge, 0, 40, 40);
+    assert!(shows_note(&comp), "a bar is not in its way");
+
+    let mut launcher = WaylandTestClient::connect(&comp.wayland_socket);
+    launcher.open_layer_surface("launcher");
+    launcher.commit_solid_shm_buffer(0xFF20_4080);
+    assert!(!shows_note(&comp), "the launcher is hidden");
+    // Closed again without starting anything.
+    drop(launcher);
+    comp.tick_ms(1000.0);
+    assert!(shows_note(&comp));
 }
 
 #[test]

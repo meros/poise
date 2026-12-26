@@ -1,0 +1,347 @@
+//! Drawing one thing in its place: a pane of glass, a line, a label, a tag.
+
+use std::collections::BTreeMap;
+
+use poise_math::{LinearRgba, Mat4, Rect, SpringConfig, Squircle};
+use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, TextFont};
+use poise_types::{GlassSurfaceKind, LayerEffects, TextMeasure, WindowId};
+
+use super::palette::{Paint, Tone, paint};
+use crate::reconciler::{remove_aux_node, set_node_rect, update_node_if_changed};
+
+/// Where a window is drawn, and how its nodes get there.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Place {
+    pub(crate) group: SceneNodeId,
+    pub(crate) visible: bool,
+    pub(crate) outer: Rect,
+    pub(crate) content: Rect,
+    pub(crate) border_w: f32,
+    /// How far the ring reaches out of `outer`.
+    pub(crate) ring_out: f32,
+    /// Radius of the outer corners, 0 for sharp ones.
+    pub(crate) radius: f32,
+    /// How much shows of the window itself (`opacity`).
+    pub(crate) opacity: f32,
+    /// How much shows of the lines around the window.
+    pub(crate) parts: f32,
+    pub(crate) animate: bool,
+    pub(crate) spring: SpringConfig,
+}
+
+/// One node: made when it is missing, written when it changed.
+#[derive(Debug, Clone)]
+pub(crate) struct Draw {
+    kind: SceneNodeKind,
+    rect: Rect,
+    z: i32,
+    opacity: f32,
+    clip: Option<Squircle>,
+}
+
+impl Draw {
+    pub(crate) fn new(kind: SceneNodeKind, rect: Rect, z: i32) -> Self {
+        Self {
+            kind,
+            rect,
+            z,
+            opacity: 1.0,
+            clip: None,
+        }
+    }
+
+    pub(crate) fn solid(color: LinearRgba, rect: Rect, z: i32) -> Self {
+        Self::new(SceneNodeKind::SolidRect { color }, rect, z)
+    }
+
+    /// A line `thickness` wide on the inside of `rect`.
+    pub(crate) fn outline(color: LinearRgba, thickness: f32, rect: Rect, z: i32) -> Self {
+        Self::new(
+            SceneNodeKind::HaloOutline {
+                color,
+                thickness,
+                rim_highlight: 0.0,
+                heavy: None,
+            },
+            rect,
+            z,
+        )
+    }
+
+    pub(super) fn line((color, opacity): Paint, rect: Rect, z: i32) -> Self {
+        Self::outline(color, 1.0, rect, z).opacity(opacity)
+    }
+
+    /// It is the title of `window`.
+    pub(crate) fn naming(mut self, window: Option<WindowId>) -> Self {
+        self.kind = self.kind.naming(window);
+        self
+    }
+
+    pub(crate) const fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
+    }
+
+    /// Round corners as circles are, for what is not a window.
+    pub(crate) fn round(self, radius: f32) -> Self {
+        self.clip((radius > 0.0).then(|| Squircle::new(radius, 2.0)))
+    }
+
+    pub(super) const fn clip(mut self, clip: Option<Squircle>) -> Self {
+        self.clip = clip;
+        self
+    }
+
+    /// Put it under `parent`; its rect jumps, or moves with `spring`.
+    pub(crate) fn put(
+        self,
+        scene: &mut SceneGraph,
+        parent: SceneNodeId,
+        slot: &mut Option<SceneNodeId>,
+        visible: bool,
+        spring: Option<SpringConfig>,
+    ) -> SceneNodeId {
+        let id = match *slot {
+            Some(id) if scene.get(id).is_some() => id,
+            _ => {
+                let id = scene.add_node(parent, self.kind.clone(), self.rect);
+                *slot = Some(id);
+                id
+            }
+        };
+        update_node_if_changed(
+            scene,
+            id,
+            visible && self.opacity > 0.001,
+            self.z,
+            self.opacity,
+            None,
+            self.clip,
+            Mat4::IDENTITY,
+            self.kind,
+        );
+        let still = SpringConfig::snappy();
+        set_node_rect(
+            scene,
+            id,
+            self.rect,
+            spring.is_some(),
+            spring.unwrap_or(still),
+        );
+        id
+    }
+}
+
+/// What a pane or a tag is drawn with.
+pub(super) struct Brush<'a> {
+    pub(super) glass: &'a BTreeMap<String, LayerEffects>,
+    pub(super) tone: Tone,
+    pub(super) measure: Option<&'a dyn TextMeasure>,
+    pub(super) text_px: f32,
+}
+
+impl Brush<'_> {
+    #[allow(clippy::too_many_arguments)] // Where, what and how it moves: all of them differ.
+    pub(super) fn pane(
+        &self,
+        scene: &mut SceneGraph,
+        parent: SceneNodeId,
+        pane: &mut Pane,
+        rect: Rect,
+        radius: f32,
+        z: i32,
+        visible: bool,
+        spring: Option<SpringConfig>,
+    ) {
+        let radius = radius.min(rect.h * 0.5).min(rect.w * 0.5).max(0.0);
+        let kind = SceneNodeKind::LiquidGlassRect {
+            material: Box::new(glass_of(self.glass, &self.tone, rect.h.min(rect.w))),
+            radii: [radius; 4],
+            feather: 0.75,
+        };
+        Draw::new(kind, rect, z).put(scene, parent, &mut pane.glass, visible, spring);
+        Draw::line(paint(self.tone.glass_rim), rect, z)
+            .round(radius)
+            .put(scene, parent, &mut pane.rim, visible, spring);
+    }
+
+    pub(super) fn text_width(&self, text: &str, font: &TextFont) -> f32 {
+        self.measure
+            .map_or(text.chars().count() as f32 * self.text_px * 0.55, |m| {
+                m.text_width(text, font, self.text_px)
+            })
+            .ceil()
+    }
+
+    pub(super) fn label(
+        &self,
+        text: &str,
+        color: LinearRgba,
+        weight: u16,
+        rect: Rect,
+        z: i32,
+    ) -> Draw {
+        Draw::new(
+            SceneNodeKind::TextLabel {
+                text: text.to_string(),
+                color,
+                font_size: self.text_px,
+                font: TextFont::default().with_weight(weight),
+                names: None,
+            },
+            rect,
+            z,
+        )
+    }
+
+    /// How wide a tag with these parts is.
+    pub(super) fn tag_width(&self, dot: bool, text: &str, more: &str) -> f32 {
+        let font = TextFont::default().with_weight(500);
+        let mut width = 26.0 + self.text_width(text, &font);
+        if dot {
+            width += 16.0;
+        }
+        if !more.is_empty() {
+            width += 8.0 + self.text_width(more, &font);
+        }
+        width
+    }
+
+    /// A tag 28 high in `rect`.
+    #[allow(clippy::too_many_arguments)] // As `pane`.
+    pub(super) fn tag(
+        &self,
+        scene: &mut SceneGraph,
+        parent: SceneNodeId,
+        nodes: &mut TagNodes,
+        rect: Rect,
+        (dot, text, more): (Option<LinearRgba>, &str, &str),
+        z: i32,
+        visible: bool,
+        spring: Option<SpringConfig>,
+    ) {
+        self.pane(
+            scene,
+            parent,
+            &mut nodes.pane,
+            rect,
+            rect.h * 0.5,
+            z,
+            visible,
+            spring,
+        );
+        let font = TextFont::default().with_weight(500);
+        let mut x = rect.x + 13.0;
+        if let Some(color) = dot {
+            let at = Rect::new(x, rect.y + (rect.h - 8.0) * 0.5, 8.0, 8.0);
+            Draw::solid(color, at, z + 1).round(4.0).put(
+                scene,
+                parent,
+                &mut nodes.dot,
+                visible,
+                spring,
+            );
+            x += 16.0;
+        } else {
+            remove_aux_node(scene, &mut nodes.dot);
+        }
+        let ink = self.tone.ink.to_linear();
+        for (words, opacity, slot) in [(text, 1.0, &mut nodes.text), (more, 0.6, &mut nodes.more)] {
+            if words.is_empty() {
+                remove_aux_node(scene, slot);
+                continue;
+            }
+            // One pixel to spare, so that rounding never cuts the last letter.
+            let width = self.text_width(words, &font) + 1.0;
+            let at = Rect::new(x, rect.y, width, rect.h);
+            self.label(words, ink, 500, at, z + 1)
+                .opacity(opacity)
+                .put(scene, parent, slot, visible, spring);
+            x += width + 7.0;
+        }
+    }
+}
+
+/// A piece of glass with the line on its edge.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Pane {
+    pub(super) glass: Option<SceneNodeId>,
+    pub(super) rim: Option<SceneNodeId>,
+}
+
+/// A tag of glass: a dot, and one or two words.
+#[derive(Debug, Clone, Default)]
+pub(super) struct TagNodes {
+    pub(super) pane: Pane,
+    dot: Option<SceneNodeId>,
+    text: Option<SceneNodeId>,
+    more: Option<SceneNodeId>,
+}
+
+pub(super) fn remove_pane(scene: &mut SceneGraph, pane: &mut Pane) {
+    remove_aux_node(scene, &mut pane.glass);
+    remove_aux_node(scene, &mut pane.rim);
+}
+
+pub(super) fn remove_tag(scene: &mut SceneGraph, tag: &mut TagNodes) {
+    remove_pane(scene, &mut tag.pane);
+    for slot in [&mut tag.dot, &mut tag.text, &mut tag.more] {
+        remove_aux_node(scene, slot);
+    }
+}
+
+/// A material as glass that is `height` high at its smallest.
+pub(super) fn glass_of(
+    config: &BTreeMap<String, LayerEffects>,
+    tone: &Tone,
+    height: f32,
+) -> LayerEffects {
+    // Posture's bar, also under the name from when it was swaypplet.
+    let own = ["tab-strip", "posture-bar", "swaypplet-bar"]
+        .iter()
+        .filter_map(|name| config.get(*name))
+        .find(|fx| fx.has_backdrop_effect());
+    let mut glass = own.cloned().unwrap_or_else(bar_glass);
+    if glass.fill_color == "none" || glass.fill_alpha <= 0.0 {
+        // The bar paints its fill itself, as a key: here it is the fill.
+        if glass.fill_key != "none" && glass.fill_key_alpha > 0.0 {
+            glass.fill_color.clone_from(&glass.fill_key);
+            glass.fill_alpha = glass.fill_key_alpha;
+        } else {
+            let [r, g, b] = [tone.glass.r, tone.glass.g, tone.glass.b]
+                .map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8);
+            glass.fill_color = format!("#{r:02x}{g:02x}{b:02x}");
+            glass.fill_alpha = 0.56;
+        }
+    }
+    glass.bezel = glass.bezel.min((height * 0.5 - 1.0).max(1.0));
+    glass
+}
+
+/// The material Posture gives its bar, for a config without one.
+pub(super) fn bar_glass() -> LayerEffects {
+    LayerEffects {
+        liquid_glass: true,
+        surface: GlassSurfaceKind::Droplet,
+        absorb: 0.0,
+        bezel: 18.0,
+        contact_angle: 85.0,
+        dispersion: 0.012,
+        frost: 0.35,
+        frost_radius: 18.0,
+        lensing: 0.05,
+        mask_threshold: 0.4,
+        photochromic: 0.89,
+        reflect_blur: 0.07,
+        reflection: 0.08,
+        refraction: 1.56,
+        samples: 8.0,
+        shine: 4096.0,
+        specular: 0.0,
+        tail: 0.25,
+        tail_length: 0.15,
+        thickness: 84.0,
+        ..LayerEffects::default()
+    }
+}

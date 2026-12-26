@@ -88,9 +88,10 @@ What is known, from kernel 7.3.9 and its `xe` driver, on 26 December 2026:
   GNOME](https://discussion.fedoraproject.org/t/black-screen-when-turning-on-hdr-in-gnome/160877) and
   works in Windows.
 
-If it is black again, turn HDR off and on once and note whether that helps. `dev/hdr-control-run.sh`
-shows HDR on the same screen with plain sway, or with the probe, and saves the registers and the
-kernel's log for each.
+If it is black again, turn HDR off and on once and note whether that helps. Poise's log has a line
+`connector switched` for each time, and `link_was` there is the kernel's state of the screen's link
+until then: `good` or `bad`. `dev/hdr-control-run.sh` shows HDR on the same screen with plain sway,
+or with the probe, and saves the registers and the kernel's log for each.
 
 ## Input
 

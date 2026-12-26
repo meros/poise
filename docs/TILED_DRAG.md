@@ -64,7 +64,7 @@ step.
 | The drop, one command | `WmCommand::DropWindow`, `poise-wm/src/exec/drop.rs` |
 | Button, motion, Escape, lock | `poise-shell-i3/src/carry.rs` |
 | The copy: its offset follows, its scale is a spring | `SceneGraph::carry_view`, `SceneReconciler::move_held_window` |
-| Well and preview | `draw_edge_previews` in `poise-look-edge/src/edge.rs` |
+| Well and preview | `draw_edge_previews` in `poise-look-edge/src/edge/panels.rs` |
 
 Tests: `poise-wm/tests/tiled_drag.rs` (every point gives at most one target, a drop keeps every
 window), `poise-harness/tests/tiled_drag.rs` (real clients), and those of the look. Pictures:

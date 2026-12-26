@@ -218,8 +218,30 @@ impl WmState {
         // Track currently live windows so restoring a snapshot never resurrects destroyed Wayland
         // clients or orphans windows opened after the checkpoint was captured.
         let live_windows: BTreeSet<WindowId> = self.window_to_node.keys().copied().collect();
-        let added_since: Vec<(WindowId, Container)> = self
+        let added_since = self.opened_since(&snapshot);
+        self.take_layout(snapshot);
+
+        // Reconcile windows closed since the checkpoint was taken.
+        let vanished: Vec<WindowId> = self
             .window_to_node
+            .keys()
+            .copied()
+            .filter(|w| !live_windows.contains(w))
+            .collect();
+        for w in vanished {
+            let _ = self.close_window(w);
+        }
+
+        self.attach_again(added_since);
+        // Outputs may have changed since the snapshot, and with them every size. The events for
+        // that come from the comparison with `before`.
+        self.finish_changes(&mut Vec::new());
+        self.events_since(before, label, is_redo)
+    }
+
+    /// The windows that are not in `snapshot`, with what to give them back in it.
+    fn opened_since(&self, snapshot: &WmSnapshot) -> Vec<(WindowId, Container)> {
+        self.window_to_node
             .iter()
             .filter(|(w, _)| !snapshot.window_to_node.contains_key(w))
             .filter_map(|(&w, &nid)| {
@@ -227,8 +249,11 @@ impl WmState {
                 c.floating = self.is_floating(nid);
                 Some((w, c))
             })
-            .collect();
+            .collect()
+    }
 
+    /// Put the layout of `snapshot` in place of this one.
+    fn take_layout(&mut self, snapshot: WmSnapshot) {
         // Preserve monotonic ID allocators so future nodes/workspaces never collide.
         self.next_output_id = self.next_output_id.max(snapshot.next_output_id);
         self.next_workspace_id = self.next_workspace_id.max(snapshot.next_workspace_id);
@@ -272,20 +297,11 @@ impl WmState {
         self.layer_effects = snapshot.layer_effects;
         self.workspace_transforms
             .retain(|ws, _| self.workspaces.contains_key(ws));
+    }
 
-        // Reconcile windows closed since the checkpoint was taken.
-        let vanished: Vec<WindowId> = self
-            .window_to_node
-            .keys()
-            .copied()
-            .filter(|w| !live_windows.contains(w))
-            .collect();
-        for w in vanished {
-            let _ = self.close_window(w);
-        }
-
-        // Re-attach windows opened since the checkpoint so they are never lost.
-        for (window, mut container) in added_since {
+    /// Re-attach windows opened since the checkpoint so they are never lost.
+    fn attach_again(&mut self, opened: Vec<(WindowId, Container)>) {
+        for (window, mut container) in opened {
             let Some(ws) = Some(container.workspace)
                 .filter(|ws| self.workspaces.contains_key(ws))
                 .or_else(|| self.active_workspace_id())
@@ -309,11 +325,10 @@ impl WmState {
                 self.add_tiling(ws, id);
             }
         }
-        // Outputs may have changed since the snapshot, and with them every size. The events for
-        // that follow below, from the comparison with `before`.
-        self.finish_changes(&mut Vec::new());
+    }
 
-        // Emit downstream configure, focus, workspace, and layout events for every change.
+    /// Downstream configure, focus, workspace, and layout events for every change since `before`.
+    fn events_since(&self, before: &WmSnapshot, label: &str, is_redo: bool) -> Vec<WmEvent> {
         let mut events = Vec::new();
         let mut changed_workspaces = BTreeSet::new();
 
