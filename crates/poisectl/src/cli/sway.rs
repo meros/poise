@@ -104,6 +104,14 @@ pub fn run_sway_ipc(raw_args: Vec<String>) {
         );
         return;
     }
+    // As swaymsg: a command that failed is a failure of this one too, once its reply is printed.
+    let failed = serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|reply| {
+            let results = reply.as_array()?;
+            Some(results.iter().any(|r| r["success"] == false))
+        })
+        .unwrap_or(false);
     if raw {
         println!("{text}");
     } else if let Ok(val) = serde_json::from_str::<serde_json::Value>(text) {
@@ -113,5 +121,8 @@ pub fn run_sway_ipc(raw_args: Vec<String>) {
         );
     } else {
         println!("{text}");
+    }
+    if failed {
+        std::process::exit(2);
     }
 }

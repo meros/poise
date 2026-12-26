@@ -345,6 +345,24 @@ impl HeadlessCompositor {
         Self::start_at(cfg, false)
     }
 
+    /// With `config`, which came from the file at `path` and which a `reload` reads again, and
+    /// with [`Self::capture`]. The clock is the test's.
+    pub fn start_with_gles_from_file(
+        width: u32,
+        height: u32,
+        config: PoiseConfig,
+        path: PathBuf,
+    ) -> Self {
+        Self::start_cfg(HeadlessConfig {
+            width,
+            height,
+            shell: poise_shell_i3::ShellI3::factory(config, Some(path)),
+            enable_offscreen_gles: true,
+            manual_clock: true,
+            ..HeadlessConfig::default()
+        })
+    }
+
     fn start_exactly(cfg: HeadlessConfig) -> Self {
         Self::start_at(cfg, true)
     }

@@ -672,6 +672,9 @@ pub fn translate_wm_event(
         | WmEvent::NopTriggered { .. }
         | WmEvent::SpawnRequested(_)
         | WmEvent::ReloadRequested
+        | WmEvent::ConfigErrorClosed
+        | WmEvent::ReloadRefused
+        | WmEvent::ConfigRead(_)
         | WmEvent::LookRequested(_)
         | WmEvent::TitleColorsRequested(..)
         | WmEvent::SettingRequested(_)

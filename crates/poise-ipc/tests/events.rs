@@ -45,6 +45,7 @@ fn decode(wm: &WmState, events: &[WmEvent]) -> Vec<Event> {
                     let event: serde_json::Value = parse(payload);
                     assert!(event["change"] == "open" || event["change"] == "close");
                 }
+                EventType::PoiseConfig => drop(parse::<serde_json::Value>(payload)),
                 other => panic!("unexpected event {other:?}"),
             }
             Event::Other

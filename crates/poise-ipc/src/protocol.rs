@@ -66,6 +66,8 @@ pub enum EventType {
     Input = EVENT_MASK | 21,
     /// Poise's own: the overview opened or closed. Far from the numbers that sway gives out.
     PoiseOverview = EVENT_MASK | 0x1000,
+    /// Poise's own: the config was read, with or without errors.
+    PoiseConfig = EVENT_MASK | 0x1001,
 }
 
 impl EventType {
@@ -83,6 +85,7 @@ impl EventType {
             "bar_state_update" => Some(Self::BarStateUpdate),
             "input" => Some(Self::Input),
             "poise_overview" => Some(Self::PoiseOverview),
+            "poise_config" => Some(Self::PoiseConfig),
             _ => None,
         }
     }

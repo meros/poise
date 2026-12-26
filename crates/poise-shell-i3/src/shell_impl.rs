@@ -168,6 +168,7 @@ impl Shell for ShellI3 {
 
     fn draw(&mut self, frame: &Frame<'_>, scene: &mut SceneGraph) -> bool {
         self.update_approval_prompt(frame.world.locked());
+        self.update_config_notice(frame.world.locked());
         self.draw_desktop(frame.world, frame.held, scene, frame.now_ms)
     }
 
@@ -184,6 +185,7 @@ impl Shell for ShellI3 {
         } else {
             self.mode.scene_overrides(frame.surfaces, output)
         };
+        nodes.extend(self.config_notice_nodes());
         nodes.extend(self.approval_prompt_nodes());
         nodes
     }

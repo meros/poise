@@ -100,6 +100,10 @@ pub fn poll_ai_ipc<E>(_server: &mut AiIpcServer, _state: &mut E) {}
 impl ShellI3 {
     pub(crate) fn update_approval_prompt(&mut self, _locked: bool) {}
 
+    pub(crate) fn approval_prompt_bottom(&self, _output: poise_types::OutputId) -> Option<f32> {
+        None
+    }
+
     pub(crate) fn approval_prompt_nodes(&self) -> Vec<SceneOverride> {
         Vec::new()
     }

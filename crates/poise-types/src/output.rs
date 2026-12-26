@@ -225,6 +225,18 @@ pub enum OutputDirective {
 #[must_use]
 pub fn parse_output_directive(tokens: &[&str]) -> Option<OutputDirective> {
     let (head, rest) = tokens.split_first()?;
+    // A word after the value is a setting that nobody knows, not something to pass over.
+    let takes = match *head {
+        "enable" | "disable" | "toggle" => 0,
+        "scale" | "adaptive_sync" | "hdr" | "sdr_brightness" => 1,
+        "transform" if matches!(rest.get(1), None | Some(&("clockwise" | "anticlockwise"))) => 2,
+        "transform" => 1,
+        "pos" | "position" => 2,
+        _ => usize::MAX,
+    };
+    if rest.len() > takes {
+        return None;
+    }
     match *head {
         "enable" => Some(OutputDirective::Enable),
         "disable" => Some(OutputDirective::Disable),
@@ -288,7 +300,25 @@ const OUTPUT_KEYWORDS: &[&str] = &[
     "render_bit_depth",
     "allow_tearing",
     "color_profile",
+    "lock_exempt",
+    "modeline",
 ];
+
+/// Whether sway has this setting of an output and Poise does not.
+#[must_use]
+pub fn is_unsupported_output_setting(word: &str) -> bool {
+    matches!(
+        word,
+        "allow_tearing"
+            | "color_profile"
+            | "lock_exempt"
+            | "max_render_time"
+            | "modeline"
+            | "render_bit_depth"
+            | "scale_filter"
+            | "subpixel"
+    )
+}
 
 /// Split the tokens after `output <name>` into one token group per directive keyword.
 #[must_use]

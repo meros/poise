@@ -1,5 +1,6 @@
+use poise_types::ConfigReport;
 use poise_wm::{NodeId, WindowId, WmEvent, WmState, WorkspaceId};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::protocol::{EventType, IpcError, IpcMessage, MessageType};
 use crate::types::{
@@ -76,7 +77,7 @@ impl IpcRouter {
         match kind {
             MessageType::RunCommand => {
                 let text = msg.payload_str()?;
-                let (wm_events, results) = wm.run_commands(text);
+                let (wm_events, results) = wm.run_commands_told(text);
                 let replies: Vec<CommandReply> =
                     results.into_iter().map(CommandReply::from).collect();
                 Ok(IpcCommandOutcome {
@@ -287,6 +288,14 @@ impl IpcRouter {
         })
     }
 
+    /// What became of the config when it was last read, for a client that subscribes to
+    /// `poise_config`: the errors from the start are there before any client is.
+    #[must_use]
+    pub fn first_config_event(report: &ConfigReport) -> IpcMessage {
+        let payload = config_payload(report, true).to_string().into_bytes();
+        IpcMessage::event(EventType::PoiseConfig, payload)
+    }
+
     /// Sway's first `tick` event, which a client gets when it subscribes to them: what it does
     /// from then on is seen by the client.
     #[must_use]
@@ -408,6 +417,7 @@ fn encode_event(
             EventType::PoiseOverview,
             json!({ "change": if *open { "open" } else { "close" } }),
         ),
+        WmEvent::ConfigRead(report) => (EventType::PoiseConfig, config_payload(report, false)),
         WmEvent::BindingModeChanged { mode } => (
             EventType::Mode,
             json!({ "change": mode, "pango_markup": false }),
@@ -462,6 +472,18 @@ fn encode_event(
     };
     let payload = payload.to_string().into_bytes();
     Some((event_type, IpcMessage::event(event_type, payload)))
+}
+
+/// The `poise_config` event. `first`: nothing was read just now, the client only subscribed.
+fn config_payload(report: &ConfigReport, first: bool) -> Value {
+    json!({
+        "change": if report.failed() { "failed" } else { "loaded" },
+        "first": first,
+        "path": report.path,
+        "in_force": report.in_force,
+        "errors": report.errors,
+        "warnings": report.warnings,
+    })
 }
 
 #[cfg(test)]

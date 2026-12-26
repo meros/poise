@@ -47,3 +47,38 @@ fn a_reader_that_ends_early_is_no_error() {
     assert!(out.status.success(), "{out:?}");
     assert!(out.stderr.is_empty(), "{out:?}");
 }
+
+/// As `swaymsg`: a script sees from the exit status that a command failed. The reply is printed
+/// all the same.
+#[test]
+fn a_command_that_failed_is_a_failure() {
+    use std::io::{Read, Write};
+
+    let dir = std::env::temp_dir().join(format!("poisectl-status-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let socket = dir.join("sock");
+    let _ = std::fs::remove_file(&socket);
+    let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+    for (reply, status) in [
+        (r#"[{"success":true},{"success":false,"error":"why"}]"#, 2),
+        (r#"[{"success":true,"warning":"a part"}]"#, 0),
+    ] {
+        let child = Command::new(env!("CARGO_BIN_EXE_poisectl"))
+            .args(["-s", socket.to_str().expect("a path"), "-r", "kill"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("poisectl runs");
+        let (mut client, _) = listener.accept().expect("a client");
+        let mut request = [0; 14 + 4];
+        client.read_exact(&mut request).expect("a request");
+        let mut answer = b"i3-ipc".to_vec();
+        answer.extend(u32::try_from(reply.len()).expect("short").to_le_bytes());
+        answer.extend(0_u32.to_le_bytes());
+        answer.extend(reply.as_bytes());
+        client.write_all(&answer).expect("answer");
+        let out = child.wait_with_output().expect("it ends");
+        assert_eq!(out.status.code(), Some(status), "{reply}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), reply);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
