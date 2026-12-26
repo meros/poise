@@ -447,7 +447,7 @@ fn wp_color_manager_v1_advertises_v2_capabilities_and_roundtrips_hdr10_surface()
     client.roundtrip();
 
     let color_state: serde_json::Value =
-        serde_json::from_str(&comp.run_command("poise_inspect_color")).expect("inspect color");
+        serde_json::from_str(&comp.inspect("color")).expect("inspect color");
     let surfaces = color_state["surfaces"].as_array().expect("surfaces array");
     let hdr_entry = surfaces
         .iter()
@@ -477,7 +477,7 @@ fn wp_color_manager_v1_advertises_v2_capabilities_and_roundtrips_hdr10_surface()
     client.roundtrip();
 
     let color_state2: serde_json::Value =
-        serde_json::from_str(&comp.run_command("poise_inspect_color")).expect("inspect color 2");
+        serde_json::from_str(&comp.inspect("color")).expect("inspect color 2");
     let scrgb_entry = color_state2["surfaces"]
         .as_array()
         .unwrap()
@@ -497,7 +497,7 @@ fn wp_color_manager_v1_advertises_v2_capabilities_and_roundtrips_hdr10_surface()
     client.roundtrip();
 
     let color_state3: serde_json::Value =
-        serde_json::from_str(&comp.run_command("poise_inspect_color")).expect("inspect color 3");
+        serde_json::from_str(&comp.inspect("color")).expect("inspect color 3");
     assert!(
         color_state3["surfaces"]
             .as_array()

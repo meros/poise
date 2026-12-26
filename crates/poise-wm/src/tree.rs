@@ -1,3 +1,5 @@
+//! The parts of the tree: outputs, workspaces, containers, and what is known about a window.
+
 use std::collections::BTreeMap;
 
 use poise_math::Rect;

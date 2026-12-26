@@ -1,3 +1,5 @@
+//! The shape of a round corner, and how far a point is from it.
+
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{Point, Rect};

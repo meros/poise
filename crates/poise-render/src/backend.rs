@@ -1,3 +1,5 @@
+//! What a renderer does for Poise, which one is chosen, and the numbers it gives for a frame.
+
 use poise_math::{ColorDescription, Rect};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -174,6 +176,8 @@ pub struct FrameStats {
     pub partial_damage_active: bool,
     /// Damage slices drawn grown by a blur's reach, with the pixels around them put back.
     pub blur_band_slices: usize,
+    /// Pixels of the wallpaper that were not drawn, as a window's blurred copy of it covers them.
+    pub hidden_pixels: u64,
     /// Number of GPU draw calls emitted for text runs (batched: 1 per text run).
     pub text_draw_calls: usize,
     /// Visible surfaces drawn as a placeholder because their buffer had no uploaded texture.

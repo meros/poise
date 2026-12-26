@@ -49,8 +49,9 @@ pub enum RequestOrigin {
     /// Startup or hotplug: lenient, a bad entry keeps the head as it is. Lays the outputs out with
     /// the overrides there are when its turn comes, those of a command before it too.
     Reconcile,
-    /// Reload: as [`Self::Reconcile`], but back to the config, without overrides.
-    Reload,
+    /// Reload: as [`Self::Reconcile`], but back to the config, without what commands set.
+    /// `changed`: the config has other output settings now.
+    Reload { changed: bool },
     /// Sway IPC `output ...` (including switch bindings): strict, errors are logged. The directives
     /// are laid over the overrides when the request's turn comes, so that they add to what the
     /// requests before it set.
@@ -62,12 +63,14 @@ pub enum RequestOrigin {
     Protocol {
         config: ZwlrOutputConfigurationV1,
         serial: u32,
+        /// The outputs it names.
+        names: Vec<String>,
     },
 }
 
 impl RequestOrigin {
     fn is_strict(&self) -> bool {
-        !matches!(self, Self::Reconcile | Self::Reload)
+        !matches!(self, Self::Reconcile | Self::Reload { .. })
     }
 }
 
@@ -126,12 +129,25 @@ struct HdrTry {
     id: u64,
 }
 
+/// The part of an override that a `wlr-output-management` client can set.
+pub(crate) fn arranged(o: &OutputConfig) -> OutputConfig {
+    OutputConfig {
+        hdr: None,
+        sdr_brightness: None,
+        ..o.clone()
+    }
+}
+
 /// All output-management state owned by `PoiseState`.
 #[derive(Default)]
 pub struct OutputManagement {
     pub heads: BTreeMap<String, HeadInfo>,
     /// Runtime overrides layered over the Sway config (IPC, protocol, switch bindings).
     pub overrides: BTreeMap<String, OutputConfig>,
+    /// What `wlr-output-management` clients arranged, by output name: part of [`Self::overrides`],
+    /// and stays over a reload that brings no new output settings. Without it every reload would
+    /// move the outputs and the windows on them, until the client puts its layout back.
+    pub(crate) arranged: BTreeMap<String, OutputConfig>,
     pub pending: Vec<OutputRequest>,
     /// By output name.
     hdr_tries: BTreeMap<String, HdrTry>,
@@ -166,6 +182,22 @@ impl OutputManagement {
         !self.pending.is_empty() || !self.pending_gamma.is_empty() || self.backlight_changed
     }
 
+    /// The overrides after a reload that brings no new output settings.
+    fn overrides_after_reload(&self) -> BTreeMap<String, OutputConfig> {
+        let mut kept = self.arranged.clone();
+        for (name, o) in &self.overrides {
+            // A closed lid's output stays off, and one that a command turned on stays on.
+            if o.enabled == Some(true) && kept.contains_key(name)
+                || o.enabled == Some(false) && self.lid_closed == Some(true)
+            {
+                kept.entry(name.clone())
+                    .or_insert_with(|| OutputConfig::named(name.clone()))
+                    .enabled = o.enabled;
+            }
+        }
+        kept
+    }
+
     /// The overrides without what `hdr try` only tries.
     pub(crate) fn lasting_overrides(&self) -> BTreeMap<String, OutputConfig> {
         let mut overrides = self.overrides.clone();
@@ -179,7 +211,7 @@ impl OutputManagement {
 }
 
 /// For a Poise that follows one that crashed or hung: no output starts in HDR, so a crash that HDR
-/// causes does not repeat. A command for the output, or a reload that changes outputs, goes before
+/// causes does not repeat. A command for the output, or a reload, goes before
 /// this. `false` when nothing asked for HDR.
 pub(crate) fn hold_hdr_off(
     config: &EngineConfig,
@@ -339,14 +371,13 @@ impl PoiseState {
         });
     }
 
-    /// Forget the runtime overrides, those of a command that still waits too, and queue a lenient
-    /// re-application of the config.
-    pub fn request_output_reload(&mut self) {
-        self.output_mgmt.overrides.clear();
+    /// Forget what commands set, those that still wait too, and queue a lenient re-application of
+    /// the config. When it brings other output settings (`changed`), what clients arranged goes too.
+    pub fn request_output_reload(&mut self, changed: bool) {
         self.output_mgmt.pending.push(OutputRequest {
             candidate: BTreeMap::new(),
             test_only: false,
-            origin: RequestOrigin::Reload,
+            origin: RequestOrigin::Reload { changed },
         });
     }
 
@@ -392,7 +423,12 @@ impl PoiseState {
             next = om
                 .pending
                 .iter()
-                .position(|r| matches!(r.origin, RequestOrigin::Reconcile | RequestOrigin::Reload))
+                .position(|r| {
+                    matches!(
+                        r.origin,
+                        RequestOrigin::Reconcile | RequestOrigin::Reload { .. }
+                    )
+                })
                 .unwrap_or(0);
         }
         if om.pending.is_empty() {
@@ -406,8 +442,13 @@ impl PoiseState {
         ) {
             request.candidate = om.overrides.clone();
         }
-        if matches!(request.origin, RequestOrigin::Reload) {
+        if let RequestOrigin::Reload { changed } = request.origin {
             om.hdr_tries.clear();
+            if changed {
+                om.arranged.clear();
+            } else {
+                request.candidate = om.overrides_after_reload();
+            }
         }
         let mut tries = Vec::new();
         if let RequestOrigin::Ipc { names, directives } = &request.origin {
@@ -521,7 +562,9 @@ impl PoiseState {
     /// Who asked for an output change, for the log.
     fn output_requester(&self, origin: &RequestOrigin) -> String {
         match origin {
-            RequestOrigin::Reconcile | RequestOrigin::Reload => "config or hotplug".to_string(),
+            RequestOrigin::Reconcile | RequestOrigin::Reload { .. } => {
+                "config or hotplug".to_string()
+            }
             RequestOrigin::Ipc { .. } => "sway output command".to_string(),
             RequestOrigin::Protocol { config, .. } => {
                 let pid = config.client().and_then(|c| self.pid_of(&c));
@@ -552,6 +595,13 @@ impl PoiseState {
                         let head = self.output_mgmt.heads.get(name);
                         if head.is_some_and(|h| h.current_mode == Some(*mode)) {
                             info!(%by, "output changed: {change}");
+                        }
+                    }
+                }
+                if let RequestOrigin::Protocol { names, .. } = &request.origin {
+                    for name in names {
+                        if let Some(o) = request.candidate.get(name) {
+                            self.output_mgmt.arranged.insert(name.clone(), arranged(o));
                         }
                     }
                 }
@@ -862,7 +912,7 @@ impl PoiseState {
     /// Clear runtime overrides and re-apply config (Sway `reload`), then re-run lid bindings
     /// so a closed lid keeps its output disabled.
     pub fn reload_outputs(&mut self) {
-        self.request_output_reload();
+        self.request_output_reload(true);
         if self.output_mgmt.lid_closed == Some(true) {
             self.handle_switch_trigger("lid:on");
         }

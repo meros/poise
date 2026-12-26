@@ -44,7 +44,7 @@ fn desk(renderer: RendererPreference) -> Desk {
 
 impl Desk {
     fn renderer(&self) -> serde_json::Value {
-        let dump = self.comp.run_command("poise_debug_dump");
+        let dump = self.comp.inspect("dump");
         let dump: serde_json::Value = serde_json::from_str(&dump).expect("debug dump");
         find(&dump, "renderer").expect("the dump names the renderer")
     }

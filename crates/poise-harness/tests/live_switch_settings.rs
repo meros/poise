@@ -19,8 +19,8 @@ fn run(desk: &HostedDesk, command: &str) {
     );
 }
 
-fn ask(desk: &HostedDesk, command: &str) -> Value {
-    serde_json::from_str(&desk.command(command)).expect("json")
+fn ask(desk: &HostedDesk, what: &str) -> Value {
+    serde_json::from_str(&desk.inspect(what)).expect("json")
 }
 
 /// Poise reports its state at most every 16 ms.
@@ -30,7 +30,7 @@ fn let_it_report() {
 
 /// Everything that the commands of these tests change, as Poise has it now.
 fn facts(desk: &HostedDesk) -> Value {
-    let dump = ask(desk, "poise_debug_dump");
+    let dump = ask(desk, "dump");
     let mut outputs = dump["outputs"].clone();
     for output in outputs.as_array_mut().expect("outputs") {
         // Belongs to one process.
@@ -41,7 +41,7 @@ fn facts(desk: &HostedDesk) -> Value {
         "caps_lock": dump["keyboard_leds"]["caps_lock"],
         "num_lock": dump["keyboard_leds"]["num_lock"],
         "outputs": outputs,
-        "layer_effects": ask(desk, "poise_inspect_glass")["layer_effects"],
+        "layer_effects": ask(desk, "glass")["layer_effects"],
         "windows": desk.windows(),
     })
 }
@@ -191,7 +191,7 @@ fn what_commands_set_outlives_switch_crash_and_fallback() {
     let mut late = InputTestClient::connect(&desk.wayland_socket);
     late.open_toplevel("late");
     late.roundtrip();
-    let tree = ask(&desk, "poise_debug_dump")["tree"].clone();
+    let tree = ask(&desk, "dump")["tree"].clone();
     assert!(floats(&tree, "late"), "{tree:#}");
     assert!(!floats(&tree, "one"), "{tree:#}");
 }
@@ -202,7 +202,7 @@ fn what_commands_set_outlives_switch_crash_and_fallback() {
 fn hdr_outlives_a_switch_but_no_crash() {
     let desk = HostedDesk::start_with(&["--probation", "0.2", "--switch-limit", "2"], &[]);
     let hdr = |desk: &HostedDesk| {
-        let set = ask(desk, "poise_debug_dump")["set_at_runtime"]["outputs"].clone();
+        let set = ask(desk, "dump")["set_at_runtime"]["outputs"].clone();
         (set["HEADLESS-1"]["hdr"].clone(), set["*"]["hdr"].clone())
     };
     let turn_on = |desk: &HostedDesk| {

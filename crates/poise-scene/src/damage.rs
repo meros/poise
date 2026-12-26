@@ -1,3 +1,5 @@
+//! Which part of an output is drawn again: each node's place in this frame and in the last.
+
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasherDefault;
 

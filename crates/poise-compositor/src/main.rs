@@ -1,3 +1,5 @@
+//! The program `poise`: reads the command line, chooses a backend and gives it the i3 shell.
+
 mod check_config;
 mod logging;
 

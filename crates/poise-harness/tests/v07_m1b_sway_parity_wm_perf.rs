@@ -36,8 +36,7 @@ fn layout_changes(events: &mut AiClient) -> usize {
 /// drawn, which is still its old place until the next frame.
 fn wait_until_drawn(comp: &HeadlessCompositor, x: i64, width: i64) {
     wait::wait_for("the window to be drawn at its place", || {
-        let state: Value =
-            serde_json::from_str(&comp.run_command("poise_inspect_overview")).expect("json");
+        let state: Value = serde_json::from_str(&comp.inspect("overview")).expect("json");
         let drawn = &state["windows"][0]["drawn"];
         let is = |i: usize, to: i64| {
             drawn[i]

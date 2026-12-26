@@ -1125,7 +1125,7 @@ mod tests {
     use poise_wm::WmCommand;
 
     fn inspect(comp: &HeadlessCompositor) -> serde_json::Value {
-        serde_json::from_str(&comp.run_command("poise_inspect_input")).expect("inspect json")
+        serde_json::from_str(&comp.inspect("input")).expect("inspect json")
     }
 
     fn test_config() -> PoiseConfig {
@@ -1228,7 +1228,7 @@ mod tests {
     fn opaque_region_tells_a_solid_window_from_a_translucent_one() {
         let comp = HeadlessCompositor::start_with_config(1280, 720, test_config());
         let translucent = || {
-            let json = comp.run_command("poise_inspect_glass");
+            let json = comp.inspect("glass");
             let v: serde_json::Value = serde_json::from_str(&json).expect("inspect json");
             v["surfaces"]
                 .as_array()

@@ -177,6 +177,18 @@ pub(super) struct Recorder {
     sampler: vk::Sampler,
     target: Option<OpenTarget>,
     bound: vk::Pipeline,
+    timing: Option<Timing>,
+}
+
+/// Passes of one frame that are timed at most.
+const TIMED_PASSES: u32 = 64;
+
+/// The GPU's time in each pass of the last recording. For measurements.
+#[derive(Default)]
+struct Timing {
+    pool: vk::QueryPool,
+    /// The size of each pass, and what it draws with.
+    passes: Vec<(vk::Extent2D, Vec<Program>)>,
 }
 
 /// The target being drawn to.
@@ -224,6 +236,7 @@ impl Recorder {
             sampler: vk::Sampler::null(),
             target: None,
             bound: vk::Pipeline::null(),
+            timing: None,
         };
         // SAFETY: valid create infos on a live device; `destroy` accepts null handles.
         let made = unsafe {
@@ -263,6 +276,9 @@ impl Recorder {
             }
             dev.destroy_buffer(self.quad);
             dev.raw.destroy_sampler(self.sampler, None);
+            if let Some(timing) = self.timing {
+                dev.raw.destroy_query_pool(timing.pool, None);
+            }
             dev.raw.destroy_command_pool(self.pool, None);
         }
     }
@@ -325,7 +341,83 @@ impl Recorder {
             self.cur = Self::take(self.pool, &mut self.frames, dev)?;
         }
         dev.recording.set(true);
-        self.open_cur(dev)
+        self.open_cur(dev)?;
+        if let Some(timing) = &mut self.timing {
+            timing.passes.clear();
+            // SAFETY: recording is open, outside a target, and the frame before is read.
+            unsafe {
+                dev.raw
+                    .cmd_reset_query_pool(self.cur.cmd, timing.pool, 0, TIMED_PASSES * 2);
+            }
+        }
+        Ok(())
+    }
+
+    /// Times the passes of every recording from now on. The caller waits for each frame, and reads
+    /// it with [`Self::pass_times`] before the next.
+    pub fn time_passes(&mut self, dev: &Device) -> Result<(), RenderError> {
+        if self.timing.is_none() {
+            let info = vk::QueryPoolCreateInfo::default()
+                .query_type(vk::QueryType::TIMESTAMP)
+                .query_count(TIMED_PASSES * 2);
+            // SAFETY: a valid create info on a live device.
+            let pool = unsafe { dev.raw.create_query_pool(&info, None) }
+                .map_err(|e| vk_err("vkCreateQueryPool", e))?;
+            self.timing = Some(Timing {
+                pool,
+                passes: Vec::new(),
+            });
+        }
+        Ok(())
+    }
+
+    /// When each pass of the last frame began and ended, in microseconds since the first began, and
+    /// what it was.
+    pub fn pass_times(&self, dev: &Device) -> Result<Vec<(String, f64, f64)>, RenderError> {
+        let Some(timing) = self.timing.as_ref().filter(|t| !t.passes.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let mut ticks = vec![0u64; timing.passes.len() * 2];
+        // SAFETY: every query up to here was written by the recording, which is submitted.
+        unsafe {
+            dev.raw.get_query_pool_results(
+                timing.pool,
+                0,
+                &mut ticks,
+                vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+            )
+        }
+        .map_err(|e| vk_err("vkGetQueryPoolResults", e))?;
+        let us = |t: u64| t.wrapping_sub(ticks[0]) as f64 * f64::from(dev.timestamp_ns) / 1e3;
+        Ok(timing
+            .passes
+            .iter()
+            .zip(ticks.chunks_exact(2))
+            .map(|((size, programs), t)| {
+                let name = format!("{}x{} {programs:?}", size.width, size.height);
+                (name, us(t[0]), us(t[1]))
+            })
+            .collect())
+    }
+
+    /// Notes the GPU's time at the `end` or the start of a pass.
+    fn stamp(&self, dev: &Device, end: bool) {
+        let Some(timing) = &self.timing else {
+            return;
+        };
+        let pass = timing.passes.len() as u32;
+        if pass == 0 || pass > TIMED_PASSES {
+            return;
+        }
+        // SAFETY: recording is open, and the query was reset at its start.
+        unsafe {
+            dev.raw.cmd_write_timestamp2(
+                self.cur.cmd,
+                vk::PipelineStageFlags2::ALL_COMMANDS,
+                timing.pool,
+                (pass - 1) * 2 + u32::from(end),
+            );
+        }
     }
 
     /// Records `uploads` to go ahead of the next submission. Not between [`Self::begin`] and
@@ -665,6 +757,10 @@ impl Recorder {
             },
             rect2d,
         );
+        if let Some(timing) = &mut self.timing {
+            timing.passes.push((area.extent, Vec::new()));
+        }
+        self.stamp(dev, false);
         let attachment = vk::RenderingAttachmentInfo::default()
             .image_view(image.view)
             .image_layout(image.layout(ImageState::Target))
@@ -708,6 +804,7 @@ impl Recorder {
         if self.target.take().is_some() {
             // SAFETY: a target is open.
             unsafe { dev.raw.cmd_end_rendering(self.cur.cmd) };
+            self.stamp(dev, true);
         }
     }
 
@@ -770,6 +867,11 @@ impl Recorder {
         };
         debug_assert!(chroma.is_none() || textures.len() == 1);
         let (pipeline, layout) = pipelines.get(program, target.format)?;
+        if let Some((_, programs)) = self.timing.as_mut().and_then(|t| t.passes.last_mut())
+            && !programs.contains(&program)
+        {
+            programs.push(program);
+        }
 
         let mut blocks = [vk::DescriptorBufferInfo::default(); 2];
         let mut block_count = 0;

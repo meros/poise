@@ -689,7 +689,10 @@ impl SceneReconciler {
         self.drop_gone_windows(desktop, scene, now_ms);
 
         // A settle can end on its timeout with nothing else changed: then every window may move.
-        let skip_at_rest = only_time_moved && !self.settle.is_settling() && !self.passages.ended;
+        let skip_at_rest = only_time_moved
+            && !self.settle.is_settling()
+            && !self.passages.ended
+            && !self.covers.ended;
 
         // New windows come last, so they see where the others are drawn this frame.
         let mut order = std::mem::take(&mut self.window_order);

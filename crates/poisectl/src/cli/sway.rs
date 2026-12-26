@@ -75,26 +75,31 @@ pub fn run_sway_ipc(raw_args: Vec<String>) {
     // `debug gpu-memory` is the `backend.gpu_memory` part of the dump.
     let gpu_memory = words.as_slice() == ["debug", "gpu-memory"];
     let (msg_type, payload, ping) = match (msg_type, words.as_slice()) {
-        (MessageType::RunCommand, ["debug", "dump" | "gpu-memory"]) => (
-            MessageType::RunCommand,
-            "poise_debug_dump".to_string(),
-            false,
-        ),
+        (MessageType::RunCommand, ["debug", "gpu-memory"]) => {
+            (MessageType::PoiseInspect, "dump".to_string(), false)
+        }
+        (MessageType::RunCommand, ["debug", what]) => {
+            (MessageType::PoiseInspect, (*what).to_string(), false)
+        }
         (MessageType::RunCommand, ["ping"]) => (MessageType::GetVersion, String::new(), true),
         (ty, _) => (ty, payload_parts.join(" "), false),
     };
-    let reply = client
-        .send(msg_type, payload.as_bytes())
-        .unwrap_or_else(|e| {
-            eprintln!("poisectl: {e}");
-            std::process::exit(1);
-        });
+    let reply = match msg_type {
+        MessageType::PoiseInspect => client.inspect(&payload),
+        _ => client
+            .send(msg_type, payload.as_bytes())
+            .map(|reply| reply.payload_str().unwrap_or("").to_string()),
+    };
+    let reply = reply.unwrap_or_else(|e| {
+        eprintln!("poisectl: {e}");
+        std::process::exit(1);
+    });
 
     if ping {
         println!("pong");
         return;
     }
-    let text = reply.payload_str().unwrap_or("");
+    let text = reply.as_str();
     if gpu_memory {
         let dump = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
         let memory = &dump["backend"]["gpu_memory"];
@@ -108,6 +113,9 @@ pub fn run_sway_ipc(raw_args: Vec<String>) {
     let failed = serde_json::from_str::<serde_json::Value>(text)
         .ok()
         .and_then(|reply| {
+            if msg_type == MessageType::PoiseInspect {
+                return Some(reply["success"] == false);
+            }
             let results = reply.as_array()?;
             Some(results.iter().any(|r| r["success"] == false))
         })

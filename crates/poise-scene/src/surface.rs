@@ -1,3 +1,5 @@
+//! What the scene knows of a client's surface: its buffer, its regions and its last good picture.
+
 use std::collections::{BTreeMap, HashMap};
 
 use poise_math::{ColorDescription, LinearRgba, Point, Rect, RenderingIntent, Srgba};

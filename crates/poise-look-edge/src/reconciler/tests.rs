@@ -2447,3 +2447,60 @@ fn the_preview_of_a_drop_is_below_the_copy_and_the_well_below_the_tiles() {
 fn drawn_rest(wm: &WmState, window: WindowId) -> Rect {
     wm.window_rect(window).expect("rect")
 }
+
+/// Whatever the frame rate, the last step of the way to fullscreen and back is drawn: a full
+/// pass afterwards has nothing to add, and no line or round corner is left on what is fullscreen.
+#[test]
+fn the_way_to_fullscreen_and_back_ends_in_full() {
+    for dt_ms in [4, 8, 16, 33, 50, 80, 120, 200] {
+        let mut wm = WmState::new();
+        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+        let (window, _) = wm.open_window("a", "a");
+        wm.open_window("b", "b");
+        wm.run_commands(r#"[app_id="a"] focus"#);
+        let mut fx = LookRig::new(ReconcilerConfig {
+            corner_radius: 16.0,
+            animate_layout: true,
+            titles: Some(TitleBars::default()),
+            ..ReconcilerConfig::default()
+        });
+        let mut scene = SceneGraph::new();
+        let mut now = 1000;
+        let mut settle = |wm: &WmState, fx: &mut LookRig, scene: &mut SceneGraph| {
+            for _ in 0..(4000 / dt_ms) {
+                now += dt_ms;
+                fx.draw(wm, scene, now, dt_ms as f32 / 1000.0);
+            }
+            assert!(!fx.look.has_active_visual_effects(), "{dt_ms} ms: at rest");
+            fx.look.invalidate();
+            fx.draw(wm, scene, now, 0.0)
+        };
+        settle(&wm, &mut fx, &mut scene);
+
+        for (command, full) in [("fullscreen enable", true), ("fullscreen disable", false)] {
+            let (_, res) = wm.run_commands(command);
+            assert!(res.iter().all(Result::is_ok), "{command}");
+            let missed = settle(&wm, &mut fx, &mut scene);
+            assert_eq!(
+                missed,
+                [],
+                "{dt_ms} ms, {command}: something was left undrawn"
+            );
+            if full {
+                let group = fx.look.group_node_for_window(window).expect("drawn");
+                let left: Vec<_> = scene
+                    .get(group)
+                    .expect("in the scene")
+                    .children
+                    .iter()
+                    .filter_map(|&id| scene.get(id))
+                    .filter(|n| n.visible && n.opacity > 0.0)
+                    .filter(|n| {
+                        n.clip.is_some() || matches!(n.kind, SceneNodeKind::HaloOutline { .. })
+                    })
+                    .collect();
+                assert!(left.is_empty(), "{dt_ms} ms: {left:?}");
+            }
+        }
+    }
+}

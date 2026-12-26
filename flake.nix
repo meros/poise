@@ -357,6 +357,10 @@
                 python3 test-check-crate-deps.py
                 python3 check-crate-deps.py --metadata metadata.json \
                   --allowlist ${./dev/crate-deps-allowlist.txt}
+                mkdir tree
+                ln -s ${./docs} tree/docs
+                ln -s ${./crates} tree/crates
+                python3 ${./dev/check-files.py} tree
                 touch $out
               '';
 

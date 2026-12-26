@@ -18,26 +18,28 @@ concurrency:
 jobs:
   package:
     name: Package and session (x86)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # The owner's own server (NixOS: it has Nix, KVM and a store that stays warm). One job at a time.
+    # Pull requests never use it: checks.yml stays on GitHub's runners, and the repository asks for
+    # approval before any outside contributor's workflow runs.
+    if: github.repository == 'meros/poise'
+    runs-on: [self-hosted, meros-server]
+    # Posture's runner is on the same server, and only one of the two works at a time. The wait counts.
+    timeout-minutes: 180
+    env:
+      # It has 8 GB of memory and other services: one build at a time, on half of its threads.
+      LIMITS: --max-jobs 1 --cores 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-        with:
-          extra_nix_config: |
-            system-features = nixos-test benchmark big-parallel kvm
       - name: Package
-        run: nix build --no-link --print-build-logs .#poise
+        run: nix build --no-link --print-build-logs $LIMITS .#poise
       - name: Real clients against it
-        run: nix build --no-link --print-build-logs .#checks.x86_64-linux.desktop-compat-smoke
-      - name: Let the build users open KVM
-        run: sudo chmod 666 /dev/kvm
+        run: nix build --no-link --print-build-logs $LIMITS .#checks.x86_64-linux.desktop-compat-smoke
       # All of the flake's checks, so that a new one is never left out: dev/gate.sh skips them for a
       # commit that passed here.
       - name: Login and upgrade in virtual machines, and the rest of the flake
-        run: nix flake check --print-build-logs --keep-going --max-jobs 1
+        run: nix flake check --print-build-logs --keep-going $LIMITS
 
   package-arm:
     name: Package (ARM)

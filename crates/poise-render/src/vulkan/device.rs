@@ -85,6 +85,8 @@ pub(super) struct Device {
     sites: Option<RefCell<HashMap<&'static std::panic::Location<'static>, Site>>>,
     /// Alignment of a uniform block's offset.
     pub uniform_align: u64,
+    /// Nanoseconds in one tick of the GPU's clock.
+    pub timestamp_ns: f32,
     messenger: Option<(ash::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT)>,
     validation: Option<Box<ValidationLog>>,
     instance: ash::Instance,
@@ -97,6 +99,7 @@ struct Candidate {
     queue_family: u32,
     capabilities: VulkanCapabilities,
     uniform_align: u64,
+    timestamp_ns: f32,
     dmabufs: bool,
     score: u32,
 }
@@ -155,6 +158,7 @@ impl Device {
             spare: RefCell::default(),
             sites: std::env::var_os("POISE_VK_ALLOC_SITES").map(|_| RefCell::default()),
             uniform_align: chosen.uniform_align,
+            timestamp_ns: chosen.timestamp_ns,
             messenger,
             validation: log,
             instance,
@@ -1144,6 +1148,7 @@ fn candidate(
             dmabufs,
             physical,
             queue_family,
+            timestamp_ns: props.limits.timestamp_period,
             uniform_align: props.limits.min_uniform_buffer_offset_alignment.max(16),
             capabilities: VulkanCapabilities {
                 device_name: props
