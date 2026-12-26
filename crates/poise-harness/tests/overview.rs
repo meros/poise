@@ -1165,59 +1165,72 @@ fn a_panel_works_above_it() {
     assert!(active(&comp), "the overview stays up");
 }
 
-/// A window whose picture is below half its size draws about ten times a second, however fast it
-/// could, and at once at its own pace again when the overview has closed.
+/// What is on the screen plays at full speed, however small it is: while the overview opens, is
+/// open and closes, a window that draws 60 times a second is shown 60 times, and one that draws 30
+/// times is shown 30 times, evenly. One on a workspace out of sight does not draw.
 #[test]
-fn a_window_in_a_small_picture_draws_ten_times_a_second() {
-    let comp = start(config());
-    let mut apps: Vec<WaylandTestClient> = Vec::new();
-    for workspace in ["1", "2", "3", "4", "5"] {
+fn a_video_plays_at_its_own_pace_in_the_overview() {
+    let comp = HeadlessCompositor::start_with_gles(W as u32, H as u32, config(), true);
+    let mut apps: Vec<(WaylandTestClient, u64)> = Vec::new();
+    for workspace in ["1", "2", "3"] {
         run(&comp, &format!("workspace {workspace}"));
-        apps.push(open(&comp, workspace, 0xFF80_2020).0);
+        apps.push(open(&comp, workspace, 0xFF80_2020));
     }
-    let settled = |apps: &mut Vec<WaylandTestClient>| {
-        settle(&comp, &mut apps.iter_mut().collect::<Vec<_>>());
-    };
-    settled(&mut apps);
+    settle(
+        &comp,
+        &mut apps.iter_mut().map(|(c, _)| c).collect::<Vec<_>>(),
+    );
 
-    // One second in steps of 10 ms: every window asks again as soon as it has an answer.
-    let answers = |apps: &mut Vec<WaylandTestClient>| {
-        let mut count = vec![0; apps.len()];
-        let mut waits = vec![false; apps.len()];
-        for _ in 0..100 {
-            for (i, app) in apps.iter_mut().enumerate() {
-                if !waits[i] {
-                    app.request_frame();
-                    app.pump(Duration::from_millis(1));
-                    waits[i] = true;
+    // Frames of a screen with 60 Hz. The last window has a new picture for each, and the others
+    // for every second one, but only when the last answer has come.
+    let mut waits = vec![false; apps.len()];
+    let mut shade = vec![0u8; apps.len()];
+    let mut play = |frames: usize, what: &str| -> Vec<usize> {
+        let mut played = vec![0; apps.len()];
+        for frame in 0..frames {
+            for (i, (app, _)) in apps.iter_mut().enumerate() {
+                if waits[i] || (i != 2 && frame % 2 == 1) {
+                    continue;
                 }
+                shade[i] = if shade[i] == 200 { 40 } else { shade[i] + 40 };
+                app.request_frame();
+                app.state.frames_done = 0;
+                app.commit_solid_shm_buffer(0xFF00_0000 | u32::from(shade[i]) << 8);
+                app.pump(Duration::from_millis(2));
+                waits[i] = true;
             }
-            comp.tick_ms(10.0);
-            for (i, app) in apps.iter_mut().enumerate() {
-                app.pump(Duration::from_millis(1));
-                let done = app.state.frames_done;
+            comp.tick_ms(1000.0 / 60.0);
+            let state = inspect(&comp);
+            let seen = comp.capture();
+            for (i, (app, id)) in apps.iter_mut().enumerate() {
+                app.pump(Duration::from_millis(2));
                 if std::mem::take(&mut app.state.frames_done) > 0 {
-                    count[i] += done;
                     waits[i] = false;
+                    played[i] += 1;
+                }
+                let windows = state["windows"].as_array().expect("windows");
+                if !windows.iter().any(|w| w["id"].as_u64() == Some(*id)) {
+                    continue;
+                }
+                let (x, y) = center(drawn(&state, *id));
+                if (4.0..W - 4.0).contains(&x) && (4.0..H - 4.0).contains(&y) && !waits[i] {
+                    let green = seen.pixel(x as u32, y as u32)[1];
+                    assert!(
+                        green.abs_diff(shade[i]) <= 3,
+                        "{what}, frame {frame}: window {i} shows {green}, not {}",
+                        shade[i]
+                    );
                 }
             }
         }
-        count
+        played
     };
+    assert_eq!(play(4, "closed"), [0, 0, 4]);
     run(&comp, "poise_overview open");
-    settled(&mut apps);
-    for app in &mut apps {
-        app.state.frames_done = 0;
-    }
-    let small = answers(&mut apps);
-    assert!(small.iter().all(|n| (8..=11).contains(n)), "{small:?}");
-
+    assert_eq!(play(20, "opens")[2], 20);
+    assert_eq!(play(16, "open"), [8, 8, 16]);
     run(&comp, "poise_overview close");
-    settled(&mut apps);
-    for app in &mut apps {
-        app.state.frames_done = 0;
-    }
-    let full = answers(&mut apps);
-    assert!(full[4] > 50, "the one in sight: {full:?}");
-    assert_eq!(full[..4], [0; 4], "those out of sight");
+    assert_eq!(play(20, "closes")[2], 20);
+    comp.tick_ms(2000.0);
+    assert_eq!(play(4, "closed again"), [0, 0, 4]);
 }

@@ -2,9 +2,10 @@
 //! overview's pictures, and thumbnails. Drawn straight from its full picture, a small one
 //! flickers and loses its text, as most of its pixels are never read.
 //!
-//! A copy costs a pass over the whole window, so a frame makes only a few and the next ones the
-//! rest, nearest first. Until then a window is drawn from the copy of what it showed before, or
-//! from its full picture.
+//! What is on the screen plays at its own pace, however small it is. So a window with a copy gets a
+//! new one in the same frame as its new picture. Only the first copies, which the overview needs for
+//! every window at once, are made over a few frames, nearest first. Until then a window is drawn from
+//! its full picture, which is just as new.
 
 use poise_math::Rect;
 use poise_scene::SurfaceId;
@@ -15,8 +16,8 @@ use crate::graph::{PassKind, RenderGraph};
 /// reads every pixel. A tile carried by its drag is a little larger, and needs none.
 pub const COPY_BELOW: f32 = 0.5;
 
-/// How many pixels of full pictures one frame may copy: two windows that fill a laptop's screen of
-/// 2880x1800. It always makes one copy, however large.
+/// How many pixels of full pictures one frame may copy for the first time: two windows that fill a
+/// laptop's screen of 2880x1800. It always makes one copy, however large.
 pub const PIXELS_PER_FRAME: u64 = 12_000_000;
 
 /// Which picture a copy was made from: the id of its buffer, and the commit.
@@ -55,36 +56,32 @@ pub fn wanted(graph: &RenderGraph) -> Vec<Wanted> {
 }
 
 /// Splits `missing`, the copies that are not of the present picture, into those this frame makes
-/// and those that wait. `made` is the frame that made the old copy of one, if it has one. First
-/// those without any, from the middle of `output` outwards; then the oldest, so that windows that
-/// draw all the time each have their turn.
+/// and those that wait. A window that has a copy, by `has_one`, never waits. The others go from the
+/// middle of `output` outwards.
 pub fn choose(
-    mut missing: Vec<Wanted>,
+    missing: Vec<Wanted>,
     output: Rect,
-    made: impl Fn(SurfaceId) -> Option<u64>,
+    has_one: impl Fn(SurfaceId) -> bool,
 ) -> (Vec<Wanted>, Vec<Wanted>) {
+    let (mut make, mut first): (Vec<_>, Vec<_>) = missing.into_iter().partition(|w| has_one(w.of));
     let middle = output.center();
-    let key = |w: &Wanted| {
+    let away = |w: &Wanted| {
         let at = w.at.center();
-        let away = (at.x - middle.x).hypot(at.y - middle.y);
-        // `None` sorts first.
-        (made(w.of), away)
+        (at.x - middle.x).hypot(at.y - middle.y)
     };
-    missing.sort_by(|a, b| {
-        let ((made_a, away_a), (made_b, away_b)) = (key(a), key(b));
-        made_a.cmp(&made_b).then(away_a.total_cmp(&away_b))
-    });
+    first.sort_by(|a, b| away(a).total_cmp(&away(b)));
     let mut pixels = 0;
-    let fits = missing
+    let fits = first
         .iter()
         .take_while(|w| {
-            let first = pixels == 0;
+            let none_yet = pixels == 0;
             pixels += w.pixels;
-            first || pixels <= PIXELS_PER_FRAME
+            none_yet || pixels <= PIXELS_PER_FRAME
         })
         .count();
-    let wait = missing.split_off(fits);
-    (missing, wait)
+    let wait = first.split_off(fits);
+    make.append(&mut first);
+    (make, wait)
 }
 
 #[cfg(test)]
@@ -115,7 +112,7 @@ mod tests {
             want(2, 480.0, half),
             want(3, 700.0, half),
         ];
-        let (now, wait) = choose(all, OUTPUT, |_| None);
+        let (now, wait) = choose(all, OUTPUT, |_| false);
         assert_eq!(ids(&now), [2, 3]);
         assert_eq!(ids(&wait), [1]);
     }
@@ -123,30 +120,18 @@ mod tests {
     #[test]
     fn a_huge_window_is_copied_too() {
         let all = vec![want(1, 500.0, 5 * PIXELS_PER_FRAME), want(2, 600.0, 1)];
-        let (now, wait) = choose(all, OUTPUT, |_| None);
+        let (now, wait) = choose(all, OUTPUT, |_| false);
         assert_eq!(ids(&now), [1]);
         assert_eq!(ids(&wait), [2]);
     }
 
+    /// A video in a small picture is not held back, also not while the overview opens.
     #[test]
-    fn one_without_a_copy_goes_first_and_then_the_oldest() {
+    fn a_new_picture_of_a_window_with_a_copy_never_waits() {
         let whole = PIXELS_PER_FRAME;
-        let mut wait = vec![
-            want(1, 500.0, whole),
-            want(2, 600.0, whole),
-            want(3, 0.0, whole),
-        ];
-        let made = |of| match of {
-            SurfaceId(1) => Some(9),
-            SurfaceId(2) => Some(4),
-            _ => None,
-        };
-        let mut order = Vec::new();
-        while !wait.is_empty() {
-            let (now, rest) = choose(wait, OUTPUT, made);
-            order.extend(ids(&now));
-            wait = rest;
-        }
-        assert_eq!(order, [3, 2, 1]);
+        let all = (0..10).map(|i| want(i, 50.0 * i as f32, whole)).collect();
+        let (now, wait) = choose(all, OUTPUT, |of| of.0 < 8);
+        assert_eq!(ids(&now), [0, 1, 2, 3, 4, 5, 6, 7, 9]);
+        assert_eq!(ids(&wait), [8]);
     }
 }

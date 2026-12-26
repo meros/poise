@@ -38,7 +38,6 @@ pub(super) struct Pyramid {
     pub levels: Vec<Image>,
     /// What it is a copy of. The window can show a newer picture already.
     pub picture: Picture,
-    pub made_in_frame: u64,
     /// What the levels' colours are relative to.
     pub primaries: ColorPrimaries,
     pub last_used: Instant,
@@ -1123,6 +1122,7 @@ impl FrameContext<'_> {
                 u_fill_key: [0.0; 4],
                 u_fill_key_tolerance: 0.0,
                 u_fill_key_ramp: 0.0,
+                u_halve: [0.0; 2],
             },
             &[image],
             Vertices::Quad,
@@ -1175,6 +1175,7 @@ impl FrameContext<'_> {
                 u_fill_key: key,
                 u_fill_key_tolerance: tolerance,
                 u_fill_key_ramp: ramp,
+                u_halve: [0.0; 2],
             },
             &[&texture.image],
             Vertices::Quad,
@@ -1848,10 +1849,11 @@ pub(super) fn copy_rgb(
         src_peak_ref: 1.0,
         undo_display_curve: false,
     };
-    fill_with_texture(dev, pipelines, rec, texture, true, None, &same, dst)
+    fill_with_texture(dev, pipelines, rec, texture, true, None, &same, false, dst)
 }
 
-/// Decodes `texture` into the linear target `dst`, which it fills.
+/// Decodes `texture` into the linear target `dst`, which it fills. With `halve`, `dst` is half as
+/// wide and high, and each of its pixels is the light of the four under it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn decode_texture(
     dev: &Device,
@@ -1861,6 +1863,7 @@ pub(super) fn decode_texture(
     opaque: bool,
     src: Option<Rect>,
     working: &ColorPrimaries,
+    halve: bool,
     dst: &Image,
 ) -> Result<(), RenderError> {
     let color = SurfaceColorTransform::new(
@@ -1872,7 +1875,9 @@ pub(super) fn decode_texture(
     if foreign {
         rec.use_image(dev, &texture.image, ImageState::Sampled);
     }
-    let done = fill_with_texture(dev, pipelines, rec, texture, opaque, src, &color, dst);
+    let done = fill_with_texture(
+        dev, pipelines, rec, texture, opaque, src, &color, halve, dst,
+    );
     if foreign && done.is_ok() {
         rec.use_image(dev, &texture.image, ImageState::Foreign);
     } else if foreign {
@@ -1891,6 +1896,7 @@ fn fill_with_texture(
     opaque: bool,
     src: Option<Rect>,
     color: &SurfaceColorTransform,
+    halve: bool,
     dst: &Image,
 ) -> Result<(), RenderError> {
     let size = [dst.width as f32, dst.height as f32];
@@ -1917,6 +1923,11 @@ fn fill_with_texture(
             u_fill_key: [0.0; 4],
             u_fill_key_tolerance: 0.0,
             u_fill_key_ramp: 0.0,
+            u_halve: if halve {
+                size.map(|side| 0.25 / side)
+            } else {
+                [0.0; 2]
+            },
         },
         &[&texture.image],
         Vertices::Quad,

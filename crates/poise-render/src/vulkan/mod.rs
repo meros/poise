@@ -202,6 +202,7 @@ struct Resources {
     /// Where frames for the CPU are drawn.
     memory: HashMap<MemoryKey, MemoryTarget>,
     pyramids: HashMap<SurfaceId, Pyramid>,
+    spare: SpareImages,
     textures: HashMap<u64, Texture>,
     /// Client dmabufs seen lately. A client draws into a few buffers in turn, and each commit gives
     /// one of them a new id.
@@ -227,6 +228,37 @@ struct Resources {
 struct EdgeSamples {
     images: Vec<Image>,
     buffer: Option<device::Buffer>,
+}
+
+/// What small copies were made with, kept for the next ones: a video needs a new copy for each of
+/// its pictures, and making its images took longer than drawing them.
+#[derive(Default)]
+struct SpareImages(Vec<(Image, Instant)>);
+
+/// How long a spare image waits for its next use: longer than a slow video's picture lasts.
+const SPARE_IMAGE_KEPT: Duration = Duration::from_millis(500);
+
+impl SpareImages {
+    /// One with those properties. What it holds is not known.
+    fn take(
+        &mut self,
+        dev: &Device,
+        (width, height): (u32, u32),
+        format: vk::Format,
+        kind: ImageKind,
+    ) -> Result<Image, RenderError> {
+        let fits = |(i, _): &(Image, Instant)| {
+            (i.width, i.height, i.format, i.kind) == (width, height, format, kind)
+        };
+        match self.0.iter().position(fits) {
+            Some(at) => Ok(self.0.swap_remove(at).0),
+            None => dev.create_image(width, height, format, kind),
+        }
+    }
+
+    fn give(&mut self, images: impl IntoIterator<Item = Image>, now: Instant) {
+        self.0.extend(images.into_iter().map(|image| (image, now)));
+    }
 }
 
 /// Which [`MemoryTarget`] a frame is drawn into.
@@ -378,6 +410,7 @@ impl VulkanRenderBackend {
                 pools: Vec::new(),
                 memory: HashMap::new(),
                 pyramids: HashMap::new(),
+                spare: SpareImages::default(),
                 textures: HashMap::new(),
                 dmabufs: HashMap::new(),
                 screens: HashMap::new(),
@@ -465,7 +498,8 @@ impl VulkanRenderBackend {
             staging: res.recorder.buffer_bytes(),
             output_pools: res.pools.len() as u64,
             mipmap_entries: res.pyramids.len() as u64,
-            mipmap: res.pyramids.values().map(Pyramid::bytes).sum(),
+            mipmap: res.pyramids.values().map(Pyramid::bytes).sum::<u64>()
+                + res.spare.0.iter().map(|(i, _)| i.bytes()).sum::<u64>(),
             ..GpuMemory::default()
         };
         for pool in &res.pools {
@@ -562,6 +596,7 @@ impl VulkanRenderBackend {
             .drain(..)
             .flat_map(OutputPool::into_images)
             .chain(res.pyramids.drain().flat_map(|(_, p)| p.levels))
+            .chain(res.spare.0.drain(..).map(|(image, _)| image))
             .chain(screens.into_values().map(|s| s.image))
             .collect();
         let memory = std::mem::take(&mut res.memory);
@@ -1319,6 +1354,15 @@ impl VulkanRenderBackend {
         }
         // The last frame of every output: what each output drew last time.
         let recent_frames = res.pools.len().max(1) as u64;
+        let kept = after.min(SPARE_IMAGE_KEPT);
+        let spare = std::mem::take(&mut res.spare.0);
+        for (image, used) in spare {
+            if idle_since(Some(used), now, kept) {
+                freed.push(image);
+            } else {
+                res.spare.0.push((image, used));
+            }
+        }
         let mut total = 0;
         res.pyramids.retain(|_, p| {
             let keep = !idle_since(Some(p.last_used), now, after);
@@ -1394,6 +1438,7 @@ impl VulkanRenderBackend {
             wallpaper_id,
             ramp,
             edge_samples: _,
+            spare: _,
         } = self.res.as_mut().expect("resources live until drop");
         let pool = pools
             .iter_mut()
@@ -1586,9 +1631,8 @@ impl VulkanRenderBackend {
         Ok(())
     }
 
-    /// Makes the halved copies this frame's thumbnails lack. They stay for the next frames;
-    /// [`Self::release_idle`] keeps them within a budget. Returns how many buffers were halved.
-    /// Makes the small copies `graph` draws from, as many as one frame may (`copies.rs`).
+    /// Makes the small copies `graph` draws from and lacks, as `copies.rs` says. They stay for the
+    /// next frames; [`Self::release_idle`] keeps them within a budget.
     fn build_pyramids(
         &mut self,
         graph: &RenderGraph,
@@ -1611,8 +1655,8 @@ impl VulkanRenderBackend {
         if missing.is_empty() {
             return Ok(());
         }
-        let made = |of| res.pyramids.get(&of).map(|p| p.made_in_frame);
-        let (make, wait) = copies::choose(missing, graph.output_rect, made);
+        let has_one = |of| res.pyramids.contains_key(&of);
+        let (make, wait) = copies::choose(missing, graph.output_rect, has_one);
         stats.copies_wait_at = wait.iter().map(|w| w.at).collect();
         for want in make {
             let res = self.res.as_mut().expect("resources live until drop");
@@ -1620,12 +1664,17 @@ impl VulkanRenderBackend {
                 continue;
             };
             let opaque = texture.opaque || want.opaque;
+            // The old copy's images hold the new one.
+            if let Some(old) = res.pyramids.remove(&want.of) {
+                res.spare.give(old.levels, now);
+            }
             let mut unused = Vec::new();
             let mut levels = Vec::new();
             let made = build_pyramid(
                 &self.dev,
                 &res.pipelines,
                 &mut res.recorder,
+                &mut res.spare,
                 texture,
                 opaque,
                 &primaries,
@@ -1641,15 +1690,13 @@ impl VulkanRenderBackend {
                     levels,
                     picture: want.picture,
                     primaries,
-                    made_in_frame: frame_seq,
                     last_used: now,
                     last_used_frame: frame_seq,
                 };
-                let old = res.pyramids.insert(want.of, pyramid);
-                unused.extend(old.into_iter().flat_map(|p| p.levels));
+                res.pyramids.insert(want.of, pyramid);
                 stats.mipmap_builds += 1;
             }
-            self.free(unused);
+            res.spare.give(unused, now);
             made?;
         }
         Ok(())
@@ -1681,6 +1728,7 @@ impl Drop for VulkanRenderBackend {
                     .filter_map(Rc::into_inner)
                     .chain(res.screens.into_values().map(|s| s.image))
                     .chain(res.pyramids.into_values().flat_map(|p| p.levels))
+                    .chain(res.spare.0.into_iter().map(|(image, _)| image))
                     .chain(res.pools.into_iter().flat_map(OutputPool::into_images))
                     .chain(res.ramp.map(|(_, image)| image))
                     .chain(res.edge_samples.images)
@@ -1747,6 +1795,7 @@ fn build_pyramid(
     dev: &Device,
     pipelines: &Pipelines,
     rec: &mut Recorder,
+    spare: &mut SpareImages,
     texture: &Texture,
     opaque: bool,
     working: &ColorPrimaries,
@@ -1759,24 +1808,18 @@ fn build_pyramid(
         return Ok(());
     }
     rec.begin(dev)?;
-    scratch.push(dev.create_image(w, h, format, ImageKind::Scene)?);
+    (w, h) = ((w / 2).max(1), (h / 2).max(1));
+    levels.push(spare.take(dev, (w, h), format, ImageKind::Target)?);
     frame::decode_texture(
-        dev,
-        pipelines,
-        rec,
-        texture,
-        opaque,
-        None,
-        working,
-        &scratch[0],
+        dev, pipelines, rec, texture, opaque, None, working, true, &levels[0],
     )?;
     while (w > 32 || h > 32) && levels.len() < 6 {
         let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-        scratch.push(dev.create_image(nw, h, format, ImageKind::Target)?);
-        levels.push(dev.create_image(nw, nh, format, ImageKind::Target)?);
+        scratch.push(spare.take(dev, (nw, h), format, ImageKind::Target)?);
+        levels.push(spare.take(dev, (nw, nh), format, ImageKind::Target)?);
         let n = levels.len();
-        let from = if n == 1 { &scratch[0] } else { &levels[n - 2] };
-        let across = &scratch[n];
+        let from = &levels[n - 2];
+        let across = &scratch[n - 2];
         frame::fill_from(
             dev,
             pipelines,
@@ -1881,6 +1924,7 @@ fn sample_edge_colors<'a>(
             opaque || texture.opaque,
             src,
             &ColorPrimaries::SRGB,
+            false,
             image,
         )?;
         rec.read_back_at(dev, image, buffer, each * i as u64);
