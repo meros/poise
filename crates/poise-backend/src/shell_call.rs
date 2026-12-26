@@ -159,6 +159,7 @@ impl PoiseState {
             }
             Effect::CursorShape(shape) => self.shell_cursor_shape = shape,
             // Answered after the call, with the shell in place again: a command may send input.
+            Effect::SwitchLayout { selector, step } => self.switch_layout(&selector, step),
             Effect::EngineCommand(command) => self.engine_commands.push_back(command),
         }
     }
@@ -189,6 +190,7 @@ impl PoiseState {
         self.live_windows.remove(&window);
         self.let_draw_at.remove(&window);
         self.filmed.borrow_mut().forget(window);
+        self.suspension.forget(window);
     }
 
     /// What waited for the shell to be back: pointer warps (on DRM they wait for the frame) and
@@ -201,6 +203,7 @@ impl PoiseState {
             }
             self.cursor_dirty = true;
         }
+        self.tell_input_news();
         for trigger in std::mem::take(&mut self.deferred_switch_triggers) {
             self.handle_switch_trigger(trigger);
         }

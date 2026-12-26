@@ -39,7 +39,7 @@ Needs PipeWire, `xdg-desktop-portal` and `xdg-desktop-portal-wlr` running in the
    `dbus-update-activation-environment --systemd` and starts `poise-session.target` at startup
    (`PoiseState::start_systemd_session`; `POISE_SYSTEMD_SESSION=0` opts out), so D-Bus-activated portals find the
    compositor. The nested backend does not export: it must not take over the host session's portals.
-2. **Portal selection.** `dev/session/poise-portals.conf` routes `Screenshot` and `ScreenCast` to `wlr` and everything
+2. **Portal selection.** `dist/poise-portals.conf` routes `Screenshot` and `ScreenCast` to `wlr` and everything
    else to `gtk`. The Nix package installs it to `share/xdg-desktop-portal/poise-portals.conf`.
    - NixOS:
      ```nix
@@ -49,7 +49,7 @@ Needs PipeWire, `xdg-desktop-portal` and `xdg-desktop-portal-wlr` running in the
        configPackages = [ poise ];
      };
      ```
-   - Elsewhere: `install -Dm644 dev/session/poise-portals.conf ~/.config/xdg-desktop-portal/poise-portals.conf`.
+   - Elsewhere: `install -Dm644 dist/poise-portals.conf ~/.config/xdg-desktop-portal/poise-portals.conf`.
 3. **Output chooser.** With more than one output xdpw asks which one to share; configure a chooser in
    `~/.config/xdg-desktop-portal-wlr/config`, e.g.
    ```ini

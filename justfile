@@ -31,7 +31,6 @@ check: check-deps
 # Dependency direction between the workspace crates (docs/ENGINE_AND_SHELL.md), and the bench's features
 check-deps:
     python3 dev/test-check-crate-deps.py
-    python3 dev/test-dev-scripts.py
     python3 dev/check-crate-deps.py
     python3 dev/check-bench-features.py
 
@@ -46,6 +45,11 @@ fmt:
 # Build poise, poisectl and poise-host
 build:
     cargo build --bin poise --bin poisectl --bin poise-host
+
+# Install into PREFIX, after `cargo build --release` of the three programs (dist/install.sh)
+install PREFIX="/usr/local":
+    ./dist/licences.py > target/release/licences.txt
+    ./dist/install.sh {{PREFIX}} target/release target/release/licences.txt
 
 # Poise in a window (dev/run-nested.sh)
 nested *ARGS:

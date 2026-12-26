@@ -200,5 +200,5 @@ CRASH="$(ls -1t "$STATE_DIR"/crash-*.log 2>/dev/null | head -n1 || true)"
 if [[ -n "$CRASH" && "$CRASH" -nt "$STATE_DIR/run-tty-latest.log" ]] || [[ -n "$CRASH" && "$CRASH" -nt "$LOG" ]]; then
     echo "--- crash report: $CRASH ---"
 fi
-echo "run-tty: collect everything with $ROOT/dev/collect-logs.sh"
+echo "run-tty: collect everything with poisectl report"
 exit "$STATUS"

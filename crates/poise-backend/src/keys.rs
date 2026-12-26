@@ -175,6 +175,7 @@ impl PoiseState {
             self.user_acted_on(to.as_ref(), serial);
         }
         self.finish_key();
+        self.tell_layout_switch();
     }
 
     /// A key that a client sent as a command (`poise_key`). The shell hears that nobody pressed it.

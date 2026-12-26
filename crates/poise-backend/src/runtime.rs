@@ -130,7 +130,7 @@ pub const HEAP_TRIM_AFTER: Duration = Duration::from_secs(10);
 
 /// Give the pages of freed heap memory back to the system. glibc keeps them after large
 /// transient buffers (a wallpaper decode, a capture, a reload), so a long session's heap grew to
-/// about 100 MB of mostly free memory that went to swap (docs/history/efficiency.md, item 14).
+/// about 100 MB of mostly free memory that went to swap.
 fn trim_heap() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: malloc_trim has no preconditions; it only releases free memory.
@@ -322,6 +322,7 @@ impl SharedRuntime {
         };
         consider(&mut earliest, state.next_key_repeat_deadline());
         consider(&mut earliest, state.next_pointer_hide());
+        consider(&mut earliest, state.next_suspend());
         // A new window settling: wake each frame until it commits or its timeout passes.
         consider(
             &mut earliest,
@@ -386,6 +387,7 @@ impl SharedRuntime {
             state.color_management_state.flush_pending_infos();
             state.tick_key_repeat();
             state.tick_pointer_hide();
+            state.tick_suspend();
 
             // The shell answers what waits on its sockets (non-blocking) and sends its events.
             // The engine answers its part after `post_dispatch`, so that a command sees what

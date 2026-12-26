@@ -10,7 +10,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use poise_config::DeviceSettings;
 use poise_shell::config::or_default;
+use poise_shell::input_settings::{InputChange, add_command};
 use poise_shell::{Effect, Effects, Engine};
 use poise_types::{HideCursor, LookKind, Setting, TitleClass, TitleColors, Wallpaper};
 use poise_wm::{OutputRef, OwnGaps, SideGaps, WindowRule, WmState};
@@ -43,6 +45,9 @@ pub(crate) struct RuntimeSettings {
     /// `seat <name> hide_cursor`.
     #[serde(deserialize_with = "or_default")]
     hide_cursor: HideCursor,
+    /// `input` commands.
+    #[serde(deserialize_with = "or_default")]
+    input: Vec<(String, DeviceSettings)>,
     #[serde(deserialize_with = "or_default")]
     floating_snap: Option<bool>,
     #[serde(deserialize_with = "or_default")]
@@ -102,6 +107,7 @@ impl ShellI3 {
                 .then(|| wm.workspace_gaps.clone()),
             settings: self.settings_set.clone(),
             hide_cursor: self.hide_cursor_set,
+            input: self.input_set.clone(),
             floating_snap: (wm.snap.enabled != config.layout.floating_snap)
                 .then_some(wm.snap.enabled),
             hide_lone_tab: (wm.hide_lone_tab != config.appearance.hide_lone_tab)
@@ -147,6 +153,10 @@ impl ShellI3 {
         if !settings.hide_cursor.is_default() {
             self.set_hide_cursor(settings.hide_cursor, fx);
         }
+        if !settings.input.is_empty() {
+            self.input_set = settings.input;
+            self.configure_engine(fx);
+        }
         if let Some(on) = settings.floating_snap {
             self.wm.snap.enabled = on;
         }
@@ -191,8 +201,49 @@ impl ShellI3 {
     /// `seat <name> hide_cursor` as a command: it holds until a reload.
     pub(crate) fn set_hide_cursor(&mut self, set: HideCursor, fx: &mut Effects) {
         self.hide_cursor_set = self.hide_cursor_set.with(set);
+        self.configure_engine(fx);
+    }
+
+    fn configure_engine(&mut self, fx: &mut Effects) {
         self.refresh_engine_config();
         fx.push(Effect::Configure(Box::new(self.engine.clone())));
+    }
+
+    /// `input <selector> ...`: a setting holds until a reload.
+    pub(crate) fn change_input(
+        &mut self,
+        eng: &mut dyn Engine,
+        selector: &str,
+        change: &InputChange,
+        fx: &mut Effects,
+    ) {
+        let selector = selector.to_owned();
+        match change {
+            InputChange::Set(set) => {
+                add_command(&mut self.input_set, selector, set.as_ref().clone());
+            }
+            InputChange::ToggleEvents(modes) => {
+                let mut devices = eng.input_devices();
+                devices.retain(|d| d.is_named_by(&selector));
+                // A keyboard with a mouse in it is there twice.
+                devices.dedup_by(|a, b| a.identifier == b.identifier);
+                for device in devices {
+                    let now = modes.iter().position(|m| Some(*m) == device.set.events);
+                    let next = now.map_or(0, |at| (at + 1) % modes.len());
+                    let set = DeviceSettings {
+                        events: Some(modes[next]),
+                        ..DeviceSettings::default()
+                    };
+                    add_command(&mut self.input_set, device.identifier, set);
+                }
+            }
+            InputChange::SwitchLayout(step) => {
+                let step = *step;
+                fx.push(Effect::SwitchLayout { selector, step });
+                return;
+            }
+        }
+        self.configure_engine(fx);
     }
 
     /// `output ... bg <source> <mode>`: stays until a reload brings another wallpaper.

@@ -12,6 +12,8 @@
 - **Private windows:** `for_window [app_id="..."] poise_private on` keeps a window out of screen
   sharing. You see it as always, and others see a grey area. [What it does and what it cannot
   do](PRIVATE_WINDOWS.md).
+- **A panel can ask what Poise can do:** `poise_features` in the answer to `get_version`. [Interfaces
+  for panels](PANELS.md) says what each name promises.
 - The look `win31` is now called `retro`. The old name still works in a config, in a command and
   over a live switch.
 - **The look can be set.** Every setting of borders, corners, blur, shadows, titles and motion works
@@ -32,16 +34,29 @@
   `seat * hide_cursor 3000` after three seconds without use. Both are off by default.
 - **A pinned window plays at full speed.** A video on a hidden workspace that a panel shows live had 20 to
   30 pictures a second; now it has as many as the panel asks for, up to the rate of the screen.
+- **Windows that nobody sees are told so** after three seconds: on a hidden workspace, behind a tab,
+  in the scratchpad, with the screen off or locked. Apps that listen can stop working for nobody;
+  Chrome 159 does not listen yet. Shared windows, and those in the overview, are not told. [How](SWAY_PARITY.md#windows-that-nobody-sees).
 - `poise-host ctl` and `poisectl` end quietly when the program that reads their output ends first.
 - Apps no longer lose touch for a moment when Poise crashes right after a touchscreen was added.
 - **mpv starts on a screen at scale 1.** Poise told it that its window was on the screen before
   the window was there, and mpv then asked for a size of 0x0 and was disconnected.
+- **`ffplay` opens its window on every scaled screen.** On some, such as 1280 pixels wide at scale
+  1.5, Poise told the hidden window its scale too early, and it was never shown.
 - **A mistake in the config shows on the screen,** with the file, the line and what is wrong. A
   reload with a mistake in the file changes nothing, as in sway, and a config that cannot be read at
   all no longer keeps Poise from starting. Lines of sway's that have no effect here stay in the log
   and in `poise --check-config`. A panel can show the errors instead: see
   [When a line is wrong](SETTINGS.md#when-a-line-is-wrong).
-- **No command says "done" for nothing.** `inhibit_idle`, `input ...`, a `mode` that does not exist
+- **`input` works for one device,** by its identifier, by `type:` or by `*`, with sway's order, at
+  start, at a reload, when a device is plugged in, and as a command. Nearly all of sway's settings are
+  there now. Two keyboards can have different layouts, `xkb_switch_layout` switches them, and
+  `get_inputs` and the new `input` event tell what is in force. Two things differ from before: `*`
+  reaches touchpads too, and a setting for one device no longer reaches the others of its kind.
+  Tested with simulated devices only. See [Input](SETTINGS.md#input-output-and-seat).
+- Programs that use the Rust library swayipc can read the version of Poise. `get_workspaces` has all
+  that sway sends, and a workspace or screen has the same id there as in `get_tree`.
+- **No command says "done" for nothing.** `inhibit_idle`, a `mode` that does not exist
   and others like them now fail and say why, and `border toggle` really toggles. Scripts that check
   the answer may see a failure where there was a false success.
 - `poise --check-config` ends with status 1 when a line has a mistake, and `poise-host ctl switch`
@@ -131,7 +146,7 @@ The first version meant for every day, for people who like sway.
 
 - Poise has run every day on one laptop only, with Intel graphics and NixOS.
 - HDR is off, and gives a black picture on that laptop's own screen.
-- One graphics card, and one set of settings for each kind of input device.
+- One graphics card. The settings for one input device have not been tried on many real devices.
 - Vulkan as the default is new. It has run on one kind of Intel graphics only, never on AMD or
   NVIDIA. A login on a real screen has worked once. It has not been through several normal days, or
   a real sleep and wake: see [VULKAN.md](VULKAN.md#why-vulkan-is-the-default).
