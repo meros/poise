@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 
-use poise_desktop::{Desktop, Look, LookMetrics, Panels, PartAt, Surroundings};
+use poise_desktop::{Desktop, Look, LookMetrics, NoticeStyle, Panels, PartAt, Surroundings};
 use poise_math::Point;
 use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
 use poise_shell::World;
@@ -12,6 +12,19 @@ use poise_types::{OutputId, WindowId};
 use crate::{Input, OutputInfo, RetroLook, Target};
 
 impl Look for RetroLook {
+    fn notice_style(&self) -> NoticeStyle {
+        let theme = &self.theme;
+        NoticeStyle {
+            paper: theme.menu.linear(),
+            ink: theme.menu_text.linear(),
+            soft: theme.menu_text.linear(),
+            accent: theme.line.linear(),
+            radius: 0.0,
+            font: theme.font.clone(),
+            font_size: theme.font_size,
+        }
+    }
+
     fn output_metrics(
         &mut self,
         scales: &BTreeMap<OutputId, f32>,

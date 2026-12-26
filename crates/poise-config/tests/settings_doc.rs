@@ -34,8 +34,13 @@ fn assert_documented(names: &[String]) {
 #[test]
 fn every_setting_of_the_sway_parser_is_documented() {
     let src = include_str!("../src/sway.rs");
-    let names = arms(src, "match head {", "\n                other => {", 16);
-    assert!(names.len() > 40, "{names:?}");
+    let names = arms(
+        src,
+        "match head {",
+        "\n                word if is_word_of_sway_only",
+        16,
+    );
+    assert!(names.len() >= 40, "{names:?}");
     assert_documented(&names);
 }
 
@@ -90,9 +95,12 @@ fn every_command_is_documented() {
         .expect("the arm");
     let gone = &before[before.rfind("name @ (").expect("its names")..];
     names.retain(|n| !gone.contains(&format!("\"{n}\"")));
-    let dropped = src.split_once("const READ_AND_DROPPED").expect("the list");
-    let dropped = dropped.1.split_once("];").expect("its end").0;
-    names.extend(dropped.split('"').skip(1).step_by(2).map(str::to_owned));
+    // What only answers that the config has it, or that Poise does not.
+    for list in ["const CONFIG_ONLY", "const NOT_HERE"] {
+        let list = src.split_once(list).expect("the list");
+        let list = list.1.split_once("];").expect("its end").0;
+        names.extend(list.split('"').skip(1).step_by(2).map(str::to_owned));
+    }
     assert!(names.len() > 55, "{names:?}");
     assert_documented(&names);
 }
@@ -143,7 +151,7 @@ fn poises_own_settings_have_the_defaults_shown() {
         assert_eq!(set.config, empty, "{row}");
         seen += 1;
     }
-    assert_eq!(seen, 7);
+    assert_eq!(seen, 8);
 }
 
 /// What the page calls ignored gives a warning, and nothing else in the config changes.

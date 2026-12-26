@@ -175,6 +175,23 @@ keep their place until they can make room, and the new one is drawn below them m
 
 While something is held, the look keeps the old layout of that space whole.
 
+## What is on the screen plays at full speed
+
+The owner's rule: everything that is shown plays at its own pace, whatever its size. A window that
+is seen gets its frame callbacks and presentation feedback from the screen it is on, for every frame
+of it. No window is held back because it is small, because there are many, or because a frame might
+be late.
+
+Work is saved elsewhere:
+
+- **What is not on the screen draws nothing:** another workspace, another tab, a place outside the
+  screen. A client that captures such a window is the exception.
+- **A small copy is made again only when its window has a new picture** (`copies.rs`).
+- **At rest nothing is drawn** and no timer runs.
+
+The scenes `overview`, `overview_live`, `overview_video` and `overview_drag` of `just baseline`
+count the work of each frame ([PERFORMANCE.md](PERFORMANCE.md)).
+
 ## Never stretch
 
 A client's picture is only drawn at the size it was drawn for. This holds for every change of size:

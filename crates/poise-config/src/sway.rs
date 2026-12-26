@@ -14,11 +14,12 @@ use poise_input::{Modifiers, ShortcutsInhibitorPolicy, parse_gesture_spec};
 use poise_types::{BadValue, HideCursor, Setting, TitleBars, TitleClass, TitleColors};
 use poise_wm::{
     BACKGROUND_FALLBACK, BORDER_NORMAL, FocusWrapping, HideEdgeBorders, LayoutMode, NoEffect,
-    SmartBorders, SmartGaps, TRANSFORM_DIRECTION, WorkspaceAssignment,
-    layer_effects_without_effect, parse_assign_rule, parse_for_window_rule, parse_gap,
-    parse_output_directive, parse_private_layer, parse_sway_commands, set_gap,
-    split_output_directives, without_effect,
+    ParseCommandError, SmartBorders, SmartGaps, TRANSFORM_DIRECTION, WorkspaceAssignment,
+    is_unsupported_output_setting, is_word_of_sway_only, layer_effects_without_effect,
+    parse_assign_rule, parse_for_window_rule, parse_gap, parse_output_directive,
+    parse_private_layer, parse_sway_commands, set_gap, split_output_directives, without_effect,
 };
+use xkbcommon::xkb;
 
 use crate::{
     ConfigWarning, FloatingModifierConfig, FocusFollowsMouse, FocusOnWindowActivation, PoiseConfig,
@@ -30,6 +31,24 @@ use crate::{
 pub struct SwayParseResult {
     pub config: PoiseConfig,
     pub warnings: Vec<ConfigWarning>,
+}
+
+/// Why a line is not applied as it is written.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// It is a mistake, in sway too.
+    Wrong(String),
+    /// Sway has it and Poise does not.
+    Without(String),
+}
+
+impl From<ParseCommandError> for Refused {
+    fn from(error: ParseCommandError) -> Self {
+        match error {
+            ParseCommandError::Unsupported(message) => Self::Without(format!("{message}, ignored")),
+            other => Self::Wrong(other.to_string()),
+        }
+    }
 }
 
 const MOUSE_WARPING: NoEffect = NoEffect {
@@ -61,7 +80,8 @@ enum BlockKind {
     LayerEffects(String, usize),
     /// `poise_edge { ... }`.
     Edge,
-    Ignored,
+    /// How many blocks are open in it.
+    Ignored(u32),
 }
 
 struct ParseCtx {
@@ -98,6 +118,18 @@ impl ParseCtx {
         }
     }
 
+    /// A line that sway would not take either, or a mistake in one of Poise's own: an error.
+    fn wrong(
+        &mut self,
+        file: Option<&Path>,
+        line: usize,
+        directive: impl Into<String>,
+        message: impl Into<String>,
+    ) {
+        self.tell(file, line, directive.into(), Refused::Wrong(message.into()));
+    }
+
+    /// A line that is right for sway and has no effect here: a warning.
     fn warn(
         &mut self,
         file: Option<&Path>,
@@ -105,11 +137,25 @@ impl ParseCtx {
         directive: impl Into<String>,
         message: impl Into<String>,
     ) {
+        self.tell(
+            file,
+            line,
+            directive.into(),
+            Refused::Without(message.into()),
+        );
+    }
+
+    fn tell(&mut self, file: Option<&Path>, line: usize, directive: String, why: Refused) {
+        let (error, message) = match why {
+            Refused::Wrong(message) => (true, message),
+            Refused::Without(message) => (false, message),
+        };
         self.warnings.push(ConfigWarning {
             file: file.map(Path::to_path_buf),
             line,
-            directive: directive.into(),
-            message: message.into(),
+            directive,
+            message,
+            error,
         });
     }
 
@@ -163,6 +209,7 @@ impl ParseCtx {
 
     fn parse_str(&mut self, src: &str, base_dir: Option<&Path>, current_file: Option<&Path>) {
         let mut block: Option<BlockKind> = None;
+        let mut opened = (String::new(), 0);
         let mut layer_fx_buf = String::new();
 
         for (line_no, raw_line) in join_continuations(src) {
@@ -185,8 +232,22 @@ impl ParseCtx {
                 continue;
             }
 
+            if let Some(BlockKind::Ignored(depth)) = &mut block {
+                if line.ends_with('{') {
+                    *depth += 1;
+                    continue;
+                }
+                if line == "}" && *depth > 0 {
+                    *depth -= 1;
+                    continue;
+                }
+            }
+
             // Handle closing brace of a block.
             if line == "}" {
+                if block.is_none() {
+                    self.wrong(current_file, line_no, "}", "no block is open here");
+                }
                 if let Some(BlockKind::LayerEffects(ns, start)) = block.take() {
                     self.apply_layer_effects(ns, &layer_fx_buf, current_file, start);
                     layer_fx_buf.clear();
@@ -200,26 +261,8 @@ impl ParseCtx {
             if let Some(active) = &block {
                 match active {
                     BlockKind::Mode(mode_name) => {
-                        if let Some(b) = parse_bindsym(line, mode_name) {
-                            self.check_binding(current_file, line_no, line, &b.raw_command);
-                            self.custom_bindings.push(b);
-                        } else {
-                            let what = if is_key_binding(line) {
-                                "could not parse keybinding"
-                            } else {
-                                "unrecognized directive"
-                            };
-                            let head = split_tokens(line)
-                                .into_iter()
-                                .next()
-                                .unwrap_or_else(|| line.to_string());
-                            self.warn(
-                                current_file,
-                                line_no,
-                                head,
-                                format!("{what} inside mode '{mode_name}': {line}"),
-                            );
-                        }
+                        let mode_name = mode_name.clone();
+                        self.apply_binding(line, &mode_name, current_file, line_no);
                     }
                     BlockKind::Input(selector) => {
                         self.apply_input(selector, &split_tokens(line), current_file, line_no);
@@ -240,7 +283,7 @@ impl ParseCtx {
                     BlockKind::Edge => {
                         self.setting("poise_edge", &split_tokens(line), current_file, line_no);
                     }
-                    BlockKind::Ignored => {}
+                    BlockKind::Ignored(_) => {}
                 }
                 continue;
             }
@@ -248,6 +291,7 @@ impl ParseCtx {
             // Opening a block (`{` at end of line)?
             if let Some(header) = line.strip_suffix('{').map(str::trim) {
                 let tokens = split_tokens(header);
+                opened = (header.to_string(), line_no);
                 match tokens.first().map(String::as_str) {
                     Some("mode") => {
                         // `--pango_markup` is for a bar that shows the name.
@@ -279,67 +323,25 @@ impl ParseCtx {
                             "bar",
                             "not supported by Poise, ignored: start a bar with `exec`",
                         );
-                        block = Some(BlockKind::Ignored);
+                        block = Some(BlockKind::Ignored(0));
                     }
                     other => {
                         let name = other.unwrap_or("{").to_string();
-                        self.warn(
+                        self.wrong(
                             current_file,
                             line_no,
                             name,
                             format!("unrecognized block directive: {header}"),
                         );
-                        block = Some(BlockKind::Ignored);
+                        block = Some(BlockKind::Ignored(0));
                     }
                 }
                 continue;
             }
 
             // Single-line top-level directives.
-            if line.starts_with("bindsym") || line.starts_with("bindcode") {
-                if let Some(b) = parse_bindsym(line, "default") {
-                    self.check_binding(current_file, line_no, line, &b.raw_command);
-                    self.custom_bindings.push(b);
-                } else {
-                    let head = split_tokens(line)
-                        .into_iter()
-                        .next()
-                        .unwrap_or_else(|| "bindsym".to_string());
-                    self.warn(
-                        current_file,
-                        line_no,
-                        head,
-                        format!("could not parse keybinding: {line}"),
-                    );
-                }
-                continue;
-            }
-            if line.starts_with("bindswitch") {
-                if let Some((sb, commands)) = parse_bindswitch(line) {
-                    self.check_commands(current_file, line_no, commands);
-                    self.switch_bindings.push(sb);
-                } else {
-                    self.warn(
-                        current_file,
-                        line_no,
-                        "bindswitch",
-                        format!("could not parse bindswitch: {line}"),
-                    );
-                }
-                continue;
-            }
-            if line.starts_with("bindgesture") {
-                if let Some(gb) = parse_bindgesture(line) {
-                    self.check_binding(current_file, line_no, line, &gb.raw_command);
-                    self.gesture_bindings.push(gb);
-                } else {
-                    self.warn(
-                        current_file,
-                        line_no,
-                        "bindgesture",
-                        format!("could not parse bindgesture: {line}"),
-                    );
-                }
+            if is_binding(line) {
+                self.apply_binding(line, "default", current_file, line_no);
                 continue;
             }
 
@@ -356,7 +358,7 @@ impl ParseCtx {
                         self.check_commands(current_file, line_no, line);
                         self.cfg.window_assigns.push(rule);
                     }
-                    Err(err) => self.warn(current_file, line_no, "assign", err.to_string()),
+                    Err(err) => self.tell(current_file, line_no, head.to_string(), err.into()),
                 },
                 "gaps" => {
                     let args: Vec<&str> = tokens[1..].iter().map(String::as_str).collect();
@@ -377,7 +379,7 @@ impl ParseCtx {
                     if let Some(mode) = tokens.get(1).and_then(|v| SmartGaps::parse(v)) {
                         self.cfg.layout.smart_gaps = mode;
                     } else {
-                        self.warn(
+                        self.wrong(
                             current_file,
                             line_no,
                             "smart_gaps",
@@ -389,7 +391,7 @@ impl ParseCtx {
                     if let Some(mode) = tokens.get(1).and_then(|v| SmartBorders::parse(v)) {
                         self.cfg.appearance.smart_borders = mode;
                     } else {
-                        self.warn(
+                        self.wrong(
                             current_file,
                             line_no,
                             "smart_borders",
@@ -412,7 +414,7 @@ impl ParseCtx {
                         self.cfg.appearance.hide_edge_borders = HideEdgeBorders::None;
                         self.no_effect(current_file, line_no, HIDE_EDGE_BORDERS);
                     } else {
-                        self.warn(
+                        self.wrong(
                             current_file,
                             line_no,
                             "hide_edge_borders",
@@ -430,7 +432,7 @@ impl ParseCtx {
                 }
                 "floating_modifier" => match parse_floating_modifier(&tokens[1..]) {
                     Some(fm) => self.cfg.floating_modifier = fm,
-                    None => self.warn(
+                    None => self.wrong(
                         current_file,
                         line_no,
                         "floating_modifier",
@@ -439,7 +441,7 @@ impl ParseCtx {
                 },
                 "floating_minimum_size" => match parse_size_pair(&tokens[1..]) {
                     Some(sz) => self.cfg.layout.floating_minimum_size = sz,
-                    None => self.warn(
+                    None => self.wrong(
                         current_file,
                         line_no,
                         "floating_minimum_size",
@@ -448,7 +450,7 @@ impl ParseCtx {
                 },
                 "floating_maximum_size" => match parse_size_pair(&tokens[1..]) {
                     Some(sz) => self.cfg.layout.floating_maximum_size = sz,
-                    None => self.warn(
+                    None => self.wrong(
                         current_file,
                         line_no,
                         "floating_maximum_size",
@@ -464,7 +466,7 @@ impl ParseCtx {
                     match (fingers, head) {
                         (Some(n), "poise_overview_gesture") => self.cfg.overview_swipe_fingers = n,
                         (Some(n), _) => self.cfg.strip_swipe_fingers = n,
-                        (None, directive) => self.warn(
+                        (None, directive) => self.wrong(
                             current_file,
                             line_no,
                             directive,
@@ -476,7 +478,7 @@ impl ParseCtx {
                     if let Some(on) = tokens.get(1).and_then(|v| parse_sway_bool(v)) {
                         self.cfg.layout.floating_snap = on;
                     } else {
-                        self.warn(
+                        self.wrong(
                             current_file,
                             line_no,
                             "floating_snap",
@@ -488,7 +490,7 @@ impl ParseCtx {
                     if let Some(ms) = tokens.get(1).and_then(|v| v.parse::<u64>().ok()) {
                         self.cfg.layout.settle_hold_ms = ms;
                     } else {
-                        self.warn(
+                        self.wrong(
                             current_file,
                             line_no,
                             "settle_hold_ms",
@@ -500,7 +502,7 @@ impl ParseCtx {
                     if let Some(on) = tokens.get(1).and_then(|v| parse_sway_bool(v)) {
                         self.cfg.layout.workspace_auto_back_and_forth = on;
                     } else {
-                        self.warn(
+                        self.wrong(
                             current_file,
                             line_no,
                             "workspace_auto_back_and_forth",
@@ -513,7 +515,7 @@ impl ParseCtx {
                     Some("output" | "container") => {
                         self.no_effect(current_file, line_no, MOUSE_WARPING);
                     }
-                    _ => self.warn(
+                    _ => self.wrong(
                         current_file,
                         line_no,
                         "mouse_warping",
@@ -524,7 +526,7 @@ impl ParseCtx {
                     if let Some(mode) = tokens.get(1).and_then(|v| crate::XwaylandMode::parse(v)) {
                         self.cfg.xwayland = mode;
                     } else {
-                        self.warn(
+                        self.wrong(
                             current_file,
                             line_no,
                             "xwayland",
@@ -536,7 +538,7 @@ impl ParseCtx {
                     if let Some(mode) = tokens.get(1).and_then(|v| FocusFollowsMouse::parse(v)) {
                         self.cfg.focus_follows_mouse = mode;
                     } else {
-                        self.warn(
+                        self.wrong(
                             current_file,
                             line_no,
                             "focus_follows_mouse",
@@ -548,7 +550,7 @@ impl ParseCtx {
                     if let Some(wrapping) = tokens.get(1).and_then(|v| FocusWrapping::parse(v)) {
                         self.cfg.focus_wrapping = wrapping;
                     } else {
-                        self.warn(
+                        self.wrong(
                             current_file,
                             line_no,
                             "focus_wrapping",
@@ -563,7 +565,7 @@ impl ParseCtx {
                         Some("stacking" | "stacked") => LayoutMode::Stacked,
                         Some("default") => LayoutMode::SplitH,
                         _ => {
-                            self.warn(
+                            self.wrong(
                                 current_file,
                                 line_no,
                                 head,
@@ -577,7 +579,7 @@ impl ParseCtx {
                     if let Some(look) = tokens.get(1).and_then(|v| crate::LookKind::parse(v)) {
                         self.cfg.appearance.look = look;
                     } else {
-                        self.warn(
+                        self.wrong(
                             current_file,
                             line_no,
                             "poise_look",
@@ -585,9 +587,18 @@ impl ParseCtx {
                         );
                     }
                 }
+                "poise_config_error" => match tokens.get(1).and_then(|v| parse_sway_bool(v)) {
+                    Some(on) => self.cfg.config_error = on,
+                    None => self.wrong(
+                        current_file,
+                        line_no,
+                        head,
+                        format!("expected on|off, ignored: {line}"),
+                    ),
+                },
                 "poise_ai_socket" => match tokens.get(1).and_then(|v| parse_sway_bool(v)) {
                     Some(on) => self.cfg.ai_socket = on,
-                    None => self.warn(
+                    None => self.wrong(
                         current_file,
                         line_no,
                         head,
@@ -602,7 +613,7 @@ impl ParseCtx {
                     });
                     match on {
                         Some(on) => self.cfg.appearance.hide_lone_tab = on,
-                        None => self.warn(
+                        None => self.wrong(
                             current_file,
                             line_no,
                             head,
@@ -617,7 +628,7 @@ impl ParseCtx {
                     {
                         self.cfg.focus_on_window_activation = mode;
                     } else {
-                        self.warn(
+                        self.wrong(
                             current_file,
                             line_no,
                             "focus_on_window_activation",
@@ -641,7 +652,7 @@ impl ParseCtx {
                             *self.titles().colors_mut(class) = colors;
                         }
                         Err(message) => {
-                            self.warn(current_file, line_no, head, format!("{message}, ignored"))
+                            self.wrong(current_file, line_no, head, format!("{message}, ignored"))
                         }
                     }
                 }
@@ -649,7 +660,7 @@ impl ParseCtx {
                     if tokens.len() == 2 && tokens[1].parse::<u16>().is_ok() {
                         self.no_effect(current_file, line_no, TITLEBAR_BORDER);
                     } else {
-                        self.warn(
+                        self.wrong(
                             current_file,
                             line_no,
                             head,
@@ -683,19 +694,20 @@ impl ParseCtx {
                             }
                             Err(bad) => {
                                 let directive = format!("workspace {} {}", tokens[1], bad.written);
-                                self.warn(current_file, line_no, directive, bad.expects);
+                                self.wrong(current_file, line_no, directive, bad.expects);
                             }
                         }
                     } else {
-                        self.warn(
-                            current_file,
-                            line_no,
-                            "workspace",
-                            format!(
-                                "only `workspace <name> output <outputs>` and `workspace <name> \
-                                 gaps <kind> <amount>` are supported, ignored: {line}"
-                            ),
+                        let message = format!(
+                            "only `workspace <name> output <outputs>` and `workspace <name> \
+                             gaps <kind> <amount>` are supported, ignored: {line}"
                         );
+                        // Sway goes there at the start.
+                        let why = match tokens.len() {
+                            2 => Refused::Without(message),
+                            _ => Refused::Wrong(message),
+                        };
+                        self.tell(current_file, line_no, head.to_string(), why);
                     }
                 }
                 "for_window" => match parse_for_window_rule(line) {
@@ -703,13 +715,16 @@ impl ParseCtx {
                         self.check_commands(current_file, line_no, line);
                         self.cfg.window_rules.push(rule);
                     }
-                    Err(err) => self.warn(current_file, line_no, "for_window", err.to_string()),
+                    Err(err) => self.tell(current_file, line_no, head.to_string(), err.into()),
                 },
                 "layer_effects" => {
                     if tokens.len() >= 3 {
                         let ns = tokens[1].clone();
                         let directives = tokens[2..].join(" ");
                         self.apply_layer_effects(ns, &directives, current_file, line_no);
+                    } else {
+                        let expected = "expected `layer_effects <namespace> <effects>`";
+                        self.wrong(current_file, line_no, head, expected);
                     }
                 }
                 "poise_private_layer" => {
@@ -721,7 +736,7 @@ impl ParseCtx {
                         Some((name, None)) => {
                             self.cfg.private_layers.remove(&name);
                         }
-                        None => self.warn(
+                        None => self.wrong(
                             current_file,
                             line_no,
                             head,
@@ -734,40 +749,80 @@ impl ParseCtx {
                 }
                 "exec" => {
                     let arg = strip_exec_prefix(line, "exec");
-                    if !arg.is_empty() {
+                    if arg.is_empty() {
+                        self.wrong(current_file, line_no, head, "expected a command");
+                    } else {
                         self.cfg.startup_exec.push(arg);
                     }
                 }
                 "exec_always" => {
                     let arg = strip_exec_prefix(line, "exec_always");
-                    if !arg.is_empty() {
+                    if arg.is_empty() {
+                        self.wrong(current_file, line_no, head, "expected a command");
+                    } else {
                         self.cfg.startup_exec_always.push(arg);
                     }
                 }
                 // No effect in sway either; there for i3 configs.
                 "client.placeholder" | "client.background" => {}
-                "tiling_drag"
-                | "tiling_drag_threshold"
-                | "popup_during_fullscreen"
-                | "show_marks"
-                | "force_display_urgency_hint"
-                | "no_focus"
-                | "inhibit_idle"
-                | "bar" => self.warn(
-                    current_file,
-                    line_no,
-                    head,
-                    "not supported by Poise, ignored",
-                ),
-                other => {
+                word if is_word_of_sway_only(word) => {
                     self.warn(
                         current_file,
                         line_no,
-                        other,
-                        format!("unrecognized Sway directive '{other}'"),
+                        word,
+                        "not supported by Poise, ignored",
                     );
                 }
+                other => {
+                    let message = if parse_sway_commands(line).is_ok() {
+                        "a command and not a setting: bind it to a key, or run it with `exec \
+                         swaymsg`"
+                            .to_string()
+                    } else {
+                        format!("no setting has the name '{other}'")
+                    };
+                    self.wrong(current_file, line_no, other, message);
+                }
             }
+        }
+        if block.is_some() {
+            let (header, line_no) = opened;
+            self.wrong(current_file, line_no, header, "the block has no `}`");
+        }
+    }
+
+    /// `bindsym`, `bindcode`, `bindswitch` or `bindgesture`. In a mode there are only keys.
+    fn apply_binding(&mut self, line: &str, mode: &str, file: Option<&Path>, line_no: usize) {
+        let head = line.split_whitespace().next().unwrap_or(line);
+        let result = match head {
+            "bindsym" | "bindcode" => parse_bindsym(line, mode).map(|b| {
+                self.check_binding(file, line_no, line, &b.raw_command);
+                self.custom_bindings.push(b);
+            }),
+            "bindswitch" if mode == "default" => parse_bindswitch(line).map(|(b, commands)| {
+                self.check_commands(file, line_no, commands);
+                self.switch_bindings.push(b);
+            }),
+            "bindgesture" if mode == "default" => parse_bindgesture(line).map(|b| {
+                self.check_binding(file, line_no, line, &b.raw_command);
+                self.gesture_bindings.push(b);
+            }),
+            "bindswitch" | "bindgesture" | "unbindsym" | "unbindcode" | "unbindswitch"
+            | "unbindgesture" => Err(Refused::Without(format!(
+                "not supported by Poise in a mode, ignored: {line}"
+            ))),
+            _ => Err(Refused::Wrong(format!("unrecognized directive: {line}"))),
+        };
+        if let Err(why) = result {
+            let place = match mode {
+                "default" => String::new(),
+                mode => format!("in mode '{mode}': "),
+            };
+            let why = match why {
+                Refused::Wrong(message) => Refused::Wrong(format!("{place}{message}")),
+                Refused::Without(message) => Refused::Without(format!("{place}{message}")),
+            };
+            self.tell(file, line_no, head.to_string(), why);
         }
     }
 
@@ -795,7 +850,7 @@ impl ParseCtx {
             Some(now) => format!("{}, keeping {now}", bad.expects),
             None => bad.expects,
         };
-        self.warn(file, line, bad.written, message);
+        self.wrong(file, line, bad.written, message);
     }
 
     fn apply_input(&mut self, selector: &str, tokens: &[String], file: Option<&Path>, line: usize) {
@@ -803,8 +858,8 @@ impl ParseCtx {
             return;
         };
         let val = args.first().map(String::as_str);
-        if let Err(message) = crate::sway_input::apply(&mut self.cfg, selector, key, val) {
-            self.warn(file, line, format!("input {selector} {key}"), message);
+        if let Err(why) = crate::sway_input::apply(&mut self.cfg, selector, key, val) {
+            self.tell(file, line, format!("input {selector} {key}"), why);
         }
     }
 
@@ -824,17 +879,17 @@ impl ParseCtx {
             if let ["transform", _, "clockwise" | "anticlockwise", ..] = group.as_slice() {
                 self.no_effect(file, line, TRANSFORM_DIRECTION);
             }
-            if let Err(message) = apply_output_directive(&mut self.cfg, selector, &group) {
+            if let Err(why) = apply_output_directive(&mut self.cfg, selector, &group) {
                 let directive = format!("output {selector} {}", group[0]);
-                self.warn(file, line, directive, message);
+                self.tell(file, line, directive, why);
             }
         }
     }
 
     fn apply_seat(&mut self, tokens: &[String], file: Option<&Path>, line: usize) {
-        if let Err(message) = apply_seat_directive(&mut self.cfg, tokens) {
+        if let Err(why) = apply_seat_directive(&mut self.cfg, tokens) {
             let key = tokens.first().map_or("", String::as_str);
-            self.warn(file, line, format!("seat {key}"), message);
+            self.tell(file, line, format!("seat {key}"), why);
         }
     }
 
@@ -852,14 +907,14 @@ impl ParseCtx {
         let entry = self.cfg.layer_effects.entry(namespace).or_default();
         if let Err(err) = entry.apply_directives(directives) {
             let message = format!("{err}; none of these effects are applied");
-            self.warn(file, line, directive, message);
+            self.wrong(file, line, directive, message);
         }
     }
 
     fn handle_set(&mut self, rest: &str, current_file: Option<&Path>, line_no: usize) {
         let rest = rest.trim_start();
         let Some((name, val)) = rest.split_once(char::is_whitespace) else {
-            self.warn(
+            self.wrong(
                 current_file,
                 line_no,
                 "set",
@@ -868,7 +923,7 @@ impl ParseCtx {
             return;
         };
         if !name.starts_with('$') || name.len() < 2 {
-            self.warn(
+            self.wrong(
                 current_file,
                 line_no,
                 "set",
@@ -888,7 +943,7 @@ impl ParseCtx {
         line_no: usize,
     ) {
         if args.is_empty() {
-            self.warn(current_file, line_no, "include", "include requires a path");
+            self.wrong(current_file, line_no, "include", "include requires a path");
             return;
         }
         let pattern_str = args.join(" ");
@@ -897,6 +952,7 @@ impl ParseCtx {
         // A pattern may match nothing, as sway's own `include /etc/sway/config.d/*`.
         if paths.is_empty() && !has_glob_meta(&resolved.to_string_lossy()) {
             let message = format!("no such file: {}", resolved.display());
+            // Not an error in sway either: a file of the user's that is not on every machine.
             self.warn(current_file, line_no, "include", message);
         }
         for path in paths {
@@ -918,7 +974,7 @@ impl ParseCtx {
                     self.include_stack.pop();
                 }
                 Err(err) => {
-                    self.warn(
+                    self.wrong(
                         current_file,
                         line_no,
                         "include",
@@ -996,7 +1052,19 @@ fn join_continuations(src: &str) -> Vec<(usize, String)> {
     if continuing {
         out.push((start_line, current));
     }
-    out
+    // As in sway, the brace of a block may stand on the line after its name.
+    let mut joined: Vec<(usize, String)> = Vec::with_capacity(out.len());
+    for (line_no, line) in out {
+        let head = joined.iter_mut().rev().map(|(_, text)| text);
+        let head = head.take(2).find(|text| !text.trim().is_empty());
+        match head {
+            Some(head) if line.trim() == "{" && !head.trim_start().starts_with('#') => {
+                head.push_str(" {");
+            }
+            _ => joined.push((line_no, line)),
+        }
+    }
+    joined
 }
 
 fn strip_keyword<'a>(line: &'a str, kw: &str) -> Option<&'a str> {
@@ -1030,13 +1098,14 @@ fn expand_vars(line: &str, vars: &BTreeMap<String, String>) -> String {
     out
 }
 
-fn is_key_binding(line: &str) -> bool {
-    line.starts_with("bindcode") || line.starts_with("bindsym")
+fn is_binding(line: &str) -> bool {
+    let head = line.split_whitespace().next();
+    head.is_some_and(|h| matches!(h, "bindsym" | "bindcode" | "bindswitch" | "bindgesture"))
 }
 
-fn parse_sway_bool(s: &str) -> Option<bool> {
+pub(crate) fn parse_sway_bool(s: &str) -> Option<bool> {
     match s.trim().to_ascii_lowercase().as_str() {
-        "1" | "yes" | "on" | "true" | "enable" | "enabled" => Some(true),
+        "1" | "active" | "yes" | "on" | "true" | "enable" | "enabled" => Some(true),
         "0" | "no" | "off" | "false" | "disable" | "disabled" => Some(false),
         _ => None,
     }
@@ -1310,13 +1379,14 @@ fn strip_exec_prefix(line: &str, keyword: &str) -> String {
     }
 }
 
-fn parse_bindsym(line: &str, mode: &str) -> Option<Keybinding> {
+fn parse_bindsym(line: &str, mode: &str) -> Result<Keybinding, Refused> {
+    let malformed = || Refused::Wrong(format!("expected `[flags] <keys> <command>`: {line}"));
     let (by_code, rest) = match line.strip_prefix("bindcode") {
         Some(rest) => (true, rest),
-        None => (false, line.strip_prefix("bindsym")?),
+        None => (false, line.strip_prefix("bindsym").ok_or_else(malformed)?),
     };
     if !rest.starts_with(char::is_whitespace) {
-        return None;
+        return Err(malformed());
     }
     let mut cursor = rest.trim();
     let mut on_release = false;
@@ -1327,7 +1397,9 @@ fn parse_bindsym(line: &str, mode: &str) -> Option<Keybinding> {
     let mut to_code = false;
 
     while cursor.starts_with("--") {
-        let (flag, r) = cursor.split_once(char::is_whitespace)?;
+        let (flag, r) = cursor
+            .split_once(char::is_whitespace)
+            .ok_or_else(malformed)?;
         match flag {
             "--release" => on_release = true,
             "--tap" => on_tap = true,
@@ -1341,19 +1413,18 @@ fn parse_bindsym(line: &str, mode: &str) -> Option<Keybinding> {
         cursor = r.trim_start();
     }
 
-    let (combo, cmd_str) = cursor.split_once(char::is_whitespace)?;
+    let (combo, cmd_str) = cursor
+        .split_once(char::is_whitespace)
+        .ok_or_else(malformed)?;
     let cmd_str = cmd_str.trim();
     if cmd_str.is_empty() {
-        return None;
+        return Err(malformed());
     }
 
-    let (modifiers, mut key) = parse_key_combo(combo)?;
-    if by_code {
-        key = keycode_key(&key)?;
-    }
+    let (modifiers, key) = parse_key_combo(combo, by_code)?;
     let action = command_to_action(cmd_str)?;
 
-    Some(Keybinding {
+    Ok(Keybinding {
         mode: mode.to_string(),
         modifiers,
         key,
@@ -1385,11 +1456,7 @@ fn binding_without_effect(options: &str) -> Vec<NoEffect> {
             part.parse::<u32>()
                 .is_ok_and(|code| (0x110..0x118).contains(&code))
         } else {
-            let part = part.to_ascii_lowercase();
-            part.starts_with("btn_")
-                || part
-                    .strip_prefix("button")
-                    .is_some_and(|n| n.parse::<u32>().is_ok())
+            is_mouse_button(&part.to_ascii_lowercase())
         }
     });
     if mouse_button {
@@ -1407,14 +1474,14 @@ fn keycode_key(code: &str) -> Option<String> {
 }
 
 /// Turn a Sway command string into the `InputAction` a binding runs.
-fn command_to_action(cmd_str: &str) -> Option<InputAction> {
+fn command_to_action(cmd_str: &str) -> Result<InputAction, ParseCommandError> {
     // Not commands, so that no socket and no list of commands can run them.
     match cmd_str.trim() {
-        "poise_approve" => return Some(InputAction::ApproveRequest),
-        "poise_reject" => return Some(InputAction::RejectRequest),
+        "poise_approve" => return Ok(InputAction::ApproveRequest),
+        "poise_reject" => return Ok(InputAction::RejectRequest),
         _ => {}
     }
-    Some(match parse_sway_commands(cmd_str) {
+    Ok(match parse_sway_commands(cmd_str) {
         Ok(mut cmds) if cmds.len() == 1 => match cmds.remove(0) {
             poise_wm::WmCommand::Exec(s) => InputAction::Spawn(s),
             poise_wm::WmCommand::ToggleOverview => InputAction::ToggleOverview,
@@ -1426,61 +1493,72 @@ fn command_to_action(cmd_str: &str) -> Option<InputAction> {
             commands: cmds,
             raw_command: cmd_str.to_string(),
         },
-        Err(_) => return None,
+        Err(err) => return Err(err),
     })
 }
 
 /// `bindgesture [--exact] [--no-warp] [--input-device=<id>] <type>[:<fingers>][:<dirs>] <cmd>`.
-fn parse_bindgesture(line: &str) -> Option<GestureBinding> {
-    let rest = line.strip_prefix("bindgesture")?;
+fn parse_bindgesture(line: &str) -> Result<GestureBinding, Refused> {
+    let malformed = || Refused::Wrong(format!("expected `[flags] <gesture> <command>`: {line}"));
+    let rest = line.strip_prefix("bindgesture").ok_or_else(malformed)?;
     if !rest.starts_with(char::is_whitespace) {
-        return None;
+        return Err(malformed());
     }
     let mut cursor = rest.trim();
     let mut exact = false;
     while let Some(r) = cursor.strip_prefix("--") {
-        let (flag, tail) = r.split_once(char::is_whitespace)?;
+        let (flag, tail) = r.split_once(char::is_whitespace).ok_or_else(malformed)?;
         if flag == "exact" {
             exact = true;
         }
         cursor = tail.trim_start();
     }
-    let (spec, cmd_str) = cursor.split_once(char::is_whitespace)?;
+    let (spec, cmd_str) = cursor
+        .split_once(char::is_whitespace)
+        .ok_or_else(malformed)?;
     let cmd_str = cmd_str.trim();
-    let (kind, fingers, directions) = parse_gesture_spec(spec)?;
-    Some(GestureBinding {
+    let (kind, fingers, directions) = parse_gesture_spec(spec)
+        .ok_or_else(|| Refused::Wrong(format!("no such gesture: `{spec}`")))?;
+    let action = command_to_action(cmd_str)?;
+    if matches!(
+        action,
+        InputAction::ApproveRequest | InputAction::RejectRequest
+    ) {
+        return Err(ParseCommandError::KeyOnly(cmd_str.to_string()).into());
+    }
+    Ok(GestureBinding {
         kind,
         fingers,
         directions,
         exact,
         raw_command: cmd_str.to_string(),
-        action: command_to_action(cmd_str)
-            .filter(|a| !matches!(a, InputAction::ApproveRequest | InputAction::RejectRequest))?,
+        action,
     })
 }
 
 /// `seat <name> <setting...>` (`hide_cursor`, `shortcuts_inhibitor` and `xcursor_theme` affect Poise). `Err` says what
 /// happens instead.
-fn apply_seat_directive(cfg: &mut PoiseConfig, tokens: &[String]) -> Result<(), String> {
+fn apply_seat_directive(cfg: &mut PoiseConfig, tokens: &[String]) -> Result<(), Refused> {
     let key = tokens.first().map_or("", String::as_str);
     let effect = match key {
         "shortcuts_inhibitor" => {
             let val = tokens.get(1).map_or("", String::as_str);
-            cfg.input.shortcuts_inhibitor = ShortcutsInhibitorPolicy::parse(val)
-                .ok_or_else(|| format!("cannot read `{}`, ignored", tokens.join(" ")))?;
+            cfg.input.shortcuts_inhibitor =
+                ShortcutsInhibitorPolicy::parse(val).ok_or_else(|| {
+                    Refused::Wrong(format!("cannot read `{}`, ignored", tokens.join(" ")))
+                })?;
             return Ok(());
         }
         // As sway's `seat_configure_xcursor`; sway's default size is 24.
         "xcursor_theme" => {
-            let name = tokens
-                .get(1)
-                .ok_or_else(|| "expected `xcursor_theme <theme> [<size>]`, ignored".to_string())?;
+            let name = tokens.get(1).ok_or_else(|| {
+                let message = "expected `xcursor_theme <theme> [<size>]`, ignored";
+                Refused::Wrong(message.to_string())
+            })?;
             let size = match tokens.get(2) {
-                Some(v) => v
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|&s| s > 0)
-                    .ok_or_else(|| format!("`{v}` is not a cursor size, ignored"))?,
+                Some(v) => v.parse::<u32>().ok().filter(|&s| s > 0).ok_or_else(|| {
+                    Refused::Wrong(format!("`{v}` is not a cursor size, ignored"))
+                })?,
                 None => 24,
             };
             cfg.input.xcursor_theme = Some(crate::XcursorTheme {
@@ -1491,22 +1569,29 @@ fn apply_seat_directive(cfg: &mut PoiseConfig, tokens: &[String]) -> Result<(), 
         }
         "hide_cursor" => {
             let args: Vec<&str> = tokens[1..].iter().map(String::as_str).collect();
-            let set = HideCursor::parse(&args).map_err(|err| format!("{err}, ignored"))?;
+            let set = HideCursor::parse(&args)
+                .map_err(|err| Refused::Wrong(format!("{err}, ignored")))?;
             cfg.input.hide_cursor = cfg.input.hide_cursor.with(set);
             return Ok(());
         }
         "attach" | "fallback" => "Poise has one seat with all devices",
-        "cursor" | "idle_inhibit" | "keyboard_grouping" | "lock_exempt" | "pointer_constraint" => {
-            "the seat keeps the default"
-        }
-        _ => return Err("unknown seat setting, ignored".to_string()),
+        "cursor" | "idle_inhibit" | "idle_wake" | "keyboard_grouping" | "lock_exempt"
+        | "pointer_constraint" => "the seat keeps the default",
+        _ => return Err(Refused::Wrong("unknown seat setting, ignored".to_string())),
     };
-    Err(format!("not supported by Poise, ignored: {effect}"))
+    Err(not_supported(effect))
 }
 
 /// The binding, and its command list as written.
-fn parse_bindswitch(line: &str) -> Option<(SwitchBinding, &str)> {
-    let rest = line.strip_prefix("bindswitch")?.trim();
+fn parse_bindswitch(line: &str) -> Result<(SwitchBinding, &str), Refused> {
+    let malformed = || {
+        let form = "expected `[--locked] <lid|tablet>:<on|off|toggle> <command>`";
+        Refused::Wrong(format!("{form}: {line}"))
+    };
+    let rest = line
+        .strip_prefix("bindswitch")
+        .ok_or_else(malformed)?
+        .trim();
     let mut locked = false;
     let mut cursor = rest;
     // Flags: `--locked`, `--reload` (re-run on reload; Poise always re-applies the lid
@@ -1520,25 +1605,64 @@ fn parse_bindswitch(line: &str) -> Option<(SwitchBinding, &str)> {
         }
         cursor = r.trim_start();
     }
-    let (trigger, cmd_str) = cursor.split_once(char::is_whitespace)?;
-    let commands = parse_sway_commands(cmd_str.trim()).ok()?;
+    let (trigger, cmd_str) = cursor
+        .split_once(char::is_whitespace)
+        .ok_or_else(malformed)?;
+    let commands = parse_sway_commands(cmd_str.trim())?;
+    let known = trigger.split_once(':').is_some_and(|(switch, state)| {
+        matches!(switch, "lid" | "tablet") && matches!(state, "on" | "off" | "toggle")
+    });
+    if !known {
+        return Err(malformed());
+    }
     let binding = SwitchBinding {
         trigger: trigger.to_string(),
         locked,
         commands,
     };
-    Some((binding, cmd_str))
+    Ok((binding, cmd_str))
 }
 
-fn parse_key_combo(combo: &str) -> Option<(Modifiers, String)> {
+/// The modifiers and the key of a binding. A name that is neither is an error, so that a slip in
+/// a modifier does not bind the key alone.
+fn parse_key_combo(combo: &str, by_code: bool) -> Result<(Modifiers, String), Refused> {
     let mut mods = Modifiers::NONE;
-    let mut key: Option<String> = None;
+    let mut keys: Vec<String> = Vec::new();
     for part in combo.split('+').filter(|p| !p.is_empty()) {
-        if !mods.add_named(part) {
-            key = Some(part.to_ascii_lowercase());
+        if mods.add_named(part) {
+            continue;
         }
+        let key = if by_code {
+            keycode_key(part)
+        } else {
+            let name = part.to_ascii_lowercase();
+            let sym = xkb::keysym_from_name(&name, xkb::KEYSYM_CASE_INSENSITIVE);
+            (sym != xkb::Keysym::NoSymbol || is_mouse_button(&name)).then_some(name)
+        };
+        keys.push(key.ok_or_else(|| {
+            Refused::Wrong(format!("no key and no modifier has the name `{part}`"))
+        })?);
     }
-    Some((mods, key?))
+    match keys.len() {
+        1 => Ok((mods, keys.remove(0))),
+        0 => Err(Refused::Wrong(format!(
+            "`{combo}` has no key besides modifiers"
+        ))),
+        _ => Err(Refused::Without(format!(
+            "`{combo}` has more than one key, and Poise takes one with its modifiers, ignored"
+        ))),
+    }
+}
+
+fn is_mouse_button(name: &str) -> bool {
+    name.starts_with("btn_")
+        || name
+            .strip_prefix("button")
+            .is_some_and(|n| n.parse::<u32>().is_ok())
+}
+
+pub(crate) fn not_supported(effect: &str) -> Refused {
+    Refused::Without(format!("not supported by Poise, ignored: {effect}"))
 }
 
 /// Apply one setting of an `output <selector>` line. `Err` says what happens instead.
@@ -1546,7 +1670,7 @@ fn apply_output_directive(
     cfg: &mut PoiseConfig,
     selector: &str,
     group: &[&str],
-) -> Result<(), String> {
+) -> Result<(), Refused> {
     if let ["bg" | "background", path, mode, ..] = group {
         let wp = WallpaperConfig {
             path: Some(PathBuf::from(path)),
@@ -1565,18 +1689,24 @@ fn apply_output_directive(
         entry.apply_directive(&directive, enabled);
         return Ok(());
     }
-    let effect = match group.first().copied().unwrap_or_default() {
-        "bg" | "background" | "mode" | "resolution" | "res" | "custom_mode" | "pos"
-        | "position" | "scale" | "transform" | "adaptive_sync" | "hdr" | "sdr_brightness" => {
-            return Err(format!("cannot read `{}`, ignored", group.join(" ")));
-        }
+    let word = group.first().copied().unwrap_or_default();
+    let effect = match word {
         "max_render_time" => "a frame starts right after the screen's refresh",
         "power" | "dpms" => "the output starts powered on",
-        "allow_tearing" | "color_profile" | "lock_exempt" | "modeline" | "render_bit_depth"
-        | "scale_filter" | "subpixel" => "the output keeps the default",
-        _ => return Err("unknown output setting, ignored".to_string()),
+        word if is_unsupported_output_setting(word) => "the output keeps the default",
+        "bg" | "background" | "mode" | "resolution" | "res" | "custom_mode" | "pos"
+        | "position" | "scale" | "transform" | "adaptive_sync" | "hdr" | "sdr_brightness"
+        | "enable" | "disable" | "toggle" => {
+            let message = format!("cannot read `{}`, ignored", group.join(" "));
+            return Err(Refused::Wrong(message));
+        }
+        _ => {
+            return Err(Refused::Wrong(
+                "unknown output setting, ignored".to_string(),
+            ));
+        }
     };
-    Err(format!("not supported by Poise, ignored: {effect}"))
+    Err(not_supported(effect))
 }
 
 fn split_tokens(input: &str) -> Vec<String> {

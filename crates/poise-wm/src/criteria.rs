@@ -3,6 +3,9 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+/// How the message ends about a criterion that sway has and Poise does not.
+pub(crate) const UNSUPPORTED: &str = "is not supported by Poise";
+
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -220,7 +223,7 @@ impl WindowCriteria {
                     | "sandbox_engine"
                     | "sandbox_app_id"
                     | "sandbox_instance_id" => {
-                        return Err(format!("Token '{name}' is not supported by Poise"));
+                        return Err(format!("Token '{name}' {UNSUPPORTED}"));
                     }
                     _ => return Err(format!("Token '{name}' is not recognized")),
                 };

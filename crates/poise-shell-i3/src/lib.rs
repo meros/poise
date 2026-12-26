@@ -16,6 +16,7 @@ pub mod bindings;
 pub mod call;
 mod carry;
 pub mod config;
+mod config_notice;
 pub mod fingers;
 pub mod gesture;
 pub mod grid;
@@ -89,6 +90,8 @@ pub struct ShellI3 {
     pub config: PoiseConfig,
     /// The file the config came from; `None` for a built-in or test config.
     pub config_path: Option<PathBuf>,
+    config_report: poise_types::ConfigReport,
+    config_notice: config_notice::ConfigNotice,
     /// The source and mode of the last `output ... bg` command, until a reload brings another
     /// wallpaper.
     pub(crate) background_set: Option<(String, String)>,
@@ -147,7 +150,10 @@ impl ShellI3 {
     /// which the backend decides.
     #[must_use]
     pub fn new(config: PoiseConfig, config_path: Option<PathBuf>, animate_layout: bool) -> Self {
+        let config_report = config.report(config_path.as_deref());
         let mut shell = Self {
+            config_notice: config_notice::ConfigNotice::new(&config_report),
+            config_report,
             look: make_look(&config.appearance, config.appearance.look, animate_layout),
             last_look: None,
             presence: Presence::default(),

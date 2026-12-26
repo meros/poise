@@ -122,8 +122,8 @@ fn a_value_that_is_not_applied_as_written_warns() {
         ("input type:pointer pointer_accel nan", "ignored"),
         ("input type:pointer accel_profile fast", "adaptive"),
         (
-            "input type:pointer natural_scroll yes",
-            "read as `disabled`",
+            "input type:pointer natural_scroll maybe",
+            "expected enabled|disabled",
         ),
         ("input type:touchpad scroll_factor x", "ignored"),
         (
@@ -262,7 +262,6 @@ gaps inner 7
             (2, "border normal"),
             (4, "mouse_warping"),
             (6, "hide_edge_borders vertical|horizontal|both"),
-            (9, "border toggle"),
             (10, "bindings to mouse buttons"),
             (12, "--input-device"),
             (19, "title_format with %title and the like"),
@@ -310,10 +309,10 @@ fn the_i3_flag_of_hide_edge_borders_points_to_hide_lone_tab() {
 fn what_cannot_be_read_warns_in_a_mode_and_in_blur_too() {
     let text = only("mode \"m\" {\n  bindsym x no_such_command\n}\n");
     assert!(
-        text.contains("could not parse keybinding inside mode 'm'"),
+        text.contains("in mode 'm': unknown") && text.contains("`no_such_command`"),
         "{text}"
     );
-    assert!(only("blur_sparkle 3").contains("unrecognized Sway directive"));
+    assert!(only("blur_sparkle 3").contains("no setting has the name"));
 }
 
 #[test]
@@ -330,6 +329,89 @@ fn a_mode_with_pango_markup_has_its_own_name_and_its_bindings() {
             "<b>resize</b>".to_string()
         ))
     );
+}
+
+fn errors(src: &str) -> Vec<String> {
+    let all = warnings(src).into_iter().filter(|w| w.error);
+    all.map(|w| w.to_string()).collect()
+}
+
+/// An error is a mistake: it shows on the screen, and a reload with one changes nothing.
+#[test]
+fn a_mistake_is_an_error_and_says_what_is_wrong() {
+    for (src, part) in [
+        ("bogus 1", "no setting has the name 'bogus'"),
+        ("focus left", "a command and not a setting"),
+        ("gaps inner wide", "gaps inner wide"),
+        ("corner_radius 200", "must be 0 to 99, keeping 16"),
+        ("bindsym Mod4+x no_such_command", "`no_such_command`"),
+        (
+            "bindsym Mod4+nokey kill",
+            "no key and no modifier has the name `nokey`",
+        ),
+        ("bindsym Mdo4+x kill", "has the name `Mdo4`"),
+        ("bindsym Mod4+Shift kill", "has no key besides modifiers"),
+        ("bindsym Mod4+x", "expected `[flags] <keys> <command>`"),
+        (
+            "bindswitch door:open kill",
+            "expected `[--locked] <lid|tablet>",
+        ),
+        ("bindgesture wave:3 kill", "no such gesture: `wave:3`"),
+        ("for_window [app_id=\"x\"] flaot", "`flaot`"),
+        ("exec", "expected a command"),
+        ("output X scale big", "cannot read `scale big`"),
+        ("output X scal 2", "unknown output setting"),
+        ("seat * hide_cursr 5", "unknown seat setting"),
+        ("input type:touchpad tap maybe", "expected enabled|disabled"),
+        ("input type:pointer pointer_accel fast", "expected a number"),
+        ("poise_config_error maybe", "expected on|off"),
+        ("mode \"m\" {\nbindsym x kill", "the block has no `}`"),
+        ("}", "no block is open"),
+    ] {
+        let errors = errors(src);
+        assert_eq!(errors.len(), 1, "{src}: {errors:#?}");
+        assert!(errors[0].contains(part), "{src}: {errors:?}");
+    }
+}
+
+/// A line that is right for sway never shows on the screen, and a reload goes on.
+#[test]
+fn a_line_that_sway_takes_is_no_error() {
+    for src in [
+        "bar {\n  position top\n  colors {\n    background #000000\n  }\n}\ngaps inner 3",
+        "no_focus [app_id=\"a\"]",
+        "tiling_drag disable",
+        "show_marks yes",
+        "allow_tearing yes",
+        "default_border normal 3",
+        "mouse_warping output",
+        "workspace 3",
+        "unbindsym Mod4+x",
+        "for_window [app_id=\"a\"] inhibit_idle fullscreen",
+        "bindsym Mod4+a+b kill",
+        "output * max_render_time 5",
+        "output X subpixel rgb",
+        "seat * idle_inhibit keyboard",
+        "seat * keyboard_grouping none",
+        "input type:touch map_to_region 0 0 1 1",
+        "input type:touchpad click_method button_areas",
+        "input type:touchpad drag_lock enabled",
+        "include /not/there.conf",
+        "mode \"m\"\n{\nbindsym x kill\n}",
+    ] {
+        assert_eq!(errors(src), [""; 0], "{src}");
+    }
+}
+
+/// Sway's words for on and off. They were read as off.
+#[test]
+fn the_switches_of_input_take_sways_words() {
+    for word in ["yes", "on", "true", "1", "enabled", "active"] {
+        let src = format!("input type:touchpad tap {word}");
+        let parsed = parse_sway_config_with_base(&src, None, None);
+        assert_eq!(parsed.warnings, [], "{src}");
+        assert!(parsed.config.input.touchpad.tap, "{src}");
+    }
 }
 
 /// The setting before it stays, and the line is named.

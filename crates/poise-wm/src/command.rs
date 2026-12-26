@@ -9,7 +9,6 @@ use crate::id::{NodeId, OutputId, WindowId};
 use crate::layout::{
     Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, ScrollCommand, WidthChange,
 };
-use crate::no_effect::has_title_placeholder;
 use crate::tree::{AgentAnnotation, LayoutMode, WindowRule, WindowShell};
 use crate::workspace_transform::WorkspaceTransformTarget;
 
@@ -255,6 +254,8 @@ pub enum WmCommand {
     /// `urgent enable|disable`: the window asks for attention, or no longer.
     SetUrgent(bool),
     SetBorderNone(bool),
+    /// `border toggle`: a border, or none.
+    ToggleBorder,
     /// `border pixel <n>`: a border of this width around the window.
     SetBorderWidth(f32),
     /// `opacity [set|plus|minus] <n>`.
@@ -416,6 +417,10 @@ pub enum WmCommand {
         dx: f32,
         dy: f32,
     },
+    /// What Poise reads for the sake of sway's configs and does not do, and why. It fails.
+    NoEffect(String),
+    /// Take the message about the config off the screen (`poise_config_error close`).
+    CloseConfigError,
     /// `nop <payload>` (used by Posture keybind hooks such as `nop posture toggle`).
     Nop(Option<String>),
     /// Undo the most recent transactional layout checkpoint (`poise_undo`).
@@ -441,6 +446,9 @@ pub enum ParseCommandError {
     /// Answers to an agent's request, which only the owner's key gives.
     #[error("`{0}` works only alone in a key binding")]
     KeyOnly(String),
+    /// Sway knows it and Poise does not. In a config that is a warning, not an error.
+    #[error("{0}")]
+    Unsupported(String),
     #[error("missing argument for `{0}`")]
     MissingArg(&'static str),
     /// The command is known, but not with these arguments.
@@ -460,6 +468,14 @@ pub enum CommandError {
     /// The command is fine but cannot be done now (sway `CMD_FAILURE`): the list goes on.
     #[error("{0}")]
     Failed(String),
+}
+
+/// What came of one command of a list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandOutcome {
+    pub result: Result<(), CommandError>,
+    /// What of a command that succeeded has no effect, and why.
+    pub warning: Option<String>,
 }
 
 impl CommandError {
@@ -550,7 +566,7 @@ pub fn parse_for_window_rule(line: &str) -> Result<WindowRule, ParseCommandError
             WmCommand::SetBorderNone(v) => rule.border_none = Some(*v),
             WmCommand::SetBorderWidth(_) => rule.border_none = Some(false),
             WmCommand::SetTitleFormat(fmt) => {
-                rule.title_format = (!has_title_placeholder(fmt)).then(|| fmt.clone());
+                rule.title_format = (fmt != "%title").then(|| fmt.clone());
             }
             _ => {}
         }
@@ -614,6 +630,14 @@ pub fn parse_assign_rule(line: &str) -> Result<crate::tree::WindowAssignRule, Pa
 /// those.
 #[must_use]
 pub fn parse_command_list(input: &str) -> (Vec<WmCommand>, Option<ParseCommandError>) {
+    let (cmds, error) = parse_commands_with_text(input);
+    (cmds.into_iter().map(|(cmd, _)| cmd).collect(), error)
+}
+
+/// [`parse_command_list`], and what each command is as it was written, without its criteria.
+pub(crate) fn parse_commands_with_text(
+    input: &str,
+) -> (Vec<(WmCommand, &str)>, Option<ParseCommandError>) {
     let mut cmds = Vec::new();
     for group in split_unquoted(input, ';') {
         let trimmed_group = group.trim();
@@ -623,7 +647,7 @@ pub fn parse_command_list(input: &str) -> (Vec<WmCommand>, Option<ParseCommandEr
         {
             match parse_for_window_rule(trimmed_group) {
                 Ok(rule) => {
-                    cmds.push(WmCommand::ForWindow(Box::new(rule)));
+                    cmds.push((WmCommand::ForWindow(Box::new(rule)), trimmed_group));
                     continue;
                 }
                 Err(error) => return (cmds, Some(error)),
@@ -644,14 +668,15 @@ pub fn parse_command_list(input: &str) -> (Vec<WmCommand>, Option<ParseCommandEr
                 Ok(cmd) => cmd,
                 Err(error) => return (cmds, Some(error)),
             };
-            cmds.push(match &criteria {
+            let cmd = match &criteria {
                 Some(criteria) => WmCommand::WithCriteria {
                     criteria: Box::new(criteria.clone()),
                     same_match: std::mem::replace(&mut same_match, true),
                     inner: Box::new(cmd),
                 },
                 None => cmd,
-            });
+            };
+            cmds.push((cmd, segment));
         }
         if criteria.is_some() && !same_match {
             return (cmds, Some(ParseCommandError::MissingArg("criteria")));
@@ -760,8 +785,13 @@ pub(crate) fn parse_criteria_prefix(
                 _ => {}
             },
             ']' if quote.is_none() => {
-                let criteria =
-                    WindowCriteria::parse(&inside[..i]).map_err(ParseCommandError::Invalid)?;
+                let criteria = WindowCriteria::parse(&inside[..i]).map_err(|message| {
+                    if message.ends_with(crate::criteria::UNSUPPORTED) {
+                        ParseCommandError::Unsupported(message)
+                    } else {
+                        ParseCommandError::Invalid(message)
+                    }
+                })?;
                 return Ok(Some((criteria, &inside[i + 1..])));
             }
             _ => {}
@@ -772,17 +802,76 @@ pub(crate) fn parse_criteria_prefix(
     ))
 }
 
-/// Commands that are read without an error and do nothing. [`crate::without_effect`] says so.
-pub(crate) const READ_AND_DROPPED: [&str; 6] = [
-    "inhibit_idle",
-    "max_render_time",
-    "shortcuts_inhibitor",
-    "client.placeholder",
-    "client.background",
-    "input",
+/// Words of sway and SwayFX that work as commands there and that Poise reads in the config only.
+const CONFIG_ONLY: [&str; 25] = [
+    "assign",
+    "bindcode",
+    "bindgesture",
+    "bindswitch",
+    "bindsym",
+    "floating_maximum_size",
+    "floating_minimum_size",
+    "floating_modifier",
+    "focus_follows_mouse",
+    "focus_on_window_activation",
+    "focus_wrapping",
+    "hide_edge_borders",
+    "include",
+    "mouse_warping",
+    "poise_ai_socket",
+    "poise_overview_gesture",
+    "poise_strip_gesture",
+    "set",
+    "settle_hold_ms",
+    "smart_borders",
+    "smart_gaps",
+    "titlebar_border_thickness",
+    "workspace_auto_back_and_forth",
+    "workspace_layout",
+    "xwayland",
 ];
 
+/// Words of sway and SwayFX, in a config or as a command, that Poise does not have.
+const NOT_HERE: [&str; 27] = [
+    "allow_tearing",
+    "bar",
+    "blur_ignore_transparent",
+    "client.focused_tab_title",
+    "create_output",
+    "default_orientation",
+    "force_display_urgency_hint",
+    "force_focus_wrapping",
+    "inhibit_idle",
+    "max_render_time",
+    "new_float",
+    "new_window",
+    "no_focus",
+    "popup_during_fullscreen",
+    "primary_selection",
+    "scratchpad_minimize",
+    "shadows_on_csd",
+    "show_marks",
+    "swaybg_command",
+    "swaynag_command",
+    "tiling_drag",
+    "tiling_drag_threshold",
+    "titlebar_separator",
+    "unbindcode",
+    "unbindgesture",
+    "unbindswitch",
+    "unbindsym",
+];
+
+/// Whether sway or SwayFX has the word and Poise does not.
+#[must_use]
+pub fn is_word_of_sway_only(word: &str) -> bool {
+    NOT_HERE.contains(&word)
+}
+
 fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
+    if let Some(found) = crate::no_effect::nothing_of(cmd) {
+        return Ok(WmCommand::NoEffect(found.as_error()));
+    }
     let tokens = split_shell_tokens(cmd);
     let head = tokens.first().ok_or(ParseCommandError::Empty)?;
     let rest: Vec<&str> = tokens[1..].iter().map(String::as_str).collect();
@@ -840,11 +929,11 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             },
         ),
         // As sway's `cmd_urgent`; `allow` and `deny` decide whether a client may make itself
-        // urgent, and Poise lets every client.
+        // urgent, and Poise lets every client: `deny` has no effect ([`crate::no_effect`]).
         "urgent" => match rest.as_slice() {
             ["enable"] => Ok(WmCommand::SetUrgent(true)),
             ["disable"] => Ok(WmCommand::SetUrgent(false)),
-            ["allow" | "deny"] => Ok(WmCommand::Nop(None)),
+            ["allow"] => Ok(WmCommand::Nop(None)),
             _ => Err(expected("urgent enable|disable|allow|deny")),
         },
         "sticky" => Ok(match parse_toggle(&rest, "sticky enable|disable|toggle")? {
@@ -856,7 +945,8 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             Some("pixel" | "normal" | "csd") if rest.len() > 1 => border_width(&rest)
                 .map(WmCommand::SetBorderWidth)
                 .ok_or_else(|| bad_value("border", &rest, "must be 0 to 20")),
-            Some("pixel" | "normal" | "csd" | "toggle") => Ok(WmCommand::SetBorderNone(false)),
+            Some("pixel" | "normal" | "csd") => Ok(WmCommand::SetBorderNone(false)),
+            Some("toggle") => Ok(WmCommand::ToggleBorder),
             _ => Err(ParseCommandError::Unknown(cmd.to_string())),
         },
         "title_format" => {
@@ -951,8 +1041,6 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
                             ..bad
                         })
                     }),
-                // `workspace <name> output <outputs...>` is configuration, not a switch.
-                [_, "output", _, ..] => Ok(WmCommand::Nop(None)),
                 name if no_back_and_forth => Ok(WmCommand::FocusWorkspaceNoBackAndForth {
                     name: name.join(" "),
                     by_number: false,
@@ -1021,6 +1109,9 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             }
             let namespace = tokens[1].clone();
             let directives = tokens[2..].join(" ");
+            crate::LayerEffects::default()
+                .apply_directives(&directives)
+                .map_err(|err| ParseCommandError::Invalid(format!("layer_effects: {err}")))?;
             Ok(WmCommand::LayerEffects {
                 namespace,
                 directives,
@@ -1099,14 +1190,31 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             Some(setting) => Ok(WmCommand::Set(Box::new(setting?))),
             None => Err(ParseCommandError::Unknown(cmd.to_string())),
         },
-        // Sway configs and scripts have these, so they are no errors ([`crate::without_effect`]).
-        dropped if READ_AND_DROPPED.contains(&dropped) => Ok(WmCommand::Nop(None)),
+        "poise_config_error" => match rest.as_slice() {
+            ["close"] => Ok(WmCommand::CloseConfigError),
+            ["on" | "off"] => Err(ParseCommandError::Unsupported(config_only(head))),
+            _ => Err(expected("poise_config_error close")),
+        },
+        // They do nothing in sway either; there for i3 configs.
+        "client.placeholder" | "client.background" => Ok(WmCommand::Nop(None)),
         "seat" if rest.get(1) == Some(&"hide_cursor") => HideCursor::parse(&rest[2..])
             .map(WmCommand::HideCursor)
             .map_err(ParseCommandError::Invalid),
-        "seat" => Ok(parse_seat_cursor(&rest).map_or(WmCommand::Nop(None), WmCommand::SeatCursor)),
+        "seat" => parse_seat_cursor(&rest)
+            .map(WmCommand::SeatCursor)
+            .ok_or_else(|| expected("seat <name> cursor move|set <x> <y>|hide_cursor ...")),
+        word if CONFIG_ONLY.contains(&word) => {
+            Err(ParseCommandError::Unsupported(config_only(word)))
+        }
+        word if is_word_of_sway_only(word) => Err(ParseCommandError::Unsupported(format!(
+            "`{word}` is not supported by Poise"
+        ))),
         _ => Err(ParseCommandError::Unknown(cmd.to_string())),
     }
+}
+
+fn config_only(word: &str) -> String {
+    format!("`{word}` is read from the config file only, so change it there and reload")
 }
 
 fn strip_outer_quotes(s: &str) -> &str {
@@ -1593,16 +1701,25 @@ fn parse_output_command(rest: &[&str], full: &str) -> Result<WmCommand, ParseCom
             path: (*path).to_string(),
             mode: (*mode).to_string(),
         }),
-        [target, rest @ ..] => {
-            let directives = crate::output::parse_output_directives(rest);
-            if directives.is_empty() {
-                Err(ParseCommandError::Unknown(full.to_string()))
-            } else {
-                Ok(WmCommand::OutputConfig {
-                    target: (*target).to_string(),
-                    directives,
-                })
+        [target, rest @ ..] if !rest.is_empty() => {
+            let mut directives = Vec::new();
+            for group in crate::output::split_output_directives(rest) {
+                match crate::output::parse_output_directive(&group) {
+                    Some(directive) => directives.push(directive),
+                    // The rest counts, and the reply has a warning ([`crate::without_effect`]).
+                    None if crate::output::is_unsupported_output_setting(group[0]) => {}
+                    None => {
+                        return Err(ParseCommandError::Invalid(format!(
+                            "output {target}: cannot read `{}`",
+                            group.join(" ")
+                        )));
+                    }
+                }
             }
+            Ok(WmCommand::OutputConfig {
+                target: (*target).to_string(),
+                directives,
+            })
         }
         _ => Err(ParseCommandError::Unknown(full.to_string())),
     }
@@ -1736,14 +1853,7 @@ mod tests {
                 WmCommand::SeatCursor(CursorWarp::Absolute { x: 100.0, y: 200.5 }),
             ]
         );
-        assert_eq!(
-            parse_sway_commands("seat seat0 xcursor_theme Adwaita 24").expect("valid"),
-            vec![WmCommand::Nop(None)]
-        );
-        assert_eq!(
-            parse_sway_commands("seat seat0 cursor move nan 1").expect("valid"),
-            vec![WmCommand::Nop(None)]
-        );
+        assert!(parse_sway_commands("seat seat0 cursor move nan 1").is_err());
     }
 
     #[test]

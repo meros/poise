@@ -16,7 +16,9 @@ poise-input = { workspace = true }
 poise-shell = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }
+xkbcommon = { workspace = true }
 thiserror = { workspace = true }
+serde_ignored = "0.1"
 
 [dev-dependencies]
 tempfile = { workspace = true }

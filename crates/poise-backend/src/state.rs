@@ -337,8 +337,6 @@ pub struct PoiseState {
     /// When each window last had its callbacks answered ahead of a frame (`let_draw_now`), in
     /// `now_ms`.
     pub(crate) let_draw_at: std::collections::BTreeMap<WindowId, u64>,
-    /// When the windows in small pictures of each output were last let draw.
-    pub(crate) small_drawn_at: std::cell::RefCell<std::collections::BTreeMap<OutputId, u64>>,
     pub surface_to_window: HashMap<ObjectId, WindowId>,
     pub surface_to_id: HashMap<ObjectId, SurfaceId>,
     pub surface_id_to_wl: poise_scene::SurfaceMap<WlSurface>,
@@ -613,7 +611,6 @@ impl PoiseState {
             pending_toplevels: HashMap::new(),
             live_windows: std::collections::BTreeSet::new(),
             let_draw_at: std::collections::BTreeMap::new(),
-            small_drawn_at: std::cell::RefCell::default(),
             surface_to_window: HashMap::new(),
             surface_to_id: HashMap::new(),
             surface_id_to_wl: Default::default(),

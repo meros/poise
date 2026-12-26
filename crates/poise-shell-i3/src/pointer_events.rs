@@ -31,8 +31,8 @@ impl ShellI3 {
         if self.pointer_motion(eng.scene(), at) {
             fx.push(Effect::Redraw);
         }
-        // The shell's menu takes the pointer from the window below it.
-        if self.pointer_over_menu(eng.scene(), at) {
+        // The shell's menu and its notice take the pointer from the window below them.
+        if self.pointer_over_menu(eng.scene(), at) || self.on_config_notice(at) {
             return Handled::Yes;
         }
         let ModeOutcome::ForwardToClient { hit } = outcome else {
@@ -105,6 +105,10 @@ impl ShellI3 {
             if !pressed && held == button {
                 self.drop_tile(eng, fx);
             }
+            return Handled::Yes;
+        }
+        if self.config_notice_button(button, pressed, at) {
+            fx.push(Effect::Redraw);
             return Handled::Yes;
         }
         // Configured `floating_modifier` + Left/Right drag to move/resize floating windows, and
@@ -198,6 +202,9 @@ impl ShellI3 {
     ) -> Handled {
         self.ai.record_human_input(eng.now_ms());
         self.no_tap();
+        if self.on_config_notice(at) {
+            return Handled::Yes;
+        }
         // In the overview only a panel scrolls.
         if self.stage.overview().is_some() {
             return Handled::from_bool(!crate::overview::on_panel(eng.scene(), at));

@@ -55,10 +55,6 @@ pub struct State {
     commits: u32,
     pub configures: u64,
     pub motions: u64,
-    /// Every window draws again as soon as it may, as videos do.
-    pub playing: bool,
-    /// How often one did.
-    pub played: u64,
     /// Every key press, with the index of the window that got it.
     pub presses: Vec<(u32, Option<usize>)>,
 }
@@ -84,7 +80,7 @@ impl State {
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, size.0, size.1);
         if frame_callback {
-            surface.frame(qh, index);
+            surface.frame(qh, ());
         }
         surface.commit();
         self.windows[index].mapped = true;
@@ -198,16 +194,6 @@ impl App {
         let variant = self.state.commits % 2;
         self.state.draw(index, variant, true, &self.queue.handle());
         flush(&self.conn);
-    }
-
-    /// Let all windows play, or stop them.
-    pub fn play(&mut self, playing: bool) {
-        self.state.playing = playing;
-        if playing {
-            for index in 0..self.state.windows.len() {
-                self.commit(index);
-            }
-        }
     }
 
     /// Handle events until `done` or the timeout, and return whether it was `done`.
@@ -465,23 +451,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
 }
 
 delegate_noop!(State: ignore wl_buffer::WlBuffer);
-impl Dispatch<wl_callback::WlCallback, usize> for State {
-    fn event(
-        state: &mut Self,
-        _: &wl_callback::WlCallback,
-        _: wl_callback::Event,
-        &index: &usize,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        if state.playing && index < state.windows.len() {
-            state.played += 1;
-            state.commits += 1;
-            state.draw(index, state.commits % 2, true, qh);
-        }
-    }
-}
-
+delegate_noop!(State: ignore wl_callback::WlCallback);
 delegate_noop!(State: ignore wl_compositor::WlCompositor);
 delegate_noop!(State: ignore wl_seat::WlSeat);
 delegate_noop!(State: ignore wl_shm::WlShm);

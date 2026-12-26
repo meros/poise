@@ -127,7 +127,8 @@ impl ShellI3 {
                     self.forget_window(*window);
                     self.ai.on_window_closed(*window);
                 }
-                WmEvent::ReloadRequested => self.reload(eng, fx),
+                WmEvent::ReloadRequested | WmEvent::ReloadRefused => self.reload(eng, fx),
+                WmEvent::ConfigErrorClosed => self.close_config_notice(),
                 WmEvent::LookRequested(look) => {
                     let events = self.change_look(*look);
                     self.handle_wm_events(eng, events, fx);
@@ -287,7 +288,9 @@ impl ShellI3 {
             .focused_output
             .or_else(|| eng.world().outputs().next().map(|(id, _)| id));
         let actions = self.reload_config(primary);
-        fx.push(Effect::Configure(Box::new(self.engine.clone())));
+        if !self.config_report().failed() {
+            fx.push(Effect::Configure(Box::new(self.engine.clone())));
+        }
         self.run_actions(eng, actions, fx);
     }
 }

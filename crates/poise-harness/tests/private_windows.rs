@@ -463,10 +463,18 @@ fn rules_and_undo() {
     assert_eq!(private("app"), "on");
 
     // What was done before it became private is undone, and it stays private.
-    run(&comp, "[app_id=app] floating enable");
+    let floats = || find_app(&comp.get_tree(), "app").expect("app").node_type == "floating_con";
     run(&comp, "[app_id=app] poise_private off");
+    // Only what an agent did can be undone.
+    let done = comp
+        .ai()
+        .run_commands("[app_id=app] floating enable", None, false)
+        .expect("float it");
+    assert!(done.failures.is_empty(), "{:?}", done.failures);
+    assert!(floats());
     run(&comp, "[app_id=app] poise_private on");
     run(&comp, "poise_undo");
+    assert!(!floats());
     assert_eq!(private("app"), "on");
 
     let reply = comp.run_command("poise_private maybe");

@@ -33,10 +33,11 @@ mod world_events;
 pub use poise_types::{glass, layer, output, wallpaper, window_effects};
 
 pub use command::{
-    Amount, CommandError, CursorWarp, Direction, FocusLayer, LayoutChoice, LayoutToggle,
-    OutputPowerAction, ParseCommandError, PositionTarget, ResizeEdge, SplitOrientation, SwapTarget,
-    Unit, WmCommand, parse_assign_rule, parse_command_list, parse_for_window_rule,
-    parse_private_layer, parse_sway_commands, parse_workspace_num,
+    Amount, CommandError, CommandOutcome, CursorWarp, Direction, FocusLayer, LayoutChoice,
+    LayoutToggle, OutputPowerAction, ParseCommandError, PositionTarget, ResizeEdge,
+    SplitOrientation, SwapTarget, Unit, WmCommand, is_word_of_sway_only, parse_assign_rule,
+    parse_command_list, parse_for_window_rule, parse_private_layer, parse_sway_commands,
+    parse_workspace_num,
 };
 pub use criteria::{WindowCriteria, pattern_matches};
 pub use exec::{FLOATING_MIN, FocusWrapping, Grab};
@@ -64,14 +65,15 @@ pub use no_effect::{
 };
 pub use output::{
     AdaptiveSync, DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform,
-    parse_output_directive, parse_output_directives, split_output_directives,
+    is_unsupported_output_setting, parse_output_directive, parse_output_directives,
+    split_output_directives,
 };
 pub use placement::{Placement, WindowHints, X11WindowType, initial_placement};
 pub use session::{SESSION_FORMAT, SessionOutput, WmSession};
 pub use snap::{Snap, SnapPreview, SnapZone};
 pub use state::{
-    ClosedWindow, ClosedWorkspace, ContainerChange, ContainerContext, OpenWindowOptions, WmEvent,
-    WmState,
+    ClosedWindow, ClosedWorkspace, ConfigCheck, ContainerChange, ContainerContext,
+    OpenWindowOptions, WmEvent, WmState,
 };
 pub use tabs::{TabBarLayout, TabSlotLayout};
 pub use tiled_drag::{Over, TiledDrag};

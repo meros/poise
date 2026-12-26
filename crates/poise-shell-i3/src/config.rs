@@ -4,9 +4,11 @@
 
 use std::path::PathBuf;
 
-use poise_config::{AccelProfile, AppearanceConfig, LookKind, PoiseConfig};
+use poise_config::{
+    AccelProfile, AppearanceConfig, ConfigWarning, LookKind, PoiseConfig, config_report,
+};
 use poise_look_edge::{EdgeStyle, ReconcilerConfig};
-use poise_types::{HideCursor, OutputId, TitleBars, TitleClass, TitleColors};
+use poise_types::{HideCursor, InForce, OutputId, TitleBars, TitleClass, TitleColors};
 use poise_wm::{InputDeviceInfo, WmState};
 use tracing::{info, warn};
 
@@ -25,6 +27,11 @@ impl ShellI3 {
         wm.set_window_assigns(config.window_assigns.clone());
         wm.workspace_outputs = config.workspace_outputs.clone();
         wm.workspace_bindings = config.bound_workspaces();
+        wm.binding_modes = self.binding_modes();
+        wm.config_check = poise_wm::ConfigCheck(self.config_path.clone().map(|path| {
+            let check = move || crate::config_notice::check_config(&path);
+            std::sync::Arc::new(check) as _
+        }));
         wm.input_devices = wm_input_devices(config);
         wm.private_layers.config.clone_from(&config.private_layers);
         for (ns, fx) in &config.layer_effects {
@@ -143,24 +150,27 @@ impl ShellI3 {
             .collect()
     }
 
-    /// Read the config file again and apply only the sections that changed. `primary_output`
+    /// Read the config file again and apply only the sections that changed; with an error in the
+    /// file nothing changes, and [`Self::config_report`] has it. `primary_output`
     /// is the output whose wallpaper counts when no output has focus. Without a config file
     /// only the outputs are matched again.
     pub fn reload_config(&mut self, primary_output: Option<OutputId>) -> Vec<ShellAction> {
         let Some(path) = self.config_path.clone() else {
             return vec![ShellAction::ReloadOutputs];
         };
-        let next = match PoiseConfig::load_file(&path) {
+        let next = match PoiseConfig::load_without_errors(&path) {
             Ok(next) => next,
-            Err(err) => {
-                warn!(path = %path.display(), "config reload failed: {err}");
-                return Vec::new();
+            Err(problems) => {
+                warn!(path = %path.display(), "the config has errors, so nothing changed");
+                log_problems(&problems);
+                let report = config_report(Some(&path), InForce::Before, &problems);
+                self.config_was_read(report);
+                return vec![ShellAction::Redraw];
             }
         };
         info!(path = %path.display(), "reloaded config");
-        for w in &next.parse_warnings {
-            warn!("config warning: {w}");
-        }
+        log_problems(&next.parse_warnings);
+        self.config_was_read(next.report(Some(&path)));
         let diff = self.config.diff(&next);
         // The config's own settings, also when it did not change; as sway, which starts anew.
         self.title_colors_set.clear();
@@ -216,6 +226,7 @@ impl ShellI3 {
         if diff.keymap_changed {
             self.wm.workspace_bindings = next.bound_workspaces();
             self.keymap = resolve_keymap(&next);
+            self.wm.binding_modes = self.binding_modes();
         }
         if diff.layer_effects_changed {
             // Replace the entire map so deleted `layer_effects` namespaces are removed.
@@ -257,6 +268,17 @@ impl ShellI3 {
         }
         actions.extend(exec_always.into_iter().map(ShellAction::Spawn));
         actions
+    }
+}
+
+/// Every line that is not applied as it is written, in the log.
+pub fn log_problems(problems: &[ConfigWarning]) {
+    for w in problems {
+        if w.error {
+            tracing::error!("config error: {w}");
+        } else {
+            warn!("config warning: {w}");
+        }
     }
 }
 

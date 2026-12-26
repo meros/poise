@@ -185,6 +185,10 @@ impl IpcHost for ShellCall<'_> {
         }
     }
 
+    fn config_report(&self) -> &poise_types::ConfigReport {
+        self.shell.config_report()
+    }
+
     fn set_at_runtime(&mut self) -> serde_json::Value {
         let settings = self.shell.runtime_settings();
         let look = settings.look.map(poise_types::LookKind::as_str);

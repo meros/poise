@@ -9,6 +9,7 @@ use crate::support::worst_delta;
 use crate::support::mirror;
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use buffer::buffer;
 use mirror::Mirror;
@@ -112,6 +113,9 @@ fn scene(effect: Effect, window: Rect) -> SceneGraph {
 
 fn renderer() -> Mirror {
     let mut gpu = Mirror::new_software().expect("llvmpipe and Lavapipe");
+    // On a slow machine seconds pass between the two renderers' frames, and only one of them would
+    // free what it has not used for a while.
+    gpu.set_fixed_time(Some(Instant::now()));
     let mut wall = Vec::with_capacity((W * H * 4) as usize);
     for y in 0..H {
         for x in 0..W {

@@ -1,6 +1,7 @@
 mod check_config;
 mod logging;
 
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use poise_backend::host::{host_pid, take_host_fd};
@@ -9,8 +10,8 @@ use poise_backend::{
     DrmConfig, HeadlessConfig, NestedConfig, RendererPreference, run_drm, run_headless, run_nested,
     run_offscreen_gles,
 };
-use poise_config::{PoiseConfig, RendererBackendConfig};
-use tracing::{error, info, warn};
+use poise_config::{ConfigError, PoiseConfig, RendererBackendConfig};
+use tracing::{error, info};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BackendMode {
@@ -242,22 +243,25 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
 
     let (mut config, loaded_config_path) = match PoiseConfig::load_auto(config_path.as_deref()) {
         Ok(loaded) => loaded,
-        // Under `poise-host` this Poise may be a restart with every app waiting for it. A config
-        // that broke since the login must not end the session; `reload` reads the file again.
-        Err(err) if host.is_some() => {
-            error!("the config does not load, using the defaults: {err}");
-            let path = PoiseConfig::find_auto(config_path.as_deref());
-            (PoiseConfig::default(), path)
+        // A file that was named and is not there is a slip in the command.
+        Err(ConfigError::Io(err))
+            if host.is_none() && config_path.is_some() && err.kind() == ErrorKind::NotFound =>
+        {
+            return Err(err.into());
         }
-        Err(err) => return Err(err.into()),
+        // A broken config must not end a session, nor keep a login from starting: the screen says
+        // what is wrong with the file, and `reload` reads it again.
+        Err(err) => {
+            error!("the config cannot be read, using the built-in settings");
+            let path = PoiseConfig::find_auto(config_path.as_deref());
+            (PoiseConfig::unreadable(path.as_deref(), &err), path)
+        }
     };
     if let Some(look) = look_override {
         config.appearance.look = look;
     }
     info!("look: {}", config.appearance.look.as_str());
-    for w in &config.parse_warnings {
-        warn!("config warning: {w}");
-    }
+    poise_shell_i3::config::log_problems(&config.parse_warnings);
     // Title and tab text use the host's fonts and sway's `font`; the font database loads on a
     // helper thread while the backend starts.
     poise_backend::configure_fonts(poise_backend::FontSettings {

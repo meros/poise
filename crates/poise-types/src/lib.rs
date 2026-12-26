@@ -2,6 +2,7 @@
 //!
 //! Depends only on `poise-math`. No policy and no window-management state.
 
+pub mod config_report;
 pub mod font;
 pub mod glass;
 pub mod id;
@@ -16,6 +17,7 @@ pub mod title_bar;
 pub mod wallpaper;
 pub mod window_effects;
 
+pub use config_report::{ConfigProblem, ConfigReport, InForce};
 pub use font::{FontDescription, FontStyle};
 pub use glass::{FillKey, GlassSurfaceKind, LayerEffects, parse_hex_rgb, parse_hex_rgba};
 pub use id::{OutputId, WindowId};

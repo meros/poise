@@ -28,14 +28,19 @@ impl WmState {
         target: Target,
         edit: impl Fn(&mut WindowMeta),
     ) -> CommandResult {
+        let mut found = false;
         for id in self.target_nodes(target) {
             if let Some(meta) = self
                 .containers
                 .get_mut(&id)
                 .and_then(Container::as_leaf_mut)
             {
+                found = true;
                 edit(meta);
             }
+        }
+        if !found {
+            return Err(CommandError::failed("There is no window to change"));
         }
         self.mark_dirty(target.workspace);
         Ok(())

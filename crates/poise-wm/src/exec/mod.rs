@@ -19,7 +19,6 @@ use poise_types::{Privacy, Setting};
 
 use crate::command::{CommandError, WmCommand};
 use crate::id::{NodeId, WorkspaceId};
-use crate::no_effect::has_title_placeholder;
 use crate::state::{ContainerChange, WmEvent, WmState};
 
 pub(crate) type CommandResult = Result<(), CommandError>;
@@ -153,13 +152,17 @@ impl WmState {
                 let window = target
                     .container
                     .and_then(|id| Some(self.containers.get(&id)?.as_leaf()?.window));
-                if let Some(window) = window {
-                    self.mark_urgent(window, on);
-                }
+                // As in sway.
+                let window =
+                    window.ok_or_else(|| CommandError::invalid("Only views can be urgent"))?;
+                self.mark_urgent(window, on);
                 Ok(())
             }
             WmCommand::SetBorderNone(none) => {
                 self.edit_window(target, |meta| meta.border_none = none)
+            }
+            WmCommand::ToggleBorder => {
+                self.edit_window(target, |meta| meta.border_none = !meta.border_none)
             }
             WmCommand::SetBorderWidth(width) => self.edit_window(target, |meta| {
                 meta.border_none = false;
@@ -204,8 +207,8 @@ impl WmState {
                 ))),
             },
             WmCommand::SetTitleFormat(format) => {
-                // Placeholders are not filled in: the window's own title is better than `%title`.
-                let fixed = (!has_title_placeholder(&format)).then_some(format);
+                // `%title` alone is the window's own; others do not come here.
+                let fixed = (format != "%title").then_some(format);
                 self.edit_window(target, |meta| meta.title_format.clone_from(&fixed))
             }
             WmCommand::SetWindowBlur(on) => {
