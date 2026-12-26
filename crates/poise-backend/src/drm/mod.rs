@@ -3684,6 +3684,8 @@ impl DrmRuntime {
                 // frames of an animation, `skipped` the refreshes that got none of them,
                 // by what was late for them, and
                 // `uneven_us` how far, on average, they moved it beside the time that passed.
+                // `fullscreen_drawn` are the frames that were drawn although something fullscreen
+                // filled the output, by why they did not go straight to the screen (`direct`).
                 let i = p.stats.take_interval();
                 let m = std::mem::take(&mut p.evenness.interval);
                 let s = &p.stats;
@@ -3693,7 +3695,7 @@ impl DrmRuntime {
                      (poise={} gpu={} other={}) uneven_us={} worst_uneven_us={} | total: frames={} direct={} \
                      cursor_only={} vblanks={} missed={} gpu_late={} late_events={} \
                      avg_gpu_ms={:.2} kernel_timed={} gpu_timed={} timeouts={} errors={} \
-                     busy={} avg_ms={:.2} max_ms={:.2}",
+                     busy={} avg_ms={:.2} max_ms={:.2} fullscreen_drawn={}",
                     i.frames,
                     i.vblanks,
                     i.missed,
@@ -3724,7 +3726,8 @@ impl DrmRuntime {
                     s.present_errors,
                     s.busy_commits,
                     s.avg_frame_ms,
-                    s.max_frame_ms
+                    s.max_frame_ms,
+                    s.scanout_refused_line()
                 );
                 if s.flip_timeouts > 0 || s.present_errors > 0 || s.busy_commits > 0 {
                     info!(output = %p.name, "output health: {line}");
