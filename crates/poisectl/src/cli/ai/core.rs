@@ -168,8 +168,10 @@ pub(super) fn try_run(sub: &str, rest: &[String], client: &mut AiClient) -> bool
                 match client.next_event() {
                     Ok(ev) => {
                         if let Ok(line) = serde_json::to_string(&ev) {
-                            let _ = writeln!(stdout, "{line}");
-                            let _ = stdout.flush();
+                            // Nobody reads any more.
+                            if writeln!(stdout, "{line}").is_err() || stdout.flush().is_err() {
+                                break;
+                            }
                         }
                     }
                     Err(e) => {

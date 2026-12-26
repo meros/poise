@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -134,6 +134,25 @@ impl HostedDesk {
             .expect("run poise-host ctl");
         let reply = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
         (out.status.success(), reply)
+    }
+
+    /// Run `poise-host ctl <args>` with nobody who reads what it prints, as `| grep -q` does.
+    ///
+    /// # Panics
+    /// The program does not run.
+    #[must_use]
+    pub fn ctl_unread(&self, args: &[&str]) -> Output {
+        let (reader, writer) = std::os::unix::net::UnixStream::pair().expect("a pair of sockets");
+        drop(reader);
+        Command::new(program("test-host"))
+            .arg("--admin-socket")
+            .arg(self.wayland_socket.with_extension("host"))
+            .arg("ctl")
+            .args(args)
+            .stdout(std::os::fd::OwnedFd::from(writer))
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run poise-host ctl")
     }
 
     /// # Panics
