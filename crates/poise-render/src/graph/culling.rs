@@ -45,7 +45,7 @@ pub(crate) fn cull_node(node: &ResolvedNode, output_rect: Rect, inv_scale: f32) 
     let mut reads = Vec::new();
     let mut xray = false;
     if let Some(glass) = &node.glass {
-        let reach = glass.material.backdrop_reach();
+        let reach = glass.material.backdrop_margin();
         for s in &glass.shapes {
             let world_shape = Rect::new(
                 node.world_bounds.x + s.rect.x,

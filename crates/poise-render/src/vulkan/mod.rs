@@ -208,6 +208,7 @@ pub struct VulkanRenderBackend {
     scene_format: TargetFormat,
     scene_formats: SceneFormats,
     half_frost: bool,
+    draws_hidden: bool,
     fixed_now: Option<Instant>,
     frame_seq: u64,
     xray_hits: u64,
@@ -321,6 +322,7 @@ impl VulkanRenderBackend {
             scene_format: TargetFormat::Srgb8A8,
             scene_formats: SceneFormats::default(),
             half_frost: true,
+            draws_hidden: false,
             fixed_now: None,
             frame_seq: 0,
             xray_hits: 0,
@@ -350,6 +352,13 @@ impl VulkanRenderBackend {
     /// in GLES.
     pub fn set_half_frost(&mut self, on: bool) {
         self.half_frost = on;
+    }
+
+    /// Draws also what windows hide, and blurs all of the output for glass. For tests: the picture
+    /// must be the same.
+    #[doc(hidden)]
+    pub fn set_draws_hidden(&mut self, on: bool) {
+        self.draws_hidden = on;
     }
 
     /// Fixes the time that decides what is idle, for tests; `None` goes back to the clock.
@@ -911,6 +920,7 @@ impl VulkanRenderBackend {
             atlas: atlas_image,
             ramp: graph.ramp().and(ramp.as_ref()).map(|(_, image)| image),
             text: &text,
+            draws_hidden: self.draws_hidden,
         };
         let output = Output {
             image: match target {

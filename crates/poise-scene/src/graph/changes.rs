@@ -187,7 +187,7 @@ fn build_node_damage_state(node: &ResolvedNode, paint_order: u32) -> NodeDamageS
         }
     }
     if let Some(glass) = &node.glass {
-        let reach = glass.material.backdrop_reach();
+        let reach = glass.material.backdrop_margin();
         if reach > 0.0 && !world_aabb.is_empty() {
             world_aabb = world_aabb.expand(reach);
         }

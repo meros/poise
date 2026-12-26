@@ -271,6 +271,20 @@ impl LayerEffects {
         }
     }
 
+    /// How far beyond its shape the material reads, in logical pixels: what lies further away does
+    /// not show in it. The shader keeps refracted light inside the shape (`slab_exit`; at the rim it
+    /// starts up to 7 physical pixels outside), so only the rim's reflection counts, and the blur's
+    /// own footprint.
+    #[must_use]
+    pub fn backdrop_margin(&self) -> f32 {
+        if self.liquid_glass {
+            // At least the 7 pixels, and a small blur still reads some pixels around.
+            1.5 * self.bezel.max(5.0) + (3.0 * self.frost_radius).max(12.0)
+        } else {
+            self.backdrop_reach()
+        }
+    }
+
     /// Effective blur/frost radius in logical pixels when this layer effect is active.
     #[must_use]
     pub fn effective_blur_radius(&self) -> f32 {
