@@ -4,6 +4,11 @@
 # Poise from one of the kernel or the panel: docs/HARDWARE.md, "HDR".
 #
 #   as root, from a Poise login:  dev/hdr-control-run.sh <sway> <swaybg>     (store paths, about 30 s)
+#   the panel's HDR registers:    dev/hdr-control-run.sh <sway> <swaybg> <folder with 1.png to 5.png>
+#
+# The second form stays in sway and shows five pictures in HDR, and before each it writes a little more of what
+# the kernel's own Intel backlight code (intel_dp_aux_hdr_enable_backlight) would have written: the number of
+# the first picture seen names the missing write. The kernel does not run that code on an eDP 1.5 panel.
 #
 # Only the built-in screen counts: about 5 s SDR (blue), 10 s HDR (green), then Poise again, 5 s in HDR. Other
 # screens are grey meanwhile. All is put back at the end, when the script is stopped, and after 90 s by a timer
@@ -49,8 +54,9 @@ if [[ "${1:-}" == --restore ]]; then
     exit 0
 fi
 
-SWAY="$1/bin"; SWAYBG="$2/bin"
+SWAY="$1/bin"; SWAYBG="$2/bin"; STEPS="${3:-}"
 [[ -x "$SWAY/sway" && -x "$SWAYBG/swaybg" ]] || { echo "No sway or swaybg there."; exit 1; }
+[[ -z "$STEPS" || -r "$STEPS/5.png" ]] || { echo "No pictures in $STEPS."; exit 1; }
 TARGET_UID="${PKEXEC_UID:-${SUDO_UID:?run it through sudo or pkexec}}"
 environment
 HOME_VT="$(fgconsole)"
@@ -69,6 +75,14 @@ START="$(date '+%F %T')"
 exec > >(tee "$OUT/output.txt") 2>&1
 
 rd() { timeout 5 dd if="$AUX" bs=16 iflag=skip_bytes,count_bytes skip=$(($1)) count="$2" status=none | od -An -v -tx1 | xargs || true; }
+# wr <register> <hex bytes>: what the panel then holds is read back, as it may refuse a write.
+wr() {
+    local -a bytes
+    read -ra bytes <<<"$2"
+    [[ ${#bytes[@]} -gt 0 ]] || return 0
+    printf '%b' "$(printf '\\x%s' "${bytes[@]}")" | timeout 5 dd of="$AUX" bs=16 oflag=seek_bytes seek=$(($1)) conv=notrunc status=none || echo "write $1 failed"
+    echo "wrote $1: $2, reads $(rd "$1" "${#bytes[@]}")"
+}
 regs() {
     echo "== $1"
     echo "link $(rd 0x100 2) status $(rd 0x202 6) | power $(rd 0x600 1) | features $(rd 0x2210 1) | intel caps+ctrl $(rd 0x340 16) nits $(rd 0x354 6)"
@@ -87,10 +101,12 @@ sway() { as "$SWAY/swaymsg" -s "$CTL" "$@"; }
 log() { journalctl -u "$UNIT" --since "$START" --no-pager -o cat; }
 
 CONF="$(mktemp)"
+OLD_CTRL="" OLD_NITS="" OLD_MODE=""
 finish() {
     trap - EXIT
     trap '' INT TERM HUP
     set +e
+    [[ -n "$OLD_CTRL" ]] && wr 0x344 "$OLD_CTRL" && wr 0x354 "$OLD_NITS" && wr 0x721 "$OLD_MODE"
     restore
     log >"$OUT/sway.log"
     dmesg --since "$START" >"$OUT/kernel.log" 2>/dev/null || journalctl -k --since "$START" --no-pager >"$OUT/kernel.log"
@@ -134,12 +150,28 @@ sway "output eDP-1 hdr on" >/dev/null || true
 sway "output eDP-1 bg #20a040 solid_color" >/dev/null || true
 sleep 5
 regs "sway HDR"
-sway -t get_outputs -r | jq -c '[.[] | {name, active, hdr, features}]' || true
-sleep 4
-LOG="$(log)"
-if grep -q 'Enabling HDR on output eDP-1' <<<"$LOG"; then echo "sway turned HDR on for eDP-1"
+OUTPUTS="$(sway -t get_outputs -r || true)"
+jq -c '[.[] | {name, active, hdr, features}]' <<<"$OUTPUTS" || true
+if jq -e 'any(.[]; .name == "eDP-1" and .hdr)' <<<"$OUTPUTS" >/dev/null; then echo "sway turned HDR on for eDP-1"
 else echo "SWAY DID NOT TURN HDR ON: its picture says nothing about HDR"; fi
-grep -iE 'hdr|10-bit|2101010|XR30|failed|error' <<<"$LOG" | grep -v extension | tail -20 || true
+sleep 4
+if [[ -n "$STEPS" ]]; then
+    OLD_MODE="$(rd 0x721 1)" OLD_NITS="$(rd 0x354 4)" OLD_CTRL="$(rd 0x344 1)"
+    [[ -n "$OLD_MODE" && -n "$OLD_NITS" && -n "$OLD_CTRL" ]] || { echo "The panel's registers cannot be read. Nothing was written."; exit 1; }
+    for step in 1 2 3 4 5; do
+        echo "-- picture $step"
+        case $step in
+            2) wr 0x354 "2c 01 00 00" ;;                            # brightness, 300 nits
+            3) wr 0x344 "13" ;;                                     # and decode PQ and BT.2020
+            4) wr 0x346 "f1 01 f1 01"; wr 0x344 "9b" ;;             # and all the kernel sets
+            5) wr 0x721 "00" ;;                                     # and VESA brightness control off
+        esac
+        sway "output * bg $STEPS/$step.png fill" >/dev/null || true
+        sleep 5
+    done
+    regs "sway HDR after the writes"
+    exit 0
+fi
 systemctl stop "$UNIT" || true
 chvt "$HOME_VT"
 sleep 3
