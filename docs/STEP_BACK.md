@@ -172,14 +172,17 @@ any point for a floating window.
   no layout. A carried window stays one node group that moves, or group P's drag shortcut
   (`crates/poise-render/src/kept.rs`) falls back to a full compile.
 - **Hidden windows draw only while shown.** They get no frame callbacks today, but for a client that
-  captures them (`state/frame_callbacks.rs`). The overview uses the same rule, and a window that is
-  only in pictures below half size gets at most 10 a second. Those of an output come together, so
-  that the screen is not drawn again for each.
+  captures them (`state/frame_callbacks.rs`). The overview uses the same rule.
+- **What is on the screen plays at full speed,** however small it is and however many there are:
+  [the rule of the whole of Poise](ENGINE_AND_SHELL.md#what-is-on-the-screen-plays-at-full-speed).
+  Step 6 first gave windows below half size 10 pictures a second, and a video in the overview
+  stuttered.
 - **The first frame is the risk.** Every window needs a small copy to look clear: about 7 MB for a
   full 2880x1800 window and 11 MB for 3840x2160, by arithmetic. Poise keeps 64 MB of them, and more
-  while they are in use. A window has one, drawn below half its size. A
-  frame copies at most 12 million pixels, two such windows, nearest first (`copies.rs`); until its
-  turn a window is drawn from the copy of what it showed before, or from its full picture.
+  while they are in use. A window has one, drawn below half its size.
+  A frame makes first copies of at most 12 million pixels, two such windows, nearest first
+  (`copies.rs`); until its turn a window is drawn from its full picture. A window that has a copy
+  gets a new one with each new picture, in the same frame.
 - **Animation time** is the look's, for windows that find their place. The overview has no setting
   of its own. Without animations it opens in one frame with a key, and still follows fingers.
 

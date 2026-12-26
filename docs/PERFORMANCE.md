@@ -49,7 +49,8 @@ corners, blur, shadows and animations, in the look `edge`.
 | `tiled_drag`, `tiled_drag_1000hz` | A tile carried over the others ([TILED_DRAG.md](TILED_DRAG.md)) |
 | `open_close` | A window opens (`window_open`) and closes (`window_close`), with its animation |
 | `overview` | The overview opens, or closes ([STEP_BACK.md](STEP_BACK.md)) |
-| `overview_live` | A tenth of a second in the overview, while every window plays a video. `pictures` is how many each may draw in it |
+| `overview_live` | A frame in the overview, for which every window has a new picture |
+| `overview_video` | The same, but one window has a new picture |
 | `overview_drag` | A tile carried over the pictures of the overview |
 | `idle` | Nothing happens for 30 s |
 
@@ -77,6 +78,21 @@ known, and the fixes come in the next version. None of the three has been measur
 
 A workspace switch also takes 2.6 times more instructions than in v0.8 with 10 or 40 windows,
 because it is animated now.
+
+## Videos in the overview
+
+What each frame costs, with Vulkan on the Intel Core Ultra 7 258V, 26 December 2026, median of 3
+runs. The computer did other work, so the times are rough.
+
+| Windows | One has a new picture (`overview_video`) | Every one has (`overview_live`) |
+| --- | --- | --- |
+| 1 | 1.3 ms CPU, 0.7 ms GPU | 1.4 ms CPU, 1.2 ms GPU |
+| 10 | 0.7 ms CPU, 0.6 ms GPU | 2.4 ms CPU, 1.6 ms GPU |
+| 40 | 1.6 ms CPU, 0.9 ms GPU | 6.6 ms CPU, 2.2 ms GPU |
+
+The windows share a 1920x1080 screen there. A window of 3840x2160 with a new picture costs a frame
+about 2 ms more, and 8 of them 14 ms (`crates/poise-render/tests/copy_cost.rs`, by hand). It was 8 to
+12 ms for one before its small copy was made at half size in one step.
 
 ## When it fails
 

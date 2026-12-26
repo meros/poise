@@ -56,6 +56,7 @@ pub(super) struct SurfaceTexProgram {
     pub u_fill_key: GLint,
     pub u_fill_key_tolerance: GLint,
     pub u_fill_key_ramp: GLint,
+    pub u_halve: GLint,
 }
 
 pub(super) struct KawaseProgram {
@@ -260,6 +261,7 @@ pub(super) fn build_surface_tex_program(gl: &ffi::Gles2, id: GLuint) -> SurfaceT
         u_fill_key: uniform_loc(gl, id, "u_fill_key"),
         u_fill_key_tolerance: uniform_loc(gl, id, "u_fill_key_tolerance"),
         u_fill_key_ramp: uniform_loc(gl, id, "u_fill_key_ramp"),
+        u_halve: uniform_loc(gl, id, "u_halve"),
     }
 }
 

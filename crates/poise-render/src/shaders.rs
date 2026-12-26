@@ -489,6 +489,9 @@ uniform int u_src_tf;         // TransferFunction::shader_code() (0 = sRGB, 6 = 
 uniform float u_power_exp;    // TransferFunction::power_exponent()
 uniform float u_decode_scale; // decoded_to_ref_white_scale()
 uniform mat3 u_gamut_mat;     // src linear primaries -> working primaries
+// Not 0 for a small copy at half size (`copies.rs`): a quarter of a pixel of the copy, which is
+// where the middles of the four source pixels under it are.
+uniform vec2 u_halve;
 
 // With framebuffer fetch the shader reads what is under it and writes the composite itself
 // (blending off), so a translucent sRGB pixel blends exactly as in sRGB, like SwayFX does.
@@ -523,7 +526,31 @@ void emit(vec4 premul) {
             squircle_sdf_glsl!(),
             fill_key_glsl!(),
             r#"
+// The only place that reads the texture: Vulkan makes a reader of video planes of it.
+vec4 read_source(vec2 uv) {
+    return texture(u_tex, uv);
+}
+
+// One source pixel in the working space, premultiplied.
+vec4 halve_sample(vec2 uv) {
+    if (u_y_inverted != 0) {
+        uv.y = 1.0 - uv.y;
+    }
+    vec4 s = read_source(uv);
+    float a = (u_opaque != 0) ? 1.0 : clamp(s.a, 0.0, 1.0);
+    vec3 straight = (a > 0.001) ? clamp(s.rgb / a, 0.0, 1.0) : vec3(0.0);
+    vec3 decoded = decode_transfer(straight, u_src_tf, u_power_exp) * u_decode_scale;
+    return vec4(to_scene(u_gamut_mat * decoded) * a, a);
+}
+
 void main() {
+    if (u_halve.x > 0.0) {
+        vec2 uv = u_src_uv.xy + v_uv * u_src_uv.zw;
+        vec2 across = vec2(u_halve.x, -u_halve.y);
+        emit(0.25 * (halve_sample(uv - u_halve) + halve_sample(uv + u_halve)
+            + halve_sample(uv - across) + halve_sample(uv + across)));
+        return;
+    }
     float mask = 1.0;
     if (u_corner_radius > 0.001) {
         float dist = sd_squircle(v_local_px, u_rect_size, u_corner_radius, u_squircle_exp);
@@ -539,7 +566,7 @@ void main() {
         uv.y = 1.0 - uv.y;
     }
 
-    vec4 s = texture(u_tex, uv);
+    vec4 s = read_source(uv);
     if (u_opaque == 0) {
         s = fill_key_unmix(s);
     }
