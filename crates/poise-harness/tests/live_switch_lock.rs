@@ -180,14 +180,55 @@ fn a_locked_screen_stays_locked_and_can_be_unlocked() {
     assert!(appears(&desk, &mut app));
 }
 
+/// A switch, the way back, and a build that fails: the lock and its client outlive them all.
 #[test]
-fn a_switch_is_refused_while_locked() {
-    let (desk, _app) = start();
-    let _locker = Locker::locked(&desk);
-    let pid = desk.poise_pid();
-    let reply = desk.ask(&json!({"cmd": "switch"})).unwrap();
-    assert_eq!(reply["ok"], false, "{reply}");
-    assert_eq!(desk.poise_pid(), pid);
+fn a_switch_while_locked_stays_locked() {
+    let (desk, mut app) = start();
+    let mut locker = Locker::locked(&desk);
+    let good = desk.status()["command"].clone();
+    let other = desk.poise_command(&["--gles", "--second-output"]);
+    let bad = desk.poise_command(&["--crash"]);
+    for (request, works) in [
+        (json!({"cmd": "switch"}), true),
+        (json!({"cmd": "switch", "command": other}), true),
+        (json!({"cmd": "switch", "back": true}), true),
+        (json!({"cmd": "switch", "command": bad}), false),
+    ] {
+        let next = desk.generation() + 1;
+        let reply = std::thread::scope(|s| {
+            let switch = s.spawn(|| desk.ask(&request));
+            watch(&desk, next);
+            switch.join().expect("switch").expect("an answer")
+        });
+        assert_eq!(reply["ok"], works, "{request}: {reply}");
+        assert_eq!(reply["fell_back"] == true, !works, "{request}: {reply}");
+        app.roundtrip();
+        locker.holds(&desk);
+    }
+    assert_eq!(desk.status()["command"], good);
+    locker.unlock();
+    locker.app.roundtrip();
+    app.roundtrip();
+    assert_eq!(desk.status()["locked"], false);
+    assert!(appears(&desk, &mut app));
+}
+
+/// The lock client has crashed: a switch does not open the screen, and a new client can.
+#[test]
+fn a_switch_with_a_dead_lock_client_stays_locked() {
+    let (desk, mut app) = start();
+    drop(Locker::locked(&desk));
+    let next = desk.generation() + 1;
+    let (ok, reply) = desk.ctl(&["switch"]);
+    assert!(ok, "{reply}");
+    watch_from(&desk, next);
+    assert_eq!(desk.status()["lock"], "locked");
+    let mut other = Locker::locked(&desk);
+    other.unlock();
+    other.app.roundtrip();
+    app.roundtrip();
+    assert_eq!(desk.status()["locked"], false);
+    assert!(appears(&desk, &mut app));
 }
 
 #[test]
@@ -298,25 +339,25 @@ fn a_lock_that_was_fading_in_comes_back_locked() {
     assert_eq!(desk.status()["locked"], false);
 }
 
-/// A planned switch waits for the desktop: the fade is not disturbed, in or out.
+/// Until the lock holds a switch is refused, and the fade goes on. While it fades out the lock
+/// still holds: the next Poise shows the lock, without a fade, until its client ends it.
 #[test]
-fn a_switch_is_refused_while_the_lock_fades() {
+fn a_switch_waits_for_a_lock_that_fades_in_and_not_out() {
     let (desk, _app) = start_for_fade();
     let pid = desk.poise_pid();
-    let refused = |want: &str| {
-        let (ok, reply) = desk.ctl(&["switch"]);
-        assert!(!ok, "fading {want}: {reply}");
-        assert_eq!(desk.poise_pid(), pid, "fading {want}");
+    let fading = |want: &str| {
         let dump = desk.command("poise_debug_dump");
-        let phase = format!(r#""lock_fade": "{want}""#);
-        assert!(dump.contains(&phase), "still fading {want}");
+        dump.contains(&format!(r#""lock_fade": "{want}""#))
     };
     assert!(desk.command("lock_fade on 60000").contains("true"));
     let mut locker = Locker::ask(&desk);
     let alpha = locker.half_seen();
     locker.draw();
     locker.app.roundtrip();
-    refused("in");
+    let (ok, reply) = desk.ctl(&["switch"]);
+    assert!(!ok, "{reply}");
+    assert_eq!(desk.poise_pid(), pid);
+    assert!(fading("in"));
     assert_eq!(locker.app.count(locker.lock, "locked"), 0);
 
     locker.set_alpha(alpha, u32::MAX);
@@ -325,7 +366,13 @@ fn a_switch_is_refused_while_the_lock_fades() {
     locker.set_alpha(alpha, u32::MAX / 2);
     locker.app.call(locker.surface, "commit", vec![]);
     locker.app.roundtrip();
-    refused("out");
+    assert!(fading("out"));
+    let next = desk.generation() + 1;
+    let (ok, reply) = desk.ctl(&["switch"]);
+    assert!(ok, "{reply}");
+    watch_from(&desk, next);
+    assert!(fading("off"));
+    assert_eq!(desk.status()["lock"], "locked");
     locker.unlock();
     locker.app.roundtrip();
     assert_eq!(desk.status()["lock"], "unlocked");

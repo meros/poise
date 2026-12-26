@@ -1,0 +1,15 @@
+--- crates/poise-host/src/host/poise.rs
++++ crates/poise-host/src/host/poise.rs
+@@ -1537,8 +1537,10 @@ impl Host {
+ 
+     /// Replace Poise: by `command`, by the build before this one (`back`), or by the same build.
+     fn start_switch(&mut self, admin: u64, request: &Value) -> Result<(), String> {
+-        if self.lock_state() != Lock::Unlocked {
+-            return Err("the screen is locked".into());
++        // A lock that holds is handed on, as after a crash. One that is not shown yet must not wait
++        // for another Poise: the screen may still show the desktop.
++        if self.lock_state() == Lock::Pending {
++            return Err("the screen is being locked; try again when it is".into());
+         }
+         if self.switch.is_some() {
+             return Err("a switch is already running".into());
