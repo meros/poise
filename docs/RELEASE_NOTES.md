@@ -30,6 +30,9 @@
 - **`poise_edge { ... }`** holds what only this look has: a ring for a lone window, the mark for the
   next window, thin lines, light or dark, the shape of corners, shadows under tiles, solid tabs, and
   the times of each motion.
+- **A workspace that goes to another screen is one motion.** It travels whole, what it covers sinks
+  back below it, and what it leaves comes up. Before, both screens changed in one frame while the
+  windows were still on their way. `poise_edge { animation move off }` makes it a cut.
 - **The pointer cannot leave the screens.** It slides along the edge, and crosses only where two
   screens touch. When its screen is unplugged it goes to the nearest one.
 - **The pointer can hide while you type:** `seat * hide_cursor when-typing enable`, as in sway, and

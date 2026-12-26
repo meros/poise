@@ -8,6 +8,7 @@ mod edge;
 mod look;
 mod opening;
 mod overview;
+mod passage;
 pub mod reconciler;
 pub mod settle;
 

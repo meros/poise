@@ -1589,7 +1589,16 @@ impl SceneReconciler {
             if g.slots.is_empty() || shows <= 0.0 || !self.space_visible(desktop, g.space, scene) {
                 continue;
             }
+            if let Some(strip) = strips.get_mut(&g.id)
+                && g.space.is_some_and(|s| self.passages.waits(s))
+                && self.passages.travels(g.space)
+            {
+                // It goes with its windows, and they wait.
+                strip.seen = true;
+                continue;
+            }
             let parent = self.space_parent(g.space, scene);
+            let glides = parent == scene.root || self.passages.travels(g.space);
             let z = self.heights[index];
             let bar = Rect::new(
                 g.outer.x,
@@ -1601,7 +1610,7 @@ impl SceneReconciler {
             let strip = strips.entry(g.id).or_default();
             strip.seen = true;
             let spring = match self.spring_for(g.motion) {
-                Transition::Spring(spring) if parent == scene.root && !fresh => Some(spring),
+                Transition::Spring(spring) if glides && !fresh => Some(spring),
                 _ => None,
             };
             for id in strip.nodes() {

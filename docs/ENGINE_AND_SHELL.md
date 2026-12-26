@@ -206,8 +206,9 @@ moves, swaps, resizes, windows that open or close, fullscreen, and a new scale.
 - A see-through window shows the same colour in every frame of the fade, and the blurred wallpaper
   behind it, or the blurred windows while others move beneath it.
 
-Scaling is wanted, and allowed, in five places: `poise_window_scale`, the overview, windows that
-open and close, `workspace_transform`, and a window in a panel. The look `retro` jumps and never animates.
+Scaling is wanted, and allowed, in six places: `poise_window_scale`, the overview, windows that
+open and close, `workspace_transform`, a window in a panel, and a workspace that another one covers
+or uncovers when it goes to another screen. The look `retro` jumps and never animates.
 
 The code is in the look's cross-fade and the renderer's cross-fade shaders. `never_stretch` and
 `resize_no_stretch` check every frame.
