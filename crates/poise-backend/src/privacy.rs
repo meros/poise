@@ -244,17 +244,20 @@ impl PoiseState {
     /// to be shared.
     fn leave_panels_out(&self, private: &[WindowId], share: bool, covers: &mut Covers) {
         for layer in self.layer_surfaces.values() {
-            let out = match self.plan.private_layers.get(&layer.namespace) {
-                Some(on) => *on && share,
-                None => {
-                    let owner = layer.layer_surface.wl_surface().client();
-                    owner.is_none_or(|c| self.may_show_one_of(&c, private))
-                }
+            let owner = layer.layer_surface.wl_surface().client();
+            let may_show = owner.is_none_or(|c| self.may_show_one_of(&c, private));
+            // `off` speaks for the panel itself. A bar without pictures can have a menu with one.
+            let (panel_out, menus_out) = match self.plan.private_layers.get(&layer.namespace) {
+                Some(true) => (share || may_show, share || may_show),
+                Some(false) => (false, may_show),
+                None => (may_show, may_show),
             };
-            if !out {
+            if panel_out {
+                self.collect_surface_with_subsurfaces(layer.surface_id, &mut covers.left_out);
+            }
+            if !menus_out {
                 continue;
             }
-            self.collect_surface_with_subsurfaces(layer.surface_id, &mut covers.left_out);
             let root = layer.layer_surface.wl_surface();
             for popup in self.popups.popups.values() {
                 if popup.window.is_none() && self.root_of(popup.surface.wl_surface()) == *root {

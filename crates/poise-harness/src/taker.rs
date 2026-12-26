@@ -100,6 +100,12 @@ impl Taker {
         self.order(&format!("panel {namespace} {argb:08x} {x} {y} {w} {h}"));
         self.answer().expect("panel");
     }
+
+    /// Open a menu of that panel, at a place in it.
+    pub fn menu(&mut self, argb: u32, [x, y, w, h]: [i32; 4]) {
+        self.order(&format!("menu {argb:08x} {x} {y} {w} {h}"));
+        self.answer().expect("menu");
+    }
 }
 
 impl Drop for Taker {
