@@ -33,12 +33,12 @@ fn assert_documented(names: &[String]) {
 
 #[test]
 fn every_setting_of_the_sway_parser_is_documented() {
-    let src = include_str!("../src/sway.rs");
+    let src = include_str!("../src/sway/directive.rs");
     let names = arms(
         src,
-        "match head {",
-        "\n                word if is_word_of_sway_only",
-        16,
+        "match d.name {",
+        "\n            word if is_word_of_sway_only",
+        12,
     );
     assert!(names.len() >= 40, "{names:?}");
     assert_documented(&names);

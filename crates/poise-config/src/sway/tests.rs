@@ -2,10 +2,13 @@
 
 use poise_math::Srgba;
 use poise_types::{TitleAlign, parse_hex_rgba};
-use poise_wm::{WindowBlur, WindowShadow};
+use poise_wm::{
+    HideEdgeBorders, SmartBorders, SmartGaps, WindowBlur, WindowShadow, WorkspaceAssignment,
+    parse_assign_rule,
+};
 
 use super::*;
-use crate::{AccelProfile, InputAction};
+use crate::{AccelProfile, FocusFollowsMouse, FocusOnWindowActivation, InputAction};
 
 #[test]
 fn font_directive_sets_title_font_last_one_wins_and_survives_toml() {
