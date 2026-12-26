@@ -31,7 +31,8 @@ wrong, or the new build does not run or does not accept the config.
 `ctl` finds the host through `$WAYLAND_DISPLAY`. From a text console, name its socket:
 `poise-host --admin-socket $XDG_RUNTIME_DIR/wayland-1.host ctl switch`.
 
-`poise-host` itself, `poise-session` and the login screen are replaced at the next login only.
+`poise-host` itself, `poise-session` and the login screen are replaced at the next login only. A
+host from version 0.9.0 or before refuses a switch while the screen is locked.
 
 To log in without the host, `touch ~/.config/poise/no-host`. Then a crash ends the session, as in
 sway.
@@ -46,7 +47,8 @@ sway.
 
 Nothing stops, and `ctl` says why:
 
-- the screen is locked, or about to be;
+- the screen is about to be locked: the lock was asked for and does not hold yet. Once it holds, a
+  switch works, and the screen stays locked;
 - another switch, or a start, is not finished;
 - the new build cannot run, or it does not accept the config (`poise --check-config`; only
   `ctl switch` checks this);
@@ -136,7 +138,8 @@ the session.
   Poise uses its copy only to show pictures. It draws through a file of its own, so the kernel frees
   its memory when it dies. A new Poise takes the screens over without setting a mode, and the last
   picture stays until its first frame.
-- **The lock.** The host remembers that the session is locked. A new Poise then starts locked. If
+- **The lock.** The host remembers that the session is locked. A new Poise then starts locked, after
+  a switch, a crash and a fallback alike. If
   Poise dies while a lock was asked for but not yet shown, the host turns the picture off first.
   After a change of scale, mode or transform the picture that the host replays can have the size from
   before it. Poise takes such pictures from a lock screen until that has answered the new Poise

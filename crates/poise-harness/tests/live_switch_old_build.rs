@@ -315,7 +315,8 @@ fn a_switch_from_an_open_or_half_open_overview_ends_it() {
 }
 
 /// A build that knows no window views: the panel stays, and can show the window again when a build
-/// that knows them comes back. The window has a new identifier then, so the panel asks anew.
+/// that knows them comes back. The old view is gone then, and the window can have a new identifier,
+/// so the panel asks anew.
 #[test]
 #[ignore = "needs an older build of Poise in POISE_OLD, without poise_window_view_v1"]
 fn a_panel_with_a_window_view_outlives_a_build_without_them() {
