@@ -69,7 +69,8 @@ announced as `window` events (`move`, `floating`, `fullscreen_mode`, `mark`).
 
 ### Poise's own events
 
-Only a program that subscribes to them by name gets them.
+Only a program that subscribes to them by name gets them. What else Poise has for a bar or a
+launcher, and how to ask for it, is in [PANELS.md](PANELS.md).
 
 - `poise_overview`, with `change` `open` or `close`.
 - `poise_config`, when the config was read: `change` is `loaded` or `failed`. `errors` and `warnings`

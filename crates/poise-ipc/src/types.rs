@@ -180,6 +180,10 @@ pub struct IpcVersion {
     /// Empty without a config file. The library swayipc takes no answer without this field.
     #[serde(default)]
     pub loaded_config_file_name: String,
+    /// What this build can do beyond sway ([`crate::features`]). An answer without it, as sway's
+    /// and that of an older Poise, promises nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub poise_features: Vec<String>,
 }
 
 /// The version of this build: the workspace's, from `Cargo.toml`.
@@ -192,6 +196,7 @@ impl Default for IpcVersion {
             human_readable: concat!("poise ", env!("CARGO_PKG_VERSION")).to_string(),
             variant: "poise".to_string(),
             loaded_config_file_name: String::new(),
+            poise_features: crate::features::features(),
         }
     }
 }

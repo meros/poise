@@ -166,7 +166,7 @@ Any other setting gives the warning "unrecognized Sway directive" and changes no
 `layer_effects "<namespace>" { ... }` takes `blur`, `blur_ignore_transparent`, `corner_radius` and
 the `liquid_glass*` settings of the SwayFX fork with liquid glass. `shadows`, `blur_xray` and
 `liquid_glass_debug` are read there and do nothing. One setting that is not known drops the whole
-block, with a warning.
+block, with a warning. A panel that sets this itself finds more in [PANELS.md](PANELS.md).
 
 Not supported: `titlebar_separator`, `scratchpad_minimize`.
 

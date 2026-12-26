@@ -12,6 +12,8 @@
 - **Private windows:** `for_window [app_id="..."] poise_private on` keeps a window out of screen
   sharing. You see it as always, and others see a grey area. [What it does and what it cannot
   do](PRIVATE_WINDOWS.md).
+- **A panel can ask what Poise can do:** `poise_features` in the answer to `get_version`. [Interfaces
+  for panels](PANELS.md) says what each name promises.
 - The look `win31` is now called `retro`. The old name still works in a config, in a command and
   over a live switch.
 - **The look can be set.** Every setting of borders, corners, blur, shadows, titles and motion works
