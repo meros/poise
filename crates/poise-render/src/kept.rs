@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use poise_math::Rect;
 use poise_scene::{ResolvedNode, SceneGraph, SurfaceId};
+use poise_types::WindowBlur;
 
 use crate::graph::{
     CullNode, Emitter, NodeRecord, Recorded, analyze_direct_scanout, clone_from_copy, cull_node,
@@ -264,75 +265,17 @@ impl KeptGraph {
             return false;
         };
 
-        // Culling, front to back: a node is decided again when it changed, or when what changed in
-        // front of it (what a changed or newly culled node hides or reads) meets it.
-        let inv_scale = 1.0 / scale;
-        let mut moved: Vec<Rect> = Vec::new();
-        let contribution = |c: &CullNode, out: &mut Vec<Rect>| {
-            out.extend(c.occluder);
-            out.extend_from_slice(&c.reads);
-        };
-        for &i in changed {
-            let new = cull_node(&paint[i], output_rect, inv_scale);
-            contribution(&rec.cull[i], &mut moved);
-            contribution(&new, &mut moved);
-            rec.cull[i] = new;
-        }
-        let meets = |a: Rect, b: Rect| a.intersects(b) || a.intersection(b).is_some();
-        // Kept in order: the changed entries, and those whose culling changes.
-        let mut redo = std::mem::take(&mut self.scratch.redo);
-        redo.clear();
-        redo.extend_from_slice(changed);
+        self.scratch.redo.clear();
+        self.scratch.redo.extend_from_slice(changed);
         let mut culled_count = graph.culled_nodes;
-        // What the nodes drawn in front hide and read, front first, as the full culling has it.
-        let scratch = &mut self.scratch;
-        scratch.occluders.clear();
-        scratch.reads.clear();
-        // Whether an x-ray blur is drawn in front: what is not part of a window stays behind it.
-        let mut xray_active = false;
-        for j in (0..paint.len()).rev() {
-            let c = &rec.cull[j];
-            let xray_flipped = rec.xray_seen[j] != xray_active;
-            rec.xray_seen[j] = xray_active;
-            if !c.takes_part {
-                // Culling passes over it, as the full culling does: it is never culled.
-                if rec.culled[j] {
-                    rec.culled[j] = false;
-                    culled_count -= 1;
-                    if let Err(at) = redo.binary_search(&j) {
-                        redo.insert(at, j);
-                    }
-                }
-                continue;
-            }
-            let decide = redo.binary_search(&j).is_ok()
-                || (xray_flipped && !c.is_window)
-                || c.target.is_some_and(|t| moved.iter().any(|&m| meets(m, t)));
-            if decide {
-                let culled = c.target.is_some_and(|target| {
-                    !(xray_active && !c.is_window)
-                        && !scratch.reads.iter().any(|r| r.intersects(target))
-                        && covered(target, &scratch.occluders, &mut scratch.pieces)
-                });
-                if culled != rec.culled[j] {
-                    rec.culled[j] = culled;
-                    if culled {
-                        culled_count += 1;
-                    } else {
-                        culled_count -= 1;
-                    }
-                    contribution(c, &mut moved);
-                    if let Err(at) = redo.binary_search(&j) {
-                        redo.insert(at, j);
-                    }
-                }
-            }
-            if !rec.culled[j] {
-                scratch.reads.extend_from_slice(&c.reads);
-                scratch.occluders.extend(c.occluder);
-                xray_active |= c.xray;
-            }
-        }
+        cull_again(
+            rec,
+            paint,
+            output_rect,
+            scale,
+            &mut self.scratch,
+            &mut culled_count,
+        );
 
         let (overlays, overlay) = plan_overlay_planes(paint, &rec.culled, output_rect, caps);
         if overlay != rec.overlay {
@@ -353,113 +296,20 @@ impl KeptGraph {
         }
         let xray_at = xray.and_then(|(blur, at)| Some((blur, at?)));
 
-        // Write each entry to do again, in paint order. One whose clip after it changed makes the
-        // next one start from another clip, which may write a clip operation more or less.
-        let Some((main, others)) = graph.passes.split_last_mut() else {
+        if !write_again(
+            kept,
+            graph,
+            scene,
+            paint,
+            &mut self.scratch.redo,
+            scale,
+            xray_at,
+        ) {
             return false;
-        };
-        let PassKind::MainComposite { ops } = &mut main.kind else {
-            return false;
-        };
-        let trailing = rec.records.last().is_some_and(|r| r.exit_clip.is_some());
-        if trailing {
-            ops.pop();
         }
-        let mut queue = redo;
-        let mut next = 0;
-        while let Some(&j) = queue.get(next) {
-            next += 1;
-            let node = &paint[j];
-            let old = rec.records[j].clone();
-            let entry = j.checked_sub(1).and_then(|p| rec.records[p].exit_clip);
-            let drawn = !rec.culled[j]
-                && !rec.overlay.contains(&j)
-                && node_visible_on_output(node, output_rect);
-            if drawn
-                && (node.needs_offscreen_clip && node.clip.is_some()
-                    || clone_from_copy(node, scale))
-            {
-                return false;
-            }
-            let mut emit = Emitter {
-                scene,
-                paint_list: paint,
-                culled: &rec.culled,
-                overlay_node_indices: &rec.overlay,
-                output_rect,
-                scale,
-                passes: Vec::new(),
-                pass_base: old.passes.start,
-                main_deps: Vec::new(),
-                mipmap_passes: BTreeMap::new(),
-                unique_sources: BTreeMap::new(),
-                expanded_damage: Vec::new(),
-                growths: Vec::new(),
-                ops: Vec::new(),
-                consumed_by_group: HashSet::new(),
-                xray_blur: xray_at.and_then(|(blur, at)| (at == j).then_some(blur)),
-                current_clip: entry,
-            };
-            if drawn {
-                emit.emit(j);
-            }
-            if emit.passes.len() != old.passes.len() || !emit.consumed_by_group.is_empty() {
-                return false;
-            }
-            for (k, pass) in emit.passes.into_iter().enumerate() {
-                others[old.passes.start + k] = pass;
-            }
-            let new_ops = emit.ops.len();
-            ops.splice(old.ops.clone(), emit.ops);
-            if new_ops != old.ops.len() {
-                for r in &mut rec.records[j + 1..] {
-                    r.ops =
-                        r.ops.start + new_ops - old.ops.len()..r.ops.end + new_ops - old.ops.len();
-                }
-            }
-            // The growths of the damage, in paint order.
-            let at = rec.growths.partition_point(|g| g.0 < j);
-            let end = at + rec.growths[at..].iter().take_while(|g| g.0 == j).count();
-            rec.growths.splice(at..end, emit.growths);
-            let source = if drawn {
-                crate::graph::drawn_source(node)
-            } else {
-                None
-            };
-            if old.source != source {
-                if let Some(s) = old.source
-                    && let Some(n) = kept.sources.get_mut(&s)
-                {
-                    *n -= 1;
-                    if *n == 0 {
-                        kept.sources.remove(&s);
-                    }
-                }
-                if let Some(s) = source {
-                    *kept.sources.entry(s).or_insert(0) += 1;
-                }
-            }
-            let exit_clip = emit.current_clip;
-            rec.records[j] = NodeRecord {
-                ops: old.ops.start..old.ops.start + new_ops,
-                passes: old.passes,
-                exit_clip,
-                source,
-            };
-            if exit_clip != old.exit_clip
-                && j + 1 < paint.len()
-                && let Err(at) = queue.binary_search(&(j + 1))
-            {
-                queue.insert(at, j + 1);
-            }
-        }
-        if rec.records.last().is_some_and(|r| r.exit_clip.is_some()) {
-            ops.push(DrawOp::Clip { rect: None });
-        }
-        self.scratch.redo = queue;
 
         let mut expanded = damage.to_vec();
-        for &(_, region, radius) in &rec.growths {
+        for &(_, region, radius) in &kept.rec.growths {
             expand_damage_for_region(&mut expanded, region, radius, output_rect);
         }
         graph.expanded_damage = expanded;
@@ -473,5 +323,203 @@ impl KeptGraph {
             async_flip: false,
         };
         true
+    }
+}
+
+/// Decide again what is culled, front to back: a node that changed (`scratch.redo`), and one that
+/// meets what changed in front of it (what a changed or newly culled node hides or reads). Nodes
+/// whose culling changes join `scratch.redo`, which stays in order.
+fn cull_again(
+    rec: &mut Recorded,
+    paint: &[ResolvedNode],
+    output_rect: Rect,
+    scale: f32,
+    scratch: &mut Scratch,
+    culled_count: &mut usize,
+) {
+    let inv_scale = 1.0 / scale;
+    let mut moved: Vec<Rect> = Vec::new();
+    let contribution = |c: &CullNode, out: &mut Vec<Rect>| {
+        out.extend(c.occluder);
+        out.extend_from_slice(&c.reads);
+    };
+    for &i in &scratch.redo {
+        let new = cull_node(&paint[i], output_rect, inv_scale);
+        contribution(&rec.cull[i], &mut moved);
+        contribution(&new, &mut moved);
+        rec.cull[i] = new;
+    }
+    let meets = |a: Rect, b: Rect| a.intersects(b) || a.intersection(b).is_some();
+    // What the nodes drawn in front hide and read, front first, as the full culling has it.
+    scratch.occluders.clear();
+    scratch.reads.clear();
+    // Whether an x-ray blur is drawn in front: what is not part of a window stays behind it.
+    let mut xray_active = false;
+    for j in (0..paint.len()).rev() {
+        let c = &rec.cull[j];
+        let xray_flipped = rec.xray_seen[j] != xray_active;
+        rec.xray_seen[j] = xray_active;
+        if !c.takes_part {
+            // Culling passes over it, as the full culling does: it is never culled.
+            if rec.culled[j] {
+                rec.culled[j] = false;
+                *culled_count -= 1;
+                if let Err(at) = scratch.redo.binary_search(&j) {
+                    scratch.redo.insert(at, j);
+                }
+            }
+            continue;
+        }
+        let decide = scratch.redo.binary_search(&j).is_ok()
+            || (xray_flipped && !c.is_window)
+            || c.target.is_some_and(|t| moved.iter().any(|&m| meets(m, t)));
+        if decide {
+            let culled = c.target.is_some_and(|target| {
+                !(xray_active && !c.is_window)
+                    && !scratch.reads.iter().any(|r| r.intersects(target))
+                    && covered(target, &scratch.occluders, &mut scratch.pieces)
+            });
+            if culled != rec.culled[j] {
+                rec.culled[j] = culled;
+                if culled {
+                    *culled_count += 1;
+                } else {
+                    *culled_count -= 1;
+                }
+                contribution(c, &mut moved);
+                if let Err(at) = scratch.redo.binary_search(&j) {
+                    scratch.redo.insert(at, j);
+                }
+            }
+        }
+        if !rec.culled[j] {
+            scratch.reads.extend_from_slice(&c.reads);
+            scratch.occluders.extend(c.occluder);
+            xray_active |= c.xray;
+        }
+    }
+}
+
+/// Write each entry of `queue` again, in paint order; `false` when one cannot be written alone. One
+/// whose clip after it changed makes the next one start from another clip, which may write a clip
+/// operation more or less: that one joins the queue.
+fn write_again(
+    kept: &mut Kept,
+    graph: &mut RenderGraph,
+    scene: &SceneGraph,
+    paint: &[ResolvedNode],
+    queue: &mut Vec<usize>,
+    scale: f32,
+    xray_at: Option<(WindowBlur, usize)>,
+) -> bool {
+    let rec = &mut kept.rec;
+    let output_rect = kept.output_rect;
+    let Some((main, others)) = graph.passes.split_last_mut() else {
+        return false;
+    };
+    let PassKind::MainComposite { ops } = &mut main.kind else {
+        return false;
+    };
+    let trailing = rec.records.last().is_some_and(|r| r.exit_clip.is_some());
+    if trailing {
+        ops.pop();
+    }
+    let mut next = 0;
+    while let Some(&j) = queue.get(next) {
+        next += 1;
+        let node = &paint[j];
+        let old = rec.records[j].clone();
+        let entry = j.checked_sub(1).and_then(|p| rec.records[p].exit_clip);
+        let drawn = !rec.culled[j]
+            && !rec.overlay.contains(&j)
+            && node_visible_on_output(node, output_rect);
+        if drawn
+            && (node.needs_offscreen_clip && node.clip.is_some() || clone_from_copy(node, scale))
+        {
+            return false;
+        }
+        let mut emit = Emitter {
+            scene,
+            paint_list: paint,
+            culled: &rec.culled,
+            overlay_node_indices: &rec.overlay,
+            output_rect,
+            scale,
+            passes: Vec::new(),
+            pass_base: old.passes.start,
+            main_deps: Vec::new(),
+            mipmap_passes: BTreeMap::new(),
+            unique_sources: BTreeMap::new(),
+            expanded_damage: Vec::new(),
+            growths: Vec::new(),
+            ops: Vec::new(),
+            consumed_by_group: HashSet::new(),
+            xray_blur: xray_at.and_then(|(blur, at)| (at == j).then_some(blur)),
+            current_clip: entry,
+        };
+        if drawn {
+            emit.emit(j);
+        }
+        if emit.passes.len() != old.passes.len() || !emit.consumed_by_group.is_empty() {
+            return false;
+        }
+        for (k, pass) in emit.passes.into_iter().enumerate() {
+            others[old.passes.start + k] = pass;
+        }
+        let new_ops = emit.ops.len();
+        ops.splice(old.ops.clone(), emit.ops);
+        if new_ops != old.ops.len() {
+            for r in &mut rec.records[j + 1..] {
+                r.ops = r.ops.start + new_ops - old.ops.len()..r.ops.end + new_ops - old.ops.len();
+            }
+        }
+        // The growths of the damage, in paint order.
+        let at = rec.growths.partition_point(|g| g.0 < j);
+        let end = at + rec.growths[at..].iter().take_while(|g| g.0 == j).count();
+        rec.growths.splice(at..end, emit.growths);
+        let source = if drawn {
+            crate::graph::drawn_source(node)
+        } else {
+            None
+        };
+        if old.source != source {
+            count_source(&mut kept.sources, old.source, source);
+        }
+        let exit_clip = emit.current_clip;
+        rec.records[j] = NodeRecord {
+            ops: old.ops.start..old.ops.start + new_ops,
+            passes: old.passes,
+            exit_clip,
+            source,
+        };
+        if exit_clip != old.exit_clip
+            && j + 1 < paint.len()
+            && let Err(at) = queue.binary_search(&(j + 1))
+        {
+            queue.insert(at, j + 1);
+        }
+    }
+    if rec.records.last().is_some_and(|r| r.exit_clip.is_some()) {
+        ops.push(DrawOp::Clip { rect: None });
+    }
+    true
+}
+
+/// An entry that drew the surface `old` draws `new` now.
+fn count_source(
+    sources: &mut BTreeMap<SurfaceId, u32>,
+    old: Option<SurfaceId>,
+    new: Option<SurfaceId>,
+) {
+    if let Some(s) = old
+        && let Some(n) = sources.get_mut(&s)
+    {
+        *n -= 1;
+        if *n == 0 {
+            sources.remove(&s);
+        }
+    }
+    if let Some(s) = new {
+        *sources.entry(s).or_insert(0) += 1;
     }
 }
