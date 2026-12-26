@@ -249,9 +249,13 @@ impl Compositor {
     }
 
     fn dump(&self) -> Value {
+        self.reply("poise_debug_dump")
+    }
+
+    fn reply(&self, command: &str) -> Value {
         let mut ipc = IpcClient::connect(self.dir.path().join("sway.sock")).expect("SWAYSOCK");
-        let reply = ipc.run_command("poise_debug_dump").expect("debug dump");
-        serde_json::from_str(&reply).expect("debug dump json")
+        let reply = ipc.run_command(command).expect(command);
+        serde_json::from_str(&reply).expect("json")
     }
 
     /// Poise goes on with GLES when Vulkan does not start, and this would compare GLES with GLES.
@@ -692,6 +696,39 @@ impl Scene<'_> {
         settle(self.app);
     }
 
+    /// Take a tile in the overview and carry it round and round over the pictures, as
+    /// [`Self::tiled_drag`] does on the screen itself.
+    fn overview_drag(&mut self, quick: bool) {
+        if !wanted("overview_drag") {
+            return;
+        }
+        let scale = if quick { 1 } else { 2 };
+        self.input.binding(KEY_O);
+        settle(self.app);
+        let state = self.comp.reply("poise_inspect_overview");
+        let first = state["tiles"][0].as_u64().expect("a window in a picture");
+        let windows = state["windows"].as_array().expect("windows");
+        let window = windows.iter().find(|w| w["id"].as_u64() == Some(first));
+        let side = |i: usize| window.expect("drawn")["drawn"][i].as_f64().expect("a side");
+        let middle = (side(0) + side(2) / 2.0, side(1) + side(3) / 2.0);
+        self.input.motion(middle.0 as u32, middle.1 as u32);
+        self.input.sync();
+        self.comp.command(&format!("poise_button {BTN_LEFT} 1"));
+        self.cost("overview_drag", 120 * scale, FRAME, |_, input, i| {
+            let (x, y) = circle(i + 1, 120.0);
+            input.motion(x, y);
+        });
+        self.input.sync();
+        let previews = &self.comp.reply("poise_inspect_overview")["previews"];
+        let previews = previews.as_array().expect("previews");
+        assert!(!previews.is_empty(), "the tile was not carried");
+        self.comp.command(&format!("poise_key {KEY_ESC} 1"));
+        self.comp.command(&format!("poise_key {KEY_ESC} 0"));
+        self.comp.command(&format!("poise_button {BTN_LEFT} 0"));
+        self.input.binding(KEY_O);
+        settle(self.app);
+    }
+
     /// From the key to the first frame of the overview, which has every window in sight.
     fn overview_to_frame(&mut self, samples: usize) {
         const TIMEOUT: Duration = Duration::from_secs(2);
@@ -771,6 +808,7 @@ impl Scene<'_> {
         });
         self.comp.command("[title=\"^w0$\"] focus");
         self.overview(quick);
+        self.overview_drag(quick);
         self.comp.command("[title=\"^w0$\"] focus");
         self.open_close(3 * scale);
         // The renderer adds nothing to input latency that the recording run does not measure.
