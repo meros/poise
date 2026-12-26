@@ -17,7 +17,8 @@
 #
 # Environment:
 #   POISE_GATE_DIR=<dir>   the gate worktree (default: .claude/worktrees/gate in the main checkout)
-#   POISE_OLD=<poise>      also switch live from this older build and back
+#   POISE_OLD=<poise>      also switch live from this older build and back; poise-host lies beside it,
+#                          as in an installed package: /nix/store/...-poise-0.9.0/bin/poise
 set -euo pipefail
 
 refuse() { echo "gate: $*" >&2; exit 2; }
@@ -87,6 +88,11 @@ main() {
         step old-switch "${TESTS[@]}" -E 'test(/^live_switch_old_build::/)' --run-ignored all || ok=0
     fi
     step run-vkms dev/run-vkms.sh || ok=0
+    step run-vkms-hdr dev/run-vkms-hdr.sh || ok=0
+    # Crashes, switches and the lock under poise-host, and first the switch from the older build.
+    local from=()
+    [[ -z "${POISE_OLD:-}" ]] || from=(--from "$(dirname "$(dirname "$POISE_OLD")")")
+    step run-vkms-hosted env POISE_PROFILE=debug dev/run-vkms-hosted.sh "${from[@]}" || ok=0
     step package package || ok=0
     local vms
     vms="$(passed_on_github)"
@@ -128,8 +134,9 @@ in_shell() {
 # `set -e` is off inside a step (it runs left of `||`), so these return their failures.
 debug_builds() {
     in_shell "${TESTS[@]}" --no-run || return
-    # What dev/run-vkms.sh builds.
-    in_shell cargo build --bin poise --bin poisectl --bin lock-fader --bin busy-window
+    # What dev/run-vkms.sh and dev/run-vkms-hosted.sh build.
+    in_shell cargo build --bin poise --bin poisectl --bin lock-fader --bin busy-window || return
+    in_shell cargo build --bin poise --bin poisectl --bin poise-host --bin kms-watch
 }
 
 all_tests() {

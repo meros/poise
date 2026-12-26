@@ -155,6 +155,56 @@ impl PoiseState {
         self.refresh_keyboard_focus();
     }
 
+    /// `output` is gone, and its layer surfaces with it, as in sway: their clients hear `closed`
+    /// and make new ones where they want them. The caller arranges the layers again.
+    pub(super) fn close_layer_surfaces_of(&mut self, output: OutputId) {
+        let mut gone: Vec<(u64, ObjectId)> = self
+            .layer_surfaces
+            .iter()
+            .filter(|(_, l)| l.output_id == Some(output))
+            .map(|(key, l)| (l.id, key.clone()))
+            .collect();
+        gone.sort_by_key(|&(id, _)| id);
+        for (_, key) in gone {
+            self.dismiss_popups_of_layer(&key);
+            if let Some(layer) = self.take_layer_surface(&key) {
+                // The object stays until its client destroys it, and does nothing any more.
+                layer.layer_surface.shell_surface().closed();
+            }
+        }
+    }
+
+    /// Put the layer surfaces that were made while there was no screen on `output`, the first one.
+    pub(super) fn place_waiting_layer_surfaces(&mut self, output: OutputId) {
+        let Some(screen) = self.outputs.get(&output) else {
+            return;
+        };
+        let scale = f64::from(screen.scale);
+        for layer in self.layer_surfaces.values_mut() {
+            if layer.output_id.is_none() {
+                layer.output_id = Some(output);
+                let surface = layer.layer_surface.wl_surface();
+                screen.smithay_output.enter(surface);
+                Self::set_surface_preferred_scale(surface, scale);
+            }
+        }
+    }
+
+    /// Forget a layer surface: its place in the scene, the keyboard focus, its content.
+    fn take_layer_surface(&mut self, key: &ObjectId) -> Option<TrackedLayerSurface> {
+        let entry = self.layer_surfaces.remove(key)?;
+        if self.focused_layer_surface.as_ref() == Some(key) {
+            self.focused_layer_surface = None;
+        }
+        self.scene.remove_node(entry.scene_node);
+        self.deliver(&poise_shell::Event::LayerClosed {
+            id: entry.id,
+            namespace: entry.namespace.clone(),
+        });
+        self.forget_surface(key);
+        Some(entry)
+    }
+
     /// The output where something fullscreen can take the place of `layer`, as a bar: it is
     /// hidden instead of covered, because it would show through translucent windows and the gaps
     /// of a fullscreen group. `None` for what asks for the keyboard (a launcher), which stays.
@@ -324,17 +374,7 @@ impl PoiseLayerShellHandler for PoiseState {
         else {
             return;
         };
-        if self.focused_layer_surface.as_ref() == Some(&key) {
-            self.focused_layer_surface = None;
-        }
-        if let Some(entry) = self.layer_surfaces.remove(&key) {
-            self.scene.remove_node(entry.scene_node);
-            self.deliver(&poise_shell::Event::LayerClosed {
-                id: entry.id,
-                namespace: entry.namespace,
-            });
-        }
-        self.forget_surface(&key);
+        self.take_layer_surface(&key);
         self.arrange_layer_surfaces();
         self.sync_scene(0.0);
     }

@@ -41,14 +41,21 @@
       # XWayland: satellite is started lazily by Poise and launches Xwayland itself.
       xwaylandDepsFor = pkgs: [
         (pkgs.xwayland-satellite.overrideAttrs (old: {
-          # Satellite 0.8.3 can go to sleep on an X11 event that it has already read, and then a new
-          # window does not appear until something else happens. Drop this with the next release.
+          # Three faults in satellite 0.8.3. Drop each patch when a release has its fix.
+          # - drain: it can go to sleep on an X11 event that it has already read, and then a new window
+          #   does not appear until something else happens.
+          # - pair-either-order: it loses a window whose Wayland half arrives before its X11 half. The
+          #   window, often a menu, never appears, and clicks go to what is behind it.
+          # - noreset: the Xwayland of a satellite that was killed can start over and connect to the
+          #   next satellite, whose own Xwayland then waits for ever. No X11 app can start.
           patches = (old.patches or [ ]) ++ [
             (pkgs.fetchpatch {
               name = "drain-x11-events-before-sleep.patch";
               url = "https://github.com/Supreeeme/xwayland-satellite/commit/779151fdfc034048c770edbfd2818c7a3389bd12.patch";
               hash = "sha256-8OwUWgpqYYMvxzKoJFsuSntW3m2C3tnGhDJr0nNAmLs=";
             })
+            ./nix/patches/xwayland-satellite-pair-either-order.patch
+            ./nix/patches/xwayland-satellite-noreset.patch
           ];
         }))
         pkgs.xwayland

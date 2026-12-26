@@ -35,9 +35,18 @@ impl PoiseState {
     /// windows out of sight that a client waits for a new picture of (a pinned workspace) or films
     /// ([`Self::gave_new_picture`]). Such a window draws as often as its pictures are asked for,
     /// and not at all under a lock.
+    ///
+    /// On an output that is off nobody sees anything, so its windows and panels wait until it is
+    /// on, like those of a hidden workspace. The lock draws there too: one that fades out before
+    /// it unlocks would never unlock.
     fn drawing_surfaces_on_output(&self, output_id: OutputId) -> poise_scene::SurfaceSet {
-        let mut surfaces = self.visible_surfaces_on_output(output_id);
-        self.leave_views_to_their_pace(output_id, &mut surfaces);
+        let mut surfaces = poise_scene::SurfaceSet::default();
+        if !self.output_off(output_id) {
+            surfaces = self.visible_surfaces_on_output(output_id);
+            self.leave_views_to_their_pace(output_id, &mut surfaces);
+        } else if let Some(lock) = self.session_lock.surfaces().and_then(|s| s.get(&output_id)) {
+            self.collect_surface_with_subsurfaces(lock.surface_id, &mut surfaces);
+        }
         if !self.is_session_locked() {
             let filmed = self.filmed.borrow();
             let next = filmed.may_draw.iter().copied();
