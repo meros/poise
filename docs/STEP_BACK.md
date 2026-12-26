@@ -23,6 +23,8 @@ base. That comes first, in small steps that change nothing on the screen.
 | The empty last place | A click makes a new workspace, a drop moves the window there. It gets the lowest free number |
 
 - **Order:** as in the bar (sway's order), never the latest used, so that places stay put.
+  While it closes they stay too: it goes nearer to the place that was picked, also when the new
+  workspace gets a number in the middle or the empty one that was left is gone.
 - **The wallpaper stays put,** at its full size, while the overview opens, is open and closes. Only
   the windows shrink. The first version gave each workspace a small wallpaper of its own on a dim
   background; the owner tried it and wanted one wallpaper with only windows on it.
