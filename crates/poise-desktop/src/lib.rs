@@ -64,10 +64,13 @@ pub struct Overview {
     pub new_place: Option<Rect>,
     /// Pictures that need a line around them to be seen: those without a window, and the one that
     /// something is carried over.
-    pub outlines: Vec<Rect>,
+    pub outlines: Vec<(SpaceId, Rect)>,
     /// The picked one of the windows, the title of one that is behind another tab, or a whole
     /// empty picture.
     pub mark: Option<Rect>,
+    /// It is on the same as before: when its place is another one, that moved, and the user did not
+    /// pick something else.
+    pub mark_stays: bool,
     /// What the user typed to find a window. `None` until they do.
     pub search: Option<SearchField>,
 }

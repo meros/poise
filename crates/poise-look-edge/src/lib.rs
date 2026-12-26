@@ -5,6 +5,7 @@
 
 mod cover;
 mod edge;
+mod journey;
 mod look;
 mod opening;
 mod overview;
