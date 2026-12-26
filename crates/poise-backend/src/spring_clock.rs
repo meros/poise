@@ -26,11 +26,11 @@ pub fn spring_step(elapsed: Duration, springs_ran: bool, frame: Duration) -> f32
     elapsed.min(cap).as_secs_f32()
 }
 
-/// The refresh that a frame drawn at `now`, after the refresh at `flip`, follows on the screen: a
-/// later one when the loop came so late that the next refresh is already over.
+/// The refresh that a frame done at `ready`, after the refresh at `flip`, follows on the screen: a
+/// later one when the next refresh is over by then.
 #[must_use]
-pub fn refresh_before(flip: Duration, now: Duration, period: Duration) -> Duration {
-    let late = now.saturating_sub(flip).as_nanos() / period.as_nanos().max(1);
+pub fn refresh_before(flip: Duration, ready: Duration, period: Duration) -> Duration {
+    let late = ready.saturating_sub(flip).as_nanos() / period.as_nanos().max(1);
     flip + period * u32::try_from(late).unwrap_or(0)
 }
 

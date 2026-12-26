@@ -81,7 +81,8 @@ use crate::drm::gpu_restore::{GpuMemory, GpuRestore, Outcome, RESTORE_LIMIT, Vul
 use crate::drm::hdr::{ConnectorHdrState, DEFAULT_SDR_WHITE_NITS, DisplayHdr, PretendHdr};
 use crate::drm::health::{EmergencyChord, FLIP_TIMEOUT};
 use crate::drm::output::{
-    ModeCandidate, connector_name, mode_refresh_mhz, resolve_output_scale, select_mode_index,
+    ModeCandidate, connector_name, mode_refresh_mhz, mode_vblank, resolve_output_scale,
+    select_mode_index,
 };
 use crate::drm::scanout::{KmsOutputPresenter, choose_swapchain_format};
 use crate::host::Pretend;
@@ -2580,10 +2581,8 @@ impl DrmRuntime {
                     && (animating || state.plan.dragging || state.look_animating())
                 {
                     let dt = if animating {
-                        self.springs.to_refresh(
-                            self.refresh_to_follow(dev_id, crtc_handle, timestamp),
-                            frame,
-                        )
+                        let follows = self.refresh_to_follow(dev_id, crtc_handle, timestamp);
+                        self.springs.to_refresh(follows, frame)
                     } else {
                         0.0
                     };
@@ -3308,23 +3307,34 @@ impl DrmRuntime {
         wakeup
     }
 
-    /// The refresh that a frame drawn now for this output follows, after the one at `flip`.
+    /// The refresh that a frame drawn now for this output follows on the screen, after the one at
+    /// `flip`: a later one when the loop came late, or when such frames take longer than what is
+    /// left until the next. The frame has to be done when the blank before its refresh begins.
     fn refresh_to_follow(
-        &self,
+        &mut self,
         dev_id: libc::dev_t,
         crtc: crtc::Handle,
         flip: Duration,
     ) -> Duration {
-        let presenter = self.gpus.get(&dev_id).and_then(|g| g.outputs.get(&crtc));
-        match presenter {
-            // With variable refresh the screen waits for the frame: none is ever over.
-            Some(p) if !p.vrr.active() => refresh_before(
-                flip,
-                crate::desktop_compat::monotonic_now(),
-                health::refresh_period(mode_refresh_mhz(&p.mode)),
-            ),
-            _ => flip,
+        let presenter = self
+            .gpus
+            .get_mut(&dev_id)
+            .and_then(|g| g.outputs.get_mut(&crtc));
+        let Some(p) = presenter else {
+            return flip;
+        };
+        let now = crate::desktop_compat::monotonic_now();
+        p.began = Some(now);
+        if p.vrr.active() {
+            // The screen waits for the frame: no refresh is ever over.
+            return flip;
         }
+        let ready = now + p.takes + mode_vblank(&p.mode);
+        refresh_before(
+            flip,
+            ready,
+            health::refresh_period(mode_refresh_mhz(&p.mode)),
+        )
     }
 
     /// How far the springs move in a turn of the loop that no refresh drove. `due` are the outputs
@@ -3332,8 +3342,8 @@ impl DrmRuntime {
     fn step_between_refreshes(&mut self, due: &[(libc::dev_t, crtc::Handle)]) -> f32 {
         let frame = self.shortest_frame();
         let put_off = due.iter().find_map(|&(dev_id, crtc)| {
-            let p = self.gpus.get(&dev_id)?.outputs.get(&crtc)?;
-            Some(self.refresh_to_follow(dev_id, crtc, p.last_refresh?))
+            let flip = self.gpus.get(&dev_id)?.outputs.get(&crtc)?.last_refresh?;
+            Some(self.refresh_to_follow(dev_id, crtc, flip))
         });
         if let Some(refresh) = put_off {
             return self.springs.to_refresh(refresh, frame);
@@ -3461,7 +3471,11 @@ impl DrmRuntime {
         let elapsed = started.elapsed();
         presenter.stats.record_frame_time(elapsed);
         if presenter.vblank_pending {
-            presenter.evenness.drew(self.springs.shows());
+            let shows = self.springs.shows();
+            if shows.is_none() {
+                presenter.began = None;
+            }
+            presenter.evenness.drew(shows);
         }
         let (last_log, unlogged) = &mut presenter.slow_frames;
         if elapsed >= SLOW_FRAME && last_log.is_some_and(|t| t.elapsed() < SLOW_FRAME_LOG_INTERVAL)
