@@ -1,0 +1,663 @@
+//! Which passes a scene gives, what is left out, and what goes straight to the screen.
+
+use poise_look_edge::ReconcilerConfig;
+use poise_scene::SceneNodeKind;
+use poise_testkit::LookRig;
+use poise_wm::WmState;
+
+use super::*;
+use crate::graph::culling::{MAX_EXPANDED_DAMAGE_RECTS, rect_covers};
+
+/// An outline's own opacity is part of its colour, as it is drawn at rest; only what it
+/// inherits from a fading window is the op's opacity.
+#[test]
+fn an_outline_tells_its_own_opacity_from_the_windows() {
+    let output = Rect::new(0.0, 0.0, 640.0, 360.0);
+    let mut scene = SceneGraph::new();
+    let group = scene.add_node(
+        scene.root,
+        SceneNodeKind::Group {
+            offscreen_required: false,
+        },
+        output,
+    );
+    let outline = scene.add_node(
+        group,
+        SceneNodeKind::HaloOutline {
+            color: LinearRgba::new(0.2, 0.4, 0.6, 1.0),
+            thickness: 2.0,
+            rim_highlight: 0.0,
+            heavy: None,
+        },
+        Rect::new(10.0, 10.0, 100.0, 100.0),
+    );
+    for (own, window) in [(1.0, 1.0), (0.9, 1.0), (1.0, 0.3), (0.9, 0.3)] {
+        scene.get_mut(outline).unwrap().opacity = own;
+        scene.get_mut(group).unwrap().opacity = window;
+        let graph = RenderGraph::compile(&scene, output, vec![output]);
+        let drawn = graph
+            .passes
+            .iter()
+            .find_map(|p| match &p.kind {
+                PassKind::MainComposite { ops } => ops.iter().find_map(|op| match op {
+                    DrawOp::HaloOutline { color, opacity, .. } => Some((color.a, *opacity)),
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .expect("the outline is drawn");
+        assert!(
+            (drawn.0 - own).abs() < 1e-5 && (drawn.1 - window).abs() < 1e-5,
+            "own {own}, window {window}: {drawn:?}"
+        );
+    }
+}
+
+/// A clipped group brackets its nodes' ops with `Clip`; a fullscreen window still scans
+/// out when its space's clip covers the output, and does not when the clip cuts it.
+#[test]
+fn clip_rect_emits_clip_ops_and_gates_direct_scanout() {
+    let output = Rect::new(0.0, 0.0, 640.0, 360.0);
+    let mut scene = SceneGraph::new();
+    let surf = scene.surfaces.create_surface();
+    scene.surfaces.commit_buffer(
+        surf,
+        Some(BufferHandle {
+            id: 9,
+            width: 640,
+            height: 360,
+            opaque: true,
+            generation: 1,
+        }),
+        vec![],
+    );
+    let space = scene.add_node(
+        scene.root,
+        SceneNodeKind::Group {
+            offscreen_required: false,
+        },
+        output,
+    );
+    scene.get_mut(space).unwrap().clip_rect = Some(output);
+    scene.add_node(
+        space,
+        SceneNodeKind::SurfaceInstance {
+            surface: surf,
+            window: None,
+            use_frozen_snapshot: false,
+        },
+        output,
+    );
+    let graph = RenderGraph::compile(&scene, output, vec![output]);
+    assert!(graph.direct_scanout, "{:?}", graph.kms_plan.primary);
+
+    scene.get_mut(space).unwrap().clip_rect = Some(Rect::new(0.0, 0.0, 320.0, 360.0));
+    let graph = RenderGraph::compile(&scene, output, vec![output]);
+    assert!(!graph.direct_scanout);
+    assert_eq!(
+        graph.kms_plan.primary,
+        PrimaryPlanePlan::GpuComposite {
+            reason: ScanoutDemotionReason::ClipRectCuts
+        }
+    );
+    let ops = graph
+        .passes
+        .iter()
+        .find_map(|p| match &p.kind {
+            PassKind::MainComposite { ops } => Some(ops),
+            _ => None,
+        })
+        .expect("main composite");
+    let kinds: Vec<&str> = ops
+        .iter()
+        .map(|op| match op {
+            DrawOp::Clip { rect: Some(_) } => "clip",
+            DrawOp::Clip { rect: None } => "unclip",
+            DrawOp::Surface { .. } => "surface",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["clip", "surface", "unclip"]);
+    assert_eq!(
+        ops[0],
+        DrawOp::Clip {
+            rect: Some(Rect::new(0.0, 0.0, 320.0, 360.0))
+        }
+    );
+}
+
+#[test]
+fn workspace_transform_clips_to_own_output_on_multi_output() {
+    let mut wm = WmState::new();
+    let out1 = Rect::new(0.0, 0.0, 1280.0, 720.0);
+    let out2 = Rect::new(1280.0, 0.0, 1280.0, 720.0);
+    wm.add_output("eDP-1", out1, 1.0);
+    let (w1, _) = wm.open_window("left", "Alacritty");
+    wm.add_output("DP-1", out2, 1.0);
+    let (_, res) = wm.run_commands("focus output DP-1");
+    assert!(res.iter().all(Result::is_ok), "focus DP-1");
+    let (w2, _) = wm.open_window("right", "Alacritty");
+    let (_, res) = wm.run_commands("fullscreen enable");
+    assert!(res.iter().all(Result::is_ok), "fullscreen on out2");
+
+    let mut scene = SceneGraph::new();
+    let mut reconciler = LookRig::new(ReconcilerConfig {
+        animate_layout: false,
+        ..ReconcilerConfig::default()
+    });
+    reconciler.reconcile(&wm, &mut scene, 0);
+
+    let s1 = reconciler.surface_for_window(w1).unwrap();
+    let s2 = reconciler.surface_for_window(w2).unwrap();
+    scene.surfaces.commit_buffer(
+        s1,
+        Some(BufferHandle {
+            id: 1,
+            generation: 1,
+            width: 1280,
+            height: 720,
+            opaque: true,
+        }),
+        Vec::new(),
+    );
+    scene.surfaces.commit_buffer(
+        s2,
+        Some(BufferHandle {
+            id: 2,
+            generation: 1,
+            width: 1280,
+            height: 720,
+            opaque: true,
+        }),
+        Vec::new(),
+    );
+
+    // Push workspace 1 right by +1061px so its world_bounds overlap out2 (1280..2560).
+    let (_, res) = wm.run_commands(r#"workspace_transform "1" 0.8 0.85 1061 0"#);
+    assert!(res.iter().all(Result::is_ok), "transform ws 1");
+    reconciler.reconcile(&wm, &mut scene, 16);
+
+    let g1 = RenderGraph::compile(&scene, out1, vec![out1]);
+    let g2 = RenderGraph::compile(&scene, out2, vec![out2]);
+
+    let out1_has_s1 = g1.passes.iter().any(|p| match &p.kind {
+        PassKind::MainComposite { ops } => ops
+            .iter()
+            .any(|op| matches!(op, DrawOp::Surface { surface, .. } if *surface == s1)),
+        _ => false,
+    });
+    assert!(out1_has_s1, "ws 1 must still render on its own output");
+    assert!(
+        g2.direct_scanout,
+        "ws 1 spilling past out1's right edge must not bleed into out2 or break its direct scanout"
+    );
+}
+
+/// A window that fills one screen, and a small live picture of it on the other.
+#[test]
+fn a_view_on_another_screen_leaves_a_window_its_direct_scanout() {
+    let out1 = Rect::new(0.0, 0.0, 1280.0, 720.0);
+    let out2 = Rect::new(1280.0, 0.0, 1280.0, 720.0);
+    let mut scene = SceneGraph::new();
+    let source = scene.surfaces.create_surface();
+    let buffer = BufferHandle {
+        id: 1,
+        generation: 1,
+        width: 1280,
+        height: 720,
+        opaque: true,
+    };
+    let commit = |scene: &mut SceneGraph, generation| {
+        let buffer = BufferHandle {
+            generation,
+            ..buffer
+        };
+        scene
+            .surfaces
+            .commit_buffer(source, Some(buffer), Vec::new());
+    };
+    commit(&mut scene, 1);
+    let root = scene.root;
+    let window = SceneNodeKind::SurfaceInstance {
+        surface: source,
+        window: None,
+        use_frozen_snapshot: false,
+    };
+    scene.add_node(root, window, out2);
+    assert!(RenderGraph::compile(&scene, out2, vec![out2]).direct_scanout);
+
+    let view = SceneNodeKind::CloneNode {
+        source,
+        window: None,
+        prefer_mipmapped: true,
+        cut: None,
+    };
+    let at = Rect::new(20.0, 20.0, 320.0, 180.0);
+    scene.add_node(root, view, at);
+    let there = RenderGraph::compile(&scene, out2, vec![out2]);
+    assert!(there.direct_scanout, "{:?}", there.kms_plan.primary);
+    assert_eq!(there.passes.len(), 1, "no small copy for this screen");
+
+    commit(&mut scene, 2);
+    let here = RenderGraph::compile(&scene, out1, vec![out1]);
+    assert!(!here.direct_scanout);
+    let copies = here.passes.iter();
+    let copies = copies.filter(|p| matches!(p.kind, PassKind::MipmapDownscale { .. }));
+    assert_eq!(copies.count(), 1, "one small copy where the view is");
+}
+
+#[test]
+fn front_to_back_occlusion_culling_skips_covered_nodes_and_preserves_blur_backdrops() {
+    let output = Rect::new(0.0, 0.0, 640.0, 360.0);
+    let mut scene = SceneGraph::new();
+
+    // Background solid rect + hidden window completely covered by a sharp opaque top window.
+    let bg = scene.add_node(
+        scene.root,
+        SceneNodeKind::SolidRect {
+            color: LinearRgba::new(0.1, 0.2, 0.3, 1.0),
+        },
+        output,
+    );
+    scene.get_mut(bg).unwrap().z_index = 0;
+
+    let hidden_surf = scene.surfaces.create_surface();
+    scene.surfaces.commit_buffer(
+        hidden_surf,
+        Some(BufferHandle {
+            id: 10,
+            generation: 1,
+            width: 300,
+            height: 200,
+            opaque: true,
+        }),
+        Vec::new(),
+    );
+    let hidden_node = scene.add_node(
+        scene.root,
+        SceneNodeKind::SurfaceInstance {
+            surface: hidden_surf,
+            window: None,
+            use_frozen_snapshot: false,
+        },
+        Rect::new(100.0, 80.0, 300.0, 200.0),
+    );
+    scene.get_mut(hidden_node).unwrap().z_index = 10;
+
+    let cover_surf = scene.surfaces.create_surface();
+    scene.surfaces.commit_buffer(
+        cover_surf,
+        Some(BufferHandle {
+            id: 11,
+            generation: 1,
+            width: 640,
+            height: 360,
+            opaque: true,
+        }),
+        Vec::new(),
+    );
+    let cover_node = scene.add_node(
+        scene.root,
+        SceneNodeKind::SurfaceInstance {
+            surface: cover_surf,
+            window: None,
+            use_frozen_snapshot: false,
+        },
+        output,
+    );
+    scene.get_mut(cover_node).unwrap().z_index = 20;
+
+    let graph = RenderGraph::compile_for_output(
+        &scene,
+        output,
+        vec![output],
+        KmsCapabilities {
+            direct_scanout_enabled: false,
+            ..KmsCapabilities::default()
+        },
+        None,
+    );
+    assert_eq!(
+        graph.culled_nodes, 2,
+        "both background rect and hidden window must be culled behind sharp opaque cover"
+    );
+    let main_ops = graph
+        .passes
+        .iter()
+        .find_map(|p| match &p.kind {
+            PassKind::MainComposite { ops } => Some(ops),
+            _ => None,
+        })
+        .expect("MainComposite pass");
+    assert_eq!(
+        main_ops.len(),
+        1,
+        "only the top cover surface should remain"
+    );
+
+    // Rounded cover does NOT occlude behind its rounded corners -> zero nodes culled.
+    scene.get_mut(cover_node).unwrap().clip = Some(Squircle::new(12.0, 3.2));
+    let graph_rounded = RenderGraph::compile_for_output(
+        &scene,
+        output,
+        vec![output],
+        KmsCapabilities {
+            direct_scanout_enabled: false,
+            ..KmsCapabilities::default()
+        },
+        None,
+    );
+    assert_eq!(
+        graph_rounded.culled_nodes, 0,
+        "rounded top surface must not cull nodes behind it"
+    );
+    scene.get_mut(cover_node).unwrap().clip = None;
+
+    // Active BackdropBlur above preserves intersecting backdrop nodes below it.
+    let blur_surf = scene.surfaces.create_surface();
+    scene.surfaces.commit_buffer(
+        blur_surf,
+        Some(BufferHandle {
+            id: 12,
+            generation: 1,
+            width: 300,
+            height: 200,
+            opaque: false,
+        }),
+        Vec::new(),
+    );
+    let blur_node = scene.add_node(
+        scene.root,
+        SceneNodeKind::BackdropBlur {
+            surface: blur_surf,
+            blur: poise_wm::WindowBlur::default(),
+            xray: false,
+        },
+        Rect::new(100.0, 80.0, 300.0, 200.0),
+    );
+    scene.get_mut(blur_node).unwrap().z_index = 30;
+    let graph_with_blur = RenderGraph::compile_for_output(
+        &scene,
+        output,
+        vec![output],
+        KmsCapabilities {
+            direct_scanout_enabled: false,
+            ..KmsCapabilities::default()
+        },
+        None,
+    );
+    assert_eq!(
+        graph_with_blur.culled_nodes, 0,
+        "active BackdropBlur above must conservatively preserve intersecting backdrop nodes"
+    );
+}
+
+/// An opening window damages its shadow, its lines, its content and the windows it moves,
+/// many rectangles inside a few larger ones. Over 8 they reach the renderer as one
+/// bounding box (`physical_damage_rects`), so a frame draws one slice: dropping the inner
+/// ones would leave a few overlapping slices, each drawing the ops under it again (5982e378
+/// made an open +75 % dearer on GLES that way).
+#[cfg(any(feature = "gles", feature = "vulkan"))]
+#[test]
+fn nested_damage_of_an_opening_window_stays_one_slice() {
+    let output = Rect::new(0.0, 0.0, 1280.0, 800.0);
+    let mut scene = SceneGraph::new();
+    scene.add_node(
+        scene.root,
+        SceneNodeKind::Group {
+            offscreen_required: false,
+        },
+        output,
+    );
+    let mut damage = vec![
+        Rect::new(0.0, 0.0, 600.0, 400.0),
+        Rect::new(500.0, 0.0, 700.0, 400.0),
+        Rect::new(300.0, 300.0, 600.0, 300.0),
+    ];
+    damage.extend((0..7).map(|i| Rect::new(20.0 + i as f32 * 60.0, 40.0, 50.0, 300.0)));
+    let graph = RenderGraph::compile(&scene, output, damage);
+    let slices = crate::damage::physical_damage_rects(
+        &graph.expanded_damage,
+        graph.output_rect,
+        1.0,
+        1280,
+        800,
+    );
+    assert_eq!(slices.len(), 1, "one slice, got {slices:?}");
+}
+
+#[test]
+fn many_overlapping_blur_nodes_keep_damage_bounded() {
+    // 40 blurred tiled windows (8x5 at 1920x1080), damage in every one: each blur node used to
+    // append a grown copy of every rectangle it met, doubling the list once per node.
+    let output = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+    let mut scene = SceneGraph::new();
+    let blur = poise_wm::WindowBlur {
+        enabled: true,
+        ..poise_wm::WindowBlur::default()
+    };
+    let reach = blur.reach();
+    assert!(
+        reach > 0.0,
+        "the test needs a blur that reaches outside its window"
+    );
+    let (cols, rows) = (8, 5);
+    let (w, h) = (output.w / cols as f32, output.h / rows as f32);
+    let mut damage = Vec::new();
+    for i in 0..cols * rows {
+        let rect = Rect::new((i % cols) as f32 * w, (i / cols) as f32 * h, w, h);
+        let surface = scene.surfaces.create_surface();
+        scene.surfaces.commit_buffer(
+            surface,
+            Some(BufferHandle {
+                id: 100 + i as u64,
+                generation: 1,
+                width: w as u32,
+                height: h as u32,
+                opaque: false,
+            }),
+            Vec::new(),
+        );
+        let node = scene.add_node(
+            scene.root,
+            SceneNodeKind::BackdropBlur {
+                surface,
+                blur,
+                xray: false,
+            },
+            rect,
+        );
+        scene.get_mut(node).unwrap().z_index = 10 + i;
+        damage.push(Rect::new(rect.x + 4.0, rect.y + 4.0, 8.0, 8.0));
+    }
+
+    let graph = RenderGraph::compile_for_output(
+        &scene,
+        output,
+        damage.clone(),
+        KmsCapabilities {
+            direct_scanout_enabled: false,
+            ..KmsCapabilities::default()
+        },
+        None,
+    );
+
+    assert!(
+        graph.expanded_damage.len() <= MAX_EXPANDED_DAMAGE_RECTS,
+        "expanded damage must stay bounded, got {} rectangles",
+        graph.expanded_damage.len()
+    );
+    // Still conservative: every original rectangle and its blur reach stays covered.
+    for d in &damage {
+        let grown = d.expand(reach).intersection(output).unwrap();
+        assert!(
+            graph.expanded_damage.iter().any(|e| rect_covers(*e, grown)),
+            "damage {d:?} grown by the blur reach must stay covered"
+        );
+    }
+}
+
+#[test]
+fn expand_damage_for_region_skips_covered_pieces() {
+    let output = Rect::new(0.0, 0.0, 1000.0, 1000.0);
+    let region = Rect::new(100.0, 100.0, 200.0, 200.0);
+    let mut damage = vec![Rect::new(150.0, 150.0, 10.0, 10.0)];
+    expand_damage_for_region(&mut damage, region, 20.0, output);
+    assert_eq!(damage.len(), 2);
+    assert!(damage[1].approx_eq(Rect::new(130.0, 130.0, 50.0, 50.0), 1e-3));
+    // Stacked blurs over the same region spread the damage until it fills the region and its
+    // reach; after that a repeat adds nothing instead of another copy of every rectangle.
+    for _ in 0..40 {
+        expand_damage_for_region(&mut damage, region, 20.0, output);
+    }
+    let settled = damage.clone();
+    assert!(
+        settled.len() <= 12,
+        "repeat regions must not pile up copies: {settled:?}"
+    );
+    assert!(
+        settled
+            .iter()
+            .any(|d| d.approx_eq(region.expand(20.0), 1e-3)),
+        "the damage must reach the whole region plus its reach: {settled:?}"
+    );
+    expand_damage_for_region(&mut damage, region, 20.0, output);
+    assert_eq!(damage, settled, "a settled region must add nothing");
+}
+
+#[test]
+fn overlay_plane_plan_and_tearing_async_flip_negotiation() {
+    let output = Rect::new(0.0, 0.0, 1280.0, 720.0);
+    let mut scene = SceneGraph::new();
+
+    // Background desktop surface + floating opaque video surface above it.
+    let bg_surf = scene.surfaces.create_surface();
+    scene.surfaces.commit_buffer(
+        bg_surf,
+        Some(BufferHandle {
+            id: 1,
+            generation: 1,
+            width: 1280,
+            height: 720,
+            opaque: true,
+        }),
+        Vec::new(),
+    );
+    let bg_node = scene.add_node(
+        scene.root,
+        SceneNodeKind::SurfaceInstance {
+            surface: bg_surf,
+            window: None,
+            use_frozen_snapshot: false,
+        },
+        output,
+    );
+    scene.get_mut(bg_node).unwrap().z_index = 0;
+
+    let video_surf = scene.surfaces.create_surface();
+    scene.surfaces.commit_buffer(
+        video_surf,
+        Some(BufferHandle {
+            id: 2,
+            generation: 1,
+            width: 640,
+            height: 360,
+            opaque: true,
+        }),
+        Vec::new(),
+    );
+    let video_node = scene.add_node(
+        scene.root,
+        SceneNodeKind::SurfaceInstance {
+            surface: video_surf,
+            window: None,
+            use_frozen_snapshot: false,
+        },
+        Rect::new(320.0, 180.0, 640.0, 360.0),
+    );
+    scene.get_mut(video_node).unwrap().z_index = 10;
+
+    let caps = KmsCapabilities {
+        direct_scanout_enabled: true,
+        overlay_planes_available: 1,
+        async_flip_supported: true,
+        tearing_requested: true,
+        ..KmsCapabilities::default()
+    };
+    let graph = RenderGraph::compile_for_output(&scene, output, vec![output], caps, None);
+    assert!(
+        !graph.direct_scanout,
+        "two stacked surfaces cannot direct-scanout"
+    );
+    assert_eq!(
+        graph.kms_plan.overlays.len(),
+        1,
+        "topmost opaque untransformed video surface should be promoted to overlay plane"
+    );
+    assert_eq!(graph.kms_plan.overlays[0].surface, video_surf);
+    assert_eq!(
+        graph.kms_plan.overlays[0].dst_rect,
+        Rect::new(320.0, 180.0, 640.0, 360.0)
+    );
+    assert!(
+        !graph.kms_plan.async_flip,
+        "async flip only activates on fullscreen direct scanout"
+    );
+
+    // Fullscreen single-surface scanout + tearing_requested + async_flip_supported => async_flip!
+    let mut fs_scene = SceneGraph::new();
+    let game_surf = fs_scene.surfaces.create_surface();
+    fs_scene.surfaces.commit_buffer(
+        game_surf,
+        Some(BufferHandle {
+            id: 99,
+            generation: 1,
+            width: 1280,
+            height: 720,
+            opaque: true,
+        }),
+        Vec::new(),
+    );
+    fs_scene.add_node(
+        fs_scene.root,
+        SceneNodeKind::SurfaceInstance {
+            surface: game_surf,
+            window: None,
+            use_frozen_snapshot: false,
+        },
+        output,
+    );
+    let fs_graph = RenderGraph::compile_for_output(
+        &fs_scene,
+        output,
+        vec![output],
+        KmsCapabilities {
+            direct_scanout_enabled: true,
+            async_flip_supported: true,
+            tearing_requested: true,
+            ..KmsCapabilities::default()
+        },
+        None,
+    );
+    assert!(fs_graph.direct_scanout);
+    assert!(
+        fs_graph.kms_plan.async_flip,
+        "fullscreen tearing game must negotiate async flip"
+    );
+
+    // When driver does not support async flip, gracefully fall back to vsync.
+    let vsync_graph = RenderGraph::compile_for_output(
+        &fs_scene,
+        output,
+        vec![output],
+        KmsCapabilities {
+            direct_scanout_enabled: true,
+            async_flip_supported: false,
+            tearing_requested: true,
+            ..KmsCapabilities::default()
+        },
+        None,
+    );
+    assert!(vsync_graph.direct_scanout);
+    assert!(!vsync_graph.kms_plan.async_flip);
+}

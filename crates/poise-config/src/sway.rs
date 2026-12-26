@@ -8,17 +8,17 @@
 
 mod binding;
 mod directive;
+mod gesture;
 mod include;
 mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::bindings::{GestureBinding, Keybinding, SwitchBinding};
-use binding::{
-    binding_without_effect, is_binding, parse_bindgesture, parse_bindswitch, parse_bindsym,
-};
+use crate::bindings::{Keybinding, SwitchBinding};
+use binding::{binding_without_effect, is_binding, parse_bindswitch, parse_bindsym};
 use directive::Directive;
+use gesture::{GestureLines, command_of};
 use include::{expand_glob, has_glob_meta, resolve_include_pattern};
 use poise_input::{Modifiers, ShortcutsInhibitorPolicy};
 use poise_types::{BadValue, HideCursor, Setting, TitleBars};
@@ -96,7 +96,7 @@ struct ParseCtx {
     vars: BTreeMap<String, String>,
     custom_bindings: Vec<Keybinding>,
     switch_bindings: Vec<SwitchBinding>,
-    gesture_bindings: Vec<GestureBinding>,
+    gestures: GestureLines,
     warnings: Vec<ConfigWarning>,
     /// What [`Self::no_effect`] warned about: once each, not per line.
     without_effect: BTreeSet<&'static str>,
@@ -117,7 +117,7 @@ impl ParseCtx {
             vars: BTreeMap::new(),
             custom_bindings: Vec::new(),
             switch_bindings: Vec::new(),
-            gesture_bindings: Vec::new(),
+            gestures: GestureLines::default(),
             warnings: Vec::new(),
             without_effect: BTreeSet::new(),
             hide_lone_tab_as_i3: None,
@@ -193,7 +193,7 @@ impl ParseCtx {
             self.cfg.custom_keybindings = self.custom_bindings;
         }
         self.cfg.switch_bindings = self.switch_bindings;
-        self.cfg.gesture_bindings = self.gesture_bindings;
+        (self.cfg.gesture_bindings, self.cfg.swipe_follows) = self.gestures.finish();
         self.cfg.parse_warnings = self.warnings.clone();
         SwayParseResult {
             config: self.cfg,
@@ -335,7 +335,8 @@ impl ParseCtx {
         }
     }
 
-    /// `bindsym`, `bindcode`, `bindswitch` or `bindgesture`. In a mode there are only keys.
+    /// `bindsym`, `bindcode`, `bindswitch`, `bindgesture` or `unbindgesture`. In a mode there are
+    /// only keys.
     fn apply_binding(&mut self, line: &str, mode: &str, at: At<'_>) {
         let head = line.split_whitespace().next().unwrap_or(line);
         let result = match head {
@@ -347,10 +348,11 @@ impl ParseCtx {
                 self.check_commands(at, commands);
                 self.switch_bindings.push(b);
             }),
-            "bindgesture" if mode == "default" => parse_bindgesture(line).map(|b| {
-                self.check_binding(at, line, &b.raw_command);
-                self.gesture_bindings.push(b);
-            }),
+            "bindgesture" if mode == "default" => {
+                self.check_binding(at, line, command_of(line));
+                self.gestures.bind(line, at.file, at.line)
+            }
+            "unbindgesture" if mode == "default" => self.gestures.unbind(line, at.file, at.line),
             "bindswitch" | "bindgesture" | "unbindsym" | "unbindcode" | "unbindswitch"
             | "unbindgesture" => Err(Refused::Without(format!(
                 "not supported by Poise in a mode, ignored: {line}"

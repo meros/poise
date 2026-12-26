@@ -11,45 +11,48 @@
 
 mod device;
 mod dmabuf;
+mod edge_colors;
 mod frame;
 mod geometry;
+mod memory_target;
 mod pipelines;
 mod pool;
+mod pyramids;
 mod recorder;
 mod shaders;
+mod textures;
 
-use std::cell::Cell;
 use std::collections::HashMap;
-use std::hash::Hash;
 use std::os::fd::{AsFd, OwnedFd};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ash::vk;
-use poise_math::{ColorPrimaries, LinearRgba, Rect};
-use tracing::{debug, info};
+use poise_math::LinearRgba;
+use poise_scene::SurfaceId;
+use tracing::info;
 
-use crate::backend::{ActiveRendererKind, FrameStats, HdrFrame, RenderError};
-use crate::copies;
-use crate::edge_fill::{EDGE_SAMPLE, half_to_f32, sampled_edge_color};
+use crate::backend::{ActiveRendererKind, FrameStats, RenderError};
 use crate::font::GlyphAtlas;
-use crate::graph::{DrawOp, PassKind, RenderGraph, ramp_texels};
-use crate::memory::{ClientTextureMemory, GpuMemory};
-use crate::png::RgbaFrame;
+use crate::graph::{RenderGraph, ramp_texels};
+use crate::memory::GpuMemory;
 use crate::targets::{
     MAX_OUTPUT_POOLS, MIPMAP_BUDGET_BYTES, MIPMAP_IN_USE, OutputPoolKey, POOL_RELEASE_AFTER,
     RELEASE_AFTER, SceneFormats, TargetFormat, UPLOAD_RELEASE_AFTER, idle_since,
 };
-pub use device::GpuWaker;
 use device::{Device, Image, ImageKind, ImageState};
-pub use dmabuf::{DmabufDesc, DmabufFormat, DmabufPlane};
 use dmabuf::{DmabufKey, Use};
+use edge_colors::EdgeSamples;
 use frame::{FrameContext, Output, Pyramid};
-use pipelines::{Pipelines, Program};
-use poise_scene::SurfaceId;
+use memory_target::{MemoryKey, MemoryTarget};
+use pipelines::Pipelines;
 use pool::{Environment, FramePlan, OutputPool, PoolKey, Redraw, vk_format};
 use recorder::Recorder;
+use textures::{SpareImages, Texture, take_where, upload_new};
+
+pub use device::GpuWaker;
+pub use dmabuf::{DmabufDesc, DmabufFormat, DmabufPlane};
 
 /// Default clear colour, the same as the GLES renderer's.
 pub const DEFAULT_VK_CLEAR_LINEAR: LinearRgba = LinearRgba::new(0.005, 0.006, 0.011, 1.0);
@@ -138,60 +141,6 @@ impl From<CaptureLook> for Look {
     }
 }
 
-/// A client buffer on the GPU.
-struct Texture {
-    image: Rc<Image>,
-    opaque: bool,
-    /// The first row in memory is the bottom one.
-    y_inverted: bool,
-    /// A dmabuf that may still be written to: no submission has waited for its client yet.
-    unsynced: Cell<bool>,
-    /// An RGB copy of a YUV buffer, for the shaders that cannot sample it.
-    rgb: Option<Image>,
-}
-
-impl Texture {
-    fn new(image: Image, opaque: bool) -> Self {
-        Self {
-            image: Rc::new(image),
-            opaque,
-            y_inverted: false,
-            unsynced: Cell::new(false),
-            rgb: None,
-        }
-    }
-
-    /// The image every shader can sample, and whether its first row is the bottom one.
-    fn rgb(&self) -> (&Image, i32) {
-        match &self.rgb {
-            // Drawn here, so its rows run as those of every target.
-            Some(copy) => (copy, 1),
-            None => (&self.image, i32::from(self.y_inverted)),
-        }
-    }
-
-    /// The fence of the client that may still draw into it. Later submissions come after the one
-    /// that waits, so this is asked once.
-    fn wait(&self) -> Option<OwnedFd> {
-        let fd = self.image.dmabuf.as_ref()?;
-        self.unsynced
-            .replace(false)
-            .then(|| dmabuf::fence_before(fd.as_fd(), Use::Read))
-            .flatten()
-    }
-
-    /// `(u0, v0, u_span, v_span)` of a crop in buffer pixels, the whole buffer for `None`.
-    fn source_uv(&self, src: Option<Rect>) -> [f32; 4] {
-        let (w, h) = (self.image.width as f32, self.image.height as f32);
-        match src {
-            Some(r) if r.w > 0.0 && r.h > 0.0 => {
-                [r.x / w, r.y / h, r.w / w, r.h / h].map(|v| v.clamp(0.0, 1.0))
-            }
-            _ => [0.0, 0.0, 1.0, 1.0],
-        }
-    }
-}
-
 /// Everything made from the device. It is taken apart in `Drop`, before the device.
 struct Resources {
     recorder: Recorder,
@@ -220,62 +169,8 @@ struct Resources {
     edge_samples: EdgeSamples,
 }
 
-/// What edge colours are sampled in ([`VulkanRenderer::sample_edge_colors`]): an image for each
-/// buffer one frame samples, and one buffer they are all read back into. They are kept, so a
-/// resize that asks again at each step makes nothing new, and all of a frame's samples wait for
-/// the GPU once.
-#[derive(Default)]
-struct EdgeSamples {
-    images: Vec<Image>,
-    buffer: Option<device::Buffer>,
-}
-
-/// What small copies were made with, kept for the next ones: a video needs a new copy for each of
-/// its pictures, and making its images took longer than drawing them.
-#[derive(Default)]
-struct SpareImages(Vec<(Image, Instant)>);
-
 /// How long a spare image waits for its next use: longer than a slow video's picture lasts.
 const SPARE_IMAGE_KEPT: Duration = Duration::from_millis(500);
-
-impl SpareImages {
-    /// One with those properties. What it holds is not known.
-    fn take(
-        &mut self,
-        dev: &Device,
-        (width, height): (u32, u32),
-        format: vk::Format,
-        kind: ImageKind,
-    ) -> Result<Image, RenderError> {
-        let fits = |(i, _): &(Image, Instant)| {
-            (i.width, i.height, i.format, i.kind) == (width, height, format, kind)
-        };
-        match self.0.iter().position(fits) {
-            Some(at) => Ok(self.0.swap_remove(at).0),
-            None => dev.create_image(width, height, format, kind),
-        }
-    }
-
-    fn give(&mut self, images: impl IntoIterator<Item = Image>, now: Instant) {
-        self.0.extend(images.into_iter().map(|image| (image, now)));
-    }
-}
-
-/// Which [`MemoryTarget`] a frame is drawn into.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct MemoryKey {
-    /// Holds a capture, not the last frame of an output.
-    capture: bool,
-    format: vk::Format,
-}
-
-/// A target that is read back, kept for the next frame of its size and format.
-struct MemoryTarget {
-    image: Image,
-    /// `None` until a frame is read back.
-    buffer: Option<device::Buffer>,
-    used: Instant,
-}
 
 struct ClientBuffer {
     image: Rc<Image>,
@@ -474,12 +369,6 @@ impl VulkanRenderBackend {
         self.dev.targets_made()
     }
 
-    /// Client dmabufs that are imported now, in use or kept for the next commit.
-    #[must_use]
-    pub fn client_dmabuf_count(&self) -> usize {
-        self.res.as_ref().map_or(0, |r| r.dmabufs.len())
-    }
-
     #[must_use]
     pub fn output_pool_count(&self) -> usize {
         self.res.as_ref().map_or(0, |r| r.pools.len())
@@ -508,28 +397,6 @@ impl VulkanRenderBackend {
         memory.summed()
     }
 
-    /// The textures made from client buffers, each image once however many buffers show it.
-    #[must_use]
-    pub fn client_texture_memory(&self) -> ClientTextureMemory {
-        let mut memory = ClientTextureMemory::default();
-        let Some(res) = &self.res else {
-            return memory;
-        };
-        for texture in res.textures.values() {
-            // An RGB copy of a video frame is this renderer's own.
-            memory.uploaded += texture.rgb.as_ref().map_or(0, Image::bytes);
-            if texture.image.dmabuf.is_none() {
-                memory.uploaded += texture.image.bytes();
-                memory.uploaded_count += 1;
-            }
-        }
-        for buffer in res.dmabufs.values() {
-            memory.imported += buffer.image.bytes();
-            memory.imported_count += 1;
-        }
-        memory
-    }
-
     /// Frees what no frame has needed for `idle_for`, for when no frame comes that would do it.
     pub fn trim(&mut self, idle_for: Duration) -> Result<(), RenderError> {
         let now = self.now();
@@ -537,21 +404,6 @@ impl VulkanRenderBackend {
         let res = self.res.as_mut().expect("resources live until drop");
         res.recorder.flush_uploads(&self.dev)?;
         res.recorder.trim(&self.dev)?;
-        res.recorder
-            .release_spares(&self.dev, now, Duration::ZERO)?;
-        self.retire_edge_samples();
-        self.dev.collect()?;
-        self.dev.release_spare_memory();
-        Ok(())
-    }
-
-    /// Frees the memory of uploads and what waited for the GPU, for when no frame comes that would
-    /// do it. It does not wait for the GPU: what is still in use stays.
-    pub fn release_uploads(&mut self) -> Result<(), RenderError> {
-        self.dev.check()?;
-        let now = self.now();
-        let res = self.res.as_mut().expect("resources live until drop");
-        res.recorder.flush_uploads(&self.dev)?;
         res.recorder
             .release_spares(&self.dev, now, Duration::ZERO)?;
         self.retire_edge_samples();
@@ -609,15 +461,6 @@ impl VulkanRenderBackend {
         self.dev.release_spare_memory();
     }
 
-    /// Gives back what edge colours were sampled in; the next sampling makes it again.
-    fn retire_edge_samples(&mut self) {
-        let edge = std::mem::take(&mut self.res_mut().edge_samples);
-        self.free(edge.images);
-        if let Some(buffer) = edge.buffer {
-            self.dev.retire_buffer(buffer);
-        }
-    }
-
     fn now(&self) -> Instant {
         self.fixed_now.unwrap_or_else(Instant::now)
     }
@@ -626,43 +469,6 @@ impl VulkanRenderBackend {
     #[must_use]
     pub fn dmabuf_formats(&self) -> &[DmabufFormat] {
         &self.dev.dmabuf_formats
-    }
-
-    /// Shows a client's dmabuf as `buffer_id`. Every commit has its own id, also of a buffer that
-    /// was here before. Nothing is copied, so the client must not get the buffer back before the
-    /// last frame that shows it is done.
-    pub fn import_dmabuf(
-        &mut self,
-        buffer_id: u64,
-        desc: &DmabufDesc<'_>,
-        opaque: bool,
-    ) -> Result<(), RenderError> {
-        let now = self.now();
-        let key = DmabufKey::of(desc)?;
-        let dev = &self.dev;
-        let res = self.res.as_mut().expect("resources live until drop");
-        let image = if let Some(known) = res.dmabufs.get_mut(&key) {
-            known.used = now;
-            Rc::clone(&known.image)
-        } else {
-            let image = dmabuf::import(dev, desc, &key, false)?;
-            let image = Rc::new(image);
-            let buffer = ClientBuffer {
-                image: Rc::clone(&image),
-                used: now,
-            };
-            res.dmabufs.insert(key, buffer);
-            image
-        };
-        let texture = Texture {
-            image,
-            opaque,
-            y_inverted: desc.y_inverted,
-            unsynced: Cell::new(true),
-            rgb: None,
-        };
-        self.set_texture(buffer_id, texture);
-        Ok(())
     }
 
     fn ensure_screen(&mut self, desc: &DmabufDesc<'_>) -> Result<DmabufKey, RenderError> {
@@ -682,200 +488,6 @@ impl VulkanRenderBackend {
         res.screens
             .insert(key.clone(), ScreenBuffer { image, used: now });
         Ok(key)
-    }
-
-    /// Uploads parts of a `wl_shm` buffer, `stride` bytes a row, into the texture of `buffer_id`.
-    /// Without such a texture of that size and format, or with no `damage`, it uploads all of it.
-    #[allow(clippy::too_many_arguments)]
-    pub fn upload_shm(
-        &mut self,
-        buffer_id: u64,
-        fourcc: u32,
-        (width, height): (u32, u32),
-        stride: usize,
-        pixels: &[u8],
-        damage: &[(u32, u32, u32, u32)],
-        opaque: bool,
-    ) -> Result<(), RenderError> {
-        let format = dmabuf::shm_format(fourcc).ok_or_else(|| {
-            RenderError::Backend(format!("no upload for the pixel format {fourcc:#x}"))
-        })?;
-        let row = width as usize * 4;
-        let needed = stride
-            .checked_mul((height as usize).saturating_sub(1))
-            .and_then(|n| n.checked_add(row));
-        if width == 0 || height == 0 || stride < row || needed.is_none_or(|n| pixels.len() < n) {
-            return Err(RenderError::Backend(format!(
-                "{} bytes are too few for {width}x{height} with {stride} bytes a row",
-                pixels.len()
-            )));
-        }
-        let have = self.res_mut().textures.get(&buffer_id).is_some_and(|t| {
-            (t.image.width, t.image.height, t.image.format) == (width, height, format)
-                && t.image.dmabuf.is_none()
-        });
-        let parts = if have && !damage.is_empty() {
-            disjoint(damage, (width, height))
-        } else {
-            vec![(0, 0, width, height)]
-        };
-        if !have {
-            let image = self
-                .dev
-                .create_image(width, height, format, ImageKind::Texture)?;
-            self.set_texture(buffer_id, Texture::new(image, opaque));
-        } else if parts.is_empty() {
-            return Ok(());
-        } else {
-            // What was made from the old picture.
-            self.edge_colors.remove(&buffer_id);
-        }
-        let dev = &self.dev;
-        let Resources {
-            recorder, textures, ..
-        } = self.res.as_mut().expect("resources live until drop");
-        let texture = textures.get_mut(&buffer_id).expect("made above");
-        texture.opaque = opaque;
-        let done = recorder.with_uploads(dev, |rec| {
-            rec.upload_rows(dev, &texture.image, &parts, |(x, y, w, h)| {
-                let (x, w) = (x as usize * 4, w as usize * 4);
-                (y as usize..(y + h) as usize)
-                    .map(move |line| &pixels[line * stride + x..line * stride + x + w])
-            })
-        });
-        if done.is_err() {
-            // Half an upload must not be shown.
-            self.remove_texture(buffer_id);
-        }
-        done
-    }
-
-    /// Uploads an 8-bit RGBA client buffer, replacing the texture `buffer_id` had.
-    pub fn import_rgba8(
-        &mut self,
-        buffer_id: u64,
-        width: u32,
-        height: u32,
-        rgba: &[u8],
-        opaque: bool,
-    ) -> Result<(), RenderError> {
-        let image = self.upload(width, height, vk::Format::R8G8B8A8_UNORM, 4, rgba)?;
-        self.set_texture(buffer_id, Texture::new(image, opaque));
-        Ok(())
-    }
-
-    /// Uploads a float RGBA client buffer (PQ, HLG or scRGB), replacing what `buffer_id` had.
-    pub fn import_rgba32f(
-        &mut self,
-        buffer_id: u64,
-        width: u32,
-        height: u32,
-        rgba_f32: &[f32],
-        opaque: bool,
-    ) -> Result<(), RenderError> {
-        let bytes: Vec<u8> = rgba_f32.iter().flat_map(|v| v.to_ne_bytes()).collect();
-        let image = self.upload(width, height, vk::Format::R32G32B32A32_SFLOAT, 16, &bytes)?;
-        self.set_texture(buffer_id, Texture::new(image, opaque));
-        Ok(())
-    }
-
-    /// The picture behind all windows, as RGBA pixels, or none.
-    pub fn set_wallpaper_rgba(
-        &mut self,
-        wallpaper: Option<(u32, u32, &[u8])>,
-    ) -> Result<(), RenderError> {
-        let texture = match wallpaper {
-            None => None,
-            Some((w, h, rgba)) => Some(Texture::new(
-                self.upload(w, h, vk::Format::R8G8B8A8_UNORM, 4, rgba)?,
-                true,
-            )),
-        };
-        let res = self.res_mut();
-        res.wallpaper_id += 1;
-        let old = std::mem::replace(&mut res.wallpaper, texture);
-        self.free_texture(old);
-        Ok(())
-    }
-
-    /// The pointer to draw where a frame has one and no client's buffer for it: RGBA pixels with
-    /// premultiplied alpha, or none.
-    pub fn set_cursor_rgba(
-        &mut self,
-        cursor: Option<(u32, u32, &[u8])>,
-    ) -> Result<(), RenderError> {
-        let texture = match cursor {
-            None => None,
-            Some((w, h, rgba)) => Some(Texture::new(
-                self.upload(w, h, vk::Format::R8G8B8A8_UNORM, 4, rgba)?,
-                false,
-            )),
-        };
-        let old = std::mem::replace(&mut self.res_mut().cursor, texture);
-        self.free_texture(old);
-        Ok(())
-    }
-
-    pub fn remove_texture(&mut self, buffer_id: u64) {
-        self.edge_colors.remove(&buffer_id);
-        let res = self.res_mut();
-        let old = res.textures.remove(&buffer_id);
-        self.free_texture(old);
-    }
-
-    /// Removes the client textures that `keep` says no to.
-    pub fn retain_textures(&mut self, keep: impl Fn(u64) -> bool) {
-        let ids: Vec<u64> = self
-            .res_mut()
-            .textures
-            .keys()
-            .copied()
-            .filter(|id| !keep(*id))
-            .collect();
-        for id in ids {
-            self.remove_texture(id);
-        }
-    }
-
-    /// Client textures there are now.
-    #[must_use]
-    pub fn texture_count(&self) -> usize {
-        self.res.as_ref().map_or(0, |r| r.textures.len())
-    }
-
-    /// Draws all of `graph` and returns its encoded colours as floats.
-    pub fn render_hdr(
-        &mut self,
-        graph: &RenderGraph,
-    ) -> Result<(FrameStats, HdrFrame), RenderError> {
-        let (stats, w, h, bytes) = {
-            let format = vk::Format::R32G32B32A32_SFLOAT;
-            self.render_to_memory(graph, format, 16, 0.0, Redraw::All, self.screen_look())?
-        };
-        let floats = bytes
-            .chunks_exact(4)
-            .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
-            .collect();
-        let frame = HdrFrame::from_f32(w, h, floats, graph.output_color.clone())?;
-        Ok((stats, frame))
-    }
-
-    /// Draws all of `graph` and returns it as 8-bit pixels.
-    pub fn render_rgba(
-        &mut self,
-        graph: &RenderGraph,
-    ) -> Result<(FrameStats, RgbaFrame), RenderError> {
-        self.render_rgba8(graph, Redraw::All, self.screen_look())
-    }
-
-    /// Draws all of `graph` as a capture, which the frames of its output do not notice. Transparent
-    /// parts of the picture have premultiplied colours, as in a client's buffer.
-    pub fn capture_rgba(
-        &mut self,
-        graph: &RenderGraph,
-        look: CaptureLook,
-    ) -> Result<(FrameStats, RgbaFrame), RenderError> {
-        self.render_rgba8(&look.sized(graph), Redraw::All, look.into())
     }
 
     /// As [`Self::capture_rgba`], into a client's dmabuf. Returns the fence as
@@ -903,96 +515,8 @@ impl VulkanRenderBackend {
         }
     }
 
-    /// Draws the damage of `graph` and returns the whole picture. Every call draws into the same
-    /// memory while the size stays, so frame after frame of one output `buffer_age` is 1; 0 writes
-    /// every pixel.
-    pub fn render_rgba_with_age(
-        &mut self,
-        graph: &RenderGraph,
-        buffer_age: u8,
-    ) -> Result<(FrameStats, RgbaFrame), RenderError> {
-        self.render_rgba8(graph, Redraw::Damage { buffer_age }, self.screen_look())
-    }
-
-    /// Draws the damage of `graph` as a screen's frame is drawn, reads nothing back, and waits for
-    /// the GPU: what [`crate::offscreen::OffscreenGlesRenderer::render_frame`] is for GLES. For
-    /// measurements.
-    pub fn render_unread(&mut self, graph: &RenderGraph) -> Result<FrameStats, RenderError> {
-        let (width, height, _) = frame::output_size(graph);
-        let memory = MemoryKey {
-            capture: false,
-            format: vk::Format::R8G8B8A8_UNORM,
-        };
-        let fresh = self.ensure_memory(memory, (width, height), Read::Never)?;
-        let redraw = Redraw::Damage {
-            buffer_age: u8::from(!fresh),
-        };
-        let target = Target::Memory(memory, Read::Never);
-        let look = self.screen_look();
-        let (stats, _) = self.render_frame(graph, &target, 255.0, redraw, Vec::new(), look)?;
-        Ok(stats)
-    }
-
-    fn render_rgba8(
-        &mut self,
-        graph: &RenderGraph,
-        redraw: Redraw,
-        look: Look,
-    ) -> Result<(FrameStats, RgbaFrame), RenderError> {
-        let (stats, w, h, bytes) =
-            self.render_to_memory(graph, vk::Format::R8G8B8A8_UNORM, 4, 255.0, redraw, look)?;
-        let frame = RgbaFrame::from_rgba(w, h, bytes)
-            .map_err(|e| RenderError::Backend(format!("rgba8 readback error: {e}")))?;
-        Ok((stats, frame))
-    }
-
     fn res_mut(&mut self) -> &mut Resources {
         self.res.as_mut().expect("resources live until drop")
-    }
-
-    fn set_texture(&mut self, buffer_id: u64, texture: Texture) {
-        self.remove_texture(buffer_id);
-        self.res_mut().textures.insert(buffer_id, texture);
-    }
-
-    fn upload(
-        &mut self,
-        width: u32,
-        height: u32,
-        format: vk::Format,
-        pixel_bytes: usize,
-        pixels: &[u8],
-    ) -> Result<Image, RenderError> {
-        let expected = (width as usize)
-            .saturating_mul(height as usize)
-            .saturating_mul(pixel_bytes);
-        if pixels.len() != expected || expected == 0 {
-            return Err(RenderError::Backend(format!(
-                "a {width}x{height} buffer needs {expected} bytes, got {}",
-                pixels.len()
-            )));
-        }
-        let res = self.res.as_mut().expect("resources live until drop");
-        upload_new(
-            &self.dev,
-            &mut res.recorder,
-            (width, height),
-            format,
-            pixels,
-        )
-    }
-
-    /// Destroys images once the GPU no longer uses them.
-    fn free(&self, images: impl IntoIterator<Item = Image>) {
-        for image in images {
-            self.dev.retire_image(image);
-        }
-    }
-
-    /// A dmabuf's image stays while [`Resources::dmabufs`] has it.
-    fn free_texture(&self, texture: Option<Texture>) {
-        let Some(texture) = texture else { return };
-        self.free(Rc::into_inner(texture.image).into_iter().chain(texture.rgb));
     }
 
     /// Draws the damage of `graph` into a screen's buffer, which holds the frame drawn `buffer_age`
@@ -1049,48 +573,6 @@ impl VulkanRenderBackend {
             dmabuf::wait(fence, libc::POLLIN, Duration::from_secs(1));
         }
         Ok((stats, fence))
-    }
-
-    fn render_to_memory(
-        &mut self,
-        graph: &RenderGraph,
-        format: vk::Format,
-        pixel_bytes: u64,
-        quant_steps: f32,
-        redraw: Redraw,
-        look: Look,
-    ) -> Result<(FrameStats, u32, u32, Vec<u8>), RenderError> {
-        let (width, height, _) = frame::output_size(graph);
-        let memory = MemoryKey {
-            capture: look.capture,
-            format,
-        };
-        let fresh = self.ensure_memory(memory, (width, height), Read::Back)?;
-        let redraw = match redraw {
-            Redraw::Damage { .. } if fresh => Redraw::Damage { buffer_age: 0 },
-            other => other,
-        };
-        let target = Target::Memory(memory, Read::Back);
-        let (stats, _) =
-            self.render_frame(graph, &target, quant_steps, redraw, Vec::new(), look)?;
-        // The rows come bottom first.
-        let row = (u64::from(width) * pixel_bytes) as usize;
-        let size = row * height as usize;
-        let drawn = self.res_mut().memory.get_mut(&memory);
-        let buffer = drawn.and_then(|m| m.buffer.as_mut());
-        let bytes = buffer.expect("made to be read back").bytes_mut()[..size]
-            .chunks_exact(row)
-            .rev()
-            .flatten()
-            .copied()
-            .collect();
-        debug!(
-            width,
-            height,
-            draw_ops = stats.draw_op_count,
-            "Vulkan frame done"
-        );
-        Ok((stats, width, height, bytes))
     }
 
     /// Draws `graph` into `target`. A frame for the screen gives its fence; one for memory is done.
@@ -1199,63 +681,6 @@ impl VulkanRenderBackend {
             }
         });
         done
-    }
-
-    /// Makes the target `key` stands for ready for a frame of this size. Returns whether it is new
-    /// and so holds no frame.
-    fn ensure_memory(
-        &mut self,
-        key: MemoryKey,
-        (width, height): (u32, u32),
-        read: Read,
-    ) -> Result<bool, RenderError> {
-        let now = self.now();
-        let dev = &self.dev;
-        let new_buffer = |image: &Image| {
-            dev.create_buffer(image.bytes(), vk::BufferUsageFlags::TRANSFER_DST, true)
-        };
-        let memory = &mut self.res.as_mut().expect("resources live until drop").memory;
-        if let Some(m) = memory.get_mut(&key)
-            && (m.image.width, m.image.height) == (width, height)
-        {
-            m.used = now;
-            if read == Read::Back && m.buffer.is_none() {
-                m.buffer = Some(new_buffer(&m.image)?);
-            }
-            return Ok(false);
-        }
-        let old = memory.remove(&key);
-        self.free_memory_targets(old);
-        let image = self
-            .dev
-            .create_image(width, height, key.format, ImageKind::Target)?;
-        let buffer = match read {
-            Read::Back => new_buffer(&image).map(Some),
-            Read::Never => Ok(None),
-        };
-        let buffer = match buffer {
-            Ok(b) => b,
-            Err(e) => {
-                self.free([image]);
-                return Err(e);
-            }
-        };
-        let target = MemoryTarget {
-            image,
-            buffer,
-            used: now,
-        };
-        self.res_mut().memory.insert(key, target);
-        Ok(true)
-    }
-
-    fn free_memory_targets(&self, targets: impl IntoIterator<Item = MemoryTarget>) {
-        for target in targets {
-            self.dev.retire_image(target.image);
-            if let Some(buffer) = target.buffer {
-                self.dev.retire_buffer(buffer);
-            }
-        }
     }
 
     fn pool_mut(&mut self, key: PoolKey) -> Option<&mut OutputPool> {
@@ -1577,123 +1002,6 @@ impl VulkanRenderBackend {
         self.free(old.map(|(_, image)| image));
         Ok(())
     }
-
-    /// Samples the dominant edge colour of buffers whose crossfade asks for one.
-    fn sample_edge_colors(&mut self, graph: &RenderGraph) -> Result<(), RenderError> {
-        let mut wanted: Vec<(u64, Option<Rect>, bool)> = Vec::new();
-        let known = &self.edge_colors;
-        let res = self.res.as_mut().expect("resources live until drop");
-        for pass in &graph.passes {
-            let PassKind::MainComposite { ops } = &pass.kind else {
-                continue;
-            };
-            for op in ops {
-                if let DrawOp::CrossfadeSurface {
-                    old_buffer,
-                    old_src_rect,
-                    edge_fill_color: None,
-                    edge_fill_alpha,
-                    ..
-                } = op
-                    && *edge_fill_alpha > 0.001
-                    && res.textures.contains_key(&old_buffer.id)
-                    && !known.contains_key(&old_buffer.id)
-                    && !wanted.iter().any(|w| w.0 == old_buffer.id)
-                {
-                    wanted.push((old_buffer.id, *old_src_rect, old_buffer.opaque));
-                }
-            }
-        }
-        if wanted.is_empty() {
-            return Ok(());
-        }
-        let colors = sample_edge_colors(
-            &self.dev,
-            &res.pipelines,
-            &mut res.recorder,
-            &mut res.edge_samples,
-            wanted
-                .iter()
-                .map(|&(id, src, opaque)| (&res.textures[&id], opaque, src)),
-        )?;
-        for (&(id, ..), color) in wanted.iter().zip(colors) {
-            if let Some(color) = color {
-                self.edge_colors.insert(id, color);
-            }
-        }
-        Ok(())
-    }
-
-    /// Makes the small copies `graph` draws from and lacks, as `copies.rs` says. They stay for the
-    /// next frames; [`Self::release_idle`] keeps them within a budget.
-    fn build_pyramids(
-        &mut self,
-        graph: &RenderGraph,
-        format: TargetFormat,
-        now: Instant,
-        stats: &mut FrameStats,
-    ) -> Result<(), RenderError> {
-        let primaries = graph.working_primaries();
-        let frame_seq = self.frame_seq;
-        let res = self.res.as_mut().expect("resources live until drop");
-        let mut missing = copies::wanted(graph);
-        missing.retain(|w| {
-            let Some(pyramid) = res.pyramids.get_mut(&w.of) else {
-                return true;
-            };
-            pyramid.last_used = now;
-            pyramid.last_used_frame = frame_seq;
-            pyramid.picture != w.picture || pyramid.primaries != primaries
-        });
-        if missing.is_empty() {
-            return Ok(());
-        }
-        let has_one = |of| res.pyramids.contains_key(&of);
-        let (make, wait) = copies::choose(missing, graph.output_rect, has_one);
-        stats.copies_wait_at = wait.iter().map(|w| w.at).collect();
-        for want in make {
-            let res = self.res.as_mut().expect("resources live until drop");
-            let Some(texture) = res.textures.get(&want.picture.0) else {
-                continue;
-            };
-            let opaque = texture.opaque || want.opaque;
-            // The old copy's images hold the new one.
-            if let Some(old) = res.pyramids.remove(&want.of) {
-                res.spare.give(old.levels, now);
-            }
-            let mut unused = Vec::new();
-            let mut levels = Vec::new();
-            let made = build_pyramid(
-                &self.dev,
-                &res.pipelines,
-                &mut res.recorder,
-                &mut res.spare,
-                texture,
-                opaque,
-                &primaries,
-                vk_format(format),
-                &mut unused,
-                &mut levels,
-            );
-            if made.is_err() {
-                unused.append(&mut levels);
-            }
-            if !levels.is_empty() {
-                let pyramid = Pyramid {
-                    levels,
-                    picture: want.picture,
-                    primaries,
-                    last_used: now,
-                    last_used_frame: frame_seq,
-                };
-                res.pyramids.insert(want.of, pyramid);
-                stats.mipmap_builds += 1;
-            }
-            res.spare.give(unused, now);
-            made?;
-        }
-        Ok(())
-    }
 }
 
 impl Drop for VulkanRenderBackend {
@@ -1738,19 +1046,6 @@ impl Drop for VulkanRenderBackend {
     }
 }
 
-/// Takes the values that match out of `map`.
-fn take_where<K: Clone + Eq + Hash, T>(
-    map: &mut HashMap<K, T>,
-    matches: impl Fn(&K, &T) -> bool,
-) -> Vec<T> {
-    let keys: Vec<K> = map
-        .iter()
-        .filter(|(k, v)| matches(k, v))
-        .map(|(k, _)| k.clone())
-        .collect();
-    keys.iter().filter_map(|k| map.remove(k)).collect()
-}
-
 /// `v` in 0..=1 as the bits of the nearest half float.
 fn unit_half(v: f32) -> u16 {
     if v < 1.0 / 16384.0 {
@@ -1761,272 +1056,5 @@ fn unit_half(v: f32) -> u16 {
     (((v.to_bits() + 0x1000) >> 13) - (112 << 10)) as u16
 }
 
-/// A new texture with `pixels`, uploaded before the next submission.
-fn upload_new(
-    dev: &Device,
-    rec: &mut Recorder,
-    (width, height): (u32, u32),
-    format: vk::Format,
-    pixels: &[u8],
-) -> Result<Image, RenderError> {
-    let image = dev.create_image(width, height, format, ImageKind::Texture)?;
-    let done = rec.with_uploads(dev, |rec| {
-        rec.upload(dev, &image, (0, 0, width, height), pixels)
-    });
-    match done {
-        Ok(()) => Ok(image),
-        Err(e) => {
-            dev.retire_image(image);
-            Err(e)
-        }
-    }
-}
-
-/// Halves `texture` again and again with a Lanczos-2 filter in linear light, as GLES does.
-#[allow(clippy::too_many_arguments)]
-fn build_pyramid(
-    dev: &Device,
-    pipelines: &Pipelines,
-    rec: &mut Recorder,
-    spare: &mut SpareImages,
-    texture: &Texture,
-    opaque: bool,
-    working: &ColorPrimaries,
-    format: vk::Format,
-    scratch: &mut Vec<Image>,
-    levels: &mut Vec<Image>,
-) -> Result<(), RenderError> {
-    let (mut w, mut h) = (texture.image.width, texture.image.height);
-    if w <= 32 && h <= 32 {
-        return Ok(());
-    }
-    rec.begin(dev)?;
-    (w, h) = ((w / 2).max(1), (h / 2).max(1));
-    levels.push(spare.take(dev, (w, h), format, ImageKind::Target)?);
-    frame::decode_texture(
-        dev, pipelines, rec, texture, opaque, None, working, true, &levels[0],
-    )?;
-    while (w > 32 || h > 32) && levels.len() < 6 {
-        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-        scratch.push(spare.take(dev, (nw, h), format, ImageKind::Target)?);
-        levels.push(spare.take(dev, (nw, nh), format, ImageKind::Target)?);
-        let n = levels.len();
-        let from = &levels[n - 2];
-        let across = &scratch[n - 2];
-        frame::fill_from(
-            dev,
-            pipelines,
-            rec,
-            Program::Lanczos,
-            &shaders::lanczos::Params {
-                u_texel_step: [1.0 / w as f32, 0.0],
-                u_support: (w as f32 / nw as f32).max(1.0),
-            },
-            from,
-            across,
-        )?;
-        frame::fill_from(
-            dev,
-            pipelines,
-            rec,
-            Program::Lanczos,
-            &shaders::lanczos::Params {
-                u_texel_step: [0.0, 1.0 / h as f32],
-                u_support: (h as f32 / nh as f32).max(1.0),
-            },
-            across,
-            &levels[n - 1],
-        )?;
-        (w, h) = (nw, nh);
-    }
-    rec.submit(dev, texture.wait().into_iter().collect(), false)
-        .map(|_| ())
-}
-
-/// `rects` inside `size`, joined where they overlap.
-fn disjoint(
-    rects: &[(u32, u32, u32, u32)],
-    (width, height): (u32, u32),
-) -> Vec<(u32, u32, u32, u32)> {
-    // As left, top, right and bottom.
-    let mut out: Vec<[u32; 4]> = Vec::with_capacity(rects.len());
-    for (x, y, w, h) in rects {
-        let mut new = [
-            *x,
-            *y,
-            x.saturating_add(*w).min(width),
-            y.saturating_add(*h).min(height),
-        ];
-        if new[0] >= new[2] || new[1] >= new[3] {
-            continue;
-        }
-        while let Some(at) = out
-            .iter()
-            .position(|o| o[0] < new[2] && new[0] < o[2] && o[1] < new[3] && new[1] < o[3])
-        {
-            let o = out.swap_remove(at);
-            new = [
-                new[0].min(o[0]),
-                new[1].min(o[1]),
-                new[2].max(o[2]),
-                new[3].max(o[3]),
-            ];
-        }
-        out.push(new);
-    }
-    out.into_iter()
-        .map(|[l, t, r, b]| (l, t, r - l, b - t))
-        .collect()
-}
-
-/// The edge colour of each of `wanted` (a texture, whether it is opaque, the crop): each is drawn
-/// into an image of its own and read back, in one submission that the CPU waits for once.
-fn sample_edge_colors<'a>(
-    dev: &Device,
-    pipelines: &Pipelines,
-    rec: &mut Recorder,
-    kept: &mut EdgeSamples,
-    wanted: impl ExactSizeIterator<Item = (&'a Texture, bool, Option<Rect>)>,
-) -> Result<Vec<Option<LinearRgba>>, RenderError> {
-    let side = EDGE_SAMPLE;
-    let each = u64::from(side * side) * 8;
-    let count = wanted.len();
-    while kept.images.len() < count {
-        kept.images
-            .push(dev.create_image(side, side, HALF_FLOAT, ImageKind::Scene)?);
-    }
-    let bytes = each * count as u64;
-    if kept.buffer.as_ref().is_none_or(|b| b.size < bytes) {
-        if let Some(old) = kept.buffer.take() {
-            dev.retire_buffer(old);
-        }
-        kept.buffer = Some(dev.create_buffer(bytes, vk::BufferUsageFlags::TRANSFER_DST, true)?);
-    }
-    let buffer = kept.buffer.as_mut().expect("made above");
-    rec.begin(dev)?;
-    let mut waits = Vec::new();
-    for ((texture, opaque, src), (i, image)) in wanted.zip(kept.images.iter().enumerate()) {
-        // What the image was last used for ran and was waited for, or never ran, if a sampling
-        // failed and its recording was dropped. It is cleared whole.
-        image.state.set(ImageState::Undefined);
-        frame::decode_texture(
-            dev,
-            pipelines,
-            rec,
-            texture,
-            opaque || texture.opaque,
-            src,
-            &ColorPrimaries::SRGB,
-            false,
-            image,
-        )?;
-        rec.read_back_at(dev, image, buffer, each * i as u64);
-        waits.extend(texture.wait());
-    }
-    rec.submit_and_wait(dev, waits)?;
-    let read = &buffer.bytes_mut()[..bytes as usize];
-    Ok(read
-        .chunks_exact(each as usize)
-        .map(|sample| {
-            let pixels: Vec<[f32; 4]> = sample
-                .chunks_exact(8)
-                .map(|px| [0, 2, 4, 6].map(|i| half_to_f32(u16::from_ne_bytes([px[i], px[i + 1]]))))
-                .collect();
-            sampled_edge_color(&pixels)
-        })
-        .collect())
-}
-
 #[cfg(test)]
-mod tests {
-    use poise_scene::SceneGraph;
-
-    use super::*;
-
-    #[test]
-    fn damage_is_joined_where_it_overlaps_and_cut_to_the_buffer() {
-        let size = (100, 50);
-        assert_eq!(
-            disjoint(&[(90, 40, 50, u32::MAX)], size),
-            [(90, 40, 10, 10)]
-        );
-        assert_eq!(disjoint(&[(100, 0, 5, 5), (0, 0, 0, 5)], size), []);
-        assert_eq!(
-            disjoint(&[(0, 0, 10, 10), (10, 0, 10, 10)], size),
-            [(0, 0, 10, 10), (10, 0, 10, 10)]
-        );
-        // The last joins the first two.
-        assert_eq!(
-            disjoint(&[(0, 0, 10, 10), (20, 0, 10, 10), (5, 5, 20, 2)], size),
-            [(0, 0, 30, 10)]
-        );
-    }
-
-    #[test]
-    fn unit_half_rounds_to_the_nearest_half_float() {
-        for (v, bits) in [
-            (0.0, 0),
-            (1.0, 0x3c00),
-            (0.5, 0x3800),
-            (0.333_251_95, 0x3555),
-            (1.0 / 16384.0, 0x0400),
-            (1.0 / 16_777_216.0, 1),
-            // Carries into the next exponent.
-            (0.999_999, 0x3c00),
-        ] {
-            assert_eq!(unit_half(v), bits, "{v}");
-        }
-    }
-
-    /// The process may stand still between making a target ready and drawing into it.
-    #[test]
-    fn a_frame_never_frees_the_target_it_draws_into() {
-        let mut vk = VulkanRenderBackend::new(VulkanDevicePreference::Software).unwrap();
-        let t0 = Instant::now();
-        let much_later = t0 + POOL_RELEASE_AFTER * 2;
-        let output = Rect::new(0.0, 0.0, 64.0, 64.0);
-        let graph = RenderGraph::compile(&SceneGraph::new(), output, vec![output]);
-
-        vk.set_fixed_time(Some(t0));
-        let [drawn, idle] = [false, true].map(|capture| MemoryKey {
-            capture,
-            format: vk::Format::R8G8B8A8_UNORM,
-        });
-        for key in [idle, drawn] {
-            vk.ensure_memory(key, (64, 64), Read::Back).unwrap();
-        }
-        vk.set_fixed_time(Some(much_later));
-        let look = vk.screen_look();
-        let target = Target::Memory(drawn, Read::Back);
-        vk.render_frame(&graph, &target, 255.0, Redraw::All, Vec::new(), look)
-            .unwrap();
-        let left: Vec<_> = vk.res_mut().memory.keys().copied().collect();
-        assert_eq!(left, [drawn]);
-
-        // The same for the screens' buffers.
-        let [drawn, idle] = [1, 2].map(|fourcc| {
-            let desc = DmabufDesc {
-                width: 64,
-                height: 64,
-                fourcc,
-                modifier: 0,
-                planes: Vec::new(),
-                y_inverted: false,
-            };
-            let format = vk::Format::R8G8B8A8_UNORM;
-            let image = vk.dev.create_image(64, 64, format, ImageKind::Target);
-            let screen = ScreenBuffer {
-                image: image.unwrap(),
-                used: t0,
-            };
-            let key = DmabufKey::of(&desc).unwrap();
-            vk.res_mut().screens.insert(key.clone(), screen);
-            key
-        });
-        let pool = vk.res_mut().pools[0].key;
-        let target = Target::Screen(&drawn);
-        vk.release_idle(Some((pool, &target)), much_later, RELEASE_AFTER);
-        assert!(vk.res_mut().screens.contains_key(&drawn));
-        assert!(!vk.res_mut().screens.contains_key(&idle));
-    }
-}
+mod tests;

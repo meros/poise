@@ -105,15 +105,31 @@ const SUPER_CTRL: Modifiers = Modifiers {
     ..Modifiers::SUPER
 };
 
-/// The keys that the note on the first screen names, as it writes them, and what they do.
-const SHOWN: [(Modifiers, &str, &str, &str); 7] = [
-    (Modifiers::SUPER, "return", "Super + Return", "Terminal"),
-    (Modifiers::SUPER, "d", "Super + D", "Start a program"),
-    (Modifiers::SUPER, "q", "Super + Q", "Close the window"),
-    (Modifiers::SUPER, "tab", "Super + Tab", "See all workspaces"),
-    (Modifiers::SUPER, "1", "Super + 1 to 9", "Go to a workspace"),
-    (SUPER_CTRL, "l", "Super + Ctrl + L", "Lock the screen"),
-    (Modifiers::SUPER_SHIFT, "e", "Super + Shift + E", "Log out"),
+/// The keys that the note on the first screen may name, as it writes them.
+const SHOWN: [(Modifiers, &str, &str); 8] = [
+    (Modifiers::SUPER, "return", TERMINAL_KEY),
+    (Modifiers::SUPER, "d", "Super + D"),
+    (Modifiers::SUPER, "q", "Super + Q"),
+    (Modifiers::SUPER, "tab", "Super + Tab"),
+    (Modifiers::SUPER, "1", "Super + 1 to 9"),
+    (SUPER_CTRL, "l", "Super + Ctrl + L"),
+    (Modifiers::SUPER_SHIFT, "e", "Super + Shift + E"),
+    (Modifiers::SUPER, "f1", "Super + F1"),
+];
+
+/// What the command of a key does, by how it starts; the words for a newcomer. The last ones are
+/// of Posture, the desktop shell that is made with Poise: its key file takes some of these keys.
+const SAYS: [(&str, &str); 10] = [
+    ("kill", "Close the window"),
+    ("poise_overview", "See all workspaces"),
+    ("workspace", "Go to a workspace"),
+    ("exit", "Log out"),
+    ("exec loginctl lock-session", "Lock the screen"),
+    ("nop posture toggle", "Start a program"),
+    ("nop posture launcher", "Start a program"),
+    ("nop posture jump step", "Switch workspace"),
+    ("nop posture page logout", "Log out"),
+    ("nop posture keybinds", "See all keys"),
 ];
 
 /// The key that opens a terminal, by its name in [`SHOWN`].
@@ -164,15 +180,46 @@ pub fn default_config_text() -> String {
     text_for(&is_here)
 }
 
-/// The keys to tell a newcomer about, and what they do: those that `keymap` has.
-#[must_use]
-pub fn keys_to_show(keymap: &Keymap) -> Vec<(&'static str, &'static str)> {
-    let bound = |modifiers: Modifiers, key: &str| {
-        let mut bindings = keymap.bindings.iter();
-        bindings.any(|b| b.mode == "default" && b.modifiers == modifiers && b.key == key)
+/// What a key with this command does, in words for a newcomer; `None` for a command without any.
+fn what_it_does(command: &str) -> Option<String> {
+    let begins = |with: &str| {
+        let rest = command.strip_prefix(with);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
     };
-    let shown = SHOWN.iter().filter(|(m, key, ..)| bound(*m, key));
-    shown.map(|&(_, _, name, does)| (name, does)).collect()
+    if let Some((_, says)) = SAYS.iter().find(|(with, _)| begins(with)) {
+        return Some((*says).to_string());
+    }
+    let program = command.strip_prefix("exec ")?.trim_start();
+    for (role, says) in [
+        ("terminal", "Terminal"),
+        ("launcher", "Start a program"),
+        ("lock", "Lock the screen"),
+    ] {
+        let choices = ROLES.iter().find(|(name, _)| *name == role);
+        if choices.is_some_and(|(_, all)| all.iter().any(|(c, _)| *c == program)) {
+            return Some(says.to_string());
+        }
+    }
+    let name = program.split_whitespace().find(|w| !w.starts_with('-'))?;
+    let name = name.rsplit('/').next().unwrap_or(name);
+    Some(format!("Start {name}"))
+}
+
+/// The keys to tell a newcomer about, and what they do in `keymap`, which may have the keys of
+/// another package too (`/etc/poise/config.d`).
+#[must_use]
+pub fn keys_to_show(keymap: &Keymap) -> Vec<(&'static str, String)> {
+    let does = |modifiers: Modifiers, key: &str| {
+        // The last binding of a key counts.
+        let mut bindings = keymap.bindings.iter().rev();
+        let found =
+            bindings.find(|b| b.mode == "default" && b.modifiers == modifiers && b.key == key)?;
+        what_it_does(&found.raw_command)
+    };
+    let shown = SHOWN.iter();
+    shown
+        .filter_map(|&(modifiers, key, name)| Some((name, does(modifiers, key)?)))
+        .collect()
 }
 
 impl PoiseConfig {
@@ -238,6 +285,61 @@ mod tests {
             .collect();
         assert!(names.contains(&TERMINAL_KEY), "{names:?}");
         assert!(!names.contains(&"Super + Ctrl + L"), "{names:?}");
+    }
+
+    /// The keys of the note, with `more` lines after those of Poise.
+    fn note(more: &str) -> Vec<(&'static str, String)> {
+        let text = format!("{}\n{more}", text_for(&|_| true));
+        keys_to_show(&parse_sway_config(&text).build_keymap())
+    }
+
+    fn says(note: &[(&'static str, String)], key: &str) -> Option<String> {
+        let row = note.iter().find(|(name, _)| *name == key);
+        row.map(|(_, does)| does.clone())
+    }
+
+    #[test]
+    fn the_note_says_what_poises_own_keys_do() {
+        let note = note("");
+        let rows: Vec<_> = note.iter().map(|(key, does)| (*key, &**does)).collect();
+        let want = [
+            ("Super + Return", "Terminal"),
+            ("Super + D", "Start a program"),
+            ("Super + Q", "Close the window"),
+            ("Super + Tab", "See all workspaces"),
+            ("Super + 1 to 9", "Go to a workspace"),
+            ("Super + Ctrl + L", "Lock the screen"),
+            ("Super + Shift + E", "Log out"),
+        ];
+        assert_eq!(rows, want);
+    }
+
+    #[test]
+    fn the_note_follows_the_keys_of_another_package() {
+        // As in the key file that Posture installs.
+        let with_posture = note(
+            "bindsym --no-warn Mod4+d nop posture toggle
+             bindsym --no-warn Mod4+F1 nop posture keybinds
+             bindsym --no-warn --no-repeat Mod4+Tab nop posture jump step
+             bindsym --no-warn --inhibited Mod4+Ctrl+l exec loginctl lock-session
+             bindsym --no-warn Mod4+Shift+e nop posture page logout",
+        );
+        let row = |key| says(&with_posture, key);
+        assert_eq!(row("Super + Tab").as_deref(), Some("Switch workspace"));
+        assert_eq!(row("Super + F1").as_deref(), Some("See all keys"));
+        assert_eq!(row("Super + D").as_deref(), Some("Start a program"));
+        assert_eq!(row("Super + Ctrl + L").as_deref(), Some("Lock the screen"));
+        assert_eq!(row("Super + Shift + E").as_deref(), Some("Log out"));
+        // One that Poise does not know: the program's name, or no row, and never a guess.
+        let other = note(
+            "bindsym Mod4+Return exec /opt/bin/my-terminal --new
+             bindsym Mod4+Tab nop other shell",
+        );
+        assert_eq!(
+            says(&other, TERMINAL_KEY).as_deref(),
+            Some("Start my-terminal")
+        );
+        assert_eq!(says(&other, "Super + Tab"), None);
     }
 
     /// Nobody could unlock it.
