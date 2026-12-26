@@ -142,6 +142,10 @@ offscreen at 60 Hz on the Intel Core Ultra 7 258V, 26 December 2026, one run of 
 picture it uses less. The panel does nothing while a video plays. A video at 60 in a panel costs what
 it costs on its own workspace (17.6 %).
 
+Poise's own part, from `pin_video` and `pin_videos` with `--renderer vulkan --windows 10`: a frame
+with one new picture takes 0.7 ms of the GPU and 0.7 million instructions, and a frame with ten takes
+1.5 ms and 4.3 million.
+
 ## When it fails
 
 Only counts decide: instructions, allocations, redraws, configures, wakeups and memory. They do not
