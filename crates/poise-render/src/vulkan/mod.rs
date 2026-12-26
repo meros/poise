@@ -843,13 +843,6 @@ impl VulkanRenderBackend {
         self.res.as_ref().map_or(0, |r| r.textures.len())
     }
 
-    pub fn clear_textures(&mut self) {
-        let ids: Vec<u64> = self.res_mut().textures.keys().copied().collect();
-        for id in ids {
-            self.remove_texture(id);
-        }
-    }
-
     /// Draws all of `graph` and returns its encoded colours as floats.
     pub fn render_hdr(
         &mut self,

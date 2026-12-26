@@ -1534,10 +1534,10 @@ impl SceneGraph {
         self.paint_order_and_damage().0
     }
 
-    /// The paint order, and for each of its nodes what the damage diff compares. Built again
-    /// only when the graph changed, and then each node's resolved entry is reused while the node,
-    /// its surface and what it inherits stay the same (docs/history/efficiency.md): a
-    /// frame that moves one window resolves that window's nodes, not the desktop's.
+    /// The paint order, and for each of its nodes what the damage diff compares. Built again only
+    /// when the graph changed, and then each node's resolved entry is reused while the node, its
+    /// surface and what it inherits stay the same: a frame that moves one window resolves that
+    /// window's nodes, not the desktop's.
     fn paint_order_and_damage(&self) -> PaintAndDamage {
         let key = self.cache_key();
         let mut cache = self
@@ -1604,12 +1604,11 @@ impl SceneGraph {
     }
 
     /// Patch the paint order of `cache`, made at generation `made`, with the nodes changed since,
-    /// which the journal lists: each changed subtree is resolved again and written over its entries,
-    /// when it is drawn as as many entries as before, in the same order. A window that moves
-    /// changes its own nodes alone, and a frame of it costs those, not the desktop (the drag
-    /// shortcut, docs/history/efficiency.md). `false` when the paint order must be built anew:
-    /// a node changed its height, its children or whether it shows, or more changed than the
-    /// journal holds.
+    /// which the journal lists: each changed subtree is resolved again and written over its
+    /// entries, when it is drawn as as many entries as before, in the same order. A window that
+    /// moves changes its own nodes alone, and a frame of it costs those, not the desktop (the drag
+    /// shortcut). `false` when the paint order must be built anew: a node changed its height, its
+    /// children or whether it shows, or more changed than the journal holds.
     fn patch_paint_order(&self, cache: &mut PaintOrderCache, made: u64) -> bool {
         let touched = self.journal.iter().filter(|t| t.generation > made);
         let mut roots: Vec<SceneNodeId> = Vec::new();
