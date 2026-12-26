@@ -1,3 +1,5 @@
+//! What is behind all windows: a picture or a colour.
+
 use std::path::PathBuf;
 
 use crate::glass::parse_hex_rgb;

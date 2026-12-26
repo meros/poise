@@ -1,3 +1,5 @@
+//! Key and switch bindings, and which of them a key press means.
+
 use serde::{Deserialize, Serialize};
 
 pub use poise_shell::{KeyReading, Modifiers};

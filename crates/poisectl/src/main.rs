@@ -1,3 +1,5 @@
+//! The program `poisectl`: talks to a Poise that runs.
+
 /// In place of std's, which panics when nobody reads any more (`poisectl | grep -q x`). The
 /// program goes on without the output, to the exit code it would have had.
 macro_rules! println {

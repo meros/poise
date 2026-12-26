@@ -1,3 +1,5 @@
+//! Poise in a window of another desktop (`--nested`), and drawing for nobody to see (`--offscreen`).
+
 use std::collections::HashSet;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};

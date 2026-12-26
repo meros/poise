@@ -1,3 +1,5 @@
+//! Blur and glass of a layer surface: the settings of `layer_effects`, and reading them.
+
 use serde::{Deserialize, Serialize};
 
 /// Height profile of a liquid-glass bevel (matches Posture `glass.rs` / `glass.nix`).

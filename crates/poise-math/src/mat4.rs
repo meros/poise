@@ -1,3 +1,5 @@
+//! Transforms: in the plane, and as 4x4 matrices for the renderers.
+
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{Point, Rect};

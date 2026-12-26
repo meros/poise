@@ -1,3 +1,5 @@
+//! The engine's state. The files below it hold what is done with each part.
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;

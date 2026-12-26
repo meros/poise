@@ -1,3 +1,5 @@
+//! Points, sizes and rectangles.
+
 use serde::{Deserialize, Serialize};
 
 /// The whole output pixel that `v`, a distance in output pixels, falls on. Everything drawn 1:1 is

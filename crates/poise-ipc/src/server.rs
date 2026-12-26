@@ -1,3 +1,5 @@
+//! The answers to sway's IPC messages, and the events for subscribers. It knows no socket.
+
 use poise_types::ConfigReport;
 use poise_wm::{NodeId, WindowId, WmEvent, WmState, WorkspaceId};
 use serde_json::{Value, json};
