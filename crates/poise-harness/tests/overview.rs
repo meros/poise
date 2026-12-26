@@ -882,6 +882,8 @@ fn every_screen_shows_its_own_and_a_film_goes_on() {
     // An arrow goes to the other screen, and Return goes there.
     assert_eq!(s["marked"].as_u64(), Some(ida));
     press(&comp, RIGHT);
+    assert_eq!(inspect(&comp)["marked"].as_u64(), None, "the empty place");
+    press(&comp, RIGHT);
     assert_eq!(inspect(&comp)["marked"].as_u64(), Some(idb));
     press(&comp, RETURN);
     assert_eq!(inspect(&comp)["focused"].as_u64(), Some(idb));

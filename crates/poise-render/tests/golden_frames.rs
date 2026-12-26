@@ -657,7 +657,8 @@ fn golden_overview_live_windows() {
     let world = poise_testkit::world_of(&wm);
     overview.read(&wm, &poise_config::default_keymap("foot"));
     overview.arrange(&mut desktop, &wm, &world);
-    assert_eq!(overview.tiles.len(), 4);
+    // The four windows, and the empty last place.
+    assert_eq!(overview.tiles.len(), 5);
     let held = std::collections::BTreeSet::new();
     let around = poise_look_edge::Surroundings {
         held: &held,

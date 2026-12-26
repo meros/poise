@@ -280,6 +280,10 @@ impl Inputs {
             if kept == now || !kept.follow(now) {
                 return None;
             }
+            // The shell draws the copy: nothing here changes.
+            if now.over().is_some() {
+                return None;
+            }
             let node = wm.window_to_node.get(&now.window())?;
             let outer = wm.containers.get(node)?.rect;
             return Some((now.window(), Step::View(now.view(outer))));

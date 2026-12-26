@@ -261,16 +261,29 @@ impl ShellI3 {
     }
 
     /// A press while the overview is up: no client and no part of the look gets it. The left
-    /// button on a picture goes to that window or workspace; anywhere, it closes the overview.
+    /// button on a picture goes to that window or workspace; anywhere, it closes the overview. One
+    /// on a window that can be dragged does so when it comes up ([`crate::carry`]).
     fn overview_press(&mut self, scene: &SceneGraph, pos: Point, button: u32) -> Vec<ShellAction> {
         if button != BTN_LEFT {
             return Vec::new();
         }
         let picked = self.stage.overview().and_then(|o| o.at(scene, pos));
+        self.overview_pick(picked)
+    }
+
+    /// Close the overview, and go to `picked`.
+    pub(crate) fn overview_pick(
+        &mut self,
+        picked: Option<crate::overview::Target>,
+    ) -> Vec<ShellAction> {
         self.stage.close_overview();
         let mut actions = Vec::new();
-        if let Some(command) = picked.and_then(|t| crate::overview::go_to(t, &self.wm)) {
-            actions.push(ShellAction::Wm(command));
+        let commands = picked.map_or_else(Vec::new, |t| crate::overview::go_to(t, &self.wm));
+        if !commands.is_empty() {
+            actions.push(ShellAction::WmList {
+                commands,
+                stop_at_list_end: true,
+            });
         }
         actions.push(ShellAction::Redraw);
         actions.push(ShellAction::Notify(crate::pointer::Notice::mode(

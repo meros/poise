@@ -55,6 +55,7 @@ mod open_settle;
 mod output_enter_leave;
 mod output_management;
 mod overview;
+mod overview_drag;
 mod per_output_scale;
 mod pointer_rebase;
 mod popup_arrival;

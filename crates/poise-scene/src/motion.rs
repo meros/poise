@@ -269,6 +269,29 @@ impl SceneGraph {
         self.show_view(id, transform, opacity);
     }
 
+    /// Put `id`, which is shown by a view, under `parent`, drawn as it is now: from there it goes
+    /// on to the view it is given next.
+    pub fn reparent_view(&mut self, id: SceneNodeId, parent: SceneNodeId) {
+        let drawn = self.world_transform(id);
+        self.reparent(id, parent);
+        let below = self.world_transform(parent);
+        let (Some(drawn), Some(below)) = (drawn, below) else {
+            return;
+        };
+        let (Some(back), Some(motion)) = (below.inverse(), self.motion.views.get_mut(&id)) else {
+            return;
+        };
+        let pivot = motion.pivot;
+        let at = back.transform_point_2d(drawn.transform_point_2d(pivot));
+        let scale = drawn.approx_2d_scale().0 / below.approx_2d_scale().0;
+        let now = [at.x - pivot.x, at.y - pivot.y, scale];
+        for (spring, value) in motion.springs.iter_mut().zip(now) {
+            spring.value = f64::from(value);
+        }
+        let (transform, opacity) = (motion.transform(), motion.view().opacity);
+        self.show_view(id, transform, opacity);
+    }
+
     /// The point that the view of `id` scales around, if it was given one.
     #[must_use]
     pub fn view_pivot(&self, id: SceneNodeId) -> Option<Point> {

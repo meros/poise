@@ -729,12 +729,12 @@ fn tier3_real_wayland_clients_render_tiled_overview_and_glass_via_llvmpipe() {
     );
     let overview_png = out_dir.path().join("tier3-overview.png");
     let (overview_frame, overview_meta) = comp.capture_png(&overview_png);
-    // The overview scales the live windows themselves (M3b), so it makes no clones and no
-    // mipmap passes of its own; the three windows are still drawn.
+    // The overview scales the live windows themselves. Beside the empty last place they are below
+    // half their size, so each of the three is made smaller in steps, and the panel over them.
     assert_eq!(
         overview_meta["mipmap_passes"].as_u64(),
-        Some(0),
-        "the overview draws the windows, not clones: {overview_meta}"
+        Some(4),
+        "{overview_meta}"
     );
     assert!(
         overview_meta["draw_op_count"].as_u64() >= Some(3),

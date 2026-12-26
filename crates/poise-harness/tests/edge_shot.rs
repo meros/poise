@@ -338,7 +338,8 @@ fn where_the_next_window_opens() {
 }
 
 /// The overview of the workspaces (docs/STEP_BACK.md) with the same config: open, on the way, a
-/// mark on another workspace, and an empty one.
+/// mark on another workspace, a window that is carried to another one and to the empty last
+/// place, and one of them on its way there.
 #[test]
 #[ignore = "draws pictures of a given config; see the module docs"]
 fn the_overview_of_the_workspaces() {
@@ -422,6 +423,49 @@ fn the_overview_of_the_workspaces() {
     }
     settle(&mut clients);
     shoot("2-open");
+    // The focused window goes to the first workspace, and from there to the empty place.
+    let rects = |of: &str, rect: &str| -> Vec<(u64, [f64; 4])> {
+        let reply = comp.run_command("poise_inspect_overview");
+        let state: serde_json::Value = serde_json::from_str(&reply).expect("overview");
+        let list = state[of].as_array().expect("a list").iter();
+        list.map(|w| {
+            let side = |i: usize| w[rect][i].as_f64().expect("a number");
+            (w["id"].as_u64().unwrap_or(0), [0, 1, 2, 3].map(side))
+        })
+        .collect()
+    };
+    let reply = comp.run_command("poise_inspect_overview");
+    let state: serde_json::Value = serde_json::from_str(&reply).expect("overview");
+    let window = state["focused"].as_u64().expect("a focused window");
+    let point = |x: f64, y: f64| comp.run_command(&format!("poise_motion_abs {x} {y}"));
+    let take = |clients: &mut Vec<_>| {
+        let windows = rects("windows", "drawn");
+        let (_, r) = windows.iter().find(|(id, _)| *id == window).expect("drawn");
+        point(r[0] + r[2] * 0.6, r[1] + r[3] * 0.3);
+        comp.run_command("poise_button 272 1");
+        point(r[0] + r[2] * 0.6 + 20.0, r[1] + r[3] * 0.3);
+        settle(clients);
+    };
+    take(&mut clients);
+    let first = rects("pictures", "rect")[0].1;
+    point(first[0] + first[2] * 0.95, first[1] + first[3] * 0.4);
+    settle(&mut clients);
+    shoot("2-open-carried");
+    comp.run_command("poise_button 272 0");
+    for i in 0..3 {
+        comp.tick_ms(48.0);
+        shoot(&format!("2-open-lands-{i}"));
+    }
+    settle(&mut clients);
+    shoot("2-open-dropped");
+    take(&mut clients);
+    let place = rects("new_places", "rect")[0].1;
+    point(place[0] + place[2] * 0.5, place[1] + place[3] * 0.5);
+    settle(&mut clients);
+    shoot("2-open-new-place");
+    comp.run_command("poise_button 272 0");
+    settle(&mut clients);
+    shoot("2-open-new-workspace");
     // Down (108): the picture below.
     comp.run_command("poise_key 108 1");
     comp.run_command("poise_key 108 0");

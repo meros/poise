@@ -301,9 +301,11 @@ impl Builder<'_> {
         let space = self.space_of(container);
         // A carried tile looks focused, and is once it is dropped. No client is told before that.
         let drag = wm.tiled_drag();
-        let carried = drag.filter(|d| d.window() == meta.window);
+        let held = drag.is_some_and(|d| d.window() == meta.window);
+        // Among pictures it stays in its place here, and the shell puts the copy in the hand.
+        let carried = drag.filter(|d| held && d.over().is_none());
         let in_focus = match drag {
-            Some(_) => carried.is_some(),
+            Some(_) => held,
             None => wm
                 .focused_node
                 .is_some_and(|f| f == id || wm.has_ancestor(id, f)),
@@ -343,7 +345,7 @@ impl Builder<'_> {
             sticky: wm.is_sticky(wm.toplevel(id)),
             scratchpad: wm.scratchpad.contains(&wm.toplevel(id)),
             urgent: meta.urgent,
-            lifted: tiled && drag.map_or_else(|| wm.is_lifted(id), |_| carried.is_some()),
+            lifted: tiled && drag.map_or_else(|| wm.is_lifted(id), |_| held),
             plan: WindowPlan {
                 size: SizeRule::Exact(Size::new(w.max(1) as f32, h.max(1) as f32)),
                 output,
@@ -386,13 +388,17 @@ impl Builder<'_> {
         let Some(drag) = wm.tiled_drag() else {
             return Vec::new();
         };
+        let in_sight = |ws: WorkspaceId| {
+            wm.is_workspace_shown(ws) || (drag.over().is_some() && wm.workspaces.contains_key(&ws))
+        };
         let mut out = Vec::new();
         if let Some(container) = wm
             .window_to_node
             .get(&drag.window())
             .and_then(|id| wm.containers.get(id))
-            && wm.is_workspace_shown(container.workspace)
+            && in_sight(container.workspace)
             && self.shown(container.id) == Shown::Normal
+            && !container.floating
         {
             out.push(Preview {
                 space: self.space_of(container),
@@ -401,7 +407,7 @@ impl Builder<'_> {
             });
         }
         if let Some((_, landing)) = drag.landing()
-            && wm.is_workspace_shown(landing.workspace)
+            && in_sight(landing.workspace)
         {
             let space = Some(self.still_space_of(landing.workspace));
             let mut add = |rect, kind| out.push(Preview { space, rect, kind });

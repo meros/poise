@@ -1845,7 +1845,13 @@ impl SceneReconciler {
                 continue;
             }
             // Below what is carried, above everything it is carried over.
-            let z = self.top_of(desktop, preview.space) - 1;
+            let top = self.top_of(desktop, preview.space);
+            // In a picture of the overview that is in a space of its own, above all pictures.
+            let picture = preview.space.and_then(|s| desktop.space(s));
+            let picture = picture.filter(|s| s.picture.is_some());
+            let z = if picture.is_some() { top + 3 } else { top - 1 };
+            // As wide on the screen as anywhere.
+            let line = 2.0 / picture.map_or(1.0, |s| s.view.scale.max(0.1));
             // To another target it glides, quickly.
             let shown = panel.group.is_some_and(|g| scene.get(g).is_some());
             let glides = shown && preview.kind != PreviewKind::Snap;
@@ -1863,7 +1869,7 @@ impl SceneReconciler {
             Draw::solid(tint, rect, 1)
                 .round(radius)
                 .put(scene, group, floor, true, spring);
-            Draw::outline(palette.ring, 2.0, rect, 2)
+            Draw::outline(palette.ring, line, rect, 2)
                 .round(radius)
                 .put(scene, group, edge, true, spring);
         }

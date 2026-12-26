@@ -8,7 +8,7 @@ use poise_desktop::{Desktop, LookMetrics, Motion, Placement, PreviewKind};
 use poise_math::{Point, Rect};
 use poise_wm::desktop::DesktopCache;
 use poise_wm::{
-    ContainerKind, DropTarget, LayoutMode, NodeId, WindowId, WmCommand, WmEvent, WmSnapshot,
+    ContainerKind, DropTarget, LayoutMode, NodeId, Over, WindowId, WmCommand, WmEvent, WmSnapshot,
     WmState, WorkspaceId,
 };
 use proptest::prelude::*;
@@ -471,6 +471,95 @@ fn it_is_carried_to_another_workspace_and_output() {
     let on = desk.wm.outputs.values().nth(1).expect("output");
     let on = on.active_workspace;
     assert_eq!(desk.placement("b").space, Some(on.into()));
+}
+
+impl Desk {
+    fn named(&self, workspace: &str) -> WorkspaceId {
+        let found = self.wm.find_workspace_by_name(workspace);
+        found.unwrap_or_else(|| panic!("no workspace {workspace}"))
+    }
+
+    /// Carry `name` from the picture of its workspace to `over`, and let it go there.
+    fn drop_in_picture(&mut self, name: &str, over: Over) {
+        let (window, at) = (self.window(name), self.rect(name).center());
+        let from = self.wm.containers[&self.node(name)].workspace;
+        let start = Over::Workspace(from, at);
+        assert!(self.wm.begin_picture_drag(window, at, start), "{name}");
+        self.wm.carry_picture(at, over);
+        self.wm.end_tiled_drag();
+        self.check("drop");
+    }
+}
+
+/// Between workspaces that are not shown, by the same rules, and the user stays.
+#[test]
+fn a_picture_need_not_be_of_a_shown_workspace() {
+    let script = "workspace 5; open x; open y; workspace 6; open z; workspace 1; open a; open b";
+    let mut desk = Desk::build(script);
+    let five = desk.named("5");
+    let x = desk.rect("x");
+    desk.drop_in_picture("b", Over::Workspace(five, part(x, 0.05, 0.5)));
+    assert_eq!(desk.workspace(five), "H[b x y]");
+    assert_eq!(desk.on(0), "H[a*]", "the focus stays where the user is");
+    desk.drop_in_picture("z", Over::Workspace(five, desk.rect("y").center()));
+    assert_eq!(desk.workspace(five), "H[b x z]");
+    assert_eq!(desk.on(0), "H[a*]");
+    // The last window of what the user sees leaves it empty and shown.
+    desk.drop_in_picture("a", Over::Workspace(five, desk.rect("b").center()));
+    assert_eq!(desk.workspace(five), "H[a x z]");
+    assert_eq!(desk.on(0), "H[b*]");
+    // One undo takes one drop back.
+    desk.wm.apply(WmCommand::Undo);
+    desk.check("undo");
+    assert_eq!(desk.on(0), "H[a*]");
+}
+
+#[test]
+fn a_new_workspace_gets_the_lowest_free_number() {
+    let mut desk = Desk::build("workspace 4; open c; workspace 1; open a; open b");
+    let outputs: Vec<_> = desk.wm.outputs.keys().copied().collect();
+    // 1 and 4 are here, and the second output shows one of its own.
+    let free = desk.wm.free_workspace_name(outputs[0]);
+    assert!(desk.wm.find_workspace_by_name(&free).is_none());
+    let below = (1..free.parse().expect("a number"))
+        .all(|n: i32| desk.wm.find_workspace_by_name(&n.to_string()).is_some());
+    assert!(below, "{free} is the lowest");
+    desk.drop_in_picture("b", Over::NewWorkspace(outputs[1]));
+    let new = desk.named(&free);
+    assert_eq!(desk.workspace(new), "H[b]");
+    assert_eq!(desk.wm.workspaces[&new].output, Some(outputs[1]));
+    assert_eq!(desk.on(0), "H[a*]");
+
+    // The user's own name for that number, and none that belongs to another output.
+    let next = desk.wm.free_workspace_name(outputs[0]);
+    let mail = format!("{next}: mail");
+    desk.wm.workspace_bindings = vec![poise_wm::BoundWorkspace {
+        name: mail.clone(),
+        by_number: false,
+    }];
+    assert_eq!(desk.wm.free_workspace_name(outputs[0]), mail);
+}
+
+#[test]
+fn a_floating_window_keeps_its_size_in_a_picture() {
+    let mut desk = Desk::build("workspace 5; open x; workspace 1; open a; open f; floating enable");
+    let five = desk.named("5");
+    let size = desk.rect("f");
+    desk.drop_in_picture("f", Over::Workspace(five, Point::new(400.0, 260.0)));
+    assert_eq!(desk.workspace(five), "H[x] ~ f");
+    let now = desk.rect("f");
+    assert_eq!((now.w, now.h), (size.w, size.h));
+    let c = now.center();
+    assert!(
+        (c.x - 400.0).abs() <= 1.0 && (c.y - 260.0).abs() <= 1.0,
+        "{now:?}"
+    );
+    // Nothing goes below something fullscreen, and off the pictures it stays.
+    desk.run("workspace 5; focus tiling; fullscreen enable; workspace 1");
+    let before = desk.all();
+    desk.drop_in_picture("a", Over::Workspace(five, Point::new(100.0, 100.0)));
+    desk.drop_in_picture("a", Over::Nothing);
+    assert_eq!(desk.all(), before);
 }
 
 #[test]

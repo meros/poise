@@ -61,6 +61,8 @@ pub struct Overview {
     /// The view to start from when the overview was not drawn last time.
     pub enter_from: View,
     pub labels: Vec<PictureLabel>,
+    /// The last place, for a workspace that is not there yet: nothing but its edge and a plus.
+    pub new_place: Option<Rect>,
     /// The picked one of the windows, or a whole empty picture.
     pub mark: Option<Rect>,
 }
@@ -68,7 +70,8 @@ pub struct Overview {
 /// What stands below a picture.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PictureLabel {
-    pub space: SpaceId,
+    /// `None`: below [`Overview::new_place`].
+    pub space: Option<SpaceId>,
     pub rect: Rect,
     /// The key that goes there.
     pub key: Option<String>,

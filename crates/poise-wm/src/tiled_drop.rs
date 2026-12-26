@@ -12,7 +12,7 @@ use poise_math::{Point, Rect};
 use serde::{Deserialize, Serialize};
 
 use crate::command::{Direction, WmCommand};
-use crate::id::{NodeId, WindowId, WorkspaceId};
+use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::layout::LayoutEngineKind;
 use crate::state::WmState;
 use crate::tree::LayoutMode;
@@ -44,6 +44,15 @@ pub enum DropTarget {
     Beside { container: NodeId, side: Direction },
     /// It trades places with this window.
     Swap(NodeId),
+    /// It is the first window of a new workspace on this output
+    /// ([`WmState::free_workspace_name`]).
+    NewWorkspace(OutputId),
+    /// It floats on this workspace, with its corner here.
+    Place {
+        workspace: WorkspaceId,
+        x: i32,
+        y: i32,
+    },
 }
 
 /// The place a drop gives a window, on the screen.
@@ -96,13 +105,39 @@ impl WmState {
     /// a panel or something fullscreen, or off the outputs.
     #[must_use]
     pub fn drop_target(&self, window: WindowId, at: Point) -> Option<DropTarget> {
-        let dragged = *self.window_to_node.get(&window)?;
         let output = self.output_at(at)?;
         let shown = self.outputs.get(&output)?;
         if !shown.usable_area.contains(at) || self.is_output_covered(output) {
             return None;
         }
-        let ws = self.workspaces.get(&shown.active_workspace)?;
+        self.target_on(window, shown.active_workspace, at)
+    }
+
+    /// The same on workspace `ws`, shown or not: `at` is where the point is when it is shown.
+    /// What a panel covers there belongs to the tile next to it. `None` also when something is
+    /// fullscreen on it.
+    #[must_use]
+    pub fn drop_target_on(
+        &self,
+        window: WindowId,
+        ws: WorkspaceId,
+        at: Point,
+    ) -> Option<DropTarget> {
+        let output = self.workspaces.get(&ws)?.output?;
+        let area = self.outputs.get(&output)?.usable_area;
+        if self.fullscreen_on(ws).is_some() || self.global_fullscreen().is_some() {
+            return None;
+        }
+        let within = Point::new(
+            at.x.clamp(area.x, area.right().max(area.x)),
+            at.y.clamp(area.y, area.bottom().max(area.y)),
+        );
+        self.target_on(window, ws, within)
+    }
+
+    fn target_on(&self, window: WindowId, ws: WorkspaceId, at: Point) -> Option<DropTarget> {
+        let dragged = *self.window_to_node.get(&window)?;
+        let ws = self.workspaces.get(&ws)?;
         // On a strip, containers are where they are when it is not scrolled.
         let viewport = ws.engine_state.engine(ws.layout_engine).viewport();
         let p = at.offset(viewport.map_or(0.0, |v| v.x), 0.0);

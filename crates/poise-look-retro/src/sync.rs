@@ -20,8 +20,10 @@ pub(crate) enum Key {
     Preview(u16, u16),
     /// The desktop behind the windows of a picture.
     Picture(SpaceId),
-    /// A piece of what stands below a picture, numbered.
-    Label(SpaceId, u16),
+    /// A piece of what stands below a picture, or below the empty last place, numbered.
+    Label(OutputId, Option<SpaceId>, u16),
+    /// A line around the empty last place of an overview, or of the plus in it, numbered.
+    NewPlace(OutputId, u16),
     /// A line around the picked one in the overview, numbered.
     Mark(OutputId, u16),
     Menu(u16),
