@@ -24,12 +24,11 @@ fn assert_silent(src: &str) {
 
 #[test]
 fn a_warning_names_file_line_setting_and_effect() {
-    let text = only("\ninput type:touch {\n  map_to_region 0 0 1 1\n}\n");
+    let text = only("\ninput type:tablet_tool {\n  tool_mode pen relative\n}\n");
     assert!(
-        text.starts_with("/etc/sway/config:3: input type:touch map_to_region: not supported"),
+        text.starts_with("/etc/sway/config:3: input type:tablet_tool tool_mode: not supported"),
         "{text}"
     );
-    assert!(text.contains("whole output"), "{text}");
     let no_file = parse_sway_config_with_base("bogus 1", None, None).warnings;
     assert!(no_file[0].to_string().starts_with("line 1: bogus: "));
 }

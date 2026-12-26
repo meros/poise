@@ -360,6 +360,8 @@ impl PoiseState {
         if keymap.file.is_some()
             && let Some(keyboard) = self.seat.get_keyboard()
         {
+            // Until then the seat has the names, also when the file is no keymap.
+            self.input_devices.keymap.file = None;
             self.set_seat_keymap(&keyboard, keymap);
         }
     }
