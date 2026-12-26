@@ -213,11 +213,16 @@ impl PoiseState {
             .unwrap_or_default();
         self.output_mgmt.hdr_dimming = settings.hdr_dimming;
         let mut overrides = settings.outputs;
+        self.output_mgmt.arranged = settings.arranged.unwrap_or_else(|| {
+            let all = overrides.iter();
+            all.map(|(name, o)| (name.clone(), crate::outputs::arranged(o)))
+                .collect()
+        });
         if failed && crate::outputs::hold_hdr_off(&self.engine_config, &mut overrides) {
             warn!(
                 "HDR starts off: the last Poise crashed or hung, or the host does not say how it \
-                 ended, and HDR may be why; `output <name> hdr on` or a reload that changes \
-                 outputs turns it on again"
+                 ended, and HDR may be why; `output <name> hdr on` or a reload turns it on \
+                 again"
             );
         }
         self.output_mgmt.overrides = overrides;
