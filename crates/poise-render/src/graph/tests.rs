@@ -722,7 +722,9 @@ fn an_opaque_region_is_enough_for_direct_scanout() {
         height: 1800,
         opaque: false,
     };
-    scene.surfaces.set_viewport(surface, None, Some((1440.0, 900.0)));
+    scene
+        .surfaces
+        .set_viewport(surface, None, Some((1440.0, 900.0)));
     scene
         .surfaces
         .commit_buffer(surface, Some(buffer), Vec::new());

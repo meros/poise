@@ -55,14 +55,7 @@ fn buffers(app: &mut RawClient, card: &Card, (w, h): (u32, u32)) -> Vec<u32> {
                 .buffer_to_prime_fd(dumb.handle(), flags)
                 .expect("dmabuf");
             let params = app.call(dmabuf, "create_params", vec![]);
-            let plane = vec![
-                A::Fd(fd),
-                A::U(0),
-                A::U(0),
-                A::U(stride),
-                A::U(0),
-                A::U(0),
-            ];
+            let plane = vec![A::Fd(fd), A::U(0), A::U(0), A::U(stride), A::U(0), A::U(0)];
             app.call(params, "add", plane);
             let args = vec![
                 A::I(w as i32),
@@ -128,12 +121,7 @@ fn main() {
         let compositor = app.global("wl_compositor");
         let region = app.call(compositor, "create_region", vec![]);
         let left_out = if how == "hole" { 40 } else { 0 };
-        let covered = vec![
-            A::I(0),
-            A::I(0),
-            A::I(w as i32),
-            A::I(h as i32 - left_out),
-        ];
+        let covered = vec![A::I(0), A::I(0), A::I(w as i32), A::I(h as i32 - left_out)];
         app.call(region, "add", covered);
         app.call(window.surface, "set_opaque_region", vec![A::O(region)]);
         app.call(region, "destroy", vec![]);
