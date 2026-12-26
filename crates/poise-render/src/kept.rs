@@ -8,10 +8,10 @@
 use std::collections::{BTreeMap, HashSet};
 
 use poise_math::Rect;
-use poise_scene::{ResolvedNode, SceneGraph, SceneNodeKind, SurfaceId};
+use poise_scene::{ResolvedNode, SceneGraph, SurfaceId};
 
 use crate::graph::{
-    CullNode, Emitter, NodeRecord, Recorded, analyze_direct_scanout, cull_node,
+    CullNode, Emitter, NodeRecord, Recorded, analyze_direct_scanout, clone_from_copy, cull_node,
     expand_damage_for_region, node_visible_on_output, part_of_window, plan_cursor_plane,
     plan_overlay_planes, shared_xray_blur, subtract_rect,
 };
@@ -377,13 +377,7 @@ impl KeptGraph {
                 && node_visible_on_output(node, output_rect);
             if drawn
                 && (node.needs_offscreen_clip && node.clip.is_some()
-                    || matches!(
-                        node.kind,
-                        SceneNodeKind::CloneNode {
-                            prefer_mipmapped: true,
-                            ..
-                        }
-                    ))
+                    || clone_from_copy(node, scale))
             {
                 return false;
             }

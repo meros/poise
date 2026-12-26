@@ -52,6 +52,8 @@ corners, blur, shadows and animations, in the look `edge`.
 | `overview_live` | A frame in the overview, for which every window has a new picture |
 | `overview_video` | The same, but one window has a new picture |
 | `overview_drag` | A tile carried over the pictures of the overview |
+| `pin_video` | A panel shows a hidden window live ([its protocol](ENGINE_AND_SHELL.md#windows-in-a-panel)), and the window has a new picture |
+| `pin_videos` | The same with ten windows, and each has a new picture |
 | `idle` | Nothing happens for 30 s |
 
 For each step: instructions, allocations, times the look drew the desktop, frames, configures and
@@ -117,9 +119,28 @@ seconds and one video costs under 2 ms of CPU a frame:
 | `motion.error_us` / `frames` | How much further, or less far, a frame moved an animation than the time that passed on the screen |
 
 Animations step from refresh to refresh by the kernel's times, so a loop that is woken late moves
-nothing too far. Poise asks for the lowest real-time priority for its drawing thread. That needs a
+nothing too far. A frame that takes longer than what is left until the next refresh, by what such
+frames took of late, moves on to the refresh that will show it. Poise asks for the lowest real-time priority for its drawing thread. That needs a
 limit of 1 for `rtprio` for the user, which NixOS sets with its sway module; the log says whether it
 got it.
+
+## Videos in a panel
+
+A panel that lets Poise draw a window ([how](ENGINE_AND_SHELL.md#windows-in-a-panel)) against one that
+captures it. Posture's pins, 1920x1080 videos in graphics memory on a workspace out of sight, Poise
+offscreen at 60 Hz on the Intel Core Ultra 7 258V, 26 December 2026, one run of three seconds each.
+"GPU" is the busy share of the render engine, Poise + the panel.
+
+| Videos | Captured: pictures, copies | GPU | Drawn by Poise: pictures, copies | GPU |
+| --- | --- | --- | --- | --- |
+| One at 30 a second | 72, 72 | 6.0 + 1.8 % | 93, 0 | 8.2 + 0 % |
+| One at 60 | 68, 68 | 5.9 + 1.8 % | 182, 0 | 16.3 + 0 % |
+| Ten at 30 | 628, 625 | 23.8 + 54.3 % | 920, 0 | 20.8 + 0 % |
+| Ten at 60 | 797, 793 | 24.1 + 47.6 % | 1107, 0 | 24.8 + 0 % |
+
+**One video uses more of the GPU than before, because now every picture of it is shown.** For each
+picture it uses less. The panel does nothing while a video plays. A video at 60 in a panel costs what
+it costs on its own workspace (17.6 %).
 
 ## When it fails
 

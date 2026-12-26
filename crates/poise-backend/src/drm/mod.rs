@@ -11,6 +11,7 @@
 //!   and `ext-session-lock-v1`.
 
 pub mod backlight;
+mod card_retry;
 pub mod edid;
 mod evenness;
 pub mod fence_time;
@@ -61,6 +62,7 @@ use smithay::backend::renderer::gles::{GlesRenderer, ffi};
 use smithay::backend::renderer::{ImportDma, Renderer};
 use smithay::backend::session::libseat::LibSeatSession;
 
+use crate::drm::card_retry::Tried;
 use crate::drm::host_session::{HostSession, SeatSession};
 use crate::host::SeatSignal;
 use crate::input_devices::{NewDevice, Scroll};
@@ -301,6 +303,8 @@ struct DrmRuntime {
     gpus: HashMap<libc::dev_t, GpuDevice>,
     /// Every card that was opened, also one that could not be used.
     opened_cards: HashMap<libc::dev_t, PathBuf>,
+    /// Cards that could not be opened when they were announced, and the timers of the next try.
+    cards_to_retry: HashMap<libc::dev_t, RegistrationToken>,
     primary_gpu_id: Option<libc::dev_t>,
     loop_handle: LoopHandle<'static, PoiseState>,
     session_active: bool,
@@ -562,6 +566,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         libinput,
         gpus: HashMap::new(),
         opened_cards: HashMap::new(),
+        cards_to_retry: HashMap::new(),
         primary_gpu_id: None,
         loop_handle: loop_handle.clone(),
         session_active: true,
@@ -643,7 +648,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(rt) = udev_weak.upgrade() {
             match event {
                 UdevEvent::Added { device_id, path } => {
-                    DrmRuntime::add_gpu_device(&rt, state, device_id, &path, false);
+                    DrmRuntime::card_announced(&rt, state, device_id, &path);
                 }
                 UdevEvent::Changed { device_id } => {
                     rt.borrow_mut().scan_gpu_connectors(state, device_id);
@@ -659,14 +664,20 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     for (dev_id, path) in &initial_devices {
         let is_primary = preferred_primary.as_ref().is_some_and(|p| p == path);
         if is_primary {
-            DrmRuntime::add_gpu_device(&drm_rt, &mut poise, *dev_id, path, true);
+            if let Err(err) = DrmRuntime::add_gpu_device(&drm_rt, &mut poise, *dev_id, path, true) {
+                warn!(path = %path.display(), "cannot open the card: {err}");
+            }
         }
     }
     for (dev_id, path) in &initial_devices {
         let already_open = drm_rt.borrow().gpus.contains_key(dev_id);
         if !already_open {
             let make_primary = drm_rt.borrow().primary_gpu_id.is_none();
-            DrmRuntime::add_gpu_device(&drm_rt, &mut poise, *dev_id, path, make_primary);
+            if let Err(err) =
+                DrmRuntime::add_gpu_device(&drm_rt, &mut poise, *dev_id, path, make_primary)
+            {
+                warn!(path = %path.display(), "cannot open the card: {err}");
+            }
         }
     }
 
@@ -1003,36 +1014,63 @@ fn drm_debug_snapshot(
 }
 
 impl DrmRuntime {
+    /// A card was plugged in. It may be too early to open it ([`card_retry`]).
+    fn card_announced(
+        self_rc: &Rc<RefCell<Self>>,
+        state: &mut PoiseState,
+        dev_id: libc::dev_t,
+        path: &Path,
+    ) {
+        self_rc.borrow_mut().forget_card_retry(dev_id);
+        let Err(err) = Self::add_gpu_device(self_rc, state, dev_id, path, false) else {
+            return;
+        };
+        debug!(path = %path.display(), "cannot open the new card yet: {err}");
+        let handle = self_rc.borrow().loop_handle.clone();
+        let (weak, path) = (Rc::downgrade(self_rc), path.to_path_buf());
+        let timer = card_retry::retry(&handle, move |state: &mut PoiseState, last| {
+            let Some(rt) = weak.upgrade() else {
+                return Tried::Done;
+            };
+            match Self::add_gpu_device(&rt, state, dev_id, &path, false) {
+                Err(err) if last => {
+                    warn!(path = %path.display(), "gave up on a new card that does not open: {err}");
+                }
+                Err(_) => return Tried::Again,
+                Ok(()) => {}
+            }
+            rt.borrow_mut().cards_to_retry.remove(&dev_id);
+            Tried::Done
+        });
+        if let Some(timer) = timer {
+            self_rc.borrow_mut().cards_to_retry.insert(dev_id, timer);
+        }
+    }
+
+    fn forget_card_retry(&mut self, dev_id: libc::dev_t) {
+        if let Some(timer) = self.cards_to_retry.remove(&dev_id) {
+            self.loop_handle.remove(timer);
+        }
+    }
+
+    /// Open the card at `path` and take it in use. `Err` when it cannot be opened, which may work
+    /// later; what else is wrong with it is logged here.
     fn add_gpu_device(
         self_rc: &Rc<RefCell<Self>>,
         state: &mut PoiseState,
         dev_id: libc::dev_t,
         path: &Path,
         is_primary: bool,
-    ) {
+    ) -> Result<(), String> {
         let mut rt = self_rc.borrow_mut();
         if !device_allowed(&rt.device_allowlist, path) {
             info!(path = %path.display(), "skipping DRM device not in --drm-device list");
-            return;
+            return Ok(());
         }
-        let node = match DrmNode::from_path(path) {
-            Ok(n) => n,
-            Err(err) => {
-                warn!(path = %path.display(), "ignoring non-DRM udev node: {err}");
-                return;
-            }
-        };
-
-        let fd = match rt.session.open(
-            path,
-            OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
-        ) {
-            Ok(fd) => fd,
-            Err(err) => {
-                warn!(path = %path.display(), "libseat failed to open DRM device: {err}");
-                return;
-            }
-        };
+        let node = DrmNode::from_path(path).map_err(|err| format!("no DRM node: {err}"))?;
+        let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
+        let opened = rt.session.open(path, flags);
+        let fd = opened.map_err(|err| format!("the seat does not open it: {err}"))?;
         rt.opened_cards.insert(dev_id, path.to_path_buf());
         let drm_fd = DrmDeviceFd::new(DeviceFd::from(fd));
         let hosted = rt.session.host().is_some();
@@ -1054,7 +1092,7 @@ impl DrmRuntime {
             Ok(pair) => pair,
             Err(err) => {
                 warn!(path = %path.display(), "failed to initialize DrmDevice: {err}");
-                return;
+                return Ok(());
             }
         };
 
@@ -1079,7 +1117,7 @@ impl DrmRuntime {
             Ok(opened) => opened,
             Err(err) => {
                 warn!(path = %path.display(), "cannot draw on this card: {err}");
-                return;
+                return Ok(());
             }
         };
 
@@ -1099,7 +1137,7 @@ impl DrmRuntime {
                 Ok(tok) => tok,
                 Err(err) => {
                     error!(path = %path.display(), "failed to register DrmDeviceNotifier: {err}");
-                    return;
+                    return Ok(());
                 }
             };
 
@@ -1169,6 +1207,7 @@ impl DrmRuntime {
         if rt.takeover.is_some() {
             rt.release_unused_crtcs(dev_id);
         }
+        Ok(())
     }
 
     /// Starts what draws the screens of a GPU, and reports what that is.
@@ -1431,6 +1470,7 @@ impl DrmRuntime {
     }
 
     fn remove_gpu_device(&mut self, state: &mut PoiseState, dev_id: libc::dev_t) {
+        self.forget_card_retry(dev_id);
         if let Some(path) = self.opened_cards.remove(&dev_id)
             && let Some(host) = self.session.host()
         {
@@ -3329,7 +3369,7 @@ impl DrmRuntime {
             // The screen waits for the frame: no refresh is ever over.
             return flip;
         }
-        let ready = now + p.takes + mode_vblank(&p.mode);
+        let ready = now + p.takes.expected() + mode_vblank(&p.mode);
         refresh_before(
             flip,
             ready,

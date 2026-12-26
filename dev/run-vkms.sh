@@ -67,11 +67,37 @@ if [[ -z "$CARD" ]]; then
     exit 3
 fi
 [[ -r "$CARD" && -w "$CARD" ]] || die "$CARD is not read/writable by $(id -un) (group $(stat -c %G "$CARD"))"
+
+# One run at a time: the next lines plug screens in, which another run would see. Poise holds the
+# lock too, so a run that was killed keeps the card for as long as its Poise lives. The path is
+# fixed: not every shell has XDG_RUNTIME_DIR.
+exec 8>/tmp/poise-vkms.lock
+if ! flock -n 8; then
+    say "waiting for another run on $CARD"
+    flock -w 900 8 || die "another run still has $CARD"
+fi
+# Every screen plugged in, however the run before ended. (1 is connected, 2 is not.)
+SCREENS="/sys/kernel/config/vkms/${VKMS_INSTANCE:-poise}/connectors"
+plug_all() {
+    local st
+    for st in "$SCREENS"/*/status; do
+        [[ -w "$st" && "$(cat "$st")" != 1 ]] && echo 1 >"$st"
+    done
+    return 0
+}
+plug_all
 CONNECTED=0
-for st in /sys/class/drm/"$(basename "$CARD")"-*/status; do
-    [[ "$st" == *Writeback* ]] && continue
-    [[ "$(cat "$st")" == connected ]] && CONNECTED=$((CONNECTED + 1))
-done
+if [[ -r "$SCREENS/connector0/status" ]]; then
+    # What sysfs says of a screen is from the last time that someone asked the card.
+    for st in "$SCREENS"/*/status; do
+        [[ "$(cat "$st")" == 1 ]] && CONNECTED=$((CONNECTED + 1))
+    done
+else
+    for st in /sys/class/drm/"$(basename "$CARD")"-*/status; do
+        [[ "$st" == *Writeback* ]] && continue
+        [[ "$(cat "$st")" == connected ]] && CONNECTED=$((CONNECTED + 1))
+    done
+fi
 say "card $CARD ($CONNECTED connected connectors)"
 
 # 2. Binaries.
@@ -139,6 +165,7 @@ cleanup() {
         for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$POISE_PID" 2>/dev/null || break; sleep 0.5; done
         kill -KILL "$POISE_PID" 2>/dev/null || true
     fi
+    plug_all
     rm -rf "$RUNTIME"
 }
 trap cleanup EXIT
@@ -182,6 +209,27 @@ check() { # check <description> <jq expression on the dump that must be true>
     fi
 }
 outputs='[.backend.gpus[].outputs[]]'
+# No flip timeouts, and no present errors but the one that POISE_TEST_LIGHT_FAILURES asks for. It
+# comes with the first light after 10 s in the dark, and on a slow machine that is any `power on`.
+check_errors() { # check_errors <description> [<jq expression that must be true too>]
+    local asked
+    asked="$(grep -c 'KMS frame present failed: POISE_TEST_LIGHT_FAILURES' "$LOG" || true)"
+    check "$1" "(${2:-true}) and ($outputs | all(.stats.flip_timeouts == 0)
+        and (map(.stats.present_errors) | add) <= $asked)"
+}
+# Until nothing moves. A fixed wait is not enough: an animation goes on by at most 50 ms a frame, so
+# where a frame takes 300 ms it lasts six times as long.
+rest() {
+    local still=0 frames="" now
+    for _ in $(seq 1 200); do
+        now="$(dump | jq -r "$outputs | if any(.needs_redraw or .vblank_pending) then \"\" else map(.stats.frames_presented) | add end" || true)"
+        if [[ -n "$now" && "$now" == "$frames" ]]; then still=$((still + 1)); else still=0; fi
+        ((still >= 5)) && return
+        frames="$now"
+        sleep 0.1
+    done
+    say "     something still moves after 20 s"
+}
 for _ in $(seq 1 60); do
     dump >"$OUT/dump.json" || true
     jq -e "$outputs | length > 0 and all(.stats.frames_presented > 0)" "$OUT/dump.json" >/dev/null 2>&1 && break
@@ -249,13 +297,17 @@ fi
 # position, however many motions came since the last frame, and also when a refresh finds motion that
 # no pass over the scene has seen yet.
 if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" ]]; then
-    env -u LD_LIBRARY_PATH LIBGL_ALWAYS_SOFTWARE=1 WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 60 "$TERM_BIN" \
+    env -u LD_LIBRARY_PATH LIBGL_ALWAYS_SOFTWARE=1 WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 120 "$TERM_BIN" \
         >>"$OUT/clients.log" 2>&1 &
     HELD=$!
-    sleep 2
+    for _ in $(seq 1 100); do
+        dump | jq -e '.keyboard_focus.window != null' >/dev/null && break
+        sleep 0.2
+    done
+    rest
     ipc 'floating_snap off'
     ipc 'floating enable, resize set 400 300, move absolute position 100 100'
-    sleep 1
+    rest
     ipc 'poise_motion_abs 250 200'
     ipc 'poise_key 125 1'
     ipc 'poise_button 272 1'
@@ -383,13 +435,11 @@ expect "the layout is the same after all of it" "$before" "$(layout)"
 [[ -n "${BUSY:-}" ]] && { kill "$BUSY" 2>/dev/null || true; wait "$BUSY" 2>/dev/null || true; }
 dump >"$OUT/dump.json"
 cp "$OUT/dump.json" "$OUT/dump-power.json"
-check "no flip timeouts or present errors after power changes" \
-    "$outputs | all(.stats.flip_timeouts == 0 and .stats.present_errors == 0)"
+check_errors "no flip timeouts or present errors after power changes"
 
 # Dark for so long that the screens' buffers and the windows' textures are freed (10 s), and shorter.
 # The first frame after the first long one fails, as if there were no memory: the screen must light
 # a moment later. Every window is back at once, and as it was.
-# That failure is the one present error the later checks allow.
 dark_cycle() { # dark_cycle <seconds dark> <command while dark, or :>; sets LIT_MS
     ipc 'output * power off'
     sleep "$1"
@@ -469,9 +519,8 @@ if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" && -x "$GRIM" ]]; then
         say "skip the dark lock: no swaylock"
     fi
     # A screen unplugged, and one plugged in, while all are dark and their buffers are gone.
-    plug="/sys/kernel/config/vkms/${VKMS_INSTANCE:-poise}/connectors/connector1/status"
+    plug="$SCREENS/connector1/status"
     if [[ -w "$plug" ]]; then
-        connected="$(cat "$plug")"
         unplug() { echo 2 >"$plug"; sleep 1; }
         replug() { echo 1 >"$plug"; sleep 1; }
         dark_cycle 12 unplug
@@ -480,7 +529,6 @@ if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" && -x "$GRIM" ]]; then
         sleep 1
         dump >"$OUT/dump.json"
         check "both screens are lit after a plug in the dark" "$outputs | length == $CONNECTED and all(.lit)"
-        echo "$connected" >"$plug"
     else
         say "skip the unplug in the dark: $plug is not writable"
     fi
@@ -559,8 +607,8 @@ if ((RESTORE_DELAY_MS > 0)); then
         (($(total_frames) > frames_wait)) && say "ok   $1: drawing resumes" ||
             { say "FAIL $1: nothing drawn after the restore"; FAILS=$((FAILS + 1)); }
         dump >"$OUT/dump.json"
-        check "$1: session active, input let through, no flip timeouts or present errors" \
-            ".backend.state.session_active == true and .backend.state.input_held == false and ($outputs | all(.stats.flip_timeouts == 0) and (map(.stats.present_errors) | add) <= 1)"
+        check_errors "$1: session active, input let through, no flip timeouts or present errors" \
+            ".backend.state.session_active == true and .backend.state.input_held == false"
     }
     restore_round "return"
     expect "the layout is the same after a return" "$before" "$(layout)"
@@ -786,8 +834,7 @@ if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
     dump >"$OUT/dump.json"
     check "locked and idle draws nothing ($locked_frames frames before 3 s)" \
         "[$outputs[].stats.frames_presented] | add <= $locked_frames + 2"
-    check "no flip timeouts or present errors while locked" \
-        "$outputs | all(.stats.flip_timeouts == 0) and (map(.stats.present_errors) | add) <= 1"
+    check_errors "no flip timeouts or present errors while locked"
     if ((RESTORE_DELAY_MS > 0)); then
         restore_round "locked return"
         check "locked return: still locked" ".session_locked == true"

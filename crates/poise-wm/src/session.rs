@@ -141,6 +141,7 @@ impl WmState {
         check_links(&session)?;
         let mut next = self.clone_without_history();
         next.take_session(session);
+        next.repair_fullscreen();
         let mut events = Vec::new();
         let outputs: Vec<OutputId> = next.outputs.keys().copied().collect();
         for output in outputs {

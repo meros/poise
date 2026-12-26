@@ -29,13 +29,13 @@ After 0.9:
 
 | Problem | What is known |
 | --- | --- |
-| HDR gives a black picture on one laptop's built-in screen | See [HARDWARE.md](HARDWARE.md#hdr). Off by default |
+| HDR was black at times on one laptop's built-in screen, and works there now | See [HARDWARE.md](HARDWARE.md#hdr). Off by default |
 | A graphics reset is not repaired with the GLES renderer | Vulkan, the default, starts itself again |
 | After a crash or a switch, a screen recording has to be started again | By design: see [LIVE_SWITCH.md](LIVE_SWITCH.md) |
 
 ## Parked
 
-- **HDR** on screens where it stays black. [HARDWARE.md](HARDWARE.md#hdr) says what to try next.
+- **HDR** on by default, once the black picture is explained or stays away. See [HARDWARE.md](HARDWARE.md#hdr).
 - **More than one graphics card.** Poise uses the first and ignores the others.
 - **Protocols that are missing:** `ext-workspace`, `xdg-foreign`, `fifo`, `commit-timing`,
   `ext-background-effect`.

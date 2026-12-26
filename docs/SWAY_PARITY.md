@@ -150,6 +150,9 @@ Because Poise is different:
 - Focus inside a container that moves to another workspace stays on the workspace it left.
 - When a sticky container is split or flattened, the new outer container is sticky.
 - A hidden scratchpad container cannot be made fullscreen.
+- At most one container on a workspace is fullscreen, also when one deep inside a container arrives with
+  it: what arrives stays fullscreen and what was there is not any more. Sway checks only the container
+  itself, and then has two.
 - Dialogs of any window in a fullscreen container show above it, not only those of a fullscreen
   window (`popup_during_fullscreen smart` is the only mode).
 - A floating window dragged over an output where another window is fullscreen shows above it, and

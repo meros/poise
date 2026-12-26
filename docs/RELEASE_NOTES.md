@@ -14,6 +14,8 @@
   do](PRIVATE_WINDOWS.md).
 - **A panel can ask what Poise can do:** `poise_features` in the answer to `get_version`. [Interfaces
   for panels](PANELS.md) says what each name promises.
+- A program that Poise started and that ended is gone from the process list. Before, it stayed there as
+  `<defunct>` until the next switch or login.
 - The look `win31` is now called `retro`. The old name still works in a config, in a command and
   over a live switch.
 - **The look can be set.** Every setting of borders, corners, blur, shadows, titles and motion works
@@ -37,6 +39,9 @@
 - **Windows that nobody sees are told so** after three seconds: on a hidden workspace, behind a tab,
   in the scratchpad, with the screen off or locked. Apps that listen can stop working for nobody;
   Chrome 159 does not listen yet. Shared windows, and those in the overview, are not told. [How](SWAY_PARITY.md#windows-that-nobody-sees).
+- **Panels can show live windows for almost nothing.** With `poise_window_view_v1` a panel says which
+  window goes where, and Poise draws it there: sharp when small, at full speed, and without a copy.
+  [How it works](ENGINE_AND_SHELL.md#windows-in-a-panel).
 - `poise-host ctl` and `poisectl` end quietly when the program that reads their output ends first.
 - Apps no longer lose touch for a moment when Poise crashes right after a touchscreen was added.
 - **mpv starts on a screen at scale 1.** Poise told it that its window was on the screen before

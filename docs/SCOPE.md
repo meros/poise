@@ -1,7 +1,6 @@
 # What Poise is for, and what it is not
 
-Poise is made for its author's own computer and shared as it is. It gets about two hours a week for
-other people's questions, so this page says no in advance.
+Poise is shared as it is. Questions may get no answer, and this page says no in advance.
 
 **It is for** people who use sway, like its keys and its config, and want new versions without a
 log-out, a calm look, and an overview. NixOS first, because that is what it is tested on.
@@ -14,7 +13,7 @@ log-out, a calm look, and an overview. NixOS first, because that is what it is t
 - Plugins.
 - Config formats beside sway's and the TOML file.
 - An X11 session. X11 apps run through xwayland-satellite.
-- Support for NVIDIA as a promise. It may work; nobody has tried.
+- Support for NVIDIA as a promise. It may work, but it has not been tested yet.
 - Behaviour that differs from sway in what a sway config already says.
 
 ## If something breaks

@@ -58,6 +58,7 @@ use crate::drm::vrr::Vrr;
 use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
 use crate::outputs::TestRefusal;
 use crate::renderer::{CaptureRenderer, ScreenFrame, ScreenRenderer, VulkanScene};
+use crate::spring_clock::FrameTime;
 use crate::state::PoiseState;
 use crate::xcursor::{CursorThemeCache, named_cursor_signature};
 use poise_math::SdrPlaneEncoder;
@@ -428,9 +429,7 @@ pub struct KmsOutputPresenter {
     pub evenness: Evenness,
     /// When work on the frame in flight began, while something moves.
     pub began: Option<Duration>,
-    /// How long such a frame takes until the screen can show it, the GPU's part too: an average
-    /// of late.
-    pub takes: Duration,
+    pub takes: FrameTime,
     /// Primary plane / scene content needs a render or scanout update.
     pub needs_redraw: bool,
     /// Cursor position, visibility, or image changed on this output (handled via cursor fast-path
@@ -679,7 +678,7 @@ impl KmsOutputPresenter {
             late_draw: LateDraw::new(refresh_period(mode_refresh_mhz(&mode))),
             evenness: Evenness::default(),
             began: None,
-            takes: Duration::ZERO,
+            takes: FrameTime::default(),
             needs_redraw: true,
             cursor_dirty: true,
             pending_damage: DamageTracker::new(),
@@ -1008,7 +1007,7 @@ impl KmsOutputPresenter {
             .and_then(|f| crate::drm::fence_time::signaled_at(f.as_fd()));
         if let (Some(began), Some(commit)) = (self.began.take(), self.stats.submitted_at()) {
             let ready = gpu_done.map_or(commit, |done| done.max(commit));
-            self.takes = (self.takes * 3 + ready.saturating_sub(began)) / 4;
+            self.takes.took(ready.saturating_sub(began));
         }
         if let Some(presented) = self.pending_frame.take() {
             // Dropping the old `active_frame` releases its `WlBuffer` + signals its

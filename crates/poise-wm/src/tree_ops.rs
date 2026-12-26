@@ -7,7 +7,8 @@
 //!   workspace's root, from its floating list, or from the hidden scratchpad;
 //! - all containers of a subtree have the workspace of its top;
 //! - only the top of a floating tree has `floating` set;
-//! - a workspace shows at most one fullscreen container, and the session at most one global one.
+//! - a workspace shows at most one fullscreen container, and the session at most one global one;
+//! - nothing in the hidden scratchpad is fullscreen.
 //!
 //! [`WmState::detach`] can leave an empty branch behind; a command ends with
 //! [`WmState::reap_empty`] on the old parent, as in sway.
@@ -32,6 +33,8 @@ pub(crate) struct PendingChanges {
     pub dirty_focus: bool,
     /// Windows that changed workspace, with the one they started on.
     pub moved: BTreeMap<WindowId, WorkspaceId>,
+    /// Containers whose fullscreen state a primitive changed, with the one they started with.
+    pub fullscreen: BTreeMap<NodeId, FullscreenMode>,
 }
 
 /// Where a container is attached, so that another one can take its place.
@@ -358,16 +361,58 @@ impl WmState {
             .iter()
             .find(|n| self.fullscreen_mode(**n) == FullscreenMode::Workspace)
         {
-            for n in self.workspace_nodes(ws) {
-                if n != arrived
-                    && let Some(c) = self.containers.get_mut(&n)
-                    && c.fullscreen == FullscreenMode::Workspace
-                {
-                    c.fullscreen = FullscreenMode::None;
-                }
-            }
+            self.end_other_fullscreen(arrived);
         }
         self.mark_dirty(ws);
+    }
+
+    /// Set the fullscreen state of exactly `id`; `finish_changes` announces it.
+    fn put_fullscreen(&mut self, id: NodeId, mode: FullscreenMode) {
+        if let Some(c) = self.containers.get_mut(&id)
+            && c.fullscreen != mode
+        {
+            let before = std::mem::replace(&mut c.fullscreen, mode);
+            self.pending.fullscreen.entry(id).or_insert(before);
+            self.mark_node_dirty(id);
+        }
+    }
+
+    /// `id` covers its workspace, or all outputs: nothing else does that in the same way.
+    fn end_other_fullscreen(&mut self, id: NodeId) {
+        let mode = self.fullscreen_mode(id);
+        let rivals = match (mode, self.workspace_of(id)) {
+            (FullscreenMode::Workspace, Some(ws)) => self.workspace_nodes(ws),
+            (FullscreenMode::Global, _) => self.containers.keys().copied().collect(),
+            _ => return,
+        };
+        for other in rivals {
+            if other != id && self.fullscreen_mode(other) == mode {
+                self.put_fullscreen(other, FullscreenMode::None);
+                self.restore_floating_place(other);
+            }
+        }
+    }
+
+    /// End fullscreen of `id` and of everything in it.
+    fn end_fullscreen_within(&mut self, id: NodeId) {
+        for n in self.subtree(id) {
+            self.put_fullscreen(n, FullscreenMode::None);
+        }
+    }
+
+    /// Make the tree of another build keep the rules about fullscreen: what shows now stays.
+    pub(crate) fn repair_fullscreen(&mut self) {
+        for id in self.scratchpad.clone() {
+            if self.is_scratchpad_hidden(id) {
+                self.end_fullscreen_within(id);
+            }
+        }
+        let workspaces: Vec<WorkspaceId> = self.workspaces.keys().copied().collect();
+        let shown = workspaces.into_iter().map(|ws| self.fullscreen_on(ws));
+        let shown: Vec<NodeId> = shown.chain([self.global_fullscreen()]).flatten().collect();
+        for id in shown {
+            self.end_other_fullscreen(id);
+        }
     }
 
     /// Take `id` out of its parent or floating list. The caller attaches it again or removes it.
@@ -504,15 +549,18 @@ impl WmState {
         };
         self.detach(new);
         let place = self.place_of(old);
+        self.put_fullscreen(old, FullscreenMode::None);
         self.detach(old);
         if let Some(c) = self.containers.get_mut(&old) {
-            c.fullscreen = FullscreenMode::None;
             c.floating = false;
         }
         match place {
             Place::Child { parent, index } => self.insert_child(parent, new, index),
             Place::Floating { workspace, index } => self.insert_floating(workspace, new, index),
-            Place::Hidden => self.set_subtree_workspace(new, before.workspace),
+            Place::Hidden => {
+                self.end_fullscreen_within(new);
+                self.set_subtree_workspace(new, before.workspace);
+            }
         }
         if let Some(slot) = self.scratchpad.iter_mut().find(|n| **n == old) {
             *slot = new;
@@ -526,9 +574,11 @@ impl WmState {
                 c.floating_rect = before.floating_rect;
                 c.scratchpad_area = before.scratchpad_area;
             }
-            if before.fullscreen.is_fullscreen() {
-                c.fullscreen = before.fullscreen;
-            }
+        }
+        // The place is what is fullscreen, so this wins over anything inside `new`.
+        if before.fullscreen.is_fullscreen() {
+            self.put_fullscreen(new, before.fullscreen);
+            self.end_other_fullscreen(new);
         }
     }
 
@@ -727,17 +777,33 @@ impl WmState {
         inner.len()
     }
 
-    /// Exchange the places and sizes of two containers; neither may contain the other.
+    /// Exchange the places, sizes and fullscreen states of two containers; neither may contain the
+    /// other.
     pub(crate) fn swap_places(&mut self, a: NodeId, b: NodeId) {
         let (Some(ws_a), Some(ws_b)) = (self.workspace_of(a), self.workspace_of(b)) else {
             return;
         };
+        // As in sway, both are fullscreen again only when they are where they belong.
+        let modes = [(b, self.fullscreen_mode(a)), (a, self.fullscreen_mode(b))];
+        self.put_fullscreen(a, FullscreenMode::None);
+        self.put_fullscreen(b, FullscreenMode::None);
         // A stand-in keeps the place of `a` while `a` moves to that of `b`.
         let stand_in = self.new_branch(ws_a, LayoutMode::SplitH);
         self.replace(a, stand_in);
         self.replace(b, a);
         self.replace(stand_in, b);
         self.containers.remove(&stand_in);
+        for (id, mode) in modes {
+            if !mode.is_fullscreen() {
+                continue;
+            }
+            if let Some(global) = self.global_fullscreen() {
+                self.put_fullscreen(global, FullscreenMode::None);
+                self.restore_floating_place(global);
+            }
+            self.put_fullscreen(id, mode);
+            self.end_other_fullscreen(id);
+        }
         self.mark_dirty(ws_a);
         self.mark_dirty(ws_b);
     }
@@ -786,6 +852,10 @@ impl WmState {
             }
             if self.is_scratchpad_hidden(id) {
                 self.audit_floating(id, c.workspace, &mut reachable)?;
+                let mut inside = self.subtree(id).into_iter();
+                if let Some(n) = inside.find(|n| self.fullscreen_mode(*n).is_fullscreen()) {
+                    return Err(format!("{n} is fullscreen in the hidden scratchpad"));
+                }
             } else if !c.floating {
                 return Err(format!("scratchpad node {id} is tiled"));
             }

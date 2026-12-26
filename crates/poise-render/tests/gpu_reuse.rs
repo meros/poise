@@ -81,6 +81,7 @@ fn overview(gpu: &mut OffscreenGlesRenderer) -> SceneGraph {
                 source: surface,
                 window: None,
                 prefer_mipmapped: true,
+                cut: None,
             },
             thumb,
         );
