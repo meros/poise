@@ -507,6 +507,11 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigData> for PoiseState {
                         continue;
                     };
                     let mut c = OutputConfig::named(&entry.head);
+                    // The protocol does not know these, so what a command set stays.
+                    if let Some(set) = candidate.get(&entry.head) {
+                        c.hdr = set.hdr;
+                        c.sdr_brightness = set.sdr_brightness;
+                    }
                     match &entry.enable {
                         None => c.enabled = Some(false),
                         Some(st) => {
@@ -543,6 +548,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigData> for PoiseState {
                     candidate,
                     test_only,
                     origin: RequestOrigin::Protocol {
+                        names: entries.iter().map(|e| e.head.clone()).collect(),
                         config: resource.clone(),
                         serial: data.serial,
                     },

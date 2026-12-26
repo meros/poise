@@ -968,3 +968,66 @@ fn sandboxed_clients_cannot_see_display_control_globals() {
         assert!(!sees(&sandboxed, g), "sandboxed client must not see {g}");
     }
 }
+
+/// A reload of the same file undoes commands. The layout of a display program stays, so nothing
+/// moves; it goes when the file has other output settings.
+#[test]
+fn a_reload_undoes_commands_and_keeps_the_layout_of_a_display_program() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("config");
+    std::fs::write(&path, "").expect("write");
+    let comp = HeadlessCompositor::start_with_config_file(1280, 720, path.clone());
+    let set = |field: &str| {
+        let reply = comp.inspect("v2");
+        let dump: serde_json::Value = serde_json::from_str(&reply).expect("json");
+        dump["overrides"]["HEADLESS-1"][field].clone()
+    };
+    ok(&comp, "output HEADLESS-1 hdr off");
+    wait_outputs(&comp, "hdr", |_| set("hdr") == false);
+
+    let mut c = Client::connect(&comp);
+    let proxy = c.head("HEADLESS-1").proxy.expect("head");
+    let serial = c.st.serial.expect("serial");
+    let result = c.configure(serial, false, |cfg, qh, _| {
+        let h = cfg.enable_head(&proxy, qh, ());
+        h.set_scale(2.0);
+        h.set_position(100, 50);
+    });
+    assert_eq!(result, "succeeded");
+    assert_eq!(set("hdr"), false, "the client said nothing about HDR");
+    c.roundtrip();
+    let serial = c.st.serial;
+
+    ok(&comp, "reload");
+    wait_outputs(&comp, "the reload", |_| set("hdr").is_null());
+    c.roundtrip();
+    assert_eq!(c.st.serial, serial, "no output changed");
+    assert_eq!(c.head("HEADLESS-1").position, (100, 50));
+
+    ok(&comp, "output HEADLESS-1 scale 1.5");
+    wait_outputs(&comp, "the command", |o| o[0].scale == 1.5);
+    ok(&comp, "reload");
+    wait_outputs(&comp, "the layout", |o| o[0].scale == 2.0);
+
+    std::fs::write(&path, "output * scale 1.25\n").expect("write");
+    ok(&comp, "reload");
+    let outs = wait_outputs(&comp, "the new config", |o| o[0].scale == 1.25);
+    assert_eq!(outs[0].rect.x, 0);
+}
+
+/// The file did not change, but a command has changed the screen meanwhile.
+#[test]
+fn a_reload_puts_the_output_back_as_the_config_says() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("config");
+    std::fs::write(&path, "output * scale 1.5\n").expect("write");
+    let comp = HeadlessCompositor::start_with_config_file(1280, 720, path);
+    let becomes = |want: f32| {
+        wait_outputs(&comp, "scale", |o| (o[0].scale - want).abs() < 0.01);
+    };
+    becomes(1.5);
+    comp.run_command("output * scale 2");
+    becomes(2.0);
+    comp.run_command("reload");
+    becomes(1.5);
+}

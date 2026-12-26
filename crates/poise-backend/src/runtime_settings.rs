@@ -23,6 +23,10 @@ pub(crate) struct EngineSettings {
     /// commands, `wlr-output-management` clients and switch bindings.
     #[serde(deserialize_with = "or_default")]
     pub(crate) outputs: BTreeMap<String, OutputConfig>,
+    /// The part of `outputs` that `wlr-output-management` clients arranged. `None` from a build
+    /// that does not tell them apart.
+    #[serde(deserialize_with = "or_default")]
+    pub(crate) arranged: Option<BTreeMap<String, OutputConfig>>,
     /// `poise_hdr_dimming`.
     #[serde(deserialize_with = "or_default")]
     pub(crate) hdr_dimming: HdrDimming,
@@ -51,6 +55,7 @@ impl PoiseState {
         let num_lock = self.engine_config.input.xkb_numlock;
         EngineSettings {
             outputs: self.output_mgmt.lasting_overrides(),
+            arranged: Some(self.output_mgmt.arranged.clone()),
             hdr_dimming: self.output_mgmt.hdr_dimming,
             caps_lock: locks.caps == Some(true),
             num_lock: locks.num.filter(|on| *on != num_lock),

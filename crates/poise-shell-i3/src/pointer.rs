@@ -61,8 +61,8 @@ pub enum ShellAction {
     ReloadConfig,
     /// End the session.
     Quit,
-    /// Match outputs against the output directives again.
-    ReloadOutputs,
+    /// Match outputs against the output directives again; `changed`: the config has others now.
+    ReloadOutputs { changed: bool },
     /// Fill outputs with this wallpaper.
     SetWallpaper(Option<Wallpaper>),
     /// The look's settings changed: draw every output whole.
