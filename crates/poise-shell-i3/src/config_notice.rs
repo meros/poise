@@ -309,7 +309,7 @@ fn lay_out(report: &ConfigReport, key: &Key, measure: &dyn TextMeasure) -> Laid 
 }
 
 /// The keys and what they do, in the middle of the screen.
-fn lay_out_welcome(keys: &[(&str, &str)], key: &Key, measure: &dyn TextMeasure) -> Laid {
+fn lay_out_welcome(keys: &[(&str, String)], key: &Key, measure: &dyn TextMeasure) -> Laid {
     let Key { area, style, .. } = key;
     let row = (measure.line_height(&style.font, style.font_size) + 4.0).round();
     let width_of = |text: &str, role: Role| {

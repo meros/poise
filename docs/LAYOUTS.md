@@ -90,9 +90,9 @@ a new column), and when it is alone again it fills again. A width set by hand (`
 More in [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#the-overview-and-swipes):
 
 1. The backend hands touchpad gestures to the shell as begin, update (dx, dy) and end (or cancel),
-   `poise_shell::Gesture`, and the shell routes them (`ShellI3::gesture`). A `bindgesture` binding
-   still takes a gesture first.
-2. On a strip workspace, a horizontal three-finger swipe (`poise_strip_gesture`) sends
+   `poise_shell::Gesture`, and the shell routes them (`ShellI3::gesture`). The config
+   [chooses](SETTINGS.md#touchpad-gestures) what follows which fingers.
+2. On a strip workspace, a horizontal three-finger swipe sends
    `ScrollCommand::By(-dx)` per update; the strip follows 1:1, with a rubber band past its ends.
 3. Its release sends `ScrollCommand::Fling(speed)` (`poise_layout scroll end <px/s>`): a flick goes
    to the column that `viewport + speed / 5.5` points at, instead of the nearest one.

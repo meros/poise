@@ -10,6 +10,7 @@ missing here, or a wrong default, fails the tests.
 - [Sway's settings](#sways-settings)
 - [SwayFX's settings](#swayfxs-settings)
 - [Input, output and seat](#input-output-and-seat)
+- [Touchpad gestures](#touchpad-gestures)
 - [Commands](#commands)
 - [Read, but without effect](#read-but-without-effect)
 - [Keys without a config](#keys-without-a-config)
@@ -67,8 +68,8 @@ They are for a file that sway does not read: sway reports them as errors.
 | `poise_look` | `edge`, `retro` | `edge` | Which look draws the desktop: [Edge, lift, glass](LOOK_EDGE.md) or Retro, in the style of early 1990s desktops. Its old name `win31` still works. `poise --look` wins over it |
 | `poise_config_error` | `on`, `off` | `on` | Shows the errors of this file on the screen: see [When a line is wrong](#when-a-line-is-wrong). `off` is for a panel that shows them itself |
 | `poise_ai_socket` | `on`, `off` | `off` | The socket for AI agents: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md). `poise --ai-socket <path>` turns it on too |
-| `poise_overview_gesture` | `2` to `5`, `off` | `4` | A vertical swipe with this many fingers opens the overview |
-| `poise_strip_gesture` | `2` to `5`, `off` | `3` | A horizontal swipe with this many fingers scrolls a workspace with the `scrolling` layout |
+| `poise_overview_gesture` | `2` to `5`, `off` | `4` | A vertical swipe with this many fingers opens the overview, and a horizontal one moves the workspaces. Short for two lines of [`bindgesture`](#touchpad-gestures) |
+| `poise_strip_gesture` | `2` to `5`, `off` | `3` | A horizontal swipe with this many fingers scrolls a workspace with the `scrolling` layout. Short for a line of [`bindgesture`](#touchpad-gestures) |
 | `poise_private_layer <namespace>` | `on`, `off`, `auto` | `auto` | Whether that panel is kept out of screen shares: see [Private windows](#private-windows) |
 | `floating_snap` | `on`, `off` | `on` | A floating window dragged to an edge or a corner of the screen takes half or a quarter of it |
 | `settle_hold_ms` | milliseconds | `50` | How long a layout change waits for the windows to draw at their new size. `0` never waits |
@@ -120,7 +121,7 @@ their own. `animation_duration_ms 0` turns off everything that moves, whatever `
 | `bindsym`, `bindcode` | As sway, with `--release`, `--locked`, `--inhibited`, `--to-code` and `--no-repeat`. Not for one device, nor for mouse buttons |
 | `bindsym --tap`, `bindcode --tap` | Poise's own flag. Runs when the key comes up within 400 ms and no other key, click, scroll or swipe came in between: `bindsym --tap Super_L poise_overview` |
 | `bindswitch` | As sway, with `--locked` |
-| `bindgesture` | As sway, with `--exact`. Not for one device |
+| `bindgesture`, `unbindgesture` | As sway, with `--exact`. Not for one device. Poise adds `poise_follow`: see [Touchpad gestures](#touchpad-gestures) |
 | `mode` | As sway. `--pango_markup` is read and does nothing |
 | `for_window`, `assign` | As sway. The criteria `urgent`, `window_role`, `window_type`, `tag` and `sandbox_*` are not supported |
 | `workspace` | `workspace <name> output <outputs>` and `workspace <name> gaps <kind> <n>`, as sway |
@@ -220,6 +221,44 @@ So does `hide_cursor`, which is off by default:
 
 A pointer that an app has locked or keeps in its window, as games do, is left to the app. All other
 seat settings give a warning. As a command, `seat - cursor move|set <x> <y>` moves the pointer.
+
+## Touchpad gestures
+
+`bindgesture` runs a command when the fingers lift, as in sway. With `poise_follow` it moves
+something that follows the fingers, and that you can take back halfway:
+
+```
+bindgesture swipe:3:horizontal poise_follow strip workspace
+bindgesture swipe:3:up focus parent
+bindgesture pinch:4:inward exec fuzzel
+unbindgesture swipe:4:vertical
+```
+
+| `poise_follow` | The swipe | What it does |
+| --- | --- | --- |
+| `workspace` | `swipe:<fingers>:horizontal` | Moves the workspaces sideways |
+| `strip` | `swipe:<fingers>:horizontal` | Scrolls a workspace with the `scrolling` layout. Has no use anywhere else |
+| `overview` | `swipe:<fingers>:vertical` | Up opens the overview, down closes it |
+
+With more than one, the first that has a use follows: `strip workspace` scrolls where there is a
+strip, and moves the workspaces everywhere else.
+
+Without a line of yours:
+
+| Swipe | What follows |
+| --- | --- |
+| Four fingers up and down | The overview |
+| Four fingers sideways | The workspaces |
+| Three fingers sideways | The strip |
+
+- **A line of yours takes the place of these for its own direction only.** `swipe:4:up` leaves four
+  fingers sideways as they are.
+- **What nothing uses goes to the app,** as does every pinch, so an app can zoom by itself. A
+  `bindgesture` for a pinch takes all pinches with so many fingers from the apps, as in sway.
+  `unbindgesture swipe:4:vertical` gives the app that swipe.
+- **Two lines for one gesture:** the later one counts. It is [an error](#when-a-line-is-wrong) that
+  says where the other line is, or a warning when both are sway's own.
+- Fullscreen, closing and other commands run once. They do not follow the fingers.
 
 ## Commands
 
@@ -327,7 +366,7 @@ failed, as `swaymsg` does.
 | The criteria `[instance=...]` and `[id=...]` | They match no window |
 | `shadows`, `blur_xray` and `liquid_glass_debug` in `layer_effects` | Nothing |
 | `bar`, `no_focus`, `tiling_drag`, `tiling_drag_threshold`, `show_marks`, `new_window`, `new_float`, `default_orientation`, `titlebar_separator`, `primary_selection`, `popup_during_fullscreen`, `force_display_urgency_hint`, `force_focus_wrapping`, `swaybg_command`, `swaynag_command`, `create_output`, `client.focused_tab_title`, `allow_tearing`, `scratchpad_minimize`, `shadows_on_csd`, `blur_ignore_transparent` | Nothing. Start a bar with `exec` |
-| `unbindsym`, `unbindcode`, `unbindswitch`, `unbindgesture` | The binding stays |
+| `unbindsym`, `unbindcode`, `unbindswitch` | The binding stays |
 | `workspace <name>` alone | Poise starts on its first workspace |
 | `tool_mode` and `clickfinger_button_map` in `input` | Nothing |
 | `xkb_numlock` and `xkb_capslock` in `input` for one keyboard | Nothing: all keyboards share their locks |
@@ -352,7 +391,7 @@ file is silent, as in sway. Of `client.focused` and the others, only the colours
 
 These work in the config file only; as a command they fail and say so, so change them there and
 `reload`: `seat` (but for `cursor move`, `cursor set` and `hide_cursor`), `workspace <name>
-output`, `set`, `bindsym`, `bindcode`, `bindswitch`, `bindgesture`, `assign`, `include`,
+output`, `set`, `bindsym`, `bindcode`, `bindswitch`, `bindgesture`, `unbindgesture`, `assign`, `include`,
 `floating_modifier`, `floating_minimum_size`, `floating_maximum_size`, `focus_follows_mouse`,
 `focus_wrapping`, `focus_on_window_activation`, `hide_edge_borders`, `mouse_warping`, `smart_gaps`,
 `smart_borders`, `titlebar_border_thickness`, `workspace_layout`, `workspace_auto_back_and_forth`,
@@ -431,6 +470,7 @@ workspace_outputs = []
 custom_keybindings = []
 switch_bindings = []
 gesture_bindings = []
+swipe_follows = []
 layer_effects = {}
 
 [floating_modifier]

@@ -1,16 +1,20 @@
-//! What `bindsym`, `bindcode`, `bindgesture` and `bindswitch` bind: a key, a gesture or a switch,
-//! and what it runs.
+//! What `bindsym`, `bindcode` and `bindswitch` bind: a key or a switch, and what it runs.
 
-use poise_input::{Modifiers, parse_gesture_spec};
+use poise_input::Modifiers;
 use poise_wm::{NoEffect, ParseCommandError, parse_sway_commands};
 use xkbcommon::xkb;
 
 use super::Refused;
-use crate::bindings::{GestureBinding, InputAction, Keybinding, SwitchBinding};
+use crate::bindings::{InputAction, Keybinding, SwitchBinding};
 
 pub(super) fn is_binding(line: &str) -> bool {
     let head = line.split_whitespace().next();
-    head.is_some_and(|h| matches!(h, "bindsym" | "bindcode" | "bindswitch" | "bindgesture"))
+    head.is_some_and(|h| {
+        matches!(
+            h,
+            "bindsym" | "bindcode" | "bindswitch" | "bindgesture" | "unbindgesture"
+        )
+    })
 }
 
 pub(super) fn parse_bindsym(line: &str, mode: &str) -> Result<Keybinding, Refused> {
@@ -146,7 +150,7 @@ pub(super) fn binding_without_effect(options: &str) -> Vec<NoEffect> {
 }
 
 /// Turn a Sway command string into the `InputAction` a binding runs.
-fn command_to_action(cmd_str: &str) -> Result<InputAction, ParseCommandError> {
+pub(super) fn command_to_action(cmd_str: &str) -> Result<InputAction, ParseCommandError> {
     // Not commands, so that no socket and no list of commands can run them.
     match cmd_str.trim() {
         "poise_approve" => return Ok(InputAction::ApproveRequest),
@@ -166,45 +170,6 @@ fn command_to_action(cmd_str: &str) -> Result<InputAction, ParseCommandError> {
             raw_command: cmd_str.to_string(),
         },
         Err(err) => return Err(err),
-    })
-}
-
-/// `bindgesture [--exact] [--no-warp] [--input-device=<id>] <type>[:<fingers>][:<dirs>] <cmd>`.
-pub(super) fn parse_bindgesture(line: &str) -> Result<GestureBinding, Refused> {
-    let malformed = || Refused::Wrong(format!("expected `[flags] <gesture> <command>`: {line}"));
-    let rest = line.strip_prefix("bindgesture").ok_or_else(malformed)?;
-    if !rest.starts_with(char::is_whitespace) {
-        return Err(malformed());
-    }
-    let mut cursor = rest.trim();
-    let mut exact = false;
-    while let Some(r) = cursor.strip_prefix("--") {
-        let (flag, tail) = r.split_once(char::is_whitespace).ok_or_else(malformed)?;
-        if flag == "exact" {
-            exact = true;
-        }
-        cursor = tail.trim_start();
-    }
-    let (spec, cmd_str) = cursor
-        .split_once(char::is_whitespace)
-        .ok_or_else(malformed)?;
-    let cmd_str = cmd_str.trim();
-    let (kind, fingers, directions) = parse_gesture_spec(spec)
-        .ok_or_else(|| Refused::Wrong(format!("no such gesture: `{spec}`")))?;
-    let action = command_to_action(cmd_str)?;
-    if matches!(
-        action,
-        InputAction::ApproveRequest | InputAction::RejectRequest
-    ) {
-        return Err(ParseCommandError::KeyOnly(cmd_str.to_string()).into());
-    }
-    Ok(GestureBinding {
-        kind,
-        fingers,
-        directions,
-        exact,
-        raw_command: cmd_str.to_string(),
-        action,
     })
 }
 

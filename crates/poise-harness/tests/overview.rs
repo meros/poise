@@ -134,7 +134,14 @@ fn inside(inner: [f64; 4], outer: [f64; 4]) -> bool {
 fn bound(lines: &str) -> PoiseConfig {
     let parsed = poise_config::sway::parse_sway_config(&format!("set $mod Mod4\n{lines}"));
     let mut config = config();
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
     config.custom_keybindings = parsed.custom_keybindings;
+    config.gesture_bindings = parsed.gesture_bindings;
+    config.swipe_follows = parsed.swipe_follows;
     config
 }
 
@@ -553,6 +560,55 @@ fn a_three_finger_swipe_scrolls_a_strip_with_the_fingers() {
     run(&comp, "poise_gesture swipe 3 0 -300");
     assert_eq!(inspect(&comp)["active"], false);
     let _ = idb;
+}
+
+/// The config says what follows three fingers, and a command of sway's on the other direction of
+/// the same fingers still runs.
+#[test]
+fn the_config_says_what_follows_the_fingers() {
+    let comp = start(bound(
+        "bindgesture swipe:3:horizontal poise_follow strip workspace\n\
+         bindgesture swipe:3:up workspace 7",
+    ));
+    let (mut a, ida) = open(&comp, "a", 0xFF80_2020);
+    run(&comp, "workspace 2");
+    let (mut b, _) = open(&comp, "b", 0xFF20_8020);
+    run(&comp, "workspace 1");
+    settle(&comp, &mut [&mut a, &mut b]);
+
+    // No strip here: the workspaces follow, 1:1 from the first pixel.
+    run(&comp, "poise_gesture_begin swipe 3");
+    run(&comp, "poise_gesture_update -300 0");
+    let s = inspect(&comp);
+    assert_eq!(s["swipe"]["shift"].as_f64(), Some(-300.0), "{s}");
+    assert!((drawn(&s, ida)[0] + 300.0).abs() < 1.0, "{s}");
+    // However far up they go after that, the command does not run too.
+    run(&comp, "poise_gesture_update 0 -200");
+    comp.tick_ms(120.0);
+    run(&comp, "poise_gesture_end");
+    settle(&comp, &mut [&mut a, &mut b]);
+    assert_eq!(workspace(&inspect(&comp)), "1");
+
+    // Up: nothing follows, and the command runs once at the end.
+    run(&comp, "poise_gesture_begin swipe 3");
+    run(&comp, "poise_gesture_update 0 -20");
+    run(&comp, "poise_gesture_update 0 -20");
+    let s = inspect(&comp);
+    assert!(s["swipe"].is_null() && s["active"] == false, "{s}");
+    assert_eq!(workspace(&s), "1");
+    run(&comp, "poise_gesture_end");
+    assert_eq!(workspace(&inspect(&comp)), "7");
+
+    // On a strip, the first choice: the strip.
+    run(&comp, "workspace 1");
+    run(&comp, "poise_engine scrolling");
+    settle(&comp, &mut [&mut a, &mut b]);
+    run(&comp, "poise_gesture_begin swipe 3");
+    run(&comp, "poise_gesture_update 100 0");
+    let s = inspect(&comp);
+    assert!(s["swipe"].is_null(), "{s}");
+    assert!(drawn(&s, ida)[0] > 0.0, "{s}");
+    run(&comp, "poise_gesture_end");
 }
 
 /// Swipes the shell has no use for reach the client under the pointer, whole: the engine held the
