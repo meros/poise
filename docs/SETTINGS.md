@@ -172,21 +172,31 @@ Not supported: `titlebar_separator`, `scratchpad_minimize`.
 
 ## Input, output and seat
 
-**Input.** Poise has one set of settings for all keyboards, one for all mice and one for all
-touchpads. Use `type:keyboard`, `type:pointer` and `type:touchpad`. A setting for one device by its
-name applies to every device of that kind, and Poise warns about it; only `map_to_output` is for the
-device you name. A touchpad without the word `touchpad` in its name counts as a mouse there: use
-`type:touchpad`.
+**Input.** `input <which> <setting>`, in the config or as a command. `<which>` is a device's
+identifier (`vendor:product:name`, from `get_inputs`), `type:` and one of `keyboard`, `pointer`,
+`touchpad`, `touch`, `tablet_tool`, `tablet_pad` and `switch`, or `*`.
+
+- In the config the identifier wins over `type:`, and `type:` over `*`, wherever the lines stand.
+- A command applies at once to every device it names, over the config, until the next `reload`. It
+  stays over a live switch.
+- A device that is plugged in gets its settings right away. `get_inputs` tells what is in force: for
+  a real mouse or touchpad it is read back from libinput.
 
 | Reaches | Settings |
 | --- | --- |
-| Keyboards | `xkb_layout`, `xkb_variant`, `xkb_options`, `xkb_numlock`, `repeat_delay`, `repeat_rate` |
-| Mice and touchpads | `natural_scroll`, `accel_profile`, `pointer_accel` |
-| Touchpads | `tap`, `dwt`, `middle_emulation`, `scroll_factor`, `click_method clickfinger`, `scroll_method two_finger` |
-| Touchscreens and pens | `map_to_output`, as sway: the name of a screen, `"<make> <model> <serial>"` or `*`. Without it, a built-in device belongs to the built-in screen |
+| Keyboards | `xkb_layout`, `xkb_variant`, `xkb_options`, `xkb_model`, `xkb_rules`, `xkb_file`, `repeat_delay`, `repeat_rate` |
+| All keyboards together | `xkb_numlock`, `xkb_capslock`, with `*` or `type:keyboard` only |
+| Mice and touchpads | `natural_scroll`, `accel_profile`, `pointer_accel`, `left_handed`, `middle_emulation`, `scroll_method`, `scroll_button`, `scroll_button_lock`, `scroll_factor`, `rotation_angle` |
+| Touchpads | `tap`, `tap_button_map`, `drag`, `drag_lock`, `dwt`, `dwtp`, `click_method` |
+| Touchscreens and pens | `map_to_output`, `map_to_region`, `map_from_region`, `calibration_matrix`. The screen is its name, `"<make> <model> <serial>"` or `*`. Without it, a built-in device belongs to the built-in screen |
+| Every device | `events` |
+| Only as a command | `xkb_switch_layout next`, `prev` or a number |
+
+All keyboards share one seat, so the keyboard you type on brings its layout with it. While a key is
+held on another one, the layout waits.
 
 Poise's touchpad defaults are its own, not libinput's: natural scrolling on, tap to click off,
-`flat` acceleration at 0.2, scroll factor 0.35. All other `input` settings of sway give a warning.
+`flat` acceleration at 0.2, scroll factor 0.35. `*` reaches touchpads too, as in sway.
 
 **Output.** One line can hold several settings. `<name>` is a connector, `"<make> <model> <serial>"`
 or `*`.
@@ -319,7 +329,8 @@ failed, as `swaymsg` does.
 | `bar`, `no_focus`, `tiling_drag`, `tiling_drag_threshold`, `show_marks`, `new_window`, `new_float`, `default_orientation`, `titlebar_separator`, `primary_selection`, `popup_during_fullscreen`, `force_display_urgency_hint`, `force_focus_wrapping`, `swaybg_command`, `swaynag_command`, `create_output`, `client.focused_tab_title`, `allow_tearing`, `scratchpad_minimize`, `shadows_on_csd`, `blur_ignore_transparent` | Nothing. Start a bar with `exec` |
 | `unbindsym`, `unbindcode`, `unbindswitch`, `unbindgesture` | The binding stays |
 | `workspace <name>` alone | Poise starts on its first workspace |
-| `map_to_region`, `map_from_region`, `tool_mode`, `calibration_matrix` and `events` in `input` | Nothing. A touchscreen or pen covers its whole screen |
+| `tool_mode` and `clickfinger_button_map` in `input` | Nothing |
+| `xkb_numlock` and `xkb_capslock` in `input` for one keyboard | Nothing: all keyboards share their locks |
 | `clockwise` and `anticlockwise` after `output <name> transform <angle>` | The angle counts from upright, not from now |
 
 An `include` of a file that is not there is a warning, and one with `*`, `?` or `[` that finds no
@@ -340,7 +351,7 @@ file is silent, as in sway. Of `client.focused` and the others, only the colours
 | `mode` with a name that the config does not have, `output` with one that is not connected | Fails |
 
 These work in the config file only; as a command they fail and say so, so change them there and
-`reload`: `input`, `seat` (but for `cursor move`, `cursor set` and `hide_cursor`), `workspace <name>
+`reload`: `seat` (but for `cursor move`, `cursor set` and `hide_cursor`), `workspace <name>
 output`, `set`, `bindsym`, `bindcode`, `bindswitch`, `bindgesture`, `assign`, `include`,
 `floating_modifier`, `floating_minimum_size`, `floating_maximum_size`, `focus_follows_mouse`,
 `focus_wrapping`, `focus_on_window_activation`, `hide_edge_borders`, `mouse_warping`, `smart_gaps`,
@@ -497,6 +508,7 @@ These have no default value and are left out above:
 | `layout.side_gaps` | `{ top = 0, right = 0, bottom = 0, left = 0 }`, each in place of `outer_gap` |
 | `[workspace_gaps.<name>]` | `inner`, `top`, `right`, `bottom`, `left`, for one workspace |
 | `input.xkb_variant`, `input.xkb_options` | As sway |
+| `[input.devices."<which>"]` | The settings of the table in [Input](#input-output-and-seat), by their names there, for an identifier, `type:...` or `*`. They win over the keys above |
 | `input.xcursor_theme` | `{ name = "...", size = 24 }` |
 | `input.hide_cursor` | `{ after_ms = 3000, when_typing = true }`; either can be left out |
 | `wallpaper.path` | A picture, or `"#rrggbb"` with `mode = "solid_color"` |

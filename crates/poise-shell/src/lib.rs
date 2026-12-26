@@ -13,6 +13,7 @@ mod event;
 pub mod gesture;
 pub mod inject;
 pub mod input;
+pub mod input_settings;
 mod shell;
 mod world;
 
@@ -21,13 +22,14 @@ pub use config::{
     PointerConfig, ShortcutsInhibitorPolicy, TouchpadConfig, WallpaperConfig, XcursorTheme,
     XwaylandMode,
 };
-pub use event::{Event, Request};
+pub use event::{Event, InputEvent, Request};
 pub use gesture::{Gesture, GestureKind, GesturePhase};
 pub use inject::{Delivered, InjectRefused, Injection, KeyInjection, KeyMotion, PointerInjection};
 pub use input::{
     Axis, AxisSource, HitTarget, Inhibitor, KeyId, KeyReading, KeyReadings, KeySource, Modifiers,
     Switch,
 };
+pub use input_settings::{DeviceSettings, InputChange, InputDeviceInfo, LayoutStep};
 pub use poise_scene::HitTag;
 pub use shell::{
     CursorShape, Drawn, ENGINE_DEBUG, Effect, Effects, Engine, FdWatch, FdWatcher, Frame, Handled,

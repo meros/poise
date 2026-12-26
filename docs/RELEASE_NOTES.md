@@ -41,7 +41,15 @@
   all no longer keeps Poise from starting. Lines of sway's that have no effect here stay in the log
   and in `poise --check-config`. A panel can show the errors instead: see
   [When a line is wrong](SETTINGS.md#when-a-line-is-wrong).
-- **No command says "done" for nothing.** `inhibit_idle`, `input ...`, a `mode` that does not exist
+- **`input` works for one device,** by its identifier, by `type:` or by `*`, with sway's order, at
+  start, at a reload, when a device is plugged in, and as a command. Nearly all of sway's settings are
+  there now. Two keyboards can have different layouts, `xkb_switch_layout` switches them, and
+  `get_inputs` and the new `input` event tell what is in force. Two things differ from before: `*`
+  reaches touchpads too, and a setting for one device no longer reaches the others of its kind.
+  Tested with simulated devices only. See [Input](SETTINGS.md#input-output-and-seat).
+- Programs that use the Rust library swayipc can read the version of Poise. `get_workspaces` has all
+  that sway sends, and a workspace or screen has the same id there as in `get_tree`.
+- **No command says "done" for nothing.** `inhibit_idle`, a `mode` that does not exist
   and others like them now fail and say why, and `border toggle` really toggles. Scripts that check
   the answer may see a failure where there was a false success.
 - `poise --check-config` ends with status 1 when a line has a mistake, and `poise-host ctl switch`
@@ -131,7 +139,7 @@ The first version meant for every day, for people who like sway.
 
 - Poise has run every day on one laptop only, with Intel graphics and NixOS.
 - HDR is off, and gives a black picture on that laptop's own screen.
-- One graphics card, and one set of settings for each kind of input device.
+- One graphics card. The settings for one input device have not been tried on many real devices.
 - Vulkan as the default is new. It has run on one kind of Intel graphics only, never on AMD or
   NVIDIA. A login on a real screen has worked once. It has not been through several normal days, or
   a real sleep and wake: see [VULKAN.md](VULKAN.md#why-vulkan-is-the-default).

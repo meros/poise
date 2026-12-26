@@ -857,8 +857,8 @@ impl ParseCtx {
         let Some((key, args)) = tokens.split_first() else {
             return;
         };
-        let val = args.first().map(String::as_str);
-        if let Err(why) = crate::sway_input::apply(&mut self.cfg, selector, key, val) {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        if let Err(why) = crate::sway_input::apply(&mut self.cfg, selector, key, &args) {
             self.tell(file, line, format!("input {selector} {key}"), why);
         }
     }
@@ -1103,13 +1103,7 @@ fn is_binding(line: &str) -> bool {
     head.is_some_and(|h| matches!(h, "bindsym" | "bindcode" | "bindswitch" | "bindgesture"))
 }
 
-pub(crate) fn parse_sway_bool(s: &str) -> Option<bool> {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "1" | "active" | "yes" | "on" | "true" | "enable" | "enabled" => Some(true),
-        "0" | "no" | "off" | "false" | "disable" | "disabled" => Some(false),
-        _ => None,
-    }
-}
+pub(crate) use poise_shell::input_settings::parse_switch as parse_sway_bool;
 
 fn parse_floating_modifier(args: &[String]) -> Option<FloatingModifierConfig> {
     let first = args.first()?.as_str();

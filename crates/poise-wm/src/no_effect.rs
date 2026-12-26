@@ -187,7 +187,6 @@ pub(crate) fn nothing_of(segment: &str) -> Option<NoEffect> {
                 .copied()
                 .filter(|_| dropped.len() == items.count())
         }
-        ("input", _) => of("input", CONFIG_ONLY),
         ("inhibit_idle", _) => of("inhibit_idle", UNSUPPORTED),
         ("max_render_time", _) => of("max_render_time", UNSUPPORTED),
         ("allow_tearing", _) => of("allow_tearing", UNSUPPORTED),
@@ -244,7 +243,6 @@ mod tests {
             ("urgent deny", "urgent deny"),
             ("workspace 2 output DP-1", "workspace <name> output"),
             ("seat * idle_inhibit keyboard", "seat"),
-            ("input * xkb_switch_layout next", "input"),
             ("inhibit_idle fullscreen", "inhibit_idle"),
             ("layer_effects bar 'shadows on'", "layer_effects shadows"),
             (
@@ -280,6 +278,8 @@ mod tests {
             "title_format \"🎵 Spotify\"",
             "for_window [title=\"Picture in picture\"] floating enable, sticky enable, border none",
             "seat - cursor move 10 0",
+            "input type:touchpad tap enabled",
+            "input * xkb_switch_layout next",
             "workspace number 3 output x",
             "exec 'notify; border normal, opacity 1'",
             "output * power off",
@@ -322,7 +322,6 @@ mod tests {
             "shortcuts_inhibitor disable",
             "urgent deny",
             "title_format \"[X] %title\"",
-            "input * tap enabled",
             "seat * idle_inhibit keyboard",
             "seat * xcursor_theme Adwaita",
             "workspace 2 output DP-1",

@@ -159,6 +159,7 @@ impl PoiseState {
             }
             Effect::CursorShape(shape) => self.shell_cursor_shape = shape,
             // Answered after the call, with the shell in place again: a command may send input.
+            Effect::SwitchLayout { selector, step } => self.switch_layout(&selector, step),
             Effect::EngineCommand(command) => self.engine_commands.push_back(command),
         }
     }
@@ -201,6 +202,7 @@ impl PoiseState {
             }
             self.cursor_dirty = true;
         }
+        self.tell_input_news();
         for trigger in std::mem::take(&mut self.deferred_switch_triggers) {
             self.handle_switch_trigger(trigger);
         }

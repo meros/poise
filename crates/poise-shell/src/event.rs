@@ -10,6 +10,7 @@ use poise_math::Point;
 use poise_types::{OutputId, WindowId};
 
 use crate::input::{Axis, HitTarget, KeyId, KeyReadings, Modifiers, Switch};
+use crate::input_settings::InputDeviceInfo;
 use crate::{Edges, OutputInfo, WindowChanges, WindowInfo};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -117,6 +118,11 @@ pub enum Event {
     DeviceRemoved {
         name: String,
     },
+    /// Something about an input device changed: [`crate::Engine::input_devices`] shows it already.
+    InputChanged {
+        change: InputEvent,
+        device: Box<InputDeviceInfo>,
+    },
     /// A timer the shell set with `Effect::Timer` is due.
     Timer(u64),
     /// An output showed a frame.
@@ -166,6 +172,30 @@ pub enum Event {
     /// The engine's reply to the oldest [`crate::Effect::EngineCommand`] not yet answered:
     /// `None` when the command is not the engine's.
     EngineReply(Option<String>),
+}
+
+/// What [`Event::InputChanged`] tells, as sway's `input` event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputEvent {
+    Added,
+    Removed,
+    Keymap,
+    Layout,
+    Settings,
+}
+
+impl InputEvent {
+    /// The word in sway's event.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Removed => "removed",
+            Self::Keymap => "xkb_keymap",
+            Self::Layout => "xkb_layout",
+            Self::Settings => "libinput_config",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

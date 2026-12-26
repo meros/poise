@@ -440,27 +440,6 @@ impl BindingEventInfo {
     }
 }
 
-/// Live input device metadata exposed via Sway IPC `get_inputs` and `get_seats`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct InputDeviceInfo {
-    pub identifier: String,
-    pub name: String,
-    /// Sway input type: `"keyboard"`, `"pointer"`, `"touchpad"`, `"touch"`, `"switch"`, etc.
-    pub input_type: String,
-    pub vendor: u32,
-    pub product: u32,
-    pub repeat_delay: Option<i32>,
-    pub repeat_rate: Option<i32>,
-    pub natural_scroll: Option<bool>,
-    pub accel_profile: Option<String>,
-    pub pointer_accel: Option<f64>,
-    pub tap: Option<bool>,
-    pub dwt: Option<bool>,
-    pub middle_emulation: Option<bool>,
-    pub click_method: Option<String>,
-    pub scroll_factor: Option<f64>,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[expect(
     clippy::large_enum_variant,
