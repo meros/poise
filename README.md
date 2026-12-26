@@ -104,7 +104,7 @@ What differs from sway is in [SWAY_PARITY.md](docs/SWAY_PARITY.md). If something
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | The crates, and how a frame is made |
 | [ENGINE_AND_SHELL.md](docs/ENGINE_AND_SHELL.md) | The two contracts, and the rules every change keeps |
 | [TESTING_AND_HARNESS.md](docs/TESTING_AND_HARNESS.md) | Tests, and running Poise without a screen |
-| [PERFORMANCE.md](docs/PERFORMANCE.md), [COMPARE.md](docs/COMPARE.md) | Poise against its own baseline; beside other compositors |
+| [PERFORMANCE.md](docs/PERFORMANCE.md) | Poise against its own baseline |
 | [VULKAN.md](docs/VULKAN.md) | The Vulkan renderer |
 | [ROADMAP.md](docs/ROADMAP.md) | Now and next |
 

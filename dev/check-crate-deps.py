@@ -42,7 +42,6 @@ OTHER = {
     "poise-shell-float",
     "poise-compositor",
     "poisectl",
-    "poise-compare",
     "poise-harness",
     "poise-bench",
     "poise-testkit",

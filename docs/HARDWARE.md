@@ -74,8 +74,8 @@ What is known, from kernel 7.3.9 and its `xe` driver in December 2026:
 - It is not the link: SDR already runs with 10 bits there.
 - The screen also has an HDR interface of Intel's own, which the kernel uses only up to eDP 1.4b
   (`intel_dp_aux_init_backlight_funcs`). So nothing turns on PQ decoding (register `0x344`) or sets
-  the level (`0x354`, in nits). Written by hand while HDR was on, the panel read them back and stayed
-  black. They may have to be set during the mode set, or the cause is another.
+  the level (`0x354`, in nits). Written by hand while HDR was on (200 nits, then `0x344` = `93`), the
+  panel read them back and stayed black in every step. They may have to be set during the mode set, or the cause is another.
 - Others see it too: a laptop with an Intel GPU and a Samsung OLED [goes black in
   GNOME](https://discussion.fedoraproject.org/t/black-screen-when-turning-on-hdr-in-gnome/160877) and
   works in Windows.

@@ -24,7 +24,6 @@ members = [
     "crates/poise-harness",
     "crates/poise-bench",
     "crates/poise-testkit",
-    "dev/compare/client",
 ]
 
 [workspace.package]
