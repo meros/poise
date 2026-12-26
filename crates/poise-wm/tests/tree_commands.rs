@@ -394,6 +394,18 @@ fn focus_output_returns_to_a_whole_workspace() {
     assert_eq!(desk.tree(), "H[a V[b] c*]");
 }
 
+/// Sway focuses the whole workspace then, and what is typed goes nowhere.
+#[test]
+fn focus_output_finds_the_window_that_stayed() {
+    for there_and_back in [
+        "move right; focus output left",
+        "move container to output right; focus output right; focus output left",
+    ] {
+        let desk = Desk::build(&format!("open a; open b; {there_and_back}"));
+        assert_eq!(desk.tree(), "H[a*]", "{there_and_back}");
+    }
+}
+
 #[test]
 fn a_workspace_that_moves_focuses_its_last_window() {
     let mut desk = Desk::new(2);

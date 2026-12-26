@@ -87,12 +87,13 @@ impl WmState {
         }
     }
 
-    /// What was focused last on the workspace that `output` shows. Unlike [`Self::workspace_focus`],
-    /// that can be the whole workspace.
+    /// What gets focus when `output` does. Unlike [`Self::workspace_focus`], that is the whole
+    /// workspace when that had it last.
     pub(crate) fn output_focus(&self, output: OutputId) -> Option<NodeId> {
         let ws = self.outputs.get(&output)?.active_workspace;
         let root = self.root_of(ws)?;
-        self.most_recent(self.workspace_focus(ws).into_iter().chain([root]))
+        let whole = self.focused_whole.contains(&ws);
+        self.workspace_focus(ws).filter(|_| !whole).or(Some(root))
     }
 
     /// Put `id` on top of the focus stack and do nothing else.
@@ -100,6 +101,14 @@ impl WmState {
     /// Only marks the workspace's layout dirty when a `Tabbed` or `Stacked` parent's active child
     /// actually changed, avoiding redundant relayouts on ordinary tiled/floating focus moves.
     pub(crate) fn raw_focus(&mut self, id: NodeId) {
+        if let Some(ws) = self.workspace_of(id) {
+            // On an empty workspace, what comes there later is what the user wants.
+            if self.is_workspace_root(id) && !self.is_workspace_empty(ws) {
+                self.focused_whole.insert(ws);
+            } else {
+                self.focused_whole.remove(&ws);
+            }
+        }
         let parent = self.containers.get(&id).and_then(|c| c.parent);
         let tab_changed = parent.is_some_and(|p| {
             matches!(
