@@ -181,7 +181,15 @@ or `*`.
 | `max_render_time`, `allow_tearing`, `color_profile`, `render_bit_depth`, `scale_filter`, `subpixel`, `modeline`, `lock_exempt` | Ignored with a warning |
 
 **Seat.** `xcursor_theme <theme> [<size>]` and `shortcuts_inhibitor enable|disable` work as in sway.
-All others give a warning. As a command, `seat - cursor move|set <x> <y>` moves the pointer.
+So does `hide_cursor`, which is off by default:
+
+- `seat * hide_cursor when-typing enable` hides the pointer at each key press, and it comes back when
+  the mouse, touchpad or pen is used. As in sway every key counts, also Super and shortcuts.
+- `seat * hide_cursor <ms>` hides it when it was not used for that long, at least `100`. `0` turns
+  that off.
+
+A pointer that an app has locked or keeps in its window, as games do, is left to the app. All other
+seat settings give a warning. As a command, `seat - cursor move|set <x> <y>` moves the pointer.
 
 ## Commands
 
@@ -242,7 +250,7 @@ For the focused window, the one that criteria name (`swaymsg '[app_id="mpv"] opa
 | `gaps` | As sway: `gaps <kind> all\|current set\|plus\|minus\|toggle <n>`, with the kinds of the setting. `current` is the focused workspace alone |
 | `workspace <name> gaps <kind> <n>` | As the setting |
 | `output` | `power on\|off\|toggle`, `bg`, and the settings above |
-| `seat` | Only `cursor move\|set` |
+| `seat` | Only `cursor move\|set` and `hide_cursor`, which holds until a reload, also over a live switch |
 | `hide_lone_tab`, `layer_effects`, `workspace_transform` | As the SwayFX fork |
 | `lock_fade on\|off [<ms>]` | Only with `swaymsg`: a lock program sends it just before it locks, so that the lock screen fades in |
 | `client.focused`, `client.focused_inactive`, `client.unfocused`, `client.urgent` | As the setting, and the same colours count. They fade in, and stay until the next `reload`: see [LOOK_EDGE.md](LOOK_EDGE.md#light-and-dark) |
@@ -287,7 +295,7 @@ too, as in sway.
 | `layer_effects` with an effect that Poise does not know | None of them counts |
 
 These work in the config file only; change them there and `reload`: `input`, `seat` (but for
-`cursor move` and `cursor set`) and `workspace <name> output`. `client.placeholder` and
+`cursor move`, `cursor set` and `hide_cursor`) and `workspace <name> output`. `client.placeholder` and
 `client.background` do nothing at all, as in sway.
 
 ## Keys without a config
@@ -439,6 +447,7 @@ These have no default value and are left out above:
 | `[workspace_gaps.<name>]` | `inner`, `top`, `right`, `bottom`, `left`, for one workspace |
 | `input.xkb_variant`, `input.xkb_options` | As sway |
 | `input.xcursor_theme` | `{ name = "...", size = 24 }` |
+| `input.hide_cursor` | `{ after_ms = 3000, when_typing = true }`; either can be left out |
 | `wallpaper.path` | A picture, or `"#rrggbb"` with `mode = "solid_color"` |
 | `[[outputs]]` | `name`, `mode = { width, height, refresh_mhz }`, `scale`, `position = [x, y]`, `enabled`, `transform`, `adaptive_sync`, `hdr`, `sdr_brightness`, `wallpaper` |
 
