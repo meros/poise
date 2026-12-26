@@ -46,16 +46,11 @@ enum Gpu {
 
 impl Gpu {
     /// Every path. The fetch switch is read when a GLES pipeline is made, by its first frame.
-    /// `POISE_CROSSFADE_GPU=1` draws the GLES paths on the machine's GPU instead of llvmpipe.
     fn all() -> Vec<(&'static str, Self)> {
         let gles = |no_fetch: &str| {
             // SAFETY: nextest runs each test in a process of its own, and no other thread runs yet.
             unsafe { std::env::set_var("POISE_GLES_NO_FETCH", no_fetch) };
-            let mut gles = if std::env::var_os("POISE_CROSSFADE_GPU").is_some() {
-                OffscreenGlesRenderer::new_auto().expect("a GPU")
-            } else {
-                OffscreenGlesRenderer::new_software().expect("llvmpipe")
-            };
+            let mut gles = OffscreenGlesRenderer::new_software().expect("llvmpipe");
             eprintln!("GLES on {}", gles.gl_renderer_name());
             let empty = RenderGraph::compile(&SceneGraph::new(), OUT, vec![OUT]);
             gles.render_graph(&empty).expect("first frame");

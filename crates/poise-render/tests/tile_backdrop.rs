@@ -6,11 +6,9 @@ use crate::support::worst_delta;
 
 use crate::support::mirror;
 
-use std::time::Instant;
-
 use mirror::Mirror;
 use poise_math::{LinearRgba, Rect, Squircle};
-use poise_render::{DrawOp, FrameStats, PassKind, RenderGraph, RgbaFrame};
+use poise_render::{DrawOp, PassKind, RenderGraph, RgbaFrame};
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SceneNodeKind};
 use poise_types::WindowBlur;
 use worst_delta::worst_delta;
@@ -361,70 +359,5 @@ fn a_partial_redraw_of_moving_tiles_leaves_nothing_stale() {
             );
         }
         assert!(partial_frames > 4, "only {partial_frames} partial frames");
-    }
-}
-
-/// What a move costs, for docs and reviews: `cargo nextest run ... --run-ignored only`, on the GPU.
-#[test]
-#[ignore = "measures"]
-fn cost_of_a_move() {
-    let mut gpu = Mirror::gles_only().expect("a GPU");
-    eprintln!("on {}", gpu.gl_renderer_name());
-    import(&mut gpu);
-    for windows in [1usize, 10, 40] {
-        for backdrop in [Backdrop::Wallpaper, Backdrop::Tile] {
-            let (cols, rows) = match windows {
-                1 => (1, 1),
-                10 => (5, 2),
-                _ => (8, 5),
-            };
-            let cell = (OUT.w / cols as f32, OUT.h / rows as f32);
-            let at = |i: usize| {
-                Rect::new(
-                    (i % cols) as f32 * cell.0 + 4.0,
-                    (i / cols) as f32 * cell.1 + 4.0,
-                    cell.0 - 8.0,
-                    cell.1 - 8.0,
-                )
-            };
-            let mut stage = Stage::new();
-            let tiles: Vec<_> = (0..windows)
-                .map(|i| stage.window(BLACK_80, at(i), backdrop, false))
-                .collect();
-            let mover = tiles.last().unwrap();
-            let (from, to) = (at(windows - 1), at(0));
-            let mut run = |label: &str, ts: &[f32], stage: &mut Stage| {
-                let mut passes = 0;
-                let mut most = 0;
-                let mut total = 0.0;
-                for t in ts {
-                    let mix = |a: f32, b: f32| a + (b - a) * t;
-                    stage.place(
-                        mover,
-                        Rect::new(mix(from.x, to.x), mix(from.y, to.y), from.w, from.h),
-                    );
-                    let mut graph = stage.graph();
-                    graph.kms_plan.scale = 3.0;
-                    let start = Instant::now();
-                    let textures = std::mem::take(&mut gpu.textures);
-                    let drawn = gpu.render_rgba_with_age(&graph, &textures, 0);
-                    gpu.textures = textures;
-                    let (stats, _): (FrameStats, RgbaFrame) = drawn.expect("render");
-                    total += start.elapsed().as_secs_f64() * 1000.0;
-                    passes += stats.blur_passes;
-                    most = most.max(stats.blur_passes);
-                }
-                eprintln!(
-                    "{windows:2} windows, {backdrop:?}, {label}: {:.2} blurs a frame, at most \
-                     {most}; {:.2} ms a frame with its readback",
-                    passes as f64 / ts.len() as f64,
-                    total / ts.len() as f64
-                );
-            };
-            run("warm-up", &[0.0; 10], &mut stage);
-            run("at rest", &[0.0; 60], &mut stage);
-            let moving: Vec<f32> = (1..60).map(|i| i as f32 / 60.0).collect();
-            run("moving", &moving, &mut stage);
-        }
     }
 }

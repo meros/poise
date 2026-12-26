@@ -16,8 +16,8 @@
 //!   is the small rest of large terms, and PQ spreads the first nit over 38 codes.
 //!
 //! The Khronos validation layer watches the Vulkan side, and any message of it fails the test.
-//! `POISE_PARITY_REPORT=1` prints the numbers of each frame; `POISE_PARITY_DIR=<dir>` saves the
-//! frames that fail.
+//! `POISE_PARITY_REPORT=1` prints the numbers of each frame; `POISE_FAILED_FRAMES=<dir>` saves
+//! the frames that fail.
 
 #![allow(dead_code)]
 
@@ -337,7 +337,7 @@ impl Mirror {
         }
         let failure = report.failure(limits);
         if failure.is_some()
-            && let Some(dir) = std::env::var_os("POISE_PARITY_DIR")
+            && let Some(dir) = std::env::var_os("POISE_FAILED_FRAMES")
         {
             let dir = std::path::PathBuf::from(dir);
             let _ = gles.save_png(dir.join(format!("{what}-gles.png")));
