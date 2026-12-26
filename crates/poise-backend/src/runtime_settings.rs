@@ -76,7 +76,7 @@ mod tests {
                     ..OutputConfig::named("DP-1".to_owned())
                 },
             )]),
-            hdr_dimming: HdrDimming::Poise,
+            hdr_dimming: HdrDimming::Panel,
             ..EngineSettings::default()
         };
         let mut snapshot = json!({ "settings": settings });

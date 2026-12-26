@@ -258,6 +258,27 @@ fn hdr_content_is_brighter_than_white_and_leaves_the_desktop_alone() {
     }
 }
 
+/// The brightness keys and idle dimming in HDR: Poise lowers the white it sends, and HDR content
+/// must go down with it, not stay bright on a dim desktop.
+#[test]
+fn hdr_content_dims_with_white() {
+    let mut gpu = gpu();
+    let mut scene = desktop(&mut gpu);
+    add_hdr(&mut gpu, &mut scene, 400.0);
+    let mut last = f32::INFINITY;
+    for white in [496.0, 200.0, 50.0, 10.0] {
+        let f = draw(&mut gpu, &graph(&scene, &oled(white), vec![screen()]));
+        let got = f32::from(f.pixel(224, 96)[1]);
+        // 400 of its own 203 cd/m² white is about twice the white shown.
+        let most = nits_to_pq((white * 400.0 / 203.0).min(993.0)) * 255.0 + 3.0;
+        assert!(
+            got > nits_to_pq(white) * 255.0 && got <= most && got < last,
+            "white {white}: {got}, at most {most}, before {last}"
+        );
+        last = got;
+    }
+}
+
 /// A video starts and ends: the scene target goes to half floats and back. Each frame is drawn
 /// with only the damage the video makes, so a frame that lost its old content would show.
 #[test]
