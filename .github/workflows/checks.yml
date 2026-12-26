@@ -75,7 +75,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cmd-format: nix develop .#ci -c {0}
-          save-if: true # TRIAL
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: nix develop .#ci -c cargo clippy --locked --workspace --all-targets -- -D warnings
 
   tests:
@@ -104,7 +104,7 @@ jobs:
         with:
           cmd-format: nix develop .#ci -c {0}
           shared-key: tests
-          save-if: true # TRIAL
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build
         run: nix develop .#ci -c cargo nextest run --locked --workspace --no-run
       - name: The processor (software drawing rounds differently on each kind)
