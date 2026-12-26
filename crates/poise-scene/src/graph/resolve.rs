@@ -8,7 +8,9 @@ use poise_types::{FillKey, LayerEffects, WindowId};
 
 use super::SceneGraph;
 use super::node::{HeavySides, HitTag, SceneNode, SceneNodeId, SceneNodeKind};
-use crate::surface::{BufferHandle, EffectShape, InputRegion, SurfaceEffectShapeState, SurfaceId};
+use crate::surface::{
+    BufferHandle, EffectShape, InputRegion, SurfaceEffectShapeState, SurfaceId, SurfaceSource,
+};
 
 /// Flattened, transform-resolved draw/hit-test item in back-to-front paint order.
 #[derive(Debug, Clone, PartialEq)]
@@ -159,6 +161,62 @@ pub(super) struct ResolvedMedia {
     pub(super) rendering_intent: RenderingIntent,
 }
 
+impl ResolvedMedia {
+    /// No client's picture: all of `local_rect` is the renderer's.
+    fn plain(local_rect: Rect) -> Self {
+        Self {
+            buffer: None,
+            src_rect: None,
+            draw_rect: local_rect,
+            input_region: InputRegion::Infinite,
+            needs_offscreen: false,
+            surf_alpha: 1.0,
+            glass: None,
+            color_description: ColorDescription::srgb(),
+            rendering_intent: RenderingIntent::Perceptual,
+        }
+    }
+
+    /// The whole picture of `src` in all of `local_rect`, without glass, taking input everywhere.
+    fn of_surface(
+        src: Option<&SurfaceSource>,
+        frozen: bool,
+        local_rect: Rect,
+        rounded: bool,
+    ) -> Self {
+        let plain = Self::plain(local_rect);
+        let Some(src) = src else {
+            return plain;
+        };
+        Self {
+            buffer: src.effective_buffer(frozen),
+            needs_offscreen: rounded && src.has_subsurfaces(),
+            surf_alpha: src.alpha_multiplier,
+            color_description: src.effective_color_description(),
+            rendering_intent: src.rendering_intent,
+            ..plain
+        }
+    }
+}
+
+/// What to sample of the picture of `src`, and where: as large as its client drew it, cut where it
+/// is larger than `local_rect`.
+fn clipped_sample(
+    src: Option<&SurfaceSource>,
+    frozen: bool,
+    local_rect: Rect,
+) -> (Option<Rect>, Rect) {
+    let Some((buffer, placement)) = src.and_then(|s| s.shown(frozen)) else {
+        return (None, local_rect);
+    };
+    let (crop, (w, h)) = placement.clipped_sample(buffer, (local_rect.w, local_rect.h));
+    (crop, Rect::new(local_rect.x, local_rect.y, w, h))
+}
+
+fn input_region_of(src: Option<&SurfaceSource>) -> InputRegion {
+    src.map_or(InputRegion::Infinite, |s| s.input_region.clone())
+}
+
 impl SceneGraph {
     /// What `node` draws, given what it inherits; `None` when it is faded out completely.
     #[allow(clippy::too_many_arguments)]
@@ -218,6 +276,7 @@ impl SceneGraph {
         })
     }
 
+    /// What a node of this `kind` shows, before the views above it.
     pub(super) fn resolve_kind_media(
         &self,
         kind: &SceneNodeKind,
@@ -233,49 +292,26 @@ impl SceneGraph {
                 ..
             } => {
                 let src = self.surfaces.get(*surface);
-                let buffer = src.and_then(|s| s.effective_buffer(*use_frozen_snapshot));
-                let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
-                let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
-                let (src_rect, draw_rect) = match src.and_then(|s| s.shown(*use_frozen_snapshot)) {
-                    Some((b, placement)) => {
-                        let (crop, (w, h)) =
-                            placement.clipped_sample(b, (local_rect.w, local_rect.h));
-                        (crop, Rect::new(local_rect.x, local_rect.y, w, h))
-                    }
-                    _ => (None, local_rect),
-                };
-                let input_region = src.map_or(InputRegion::Infinite, |s| s.input_region.clone());
+                let media =
+                    ResolvedMedia::of_surface(src, *use_frozen_snapshot, local_rect, rounded);
+                let (src_rect, draw_rect) = clipped_sample(src, *use_frozen_snapshot, local_rect);
                 // No buffer, nothing on screen: see `resolve_surface_glass`.
-                let glass = buffer.and(src).and_then(|s| {
-                    self.resolve_surface_glass(s, None, local_rect, node_opacity * surf_alpha)
+                let glass = media.buffer.and(src).and_then(|s| {
+                    self.resolve_surface_glass(s, None, local_rect, node_opacity * media.surf_alpha)
                 });
-                let color_description = src.map_or_else(
-                    ColorDescription::srgb,
-                    crate::surface::SurfaceSource::effective_color_description,
-                );
-                let rendering_intent =
-                    src.map_or(RenderingIntent::Perceptual, |s| s.rendering_intent);
                 ResolvedMedia {
-                    buffer,
                     src_rect,
                     draw_rect,
-                    input_region,
-                    needs_offscreen: rounded && multi_sub,
-                    surf_alpha,
+                    input_region: input_region_of(src),
                     glass,
-                    color_description,
-                    rendering_intent,
+                    ..media
                 }
             }
             SceneNodeKind::CrossfadeSurface {
                 surface, params, ..
             } => {
                 let src = self.surfaces.get(*surface);
-                let buffer = src
-                    .and_then(|s| s.effective_buffer(false))
-                    .or(Some(params.old_buffer));
-                let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
-                let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
+                let media = ResolvedMedia::of_surface(src, false, local_rect, rounded);
                 let (src_rect, draw_rect) = match src.and_then(|s| s.shown(false)) {
                     Some((b, placement)) => {
                         let content = placement.content_bounds(b);
@@ -291,118 +327,65 @@ impl SceneGraph {
                     }
                     _ => (None, local_rect),
                 };
-                let input_region = src.map_or(InputRegion::Infinite, |s| s.input_region.clone());
                 let glass = src.and_then(|s| {
-                    self.resolve_surface_glass(s, None, local_rect, node_opacity * surf_alpha)
+                    self.resolve_surface_glass(s, None, local_rect, node_opacity * media.surf_alpha)
                 });
-                let color_description = src.map_or_else(
-                    ColorDescription::srgb,
-                    crate::surface::SurfaceSource::effective_color_description,
-                );
-                let rendering_intent =
-                    src.map_or(RenderingIntent::Perceptual, |s| s.rendering_intent);
                 ResolvedMedia {
-                    buffer,
+                    buffer: media.buffer.or(Some(params.old_buffer)),
                     src_rect,
                     draw_rect,
-                    input_region,
-                    needs_offscreen: rounded && multi_sub,
-                    surf_alpha,
+                    input_region: input_region_of(src),
                     glass,
-                    color_description,
-                    rendering_intent,
+                    ..media
                 }
             }
             SceneNodeKind::LayerSurface { surface, namespace } => {
                 let src = self.surfaces.get(*surface);
-                let buffer = src.and_then(|s| s.effective_buffer(false));
-                let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
-                let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
-                let (src_rect, draw_rect) = match src.and_then(|s| s.shown(false)) {
-                    Some((b, placement)) => {
-                        let (crop, (w, h)) =
-                            placement.clipped_sample(b, (local_rect.w, local_rect.h));
-                        (crop, Rect::new(local_rect.x, local_rect.y, w, h))
-                    }
-                    _ => (None, local_rect),
-                };
-                let input_region = src.map_or(InputRegion::Infinite, |s| s.input_region.clone());
-                let glass = buffer.and(src).and_then(|s| {
+                let media = ResolvedMedia::of_surface(src, false, local_rect, rounded);
+                let (src_rect, draw_rect) = clipped_sample(src, false, local_rect);
+                let glass = media.buffer.and(src).and_then(|s| {
                     self.resolve_surface_glass(
                         s,
                         Some(namespace.as_str()),
                         local_rect,
-                        node_opacity * surf_alpha,
+                        node_opacity * media.surf_alpha,
                     )
                 });
-                let color_description = src.map_or_else(
-                    ColorDescription::srgb,
-                    crate::surface::SurfaceSource::effective_color_description,
-                );
-                let rendering_intent =
-                    src.map_or(RenderingIntent::Perceptual, |s| s.rendering_intent);
                 ResolvedMedia {
-                    buffer,
                     src_rect,
                     draw_rect,
-                    input_region,
-                    needs_offscreen: rounded && multi_sub,
-                    surf_alpha,
+                    input_region: input_region_of(src),
                     glass,
-                    color_description,
-                    rendering_intent,
+                    ..media
                 }
             }
             SceneNodeKind::CloneNode { source, cut, .. } => {
                 let src = self.surfaces.get(*source);
-                let buffer = src.and_then(|s| s.effective_buffer(false));
-                let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
-                let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
                 let src_rect =
                     src.and_then(|s| s.shown(false))
                         .and_then(|(b, placement)| match cut {
                             Some(cut) => Some(cut.sample(local_rect, placement.sample_rect(b), b)),
                             None => placement.sample_rect(b),
                         });
-                let color_description = src.map_or_else(
-                    ColorDescription::srgb,
-                    crate::surface::SurfaceSource::effective_color_description,
-                );
-                let rendering_intent =
-                    src.map_or(RenderingIntent::Perceptual, |s| s.rendering_intent);
                 ResolvedMedia {
-                    buffer,
                     src_rect,
-                    draw_rect: local_rect,
-                    input_region: InputRegion::Infinite,
-                    needs_offscreen: rounded && multi_sub,
-                    surf_alpha,
-                    glass: None,
-                    color_description,
-                    rendering_intent,
+                    ..ResolvedMedia::of_surface(src, false, local_rect, rounded)
                 }
             }
             SceneNodeKind::Group { offscreen_required } => ResolvedMedia {
-                buffer: None,
-                src_rect: None,
-                draw_rect: local_rect,
-                input_region: InputRegion::Infinite,
                 needs_offscreen: *offscreen_required || rounded,
-                surf_alpha: 1.0,
-                glass: None,
-                color_description: ColorDescription::srgb(),
-                rendering_intent: RenderingIntent::Perceptual,
+                ..ResolvedMedia::plain(local_rect)
             },
             SceneNodeKind::LiquidGlassRect {
                 material,
                 radii,
                 feather,
             } => {
-                let glass = if node_opacity > 0.001
+                let shows = node_opacity > 0.001
                     && !local_rect.is_empty()
-                    && material.has_backdrop_effect()
-                {
-                    Some(ResolvedGlass {
+                    && material.has_backdrop_effect();
+                ResolvedMedia {
+                    glass: shows.then(|| ResolvedGlass {
                         shapes: vec![EffectShape {
                             rect: Rect::new(0.0, 0.0, local_rect.w, local_rect.h),
                             radii: *radii,
@@ -410,33 +393,11 @@ impl SceneGraph {
                         }],
                         material: (**material).clone(),
                         effective_alpha: node_opacity,
-                    })
-                } else {
-                    None
-                };
-                ResolvedMedia {
-                    buffer: None,
-                    src_rect: None,
-                    draw_rect: local_rect,
-                    input_region: InputRegion::Infinite,
-                    needs_offscreen: false,
-                    surf_alpha: 1.0,
-                    glass,
-                    color_description: ColorDescription::srgb(),
-                    rendering_intent: RenderingIntent::Perceptual,
+                    }),
+                    ..ResolvedMedia::plain(local_rect)
                 }
             }
-            _ => ResolvedMedia {
-                buffer: None,
-                src_rect: None,
-                draw_rect: local_rect,
-                input_region: InputRegion::Infinite,
-                needs_offscreen: false,
-                surf_alpha: 1.0,
-                glass: None,
-                color_description: ColorDescription::srgb(),
-                rendering_intent: RenderingIntent::Perceptual,
-            },
+            _ => ResolvedMedia::plain(local_rect),
         }
     }
 
@@ -462,7 +423,7 @@ impl SceneGraph {
     /// not send them again.
     fn resolve_surface_glass(
         &self,
-        src: &crate::surface::SurfaceSource,
+        src: &SurfaceSource,
         explicit_ns: Option<&str>,
         local_rect: Rect,
         effective_alpha: f32,
