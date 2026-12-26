@@ -13,8 +13,6 @@ pub const MAX_KAWASE_LEVELS: usize = MAX_BLUR_PASSES as usize;
 
 pub const MAX_OUTPUT_POOLS: usize = 16;
 
-pub const MAX_MIPMAP_CACHES: usize = 32;
-
 /// A target no frame has needed for this long is freed: the blur, glass, x-ray, snapshot and band
 /// targets of an output, offscreen group slots, and mipmap pyramids. Effects that stay on screen
 /// keep theirs; one that went away gives the memory back (docs/history/efficiency.md, item 9).

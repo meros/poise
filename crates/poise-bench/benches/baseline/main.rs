@@ -59,11 +59,13 @@ bindsym Mod4+g resize grow width 10 px
 bindsym Mod4+s resize shrink width 10 px
 bindsym Mod4+Left focus left
 bindsym Mod4+Right focus right
+bindsym Mod4+o poise_overview
 "#;
 
 // evdev key codes
 const KEY_1: u32 = 2;
 const KEY_2: u32 = 3;
+const KEY_O: u32 = 24;
 const KEY_S: u32 = 31;
 const KEY_F: u32 = 33;
 const KEY_G: u32 = 34;
@@ -661,6 +663,61 @@ impl Scene<'_> {
         self.put(&scene, "us_p95", quantile(&mut us, 0.95));
     }
 
+    /// Open and close the overview of the two workspaces, and stay in it while every window plays
+    /// a video: a step is then a tenth of a second.
+    fn overview(&mut self, quick: bool) {
+        let scale = if quick { 1 } else { 2 };
+        let rest = Duration::from_millis(800);
+        self.cost("overview", 4 * scale, rest, |_, input, _| {
+            input.binding(KEY_O);
+        });
+        self.overview_to_frame(4 * scale);
+        if !wanted("overview_live") {
+            return;
+        }
+        self.input.binding(KEY_O);
+        let (steps, played) = (10 * scale, self.app.state.played);
+        let tenth = Duration::from_millis(100);
+        self.cost("overview_live", steps, tenth, |app, _, i| {
+            if i == 0 {
+                app.play(true);
+            }
+        });
+        // With the one on workspace 2.
+        let windows = (self.windows + 1) as f64;
+        let pictures = (self.app.state.played - played) as f64 / windows;
+        self.put("overview_live", "pictures", pictures / steps as f64);
+        self.app.play(false);
+        self.input.binding(KEY_O);
+        settle(self.app);
+    }
+
+    /// From the key to the first frame of the overview, which has every window in sight.
+    fn overview_to_frame(&mut self, samples: usize) {
+        const TIMEOUT: Duration = Duration::from_secs(2);
+        if !wanted("latency_overview_to_frame") {
+            return;
+        }
+        let mut us = Vec::with_capacity(samples);
+        for _ in 0..samples {
+            settle(self.app);
+            let seen = FRAMES.load(Ordering::Relaxed);
+            let start = Instant::now();
+            self.input.binding(KEY_O);
+            while FRAMES.load(Ordering::Relaxed) == seen {
+                assert!(start.elapsed() < TIMEOUT, "no frame of the overview");
+                std::hint::spin_loop();
+            }
+            us.push(start.elapsed().as_nanos() as f64 / 1e3);
+            settle(self.app);
+            self.input.binding(KEY_O);
+        }
+        settle(self.app);
+        let scene = "latency_overview_to_frame";
+        self.put(scene, "us_median", quantile(&mut us, 0.5));
+        self.put(scene, "us_p95", quantile(&mut us, 0.95));
+    }
+
     fn run(&mut self, quick: bool) {
         const TIMEOUT: Duration = Duration::from_secs(2);
         let scale = if quick { 1 } else { 2 };
@@ -712,6 +769,8 @@ impl Scene<'_> {
         self.cost("client_commit_60hz", 60 * scale, FRAME, |app, _, _| {
             app.commit(0)
         });
+        self.comp.command("[title=\"^w0$\"] focus");
+        self.overview(quick);
         self.comp.command("[title=\"^w0$\"] focus");
         self.open_close(3 * scale);
         // The renderer adds nothing to input latency that the recording run does not measure.

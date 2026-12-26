@@ -3,6 +3,7 @@
 //! cursor). A recording backend and golden pictures are for the tests.
 
 pub mod backend;
+pub mod copies;
 #[cfg(any(feature = "gles", feature = "vulkan"))]
 mod damage;
 #[cfg(any(feature = "gles", feature = "vulkan"))]

@@ -259,7 +259,14 @@ impl BackendLoopHooks for HeadlessHooks {
                 None => self.renderer.execute(graph),
             };
             let shown = result.is_ok();
-            let direct_scanout = result.map_or(graph.direct_scanout, |stats| stats.direct_scanout);
+            let direct_scanout = match result {
+                Ok(stats) => {
+                    // The next frame makes them.
+                    state.scene.damage.add_rects(stats.copies_wait_at);
+                    stats.direct_scanout
+                }
+                Err(_) => graph.direct_scanout,
+            };
             let frame_us = frame_start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
             state.record_frame(frame_us, direct_scanout);
             crate::counters::GRAPH_PATCHES.store(self.graph.patches(), Ordering::Relaxed);

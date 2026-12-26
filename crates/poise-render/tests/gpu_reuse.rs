@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 
 use buffer::buffer;
 use poise_math::Rect;
+use poise_render::copies::PIXELS_PER_FRAME;
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{KmsCapabilities, RenderGraph};
-use poise_scene::{SceneGraph, SceneNodeKind};
+use poise_scene::{NodeView, SceneGraph, SceneNodeKind, Transition};
 use poise_wm::WindowBlur;
 use render_node::render_node;
 
@@ -116,18 +117,23 @@ fn mipmaps_over_the_budget_on_two_outputs_are_built_once() {
     let external = graph(&scene, EXTERNAL);
     let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
 
-    let first: usize = [&laptop, &external]
-        .iter()
-        .map(|g| {
-            gpu.render_frame(g, &textures)
-                .expect("render")
-                .mipmap_builds
-        })
-        .sum();
-    assert_eq!(
-        first, 9,
-        "the first frame of each output builds its pyramids"
-    );
+    let mut built = 0;
+    for frames in 0.. {
+        assert!(frames < 9, "a frame builds one at least");
+        let mut wait = 0;
+        for g in [&laptop, &external] {
+            let stats = gpu.render_frame(g, &textures).expect("render");
+            let pixels = (g.output_rect.w * g.output_rect.h) as u64;
+            let copied = stats.mipmap_builds as u64 * pixels;
+            assert!(copied <= PIXELS_PER_FRAME, "{copied} pixels in one frame");
+            built += stats.mipmap_builds;
+            wait += stats.copies_wait_at.len();
+        }
+        if wait == 0 {
+            break;
+        }
+    }
+    assert_eq!(built, 9, "each is built once");
     let held = gpu.backend().gpu_memory().mipmap;
     assert!(held > 64 << 20, "the overview is over the budget: {held}");
 
@@ -179,7 +185,7 @@ fn steady_frames_allocate_no_render_targets() {
     ] {
         let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
         let graphs = [graph(&scene, LAPTOP), graph(&scene, EXTERNAL)];
-        for _ in 0..2 {
+        for _ in 0..9 {
             for g in &graphs {
                 gpu.render_frame(g, &textures).expect("render");
             }
@@ -380,4 +386,61 @@ fn full_redraw_with_blur_by_scene_target_format() {
         );
     }
     gpu.textures = textures;
+}
+
+/// A window in a picture of a quarter of its size is drawn from its small copy, in which fine lines
+/// are grey and not some of them black; and the copy follows what the window draws, also where the
+/// new picture has the texture of the old one, as shared memory has.
+#[test]
+fn a_window_in_a_small_picture_is_clear_and_new() {
+    const SIDE: u32 = 512;
+    let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
+    let output = Rect::new(0.0, 0.0, SIDE as f32, SIDE as f32);
+    let mut scene = SceneGraph::new();
+    let kind = SceneNodeKind::Group {
+        offscreen_required: false,
+    };
+    let group = scene.add_node(scene.root, kind, output);
+    let view = NodeView {
+        scale: 0.25,
+        ..NodeView::REST
+    };
+    scene.move_view(group, view, output.center(), Transition::Jump, 0);
+    let surface = scene.surfaces.create_surface();
+    let window = SceneNodeKind::SurfaceInstance {
+        surface,
+        window: None,
+        use_frozen_snapshot: false,
+    };
+    scene.add_node(group, window, output);
+
+    // Lines a pixel wide, bright or dark on black.
+    let mut show = |light: u8, generation: u64| {
+        let lines = |i: u32| {
+            let on = (i % SIDE) % 2 == 0;
+            [if on { light } else { 0 }, 0, 0, 255]
+        };
+        let pixels: Vec<u8> = (0..SIDE * SIDE).flat_map(lines).collect();
+        gpu.import_rgba(7, SIDE, SIDE, &pixels).expect("upload");
+        let picture = poise_scene::BufferHandle {
+            generation,
+            ..buffer(7, SIDE, SIDE, true)
+        };
+        (scene.surfaces).commit_buffer(surface, Some(picture), vec![]);
+        let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
+        let (stats, frame) = (gpu.render_rgba(&graph(&scene, output), &textures)).expect("render");
+        gpu.textures = textures;
+        assert_eq!(stats.mipmap_builds, 1);
+        assert!(stats.copies_wait_at.is_empty());
+        let row = SIDE / 2 * SIDE;
+        let red = |x: u32| frame.data[((row + x) * 4) as usize];
+        let reds: Vec<u8> = (SIDE / 2 - 20..SIDE / 2 + 20).map(red).collect();
+        let (low, high) = (reds.iter().min().unwrap(), reds.iter().max().unwrap());
+        assert!(high - low < 8, "lines are left: {reds:?}");
+        *high
+    };
+    let bright = show(255, 1);
+    let dark = show(100, 2);
+    assert!((170..210).contains(&bright), "half the light: {bright}");
+    assert!(dark < 100, "the new picture: {dark}");
 }

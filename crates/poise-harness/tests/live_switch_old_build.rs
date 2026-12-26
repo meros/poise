@@ -238,3 +238,72 @@ fn the_retro_look_goes_to_an_older_build_and_back() {
     switch(&desk, &new);
     assert_eq!(look(), "retro");
 }
+
+/// The sizes of the windows on the screen, when the overview is closed and nothing moves.
+fn sizes_at_rest(desk: &HostedDesk) -> Vec<[i64; 2]> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut before = Vec::new();
+    loop {
+        let state: Value =
+            serde_json::from_str(&desk.command("poise_inspect_overview")).expect("json");
+        #[expect(clippy::cast_possible_truncation, reason = "pixels")]
+        let size = |w: &Value| [2, 3].map(|i| w["drawn"][i].as_f64().expect("size").round() as i64);
+        let windows = state["windows"].as_array().expect("windows");
+        let mut now: Vec<_> = windows.iter().map(size).collect();
+        now.sort_unstable();
+        if state["active"] == false && now == before {
+            return now;
+        }
+        assert!(std::time::Instant::now() < until, "not at rest: {state}");
+        before = now;
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    }
+}
+
+/// A switch while the overview is open, or half open under four fingers, ends it: the windows are
+/// back at their full size, and in reach.
+#[test]
+#[ignore = "needs an older build of Poise in POISE_OLD"]
+fn a_switch_from_an_open_or_half_open_overview_ends_it() {
+    let desk = HostedDesk::start_with(&["--probation", "0", "--switch-limit", "20"], &[]);
+    let new: Vec<String> =
+        serde_json::from_value(desk.status()["command"].clone()).expect("command");
+    let old = old_build(&desk);
+    let mut apps = Vec::new();
+    for name in ["a", "b", "c"] {
+        let mut app = InputTestClient::connect(&desk.wayland_socket);
+        app.open_toplevel(name);
+        app.roundtrip();
+        apps.push((name, app));
+    }
+    let _ = desk.command("[title=^c$] move container to workspace 2");
+    let there = places(&desk);
+    // Each build has its own gaps here: what an ordinary switch to it gives.
+    let ordinary = [&old, &new].map(|to| {
+        switch(&desk, to);
+        (to, sizes_at_rest(&desk))
+    });
+    let open: &[&str] = &["poise_overview"];
+    let half: &[&str] = &["poise_gesture_begin swipe 4", "poise_gesture_update 0 -150"];
+    for opening in [open, half] {
+        for (to, full) in &ordinary {
+            for command in opening {
+                let reply = desk.command(command);
+                assert!(reply.contains("true"), "{command}: {reply}");
+            }
+            let state: Value =
+                serde_json::from_str(&desk.command("poise_inspect_overview")).expect("json");
+            assert_eq!(state["active"], true, "{state}");
+            // Poise reports its state at most every 16 ms.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+
+            switch(&desk, to);
+            for (_, app) in &mut apps {
+                app.roundtrip();
+            }
+            assert_eq!(places(&desk), there, "{opening:?}");
+            assert_eq!(sizes_at_rest(&desk), *full, "{opening:?}");
+            all_in_reach(&desk, &mut apps);
+        }
+    }
+}

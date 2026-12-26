@@ -30,8 +30,8 @@ Version 0.9.0 is `4d19ebd7`. After it:
 | Focus on request (`feat/focus-on-request`) | An app comes forward only when a click, key, touch or pen action stands behind it, and is marked urgent otherwise; an app opens on the workspace where it was started ([how](SWAY_PARITY.md#who-comes-forward-and-where-apps-open)) | Landed |
 
 Work now lands as pull requests. On its way: **Step back**, an overview of all workspaces as small live
-pictures ([design](STEP_BACK.md)). Steps 1 to 5 are done, and it can be used. Next are its first frame
-with many windows, dragging windows in it, and typing to find one.
+pictures ([design](STEP_BACK.md)). Steps 1 to 6 are done: it can be used, and its small pictures are
+clear and cheap. Next are dragging windows in it, and typing to find one.
 
 ## Next
 

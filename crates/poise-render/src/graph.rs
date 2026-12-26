@@ -11,6 +11,8 @@ use poise_scene::{
 };
 use poise_types::{FillKey, LayerEffects, TextFont, WindowBlur};
 
+use crate::copies::COPY_BELOW;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PassId(pub usize);
 
@@ -340,11 +342,16 @@ pub enum PassKind {
         surface: SurfaceId,
         buffer: BufferHandle,
     },
-    /// Deduplicated mipmap / Lanczos-2 downscale chain pre-pass for minified clone thumbnails.
+    /// Deduplicated mipmap / Lanczos-2 downscale chain pre-pass for clone thumbnails and
+    /// for windows drawn much smaller than they are (`copies.rs`).
     MipmapDownscale {
         source: SurfaceId,
         buffer: BufferHandle,
+        /// Where it is drawn: around all the places.
+        at: Rect,
     },
+    /// The same of the wallpaper, for the pictures of the overview.
+    WallpaperCopy { at: Rect },
     /// Offscreen group render pass preventing rounded-clip subsurface bleed.
     OffscreenGroup {
         node_id: SceneNodeId,
@@ -738,9 +745,12 @@ impl RenderGraph {
         if let Some(rec) = rec {
             rec.patchable = consumed_by_group.is_empty()
                 && mipmap_passes.is_empty()
-                && !passes
-                    .iter()
-                    .any(|p| matches!(p.kind, PassKind::OffscreenGroup { .. }));
+                && !passes.iter().any(|p| {
+                    matches!(
+                        p.kind,
+                        PassKind::OffscreenGroup { .. } | PassKind::WallpaperCopy { .. }
+                    )
+                });
             rec.growths = growths;
             rec.culled = culled;
             rec.cull = cull;
@@ -872,7 +882,52 @@ pub(crate) struct Emitter<'s> {
     pub(crate) current_clip: Option<Rect>,
 }
 
+/// Whether `node` is drawn so much smaller than its window that it is drawn from a copy.
+fn drawn_small(node: &ResolvedNode, buffer: BufferHandle) -> bool {
+    let (sx, sy) = node.world_transform.approx_2d_scale();
+    sx.min(sy) < COPY_BELOW && buffer.width.max(buffer.height) > 32
+}
+
 impl Emitter<'_> {
+    /// `surface` is drawn from its copy at `at`.
+    fn copy(&mut self, surface: SurfaceId, buffer: BufferHandle, place: Rect) {
+        if let Some(PassId(id)) = self.mipmap_passes.get(&surface) {
+            let pass = &mut self.passes[id - self.pass_base];
+            if let PassKind::MipmapDownscale { at, .. } = &mut pass.kind {
+                *at = at.union(place);
+            }
+            return;
+        }
+        let kind = PassKind::MipmapDownscale {
+            source: surface,
+            buffer,
+            at: place,
+        };
+        let id = self.copy_pass(kind);
+        self.mipmap_passes.insert(surface, id);
+    }
+
+    fn copy_wallpaper(&mut self, place: Rect) {
+        for pass in &mut self.passes {
+            if let PassKind::WallpaperCopy { at } = &mut pass.kind {
+                *at = at.union(place);
+                return;
+            }
+        }
+        self.copy_pass(PassKind::WallpaperCopy { at: place });
+    }
+
+    fn copy_pass(&mut self, kind: PassKind) -> PassId {
+        let id = PassId(self.pass_base + self.passes.len());
+        self.passes.push(RenderPass {
+            id,
+            depends_on: Vec::new(),
+            kind,
+        });
+        self.main_deps.push(id);
+        id
+    }
+
     /// Grow the damage where node `node_idx` reads `region` as far as `radius`.
     fn grow(&mut self, node_idx: usize, region: Rect, radius: f32) {
         self.growths.push((node_idx, region, radius));
@@ -961,6 +1016,9 @@ impl Emitter<'_> {
                 });
             }
             SceneNodeKind::Wallpaper { plain } => {
+                if node.world_bounds.w < self.output_rect.w * COPY_BELOW {
+                    self.copy_wallpaper(node.world_bounds);
+                }
                 self.ops.push(DrawOp::Wallpaper {
                     rect: node.world_bounds,
                     opacity: node.opacity,
@@ -1160,6 +1218,10 @@ impl Emitter<'_> {
                 if let Some(buffer) = node.buffer {
                     self.unique_sources.insert(*surface, ());
                     let use_offscreen = node.needs_offscreen_clip && node.clip.is_some();
+                    let small = drawn_small(node, buffer);
+                    if small {
+                        self.copy(*surface, buffer, node.surface_bounds);
+                    }
                     let surf_op = DrawOp::Surface {
                         node_id: node.id,
                         surface: *surface,
@@ -1173,7 +1235,7 @@ impl Emitter<'_> {
                         fill_key: node.fill_key,
                         srgb_blend: matches!(node.kind, SceneNodeKind::SurfaceInstance { .. }),
                         is_clone: false,
-                        mipmapped: false,
+                        mipmapped: small,
                         color_description: node.color_description.clone(),
                         rendering_intent: node.rendering_intent,
                     };
@@ -1190,6 +1252,18 @@ impl Emitter<'_> {
                             &mut self.unique_sources,
                             &mut group_ops,
                         );
+                        for op in &group_ops[1..] {
+                            if let DrawOp::Surface {
+                                surface,
+                                buffer,
+                                world_bounds,
+                                mipmapped: true,
+                                ..
+                            } = op
+                            {
+                                self.copy(*surface, *buffer, *world_bounds);
+                            }
+                        }
                         // The group covers what the surface alone would: its quad, not
                         // the node's bounds, which a buffer a pixel wider than the logical
                         // size makes a fraction larger and which would move the clip's
@@ -1227,18 +1301,8 @@ impl Emitter<'_> {
             } => {
                 if let Some(buffer) = node.buffer {
                     self.unique_sources.insert(*source, ());
-                    if *prefer_mipmapped && !self.mipmap_passes.contains_key(source) {
-                        let pass_id = PassId(self.pass_base + self.passes.len());
-                        self.passes.push(RenderPass {
-                            id: pass_id,
-                            depends_on: Vec::new(),
-                            kind: PassKind::MipmapDownscale {
-                                source: *source,
-                                buffer,
-                            },
-                        });
-                        self.mipmap_passes.insert(*source, pass_id);
-                        self.main_deps.push(pass_id);
+                    if *prefer_mipmapped {
+                        self.copy(*source, buffer, node.world_bounds);
                     }
                     self.ops.push(DrawOp::Surface {
                         node_id: node.id,
@@ -1843,7 +1907,7 @@ fn collect_subsurface_group_ops(
                 fill_key: sub_node.fill_key,
                 srgb_blend: true,
                 is_clone: false,
-                mipmapped: false,
+                mipmapped: drawn_small(sub_node, buffer),
                 color_description: sub_node.color_description.clone(),
                 rendering_intent: sub_node.rendering_intent,
             });

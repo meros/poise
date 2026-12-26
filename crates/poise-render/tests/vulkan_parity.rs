@@ -272,7 +272,27 @@ fn thumbnails_use_the_same_pyramid() {
         let pyramid = PassKind::MipmapDownscale {
             source: SurfaceId(1),
             buffer: buffer(1, 200, 150, true),
+            at: Rect::new(0.0, 0.0, 200.0, 150.0),
         };
+        draw(
+            &mut gpu,
+            &graph(scale, vec![pyramid.clone(), over_backdrop([op])]),
+        );
+
+        // A window in a picture of the overview: its own size, in a space that is scaled.
+        let window = Rect::new(320.0, 200.0, 200.0, 150.0);
+        let mut op = surface(buffer(1, 200, 150, true), window);
+        if let DrawOp::Surface {
+            mipmapped,
+            world_transform,
+            world_bounds,
+            ..
+        } = &mut op
+        {
+            *mipmapped = true;
+            *world_transform = *world_transform * Mat4::scale(0.25, 0.25, 1.0);
+            *world_bounds = Rect::new(320.0, 200.0, 50.0, 37.5);
+        }
         draw(&mut gpu, &graph(scale, vec![pyramid, over_backdrop([op])]));
     }
 }
@@ -891,6 +911,7 @@ fn an_hdr_client_has_no_pyramid() {
         let pyramid = PassKind::MipmapDownscale {
             source: SurfaceId(1),
             buffer: buffer(1, 200, 150, true),
+            at: Rect::new(0.0, 0.0, 200.0, 150.0),
         };
         let mut g = graph(1.0, vec![pyramid, over_backdrop([op])]);
         g.output_color = output;

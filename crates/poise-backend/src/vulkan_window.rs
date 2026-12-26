@@ -90,11 +90,12 @@ impl VulkanWindow {
                 .export()
                 .map_err(|e| format!("the window's buffer has no dmabuf: {e}"))?;
             let vk = &mut self.scene.vk;
-            let (_, fence) = with_desc(&dmabuf, |desc| {
+            let (stats, fence) = with_desc(&dmabuf, |desc| {
                 vk.render_to_dmabuf(graph, desc, slot.age(), Vec::new())
             })
             .map_err(|e| e.to_string())?;
             buffers.submitted(&slot);
+            state.scene.damage.add_rects(stats.copies_wait_at);
             self.shown = Some(slot);
             let picture = window
                 .renderer()
@@ -102,11 +103,12 @@ impl VulkanWindow {
                 .map_err(|e| format!("the window cannot read the frame: {e}"))?;
             (picture, sync_point(fence))
         } else {
-            let (_, frame) = self
+            let (stats, frame) = self
                 .scene
                 .vk
                 .render_rgba_with_age(graph, 1)
                 .map_err(|e| e.to_string())?;
+            state.scene.damage.add_rects(stats.copies_wait_at);
             let size = (frame.width as i32, frame.height as i32).into();
             let picture = window
                 .renderer()

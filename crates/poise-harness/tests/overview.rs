@@ -922,3 +922,60 @@ fn a_panel_works_above_it() {
     assert_eq!(buttons.count(), 2, "{:?}", panel.state.pointer_events);
     assert!(active(&comp), "the overview stays up");
 }
+
+/// A window whose picture is below half its size draws about ten times a second, however fast it
+/// could, and at once at its own pace again when the overview has closed.
+#[test]
+fn a_window_in_a_small_picture_draws_ten_times_a_second() {
+    let comp = start(config());
+    let mut apps: Vec<WaylandTestClient> = Vec::new();
+    for workspace in ["1", "2", "3", "4", "5"] {
+        run(&comp, &format!("workspace {workspace}"));
+        apps.push(open(&comp, workspace, 0xFF80_2020).0);
+    }
+    let settled = |apps: &mut Vec<WaylandTestClient>| {
+        settle(&comp, &mut apps.iter_mut().collect::<Vec<_>>());
+    };
+    settled(&mut apps);
+
+    // One second in steps of 10 ms: every window asks again as soon as it has an answer.
+    let answers = |apps: &mut Vec<WaylandTestClient>| {
+        let mut count = vec![0; apps.len()];
+        let mut waits = vec![false; apps.len()];
+        for _ in 0..100 {
+            for (i, app) in apps.iter_mut().enumerate() {
+                if !waits[i] {
+                    app.request_frame();
+                    app.pump(Duration::from_millis(1));
+                    waits[i] = true;
+                }
+            }
+            comp.tick_ms(10.0);
+            for (i, app) in apps.iter_mut().enumerate() {
+                app.pump(Duration::from_millis(1));
+                let done = app.state.frames_done;
+                if std::mem::take(&mut app.state.frames_done) > 0 {
+                    count[i] += done;
+                    waits[i] = false;
+                }
+            }
+        }
+        count
+    };
+    run(&comp, "poise_overview open");
+    settled(&mut apps);
+    for app in &mut apps {
+        app.state.frames_done = 0;
+    }
+    let small = answers(&mut apps);
+    assert!(small.iter().all(|n| (8..=11).contains(n)), "{small:?}");
+
+    run(&comp, "poise_overview close");
+    settled(&mut apps);
+    for app in &mut apps {
+        app.state.frames_done = 0;
+    }
+    let full = answers(&mut apps);
+    assert!(full[4] > 50, "the one in sight: {full:?}");
+    assert_eq!(full[..4], [0; 4], "those out of sight");
+}

@@ -1,5 +1,7 @@
 //! Which clients wait for a frame callback, and answering them.
 
+use std::time::Duration;
+
 use poise_types::{OutputId, WindowId};
 use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::compositor::{
@@ -9,12 +11,23 @@ use smithay::wayland::presentation::PresentationFeedbackCachedState;
 
 use super::PoiseState;
 
+/// A window that is only in a small picture of the overview draws this often: nobody reads a
+/// video at a third of its size, and with every window of every workspace in sight, each new
+/// picture costs a small copy too. They all draw at once, so that the screen is not drawn again
+/// for each of them.
+const SMALL_PICTURE_MS: u64 = 100;
+
 impl PoiseState {
     /// The surfaces whose clients draw at the pace of `output_id`: those visible on it, and its
     /// windows out of sight that a client waits for a new picture of (a pinned workspace). Such a
     /// window draws as often as its pictures are asked for, and not at all under a lock.
-    fn drawing_surfaces_on_output(&self, output_id: OutputId) -> poise_scene::SurfaceSet {
-        let mut surfaces = self.visible_surfaces_on_output(output_id);
+    ///
+    /// And those that draw at the pace of small pictures.
+    fn drawing_surfaces_on_output(
+        &self,
+        output_id: OutputId,
+    ) -> (poise_scene::SurfaceSet, poise_scene::SurfaceSet) {
+        let (mut surfaces, mut small) = self.surfaces_by_size_on_output(output_id);
         if !self.is_session_locked() {
             for window in self.screencopy.awaited_windows() {
                 let output = (self.window_plan(window).and_then(|p| p.output))
@@ -27,14 +40,44 @@ impl PoiseState {
                 }
             }
         }
-        surfaces
+        small.retain(|sid| !surfaces.contains(sid));
+        (surfaces, small)
+    }
+
+    /// How long the small pictures of `output_id` keep theirs, in milliseconds.
+    fn small_pictures_stay(&self, output_id: OutputId) -> u64 {
+        let last = self.small_drawn_at.borrow().get(&output_id).copied();
+        last.map_or(0, |at| {
+            (at + SMALL_PICTURE_MS).saturating_sub(self.now_ms())
+        })
+    }
+
+    fn waits_for_frame(&self, sid: poise_scene::SurfaceId) -> bool {
+        self.surface_id_to_wl
+            .get(&sid)
+            .filter(|wl_surf| wl_surf.is_alive())
+            .is_some_and(|wl_surf| {
+                with_states(wl_surf, |states| {
+                    let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                    !attrs.current().frame_callbacks.is_empty()
+                })
+            })
     }
 
     /// Fire `wl_surface.frame` callbacks ONLY for surfaces that draw at the pace of `output_id`
     /// (visible on it, or captured out of sight), stamped with `time_ms` (real kernel VBlank millisecond timestamp on DRM/KMS).
     pub fn send_frame_callbacks_for_output(&self, output_id: OutputId, time_ms: u32) {
         self.callbacks_may_have_changed();
-        for sid in self.drawing_surfaces_on_output(output_id) {
+        let (mut surfaces, mut small) = self.drawing_surfaces_on_output(output_id);
+        if !small.is_empty() && self.small_pictures_stay(output_id) == 0 {
+            small.retain(|sid| self.waits_for_frame(*sid));
+            if !small.is_empty() {
+                let now = self.now_ms();
+                self.small_drawn_at.borrow_mut().insert(output_id, now);
+                surfaces.extend(small);
+            }
+        }
+        for sid in surfaces {
             let Some(wl_surf) = self.surface_id_to_wl.get(&sid) else {
                 continue;
             };
@@ -93,19 +136,18 @@ impl PoiseState {
         }
     }
 
-    /// Whether a surface visible on `output_id` waits for a `wl_surface.frame` callback.
+    /// In how long the first callback is due of those that surfaces visible on `output_id` wait
+    /// for: at once, or when the small pictures have their turn. `None` when none waits.
     #[must_use]
-    pub fn has_frame_callbacks_waiting(&self, output_id: OutputId) -> bool {
-        self.drawing_surfaces_on_output(output_id)
+    pub fn frame_callbacks_due_in(&self, output_id: OutputId) -> Option<Duration> {
+        let (surfaces, small) = self.drawing_surfaces_on_output(output_id);
+        if surfaces.into_iter().any(|sid| self.waits_for_frame(sid)) {
+            return Some(Duration::ZERO);
+        }
+        small
             .into_iter()
-            .filter_map(|sid| self.surface_id_to_wl.get(&sid))
-            .filter(|wl_surf| wl_surf.is_alive())
-            .any(|wl_surf| {
-                with_states(wl_surf, |states| {
-                    let mut attrs = states.cached_state.get::<SurfaceAttributes>();
-                    !attrs.current().frame_callbacks.is_empty()
-                })
-            })
+            .any(|sid| self.waits_for_frame(sid))
+            .then(|| Duration::from_millis(self.small_pictures_stay(output_id)))
     }
 
     /// Fire `wl_surface.frame` callbacks across outputs (used by headless/nested/offscreen loops).

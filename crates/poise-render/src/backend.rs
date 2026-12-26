@@ -1,4 +1,4 @@
-use poise_math::ColorDescription;
+use poise_math::{ColorDescription, Rect};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -150,7 +150,7 @@ pub enum RenderError {
     Backend(String),
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FrameStats {
     pub pass_count: usize,
     pub draw_op_count: usize,
@@ -159,6 +159,9 @@ pub struct FrameStats {
     pub mipmap_passes: usize,
     /// Mipmap pyramids built (not reused) in this frame.
     pub mipmap_builds: usize,
+    /// Where something is drawn that still needs its small copy (`copies.rs`): the next frame has
+    /// to draw it again.
+    pub copies_wait_at: Vec<Rect>,
     pub offscreen_group_passes: usize,
     pub liquid_glass_passes: usize,
     pub blur_passes: usize,
@@ -264,7 +267,9 @@ impl RenderBackend for RecordingBackend {
         for pass in &graph.passes {
             match &pass.kind {
                 PassKind::DirectScanout { .. } => stats.direct_scanout = true,
-                PassKind::MipmapDownscale { .. } => stats.mipmap_passes += 1,
+                PassKind::MipmapDownscale { .. } | PassKind::WallpaperCopy { .. } => {
+                    stats.mipmap_passes += 1;
+                }
                 PassKind::OffscreenGroup { .. } => stats.offscreen_group_passes += 1,
                 PassKind::BackdropBlur { .. } => stats.blur_passes += 1,
                 PassKind::LiquidGlass { .. } => stats.liquid_glass_passes += 1,
