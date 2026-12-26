@@ -23,7 +23,8 @@ jobs:
     # approval before any outside contributor's workflow runs.
     if: github.repository == 'meros/poise'
     runs-on: [self-hosted, meros-server]
-    timeout-minutes: 120
+    # Posture's runner is on the same server, and only one of the two works at a time. The wait counts.
+    timeout-minutes: 180
     env:
       # It has 8 GB of memory and other services: one build at a time, on half of its threads.
       LIMITS: --max-jobs 1 --cores 4
