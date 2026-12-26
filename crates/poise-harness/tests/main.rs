@@ -27,6 +27,7 @@ mod drag_follows_pointer;
 mod drag_icon;
 mod edge_shot;
 mod explicit_sync;
+mod first_run;
 mod floating_snap;
 mod fullscreen_motion;
 mod get_config;
