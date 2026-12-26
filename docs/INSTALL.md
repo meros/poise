@@ -10,16 +10,16 @@
 
 ## What you need
 
-- Linux on x86_64 or aarch64, with [Nix](https://nixos.org) and flakes turned on. aarch64 is built
-  from the same code, but nobody has run it.
+- Linux on x86_64 or aarch64, with [Nix](https://nixos.org) and flakes turned on. aarch64 builds
+  from the same code, but has not been tested yet.
 - Linux 6.8 or newer to keep the picture still during a crash or a switch. With an older kernel the
   apps survive too, but the screens go dark for a moment.
-- A graphics driver with OpenGL ES 3. Poise is used on Intel graphics (`xe`); others have not been
-  tried.
+- A graphics driver with OpenGL ES 3. Poise is tested with Intel graphics (`xe`); others have not been
+  tested yet.
 - systemd and logind, or seatd.
 
 On NixOS, Poise uses the system's graphics driver. On other distributions it uses the one that Nix
-brings, and that has not been tried.
+brings, which has not been tested yet.
 
 ## Install
 
