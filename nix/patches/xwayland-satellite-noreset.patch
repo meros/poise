@@ -1,0 +1,14 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 03c0018..c3b2a0f 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -97,6 +97,9 @@ pub fn main(mut data: impl RunData) -> Option<()> {
+     let mut xwayland = xwayland
+         .args([
+             "-rootless",
++            // By default Xwayland can start over when satellite dies. It would then connect to our
++            // socket's name, which the next satellite may already use, and be taken for its own.
++            "-noreset",
+             "-force-xrandr-emulation",
+             "-wm",
+             &xsock_xwl.as_raw_fd().to_string(),

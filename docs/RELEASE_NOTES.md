@@ -42,6 +42,8 @@
 - **A panel is told when its screen goes away,** and closes with it, as in sway. Before, the bar of an
   unplugged screen moved to another one and took room there.
   [How](SWAY_PARITY.md#panels-when-a-screen-goes-away).
+- **A screen that is off costs less:** apps on it no longer draw at all. Before, each one that kept
+  drawing did so once a second, all night.
 - **Panels can show live windows for almost nothing.** With `poise_window_view_v1` a panel says which
   window goes where, and Poise draws it there: sharp when small, at full speed, and without a copy.
   [How it works](ENGINE_AND_SHELL.md#windows-in-a-panel).
