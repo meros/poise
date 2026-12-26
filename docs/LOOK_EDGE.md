@@ -142,8 +142,9 @@ before `~/.config/sway/config`, so it can have a file without them. Note that ho
 
 ## In the code
 
-`crates/poise-look-edge` draws it: `edge.rs` the rings, titles and shadows, `reconciler.rs` the
-springs, the settle rule and the cross-fades, `opening.rs` where the next window opens.
+`crates/poise-look-edge` draws it: `edge.rs` and `edge/` the rings, titles and shadows,
+`reconciler.rs` and `reconciler/` the springs and the cross-fades, `settle.rs` the settle rule,
+`opening.rs` where the next window opens.
 `AppearanceConfig::for_look` holds the defaults.
 `crates/poise-harness/tests/edge_shot.rs` makes pictures of it from a sway config.
 
