@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use poise_math::{LinearRgba, Rect, whole_pixel};
+#[cfg(any(feature = "gles", feature = "vulkan"))]
+use poise_math::whole_pixel;
+use poise_math::{LinearRgba, Rect};
 use poise_scene::{BufferHandle, HeavySides, ResolvedNode, SceneGraph, SceneNodeKind, SurfaceId};
 use poise_types::WindowBlur;
 

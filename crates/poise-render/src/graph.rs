@@ -22,10 +22,11 @@ use culling::compute_occlusion_culling;
 pub(crate) use culling::{
     CullNode, cull_node, expand_damage_for_region, node_visible_on_output, subtract_rect,
 };
+#[cfg(any(feature = "gles", feature = "vulkan"))]
+pub(crate) use emit::snap_span;
 pub use emit::snapped_src;
 pub(crate) use emit::{
     Emitter, NodeRecord, Recorded, clone_from_copy, drawn_source, part_of_window, shared_xray_blur,
-    snap_span,
 };
 pub use planes::{
     CursorDescriptor, CursorPlanePlan, KmsCapabilities, KmsScanoutPlan, OverlayPlanePlan,
