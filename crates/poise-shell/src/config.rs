@@ -376,6 +376,7 @@ impl OutputConfig {
             OutputDirective::Transform(t) => self.transform = Some(t),
             OutputDirective::AdaptiveSync(when) => self.adaptive_sync = Some(when),
             OutputDirective::Hdr(on) => self.hdr = Some(on),
+            OutputDirective::HdrTry => self.hdr = Some(true),
             OutputDirective::SdrBrightness(nits) => self.sdr_brightness = nits,
         }
     }

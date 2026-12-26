@@ -114,6 +114,23 @@ on-screen keyboard.
 After a touchscreen is unplugged, apps see touch as available until the next switch or login: GTK 4
 can crash when it goes away.
 
+## Panels when a screen goes away
+
+A bar, a launcher or a notification (a layer surface) belongs to one screen: the one that it named,
+or the one that had the focus when it opened.
+
+| What happens | State in Poise |
+| --- | --- |
+| Its screen is unplugged, or switched off with `output <name> disable` | As sway: it is closed, with its menus, and its program is told (`closed`). Nothing of it moves to another screen. The program opens a new one where it wants it. |
+| `output <name> power off`, or another mode, scale, place or rotation | As sway: it stays, and gets the new size. |
+| The last screen goes | As sway: closed too. |
+| It opens while there is no screen | It waits for the first screen that comes, and belongs to that one. Sway closes it at once. Undocking with the lid closed leaves no screen for a moment, and a notification from that moment would be lost. |
+| The screen is gone after a [live switch](LIVE_SWITCH.md) or a crash | Closed: `poise-host` tells the program. |
+
+Windows are different: they are never closed. Their workspaces go to a remaining screen, and return
+when the monitor is back, on whatever port. Lock surfaces have a protocol of their own, and the
+screen stays locked.
+
 ## Deliberate differences
 
 Sway does something that looks like a mistake:
@@ -239,6 +256,10 @@ the frame that shows the window.
 - **A live switch** keeps the state.
 - There is no setting for it.
 
+**A screen that is off** lets no app draw, as in sway: its windows and panels get no frame callbacks,
+and one at once when it is on again. The lock still gets one a second, so that it can always finish.
+So does a window whose picture is taken.
+
 What apps do with it is up to them, and **Chrome 159 does nothing yet**: its pages still count as
 visible. Newer Chromium source has a switch for it. Measured on 26 December 2026, one run each on a
 busy laptop, with three Chrome windows on a hidden workspace (an animation with a timer, music, a
@@ -304,5 +325,6 @@ The types of the Rust library swayipc read every answer and event (`crates/poise
   sequences with undo and outputs that come and go.
 - `crates/poise-ipc/tests/events.rs`: every IPC event decodes with the types of the swayipc crate.
 - `crates/poise-harness/tests/tree_ipc.rs`: the same through a real `SWAYSOCK` with real windows.
+- `crates/poise-harness/tests/layer_closed.rs`: panels, when their screen goes away.
 - `crates/poise-harness/tests/sway_parity.rs`: the same sequences in a real headless sway, comparing
   `get_tree` after every step. Run it with `dev/run-sway-parity.sh [random sequences] [seed]`.

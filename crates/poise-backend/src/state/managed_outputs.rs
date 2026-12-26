@@ -201,6 +201,7 @@ impl PoiseState {
             },
         );
         self.deliver(&poise_shell::Event::OutputAdded { output: output_id });
+        self.place_waiting_layer_surfaces(output_id);
         self.arrange_layer_surfaces();
         output_id
     }
@@ -310,14 +311,10 @@ impl PoiseState {
                 .or_else(|| self.world.outputs().next().map(|(id, _)| id))
                 .or_else(|| self.outputs.keys().next().copied());
         }
-        for layer in self.layer_surfaces.values_mut() {
-            if layer.output_id == Some(output_id) {
-                layer.output_id = self.primary_output_id;
-            }
-        }
         if let Some(event) = removed {
             self.deliver(&event);
         }
+        self.close_layer_surfaces_of(output_id);
         self.arrange_layer_surfaces();
     }
 

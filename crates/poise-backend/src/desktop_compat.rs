@@ -229,7 +229,10 @@ impl PoiseState {
     /// monotonic clock (used by headless/nested/offscreen backends without kernel VBlank events).
     pub fn send_presentation_feedback(&mut self) {
         let now = monotonic_now();
-        let output_ids: Vec<OutputId> = self.outputs.keys().copied().collect();
+        // Nothing reaches a screen that is off.
+        let output_ids: Vec<OutputId> = (self.outputs.keys().copied())
+            .filter(|id| !self.output_off(*id))
+            .collect();
         for oid in output_ids {
             self.send_presentation_feedback_for_output(
                 oid,
