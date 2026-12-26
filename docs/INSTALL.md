@@ -127,6 +127,12 @@ it runs. If it does not, the old one comes back without help. A login works too:
 the new build. `poise-host` itself is only replaced at a login. More in
 [LIVE_SWITCH.md](LIVE_SWITCH.md).
 
+**Have one Poise, not two.** With one in a Nix profile and one from the NixOS module, a login starts
+the one that your shell finds first, which is usually the profile's. Then a `nixos-rebuild` seems to
+change nothing. `type -a poise` shows what there is, and `nix profile remove poise` leaves the
+module's; log in again after that. `poisectl report` says it too, and also when an update still waits
+for `ctl switch`.
+
 ## Go back
 
 | To | Do |

@@ -29,6 +29,7 @@ journal-logind.txt          logins, sleep, and the lid
 coredumps.txt               crashes that the system kept (a list, not the memory)
 desktop.json                the running Poise: windows with their titles, screens, frame times
 config-check.txt            what is wrong in the config, line by line (not the whole config)
+installed.txt               which Poise runs, and which ones are installed
 computer.txt                kernel, versions, graphics cards, screens, logins with user names
 ";
 
@@ -135,8 +136,20 @@ fn computer() -> String {
     text
 }
 
+/// Which Poise runs and which are installed, and what is wrong with that.
+fn installed() -> (String, Vec<String>) {
+    let host = output_of("poise-host", &["ctl", "status"]);
+    let host = serde_json::from_str(&host).unwrap_or_default();
+    super::installed::installed(&std::env::var_os("PATH").unwrap_or_default(), &host)
+}
+
 /// Fill `dir`, pack it as `<dir>.tar.gz` and take `dir` away.
-fn collect(state: &Path, dir: &Path, since: &str) -> std::io::Result<PathBuf> {
+fn collect(
+    state: &Path,
+    dir: &Path,
+    since: &str,
+    (installed, notes): &(String, Vec<String>),
+) -> std::io::Result<PathBuf> {
     // For the owner's eyes only.
     fs::DirBuilder::new()
         .recursive(true)
@@ -156,6 +169,10 @@ fn collect(state: &Path, dir: &Path, since: &str) -> std::io::Result<PathBuf> {
     let check = output_of("poise", &["--check-config"]);
     write("config-check.txt", &check)?;
     write("computer.txt", &computer())?;
+    write(
+        "installed.txt",
+        &format!("{installed}{}\n", notes.join("\n")),
+    )?;
 
     let file = dir.with_extension("tar.gz");
     fs::File::create(&file)?.set_permissions(fs::Permissions::from_mode(0o600))?;
@@ -186,7 +203,11 @@ pub fn run_report(args: &[String]) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.unwrap_or_default().as_secs();
     let dir = state.join(format!("poise-report-{now}"));
-    match collect(&state, &dir, since) {
+    let installed = installed();
+    for note in &installed.1 {
+        eprintln!("{note}\n");
+    }
+    match collect(&state, &dir, since, &installed) {
         Ok(file) => {
             println!("{}", file.display());
             eprintln!(

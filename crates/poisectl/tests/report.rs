@@ -20,6 +20,9 @@ fn a_report_is_one_private_file_with_the_logs_and_the_journal() {
     for name in ["coredumpctl", "loginctl", "poise"] {
         stand_in(&bin, name, &format!("echo \"{name} $*\""));
     }
+    let host = r#"{"command": ["/gone/poise"], "given": ["GIVEN"]}"#;
+    let host = host.replace("GIVEN", &bin.join("poise").to_string_lossy());
+    stand_in(&bin, "poise-host", &format!("echo '{host}'"));
     stand_in(
         &bin,
         "journalctl",
@@ -38,7 +41,9 @@ fn a_report_is_one_private_file_with_the_logs_and_the_journal() {
         .output()
         .expect("poisectl runs");
     assert!(out.status.success(), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("nothing was sent"));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("nothing was sent"), "{said}");
+    assert!(said.contains("poise-host ctl switch"), "{said}");
     let file = String::from_utf8(out.stdout).expect("text");
     let file = Path::new(file.trim());
     let mode = fs::metadata(file).expect("the report").permissions().mode();
@@ -65,6 +70,7 @@ fn a_report_is_one_private_file_with_the_logs_and_the_journal() {
     assert_eq!(read("journal-kernel.txt"), "kernel: xe 0000: GPU hang\n");
     assert!(read("coredumps.txt").contains(" .poise-wrapped"));
     assert!(read("config-check.txt").contains("poise --check-config"));
+    assert!(read("installed.txt").contains("runs: /gone/poise"));
     // Every file is explained.
     let about = read("ABOUT.txt");
     for found in fs::read_dir(&to).expect("dir").flatten() {
