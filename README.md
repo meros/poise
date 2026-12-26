@@ -4,11 +4,10 @@ Poise is a tiling window manager for Linux: a Wayland compositor that reads your
 answers sway's IPC and keeps sway's window tree. Inside, it is an engine with a sway-compatible
 desktop on top. It is written in Rust.
 
-> **Early, and one person's project.** Poise is in daily use on one laptop with Intel graphics and
-> NixOS, and has been tried on nothing else: not on AMD or NVIDIA, and not on another distribution.
-> A screen on a second graphics card stays dark. The first commit is from 18 December 2026, and much
-> of the code was written with AI. **No support is promised.** Keep another session to log in to, and
-> read [SCOPE.md](docs/SCOPE.md) for what Poise will not do.
+> **Early.** Poise is tested with Intel graphics on NixOS. AMD, NVIDIA and other distributions have
+> not been tested yet. A screen on a second graphics card stays dark. The first commit is from 18
+> December 2026, and much of the code was written with AI. **No support is promised.** Keep another
+> session to log in to, and read [SCOPE.md](docs/SCOPE.md) for what Poise will not do.
 
 ![Poise with a terminal, a calculator and the default look](docs/assets/edge.png)
 
@@ -23,7 +22,7 @@ desktop on top. It is written in Rust.
   what is loose. There is a retro look too.
 - **Two more layouts** beside sway's tree: master-stack and a scrolling strip. See
   [LAYOUTS.md](docs/LAYOUTS.md).
-- **Undo** for layout changes.
+- **Undo** for what an AI agent changed in the layout.
 - **An interface for AI agents, off until you turn it on:** they can read the desktop, run commands
   and take pictures of windows. An agent that uses a token has only the rights you give it. It does
   not hold back a program that uses none: see [AI_NATIVE_GUIDE.md](docs/AI_NATIVE_GUIDE.md).
@@ -38,8 +37,8 @@ notes](docs/RELEASE_NOTES.md).
 
 ## Install
 
-With [Nix](https://nixos.org) and flakes, on x86_64 Linux (aarch64 is built from the same code, but
-nobody has run it). There are no ready-made packages, so this builds Poise on your computer:
+With [Nix](https://nixos.org) and flakes, on x86_64 Linux (aarch64 builds from the same code, but
+has not been tested yet). There are no ready-made packages, so this builds Poise on your computer:
 
 ```sh
 nix profile add github:meros/poise
@@ -71,7 +70,8 @@ A new build that crashes, hangs or does not start is replaced by the old one wit
 
 ## What does not work
 
-- **HDR** is off by default. It works on one laptop's built-in screen, which has also been black with it.
+- **HDR** is off by default. It works on the built-in laptop screen it is tested on, but that screen
+  has also been black with it.
 - **One graphics card.** Screens on a second one stay dark.
 - **Settings for one input device.** Poise has one set for all keyboards, one for mice and one for
   touchpads.
