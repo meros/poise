@@ -403,6 +403,7 @@ fn captures() {
 }
 
 /// Glass in the middle of sharp stripes: what it bends, reflects and blurs is all within its margin.
+/// The blur of another region rounds a pixel here and there one step of 8 bits differently.
 #[test]
 fn glass_shows_the_same_with_a_small_margin() {
     let mut gpus = backends(true);
@@ -423,21 +424,18 @@ fn glass_shows_the_same_with_a_small_margin() {
          liquid_glass_reflect_blur 1",
     ] {
         for color in outputs() {
-            for scale in [1.0, 2.0] {
-                for radius in [0.0, 30.0] {
-                    let mut stage = Stage::new(true, scale, color.clone());
-                    stage.glass(card, radius, material);
-                    let graph = stage.graph(vec![OUT]);
-                    let [all, some] = gpus.each_mut().map(|gpu| {
-                        // The first frame finds out how large the targets must be.
-                        gpu.render_hdr(&graph).unwrap();
-                        gpu.render_hdr(&graph).unwrap().1.rgba_f32
-                    });
-                    let off = all.iter().zip(&some).map(|(a, b)| (a - b).abs());
-                    let most = off.clone().fold(0.0, f32::max);
-                    let wrong = off.filter(|d| *d > 0.0).count();
-                    eprintln!("{wrong} channels, {most} at most: {scale} {radius} {material}");
-                }
+            for (scale, radius) in [(1.0, 0.0), (2.0, 30.0)] {
+                let mut stage = Stage::new(true, scale, color.clone());
+                stage.glass(card, radius, material);
+                let graph = stage.graph(vec![OUT]);
+                let [all, some] = gpus.each_mut().map(|gpu| {
+                    // The first frame finds out how large the targets must be.
+                    gpu.render_hdr(&graph).unwrap();
+                    gpu.render_hdr(&graph).unwrap().1.rgba_f32
+                });
+                let off = all.iter().zip(&some).map(|(a, b)| (a - b).abs());
+                let most = off.fold(0.0, f32::max);
+                assert!(most <= 1.1 / 255.0, "off by {most} at {scale}: {material}");
             }
         }
     }
