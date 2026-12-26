@@ -9,6 +9,9 @@
   launcher. An app that asks by itself is marked urgent. Links in Alacritty need a small script now:
   see [who comes forward](SWAY_PARITY.md#who-comes-forward-and-where-apps-open).
 - **An app opens on the workspace where you started it,** also when it is slow and you have gone on.
+- **Private windows:** `for_window [app_id="..."] poise_private on` keeps a window out of screen
+  sharing. You see it as always, and others see a grey area. [What it does and what it cannot
+  do](PRIVATE_WINDOWS.md).
 - The look `win31` is now called `retro`. The old name still works in a config, in a command and
   over a live switch.
 - **The look can be set.** Every setting of borders, corners, blur, shadows, titles and motion works

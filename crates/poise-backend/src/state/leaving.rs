@@ -12,9 +12,9 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use poise_scene::{HitTag, SceneNodeId, SurfaceId};
+use poise_scene::{Covers, HitTag, SceneNodeId, SurfaceId};
 use poise_shell::Shell;
-use poise_types::WindowId;
+use poise_types::{Privacy, WindowId};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_server::Resource;
 
@@ -33,27 +33,32 @@ pub(crate) struct Leaving {
     /// down in any order: if the window is still there at the next draw, only this part went.
     part_of: Option<WindowId>,
     since_ms: u64,
+    /// Which pictures of the screen its window is kept out of.
+    private: Privacy,
+    /// It is a subsurface, and not the main surface of the window.
+    is_part: bool,
 }
 
 impl PoiseState {
     /// `window` goes: keep what is drawn of it. Call it before anything of its surface is
     /// dropped. Again for the same window it does nothing.
     pub(crate) fn keep_last_picture(&mut self, window: WindowId) {
+        self.private_window_goes(window);
         let Some(sid) = self.window_surface_id(window) else {
             return;
         };
-        self.keep_picture_of(sid);
+        self.keep_picture_of(sid, self.window_privacy(window));
     }
 
     /// Keep what is drawn of `sid`, the main surface of a window, and of its subsurfaces.
-    fn keep_picture_of(&mut self, sid: SurfaceId) {
+    fn keep_picture_of(&mut self, sid: SurfaceId, private: Privacy) {
         // Nobody sees it fade under the lock. Without a buffer the look takes the window away at
         // once, its outline too, and the unlock shows nothing of it.
         if self.lock_covers_screens() {
             self.scene.surfaces.clear_buffers(sid);
             return;
         }
-        if !self.leave_behind(sid, None) {
+        if !self.leave_behind(sid, None, (private, false)) {
             return;
         }
         let parts: Vec<SurfaceId> = self
@@ -63,7 +68,7 @@ impl PoiseState {
             .map(|(&part, _)| part)
             .collect();
         for part in parts {
-            if self.leave_behind(part, None) {
+            if self.leave_behind(part, None, (private, true)) {
                 self.subsurfaces.remove(&part);
             }
         }
@@ -81,7 +86,7 @@ impl PoiseState {
             .and_then(|wl| self.surface_to_window.get(&wl.id()))
             .copied();
         if let Some(window) = window
-            && self.leave_behind(sid, Some(window))
+            && self.leave_behind(sid, Some(window), (self.window_privacy(window), true))
         {
             self.subsurfaces.remove(&sid);
             self.scene_sync_pending = true;
@@ -89,7 +94,12 @@ impl PoiseState {
     }
 
     /// Move the picture of `sid` to an id of its own. Returns whether there is one to keep.
-    fn leave_behind(&mut self, sid: SurfaceId, part_of: Option<WindowId>) -> bool {
+    fn leave_behind(
+        &mut self,
+        sid: SurfaceId,
+        part_of: Option<WindowId>,
+        (private, is_part): (Privacy, bool),
+    ) -> bool {
         if self.lock_covers_screens() {
             return false;
         }
@@ -123,8 +133,22 @@ impl PoiseState {
             nodes,
             part_of,
             since_ms: self.now_ms(),
+            private,
+            is_part,
         });
         true
+    }
+
+    /// The last pictures of windows as private as `at_least`.
+    pub(crate) fn cover_leaving(&self, at_least: Privacy, covers: &mut Covers) {
+        for leaving in self.leaving.iter().filter(|l| l.private >= at_least) {
+            let how = if leaving.is_part {
+                &mut covers.left_out
+            } else {
+                &mut covers.plain
+            };
+            how.insert(leaving.surface);
+        }
     }
 
     /// Before the look draws: a part whose window is still open went alone, and at once.

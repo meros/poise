@@ -14,9 +14,9 @@
 use poise_math::{Point, Rect};
 use poise_scene::{InputRegion, SceneNodeId, SceneNodeKind, SurfaceId};
 use serde_json::{Value, json};
-use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::{Client, Resource};
 use smithay::wayland::compositor::{SurfaceAttributes, with_states};
 use tracing::debug;
 
@@ -34,6 +34,13 @@ pub struct DndIcon {
     scene_node: SceneNodeId,
     /// Sum of the client's buffer offsets since the drag began, in logical pixels.
     offset: Point,
+}
+
+impl DndIcon {
+    /// Its surface, and the client that drags.
+    pub(crate) fn owner(&self) -> Option<(SurfaceId, Client)> {
+        Some((self.surface_id, self.surface.client()?))
+    }
 }
 
 impl PoiseState {

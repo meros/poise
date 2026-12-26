@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use poise_math::Rect;
+use poise_types::Privacy;
 use serde::{Deserialize, Serialize};
 
 use crate::command::Direction;
@@ -170,6 +171,9 @@ pub struct WindowMeta {
     /// `opacity <n>`: 1 is as the app draws it.
     #[serde(default = "unit_scale", skip_serializing_if = "is_unit_scale")]
     pub opacity: f32,
+    /// `poise_private`. [`crate::WmState::privacy_of`] counts the windows it is a dialog of too.
+    #[serde(default, skip_serializing_if = "Privacy::is_off")]
+    pub private: Privacy,
 }
 
 /// Bounds of [`WindowMeta::view_scale`].

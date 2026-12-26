@@ -16,6 +16,7 @@ pub mod id;
 pub mod layout;
 mod no_effect;
 pub mod placement;
+pub mod private;
 pub mod session;
 pub mod snap;
 pub mod state;
@@ -35,7 +36,7 @@ pub use command::{
     Amount, CommandError, CursorWarp, Direction, FocusLayer, LayoutChoice, LayoutToggle,
     OutputPowerAction, ParseCommandError, PositionTarget, ResizeEdge, SplitOrientation, SwapTarget,
     Unit, WmCommand, parse_assign_rule, parse_command_list, parse_for_window_rule,
-    parse_sway_commands, parse_workspace_num,
+    parse_private_layer, parse_sway_commands, parse_workspace_num,
 };
 pub use criteria::{WindowCriteria, pattern_matches};
 pub use exec::{FLOATING_MIN, FocusWrapping, Grab};

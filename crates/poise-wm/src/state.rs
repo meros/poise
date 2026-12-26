@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use poise_desktop::Insets;
 use poise_math::{Point, Rect};
 use poise_shell::Edges;
-use poise_types::Setting;
+use poise_types::{Privacy, Setting};
 
 use crate::command::{
     CommandError, CursorWarp, OutputPowerAction, ParseCommandError, WmCommand, parse_command_list,
@@ -304,6 +304,7 @@ pub struct WmState {
     pub active_binding_mode: String,
     /// Per-layer-shell-namespace glass & blur material state (Posture `layer_effects`).
     pub layer_effects: BTreeMap<String, LayerEffects>,
+    pub private_layers: crate::private::PrivateLayers,
     /// Per-workspace compositor-side presentation transforms (`workspace_transform` command).
     pub workspace_transforms: BTreeMap<WorkspaceId, WorkspaceTransform>,
     next_transform_revision: u64,
@@ -417,6 +418,7 @@ impl WmState {
             default_layout: LayoutMode::SplitH,
             active_binding_mode: "default".to_string(),
             layer_effects: BTreeMap::new(),
+            private_layers: crate::private::PrivateLayers::default(),
             workspace_transforms: BTreeMap::new(),
             next_transform_revision: 1,
             window_rules: Vec::new(),
@@ -1174,6 +1176,7 @@ impl WmState {
             corner_radius: None,
             dim_inactive: None,
             opacity: 1.0,
+            private: Privacy::Off,
             urgent: false,
         }
     }
@@ -1674,6 +1677,7 @@ impl WmState {
             default_layout: self.default_layout,
             active_binding_mode: self.active_binding_mode.clone(),
             layer_effects: self.layer_effects.clone(),
+            private_layers: self.private_layers.clone(),
             workspace_transforms: self.workspace_transforms.clone(),
             next_transform_revision: self.next_transform_revision,
             window_rules: self.window_rules.clone(),
@@ -1745,7 +1749,20 @@ impl WmState {
             }
         }
         self.workspaces = snapshot.workspaces;
+        // Nor does it make a window public again.
+        let private: BTreeMap<WindowId, Privacy> = (self.containers.values())
+            .filter_map(|c| c.as_leaf().map(|meta| (meta.window, meta.private)))
+            .collect();
         self.containers = snapshot.containers;
+        for meta in self
+            .containers
+            .values_mut()
+            .filter_map(Container::as_leaf_mut)
+        {
+            if let Some(&now) = private.get(&meta.window) {
+                meta.private = now;
+            }
+        }
         self.window_to_node = snapshot.window_to_node;
         self.scratchpad = snapshot.scratchpad;
         self.focused_output = snapshot.focused_output;
@@ -2065,6 +2082,33 @@ impl WmState {
         self.applied_window_assigns.insert(window);
     }
 
+    /// The windows that rule `idx` matches and was not run for; with `mark` it counts as run now.
+    pub(crate) fn unapplied_matches(&mut self, idx: usize, mark: bool) -> Vec<NodeId> {
+        let rule = &self.window_rules[idx];
+        let matches: Vec<(WindowId, NodeId)> = (self.window_to_node.iter())
+            .filter(|(w, _)| {
+                let applied = self.applied_window_rules.get(w);
+                !applied.is_some_and(|a| a.contains(&idx))
+            })
+            .filter(|(_, id)| {
+                let Some(container) = self.containers.get(id) else {
+                    return false;
+                };
+                match &rule.criteria {
+                    Some(criteria) => self.container_matches(container, criteria),
+                    None => container.as_leaf().is_some_and(|meta| rule.matches(meta)),
+                }
+            })
+            .map(|(&w, &id)| (w, id))
+            .collect();
+        if mark {
+            for (w, _) in &matches {
+                self.applied_window_rules.entry(*w).or_default().insert(idx);
+            }
+        }
+        matches.into_iter().map(|(_, id)| id).collect()
+    }
+
     fn apply_rules_for_window(&mut self, window: WindowId, events: &mut Vec<WmEvent>) {
         let rule_count = self.window_rules.len();
         for idx in 0..rule_count {
@@ -2355,7 +2399,7 @@ impl WmState {
     }
 
     /// Run `cmd`; tree commands act on `selected`, or on what is focused.
-    fn run_command(
+    pub(crate) fn run_command(
         &mut self,
         cmd: WmCommand,
         selected: Option<NodeId>,
@@ -2426,6 +2470,23 @@ impl WmState {
             WmCommand::ForWindow(mut rule) => {
                 rule.precompile();
                 self.window_rules.push(*rule);
+                events.extend(self.apply_private_rules());
+            }
+            WmCommand::SetPrivateLayer { namespace, private } => {
+                if self.private_layers.config.contains_key(&namespace) {
+                    return Err(CommandError::failed(format!(
+                        "poise_private_layer {namespace}: the config sets it"
+                    )));
+                }
+                match private {
+                    Some(on) => {
+                        (self.private_layers.commands).insert(namespace.clone(), on);
+                    }
+                    None => {
+                        self.private_layers.commands.remove(&namespace);
+                    }
+                }
+                events.push(WmEvent::LayerEffectsUpdated { namespace });
             }
             WmCommand::SetHideLoneTab(on) => {
                 let next = on.unwrap_or(!self.hide_lone_tab);

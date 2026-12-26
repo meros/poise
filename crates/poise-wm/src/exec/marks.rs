@@ -8,7 +8,7 @@ use crate::tree::{Container, WindowMeta};
 
 impl WmState {
     /// Every container at and below the target.
-    fn target_nodes(&self, target: Target) -> Vec<NodeId> {
+    pub(super) fn target_nodes(&self, target: Target) -> Vec<NodeId> {
         match target.container {
             Some(id) => self.subtree(id),
             None => self.workspace_nodes(target.workspace),

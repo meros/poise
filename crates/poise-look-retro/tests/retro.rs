@@ -629,6 +629,7 @@ fn the_overview_has_the_wallpaper_in_its_pictures_only() {
             key: None,
             name: "1".to_string(),
             note: String::new(),
+            note_names: None,
             current: true,
         }],
         new_place: None,

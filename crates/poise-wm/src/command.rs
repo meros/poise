@@ -1,5 +1,5 @@
 use poise_types::setting::{border_width, number};
-use poise_types::{BadValue, LookKind, Setting, TitleClass, TitleColors};
+use poise_types::{BadValue, LookKind, Privacy, Setting, TitleClass, TitleColors};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -261,6 +261,15 @@ pub enum WmCommand {
     SetOpacity(Adjust),
     /// `dim_inactive <n>`: how much the window is dimmed without focus.
     SetWindowDim(f32),
+    /// `poise_private on|always|off|toggle`: keep the window out of shared pictures of the screen.
+    /// `None` toggles.
+    SetPrivate(Option<Privacy>),
+    /// `poise_private_layer <namespace> on|off|auto`; `None` is `auto`.
+    SetPrivateLayer {
+        namespace: String,
+        #[serde(default)]
+        private: Option<bool>,
+    },
     SetTitleFormat(String),
     /// Per-window backdrop blur override (`blur enable|disable|toggle`); `None` toggles.
     SetWindowBlur(Option<bool>),
@@ -866,6 +875,17 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             _ => None,
         }
         .ok_or_else(|| bad_value("dim_inactive", &rest, "must be 0 to 1")),
+        "poise_private" => match rest.as_slice() {
+            ["on"] => Ok(Some(Privacy::On)),
+            ["always"] => Ok(Some(Privacy::Always)),
+            ["off"] => Ok(Some(Privacy::Off)),
+            ["toggle"] => Ok(None),
+            _ => Err(expected("poise_private on|always|off|toggle")),
+        }
+        .map(WmCommand::SetPrivate),
+        "poise_private_layer" => parse_private_layer(&rest)
+            .map(|(namespace, private)| WmCommand::SetPrivateLayer { namespace, private })
+            .ok_or_else(|| expected("poise_private_layer <namespace> on|off|auto")),
         "hide_lone_tab" => Ok(WmCommand::SetHideLoneTab(parse_toggle(
             &rest,
             "hide_lone_tab on|off|enable|disable|toggle",
@@ -1469,6 +1489,21 @@ fn bad_value(name: &str, args: &[&str], expects: &str) -> ParseCommandError {
         written: [&[name], args].concat().join(" "),
         expects: expects.to_string(),
     })
+}
+
+/// The arguments of `poise_private_layer`.
+#[must_use]
+pub fn parse_private_layer(args: &[&str]) -> Option<(String, Option<bool>)> {
+    let [namespace, how] = args else {
+        return None;
+    };
+    let private = match *how {
+        "on" => Some(true),
+        "off" => Some(false),
+        "auto" => None,
+        _ => return None,
+    };
+    Some(((*namespace).to_string(), private))
 }
 
 fn parse_opacity(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {

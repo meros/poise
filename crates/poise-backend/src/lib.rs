@@ -22,6 +22,7 @@ pub(crate) mod lock_fade;
 pub mod nested;
 pub mod outputs;
 pub mod popups;
+pub mod privacy;
 pub mod protocols;
 pub mod renderer;
 pub mod runtime;

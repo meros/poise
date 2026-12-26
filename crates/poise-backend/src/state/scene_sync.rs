@@ -2,6 +2,7 @@
 
 use std::sync::atomic::Ordering;
 
+use poise_math::Rect;
 use poise_shell::{Edges, Focus, Shell, WindowPlan};
 use poise_types::{OutputId, Wallpaper, WindowId};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
@@ -32,9 +33,20 @@ impl PoiseState {
             }
             return false;
         }
+        if self.privacy_changes(plan) {
+            // Nothing changes on the screen, but every shared picture of it is out of date.
+            let screens: Vec<Rect> = self.world.outputs().map(|(_, o)| o.rect).collect();
+            self.scene.damage.add_rects(screens);
+        }
         self.plan.clone_from(plan);
         self.plan_rev += 1;
         true
+    }
+
+    /// Whether `plan` keeps other things out of shared pictures than the plan until now.
+    fn privacy_changes(&self, plan: &poise_shell::Plan) -> bool {
+        let is_new = |(w, p): (&WindowId, &WindowPlan)| self.window_privacy(*w) != p.private;
+        plan.private_layers != self.plan.private_layers || plan.windows.iter().any(is_new)
     }
 
     /// The window that the shell's plan gives the keyboard.

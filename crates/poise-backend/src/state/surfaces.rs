@@ -144,7 +144,7 @@ impl PoiseState {
         (visible, small)
     }
 
-    pub(super) fn collect_surface_with_subsurfaces(
+    pub(crate) fn collect_surface_with_subsurfaces(
         &self,
         sid: SurfaceId,
         out: &mut poise_scene::SurfaceSet,

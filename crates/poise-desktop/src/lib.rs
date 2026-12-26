@@ -90,6 +90,8 @@ pub struct PictureLabel {
     pub name: String,
     /// The title of the picked window, or how many windows there are.
     pub note: String,
+    /// The window that `note` is the title of.
+    pub note_names: Option<WindowId>,
     /// The user is there without the overview.
     pub current: bool,
 }
@@ -370,6 +372,8 @@ pub struct Slot {
     pub window: Option<WindowId>,
     pub rect: Rect,
     pub label: String,
+    /// Whose title the label has: of the several of a split, the most private one.
+    pub names: Option<WindowId>,
     /// The one that shows its content.
     pub active: bool,
     pub focused: bool,

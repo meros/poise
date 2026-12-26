@@ -669,6 +669,10 @@ pub struct PoiseConfig {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub workspace_gaps: BTreeMap<String, OwnGaps>,
     pub layer_effects: BTreeMap<String, LayerEffects>,
+    /// `poise_private_layer <namespace> on|off`: layer surfaces that are never, or always, in a
+    /// shared picture of the screen.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub private_layers: BTreeMap<String, bool>,
     pub custom_keybindings: Vec<Keybinding>,
     pub switch_bindings: Vec<SwitchBinding>,
     /// Sway `bindgesture` touchpad gesture bindings.
@@ -734,6 +738,7 @@ impl Default for PoiseConfig {
             workspace_outputs: Vec::new(),
             workspace_gaps: BTreeMap::new(),
             layer_effects: BTreeMap::new(),
+            private_layers: BTreeMap::new(),
             custom_keybindings: Vec::new(),
             switch_bindings: Vec::new(),
             gesture_bindings: Vec::new(),
@@ -759,6 +764,7 @@ pub struct ConfigDiff {
     pub wallpaper_changed: bool,
     pub outputs_changed: bool,
     pub layer_effects_changed: bool,
+    pub private_layers_changed: bool,
     pub window_rules_changed: bool,
     pub workspace_outputs_changed: bool,
     pub behavior_changed: bool,
@@ -774,6 +780,7 @@ impl ConfigDiff {
             || self.wallpaper_changed
             || self.outputs_changed
             || self.layer_effects_changed
+            || self.private_layers_changed
             || self.window_rules_changed
             || self.workspace_outputs_changed
             || self.behavior_changed
@@ -1001,6 +1008,7 @@ impl PoiseConfig {
             wallpaper_changed: self.wallpaper != next.wallpaper,
             outputs_changed: self.outputs != next.outputs,
             layer_effects_changed: self.layer_effects != next.layer_effects,
+            private_layers_changed: self.private_layers != next.private_layers,
             window_rules_changed: self.window_rules != next.window_rules
                 || self.window_assigns != next.window_assigns,
             workspace_outputs_changed: self.workspace_outputs != next.workspace_outputs,

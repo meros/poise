@@ -7,6 +7,7 @@ use std::os::unix::net::UnixStream;
 
 use poise_config::PoiseConfig;
 use poise_harness::input_client::InputTestClient;
+use poise_harness::taker::Taker;
 use poise_harness::{HeadlessCompositor, wait};
 use poise_render::RgbaFrame;
 use serde_json::Value;
@@ -135,6 +136,23 @@ fn drag_icon_goes_away_when_the_client_dies() {
     // The seat still works: the pointer moves and a later press is not stuck in a grab.
     ptr.virtual_pointer_button(BTN_LEFT, false);
     ptr.virtual_pointer_motion_absolute(20, 20, W, H);
+}
+
+/// What is dragged out of a private window is on the screen, and not in a share of it.
+#[test]
+fn the_icon_of_a_private_window_is_in_no_share() {
+    let comp = HeadlessCompositor::start_with_gles(W, H, flat_config(), true);
+    let tmp = TempDir::new().unwrap();
+    let mut portal = Taker::portal(&comp.wayland_socket);
+    let (_app, mut ptr) = start_drag(&comp);
+    ptr.virtual_pointer_motion_absolute(200, 60, W, H);
+    wait_icon(&comp, "the icon at the pointer", |v| {
+        v["rect"]["x"].as_f64() == Some(200.0)
+    });
+    assert!(is_red(&portal.take("screen"), 204, 64), "not private");
+    comp.run_command("[app_id=drag-source] poise_private on");
+    assert!(is_red(&capture(&comp, &tmp, "own.png"), 204, 64));
+    assert!(!is_red(&portal.take("screen"), 204, 64), "shared");
 }
 
 /// A file manager in miniature: one gray toplevel, a pointer, and a drag with an icon. Kept here

@@ -28,6 +28,7 @@ Version 0.9.0 is `4d19ebd7`. After it:
 | Settings of `edge` | sway's gaps, borders and `opacity`, SwayFX's effects and dimming, and `poise_edge`; all of them commands too, with warnings that name the range ([how](SETTINGS.md#the-look-edge)) | Landed |
 | Monitors (`fix/monitor-identity-and-modes`) | Workspaces follow the monitor to another connector; another monitor on a connector that stayed connected is read again; a lower mode when the best one is refused ([how](HARDWARE.md#screens)) | Landed |
 | Focus on request (`feat/focus-on-request`) | An app comes forward only when a click, key, touch or pen action stands behind it, and is marked urgent otherwise; an app opens on the workspace where it was started ([how](SWAY_PARITY.md#who-comes-forward-and-where-apps-open)) | Landed |
+| Private windows (`feat/private-windows`) | A rule keeps a window out of screen sharing ([how](PRIVATE_WINDOWS.md)) | Pull request |
 
 Work now lands as pull requests. The latest: **Step back**, an overview of all workspaces as small live
 pictures ([design](STEP_BACK.md)). All eight steps are done: it can be used, and its small pictures are

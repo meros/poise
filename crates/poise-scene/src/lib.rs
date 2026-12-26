@@ -14,11 +14,13 @@ pub type SurfaceSet =
 /// A map from surfaces, hashed as [`SurfaceSet`] is.
 pub type SurfaceMap<V> =
     std::collections::HashMap<SurfaceId, V, std::hash::BuildHasherDefault<Fingerprint>>;
+pub mod cover;
 pub mod graph;
 pub mod lock;
 pub mod motion;
 pub mod surface;
 
+pub use cover::Covers;
 pub use damage::{DamageTracker, NodeDamageState};
 pub use graph::{
     CrossfadeParams, HeavySides, HitTag, ResolvedClip, ResolvedGlass, ResolvedNode, SceneGraph,

@@ -15,7 +15,7 @@ mod resize;
 pub use floating::{FLOATING_MIN, Grab};
 pub use navigation::FocusWrapping;
 
-use poise_types::Setting;
+use poise_types::{Privacy, Setting};
 
 use crate::command::{CommandError, WmCommand};
 use crate::id::{NodeId, WorkspaceId};
@@ -178,6 +178,21 @@ impl WmState {
             }
             WmCommand::SetWindowDim(amount) => {
                 self.edit_window(target, |meta| meta.dim_inactive = Some(amount))
+            }
+            WmCommand::SetPrivate(private) => {
+                let now = self.first_window(target).map(|meta| meta.private);
+                let next = private.unwrap_or(match now.unwrap_or_default() {
+                    Privacy::Off => Privacy::On,
+                    Privacy::On | Privacy::Always => Privacy::Off,
+                });
+                self.edit_window(target, |meta| meta.private = next)?;
+                // It may be in the scratchpad, where no layout changes.
+                let nodes = self.target_nodes(target);
+                let windows = nodes
+                    .iter()
+                    .filter_map(|id| self.containers.get(id)?.as_leaf());
+                events.extend(windows.map(|m| WmEvent::WindowMetadataChanged { window: m.window }));
+                Ok(())
             }
             WmCommand::Set(setting) => match *setting {
                 Setting::CornerRadius(radius) => {

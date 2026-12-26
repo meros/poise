@@ -132,6 +132,9 @@ pub struct IpcTreeNode {
     pub window_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub foreign_toplevel_identifier: Option<String>,
+    /// `on` or `always` for a window that is kept out of screen sharing (`poise_private`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poise_private: Option<String>,
     /// X11 properties of `xwayland` windows (Sway: absent for Wayland-native windows).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_properties: Option<IpcWindowProperties>,
@@ -412,6 +415,7 @@ impl IpcTreeNode {
             shell: None,
             window_id: None,
             foreign_toplevel_identifier: None,
+            poise_private: None,
             window_properties: None,
             fullscreen_mode: 0,
             floating: None,
@@ -640,6 +644,10 @@ pub(crate) fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNod
     let mut node = describe_container(c, &wm.container_context(id)?);
     // The root of a workspace has the id of the workspace.
     node.id = node_ipc_id(wm, id);
+    if let Some(meta) = c.as_leaf() {
+        let private = wm.privacy_of(meta.window);
+        node.poise_private = private.is_private().then(|| private.name().to_string());
+    }
     // A window that asks for attention, or a container with one inside (sway's ipc-json).
     node.urgent = wm.has_urgent(id);
     if let ContainerKind::Branch { children, .. } = &c.kind {

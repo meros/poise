@@ -365,3 +365,16 @@ fn a_touchpad_is_one_however_its_name_is_written() {
     let input = parse_sway_config_with_base(src, None, None).config.input;
     assert!(!input.touchpad.natural_scroll, "on by default");
 }
+
+#[test]
+fn private_windows_and_panels() {
+    let src = "for_window [app_id=chat] poise_private on\n\
+               poise_private_layer bar off\npoise_private_layer toasts on\n\
+               poise_private_layer old on\npoise_private_layer old auto\n";
+    assert_silent(src);
+    let config = parse_sway_config_with_base(src, None, None).config;
+    let layers: Vec<_> = config.private_layers.into_iter().collect();
+    assert_eq!(layers, [("bar".into(), false), ("toasts".into(), true)]);
+    let text = only("poise_private_layer bar maybe");
+    assert!(text.contains("expected <namespace> on|off|auto"), "{text}");
+}

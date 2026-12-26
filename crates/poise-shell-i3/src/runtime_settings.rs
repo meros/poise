@@ -59,6 +59,9 @@ pub(crate) struct RuntimeSettings {
     /// Outputs that were powered off when they were unplugged: they come back dark.
     #[serde(deserialize_with = "or_default")]
     unplugged_off: BTreeSet<String>,
+    /// `poise_private_layer` as commands.
+    #[serde(deserialize_with = "or_default")]
+    private_layers: BTreeMap<String, bool>,
 }
 
 /// The settings of a list that this build knows too.
@@ -114,6 +117,7 @@ impl ShellI3 {
                 .iter()
                 .map(|o| o.port.clone())
                 .collect(),
+            private_layers: wm.private_layers.commands.clone(),
         }
     }
 
@@ -166,6 +170,7 @@ impl ShellI3 {
             events.extend(self.wm.set_hide_lone_tab(hide));
         }
         let wm = &mut self.wm;
+        wm.private_layers.commands = settings.private_layers;
         wm.inner_gap = settings.inner_gap.unwrap_or(wm.inner_gap);
         wm.outer_gap = settings.outer_gap.unwrap_or(wm.outer_gap);
         wm.side_gaps = settings.side_gaps.unwrap_or(wm.side_gaps);
