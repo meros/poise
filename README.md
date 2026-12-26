@@ -13,10 +13,12 @@ Poise reads your sway config, so you start with the keys and rules you have, and
 and keeps sway's window tree and commands.
 
 Poise is not a full desktop: panels, a launcher and a lock screen are other programs, and Waybar
-works. [Posture](https://github.com/meros/posture) is the desktop shell made as a pair with it:
-bar, launcher, control panel, notifications and lock screen; Poise draws the glass of its cards.
-Each works without the other. This is version 0.9, an early version: see
-[Limitations](#limitations).
+works. [Posture](https://github.com/meros/posture) is the desktop shell made as a pair with it: bar,
+launcher, control panel, notifications and lock screen; Poise draws the glass of its cards. Each
+works without the other. On GitHub, [a test in Posture's
+repository](https://github.com/meros/posture/blob/main/nix/pair-test.nix) installs and uses them
+together in a NixOS virtual machine, covering login, launcher, lock, password dialog, screen
+sharing, and log out. This is version 0.9, an early version: see [Limitations](#limitations).
 
 ## Features
 
