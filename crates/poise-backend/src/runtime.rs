@@ -378,6 +378,8 @@ impl SharedRuntime {
                 break;
             }
 
+            // A device came in with the events above. What follows may already send to the apps.
+            state.save_new_touchscreen();
             let _ = self.display.dispatch_clients(state);
             state.flush_scene_sync();
             state.finish_new_pointers();
@@ -390,7 +392,6 @@ impl SharedRuntime {
             // the commands before it queued (an output change, a frame to capture).
             state.poll_shell();
 
-            state.save_new_touchscreen();
             // Before the frame: an app starts on what it was told while this one is drawn.
             let _ = self.display.flush_clients();
 
