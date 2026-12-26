@@ -555,7 +555,16 @@ fn the_lock_fades_over_the_desktop() {
         let last = full(&d, scale);
         assert_no_canary(&last, "alpha 1");
         d.lock();
-        assert_same(&last, &full(&d, scale), 1, "alpha 1 is the locked picture");
+        // At most one step apart, but for a few pixels in a million: llvmpipe rounds a little
+        // differently on each kind of processor.
+        let locked = full(&d, scale);
+        assert_same(&last, &locked, 2, "alpha 1 is the locked picture");
+        let (diff, _) = last.diff(&locked, 1).expect("same size");
+        assert!(
+            diff.diff_ratio() < 0.0001,
+            "alpha 1 is the locked picture: {} pixels are two steps off",
+            diff.differing_pixels
+        );
     }
 }
 

@@ -1,0 +1,115 @@
+# What every pull request has to pass. It must answer within minutes: slow checks are in main.yml.
+#
+# Safe for a pull request from anybody: GitHub's own runners, a token that can only read, no
+# secrets. Only main writes the cache. GitHub keeps what a pull request's run stores apart from
+# main's, so a pull request can read main's cache but never change it.
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  # On main every commit keeps its own answer.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: What changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A pull request is checked as its merge with main, whose first parent is main.
+          fetch-depth: 2
+      - id: diff
+        name: Is it more than documents?
+        run: |
+          code=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # A test compares docs/SETTINGS.md with the parser.
+            git diff --name-only HEAD^1 HEAD | tee changed
+            grep -qvE '^(docs/.*|[^/]*\.md|LICENSE)$' changed \
+              || grep -qx 'docs/SETTINGS.md' changed || code=false
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+  rules:
+    name: Format and rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Format, crate rules, scripts, the vkms module
+        run: |
+          c=.#checks.x86_64-linux
+          nix build --no-link --print-build-logs --keep-going \
+            $c.fmt $c.crate-deps $c.bench-features $c.dev-scripts $c.vkms-module
+
+  clippy:
+    name: Clippy
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Get the tools
+        run: nix develop .#ci -c true
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cmd-format: nix develop .#ci -c {0}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: nix develop .#ci -c cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  tests:
+    name: Tests ${{ matrix.part }}/3
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    env:
+      # Fail instead of skipping when satellite or Xwayland is missing.
+      POISE_REQUIRE_XWAYLAND: "1"
+      # Slower than a laptop: more time before a wait counts as a hang.
+      POISE_TEST_TIMEOUT_SCALE: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Get the tools
+        run: nix develop .#ci -c true
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cmd-format: nix develop .#ci -c {0}
+          shared-key: tests
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build
+        run: nix develop .#ci -c cargo nextest run --locked --workspace --no-run
+      - name: The processor (software drawing rounds differently on each kind)
+        run: grep -m1 'model name' /proc/cpuinfo
+      - name: Run
+        run: >-
+          nix develop .#ci -c cargo nextest run --locked --workspace --no-fail-fast
+          --partition slice:${{ matrix.part }}/3
