@@ -5,7 +5,8 @@
 //! the `poise_config` event.
 //!
 //! The same box, in the middle of the screen, names the most important keys to somebody who has no
-//! config ([`PoiseConfig::first_run`]). It goes with the first window, or with a click.
+//! config ([`PoiseConfig::first_run`]). It goes with the first window, or with a click, and makes
+//! room for a launcher or another panel in its place.
 
 use std::sync::Arc;
 
@@ -14,8 +15,10 @@ use poise_config::first_run::{TERMINAL_KEY, keys_to_show};
 use poise_desktop::NoticeStyle;
 use poise_math::{Mat4, Point, Rect, Squircle};
 use poise_render::font::RendererTextMeasure;
-use poise_scene::{SceneNodeId, SceneNodeKind, SceneOverride, TextFont, TextMeasure};
-use poise_types::{ConfigProblem, ConfigReport, InForce, OutputId};
+use poise_scene::{
+    SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SurfaceSource, TextFont, TextMeasure,
+};
+use poise_types::{ConfigProblem, ConfigReport, InForce, LayerPlane, OutputId};
 use poise_wm::WmEvent;
 
 use crate::ShellI3;
@@ -43,6 +46,8 @@ pub(crate) struct ConfigNotice {
     /// The keys are to be shown, once no error is.
     welcome: bool,
     laid: Option<(Key, Laid)>,
+    /// A panel is where the keys are: a launcher that one of them opened. They wait.
+    covered: bool,
     measure: Option<Arc<RendererTextMeasure>>,
     /// The button that closed it: its release is not the client's either.
     pressed: Option<u32>,
@@ -166,9 +171,18 @@ impl ShellI3 {
         self.config_notice.laid = Some((key, laid));
     }
 
+    /// The notice is drawn above all panels. That is right for an error, but the keys must not
+    /// hide what one of them opens.
+    pub(crate) fn make_room_for_panels(&mut self, scene: &SceneGraph) {
+        let laid = self.config_notice.laid.as_ref();
+        self.config_notice.covered =
+            laid.is_some_and(|(key, laid)| key.welcome && panel_at(scene, laid.rect));
+    }
+
     /// Whether `at` is on the notice, which takes the pointer from what is below it.
     pub(crate) fn on_config_notice(&self, at: Point) -> bool {
-        (self.config_notice.laid.as_ref()).is_some_and(|(_, l)| l.rect.contains(at))
+        !self.config_notice.covered
+            && (self.config_notice.laid.as_ref()).is_some_and(|(_, l)| l.rect.contains(at))
     }
 
     /// A button on the notice closes it. Whether the press or release was the notice's.
@@ -190,7 +204,8 @@ impl ShellI3 {
 
     /// What draws the notice.
     pub(crate) fn config_notice_nodes(&self) -> Vec<SceneOverride> {
-        let Some((key, laid)) = &self.config_notice.laid else {
+        let laid = self.config_notice.laid.as_ref();
+        let Some((key, laid)) = laid.filter(|_| !self.config_notice.covered) else {
             return Vec::new();
         };
         let style = &key.style;
@@ -236,6 +251,25 @@ impl ShellI3 {
         });
         nodes.collect()
     }
+}
+
+/// Whether a client shows a panel above the windows that reaches into `rect`; a wallpaper or a
+/// bar at the edge does not.
+fn panel_at(scene: &SceneGraph, rect: Rect) -> bool {
+    let Some(root) = scene.get(scene.root) else {
+        return false;
+    };
+    let mut nodes = root.children.iter().filter_map(|id| scene.get(*id));
+    nodes.any(|n| {
+        let SceneNodeKind::LayerSurface { surface, .. } = n.kind else {
+            return false;
+        };
+        let shows = |s: &SurfaceSource| s.live_buffer.is_some();
+        n.visible
+            && n.z_index >= LayerPlane::Top.base_z_index()
+            && n.local_rect.intersects(rect)
+            && scene.surfaces.get(surface).is_some_and(shows)
+    })
 }
 
 fn font_of(style: &NoticeStyle, role: Role) -> TextFont {

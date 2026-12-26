@@ -175,6 +175,7 @@ impl Shell for ShellI3 {
     fn draw(&mut self, frame: &Frame<'_>, scene: &mut SceneGraph) -> bool {
         self.update_approval_prompt(frame.world.locked());
         self.update_config_notice(frame.world.locked());
+        self.make_room_for_panels(scene);
         self.draw_desktop(frame.world, frame.held, scene, frame.now_ms)
     }
 
