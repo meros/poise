@@ -25,6 +25,8 @@ mod gpu_reuse;
 mod hdr_gpu_readback;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod hdr_output;
+#[cfg(feature = "vulkan")]
+mod hidden_wallpaper;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod lock_glass;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
