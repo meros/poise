@@ -12,8 +12,8 @@ use poise_scene::{
 };
 use poise_shell::{Edges, World};
 use poise_types::{
-    FontDescription, GlassSurfaceKind, LayerEffects, MotionTime, OutputId, TextMeasure, TitleBars,
-    WindowBlur, WindowId, WindowShadow,
+    FontDescription, MotionTime, OutputId, TextMeasure, TitleBars, WindowBlur, WindowId,
+    WindowShadow,
 };
 
 use crate::cover::{self, Covers, DrawnPlace, Dress};
@@ -1331,7 +1331,7 @@ impl SceneReconciler {
     /// `only_time_moved`: nothing the look reads changed since the last pass, only the clock (an
     /// open or close transition, a crossfade, springs). A window that nothing animates is then
     /// left as it is: drawing it again would write what it already holds. At 40 windows that was
-    /// most of the cost of each frame of a transition (docs/history/efficiency.md, step 7b item 0).
+    /// most of the cost of each frame of a transition.
     #[allow(clippy::too_many_lines)]
     fn reconcile_nodes(
         &mut self,
@@ -2518,26 +2518,6 @@ impl SceneReconciler {
         self.resize_crossfades.clear();
         self.covers = Covers::default();
         self.invalidate();
-    }
-}
-
-/// Frosted glass for a badge tinted with `fill`, an sRGB colour.
-#[must_use]
-pub fn badge_glass_material(fill: [u8; 3]) -> LayerEffects {
-    LayerEffects {
-        blur: true,
-        liquid_glass: true,
-        surface: GlassSurfaceKind::ConvexSquircle,
-        refraction: 1.48,
-        reflection: 0.36,
-        frost_radius: 10.0,
-        frost: 0.56,
-        absorb: 0.16,
-        bezel: 8.0,
-        thickness: 24.0,
-        fill_color: format!("#{:02x}{:02x}{:02x}", fill[0], fill[1], fill[2]),
-        fill_alpha: 0.44,
-        ..LayerEffects::default()
     }
 }
 

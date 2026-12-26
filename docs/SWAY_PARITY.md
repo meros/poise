@@ -69,7 +69,8 @@ announced as `window` events (`move`, `floating`, `fullscreen_mode`, `mark`).
 
 ### Poise's own events
 
-Only a program that subscribes to them by name gets them.
+Only a program that subscribes to them by name gets them. What else Poise has for a bar or a
+launcher, and how to ask for it, is in [PANELS.md](PANELS.md).
 
 - `poise_overview`, with `change` `open` or `close`.
 - `poise_config`, when the config was read: `change` is `loaded` or `failed`. `errors` and `warnings`
@@ -105,8 +106,8 @@ As sway, unless it says otherwise. Not tried on real devices yet: the tests use 
 | A dark screen | A touch counts as activity, so it can wake the screen, but no app and no lock gets it. |
 | A palm while the pen is near | libinput drops it, when it knows the pen and the touchscreen as one device group. Poise and sway do nothing themselves. |
 
-These do nothing, and `--check-config` says so: `map_to_region`, `map_from_region`, `tool_mode`,
-`calibration_matrix` and `events`. Also missing: the buttons, rings and strips of drawing tablets
+`map_to_region`, `map_from_region`, `calibration_matrix` and `events` work too, for one device by its
+identifier, for its type and for `*`. `tool_mode` does nothing, and `--check-config` says so. Also missing: the buttons, rings and strips of drawing tablets
 (pads), drag and drop between apps by finger or pen, touch gestures for the desktop itself, and an
 on-screen keyboard.
 
@@ -202,6 +203,39 @@ it does not take you there. It has 60 seconds (sway: 30). Poise knows it by its 
 child of the process it started; an X11 app only by its token. This is for the first window. An
 `assign` rule comes first.
 
+## Windows that nobody sees
+
+Sway tells an app nothing about this. Poise does, with the `suspended` state of xdg-shell 6, after 3
+seconds out of sight (as Mutter), so that apps can stop working for nobody. It takes it back before
+the frame that shows the window.
+
+| Told | Not told |
+| --- | --- |
+| On a workspace that is not shown, or scrolled out of a strip | Seen in the overview, in a peek, or on its way in or out |
+| Behind another tab or in a stack | Its picture is taken: shared, or live in a panel such as Super+Tab or a pin |
+| In the scratchpad | Only covered by other windows |
+| Under something fullscreen | It has not drawn anything yet |
+| The screen is off, or locked (also when its picture is taken) | |
+
+- **Covered windows** are left out on purpose. A drag, or a window that turns see-through, would
+  uncover them with an old picture, and what covers a window exactly changes at every step of a drag.
+- **A change of its size** wakes a window for 3 seconds, so that it has drawn at the new size when you
+  see it. So does the input of an agent.
+- **A live switch** keeps the state.
+- There is no setting for it.
+
+What apps do with it is up to them, and **Chrome 159 does nothing yet**: its pages still count as
+visible. Newer Chromium source has a switch for it. Measured on 26 December 2026, one run each on a
+busy laptop, with three Chrome windows on a hidden workspace (an animation with a timer, music, a
+video call to itself): 38 % of one core without the state, 37 % with it, so no difference. Hidden
+windows got no frame callbacks before either, so the animation stood still in both. The music and the
+call went on at full rate in both.
+
+**The rest of xdg-shell 6** was checked for the same promise: tiled edges, `wm_capabilities`
+(fullscreen only), moving a popup and `suspended` work, and `configure_bounds` says "unknown", which
+the protocol allows. This was read in the code, not tried with every app. One thing is missing: a popup with `set_reactive` (version 3) does not find a
+new place when its window moves.
+
 ## Programs for sway
 
 Checked on 24 December 2026 with the programs of the flake's nixpkgs, with sway's default config and
@@ -211,7 +245,7 @@ December with the build of version 0.9.0.
 
 | Program | Result | Checked, and what differs from sway |
 | --- | --- | --- |
-| Waybar 0.16.0 | Works with a limit | Workspaces and a click on one, window title, mode, scratchpad, tray, keyboard layout. The layout stays the one at start when you switch it |
+| Waybar 0.16.0 | Works | Workspaces and a click on one, window title, mode, scratchpad, tray, keyboard layout. Since `input` events came, the layout should follow a switch: that was not tried with Waybar again |
 | autotiling 1.9.4 | Works | Same tree as in sway |
 | swayr 0.28.2 | Works | Next window, last window, tile, shuffle, list as JSON |
 | grim 1.5.0, slurp 1.5.0, grimshot 1.11 | Works | Screen, output, window, area, choice of a window, copy. While locked a picture is black; sway shows the lock |
@@ -228,13 +262,12 @@ December with the build of version 0.9.0.
 Programs that read the socket get the same text as from sway, byte for byte in the short answers,
 because some compare it: Waybar does with the answer to `subscribe`. Not as in sway yet:
 
-- No `input` event when the keyboard layout changes (Waybar, above). `input` commands do nothing at
-  run time: the settings are read from the config.
 - No `workspace` event `init`. The `focus` event that follows it comes.
-- `get_workspaces` has only the common fields. Outputs in `get_tree` have only `current_workspace`
-  of the fields of `get_outputs`. Windows have no `idle_inhibitors`, `inhibit_idle`,
+- `get_outputs` has no `features`, `hdr`, `allow_tearing`, `max_render_time` and `scale_filter`.
+  Outputs in `get_tree` have only `current_workspace` of its fields. Windows have no `idle_inhibitors`, `inhibit_idle`,
   `max_render_time`, `allow_tearing`, `tag` or `sandbox_*`.
-- `get_version` has no `loaded_config_file_name`.
+
+The types of the Rust library swayipc read every answer and event (`crates/poise-ipc/tests/events.rs`).
 
 ## How it is built
 

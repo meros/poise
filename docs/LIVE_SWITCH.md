@@ -60,11 +60,12 @@ Nothing stops, and `ctl` says why:
 | Workspaces, window tree, floating windows, focus, marks, scratchpad | Stay |
 | Layout engine and its columns or ratios, `workspace_transform` | Stay |
 | Clipboard | Stays |
-| `swaymsg` and other clients of `SWAYSOCK` | Stay connected. They hear that workspaces, outputs and mode changed |
+| `swaymsg` and other clients of `SWAYSOCK` | Stay connected. They hear that workspaces, outputs and mode changed. A panel can [ask again what this build can do](PANELS.md#when-to-ask-again) |
 | Session services, such as the bar and the idle manager | Not restarted |
 | Keyboard layout, Caps Lock, Num Lock, binding mode | Stay |
 | A locked screen | Stays locked, and shows no window at any moment. The lock screen stays connected, also right after a change of scale or mode |
 | Screens that are off | Stay off |
+| Apps that were told that nobody sees them | Sleep on |
 | `exec` lines of the config | Do not run again |
 | Open menus, drags | Close |
 | Held keys and buttons | Are let go |
@@ -143,8 +144,14 @@ the session.
 - **`SWAYSOCK` and X11.** The host owns both sockets and starts xwayland-satellite.
 
 The code: `crates/poise-host/src/`, on Poise's side `crates/poise-backend/src/host.rs` and
-`drm/host_session.rs`. Why it is built like this, and what was turned down, is in [the
-design](history/live-switch-design.md).
+`drm/host_session.rs`.
+
+**Why two processes, and why here.** What the apps would lose is the state of their protocol objects,
+which sits in Smithay beside the window manager: a process that kept it would hold most of Poise. So
+the cut is at the Wayland wire, and the host replays what it wrote down. Turned down: starting the
+new build in the same process (the same replay, and a crash still ends the session), apps that
+connect again by themselves (only Qt can), and loading the window manager as a library (covers too
+little, and a bad one ends the session).
 
 ## Tests and numbers
 

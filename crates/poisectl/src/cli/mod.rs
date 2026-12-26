@@ -1,6 +1,8 @@
 //! CLI command modules for `poisectl`.
 
 pub mod ai;
+mod installed;
+pub mod report;
 pub mod sway;
 
 pub fn print_help() {
@@ -13,6 +15,7 @@ pub fn print_help() {
          \x20 poisectl [-s <PATH>] ping               Exit 0 when Poise answers\n\
          \x20 poisectl [-s <PATH>] debug dump         Tree, screens, planes and frame times\n\
          \x20 poisectl [-s <PATH>] debug gpu-memory   What the renderer holds on the GPU\n\
+         \x20 poisectl report [SINCE]                 Logs for a bug report, in one file on this computer\n\
          \x20 poisectl [AI OPTIONS] ai <AI COMMAND>   For AI agents\n\
          \x20 poisectl [AI OPTIONS] mcp               The MCP server, on stdin and stdout\n\
          \n\

@@ -8,7 +8,7 @@ use std::time::Duration;
 use poise_backend::HeadlessConfig;
 use poise_backend::headless::run_headless;
 use poise_backend::host::{Pretend, take_host_fd};
-use poise_config::{InputAction, Keybinding, LookKind, OutputMapping, PoiseConfig, XwaylandMode};
+use poise_config::{DeviceSettings, InputAction, Keybinding, LookKind, PoiseConfig, XwaylandMode};
 use poise_input::Modifiers;
 use poise_wm::WmCommand;
 use smithay::backend::drm::DrmDeviceFd;
@@ -39,6 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut float_shell = false;
     let mut slow_exit = Duration::ZERO;
     let mut pretend = Pretend::default();
+    let mut without_features = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -62,10 +63,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--second-output" => cfg.more_outputs = vec![("HEADLESS-2".into(), 800, 600)],
             // The screen that every touchscreen and pen belongs to.
-            "--map-input" => config.input.map_to_output.push(OutputMapping {
-                input: "*".into(),
-                output: value()?,
-            }),
+            "--map-input" => {
+                let set = DeviceSettings {
+                    map_to_output: Some(value()?),
+                    ..DeviceSettings::default()
+                };
+                config.input.set_for("*", &set);
+            }
             "--inner-gap" => config.layout.inner_gap = value()?.parse()?,
             // A config with a binding mode: Escape leaves it.
             "--binding-mode" => config.custom_keybindings.push(Keybinding {
@@ -84,6 +88,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 cfg.lock_first_frame_limit = Some(Duration::from_secs_f32(value()?.parse()?));
             }
             "--without" => pretend.without.push(value()?),
+            // A name that `poise_features` does not have.
+            "--without-feature" => without_features.push(value()?),
             "--snapshot-format" => pretend.snapshot_format = Some(value()?.parse()?),
             "--protocol" => pretend.protocol = Some(value()?.parse()?),
             "--check-config" => return Ok(()),
@@ -94,6 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     cfg.pretend = pretend;
+    poise_ipc::features::pretend_without(without_features);
     cfg.shell = if float_shell {
         poise_shell_float::FloatShell::factory(config.engine_config(), config.terminal.clone())
     } else {

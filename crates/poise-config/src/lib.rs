@@ -3,6 +3,7 @@
 //! Zero Wayland, Smithay, or GPU dependencies.
 
 pub mod bindings;
+pub mod first_run;
 pub mod sway;
 mod sway_input;
 mod toml_check;
@@ -15,12 +16,13 @@ pub use bindings::{
 };
 use poise_input::{KeyCombo, Modifiers};
 use poise_math::{Oklch, SpringConfig};
+pub use poise_shell::DeviceSettings;
 /// The engine's settings and their parts live in `poise-shell` since step 8; re-exported so the
 /// config's users name them as before.
 pub use poise_shell::config::{
-    AccelProfile, EngineConfig, InputConfig, LockedBinding, OutputConfig, OutputMapping,
-    OutputModeConfig, PointerConfig, ShortcutsInhibitorPolicy, TouchpadConfig, WallpaperConfig,
-    XcursorTheme, XwaylandMode,
+    AccelProfile, EngineConfig, InputConfig, LockedBinding, OutputConfig, OutputModeConfig,
+    PointerConfig, ShortcutsInhibitorPolicy, TouchpadConfig, WallpaperConfig, XcursorTheme,
+    XwaylandMode,
 };
 use poise_types::{
     ConfigProblem, ConfigReport, CornerShape, EdgeSettings, FontDescription, InForce, MotionKind,
@@ -763,6 +765,10 @@ pub struct PoiseConfig {
     /// The file could not be read, so these are the built-in settings.
     #[serde(skip)]
     pub unreadable: bool,
+    /// There is no config, and this is the text that the settings are read from instead
+    /// ([`first_run`]).
+    #[serde(skip)]
+    pub first_run: Option<String>,
     /// The lines that are not applied as they are written.
     #[serde(skip)]
     pub parse_warnings: Vec<ConfigWarning>,
@@ -821,6 +827,7 @@ impl Default for PoiseConfig {
             ai_socket: false,
             config_error: true,
             unreadable: false,
+            first_run: None,
             parse_warnings: Vec::new(),
         }
     }
@@ -881,6 +888,7 @@ impl PoiseConfig {
         warnings.extend(unknown.iter().map(|key| toml_check::unknown_key(src, key)));
         warnings.sort_by_key(|w| w.line);
         cfg.parse_warnings = warnings;
+        cfg.input.settle();
         if let Some(appearance) = file.get("appearance").and_then(toml::Value::as_table) {
             cfg.appearance.explicit = Explicit::of_toml(appearance);
         }
@@ -914,11 +922,16 @@ impl PoiseConfig {
     }
 
     /// Auto-discover config: explicit path -> `~/.config/poise/config.toml` ->
-    /// `~/.config/poise/config` (in sway's syntax) -> `~/.config/sway/config` -> defaults.
+    /// `~/.config/poise/config` (in sway's syntax) -> `~/.config/sway/config` -> the settings of
+    /// [`Self::first_run`].
     pub fn load_auto(explicit: Option<&Path>) -> Result<(Self, Option<PathBuf>), ConfigError> {
         match Self::find_auto(explicit) {
             Some(path) => Ok((Self::load_file(&path)?, Some(path))),
-            None => Ok((Self::default(), None)),
+            None => {
+                let config = Self::first_run();
+                config.validate()?;
+                Ok((config, None))
+            }
         }
     }
 

@@ -15,7 +15,7 @@ pub const MAX_OUTPUT_POOLS: usize = 16;
 
 /// A target no frame has needed for this long is freed: the blur, glass, x-ray, snapshot and band
 /// targets of an output, offscreen group slots, and mipmap pyramids. Effects that stay on screen
-/// keep theirs; one that went away gives the memory back (docs/history/efficiency.md, item 9).
+/// keep theirs; one that went away gives the memory back.
 pub const RELEASE_AFTER: Duration = Duration::from_secs(10);
 
 /// Memory of large uploads that no upload has used for this long is freed. Making it again takes

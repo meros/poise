@@ -66,12 +66,23 @@ poisectl -s "$(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock | head -1)" output eDP-1 hdr 
 
 Take `hdr on` out of the config too. After a crash HDR always starts off.
 
-What is known: the kernel accepts everything and logs no error, and the 10-bit picture Poise draws is
-right (read back from the real card). The screen also has an HDR interface of Intel's own, which the
-kernel uses only up to eDP 1.4b. Writing its registers by hand while HDR was on did not help. The cause
-is not known. `dev/hdr-control-run.sh` shows HDR on the same screen with plain sway, to tell Poise from
-the kernel and the panel. The
-whole search is in [hardware-probe.md](history/hardware-probe.md#hdr-on-the-built-in-panel).
+What is known, from kernel 7.3.9 and its `xe` driver in December 2026:
+
+- The kernel accepts everything and logs no error, and pages flip. The 10-bit picture Poise draws is
+  right: `crates/poise-render/tests/hdr_gpu_readback.rs` reads it back from the real card, with GLES
+  and with Vulkan. It does not cover how the display engine reads the buffer.
+- It is not the link: SDR already runs with 10 bits there.
+- The screen also has an HDR interface of Intel's own, which the kernel uses only up to eDP 1.4b
+  (`intel_dp_aux_init_backlight_funcs`). So nothing turns on PQ decoding (register `0x344`) or sets
+  the level (`0x354`, in nits). Written by hand while HDR was on (200 nits, then `0x344` = `93`), the
+  panel read them back and stayed black in every step. They may have to be set during the mode set, or the cause is another.
+- Others see it too: a laptop with an Intel GPU and a Samsung OLED [goes black in
+  GNOME](https://discussion.fedoraproject.org/t/black-screen-when-turning-on-hdr-in-gnome/160877) and
+  works in Windows.
+
+The next step is `dev/hdr-control-run.sh`: it shows HDR on the same screen with plain sway, and reads
+the registers under both. A picture with sway means that Poise sets something wrong on the connector
+or the planes. Black there too means the kernel or the panel.
 
 ## Input
 

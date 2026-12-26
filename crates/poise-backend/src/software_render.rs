@@ -3,8 +3,8 @@
 //! llvmpipe (and lavapipe) wake every rasterizer thread for every scene they rasterize, even
 //! when one 64×64 tile changed, and each thread sleeps twice per scene. A Poise frame is two
 //! scenes (the linear `F16` scene, then the output), so a blinking cursor on an 8-core machine
-//! costs about 40 thread wakeups per frame. Wakeups scale with the thread count; see
-//! docs/PERFORMANCE.md and `crates/poise-render/tests/llvmpipe_wakeups.rs`.
+//! costs about 40 thread wakeups per frame. Wakeups scale with the thread count: a small frame with
+//! its readback took 7 with 1 thread, 12 with 2, 25 with 4 and 54 with 8.
 //!
 //! [`plan`] decides before any thread starts whether to cap `LP_NUM_THREADS`; [`apply`] sets
 //! it, and [`ThreadPlan::log`] reports the choice once logging is up. A user's own

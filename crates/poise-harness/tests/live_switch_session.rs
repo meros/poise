@@ -117,6 +117,43 @@ fn a_subscriber_stays_connected_over_kill_switch_and_back() {
     );
 }
 
+/// What `GET_VERSION` promises on this connection.
+fn features(ipc: &mut Ipc) -> Vec<String> {
+    ipc.send(GET_VERSION, "");
+    let version = ipc.reply(GET_VERSION);
+    serde_json::from_value(version["poise_features"].clone()).expect("poise_features")
+}
+
+/// A panel outlives the build it asked. `reload` tells it to ask again, on the same connection,
+/// and the answer is that of the build that runs now.
+#[test]
+fn a_panel_hears_when_to_ask_again_what_poise_can_do() {
+    let desk = HostedDesk::start();
+    let mut panel = Ipc::connect(&desk.ipc_socket);
+    panel.send(SUBSCRIBE, r#"["workspace"]"#);
+    assert_eq!(panel.reply(SUBSCRIBE)["success"], true);
+    let all = features(&mut panel);
+    assert_eq!(all, poise_ipc::features::FEATURES);
+
+    let fewer = desk.poise_command(&["--without-feature", "layer_effects"]);
+    let mut to_fewer = vec!["switch", "--"];
+    to_fewer.extend(fewer.iter().map(String::as_str));
+    for (args, has_it) in [(&to_fewer[..], false), (&["back"], true)] {
+        let (ok, reply) = desk.ctl(args);
+        assert!(ok, "{reply}");
+        loop {
+            let (ty, event) = panel.next().expect("the panel was disconnected");
+            assert_ne!(ty, SHUTDOWN, "{event}");
+            if event["change"] == "reload" {
+                break;
+            }
+        }
+        let now = features(&mut panel);
+        assert_eq!(now.contains(&"layer_effects".to_owned()), has_it, "{now:?}");
+        assert_eq!(now.len(), all.len() - usize::from(!has_it));
+    }
+}
+
 /// The binding mode outlives a switch, so a bar must hear the mode that is active, not `default`.
 #[test]
 fn a_mode_subscriber_hears_the_mode_that_is_active() {

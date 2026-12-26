@@ -108,8 +108,7 @@ impl WmState {
             has_parent: info.has_parent,
             min_size: nonzero(info.min_size),
             max_size: nonzero(info.max_size),
-            x11_modal: info.modal,
-            ..WindowHints::default()
+            modal: info.modal,
         };
         let placement = initial_placement(&hints);
         events.extend(self.set_window_shell(window, hints.shell));

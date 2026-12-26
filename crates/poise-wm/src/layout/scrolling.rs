@@ -146,8 +146,8 @@ pub struct ScrollingLayout {
     pub drag: Option<f32>,
 }
 
-/// How far ahead a fling looks at its speed, in seconds: where friction of `ScrollInertia`'s
-/// default rate would stop it.
+/// How far ahead a fling looks at its speed, in seconds: where friction at a rate
+/// of 5.5 a second would stop it.
 const FLING_TAU_S: f32 = 1.0 / 5.5;
 
 impl ScrollingLayout {

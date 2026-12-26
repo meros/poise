@@ -3,6 +3,7 @@
 //! Zero Wayland, Smithay, or GPU dependencies.
 
 pub mod client;
+pub mod features;
 pub mod protocol;
 pub mod server;
 mod sway_text;

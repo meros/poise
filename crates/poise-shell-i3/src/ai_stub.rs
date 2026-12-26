@@ -68,12 +68,6 @@ impl AiRuntimeBridge {
     }
 }
 
-/// Derive a deterministic sibling `POISE_AI_SOCK` path next to `ipc_socket`.
-#[must_use]
-pub fn default_ai_socket_for_ipc(ipc_socket: &Path) -> PathBuf {
-    poise_shell::default_ai_socket(ipc_socket)
-}
-
 /// No socket without agents.
 #[derive(Debug)]
 pub struct AiIpcServer;

@@ -2,6 +2,8 @@
 
 #[cfg(feature = "gles")]
 pub mod buffer;
+#[cfg(feature = "gles")]
+pub mod failed;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 pub mod mirror;
 #[cfg(feature = "gles")]

@@ -163,10 +163,11 @@ impl PoiseState {
         let now = self.now_ms();
         let preview =
             self.with_shell(|shell, _| shell.preview_open(&world, window, early_fullscreen, now));
-        // The scale of where it opens, ahead of the size: its first buffer is right for both.
+        // The scale of where it opens, ahead of the size, also for its subsurfaces: its first
+        // buffer is right for both.
         let opens_on = preview.as_ref().and_then(|p| p.output);
         self.toplevel_policy.set_opens_on(surface.id(), opens_on);
-        self.update_surface_output(surface);
+        self.update_all_surface_scales();
         match preview {
             Some(preview) => Self::configure_toplevel(toplevel, preview.size, &preview.states),
             None => Self::configure_toplevel(toplevel, (0, 0), &WindowStates::default()),
@@ -210,6 +211,8 @@ impl PoiseState {
         self.toplevel_policy.set_opens_on(surface.id(), None);
         if returned.is_some() {
             self.toplevel_policy.forget_surface(&surface.id());
+            self.suspension
+                .returned(window_id, &self.window_toplevels[&window_id]);
         }
         self.transactions.join(window_id);
         self.call_shell(|shell, me, fx| {
@@ -322,6 +325,9 @@ impl PoiseState {
         self.surface_to_window.remove(&surface.id());
         self.transactions.forget(window);
         let toplevel = self.window_toplevels.remove(&window);
+        if let Some(toplevel) = &toplevel {
+            crate::suspend::set_suspended(toplevel, false);
+        }
         self.foreign_toplevel_list.remove(window);
         self.remove_wlr_foreign_toplevel(window);
         self.close_toplevel(window);

@@ -1,7 +1,7 @@
 //! `xdg_popup` placement and rendering: context menus, tooltips, dropdowns, and every X11
 //! override-redirect window or menu, which xwayland-satellite turns into `xdg_popup`s.
 //!
-//! Popups are not part of the i3 tree (`Placement::Unmanaged`). Each one gets its own scene node
+//! Popups are not part of the i3 tree. Each one gets its own scene node
 //! at the scene root, above windows and the `top` layer but below `overlay`, positioned every
 //! frame from its parent's node (a toplevel window or another popup) plus the positioner
 //! geometry, which is unconstrained against the parent's output when the popup is created or

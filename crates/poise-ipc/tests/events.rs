@@ -1,12 +1,13 @@
 //! Every event we send must decode with the types of swayipc: a missing field ends the event
 //! stream of the client.
 
+use poise_ipc::features::FEATURES;
 use poise_ipc::{EventType, IpcMessage, IpcRouter, IpcSessionInfo, MessageType};
 use poise_math::Rect;
 use poise_wm::{WindowId, WmEvent, WmState};
 use swayipc_types::{
-    BindingEvent, ModeEvent, Node, NodeLayout, NodeType, OutputEvent, TickEvent, WindowChange,
-    WindowEvent, WorkspaceChange, WorkspaceEvent,
+    BindingEvent, InputEvent, ModeEvent, Node, NodeLayout, NodeType, OutputEvent, TickEvent,
+    WindowChange, WindowEvent, WorkspaceChange, WorkspaceEvent,
 };
 
 #[derive(Debug)]
@@ -45,6 +46,7 @@ fn decode(wm: &WmState, events: &[WmEvent]) -> Vec<Event> {
                     let event: serde_json::Value = parse(payload);
                     assert!(event["change"] == "open" || event["change"] == "close");
                 }
+                EventType::Input => drop(parse::<InputEvent>(payload)),
                 EventType::PoiseConfig => drop(parse::<serde_json::Value>(payload)),
                 other => panic!("unexpected event {other:?}"),
             }
@@ -334,16 +336,13 @@ fn real_border_width_inputs_and_seats_reported_over_ipc() {
             input_type: "keyboard".to_string(),
             vendor: 10,
             product: 20,
-            repeat_delay: Some(180),
-            repeat_rate: Some(45),
-            natural_scroll: None,
-            accel_profile: None,
-            pointer_accel: None,
-            tap: None,
-            dwt: None,
-            middle_emulation: None,
-            click_method: None,
-            scroll_factor: None,
+            set: poise_wm::DeviceSettings {
+                repeat_delay: Some(180),
+                repeat_rate: Some(45),
+                ..Default::default()
+            },
+            layouts: vec!["English (US)".to_string(), "Swedish".to_string()],
+            active_layout: 1,
         },
         poise_wm::InputDeviceInfo {
             identifier: "30:40:Touchscreen".to_string(),
@@ -351,16 +350,7 @@ fn real_border_width_inputs_and_seats_reported_over_ipc() {
             input_type: "touch".to_string(),
             vendor: 30,
             product: 40,
-            repeat_delay: None,
-            repeat_rate: None,
-            natural_scroll: None,
-            accel_profile: None,
-            pointer_accel: None,
-            tap: None,
-            dwt: None,
-            middle_emulation: None,
-            click_method: None,
-            scroll_factor: None,
+            ..Default::default()
         },
     ];
     let _w = open(&mut wm, "foot");
@@ -369,11 +359,7 @@ fn real_border_width_inputs_and_seats_reported_over_ipc() {
     let win_node = &tree.nodes[1].nodes[0].nodes[0];
     assert_eq!(win_node.current_border_width, 4);
 
-    let layouts = vec!["English (US)".to_string()];
-    let info = IpcSessionInfo {
-        xkb_layouts: &layouts,
-        ..IpcSessionInfo::default()
-    };
+    let info = IpcSessionInfo::default();
     let inputs_out = IpcRouter::handle_message(
         &IpcMessage::new(MessageType::GetInputs, Vec::new()),
         &mut wm,
@@ -388,6 +374,8 @@ fn real_border_width_inputs_and_seats_reported_over_ipc() {
     let raw_inputs: Vec<serde_json::Value> = parse(&inputs_out.reply.payload);
     assert_eq!(raw_inputs[0]["repeat_delay"], 180);
     assert_eq!(raw_inputs[0]["repeat_rate"], 45);
+    assert_eq!(raw_inputs[0]["xkb_active_layout_name"], "Swedish");
+    assert_eq!(raw_inputs[1].get("libinput"), None);
 
     let seats_out = IpcRouter::handle_message(
         &IpcMessage::new(MessageType::GetSeats, Vec::new()),
@@ -401,6 +389,71 @@ fn real_border_width_inputs_and_seats_reported_over_ipc() {
     // keyboard (2) | touch (4) = 6
     assert_eq!(seats[0].capabilities, 6);
     assert_eq!(seats[0].devices.len(), 2);
+}
+
+/// The types of the library swayipc take every answer: a field it needs and does not find is an
+/// error for the whole answer.
+#[test]
+fn swayipc_reads_every_answer() {
+    use MessageType as M;
+    let mut wm = WmState::new();
+    let area = Rect::new(0.0, 0.0, 1280.0, 720.0);
+    let output = wm.add_output("DP-1", area, 1.0);
+    let _w = open(&mut wm, "foot");
+    wm.run_commands("mark here");
+    wm.disabled_outputs.push(poise_wm::DisabledOutput {
+        name: "DP-2".to_string(),
+        make: "Maker".to_string(),
+        model: "Model".to_string(),
+        serial: "1".to_string(),
+        modes: Vec::new(),
+    });
+    let session = IpcSessionInfo {
+        config_path: "/home/me/.config/poise/config",
+        config_text: "gaps inner 4",
+        ..IpcSessionInfo::default()
+    };
+    let mut ask = |kind, payload: &str| -> Vec<u8> {
+        let msg = IpcMessage::new(kind, payload.as_bytes());
+        let answer = IpcRouter::handle_message(&msg, &mut wm, &session).expect("an answer");
+        answer.reply.payload
+    };
+
+    let version: swayipc_types::Version = parse(&ask(M::GetVersion, ""));
+    assert_eq!(version.loaded_config_file_name, session.config_path);
+    let version: serde_json::Value = parse(&ask(M::GetVersion, ""));
+    assert_eq!(version["poise_features"], serde_json::json!(FEATURES));
+    let config: swayipc_types::Config = parse(&ask(M::GetConfig, ""));
+    assert_eq!(config.config, session.config_text);
+    let state: swayipc_types::BindingState = parse(&ask(M::GetBindingState, ""));
+    assert_eq!(state.name, "default");
+    parse::<Vec<String>>(&ask(M::GetBindingModes, ""));
+    parse::<Vec<String>>(&ask(M::GetBarConfig, ""));
+    assert_eq!(parse::<Vec<String>>(&ask(M::GetMarks, "")), ["here"]);
+    for (kind, payload) in [(M::Subscribe, r#"["window"]"#), (M::SendTick, "hello")] {
+        let done: swayipc_types::Success = parse(&ask(kind, payload));
+        assert!(done.success, "{kind:?}");
+    }
+    let done: Vec<swayipc_types::CommandOutcome> = parse(&ask(M::RunCommand, "nop; no_such"));
+    assert!(done[0].success && done[0].error.is_none(), "{done:?}");
+    assert!(done[1].error.as_ref().expect("an error").parse_error);
+
+    let tree: Node = parse(&ask(M::GetTree, ""));
+    let outputs: Vec<swayipc_types::Output> = parse(&ask(M::GetOutputs, ""));
+    let workspaces: Vec<swayipc_types::Workspace> = parse(&ask(M::GetWorkspaces, ""));
+    assert_eq!((outputs.len(), workspaces.len()), (2, 1));
+    // One thing has one id in all answers.
+    let in_tree = &tree.nodes[1];
+    assert_eq!(outputs[0].id, Some(in_tree.id), "{output:?}");
+    assert_eq!(workspaces[0].id, in_tree.nodes[0].id);
+    assert_eq!(workspaces[0].focus, in_tree.nodes[0].focus);
+    assert_eq!(workspaces[0].layout, in_tree.nodes[0].layout);
+    assert!(workspaces[0].focused, "its window has the focus");
+    // What the library does not ask for, sway sends too.
+    let raw: serde_json::Value = parse(&ask(M::GetWorkspaces, ""));
+    assert_eq!(raw[0]["type"], "workspace");
+    assert_eq!(raw[0]["nodes"], serde_json::json!([]));
+    assert_eq!(raw[0]["fullscreen_mode"], 1);
 }
 
 /// Send `payload` as `kind`; the bytes that go to the client.

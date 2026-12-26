@@ -36,7 +36,6 @@ pub mod swipe;
 pub mod system_menu;
 
 pub use bindings::{KeyContext, KeyDecision, KeyId, KeyReadings, KeySource, resolve_keymap};
-pub use config::wm_input_devices;
 pub use gesture::GestureRoute;
 pub use input::Routed;
 pub use mode::{InputEvent, ModeOutcome, NormalMode, PointerButton, tab_child_node};
@@ -101,6 +100,8 @@ pub struct ShellI3 {
     pub(crate) settings_set: Vec<Setting>,
     /// `seat <name> hide_cursor` as a command, over what the config says.
     pub(crate) hide_cursor_set: HideCursor,
+    /// What `input` commands set since the config was read.
+    pub(crate) input_set: Vec<(String, poise_config::DeviceSettings)>,
     /// What `GET_CONFIG` answers: the loaded file's text ([`config::config_text`]).
     pub config_raw: String,
     /// The key and switch bindings, with every key under the name presses are read as.
@@ -152,7 +153,10 @@ impl ShellI3 {
     pub fn new(config: PoiseConfig, config_path: Option<PathBuf>, animate_layout: bool) -> Self {
         let config_report = config.report(config_path.as_deref());
         let mut shell = Self {
-            config_notice: config_notice::ConfigNotice::new(&config_report),
+            config_notice: config_notice::ConfigNotice::new(
+                &config_report,
+                config.first_run.is_some(),
+            ),
             config_report,
             look: make_look(&config.appearance, config.appearance.look, animate_layout),
             last_look: None,
@@ -175,6 +179,7 @@ impl ShellI3 {
             title_colors_set: Vec::new(),
             settings_set: Vec::new(),
             hide_cursor_set: HideCursor::default(),
+            input_set: Vec::new(),
             keys: bindings::KeyRouter::default(),
             gestures: poise_input::GestureTracker::new(),
             gesture_claim: gesture::Claim::None,

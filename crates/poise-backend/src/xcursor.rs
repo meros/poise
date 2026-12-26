@@ -211,7 +211,7 @@ fn default_icon_search_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn expand_tilde(path: &str) -> PathBuf {
+pub(crate) fn expand_tilde(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/")
         && let Some(home) = std::env::var_os("HOME")
     {

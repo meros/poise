@@ -17,6 +17,7 @@ poise-shell = { workspace = true }
 poise-input = { workspace = true }
 poise-render = { workspace = true, features = ["gles", "vulkan"] }
 smithay = { workspace = true }
+input = { workspace = true }
 calloop = { workspace = true }
 wayland-server = { workspace = true }
 wayland-backend = { workspace = true }

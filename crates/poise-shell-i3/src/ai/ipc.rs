@@ -29,13 +29,6 @@ use tracing::{debug, warn};
 
 use super::{AiEngine, LayerSurfaceInfo};
 
-/// Derive a deterministic sibling `POISE_AI_SOCK` path next to `ipc_socket` when no explicit
-/// `--ai-socket` path was supplied (so isolated `TempDir` harnesses never collide).
-#[must_use]
-pub fn default_ai_socket_for_ipc(ipc_socket: &Path) -> PathBuf {
-    poise_shell::default_ai_socket(ipc_socket)
-}
-
 /// Pending server-side wait trigger armed by `ai.wait_for_event` or `ai.wait_for_window`.
 pub struct PendingWait {
     pub id: Value,

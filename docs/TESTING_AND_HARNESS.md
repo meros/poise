@@ -41,14 +41,43 @@ compositor for each file took most of a test build. A new file needs a line `mod
 `cargo nextest run -p poise-harness overview::`. Use nextest, which gives every test a process of
 its own; some tests set variables of their process.
 
-Tests with `#[ignore]` need a graphics card, or measure something. `dev/gate.sh` runs most of those
-that need the card.
+Tests with `#[ignore]` need a graphics card or an older build, draw pictures, or measure something.
+`dev/gate.sh` runs most of those that need the card.
 
 `dev/run-sway-parity.sh` sends the same commands to Poise and to a real sway, and compares the
 trees: see [SWAY_PARITY.md](SWAY_PARITY.md).
 
 `crates/poise-config/tests/settings_doc.rs` compares [SETTINGS.md](SETTINGS.md) with the parser. A
 new setting, command or default has to be in that page.
+
+## Switches for tests and debugging
+
+These are environment variables. What a user can set is in
+[SETTINGS.md](SETTINGS.md#environment-variables).
+
+| Variable | What it does |
+| --- | --- |
+| **For any test run** | |
+| `POISE_FAILED_FRAMES=<dir>` | A comparison of pictures that fails saves them there |
+| `POISE_UPDATE_GOLDENS=1` | Draws the golden pictures again (`just update-goldens`) |
+| `POISE_TEST_RENDERER=vulkan` | The harness draws with Vulkan |
+| `POISE_TEST_TIMEOUT_SCALE=<n>` | Longer limits, for a slow computer |
+| `POISE_REQUIRE_XWAYLAND=1` | Fails instead of skips where Xwayland is missing |
+| **For one test** | |
+| `POISE_FUZZ=<n>`, `POISE_SEED=<n>` | Rounds of the random tests of `host_relay` and `live_switch_hostile`, and the first seed of `host_relay` |
+| `POISE_SWAY_BIN`, `POISE_PARITY_RUNS`, `POISE_PARITY_SEED` | The comparison with sway; `dev/run-sway-parity.sh` sets them |
+| `POISE_PARITY_REPORT=1` | Prints how far GLES and Vulkan are apart in each picture, and does not fail |
+| `POISE_OLD`, `POISE_OLD_TEST` | An older `poise` and `test-poise`, for the switches from and to an older build |
+| `POISE_GTK_PROBE` | The program made from `tests/clients/gtk-probe.c`, for `live_switch_gtk` |
+| `POISE_BIN`, `POISE_SHOT_DIR` | The `poise` that `vulkan_window_gpu` and the scripts in `dev/` run, and where that test keeps its pictures |
+| `POISE_EDGE_SHOT_*` | Pictures of a sway config: see `tests/edge_shot.rs` |
+| `POISE_LOAD`, `POISE_LOAD_SECS` | A busy graphics card, or frames beside one: see `gpu_load.rs` |
+| **Read by Poise itself** | |
+| `POISE_VULKAN_FAIL=start\|frame\|lost\|crash\|hang\|crash-late` | Vulkan fails in this way |
+| `POISE_TEST_AUTO_SOFTWARE=1` | `auto` may take a Vulkan that draws in software |
+| `POISE_GLES_NO_FETCH=1` | GLES blends without reading the picture back, as on a card that cannot |
+| `POISE_VK_ALLOC_SITES=1` | Logs at the end which code asked for Vulkan memory |
+| `POISE_TEST_HDR`, `POISE_TEST_LIGHT_FAILURES`, `POISE_TEST_GPU_RESTORE_DELAY_MS` | A pretended HDR screen, frames that fail, and a slow return of graphics memory. The scripts for virtual screens set them |
 
 ## Writing a harness test
 
@@ -130,7 +159,7 @@ What only a real screen can show, after a change to screens, input or the sessio
    where it was.
 7. Log out: the login screen is back.
 
-Then `dev/collect-logs.sh`.
+Then `poisectl report`.
 
 ## Real Chrome
 

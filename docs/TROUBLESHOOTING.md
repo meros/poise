@@ -75,9 +75,15 @@ poise-host --admin-socket $XDG_RUNTIME_DIR/wayland-1.host ctl status
 
 ## Report a problem
 
-`dev/collect-logs.sh`, in a checkout, puts the logs into one file and prints its name. The file
-holds window titles and app names: look through it before you give it to anybody. Add what you did,
-what you saw, on which screen, and the time.
+```sh
+poisectl report
+```
+
+It puts the logs of the last hours, crash reports and facts about the computer into one file and
+prints its name. For an earlier time: `poisectl report "yesterday 18:00"`. The file stays on your
+computer and is sent to nobody. It holds window titles and app names: look through it before you give
+it to anybody. `ABOUT.txt` in it says what is where. Add what you did, what you saw, on which screen,
+and the time.
 
 There is no issue list yet, and no support is promised: see
 [SCOPE.md](SCOPE.md#if-something-breaks), which also says how to report a security problem.
