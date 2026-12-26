@@ -1761,6 +1761,7 @@ dependencies = [
  "poise-ai",
  "poise-ipc",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

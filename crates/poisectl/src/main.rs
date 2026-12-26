@@ -45,6 +45,10 @@ fn main() {
             cli::ai::run_ai_subcommand(ai_socket, ai_token.as_deref(), &raw_args[idx + 1..]);
             return;
         }
+        Some("report") => {
+            cli::report::run_report(&raw_args[idx + 1..]);
+            return;
+        }
         Some("mcp") => {
             cli::ai::run_mcp_subcommand(ai_socket, ai_token.as_deref());
             return;
