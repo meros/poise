@@ -23,6 +23,8 @@ base. That comes first, in small steps that change nothing on the screen.
 | The empty last place | A click makes a new workspace, a drop moves the window there. It gets the lowest free number |
 
 - **Order:** as in the bar (sway's order), never the latest used, so that places stay put.
+  While it closes they stay too: it goes nearer to the place that was picked, also when the new
+  workspace gets a number in the middle or the empty one that was left is gone.
 - **The wallpaper stays put,** at its full size, while the overview opens, is open and closes. Only
   the windows shrink. The first version gave each workspace a small wallpaper of its own on a dim
   background; the owner tried it and wanted one wallpaper with only windows on it.
@@ -169,7 +171,7 @@ any point for a floating window.
   move does. Nothing is stretched: a picture is scaled evenly.
 - **At rest it draws nothing** and sets no timer. A frame comes only when a shown app draws.
 - **One step of the fingers writes one view for each workspace,** not one for each window, and runs
-  no layout. A carried window stays one node group that moves, or group P's drag shortcut
+  no layout. A carried window stays one node group that moves, or the drag shortcut
   (`crates/poise-render/src/kept.rs`) falls back to a full compile.
 - **Hidden windows draw only while shown.** They get no frame callbacks today, but for a client that
   captures them (`state/frame_callbacks.rs`). The overview uses the same rule.
@@ -200,7 +202,7 @@ sway it sends neither. Before step 5 an overview came as sway's `mode` event, wh
 
 ## Steps
 
-Based on `main` after group P. Each step lands by itself, with all tests that exist today unchanged
+Each step lands by itself, with all tests that exist today unchanged
 through step 4.
 
 | Step | What | Proof |

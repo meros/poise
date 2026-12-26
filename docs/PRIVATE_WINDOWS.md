@@ -81,7 +81,7 @@ is the rule above. It is a command and a setting.
 ## Why these choices
 
 - **The name.** niri says `block-out-from`, Hyprland `no_screen_share`. Sway has neither, so by our
-  [rule for names](history/landscape-2026-12.md#names-and-files) it starts with `poise_`.
+  [rule for names](SWAY_PARITY.md#two-rules) it starts with `poise_`.
 - **Two levels.** niri has them too. A screenshot is something you do on purpose and see before you
   send it. Black boxes in it would mostly annoy, so it needs `always`.
 - **Refusing a private window alone.** Others share a black window, and you find out from the people

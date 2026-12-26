@@ -441,32 +441,6 @@ impl WmState {
         }
     }
 
-    /// Size of `id` in its split, where 1 is an equal share.
-    #[must_use]
-    pub fn relative_size(&self, id: NodeId) -> f32 {
-        let Some(parent) = self.parent(id) else {
-            return 1.0;
-        };
-        let horizontal = self
-            .layout_of(parent)
-            .is_some_and(LayoutMode::is_horizontal);
-        let size = |id: &NodeId| {
-            let c = &self.containers[id];
-            if horizontal {
-                c.width_fraction
-            } else {
-                c.height_fraction
-            }
-        };
-        let siblings = self.children(parent);
-        let total: f32 = siblings.iter().map(size).sum();
-        if total > 0.0 && siblings.contains(&id) {
-            size(&id) * siblings.len() as f32 / total
-        } else {
-            1.0
-        }
-    }
-
     /// Put `id` next to `fixed`, in whatever list that is in.
     pub(crate) fn add_sibling(&mut self, fixed: NodeId, id: NodeId, after: bool) {
         self.detach(id);

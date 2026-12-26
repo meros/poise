@@ -205,7 +205,7 @@ fn the_copy_is_under_the_pointer_in_every_frame_on_both_outputs() {
 }
 
 /// A step of the carried copy changes its view alone, and the scene patches its paint order there
-/// instead of walking the desktop (the drag shortcut, docs/history/efficiency.md). The counter is
+/// instead of walking the desktop (the drag shortcut). The counter is
 /// process-wide, and nextest runs each test in a process of its own.
 #[test]
 fn a_carried_tile_step_patches_the_paint_order_and_the_graph() {

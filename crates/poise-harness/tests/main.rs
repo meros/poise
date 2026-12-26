@@ -80,7 +80,6 @@ mod sway_parity;
 mod sway_shortcuts;
 mod target_size_first;
 mod tiled_drag;
-mod title_bars_shot;
 mod touch_and_pen;
 mod transaction_settle;
 mod tree_ipc;

@@ -155,40 +155,6 @@ pub fn update_font_description(description: Option<FontDescription>) {
     }
 }
 
-/// Fonts looks registered with [`register_font`], loaded into every font system built after.
-static REGISTERED_FONTS: Mutex<Vec<Arc<[u8]>>> = Mutex::new(Vec::new());
-
-/// Make a font file (TrueType or OpenType bytes) available to every atlas by its family name,
-/// as [`FontFamily::Named`]. Atlases that follow [`configure_fonts`] pick it up when they next
-/// lay out text; atlases built with fixed fonts see fonts registered before they were built.
-/// Registering the same bytes again does nothing.
-pub fn register_font(bytes: Arc<[u8]>) {
-    {
-        let mut fonts = REGISTERED_FONTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if fonts.iter().any(|f| **f == *bytes) {
-            return;
-        }
-        fonts.push(bytes);
-    }
-    let mut guard = GLOBAL_SETTINGS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard.0 += 1;
-    GLOBAL_GENERATION.store(guard.0, Ordering::Release);
-}
-
-/// Load the registered fonts into `db`.
-fn load_registered_fonts(db: &mut Database) {
-    let fonts = REGISTERED_FONTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for bytes in fonts.iter() {
-        db.load_font_source(Source::Binary(Arc::new(Arc::clone(bytes))));
-    }
-}
-
 fn global_settings() -> (u64, FontSettings) {
     let guard = GLOBAL_SETTINGS
         .lock()
@@ -443,7 +409,6 @@ fn build_font_system(settings: &FontSettings) -> (FontSystem, TextStyle) {
 
 fn build_system_font_system(desc: Option<&FontDescription>) -> (FontSystem, TextStyle) {
     let mut db = SYSTEM_DATABASE.clone();
-    load_registered_fonts(&mut db);
     db.load_font_source(Source::Binary(Arc::new(EMBEDDED_FONT_BYTES)));
 
     // `Database` has no getters for its generic families, so re-resolve fontconfig's aliases
@@ -1086,7 +1051,6 @@ fn build_embedded_font_system() -> FontSystem {
     let mut db = Database::new();
     db.load_font_source(Source::Binary(Arc::new(EMBEDDED_FONT_BYTES)));
     db.load_font_source(Source::Binary(Arc::new(EMBEDDED_BOLD_FONT_BYTES)));
-    load_registered_fonts(&mut db);
     db.set_sans_serif_family("Inter");
     db.set_serif_family("Inter");
     db.set_monospace_family("Inter");
@@ -1108,8 +1072,8 @@ pub fn measure_text_width_in(text: &str, font: &TextFont, font_size_px: f32) -> 
     atlas.measure_text_width(text, font, font_size_px)
 }
 
-/// [`TextMeasure`] with the fonts the renderer draws with: it follows [`configure_fonts`] and
-/// [`register_font`] as the renderer's atlases do. Measuring rasterizes nothing.
+/// [`TextMeasure`] with the fonts the renderer draws with: it follows [`configure_fonts`] as
+/// the renderer's atlases do. Measuring rasterizes nothing.
 pub struct RendererTextMeasure {
     atlas: Mutex<GlyphAtlas>,
 }
@@ -1363,47 +1327,6 @@ mod tests {
         assert!(truncated <= measured * 0.5 + 0.5);
     }
 
-    fn rss_kib() -> u64 {
-        std::fs::read_to_string("/proc/self/status")
-            .ok()
-            .and_then(|s| {
-                s.lines()
-                    .find(|l| l.starts_with("VmRSS:"))
-                    .and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
-            })
-            .unwrap_or(0)
-    }
-
-    /// Startup and memory cost of the system font source on this machine:
-    /// `cargo nextest run -p poise-render font::tests::measure_system_font_cost --run-ignored only --no-capture`
-    #[test]
-    #[ignore = "measurement, depends on the host's fonts"]
-    fn measure_system_font_cost() {
-        let rss0 = rss_kib();
-        let t = std::time::Instant::now();
-        let faces = SYSTEM_DATABASE.len();
-        let load = t.elapsed();
-        let rss_db = rss_kib();
-        let t = std::time::Instant::now();
-        let mut atlas = GlyphAtlas::with_fonts(&system_settings(Some("pango:Sans Medium 10")));
-        let build = t.elapsed();
-        let t = std::time::Instant::now();
-        let _ = atlas.layout_text_line_default("🎵 Spotify — 日本語 📧 Inbox", 600.0, 14.0);
-        let first = t.elapsed();
-        let rss_text = rss_kib();
-        let t = std::time::Instant::now();
-        let mut embedded = GlyphAtlas::with_fonts(&FontSettings::default());
-        let _ = embedded.layout_text_line_default("Spotify — Inbox", 600.0, 14.0);
-        let embedded_first = t.elapsed();
-        eprintln!(
-            "faces {faces}; load {load:?}; font system {build:?}; first emoji+CJK title {first:?} \
-             (embedded first title {embedded_first:?}); RSS +{} KiB after load, +{} KiB after \
-             first title",
-            rss_db.saturating_sub(rss0),
-            rss_text.saturating_sub(rss0)
-        );
-    }
-
     #[test]
     fn shelf_packer_resets_cleanly_when_small_atlas_fills() {
         let mut atlas = GlyphAtlas::with_dimensions(64, 64);
@@ -1477,76 +1400,6 @@ mod tests {
         assert!((smooth_w - width).abs() < 0.01, "same advances");
         let alphas = glyph_alphas(&atlas, &smooth);
         assert!(alphas.iter().any(|&a| a > 0 && a < 255));
-    }
-
-    /// Inter with its family renamed to `name` (five letters) in the `name` table, so a test can
-    /// register a font no other font system has.
-    fn renamed_inter(name: &str) -> Vec<u8> {
-        assert_eq!(name.len(), 5);
-        let mut bytes = EMBEDDED_FONT_BYTES.to_vec();
-        let num_tables = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
-        let (mut start, mut len) = (0, 0);
-        for t in 0..num_tables {
-            let rec = 12 + t * 16;
-            if &bytes[rec..rec + 4] == b"name" {
-                let at = |o: usize| {
-                    u32::from_be_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]])
-                        as usize
-                };
-                (start, len) = (at(rec + 8), at(rec + 12));
-            }
-        }
-        assert!(len > 0, "Inter has a name table");
-        let utf16 = |s: &str| s.bytes().flat_map(|b| [0, b]).collect::<Vec<u8>>();
-        let (from, to) = (utf16("Inter"), utf16(name));
-        let table = &mut bytes[start..start + len];
-        let mut replaced = 0;
-        let mut i = 0;
-        while i + from.len() <= table.len() {
-            if table[i..i + from.len()] == from[..] {
-                table[i..i + from.len()].copy_from_slice(&to);
-                replaced += 1;
-                i += from.len();
-            } else {
-                i += 1;
-            }
-        }
-        assert!(replaced > 0, "renamed Inter's family");
-        bytes
-    }
-
-    #[test]
-    fn a_registered_font_is_found_by_its_family_name() {
-        let before = GLOBAL_GENERATION.load(Ordering::Acquire);
-        register_font(Arc::from(renamed_inter("Qwxyz")));
-        assert!(GLOBAL_GENERATION.load(Ordering::Acquire) > before);
-        let again = GLOBAL_GENERATION.load(Ordering::Acquire);
-        register_font(Arc::from(renamed_inter("Qwxyz")));
-        assert_eq!(
-            GLOBAL_GENERATION.load(Ordering::Acquire),
-            again,
-            "registered once"
-        );
-
-        let mut atlas = GlyphAtlas::with_fonts(&FontSettings::default());
-        let font = TextFont::named("Qwxyz");
-        let buf = atlas.shape_single_line("Hello", &font, 16.0, 20.0);
-        let ids: Vec<_> = buf
-            .layout_runs()
-            .flat_map(|run| run.glyphs.iter().map(|g| g.font_id))
-            .collect();
-        assert!(!ids.is_empty());
-        for id in ids {
-            let face = atlas.font_system.db().face(id).expect("face");
-            assert!(
-                face.families.iter().any(|(n, _)| n == "Qwxyz"),
-                "shaped with the registered font, not {:?}",
-                face.families
-            );
-        }
-        let measure = RendererTextMeasure::new();
-        let w = measure.text_width("Hello", &font, 16.0);
-        assert!((w - atlas.measure_text_width("Hello", &font, 16.0)).abs() < 0.01);
     }
 
     #[test]

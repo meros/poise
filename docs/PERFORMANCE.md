@@ -1,11 +1,10 @@
 # Performance
 
 Poise is measured against its own earlier numbers. The benchmark runs a whole Poise without a
-screen, and fails when a count gets more than 10 % worse. [COMPARE.md](COMPARE.md) measures Poise
-beside other compositors, and needs a real screen.
+screen, and fails when a count gets more than 10 % worse.
 
-**No number here comes from a real screen.** Power, missed frames and delay on one are not known
-yet.
+**No number here comes from a real screen,** and there is no tool here that measures one. Power,
+missed frames and delay there are not known, nor how Poise does beside other compositors.
 
 - [Run it](#run-it)
 - [What it measures](#what-it-measures)
@@ -140,16 +139,11 @@ Vulkan in turn, and the memory at rest (`--renderer compare --rest 12 --wallpape
 nothing. The picture is made by `dev/bench-wallpaper.py` (3840 x 2560, seed 9); its hash is in the
 file.
 
-Every recording since the first, with what changed, is in [the diary](history/performance-diary.md).
-
 ## What is not covered
 
-The code for real screens (`drm/`), several screens, X11 apps and panels. For those there are:
-
-- `crates/poise-render/tests/`: tests that count GL calls, graphics memory and what is drawn again;
-- `dev/compare`: any compositor from the outside;
-- [`dev/perf-session`](../dev/perf-session/README.md): frames, power saving of the panel and stalls,
-  in the running session.
+The code for real screens (`drm/`), several screens, X11 apps and panels. The tests in `crates/poise-render/tests/` count GL calls, graphics memory and what is drawn
+again. In a running session `poisectl debug dump` counts the frames of each screen, and the log names
+what a slow frame waited for.
 
 **Without a graphics driver** Poise draws with Mesa's llvmpipe on 2 threads instead of all (on a
 screen or in a window), because each thread wakes up for every frame. `LP_NUM_THREADS` changes it.

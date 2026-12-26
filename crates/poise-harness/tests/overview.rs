@@ -715,6 +715,84 @@ fn a_click_on_an_empty_workspace_goes_there() {
     assert_eq!((active(&comp), workspace(&s).as_str()), (false, "2"));
 }
 
+/// Click the empty last place, and return what is drawn a little later, on the way there.
+fn pick_the_new_place(comp: &HeadlessCompositor) -> Value {
+    let at = &inspect(comp)["new_places"][0]["rect"];
+    let (x, y) = center([0, 1, 2, 3].map(|i| at[i].as_f64().unwrap()));
+    comp.run_command(&format!("poise_click {x} {y}"));
+    comp.tick_ms(16.0);
+    comp.tick_ms(60.0);
+    inspect(comp)
+}
+
+/// The new workspace gets the lowest free number, 2, which is before 3 in the order. The user
+/// picked the last place, so what is before that goes out to the left or up, 3 too.
+#[test]
+fn it_goes_nearer_to_the_empty_place_also_when_the_new_number_is_in_the_middle() {
+    let comp = start(config());
+    let (mut a, ida) = open(&comp, "a", 0xFF80_2020);
+    run(&comp, "workspace 3");
+    let (mut b, idb) = open(&comp, "b", 0xFF20_8020);
+    run(&comp, "workspace 1");
+    settle(&comp, &mut [&mut a, &mut b]);
+    run(&comp, "poise_overview open");
+    settle(&comp, &mut [&mut a, &mut b]);
+    let open = inspect(&comp);
+    let place = &open["new_places"][0]["rect"];
+    let place = center([0, 1, 2, 3].map(|i| place[i].as_f64().unwrap()));
+
+    let s = pick_the_new_place(&comp);
+    assert_eq!((active(&comp), workspace(&s).as_str()), (false, "2"));
+    for id in [ida, idb] {
+        let (from, to) = (center(drawn(&open, id)), center(drawn(&s, id)));
+        for (from, to, place) in [(from.0, to.0, place.0), (from.1, to.1, place.1)] {
+            // Farther from the place than it was, on the same side of it.
+            let side = from - place;
+            if side.abs() > 1.0 {
+                assert!((to - from) * side > 0.0, "{id}: {from} to {to}, {place}");
+            }
+        }
+    }
+
+    // Open again, it is where its number says.
+    settle(&comp, &mut [&mut a, &mut b]);
+    run(&comp, "poise_overview open");
+    settle(&comp, &mut [&mut a, &mut b]);
+    let names: Vec<_> = pictures(&inspect(&comp)).into_iter().map(|p| p.0).collect();
+    assert_eq!(names, ["1", "2", "3"]);
+}
+
+/// The empty workspace that the user leaves is gone at once. The others do not move up into its
+/// place on the way.
+#[test]
+fn the_places_stay_when_an_empty_workspace_is_left_for_a_new_one() {
+    let comp = start(config());
+    let (mut a, ida) = open(&comp, "a", 0xFF80_2020);
+    run(&comp, "workspace 2");
+    let (mut b, idb) = open(&comp, "b", 0xFF20_8020);
+    run(&comp, "workspace 3");
+    settle(&comp, &mut [&mut a, &mut b]);
+    run(&comp, "poise_overview open");
+    settle(&comp, &mut [&mut a, &mut b]);
+    let open = inspect(&comp);
+    let place = &open["new_places"][0]["rect"];
+    let place = center([0, 1, 2, 3].map(|i| place[i].as_f64().unwrap()));
+    // Two by two: 2 is right above the empty place, and 1 to the left of 2.
+    let (one, two) = (center(drawn(&open, ida)), center(drawn(&open, idb)));
+    assert!((two.0 - place.0).abs() < 1.0 && one.0 < two.0, "{open}");
+
+    let s = pick_the_new_place(&comp);
+    let (to_one, to_two) = (center(drawn(&s, ida)), center(drawn(&s, idb)));
+    assert!(
+        to_two.0 < two.0 && to_two.1 < two.1,
+        "{two:?} to {to_two:?}"
+    );
+    assert!(
+        to_one.0 < one.0 && to_one.1 < one.1,
+        "{one:?} to {to_one:?}"
+    );
+}
+
 #[test]
 fn the_users_own_keys_work_in_it() {
     let comp = start(bound(KEYS));

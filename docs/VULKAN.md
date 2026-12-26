@@ -160,11 +160,8 @@ was.
 - `dev/run-vkms.sh -- --renderer vulkan` drives virtual screens.
   `POISE_VULKAN_FAIL=start|frame|lost|crash|hang|crash-late` forces each failure, and
   `POISE_TEST_AUTO_SOFTWARE=1` lets `auto` take a software Vulkan.
-- `dev/try-vulkan.sh` opens a Vulkan session in a window. `POISE_TEST_RENDERER=vulkan` runs the
-  drawing harness tests on it.
+- `POISE_TEST_RENDERER=vulkan` runs the drawing harness tests on Vulkan.
 - `cargo bench -p poise-bench --bench baseline -- --renderer compare` prints both side by side: see
   [PERFORMANCE.md](PERFORMANCE.md).
 
 The Mesa of the dev shell must be close to the system's, or GPU tests crash in the system's GBM.
-
-The landings and what the drivers offer are in [vulkan-plan.md](history/vulkan-plan.md).

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Shows HDR on the built-in panel with plain sway instead of Poise, on a text console of its own, and then
 # with Poise, and reads the panel's registers in each. It tells a fault of Poise from one of the kernel or
-# the panel: docs/history/hardware-probe.md, "HDR on the built-in panel".
+# the panel: docs/HARDWARE.md, "HDR".
 #
 #   as root, from a Poise login:  dev/hdr-control-run.sh <sway> <swaybg>     (store paths, about 30 s)
 #
