@@ -2464,6 +2464,10 @@ impl WmState {
     pub(crate) fn finish_changes(&mut self, events: &mut Vec<WmEvent>) {
         self.refresh_focus(events);
         self.reap_empty_workspaces(events);
+        // What comes to an empty workspace later gets the focus there, and not all of it.
+        let whole = std::mem::take(&mut self.focused_whole);
+        let kept = whole.into_iter().filter(|ws| !self.is_workspace_empty(*ws));
+        self.focused_whole = kept.collect();
         let changes = std::mem::take(&mut self.pending);
         for (window, from) in changes.moved {
             if let Some(to) = self.window_workspace(window).filter(|to| *to != from) {

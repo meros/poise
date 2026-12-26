@@ -263,11 +263,6 @@ impl PoiseState {
         self.refresh_pointer_constraint();
     }
 
-    /// Relative pointer motion with identical accelerated/unaccelerated deltas.
-    pub fn forward_pointer_motion_relative(&mut self, dx: f64, dy: f64, time_msec: u32) {
-        self.forward_relative_pointer_motion(dx, dy, dx, dy, u64::from(time_msec) * 1000);
-    }
-
     /// Relative pointer motion from a physical device (libinput) or a virtual pointer.
     /// Moves the cursor (unless locked/confined) and emits `zwp_relative_pointer_v1` events.
     pub fn forward_relative_pointer_motion(

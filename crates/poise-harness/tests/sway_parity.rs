@@ -46,6 +46,8 @@ const SCENARIOS: &[&str] = &[
     "open|open|move container to workspace 3|workspace 3|workspace back_and_forth",
     "open|focus parent|focus output right|focus output left|workspace 1",
     "open|open|splitv|focus parent|focus parent|focus output right|open|move container to output left",
+    "open|move down|open|move right|move container to output right",
+    "open|open|move right|move right|focus output left",
     // Splits and layouts.
     "open|splitv|splith|split toggle|split none|open|split toggle|open|split none",
     "open|open|layout toggle split|layout toggle|layout toggle all|layout toggle all|layout default",
@@ -354,6 +356,32 @@ fn same_but_for_order(a: &str, b: &str) -> bool {
     words(a) == words(b)
 }
 
+/// Only the focus differs: in sway a workspace or a split has it, in Poise a window.
+fn sway_lost_the_window(ours: &str, theirs: &str) -> bool {
+    let plain = |s: &str| {
+        let mut inside = false;
+        s.chars()
+            .filter(|c| {
+                inside = (inside || *c == '<') && *c != '>';
+                !inside && !"*>".contains(*c)
+            })
+            .collect::<String>()
+    };
+    plain(ours) == plain(theirs) && split_focused(theirs) && !split_focused(ours)
+}
+
+/// An output shows a workspace without windows that it did not show `before`.
+fn came_to_an_empty_workspace(before: &str, after: &str) -> bool {
+    let lines = after.lines().filter(|l| !before.lines().any(|b| b == *l));
+    lines
+        .filter_map(|l| l.split_once(" shows "))
+        .any(|(output, ws)| {
+            let start = format!("{output}/{ws}: ");
+            let shown = after.lines().find_map(|l| l.strip_prefix(&start));
+            shown.is_some_and(|tree| tree.trim_end_matches('*').ends_with("[]"))
+        })
+}
+
 /// Commands that sway refuses or ignores on a workspace or a floating split.
 fn works_higher_up(step: &str) -> bool {
     ["fullscreen", "sticky", "mark", "swap", "layout"]
@@ -510,7 +538,18 @@ fn compare(sway: &mut Sway, steps: &[&str]) -> Result<(), String> {
             return Ok(());
         }
         // Deliberate difference: focus stays in what is fullscreen on all outputs.
-        if step.starts_with("focus output") && before.contains("!2") {
+        if before.contains("!2")
+            && (step.starts_with("focus output")
+                || step.starts_with("workspace") && ours.text == before)
+        {
+            return Ok(());
+        }
+        // Deliberate difference: the focus does not go along with the last window in that.
+        if step.contains("move container")
+            && before.contains("!2")
+            && !theirs.text.contains("!2")
+            && !ours.text.contains("!2")
+        {
             return Ok(());
         }
         // Deliberate difference: a window that opens inside what is fullscreen gets the focus.
@@ -520,6 +559,36 @@ fn compare(sway: &mut Sway, steps: &[&str]) -> Result<(), String> {
         // Deliberate difference: sway can have two fullscreen containers on a workspace, one inside
         // what arrived there. Poise has one, which `check_invariants` looked at above.
         if theirs.text.lines().any(|l| l.matches("!1").count() > 1) {
+            return Ok(());
+        }
+        // Deliberate difference: sway looks for the output from the wrong place, and finds none.
+        if step.starts_with("move container to output") && sway_ok == [false] && poise_ok == [true]
+        {
+            return Ok(());
+        }
+        // Deliberate difference: the window that stays gets the focus, not the whole workspace.
+        if (step.contains("move ") || step.starts_with("focus output") || *step == "close")
+            && sway_lost_the_window(&ours.text, &theirs.text)
+        {
+            return Ok(());
+        }
+        // Deliberate difference: an output that has nothing to do with it stays as it is.
+        if step.contains("scratchpad show")
+            && came_to_an_empty_workspace(&before, &theirs.text)
+            && !came_to_an_empty_workspace(&before, &ours.text)
+        {
+            return Ok(());
+        }
+        // Deliberate difference: the new outer container is the sticky one.
+        if step.contains("split")
+            && ours.text != theirs.text
+            && ours.text.replace('$', "") == theirs.text.replace('$', "")
+        {
+            return Ok(());
+        }
+        // Deliberate difference: nothing hidden in the scratchpad can be fullscreen.
+        let hidden = |s: &str| s.lines().any(|l| l.contains(": hidden") && l.contains('!'));
+        if step.contains("fullscreen") && poise_ok == [false] && hidden(&theirs.text) {
             return Ok(());
         }
         // Deliberate difference: these also work on a workspace, and `layout` on a floating split.
@@ -548,7 +617,10 @@ fn compare(sway: &mut Sway, steps: &[&str]) -> Result<(), String> {
         // Deliberate difference: Poise says so when a command cannot do anything.
         let honest = ours.text == before;
         let agree = |s: &bool, p: &bool| {
-            s == p || (*s && !*p && honest) || (!*s && step.starts_with("resize"))
+            s == p
+                || (*s && !*p && honest)
+                || (!*s && step.starts_with("resize"))
+                || (!*s && works_higher_up(step) && split_focused(&before))
         };
         if sway_ok.len() != poise_ok.len()
             || !sway_ok.iter().zip(&poise_ok).all(|(s, p)| agree(s, p))

@@ -773,15 +773,8 @@ impl WmState {
             }
         }
         self.detach_to_scratchpad(id);
-        if covers_focus {
-            let next = parent
-                .filter(|p| !self.children(*p).is_empty())
-                .map(|p| self.focus_inactive(p))
-                .or_else(|| self.workspace_focus(ws))
-                .or_else(|| self.root_of(ws));
-            if let Some(next) = next {
-                self.set_focus(next, events);
-            }
+        if covers_focus && let Some(next) = self.focus_left_behind(ws, parent) {
+            self.set_focus(next, events);
         }
         self.announce(id, ContainerChange::Move, events);
     }

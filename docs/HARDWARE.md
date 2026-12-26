@@ -89,8 +89,8 @@ kernel's log for each.
 
 ## Input
 
-Keyboards, mice, touchpads and lid switches work, through libinput. There is one set of settings for
-each kind of device, not for each device.
+Keyboards, mice, touchpads and lid switches work, through libinput. Settings count for one
+device, for a kind of device or for all: see [SETTINGS.md](SETTINGS.md#input-output-and-seat).
 
 Touchscreens and pens work: several fingers, and a pen's pressure, tilt, side buttons and eraser.
 This is tested with simulated devices only, not on real screens. The buttons and rings of drawing

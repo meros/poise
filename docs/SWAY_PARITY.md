@@ -124,12 +124,24 @@ Sway does something that looks like a mistake:
   further". Poise reports success.
 - `move container to mark` with a wrong mark, and other failing moves of a whole workspace, leave a
   new split behind in sway. In Poise a failed command changes nothing.
+- With a whole workspace focused, sway measures `move container to output <direction>` from the top left
+  corner of all outputs, because the split it just made has no place yet. So it can pick another output,
+  or find none and fail. Poise goes by the output that the workspace is on. The same happens to a
+  fullscreen window whose workspace has just moved to another output.
+- When the focused container leaves or closes, sway can leave the focus on the whole workspace or on a
+  split, so what is typed goes nowhere. In Poise the last window that stays gets it, also when the focus
+  comes back later by `focus output`. So does a window that is moved to an empty workspace with the focus.
+  A workspace that got the focus by `focus parent` keeps it in both.
+- When the last window leaves a container that is fullscreen on all outputs, the focus can go along with
+  it in sway. In Poise it stays, as always.
+- `scratchpad show` for a window that was the last one on a hidden workspace of another output makes that
+  output show the empty workspace in sway. In Poise the output stays as it is.
 - Commands that cannot do anything (`resize set` at the limit, for example) sometimes report success
   in sway. Poise reports why not.
 - A container that goes to another output by itself does not count as a workspace switch in sway, so
   `workspace back_and_forth` can stay where it is. Poise goes back to where the container came from.
-- While something is fullscreen on all outputs, `focus output` moves the focus to a workspace that
-  cannot be seen in sway. In Poise the focus stays.
+- While something is fullscreen on all outputs, `focus output` and sometimes `workspace next` move the
+  focus to a workspace that cannot be seen in sway. In Poise the focus stays.
 - A window that opens inside a fullscreen container, where it can be seen, gets the focus, as in i3.
   In sway nothing that opens on a workspace with something fullscreen does.
 - A new split around existing containers takes over their place in the focus order. In sway it comes
