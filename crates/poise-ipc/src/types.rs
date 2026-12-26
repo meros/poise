@@ -1,7 +1,8 @@
 use poise_math::Rect;
+use poise_wm::InputDeviceInfo;
 use poise_wm::{
     ClosedWindow, ClosedWorkspace, Container, ContainerContext, ContainerKind, LayoutMode, NodeId,
-    Output, WmState, Workspace, WorkspaceId,
+    Output, OutputId, WmState, Workspace, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -87,6 +88,7 @@ pub struct IpcOutput {
     pub non_desktop: bool,
 }
 
+/// What clients read of an answer to `GET_WORKSPACES`, which has all of [`IpcTreeNode`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IpcWorkspace {
     pub id: u64,
@@ -175,6 +177,9 @@ pub struct IpcVersion {
     pub patch: u32,
     pub human_readable: String,
     pub variant: String,
+    /// Empty without a config file. The library swayipc takes no answer without this field.
+    #[serde(default)]
+    pub loaded_config_file_name: String,
 }
 
 /// The version of this build: the workspace's, from `Cargo.toml`.
@@ -186,26 +191,51 @@ impl Default for IpcVersion {
             patch: env!("CARGO_PKG_VERSION_PATCH").parse().unwrap_or(0),
             human_readable: concat!("poise ", env!("CARGO_PKG_VERSION")).to_string(),
             variant: "poise".to_string(),
+            loaded_config_file_name: String::new(),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// What libinput does with a device, by sway's names. What the device does not have is left out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct IpcLibinputConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub natural_scroll: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub accel_profile: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub accel_speed: Option<f64>,
+    pub send_events: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tap: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub dwt: Option<String>,
+    pub tap_button_map: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tap_drag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tap_drag_lock: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accel_speed: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accel_profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub natural_scroll: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_handed: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub click_method: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub middle_emulation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub click_method: Option<String>,
+    pub scroll_method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scroll_button: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scroll_button_lock: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dwt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dwtp: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calibration_matrix: Option<[f32; 6]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotation_angle: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -268,7 +298,7 @@ pub fn serialize_outputs(wm: &WmState) -> Vec<IpcOutput> {
                 o.modes.iter().map(mode_of).collect()
             };
             IpcOutput {
-                id: o.id.raw(),
+                id: output_ipc_id(o.id),
                 name: o.name.clone(),
                 make: o.make.clone(),
                 model: o.model.clone(),
@@ -326,30 +356,18 @@ pub fn serialize_outputs(wm: &WmState) -> Vec<IpcOutput> {
     out
 }
 
+/// Every workspace as in the tree, but without its windows, as sway answers `GET_WORKSPACES`. Here
+/// a workspace is `focused` also when one of its windows is.
 #[must_use]
-pub fn serialize_workspaces(wm: &WmState) -> Vec<IpcWorkspace> {
-    let focused_ws = wm.active_workspace_id();
+pub fn serialize_workspaces(wm: &WmState) -> Vec<IpcTreeNode> {
+    let focused = wm.active_workspace_id();
     wm.workspaces
-        .values()
-        .map(|ws| {
-            let output_name = ws
-                .output
-                .and_then(|oid| wm.outputs.get(&oid))
-                .map_or_else(|| "none".to_string(), |o| o.name.clone());
-            let visible = ws
-                .output
-                .and_then(|oid| wm.outputs.get(&oid))
-                .is_some_and(|o| o.active_workspace == ws.id);
-            IpcWorkspace {
-                id: ws.id.raw(),
-                num: ws.num.unwrap_or(-1),
-                name: ws.name.clone(),
-                visible,
-                focused: focused_ws == Some(ws.id),
-                urgent: ws_urgent(wm, ws),
-                output: output_name,
-                rect: IpcRect::from(wm.workspace_area(ws.id)),
-            }
+        .keys()
+        .filter_map(|&id| {
+            let mut node = workspace_without_windows(wm, id)?;
+            node.focused = focused == Some(id);
+            node.output.get_or_insert_with(|| "none".to_string());
+            Some(node)
         })
         .collect()
 }
@@ -380,6 +398,10 @@ const fn container_ipc_id(id: NodeId) -> u64 {
 
 const fn workspace_ipc_id(id: WorkspaceId) -> u64 {
     id.raw() + 10_000
+}
+
+const fn output_ipc_id(id: OutputId) -> u64 {
+    id.raw() + 1_000
 }
 
 const fn orientation(layout: LayoutMode) -> &'static str {
@@ -477,7 +499,7 @@ pub fn serialize_tree(wm: &WmState) -> IpcTreeNode {
         (wm.focused_output == Some(o.id), seq)
     };
     outputs.sort_by_key(|o| std::cmp::Reverse(last_focus(o)));
-    root.focus = outputs.iter().map(|o| o.id.raw() + 1_000).collect();
+    root.focus = outputs.iter().map(|o| output_ipc_id(o.id)).collect();
     root
 }
 
@@ -509,7 +531,7 @@ fn serialize_scratchpad(wm: &WmState, bounds: IpcRect) -> IpcTreeNode {
 fn serialize_output(wm: &WmState, out: &Output) -> IpcTreeNode {
     let ids = wm.workspaces_on_output(out.id);
     let name = Some(out.name.clone());
-    let mut node = IpcTreeNode::new(out.id.raw() + 1_000, "output", name, out.rect.into());
+    let mut node = IpcTreeNode::new(output_ipc_id(out.id), "output", name, out.rect.into());
     node.layout = "output".to_string();
     node.orientation = "none".to_string();
     node.percent = Some(1.0);
@@ -550,6 +572,19 @@ fn describe_workspace(
 }
 
 fn serialize_workspace(wm: &WmState, id: WorkspaceId) -> Option<IpcTreeNode> {
+    let mut node = workspace_without_windows(wm, id)?;
+    let ws = wm.workspaces.get(&id)?;
+    let describe = |ids: &[NodeId]| -> Vec<IpcTreeNode> {
+        ids.iter()
+            .filter_map(|id| serialize_container(wm, *id))
+            .collect()
+    };
+    node.nodes = describe(wm.containers.get(&ws.root)?.children());
+    node.floating_nodes = describe(&ws.floating);
+    Some(node)
+}
+
+fn workspace_without_windows(wm: &WmState, id: WorkspaceId) -> Option<IpcTreeNode> {
     let ws = wm.workspaces.get(&id)?;
     let root = wm.containers.get(&ws.root)?;
     let layout = root.layout_mode().unwrap_or(LayoutMode::SplitH);
@@ -565,13 +600,6 @@ fn serialize_workspace(wm: &WmState, id: WorkspaceId) -> Option<IpcTreeNode> {
         .copied()
         .collect();
     node.focus = focus_ids(wm, &children);
-    let describe = |ids: &[NodeId]| -> Vec<IpcTreeNode> {
-        ids.iter()
-            .filter_map(|id| serialize_container(wm, *id))
-            .collect()
-    };
-    node.nodes = describe(root.children());
-    node.floating_nodes = describe(&ws.floating);
     node.representation = (!root.children().is_empty()).then(|| representation(wm, ws.root));
     node.visible = Some(output.is_some_and(|o| o.active_workspace == id));
     node.urgent = ws_urgent(wm, ws);
@@ -666,109 +694,58 @@ pub(crate) fn serialize_container(wm: &WmState, id: NodeId) -> Option<IpcTreeNod
     Some(node)
 }
 
-#[must_use]
-pub fn default_inputs(xkb_layouts: &[String], active_layout: usize) -> Vec<IpcInput> {
-    let active = xkb_layouts
-        .get(active_layout)
-        .or_else(|| xkb_layouts.first())
-        .cloned();
-    vec![
-        IpcInput {
-            identifier: "1:1:poise-keyboard".to_string(),
-            name: "Poise Keyboard".to_string(),
-            input_type: "keyboard".to_string(),
-            vendor: 1,
-            product: 1,
-            repeat_delay: None,
-            repeat_rate: None,
-            xkb_layout_names: Some(xkb_layouts.to_vec()),
-            xkb_active_layout_index: Some(
-                active_layout.min(xkb_layouts.len().saturating_sub(1)) as i32
-            ),
-            xkb_active_layout_name: active,
-            scroll_factor: None,
-            libinput: None,
-        },
-        IpcInput {
-            identifier: "2:1:poise-pointer".to_string(),
-            name: "Poise Pointer".to_string(),
-            input_type: "pointer".to_string(),
-            vendor: 2,
-            product: 1,
-            repeat_delay: None,
-            repeat_rate: None,
-            xkb_layout_names: None,
-            xkb_active_layout_index: None,
-            xkb_active_layout_name: None,
-            scroll_factor: None,
-            libinput: None,
-        },
-    ]
-}
-
 fn on_off(v: bool) -> String {
     if v { "enabled" } else { "disabled" }.to_string()
 }
 
-/// Serialize the live input devices registered on `wm`, falling back to [`default_inputs`] when
-/// no session devices were populated (e.g. headless unit tests).
+/// An input device as sway's IPC describes it.
 #[must_use]
-pub fn serialize_inputs(
-    wm: &WmState,
-    xkb_layouts: &[String],
-    active_layout: usize,
-) -> Vec<IpcInput> {
-    if wm.input_devices.is_empty() {
-        return default_inputs(xkb_layouts, active_layout);
+pub fn serialize_input(dev: &InputDeviceInfo) -> IpcInput {
+    let set = &dev.set;
+    let keyboard = dev.input_type == "keyboard";
+    let word = |on: Option<bool>| on.map(on_off);
+    let libinput = IpcLibinputConfig {
+        send_events: set.events.map(|e| e.as_str().to_string()),
+        tap: word(set.tap),
+        tap_button_map: set.tap_button_map.map(|m| m.as_str().to_string()),
+        tap_drag: word(set.drag),
+        tap_drag_lock: set.drag_lock.map(|l| l.as_str().to_string()),
+        accel_speed: set.pointer_accel,
+        accel_profile: set.accel_profile.map(|p| p.as_str().to_string()),
+        natural_scroll: word(set.natural_scroll),
+        left_handed: word(set.left_handed),
+        click_method: set.click_method.map(|m| m.as_str().to_string()),
+        middle_emulation: word(set.middle_emulation),
+        scroll_method: set.scroll_method.map(|m| m.as_str().to_string()),
+        scroll_button: set.scroll_button,
+        scroll_button_lock: word(set.scroll_button_lock),
+        dwt: word(set.dwt),
+        dwtp: word(set.dwtp),
+        calibration_matrix: set.calibration_matrix,
+        rotation_angle: set.rotation_angle,
+    };
+    let active = dev.active_layout.min(dev.layouts.len().saturating_sub(1));
+    IpcInput {
+        identifier: dev.identifier.clone(),
+        name: dev.name.clone(),
+        input_type: dev.input_type.clone(),
+        vendor: dev.vendor,
+        product: dev.product,
+        repeat_delay: set.repeat_delay,
+        repeat_rate: set.repeat_rate,
+        xkb_layout_names: keyboard.then(|| dev.layouts.clone()),
+        xkb_active_layout_index: keyboard.then_some(active as i32),
+        xkb_active_layout_name: dev.layouts.get(active).cloned(),
+        scroll_factor: set.scroll_factor,
+        libinput: (libinput != IpcLibinputConfig::default()).then_some(libinput),
     }
-    let active_name = xkb_layouts
-        .get(active_layout)
-        .or_else(|| xkb_layouts.first())
-        .cloned();
-    let active_idx = active_layout.min(xkb_layouts.len().saturating_sub(1)) as i32;
-
-    wm.input_devices
-        .iter()
-        .map(|dev| {
-            let is_kbd = dev.input_type == "keyboard";
-            let has_libinput = dev.natural_scroll.is_some()
-                || dev.accel_profile.is_some()
-                || dev.pointer_accel.is_some()
-                || dev.tap.is_some()
-                || dev.dwt.is_some()
-                || dev.middle_emulation.is_some()
-                || dev.click_method.is_some();
-            IpcInput {
-                identifier: dev.identifier.clone(),
-                name: dev.name.clone(),
-                input_type: dev.input_type.clone(),
-                vendor: dev.vendor,
-                product: dev.product,
-                repeat_delay: dev.repeat_delay,
-                repeat_rate: dev.repeat_rate,
-                xkb_layout_names: is_kbd.then(|| xkb_layouts.to_vec()),
-                xkb_active_layout_index: is_kbd.then_some(active_idx),
-                xkb_active_layout_name: if is_kbd { active_name.clone() } else { None },
-                scroll_factor: dev.scroll_factor,
-                libinput: has_libinput.then(|| IpcLibinputConfig {
-                    natural_scroll: dev.natural_scroll.map(on_off),
-                    accel_profile: dev.accel_profile.clone(),
-                    accel_speed: dev.pointer_accel,
-                    tap: dev.tap.map(on_off),
-                    dwt: dev.dwt.map(on_off),
-                    middle_emulation: dev.middle_emulation.map(on_off),
-                    click_method: dev.click_method.clone(),
-                }),
-            }
-        })
-        .collect()
 }
 
 /// Serialize the active seat with real seat name, computed capability bitmask
 /// (`1` = pointer, `2` = keyboard, `4` = touch), focused IPC container id, and live devices.
 #[must_use]
-pub fn serialize_seats(wm: &WmState, xkb_layouts: &[String], active_layout: usize) -> Vec<IpcSeat> {
-    let devices = serialize_inputs(wm, xkb_layouts, active_layout);
+pub fn serialize_seats(wm: &WmState) -> Vec<IpcSeat> {
+    let devices: Vec<IpcInput> = wm.input_devices.iter().map(serialize_input).collect();
     let mut capabilities = 0i32;
     for dev in &devices {
         match dev.input_type.as_str() {

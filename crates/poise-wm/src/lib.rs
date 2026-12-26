@@ -69,6 +69,7 @@ pub use output::{
     split_output_directives,
 };
 pub use placement::{Placement, WindowHints, X11WindowType, initial_placement};
+pub use poise_shell::{DeviceSettings, InputDeviceInfo};
 pub use session::{SESSION_FORMAT, SessionOutput, WmSession};
 pub use snap::{Snap, SnapPreview, SnapZone};
 pub use state::{
@@ -80,8 +81,8 @@ pub use tiled_drag::{Over, TiledDrag};
 pub use tiled_drop::{DropTarget, Landing};
 pub use tree::{
     AgentAnnotation, BindingEventInfo, Container, ContainerKind, FullscreenMode, HideEdgeBorders,
-    InputDeviceInfo, LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta,
-    WindowRule, WindowShell, Workspace,
+    LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta, WindowRule,
+    WindowShell, Workspace,
 };
 pub use wallpaper::Wallpaper;
 pub use window_effects::{MAX_BLUR_PASSES, WindowBlur, WindowShadow};

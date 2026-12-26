@@ -28,14 +28,19 @@ pub struct KeyboardLeds {
 }
 
 impl KeyboardLeds {
-    /// The lights of a new seat keyboard, with Num Lock turned on first when `numlock` is set.
-    pub(crate) fn new(keyboard: Option<&KeyboardHandle<PoiseState>>, numlock: bool) -> Self {
+    /// The lights of a new seat keyboard, with the locks turned on first that are set.
+    pub(crate) fn new(
+        keyboard: Option<&KeyboardHandle<PoiseState>>,
+        numlock: bool,
+        capslock: bool,
+    ) -> Self {
         let Some(keyboard) = keyboard else {
             return Self::default();
         };
-        if numlock {
-            lock_numlock(keyboard);
-        }
+        let mut mods = keyboard.modifier_state();
+        mods.num_lock |= numlock;
+        mods.caps_lock |= capslock;
+        keyboard.set_modifier_state(mods);
         Self {
             state: keyboard.led_state(),
             // Not 0, so a backend that starts at 0 sets the lights once at start.
@@ -62,17 +67,6 @@ impl KeyboardLeds {
     }
 }
 
-/// Lock Num Lock on `keyboard`. Returns whether it changed. smithay does not report this change
-/// through `led_state_changed`, so callers record `keyboard.led_state()` themselves.
-fn lock_numlock(keyboard: &KeyboardHandle<PoiseState>) -> bool {
-    let mut mods = keyboard.modifier_state();
-    if mods.num_lock {
-        return false;
-    }
-    mods.num_lock = true;
-    keyboard.set_modifier_state(mods) != 0
-}
-
 /// libinput's light bits for `state`. A light the keymap does not have stays off.
 #[must_use]
 pub fn libinput_leds(state: LedState) -> libinput_rs::Led {
@@ -90,10 +84,13 @@ pub fn libinput_leds(state: LedState) -> libinput_rs::Led {
 }
 
 /// Set the lights of every keyboard among `devices` to `state`.
-pub(crate) fn update_device_leds(devices: &mut [libinput_rs::Device], state: LedState) {
+pub(crate) fn update_device_leds<'a>(
+    devices: impl IntoIterator<Item = &'a mut libinput_rs::Device>,
+    state: LedState,
+) {
     let leds = libinput_leds(state);
     for device in devices
-        .iter_mut()
+        .into_iter()
         .filter(|d| d.has_capability(DeviceCapability::Keyboard))
     {
         device.led_update(leds);
@@ -106,18 +103,33 @@ impl PoiseState {
         self.keyboard_leds.set(state);
     }
 
-    /// Hook for a config reload, after the keymap and settings were applied: turn Num Lock on
-    /// again if the keymap was built again or `xkb_numlock` was just enabled.
-    pub(crate) fn reapply_xkb_numlock(&mut self, keymap_rebuilt: bool, was_enabled: bool) {
-        if !self.input_protocols.applied_input.xkb_numlock || !(keymap_rebuilt || !was_enabled) {
-            return;
-        }
+    pub(crate) fn note_keyboard_leds(&mut self, state: LedState) {
+        self.keyboard_leds.set(state);
+    }
+
+    /// Hook for new settings, after the keymap was applied: turn on the locks that the settings
+    /// want if the keymap was built again or the setting is new. `had` is what was wanted before.
+    pub(crate) fn reapply_xkb_locks(&mut self, keymap_rebuilt: bool, had: (bool, bool)) {
+        let (num, caps) = self.wanted_locks();
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
-        if lock_numlock(&keyboard) {
-            self.keyboard_leds.set(keyboard.led_state());
-        }
+        let mut mods = keyboard.modifier_state();
+        mods.num_lock |= num && (keymap_rebuilt || !had.0);
+        mods.caps_lock |= caps && !had.1;
+        self.set_keyboard_locks(&keyboard, mods);
+    }
+
+    /// Num Lock and Caps Lock, as `xkb_numlock` and `xkb_capslock` say.
+    pub(crate) fn wanted_locks(&self) -> (bool, bool) {
+        let set = self
+            .input_protocols
+            .applied_input
+            .for_device("", "keyboard");
+        (
+            set.xkb_numlock.unwrap_or_default(),
+            set.xkb_capslock.unwrap_or_default(),
+        )
     }
 
     /// Turn on the locks that the last Poise under `poise-host` had. `num` is `None` when it was

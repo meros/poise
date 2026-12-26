@@ -93,6 +93,8 @@ smithay = { version = "0.7", default-features = false, features = [
     "renderer_gl",
     "desktop",
 ] }
+# The libinput that smithay uses, with `dwtp` (libinput 1.21).
+input = { version = "0.9", default-features = false, features = ["libinput_1_21"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
 unicode-script = "0.5"

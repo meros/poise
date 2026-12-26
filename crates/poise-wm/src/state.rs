@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use poise_desktop::Insets;
 use poise_math::{Point, Rect};
-use poise_shell::Edges;
+use poise_shell::input_settings::{InputChange, LayoutStep};
+use poise_shell::{Edges, InputDeviceInfo, InputEvent};
 use poise_types::{Privacy, Setting};
 
 use crate::command::{
@@ -24,8 +25,8 @@ use crate::layout::{
 use crate::no_effect::{NoEffect, without_effect};
 use crate::tree::{
     AgentAnnotation, BindingEventInfo, Container, ContainerKind, FullscreenMode, HideEdgeBorders,
-    InputDeviceInfo, LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta,
-    WindowRule, Workspace,
+    LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta, WindowRule,
+    Workspace,
 };
 use crate::tree_ops::PendingChanges;
 use crate::workspace_ops::{BoundWorkspace, OutputNames, WorkspaceAssignment};
@@ -123,6 +124,16 @@ pub enum WmEvent {
     /// `seat <name> cursor move|set`: the backend moves the pointer as if by input.
     CursorWarpRequested(CursorWarp),
     HideCursorRequested(poise_types::HideCursor),
+    /// `input <selector> ...` was run.
+    InputRequested {
+        selector: String,
+        change: Box<InputChange>,
+    },
+    /// An input device came, went or changed (the shell adds this one itself).
+    InputChanged {
+        change: InputEvent,
+        device: Box<InputDeviceInfo>,
+    },
     LayerEffectsUpdated {
         namespace: String,
     },
@@ -359,7 +370,8 @@ pub struct WmState {
     pub snap: crate::snap::Snap,
     /// Live trigger metadata for the currently executing keybinding (`nop <payload>`).
     pub active_binding_trigger: Option<BindingEventInfo>,
-    /// Live input devices reported via Sway IPC `get_inputs` / `get_seats`.
+    /// The input devices for `get_inputs` and `get_seats`, as the engine last told them. Empty
+    /// where nobody told.
     pub input_devices: Vec<InputDeviceInfo>,
     /// The binding modes of the config. `mode` takes no other; empty when nobody said.
     pub binding_modes: Vec<String>,
@@ -2381,11 +2393,15 @@ impl WmState {
         let mut events = Vec::new();
         let mut results = Vec::with_capacity(commands.len());
         for (command, text) in commands {
+            let no_device = self.no_input_device_for(&command);
             let (changes, result) = self.try_apply(command);
             events.extend(changes);
             let ends_list = result.as_ref().is_err_and(CommandError::ends_list);
             let warning = (result.is_ok())
-                .then(|| without_effect(text).first().map(NoEffect::as_error))
+                .then(|| {
+                    let nothing = without_effect(text).first().map(NoEffect::as_error);
+                    nothing.or(no_device)
+                })
                 .flatten();
             results.push(CommandOutcome { result, warning });
             if ends_list {
@@ -2405,6 +2421,51 @@ impl WmState {
             });
         }
         (events, results)
+    }
+
+    /// Refuse an `input` command that nothing there can do.
+    fn check_input(&self, selector: &str, change: &InputChange) -> Result<(), CommandError> {
+        if self.input_devices.is_empty() {
+            return Ok(());
+        }
+        let there = self.input_devices.iter();
+        let named: Vec<_> = there.filter(|d| d.is_named_by(selector)).collect();
+        let able: Vec<_> = named
+            .iter()
+            .filter(|d| change.is_for(&d.input_type))
+            .collect();
+        match change {
+            _ if able.is_empty() && !named.is_empty() => Err(CommandError::failed(format!(
+                "`{selector}` is a {}, which has no such setting",
+                named[0].input_type
+            ))),
+            InputChange::Set(_) => Ok(()),
+            _ if able.is_empty() => Err(CommandError::failed(format!(
+                "there is no input device `{selector}`"
+            ))),
+            InputChange::SwitchLayout(LayoutStep::To(index)) => {
+                let layouts = able.iter().map(|d| d.layouts.len()).max().unwrap_or(0);
+                if (*index as usize) < layouts {
+                    Ok(())
+                } else {
+                    Err(CommandError::failed(format!(
+                        "there is no layout {index}: `{selector}` has {layouts}, counted from 0"
+                    )))
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Say so when a setting waits for a device that is not there: it may be a typing error.
+    fn no_input_device_for(&self, command: &WmCommand) -> Option<String> {
+        let WmCommand::Input { selector, .. } = command else {
+            return None;
+        };
+        let mut there = self.input_devices.iter();
+        (!self.input_devices.is_empty() && !there.any(|d| d.is_named_by(selector))).then(|| {
+            format!("there is no input device `{selector}` now; it counts once there is one")
+        })
     }
 
     /// What the setting `name` is now, as text.
@@ -2491,6 +2552,10 @@ impl WmState {
                 events.push(WmEvent::ReloadRequested);
             }
             WmCommand::Exit => events.push(WmEvent::ExitRequested),
+            WmCommand::Input { selector, change } => {
+                self.check_input(&selector, &change)?;
+                events.push(WmEvent::InputRequested { selector, change });
+            }
             WmCommand::HideCursor(set) => events.push(WmEvent::HideCursorRequested(set)),
             WmCommand::SeatCursor(warp) => events.push(WmEvent::CursorWarpRequested(warp)),
             WmCommand::SetBindingMode(mode) => {

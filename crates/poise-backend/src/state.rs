@@ -16,7 +16,6 @@ use poise_shell::{Focus, Shell};
 use poise_types::{OutputId, Wallpaper, WindowId};
 use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::renderer::utils::CommitCounter;
-use smithay::input::keyboard::XkbConfig;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::input::{Seat, SeatState};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
@@ -207,6 +206,7 @@ pub struct PoiseState {
     pub alpha_modifier_state: AlphaModifierGlobalState,
     pub color_management_state: ColorManagementState,
     pub input_protocols: InputProtocolState,
+    pub(crate) input_devices: crate::input_devices::InputDevices,
     pub desktop_compat: DesktopCompatState,
     pub loop_handle: LoopHandle<'static, Self>,
     pub screencopy: ScreencopyState,
@@ -414,6 +414,7 @@ impl PoiseState {
         // clients and Tier 3 harness tests can bind the global without a DRM device.
         state.init_dmabuf_v3(default_dmabuf_formats());
         state.add_virtual_devices();
+        state.add_virtual_input_devices();
         let output_id = state.add_managed_output(
             output_name,
             width,
@@ -477,17 +478,12 @@ impl PoiseState {
         let screencopy = ScreencopyState::new(&display_handle);
 
         let mut seat = seat_state.new_wl_seat(&display_handle, "seat0");
-        let xkb = XkbConfig {
-            layout: &config.input.xkb_layout,
-            variant: config.input.xkb_variant.as_deref().unwrap_or(""),
-            options: config.input.xkb_options.clone(),
-            ..Default::default()
-        };
-        if let Err(err) = seat.add_keyboard(
-            xkb,
-            config.input.repeat_delay.max(50),
-            config.input.repeat_rate.max(1),
-        ) {
+        let keyboard = config.input.for_device("", "keyboard");
+        let input_devices = crate::input_devices::InputDevices::new(&keyboard);
+        let (rate, delay) = crate::input_devices::repeat_of(&keyboard);
+        let keymap = keyboard.keymap();
+        let xkb = crate::input_devices::xkb_config(&keymap);
+        if let Err(err) = seat.add_keyboard(xkb, delay, rate) {
             warn!("custom XKB config failed ({err}); falling back to default US layout");
             let _ = seat.add_keyboard(Default::default(), 200, 35);
         }
@@ -495,6 +491,7 @@ impl PoiseState {
         let keyboard_leds = crate::keyboard_leds::KeyboardLeds::new(
             seat.get_keyboard().as_ref(),
             config.input.xkb_numlock,
+            keyboard.xkb_capslock.unwrap_or_default(),
         );
 
         let wallpaper = config.wallpaper.wallpaper();
@@ -550,6 +547,7 @@ impl PoiseState {
             alpha_modifier_state,
             color_management_state,
             input_protocols,
+            input_devices,
             desktop_compat,
             loop_handle,
             screencopy,
@@ -653,6 +651,7 @@ impl PoiseState {
 
     fn with_output_management_globals(mut self) -> Self {
         crate::protocols::output_management::init_globals(&mut self);
+        self.load_first_keymap_file();
         self
     }
 

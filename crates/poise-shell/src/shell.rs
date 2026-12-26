@@ -20,6 +20,7 @@ use poise_types::{OutputDirective, OutputId, Wallpaper, WindowId};
 
 use crate::config::EngineConfig;
 use crate::inject::{Delivered, InjectRefused, Injection};
+use crate::input_settings::{InputDeviceInfo, LayoutStep};
 use crate::{Event, Plan, WindowStates, World};
 
 /// Whether the shell took an input event. The engine pairs releases with presses and a
@@ -87,6 +88,12 @@ pub enum Effect {
     OutputPower {
         output: String,
         on: bool,
+    },
+    /// Go to another layout on the keyboards that `selector` names (`*`, `type:keyboard` or an
+    /// identifier).
+    SwitchLayout {
+        selector: String,
+        step: LayoutStep,
     },
     /// Send every pointer motion to the shell (at most one per frame) and no pointer event to
     /// clients, until [`Effect::ReleasePointer`] or the last button comes up.
@@ -322,9 +329,9 @@ pub trait Engine {
     fn fd_watch(&self) -> Option<FdWatch> {
         None
     }
-    /// Names of the keyboard layouts (XKB), in order, and the index of the active one.
-    fn keyboard_layouts(&mut self) -> (Vec<String>, usize) {
-        (Vec::new(), 0)
+    /// The input devices, with what is in force for each.
+    fn input_devices(&mut self) -> Vec<InputDeviceInfo> {
+        Vec::new()
     }
     /// Whether `poise-host` relays the shell's IPC socket: its clients connect to the host,
     /// which keeps them over a live switch and connects here for each. The shell then listens

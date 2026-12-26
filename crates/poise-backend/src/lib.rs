@@ -13,6 +13,7 @@ pub mod engine;
 pub mod headless;
 pub mod host;
 pub mod idle_inhibit;
+pub mod input_devices;
 pub mod input_protocols;
 pub mod ipc_host;
 pub mod keyboard_leds;

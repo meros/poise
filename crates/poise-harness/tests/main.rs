@@ -33,6 +33,7 @@ mod fullscreen_motion;
 mod get_config;
 mod host_relay;
 mod idle_inhibit;
+mod input_per_device;
 mod keyboard_focus;
 mod keyboard_leds;
 mod layer_popup;

@@ -105,8 +105,8 @@ As sway, unless it says otherwise. Not tried on real devices yet: the tests use 
 | A dark screen | A touch counts as activity, so it can wake the screen, but no app and no lock gets it. |
 | A palm while the pen is near | libinput drops it, when it knows the pen and the touchscreen as one device group. Poise and sway do nothing themselves. |
 
-These do nothing, and `--check-config` says so: `map_to_region`, `map_from_region`, `tool_mode`,
-`calibration_matrix` and `events`. Also missing: the buttons, rings and strips of drawing tablets
+`map_to_region`, `map_from_region`, `calibration_matrix` and `events` work too, for one device by its
+identifier, for its type and for `*`. `tool_mode` does nothing, and `--check-config` says so. Also missing: the buttons, rings and strips of drawing tablets
 (pads), drag and drop between apps by finger or pen, touch gestures for the desktop itself, and an
 on-screen keyboard.
 
@@ -211,7 +211,7 @@ December with the build of version 0.9.0.
 
 | Program | Result | Checked, and what differs from sway |
 | --- | --- | --- |
-| Waybar 0.16.0 | Works with a limit | Workspaces and a click on one, window title, mode, scratchpad, tray, keyboard layout. The layout stays the one at start when you switch it |
+| Waybar 0.16.0 | Works | Workspaces and a click on one, window title, mode, scratchpad, tray, keyboard layout. Since `input` events came, the layout should follow a switch: that was not tried with Waybar again |
 | autotiling 1.9.4 | Works | Same tree as in sway |
 | swayr 0.28.2 | Works | Next window, last window, tile, shuffle, list as JSON |
 | grim 1.5.0, slurp 1.5.0, grimshot 1.11 | Works | Screen, output, window, area, choice of a window, copy. While locked a picture is black; sway shows the lock |
@@ -228,13 +228,12 @@ December with the build of version 0.9.0.
 Programs that read the socket get the same text as from sway, byte for byte in the short answers,
 because some compare it: Waybar does with the answer to `subscribe`. Not as in sway yet:
 
-- No `input` event when the keyboard layout changes (Waybar, above). `input` commands do nothing at
-  run time: the settings are read from the config.
 - No `workspace` event `init`. The `focus` event that follows it comes.
-- `get_workspaces` has only the common fields. Outputs in `get_tree` have only `current_workspace`
-  of the fields of `get_outputs`. Windows have no `idle_inhibitors`, `inhibit_idle`,
+- `get_outputs` has no `features`, `hdr`, `allow_tearing`, `max_render_time` and `scale_filter`.
+  Outputs in `get_tree` have only `current_workspace` of its fields. Windows have no `idle_inhibitors`, `inhibit_idle`,
   `max_render_time`, `allow_tearing`, `tag` or `sandbox_*`.
-- `get_version` has no `loaded_config_file_name`.
+
+The types of the Rust library swayipc read every answer and event (`crates/poise-ipc/tests/events.rs`).
 
 ## How it is built
 

@@ -71,7 +71,7 @@ const SESSION_TARGETS: &str = "poise-session.target graphical-session.target";
 /// Shell run once at bare-metal startup (`DISPLAY` is included when XWayland has set it).
 /// `XDG_SESSION_ID` lets user services find the logind session, which a polkit agent must name to
 /// register. A `graphical-session.target` left over from an earlier login is stopped before Poise
-/// runs, by `dev/session/poise-session`: stopped here, it would race with the config's `exec` lines,
+/// runs, by `dist/poise-session`: stopped here, it would race with the config's `exec` lines,
 /// one of which may start the same target (Home Manager's does), and systemd then drops one of the
 /// two jobs.
 const fn systemd_session_start() -> &'static str {

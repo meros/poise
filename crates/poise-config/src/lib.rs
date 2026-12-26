@@ -16,12 +16,13 @@ pub use bindings::{
 };
 use poise_input::{KeyCombo, Modifiers};
 use poise_math::{Oklch, SpringConfig};
+pub use poise_shell::DeviceSettings;
 /// The engine's settings and their parts live in `poise-shell` since step 8; re-exported so the
 /// config's users name them as before.
 pub use poise_shell::config::{
-    AccelProfile, EngineConfig, InputConfig, LockedBinding, OutputConfig, OutputMapping,
-    OutputModeConfig, PointerConfig, ShortcutsInhibitorPolicy, TouchpadConfig, WallpaperConfig,
-    XcursorTheme, XwaylandMode,
+    AccelProfile, EngineConfig, InputConfig, LockedBinding, OutputConfig, OutputModeConfig,
+    PointerConfig, ShortcutsInhibitorPolicy, TouchpadConfig, WallpaperConfig, XcursorTheme,
+    XwaylandMode,
 };
 use poise_types::{
     ConfigProblem, ConfigReport, CornerShape, EdgeSettings, FontDescription, InForce, MotionKind,
@@ -887,6 +888,7 @@ impl PoiseConfig {
         warnings.extend(unknown.iter().map(|key| toml_check::unknown_key(src, key)));
         warnings.sort_by_key(|w| w.line);
         cfg.parse_warnings = warnings;
+        cfg.input.settle();
         if let Some(appearance) = file.get("appearance").and_then(toml::Value::as_table) {
             cfg.appearance.explicit = Explicit::of_toml(appearance);
         }

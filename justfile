@@ -47,6 +47,10 @@ fmt:
 build:
     cargo build --bin poise --bin poisectl --bin poise-host
 
+# Install into PREFIX, after `cargo build --release` of the three programs (dist/install.sh)
+install PREFIX="/usr/local":
+    ./dist/install.sh {{PREFIX}}
+
 # Poise in a window (dev/run-nested.sh)
 nested *ARGS:
     ./dev/run-nested.sh {{ARGS}}

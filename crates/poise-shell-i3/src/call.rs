@@ -160,6 +160,9 @@ impl ShellI3 {
                     }));
                 }
                 WmEvent::HideCursorRequested(set) => self.set_hide_cursor(*set, fx),
+                WmEvent::InputRequested { selector, change } => {
+                    self.change_input(eng, selector, change, fx);
+                }
                 WmEvent::BackgroundChanged { path, mode, .. } => {
                     self.set_background(path, mode, fx);
                 }
