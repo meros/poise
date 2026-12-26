@@ -3771,8 +3771,8 @@ fn identity_gamma(size: usize) -> Vec<u16> {
 }
 
 /// Read a KMS object property's raw value by name.
-fn object_property(
-    drm: &DrmDevice,
+pub(crate) fn object_property<D: ControlDevice>(
+    drm: &D,
     object: impl smithay::reexports::drm::control::ResourceHandle,
     name: &str,
 ) -> Option<u64> {
