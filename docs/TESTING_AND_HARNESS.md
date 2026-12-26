@@ -130,7 +130,7 @@ What only a real screen can show, after a change to screens, input or the sessio
    where it was.
 7. Log out: the login screen is back.
 
-Then `dev/collect-logs.sh`.
+Then `poisectl report`.
 
 ## Real Chrome
 

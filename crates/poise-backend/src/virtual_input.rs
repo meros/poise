@@ -198,6 +198,8 @@ impl PoiseState {
             ))
         })?;
         let time_ms = self.now_ms() as u32;
+        // It may be out of sight, and is to answer.
+        self.window_in_use(window);
 
         let delivered = match injection {
             Injection::Pointer { x, y, action } => {

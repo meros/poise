@@ -106,8 +106,8 @@ impl Engine for PoiseState {
         }
     }
 
-    fn keyboard_layouts(&mut self) -> (Vec<String>, usize) {
-        self.xkb_layout_names()
+    fn input_devices(&mut self) -> Vec<poise_shell::InputDeviceInfo> {
+        self.input_device_infos()
     }
 
     fn fd_watch(&self) -> Option<FdWatch> {

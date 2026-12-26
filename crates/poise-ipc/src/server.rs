@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::protocol::{EventType, IpcError, IpcMessage, MessageType};
 use crate::types::{
     CommandReply, DrawnFrames, IpcTreeNode, IpcVersion, SubscribeReply, apply_drawn,
-    closed_window_node, closed_workspace_node, container_node, serialize_inputs, serialize_outputs,
+    closed_window_node, closed_workspace_node, container_node, serialize_input, serialize_outputs,
     serialize_seats, serialize_tree, serialize_workspaces, window_node, workspace_node,
 };
 
@@ -18,10 +18,8 @@ pub struct IpcSessionInfo<'a> {
     pub binding_modes: &'a [&'a str],
     /// Raw config text for `GET_CONFIG`.
     pub config_text: &'a str,
-    /// XKB layout descriptions (e.g. `"Swedish"`, `"English (US)"`), as waybar `sway/language`
-    /// expects them in `xkb_layout_names`.
-    pub xkb_layouts: &'a [String],
-    pub xkb_active_layout: usize,
+    /// The path of the config file for `GET_VERSION`; empty without one.
+    pub config_path: &'a str,
     /// What the look draws for each window. `None` reports the WM's own border and a
     /// `window_rect` that is the whole container.
     pub drawn: Option<&'a DrawnFrames>,
@@ -33,8 +31,7 @@ impl Default for IpcSessionInfo<'_> {
             mode_name: "normal",
             binding_modes: &[],
             config_text: "",
-            xkb_layouts: &[],
-            xkb_active_layout: 0,
+            config_path: "",
             drawn: None,
         }
     }
@@ -127,7 +124,10 @@ impl IpcRouter {
                 })
             }
             MessageType::GetVersion => {
-                let data = serde_json::to_vec(&IpcVersion::default())?;
+                let data = serde_json::to_vec(&IpcVersion {
+                    loaded_config_file_name: session.config_path.to_string(),
+                    ..IpcVersion::default()
+                })?;
                 Ok(IpcCommandOutcome {
                     reply: IpcMessage::new(MessageType::GetVersion, data),
                     wm_events: Vec::new(),
@@ -161,11 +161,8 @@ impl IpcRouter {
                 })
             }
             MessageType::GetInputs => {
-                let data = serde_json::to_vec(&serialize_inputs(
-                    wm,
-                    session.xkb_layouts,
-                    session.xkb_active_layout,
-                ))?;
+                let inputs: Vec<_> = wm.input_devices.iter().map(serialize_input).collect();
+                let data = serde_json::to_vec(&inputs)?;
                 Ok(IpcCommandOutcome {
                     reply: IpcMessage::new(MessageType::GetInputs, data),
                     wm_events: Vec::new(),
@@ -173,11 +170,7 @@ impl IpcRouter {
                 })
             }
             MessageType::GetSeats => {
-                let data = serde_json::to_vec(&serialize_seats(
-                    wm,
-                    session.xkb_layouts,
-                    session.xkb_active_layout,
-                ))?;
+                let data = serde_json::to_vec(&serialize_seats(wm))?;
                 Ok(IpcCommandOutcome {
                     reply: IpcMessage::new(MessageType::GetSeats, data),
                     wm_events: Vec::new(),
@@ -418,6 +411,10 @@ fn encode_event(
             json!({ "change": if *open { "open" } else { "close" } }),
         ),
         WmEvent::ConfigRead(report) => (EventType::PoiseConfig, config_payload(report, false)),
+        WmEvent::InputChanged { change, device } => (
+            EventType::Input,
+            json!({ "change": change.as_str(), "input": serialize_input(device) }),
+        ),
         WmEvent::BindingModeChanged { mode } => (
             EventType::Mode,
             json!({ "change": mode, "pango_markup": false }),

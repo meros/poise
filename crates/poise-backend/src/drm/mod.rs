@@ -20,6 +20,7 @@ pub mod health;
 mod hidden_release;
 pub mod host_session;
 mod late_draw;
+mod libinput_config;
 pub mod output;
 pub mod power;
 pub mod scanout;
@@ -38,7 +39,6 @@ use calloop::{LoopHandle, RegistrationToken};
 use poise_math::{Point, Rect};
 use poise_render::gles::{GlesRenderBackend, WallpaperWaker};
 use poise_render::{RendererPreference, RendererSelectionReport, VulkanDevicePreference};
-use poise_shell::config::AccelProfile;
 use serde_json::json;
 use smithay::backend::allocator::dmabuf::AsDmabuf;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
@@ -48,10 +48,10 @@ use smithay::backend::drm::{
 };
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::input::{
-    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event as InputEventTrait,
-    GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent,
-    InputEvent as SmithayInputEvent, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
-    PointerMotionEvent, ProximityState, Switch, SwitchState, SwitchToggleEvent,
+    AbsolutePositionEvent, Axis, ButtonState, Event as InputEventTrait, GestureBeginEvent,
+    GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent,
+    InputEvent as SmithayInputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent,
+    PointerButtonEvent, PointerMotionEvent, ProximityState, Switch, SwitchState, SwitchToggleEvent,
     TabletToolButtonEvent, TabletToolEvent, TabletToolProximityEvent, TabletToolTipEvent,
     TabletToolTipState, TouchEvent,
 };
@@ -63,9 +63,9 @@ use smithay::backend::session::libseat::LibSeatSession;
 use crate::drm::card_retry::Tried;
 use crate::drm::host_session::{HostSession, SeatSession};
 use crate::host::SeatSignal;
+use crate::input_devices::{NewDevice, Scroll};
 use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{self, UdevBackend, UdevEvent};
-use smithay::input::pointer::AxisFrame;
 use smithay::reexports::drm::control::{Device as ControlDevice, Mode, ResourceHandles, connector, crtc};
 use smithay::reexports::input::{self as libinput_rs, DeviceCapability, Libinput};
 use smithay::reexports::rustix::fs::OFlags;
@@ -319,7 +319,8 @@ struct DrmRuntime {
     ignored_secondary_gpus: HashSet<libc::dev_t>,
     last_health_log: Instant,
     /// Live libinput devices, re-configured when the input config generation changes.
-    input_devices: Vec<libinput_rs::Device>,
+    /// Each with its number in the state ([`PoiseState::input_device_added`]).
+    input_devices: Vec<(libinput_rs::Device, u32)>,
     /// Those of them that are touchscreens or take pens, with the number the state knows them by.
     screen_devices: Vec<(libinput_rs::Device, ScreenInputKind, u32)>,
     applied_input_generation: u64,
@@ -2775,6 +2776,11 @@ impl DrmRuntime {
         }
         match event {
             SmithayInputEvent::Keyboard { event } => {
+                if event.state() == KeyState::Pressed
+                    && let Some(id) = self.input_device_id(&event.device())
+                {
+                    state.typed_on(id);
+                }
                 match state.physical_key(
                     &mut self.emergency,
                     event.key_code(),
@@ -2860,25 +2866,13 @@ impl DrmRuntime {
                 );
             }
             SmithayInputEvent::PointerAxis { event } => {
-                let source = event.source();
-                let factor = if source == AxisSource::Finger {
-                    state.input_protocols.applied_input.touchpad.scroll_factor
-                } else {
-                    1.0
-                };
-                let mut frame = AxisFrame::new(event.time_msec()).source(source);
+                let mut scroll = Scroll::new(event.time_msec(), event.source());
                 for axis in [Axis::Horizontal, Axis::Vertical] {
-                    if let Some(amount) = event.amount(axis) {
-                        frame = frame.value(axis, amount * factor);
-                    }
-                    if let Some(v120) = event.amount_v120(axis) {
-                        frame = frame.v120(axis, v120 as i32);
-                    }
-                    if source == AxisSource::Finger && event.amount(axis) == Some(0.0) {
-                        frame = frame.stop(axis);
-                    }
+                    scroll.add(axis, event.amount(axis), event.amount_v120(axis));
                 }
-                state.forward_pointer_axis(frame);
+                if let Some(id) = self.input_device_id(&event.device()) {
+                    state.scroll_by(id, scroll);
+                }
             }
             SmithayInputEvent::SwitchToggle { event } => {
                 if let Some(Switch::Lid) = SwitchToggleEvent::switch(&event) {
@@ -2892,19 +2886,30 @@ impl DrmRuntime {
             }
             SmithayInputEvent::DeviceAdded { mut device } => {
                 debug!(device = %device.name(), "libinput device added");
-                configure_libinput_device(&mut device, &state.input_protocols.applied_input);
+                let id = state.input_device_added(NewDevice {
+                    name: device.name().to_owned(),
+                    vendor: device.id_vendor(),
+                    product: device.id_product(),
+                    types: libinput_config::types_of(&device),
+                    hardware: true,
+                });
+                let in_force = libinput_config::configure(&mut device, &state.input_settings(id));
+                state.input_device_set(id, in_force);
                 state.world_device_added(&device);
                 crate::keyboard_leds::update_device_leds(
                     std::slice::from_mut(&mut device),
                     state.keyboard_leds.state(),
                 );
                 self.add_screen_device(state, &device);
-                self.input_devices.push(device);
+                self.input_devices.push((device, id));
             }
             SmithayInputEvent::DeviceRemoved { device } => {
                 debug!(device = %device.name(), "libinput device removed");
                 state.world_device_removed(&device);
-                self.input_devices.retain(|d| *d != device);
+                if let Some(id) = self.input_device_id(&device) {
+                    state.input_device_removed(id);
+                }
+                self.input_devices.retain(|(d, _)| *d != device);
                 self.remove_screen_device(state, &device);
             }
             SmithayInputEvent::TouchDown { event } => {
@@ -2952,6 +2957,11 @@ impl DrmRuntime {
         }
     }
 
+    fn input_device_id(&self, device: &libinput_rs::Device) -> Option<u32> {
+        let mut all = self.input_devices.iter();
+        all.find(|(d, _)| d == device).map(|(_, id)| *id)
+    }
+
     fn add_screen_device(&mut self, state: &mut PoiseState, device: &libinput_rs::Device) {
         for (capability, kind) in [
             (DeviceCapability::Touch, ScreenInputKind::Touch),
@@ -2967,6 +2977,7 @@ impl DrmRuntime {
                 vendor: device.id_vendor(),
                 product: device.id_product(),
                 builtin: path.is_ok_and(|p| ScreenDevice::is_builtin(&p)),
+                size_mm: device.size(),
             });
             self.screen_devices.push((device.clone(), kind, id));
         }
@@ -3180,8 +3191,9 @@ impl DrmRuntime {
         let generation = state.input_protocols.input_config_generation;
         if generation != self.applied_input_generation {
             self.applied_input_generation = generation;
-            for device in &mut self.input_devices {
-                configure_libinput_device(device, &state.input_protocols.applied_input);
+            for (device, id) in &mut self.input_devices {
+                let in_force = libinput_config::configure(device, &state.input_settings(*id));
+                state.input_device_set(*id, in_force);
             }
             info!(
                 devices = self.input_devices.len(),
@@ -3192,7 +3204,7 @@ impl DrmRuntime {
         if state.keyboard_leds.generation() != self.applied_led_generation {
             self.applied_led_generation = state.keyboard_leds.generation();
             crate::keyboard_leds::update_device_leds(
-                &mut self.input_devices,
+                self.input_devices.iter_mut().map(|(device, _)| device),
                 state.keyboard_leds.state(),
             );
         }
@@ -3673,37 +3685,6 @@ fn cursor_hit_box(pos: Point) -> Rect {
         CURSOR_HIT_MARGIN * 2.0,
         CURSOR_HIT_MARGIN * 2.0,
     )
-}
-
-fn configure_libinput_device(
-    device: &mut libinput_rs::Device,
-    cfg: &poise_shell::config::InputConfig,
-) {
-    let is_touchpad = device.config_tap_finger_count() > 0;
-    if is_touchpad {
-        let _ = device.config_tap_set_enabled(cfg.touchpad.tap);
-        let _ = device.config_dwt_set_enabled(cfg.touchpad.dwt);
-        let _ = device.config_scroll_set_natural_scroll_enabled(cfg.touchpad.natural_scroll);
-        let _ = device.config_middle_emulation_set_enabled(cfg.touchpad.middle_emulation);
-        let _ = device.config_accel_set_speed(cfg.touchpad.pointer_accel);
-        let prof = match cfg.touchpad.accel_profile {
-            AccelProfile::Flat => libinput_rs::AccelProfile::Flat,
-            AccelProfile::Adaptive => libinput_rs::AccelProfile::Adaptive,
-        };
-        let _ = device.config_accel_set_profile(prof);
-        if cfg.touchpad.click_method == "clickfinger" {
-            let _ = device.config_click_set_method(libinput_rs::ClickMethod::Clickfinger);
-        }
-        let _ = device.config_scroll_set_method(libinput_rs::ScrollMethod::TwoFinger);
-    } else if device.has_capability(libinput_rs::DeviceCapability::Pointer) {
-        let _ = device.config_scroll_set_natural_scroll_enabled(cfg.pointer.natural_scroll);
-        let _ = device.config_accel_set_speed(cfg.pointer.pointer_accel);
-        let prof = match cfg.pointer.accel_profile {
-            AccelProfile::Flat => libinput_rs::AccelProfile::Flat,
-            AccelProfile::Adaptive => libinput_rs::AccelProfile::Adaptive,
-        };
-        let _ = device.config_accel_set_profile(prof);
-    }
 }
 
 fn identity_gamma(size: usize) -> Vec<u16> {

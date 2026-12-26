@@ -4,12 +4,10 @@
 
 use std::path::PathBuf;
 
-use poise_config::{
-    AccelProfile, AppearanceConfig, ConfigWarning, LookKind, PoiseConfig, config_report,
-};
+use poise_config::{AppearanceConfig, ConfigWarning, LookKind, PoiseConfig, config_report};
 use poise_look_edge::{EdgeStyle, ReconcilerConfig};
 use poise_types::{HideCursor, InForce, OutputId, TitleBars, TitleClass, TitleColors};
-use poise_wm::{InputDeviceInfo, WmState};
+use poise_wm::WmState;
 use tracing::{info, warn};
 
 use crate::ShellI3;
@@ -28,11 +26,14 @@ impl ShellI3 {
         wm.workspace_outputs = config.workspace_outputs.clone();
         wm.workspace_bindings = config.bound_workspaces();
         wm.binding_modes = self.binding_modes();
-        wm.config_check = poise_wm::ConfigCheck(self.config_path.clone().map(|path| {
-            let check = move || crate::config_notice::check_config(&path);
+        let (path, first_run) = (self.config_path.clone(), config.first_run.is_some());
+        wm.config_check = poise_wm::ConfigCheck((path.is_some() || first_run).then(|| {
+            let check = move || match path.clone().or_else(|| PoiseConfig::find_auto(None)) {
+                Some(path) => crate::config_notice::check_config(&path),
+                None => Ok(()),
+            };
             std::sync::Arc::new(check) as _
         }));
-        wm.input_devices = wm_input_devices(config);
         wm.private_layers.config.clone_from(&config.private_layers);
         for (ns, fx) in &config.layer_effects {
             wm.layer_effects.insert(ns.clone(), fx.clone());
@@ -44,6 +45,8 @@ impl ShellI3 {
         let locked = crate::bindings::locked_bindings(&self.keymap);
         let mut engine = self.config.engine_config();
         engine.input.hide_cursor = engine.input.hide_cursor.with(self.hide_cursor_set);
+        engine.input.commands.clone_from(&self.input_set);
+        engine.input.settle();
         engine.locked_bindings = locked.iter().map(|(b, _)| b.clone()).collect();
         let ipc = self.ipc.socket_path.to_string_lossy().into_owned();
         engine.child_env = vec![
@@ -153,8 +156,11 @@ impl ShellI3 {
     /// Read the config file again and apply only the sections that changed; with an error in the
     /// file nothing changes, and [`Self::config_report`] has it. `primary_output`
     /// is the output whose wallpaper counts when no output has focus. Without a config file
-    /// only the outputs are matched again.
+    /// only the outputs are matched again. Who started without one may have written it since.
     pub fn reload_config(&mut self, primary_output: Option<OutputId>) -> Vec<ShellAction> {
+        if self.config_path.is_none() && self.config.first_run.is_some() {
+            self.config_path = PoiseConfig::find_auto(None);
+        }
         let Some(path) = self.config_path.clone() else {
             return vec![ShellAction::ReloadOutputs];
         };
@@ -251,12 +257,12 @@ impl ShellI3 {
         let exec_always = next.startup_exec_always.clone();
         self.config = next;
         self.hide_cursor_set = HideCursor::default();
+        self.input_set.clear();
         self.refresh_engine_config();
         // Not here: an agent's own request may have asked for the reload.
         self.ai_socket_stale = true;
 
         if diff.input_changed {
-            self.wm.input_devices = wm_input_devices(&self.config);
             actions.push(ShellAction::ApplyInput(Box::new(self.config.input.clone())));
         }
         if respace || restyle {
@@ -369,76 +375,14 @@ pub(crate) fn set_title_colors(
     *titles.colors_mut(class) = colors;
 }
 
-/// The input devices IPC `get_inputs` reports: one keyboard, pointer and touchpad with the
-/// config's settings.
-#[must_use]
-pub fn wm_input_devices(config: &PoiseConfig) -> Vec<InputDeviceInfo> {
-    let accel_name = |profile: AccelProfile| match profile {
-        AccelProfile::Adaptive => "adaptive",
-        AccelProfile::Flat => "flat",
-    };
-    let input = &config.input;
-    vec![
-        InputDeviceInfo {
-            identifier: "1:1:poise-keyboard".to_string(),
-            name: "Poise Keyboard".to_string(),
-            input_type: "keyboard".to_string(),
-            vendor: 1,
-            product: 1,
-            repeat_delay: Some(input.repeat_delay),
-            repeat_rate: Some(input.repeat_rate),
-            natural_scroll: None,
-            accel_profile: None,
-            pointer_accel: None,
-            tap: None,
-            dwt: None,
-            middle_emulation: None,
-            click_method: None,
-            scroll_factor: None,
-        },
-        InputDeviceInfo {
-            identifier: "2:1:poise-pointer".to_string(),
-            name: "Poise Pointer".to_string(),
-            input_type: "pointer".to_string(),
-            vendor: 2,
-            product: 1,
-            repeat_delay: None,
-            repeat_rate: None,
-            natural_scroll: Some(input.pointer.natural_scroll),
-            accel_profile: Some(accel_name(input.pointer.accel_profile).to_string()),
-            pointer_accel: Some(input.pointer.pointer_accel),
-            tap: None,
-            dwt: None,
-            middle_emulation: None,
-            click_method: None,
-            scroll_factor: None,
-        },
-        InputDeviceInfo {
-            identifier: "2:2:poise-touchpad".to_string(),
-            name: "Poise Touchpad".to_string(),
-            input_type: "touchpad".to_string(),
-            vendor: 2,
-            product: 2,
-            repeat_delay: None,
-            repeat_rate: None,
-            natural_scroll: Some(input.touchpad.natural_scroll),
-            accel_profile: Some(accel_name(input.touchpad.accel_profile).to_string()),
-            pointer_accel: Some(input.touchpad.pointer_accel),
-            tap: Some(input.touchpad.tap),
-            dwt: Some(input.touchpad.dwt),
-            middle_emulation: Some(input.touchpad.middle_emulation),
-            click_method: Some(input.touchpad.click_method.clone()),
-            scroll_factor: Some(input.touchpad.scroll_factor),
-        },
-    ]
-}
-
 /// The text `GET_CONFIG` answers with: the config file Poise loaded, verbatim, as sway answers with
 /// the main file it read (includes are not expanded). Clients parse it: Posture's held-Super sheet
 /// builds its rows from the `bindsym` lines, and a TOML dump of the parsed config has none. Only a
-/// session without a file (built-in defaults) gets the TOML dump.
+/// session without a file gets the text of `PoiseConfig::first_run`, or a TOML dump of a config that a
+/// test made.
 #[must_use]
 pub fn config_text(config: &PoiseConfig, path: Option<&std::path::Path>) -> String {
     path.and_then(|p| std::fs::read_to_string(p).ok())
+        .or_else(|| config.first_run.clone())
         .unwrap_or_else(|| config.to_toml_string())
 }

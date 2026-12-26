@@ -381,7 +381,7 @@ impl ShellI3 {
             && action.as_ref() == Some(&binding.action)
             && repeats(&binding.action)
         {
-            let delay = u64::try_from(self.config.input.repeat_delay.max(50)).unwrap_or(200);
+            let delay = u64::try_from(self.engine.input.repeat_delay.max(50)).unwrap_or(200);
             self.keys.repeat = Some(Repeat {
                 key: id,
                 action: binding.action,
@@ -466,7 +466,7 @@ impl ShellI3 {
 
     /// The binding of the held key, when it is due to repeat.
     pub fn tick_key_repeat(&mut self, locked: bool, now_ms: u64) -> Option<InputAction> {
-        let interval = 1000 / u64::try_from(self.config.input.repeat_rate.max(1)).unwrap_or(25);
+        let interval = 1000 / u64::try_from(self.engine.input.repeat_rate.max(1)).unwrap_or(25);
         let repeat = self.keys.repeat.as_mut()?;
         if locked && !repeat.locked {
             self.keys.repeat = None;
@@ -657,7 +657,7 @@ impl ShellI3 {
             return;
         }
         if pressed && !binding.no_repeat && repeats(&binding.action) {
-            let delay = u64::try_from(self.config.input.repeat_delay.max(50)).unwrap_or(200);
+            let delay = u64::try_from(self.engine.input.repeat_delay.max(50)).unwrap_or(200);
             self.keys.repeat = Some(Repeat {
                 key: stand_in,
                 action: binding.action.clone(),

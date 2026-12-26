@@ -181,7 +181,7 @@ mod tests {
     fn dropped_settings_are_warnings_and_the_check_still_passes() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("config");
-        std::fs::write(&path, "input type:touch map_to_region 0 0 1 1\n").unwrap();
+        std::fs::write(&path, "input type:tablet_tool tool_mode pen relative\n").unwrap();
         let config = PoiseConfig::load_file(&path).unwrap();
         let report = check(&config, Some(path.clone()));
         assert!(report.errors.is_empty(), "{:?}", report.errors);
@@ -189,7 +189,7 @@ mod tests {
             report
                 .warnings
                 .iter()
-                .any(|w| w.contains("config:1: input type:touch map_to_region: ")),
+                .any(|w| w.contains("config:1: input type:tablet_tool tool_mode: ")),
             "{:?}",
             report.warnings
         );

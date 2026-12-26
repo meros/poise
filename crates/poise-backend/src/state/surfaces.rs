@@ -198,7 +198,7 @@ impl PoiseState {
         self.surface_to_id.get(&toplevel.wl_surface().id()).copied()
     }
 
-    pub(super) fn set_surface_preferred_scale(surface: &WlSurface, scale: f64) {
+    pub(crate) fn set_surface_preferred_scale(surface: &WlSurface, scale: f64) {
         with_states(surface, |states| {
             fractional_scale::with_fractional_scale(states, |fs| {
                 fs.set_preferred_scale(scale);
@@ -258,7 +258,14 @@ impl PoiseState {
             Some(id)
         } else if self.pending_toplevels.contains_key(&key) {
             self.focused_output().or(self.primary_output_id)
-        } else if matches!(&self.cursor_status, CursorImageStatus::Surface(c) if *c == root) {
+        } else if [
+            Some(&self.cursor_status),
+            self.screen_input.hidden_cursor.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|c| matches!(c, CursorImageStatus::Surface(c) if *c == root))
+        {
             self.output_at(self.pointer_pos)
         } else {
             self.session_lock
@@ -792,23 +799,14 @@ impl CompositorHandler for PoiseState {
 }
 
 impl FractionalScaleHandler for PoiseState {
+    /// A surface without a role is on no output, so it hears its scale when it gets one, as under
+    /// wlroots and Mutter. A guess does harm: SDL makes the surface of a hidden window long before
+    /// its toplevel, and a scale then can be a size event, which ffplay takes for its window being
+    /// open. And GTK 4 crashes on any event for the cursor of a pen that a live switch removed.
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        let scale = if let Some((_, scale)) = self.surface_output(&surface) {
-            scale
-        } else {
-            // GTK 4 keeps this object of a pen's cursor when it frees the pen on
-            // `zwp_tablet_v2.removed`, and crashes on any event for it. A live switch from a build
-            // up to 0.8 sends `removed`. Such a cursor gets no role again, so no scale either;
-            // whatever else gets a role hears its scale then.
-            if surface.client().is_some_and(|c| self.is_returning(&c))
-                && get_role(&surface).is_none()
-            {
-                return;
-            }
-            // Without a role yet, it will most likely open on the focused output.
-            self.focused_output_scale()
-        };
-        Self::set_surface_preferred_scale(&surface, f64::from(scale));
+        if let Some((_, scale)) = self.surface_output(&surface) {
+            Self::set_surface_preferred_scale(&surface, f64::from(scale));
+        }
     }
 }
 

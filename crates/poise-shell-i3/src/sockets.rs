@@ -175,13 +175,14 @@ impl IpcHost for ShellCall<'_> {
     }
 
     fn session_facts(&mut self) -> SessionFacts {
-        let (xkb_layouts, xkb_active_layout) = self.eng.keyboard_layouts();
+        self.shell.wm.input_devices = self.eng.input_devices();
         SessionFacts {
             mode_name: self.shell.stage.mode_name().to_string(),
             binding_modes: self.shell.binding_modes(),
             config_text: self.shell.config_raw.clone(),
-            xkb_layouts,
-            xkb_active_layout,
+            config_path: (self.shell.config_path.as_ref())
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
         }
     }
 

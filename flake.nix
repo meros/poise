@@ -61,7 +61,8 @@
           pngFilter = path: _type: builtins.match ".*\\.png$" path != null;
           ttfFilter = path: _type: builtins.match ".*\\.ttf$" path != null;
           otfFilter = path: _type: builtins.match ".*\\.otf$" path != null;
-          distFilter = path: _type: builtins.match ".*/dist(/.*)?" path != null;
+          # crates/poise-config/src/first_run.conf is part of the program.
+          confFilter = path: _type: builtins.match ".*/src/.*\\.conf$" path != null;
           # crates/poise-config/tests/settings_doc.rs compares it with the parser.
           docsFilter = path: _type: builtins.match ".*/docs(/SETTINGS\\.md)?" path != null;
         in
@@ -73,7 +74,7 @@
             || (pngFilter path type)
             || (ttfFilter path type)
             || (otfFilter path type)
-            || (distFilter path type)
+            || (confFilter path type)
             || (docsFilter path type)
             || (craneLib.filterCargoSources path type);
         };
@@ -107,43 +108,65 @@
               cargoBuildExtraArgs = "";
             }
           );
-          poisePkg = craneLib.buildPackage (
+          programs = craneLib.buildPackage (
             commonArgs
             // {
               cargoArtifacts = releaseCargoArtifacts;
               doCheck = false;
               cargoExtraArgs = "--bin poise --bin poisectl --bin poise-host";
-              nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ];
-              postInstall = ''
-                # share/systemd/user is on the user manager's unit path for any Nix profile; lib/ is
-                # only read for packages in systemd.packages.
-                install -Dm644 dist/systemd/poise-session.target \
-                  $out/lib/systemd/user/poise-session.target
-                install -Dm644 dist/systemd/poise-session.target \
-                  $out/share/systemd/user/poise-session.target
-                install -Dm755 ${./dev/session/poise-session} $out/bin/poise-session
-                substituteInPlace $out/bin/poise-session \
-                  --replace-fail 'POISE_BIN:-poise' "POISE_BIN:-$out/bin/poise" \
-                  --replace-fail 'POISE_HOST_BIN:-poise-host' "POISE_HOST_BIN:-$out/bin/poise-host" \
-                  --replace-fail '#!/usr/bin/env bash' '#!${pkgs.runtimeShell}'
-                install -Dm644 ${./dev/session/poise.desktop} \
-                  $out/share/wayland-sessions/poise.desktop
-                install -Dm644 ${./dev/session/poise-portals.conf} \
-                  $out/share/xdg-desktop-portal/poise-portals.conf
-              '';
-              # The wrapper changes Poise's own GL environment; dev/mark-gl-env.sh first records the
-              # original values so apps that Poise launches get them back
-              # (crates/poise-host/src/child_env.rs).
-              postFixup = ''
+            }
+          );
+          # Reads the vendored crates and builds nothing.
+          licences = craneLib.mkCargoDerivation (
+            commonArgs
+            // {
+              cargoArtifacts = null;
+              doInstallCargoArtifacts = false;
+              pnameSuffix = "-licences";
+              nativeBuildInputs = [ pkgs.python3 ];
+              buildInputs = [ ];
+              buildPhaseCargoCommand = "python3 ${./dist/licences.py} > licences.txt";
+              installPhaseCommand = "cp licences.txt $out";
+            }
+          );
+          # Apart from the programs, so that a change of a session file compiles nothing.
+          poisePkg =
+            pkgs.runCommand "poise-${version}"
+              {
+                pname = "poise";
+                inherit version;
+                nativeBuildInputs = [ pkgs.makeWrapper ];
+                passthru.providedSessions = [ "poise" ];
+                meta = {
+                  description = "Tiling Wayland compositor that reads sway's config";
+                  homepage = "https://github.com/meros/poise";
+                  license = pkgs.lib.licenses.mit;
+                  platforms = pkgs.lib.platforms.linux;
+                  mainProgram = "poise";
+                };
+              }
+              ''
+                cp ${./LICENSE} LICENSE
+                cp -r ${./dist} dist
+                install -D ${./crates/poise-render/assets/fonts/Inter-LICENSE} \
+                  crates/poise-render/assets/fonts/Inter-LICENSE
+                sh dist/install.sh $out ${programs}/bin ${licences}
+                patchShebangs --host $out/bin/poise-session
+
+                # lib/ is only read for packages in systemd.packages; share/ is on the user
+                # manager's unit path for any Nix profile.
+                mkdir -p $out/share/systemd
+                ln -s ../../lib/systemd/user $out/share/systemd/user
+
+                # The wrapper changes Poise's own GL environment; dev/mark-gl-env.sh first records
+                # the original values so apps that Poise launches get them back
+                # (crates/poise-host/src/child_env.rs).
                 wrapProgram $out/bin/poise \
                   --run '. ${./dev/mark-gl-env.sh}' \
                   --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath (runtimeDepsFor pkgs)}" \
                   --run '. ${./nix/system-gl.sh}' \
                   --prefix PATH : "${pkgs.lib.makeBinPath (xwaylandDepsFor pkgs)}"
               '';
-              passthru.providedSessions = [ "poise" ];
-            }
-          );
         in
         {
           default = poisePkg;
@@ -163,16 +186,28 @@
           sccache = pkgs.writeShellScriptBin "sccache" ''
             TMPDIR=/tmp exec ${pkgs.lib.getExe pkgs.sccache} "$@"
           '';
+          forPeople = [
+            sccache
+            pkgs.rust-analyzer
+          ];
         in
-        {
+        rec {
+          # What the checks on GitHub use (.github/workflows/): the default shell without what only
+          # helps a person, and with Mesa's software Vulkan, since a runner has no graphics card.
+          ci = default.overrideAttrs (old: {
+            nativeBuildInputs = pkgs.lib.subtractLists forPeople old.nativeBuildInputs;
+            VK_DRIVER_FILES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json";
+            RUSTC_WRAPPER = "";
+            shellHook = "";
+          });
+
           default = pkgs.mkShell {
             nativeBuildInputs =
               (nativeBuildDepsFor pkgs)
-              ++ [ sccache ]
+              ++ forPeople
               ++ (with pkgs; [
                 cargo
                 rustc
-                rust-analyzer
                 clippy
                 rustfmt
                 cargo-nextest
@@ -210,6 +245,14 @@
           };
         }
       );
+
+      # programs.poise.enable: the login session and what it needs (docs/INSTALL.md).
+      nixosModules.default =
+        { lib, pkgs, ... }:
+        {
+          imports = [ ./nix/module.nix ];
+          programs.poise.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.poise;
+        };
 
       # A vkms card on its own seat for dev/run-vkms.sh (see docs/TESTING_AND_HARNESS.md).
       nixosModules.vkms = ./nix/vkms.nix;

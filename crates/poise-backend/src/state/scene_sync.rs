@@ -49,6 +49,11 @@ impl PoiseState {
         plan.private_layers != self.plan.private_layers || plan.windows.iter().any(is_new)
     }
 
+    /// Changes whenever the plan does, but for places.
+    pub(crate) const fn plan_rev(&self) -> u64 {
+        self.plan_rev
+    }
+
     /// The window that the shell's plan gives the keyboard.
     #[must_use]
     pub fn focused_window(&self) -> Option<WindowId> {
@@ -182,6 +187,7 @@ impl PoiseState {
         let _ = self.scene.commit_damage_diff();
         crate::counters::PAINT_PATCHES.store(self.scene.paint_order_patches(), Ordering::Relaxed);
         self.refresh_idle_inhibit();
+        self.refresh_suspended();
     }
 
     /// Make the desktop anew where something changed, with the styles of this moment, and let
@@ -265,6 +271,15 @@ impl PoiseState {
                 may_draw.push(window);
             }
             let last = known.unwrap_or(0);
+            // A suspended app may not draw: not one that comes into sight, and not one that has
+            // to answer. In a configure of its own, so that no transaction waits for this alone.
+            if known.is_some()
+                && (shows || wp.serial != last)
+                && self.suspension.let_draw(window, toplevel, now)
+            {
+                toplevel.send_pending_configure();
+                told = true;
+            }
             if wp.serial == last {
                 continue;
             }
@@ -328,6 +343,9 @@ impl PoiseState {
             });
             told |= changed;
             if changed {
+                if self.suspension.let_draw(window, toplevel, now) {
+                    may_draw.push(window);
+                }
                 sent.push((window, toplevel.send_configure()));
             } else if resizing_changed {
                 toplevel.send_pending_configure();

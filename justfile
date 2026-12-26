@@ -47,6 +47,11 @@ fmt:
 build:
     cargo build --bin poise --bin poisectl --bin poise-host
 
+# Install into PREFIX, after `cargo build --release` of the three programs (dist/install.sh)
+install PREFIX="/usr/local":
+    ./dist/licences.py > target/release/licences.txt
+    ./dist/install.sh {{PREFIX}} target/release target/release/licences.txt
+
 # Poise in a window (dev/run-nested.sh)
 nested *ARGS:
     ./dev/run-nested.sh {{ARGS}}
