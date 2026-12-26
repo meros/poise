@@ -693,7 +693,7 @@ mod tests {
     fn a_new_sdr_white_costs_an_sdr_screen_nothing() {
         let mut sdr = state(PretendHdr::Accept);
         sdr.set_setting(Some(false));
-        sdr.take_dirty();
+        let _ = sdr.take_dirty();
         sdr.set_sdr_white(120.0);
         assert!(!sdr.is_dirty() && sdr.target().is_none());
     }
