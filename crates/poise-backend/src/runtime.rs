@@ -322,6 +322,7 @@ impl SharedRuntime {
         };
         consider(&mut earliest, state.next_key_repeat_deadline());
         consider(&mut earliest, state.next_pointer_hide());
+        consider(&mut earliest, state.next_suspend());
         // A new window settling: wake each frame until it commits or its timeout passes.
         consider(
             &mut earliest,
@@ -386,6 +387,7 @@ impl SharedRuntime {
             state.color_management_state.flush_pending_infos();
             state.tick_key_repeat();
             state.tick_pointer_hide();
+            state.tick_suspend();
 
             // The shell answers what waits on its sockets (non-blocking) and sends its events.
             // The engine answers its part after `post_dispatch`, so that a command sees what

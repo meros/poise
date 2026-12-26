@@ -36,6 +36,7 @@ mod shell_call;
 pub mod software_render;
 pub mod spring_clock;
 pub mod state;
+pub(crate) mod suspend;
 pub mod toplevel_policy;
 pub mod transaction;
 pub mod virtual_input;

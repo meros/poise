@@ -560,6 +560,8 @@ pub enum Told {
     BufferScale(i32),
     /// A frame callback was answered.
     Frame,
+    /// `xdg_toplevel.configure` with or without `suspended`, when that changed.
+    Suspended(bool),
     /// The client itself starts to draw a buffer of this size ([`WaylandTestClient::draw`]).
     Drew(i32, i32),
 }
@@ -613,6 +615,8 @@ pub struct ClientState {
 
     pub last_configure_size: Option<(i32, i32)>,
     pub configure_count: usize,
+    /// Whether the last `xdg_toplevel.configure` had `suspended`.
+    pub suspended: bool,
     pub close_requested: bool,
     pub pending_configure_serial: Option<u32>,
     pub pending_layer_serial: Option<u32>,
@@ -1321,7 +1325,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                     state.dmabuf = Some(registry.bind(name, version.min(3), qh, ()));
                 }
                 "xdg_wm_base" => {
-                    state.wm_base = Some(registry.bind(name, version.min(5), qh, ()));
+                    state.wm_base = Some(registry.bind(name, version.min(6), qh, ()));
                 }
                 "zxdg_decoration_manager_v1" => {
                     state.decoration_mgr = Some(registry.bind(name, version.min(1), qh, ()));
@@ -1533,7 +1537,17 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for ClientState {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            xdg_toplevel::Event::Configure { width, height, .. } => {
+            xdg_toplevel::Event::Configure {
+                width,
+                height,
+                states,
+            } => {
+                let suspended = xdg_toplevel::State::Suspended as u32;
+                let suspended = (states.chunks_exact(4)).any(|s| s == suspended.to_ne_bytes());
+                if suspended != state.suspended {
+                    state.suspended = suspended;
+                    state.log.push((Instant::now(), Told::Suspended(suspended)));
+                }
                 if width > 0 && height > 0 {
                     state.last_configure_size = Some((width, height));
                     state.log.push((Instant::now(), Told::Size(width, height)));

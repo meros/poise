@@ -210,6 +210,8 @@ impl PoiseState {
         self.toplevel_policy.set_opens_on(surface.id(), None);
         if returned.is_some() {
             self.toplevel_policy.forget_surface(&surface.id());
+            self.suspension
+                .returned(window_id, &self.window_toplevels[&window_id]);
         }
         self.transactions.join(window_id);
         self.call_shell(|shell, me, fx| {
@@ -322,6 +324,9 @@ impl PoiseState {
         self.surface_to_window.remove(&surface.id());
         self.transactions.forget(window);
         let toplevel = self.window_toplevels.remove(&window);
+        if let Some(toplevel) = &toplevel {
+            crate::suspend::set_suspended(toplevel, false);
+        }
         self.foreign_toplevel_list.remove(window);
         self.remove_wlr_foreign_toplevel(window);
         self.close_toplevel(window);

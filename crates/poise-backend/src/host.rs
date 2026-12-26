@@ -59,6 +59,7 @@ const ENGINE_KEYS: &[&str] = &[
     "xkb_layout",
     "pointer",
     "outputs_off",
+    "suspended",
     "settings",
 ];
 
@@ -93,6 +94,9 @@ struct Snapshot {
     /// they ask: see `screen_device_removed` for why the capability must not go.
     #[serde(default)]
     touchscreen: bool,
+    /// Windows that were told that nobody sees them.
+    #[serde(default)]
+    suspended: Vec<WindowId>,
     /// What else commands and clients changed since the config was read.
     #[serde(default, deserialize_with = "poise_shell::config::or_default")]
     settings: EngineSettings,
@@ -531,6 +535,7 @@ impl PoiseState {
         if snapshot.touchscreen {
             self.expect_touchscreen();
         }
+        self.suspension.restore(snapshot.suspended);
         self.restore_keyboard_locks(snapshot.settings.caps_lock, snapshot.settings.num_lock);
         if snapshot.xkb_layout > 0
             && let Some(keyboard) = self.seat.get_keyboard()
@@ -866,6 +871,7 @@ impl PoiseState {
             xkb_layout: self.xkb_layout_names().1 as u32,
             pointer: (self.pointer_pos.x, self.pointer_pos.y),
             touchscreen: self.seat.get_touch().is_some(),
+            suspended: self.suspension.told(),
             outputs_off: self
                 .world
                 .outputs()

@@ -334,6 +334,8 @@ pub struct PoiseState {
     pub pending_toplevels: HashMap<ObjectId, ToplevelSurface>,
     /// The windows that were `live` in the plan last applied.
     pub(crate) live_windows: std::collections::BTreeSet<WindowId>,
+    /// The windows that nobody sees, and which of them were told.
+    pub(crate) suspension: crate::suspend::Suspension,
     /// When each window last had its callbacks answered ahead of a frame (`let_draw_now`), in
     /// `now_ms`.
     pub(crate) let_draw_at: std::collections::BTreeMap<WindowId, u64>,
@@ -612,6 +614,7 @@ impl PoiseState {
             window_toplevels: HashMap::new(),
             pending_toplevels: HashMap::new(),
             live_windows: std::collections::BTreeSet::new(),
+            suspension: crate::suspend::Suspension::default(),
             let_draw_at: std::collections::BTreeMap::new(),
             filmed: std::cell::RefCell::default(),
             surface_to_window: HashMap::new(),
