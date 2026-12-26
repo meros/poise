@@ -1,5 +1,6 @@
 //! The wallpaper is not drawn where a tiled window's blurred copy of it covers it. The picture must
-//! be the same to the bit as with all of it drawn, on SDR and HDR outputs.
+//! be the same to the bit as with all of it drawn, on SDR and HDR outputs. The same for glass, which
+//! blurs only a margin around it: the frame to compare with blurs all of the output for it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -20,6 +21,9 @@ const BAR: Rect = Rect::new(0.0, 362.0, 640.0, 38.0);
 const LEFT: Rect = Rect::new(8.0, 8.0, 308.0, 346.0);
 const RIGHT: Rect = Rect::new(324.0, 8.0, 308.0, 346.0);
 const FLOATING: Rect = Rect::new(210.0, 110.0, 220.0, 160.0);
+const OWNERS: &str = "liquid_glass_surface droplet; liquid_glass_frost_radius 18; \
+    liquid_glass_frost 0.35; liquid_glass_bezel 18; liquid_glass_thickness 84; \
+    liquid_glass_reflection 0.08; liquid_glass_reflect_blur 0.07";
 const SEE_THROUGH: u64 = 1;
 const BAR_PIXELS: u64 = 2;
 const PICTURE: u64 = 3;
@@ -166,23 +170,26 @@ impl Stage {
 
     /// The owner's bar: glass whose edge bends what is behind it.
     fn bar(&mut self) {
+        self.glass(BAR, 12.0, OWNERS);
+    }
+
+    /// `material`: the directives that differ from one glass to another.
+    fn glass(&mut self, at: Rect, radius: f32, material: &str) {
         let mut look = LayerEffects::default();
-        look.apply_directives(
-            "liquid_glass enable; liquid_glass_surface droplet; liquid_glass_refraction 1.56; \
-             liquid_glass_samples 8; liquid_glass_frost_radius 18; liquid_glass_frost 0.35; \
-             liquid_glass_bezel 18; liquid_glass_thickness 84",
-        )
+        look.apply_directives(&format!(
+            "liquid_glass enable; liquid_glass_refraction 1.56; liquid_glass_samples 8; {material}"
+        ))
         .unwrap();
         self.scene
             .set_layer_effects(BTreeMap::from([("posture".to_string(), look)]));
-        let surface = self.surface(BAR_PIXELS, BAR);
+        let surface = self.surface(BAR_PIXELS, at);
         let surfaces = &mut self.scene.surfaces;
         surfaces.set_layer_namespace(surface, Some("posture".to_string()));
         surfaces.set_effect_shape(
             surface,
             SurfaceEffectShapeState::Explicit(vec![EffectShape {
-                rect: Rect::new(0.0, 0.0, BAR.w, BAR.h),
-                radii: [12.0; 4],
+                rect: Rect::new(0.0, 0.0, at.w, at.h),
+                radii: [radius; 4],
                 feather: 1.0,
             }]),
         );
@@ -190,7 +197,7 @@ impl Stage {
             surface,
             namespace: "posture".into(),
         };
-        let node = self.scene.add_node(self.scene.root, kind, BAR);
+        let node = self.scene.add_node(self.scene.root, kind, at);
         self.scene.get_mut(node).unwrap().z_index = 800;
     }
 
@@ -390,6 +397,37 @@ fn captures() {
                     gpu.capture_rgba(&graph, look).unwrap().1
                 });
                 assert!(all.data == some.data, "wallpaper {wallpaper}, {layer}");
+            }
+        }
+    }
+}
+
+/// Glass in the middle of sharp stripes: what it bends, reflects and blurs is all within its margin.
+#[test]
+fn glass_shows_the_same_with_a_small_margin() {
+    let mut gpus = backends(true);
+    let card = Rect::new(250.0, 170.0, 120.0, 60.0);
+    for material in [
+        OWNERS,
+        // A strong mirror at a wide rim.
+        "liquid_glass_surface convex_squircle; liquid_glass_frost_radius 6; \
+         liquid_glass_bezel 40; liquid_glass_thickness 200; liquid_glass_reflection 1; \
+         liquid_glass_reflect_blur 0",
+        // All frost, and a thin rim.
+        "liquid_glass_surface droplet; liquid_glass_frost_radius 12; liquid_glass_frost 1; \
+         liquid_glass_bezel 1; liquid_glass_thickness 150; liquid_glass_reflection 1",
+        // Hardly any blur: its taps are still some pixels apart.
+        "liquid_glass_surface droplet; liquid_glass_frost_radius 1; liquid_glass_frost 1; \
+         liquid_glass_bezel 1; liquid_glass_thickness 60; liquid_glass_reflection 1; \
+         liquid_glass_reflect_blur 1",
+    ] {
+        for color in outputs() {
+            for scale in [1.0, 2.0] {
+                for radius in [0.0, 30.0] {
+                    let mut stage = Stage::new(true, scale, color.clone());
+                    stage.glass(card, radius, material);
+                    same_picture(&stage, &mut gpus);
+                }
             }
         }
     }
