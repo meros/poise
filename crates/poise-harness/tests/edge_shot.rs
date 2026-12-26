@@ -437,7 +437,7 @@ fn the_overview_of_the_workspaces() {
     shoot("2-open-flown");
     // The focused window goes to the first workspace, and from there to the empty place.
     let rects = |of: &str, rect: &str| -> Vec<(u64, [f64; 4])> {
-        let reply = comp.run_command("poise_inspect_overview");
+        let reply = comp.inspect("overview");
         let state: serde_json::Value = serde_json::from_str(&reply).expect("overview");
         let list = state[of].as_array().expect("a list").iter();
         list.map(|w| {
@@ -446,7 +446,7 @@ fn the_overview_of_the_workspaces() {
         })
         .collect()
     };
-    let reply = comp.run_command("poise_inspect_overview");
+    let reply = comp.inspect("overview");
     let state: serde_json::Value = serde_json::from_str(&reply).expect("overview");
     let window = state["focused"].as_u64().expect("a focused window");
     let point = |x: f64, y: f64| comp.run_command(&format!("poise_motion_abs {x} {y}"));

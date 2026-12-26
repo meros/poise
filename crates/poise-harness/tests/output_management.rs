@@ -922,8 +922,7 @@ fn gamma_control_accepts_ramps_and_rejects_second_client() {
 
     let mut patience = wait::Patience::new();
     loop {
-        let v: serde_json::Value =
-            serde_json::from_str(&comp.run_command("poise_inspect_v2")).expect("json");
+        let v: serde_json::Value = serde_json::from_str(&comp.inspect("v2")).expect("json");
         let head = &v["heads"][0];
         if head["gamma_ramp_len"].as_u64() == Some(768) {
             assert_eq!(head["gamma_control"].as_bool(), Some(true));
@@ -944,8 +943,7 @@ fn gamma_control_accepts_ramps_and_rejects_second_client() {
     c.roundtrip();
     let mut patience = wait::Patience::new();
     loop {
-        let v: serde_json::Value =
-            serde_json::from_str(&comp.run_command("poise_inspect_v2")).expect("json");
+        let v: serde_json::Value = serde_json::from_str(&comp.inspect("v2")).expect("json");
         if v["heads"][0]["gamma_ramp_len"].is_null() {
             break;
         }

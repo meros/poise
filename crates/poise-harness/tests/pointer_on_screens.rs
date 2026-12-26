@@ -36,8 +36,7 @@ impl Desk {
     }
 
     fn screens(&self) -> Vec<[f64; 4]> {
-        let v2: Value =
-            serde_json::from_str(&self.0.run_command("poise_inspect_v2")).expect("json");
+        let v2: Value = serde_json::from_str(&self.0.inspect("v2")).expect("json");
         let outputs = v2["outputs"].as_array().expect("outputs");
         let mut all: Vec<_> = outputs
             .iter()
@@ -54,7 +53,7 @@ impl Desk {
     }
 
     fn input(&self) -> Value {
-        serde_json::from_str(&self.0.run_command("poise_inspect_input")).expect("json")
+        serde_json::from_str(&self.0.inspect("input")).expect("json")
     }
 
     /// Where the pointer is, which is always on a screen.

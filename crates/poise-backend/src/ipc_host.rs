@@ -84,7 +84,7 @@ impl EngineCommands<'_> {
         self.state.handle_engine_command(command)
     }
 
-    /// The engine's part of `poise_debug_dump`.
+    /// The engine's part of `poisectl debug dump`.
     fn engine_debug(&self) -> Value {
         let state = &*self.state;
         let (keyboard_focus, keyboard_grab) = state.keyboard_debug_json();

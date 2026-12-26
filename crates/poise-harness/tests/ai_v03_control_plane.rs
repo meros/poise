@@ -534,11 +534,7 @@ fn tier3_m3_tags_provenance_and_undo() {
     let orig_a_rect = win_a.rect;
 
     let inspect_visuals = || -> serde_json::Value {
-        let mut ipc = comp.ipc();
-        let reply = ipc
-            .send(poise_ipc::MessageType::RunCommand, b"poise_inspect_visuals")
-            .expect("poise_inspect_visuals");
-        serde_json::from_str(reply.payload_str().unwrap()).expect("valid visuals json")
+        serde_json::from_str(&comp.inspect("visuals")).expect("valid visuals json")
     };
 
     // 1. Annotate windows: each gets a tag of glass, and the one that asks a ring.

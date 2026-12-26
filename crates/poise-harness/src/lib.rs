@@ -509,6 +509,11 @@ impl HeadlessCompositor {
         self.ipc().run_command(cmd).expect("run_command")
     }
 
+    /// Look inside Poise ([`IpcClient::inspect`]).
+    pub fn inspect(&self, what: &str) -> String {
+        self.ipc().inspect(what).expect("inspect")
+    }
+
     pub fn get_tree(&self) -> IpcTreeNode {
         let json = self.ipc().get_tree_json().expect("get_tree");
         serde_json::from_str(&json).expect("valid tree json")

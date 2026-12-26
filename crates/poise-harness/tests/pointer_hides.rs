@@ -58,8 +58,7 @@ impl Desk {
     }
 
     fn hidden(&self) -> bool {
-        let v: Value =
-            serde_json::from_str(&self.comp.run_command("poise_inspect_input")).expect("json");
+        let v: Value = serde_json::from_str(&self.comp.inspect("input")).expect("json");
         v["cursor_hidden"].as_bool().expect("cursor_hidden")
     }
 
@@ -260,7 +259,7 @@ fn a_live_switch_keeps_what_the_command_said() {
         assert!(!reply.contains("false"), "{command}: {reply}");
     };
     let hidden = || {
-        let v: Value = serde_json::from_str(&desk.command("poise_inspect_input")).expect("json");
+        let v: Value = serde_json::from_str(&desk.inspect("input")).expect("json");
         v["cursor_hidden"] == true
     };
     ok("seat * hide_cursor when-typing enable");

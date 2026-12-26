@@ -229,6 +229,18 @@ impl IpcRouter {
                     subscribed_events: Vec::new(),
                 })
             }
+            MessageType::PoiseInspect => {
+                // What the shell and the engine know, they have answered before this.
+                let data = serde_json::to_vec(&json!({
+                    "success": false,
+                    "error": format!("nothing inside Poise is called '{}'", msg.payload_str()?)
+                }))?;
+                Ok(IpcCommandOutcome {
+                    reply: IpcMessage::new(MessageType::PoiseInspect, data),
+                    wm_events: Vec::new(),
+                    subscribed_events: Vec::new(),
+                })
+            }
             MessageType::Sync => {
                 // Sway answers so too: `sync` is for X11.
                 let data = serde_json::to_vec(&json!({ "success": false }))?;

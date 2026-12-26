@@ -1,11 +1,13 @@
 //! Sway IPC, the i3 shell's own control socket (`docs/ENGINE_AND_SHELL.md`).
 //!
 //! The shell owns the socket, the framing, the subscriptions and the routing of every request:
-//! the Sway messages go to [`poise_ipc::IpcRouter`] and the WM, the shell's own `poise_*`
-//! commands are answered here, and the other `poise_*` commands go to the engine
-//! (`poise_shell::Effect::EngineCommand`: its diagnostics, captures and test input). The client
-//! waits until the engine replies ([`engine_reply`]); a command the engine does not know goes to
-//! the WM then. The engine knows nothing of the wire format.
+//! the Sway messages go to [`poise_ipc::IpcRouter`] and the WM, and the engine's `poise_*`
+//! commands go to the engine (`poise_shell::Effect::EngineCommand`: its captures and test input).
+//! The client waits until the engine replies ([`engine_reply`]); a command the engine does not
+//! know goes to the WM then. The engine knows nothing of the wire format.
+//!
+//! Looking inside Poise is a message of its own, `PoiseInspect` ([`inspect`]), and no command: what
+//! is only Poise's does not belong in sway's protocol (`docs/SWAY_PARITY.md`, Two rules).
 //!
 //! Trees and events report what the look draws ([`drawn_frames`]), as Sway does: the border a
 //! status or a rule widened, and a `window_rect` inside of the frame.
@@ -128,9 +130,9 @@ pub trait IpcHost {
     /// Hand `command` to the engine (`poise_shell::Effect::EngineCommand`): its reply comes
     /// later, to [`engine_reply`].
     fn ask_engine(&mut self, command: &str);
-    /// `poise_inspect_visuals` ([`crate::ShellI3::inspect_visuals`]).
+    /// `PoiseInspect` of `visuals` ([`crate::ShellI3::inspect_visuals`]).
     fn inspect_visuals(&mut self) -> Value;
-    /// `poise_inspect_overview`: the overview, the drawn windows and the swipe.
+    /// `PoiseInspect` of `overview`: the overview, the drawn windows and the swipe.
     fn inspect_overview(&mut self) -> Value;
     /// Act on WM events that a request caused (the engine's `process_wm_events`), which queues
     /// them for subscribers too.
@@ -155,7 +157,7 @@ fn route(
     IpcRouter::handle_message(msg, host.wm(), &session)
 }
 
-/// The reply to `poise_debug_dump`: the tree, outputs and workspaces as `GET_TREE`,
+/// The reply to `PoiseInspect` of `dump`: the tree, outputs and workspaces as `GET_TREE`,
 /// `GET_OUTPUTS` and `GET_WORKSPACES` give them, with the layout engine of each workspace, and
 /// the engine's state (`engine`, the reply to `poise_shell::ENGINE_DEBUG`).
 pub fn debug_dump(host: &mut impl IpcHost, engine: Option<&str>) -> Value {
@@ -198,40 +200,69 @@ pub fn debug_dump(host: &mut impl IpcHost, engine: Option<&str>) -> Value {
     dump
 }
 
-/// What the shell does with a `RUN_COMMAND`.
+/// Who answers a request.
 enum Own {
     /// The shell answers it now.
     Reply(String),
     /// The engine answers it (or says it is not its own, and the WM gets it).
     Engine,
-    /// The WM's.
-    Wm,
+    /// The router: Sway's messages, and the commands of the WM.
+    Router,
 }
 
-/// Commands that are the shell's own or may be the engine's.
-fn own_command(host: &mut impl IpcHost, text: &str) -> Own {
-    match text.trim() {
-        "poise_debug_dump" => {
-            host.ask_engine(poise_shell::ENGINE_DEBUG);
-            Own::Engine
-        }
-        "poise_inspect_visuals" => Own::Reply(host.inspect_visuals().to_string()),
-        "poise_inspect_overview" => Own::Reply(host.inspect_overview().to_string()),
-        // `lock_fade` (swayfx's) is the engine's: it fades the next session lock in.
-        trimmed if trimmed.starts_with("poise_") || trimmed.starts_with("lock_fade") => {
-            host.ask_engine(trimmed);
-            Own::Engine
-        }
-        _ => Own::Wm,
+/// Who answers `msg`; asks the engine when it is the one.
+fn who_answers(host: &mut impl IpcHost, msg: &IpcMessage) -> Own {
+    let Ok(text) = msg.payload_str() else {
+        return Own::Router;
+    };
+    match MessageType::from_raw(msg.msg_type) {
+        Some(MessageType::RunCommand) => own_command(host, text.trim()),
+        Some(MessageType::PoiseInspect) => inspect(host, text.trim()),
+        _ => Own::Router,
     }
 }
 
-/// The shell's facts in an engine reply that reports them beside its own (the mode, the
-/// layer effects).
-fn with_shell_facts(host: &mut impl IpcHost, command: &str, reply: String) -> String {
-    let command = command.trim();
-    let click = command.starts_with("poise_click ");
-    let glass = command == "poise_inspect_glass";
+/// Commands that may be the engine's.
+fn own_command(host: &mut impl IpcHost, command: &str) -> Own {
+    // These have a message of their own ([`inspect`]).
+    let looks_inside =
+        command.starts_with(ENGINE_INSPECT) || command.starts_with(poise_shell::ENGINE_DEBUG);
+    // `lock_fade` (swayfx's) is the engine's: it fades the next session lock in.
+    let engines = command.starts_with("poise_") || command.starts_with("lock_fade");
+    if engines && !looks_inside {
+        host.ask_engine(command);
+        Own::Engine
+    } else {
+        Own::Router
+    }
+}
+
+/// What the engine's commands for looking inside it start with.
+const ENGINE_INSPECT: &str = "poise_inspect_";
+
+/// Look inside Poise: `what` of the shell, or else of the engine.
+fn inspect(host: &mut impl IpcHost, what: &str) -> Own {
+    match what {
+        "visuals" => Own::Reply(host.inspect_visuals().to_string()),
+        "overview" => Own::Reply(host.inspect_overview().to_string()),
+        "dump" => {
+            host.ask_engine(poise_shell::ENGINE_DEBUG);
+            Own::Engine
+        }
+        _ => {
+            host.ask_engine(&format!("{ENGINE_INSPECT}{what}"));
+            Own::Engine
+        }
+    }
+}
+
+/// The engine's `reply` to `msg`, with the shell's facts where it reports them beside its own
+/// (the mode, the layer effects).
+fn with_shell_facts(host: &mut impl IpcHost, msg: &IpcMessage, reply: String) -> String {
+    let text = msg.payload_str().unwrap_or_default().trim();
+    let inspects = msg.msg_type == MessageType::PoiseInspect as u32;
+    let click = !inspects && text.starts_with("poise_click ");
+    let glass = inspects && text == "glass";
     if !click && !glass {
         return reply;
     }
@@ -268,17 +299,15 @@ pub fn engine_reply(server: &mut IpcServer, host: &mut impl IpcHost, reply: Opti
     let Some((mut client, msg, rest)) = server.unpark() else {
         return;
     };
-    let text = msg.payload_str().unwrap_or_default().trim().to_string();
-    let reply = if text == "poise_debug_dump" {
+    let dump = msg.msg_type == MessageType::PoiseInspect as u32
+        && msg.payload_str().is_ok_and(|what| what.trim() == "dump");
+    let reply = if dump {
         Some(debug_dump(host, reply.as_deref()).to_string())
     } else {
-        reply.map(|r| with_shell_facts(host, &text, r))
+        reply.map(|r| with_shell_facts(host, &msg, r))
     };
     let answered = match reply {
-        Some(reply) => write(
-            &mut client,
-            IpcMessage::new(MessageType::RunCommand, reply.into_bytes()),
-        ),
+        Some(reply) => write(&mut client, reply_to(&msg, reply)),
         None => answer(host, &mut client, &msg),
     };
     if answered {
@@ -296,33 +325,35 @@ fn serve(
     mut msgs: VecDeque<IpcMessage>,
 ) {
     while let Some(msg) = msgs.pop_front() {
-        if msg.msg_type == MessageType::RunCommand as u32
-            && let Ok(text) = msg.payload_str()
-        {
-            match own_command(host, text) {
-                Own::Reply(reply) => {
-                    let reply = IpcMessage::new(MessageType::RunCommand, reply.into_bytes());
-                    if !write(&mut client, reply) {
-                        server.drop_client(client);
-                        return;
-                    }
-                    continue;
-                }
-                Own::Engine => {
-                    server.park(client, msg, msgs);
-                    return;
-                }
-                Own::Wm => {
-                    server.note_without_effect(text);
-                }
+        let answered = match who_answers(host, &msg) {
+            Own::Reply(reply) => write(&mut client, reply_to(&msg, reply)),
+            Own::Engine => {
+                server.park(client, msg, msgs);
+                return;
             }
-        }
-        if !answer(host, &mut client, &msg) {
+            Own::Router => {
+                if msg.msg_type == MessageType::RunCommand as u32
+                    && let Ok(commands) = msg.payload_str()
+                {
+                    server.note_without_effect(commands);
+                }
+                answer(host, &mut client, &msg)
+            }
+        };
+        if !answered {
             server.drop_client(client);
             return;
         }
     }
     server.return_client(client);
+}
+
+/// `text` as the reply to `msg`: a reply has the type of its request.
+fn reply_to(msg: &IpcMessage, text: String) -> IpcMessage {
+    IpcMessage {
+        msg_type: msg.msg_type,
+        payload: text.into_bytes(),
+    }
 }
 
 /// Write `reply`; `false` when the client is gone.

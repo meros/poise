@@ -87,8 +87,7 @@ impl Desk {
 
     /// What is held of clients: textures, buffers, and pictures of closed windows.
     fn held(&self) -> [Value; 3] {
-        let dump: Value =
-            serde_json::from_str(&self.comp.run_command("poise_debug_dump")).expect("json");
+        let dump: Value = serde_json::from_str(&self.comp.inspect("dump")).expect("json");
         let engine = &dump["engine"]["backend"];
         let backend = if engine.is_null() {
             &dump["backend"]
@@ -106,11 +105,7 @@ impl Desk {
     /// Wait until the window is gone from the layout, with the clock standing still.
     fn wait_gone(&self, app_id: &str) {
         for _ in 0..500 {
-            if !self
-                .comp
-                .run_command("poise_debug_dump")
-                .contains(&format!("\"{app_id}\""))
-            {
+            if !self.comp.inspect("dump").contains(&format!("\"{app_id}\"")) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -410,7 +405,7 @@ fn unlock(desk: &Desk, mut locker: WaylandTestClient) {
         .unwrap()
         .unlock_and_destroy();
     let _ = locker.queue.roundtrip(&mut locker.state);
-    let dump = desk.comp.run_command("poise_debug_dump");
+    let dump = desk.comp.inspect("dump");
     let dump: Value = serde_json::from_str(&dump).expect("json");
     assert_eq!(dump["session_locked"], false);
 }

@@ -266,7 +266,7 @@ fn the_lock_stays_when_a_screen_with_a_bar_goes() {
     settle(&mut locker);
     assert_eq!(client.state.layers_closed, [role]);
     assert!(!locker.state.session_finished_event, "still locked");
-    let windows = comp.run_command("poise_debug_dump");
+    let windows = comp.inspect("dump");
     assert!(!windows.is_empty(), "Poise lives");
     unlock(&mut locker);
     plug(&comp);

@@ -41,7 +41,7 @@ fn tier3_scaled_and_translated_workspace_delivers_exact_inverse_transformed_poin
     //   y: [360 + (0 - 360)*0.5 - 40,  360 + (720 - 360)*0.5 - 40]   = [140, 500]
     comp.run_command(r#"workspace_transform "1" 0.5 1 100 -40"#);
     // Sync one frame so the snapped workspace transform is committed to the WindowGroup Mat4.
-    let _ = comp.run_command("poise_inspect_visuals");
+    let _ = comp.inspect("visuals");
 
     // 1) Enter inside scaled bounds at world (520, 240) -> local (200, 200).
     ptr.virtual_pointer_motion_absolute(520, 240, 1280, 720);
@@ -88,7 +88,7 @@ fn tier3_scaled_and_translated_workspace_delivers_exact_inverse_transformed_poin
 
     // 5) Restore workspace transform to identity: pointer coordinates return to exact 1:1.
     comp.run_command(r#"workspace_transform "1" 1 1 0 0"#);
-    let _ = comp.run_command("poise_inspect_visuals");
+    let _ = comp.inspect("visuals");
 
     ptr.virtual_pointer_motion_absolute(200, 150, 1280, 720);
     assert!(app.wait_until(|s| s.pointer_inside));
@@ -128,7 +128,7 @@ fn tier3_scaled_window_with_border_inset_delivers_exact_local_pos() {
     // Surface-local (200, 100) sits at unscaled layout point (210, 110).
     // World point: (640 + (210 - 640)*0.5, 360 + (110 - 360)*0.5) = (425, 235).
     comp.run_command(r#"workspace_transform "1" 0.5 1 0 0"#);
-    let _ = comp.run_command("poise_inspect_visuals");
+    let _ = comp.inspect("visuals");
 
     ptr.virtual_pointer_motion_absolute(640, 360, 1280, 720);
     assert!(app.wait_until(|s| s.pointer_inside));

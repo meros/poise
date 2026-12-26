@@ -70,7 +70,7 @@ pkgs.testers.nixosTest {
         raise Exception(f"not {what}: {seen}")
 
     def launcher_has_keys():
-        _, reply = machine.execute(poise("poisectl -r poise_inspect_layers"))
+        _, reply = machine.execute(poise("poisectl -r debug layers"))
         try:
             return json.loads(reply)["keyboard_focus_layer"] is not None, reply
         except (ValueError, KeyError, TypeError):

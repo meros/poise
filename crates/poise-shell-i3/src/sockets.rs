@@ -101,7 +101,7 @@ impl ShellI3 {
         self.ipc.server = Some(server);
     }
 
-    /// The reply to `poise_inspect_overview`.
+    /// The reply to `PoiseInspect` of `overview`.
     fn inspect_overview(&self, eng: &dyn Engine) -> Value {
         let overview = self.stage.overview();
         let scene = eng.scene();

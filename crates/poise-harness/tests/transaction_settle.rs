@@ -5,7 +5,7 @@
 //! owes an answer) applies with the next frame.
 //!
 //! Two windows tile side by side; `resize grow width` resizes both. The test reads where each
-//! window is drawn (`poise_inspect_overview`) and which windows the engine holds, with a manual
+//! window is drawn (`inspect("overview")`) and which windows the engine holds, with a manual
 //! clock, so the timeout is the test's to pass.
 
 use std::time::Duration;
@@ -39,7 +39,7 @@ fn compositor_with(look: poise_config::LookKind) -> HeadlessCompositor {
 }
 
 fn inspect(comp: &HeadlessCompositor) -> Value {
-    serde_json::from_str(&comp.run_command("poise_inspect_overview")).expect("overview json")
+    serde_json::from_str(&comp.inspect("overview")).expect("overview json")
 }
 
 fn drawn(state: &Value, id: u64) -> Option<[f64; 4]> {
