@@ -25,7 +25,6 @@ use poise_math::{Point, Rect};
 use poise_scene::{SceneNodeId, SceneNodeKind, SurfaceId};
 use poise_shell::{Gesture, GesturePhase, Handled};
 use serde_json::json;
-use smithay::input::keyboard::XkbConfig;
 use smithay::input::pointer::{
     AxisFrame, CursorImageStatus, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
     GesturePinchEndEvent, GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent,
@@ -56,7 +55,7 @@ use smithay::{
     delegate_pointer_constraints, delegate_pointer_gestures, delegate_relative_pointer,
     delegate_text_input_manager,
 };
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 use crate::delegate_virtual_pointer;
 use crate::protocols::virtual_pointer::{VirtualPointerHandler, VirtualPointerManagerState};
@@ -784,26 +783,15 @@ impl PoiseState {
         if prev.hide_cursor != next.hide_cursor {
             self.restart_pointer_hide();
         }
-        if let Some(keyboard) = self.seat.get_keyboard() {
-            let xkb_changed = prev.xkb_layout != next.xkb_layout
-                || prev.xkb_variant != next.xkb_variant
-                || prev.xkb_options != next.xkb_options;
-            if xkb_changed {
-                let xkb = XkbConfig {
-                    layout: &next.xkb_layout,
-                    variant: next.xkb_variant.as_deref().unwrap_or(""),
-                    options: next.xkb_options.clone(),
-                    ..Default::default()
-                };
-                if let Err(err) = keyboard.set_xkb_config(self, xkb) {
-                    warn!("reloaded XKB config rejected ({err:?}); keeping previous keymap");
-                }
-            }
-            if prev.repeat_rate != next.repeat_rate || prev.repeat_delay != next.repeat_delay {
-                keyboard.change_repeat_info(next.repeat_rate.max(1), next.repeat_delay.max(50));
-            }
-            self.reapply_xkb_numlock(xkb_changed, prev.xkb_numlock);
-        }
+        let had = {
+            let set = prev.for_device("", "keyboard");
+            let on = |lock: Option<bool>| lock.unwrap_or_default();
+            (on(set.xkb_numlock), on(set.xkb_capslock))
+        };
+        let keymap = self.input_devices.keymap().clone();
+        self.input_settings_changed();
+        let rebuilt = keymap != *self.input_devices.keymap();
+        self.reapply_xkb_locks(rebuilt, had);
         self.refresh_shortcuts_inhibitors();
         info!(
             generation = self.input_protocols.input_config_generation,

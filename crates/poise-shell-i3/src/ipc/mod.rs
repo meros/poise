@@ -108,14 +108,13 @@ pub struct SessionFacts {
     pub binding_modes: Vec<String>,
     /// The config text, for `GET_CONFIG`.
     pub config_text: String,
-    pub xkb_layouts: Vec<String>,
-    pub xkb_active_layout: usize,
 }
 
 /// What the shell's IPC needs from the engine and from the parts of the shell that are still in
 /// the backend.
 pub trait IpcHost {
     fn wm(&mut self) -> &mut WmState;
+    /// Also brings `WmState::input_devices` up to date.
     fn session_facts(&mut self) -> SessionFacts;
     /// What became of the config when it was last read.
     fn config_report(&self) -> &poise_types::ConfigReport;
@@ -148,8 +147,6 @@ fn route(
         mode_name: &facts.mode_name,
         binding_modes: &binding_modes,
         config_text: &facts.config_text,
-        xkb_layouts: &facts.xkb_layouts,
-        xkb_active_layout: facts.xkb_active_layout,
         drawn: drawn.as_ref(),
     };
     IpcRouter::handle_message(msg, host.wm(), &session)

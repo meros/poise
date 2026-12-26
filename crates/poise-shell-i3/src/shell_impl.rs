@@ -145,6 +145,12 @@ impl Shell for ShellI3 {
                 }
                 Handled::No
             }
+            Event::InputChanged { change, device } => {
+                let (change, device) = (*change, device.clone());
+                let event = poise_wm::WmEvent::InputChanged { change, device };
+                self.ipc.events.push(event);
+                Handled::No
+            }
             Event::Restored => {
                 self.restored(eng, fx);
                 Handled::No

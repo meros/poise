@@ -197,7 +197,10 @@ fn command_needs(command: &WmCommand) -> Needs {
         WmCommand::WithCriteria { inner, .. } => return command_needs(inner),
         WmCommand::Exec(_) => (&[ArrangeWindows, Spawn], Reach::Windows),
         WmCommand::AnnotateWindow { .. } => (&[ArrangeWindows, Annotate], Reach::Windows),
-        WmCommand::SeatCursor(_) => (&[ArrangeWindows, InjectInput], Reach::Session),
+        // It can turn the owner's keyboard off.
+        WmCommand::SeatCursor(_) | WmCommand::Input { .. } => {
+            (&[ArrangeWindows, InjectInput], Reach::Session)
+        }
         // A rule runs any command, `exec` too, on any workspace, also after a token is revoked.
         // And no agent with less may show a window that the owner keeps private.
         WmCommand::ForWindow(_)

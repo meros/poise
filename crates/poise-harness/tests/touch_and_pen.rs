@@ -1,6 +1,6 @@
 //! Touchscreens (`wl_touch`) and pens (`zwp_tablet_v2`), seen by strict clients.
 
-use poise_config::{FocusFollowsMouse, OutputMapping, PoiseConfig};
+use poise_config::{DeviceSettings, FocusFollowsMouse, PoiseConfig};
 use poise_harness::hosted::HostedDesk;
 use poise_harness::raw_client::{A, Event, RawClient, Window};
 use poise_harness::{HeadlessCompositor, wait};
@@ -14,10 +14,11 @@ const RIGHT: u32 = 0x111;
 fn mapped(input: &str, output: &str) -> PoiseConfig {
     let mut config = HeadlessCompositor::plain_config();
     config.focus_follows_mouse = FocusFollowsMouse::No;
-    config.input.map_to_output.push(OutputMapping {
-        input: input.into(),
-        output: output.into(),
-    });
+    let set = DeviceSettings {
+        map_to_output: Some(output.into()),
+        ..DeviceSettings::default()
+    };
+    config.input.set_for(input, &set);
     config
 }
 

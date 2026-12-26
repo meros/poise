@@ -1419,6 +1419,7 @@ name = "poise-backend"
 version = "0.9.0"
 dependencies = [
  "calloop 0.14.4",
+ "input",
  "libc",
  "poise-config",
  "poise-host",

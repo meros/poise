@@ -52,28 +52,7 @@ fn a_warning_from_an_included_file_names_that_file() {
 
 #[test]
 fn every_sway_input_setting_without_support_warns_once() {
-    for setting in [
-        "calibration_matrix 1 0 0 0 1 0",
-        "clickfinger_button_map lmr",
-        "drag enabled",
-        "drag_lock enabled",
-        "dwtp enabled",
-        "events disabled",
-        "left_handed enabled",
-        "map_from_region 0x0 1x1",
-        "map_to_region 0 0 10 10",
-        "rotation_angle 90",
-        "scroll_button button2",
-        "scroll_button_lock enabled",
-        "scroll_method edge",
-        "tap_button_map lmr",
-        "tool_mode pen relative",
-        "xkb_capslock enabled",
-        "xkb_file /tmp/a.xkb",
-        "xkb_model pc105",
-        "xkb_rules evdev",
-        "xkb_switch_layout next",
-    ] {
+    for setting in ["clickfinger_button_map lmr", "tool_mode pen relative"] {
         for src in [
             format!("input * {setting}"),
             format!("input 1:2:dev {{\n{setting}\n}}"),
@@ -82,6 +61,7 @@ fn every_sway_input_setting_without_support_warns_once() {
             assert!(text.contains("not supported"), "{text}");
         }
     }
+    assert!(only("input * xkb_switch_layout next").contains("as a command"));
 }
 
 #[test]
@@ -91,25 +71,28 @@ fn an_unknown_input_setting_is_called_unknown() {
 }
 
 #[test]
-fn a_selector_poise_cannot_honour_says_what_it_hits() {
-    let mouse = only("input 1133:49291:Logitech_G502 pointer_accel -0.5");
-    assert!(mouse.contains("applies to every mouse"), "{mouse}");
-    let pad = only("input 2:7:Synaptics_touchpad tap enabled");
-    assert!(pad.contains("applies to every touchpad"), "{pad}");
-    // However the name is written.
-    let caps = only("input 2:7:SynPS/2_Synaptics_TouchPad natural_scroll enabled");
-    assert!(caps.contains("applies to every touchpad"), "{caps}");
-    let kbd = only("input 1:1:AT_keyboard xkb_layout se");
-    assert!(kbd.contains("applies to every keyboard"), "{kbd}");
-    let crossed = only("input type:pointer middle_emulation enabled");
-    assert!(crossed.contains("applies to every touchpad"), "{crossed}");
+fn a_setting_for_a_type_that_does_not_have_it_warns() {
+    let crossed = only("input type:pointer tap enabled");
+    assert!(crossed.contains("only touchpads have it"), "{crossed}");
     let typo = only("input type:mouse natural_scroll enabled");
     assert!(typo.contains("unknown input type"), "{typo}");
-    // `*` means mice and touchpads in sway, but reaches only one of them here.
-    let all = only("input * natural_scroll enabled");
-    assert!(all.contains("mice only"), "{all}");
-    let all = only("input * scroll_factor 2");
-    assert!(all.contains("touchpads only"), "{all}");
+    let locks = only("input 1:1:Kbd xkb_numlock enabled");
+    assert!(locks.contains("share their locks"), "{locks}");
+}
+
+#[test]
+fn input_settings_are_kept_for_one_device() {
+    let src = "input 1133:49291:Logitech_G502 pointer_accel -0.5\n\
+               input type:pointer pointer_accel 0.5\n\
+               input \"1:1:AT Translated\" xkb_layout se\n\
+               input * natural_scroll enabled\n";
+    assert_silent(src);
+    let input = parse_sway_config_with_base(src, None, None).config.input;
+    let accel = |id| input.for_device(id, "pointer").pointer_accel;
+    assert_eq!(accel("1133:49291:Logitech_G502"), Some(-0.5));
+    assert_eq!(accel("1:2:Other"), Some(0.5));
+    assert_eq!(input.xkb_layout, "us", "for the other keyboards");
+    assert!(input.pointer.natural_scroll && input.touchpad.natural_scroll);
 }
 
 #[test]
@@ -127,8 +110,8 @@ fn a_value_that_is_not_applied_as_written_warns() {
         ),
         ("input type:touchpad scroll_factor x", "ignored"),
         (
-            "input type:touchpad click_method button_areas",
-            "clickfinger",
+            "input type:touchpad click_method fingers",
+            "none|button_areas|clickfinger",
         ),
     ] {
         let text = only(src);
@@ -203,14 +186,15 @@ fn map_to_output_is_applied_for_touchscreens_and_pens() {
                input type:tablet_tool map_to_output DP-2\n";
     assert_silent(src);
     let cfg = parse_sway_config_with_base(src, None, None).config;
-    let output = |id, ty| cfg.input.output_for_input(id, ty);
-    assert_eq!(output("1:2:Panel", "touch"), Some("eDP-1"));
-    assert_eq!(output("1:2:Pen", "tablet_tool"), Some("DP-2"));
+    let output = |id, ty| cfg.input.places_of(id, ty).map_to_output;
+    let some = |name: &str| Some(name.to_string());
+    assert_eq!(output("1:2:Panel", "touch"), some("eDP-1"));
+    assert_eq!(output("1:2:Pen", "tablet_tool"), some("DP-2"));
     assert_eq!(
         output("1386:21473:Some_Pen", "tablet_tool"),
-        Some("Some Maker Model 1 0x01")
+        some("Some Maker Model 1 0x01")
     );
-    assert_eq!(output("1:2:Other", "pointer"), Some("*"));
+    assert_eq!(output("1:2:Other", "touchpad"), some("*"));
 
     let mouse = only("input type:pointer map_to_output eDP-1");
     assert!(mouse.contains("only touchscreens"), "{mouse}");
@@ -393,9 +377,9 @@ fn a_line_that_sway_takes_is_no_error() {
         "output X subpixel rgb",
         "seat * idle_inhibit keyboard",
         "seat * keyboard_grouping none",
-        "input type:touch map_to_region 0 0 1 1",
-        "input type:touchpad click_method button_areas",
-        "input type:touchpad drag_lock enabled",
+        "input type:touch tool_mode pen relative",
+        "input type:touchpad clickfinger_button_map lmr",
+        "input type:keyboard tap enabled",
         "include /not/there.conf",
         "mode \"m\"\n{\nbindsym x kill\n}",
     ] {
@@ -441,13 +425,6 @@ fn layer_effects_and_a_turn_that_are_dropped_warn() {
     let text = only("layer_effects \"bar\" {\n  shadows enable;\n  blur_xray disable;\n}\n");
     assert!(text.contains("layer_effects shadows"), "{text}");
     assert!(only("output X transform 90 clockwise").contains("not added to the current one"));
-}
-
-#[test]
-fn a_touchpad_is_one_however_its_name_is_written() {
-    let src = "input \"1739:0:SYNA_Touchpad\" natural_scroll disabled\n";
-    let input = parse_sway_config_with_base(src, None, None).config.input;
-    assert!(!input.touchpad.natural_scroll, "on by default");
 }
 
 #[test]

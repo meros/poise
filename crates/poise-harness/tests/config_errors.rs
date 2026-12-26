@@ -236,7 +236,7 @@ fn a_command_that_does_nothing_says_so() {
     let desk = Desk::new("config", GOOD);
     for command in [
         "inhibit_idle open",
-        "input type:touchpad tap enabled",
+        "input type:keyboard tap enabled",
         "seat * keyboard_grouping none",
         "workspace 3 output HEADLESS-1",
         "mode nothing",

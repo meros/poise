@@ -4,6 +4,7 @@
 //!
 //! The data types moved here from `poise-config`, which re-exports them.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use poise_types::{AdaptiveSync, HideCursor, OutputDirective, OutputTransform, Wallpaper};
@@ -11,6 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::input::Modifiers;
+use crate::input_settings::{ClickMethod, DeviceSettings, SettingsBySelector};
 
 /// Everything the engine reads from a config: outputs, input devices, XWayland and the bindings
 /// it matches by itself while the session is locked.
@@ -134,6 +136,16 @@ pub enum AccelProfile {
     Flat,
 }
 
+impl AccelProfile {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Adaptive => "adaptive",
+            Self::Flat => "flat",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PointerConfig {
@@ -161,7 +173,7 @@ pub struct TouchpadConfig {
     pub tap: bool,
     pub dwt: bool,
     pub middle_emulation: bool,
-    pub click_method: String,
+    pub click_method: ClickMethod,
     pub scroll_factor: f64,
 }
 
@@ -174,7 +186,7 @@ impl Default for TouchpadConfig {
             tap: false,
             dwt: true,
             middle_emulation: true,
-            click_method: "clickfinger".to_string(),
+            click_method: ClickMethod::Clickfinger,
             scroll_factor: 0.35,
         }
     }
@@ -203,42 +215,13 @@ pub struct InputConfig {
     /// Sway `seat * hide_cursor <ms>` and `seat * hide_cursor when-typing enable|disable`.
     #[serde(default, skip_serializing_if = "HideCursor::is_default")]
     pub hide_cursor: HideCursor,
-    /// Sway `input <selector> map_to_output <output>` for touchscreens and pens, in config order.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub map_to_output: Vec<OutputMapping>,
-}
-
-/// The output that a touchscreen or a pen belongs to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OutputMapping {
-    /// `*`, `type:touch`, `type:tablet_tool` or sway's device identifier (`vendor:product:name`).
-    pub input: String,
-    /// An output's name, its `make model serial`, or `*` for all outputs together.
-    pub output: String,
-}
-
-impl InputConfig {
-    /// What `map_to_output` says for a device: its identifier wins over its type, that over `*`,
-    /// and of two equal selectors the later one.
-    #[must_use]
-    pub fn output_for_input(&self, identifier: &str, input_type: &str) -> Option<&str> {
-        self.map_to_output
-            .iter()
-            .filter_map(|m| {
-                let rank = if m.input == identifier {
-                    2
-                } else if m.input.strip_prefix("type:") == Some(input_type) {
-                    1
-                } else if m.input == "*" {
-                    0
-                } else {
-                    return None;
-                };
-                Some((rank, m.output.as_str()))
-            })
-            .max_by_key(|(rank, _)| *rank)
-            .map(|(_, output)| output)
-    }
+    /// Settings by sway's selector: `*`, `type:touchpad`, or a device's identifier
+    /// (`vendor:product:name`), which win over the fields above.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub devices: SettingsBySelector,
+    /// What `input` commands set since the config was read, in order.
+    #[serde(skip)]
+    pub commands: Vec<(String, DeviceSettings)>,
 }
 
 /// A pointer theme and its size in logical pixels.
@@ -263,7 +246,8 @@ impl Default for InputConfig {
             shortcuts_inhibit_escape: "Mod4+Escape".to_string(),
             xcursor_theme: None,
             hide_cursor: HideCursor::default(),
-            map_to_output: Vec::new(),
+            devices: BTreeMap::new(),
+            commands: Vec::new(),
         }
     }
 }

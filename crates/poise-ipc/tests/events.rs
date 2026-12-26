@@ -334,16 +334,13 @@ fn real_border_width_inputs_and_seats_reported_over_ipc() {
             input_type: "keyboard".to_string(),
             vendor: 10,
             product: 20,
-            repeat_delay: Some(180),
-            repeat_rate: Some(45),
-            natural_scroll: None,
-            accel_profile: None,
-            pointer_accel: None,
-            tap: None,
-            dwt: None,
-            middle_emulation: None,
-            click_method: None,
-            scroll_factor: None,
+            set: poise_wm::DeviceSettings {
+                repeat_delay: Some(180),
+                repeat_rate: Some(45),
+                ..Default::default()
+            },
+            layouts: vec!["English (US)".to_string(), "Swedish".to_string()],
+            active_layout: 1,
         },
         poise_wm::InputDeviceInfo {
             identifier: "30:40:Touchscreen".to_string(),
@@ -351,16 +348,7 @@ fn real_border_width_inputs_and_seats_reported_over_ipc() {
             input_type: "touch".to_string(),
             vendor: 30,
             product: 40,
-            repeat_delay: None,
-            repeat_rate: None,
-            natural_scroll: None,
-            accel_profile: None,
-            pointer_accel: None,
-            tap: None,
-            dwt: None,
-            middle_emulation: None,
-            click_method: None,
-            scroll_factor: None,
+            ..Default::default()
         },
     ];
     let _w = open(&mut wm, "foot");
@@ -369,11 +357,7 @@ fn real_border_width_inputs_and_seats_reported_over_ipc() {
     let win_node = &tree.nodes[1].nodes[0].nodes[0];
     assert_eq!(win_node.current_border_width, 4);
 
-    let layouts = vec!["English (US)".to_string()];
-    let info = IpcSessionInfo {
-        xkb_layouts: &layouts,
-        ..IpcSessionInfo::default()
-    };
+    let info = IpcSessionInfo::default();
     let inputs_out = IpcRouter::handle_message(
         &IpcMessage::new(MessageType::GetInputs, Vec::new()),
         &mut wm,
@@ -388,6 +372,8 @@ fn real_border_width_inputs_and_seats_reported_over_ipc() {
     let raw_inputs: Vec<serde_json::Value> = parse(&inputs_out.reply.payload);
     assert_eq!(raw_inputs[0]["repeat_delay"], 180);
     assert_eq!(raw_inputs[0]["repeat_rate"], 45);
+    assert_eq!(raw_inputs[0]["xkb_active_layout_name"], "Swedish");
+    assert_eq!(raw_inputs[1].get("libinput"), None);
 
     let seats_out = IpcRouter::handle_message(
         &IpcMessage::new(MessageType::GetSeats, Vec::new()),

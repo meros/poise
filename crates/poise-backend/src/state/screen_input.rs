@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use poise_input::Modifiers;
 use poise_math::{Point, Rect};
+use poise_shell::input_settings::DeviceArea;
 use poise_types::{OutputId, OutputTransform};
 use smithay::input::pointer::CursorImageStatus;
 use smithay::reexports::wayland_server::backend::ClientId;
@@ -30,7 +31,7 @@ pub enum ScreenInputKind {
 }
 
 /// A touchscreen, or a tablet or screen that pens work on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ScreenDevice {
     pub kind: ScreenInputKind,
     pub name: String,
@@ -38,26 +39,15 @@ pub struct ScreenDevice {
     pub product: u32,
     /// Part of the computer, not plugged in.
     pub builtin: bool,
+    /// Its width and height in millimetres, when it tells.
+    pub size_mm: Option<(f64, f64)>,
 }
 
 impl ScreenDevice {
-    /// Sway's identifier, as `input` settings name the device. Sway replaces byte by byte: `®` is
-    /// two underscores.
+    /// Sway's identifier, as `input` settings name the device.
     #[must_use]
     pub fn identifier(&self) -> String {
-        let name: String = self
-            .name
-            .trim()
-            .bytes()
-            .map(|b| {
-                if b.is_ascii_graphic() {
-                    char::from(b)
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        format!("{}:{}:{name}", self.vendor, self.product)
+        poise_shell::input_settings::device_identifier(self.vendor, self.product, &self.name)
     }
 
     /// Whether the device at `sys_path` (in `/sys/devices`) is part of the computer. Sway tells
@@ -169,6 +159,21 @@ fn on_output(x: f64, y: f64, transform: OutputTransform, rect: Rect) -> Point {
     )
 }
 
+/// `(x, y)`, each from 0 to 1 on the device, as a place in the part of it that is used. What is
+/// outside is at the edge. Millimetres are left alone on a device that does not tell its size.
+fn within(area: &DeviceArea, size_mm: Option<(f64, f64)>, x: f64, y: f64) -> (f64, f64) {
+    let (w, h) = match (area.mm, size_mm) {
+        (false, _) => (1.0, 1.0),
+        (true, Some((w, h))) if w > 0.0 && h > 0.0 => (w, h),
+        (true, _) => return (x, y),
+    };
+    let along = |at: f64, from: f64, to: f64| ((at - from) / (to - from)).clamp(0.0, 1.0);
+    (
+        along(x * w, area.from.0, area.to.0),
+        along(y * h, area.from.1, area.to.1),
+    )
+}
+
 fn is_builtin_panel(name: &str) -> bool {
     ["eDP-", "LVDS-", "DSI-"]
         .iter()
@@ -257,7 +262,15 @@ impl PoiseState {
         let set = self
             .input_protocols
             .applied_input
-            .output_for_input(&known.identifier, known.device.input_type());
+            .places_of(&known.identifier, known.device.input_type());
+        let (x, y) = match &set.map_from_region {
+            Some(area) => within(area, known.device.size_mm, x, y),
+            None => (x, y),
+        };
+        if let Some([left, top, w, h]) = set.map_to_region {
+            let region = Rect::new(left as f32, top as f32, w as f32, h as f32);
+            return self.place_in_layout(on_output(x, y, OutputTransform::Normal, region));
+        }
         // As sway: a built-in device without a setting belongs to the built-in panel.
         let panel = || {
             let mut panels = self
@@ -268,17 +281,16 @@ impl PoiseState {
             let first = panels.next()?;
             (known.device.builtin && panels.next().is_none()).then_some(first.as_str())
         };
-        let wanted = set.or_else(panel).filter(|w| *w != "*");
+        let wanted = set
+            .map_to_output
+            .as_deref()
+            .or_else(panel)
+            .filter(|w| *w != "*");
         let Some(wanted) = wanted else {
             let Some(all) = self.total_output_bounds() else {
                 return Place::Nowhere;
             };
-            let at = on_output(x, y, OutputTransform::Normal, all);
-            return match self.output_at(at) {
-                Some(output) if self.output_off(output) => Place::Dark,
-                Some(_) => Place::At(at),
-                None => Place::Nowhere,
-            };
+            return self.place_in_layout(on_output(x, y, OutputTransform::Normal, all));
         };
         let found = self.output_mgmt.heads.values().find_map(|head| {
             (head.name == wanted || head.identifier() == wanted).then_some(head.output_id?)
@@ -289,6 +301,14 @@ impl PoiseState {
         }
         self.log_missing_output(i, wanted.to_string());
         Place::Nowhere
+    }
+
+    fn place_in_layout(&self, at: Point) -> Place {
+        match self.output_at(at) {
+            Some(output) if self.output_off(output) => Place::Dark,
+            Some(_) => Place::At(at),
+            None => Place::Nowhere,
+        }
     }
 
     fn place_on(&self, output: OutputId, rect: Rect, x: f64, y: f64) -> Place {
@@ -556,6 +576,9 @@ impl PoiseState {
 
     /// Act as a touchscreen or a pen, for the test harness only (`ScreenInput::test_commands`):
     /// - `poise_test_screen_device add|remove touch|pen <vendor:product:name> [builtin]`
+    /// - `poise_test_device add|remove <sway's type> <vendor:product:name>`
+    /// - `poise_test_device_key <vendor:product:name> <evdev code> <0|1>`
+    /// - `poise_test_device_scroll <vendor:product:name> <pixels>`: by a touchpad's fingers
     /// - `poise_test_touch <device> down|motion <slot> <x> <y>`, `up|cancel <slot>`, `frame`
     /// - `poise_test_pen <device> <pen|eraser|mouse> in|move|down|up|out <x> <y> [<pressure>
     ///   <tilt x> <tilt y>]`, or `press|release <x> <y> <button>`
@@ -566,10 +589,66 @@ impl PoiseState {
         let time = self.now_ms() as u32;
         match *words.first()? {
             "poise_test_screen_device" => Some(self.test_screen_device(&words[1..]).is_some()),
+            "poise_test_device" => Some(self.test_device(&words[1..]).is_some()),
+            "poise_test_device_key" => Some(self.test_device_key(&words[1..], time).is_some()),
+            "poise_test_device_scroll" => {
+                Some(self.test_device_scroll(&words[1..], time).is_some())
+            }
             "poise_test_touch" => Some(self.test_touch(&words[1..], time).is_some()),
             "poise_test_pen" => Some(self.test_pen(&words[1..], time).is_some()),
             _ => None,
         }
+    }
+
+    fn test_device(&mut self, words: &[&str]) -> Option<()> {
+        let [what, ty, identifier] = words else {
+            return None;
+        };
+        if *what == "remove" {
+            let id = self.input_devices.named(identifier)?;
+            self.input_device_removed(id);
+            return Some(());
+        }
+        let types = poise_shell::input_settings::INPUT_TYPES;
+        let ty = types.into_iter().find(|t| t == ty)?;
+        let mut parts = identifier.splitn(3, ':');
+        self.input_device_added(crate::input_devices::NewDevice {
+            vendor: parts.next()?.parse().ok()?,
+            product: parts.next()?.parse().ok()?,
+            name: parts.next()?.to_owned(),
+            types: vec![ty],
+            hardware: false,
+        });
+        Some(())
+    }
+
+    fn test_device_key(&mut self, words: &[&str], time: u32) -> Option<()> {
+        use smithay::backend::input::KeyState;
+        let [identifier, code, down] = words else {
+            return None;
+        };
+        let id = self.input_devices.named(identifier)?;
+        let code: u32 = code.parse().ok()?;
+        let state = if *down == "1" {
+            self.typed_on(id);
+            KeyState::Pressed
+        } else {
+            KeyState::Released
+        };
+        self.forward_key((code + 8).into(), state, time);
+        Some(())
+    }
+
+    fn test_device_scroll(&mut self, words: &[&str], time: u32) -> Option<()> {
+        use smithay::backend::input::{Axis, AxisSource};
+        let [identifier, pixels] = words else {
+            return None;
+        };
+        let id = self.input_devices.named(identifier)?;
+        let mut axis = crate::input_devices::Scroll::new(time, AxisSource::Finger);
+        axis.add(Axis::Vertical, Some(pixels.parse().ok()?), None);
+        self.scroll_by(id, axis);
+        Some(())
     }
 
     fn test_screen_device(&mut self, words: &[&str]) -> Option<()> {
@@ -593,6 +672,7 @@ impl PoiseState {
             product: parts.next()?.parse().ok()?,
             name: parts.next()?.to_string(),
             builtin: rest.contains(&"builtin"),
+            size_mm: Some((200.0, 100.0)),
         });
         Some(())
     }
@@ -668,6 +748,7 @@ mod tests {
                 vendor,
                 product,
                 builtin: true,
+                size_mm: None,
             }
             .identifier()
         };

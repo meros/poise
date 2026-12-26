@@ -8,7 +8,7 @@ use std::time::Duration;
 use poise_backend::HeadlessConfig;
 use poise_backend::headless::run_headless;
 use poise_backend::host::{Pretend, take_host_fd};
-use poise_config::{InputAction, Keybinding, LookKind, OutputMapping, PoiseConfig, XwaylandMode};
+use poise_config::{DeviceSettings, InputAction, Keybinding, LookKind, PoiseConfig, XwaylandMode};
 use poise_input::Modifiers;
 use poise_wm::WmCommand;
 use smithay::backend::drm::DrmDeviceFd;
@@ -62,10 +62,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--second-output" => cfg.more_outputs = vec![("HEADLESS-2".into(), 800, 600)],
             // The screen that every touchscreen and pen belongs to.
-            "--map-input" => config.input.map_to_output.push(OutputMapping {
-                input: "*".into(),
-                output: value()?,
-            }),
+            "--map-input" => {
+                let set = DeviceSettings {
+                    map_to_output: Some(value()?),
+                    ..DeviceSettings::default()
+                };
+                config.input.set_for("*", &set);
+            }
             "--inner-gap" => config.layout.inner_gap = value()?.parse()?,
             // A config with a binding mode: Escape leaves it.
             "--binding-mode" => config.custom_keybindings.push(Keybinding {

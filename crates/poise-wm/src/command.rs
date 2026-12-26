@@ -1,3 +1,4 @@
+use poise_shell::input_settings::{InputChange, InputProblem};
 use poise_types::setting::{border_width, number};
 use poise_types::{BadValue, HideCursor, LookKind, Privacy, Setting, TitleClass, TitleColors};
 use serde::{Deserialize, Serialize};
@@ -383,6 +384,11 @@ pub enum WmCommand {
     SeatCursor(CursorWarp),
     /// `seat <name> hide_cursor <ms>|when-typing enable|disable`.
     HideCursor(HideCursor),
+    /// `input <selector> <setting> ...`.
+    Input {
+        selector: String,
+        change: Box<InputChange>,
+    },
     /// `output <target> enable|disable|toggle|mode|pos|scale|transform|adaptive_sync ...`
     OutputConfig {
         target: String,
@@ -1197,6 +1203,19 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         },
         // They do nothing in sway either; there for i3 configs.
         "client.placeholder" | "client.background" => Ok(WmCommand::Nop(None)),
+        "input" => {
+            let (selector, words) = rest
+                .split_first()
+                .ok_or_else(|| expected("input <device> <setting> <value>"))?;
+            let change = InputChange::parse(selector, words).map_err(|problem| match problem {
+                InputProblem::Wrong(why) => ParseCommandError::Invalid(why),
+                InputProblem::Without(why) => ParseCommandError::Unsupported(why),
+            })?;
+            Ok(WmCommand::Input {
+                selector: (*selector).to_string(),
+                change: Box::new(change),
+            })
+        }
         "seat" if rest.get(1) == Some(&"hide_cursor") => HideCursor::parse(&rest[2..])
             .map(WmCommand::HideCursor)
             .map_err(ParseCommandError::Invalid),
