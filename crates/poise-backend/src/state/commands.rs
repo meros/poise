@@ -200,6 +200,7 @@ impl PoiseState {
                 })).collect::<Vec<_>>(),
                 "output_manager_serial": self.output_mgmt.serial,
                 "lid_closed": self.output_mgmt.lid_closed,
+                "overrides": self.output_mgmt.overrides,
             })
             .to_string();
             return Some(reply);

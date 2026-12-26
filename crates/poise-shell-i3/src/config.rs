@@ -162,7 +162,7 @@ impl ShellI3 {
             self.config_path = PoiseConfig::find_auto(None);
         }
         let Some(path) = self.config_path.clone() else {
-            return vec![ShellAction::ReloadOutputs];
+            return vec![ShellAction::ReloadOutputs { changed: true }];
         };
         let next = match PoiseConfig::load_without_errors(&path) {
             Ok(next) => next,
@@ -269,9 +269,10 @@ impl ShellI3 {
             let events = self.wm.relayout_all();
             actions.push(ShellAction::WmEvents(events));
         }
-        if diff.outputs_changed || diff.workspace_outputs_changed {
-            actions.push(ShellAction::ReloadOutputs);
-        }
+        // Also when the file is the same: a command may have changed an output since.
+        actions.push(ShellAction::ReloadOutputs {
+            changed: diff.outputs_changed || diff.workspace_outputs_changed,
+        });
         actions.extend(exec_always.into_iter().map(ShellAction::Spawn));
         actions
     }

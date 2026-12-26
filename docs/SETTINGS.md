@@ -57,7 +57,9 @@ error it ends with status 1, and `poise-host ctl switch` refuses to switch.
 A panel can show the errors itself: turn the box off with `poise_config_error off` and subscribe to
 [`poise_config`](SWAY_PARITY.md#poises-own-events) on the command socket.
 
-What a command changes stays over a live switch. A `reload` goes back to the file.
+What a command changes stays over a live switch. A `reload` goes back to the file. Only the layout of
+the screens that a display program such as kanshi made stays, unless the file has other `output` lines
+now.
 
 ## Settings that only Poise has
 
