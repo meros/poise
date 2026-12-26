@@ -940,6 +940,24 @@ impl VulkanRenderBackend {
         Ok(stats)
     }
 
+    /// Times each pass of the frames that [`Self::render_unread`] draws from now on.
+    ///
+    /// # Errors
+    /// The device has no memory for it.
+    pub fn time_passes(&mut self) -> Result<(), RenderError> {
+        let res = self.res.as_mut().expect("resources live until drop");
+        res.recorder.time_passes(&self.dev)
+    }
+
+    /// Of the last frame: what each pass was, and when it began and ended, in microseconds.
+    ///
+    /// # Errors
+    /// The device is lost.
+    pub fn pass_times(&self) -> Result<Vec<(String, f64, f64)>, RenderError> {
+        let res = self.res.as_ref().expect("resources live until drop");
+        res.recorder.pass_times(&self.dev)
+    }
+
     fn render_rgba8(
         &mut self,
         graph: &RenderGraph,
