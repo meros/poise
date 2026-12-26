@@ -87,6 +87,14 @@ impl WmState {
         }
     }
 
+    /// What was focused last on the workspace that `output` shows. Unlike [`Self::workspace_focus`],
+    /// that can be the whole workspace.
+    pub(crate) fn output_focus(&self, output: OutputId) -> Option<NodeId> {
+        let ws = self.outputs.get(&output)?.active_workspace;
+        let root = self.root_of(ws)?;
+        self.most_recent(self.workspace_focus(ws).into_iter().chain([root]))
+    }
+
     /// Put `id` on top of the focus stack and do nothing else.
     ///
     /// Only marks the workspace's layout dirty when a `Tabbed` or `Stacked` parent's active child
