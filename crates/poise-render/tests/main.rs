@@ -20,6 +20,8 @@ mod golden_frames;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod gpu_load;
 mod gpu_memory;
+#[cfg(feature = "vulkan")]
+mod gpu_passes;
 mod gpu_reuse;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod hdr_gpu_readback;

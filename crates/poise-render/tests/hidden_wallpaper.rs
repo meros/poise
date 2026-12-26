@@ -206,12 +206,16 @@ fn outputs() -> [ColorDescription; 2] {
     ]
 }
 
+/// One that draws all, and one that leaves out what is hidden.
+fn backends(layer: bool) -> [VulkanRenderBackend; 2] {
+    [true, false].map(|draws_hidden| backend(draws_hidden, layer))
+}
+
 /// Draws `stage` whole both ways and returns the share of the wallpaper that was left out.
 #[track_caller]
-fn same_picture(stage: &Stage, layer: bool) -> f32 {
+fn same_picture(stage: &Stage, gpus: &mut [VulkanRenderBackend; 2]) -> f32 {
     let graph = stage.graph(vec![OUT]);
-    let [(_, all), (stats, some)] = [true, false].map(|draws_hidden| {
-        let mut gpu = backend(draws_hidden, layer);
+    let [(_, all), (stats, some)] = gpus.each_mut().map(|gpu| {
         // The first frame makes the blur that the next ones keep.
         gpu.render_hdr(&graph).unwrap();
         let frame = gpu.render_hdr(&graph).unwrap();
@@ -237,14 +241,15 @@ fn same_picture(stage: &Stage, layer: bool) -> f32 {
 
 #[test]
 fn tiled_windows_with_a_glass_bar() {
-    for color in outputs() {
-        for layer in [false, true] {
+    for layer in [false, true] {
+        let mut gpus = backends(layer);
+        for color in outputs() {
             for scale in [1.0, 1.5] {
                 let mut stage = Stage::new(layer, scale, color.clone());
                 stage.window(LEFT, true);
                 stage.window(RIGHT, true);
                 stage.bar();
-                let share = same_picture(&stage, layer);
+                let share = same_picture(&stage, &mut gpus);
                 assert!(share > 0.7, "only {share} left out at {scale}");
             }
         }
@@ -253,19 +258,20 @@ fn tiled_windows_with_a_glass_bar() {
 
 #[test]
 fn a_floating_window_blurs_what_is_really_below() {
-    for color in outputs() {
-        for layer in [false, true] {
+    for layer in [false, true] {
+        let mut gpus = backends(layer);
+        for color in outputs() {
             let mut stage = Stage::new(layer, 1.0, color.clone());
             stage.window(LEFT, true);
             stage.window(RIGHT, true);
             stage.window(FLOATING, false);
             stage.bar();
-            assert!(same_picture(&stage, layer) > 0.7);
+            assert!(same_picture(&stage, &mut gpus) > 0.7);
 
             let mut stage = Stage::new(layer, 1.0, color.clone());
             stage.window(FLOATING, false);
             stage.window(RIGHT, true);
-            assert_eq!(same_picture(&stage, layer), 0.0);
+            assert_eq!(same_picture(&stage, &mut gpus), 0.0);
         }
     }
 }
@@ -273,14 +279,13 @@ fn a_floating_window_blurs_what_is_really_below() {
 /// Opening, moving at fractions of a pixel and closing, drawn as a screen does: only the damage.
 #[test]
 fn every_frame_of_an_animation() {
-    for color in outputs() {
-        for layer in [false, true] {
+    for layer in [false, true] {
+        let [mut all, mut some] = backends(layer);
+        for color in outputs() {
             let mut stage = Stage::new(layer, 1.5, color.clone());
             let still = stage.window(LEFT, true);
             let moving = stage.window(RIGHT, true);
             stage.bar();
-            let mut all = backend(true, layer);
-            let mut some = backend(false, layer);
             let _ = stage.scene.commit_damage_diff();
             for gpu in [&mut all, &mut some] {
                 gpu.render_rgba(&stage.graph(vec![OUT])).unwrap();
