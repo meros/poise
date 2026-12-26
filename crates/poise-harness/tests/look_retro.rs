@@ -113,10 +113,7 @@ fn the_compositor_draws_31_title_bars() {
     // applies then (the settle rule).
     left.pump(Duration::from_millis(20));
     comp.tick_ms(16.0);
-    let path = std::env::var_os("POISE_RETRO_SHOT").map_or_else(
-        || std::env::temp_dir().join("poise-retro-compositor.png"),
-        std::path::PathBuf::from,
-    );
+    let path = std::env::temp_dir().join("poise-retro-compositor.png");
     let (frame, _) = comp.capture_png(&path);
     let y = (BORDER + 3) as u32;
     let focused = frame.pixel(W * 3 / 4 + 100, y);

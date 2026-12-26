@@ -14,7 +14,6 @@ mod copy_cost;
 mod crossfade_alpha;
 mod damage_churn;
 mod drag_patch;
-mod g2_formats;
 mod gl_state_cache;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod golden_frames;
@@ -26,11 +25,11 @@ mod gpu_reuse;
 mod hdr_gpu_readback;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod hdr_output;
-mod llvmpipe_wakeups;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod lock_glass;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod region_targets;
+mod scene_formats;
 mod support;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod tile_backdrop;
