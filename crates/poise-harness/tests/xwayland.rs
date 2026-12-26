@@ -2,7 +2,7 @@
 //!
 //! Needs `xwayland-satellite` (on `PATH` or `$POISE_XWAYLAND_SATELLITE`) and `Xwayland` on
 //! `PATH`. Without them the test prints why and passes, unless `POISE_REQUIRE_XWAYLAND=1`
-//! (set by `nix flake check`), where a missing binary fails it.
+//! (set on GitHub and in `dev/gate.sh`), where a missing binary fails it.
 
 use std::sync::mpsc;
 use std::time::Duration;
