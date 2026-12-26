@@ -119,10 +119,12 @@ seconds and one video costs under 2 ms of CPU a frame:
 | `motion.error_us` / `frames` | How much further, or less far, a frame moved an animation than the time that passed on the screen |
 
 Animations step from refresh to refresh by the kernel's times, so a loop that is woken late moves
-nothing too far. A frame that takes longer than what is left until the next refresh, by what such
-frames took of late, moves on to the refresh that will show it. Poise asks for the lowest real-time priority for its drawing thread. That needs a
-limit of 1 for `rtprio` for the user, which NixOS sets with its sway module; the log says whether it
-got it.
+nothing too far. A frame that is begun too late for the next refresh moves on to the one after it.
+How long the frame will take is not guessed: replayed over recorded frames, the guess was wrong so
+often that motion was less even with it.
+
+Poise asks for the lowest real-time priority for its drawing thread. That needs a limit of 1 for
+`rtprio` for the user, which NixOS sets with its sway module; the log says whether it got it.
 
 ## Videos in a panel
 
