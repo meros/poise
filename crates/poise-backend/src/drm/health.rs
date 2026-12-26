@@ -26,9 +26,16 @@ pub struct OutputStats {
     /// the commit, if later), all on `CLOCK_MONOTONIC`. Without a kernel timestamp, judged by
     /// when the event was handled, after the commit.
     pub missed_vblanks: u64,
-    /// Flips that landed on time but whose event Poise handled more than 1.5 refresh periods
-    /// after the commit: the loop was busy, the screen was not late. Counted as missed before.
+    /// Flips that no wait of Poise's made late, but whose frame the GPU finished only after the
+    /// refresh that followed the commit: the screen showed the frame before once more. A screen
+    /// that animates at half its rate shows here, and not in `missed_vblanks`.
+    pub gpu_late_flips: u64,
+    /// Flips whose event Poise handled more than half a refresh period after the kernel's time of
+    /// the flip: the loop was busy or not woken, the screen was not late.
     pub late_flip_events: u64,
+    /// From commit to the end of the GPU's work, moving average and largest, in milliseconds.
+    pub avg_gpu_ms: f32,
+    pub max_gpu_ms: f32,
     /// Flips judged by the kernel's timestamp (the rest by when their event was handled).
     pub kernel_timed_flips: u64,
     /// Of those, flips whose readiness came from the GPU fence's signal time (the rest from the
@@ -81,7 +88,10 @@ pub struct IntervalStats {
     pub frames: u64,
     pub vblanks: u64,
     pub missed: u64,
+    pub gpu_late: u64,
     pub late_events: u64,
+    /// The longest that the GPU worked on a frame after its commit, in milliseconds.
+    pub max_gpu_ms: f32,
     /// The slowest frame of the interval (CPU time in `render_and_present`), in milliseconds.
     pub max_frame_ms: f32,
     /// The first frame of the interval, in milliseconds: after an idle spell it pays for what
@@ -93,6 +103,12 @@ impl OutputStats {
     /// The counts since the last call, and a fresh interval.
     pub fn take_interval(&mut self) -> IntervalStats {
         std::mem::take(&mut self.interval)
+    }
+
+    /// When the frame in flight was committed, on `CLOCK_MONOTONIC`.
+    #[must_use]
+    pub const fn submitted_at(&self) -> Option<Duration> {
+        self.flip_submitted_mono
     }
 
     /// Record CPU time spent producing one frame.
@@ -159,22 +175,33 @@ impl OutputStats {
             (Some(flip), Some(commit)) => {
                 self.kernel_timed_flips += 1;
                 let latency = flip.saturating_sub(commit);
-                if gpu_done.is_some() {
+                if let Some(done) = gpu_done {
                     self.gpu_timed_flips += 1;
+                    let ms = done.saturating_sub(commit).as_secs_f32() * 1000.0;
+                    self.avg_gpu_ms += (ms - self.avg_gpu_ms) * 0.1;
+                    self.max_gpu_ms = self.max_gpu_ms.max(ms);
+                    self.interval.max_gpu_ms = self.interval.max_gpu_ms.max(ms);
                 }
                 let ready = gpu_done.map_or(commit, |done| done.max(commit));
                 // The kernel stamps the start of scanout; the flip was latched a blank earlier.
                 let missed = match vblank {
                     Some(vblank) => {
                         let latched = flip.saturating_sub(vblank);
-                        latched.saturating_sub(ready) > period.mul_f32(MISSED_AFTER)
+                        let late =
+                            |since| latched.saturating_sub(since) > period.mul_f32(MISSED_AFTER);
+                        let missed = late(ready);
+                        if !missed && late(commit) {
+                            self.gpu_late_flips += 1;
+                            self.interval.gpu_late += 1;
+                        }
+                        missed
                     }
                     None => {
                         self.vrr_flips += 1;
                         false
                     }
                 };
-                if !missed && handled > period.mul_f32(1.5) {
+                if handled.saturating_sub(latency) > period / 2 {
                     self.late_flip_events += 1;
                     self.interval.late_events += 1;
                 }
@@ -620,6 +647,9 @@ mod tests {
         s.record_submit(t0, commit, false);
         let done = Some(commit + Duration::from_micros(6_400));
         assert!(!s.record_vblank(t0, Some(flip), done, Some(Duration::ZERO), 120_000));
+        // The refresh in between showed the frame before again, and that is said.
+        assert_eq!((s.gpu_late_flips, s.interval.gpu_late), (1, 1));
+        assert!((s.max_gpu_ms - 6.4).abs() < 0.01);
 
         // The frame was ready 1 ms after the commit, before the vblank at about 8 ms, and was
         // shown at the one after.
@@ -627,6 +657,7 @@ mod tests {
         s.record_submit(t0, commit, false);
         let done = Some(commit + Duration::from_millis(1));
         assert!(s.record_vblank(t0, Some(flip), done, Some(Duration::ZERO), 120_000));
+        assert_eq!(s.gpu_late_flips, 0);
 
         // A fence time before the commit (it signaled early) counts from the commit.
         let mut s = OutputStats::default();

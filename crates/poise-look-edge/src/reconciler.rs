@@ -7,7 +7,7 @@ use poise_desktop::{
 };
 use poise_math::{LinearRgba, Mat4, Oklch, Point, Rect, SpringConfig, Squircle};
 use poise_scene::{
-    BufferHandle, CrossfadeParams, NodeView, ResizeSnapshot, SceneGraph, SceneNodeId,
+    BufferHandle, CrossfadeParams, NodeView, ResizeSnapshot, SceneGraph, SceneNode, SceneNodeId,
     SceneNodeKind, SurfaceId, Transition,
 };
 use poise_shell::{Edges, World};
@@ -2575,6 +2575,7 @@ pub(crate) fn update_node_if_changed(
         return;
     }
     if let Some(n) = scene.get_mut(id) {
+        reach_at_once(n, &kind);
         n.visible = visible;
         n.z_index = z_index;
         n.opacity = opacity;
@@ -2582,6 +2583,35 @@ pub(crate) fn update_node_if_changed(
         n.clip = clip;
         n.transform = transform;
         n.kind = kind;
+    }
+}
+
+/// A shadow that reaches further or less far than it did has the room for that at once, also on
+/// the way to another place. The fade of the lift moves the reach already: with a spring on it as
+/// well, the shadow of a window that is put down swelled and bounced back.
+fn reach_at_once(node: &mut SceneNode, to: &SceneNodeKind) {
+    let room = |kind: &SceneNodeKind| match *kind {
+        SceneNodeKind::WindowShadow {
+            blur_radius: reach,
+            offset: [x, y],
+            ..
+        } => Some([x - reach, y - reach, 2.0 * reach, 2.0 * reach]),
+        _ => None,
+    };
+    let (Some(from), Some(to)) = (room(&node.kind), room(to)) else {
+        return;
+    };
+    if from == to {
+        return;
+    }
+    let [x, y, w, h] = std::array::from_fn(|i| to[i] - from[i]);
+    let rect = &mut node.local_rect;
+    *rect = Rect::new(rect.x + x, rect.y + y, rect.w + w, rect.h + h);
+    if let Some(s) = &mut node.anim_rect {
+        for (side, by) in [(&mut s.x, x), (&mut s.y, y), (&mut s.w, w), (&mut s.h, h)] {
+            side.value += f64::from(by);
+            side.target += f64::from(by);
+        }
     }
 }
 

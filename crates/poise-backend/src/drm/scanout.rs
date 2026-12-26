@@ -48,6 +48,7 @@ use smithay::wayland::shm::with_buffer_contents;
 use tracing::{debug, trace, warn};
 
 use crate::desktop_compat::monotonic_now;
+use crate::drm::evenness::Evenness;
 use crate::drm::hdr::ConnectorHdrState;
 use crate::drm::health::{OutputStats, refresh_period};
 use crate::drm::late_draw::LateDraw;
@@ -57,6 +58,7 @@ use crate::drm::vrr::Vrr;
 use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
 use crate::outputs::TestRefusal;
 use crate::renderer::{CaptureRenderer, ScreenFrame, ScreenRenderer, VulkanScene};
+use crate::spring_clock::FrameTime;
 use crate::state::PoiseState;
 use crate::xcursor::{CursorThemeCache, named_cursor_signature};
 use poise_math::SdrPlaneEncoder;
@@ -423,6 +425,11 @@ pub struct KmsOutputPresenter {
     pub held_check: HeldCheck,
     /// How long such a frame may wait, from how the ones before went.
     pub late_draw: LateDraw,
+    /// How evenly animations run here.
+    pub evenness: Evenness,
+    /// When work on the frame in flight began, while something moves.
+    pub began: Option<Duration>,
+    pub takes: FrameTime,
     /// Primary plane / scene content needs a render or scanout update.
     pub needs_redraw: bool,
     /// Cursor position, visibility, or image changed on this output (handled via cursor fast-path
@@ -669,6 +676,9 @@ impl KmsOutputPresenter {
             last_refresh: None,
             held_check: HeldCheck::default(),
             late_draw: LateDraw::new(refresh_period(mode_refresh_mhz(&mode))),
+            evenness: Evenness::default(),
+            began: None,
+            takes: FrameTime::default(),
             needs_redraw: true,
             cursor_dirty: true,
             pending_damage: DamageTracker::new(),
@@ -995,6 +1005,10 @@ impl KmsOutputPresenter {
             .ready_fence
             .take()
             .and_then(|f| crate::drm::fence_time::signaled_at(f.as_fd()));
+        if let (Some(began), Some(commit)) = (self.began.take(), self.stats.submitted_at()) {
+            let ready = gpu_done.map_or(commit, |done| done.max(commit));
+            self.takes.took(ready.saturating_sub(began));
+        }
         if let Some(presented) = self.pending_frame.take() {
             // Dropping the old `active_frame` releases its `WlBuffer` + signals its
             // `linux-drm-syncobj-v1` release point (or returns its swapchain slot).
@@ -1008,6 +1022,7 @@ impl KmsOutputPresenter {
         if let Some(flip) = kernel_flip {
             let period = refresh_period(mode_refresh_mhz(&self.mode));
             self.late_draw.flipped(flip, period);
+            self.evenness.flipped(flip, period);
         }
         if self.stats.record_vblank(
             Instant::now(),
@@ -1089,6 +1104,7 @@ impl KmsOutputPresenter {
             "vrr_refused": self.vrr.refused(),
             "stats": self.stats,
             "drag": self.late_draw.totals,
+            "motion": self.evenness.totals,
             "held_check": self.held_check,
         })
     }
