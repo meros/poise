@@ -543,7 +543,7 @@ impl GlesPipeline {
         let pool = &self.output_pools[&pool_key];
         let glass = pool.glass_fbos.as_ref().expect("glass_fbos");
         let reach_px = material.backdrop_reach() * scale + 16.0;
-        let mut region = bounds.expand(reach_px);
+        let mut region = bounds.expand(material.backdrop_margin() * scale + 16.0);
         if let Some((sx, sy, sw, sh)) = active_scissor {
             let sc_rect = Rect::new(sx as f32, (out_h - (sy + sh)) as f32, sw as f32, sh as f32);
             if let Some(clipped) = region.intersection(sc_rect.expand(reach_px)) {

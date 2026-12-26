@@ -209,6 +209,7 @@ pub struct VulkanRenderBackend {
     scene_formats: SceneFormats,
     half_frost: bool,
     draws_hidden: bool,
+    blurs_all: bool,
     fixed_now: Option<Instant>,
     frame_seq: u64,
     xray_hits: u64,
@@ -323,6 +324,7 @@ impl VulkanRenderBackend {
             scene_formats: SceneFormats::default(),
             half_frost: true,
             draws_hidden: false,
+            blurs_all: false,
             fixed_now: None,
             frame_seq: 0,
             xray_hits: 0,
@@ -358,6 +360,12 @@ impl VulkanRenderBackend {
     #[doc(hidden)]
     pub fn set_draws_hidden(&mut self, on: bool) {
         self.draws_hidden = on;
+    }
+
+    /// Blurs all of the output for glass, for tests: the picture must be the same but for rounding.
+    #[doc(hidden)]
+    pub fn set_blurs_all(&mut self, on: bool) {
+        self.blurs_all = on;
     }
 
     /// Fixes the time that decides what is idle, for tests; `None` goes back to the clock.
@@ -920,6 +928,7 @@ impl VulkanRenderBackend {
             ramp: graph.ramp().and(ramp.as_ref()).map(|(_, image)| image),
             text: &text,
             draws_hidden: self.draws_hidden,
+            blurs_all: self.blurs_all,
         };
         let output = Output {
             image: match target {
