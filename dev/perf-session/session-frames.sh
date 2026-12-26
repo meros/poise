@@ -52,7 +52,7 @@ journalctl --since "$start" -o short-precise _PID="$POISE_PID" 2>/dev/null \
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1])]
 by = {r["label"]: r["outputs"] for r in rows}
-keys = ["frames_presented", "vblanks", "missed_vblanks", "late_flip_events", "flip_timeouts",
+keys = ["frames_presented", "vblanks", "missed_vblanks", "gpu_late_flips", "late_flip_events", "flip_timeouts",
         "cursor_only_flips", "direct_scanout_frames"]
 for stage in ["idle", "typing", "video", "drag", "lock"]:
     a, b = by.get(stage + "-start"), by.get(stage + "-end")

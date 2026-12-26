@@ -12,6 +12,7 @@
 
 pub mod backlight;
 pub mod edid;
+mod evenness;
 pub mod fence_time;
 pub mod gpu_restore;
 pub mod hdr;
@@ -21,6 +22,7 @@ pub mod host_session;
 mod late_draw;
 pub mod output;
 pub mod power;
+mod priority;
 pub mod scanout;
 mod stall;
 pub mod vrr;
@@ -91,7 +93,7 @@ use crate::renderer::{GlesScene, ScreenRenderer, VulkanScene, report_gles, start
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::safety;
 use crate::session_lock::LOCK_CONFIRM_TIMEOUT;
-use crate::spring_clock::spring_step;
+use crate::spring_clock::{SpringClock, refresh_before};
 use crate::state::{PenAxes, PenEvent, PoiseState, ScreenDevice, ScreenInputKind};
 use poise_types::{AdaptiveSync, OutputModeInfo, OutputTransform};
 
@@ -301,9 +303,8 @@ struct DrmRuntime {
     primary_gpu_id: Option<libc::dev_t>,
     loop_handle: LoopHandle<'static, PoiseState>,
     session_active: bool,
-    last_tick: Instant,
-    /// Whether a spring ran at the end of the last tick ([`crate::spring_clock`]).
-    springs_ran: bool,
+    /// Steps the scene's springs from refresh to refresh.
+    springs: SpringClock,
     /// Raw modifier tracker for the hard-wired Ctrl+Alt+Shift+Escape emergency exit.
     emergency: EmergencyChord,
     /// When the session was paused (VT switched away / suspend), for resume diagnostics.
@@ -562,8 +563,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         primary_gpu_id: None,
         loop_handle: loop_handle.clone(),
         session_active: true,
-        last_tick: Instant::now(),
-        springs_ran: false,
+        springs: SpringClock::default(),
         emergency: EmergencyChord::default(),
         paused_at: None,
         session_pauses: 0,
@@ -703,6 +703,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         run_startup: cfg.run_startup,
         exec_on_start: cfg.exec_on_start.clone(),
     };
+    priority::go_first();
     let run_result = runtime.run(&mut poise, &mut hooks);
     if run_result.is_ok() {
         drm_rt.borrow_mut().vulkan_ended();
@@ -2370,7 +2371,7 @@ impl DrmRuntime {
         self.session_active = true;
         self.emergency.reset();
         let started = Instant::now();
-        self.last_tick = started;
+        self.springs.restart(crate::desktop_compat::monotonic_now());
         if let Err(err) = self.libinput.resume() {
             warn!("failed to resume libinput on VT activation: {err:?}");
         }
@@ -2572,15 +2573,21 @@ impl DrmRuntime {
                     return;
                 }
                 let started = held.then(crate::desktop_compat::monotonic_now);
-                if self.session_active && (animating || state.plan.dragging) {
+                // The look's own effects too: what a pass between two refreshes made of them is
+                // older than this frame.
+                if self.session_active
+                    && (animating || state.plan.dragging || state.look_animating())
+                {
                     let dt = if animating {
-                        spring_step(self.last_tick.elapsed(), self.springs_ran, frame)
+                        self.springs.to_refresh(
+                            self.refresh_to_follow(dev_id, crtc_handle, timestamp),
+                            frame,
+                        )
                     } else {
                         0.0
                     };
-                    self.last_tick = Instant::now();
                     state.sync_scene(dt);
-                    self.springs_ran = state.scene.has_active_animations();
+                    self.springs.ran(state.scene.has_active_animations());
                     state.rebase_pointer();
                     self.distribute_scene_damage(state);
                     should_render = self
@@ -3181,22 +3188,17 @@ impl DrmRuntime {
             self.mark_cursor_dirty_at(state, state.pointer_pos);
         }
 
-        let dt = if state.scene.has_active_animations() {
-            spring_step(
-                self.last_tick.elapsed(),
-                self.springs_ran,
-                self.shortest_frame(),
-            )
-        } else {
-            0.0
-        };
         let due = self.take_due_frames();
         let read = (!due.is_empty()).then(crate::desktop_compat::monotonic_now);
         // However often the mouse reports, what it holds moves once a frame.
         if !self.held_frame_comes(state) {
-            self.last_tick = Instant::now();
+            let dt = if state.scene.has_active_animations() {
+                self.step_between_refreshes(&due)
+            } else {
+                0.0
+            };
             state.sync_scene(dt);
-            self.springs_ran = state.scene.has_active_animations();
+            self.springs.ran(state.scene.has_active_animations());
             state.rebase_pointer();
         }
 
@@ -3292,6 +3294,48 @@ impl DrmRuntime {
                 .min();
         }
         wakeup
+    }
+
+    /// The refresh that a frame drawn now for this output follows, after the one at `flip`.
+    fn refresh_to_follow(
+        &self,
+        dev_id: libc::dev_t,
+        crtc: crtc::Handle,
+        flip: Duration,
+    ) -> Duration {
+        let presenter = self.gpus.get(&dev_id).and_then(|g| g.outputs.get(&crtc));
+        match presenter {
+            // With variable refresh the screen waits for the frame: none is ever over.
+            Some(p) if !p.vrr.active() => refresh_before(
+                flip,
+                crate::desktop_compat::monotonic_now(),
+                health::refresh_period(mode_refresh_mhz(&p.mode)),
+            ),
+            _ => flip,
+        }
+    }
+
+    /// How far the springs move in a turn of the loop that no refresh drove. `due` are the outputs
+    /// whose put-off frame is drawn in it.
+    fn step_between_refreshes(&mut self, due: &[(libc::dev_t, crtc::Handle)]) -> f32 {
+        let frame = self.shortest_frame();
+        let put_off = due.iter().find_map(|&(dev_id, crtc)| {
+            let p = self.gpus.get(&dev_id)?.outputs.get(&crtc)?;
+            Some(self.refresh_to_follow(dev_id, crtc, p.last_refresh?))
+        });
+        if let Some(refresh) = put_off {
+            return self.springs.to_refresh(refresh, frame);
+        }
+        // A client drew, or the pointer moved. The next refresh moves the springs, by the time
+        // until then.
+        if self
+            .presenters()
+            .any(|p| p.vblank_pending || p.draw_at.is_some())
+        {
+            return 0.0;
+        }
+        self.springs
+            .to_now(crate::desktop_compat::monotonic_now(), frame)
     }
 
     /// One frame of the fastest output, for a tick that no one output's vblank drove.
@@ -3404,6 +3448,9 @@ impl DrmRuntime {
         }
         let elapsed = started.elapsed();
         presenter.stats.record_frame_time(elapsed);
+        if presenter.vblank_pending {
+            presenter.evenness.drew(self.springs.shows());
+        }
         let (last_log, unlogged) = &mut presenter.slow_frames;
         if elapsed >= SLOW_FRAME && last_log.is_some_and(|t| t.elapsed() < SLOW_FRAME_LOG_INTERVAL)
         {
@@ -3568,28 +3615,42 @@ impl DrmRuntime {
         for gpu in self.gpus.values_mut() {
             for p in gpu.outputs.values_mut() {
                 // The interval part says what happened in the last 30 s; the totals since start
-                // follow. `missed` is judged by the kernel's flip timestamp; `late_events` are
-                // flips that landed on time but whose event the loop handled late.
+                // follow. `missed` is judged by the kernel's flip timestamp; `gpu_late`
+                // are flips the GPU was not done for in time, and `late_events` those whose event
+                // the loop handled late. `moving` are the
+                // frames of an animation, `skipped` the refreshes that got none of them, and
+                // `uneven_us` how far, on average, they moved it beside the time that passed.
                 let i = p.stats.take_interval();
+                let m = std::mem::take(&mut p.evenness.interval);
                 let s = &p.stats;
                 let line = format!(
-                    "last 30 s: frames={} vblanks={} missed={} late_events={} first_ms={} \
-                     max_ms={:.2} | total: frames={} direct={} cursor_only={} vblanks={} \
-                     missed={} late_events={} kernel_timed={} gpu_timed={} timeouts={} errors={} busy={} \
-                     avg_ms={:.2} max_ms={:.2}",
+                    "last 30 s: frames={} vblanks={} missed={} gpu_late={} late_events={} \
+                     gpu_max_ms={:.2} first_ms={} max_ms={:.2} moving={} skipped={} \
+                     uneven_us={} worst_uneven_us={} | total: frames={} direct={} \
+                     cursor_only={} vblanks={} missed={} gpu_late={} late_events={} \
+                     avg_gpu_ms={:.2} kernel_timed={} gpu_timed={} timeouts={} errors={} \
+                     busy={} avg_ms={:.2} max_ms={:.2}",
                     i.frames,
                     i.vblanks,
                     i.missed,
+                    i.gpu_late,
                     i.late_events,
+                    i.max_gpu_ms,
                     i.first_frame_ms
                         .map_or_else(|| "-".to_owned(), |ms| format!("{ms:.2}")),
                     i.max_frame_ms,
+                    m.frames,
+                    m.skipped,
+                    m.error_us.checked_div(m.frames).unwrap_or(0),
+                    m.worst_us,
                     s.frames_presented,
                     s.direct_scanout_frames,
                     s.cursor_only_flips,
                     s.vblanks,
                     s.missed_vblanks,
+                    s.gpu_late_flips,
                     s.late_flip_events,
+                    s.avg_gpu_ms,
                     s.kernel_timed_flips,
                     s.gpu_timed_flips,
                     s.flip_timeouts,

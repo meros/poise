@@ -9,6 +9,7 @@ yet.
 
 - [Run it](#run-it)
 - [What it measures](#what-it-measures)
+- [Is motion smooth on a real screen?](#is-motion-smooth-on-a-real-screen)
 - [When it fails](#when-it-fails)
 - [A new baseline](#a-new-baseline)
 - [What is not covered](#what-is-not-covered)
@@ -102,6 +103,24 @@ seconds and one video costs under 2 ms of CPU a frame:
 - **Patch the render graph when only a picture changed.** Now it is made anew for each such frame
   (`graph_patched` is 0). With 40 new pictures a frame takes 27 million instructions, with one of 40
   it takes 3.9 million. How much of that is the graph is not measured.
+
+## Is motion smooth on a real screen?
+
+`poisectl debug dump` counts it for each output, and the log has a line every 30 s
+(`output health`):
+
+| Count | What it says |
+| --- | --- |
+| `gpu_late_flips` (`gpu_late`) | The GPU was not done by the next refresh, so the screen showed the frame before once more. A 120 Hz screen that moves at 60 shows here. Up to 0.9 these frames were counted as `late_events` |
+| `missed_vblanks` (`missed`) | The frame was done in time and still came a refresh late |
+| `late_flip_events` (`late_events`) | Poise was told or woken late; the frame before was on time |
+| `motion.skipped` | Refreshes in the middle of an animation that got no new frame, whatever the cause |
+| `motion.error_us` / `frames` | How much further, or less far, a frame moved an animation than the time that passed on the screen |
+
+Animations step from refresh to refresh by the kernel's times, so a loop that is woken late moves
+nothing too far. Poise asks for the lowest real-time priority for its drawing thread. That needs a
+limit of 1 for `rtprio` for the user, which NixOS sets with its sway module; the log says whether it
+got it.
 
 ## When it fails
 
