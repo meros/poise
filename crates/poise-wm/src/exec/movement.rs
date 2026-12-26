@@ -86,7 +86,11 @@ impl WmState {
 
     /// The focused container moved with its workspace changed: show where it is now.
     pub(super) fn follow_focus(&mut self, focused: NodeId, events: &mut Vec<WmEvent>) {
-        if self.workspace_of(focused) != self.active_workspace_id() {
+        let from = self.active_workspace_id();
+        if self.workspace_of(focused) != from {
+            if let Some(left) = from.and_then(|ws| self.focus_left_behind(ws, None)) {
+                self.set_focus_inactive(left);
+            }
             self.set_focus(focused, events);
         }
     }
@@ -462,11 +466,7 @@ impl WmState {
                 None => self.sync_focus_to_active_workspace(events),
             }
         } else if left && self.workspace_of(id) != Some(target.workspace) {
-            let next = parent
-                .filter(|p| !self.children(*p).is_empty())
-                .or_else(|| self.root_of(target.workspace))
-                .map(|p| self.focus_inactive(p));
-            if let Some(next) = next
+            if let Some(next) = self.focus_left_behind(target.workspace, parent)
                 && self.active_workspace_id() == Some(target.workspace)
             {
                 self.set_focus(next, events);

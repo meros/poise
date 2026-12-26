@@ -100,11 +100,8 @@ impl WmState {
             }
         }
         let to = self.workspace_of(id).ok_or_else(gone)?;
-        let next = (self.focused_node == Some(id) && !self.is_workspace_shown(to)).then(|| {
-            let left = old_parent.filter(|p| !self.children(*p).is_empty());
-            left.or_else(|| self.root_of(from))
-                .map(|p| self.focus_inactive(p))
-        });
+        let next = (self.focused_node == Some(id) && !self.is_workspace_shown(to))
+            .then(|| self.focus_left_behind(from, old_parent));
         if let Some(parent) = old_parent {
             self.reap_empty(parent);
         }

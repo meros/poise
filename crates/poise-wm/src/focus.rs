@@ -96,6 +96,22 @@ impl WmState {
         self.workspace_focus(ws).filter(|_| !whole).or(Some(root))
     }
 
+    /// What gets the focus on `ws` when the focused container leaves it: the last window that
+    /// stays, first in the `parent` that it was in. Never a split around that window, where what is
+    /// typed goes nowhere, and the whole workspace only when that is empty.
+    pub(crate) fn focus_left_behind(
+        &self,
+        ws: WorkspaceId,
+        parent: Option<NodeId>,
+    ) -> Option<NodeId> {
+        let near = parent
+            .filter(|p| !self.children(*p).is_empty())
+            .map(|p| self.focus_inactive(p))
+            .or_else(|| self.workspace_focus(ws))
+            .or_else(|| self.root_of(ws))?;
+        Some(self.focus_inactive_window(near).unwrap_or(near))
+    }
+
     /// Put `id` on top of the focus stack and do nothing else.
     ///
     /// Only marks the workspace's layout dirty when a `Tabbed` or `Stacked` parent's active child
