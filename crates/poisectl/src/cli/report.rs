@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const DAY: Duration = Duration::from_hours(24);
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// What Poise and its host are called: the kernel cuts names at 15 characters, and the packaged
 /// binary behind Nix's wrapper is `.poise-wrapped`.
