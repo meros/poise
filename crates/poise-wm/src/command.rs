@@ -5,6 +5,7 @@ use thiserror::Error;
 
 use crate::criteria::WindowCriteria;
 use crate::gaps::{GapChange, GapKind, parse_gap};
+use crate::glass::LayerEffectsError;
 use crate::id::{NodeId, OutputId, WindowId};
 use crate::layout::{
     Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, ScrollCommand, WidthChange,
@@ -1109,9 +1110,12 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             }
             let namespace = tokens[1].clone();
             let directives = tokens[2..].join(" ");
-            crate::LayerEffects::default()
-                .apply_directives(&directives)
-                .map_err(|err| ParseCommandError::Invalid(format!("layer_effects: {err}")))?;
+            // An effect with a name that nobody has is taken, with a warning: see `no_effect`.
+            if let Err(err @ LayerEffectsError::Value(_)) =
+                crate::LayerEffects::default().apply_directives(&directives)
+            {
+                return Err(ParseCommandError::Invalid(format!("layer_effects: {err}")));
+            }
             Ok(WmCommand::LayerEffects {
                 namespace,
                 directives,
