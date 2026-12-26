@@ -413,6 +413,14 @@ pub struct OutputManagement {
     pub test_monitors: Vec<TestMonitor>,
 }
 
+impl OutputManagement {
+    /// Whether the backend must act: on a request, a gamma ramp or the backlight setting.
+    #[must_use]
+    pub fn has_work(&self) -> bool {
+        !self.pending.is_empty() || !self.pending_gamma.is_empty() || self.backlight_changed
+    }
+}
+
 /// For a Poise that follows one that crashed or hung: no output starts in HDR, so a crash that HDR
 /// causes does not repeat. A command for the output, or a reload that changes outputs, goes before
 /// this. `false` when nothing asked for HDR.
@@ -1252,6 +1260,14 @@ mod tests {
             refresh_mhz: r,
             preferred,
         }
+    }
+
+    #[test]
+    fn a_brightness_key_alone_is_work_for_the_backend() {
+        let mut mgmt = OutputManagement::default();
+        assert!(!mgmt.has_work());
+        mgmt.backlight_changed = true;
+        assert!(mgmt.has_work());
     }
 
     fn head(name: &str, order: u64, modes: Vec<OutputModeInfo>, auto_scale: f64) -> HeadInfo {

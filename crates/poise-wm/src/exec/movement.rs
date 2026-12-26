@@ -385,19 +385,16 @@ impl WmState {
             .container
             .and_then(|id| self.containers.get(&id))
             .map(|c| c.rect.origin());
-        let ws = self
+        let output = self
             .workspaces
             .get(&target.workspace)
             .and_then(|w| w.output)
             .and_then(|from| self.output_by_name_or_direction(name, from, reference))
-            .and_then(|output| self.outputs.get(&output))
-            .map(|output| output.active_workspace)
             .ok_or_else(|| {
                 CommandError::Failed(format!("Can't find output with name/direction '{name}'"))
             })?;
         let destination = self
-            .root_of(ws)
-            .map(|root| self.focus_inactive(root))
+            .output_focus(output)
             .ok_or_else(|| CommandError::failed("Expected output to have a workspace"))?;
         self.move_to_node(target, destination, events)
     }

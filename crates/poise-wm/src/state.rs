@@ -289,6 +289,8 @@ pub struct WmState {
     pub focused_node: Option<NodeId>,
     /// Next value of [`Container::focus_seq`].
     pub(crate) next_focus_seq: u64,
+    /// Workspaces that had the focus themselves last, and not something on them.
+    pub(crate) focused_whole: BTreeSet<WorkspaceId>,
     /// What `focus <direction>` does at the edge (sway `focus_wrapping`).
     pub focus_wrapping: FocusWrapping,
     /// Where the pointer is, for `move position pointer`. Set by the backend.
@@ -428,6 +430,7 @@ impl WmState {
             focused_output: None,
             focused_node: None,
             next_focus_seq: 1,
+            focused_whole: BTreeSet::new(),
             focus_wrapping: FocusWrapping::default(),
             pointer: None,
             pending: PendingChanges::default(),
@@ -1678,6 +1681,7 @@ impl WmState {
             focused_output: self.focused_output,
             focused_node: self.focused_node,
             next_focus_seq: self.next_focus_seq,
+            focused_whole: self.focused_whole.clone(),
             focus_wrapping: self.focus_wrapping,
             pointer: self.pointer,
             pending: self.pending.clone(),
@@ -2805,8 +2809,8 @@ impl WmState {
 
     /// Focus what was last focused on the visible workspace of `output`.
     pub(crate) fn focus_output(&mut self, output: OutputId, events: &mut Vec<WmEvent>) {
-        if let Some(ws) = self.outputs.get(&output).map(|o| o.active_workspace) {
-            self.focus_workspace_by_id(ws, events);
+        if let Some(id) = self.output_focus(output) {
+            self.set_focus(id, events);
         }
     }
 

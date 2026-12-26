@@ -19,14 +19,27 @@ update-goldens:
 test-harness:
     cargo nextest run -p poise-harness
 
-# Run all workspace tests
+# Every test. GitHub does this for a pull request (.github/workflows/checks.yml)
 test:
     cargo nextest run --workspace
 
-# Strict formatting + crate dependency + clippy gate
+# After an edit: format, the crate rules, clippy. No tests
 check: check-deps
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
+
+# Before a pull request: `check`, and the tests of the crates that differ from BASE
+pr BASE="origin/main": check
+    #!/usr/bin/env bash
+    set -euo pipefail
+    from="$(git merge-base "{{BASE}}" HEAD)"
+    crates="$({ git diff --name-only "$from"; git ls-files --others --exclude-standard; } \
+        | sed -n 's|^crates/\([^/]*\)/.*|package(=\1)|p' | sort -u | paste -sd+)"
+    [[ -n "$crates" ]] || { echo "no crate differs from {{BASE}}: no tests to run"; exit 0; }
+    echo "tests: $crates"
+    # Always the whole workspace, with a filter: with -p cargo picks other features for the
+    # libraries, and builds them again.
+    cargo nextest run --workspace --no-tests pass -E "$crates"
 
 # Dependency direction between the workspace crates (docs/ENGINE_AND_SHELL.md), and the bench's features
 check-deps:
@@ -55,10 +68,6 @@ install PREFIX="/usr/local":
 nested *ARGS:
     ./dev/run-nested.sh {{ARGS}}
 
-# Format, clippy, tests, the package and the VM checks (needs KVM)
-nix-check:
-    nix flake check
-
-# Local part of a gate on COMMIT, in one worktree that keeps its build output (dev/gate.sh)
+# Before a release: everything on COMMIT, in one worktree that keeps its build output (dev/gate.sh)
 gate *ARGS:
     ./dev/gate.sh {{ARGS}}
