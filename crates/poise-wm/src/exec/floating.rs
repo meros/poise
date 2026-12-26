@@ -671,12 +671,7 @@ impl WmState {
             for other in covering.into_iter().flatten().filter(|o| *o != id) {
                 self.end_fullscreen(other, events);
             }
-        } else if mode == FullscreenMode::Workspace
-            && let Some(other) = self.fullscreen_on(ws)
-        {
-            self.end_fullscreen(other, events);
-        }
-        if !mode.is_fullscreen() {
+        } else {
             self.end_fullscreen(id, events);
             return;
         }
@@ -699,22 +694,29 @@ impl WmState {
         if !std::mem::take(&mut c.fullscreen).is_fullscreen() {
             return;
         }
-        let (ws, floats, rect) = (c.workspace, c.floating, c.floating_rect);
+        let ws = c.workspace;
         self.mark_dirty(ws);
-        if floats {
-            let output = self.workspaces.get(&ws).and_then(|w| w.output);
-            let rect = if rect.is_empty() {
-                self.default_floating_rect(id)
-            } else if output.is_some() && self.output_nearest(rect) != output {
-                centered(self.workspace_area(ws), rect.w, rect.h)
-            } else {
-                rect
-            };
-            if let Some(c) = self.containers.get_mut(&id) {
-                c.floating_rect = rect;
-            }
-        }
+        self.restore_floating_place(id);
         self.announce(id, ContainerChange::FullscreenMode, events);
+    }
+
+    /// `id` is not fullscreen any more. If it floats, it needs a place on the output it is on now.
+    pub(crate) fn restore_floating_place(&mut self, id: NodeId) {
+        let Some(c) = self.containers.get(&id).filter(|c| c.floating) else {
+            return;
+        };
+        let (ws, rect) = (c.workspace, c.floating_rect);
+        let output = self.workspaces.get(&ws).and_then(|w| w.output);
+        let rect = if rect.is_empty() {
+            self.default_floating_rect(id)
+        } else if output.is_some() && self.output_nearest(rect) != output {
+            centered(self.workspace_area(ws), rect.w, rect.h)
+        } else {
+            return;
+        };
+        if let Some(c) = self.containers.get_mut(&id) {
+            c.floating_rect = rect;
+        }
     }
 
     pub(super) fn move_to_scratchpad(

@@ -1141,8 +1141,14 @@ fn a_switch_after_undoing_an_unplug_keeps_the_tree() {
     assert_eq!(desk.switched(&["O0", "O1"]).all(), desk.all());
 }
 
+/// `PROPTEST_CASES` asks for a longer run.
+fn cases() -> u32 {
+    let wanted = std::env::var("PROPTEST_CASES").ok();
+    wanted.and_then(|n| n.parse().ok()).unwrap_or(400)
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(400))]
+    #![proptest_config(ProptestConfig::with_cases(cases()))]
 
     /// No sequence of commands, undo steps and output changes breaks the tree, and a command
     /// that fails changes nothing.
@@ -1295,6 +1301,132 @@ fn a_failed_move_after_a_replug_keeps_the_empty_workspace() {
         ("move left", 0),
     ])
     .unwrap();
+}
+
+#[test]
+fn a_swap_with_a_fullscreen_window_inside_leaves_one_on_the_workspace() {
+    replay_named(&[
+        ("open", 0),
+        ("open", 0),
+        ("focus parent", 0),
+        ("mark --add --toggle n", 0),
+        ("workspace 3", 0),
+        ("open", 0),
+        ("open", 0),
+        ("open", 0),
+        ("open", 0),
+        ("fullscreen", 0),
+        ("move container to workspace 1", 0),
+        ("open", 0),
+        ("open", 0),
+        ("fullscreen", 0),
+        ("swap container with mark n", 0),
+    ])
+    .unwrap();
+}
+
+/// `H[a H[b c!]]` with the mark `g` on the inner split, on workspace 1.
+const FULLSCREEN_INSIDE: &str = "open a; open b; splith; open c; focus parent; mark g; \
+     focus child; fullscreen";
+
+/// As in sway: the place of the one is fullscreen, so the other is that now, and not what is in it.
+#[test]
+fn a_swap_hands_fullscreen_to_the_whole_container() {
+    let mut desk = Desk::build(&format!(
+        "{FULLSCREEN_INSIDE}; workspace 3; open x; fullscreen"
+    ));
+    let (events, results) = desk.wm.run_commands("swap container with mark g");
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    desk.check("swap");
+    assert_eq!(desk.tree(), "H[H[b c]!*]");
+    assert_eq!(desk.named("1"), "H[a x]");
+    assert_eq!(desk.stale(), None);
+    // Everybody hears of it.
+    for name in ["c", "x"] {
+        let changed = WmEvent::ContainerChanged {
+            node: desk.node(name),
+            change: ContainerChange::FullscreenMode,
+        };
+        assert!(events.contains(&changed), "{name}: {events:?}");
+    }
+}
+
+/// Fullscreen on all outputs goes along with the place too, and ends inside a container that
+/// becomes fullscreen itself.
+#[test]
+fn a_swap_keeps_one_window_over_all_outputs() {
+    let desk = Desk::build(
+        "open a; mark a; workspace 3; open x; open y; fullscreen; [title=x] focus; \
+         fullscreen toggle global; swap container with mark a",
+    );
+    let mode = |desk: &Desk, name: &str| desk.wm.containers[&desk.node(name)].fullscreen;
+    assert_eq!(mode(&desk, "a"), poise_wm::FullscreenMode::Global);
+    assert_eq!(mode(&desk, "x"), poise_wm::FullscreenMode::None);
+    let desk = Desk::build(
+        "open a; open b; splith; open c; focus parent; mark g; workspace 3; open x; \
+         fullscreen; [title=c] fullscreen toggle global; [title=x] swap container with mark g",
+    );
+    assert_eq!(mode(&desk, "c"), poise_wm::FullscreenMode::None);
+    assert_eq!(desk.named("3").replace('*', ""), "H[H[b c]!]");
+}
+
+#[test]
+fn nothing_is_fullscreen_in_the_hidden_scratchpad() {
+    for mode in ["", " toggle global"] {
+        let mut desk = Desk::build(
+            "open pad; mark pad; move scratchpad; open a; open b; splith; open c; focus parent; \
+             mark g; focus child",
+        );
+        desk.run(&format!("fullscreen{mode}"));
+        // `c` goes away inside its split, and the window from the scratchpad takes the place.
+        desk.run("[con_mark=g] swap container with mark pad");
+        assert_eq!(desk.tree().replace('*', ""), "H[a pad]", "{mode}");
+        assert_eq!(desk.stale(), None);
+    }
+}
+
+/// Every way to bring a container with a fullscreen window deep inside to a workspace that has
+/// a fullscreen window leaves the one that came.
+#[test]
+fn what_arrives_fullscreen_ends_what_was_fullscreen() {
+    let other = "focus output O1; open x; fullscreen; [con_mark=g] focus; focus parent";
+    for (setup, command) in [
+        ("", "move container to workspace 2"),
+        ("", "move container to output O1"),
+        ("", "[title=x] mark x; move container to mark x"),
+        ("floating enable", "move container to workspace 2"),
+    ] {
+        // The split leaves while its window is fullscreen, so criteria name it.
+        let mut desk = Desk::build(&format!(
+            "open a; open b; splith; open c; focus parent; mark g; {setup}; {other}; \
+             [title=c] fullscreen"
+        ));
+        for part in command.split("; ") {
+            let part = match part.strip_prefix("[title=x]") {
+                Some(_) => part.to_string(),
+                None => format!("[con_mark=g] {part}"),
+            };
+            desk.run(&part);
+        }
+        let there = desk.named("2");
+        assert_eq!(there.matches('!').count(), 1, "{command}: {there}");
+        assert!(there.contains("c!"), "{command}: {there}");
+        assert_eq!(desk.stale(), None, "{command}");
+    }
+}
+
+/// A build before the rule was kept everywhere can hand over a tree that breaks it.
+#[test]
+fn a_switch_repairs_two_fullscreen_windows() {
+    let mut desk = Desk::build("open pad; move scratchpad; open a; open b; [title=^a$] fullscreen");
+    for name in ["b", "pad"] {
+        let id = desk.node(name);
+        let c = desk.wm.containers.get_mut(&id).expect("container");
+        c.fullscreen = poise_wm::FullscreenMode::Workspace;
+    }
+    let after = desk.switched(&["O0", "O1"]).all();
+    assert_eq!(after.matches('!').count(), 1, "{after}");
+    assert!(after.contains("a!"), "{after}");
 }
 
 #[test]
