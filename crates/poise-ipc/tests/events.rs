@@ -5,8 +5,8 @@ use poise_ipc::{EventType, IpcMessage, IpcRouter, IpcSessionInfo, MessageType};
 use poise_math::Rect;
 use poise_wm::{WindowId, WmEvent, WmState};
 use swayipc_types::{
-    BindingEvent, InputEvent, ModeEvent, Node, NodeLayout, NodeType, OutputEvent, TickEvent, WindowChange,
-    WindowEvent, WorkspaceChange, WorkspaceEvent,
+    BindingEvent, InputEvent, ModeEvent, Node, NodeLayout, NodeType, OutputEvent, TickEvent,
+    WindowChange, WindowEvent, WorkspaceChange, WorkspaceEvent,
 };
 
 #[derive(Debug)]
