@@ -1,0 +1,411 @@
+//! Windows that the pointer takes to another place in the overview: they land where the preview
+//! was, on any workspace and screen, and nobody is told before that.
+
+use std::time::Duration;
+
+use poise_config::PoiseConfig;
+use poise_harness::common::run;
+use poise_harness::{HeadlessCompositor, WaylandTestClient};
+use serde_json::Value;
+
+const W: f64 = 1280.0;
+const H: f64 = 720.0;
+const ESCAPE: u32 = 1;
+
+type Box4 = [f64; 4];
+
+fn config() -> PoiseConfig {
+    let mut config = PoiseConfig::default();
+    config.layout.inner_gap = 0.0;
+    config.layout.outer_gap = 0.0;
+    // No border, so a drawn rect is the layout rect.
+    config.appearance.border_width = 0.0;
+    config.xwayland = poise_config::XwaylandMode::Disable;
+    config
+}
+
+/// A session with windows, and where the pointer is.
+struct Desk {
+    comp: HeadlessCompositor,
+    clients: Vec<WaylandTestClient>,
+}
+
+impl Desk {
+    fn new(comp: HeadlessCompositor) -> Self {
+        Self {
+            comp,
+            clients: Vec::new(),
+        }
+    }
+
+    fn one_screen() -> Self {
+        Self::new(HeadlessCompositor::start_with_manual_clock(
+            W as u32,
+            H as u32,
+            config(),
+        ))
+    }
+
+    fn run(&self, command: &str) {
+        run(&self.comp, command);
+    }
+
+    fn open(&mut self, name: &str) -> u64 {
+        let mut client = WaylandTestClient::connect(&self.comp.wayland_socket);
+        client.open_toplevel(name, name);
+        client.commit_solid_shm_buffer(0xFF80_2020);
+        client.pump(Duration::from_millis(30));
+        self.comp.tick_ms(400.0);
+        self.clients.push(client);
+        self.look()["focused"].as_u64().expect("the new window")
+    }
+
+    /// Let every client draw what it was told, and the springs come to rest.
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            for c in &mut self.clients {
+                c.commit_solid_shm_buffer(0xFF30_6090);
+                c.pump(Duration::from_millis(10));
+            }
+            self.comp.tick_ms(500.0);
+        }
+    }
+
+    fn overview(&mut self) {
+        self.settle();
+        self.run("poise_overview open");
+        self.settle();
+    }
+
+    fn look(&self) -> Value {
+        serde_json::from_str(&self.comp.run_command("poise_inspect_overview")).expect("json")
+    }
+
+    fn drawn(&self, id: u64) -> Box4 {
+        let state = self.look();
+        let windows = state["windows"].as_array().unwrap();
+        let found = windows.iter().find(|w| w["id"].as_u64() == Some(id));
+        rect(&found.unwrap_or_else(|| panic!("window {id} is drawn: {state}"))["drawn"])
+    }
+
+    /// The picture of a workspace.
+    fn picture(&self, name: &str) -> Option<Box4> {
+        let state = self.look();
+        let all = state["pictures"].as_array().expect("pictures");
+        let found = all.iter().find(|p| p["workspace"] == name);
+        found.map(|p| rect(&p["rect"]))
+    }
+
+    /// The empty last place of a screen.
+    fn new_place(&self, screen: usize) -> Box4 {
+        rect(&self.look()["new_places"][screen]["rect"])
+    }
+
+    /// The shape where a drop now puts the window.
+    fn preview(&self) -> Option<Box4> {
+        let state = self.look();
+        let all = state["previews"].as_array().expect("previews");
+        all.iter().find(|p| p[0] == "Drop").map(|p| rect(&p[1]))
+    }
+
+    fn point(&self, (x, y): (f64, f64)) {
+        self.run(&format!("poise_motion_abs {x} {y}"));
+    }
+
+    fn button(&self, down: bool) {
+        self.run(&format!("poise_button 272 {}", u8::from(down)));
+    }
+
+    /// Take `id` by its middle to `to`.
+    fn carry(&self, id: u64, to: (f64, f64)) {
+        self.point(center(self.drawn(id)));
+        self.button(true);
+        self.point(to);
+    }
+
+    fn active(&self) -> bool {
+        self.look()["active"] == true
+    }
+
+    fn workspace(&self) -> String {
+        self.look()["workspace"].as_str().expect("one").to_string()
+    }
+
+    /// The names of the workspaces that are there.
+    fn workspaces(&self) -> Vec<String> {
+        let state = self.look();
+        let all = state["pictures"].as_array().expect("pictures");
+        let name = |p: &Value| p["workspace"].as_str().unwrap().to_string();
+        all.iter().map(name).collect()
+    }
+
+    /// How often each client was told a size.
+    fn told(&mut self) -> Vec<u32> {
+        for c in &mut self.clients {
+            c.pump(Duration::from_millis(20));
+        }
+        (self.clients.iter())
+            .map(|c| c.state.configure_count as u32)
+            .collect()
+    }
+}
+
+fn rect(value: &Value) -> Box4 {
+    [0, 1, 2, 3].map(|i| value[i].as_f64().expect("a number"))
+}
+
+fn center(r: Box4) -> (f64, f64) {
+    part(r, 0.5, 0.5)
+}
+
+fn part(r: Box4, x: f64, y: f64) -> (f64, f64) {
+    (r[0] + r[2] * x, r[1] + r[3] * y)
+}
+
+#[track_caller]
+fn same(a: Box4, b: Box4) {
+    let near = a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1.0);
+    assert!(near, "{a:?} is not {b:?}");
+}
+
+/// In its own picture and to another workspace: the preview is the place, and the user stays.
+#[test]
+fn a_drop_lands_where_the_preview_was() {
+    let mut desk = Desk::one_screen();
+    let (a, b) = (desk.open("a"), desk.open("b"));
+    desk.run("workspace 2");
+    let c = desk.open("c");
+    desk.run("workspace 1");
+    desk.overview();
+    let told = desk.told();
+    let small = desk.drawn(a);
+
+    // To the right of b, which goes to the left for it.
+    desk.carry(a, part(desk.drawn(b), 0.95, 0.5));
+    let place = desk.preview().expect("a place beside b");
+    same(place, desk.drawn(b));
+    // It is under the pointer, by the point it was taken at, as large as in its picture.
+    let carried = desk.drawn(a);
+    let at = part(desk.drawn(b), 0.95, 0.5);
+    same(
+        carried,
+        [
+            at.0 - small[2] / 2.0,
+            at.1 - small[3] / 2.0,
+            small[2],
+            small[3],
+        ],
+    );
+    desk.settle();
+    assert_eq!(desk.told(), told, "nobody is told while it is carried");
+    desk.button(false);
+    desk.settle();
+    same(desk.drawn(a), place);
+    assert!(desk.active(), "the overview stays up");
+
+    // To the left of c, on a workspace that is not shown.
+    desk.carry(a, part(desk.drawn(c), 0.05, 0.5));
+    let place = desk.preview().expect("a place beside c");
+    let two = desk.picture("2").expect("its picture");
+    assert!(place[0] >= two[0] - 1.0 && place[0] + place[2] <= two[0] + two[2]);
+    desk.button(false);
+    desk.settle();
+    same(desk.drawn(a), place);
+    let state = desk.look();
+    assert_eq!(state["marked"].as_u64(), Some(a), "Return goes to it");
+    assert_eq!(state["focused"].as_u64(), Some(b), "the user stays");
+    assert_eq!(desk.workspace(), "1");
+}
+
+#[test]
+fn a_drop_goes_to_another_screen() {
+    let comp = HeadlessCompositor::start_with_two_outputs(W as u32, H as u32, config());
+    let mut desk = Desk::new(comp);
+    let (a, _) = (desk.open("a"), desk.open("b"));
+    desk.run("focus output HEADLESS-2");
+    let c = desk.open("c");
+    desk.run("focus output HEADLESS-1");
+    desk.overview();
+
+    desk.carry(a, part(desk.drawn(c), 0.5, 0.95));
+    let place = desk.preview().expect("a place below c");
+    assert!(place[0] > W, "{place:?}");
+    desk.button(false);
+    desk.settle();
+    same(desk.drawn(a), place);
+
+    // And onto the empty place there.
+    desk.carry(a, center(desk.new_place(1)));
+    desk.button(false);
+    desk.settle();
+    let name = desk.workspaces().last().expect("a new one").clone();
+    let picture = desk.picture(&name).expect("its picture");
+    assert!(picture[0] > W, "{name} is on the other screen: {picture:?}");
+    same(desk.drawn(a), picture);
+}
+
+/// The empty last place: the workspace gets the lowest number that is free, by a drop and by a
+/// click.
+#[test]
+fn the_empty_place_makes_a_workspace() {
+    let mut desk = Desk::one_screen();
+    let (a, _) = (desk.open("a"), desk.open("b"));
+    desk.run("workspace 3");
+    desk.open("c");
+    desk.run("workspace 1");
+    desk.overview();
+    assert_eq!(desk.workspaces(), ["1", "3"]);
+    assert_eq!(desk.look()["new_places"][0]["name"], "2");
+
+    desk.carry(a, center(desk.new_place(0)));
+    assert_eq!(desk.preview(), None, "the whole place is marked instead");
+    desk.button(false);
+    desk.settle();
+    assert_eq!(desk.workspaces(), ["1", "2", "3"]);
+    same(desk.drawn(a), desk.picture("2").expect("the new one"));
+    assert!(desk.active() && desk.workspace() == "1", "the user stays");
+
+    desk.point(center(desk.new_place(0)));
+    desk.button(true);
+    desk.button(false);
+    desk.settle();
+    assert!(!desk.active());
+    assert_eq!(desk.workspace(), "4");
+}
+
+#[test]
+fn escape_and_a_drop_on_nothing_give_it_back() {
+    let mut desk = Desk::one_screen();
+    let (a, b) = (desk.open("a"), desk.open("b"));
+    desk.overview();
+    let before = (desk.drawn(a), desk.drawn(b));
+    let told = desk.told();
+
+    desk.carry(a, part(desk.drawn(b), 0.95, 0.5));
+    desk.run(&format!("poise_key {ESCAPE} 1"));
+    desk.run(&format!("poise_key {ESCAPE} 0"));
+    desk.button(false);
+    desk.settle();
+    assert!(desk.active(), "Escape gave the window back and no more");
+    same(desk.drawn(a), before.0);
+
+    desk.carry(a, (W / 2.0, H - 3.0));
+    assert_eq!(desk.preview(), None);
+    desk.button(false);
+    desk.settle();
+    assert!(desk.active());
+    assert_eq!((desk.drawn(a), desk.drawn(b)), before);
+    assert_eq!(desk.told(), told);
+
+    // The overview that closes under it gives it back too.
+    desk.carry(a, part(desk.drawn(b), 0.95, 0.5));
+    desk.run("poise_overview close");
+    desk.button(false);
+    desk.settle();
+    same(desk.drawn(a), [0.0, 0.0, W / 2.0, H]);
+}
+
+/// The place is seen: it is tinted above the window that is there now.
+#[test]
+fn the_preview_is_above_the_windows() {
+    let mut desk = Desk::new(HeadlessCompositor::start_with_gles(
+        W as u32,
+        H as u32,
+        config(),
+        true,
+    ));
+    let (a, b) = (desk.open("a"), desk.open("b"));
+    desk.overview();
+    let dir = tempfile::tempdir().expect("a folder");
+    let look = |desk: &Desk, (x, y): (f64, f64)| {
+        let (frame, _) = desk.comp.capture_png(dir.path().join("frame.png"));
+        frame.pixel(x as u32, y as u32)
+    };
+    let (target, low) = (desk.drawn(b), part(desk.drawn(b), 0.5, 0.95));
+    let plain = look(&desk, low);
+    desk.carry(a, part(target, 0.95, 0.2));
+    desk.settle();
+    let place = desk.preview().expect("a place");
+    assert!(low.0 > place[0] && low.1 < place[1] + place[3]);
+    assert!(
+        low.1 > desk.drawn(a)[1] + desk.drawn(a)[3],
+        "clear of the copy"
+    );
+    assert_ne!(look(&desk, low), plain);
+    desk.button(false);
+    desk.settle();
+    assert_eq!(look(&desk, low), plain, "and gone after the drop");
+}
+
+#[test]
+fn a_press_without_motion_is_a_click() {
+    let mut desk = Desk::one_screen();
+    let (a, b) = (desk.open("a"), desk.open("b"));
+    desk.overview();
+    let at = center(desk.drawn(a));
+    desk.point(at);
+    desk.button(true);
+    desk.point((at.0 + 2.0, at.1));
+    assert!(desk.active(), "it may become a drag");
+    assert_eq!(desk.look()["focused"].as_u64(), Some(b));
+    desk.button(false);
+    assert!(!desk.active());
+    assert_eq!(desk.look()["focused"].as_u64(), Some(a));
+}
+
+/// A floating window goes where its picture is let go, and keeps its size.
+#[test]
+fn a_floating_window_is_carried_too() {
+    let mut desk = Desk::one_screen();
+    desk.open("a");
+    desk.run("workspace 2");
+    desk.open("b");
+    desk.run("workspace 1");
+    let f = desk.open("f");
+    desk.run("floating enable");
+    desk.run("resize set 400 300");
+    desk.overview();
+    let two = desk.picture("2").expect("its picture");
+    let to = part(two, 0.6, 0.4);
+    desk.carry(f, to);
+    let carried = desk.drawn(f);
+    desk.button(false);
+    desk.settle();
+    same(desk.drawn(f), carried);
+    desk.run("poise_overview close");
+    desk.run("workspace 2");
+    desk.settle();
+    let r = desk.drawn(f);
+    assert!((r[2] - 400.0).abs() < 1.0 && (r[3] - 300.0).abs() < 1.0);
+    let (x, y) = center(r);
+    assert!(
+        (x - 0.6 * W).abs() < 3.0 && (y - 0.4 * H).abs() < 3.0,
+        "{r:?}"
+    );
+}
+
+/// It starts from where it is drawn, and flies to its place with no jump and in one piece.
+#[test]
+fn it_flies_from_the_hand_to_its_place() {
+    let mut desk = Desk::one_screen();
+    let (a, _) = (desk.open("a"), desk.open("b"));
+    desk.run("workspace 2");
+    let c = desk.open("c");
+    desk.run("workspace 1");
+    desk.overview();
+    desk.carry(a, part(desk.drawn(c), 0.05, 0.9));
+    let (from, to) = (desk.drawn(a), desk.preview().expect("a place"));
+    desk.button(false);
+    let mut last = from;
+    let way = |r: Box4| (center(r).0 - center(to).0).hypot(center(r).1 - center(to).1);
+    let all = way(from);
+    for step in 0..60 {
+        desk.comp.tick_ms(8.0);
+        let now = desk.drawn(a);
+        let moved = (center(now).0 - center(last).0).hypot(center(now).1 - center(last).1);
+        assert!(moved < all * 0.25 + 2.0, "step {step}: {last:?} to {now:?}");
+        last = now;
+    }
+    desk.settle();
+    same(desk.drawn(a), to);
+}

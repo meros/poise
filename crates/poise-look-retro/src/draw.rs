@@ -219,7 +219,7 @@ fn overview_wants(
         let mut n = 0u16;
         let mut push = |kind: SceneNodeKind, rect: Rect| {
             out.push(Want::new(
-                Key::Label(label.space, n),
+                Key::Label(overview.output, label.space, n),
                 None,
                 kind,
                 whole(rect),
@@ -266,6 +266,23 @@ fn overview_wants(
                 push(words(text, color), Rect::new(x, y, w, h));
                 x += w + 8.0;
             }
+        }
+    }
+    if let Some(place) = overview.new_place {
+        let r = whole(place);
+        let middle = whole(Rect::new(r.center().x, r.center().y, 0.0, 0.0));
+        let arm = (8.0 * u).min(r.h * 0.25);
+        let lines = [
+            Rect::new(r.x, r.y, r.w, u),
+            Rect::new(r.x, r.bottom() - u, r.w, u),
+            Rect::new(r.x, r.y + u, u, r.h - 2.0 * u),
+            Rect::new(r.right() - u, r.y + u, u, r.h - 2.0 * u),
+            Rect::new(middle.x - arm, middle.y, 2.0 * arm + u, u),
+            Rect::new(middle.x, middle.y - arm, u, 2.0 * arm + u),
+        ];
+        for (n, line) in lines.into_iter().enumerate() {
+            let key = Key::NewPlace(overview.output, n as u16);
+            out.push(Want::new(key, None, solid(theme.icon_text), line));
         }
     }
     if let Some(mark) = overview.mark {

@@ -1,6 +1,6 @@
 # Step back: the overview of all workspaces
 
-Steps 1 to 5 are built, and the rest is a design. The owner chose it on 25 December 2026 among three: this one, a strip with
+Steps 1 to 7 are built, and the rest is a design. The owner chose it on 25 December 2026 among three: this one, a strip with
 one large workspace, and a grid of all windows. The reason: Super+Tab is already the strip, Posture's
 window search is already the large live windows with typing, and a map of everything was missing.
 
@@ -33,6 +33,14 @@ base. That comes first, in small steps that change nothing on the screen.
   unless it has the focus: a film goes on.
 - **A click** on the frame or the title of a window counts as the window, and beside its windows as
   the workspace. Nothing in a picture gets a click or a scroll.
+- **A drag** starts once the pointer went 4 px, so a click acts when the button comes up. The window
+  keeps the size it has in its picture and is above all of them, and a floating one goes where it
+  is let go. Escape, or a drop beside the pictures, gives it back and leaves the overview open.
+- **After a drop** you stay where you are, as with `move container to workspace`. The mark is on the
+  window, so Enter goes to it. Only a window that lands on a workspace that a screen shows gets the
+  focus.
+- **The lowest free number** is one that no workspace has and that is not assigned to another
+  screen. When a key of yours goes to that number, the workspace gets the name from there.
 - **A lock** closes it. **A live switch** closes it, as today.
 
 ### Gestures and the key
@@ -133,7 +141,8 @@ floating window really moves, a tile is a small copy.
 
 A carry asks the stage which workspace and which point is under the pointer, and the window manager
 what a drop there does (`tiled_drop`, unchanged: it works in the workspace's own coordinates). So a
-drag in the overview needs no new drop rules.
+drag in the overview needs no new drop rules, only two more places to drop: a new workspace, and
+any point for a floating window.
 
 ### Not shared
 

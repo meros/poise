@@ -8,7 +8,8 @@ use crate::tiled_drop::DropTarget;
 use crate::tree::LayoutMode;
 
 impl WmState {
-    /// Put the tile `window` where `target` says, and give it the focus.
+    /// Put `window` where `target` says. On a workspace that is shown it gets the focus; the user
+    /// stays where they are when it goes to another, as with `move container to workspace`.
     pub(super) fn drop_window(
         &mut self,
         window: WindowId,
@@ -19,8 +20,15 @@ impl WmState {
         let Some(&id) = self.window_to_node.get(&window) else {
             return Err(CommandError::failed("No such window"));
         };
-        if !self.is_draggable_tile(window) {
+        let tiled = !matches!(
+            target,
+            DropTarget::NewWorkspace(_) | DropTarget::Place { .. }
+        );
+        if tiled && !self.is_draggable_tile(window) {
             return Err(CommandError::failed("Only a tiled window can be dropped"));
+        }
+        if !self.is_carriable(window) {
+            return Err(CommandError::failed("The window can't be moved now"));
         }
         let from = self.workspace_of(id).ok_or_else(gone)?;
         let old_parent = self.parent(id);
@@ -65,11 +73,49 @@ impl WmState {
                 self.mark_dirty(from);
                 self.mark_dirty(ws);
             }
+            DropTarget::NewWorkspace(output) => {
+                if !self.outputs.contains_key(&output) || self.is_sticky(id) {
+                    return Err(gone());
+                }
+                let name = self.free_workspace_name(output);
+                let ws = self.create_workspace_on(name, output);
+                self.move_to_workspace_node(id, ws);
+            }
+            DropTarget::Place { workspace, x, y } => {
+                if !self.is_floating_toplevel(id) || !self.workspaces.contains_key(&workspace) {
+                    return Err(gone());
+                }
+                if workspace != from {
+                    // It follows the user on its output, whatever workspace that shows.
+                    if self.is_sticky(id) && !self.is_workspace_shown(workspace) {
+                        return Err(gone());
+                    }
+                    self.move_to_workspace_node(id, workspace);
+                }
+                if let Some(c) = self.containers.get_mut(&id) {
+                    c.floating_rect.x = x as f32;
+                    c.floating_rect.y = y as f32;
+                }
+                self.mark_dirty(workspace);
+            }
         }
+        let to = self.workspace_of(id).ok_or_else(gone)?;
+        let next = (self.focused_node == Some(id) && !self.is_workspace_shown(to)).then(|| {
+            let left = old_parent.filter(|p| !self.children(*p).is_empty());
+            left.or_else(|| self.root_of(from))
+                .map(|p| self.focus_inactive(p))
+        });
         if let Some(parent) = old_parent {
             self.reap_empty(parent);
         }
-        self.set_focus(id, events);
+        if self.is_workspace_shown(to) {
+            self.set_focus(id, events);
+        } else {
+            self.set_focus_inactive(id);
+        }
+        if let Some(next) = next.flatten() {
+            self.set_focus(next, events);
+        }
         self.lifted = Some(id);
         self.announce(id, ContainerChange::Move, events);
         Ok(())

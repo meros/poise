@@ -151,6 +151,26 @@ impl WmState {
             .to_string()
     }
 
+    /// The name of a workspace that the user asks for on `output` without saying which: the lowest
+    /// number that no workspace has and that does not belong to another output, as the user's own
+    /// key for that number calls it.
+    #[must_use]
+    pub fn free_workspace_name(&self, output: OutputId) -> String {
+        let name_of = |n: i32| {
+            let bound = self.workspace_bindings.iter();
+            bound
+                .map(|b| &b.name)
+                .find(|name| parse_workspace_num(name) == Some(n))
+                .map_or_else(|| n.to_string(), Clone::clone)
+        };
+        let belongs_here = |name: &String| self.assigned_output(name).is_none_or(|o| o == output);
+        (1..)
+            .filter(|n| self.workspace_by_number(*n).is_none())
+            .map(name_of)
+            .find(belongs_here)
+            .unwrap_or_default()
+    }
+
     /// [`Self::next_workspace_name`] for an output that is already connected.
     pub(crate) fn next_workspace_name_on(&self, output: OutputId) -> String {
         let names = self.outputs.get(&output).map_or_else(

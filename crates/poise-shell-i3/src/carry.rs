@@ -6,6 +6,10 @@
 //! pointer went [`PICK_UP`], as a small copy (`poise_wm::tiled_drag`), and lands under the
 //! pointer. Escape gives either back, and so does whatever takes the pointer or the screen from a
 //! tile.
+//!
+//! In the overview a press on a window is a click or the start of a drag. There a floating window
+//! is carried as a tile is, and the pointer is over a point of the workspace in the picture
+//! ([`OverviewMode::over`](crate::OverviewMode::over)).
 
 use poise_math::{Point, Rect};
 use poise_shell::{Effect, Effects, Engine};
@@ -38,8 +42,13 @@ enum Held {
         /// without motion leaves the window as it is.
         grab: Option<Grab>,
     },
-    /// Only `button` lets it go. It is picked up at the press once it is `carried`.
-    Tile { button: u32, carried: bool },
+    /// Only `button` lets it go. It is picked up at the press once it is `carried`. In a
+    /// `picture` of the overview a floating window is held so too.
+    Tile {
+        button: u32,
+        carried: bool,
+        picture: bool,
+    },
 }
 
 /// The corner of `rect` that moves with the pointer; the opposite one stays.
@@ -119,6 +128,37 @@ impl ShellI3 {
         self.begin_drag(eng, window, |_, _| edges, fx);
     }
 
+    /// The pointer holds the window under it in the overview, until the button comes up: then it
+    /// is dropped, or without a drag it was clicked. `false` when no window there can be dragged.
+    pub(crate) fn begin_picture_drag(
+        &mut self,
+        eng: &dyn Engine,
+        at: Point,
+        button: u32,
+        fx: &mut Effects,
+    ) -> bool {
+        let window = (self.stage.overview())
+            .filter(|o| o.is_open() && !crate::overview::on_panel(eng.scene(), at))
+            .and_then(|o| o.at(eng.scene(), at))
+            .and_then(crate::overview::Target::window)
+            .filter(|w| self.wm.is_carriable(*w));
+        let Some(window) = window.filter(|_| self.carry.is_none()) else {
+            return false;
+        };
+        self.carry = Some(Carry {
+            window,
+            pressed_at: at,
+            held: Held::Tile {
+                button,
+                carried: false,
+                picture: true,
+            },
+        });
+        fx.push(Effect::CapturePointer);
+        fx.push(Effect::Redraw);
+        true
+    }
+
     /// The pointer holds `window` when it is a tile, until the button comes up.
     pub(crate) fn begin_tile_drag(
         &mut self,
@@ -136,6 +176,7 @@ impl ShellI3 {
             held: Held::Tile {
                 button,
                 carried: false,
+                picture: false,
             },
         });
         fx.push(Effect::CapturePointer);
@@ -152,14 +193,30 @@ impl ShellI3 {
             Held::Floating { edges, start, grab } => {
                 self.carry_floating(eng, carry, (edges, start, grab), at, fx);
             }
-            Held::Tile { button, carried } => {
+            Held::Tile {
+                button,
+                carried,
+                picture,
+            } => {
                 let gone = (at.x - carry.pressed_at.x).hypot(at.y - carry.pressed_at.y);
                 if !carried && gone < PICK_UP {
                     return true;
                 }
+                let over = |p| self.stage.overview().map(|o| o.over(p, &self.wm));
+                let (from, over) = (over(carry.pressed_at), over(at));
+                if over.is_some() != picture {
+                    self.cancel_tile_drag(fx);
+                    return true;
+                }
                 if !carried {
                     // It may have changed since the press.
-                    if !self.wm.begin_tiled_drag(carry.window, carry.pressed_at) {
+                    let held = match from {
+                        Some(from) => {
+                            (self.wm).begin_picture_drag(carry.window, carry.pressed_at, from)
+                        }
+                        None => self.wm.begin_tiled_drag(carry.window, carry.pressed_at),
+                    };
+                    if !held {
                         self.cancel_tile_drag(fx);
                         return true;
                     }
@@ -167,11 +224,15 @@ impl ShellI3 {
                         held: Held::Tile {
                             button,
                             carried: true,
+                            picture,
                         },
                         ..carry
                     });
                 }
-                self.wm.carry_tile(at);
+                match over {
+                    Some(over) => self.wm.carry_picture(at, over),
+                    None => self.wm.carry_tile(at),
+                }
                 fx.push(Effect::Redraw);
             }
         }
@@ -279,9 +340,22 @@ impl ShellI3 {
     /// The button came up with a tile: it lands, and has the focus. One that stays where it was
     /// gets the focus too, as from any other click, when it is in sight.
     pub(crate) fn drop_tile(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
-        let Some((window, carried)) = self.let_go_of_tile(fx) else {
+        let Some((window, carried, picture)) = self.let_go_of_tile(fx) else {
             return;
         };
+        if picture {
+            if carried {
+                let events = self.wm.end_tiled_drag();
+                self.handle_wm_events(eng, events, fx);
+                if let Some(overview) = self.stage.overview_mut() {
+                    overview.mark_dropped(window, &self.wm);
+                }
+            } else {
+                let actions = self.overview_pick(Some(crate::overview::Target::Window(window)));
+                self.run_actions(eng, actions, fx);
+            }
+            return;
+        }
         let mut events = Vec::new();
         if carried {
             events = self.wm.end_tiled_drag();
@@ -322,16 +396,19 @@ impl ShellI3 {
         Some(carry.window)
     }
 
-    /// The tile that was held, and whether it was picked up.
-    fn let_go_of_tile(&mut self, fx: &mut Effects) -> Option<(WindowId, bool)> {
+    /// The tile that was held, whether it was picked up, and whether that was in the overview.
+    fn let_go_of_tile(&mut self, fx: &mut Effects) -> Option<(WindowId, bool, bool)> {
         let Carry { window, held, .. } = self.carry?;
-        let Held::Tile { carried, .. } = held else {
+        let Held::Tile {
+            carried, picture, ..
+        } = held
+        else {
             return None;
         };
         self.carry = None;
         fx.push(Effect::ReleasePointer);
         fx.push(Effect::Redraw);
-        Some((window, carried))
+        Some((window, carried, picture))
     }
 
     /// A floating window that goes away ends its drag.
@@ -343,11 +420,13 @@ impl ShellI3 {
     }
 
     /// End the drag of a tile when what happened leaves nothing to carry: the window went, floats
-    /// or is fullscreen now, or the overview has the screen.
+    /// or is fullscreen now, or the overview opened or closed.
     pub(crate) fn check_tile_drag(&mut self, fx: &mut Effects) {
         let Some(Carry {
             window,
-            held: Held::Tile { carried, .. },
+            held: Held::Tile {
+                carried, picture, ..
+            },
             ..
         }) = self.carry
         else {
@@ -355,10 +434,12 @@ impl ShellI3 {
         };
         let still = if carried {
             self.wm.tiled_drag().is_some()
+        } else if picture {
+            self.wm.is_carriable(window)
         } else {
             self.wm.is_draggable_tile(window)
         };
-        if !still || self.stage.overview().is_some() {
+        if !still || self.stage.overview().is_some() != picture {
             self.cancel_tile_drag(fx);
         }
     }

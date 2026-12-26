@@ -141,6 +141,14 @@ impl ShellI3 {
                 });
                 pictures.collect::<Vec<_>>()
             }),
+            "new_places": overview.map(|o| {
+                let places = o.new_places.iter().zip(&o.new_names);
+                let places = places.map(|((_, r, _), (_, key, name))| {
+                    json!({ "key": key, "name": name, "rect": [r.x, r.y, r.w, r.h] })
+                });
+                places.collect::<Vec<_>>()
+            }),
+            "previews": self.stage.previews(),
             "labels": overview.map(|o| {
                 let labels = o.labels.iter().map(|l| json!([l.key, l.name, l.note]));
                 labels.collect::<Vec<_>>()

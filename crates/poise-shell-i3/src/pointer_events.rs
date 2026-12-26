@@ -133,6 +133,10 @@ impl ShellI3 {
                 return Handled::Yes;
             }
         }
+        // In the overview a window goes where the pointer takes it, or is clicked.
+        if pressed && button == 0x110 && self.begin_picture_drag(eng, at, button, fx) {
+            return Handled::Yes;
+        }
         // A drag that holds no button (Move or Size from the system menu) ends with the next
         // click: the press is eaten here and its release ends the drag above.
         if pressed && self.holds_floating() {

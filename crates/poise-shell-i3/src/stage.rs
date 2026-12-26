@@ -103,6 +103,23 @@ impl Stage {
         }
     }
 
+    /// Where the shapes that say what a drop does are on the screen, as last arranged.
+    #[must_use]
+    pub fn previews(&self) -> Vec<(String, [f32; 4])> {
+        if self.at_rest() {
+            return Vec::new();
+        }
+        let on_screen = |p: &poise_desktop::Preview| {
+            let space = self.desktop.space(p.space?)?;
+            let (view, at) = (space.view, space.pivot);
+            let x = at.x + view.offset.x + (p.rect.x - at.x) * view.scale;
+            let y = at.y + view.offset.y + (p.rect.y - at.y) * view.scale;
+            let size = [p.rect.w * view.scale, p.rect.h * view.scale];
+            Some((format!("{:?}", p.kind), [x, y, size[0], size[1]]))
+        };
+        self.desktop.previews.iter().filter_map(on_screen).collect()
+    }
+
     #[must_use]
     pub const fn overview(&self) -> Option<&OverviewMode> {
         self.overview.as_ref()

@@ -1056,6 +1056,11 @@ impl WmState {
         ws_id
     }
 
+    /// A new workspace `name` on `output`, which does not show it yet.
+    pub(crate) fn create_workspace_on(&mut self, name: String, output: OutputId) -> WorkspaceId {
+        self.create_workspace_internal(name, Some(output))
+    }
+
     /// Look up a workspace id by exact name.
     #[must_use]
     pub fn find_workspace_by_name(&self, name: &str) -> Option<WorkspaceId> {

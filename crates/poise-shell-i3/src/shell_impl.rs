@@ -79,6 +79,8 @@ impl Shell for ShellI3 {
                     fx.push(Effect::Redraw);
                 }
                 self.run_actions(eng, route.actions, fx);
+                // The fingers may have closed the overview, or opened it.
+                self.check_tile_drag(fx);
                 if let Some(action) = route.binding {
                     tracing::info!(?action, "gesture binding fired");
                     self.execute_input_action(eng, action, fx);

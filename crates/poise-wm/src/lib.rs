@@ -73,7 +73,7 @@ pub use state::{
     WmState,
 };
 pub use tabs::{TabBarLayout, TabSlotLayout};
-pub use tiled_drag::TiledDrag;
+pub use tiled_drag::{Over, TiledDrag};
 pub use tiled_drop::{DropTarget, Landing};
 pub use tree::{
     AgentAnnotation, BindingEventInfo, Container, ContainerKind, FullscreenMode, HideEdgeBorders,

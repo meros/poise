@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use poise_desktop::{
     Desktop, FrameKind, FrameMetrics, GroupId, GroupInsets, GroupKind, Insets, Item, ItemKey,
-    LookMetrics, Motion, Placement, Shown, SpaceId, View,
+    LookMetrics, Motion, Placement, Shown, Space, SpaceId, View,
 };
 use poise_math::{LinearRgba, Mat4, Oklch, Point, Rect, SpringConfig, Squircle};
 use poise_scene::{
@@ -250,6 +250,31 @@ impl WindowNodes {
             let parent = scene.get(view).and_then(|n| n.parent).unwrap_or(scene.root);
             scene.reparent(self.group_node, parent);
             scene.remove_node(view);
+        }
+    }
+}
+
+/// A window on its way to its place in a picture, above all of them.
+#[derive(Debug, Clone, Copy)]
+struct Flight {
+    /// What it hangs under until it is there.
+    above: SceneNodeId,
+    /// How the picture shows its space, scaled around this point.
+    to: View,
+    around: Point,
+}
+
+impl Flight {
+    /// How a window that is scaled around `pivot` is shown at its place in the picture.
+    fn view(&self, pivot: Point) -> NodeView {
+        let shown = |at: f32, around: f32, by: f32| around + by + (at - around) * self.to.scale;
+        NodeView {
+            offset: Point::new(
+                shown(pivot.x, self.around.x, self.to.offset.x) - pivot.x,
+                shown(pivot.y, self.around.y, self.to.offset.y) - pivot.y,
+            ),
+            scale: self.to.scale,
+            opacity: self.to.opacity,
         }
     }
 }
@@ -789,6 +814,35 @@ impl SceneReconciler {
             && !self.settle.is_opening(window)
             && !self.settle.is_below(window)
             && !self.open_anims.contains_key(&window)
+    }
+
+    /// The way of window `p`, that the pointer has let go, to its place in `picture`, whose group
+    /// is `group`. `None` when it is there, or was not carried.
+    fn flight(
+        &self,
+        p: &Placement,
+        picture: Option<&Space>,
+        group: SceneNodeId,
+        scene: &SceneGraph,
+    ) -> Option<Flight> {
+        let nodes = self.window_nodes.get(&p.window)?;
+        if !nodes.carried || p.carried.is_some() || p.view.is_some_and(|v| v.scale != 1.0) {
+            return None;
+        }
+        let (space, node) = (picture?, nodes.view_node?);
+        let above = scene.get(node)?.parent.filter(|above| *above != group)?;
+        let flight = Flight {
+            above,
+            to: space.view,
+            around: space.pivot,
+        };
+        let (now, to) = (scene.node_view(node)?, flight.view(scene.view_pivot(node)?));
+        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+        let there = scene.node_view_settled(node)
+            && near(now.offset.x, to.offset.x)
+            && near(now.offset.y, to.offset.y)
+            && (now.scale - to.scale).abs() < 1e-3;
+        (!there).then_some(flight)
     }
 
     /// Whether a shown tiled window other than `window`, under `parent`, is still drawn over
@@ -1457,6 +1511,11 @@ impl SceneReconciler {
                 .space
                 .and_then(|s| self.space_groups.get(&s).copied())
                 .unwrap_or(scene.root);
+            // Let go over a picture, it flies there above all of them, and is in it once it is
+            // there: the picture would cut it.
+            let picture = (p.space.and_then(|s| desktop.space(s))).filter(|s| s.picture.is_some());
+            let flight = self.flight(p, picture, parent, scene);
+            let parent = flight.map_or(parent, |f| f.above);
             let in_moved_space = parent != scene.root;
             let visible = self.placement_visible(desktop, p, scene);
             // Its space stays on screen: the window itself went, by a tab or the scratchpad.
@@ -1494,7 +1553,7 @@ impl SceneReconciler {
             let under_cover = matches!(p.shown, Shown::Covered | Shown::Normal) && shows <= 0.0;
             let unseen = under_cover || prev_vis.is_some_and(|pv| pv.under_cover);
             let animate_node = self.config.animate_layout
-                && (!in_moved_space || crossing)
+                && (!in_moved_space || crossing || picture.is_some())
                 && !placed_at_once
                 && !unseen;
             // Its picture grows and fades, and its rect glides: each has a time of its own.
@@ -1656,8 +1715,12 @@ impl SceneReconciler {
                 v.scale == 1.0 && v.offset == poise_math::Point::ZERO && v.opacity == 1.0
             });
             if !view_at_rest && entry.view_node.is_none() {
+                // Picked up from a picture, it starts from there.
+                let from = (scene.get(entry.group_node).and_then(|n| n.parent))
+                    .filter(|_| p.carried.is_some())
+                    .unwrap_or(parent);
                 let node = scene.add_node(
-                    parent,
+                    from,
                     SceneNodeKind::Group {
                         offscreen_required: false,
                     },
@@ -1676,7 +1739,11 @@ impl SceneReconciler {
             }
             if let Some(node) = entry.view_node {
                 if scene.get(node).and_then(|n| n.parent) != Some(parent) {
-                    scene.reparent(node, parent);
+                    if p.carried.is_some() || entry.carried {
+                        scene.reparent_view(node, parent);
+                    } else {
+                        scene.reparent(node, parent);
+                    }
                 }
                 if let Some(n) = scene.get_mut(node)
                     && (n.z_index != base_z || n.local_rect != target_rect)
@@ -1708,8 +1775,9 @@ impl SceneReconciler {
                         .then_some(node)
                         .and_then(|n| scene.view_pivot(n))
                         .unwrap_or(target_rect.center());
+                    let to = flight.map_or(to, |f| f.view(pivot));
                     scene.move_view(node, to, pivot, self.spring_for(motion), now_ms);
-                    if view_at_rest && scene.node_view_settled(node) {
+                    if view_at_rest && flight.is_none() && scene.node_view_settled(node) {
                         entry.unwrap_view(scene);
                     }
                 }

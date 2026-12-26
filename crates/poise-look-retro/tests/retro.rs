@@ -624,13 +624,14 @@ fn the_overview_has_the_wallpaper_in_its_pictures_only() {
         view: View::REST,
         enter_from: View::REST,
         labels: vec![PictureLabel {
-            space,
+            space: Some(space),
             rect: Rect::new(160.0, 280.0, 320.0, 40.0),
             key: None,
             name: "1".to_string(),
             note: String::new(),
             current: true,
         }],
+        new_place: None,
         mark: None,
     }];
     let mut engine = Engine::new();

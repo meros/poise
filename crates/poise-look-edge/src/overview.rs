@@ -26,6 +26,10 @@ const MARK_GAP: f32 = 2.0;
 const KEY: f32 = 24.0;
 const KEY_RADIUS: f32 = 6.0;
 const KEY_GAP: f32 = 10.0;
+/// The edge of the empty last place, and the arms of the plus in it, from its middle.
+const PLACE_LINE: f32 = 1.5;
+const PLUS: f32 = 10.0;
+const PLACE_INK: f32 = 0.4;
 
 /// What is drawn behind the windows of one picture.
 #[derive(Debug, Clone, Default)]
@@ -60,7 +64,9 @@ struct Drawn {
     behind: SceneNodeId,
     plain: Option<SceneNodeId>,
     front: SceneNodeId,
-    labels: BTreeMap<SpaceId, LabelNodes>,
+    labels: BTreeMap<Option<SpaceId>, LabelNodes>,
+    /// The edge of the empty last place, and its plus.
+    new_place: [Option<SceneNodeId>; 3],
     mark: Option<SceneNodeId>,
 }
 
@@ -181,7 +187,7 @@ impl SceneReconciler {
         scene: &mut SceneGraph,
         now_ms: u64,
     ) {
-        let (rect, middle) = (overview.rect, overview.rect.center());
+        let (rect, center) = (overview.rect, overview.rect.center());
         let drawn = state.outputs.entry(overview.output).or_insert_with(|| {
             let mut group = |z: i32, view: View| {
                 let id = scene.add_node(scene.root, GROUP, rect);
@@ -190,7 +196,7 @@ impl SceneReconciler {
                     n.only_output = Some(rect);
                     n.clip_rect = None;
                 }
-                scene.move_view(id, node_view(view), middle, Transition::Jump, now_ms);
+                scene.move_view(id, node_view(view), center, Transition::Jump, now_ms);
                 id
             };
             let still = View {
@@ -202,6 +208,7 @@ impl SceneReconciler {
                 plain: None,
                 front: group(Z_LABELS, overview.enter_from),
                 labels: BTreeMap::new(),
+                new_place: [None; 3],
                 mark: None,
             }
         });
@@ -218,8 +225,8 @@ impl SceneReconciler {
             opacity: overview.view.opacity,
             ..View::REST
         };
-        scene.move_view(drawn.behind, node_view(still), middle, how, now_ms);
-        scene.move_view(drawn.front, node_view(overview.view), middle, how, now_ms);
+        scene.move_view(drawn.behind, node_view(still), center, how, now_ms);
+        scene.move_view(drawn.front, node_view(overview.view), center, how, now_ms);
         // A little past the output: a renderer takes an opaque rectangle of just its size for the
         // desktop's own background, and leaves it out when there is a wallpaper.
         Draw::solid(self.plain_surface(), rect.expand(4.0), 0).put(
@@ -242,10 +249,31 @@ impl SceneReconciler {
             self.draw_label(label, nodes, drawn.front, scene);
         }
 
+        let place = overview.new_place.unwrap_or(rect);
+        let middle = place.center();
+        let arms = |x: f32, y: f32| Rect::new(middle.x - x, middle.y - y, 2.0 * x, 2.0 * y);
+        let ink = self.label_colors().0;
+        let half = PLACE_LINE * 0.5;
+        let lines = [
+            Draw::outline(ink, PLACE_LINE, place, 0).round(self.config.corner_radius * 0.5),
+            Draw::solid(ink, arms(PLUS, half), 0),
+            Draw::solid(ink, arms(half, PLUS), 0),
+        ];
+        for (line, node) in lines.into_iter().zip(&mut drawn.new_place) {
+            line.opacity(PLACE_INK).put(
+                scene,
+                drawn.front,
+                node,
+                overview.new_place.is_some(),
+                None,
+            );
+        }
+
         let mark = overview.mark.unwrap_or(rect).expand(MARK_GAP + MARK);
+        let marked_before = (drawn.mark.and_then(|id| scene.get(id))).is_some_and(|n| n.visible);
         let spring = match self.spring_for(Motion::SettleFast) {
             // It glides from one to the next, but does not come from nowhere.
-            Transition::Spring(spring) if drawn.mark.is_some() => Some(spring),
+            Transition::Spring(spring) if marked_before => Some(spring),
             _ => None,
         };
         let radius = self.config.corner_radius * 0.5 + MARK_GAP + MARK;
