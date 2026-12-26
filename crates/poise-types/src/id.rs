@@ -1,3 +1,5 @@
+//! Ids of outputs and windows, and the macro that makes an id type.
+
 /// Declares a `u64` newtype id that serializes as the bare number and displays as `prefix:n`.
 ///
 /// The calling crate needs `serde` with its derive.

@@ -1,3 +1,5 @@
+//! The client's side of `SWAYSOCK`, for `poisectl` and the tests.
+
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;

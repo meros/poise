@@ -1,3 +1,5 @@
+//! The socket of sway's IPC: its clients, what they sent, and what waits to be written.
+
 use std::collections::{BTreeSet, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsFd;

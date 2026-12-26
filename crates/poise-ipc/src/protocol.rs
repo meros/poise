@@ -1,3 +1,5 @@
+//! The messages of sway's IPC: their numbers, the events, and how one is written on the wire.
+
 use std::io::{Read, Write};
 
 use thiserror::Error;

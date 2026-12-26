@@ -1,3 +1,5 @@
+//! Colours in linear light, in sRGB and in Oklab, and the way between them.
+
 use serde::{Deserialize, Serialize};
 
 /// Linear-light RGBA color (suitable for F16 composition, blending, and blur).

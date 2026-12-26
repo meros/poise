@@ -1,3 +1,5 @@
+//! What sway's IPC says of outputs, workspaces, windows and inputs, as JSON.
+
 use poise_math::Rect;
 use poise_wm::InputDeviceInfo;
 use poise_wm::{
