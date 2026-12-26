@@ -5,10 +5,14 @@ use std::time::Duration;
 
 use poise_ai::{PointerAction, VirtualPointerButton};
 use poise_harness::capture::CaptureClient;
-use poise_harness::common::{lock, run, still_config, unlock};
+use poise_harness::common::{find_app, lock, run, still_config, unlock};
 use poise_harness::hosted::HostedDesk;
 use poise_harness::{HeadlessCompositor, Told, WaylandTestClient, wait};
 use wayland_client::protocol::wl_shm::Format;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
+    Anchor, KeyboardInteractivity,
+};
 
 const RED: u32 = 0xFFD0_3020;
 const NOTHING: [bool; 0] = [];
@@ -275,4 +279,39 @@ fn a_live_switch_keeps_it() {
     assert!(desk.command("workspace 1").contains("true"));
     assert!(app.pump_until(|s| !s.suspended));
     wait::wait_for("the window to stay awake", || !app.state.suspended);
+}
+
+/// A panel that shows the window with `poise_window_view_v1`: somebody sees it.
+#[test]
+fn a_hidden_window_that_a_panel_shows_is_not_told() {
+    let comp = desk();
+    let mut app = open(&comp, "app");
+    let tree = comp.get_tree();
+    let node = find_app(&tree, "app").expect("the window");
+    let id = node.foreign_toplevel_identifier.clone().expect("its name");
+    let mut panel = WaylandTestClient::connect(&comp.wayland_socket);
+    panel.open_layer_surface_configured(
+        Layer::Top,
+        "panel",
+        Anchor::Top | Anchor::Left,
+        (0, 0, 0, 0),
+        (320, 180),
+        0,
+        KeyboardInteractivity::None,
+        None,
+    );
+    panel.commit_solid_shm_buffer(0xFF80_8080);
+    let view = panel.add_view(&id, [0.0, 0.0, 320.0, 180.0]);
+    panel.commit_surface();
+    app.state.log.clear();
+    run(&comp, "workspace 2");
+    pass(&comp, &mut app, 4_000.0);
+    assert_eq!(told(&app), NOTHING, "the panel shows it");
+    view.destroy();
+    panel.commit_surface();
+    panel.turn();
+    pass(&comp, &mut app, 2_900.0);
+    assert_eq!(told(&app), NOTHING, "too soon");
+    pass(&comp, &mut app, 200.0);
+    assert_eq!(told(&app), [true], "nobody sees it now");
 }

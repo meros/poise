@@ -480,8 +480,8 @@ uniform vec4 u_src_uv;        // (u0, v0, u_span, v_span)
 uniform int u_y_inverted;
 uniform int u_opaque;
 uniform int u_srgb_blend;
-uniform vec2 u_rect_size;
-uniform float u_corner_radius;
+uniform vec4 u_shape;         // (x, y, w, h) of the shape it is cut by, in pixels of the quad
+uniform vec4 u_corner_radii;  // top left, top right, bottom right, bottom left
 uniform float u_squircle_exp;
 uniform float u_opacity;
 // Per-surface color management (`SurfaceColorTransform`).
@@ -552,8 +552,13 @@ void main() {
         return;
     }
     float mask = 1.0;
-    if (u_corner_radius > 0.001) {
-        float dist = sd_squircle(v_local_px, u_rect_size, u_corner_radius, u_squircle_exp);
+    if (any(greaterThan(u_corner_radii, vec4(0.001)))) {
+        vec2 p = v_local_px - u_shape.xy;
+        bool right = p.x > u_shape.z * 0.5;
+        // Away from the corners the distance does not depend on the radius: no seam between them.
+        float radius = (p.y > u_shape.w * 0.5) ? (right ? u_corner_radii.z : u_corner_radii.w)
+                                               : (right ? u_corner_radii.y : u_corner_radii.x);
+        float dist = sd_squircle(p, u_shape.zw, radius, u_squircle_exp);
         float aa = sdf_aa_halfwidth(dist);
         mask = smoothstep(aa, -aa, dist);
         if (mask <= 0.0005) {

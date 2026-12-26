@@ -36,6 +36,9 @@ pub struct EngineConfig {
     /// How long a discrete layout change (a key binding, a command) waits at most for slow
     /// clients before it shows; `None` is the engine's own default.
     pub settle_hold_ms: Option<u64>,
+    /// How long a window that changed size cross-fades from its old picture to the new one where
+    /// the engine draws it (a view of `poise_window_view_v1`). `None`: it changes at once.
+    pub crossfade_ms: Option<f32>,
 }
 
 /// A key binding that works while the session is locked.

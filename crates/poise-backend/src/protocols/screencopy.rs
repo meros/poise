@@ -31,7 +31,7 @@ use calloop::{Interest, Mode as CalloopMode, PostAction};
 use poise_math::{LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::{DEFAULT_CLEAR_LINEAR, ImportedTexture};
 use poise_render::{KmsCapabilities, RenderGraph};
-use poise_scene::{SceneNodeId, SceneNodeKind, SceneOverride, SurfaceId};
+use poise_scene::{SceneNodeId, SceneNodeKind, SceneOverride};
 use poise_types::{OutputId, Privacy, WindowId};
 use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::allocator::{Buffer as AllocatorBuffer, Fourcc};
@@ -314,28 +314,9 @@ fn source_geometry(
     }
 }
 
-/// The surfaces that make up the picture of `window` and where they lie in it, from the bottom up.
-/// Empty before the window has drawn.
-fn window_surfaces(state: &PoiseState, window: WindowId) -> Vec<(SurfaceId, Rect)> {
-    let Some(root) = state.window_surface_id(window) else {
-        return Vec::new();
-    };
-    let shown = state.scene.surfaces.get(root).and_then(|s| s.shown(false));
-    let Some((buffer, placement)) = shown else {
-        return Vec::new();
-    };
-    let content = placement.content_bounds(buffer);
-    let mut surfaces = vec![(root, Rect::new(0.0, 0.0, content.w, content.h))];
-    surfaces.extend(
-        (state.subsurface_rects(root).into_iter())
-            .map(|(sid, r)| (sid, Rect::new(r.x - content.x, r.y - content.y, r.w, r.h))),
-    );
-    surfaces
-}
-
 /// A number that changes when the picture of `window` does; `None` before it has drawn.
 fn window_content(state: &PoiseState, window: WindowId) -> Option<u64> {
-    let surfaces = window_surfaces(state, window);
+    let surfaces = state.window_surfaces(window);
     if surfaces.is_empty() {
         return None;
     }
@@ -510,7 +491,7 @@ fn compile_capture(
         let mut overrides = vec![SceneOverride::HideBaseLayer {
             backdrop_color: transparent,
         }];
-        for (i, (sid, rect)) in window_surfaces(state, win).into_iter().enumerate() {
+        for (i, (sid, rect)) in state.window_surfaces(win).into_iter().enumerate() {
             overrides.push(SceneOverride::InjectNode {
                 id: SceneNodeId(u64::MAX - 90_000 - i as u64),
                 kind: SceneNodeKind::SurfaceInstance {

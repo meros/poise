@@ -201,7 +201,8 @@ impl PoiseState {
         *counter = counter.saturating_add(1);
         let seq = hw_seq.filter(|&s| s > 0).unwrap_or(*counter);
 
-        let visible = self.visible_surfaces_on_output(output_id);
+        let mut visible = self.visible_surfaces_on_output(output_id);
+        self.leave_views_to_their_pace(output_id, &mut visible);
         for sid in visible {
             let Some(wl_surf) = self.surface_id_to_wl.get(&sid) else {
                 continue;

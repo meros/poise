@@ -14,7 +14,9 @@ use poise_render::{
     CaptureLook, CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, RenderPass, RgbaFrame,
     TargetFormat, VulkanDevicePreference, VulkanRenderBackend,
 };
-use poise_scene::{BufferHandle, EffectShape, HeavySides, SceneGraph, SceneNodeId, SurfaceId};
+use poise_scene::{
+    BufferHandle, EffectShape, HeavySides, RoundedRect, SceneGraph, SceneNodeId, SurfaceId,
+};
 use poise_types::{FontFamily, TextFont, Wallpaper};
 use poise_wm::{LayerEffects, WindowBlur};
 use worst_delta::worst_delta;
@@ -119,6 +121,7 @@ fn surface(buffer: BufferHandle, rect: Rect) -> DrawOp {
         world_bounds: rect,
         opacity: 1.0,
         clip: None,
+        rounded: None,
         fill_key: None,
         srgb_blend: true,
         is_clone: false,
@@ -232,6 +235,21 @@ fn surfaces_translucent_cropped_scaled_tilted_and_keyed() {
                     {
                         *world_transform = tilted(rect);
                         *clip = Some(Squircle::smooth(12.0));
+                    }
+                }),
+            ),
+            (
+                "a part, cut by a shape larger than it",
+                Box::new(move |op| {
+                    if let DrawOp::Surface {
+                        src_rect, rounded, ..
+                    } = op
+                    {
+                        *src_rect = Some(Rect::new(20.0, 30.0, 100.0, 75.0));
+                        *rounded = Some(RoundedRect {
+                            rect: Rect::new(-20.0, 0.0, rect.w + 20.0, rect.h),
+                            radii: [40.0, 25.0, 0.0, 12.0],
+                        });
                     }
                 }),
             ),

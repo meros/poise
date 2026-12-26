@@ -6,8 +6,8 @@ use poise_math::{
     RenderingIntent, Squircle, Srgba, SurfaceColorTransform, TransferFunction, whole_pixel,
 };
 use poise_scene::{
-    BufferHandle, Covers, EffectShape, HeavySides, ResolvedNode, SceneGraph, SceneNodeId,
-    SceneNodeKind, SurfaceId,
+    BufferHandle, Covers, EffectShape, HeavySides, ResolvedNode, RoundedRect, SceneGraph,
+    SceneNodeId, SceneNodeKind, SurfaceId,
 };
 use poise_types::{FillKey, LayerEffects, TextFont, WindowBlur};
 
@@ -249,6 +249,8 @@ pub enum DrawOp {
         world_bounds: Rect,
         opacity: f32,
         clip: Option<Squircle>,
+        /// The shape a view of a window is cut by, in the coordinates of `local_rect`.
+        rounded: Option<RoundedRect>,
         fill_key: Option<FillKey>,
         /// Blend a translucent window as clients expect, in sRGB. Layer surfaces keep the linear
         /// blend their glass is tuned for.
@@ -910,6 +912,31 @@ fn drawn_small(node: &ResolvedNode, buffer: BufferHandle) -> bool {
     sx.min(sy) < COPY_BELOW && buffer.width.max(buffer.height) > 32
 }
 
+/// Whether the clone `node` is drawn from the small copy of its window at `scale`. The cut picture
+/// of a window can have any size, so it asks for a copy only below the size a window does.
+pub(crate) fn clone_from_copy(node: &ResolvedNode, scale: f32) -> bool {
+    let SceneNodeKind::CloneNode {
+        prefer_mipmapped: true,
+        cut,
+        ..
+    } = &node.kind
+    else {
+        return false;
+    };
+    let Some(buffer) = node.buffer else {
+        return false;
+    };
+    if cut.is_none() {
+        return true;
+    }
+    let (w, h) = node
+        .src_rect
+        .map_or((buffer.width as f32, buffer.height as f32), |r| (r.w, r.h));
+    let shown = node.world_bounds;
+    buffer.width.max(buffer.height) > 32
+        && (shown.w * scale < w * COPY_BELOW || shown.h * scale < h * COPY_BELOW)
+}
+
 impl Emitter<'_> {
     /// `surface` is drawn from its copy at `at`.
     fn copy(&mut self, surface: SurfaceId, buffer: BufferHandle, place: Rect) {
@@ -1241,6 +1268,7 @@ impl Emitter<'_> {
                         world_bounds: node.surface_bounds,
                         opacity: if use_offscreen { 1.0 } else { node.opacity },
                         clip: if use_offscreen { None } else { node.clip },
+                        rounded: None,
                         fill_key: node.fill_key,
                         srgb_blend: matches!(node.kind, SceneNodeKind::SurfaceInstance { .. }),
                         is_clone: false,
@@ -1303,14 +1331,11 @@ impl Emitter<'_> {
                     }
                 }
             }
-            SceneNodeKind::CloneNode {
-                source,
-                prefer_mipmapped,
-                ..
-            } => {
+            SceneNodeKind::CloneNode { source, cut, .. } => {
                 if let Some(buffer) = node.buffer {
                     self.unique_sources.insert(*source, ());
-                    if *prefer_mipmapped {
+                    let small = clone_from_copy(node, self.scale);
+                    if small {
                         self.copy(*source, buffer, node.world_bounds);
                     }
                     self.ops.push(DrawOp::Surface {
@@ -1323,10 +1348,11 @@ impl Emitter<'_> {
                         world_bounds: node.world_bounds,
                         opacity: node.opacity,
                         clip: node.clip,
+                        rounded: cut.as_ref().and_then(|cut| cut.rounded),
                         fill_key: node.fill_key,
                         srgb_blend: true,
                         is_clone: true,
-                        mipmapped: *prefer_mipmapped,
+                        mipmapped: small,
                         color_description: node.color_description.clone(),
                         rendering_intent: node.rendering_intent,
                     });
@@ -1913,6 +1939,7 @@ fn collect_subsurface_group_ops(
                 world_bounds: sub_node.surface_bounds,
                 opacity: sub_node.opacity,
                 clip: None,
+                rounded: None,
                 fill_key: sub_node.fill_key,
                 srgb_blend: true,
                 is_clone: false,
@@ -2153,6 +2180,59 @@ mod tests {
             g2.direct_scanout,
             "ws 1 spilling past out1's right edge must not bleed into out2 or break its direct scanout"
         );
+    }
+
+    /// A window that fills one screen, and a small live picture of it on the other.
+    #[test]
+    fn a_view_on_another_screen_leaves_a_window_its_direct_scanout() {
+        let out1 = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let out2 = Rect::new(1280.0, 0.0, 1280.0, 720.0);
+        let mut scene = SceneGraph::new();
+        let source = scene.surfaces.create_surface();
+        let buffer = BufferHandle {
+            id: 1,
+            generation: 1,
+            width: 1280,
+            height: 720,
+            opaque: true,
+        };
+        let commit = |scene: &mut SceneGraph, generation| {
+            let buffer = BufferHandle {
+                generation,
+                ..buffer
+            };
+            scene
+                .surfaces
+                .commit_buffer(source, Some(buffer), Vec::new());
+        };
+        commit(&mut scene, 1);
+        let root = scene.root;
+        let window = SceneNodeKind::SurfaceInstance {
+            surface: source,
+            window: None,
+            use_frozen_snapshot: false,
+        };
+        scene.add_node(root, window, out2);
+        assert!(RenderGraph::compile(&scene, out2, vec![out2]).direct_scanout);
+
+        let view = SceneNodeKind::CloneNode {
+            source,
+            window: None,
+            prefer_mipmapped: true,
+            cut: None,
+        };
+        let at = Rect::new(20.0, 20.0, 320.0, 180.0);
+        scene.add_node(root, view, at);
+        let there = RenderGraph::compile(&scene, out2, vec![out2]);
+        assert!(there.direct_scanout, "{:?}", there.kms_plan.primary);
+        assert_eq!(there.passes.len(), 1, "no small copy for this screen");
+
+        commit(&mut scene, 2);
+        let here = RenderGraph::compile(&scene, out1, vec![out1]);
+        assert!(!here.direct_scanout);
+        let copies = here.passes.iter();
+        let copies = copies.filter(|p| matches!(p.kind, PassKind::MipmapDownscale { .. }));
+        assert_eq!(copies.count(), 1, "one small copy where the view is");
     }
 
     #[test]

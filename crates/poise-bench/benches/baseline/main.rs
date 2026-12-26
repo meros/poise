@@ -11,6 +11,7 @@
 mod client;
 mod gpu;
 mod probe;
+mod window_view;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -256,6 +257,26 @@ impl Compositor {
         let mut ipc = IpcClient::connect(self.dir.path().join("sway.sock")).expect("SWAYSOCK");
         let reply = ipc.run_command(command).expect(command);
         serde_json::from_str(&reply).expect("json")
+    }
+
+    /// The name of each window for other clients, by its title.
+    fn identifiers(&self) -> BTreeMap<String, String> {
+        fn walk(node: &Value, found: &mut BTreeMap<String, String>) {
+            let title = node["name"].as_str();
+            if let (Some(id), Some(title)) = (node["foreign_toplevel_identifier"].as_str(), title) {
+                found.insert(title.to_owned(), id.to_owned());
+            }
+            for list in ["nodes", "floating_nodes"] {
+                for child in node[list].as_array().into_iter().flatten() {
+                    walk(child, found);
+                }
+            }
+        }
+        let mut ipc = IpcClient::connect(self.dir.path().join("sway.sock")).expect("SWAYSOCK");
+        let tree = ipc.get_tree_json().expect("get_tree");
+        let mut found = BTreeMap::new();
+        walk(&serde_json::from_str(&tree).expect("tree json"), &mut found);
+        found
     }
 
     /// Poise goes on with GLES when Vulkan does not start, and this would compare GLES with GLES.
@@ -559,6 +580,49 @@ impl Scene<'_> {
         });
         self.input.sync();
         self.comp.command(&format!("poise_button {BTN_LEFT} 0"));
+    }
+
+    /// Videos on a workspace that does not show, pinned in a panel: one, then ten. All have a new
+    /// picture for each frame, as videos at the pace of the screen do.
+    fn pins(&mut self, quick: bool) {
+        const VIDEOS: usize = 10;
+        if !wanted("pin_video") && !wanted("pin_videos") {
+            return;
+        }
+        let steps = if quick { 60 } else { 120 };
+        // The one fills its workspace; the ten share theirs, as a pinned workspace has them.
+        self.comp.command("workspace number 3");
+        let mut videos = vec![self.app.open()];
+        self.comp.command("workspace number 4");
+        videos.extend((0..VIDEOS).map(|_| self.app.open()));
+        let names = self.comp.identifiers();
+        let names: Vec<_> = videos
+            .iter()
+            .map(|i| names[&format!("w{i}")].clone())
+            .collect();
+        self.comp.command("workspace number 1");
+        for (scene, columns, size, shown) in [
+            ("pin_video", 1, (480, 270), 0..1),
+            ("pin_videos", 10, (96, 540), 1..1 + VIDEOS),
+        ] {
+            if !wanted(scene) {
+                continue;
+            }
+            settle(self.app);
+            let panel = self.app.open_panel(columns, size, &names[shown.clone()]);
+            let pinned = &videos[shown];
+            self.cost(scene, steps, FRAME, |app, _, _| {
+                pinned.iter().for_each(|&index| app.commit(index));
+            });
+            let key = format!("{}{scene}/{}/frames", self.renderer.prefix(), self.windows);
+            let frames = self.metrics.get(&key).copied().unwrap_or(0.0);
+            assert!(frames > 0.5, "{key}: {frames:.2}: the pin does not play");
+            self.app.close_panel(panel);
+        }
+        for _ in videos {
+            self.app.close_last();
+        }
+        settle(self.app);
     }
 
     /// Heap and GPU memory of the compositor with its windows open. `heap_base` is the heap
@@ -944,6 +1008,7 @@ fn measure_once(options: Options) -> Metrics {
                 scene.put("memory", "heap_peak_bytes", peak);
                 scene.tiled_drag(options.quick);
                 scene.floating_drag(options.quick);
+                scene.pins(options.quick);
             });
         }
     }

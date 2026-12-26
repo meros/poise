@@ -23,9 +23,9 @@ use crate::damage::band_strips;
 use crate::edge_fill::edge_fill_texel;
 use crate::font::GlyphAtlas;
 use crate::geometry::{
-    Outline, Scissor, clipped_scissor, compute_scene_peak_ref, op_physical_bounds,
+    Outline, QuadShape, Scissor, clipped_scissor, compute_scene_peak_ref, op_physical_bounds,
     quad_local_units, quad_transform, rect_to_gl_scissor, shown_size, snap_to_pixels,
-    texture_quad_transform,
+    texture_quad_transform, whole_shown,
 };
 use crate::graph::{CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, SceneSpace};
 use crate::targets::MAX_KAWASE_LEVELS;
@@ -317,7 +317,7 @@ struct SurfaceDraw {
     opaque: bool,
     src: Option<Rect>,
     opacity: f32,
-    clip: Option<Squircle>,
+    shape: QuadShape,
     fill_key: Option<FillKey>,
     srgb_blend: bool,
     color: SurfaceColorTransform,
@@ -336,7 +336,7 @@ impl SurfaceDraw {
             opaque,
             src: None,
             opacity: 1.0,
-            clip: None,
+            shape: QuadShape::whole(size, None),
             fill_key: None,
             srgb_blend: false,
             color,
@@ -801,7 +801,7 @@ impl FrameContext<'_> {
                     group,
                     [0.0, 0.0, 1.0, 1.0],
                     *opacity,
-                    quad_clip(Some(*clip), world_transform),
+                    QuadShape::whole(size, quad_clip(Some(*clip), world_transform)),
                 )
             }
             DrawOp::Surface {
@@ -813,6 +813,7 @@ impl FrameContext<'_> {
                 world_bounds,
                 opacity,
                 clip,
+                rounded,
                 fill_key,
                 srgb_blend,
                 mipmapped,
@@ -836,7 +837,11 @@ impl FrameContext<'_> {
                     return self.draw_missing(rec, canvas, m, size, colors, *opacity, clip);
                 };
                 let (tw, th) = (tex.image.width as f32, tex.image.height as f32);
-                let shown = shown_size(size, world_transform);
+                let shape = rounded.map_or_else(
+                    || QuadShape::whole(size, clip),
+                    |rounded| QuadShape::cut(rounded, *local_rect, size),
+                );
+                let shown = whole_shown(shown_size(size, world_transform), *src_rect, (tw, th));
                 if *mipmapped
                     && fill_key.is_none()
                     && SceneSpace::is_sdr_light(color_description)
@@ -844,7 +849,7 @@ impl FrameContext<'_> {
                     && let Some(level) = self.pyramids.get(surface).and_then(|p| p.select(shown))
                 {
                     let uv = tex.source_uv(*src_rect);
-                    return self.draw_linear(rec, canvas, m, size, level, uv, *opacity, clip);
+                    return self.draw_linear(rec, canvas, m, size, level, uv, *opacity, shape);
                 }
                 let src = if world_transform.is_pure_2d_translation() {
                     Some(crate::graph::snapped_src(
@@ -866,7 +871,7 @@ impl FrameContext<'_> {
                         opaque: tex.opaque || buffer.opaque,
                         src,
                         opacity: *opacity,
-                        clip,
+                        shape,
                         fill_key: *fill_key,
                         srgb_blend: *srgb_blend,
                         color: colors
@@ -1098,9 +1103,8 @@ impl FrameContext<'_> {
         image: &Image,
         src_uv: [f32; 4],
         opacity: f32,
-        clip: Option<Squircle>,
+        shape: QuadShape,
     ) -> Result<(), RenderError> {
-        let (radius, exponent) = clip_params(clip);
         self.draw(
             rec,
             Program::Surface,
@@ -1110,9 +1114,9 @@ impl FrameContext<'_> {
                 u_y_inverted: 1,
                 u_opaque: 0,
                 u_srgb_blend: 0,
-                u_rect_size: [size.0, size.1],
-                u_corner_radius: radius,
-                u_squircle_exp: exponent,
+                u_shape: shape.rect,
+                u_corner_radii: shape.radii,
+                u_squircle_exp: shape.exponent,
                 u_opacity: opacity,
                 u_src_tf: TransferFunction::ExtendedLinear.shader_code() as i32,
                 u_power_exp: 2.2,
@@ -1141,7 +1145,7 @@ impl FrameContext<'_> {
             Program::SurfaceFetch
         } else if d.opaque
             && d.opacity >= 1.0
-            && d.clip.is_none()
+            && d.shape.is_sharp()
             && d.fill_key.is_none()
             && covers(d.transform, d.size, canvas)
         {
@@ -1149,7 +1153,6 @@ impl FrameContext<'_> {
         } else {
             Program::Surface
         };
-        let (radius, exponent) = clip_params(d.clip);
         let (key, tolerance, ramp) = d.fill_key.map_or(([0.0; 4], 0.0, 0.0), |k| {
             let [r, g, b] = k.color;
             ([r, g, b, k.alpha], k.tolerance, k.ramp)
@@ -1163,9 +1166,9 @@ impl FrameContext<'_> {
                 u_y_inverted: i32::from(texture.y_inverted),
                 u_opaque: i32::from(d.opaque),
                 u_srgb_blend: i32::from(d.srgb_blend),
-                u_rect_size: [d.size.0, d.size.1],
-                u_corner_radius: radius,
-                u_squircle_exp: exponent,
+                u_shape: d.shape.rect,
+                u_corner_radii: d.shape.radii,
+                u_squircle_exp: d.shape.exponent,
                 u_opacity: d.opacity,
                 u_src_tf: d.color.src_transfer.shader_code() as i32,
                 u_power_exp: d.color.src_transfer.power_exponent(),
@@ -1911,8 +1914,8 @@ fn fill_with_texture(
             u_y_inverted: i32::from(texture.y_inverted),
             u_opaque: i32::from(opaque),
             u_srgb_blend: 0,
-            u_rect_size: size,
-            u_corner_radius: 0.0,
+            u_shape: [0.0, 0.0, size[0], size[1]],
+            u_corner_radii: [0.0; 4],
             u_squircle_exp: 2.0,
             u_opacity: 1.0,
             u_src_tf: color.src_transfer.shader_code() as i32,
