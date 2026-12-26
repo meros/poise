@@ -17,6 +17,7 @@ use smithay::wayland::compositor::{
 };
 use smithay::wayland::drm_syncobj::DrmSyncobjCachedState;
 use smithay::wayland::fractional_scale::{self, FractionalScaleHandler};
+use smithay::wayland::shell::xdg::XDG_TOPLEVEL_ROLE;
 use smithay::wayland::viewporter::ViewportCachedState;
 use smithay::{delegate_compositor, delegate_fractional_scale, delegate_viewporter};
 
@@ -224,10 +225,8 @@ impl PoiseState {
         });
     }
 
-    /// The output that `surface` belongs to, also while it is hidden or on its way there:
-    /// subsurfaces and popups are where their parent is. With the scale it should draw at there.
-    /// `None` without a role or an output.
-    fn surface_output(&self, surface: &WlSurface) -> Option<(OutputId, f32)> {
+    /// The surface that `surface` hangs from: the parent of a subsurface or popup, and so on up.
+    fn root_surface(&self, surface: &WlSurface) -> WlSurface {
         let mut root = surface.clone();
         // The bound is for clients that make popups each other's parent.
         for _ in 0..64 {
@@ -240,6 +239,22 @@ impl PoiseState {
             };
             root = parent;
         }
+        root
+    }
+
+    /// Whether `surface` is, or hangs from, a toplevel that is no window: not mapped yet, or
+    /// unmapped again.
+    fn in_unmapped_toplevel(&self, surface: &WlSurface) -> bool {
+        let root = self.root_surface(surface);
+        !self.surface_to_window.contains_key(&root.id())
+            && get_role(&root) == Some(XDG_TOPLEVEL_ROLE)
+    }
+
+    /// The output that `surface` belongs to, also while it is hidden or on its way there:
+    /// subsurfaces and popups are where their parent is. With the scale it should draw at there.
+    /// `None` without a role or an output.
+    fn surface_output(&self, surface: &WlSurface) -> Option<(OutputId, f32)> {
+        let root = self.root_surface(surface);
         let key = root.id();
         let mut shown = 1.0;
         let output = if let Some(&window) = self.surface_to_window.get(&key) {
@@ -277,11 +292,25 @@ impl PoiseState {
 
     /// Tell `surface` which output it is on and its scale, if that is not what it was told last.
     /// Without an output it keeps what it has.
+    ///
+    /// A toplevel that has not mapped is told the scale, so that its first buffer is right, but it
+    /// is on no output yet: `enter` comes when it maps. mpv 0.42 counts on that. It ignores a first
+    /// `preferred_scale` of 1 on an entered surface, then divides by a scale of zero and sends
+    /// `wp_viewport.set_destination(0, 0)`, a protocol error.
     pub(crate) fn update_surface_output(&self, surface: &WlSurface) {
+        let unmapped = self.in_unmapped_toplevel(surface);
+        if unmapped {
+            for out in self.outputs.values() {
+                out.smithay_output.leave(surface);
+            }
+        }
         let Some((output, scale)) = self.surface_output(surface) else {
             return;
         };
         Self::set_surface_preferred_scale(surface, f64::from(scale));
+        if unmapped {
+            return;
+        }
         // Enter first, so that the surface is never on no output.
         if let Some(out) = self.outputs.get(&output) {
             out.smithay_output.enter(surface);

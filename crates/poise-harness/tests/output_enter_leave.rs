@@ -138,3 +138,53 @@ fn unplugging_an_output_moves_its_windows_to_another_one() {
         assert!(got.contains(&"-DP-1".to_string()), "{got:?}");
     }
 }
+
+/// What mpv does: `get_toplevel` first, then a fractional scale, then the commit without a buffer.
+/// Until its first buffer it hears the scale and no `enter`. mpv 0.42 ignores a first
+/// `preferred_scale` of 1 on an entered surface, and then sends
+/// `wp_viewport.set_destination(0, 0)`, which is a protocol error.
+fn enters_when_it_maps(comp: &HeadlessCompositor, scale_120: u32) {
+    let mut app = WaylandTestClient::connect(&comp.wayland_socket);
+    let qh = app.queue.handle();
+    let state = &mut app.state;
+    let compositor = state.compositor.as_ref().unwrap();
+    let surface = compositor.create_surface(&qh, ());
+    // mpv draws its video in a subsurface.
+    let video = compositor.create_surface(&qh, ());
+    let subcompositor = state.subcompositor.as_ref().unwrap();
+    let _video_role = subcompositor.get_subsurface(&video, &surface, &qh, ());
+    let wm_base = state.wm_base.as_ref().unwrap();
+    let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());
+    state.toplevel = Some(xdg_surface.get_toplevel(&qh, ()));
+    state.xdg_surface = Some(xdg_surface);
+    let scales = state.fractional_scale_mgr.as_ref().unwrap();
+    state.fractional_scale = Some(scales.get_fractional_scale(&surface, &qh, ()));
+    state.surface = Some(surface.clone());
+    video.commit();
+    surface.commit();
+    let size = app.wait_for_configure();
+    assert_eq!(app.state.preferred_scale_120, Some(scale_120));
+    assert_eq!(events(&mut app, &surface), [""; 0], "it has not mapped");
+    assert_eq!(events(&mut app, &video), [""; 0], "its window has not");
+
+    app.stage_viewport_destination(size);
+    app.commit_solid_shm_buffer(0xFF20_40D0);
+    assert_eq!(events(&mut app, &surface), ["+HEADLESS-1"]);
+    assert_eq!(events(&mut app, &video), ["+HEADLESS-1"]);
+
+    // A null buffer unmaps it: it is on no output again.
+    surface.attach(None, 0, 0);
+    surface.commit();
+    assert_eq!(events(&mut app, &surface), ["+HEADLESS-1", "-HEADLESS-1"]);
+    assert_eq!(events(&mut app, &video), ["+HEADLESS-1", "-HEADLESS-1"]);
+}
+
+#[test]
+fn a_window_enters_its_output_when_it_maps_at_scale_1() {
+    enters_when_it_maps(&HeadlessCompositor::start(1280, 720), 120);
+}
+
+#[test]
+fn a_window_enters_its_output_when_it_maps_at_scale_2() {
+    enters_when_it_maps(&two_scale_desk(), 240);
+}

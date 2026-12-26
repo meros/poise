@@ -32,6 +32,8 @@
   `seat * hide_cursor 3000` after three seconds without use. Both are off by default.
 - `poise-host ctl` and `poisectl` end quietly when the program that reads their output ends first.
 - Apps no longer lose touch for a moment when Poise crashes right after a touchscreen was added.
+- **mpv starts again on a screen at scale 1.** Poise told it that its window was on the screen before
+  the window was there, and mpv then asked for a size of 0x0 and was disconnected.
 - **A value out of range says so,** with the file, the line and what fits, and the old value stays.
   Before, some were bent to the nearest one or dropped without a word.
 
