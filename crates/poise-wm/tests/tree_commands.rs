@@ -406,6 +406,41 @@ fn focus_output_finds_the_window_that_stayed() {
     }
 }
 
+/// All of a workspace had the focus, and then it became empty: nothing is left of that.
+#[test]
+fn a_window_that_comes_to_an_emptied_workspace_is_what_focus_output_finds() {
+    for leave in ["close", "[title=a] move container to workspace 5"] {
+        let mut desk = Desk::build("open b; focus output right; open a; focus parent");
+        desk.run("focus output left; mark b");
+        if leave == "close" {
+            let a = desk.windows[1];
+            desk.wm.close_window(a);
+        } else {
+            desk.run(leave);
+        }
+        assert_eq!(desk.named("2"), "H[]", "{leave}");
+        // It comes without the focus.
+        desk.run("[con_mark=b] move container to workspace 2; focus output right");
+        assert_eq!(desk.tree(), "H[b*]", "{leave}");
+    }
+}
+
+/// Something with a window in it gets no focus of its own only because its neighbour left.
+#[test]
+fn the_focus_goes_to_the_window_that_stayed_and_not_to_its_split() {
+    for leave in [
+        "move container to output right",
+        "move container to workspace 3",
+        "move scratchpad",
+        "move right; focus output left",
+    ] {
+        let mut desk = Desk::build("open a; move down; open b; move right");
+        assert_eq!(desk.tree(), "H[V[a] b*]");
+        desk.run(leave);
+        assert_eq!(desk.tree(), "H[V[a*]]", "{leave}");
+    }
+}
+
 #[test]
 fn a_workspace_that_moves_focuses_its_last_window() {
     let mut desk = Desk::new(2);
