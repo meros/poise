@@ -16,7 +16,8 @@ use poise_wm::{
     BACKGROUND_FALLBACK, BORDER_NORMAL, FocusWrapping, HideEdgeBorders, LayoutMode, NoEffect,
     SmartBorders, SmartGaps, TRANSFORM_DIRECTION, WorkspaceAssignment,
     layer_effects_without_effect, parse_assign_rule, parse_for_window_rule, parse_gap,
-    parse_output_directive, parse_sway_commands, set_gap, split_output_directives, without_effect,
+    parse_output_directive, parse_private_layer, parse_sway_commands, set_gap,
+    split_output_directives, without_effect,
 };
 
 use crate::{
@@ -709,6 +710,23 @@ impl ParseCtx {
                         let ns = tokens[1].clone();
                         let directives = tokens[2..].join(" ");
                         self.apply_layer_effects(ns, &directives, current_file, line_no);
+                    }
+                }
+                "poise_private_layer" => {
+                    let args: Vec<&str> = tokens[1..].iter().map(String::as_str).collect();
+                    match parse_private_layer(&args) {
+                        Some((name, Some(on))) => {
+                            self.cfg.private_layers.insert(name, on);
+                        }
+                        Some((name, None)) => {
+                            self.cfg.private_layers.remove(&name);
+                        }
+                        None => self.warn(
+                            current_file,
+                            line_no,
+                            head,
+                            format!("expected <namespace> on|off|auto, ignored: {line}"),
+                        ),
                     }
                 }
                 "seat" if tokens.len() >= 3 => {

@@ -361,6 +361,7 @@ impl Builder<'_> {
                 serial: 0,
                 frame: outer,
                 shown_scale: meta.view_scale,
+                private: wm.privacy_of(meta.window),
             },
             frame,
         }
@@ -665,6 +666,7 @@ impl Builder<'_> {
                         relative.h,
                     ),
                     label: wm.container_tab_label(child).0,
+                    names: wm.most_private_in(child).or(window),
                     active: is_active,
                     focused: focus_in(child) || (focus_around && is_active),
                     urgent: wm.has_urgent(child),

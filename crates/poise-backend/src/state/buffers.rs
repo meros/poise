@@ -484,6 +484,12 @@ impl PoiseState {
     pub fn capture_window_rgba(&self, window: WindowId) -> Result<(RgbaFrame, bool), String> {
         self.refuse_while_locked("window capture")
             .map_err(|e| e.to_string())?;
+        if self.window_privacy(window).is_private() {
+            return Err(format!(
+                "window {} is private (poise_private): no picture of it is given",
+                window.raw()
+            ));
+        }
         let sid = self
             .window_surface_id(window)
             .ok_or_else(|| format!("window {} has no attached Wayland surface", window.raw()))?;

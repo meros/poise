@@ -284,6 +284,7 @@ impl TestWm {
                     serial: 0,
                     frame: Default::default(),
                     shown_scale: 1.0,
+                    private: Default::default(),
                 },
                 frame: Frame {
                     kind,

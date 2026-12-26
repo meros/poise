@@ -40,7 +40,7 @@ pub use world::{
 };
 
 use poise_math::{Rect, Size};
-use poise_types::{LayerEffects, OutputId, WindowId};
+use poise_types::{LayerEffects, OutputId, Privacy, WindowId};
 
 /// What the shell wants told to clients, and who has the keyboard.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -57,6 +57,10 @@ pub struct Plan {
     pub panels_under: BTreeMap<OutputId, PanelsUnder>,
     /// Materials for layer surfaces, by namespace.
     pub layer_materials: BTreeMap<String, LayerEffects>,
+    /// Layer surfaces that are never in a shared picture of the screen (`true`) or always
+    /// (`false`), by namespace. The others are left out while their program may show a picture of
+    /// a private window.
+    pub private_layers: BTreeMap<String, bool>,
     /// The output that new things without one of their own go to (layer surfaces, a drag icon).
     pub focused_output: Option<OutputId>,
     /// Outputs whose display the shell turned off.
@@ -78,6 +82,7 @@ impl Plan {
             hidden_panels,
             panels_under,
             layer_materials,
+            private_layers,
             focused_output,
             outputs_off,
             dragging,
@@ -86,6 +91,7 @@ impl Plan {
             && *hidden_panels == other.hidden_panels
             && *panels_under == other.panels_under
             && *layer_materials == other.layer_materials
+            && *private_layers == other.private_layers
             && *focused_output == other.focused_output
             && *outputs_off == other.outputs_off
             && *dragging == other.dragging
@@ -130,6 +136,8 @@ pub struct WindowPlan {
     /// client is told a scale to match. Not for a passing view (an overview, a drag, a zoom),
     /// which would have every client draw twice.
     pub shown_scale: f32,
+    /// Which pictures of the screen it is kept out of.
+    pub private: Privacy,
 }
 
 /// Who decides how large the client's content is, in logical pixels.

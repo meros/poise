@@ -124,6 +124,8 @@ pub(crate) struct Words {
     pub key: Option<String>,
     pub name: String,
     pub note: String,
+    /// The window that `note` is the title of.
+    pub note_names: Option<WindowId>,
 }
 
 impl Default for OverviewMode {
@@ -260,7 +262,7 @@ impl OverviewMode {
         let keys = self.keys.get_or_insert_with(|| workspace_keys(keymap));
         let marked = self.marked.and_then(Target::window).and_then(|w| {
             let node = wm.window_to_node.get(&w)?;
-            Some((wm.workspace_of(*node)?, wm.window_title(w)?))
+            Some((wm.workspace_of(*node)?, wm.window_title(w)?, w))
         });
         let words = wm.outputs.keys().flat_map(|&o| wm.workspaces_on_output(o));
         let labels: Vec<Words> = words
@@ -268,18 +270,20 @@ impl OverviewMode {
                 let ws = wm.workspaces.get(&id)?;
                 let key = key_of(keys, &ws.name, ws.num);
                 let note = match marked {
-                    Some((at, title)) if at == id => title.to_string(),
+                    Some((at, title, _)) if at == id => title.to_string(),
                     _ => match wm.window_count_on(id) {
                         0 => String::new(),
                         1 => "1 window".to_string(),
                         n => format!("{n} windows"),
                     },
                 };
+                let note_names = marked.filter(|(at, ..)| *at == id).map(|(.., w)| w);
                 Some(Words {
                     workspace: id,
                     name: name_of(ws.title.as_deref(), &ws.name, ws.num, key.as_deref()),
                     key,
                     note,
+                    note_names,
                 })
             })
             .collect();
@@ -374,6 +378,7 @@ impl OverviewMode {
                         key: words.key.clone(),
                         name: words.name.clone(),
                         note: words.note.clone(),
+                        note_names: words.note_names,
                         current: i == front,
                     });
                 }
@@ -407,6 +412,7 @@ impl OverviewMode {
                     key: key.clone(),
                     name: name.clone(),
                     note: String::new(),
+                    note_names: None,
                     current: false,
                 });
             }

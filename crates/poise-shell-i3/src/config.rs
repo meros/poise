@@ -26,6 +26,7 @@ impl ShellI3 {
         wm.workspace_outputs = config.workspace_outputs.clone();
         wm.workspace_bindings = config.bound_workspaces();
         wm.input_devices = wm_input_devices(config);
+        wm.private_layers.config.clone_from(&config.private_layers);
         for (ns, fx) in &config.layer_effects {
             wm.layer_effects.insert(ns.clone(), fx.clone());
         }
@@ -203,6 +204,11 @@ impl ShellI3 {
             // (e.g. `floating toggle`) never re-fires on reload.
             self.wm.set_window_rules(next.window_rules.clone());
             self.wm.set_window_assigns(next.window_assigns.clone());
+            // It changes nothing that an event tells of.
+            let _ = self.wm.apply_private_rules();
+        }
+        if diff.private_layers_changed {
+            self.wm.private_layers.config = next.private_layers.clone();
         }
         if diff.workspace_outputs_changed {
             self.wm.workspace_outputs = next.workspace_outputs.clone();

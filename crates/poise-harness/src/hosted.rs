@@ -385,7 +385,7 @@ fn poise_command(dir: &Path, args: &[&str]) -> Vec<String> {
 }
 
 /// A binary of this package. Tests run from `target/<profile>/deps`, the binaries are one up.
-fn program(name: &str) -> PathBuf {
+pub(crate) fn program(name: &str) -> PathBuf {
     if let Some(path) = std::env::var_os(format!("CARGO_BIN_EXE_{name}")) {
         return path.into();
     }

@@ -41,6 +41,8 @@ pub struct ApprovalPrompt {
     /// The box, in the global logical space.
     rect: Rect,
     line: String,
+    /// The window that the line names or whose text it has.
+    names: Option<WindowId>,
     hint: String,
     line_width: f32,
     /// The line says all of it.
@@ -135,6 +137,7 @@ impl ShellI3 {
                 shown = chars.iter().chain(&['…']).collect();
             }
         }
+        let names = window_of(&request);
         let line_width = width(&shown);
         let w = (line_width + width(&hint) + 3.0 * PAD).min(output.rect.w - 2.0 * MARGIN);
         let h = (measure.line_height(&TextFont::default(), FONT_PX) + 12.0).max(28.0);
@@ -149,6 +152,7 @@ impl ShellI3 {
                 h,
             ),
             line: shown,
+            names,
             hint,
             line_width,
             whole,
@@ -182,6 +186,7 @@ impl ShellI3 {
             color,
             font_size: FONT_PX,
             font: TextFont::default(),
+            names: None,
         };
         let r = prompt.rect;
         let hint_x = r.x + PAD + prompt.line_width + PAD;
@@ -205,7 +210,8 @@ impl ShellI3 {
                 label(
                     &prompt.line,
                     Oklch::new(0.97, 0.0, 0.0, 1.0).to_linear_rgba(),
-                ),
+                )
+                .naming(prompt.names),
                 Rect::new(r.x + PAD, r.y, prompt.line_width, r.h),
             ),
             (
@@ -267,6 +273,11 @@ impl ShellI3 {
         resolve_approval(&mut call, approve, &id);
         fx.push(Effect::Redraw);
     }
+}
+
+fn window_of(request: &ApprovalRequest) -> Option<WindowId> {
+    let params: serde_json::Value = serde_json::from_str(&request.params_json).ok()?;
+    params["window_id"].as_u64().map(WindowId)
 }
 
 /// What `request` does, with the names of windows instead of their numbers.

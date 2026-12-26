@@ -17,6 +17,8 @@
 //! While the session is locked (`ext-session-lock-v1`) every capture yields an opaque black
 //! frame, and a window that a client has a picture of already gives none until the unlock: neither
 //! desktop content nor lock surfaces leave the compositor.
+//!
+//! What of private windows a client gets is decided in [`crate::privacy`].
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -30,7 +32,7 @@ use poise_math::{LinearRgba, Mat4, Point, Rect};
 use poise_render::gles::{DEFAULT_CLEAR_LINEAR, ImportedTexture};
 use poise_render::{KmsCapabilities, RenderGraph};
 use poise_scene::{SceneNodeId, SceneNodeKind, SceneOverride, SurfaceId};
-use poise_types::{OutputId, WindowId};
+use poise_types::{OutputId, Privacy, WindowId};
 use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::allocator::{Buffer as AllocatorBuffer, Fourcc};
 use smithay::backend::renderer::sync::SyncPoint;
@@ -142,6 +144,24 @@ impl PendingCapture {
             PendingTarget::Wlr { frame, .. } => frame.is_alive(),
             PendingTarget::Ext { frame, .. } => frame.is_alive(),
         }
+    }
+
+    fn client(&self) -> Option<Client> {
+        match &self.target {
+            PendingTarget::Wlr { frame, .. } => frame.client(),
+            PendingTarget::Ext { frame, .. } => frame.client(),
+        }
+    }
+
+    /// It asked for the next change of the screen, as only a recorder does.
+    fn is_stream(&self) -> bool {
+        matches!(
+            self.target,
+            PendingTarget::Wlr {
+                with_damage: true,
+                ..
+            }
+        )
     }
 }
 
@@ -465,6 +485,7 @@ fn compile_capture(
     source: CaptureSource,
     geo: &CaptureGeometry,
     paint_cursor: bool,
+    without: Privacy,
 ) -> CompiledCapture {
     let locked = state.is_session_locked();
     let caps = KmsCapabilities {
@@ -512,8 +533,23 @@ fn compile_capture(
     // Swap overrides via `replace_overrides` (not `set_overrides`) so captures update the paint
     // cache cleanly without adding scene damage.
     let saved = replacement.map(|r| state.scene.replace_overrides(r));
-    let graph =
-        RenderGraph::compile_for_output(&state.scene, geo.logical, vec![geo.logical], caps, cursor);
+    let covers = if locked || toplevel {
+        None
+    } else {
+        state.covers(without)
+    };
+    let graph = match &covers {
+        Some(covers) => {
+            RenderGraph::compile_covered(&state.scene, covers, geo.logical, caps, cursor)
+        }
+        None => RenderGraph::compile_for_output(
+            &state.scene,
+            geo.logical,
+            vec![geo.logical],
+            caps,
+            cursor,
+        ),
+    };
     if let Some(saved) = saved {
         let _ = state.scene.replace_overrides(saved);
     }
@@ -633,6 +669,7 @@ fn refresh_sessions(state: &mut PoiseState) {
         }
         let geo = inner
             .source
+            .filter(|src| may_have(state, session.client().as_ref(), *src))
             .and_then(|src| source_geometry(state, src, None));
         match geo {
             None => {
@@ -646,6 +683,14 @@ fn refresh_sessions(state: &mut PoiseState) {
             }
             Some(_) => {}
         }
+    }
+}
+
+/// Whether `client` may have pictures of `source` at all.
+fn may_have(state: &PoiseState, client: Option<&Client>, source: CaptureSource) -> bool {
+    match source {
+        CaptureSource::Output(_) => true,
+        CaptureSource::Toplevel(window) => state.may_picture(client, window),
     }
 }
 
@@ -663,7 +708,10 @@ pub fn service_captures(state: &mut PoiseState, renderer: &mut impl CaptureRende
         if !p.alive() {
             continue;
         }
-        let Some(geo) = source_geometry(state, p.source, p.region) else {
+        let client = p.client();
+        let geo = (may_have(state, client.as_ref(), p.source))
+            .then(|| source_geometry(state, p.source, p.region));
+        let Some(geo) = geo.flatten() else {
             fail_capture(&p, ext_frame::FailureReason::Stopped);
             continue;
         };
@@ -707,7 +755,11 @@ pub fn service_captures(state: &mut PoiseState, renderer: &mut impl CaptureRende
                 .unwrap_or_default(),
         };
 
-        let compiled = compile_capture(state, p.source, &geo, p.paint_cursor);
+        let without = state.screen_privacy(client.as_ref(), p.source, p.is_stream());
+        let compiled = compile_capture(state, p.source, &geo, p.paint_cursor, without);
+        if !locked {
+            state.gave_picture(client.as_ref(), p.source, without);
+        }
         renderer.import_dmabufs(state, &compiled.graph);
         let sampled_buffers = crate::nested::collect_graph_buffers(&compiled.graph, state);
         match render_into_buffer(state, renderer, &compiled, &geo, &p.buffer, &kind) {
@@ -1212,7 +1264,7 @@ impl GlobalDispatch<ExtImageCopyCaptureManagerV1, ()> for PoiseState {
 impl Dispatch<ExtImageCopyCaptureManagerV1, ()> for PoiseState {
     fn request(
         state: &mut Self,
-        _client: &Client,
+        client: &Client,
         resource: &ExtImageCopyCaptureManagerV1,
         request: copy_mgr::Request,
         _data: &(),
@@ -1233,6 +1285,7 @@ impl Dispatch<ExtImageCopyCaptureManagerV1, ()> for PoiseState {
                     }
                 };
                 let src = source.data::<CaptureSourceData>().and_then(|d| d.0);
+                let src = src.filter(|s| may_have(state, Some(client), *s));
                 let geo = src.and_then(|s| source_geometry(state, s, None));
                 let src = geo.and(src);
                 let size = geo.map_or((0, 0), |g| g.size);

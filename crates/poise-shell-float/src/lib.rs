@@ -456,6 +456,7 @@ impl Shell for FloatShell {
                         serial: 0,
                         frame: placed.frame,
                         shown_scale: 1.0,
+                        private: Default::default(),
                     },
                 );
             }

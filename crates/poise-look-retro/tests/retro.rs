@@ -627,6 +627,7 @@ fn the_overview_is_on_the_wallpaper() {
             key: None,
             name: "1".to_string(),
             note: String::new(),
+            note_names: None,
             current: true,
         }],
         new_place: None,

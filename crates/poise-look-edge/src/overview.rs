@@ -299,17 +299,24 @@ impl SceneReconciler {
         }
         let room = (row.right() - 2.0 * PILL_PAD - x).max(0.0);
         let parts = [
-            (&label.name, ink, &bold, &mut nodes.name),
-            (&label.note, soft, &regular, &mut nodes.note),
+            (&label.name, None, ink, &bold, &mut nodes.name),
+            (
+                &label.note,
+                label.note_names,
+                soft,
+                &regular,
+                &mut nodes.note,
+            ),
         ];
         let mut left = room;
-        for (text, color, font, slot) in parts {
+        for (text, names, color, font, slot) in parts {
             let whole = self.label_width(text, font) + 1.0;
             let width = whole.min(left);
             // Cut to less than this it says nothing. A short one, such as `1`, is whole.
             let shown = !text.is_empty() && width >= whole.min(12.0);
             let at = Rect::new(x, y, width.max(1.0), KEY);
             self.words(text, color, font, at)
+                .naming(names)
                 .put(scene, parent, slot, shown, None);
             if shown {
                 x += width + KEY_GAP;

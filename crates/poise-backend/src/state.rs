@@ -99,6 +99,8 @@ pub struct PoiseClientState {
     pub pid: Option<i32>,
     /// Its protocol error is in the log: one request can raise several.
     pub error_logged: AtomicBool,
+    /// What it asked pictures of.
+    pub asked: crate::privacy::Asked,
 }
 
 impl PoiseClientState {
@@ -362,6 +364,7 @@ pub struct PoiseState {
     pub gles_textures: HashMap<u64, ImportedTexture>,
     /// The last pictures of windows that went, while the look fades them out.
     pub(crate) leaving: Vec<leaving::Leaving>,
+    pub(crate) privacy: crate::privacy::PrivacyState,
     /// Client buffers the Vulkan renderer has a texture of, when it draws. It frees those that are
     /// taken out of here.
     pub vulkan_textures: HashSet<u64>,
@@ -629,6 +632,7 @@ impl PoiseState {
             surface_damage_commits: Default::default(),
             gles_textures: HashMap::new(),
             leaving: Vec::new(),
+            privacy: Default::default(),
             vulkan_textures: HashSet::new(),
             renderer: None,
             in_flight_gl_releases: Arc::new(AtomicUsize::new(0)),

@@ -6,8 +6,8 @@ use poise_math::{
     RenderingIntent, Squircle, Srgba, SurfaceColorTransform, TransferFunction, whole_pixel,
 };
 use poise_scene::{
-    BufferHandle, EffectShape, HeavySides, ResolvedNode, SceneGraph, SceneNodeId, SceneNodeKind,
-    SurfaceId,
+    BufferHandle, Covers, EffectShape, HeavySides, ResolvedNode, SceneGraph, SceneNodeId,
+    SceneNodeKind, SurfaceId,
 };
 use poise_types::{FillKey, LayerEffects, TextFont, WindowBlur};
 
@@ -633,6 +633,37 @@ impl RenderGraph {
         )
     }
 
+    /// The graph of a picture that does not show what `covers` hides, always composited.
+    #[must_use]
+    pub fn compile_covered(
+        scene: &SceneGraph,
+        covers: &Covers,
+        output_rect: Rect,
+        caps: KmsCapabilities,
+        cursor: Option<CursorDescriptor>,
+    ) -> Self {
+        let paint_list = scene.covered_paint_order(covers);
+        let kms_plan = KmsScanoutPlan {
+            primary: PrimaryPlanePlan::GpuComposite {
+                reason: ScanoutDemotionReason::DisabledByConfig,
+            },
+            overlays: Vec::new(),
+            cursor: plan_cursor_plane(cursor, output_rect, &caps),
+            scale: caps.scale.clamp(0.25, 8.0),
+            async_flip: false,
+        };
+        let output_color = caps.output_color.clone();
+        Self::compile_composited_internal(
+            scene,
+            &paint_list,
+            output_rect,
+            vec![output_rect],
+            &caps,
+            kms_plan,
+            output_color,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn compile_composited_internal(
         scene: &SceneGraph,
@@ -1019,6 +1050,7 @@ impl Emitter<'_> {
                 color,
                 font_size,
                 font,
+                ..
             } => {
                 if !text.is_empty() {
                     self.ops.push(DrawOp::Text {

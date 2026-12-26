@@ -50,6 +50,7 @@ They are for a file that sway does not read: sway reports them as errors.
 | `poise_ai_socket` | `on`, `off` | `off` | The socket for AI agents: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md). `poise --ai-socket <path>` turns it on too |
 | `poise_overview_gesture` | `2` to `5`, `off` | `4` | A vertical swipe with this many fingers opens the overview |
 | `poise_strip_gesture` | `2` to `5`, `off` | `3` | A horizontal swipe with this many fingers scrolls a workspace with the `scrolling` layout |
+| `poise_private_layer <namespace>` | `on`, `off`, `auto` | `auto` | Whether that panel is kept out of screen shares: see [Private windows](#private-windows) |
 | `floating_snap` | `on`, `off` | `on` | A floating window dragged to an edge or a corner of the screen takes half or a quarter of it |
 | `settle_hold_ms` | milliseconds | `50` | How long a layout change waits for the windows to draw at their new size. `0` never waits |
 
@@ -207,6 +208,7 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `poise_window_scale <factor>\|+<d>\|-<d>\|reset` | Shows a window larger or smaller, without telling the app |
 | `poise_undo`, `poise_redo` | Takes back the last layout change, or does it again |
 | `poise_approve`, `poise_reject` | Says yes or no to what an AI agent asks, shown at the top of the screen. Only alone in a `bindsym` or `bindcode`, and without a default key: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md#3-say-yes-or-no) |
+| `poise_private_layer <namespace> on\|off\|auto` | As the setting, which wins where the config has it. It stays, also over a reload and a live switch |
 | `floating_snap on\|off\|toggle` | As the setting |
 
 Other commands that start with `poise_` (`poise_debug_dump`, `poise_inspect_*`, `poise_screenshot`
@@ -237,6 +239,24 @@ For the focused window, the one that criteria name (`swaymsg '[app_id="mpv"] opa
 | `dim_inactive <n>` | As `default_dim_inactive`, for this window |
 | `blur on\|off\|toggle`, `shadows on\|off\|toggle` | Blur behind it, and a shadow under it, a tiled one too |
 | `corner_radius <n>` | Only with criteria or in `for_window`. Without them it is the setting for all windows |
+| `poise_private on\|always\|off\|toggle` | Keeps the window out of screen shares, see below |
+
+#### Private windows
+
+```
+for_window [app_id="org.keepassxc.KeePassXC"] poise_private on
+```
+
+You see the window as always. Who watches your screen share sees a grey area in its place, and it
+cannot be shared alone. Your own screenshots still show it; with `always` they do not. A new rule
+holds at once for windows that are open.
+
+**It has a limit.** Poise recognizes a share by the program that asks (browsers, Teams and OBS go
+through the "portal") or by a second picture of the same screen. A recorder that you start yourself
+and that asks as a screenshot tool does gets one picture with the window in it, its first. `always`
+closes that too. And Poise covers windows, not what others say about them: a notification can still
+show what is in a chat, unless you have `poise_private_layer <namespace> on` for notifications.
+[More on what it does and does not do](PRIVATE_WINDOWS.md).
 
 ### Sway's and SwayFX's
 

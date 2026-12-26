@@ -8,7 +8,7 @@ use poise_desktop::{
 };
 use poise_math::{Mat4, Point, Rect};
 use poise_scene::SceneNodeKind;
-use poise_types::OutputId;
+use poise_types::{OutputId, WindowId};
 
 use crate::sync::{Key, Tag, Want};
 use crate::theme::{Rgb, Theme, size};
@@ -210,6 +210,7 @@ fn overview_wants(
             color: color.linear(),
             font_size: theme.font_size,
             font: theme.font.clone(),
+            names: None,
         };
         let width = |text: &str| measure(text, theme.font_size).ceil() + u;
         let row = label.rect;
@@ -235,13 +236,16 @@ fn overview_wants(
             x = cap.right() + 8.0;
         }
         // On a plate, as it stands on the wallpaper.
-        for text in [&label.name, &label.note] {
+        for (text, names) in [(&label.name, None), (&label.note, label.note_names)] {
             let whole = width(text);
             let w = whole.min(row.right() - x);
             // Cut to less than this it says nothing. A short one, such as `1`, is whole.
             if !text.is_empty() && w >= whole.min(h * 0.5) {
                 push(solid(theme.face), Rect::new(x - 4.0, y, w + 8.0, h));
-                push(words(text, theme.menu_text), Rect::new(x, y, w, h));
+                push(
+                    words(text, theme.menu_text).naming(names),
+                    Rect::new(x, y, w, h),
+                );
                 x += w + 8.0;
             }
         }
@@ -284,6 +288,7 @@ fn overview_wants(
             color: color.linear(),
             font_size: theme.font_size,
             font: theme.font.clone(),
+            names: None,
         };
         let width = |text: &str| measure(text, theme.font_size).ceil() + u;
         let h = size::CAPTION;
@@ -420,7 +425,7 @@ impl Painter<'_> {
     }
 
     /// One line of text, centred in `r` when it fits and cut with an ellipsis when it does not.
-    fn label(&mut self, r: Rect, text: &str, color: Rgb, tag: Tag) {
+    fn label(&mut self, r: Rect, text: &str, names: Option<WindowId>, color: Rgb, tag: Tag) {
         if text.is_empty() {
             return;
         }
@@ -438,8 +443,9 @@ impl Painter<'_> {
             color: color.linear(),
             font_size: size,
             font: self.theme.font.clone(),
+            names: None,
         };
-        self.whole(kind, Rect::new(x, r.y, w, r.h), tag);
+        self.whole(kind.naming(names), Rect::new(x, r.y, w, r.h), tag);
     }
 
     fn part_or_inert(&self, parts: poise_desktop::PartSet, part: Part) -> Tag {
@@ -721,7 +727,7 @@ impl Painter<'_> {
             (theme.inactive_caption, theme.inactive_caption_text)
         };
         self.rect(bar, fill, title);
-        self.label(bar, &pl.frame.label, text, title);
+        self.label(bar, &pl.frame.label, Some(pl.window), text, title);
     }
 
     /// A raised button with a glyph.
@@ -807,7 +813,7 @@ impl Painter<'_> {
         } else {
             t.icon_text
         };
-        self.label(label, text, color, tag);
+        self.label(label, text, Some(pl.window), color, tag);
     }
 
     /// Tabs side by side and stacks below each other, as rows of buttons.
@@ -823,7 +829,7 @@ impl Painter<'_> {
             self.rect(s, t.line, tag);
             let inner = Rect::new(s.x + u, s.y + u, s.w - 2.0 * u, s.h - 2.0 * u);
             let text = self.slot_face(slot, inner, tag);
-            self.label(inner, &slot.label, text, tag);
+            self.label(inner, &slot.label, slot.names, text, tag);
         }
     }
 
@@ -961,6 +967,7 @@ fn menu_wants(
                     color: text.linear(),
                     font_size: size_px,
                     font: theme.font.clone(),
+                    names: None,
                 };
                 let lw = snap((measure(label, size_px).ceil() + u).min(row.w - 2.0 * pad));
                 push(

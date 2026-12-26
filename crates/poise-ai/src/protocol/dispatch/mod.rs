@@ -199,7 +199,10 @@ fn command_needs(command: &WmCommand) -> Needs {
         WmCommand::AnnotateWindow { .. } => (&[ArrangeWindows, Annotate], Reach::Windows),
         WmCommand::SeatCursor(_) => (&[ArrangeWindows, InjectInput], Reach::Session),
         // A rule runs any command, `exec` too, on any workspace, also after a token is revoked.
-        WmCommand::ForWindow(_) => (
+        // And no agent with less may show a window that the owner keeps private.
+        WmCommand::ForWindow(_)
+        | WmCommand::SetPrivate(_)
+        | WmCommand::SetPrivateLayer { .. } => (
             &[ArrangeWindows, Spawn, Annotate, InjectInput],
             Reach::Session,
         ),

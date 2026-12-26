@@ -492,6 +492,7 @@ impl ShellI3 {
             plan.outputs_off = std::mem::take(&mut self.plan.outputs_off);
             plan.hidden_panels = std::mem::take(&mut self.plan.hidden_panels);
             plan.panels_under = std::mem::take(&mut self.plan.panels_under);
+            plan.private_layers = std::mem::take(&mut self.plan.private_layers);
             self.plan = plan;
         }
         // None of these is in the desktop: kept up to date on every call, allocating nothing
@@ -502,6 +503,10 @@ impl ShellI3 {
         }
         self.plan.focused_output = self.wm.focused_output;
         self.plan.dragging = self.carry.is_some();
+        let private_layers = self.wm.private_layers.merged();
+        if !self.plan.private_layers.iter().eq(private_layers.clone()) {
+            self.plan.private_layers = private_layers.map(|(n, on)| (n.clone(), *on)).collect();
+        }
         let off = self.wm.outputs.values().filter(|o| !o.power).map(|o| o.id);
         if !self.plan.outputs_off.iter().copied().eq(off.clone()) {
             self.plan.outputs_off = off.collect();

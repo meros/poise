@@ -985,6 +985,12 @@ impl Draw {
         Self::outline(color, 1.0, rect, z).opacity(opacity)
     }
 
+    /// It is the title of `window`.
+    pub(crate) fn naming(mut self, window: Option<WindowId>) -> Self {
+        self.kind = self.kind.naming(window);
+        self
+    }
+
     pub(crate) const fn opacity(mut self, opacity: f32) -> Self {
         self.opacity = opacity;
         self
@@ -1088,6 +1094,7 @@ impl Brush<'_> {
                 color,
                 font_size: self.text_px,
                 font: TextFont::default().with_weight(weight),
+                names: None,
             },
             rect,
             z,
@@ -1213,6 +1220,7 @@ impl SceneReconciler {
             color,
             font_size: text_px(&self.config),
             font: font.clone(),
+            names: None,
         };
         Draw::new(kind, rect, 2)
     }
@@ -1741,6 +1749,7 @@ impl SceneReconciler {
                 );
                 brush
                     .label(&slot.label, ink.to_linear(), weight, label, z + 3)
+                    .naming(slot.names)
                     .put(scene, parent, &mut pill.text, label.w >= 8.0, spring);
                 strip.pills.push(pill);
             }

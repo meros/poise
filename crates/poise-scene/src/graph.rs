@@ -134,10 +134,21 @@ pub enum SceneNodeKind {
         font_size: f32,
         /// Family, weight and rasterization; the default is the configured font.
         font: TextFont,
+        /// The window whose title it is.
+        names: Option<WindowId>,
     },
 }
 
 impl SceneNodeKind {
+    /// This label is the title of `window`: it is left out where the window may not be seen.
+    #[must_use]
+    pub fn naming(mut self, window: Option<WindowId>) -> Self {
+        if let Self::TextLabel { names, .. } = &mut self {
+            *names = window;
+        }
+        self
+    }
+
     /// The surface it draws.
     #[must_use]
     pub fn surface_id(&self) -> Option<SurfaceId> {
@@ -2687,6 +2698,7 @@ fn hash_kind(h: &mut Fingerprint, kind: &SceneNodeKind) {
             color,
             font_size,
             font,
+            names: _,
         } => {
             text.hash(h);
             hash_linear_rgba(h, *color);

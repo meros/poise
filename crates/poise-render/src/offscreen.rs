@@ -1410,6 +1410,7 @@ mod tests {
                 color: LinearRgba::new(0.95, 0.98, 1.0, 1.0),
                 font_size: 24.0,
                 font: poise_scene::TextFont::default(),
+                names: None,
             },
             Rect::new(20.0, 24.0, 440.0, 72.0),
         );
@@ -1992,6 +1993,7 @@ mod tests {
                     color: LinearRgba::new(0.0, 1.0, 0.0, 1.0),
                     font_size: 16.0,
                     font: poise_scene::TextFont::default(),
+                    names: None,
                 },
                 Rect::new(60.0, 28.0, 120.0, 24.0),
             );
@@ -2237,6 +2239,7 @@ mod tests {
                     color: LinearRgba::new(1.0, 1.0, 1.0, 1.0),
                     font_size: 13.0,
                     font,
+                    names: None,
                 },
                 Rect::new(10.0, 20.0, 300.0, 24.0),
             );
