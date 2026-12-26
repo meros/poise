@@ -1,6 +1,6 @@
 # Step back: the overview of all workspaces
 
-Steps 1 to 7 are built, and the rest is a design. The owner chose it on 25 December 2026 among three: this one, a strip with
+All eight steps are built. The owner chose it on 25 December 2026 among three: this one, a strip with
 one large workspace, and a grid of all windows. The reason: Super+Tab is already the strip, Posture's
 window search is already the large live windows with typing, and a map of everything was missing.
 
@@ -41,6 +41,11 @@ base. That comes first, in small steps that change nothing on the screen.
   focus.
 - **The lowest free number** is one that no workspace has and that is not assigned to another
   screen. When a key of yours goes to that number, the workspace gets the name from there.
+- **Typing** looks in the title and the app of every window. Each word has to be there, in any order.
+  What it does not find fades, and so does a whole picture with nothing found in it. The mark goes
+  to a window that was found, the arrows go among those only, and Enter does nothing when there is
+  none. The field is at the top of the screen with the focus. While a window is dragged, letters do
+  nothing.
 - **A lock** closes it. **A live switch** closes it, as today.
 
 ### Gestures and the key

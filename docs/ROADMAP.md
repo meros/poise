@@ -29,10 +29,10 @@ Version 0.9.0 is `4d19ebd7`. After it:
 | Monitors (`fix/monitor-identity-and-modes`) | Workspaces follow the monitor to another connector; another monitor on a connector that stayed connected is read again; a lower mode when the best one is refused ([how](HARDWARE.md#screens)) | Landed |
 | Focus on request (`feat/focus-on-request`) | An app comes forward only when a click, key, touch or pen action stands behind it, and is marked urgent otherwise; an app opens on the workspace where it was started ([how](SWAY_PARITY.md#who-comes-forward-and-where-apps-open)) | Landed |
 
-Work now lands as pull requests. On its way: **Step back**, an overview of all workspaces as small live
-pictures ([design](STEP_BACK.md)). Steps 1 to 7 are done: it can be used, and its small pictures are
+Work now lands as pull requests. The latest: **Step back**, an overview of all workspaces as small live
+pictures ([design](STEP_BACK.md)). All eight steps are done: it can be used, and its small pictures are
 clear and cheap. Windows are dragged in it to any workspace and screen, and to an empty
-place that makes a new one. Next is typing to find one.
+place that makes a new one. Typing finds a window.
 
 ## Next
 

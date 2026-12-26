@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use poise_desktop::{Desktop, Motion, Overview, Picture, PictureLabel, SpaceId, View};
+use poise_desktop::{Desktop, Motion, Overview, Picture, PictureLabel, SearchField, SpaceId, View};
 use poise_math::{LinearRgba, Rect};
 use poise_scene::{NodeView, SceneGraph, SceneNodeId, SceneNodeKind, Transition};
 use poise_types::{OutputId, TextFont};
@@ -30,6 +30,8 @@ const KEY_GAP: f32 = 10.0;
 const PLACE_LINE: f32 = 1.5;
 const PLUS: f32 = 10.0;
 const PLACE_INK: f32 = 0.4;
+/// The bar after what was typed.
+const CARET: f32 = 1.5;
 
 /// What is drawn behind the windows of one picture.
 #[derive(Debug, Clone, Default)]
@@ -67,6 +69,8 @@ struct Drawn {
     labels: BTreeMap<Option<SpaceId>, LabelNodes>,
     /// The edge of the empty last place, and its plus.
     new_place: [Option<SceneNodeId>; 3],
+    /// The edge of the search field, its text, the bar after it, and what it found.
+    search: [Option<SceneNodeId>; 4],
     mark: Option<SceneNodeId>,
 }
 
@@ -209,6 +213,7 @@ impl SceneReconciler {
                 front: group(Z_LABELS, overview.enter_from),
                 labels: BTreeMap::new(),
                 new_place: [None; 3],
+                search: [None; 4],
                 mark: None,
             }
         });
@@ -269,6 +274,8 @@ impl SceneReconciler {
             );
         }
 
+        self.draw_search(overview.search.as_ref(), drawn, scene);
+
         let mark = overview.mark.unwrap_or(rect).expand(MARK_GAP + MARK);
         let marked_before = (drawn.mark.and_then(|id| scene.get(id))).is_some_and(|n| n.visible);
         let spring = match self.spring_for(Motion::SettleFast) {
@@ -286,6 +293,40 @@ impl SceneReconciler {
                 overview.mark.is_some(),
                 spring,
             );
+    }
+
+    /// What was typed, with a bar after it, and to the right how much that finds.
+    fn draw_search(&self, search: Option<&SearchField>, drawn: &mut Drawn, scene: &mut SceneGraph) {
+        let Some(SearchField { rect, text, note }) = search else {
+            for id in drawn.search.iter_mut().filter_map(Option::take) {
+                scene.remove_node(id);
+            }
+            return;
+        };
+        let (ink, soft, _) = self.label_colors();
+        let regular = TextFont::default().with_weight(500);
+        let bold = TextFont::default().with_weight(600);
+        let y = rect.y + (rect.h - KEY) * 0.5;
+        let right = self.label_width(note, &regular) + 1.0;
+        let room = (rect.w - 3.0 * KEY_GAP - right).max(1.0);
+        let left = (self.label_width(text, &bold) + 1.0).min(room);
+        let x = rect.x + KEY_GAP;
+        let pieces = [
+            Draw::outline(ink, 1.0, *rect, 1)
+                .round(KEY_RADIUS)
+                .opacity(0.45),
+            self.words(text, ink, &bold, Rect::new(x, y, left, KEY)),
+            Draw::solid(ink, Rect::new(x + left, y + 4.0, CARET, KEY - 8.0), 2),
+            self.words(
+                note,
+                soft,
+                &regular,
+                Rect::new(rect.right() - KEY_GAP - right, y, right, KEY),
+            ),
+        ];
+        for (piece, slot) in pieces.into_iter().zip(&mut drawn.search) {
+            piece.put(scene, drawn.front, slot, true, None);
+        }
     }
 
     /// The key, the name, and to the right the title or the number of windows. The name has the

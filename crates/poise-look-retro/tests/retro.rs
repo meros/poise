@@ -606,7 +606,7 @@ fn previews_are_outlines_that_take_no_clicks() {
 /// it, also one as short as `1`. It is not cut by the renderer's rule for a desktop's background.
 #[test]
 fn the_overview_has_the_wallpaper_in_its_pictures_only() {
-    use poise_desktop::{Overview, Picture, PictureLabel, View};
+    use poise_desktop::{Overview, Picture, PictureLabel, SearchField, View};
 
     let mut look = look();
     let wm = TestWm::new(OutputId(1), OUTPUT);
@@ -633,6 +633,11 @@ fn the_overview_has_the_wallpaper_in_its_pictures_only() {
         }],
         new_place: None,
         mark: None,
+        search: Some(SearchField {
+            rect: Rect::new(200.0, 6.0, 240.0, 28.0),
+            text: "le".to_string(),
+            note: "1 window".to_string(),
+        }),
     }];
     let mut engine = Engine::new();
     let wallpaper = [40, 90, 160];
@@ -653,7 +658,10 @@ fn the_overview_has_the_wallpaper_in_its_pictures_only() {
     for (x, y) in [(2, 2), (100, 180), (320, 60), (637, 357)] {
         near(x, y, [grey.0, grey.1, grey.2]);
     }
-    assert_eq!(texts, 1, "the name is drawn");
+    // The field with what was typed: white, in a black line.
+    near(320, 20, [255; 3]);
+    near(200, 20, [0; 3]);
+    assert_eq!(texts, 3, "the name, what was typed and what that finds");
 }
 
 /// The i3 WM, unchanged, with the retro look: tiles, a tabbed group and a floating window.

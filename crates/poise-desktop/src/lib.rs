@@ -63,8 +63,20 @@ pub struct Overview {
     pub labels: Vec<PictureLabel>,
     /// The last place, for a workspace that is not there yet: nothing but its edge and a plus.
     pub new_place: Option<Rect>,
-    /// The picked one of the windows, or a whole empty picture.
+    /// The picked one of the windows, the title of one that is behind another tab, or a whole
+    /// empty picture.
     pub mark: Option<Rect>,
+    /// What the user typed to find a window. `None` until they do.
+    pub search: Option<SearchField>,
+}
+
+/// What was typed in the overview.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchField {
+    pub rect: Rect,
+    pub text: String,
+    /// How many windows that finds.
+    pub note: String,
 }
 
 /// What stands below a picture.

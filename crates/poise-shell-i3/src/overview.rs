@@ -15,10 +15,16 @@
 //! The last place of each output is empty: a workspace that is not there yet. A window that the
 //! pointer carries ([`crate::carry`]) hangs above all pictures at their size, and
 //! [`OverviewMode::over`] says what it is over; the WM knows what a drop there does.
+//!
+//! Typing finds windows by title and app. The others fade, and only the found ones can be marked,
+//! also one behind another tab: by its title there.
+
+use std::collections::BTreeSet;
 
 use poise_config::{InputAction, Keymap};
 use poise_desktop::{
-    Desktop, Item, ItemKey, Motion, Overview, Picture, PictureLabel, Shown, Space, SpaceId, View,
+    Desktop, Item, ItemKey, Motion, Overview, Picture, PictureLabel, SearchField, Shown, Space,
+    SpaceId, View,
 };
 use poise_input::{Modifiers, hit_test};
 use poise_look_edge::SceneReconciler;
@@ -38,6 +44,16 @@ pub const SWIPE_DISTANCE: f32 = 300.0;
 
 /// The space of the window that the pointer carries: no workspace has it.
 const HAND: SpaceId = SpaceId(u64::MAX);
+
+/// How much is left of a window that what was typed does not find, and of a whole picture with
+/// nothing that it finds.
+const FADED: f32 = 0.2;
+const FADED_PICTURE: f32 = 0.15;
+/// The field with what was typed, at the top between the panels and the pictures.
+const FIELD: (f32, f32) = (360.0, 28.0);
+const FIELD_GAP: f32 = 6.0;
+/// More is no search.
+const TYPED_MAX: usize = 60;
 
 /// What can be marked and gone to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +111,9 @@ pub struct OverviewMode {
     /// What stands below the pictures, and how many times that has changed.
     pub(crate) labels: Vec<Words>,
     label_changes: u64,
+    /// What the user typed, and the windows that finds. `None` when nothing was typed.
+    pub(crate) typed: String,
+    found: Option<BTreeSet<WindowId>>,
 }
 
 /// What stands below the picture of a workspace.
@@ -123,6 +142,8 @@ impl Default for OverviewMode {
             focused: None,
             labels: Vec::new(),
             label_changes: 0,
+            typed: String::new(),
+            found: None,
         }
     }
 }
@@ -197,6 +218,8 @@ impl OverviewMode {
         self.held = None;
         self.progress = 0.0;
         self.motion = Motion::Settle;
+        self.typed.clear();
+        self.found = None;
     }
 
     /// What the drawn desktop depends on besides the WM's desktop: when it changes, the look
@@ -232,6 +255,7 @@ impl OverviewMode {
                 (None, None) => None,
             };
         }
+        self.find(wm);
         let keys = self.keys.get_or_insert_with(|| workspace_keys(keymap));
         let marked = self.marked.and_then(Target::window).and_then(|w| {
             let node = wm.window_to_node.get(&w)?;
@@ -272,6 +296,38 @@ impl OverviewMode {
             self.new_names = new_names;
             self.label_changes += 1;
         }
+    }
+
+    /// Find the windows for what was typed. When the marked one is not among them, the first that
+    /// is gets the mark: on the workspace the user came from, or else in the order of the pictures.
+    fn find(&mut self, wm: &WmState) {
+        let found = (!self.typed.trim().is_empty()).then(|| {
+            let typed = self.typed.to_lowercase();
+            let words: Vec<&str> = typed.split_whitespace().collect();
+            let is_found = |w: &&WindowId| finds(&words, wm, **w);
+            wm.window_to_node.keys().filter(is_found).copied().collect()
+        });
+        if found != self.found {
+            self.found = found;
+            self.label_changes += 1;
+        }
+        let Some(found) = &self.found else {
+            return;
+        };
+        if self.marked_window().is_some_and(|w| found.contains(&w)) {
+            return;
+        }
+        let spaces = wm.outputs.keys().flat_map(|&o| wm.workspaces_on_output(o));
+        let spaces: Vec<_> = spaces.collect();
+        let place = |w: &WindowId| {
+            let node = *wm.window_to_node.get(w)?;
+            let ws = wm.workspace_of(node)?;
+            let rect = wm.containers.get(&node)?.rect;
+            let at = spaces.iter().position(|s| *s == ws)?;
+            let away = wm.active_workspace_id() != Some(ws);
+            Some((away, at, rect.y as i32, rect.x as i32, *w))
+        };
+        self.marked = (found.iter().filter_map(place).min()).map(|p| Target::Window(p.4));
     }
 
     /// Show the workspaces of every output as pictures: `desktop` has each space where it is
@@ -316,11 +372,24 @@ impl OverviewMode {
             let new_place = grid.pictures[last];
             self.new_places
                 .push((output, new_place, new_place.w / rect.w));
-            self.tiles.push(Tile {
-                target: Target::NewWorkspace(output),
-                output,
-                rect: new_place,
-            });
+            if self.found.is_none() {
+                self.tiles.push(Tile {
+                    target: Target::NewWorkspace(output),
+                    output,
+                    rect: new_place,
+                });
+            }
+            let search = (self.found.as_ref())
+                .filter(|_| wm.focused_output == Some(output))
+                .map(|found| SearchField {
+                    rect: field(usable),
+                    text: self.typed.clone(),
+                    note: match found.len() {
+                        0 => "no window".to_string(),
+                        1 => "1 window".to_string(),
+                        n => format!("{n} windows"),
+                    },
+                });
             if let Some((_, key, name)) = self.new_names.iter().find(|(o, ..)| *o == output) {
                 labels.push(PictureLabel {
                     space: None,
@@ -340,6 +409,7 @@ impl OverviewMode {
                 labels,
                 new_place: Some(new_place),
                 mark: None,
+                search,
             });
         }
         if !self.tiles.iter().any(|t| Some(t.target) == self.marked) {
@@ -374,6 +444,27 @@ impl OverviewMode {
             && let Some(overview) = (desktop.overviews.iter_mut()).find(|o| o.output == tile.output)
         {
             overview.mark = Some(tile.rect);
+        }
+        if let Some(found) = &self.found {
+            let nodes = found.iter().filter_map(|w| wm.window_to_node.get(w));
+            let lit: BTreeSet<_> = nodes.filter_map(|n| wm.workspace_of(*n)).collect();
+            let is_lit = |s: SpaceId| lit.contains(&WorkspaceId::from(s));
+            for space in &mut desktop.spaces {
+                if space.picture.is_some() && !is_lit(space.id) {
+                    space.view.opacity *= FADED_PICTURE;
+                }
+            }
+            for item in &mut desktop.items {
+                if let Item::Window(p) = item
+                    && !found.contains(&p.window)
+                    && p.space.is_some_and(is_lit)
+                {
+                    p.view = Some(View {
+                        opacity: FADED,
+                        ..p.view.unwrap_or(View::REST)
+                    });
+                }
+            }
         }
         self.lift(desktop, wm);
     }
@@ -513,15 +604,24 @@ impl OverviewMode {
             let Some(space) = p.space.filter(|s| WorkspaceId::from(*s) == ws) else {
                 continue;
             };
-            if p.shown != Shown::Normal {
+            if self.found.as_ref().is_some_and(|f| !f.contains(&p.window)) {
                 continue;
             }
+            let place = match p.shown {
+                Shown::Normal => Some(p.outer),
+                // Behind another tab, what was typed finds it by its title.
+                Shown::Hidden if self.found.is_some() => title_of(desktop, wm, p.window),
+                _ => None,
+            };
+            let Some(place) = place else {
+                continue;
+            };
             let scroll = strip.filter(|_| space == SpaceId::from(ws)).unwrap_or(0.0);
             let drawn = Rect::new(
-                picture.x + (p.outer.x - scroll - rect.x) * scale,
-                picture.y + (p.outer.y - rect.y) * scale,
-                p.outer.w * scale,
-                p.outer.h * scale,
+                picture.x + (place.x - scroll - rect.x) * scale,
+                picture.y + (place.y - rect.y) * scale,
+                place.w * scale,
+                place.h * scale,
             );
             if let Some(rect) = drawn.intersection(picture)
                 && rect.w >= 1.0
@@ -536,7 +636,7 @@ impl OverviewMode {
         }
         self.tiles[first..]
             .sort_by(|a, b| (a.rect.y.total_cmp(&b.rect.y)).then(a.rect.x.total_cmp(&b.rect.x)));
-        if self.tiles.len() == first {
+        if self.tiles.len() == first && self.found.is_none() {
             self.tiles.push(Tile {
                 target: Target::Workspace(ws),
                 output,
@@ -675,9 +775,23 @@ impl OverviewMode {
             shift: false,
             ..modifiers
         };
-        if others == Modifiers::NONE {
+        // The third level of a layout types too, unless the user bound something there.
+        let types = others == Modifiers::NONE || (others.mod5 && bound.is_none());
+        let plain = Modifiers {
+            mod5: false,
+            ..others
+        } == Modifiers::NONE;
+        if types && plain {
             match key.to_ascii_lowercase().as_str() {
+                "escape" if !self.typed.is_empty() => self.type_over(String::new()),
                 "escape" => return ModeOutcome::Pop { commit: None },
+                "backspace" => {
+                    let mut typed = self.typed.clone();
+                    typed.pop();
+                    self.type_over(typed);
+                }
+                // Nothing was found: there is nowhere to go, and the user goes on typing.
+                "return" | "kp_enter" if self.found.is_some() && self.marked.is_none() => {}
                 "return" | "kp_enter" => {
                     let commit = self.marked.and_then(|t| go_to_action(t, wm));
                     return ModeOutcome::Pop { commit };
@@ -694,7 +808,16 @@ impl OverviewMode {
                         return ModeOutcome::Action(action.clone());
                     }
                 }
-                _ => {}
+                name => {
+                    let typed = crate::bindings::typed_char(name);
+                    // What is in the hand stays where it is seen.
+                    if let Some(c) = typed.filter(|_| self.hand.is_none())
+                        && !(c == ' ' && self.typed.is_empty())
+                        && self.typed.chars().count() < TYPED_MAX
+                    {
+                        self.type_over(format!("{}{c}", self.typed));
+                    }
+                }
             }
             return ModeOutcome::Consumed;
         }
@@ -708,6 +831,14 @@ impl OverviewMode {
             }
         } else {
             ModeOutcome::Action(action)
+        }
+    }
+
+    /// The field now says `typed`. What that finds is looked up before it is drawn.
+    fn type_over(&mut self, typed: String) {
+        if typed != self.typed {
+            self.typed = typed;
+            self.label_changes += 1;
         }
     }
 
@@ -749,6 +880,41 @@ impl OverviewMode {
             other => other.clone(),
         }
     }
+}
+
+/// Whether each of `words`, in lower case, is in the title or the app of `window`.
+fn finds(words: &[&str], wm: &WmState, window: WindowId) -> bool {
+    let node = wm.window_to_node.get(&window);
+    let Some(meta) = node.and_then(|n| wm.containers.get(n)?.as_leaf()) else {
+        return false;
+    };
+    let (title, app) = (meta.title.to_lowercase(), meta.app_id.to_lowercase());
+    words.iter().all(|w| title.contains(w) || app.contains(w))
+}
+
+/// Where the title of `window`, or of the split it is in, stands among those of a group that is
+/// in sight.
+fn title_of(desktop: &Desktop, wm: &WmState, window: WindowId) -> Option<Rect> {
+    let mut node = *wm.window_to_node.get(&window)?;
+    let mut key = ItemKey::Window(window);
+    loop {
+        let slot = desktop.items.iter().find_map(|item| match item {
+            Item::Group(g) if g.shown == Shown::Normal => g.slots.iter().find(|s| s.item == key),
+            _ => None,
+        });
+        if let Some(slot) = slot {
+            return Some(slot.rect);
+        }
+        node = wm.containers.get(&node)?.parent?;
+        key = ItemKey::Group(node.into());
+    }
+}
+
+/// Where the field with what was typed is, on an output with `usable` left by its panels.
+fn field(usable: Rect) -> Rect {
+    let w = FIELD.0.min(usable.w);
+    let x = usable.x + ((usable.w - w) / 2.0).round();
+    Rect::new(x, usable.y + FIELD_GAP, w, FIELD.1)
 }
 
 /// Go to `target`. Nothing when the user is there: then the overview only closes.

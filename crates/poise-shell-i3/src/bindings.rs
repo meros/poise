@@ -193,6 +193,12 @@ fn resolve_keymap_inner(config: &PoiseConfig) -> Keymap {
     keymap
 }
 
+/// What the key named `name` types, in lower case. `None` for one that types nothing.
+pub(crate) fn typed_char(name: &str) -> Option<char> {
+    let sym = xkb::keysym_from_name(name, xkb::KEYSYM_CASE_INSENSITIVE);
+    sym.key_char().filter(|c| !c.is_control())
+}
+
 fn compile_layout(config: &PoiseConfig) -> Option<xkb::Keymap> {
     xkb::Keymap::new_from_names(
         &xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
