@@ -290,6 +290,8 @@ if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" ]]; then
     kill "${CLIENTS[@]}" 2>/dev/null || true
     wait "${CLIENTS[@]}" 2>/dev/null || true
     # A fullscreen window: each frame goes straight to the screen, or is counted with the reason.
+    # Not one of the windows that close now.
+    rest
     env -u LD_LIBRARY_PATH LIBGL_ALWAYS_SOFTWARE=1 WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 60 "$TERM_BIN" \
         -e sh -c 'while :; do seq 1 200; done' >>"$OUT/clients.log" 2>&1 &
     FULL=$!
@@ -299,11 +301,14 @@ if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" ]]; then
         ipc fullscreen enable 2>/dev/null && made=yes && break
         sleep 0.5
     done
-    sleep 3
-    dump >"$OUT/dump.json"
+    told="$outputs | map(.stats | .direct_scanout_frames + ([.scanout_refused[]] | add // 0)) | add > 0"
+    for _ in $(seq 1 40); do
+        dump >"$OUT/dump.json"
+        jq -e "$told" "$OUT/dump.json" >/dev/null && break
+        sleep 0.5
+    done
     cp "$OUT/dump.json" "$OUT/dump-fullscreen.json"
-    check "frames of a fullscreen window are direct, or counted by why not (fullscreen: $made)" \
-        "$outputs | map(.stats | .direct_scanout_frames + ([.scanout_refused[]] | add // 0)) | add > 0"
+    check "frames of a fullscreen window are direct, or counted by why not (fullscreen: $made)" "$told"
     say "     fullscreen: $(jq -c "[$outputs[] | {name, direct: .stats.direct_scanout_frames, refused: .stats.scanout_refused}]" "$OUT/dump.json")"
     kill "$FULL" 2>/dev/null || true
     wait "$FULL" 2>/dev/null || true
@@ -490,7 +495,8 @@ if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" && -x "$GRIM" ]]; then
     # The window under the pointer has the focus from here on: an unlock gives it that anyway.
     ipc seat - cursor move 1 1
     ipc seat - cursor move -1 -1
-    sleep 1
+    # The windows may still slide to their places on a busy machine.
+    rest
     shot "$OUT/before-dark.png"
     was="$(freed)"
     dark_cycle 12 :
