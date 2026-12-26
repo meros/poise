@@ -94,6 +94,15 @@ The windows share a 1920x1080 screen there. A window of 3840x2160 with a new pic
 about 2 ms more, and 8 of them 14 ms (`crates/poise-render/tests/copy_cost.rs`, by hand). It was 8 to
 12 ms for one before its small copy was made at half size in one step.
 
+Two ideas are open. They matter only with very many videos at once, as the overview is open for
+seconds and one video costs under 2 ms of CPU a frame:
+
+- **Make only the changed part of a small copy again.** Now a new picture costs a copy of the whole
+  window, also when a small part of it changed.
+- **Patch the render graph when only a picture changed.** Now it is made anew for each such frame
+  (`graph_patched` is 0). With 40 new pictures a frame takes 27 million instructions, with one of 40
+  it takes 3.9 million. How much of that is the graph is not measured.
+
 ## When it fails
 
 Only counts decide: instructions, allocations, redraws, configures, wakeups and memory. They do not
