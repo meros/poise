@@ -563,13 +563,12 @@ unknown_magic_directive 42
     assert!(!cfg.layout.floating_snap);
     assert!(parse_sway_config("").layout.floating_snap, "on by default");
     assert_eq!(cfg.layout.settle_hold_ms, 80);
-    assert_eq!(cfg.overview_swipe_fingers, 3);
+    assert_eq!(cfg.overview_swipe_fingers, [3]);
+    assert_eq!(cfg.workspace_swipe_fingers, 3);
     assert_eq!(cfg.strip_swipe_fingers, 0);
-    assert_eq!(
-        parse_sway_config("poise_overview_gesture off").overview_swipe_fingers,
-        0
-    );
-    assert_eq!(PoiseConfig::default().overview_swipe_fingers, 4);
+    let off = parse_sway_config("poise_overview_gesture off");
+    assert!(off.overview_swipe_fingers.is_empty() && off.workspace_swipe_fingers == 0);
+    assert_eq!(PoiseConfig::default().overview_swipe_fingers, [3, 4]);
     assert_eq!(cfg.layout.smart_gaps, SmartGaps::InverseOuter);
     assert_eq!(cfg.appearance.smart_borders, SmartBorders::NoGaps);
     assert_eq!(
