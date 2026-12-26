@@ -1330,6 +1330,18 @@ impl KmsOutputPresenter {
             graph.kms_plan.async_flip = caps.async_flip_supported && wants_tearing && !vrr_changed;
         }
 
+        // Why the picture of something fullscreen is drawn, for the health log.
+        let mut refused = match &graph.kms_plan.primary {
+            PrimaryPlanePlan::GpuComposite {
+                reason: ScanoutDemotionReason::DisabledByConfig,
+            } if !untransformed => ScanoutDemotionReason::OutputRotated,
+            PrimaryPlanePlan::GpuComposite {
+                reason: ScanoutDemotionReason::DisabledByConfig,
+            } if self.hdr_ramp.is_some() => ScanoutDemotionReason::RampInHdr,
+            PrimaryPlanePlan::GpuComposite { reason } => *reason,
+            PrimaryPlanePlan::DirectScanout { .. } => ScanoutDemotionReason::NotADmabuf,
+        };
+
         // Prepare hardware cursor plane buffer if cursor is active on this output.
         let mut hw_cursor_active = false;
         let cursor_geom = match graph.kms_plan.cursor {
@@ -1444,14 +1456,16 @@ impl KmsOutputPresenter {
                             hardware_cursor: hw_cursor_active,
                         });
                     }
+                    refused = ScanoutDemotionReason::AtomicTestRejected;
                     debug!(
                         output = %self.name,
                         buffer_id = buffer.id,
                         "atomic direct scanout test rejected; falling back to GLES3 composite"
                     );
                 }
-                Ok(None) => {}
+                Ok(None) => refused = ScanoutDemotionReason::FramebufferRefused,
                 Err(err) => {
+                    refused = ScanoutDemotionReason::FramebufferRefused;
                     debug!(
                         output = %self.name,
                         "direct scanout dmabuf fb export rejected ({err}); falling back to GLES3"
@@ -1765,6 +1779,9 @@ impl KmsOutputPresenter {
         self.ready_fence = self.last_render_fence.take();
         self.stats
             .record_submit(Instant::now(), monotonic_now(), false);
+        if covered {
+            self.stats.record_scanout_refused(refused.as_str());
+        }
         self.vrr.content_submitted(Instant::now());
         self.needs_redraw = false;
         self.cursor_dirty = false;

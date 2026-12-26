@@ -9,8 +9,8 @@
 
 use std::time::Instant;
 
-use poise_render::RenderGraph;
 use poise_render::gles::ClientTextureMemory;
+use poise_render::{PrimaryPlanePlan, RenderGraph};
 use poise_shell::Event;
 use serde_json::{Value, json};
 
@@ -194,6 +194,10 @@ impl EngineCommands<'_> {
                         "liquid_glass_passes": stats.liquid_glass_passes,
                         "mipmap_passes": stats.mipmap_passes,
                         "direct_scanout": stats.direct_scanout,
+                        "scanout_refused": match graph.kms_plan.primary {
+                            PrimaryPlanePlan::GpuComposite { reason } => Some(reason.as_str()),
+                            PrimaryPlanePlan::DirectScanout { .. } => None,
+                        },
                     }),
                     Err(err) => json!({
                         "success": false,

@@ -2,6 +2,7 @@
 //!
 //! Kept free of DRM/Smithay types so it is unit-testable without hardware.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -16,6 +17,9 @@ pub struct OutputStats {
     /// Frames handed to KMS (atomic commit / page flip succeeded).
     pub frames_presented: u64,
     pub direct_scanout_frames: u64,
+    /// Frames that were drawn while something fullscreen filled the output, by why its picture
+    /// did not go straight to the screen (`ScanoutDemotionReason::as_str`).
+    pub scanout_refused: BTreeMap<&'static str, u64>,
     pub composited_frames: u64,
     /// Cursor-plane-only atomic flips (no primary plane GLES3 re-composite).
     pub cursor_only_flips: u64,
@@ -137,6 +141,23 @@ impl OutputStats {
         }
         self.flip_submitted_at = Some(now);
         self.flip_was_late = false;
+    }
+
+    /// A frame with something fullscreen was drawn, because of `why`.
+    pub fn record_scanout_refused(&mut self, why: &'static str) {
+        *self.scanout_refused.entry(why).or_default() += 1;
+    }
+
+    /// `why:frames` of [`Self::scanout_refused`], most frames first; `-` without any.
+    #[must_use]
+    pub fn scanout_refused_line(&self) -> String {
+        let mut all: Vec<_> = self.scanout_refused.iter().collect();
+        if all.is_empty() {
+            return "-".to_owned();
+        }
+        all.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+        let parts: Vec<String> = all.iter().map(|(why, n)| format!("{why}:{n}")).collect();
+        parts.join(",")
     }
 
     /// A cursor-plane-only atomic update was queued on KMS at `now` (primary FB unchanged).
@@ -404,6 +425,16 @@ mod tests {
         assert_eq!(refresh_period(60_000).as_micros(), 16_666);
         assert_eq!(refresh_period(120_000).as_micros(), 8_333);
         assert_eq!(refresh_period(0), refresh_period(60_000));
+    }
+
+    #[test]
+    fn scanout_refusals_are_told_most_frequent_first() {
+        let mut s = OutputStats::default();
+        assert_eq!(s.scanout_refused_line(), "-");
+        for why in ["alpha", "subsurfaces", "subsurfaces"] {
+            s.record_scanout_refused(why);
+        }
+        assert_eq!(s.scanout_refused_line(), "subsurfaces:2,alpha:1");
     }
 
     #[test]

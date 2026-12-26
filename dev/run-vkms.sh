@@ -287,6 +287,15 @@ if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" ]]; then
     check "busy clients present new frames" \
         "[.backend.gpus[].outputs[].stats.frames_presented] | add > $load_frames + 100"
     check "no window drawn before its texture was uploaded" "$outputs | all(.stats.missing_textures == 0)"
+    # A fullscreen window: each frame goes straight to the screen, or is counted with the reason.
+    ipc fullscreen enable
+    sleep 2
+    dump >"$OUT/dump.json"
+    cp "$OUT/dump.json" "$OUT/dump-fullscreen.json"
+    check "frames of a fullscreen window are direct, or counted by why not" \
+        "$outputs | map(.stats | .direct_scanout_frames + ([.scanout_refused[]] | add // 0)) | add > 0"
+    say "     fullscreen: $(jq -c "[$outputs[] | {name, direct: .stats.direct_scanout_frames, refused: .stats.scanout_refused}]" "$OUT/dump.json")"
+    ipc fullscreen disable
     kill "${CLIENTS[@]}" 2>/dev/null || true
     wait "${CLIENTS[@]}" 2>/dev/null || true
 else
