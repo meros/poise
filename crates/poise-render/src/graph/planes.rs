@@ -100,6 +100,10 @@ pub enum ScanoutDemotionReason {
     SoftwareCursorRequired,
     NoFullscreenCandidate,
     MultipleVisibleSurfaces,
+    /// The window has subsurfaces (a browser's video) and nothing else shows.
+    Subsurfaces,
+    /// A layer surface (a notification, an on-screen display, a wallpaper program) shows too.
+    LayerSurfaceVisible,
     GlassEffectActive,
     FractionalOpacity,
     RoundedClip,
@@ -111,6 +115,45 @@ pub enum ScanoutDemotionReason {
     NoBufferAttached,
     ColorSpaceMismatch,
     AtomicTestRejected,
+    /// The client drew it in shared memory: there is no buffer that KMS could show.
+    NotADmabuf,
+    /// KMS did not make a framebuffer of the client's buffer (its format or modifier).
+    FramebufferRefused,
+    /// The output is rotated.
+    OutputRotated,
+    /// Poise applies the gamma ramp (night light) itself, on an HDR output.
+    RampInHdr,
+}
+
+impl ScanoutDemotionReason {
+    /// Its name in the health log.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DisabledByConfig => "disabled",
+            Self::NonAtomicDevice => "not_atomic",
+            Self::SessionLocked => "locked",
+            Self::SoftwareCursorRequired => "software_cursor",
+            Self::NoFullscreenCandidate => "no_window",
+            Self::MultipleVisibleSurfaces => "other_surfaces",
+            Self::Subsurfaces => "subsurfaces",
+            Self::LayerSurfaceVisible => "layer_surface",
+            Self::GlassEffectActive => "glass",
+            Self::FractionalOpacity => "opacity",
+            Self::RoundedClip => "rounded",
+            Self::ClipRectCuts => "clipped",
+            Self::NonAxisAlignedTransform => "transform",
+            Self::BoundsMismatch => "size",
+            Self::NonOpaqueBuffer => "alpha",
+            Self::NoBufferAttached => "no_buffer",
+            Self::ColorSpaceMismatch => "color",
+            Self::AtomicTestRejected => "kms_test",
+            Self::NotADmabuf => "shm",
+            Self::FramebufferRefused => "framebuffer",
+            Self::OutputRotated => "rotated",
+            Self::RampInHdr => "ramp_in_hdr",
+        }
+    }
 }
 
 /// Planned assignment for an output's KMS primary plane.
@@ -241,6 +284,25 @@ pub(crate) fn plan_cursor_plane(
     }
 }
 
+/// What keeps the window from being the only thing on the output, for the health log.
+fn why_not_alone(foreground: &[&ResolvedNode]) -> ScanoutDemotionReason {
+    let window = |n: &ResolvedNode| match n.kind {
+        SceneNodeKind::SurfaceInstance { window, .. } => window,
+        _ => None,
+    };
+    let first = window(foreground[0]);
+    if first.is_some() && foreground.iter().all(|n| window(n) == first) {
+        ScanoutDemotionReason::Subsurfaces
+    } else if foreground
+        .iter()
+        .any(|n| matches!(n.kind, SceneNodeKind::LayerSurface { .. }))
+    {
+        ScanoutDemotionReason::LayerSurfaceVisible
+    } else {
+        ScanoutDemotionReason::MultipleVisibleSurfaces
+    }
+}
+
 pub(crate) fn analyze_direct_scanout(
     paint_list: &[ResolvedNode],
     output_rect: Rect,
@@ -283,7 +345,7 @@ pub(crate) fn analyze_direct_scanout(
         return Err(ScanoutDemotionReason::NoFullscreenCandidate);
     }
     if foreground.len() != 1 {
-        return Err(ScanoutDemotionReason::MultipleVisibleSurfaces);
+        return Err(why_not_alone(&foreground));
     }
     let candidate = foreground[0];
     if candidate.glass.is_some() {

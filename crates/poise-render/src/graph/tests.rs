@@ -589,6 +589,11 @@ fn overlay_plane_plan_and_tearing_async_flip_negotiation() {
         !graph.direct_scanout,
         "two stacked surfaces cannot direct-scanout"
     );
+    let because = |reason| PrimaryPlanePlan::GpuComposite { reason };
+    assert_eq!(
+        graph.kms_plan.primary,
+        because(ScanoutDemotionReason::MultipleVisibleSurfaces)
+    );
     assert_eq!(
         graph.kms_plan.overlays.len(),
         1,
@@ -660,4 +665,45 @@ fn overlay_plane_plan_and_tearing_async_flip_negotiation() {
     );
     assert!(vsync_graph.direct_scanout);
     assert!(!vsync_graph.kms_plan.async_flip);
+}
+
+#[test]
+fn a_refusal_tells_subsurfaces_from_layer_surfaces() {
+    let output = Rect::new(0.0, 0.0, 1280.0, 720.0);
+    let mut scene = SceneGraph::new();
+    let mut add = |id: u64, window: Option<u64>| {
+        let surface = scene.surfaces.create_surface();
+        let buffer = BufferHandle {
+            id,
+            generation: 1,
+            width: 1280,
+            height: 720,
+            opaque: true,
+        };
+        scene
+            .surfaces
+            .commit_buffer(surface, Some(buffer), Vec::new());
+        let kind = match window {
+            Some(w) => SceneNodeKind::SurfaceInstance {
+                surface,
+                window: Some(poise_types::WindowId(w)),
+                use_frozen_snapshot: false,
+            },
+            None => SceneNodeKind::LayerSurface {
+                surface,
+                namespace: "osd".to_owned(),
+            },
+        };
+        scene.add_node(scene.root, kind, output);
+        match RenderGraph::compile(&scene, output, vec![output])
+            .kms_plan
+            .primary
+        {
+            PrimaryPlanePlan::GpuComposite { reason } => reason.as_str(),
+            PrimaryPlanePlan::DirectScanout { .. } => "direct",
+        }
+    };
+    assert_eq!(add(1, Some(1)), "direct");
+    assert_eq!(add(2, Some(1)), "subsurfaces");
+    assert_eq!(add(3, None), "layer_surface");
 }
