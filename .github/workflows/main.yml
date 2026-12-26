@@ -11,6 +11,8 @@ permissions:
   contents: read
 
 concurrency:
+  # Only the newest commit waits behind a run: after quick merges some commits have no answer.
+  # dev/gate.sh runs the VMs itself for a commit without one.
   group: main-${{ github.ref }}
 
 jobs:
@@ -32,11 +34,10 @@ jobs:
         run: nix build --no-link --print-build-logs .#checks.x86_64-linux.desktop-compat-smoke
       - name: Let the build users open KVM
         run: sudo chmod 666 /dev/kvm
-      - name: Login and upgrade in virtual machines
-        run: |
-          c=.#checks.x86_64-linux
-          nix build --no-link --print-build-logs --keep-going --max-jobs 1 \
-            $c.login-session $c.login-fallback $c.host-upgrade $c.install
+      # All of the flake's checks, so that a new one is never left out: dev/gate.sh skips them for a
+      # commit that passed here.
+      - name: Login and upgrade in virtual machines, and the rest of the flake
+        run: nix flake check --print-build-logs --keep-going --max-jobs 1
 
   package-arm:
     name: Package (ARM)

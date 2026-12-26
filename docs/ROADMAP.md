@@ -75,6 +75,5 @@ Left out of 0.9 so that it gets finished. What people miss most comes first afte
 
 ## Before something lands
 
-`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo nextest run --workspace` and `nix flake check`. See
-[TESTING_AND_HARNESS.md](TESTING_AND_HARNESS.md).
+`just pr`, and GitHub runs the rest on the pull request. `just gate` before a release. See
+[TESTING_AND_HARNESS.md](TESTING_AND_HARNESS.md#what-to-run-and-when).

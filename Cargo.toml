@@ -119,10 +119,9 @@ libseat = { version = "0.2", default-features = false }
 drm = "0.14"
 
 [profile.dev]
-opt-level = 0
+# Backtraces with line numbers, and nothing for a debugger: smaller files and faster links.
 debug = "line-tables-only"
 split-debuginfo = "unpacked"
-incremental = true
 
 # Optimize external dependencies (including Smithay) so nested sessions and tests run smoothly
 # while workspace crates stay at opt-level 0 for sub-second incremental rebuilds.
