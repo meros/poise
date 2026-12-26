@@ -12,6 +12,7 @@ mod ai_v03_control_plane;
 mod ai_v04_virtual_input;
 mod ai_v04_visual_diff;
 mod ai_v05_governance;
+mod child_ends;
 mod child_env;
 mod chrome_redraw;
 mod client_disconnect;

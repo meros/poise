@@ -14,6 +14,8 @@
   do](PRIVATE_WINDOWS.md).
 - **A panel can ask what Poise can do:** `poise_features` in the answer to `get_version`. [Interfaces
   for panels](PANELS.md) says what each name promises.
+- A program that Poise started and that ended is gone from the process list. Before, it stayed there as
+  `<defunct>` until the next switch or login.
 - The look `win31` is now called `retro`. The old name still works in a config, in a command and
   over a live switch.
 - **The look can be set.** Every setting of borders, corners, blur, shadows, titles and motion works
