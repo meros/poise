@@ -341,6 +341,27 @@ fn the_layout_switches_by_command_and_panels_hear_of_it() {
     assert_eq!(keymap["input"]["xkb_active_layout_name"], "Swedish");
 }
 
+/// Posture's layout button sends this.
+#[test]
+fn an_app_hears_the_new_layout() {
+    let desk = Desk::new("input * xkb_layout us,se,de\n");
+    let mut client = RawClient::connect(&desk.comp.wayland_socket);
+    let seat = client.global("wl_seat");
+    let keyboard = client.call(seat, "get_keyboard", vec![]);
+    let window = client.window("app");
+    client.draw(window.surface, 800, 600, 0xff33_66aa);
+    client.roundtrip();
+    for (command, layout) in [("next", 1), ("2", 2), ("next", 0), ("prev", 2)] {
+        client.events.clear();
+        desk.ok(&format!("input type:keyboard xkb_switch_layout {command}"));
+        client.roundtrip();
+        let told = client.of(keyboard, "modifiers").last().expect("modifiers");
+        assert_eq!(told.word(4), layout, "{command}");
+        let index = &desk.device("1:1:poise-keyboard")["xkb_active_layout_index"];
+        assert_eq!(*index, layout, "{command}");
+    }
+}
+
 #[test]
 fn a_keymap_file_takes_the_place_of_the_names() {
     let dir = tempfile::tempdir().expect("dir");
