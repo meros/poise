@@ -146,10 +146,11 @@ impl PoiseState {
             TabletToolType::Mouse | TabletToolType::Lens
         );
         let at = if relative {
-            self.clamp_pointer_to_outputs(Point::new(
+            let to = Point::new(
                 self.pointer_pos.x + event.delta.0 as f32,
                 self.pointer_pos.y + event.delta.1 as f32,
-            ))
+            );
+            self.along_screens(self.pointer_pos, to)
         } else {
             match self.place_of(event.device, event.at.0, event.at.1) {
                 Place::At(at) => at,

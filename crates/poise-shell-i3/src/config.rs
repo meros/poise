@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use poise_config::{AccelProfile, AppearanceConfig, LookKind, PoiseConfig};
 use poise_look_edge::{EdgeStyle, ReconcilerConfig};
-use poise_types::{OutputId, TitleBars, TitleClass, TitleColors};
+use poise_types::{HideCursor, OutputId, TitleBars, TitleClass, TitleColors};
 use poise_wm::{InputDeviceInfo, WmState};
 use tracing::{info, warn};
 
@@ -35,6 +35,7 @@ impl ShellI3 {
     pub(crate) fn refresh_engine_config(&mut self) {
         let locked = crate::bindings::locked_bindings(&self.keymap);
         let mut engine = self.config.engine_config();
+        engine.input.hide_cursor = engine.input.hide_cursor.with(self.hide_cursor_set);
         engine.locked_bindings = locked.iter().map(|(b, _)| b.clone()).collect();
         let ipc = self.ipc.socket_path.to_string_lossy().into_owned();
         engine.child_env = vec![
@@ -232,6 +233,7 @@ impl ShellI3 {
         self.config_raw = config_text(&next, Some(path.as_path()));
         let exec_always = next.startup_exec_always.clone();
         self.config = next;
+        self.hide_cursor_set = HideCursor::default();
         self.refresh_engine_config();
         // Not here: an agent's own request may have asked for the reload.
         self.ai_socket_stale = true;

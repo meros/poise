@@ -258,6 +258,8 @@ pub struct PoiseState {
 
     // Wayland <-> Plane 1/2/4 bridges
     pub pointer_pos: Point,
+    /// The screen that the pointer was on when it last moved.
+    pub(crate) pointer_screen: Option<OutputId>,
     /// What [`Self::rebase_pointer`] last looked at and what the pointer was last sent over.
     pointer_rebase: PointerRebase,
     pub current_modifiers: Modifiers,
@@ -572,6 +574,7 @@ impl PoiseState {
             engine_config: config,
             world,
             pointer_pos: Point::new(0.0, 0.0),
+            pointer_screen: None,
             pointer_rebase: PointerRebase::default(),
             current_modifiers: Modifiers::NONE,
             keys: crate::keys::KeyRouter::default(),

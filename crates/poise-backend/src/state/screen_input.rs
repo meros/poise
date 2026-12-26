@@ -4,6 +4,7 @@
 //! Nothing here has a timer: it all runs on an event of the device.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use poise_input::Modifiers;
 use poise_math::{Point, Rect};
@@ -95,8 +96,10 @@ pub struct ScreenInput {
     pub(super) tablet_seats: HashMap<ClientId, u32>,
     /// No client has the mouse pointer, whatever is under it: a finger or a pen was used last.
     pub(crate) pointer_away: bool,
-    /// The cursor's image while a touch hides the cursor.
+    /// The cursor's image while a touch or `hide_cursor` hides the cursor.
     hidden_cursor: Option<CursorImageStatus>,
+    /// When the mouse was last used ([`PoiseState::now_ms`]), for `hide_cursor <ms>`.
+    pointer_used_ms: u64,
     /// The pointer events being sent now come from a finger.
     pub(super) finger_drives: bool,
     /// Take the `poise_test_*` commands that act as a touchscreen or a pen. Only the test harness
@@ -429,15 +432,77 @@ impl PoiseState {
 
     /// A touch hides the cursor, as in sway.
     pub(super) fn hide_pointer(&mut self) {
-        if self.send_pointer_away() && self.screen_input.hidden_cursor.is_none() {
+        if self.send_pointer_away() {
+            self.hide_cursor();
+        }
+    }
+
+    fn hide_cursor(&mut self) {
+        if self.screen_input.hidden_cursor.is_none() {
             let image = std::mem::replace(&mut self.cursor_status, CursorImageStatus::Hidden);
             self.screen_input.hidden_cursor = Some(image);
             self.cursor_dirty = true;
         }
     }
 
+    /// `hide_cursor`: the pointer is not used now. As in sway, the app under it hears that it left.
+    /// Not when an app holds the pointer (a game that is played with keys and mouse would lose it),
+    /// nor while a button is down or something is dragged: then only its picture goes.
+    fn hide_unused_pointer(&mut self) {
+        if self.screen_input.hidden_cursor.is_some() {
+            return;
+        }
+        if self.active_pointer_constraint().is_none() {
+            self.send_pointer_away();
+        }
+        self.hide_cursor();
+    }
+
+    /// A key went down: `hide_cursor when-typing`. Any key, as in sway: a modifier and a shortcut
+    /// too.
+    pub(crate) fn hide_pointer_for_key(&mut self) {
+        if self
+            .input_protocols
+            .applied_input
+            .hide_cursor
+            .typing_hides()
+            && !self.input_held
+        {
+            self.hide_unused_pointer();
+        }
+    }
+
+    /// How long until `hide_cursor <ms>` hides the pointer, if it will. Not while a button is
+    /// down, as in sway.
+    #[must_use]
+    pub fn next_pointer_hide(&self) -> Option<Duration> {
+        let after = self
+            .input_protocols
+            .applied_input
+            .hide_cursor
+            .timeout_ms()?;
+        if self.screen_input.hidden_cursor.is_some() || !self.buttons_down.is_empty() {
+            return None;
+        }
+        let due = self.screen_input.pointer_used_ms + after;
+        Some(Duration::from_millis(due.saturating_sub(self.now_ms())))
+    }
+
+    /// Hide the pointer if its time is over.
+    pub fn tick_pointer_hide(&mut self) {
+        if self.next_pointer_hide() == Some(Duration::ZERO) {
+            self.hide_unused_pointer();
+        }
+    }
+
+    /// The time of `hide_cursor <ms>` starts now.
+    pub(crate) fn restart_pointer_hide(&mut self) {
+        self.screen_input.pointer_used_ms = self.now_ms();
+    }
+
     /// The cursor shows where a pen over a client is.
     pub(super) fn pen_takes_pointer(&mut self) {
+        self.restart_pointer_hide();
         self.send_pointer_away();
         self.show_cursor();
     }
@@ -452,12 +517,12 @@ impl PoiseState {
     /// The mouse is used (or something that acts as one). `refocus`: no motion follows that gives
     /// the pointer to what is under it.
     pub(crate) fn pointer_is_back(&mut self, refocus: bool) {
-        if !self.screen_input.pointer_away || self.screen_input.finger_drives {
+        if self.screen_input.finger_drives {
             return;
         }
-        self.screen_input.pointer_away = false;
+        self.restart_pointer_hide();
         self.show_cursor();
-        if !refocus {
+        if !std::mem::take(&mut self.screen_input.pointer_away) || !refocus {
             return;
         }
         if self.is_session_locked() {

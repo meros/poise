@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::bindings::{GestureBinding, InputAction, Keybinding, SwitchBinding};
 use poise_input::{Modifiers, ShortcutsInhibitorPolicy, parse_gesture_spec};
-use poise_types::{BadValue, Setting, TitleBars, TitleClass, TitleColors};
+use poise_types::{BadValue, HideCursor, Setting, TitleBars, TitleClass, TitleColors};
 use poise_wm::{
     BACKGROUND_FALLBACK, BORDER_NORMAL, FocusWrapping, HideEdgeBorders, LayoutMode, NoEffect,
     SmartBorders, SmartGaps, TRANSFORM_DIRECTION, WorkspaceAssignment,
@@ -1441,7 +1441,7 @@ fn parse_bindgesture(line: &str) -> Option<GestureBinding> {
     })
 }
 
-/// `seat <name> <setting...>` (`shortcuts_inhibitor` and `xcursor_theme` affect Poise). `Err` says what
+/// `seat <name> <setting...>` (`hide_cursor`, `shortcuts_inhibitor` and `xcursor_theme` affect Poise). `Err` says what
 /// happens instead.
 fn apply_seat_directive(cfg: &mut PoiseConfig, tokens: &[String]) -> Result<(), String> {
     let key = tokens.first().map_or("", String::as_str);
@@ -1471,9 +1471,16 @@ fn apply_seat_directive(cfg: &mut PoiseConfig, tokens: &[String]) -> Result<(), 
             });
             return Ok(());
         }
+        "hide_cursor" => {
+            let args: Vec<&str> = tokens[1..].iter().map(String::as_str).collect();
+            let set = HideCursor::parse(&args).map_err(|err| format!("{err}, ignored"))?;
+            cfg.input.hide_cursor = cfg.input.hide_cursor.with(set);
+            return Ok(());
+        }
         "attach" | "fallback" => "Poise has one seat with all devices",
-        "cursor" | "hide_cursor" | "idle_inhibit" | "keyboard_grouping" | "lock_exempt"
-        | "pointer_constraint" => "the seat keeps the default",
+        "cursor" | "idle_inhibit" | "keyboard_grouping" | "lock_exempt" | "pointer_constraint" => {
+            "the seat keeps the default"
+        }
         _ => return Err("unknown seat setting, ignored".to_string()),
     };
     Err(format!("not supported by Poise, ignored: {effect}"))

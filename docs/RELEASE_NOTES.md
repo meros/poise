@@ -23,6 +23,12 @@
 - **`poise_edge { ... }`** holds what only this look has: a ring for a lone window, the mark for the
   next window, thin lines, light or dark, the shape of corners, shadows under tiles, solid tabs, and
   the times of each motion.
+- **The pointer cannot leave the screens.** It slides along the edge, and crosses only where two
+  screens touch. When its screen is unplugged it goes to the nearest one.
+- **The pointer can hide while you type:** `seat * hide_cursor when-typing enable`, as in sway, and
+  `seat * hide_cursor 3000` after three seconds without use. Both are off by default.
+- `poise-host ctl` and `poisectl` end quietly when the program that reads their output ends first.
+- Apps no longer lose touch for a moment when Poise crashes right after a touchscreen was added.
 - **A value out of range says so,** with the file, the line and what fits, and the old value stays.
   Before, some were bent to the nearest one or dropped without a word.
 

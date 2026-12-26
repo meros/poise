@@ -293,9 +293,13 @@ impl PoiseState {
             Some(active) => {
                 let clamped =
                     confine_point(&active.region, active.bounds, self.pointer_pos, target);
-                self.forward_pointer_motion_unconstrained(clamped, time_msec);
+                let at = self.along_screens(self.pointer_pos, clamped);
+                self.forward_pointer_motion_unconstrained(at, time_msec);
             }
-            None => self.forward_pointer_motion_unconstrained(target, time_msec),
+            None => {
+                let at = self.along_screens(self.pointer_pos, target);
+                self.forward_pointer_motion_unconstrained(at, time_msec);
+            }
         }
         self.send_relative_motion(dx, dy, dx_unaccel, dy_unaccel, utime);
         self.refresh_pointer_constraint();
@@ -414,7 +418,7 @@ impl PoiseState {
             });
             debug!("pointer constraint deactivated (focus changed)");
             if let (Some(h), Some(o)) = (hint, origin) {
-                self.pointer_pos = Point::new(o.x + h.x as f32, o.y + h.y as f32);
+                self.pointer_pos = self.on_screens(Point::new(o.x + h.x as f32, o.y + h.y as f32));
                 self.cursor_dirty = true;
             }
         }
@@ -548,6 +552,7 @@ impl PoiseState {
     /// gesture go, they are replayed to the client in order, so no swipe is lost. While the session
     /// is locked the shell gets nothing.
     fn gesture_phase(&mut self, kind: GestureKind, phase: GesturePhase, time: u32) {
+        self.pointer_is_back(true);
         if let GesturePhase::Begin { .. } = phase {
             self.idle_notifier_state.notify_activity(&self.seat);
             // A begin without the last end: end that one first.
@@ -776,6 +781,9 @@ impl PoiseState {
         }
         let prev = std::mem::replace(&mut self.input_protocols.applied_input, next.clone());
         self.input_protocols.input_config_generation += 1;
+        if prev.hide_cursor != next.hide_cursor {
+            self.restart_pointer_hide();
+        }
         if let Some(keyboard) = self.seat.get_keyboard() {
             let xkb_changed = prev.xkb_layout != next.xkb_layout
                 || prev.xkb_variant != next.xkb_variant

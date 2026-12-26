@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use poise_types::{AdaptiveSync, OutputDirective, OutputTransform, Wallpaper};
+use poise_types::{AdaptiveSync, HideCursor, OutputDirective, OutputTransform, Wallpaper};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -200,6 +200,9 @@ pub struct InputConfig {
     /// programs Poise starts (`XCURSOR_THEME`, `XCURSOR_SIZE`). `None` keeps the environment's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xcursor_theme: Option<XcursorTheme>,
+    /// Sway `seat * hide_cursor <ms>` and `seat * hide_cursor when-typing enable|disable`.
+    #[serde(default, skip_serializing_if = "HideCursor::is_default")]
+    pub hide_cursor: HideCursor,
     /// Sway `input <selector> map_to_output <output>` for touchscreens and pens, in config order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub map_to_output: Vec<OutputMapping>,
@@ -259,6 +262,7 @@ impl Default for InputConfig {
             shortcuts_inhibitor: ShortcutsInhibitorPolicy::Enable,
             shortcuts_inhibit_escape: "Mod4+Escape".to_string(),
             xcursor_theme: None,
+            hide_cursor: HideCursor::default(),
             map_to_output: Vec::new(),
         }
     }

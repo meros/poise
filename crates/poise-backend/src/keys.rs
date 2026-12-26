@@ -127,6 +127,9 @@ fn is_modifier_key(state: &xkb::State, keycode: Keycode) -> bool {
 impl PoiseState {
     pub fn forward_key(&mut self, keycode: Keycode, state: KeyState, time_msec: u32) {
         self.idle_notifier_state.notify_activity(&self.seat);
+        if state == KeyState::Pressed {
+            self.hide_pointer_for_key();
+        }
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
@@ -540,6 +543,9 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for PoiseStat
                 key, state: down, ..
             } => {
                 state.idle_notifier_state.notify_activity(&state.seat);
+                if *down == 1 {
+                    state.hide_pointer_for_key();
+                }
                 if let Some(kbd) = state.keys.virtual_keyboards.get(&id) {
                     // evdev code -> XKB keycode (+8).
                     let keycode = Keycode::new(key.saturating_add(8));

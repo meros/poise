@@ -52,7 +52,7 @@ use poise_look_edge::{ReconcilerConfig, SceneReconciler};
 use poise_look_retro::RetroLook;
 use poise_scene::SceneGraph;
 use poise_shell::{Event, PanelsUnder, World};
-use poise_types::{LayerEffects, OutputId, Setting, TitleClass, TitleColors};
+use poise_types::{HideCursor, LayerEffects, OutputId, Setting, TitleClass, TitleColors};
 use poise_wm::{LayoutDiff, WindowId, WmCommand, WmEvent, WmState};
 
 pub use poise_presence as presence;
@@ -96,6 +96,8 @@ pub struct ShellI3 {
     pub(crate) title_colors_set: Vec<(TitleClass, TitleColors)>,
     /// The settings that commands changed, one of each name, until a reload.
     pub(crate) settings_set: Vec<Setting>,
+    /// `seat <name> hide_cursor` as a command, over what the config says.
+    pub(crate) hide_cursor_set: HideCursor,
     /// What `GET_CONFIG` answers: the loaded file's text ([`config::config_text`]).
     pub config_raw: String,
     /// The key and switch bindings, with every key under the name presses are read as.
@@ -166,6 +168,7 @@ impl ShellI3 {
             background_set: None,
             title_colors_set: Vec::new(),
             settings_set: Vec::new(),
+            hide_cursor_set: HideCursor::default(),
             keys: bindings::KeyRouter::default(),
             gestures: poise_input::GestureTracker::new(),
             gesture_claim: gesture::Claim::None,

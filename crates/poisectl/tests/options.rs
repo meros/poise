@@ -32,3 +32,18 @@ fn an_unknown_option_is_an_error_and_no_command() {
     let out = poisectl(&["exec", "foot", "--version"]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
 }
+
+/// `poisectl ... | grep -q x`: grep ends at the first match.
+#[test]
+fn a_reader_that_ends_early_is_no_error() {
+    let (reader, writer) = std::os::unix::net::UnixStream::pair().expect("a pair of sockets");
+    drop(reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_poisectl"))
+        .arg("--version")
+        .stdout(std::os::fd::OwnedFd::from(writer))
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .expect("poisectl runs");
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+}

@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use poise_shell::config::or_default;
 use poise_shell::{Effect, Effects, Engine};
-use poise_types::{LookKind, Setting, TitleClass, TitleColors, Wallpaper};
+use poise_types::{HideCursor, LookKind, Setting, TitleClass, TitleColors, Wallpaper};
 use poise_wm::{OutputRef, OwnGaps, SideGaps, WindowRule, WmState};
 use serde::{Deserialize, Serialize, Serializer};
 use tracing::warn;
@@ -40,6 +40,9 @@ pub(crate) struct RuntimeSettings {
     /// Settings of the look, as the commands that set them.
     #[serde(deserialize_with = "those_that_read")]
     settings: Vec<Setting>,
+    /// `seat <name> hide_cursor`.
+    #[serde(deserialize_with = "or_default")]
+    hide_cursor: HideCursor,
     #[serde(deserialize_with = "or_default")]
     floating_snap: Option<bool>,
     #[serde(deserialize_with = "or_default")]
@@ -95,6 +98,7 @@ impl ShellI3 {
             workspace_gaps: (wm.workspace_gaps != config.workspace_gaps)
                 .then(|| wm.workspace_gaps.clone()),
             settings: self.settings_set.clone(),
+            hide_cursor: self.hide_cursor_set,
             floating_snap: (wm.snap.enabled != config.layout.floating_snap)
                 .then_some(wm.snap.enabled),
             hide_lone_tab: (wm.hide_lone_tab != config.appearance.hide_lone_tab)
@@ -136,6 +140,9 @@ impl ShellI3 {
             events.extend(self.change_look(look));
         }
         events.extend(self.change_settings(settings.settings));
+        if !settings.hide_cursor.is_default() {
+            self.set_hide_cursor(settings.hide_cursor, fx);
+        }
         if let Some(on) = settings.floating_snap {
             self.wm.snap.enabled = on;
         }
@@ -174,6 +181,13 @@ impl ShellI3 {
         }
         events.extend(wm.relayout_all());
         self.handle_wm_events(eng, events, fx);
+    }
+
+    /// `seat <name> hide_cursor` as a command: it holds until a reload.
+    pub(crate) fn set_hide_cursor(&mut self, set: HideCursor, fx: &mut Effects) {
+        self.hide_cursor_set = self.hide_cursor_set.with(set);
+        self.refresh_engine_config();
+        fx.push(Effect::Configure(Box::new(self.engine.clone())));
     }
 
     /// `output ... bg <source> <mode>`: stays until a reload brings another wallpaper.

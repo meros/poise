@@ -184,6 +184,7 @@ impl PoiseState {
         if self.primary_output_id.is_none() {
             self.primary_output_id = Some(output_id);
         }
+        self.keep_pointer_on_screens();
 
         self.outputs.insert(
             output_id,
@@ -243,7 +244,14 @@ impl PoiseState {
             logical_w,
             logical_h,
         );
+        let under_pointer = self
+            .output_rect_for(output_id)
+            .filter(|_| self.screen_with_pointer() == Some(output_id));
         self.world_output_changed(output_id, new_rect, scale, mode.refresh);
+        match under_pointer {
+            Some(was) => self.carry_pointer(output_id, was, new_rect),
+            None => self.keep_pointer_on_screens(),
+        }
         self.deliver(&poise_shell::Event::OutputChanged { output: output_id });
         self.arrange_layer_surfaces();
         self.reconfigure_lock_surface(output_id, new_rect);
@@ -292,6 +300,7 @@ impl PoiseState {
             self.scene.surfaces.remove(removed.surface_id);
         }
         let removed = self.world_output_removed(output_id);
+        self.keep_pointer_on_screens();
         if self.primary_output_id == Some(output_id) {
             // The plan is applied after the events below; until then, the output the WM falls
             // back to: the focused one if it stays, else the first.
