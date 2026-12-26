@@ -2,7 +2,7 @@
 //! what its titles are, and that nothing is left moving once a change is over.
 
 use poise_look_edge::{EdgeStyle, ReconcilerConfig};
-use poise_math::{Rect, Srgba};
+use poise_math::{Point, Rect, Srgba};
 use poise_scene::{SceneGraph, SceneNode, SceneNodeKind};
 use poise_testkit::LookRig;
 use poise_types::{TitleBars, TitleColors, WindowId};
@@ -232,6 +232,65 @@ fn only_what_is_loose_casts_a_shadow() {
     r.run("move scratchpad");
     r.run("scratchpad show");
     assert_eq!(r.shadows(b), [60.0, 6.0]);
+}
+
+/// The edges that the shadows of `window` are cast from, less those of the window as it is drawn.
+/// 0 is a shadow that fits its window.
+fn cast_off(r: &Rig, window: WindowId) -> f32 {
+    let group = r.fx.group_node_for_window(window).expect("drawn");
+    let at = r.scene.get(group).expect("in the scene").local_rect;
+    let casts = r.parts(window).into_iter().filter_map(|n| match n.kind {
+        SceneNodeKind::WindowShadow {
+            blur_radius,
+            offset,
+            ..
+        } => {
+            let cast = n.local_rect.expand(-blur_radius);
+            let (x, y) = (cast.x - offset[0], cast.y - offset[1]);
+            Some(
+                [x - at.x, y - at.y, cast.w - at.w, cast.h - at.h]
+                    .into_iter()
+                    .fold(0.0, |most: f32, by| most.max(by.abs())),
+            )
+        }
+        _ => None,
+    });
+    casts.fold(0.0, f32::max)
+}
+
+#[test]
+fn a_shadow_fits_its_window_while_it_is_put_down() {
+    // Let go in the open, and over the left edge, where it takes half of the output.
+    for (to, snaps) in [(300.0, false), (0.0, true)] {
+        let mut r = Rig::new(true);
+        r.open("a");
+        let b = r.open("b");
+        r.run("floating toggle");
+        r.pass(1500);
+        r.wm.snap.enabled = snaps;
+        r.wm.pointer = Some(Point::new(0.0, 360.0));
+        let from = r.wm.begin_floating_drag(b).expect("it floats");
+        for step in 1..=20 {
+            let x = from.x + (to - from.x) * step as f32 / 20.0;
+            r.wm.update_floating_drag(b, Rect { x, ..from });
+            r.pass(16);
+        }
+        r.pass(500);
+        assert_eq!(r.shadows(b), [60.0, 6.0], "carried");
+        r.wm.end_floating_drag(b);
+        assert_eq!(r.wm.snap.snapped.is_some(), snaps);
+        let mut reach = 60.0;
+        for frame in 0..90 {
+            r.pass(16);
+            let off = cast_off(&r, b);
+            assert!(off < 0.1, "snaps {snaps}, frame {frame}: {off} px off");
+            let now = r.shadows(b)[0];
+            assert!(now <= reach, "snaps {snaps}, frame {frame}: it grows");
+            reach = now;
+        }
+        assert_eq!(r.shadows(b), [26.0, 3.0]);
+        assert!(r.still());
+    }
 }
 
 #[test]
