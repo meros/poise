@@ -179,6 +179,7 @@ impl NormalMode {
                     source: surface,
                     window: Some(win),
                     prefer_mipmapped: true,
+                    cut: None,
                 },
                 local_rect: pip_rect,
                 transform: Mat4::IDENTITY,

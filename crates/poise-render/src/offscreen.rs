@@ -1585,6 +1585,7 @@ mod tests {
                 source: src_surf,
                 window: None,
                 prefer_mipmapped: true,
+                cut: None,
             },
             Rect::new(40.0, 40.0, 64.0, 64.0),
         );

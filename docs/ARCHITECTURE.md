@@ -147,7 +147,8 @@ SDR. Peak, frame average, black and primaries come from the EDID.
 - **Wayland.** The adapters are in `crates/poise-backend/src/`. A client from a sandbox
   (`wp-security-context-v1`) does not see the protocols for capture, injected input and window
   lists. Not built: `ext-workspace`, `xdg-foreign`, `fifo`, `commit-timing`,
-  `ext-background-effect`.
+  `ext-background-effect`. Poise's own is `poise_window_view_v1`: a panel shows a window live, and
+  Poise draws it ([ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#windows-in-a-panel)).
 - **`SWAYSOCK`** speaks sway's IPC, so `swaymsg`, bars and scripts work.
 - **`POISE_AI_SOCK`** is JSON-RPC for agents: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md). A
   program that connects without a token has all rights, so any program of the same user can use it.

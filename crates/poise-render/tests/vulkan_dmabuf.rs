@@ -295,6 +295,7 @@ fn surface(buffer: BufferHandle, rect: Rect) -> DrawOp {
         world_bounds: rect,
         opacity: 1.0,
         clip: None,
+        rounded: None,
         fill_key: None,
         srgb_blend: true,
         is_clone: false,

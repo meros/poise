@@ -42,6 +42,41 @@ pub struct HeavySides {
     pub color: LinearRgba,
 }
 
+/// A rectangle with circular corners.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RoundedRect {
+    pub rect: Rect,
+    /// Top left, top right, bottom right, bottom left.
+    pub radii: [f32; 4],
+}
+
+/// The part of a surface a [`SceneNodeKind::CloneNode`] shows, in the coordinates of the node's
+/// `local_rect`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ViewCut {
+    /// Where the whole content of the surface would be; `local_rect` is the part of it that shows.
+    pub full: Rect,
+    /// The rounded shape all parts of the view are cut by.
+    pub rounded: Option<RoundedRect>,
+}
+
+impl ViewCut {
+    /// The part of `buffer` that `shown` shows, when `whole` (all of it for `None`) is what fills
+    /// [`Self::full`].
+    fn sample(&self, shown: Rect, whole: Option<Rect>, buffer: BufferHandle) -> Rect {
+        let whole =
+            whole.unwrap_or_else(|| Rect::new(0.0, 0.0, buffer.width as f32, buffer.height as f32));
+        let sx = whole.w / self.full.w.max(1e-4);
+        let sy = whole.h / self.full.h.max(1e-4);
+        Rect::new(
+            whole.x + (shown.x - self.full.x) * sx,
+            whole.y + (shown.y - self.full.y) * sy,
+            shown.w * sx,
+            shown.h * sy,
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SceneNodeKind {
     Root,
@@ -74,7 +109,11 @@ pub enum SceneNodeKind {
     CloneNode {
         source: SurfaceId,
         window: Option<WindowId>,
+        /// Draw it from the small copy of its window. With a `cut` only where it is small enough
+        /// on the output for that.
         prefer_mipmapped: bool,
+        /// Show only a part of the surface; `None` fits all of it to the node.
+        cut: Option<Box<ViewCut>>,
     },
     SolidRect {
         color: LinearRgba,
@@ -1006,6 +1045,7 @@ impl SceneGraph {
                 source,
                 window,
                 prefer_mipmapped,
+                cut: None,
             },
             local_rect,
         )
@@ -2269,14 +2309,17 @@ impl SceneGraph {
                     rendering_intent,
                 }
             }
-            SceneNodeKind::CloneNode { source, .. } => {
+            SceneNodeKind::CloneNode { source, cut, .. } => {
                 let src = self.surfaces.get(*source);
                 let buffer = src.and_then(|s| s.effective_buffer(false));
                 let multi_sub = src.is_some_and(crate::surface::SurfaceSource::has_subsurfaces);
                 let surf_alpha = src.map_or(1.0, |s| s.alpha_multiplier);
-                let src_rect = src
-                    .and_then(|s| s.shown(false))
-                    .and_then(|(b, placement)| placement.sample_rect(b));
+                let src_rect =
+                    src.and_then(|s| s.shown(false))
+                        .and_then(|(b, placement)| match cut {
+                            Some(cut) => Some(cut.sample(local_rect, placement.sample_rect(b), b)),
+                            None => placement.sample_rect(b),
+                        });
                 let color_description = src.map_or_else(
                     ColorDescription::srgb,
                     crate::surface::SurfaceSource::effective_color_description,
@@ -2615,10 +2658,22 @@ fn hash_kind(h: &mut Fingerprint, kind: &SceneNodeKind) {
             source,
             window,
             prefer_mipmapped,
+            cut,
         } => {
             source.hash(h);
             window.hash(h);
             prefer_mipmapped.hash(h);
+            cut.is_some().hash(h);
+            if let Some(cut) = cut {
+                hash_rect(h, cut.full);
+                cut.rounded.is_some().hash(h);
+                if let Some(rounded) = cut.rounded {
+                    hash_rect(h, rounded.rect);
+                    for radius in rounded.radii {
+                        hash_f32(h, radius);
+                    }
+                }
+            }
         }
         SceneNodeKind::SolidRect { color } => hash_linear_rgba(h, *color),
         SceneNodeKind::HaloOutline {

@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use poise_math::{ColorDescription, LinearRgba, RenderingIntent, Srgba};
+use poise_math::{ColorDescription, LinearRgba, RenderingIntent, Squircle, Srgba};
 use poise_types::WindowId;
 
 use crate::graph::{ResolvedNode, SceneGraph, SceneNodeKind};
@@ -69,6 +69,15 @@ fn covered(node: &ResolvedNode, covers: &Covers) -> Option<ResolvedNode> {
         return None;
     }
     let mut node = node.clone();
+    // A solid area has one radius: the largest, as the picture is not there to be shown.
+    if let SceneNodeKind::CloneNode { cut: Some(cut), .. } = &node.kind
+        && let Some(rounded) = cut.rounded
+    {
+        let (sx, sy) = node.world_transform.approx_2d_scale();
+        let radius = rounded.radii.into_iter().fold(0.0, f32::max);
+        node.local_clip = Some(Squircle::new(radius, 2.0));
+        node.clip = Some(Squircle::new(radius * sx.min(sy), 2.0));
+    }
     node.kind = SceneNodeKind::SolidRect {
         color: Covers::color(),
     };

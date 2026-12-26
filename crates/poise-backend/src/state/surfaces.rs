@@ -5,6 +5,7 @@ use poise_scene::{
     BufferHandle, InputRegion, InputRegionOp, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
 };
 use poise_types::{OutputId, WindowId};
+use smithay::backend::renderer::buffer_dimensions;
 use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::reexports::wayland_server::Resource;
@@ -26,6 +27,7 @@ use crate::protocols::alpha_modifier::commit_surface_alpha;
 use crate::protocols::color_management::commit_surface_color_description;
 use crate::protocols::effect_shape::commit_surface_effect_shape;
 use crate::protocols::layer_shell::commit_layer_surface_state;
+use crate::protocols::window_view::committed_views;
 use crate::{delegate_alpha_modifier, delegate_effect_shape};
 
 /// Child `wl_subsurface` attached to a toplevel or layer surface.
@@ -168,6 +170,7 @@ impl PoiseState {
             self.surface_id_to_wl.remove(&sid);
             self.surface_latest_buffer.remove(&sid);
             self.surface_damage_commits.remove(&sid);
+            self.forget_views(sid);
             if let Some(sub) = self.subsurfaces.remove(&sid) {
                 self.scene.remove_node(sub.scene_node);
             }
@@ -343,6 +346,25 @@ impl PoiseState {
             .collect()
     }
 
+    /// The surfaces that make up the picture of `window` and where they lie in it, from the bottom
+    /// up. Empty before the window has drawn.
+    pub(crate) fn window_surfaces(&self, window: WindowId) -> Vec<(SurfaceId, Rect)> {
+        let Some(root) = self.window_surface_id(window) else {
+            return Vec::new();
+        };
+        let shown = self.scene.surfaces.get(root).and_then(|s| s.shown(false));
+        let Some((buffer, placement)) = shown else {
+            return Vec::new();
+        };
+        let content = placement.content_bounds(buffer);
+        let mut surfaces = vec![(root, Rect::new(0.0, 0.0, content.w, content.h))];
+        surfaces.extend(
+            (self.subsurface_rects(root).into_iter())
+                .map(|(sid, r)| (sid, Rect::new(r.x - content.x, r.y - content.y, r.w, r.h))),
+        );
+        surfaces
+    }
+
     /// Place each subsurface's node in its parent surface's node. Compared first: a frame in which
     /// no subsurface moved (a drag step: they move with their window's group) writes and allocates
     /// nothing.
@@ -379,6 +401,10 @@ impl PoiseState {
             self.scene
                 .surfaces
                 .set_color_description(sid, color_desc, intent);
+        }
+
+        if let Some(views) = with_states(surface, committed_views) {
+            self.set_views(sid, views);
         }
 
         // Sync buffer scale, input/opaque regions, and wp_viewporter src/dst.
@@ -596,7 +622,7 @@ impl CompositorHandler for PoiseState {
     fn commit(&mut self, surface: &WlSurface) {
         // Capture `linux-drm-syncobj-v1` acquire point and explicit `BufferAssignment::Removed`
         // BEFORE `on_commit_buffer_handler` consumes them.
-        let (acquire_point, buffer_removed, new_buffer) = with_states(surface, |states| {
+        let (acquire_point, buffer_removed, new_size) = with_states(surface, |states| {
             let acquire = {
                 let mut cached = states.cached_state.get::<DrmSyncobjCachedState>();
                 cached.current().acquire_point.clone()
@@ -604,9 +630,14 @@ impl CompositorHandler for PoiseState {
             let mut attrs = states.cached_state.get::<SurfaceAttributes>();
             let buffer = &attrs.current().buffer;
             let removed = matches!(buffer, Some(BufferAssignment::Removed));
-            let new = matches!(buffer, Some(BufferAssignment::NewBuffer(_)));
+            let new = match buffer {
+                Some(BufferAssignment::NewBuffer(buffer)) => Some(buffer_dimensions(buffer)),
+                _ => None,
+            };
             (acquire, removed, new)
         });
+
+        let new_buffer = new_size.is_some();
 
         on_commit_buffer_handler::<Self>(surface);
         Self::commit_desktop_compat(surface);
@@ -638,6 +669,8 @@ impl CompositorHandler for PoiseState {
         if buffer_removed && let Some(&window) = self.surface_to_window.get(&surface.id()) {
             self.keep_last_picture(window);
         }
+        let old_picture = (new_size.flatten())
+            .and_then(|size| self.picture_before_resize(surface, sid, (size.w, size.h)));
         self.sync_surface_attributes(surface, sid);
         let mut world_changed = self.scene.surfaces.generation() != surfaces_gen || buffer_removed;
         let had_buffer = self.scene.surfaces.get(sid).and_then(|s| s.live_buffer);
@@ -770,6 +803,10 @@ impl CompositorHandler for PoiseState {
             }
         }
 
+        if let Some(window) = old_picture {
+            self.drop_picture_of_same_size(window, sid);
+        }
+
         // If this surface is a custom zwlr-layer-shell surface, commit double-buffered layer state
         // and re-run the exclusive-zone solver.
         // A panel that only draws a new frame (a clock ticking) keeps its place: no arrange.
@@ -825,10 +862,9 @@ pub(crate) struct SubsurfaceUpdate {
     visible: bool,
 }
 
-/// Where `sub`'s node goes now, `None` when it or its parent is not in the scene.
-fn subsurface_update(scene: &SceneGraph, sub: &TrackedSubsurface) -> Option<SubsurfaceUpdate> {
-    let parent_node = scene.get(sub.scene_node)?.parent?;
-    let p = scene.get(parent_node)?;
+/// Where (0, 0) of the surface that `node` draws lies in the node's coordinates.
+pub(super) fn surface_origin(scene: &SceneGraph, node: SceneNodeId) -> Option<Point> {
+    let p = scene.get(node)?;
     let content_offset = match p.kind {
         SceneNodeKind::SurfaceInstance {
             surface,
@@ -845,13 +881,20 @@ fn subsurface_update(scene: &SceneGraph, sub: &TrackedSubsurface) -> Option<Subs
             .map_or(Point::ZERO, poise_scene::SurfaceSource::content_offset),
         _ => Point::ZERO,
     };
+    Some(Point::new(
+        p.local_rect.x - content_offset.x,
+        p.local_rect.y - content_offset.y,
+    ))
+}
+
+/// Where `sub`'s node goes now, `None` when it or its parent is not in the scene.
+fn subsurface_update(scene: &SceneGraph, sub: &TrackedSubsurface) -> Option<SubsurfaceUpdate> {
+    let parent_node = scene.get(sub.scene_node)?.parent?;
+    let p = scene.get(parent_node)?;
     // Subsurfaces are children of their parent surface inside its unified WindowGroup,
     // so they stay in unscaled layout space and inherit `Mat4` transform, opacity,
     // visibility, and `only_output` automatically.
-    let origin = Point::new(
-        p.local_rect.x - content_offset.x,
-        p.local_rect.y - content_offset.y,
-    );
+    let origin = surface_origin(scene, parent_node)?;
     let src = scene.surfaces.get(sub.surface_id);
     let (w, h) = src
         .and_then(|s| {

@@ -53,6 +53,7 @@ use crate::protocols::effect_shape::EffectShapeGlobalState;
 use crate::protocols::foreign_toplevel_list::ForeignToplevelList;
 use crate::protocols::layer_shell::LayerShellGlobalState;
 use crate::protocols::screencopy::ScreencopyState;
+use crate::protocols::window_view::WindowViewGlobalState;
 
 mod buffers;
 mod commands;
@@ -70,6 +71,7 @@ mod selection;
 mod surfaces;
 mod toplevels;
 mod touch;
+mod window_views;
 
 pub use buffers::{
     CommittedBufferRecord, PendingDmabufImport, PendingShmUpload, default_dmabuf_formats,
@@ -204,6 +206,9 @@ pub struct PoiseState {
     pub output_manager_state: OutputManagerState,
     pub effect_shape_state: EffectShapeGlobalState,
     pub alpha_modifier_state: AlphaModifierGlobalState,
+    _window_view_state: WindowViewGlobalState,
+    /// Windows that the scene draws inside the surfaces of clients.
+    pub(crate) window_views: window_views::WindowViews,
     pub color_management_state: ColorManagementState,
     pub input_protocols: InputProtocolState,
     pub(crate) input_devices: crate::input_devices::InputDevices,
@@ -474,6 +479,7 @@ impl PoiseState {
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
         let effect_shape_state = EffectShapeGlobalState::new::<Self>(&display_handle);
         let alpha_modifier_state = AlphaModifierGlobalState::new::<Self>(&display_handle);
+        let window_view_state = WindowViewGlobalState::new(&display_handle);
         let color_management_state = ColorManagementState::new::<Self>(&display_handle);
         let input_protocols = InputProtocolState::new(&display_handle, &config.input);
         let desktop_compat = DesktopCompatState::new(&display_handle, &primary_selection_state);
@@ -547,6 +553,8 @@ impl PoiseState {
             output_manager_state,
             effect_shape_state,
             alpha_modifier_state,
+            _window_view_state: window_view_state,
+            window_views: window_views::WindowViews::default(),
             color_management_state,
             input_protocols,
             input_devices,

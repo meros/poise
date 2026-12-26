@@ -10,3 +10,4 @@ pub mod screencopy;
 pub mod tables;
 pub mod tearing_control;
 pub mod virtual_pointer;
+pub mod window_view;

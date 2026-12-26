@@ -60,8 +60,9 @@ use crate::damage::{
 use crate::edge_fill::{EDGE_SAMPLE, edge_fill_texel, sampled_edge_color};
 use crate::font::GlyphAtlas;
 use crate::geometry::{
-    Outline, clipped_scissor, compute_scene_peak_ref, op_physical_bounds, quad_local_units,
-    quad_transform, rect_to_gl_scissor, shown_size, snap_to_pixels, texture_quad_transform,
+    Outline, QuadShape, clipped_scissor, compute_scene_peak_ref, op_physical_bounds,
+    quad_local_units, quad_transform, rect_to_gl_scissor, shown_size, snap_to_pixels,
+    texture_quad_transform, whole_shown,
 };
 use crate::graph::{
     CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, SceneSpace, ramp_texels,
@@ -1254,7 +1255,7 @@ impl GlesRenderBackend {
                                     tex.opaque || buffer.opaque,
                                     None,
                                     1.0,
-                                    None,
+                                    QuadShape::whole((out_w as f32, out_h as f32), None),
                                     None,
                                     false,
                                     &xform,
@@ -1410,7 +1411,7 @@ impl GlesRenderBackend {
                             false,
                             None,
                             1.0,
-                            None,
+                            QuadShape::whole((cursor_rect.w, cursor_rect.h), None),
                             None,
                             false,
                             &xform,
@@ -2137,7 +2138,7 @@ impl GlesPipeline {
             opaque,
             None,
             1.0,
-            None,
+            QuadShape::whole((cur_w as f32, cur_h as f32), None),
             None,
             false,
             &xform,
@@ -2277,7 +2278,7 @@ impl GlesPipeline {
             true,
             Some(src_crop),
             opacity,
-            None,
+            QuadShape::whole((dst_w, dst_h), None),
             None,
             false,
             &xform,
@@ -2517,7 +2518,7 @@ impl GlesPipeline {
                     group_fbo.tex,
                     [0.0, 0.0, 1.0, 1.0],
                     *opacity,
-                    phys_clip,
+                    QuadShape::whole(qsize, phys_clip),
                     out_w,
                     out_h,
                 );
@@ -2634,6 +2635,7 @@ impl GlesPipeline {
                 world_bounds,
                 opacity,
                 clip,
+                rounded,
                 fill_key,
                 srgb_blend,
                 mipmapped,
@@ -2655,18 +2657,22 @@ impl GlesPipeline {
                 let phys_clip = quad_clip(*clip, world_transform);
                 if let Some(tex) = textures.get(&buffer.id) {
                     // Use Lanczos-2 downscaled linear F16 pyramid when minified & mipmapped.
-                    let shown = shown_size(qsize, world_transform);
+                    let shape = rounded.map_or_else(
+                        || QuadShape::whole(qsize, phys_clip),
+                        |rounded| QuadShape::cut(rounded, *local_rect, qsize),
+                    );
+                    let size = (tex.texture.width() as f32, tex.texture.height() as f32);
+                    let shown = whole_shown(shown_size(qsize, world_transform), *src_rect, size);
                     if *mipmapped
                         && fill_key.is_none()
                         && SceneSpace::is_sdr_light(color_description)
                         && let Some(pyramid) = self.mipmap_cache.get(surface)
-                        && (shown.0 < tex.texture.width() as f32 * 0.85
-                            || shown.1 < tex.texture.height() as f32 * 0.85)
+                        && (shown.0 < size.0 * 0.85 || shown.1 < size.1 * 0.85)
                         && let Some(lvl) = pyramid.select_level(shown.0, shown.1)
                     {
                         let uv = tex.source_uv(*src_rect);
                         self.draw_linear_fbo_tex(
-                            gl, xform, qsize, lvl.tex, uv, *opacity, phys_clip, out_w, out_h,
+                            gl, xform, qsize, lvl.tex, uv, *opacity, shape, out_w, out_h,
                         );
                         return;
                     }
@@ -2697,7 +2703,7 @@ impl GlesPipeline {
                         tex.opaque || buffer.opaque,
                         src,
                         *opacity,
-                        phys_clip,
+                        shape,
                         *fill_key,
                         *srgb_blend,
                         &color_xform,
@@ -2927,12 +2933,13 @@ impl GlesPipeline {
         tex_id: GLuint,
         src_uv: [f32; 4],
         opacity: f32,
-        clip: Option<Squircle>,
+        shape: QuadShape,
         out_w: i32,
         out_h: i32,
     ) {
         let prog = &self.tex_2d_prog;
-        let (radius, exp) = clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent));
+        let [x, y, w, h] = shape.rect;
+        let [top_left, top_right, bottom_right, bottom_left] = shape.radii;
         let identity = Mat3::IDENTITY.to_cols_array();
         unsafe {
             gl.UseProgram(prog.id);
@@ -2971,9 +2978,15 @@ impl GlesPipeline {
             gl.Uniform1i(prog.u_y_inverted, 1);
             gl.Uniform1i(prog.u_opaque, 0);
             gl.Uniform1i(prog.u_srgb_blend, 0);
-            gl.Uniform2f(prog.u_rect_size, quad_size.0, quad_size.1);
-            gl.Uniform1f(prog.u_corner_radius, radius);
-            gl.Uniform1f(prog.u_squircle_exp, exp);
+            gl.Uniform4f(prog.u_shape, x, y, w, h);
+            gl.Uniform4f(
+                prog.u_corner_radii,
+                top_left,
+                top_right,
+                bottom_right,
+                bottom_left,
+            );
+            gl.Uniform1f(prog.u_squircle_exp, shape.exponent);
             gl.Uniform1f(prog.u_opacity, opacity);
             gl.Uniform1i(
                 prog.u_src_tf,
@@ -3001,7 +3014,7 @@ impl GlesPipeline {
         opaque: bool,
         src_rect: Option<Rect>,
         opacity: f32,
-        clip: Option<Squircle>,
+        shape: QuadShape,
         fill_key: Option<poise_types::FillKey>,
         srgb_blend: bool,
         color_xform: &SurfaceColorTransform,
@@ -3039,7 +3052,8 @@ impl GlesPipeline {
         };
 
         let [u0, v0, du, dv] = imported.source_uv(src_rect);
-        let (radius, exp) = clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent));
+        let [x, y, w, h] = shape.rect;
+        let [top_left, top_right, bottom_right, bottom_left] = shape.radii;
         let gamut_cols = color_xform.gamut_matrix.to_cols_array();
 
         unsafe {
@@ -3066,9 +3080,15 @@ impl GlesPipeline {
             );
             gl.Uniform1i(prog.u_opaque, i32::from(opaque));
             gl.Uniform1i(prog.u_srgb_blend, i32::from(srgb_blend));
-            gl.Uniform2f(prog.u_rect_size, quad_size.0, quad_size.1);
-            gl.Uniform1f(prog.u_corner_radius, radius);
-            gl.Uniform1f(prog.u_squircle_exp, exp);
+            gl.Uniform4f(prog.u_shape, x, y, w, h);
+            gl.Uniform4f(
+                prog.u_corner_radii,
+                top_left,
+                top_right,
+                bottom_right,
+                bottom_left,
+            );
+            gl.Uniform1f(prog.u_squircle_exp, shape.exponent);
             gl.Uniform1f(prog.u_opacity, opacity);
             gl.Uniform1i(
                 prog.u_src_tf,
@@ -3098,7 +3118,7 @@ impl GlesPipeline {
                 // An opaque picture on every pixel (the wallpaper) blends with nothing.
                 let over = opaque
                     && opacity >= 1.0
-                    && clip.is_none()
+                    && shape.is_sharp()
                     && fill_key.is_none()
                     && covers_output(transform, quad_size, out_w, out_h);
                 draw_quad(gl, over);
@@ -3154,7 +3174,7 @@ impl GlesPipeline {
             opaque,
             src_rect,
             1.0,
-            None,
+            QuadShape::whole((SAMPLE_SZ as f32, SAMPLE_SZ as f32), None),
             None,
             false,
             &identity_xform,

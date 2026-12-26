@@ -11,6 +11,7 @@ crates are in [ARCHITECTURE.md](ARCHITECTURE.md).
 - [The loop](#the-loop)
 - [The settle rule](#the-settle-rule)
 - [Never stretch](#never-stretch)
+- [Windows in a panel](#windows-in-a-panel)
 - [Motion and velocity](#motion-and-velocity)
 - [Who decides what](#who-decides-what)
 - [The overview and swipes](#the-overview-and-swipes)
@@ -205,11 +206,34 @@ moves, swaps, resizes, windows that open or close, fullscreen, and a new scale.
 - A see-through window shows the same colour in every frame of the fade, and the blurred wallpaper
   behind it, or the blurred windows while others move beneath it.
 
-Scaling is wanted, and allowed, in four places: `poise_window_scale`, the overview, windows that
-open and close, and `workspace_transform`. The look `retro` jumps and never animates.
+Scaling is wanted, and allowed, in five places: `poise_window_scale`, the overview, windows that
+open and close, `workspace_transform`, and a window in a panel. The look `retro` jumps and never animates.
 
 The code is in the look's cross-fade and the renderer's cross-fade shaders. `never_stretch` and
 `resize_no_stretch` check every frame.
+
+## Windows in a panel
+
+A panel can show a window live without a picture of it. It names the window, and Poise draws the
+window itself at that place in the panel (`poise_window_view_v1`, in
+[`poise-window-view-v1.xml`](../crates/poise-backend/protocols/poise-window-view-v1.xml)). Nothing is
+copied for the panel, and the panel does not draw again when the window does.
+
+- **What the panel says:** the window's `ext-foreign-toplevel-list` identifier, a rectangle in its
+  own surface, which part of the window, and how round. All of it counts from the panel's next
+  commit, with what the panel draws around the window.
+- **What Poise does:** the window lies over the panel's own picture and under its subsurfaces. It
+  keeps its shape and fills the rectangle, so what does not fit is cut. It moves, fades and closes
+  with the panel, and plays at full speed, also from a workspace that does not show.
+- **A new size** fades from the old picture to the new one and never stretches, in the time the look
+  gives a resize (`EngineConfig::crossfade_ms`).
+- **Who may use it:** programs that may capture windows, so none from a sandbox. The panel never gets
+  the picture and is not told whether the window exists.
+- **In a share** a private window is covered there too. While the screen is locked, nothing of it is
+  drawn.
+
+It is the clone of the overview (`CloneNode`), placed by a client. `window_views` in
+`poise-harness` checks it, and `pin_video` counts its cost.
 
 ## Motion and velocity
 

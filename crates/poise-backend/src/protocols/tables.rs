@@ -58,6 +58,7 @@ use smithay::reexports::wayland_server::protocol::{
 };
 
 use crate::protocols::effect_shape::generated::wlrfx_background_effect_shape_manager_v1::WlrfxBackgroundEffectShapeManagerV1;
+use crate::protocols::window_view::generated::poise_window_view_manager_v1::PoiseWindowViewManagerV1;
 
 /// The interface of every global, at the newest version that the protocol crates know.
 #[must_use]
@@ -111,6 +112,7 @@ pub fn globals() -> Vec<&'static WaylandInterface> {
         ZwlrGammaControlManagerV1::interface(),
         ZwlrVirtualPointerManagerV1::interface(),
         WlrfxBackgroundEffectShapeManagerV1::interface(),
+        PoiseWindowViewManagerV1::interface(),
     ]
 }
 
