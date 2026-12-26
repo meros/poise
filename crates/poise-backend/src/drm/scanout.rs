@@ -1099,6 +1099,9 @@ impl KmsOutputPresenter {
             "needs_redraw": self.needs_redraw,
             "cursor_dirty": self.cursor_dirty,
             "last_direct_scanout": self.last_direct_scanout,
+            "primary_format": self.active_frame.as_ref().map(|f| {
+                smithay::backend::drm::Framebuffer::format(&f.fb).code.to_string()
+            }),
             "last_hardware_cursor": self.last_hardware_cursor,
             "last_overlay_count": self.last_overlay_count,
             "last_async_flip": self.last_async_flip,

@@ -1,0 +1,136 @@
+//! `scanout-window CARD`: a fullscreen window whose picture can go straight to the screen.
+//!
+//! It draws 30 times a second into buffers of the card itself (dumb buffers, so any KMS driver
+//! takes them), in a format with alpha, as Chrome and mpv do. A line on stdin says how:
+//! - `opaque`: the opaque region covers the window. The pixels have alpha 0 all the same, so
+//!   whatever reads their alpha shows black;
+//! - `hole`: the region leaves a corner out;
+//! - `half`: opaque, with buffers of half the size that a viewport enlarges;
+//! - `window` and `fullscreen`: leave and enter fullscreen.
+//!
+//! Ends with stdin. `dev/run-vkms.sh` runs it on the virtual card.
+
+use std::fs::File;
+use std::io::BufRead;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::path::Path;
+use std::sync::mpsc::{TryRecvError, channel};
+use std::time::Duration;
+
+use poise_harness::raw_client::{A, RawClient};
+use smithay::reexports::drm;
+use smithay::reexports::drm::buffer::{Buffer as _, DrmFourcc};
+use smithay::reexports::drm::control::Device as _;
+
+struct Card(File);
+
+impl AsFd for Card {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+impl drm::Device for Card {}
+impl drm::control::Device for Card {}
+
+/// Green with alpha 0, a little different in each buffer.
+const fn pixel(i: u32) -> u32 {
+    0x0010_c020 + i * 8
+}
+
+/// Three `wl_buffer`s of `w` x `h` in ARGB8888.
+fn buffers(app: &mut RawClient, card: &Card, (w, h): (u32, u32)) -> Vec<u32> {
+    let dmabuf = app.global("zwp_linux_dmabuf_v1");
+    (0..3)
+        .map(|i| {
+            let mut dumb = card
+                .create_dumb_buffer((w, h), DrmFourcc::Argb8888, 32)
+                .expect("dumb buffer");
+            let stride = dumb.pitch();
+            card.map_dumb_buffer(&mut dumb)
+                .expect("map")
+                .chunks_exact_mut(4)
+                .for_each(|p| p.copy_from_slice(&pixel(i).to_ne_bytes()));
+            let flags = drm::CLOEXEC | drm::RDWR;
+            let fd = card
+                .buffer_to_prime_fd(dumb.handle(), flags)
+                .expect("dmabuf");
+            let params = app.call(dmabuf, "create_params", vec![]);
+            let plane = vec![A::Fd(fd), A::U(0), A::U(0), A::U(stride), A::U(0), A::U(0)];
+            app.call(params, "add", plane);
+            let args = vec![
+                A::I(w as i32),
+                A::I(h as i32),
+                A::U(DrmFourcc::Argb8888 as u32),
+                A::U(0),
+            ];
+            let buffer = app.call(params, "create_immed", args);
+            app.call(params, "destroy", vec![]);
+            buffer
+        })
+        .collect()
+}
+
+fn main() {
+    let card = std::env::args().nth(1).expect("usage: scanout-window CARD");
+    let card = File::options().read(true).write(true).open(card);
+    let card = Card(card.expect("the card"));
+    let dir = std::env::var("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR");
+    let name = std::env::var("WAYLAND_DISPLAY").expect("WAYLAND_DISPLAY");
+    let mut app = RawClient::connect(&Path::new(&dir).join(name));
+    let window = app.window("scanout");
+    app.call(window.role, "set_fullscreen", vec![A::O(0)]);
+    let viewporter = app.global("wp_viewporter");
+    let view = app.call(viewporter, "get_viewport", vec![A::O(window.surface)]);
+    let (line, lines) = channel();
+    std::thread::spawn(move || {
+        for l in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let _ = line.send(l);
+        }
+    });
+
+    let mut how = "opaque".to_owned();
+    let mut shown = (0, 0, false);
+    let mut pictures = Vec::new();
+    let mut frame = 0;
+    while !app.closed {
+        match lines.try_recv() {
+            Ok(l) if l == "window" => {
+                app.call(window.role, "unset_fullscreen", vec![]);
+            }
+            Ok(l) if l == "fullscreen" => {
+                app.call(window.role, "set_fullscreen", vec![A::O(0)]);
+            }
+            Ok(l) => how = l,
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => break,
+        }
+        let told = app.of(window.role, "configure").last();
+        let (w, h) = told.map_or((0, 0), |e| (e.word(0), e.word(1)));
+        let (w, h) = (w.max(64), h.max(64));
+        let half = how == "half";
+        if shown != (w, h, half) {
+            for b in pictures.drain(..) {
+                app.call(b, "destroy", vec![]);
+            }
+            let size = if half { (w / 2, h / 2) } else { (w, h) };
+            pictures = buffers(&mut app, &card, size);
+            shown = (w, h, half);
+        }
+        let size = vec![A::I(w as i32), A::I(h as i32)];
+        app.call(view, "set_destination", size);
+        let compositor = app.global("wl_compositor");
+        let region = app.call(compositor, "create_region", vec![]);
+        let left_out = if how == "hole" { 40 } else { 0 };
+        let covered = vec![A::I(0), A::I(0), A::I(w as i32), A::I(h as i32 - left_out)];
+        app.call(region, "add", covered);
+        app.call(window.surface, "set_opaque_region", vec![A::O(region)]);
+        app.call(region, "destroy", vec![]);
+        let at = vec![A::O(pictures[frame % 3]), A::I(0), A::I(0)];
+        app.call(window.surface, "attach", at);
+        let all = vec![A::I(0), A::I(0), A::I(w as i32), A::I(h as i32)];
+        app.call(window.surface, "damage_buffer", all);
+        app.call(window.surface, "commit", vec![]);
+        frame += 1;
+        app.idle(Duration::from_millis(33));
+    }
+}
