@@ -158,8 +158,8 @@ It has no name in the list, since the registry already says whether it is there.
 | `poise_window_view_manager_v1` | Show a window live in your surface: you say where, and Poise draws it. [How it works](ENGINE_AND_SHELL.md#windows-in-a-panel), [the protocol](../crates/poise-backend/protocols/poise-window-view-v1.xml) |
 
 A program from a sandbox does not see the last one. If Poise is replaced by a build without it, your
-panel stays connected and its views show nothing. When a build that has it is back, make the views
-again: a window that went through a build up to 0.9.0 has a new identifier.
+panel stays connected and its views show nothing. The registry says when the manager goes and when it
+comes back. Then make the views again: the old ones stay empty, and a window can have a new identifier.
 
 ## What Poise does not have
 

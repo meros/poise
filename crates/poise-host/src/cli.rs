@@ -29,9 +29,9 @@ USAGE:
   rebuilt binary or a `nix profile upgrade` is picked up), `back` returns to the build before. A
   crashed Poise restarts as the same build. Both first read that build into memory, for 3 s at most,
   and answer when it has run for as long as the probation; if it fails before, the old one comes
-  back by itself. A switch is refused while the screen is locked, while another one runs, and when
-  the new build rejects the config. `vt` switches VT, `session` acts as if the session
-  went away or came back (test seats only).
+  back by itself. A locked screen stays locked. A switch is refused in the moment before a lock
+  holds, while another one runs, and when the new build rejects the config. `vt` switches VT,
+  `session` acts as if the session went away or came back (test seats only).
 
 OPTIONS:
   --socket <name>        Wayland socket name or path (default: the first free wayland-<n>)
@@ -212,7 +212,7 @@ fn ctl(socket: Option<PathBuf>, args: &[String]) -> Result<bool, String> {
             check_config(next.as_deref().unwrap_or_default())?;
         }
         // Refused otherwise, so there is nothing to read for.
-        if status["locked"] == false && status["switching"] == false {
+        if status["lock"] != "pending" && status["switching"] == false {
             read_ahead(&status, next.as_deref().unwrap_or_default());
         }
     }
