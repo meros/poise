@@ -815,7 +815,7 @@ impl SceneReconciler {
     }
 
     /// Take window `p` out of the picture it is drawn in, to fly to another one from there
-    /// ([`Self::flight`]). One that is not drawn, or that the pointer has or had, is left alone.
+    /// ([`Self::flight`]). One that is not drawn, or that the pointer has, is left alone.
     pub(crate) fn lift_window(&mut self, p: &Placement, scene: &mut SceneGraph, now_ms: u64) {
         if !self.was_drawn(p.window)
             || p.shown != Shown::Normal
@@ -827,9 +827,6 @@ impl SceneReconciler {
         let Some(nodes) = self.window_nodes.get_mut(&p.window) else {
             return;
         };
-        if nodes.carried {
-            return;
-        }
         let Some(group) = scene.get(nodes.group_node) else {
             return;
         };

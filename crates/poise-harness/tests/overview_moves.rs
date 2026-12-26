@@ -161,14 +161,20 @@ fn a_flight_can_change_its_mind() {
     }
     desk.run("workspace 1");
     desk.overview();
-    desk.run("[title=^b$] move container to workspace 2");
-    desk.draw();
-    for _ in 0..8 {
-        desk.comp.tick_ms(8.0);
+    // In the middle of its way, and at every moment around its end.
+    for frames in [8, 40, 50, 60, 70, 80] {
+        for name in ["2", "3"] {
+            desk.run(&format!("[title=^b$] move container to workspace {name}"));
+            desk.draw();
+            for _ in 0..frames {
+                desk.comp.tick_ms(8.0);
+            }
+        }
+        let moves = "[title=^b$] move container to workspace 1";
+        film(&mut desk, moves, &[&|d| d.drawn(b)]);
+        let (x, y) = center(desk.drawn(b));
+        let inside = desk.picture("1").expect("its picture");
+        assert!(x > inside[0] && x < inside[0] + inside[2]);
+        assert!(y > inside[1] && y < inside[1] + inside[3]);
     }
-    let moves = "[title=^b$] move container to workspace 3";
-    film(&mut desk, moves, &[&|d| d.drawn(b)]);
-    let (x, _) = center(desk.drawn(b));
-    let inside = desk.picture("3").expect("its picture");
-    assert!(x > inside[0] && x < inside[0] + inside[2]);
 }
