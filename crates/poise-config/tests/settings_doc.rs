@@ -81,7 +81,7 @@ fn the_settings_of_edge_have_the_defaults_shown() {
 
 #[test]
 fn every_command_is_documented() {
-    let src = include_str!("../../poise-wm/src/command.rs");
+    let src = include_str!("../../poise-wm/src/command/parse.rs");
     let mut names = arms(
         src,
         "match head.to_ascii_lowercase().as_str() {",
@@ -97,6 +97,7 @@ fn every_command_is_documented() {
     names.retain(|n| !gone.contains(&format!("\"{n}\"")));
     // What only answers that the config has it, or that Poise does not.
     for list in ["const CONFIG_ONLY", "const NOT_HERE"] {
+        let src = include_str!("../../poise-wm/src/command/elsewhere.rs");
         let list = src.split_once(list).expect("the list");
         let list = list.1.split_once("];").expect("its end").0;
         names.extend(list.split('"').skip(1).step_by(2).map(str::to_owned));

@@ -631,8 +631,9 @@ fn the_overview_is_on_the_wallpaper() {
             current: true,
         }],
         new_place: None,
-        outlines: vec![Rect::new(160.0, 90.0, 320.0, 180.0)],
+        outlines: vec![(space, Rect::new(160.0, 90.0, 320.0, 180.0))],
         mark: None,
+        mark_stays: false,
         search: Some(SearchField {
             rect: Rect::new(200.0, 6.0, 240.0, 28.0),
             text: "le".to_string(),

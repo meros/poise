@@ -429,7 +429,6 @@ impl WmState {
             self.workspace_transforms.remove(&ws_id);
             self.containers.remove(&root);
             self.workspace_home.remove(&ws_id);
-            self.focused_whole.remove(&ws_id);
             self.output_last_active.retain(|_, w| *w != ws_id);
             if self.focused_node == Some(root) {
                 self.focused_node = None;

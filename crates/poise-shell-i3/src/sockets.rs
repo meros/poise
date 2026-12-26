@@ -118,12 +118,22 @@ impl ShellI3 {
                 }))
             })
             .collect();
+        let order = scene.collect_paint_order();
+        let texts = order.iter().filter_map(|node| match &node.kind {
+            poise_scene::SceneNodeKind::TextLabel { text, .. } => {
+                let r = node.world_bounds;
+                Some(json!([text, [r.x, r.y, r.w, r.h]]))
+            }
+            _ => None,
+        });
+        let texts: Vec<_> = texts.collect();
         let focused = match self.plan.focus {
             Focus::Window(w) => Some(w.raw()),
             _ => None,
         };
         json!({
             "success": true,
+            "texts": texts,
             "settle_held": eng.held().iter().map(|w| w.raw()).collect::<Vec<_>>(),
             "active": overview.is_some(),
             "mode": self.stage.mode_name(),
