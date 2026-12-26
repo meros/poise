@@ -322,7 +322,7 @@ echo "$dark_from $(now_ms)" >>"$OUT/expected-dark.txt"
 check "they light after a switch in the dark" "dump | jq -e '$outputs | all(.lit)' >/dev/null"
 
 # 9. Lock. A pending lock (asked for while Poise is stopped) and a kill: the host takes the planes
-# off, the next Poise starts locked and draws. Then a confirmed lock and a kill.
+# off, the next Poise starts locked and draws. Then a confirmed lock with a kill and with a switch.
 SWAYLOCK="$(command -v swaylock || true)"
 [[ -z "$SWAYLOCK" ]] && SWAYLOCK="$(cd "$ROOT" && timeout 120 nix build --no-link --print-out-paths --inputs-from . nixpkgs#swaylock 2>/dev/null || true)/bin/swaylock"
 if [[ -x "$SWAYLOCK" ]]; then
@@ -359,6 +359,18 @@ if [[ -x "$SWAYLOCK" ]]; then
     sleep 1
     check "after a kill while locked it is still locked" "status | jq -e '.locked == true' >/dev/null"
     check "the lock client is still alive" "kill -0 $LOCKER"
+    if [[ -n "$FROM" ]]; then
+        say "skip the switch while locked: the older host may refuse it"
+    else
+        old="$POISE"
+        t="$(now_ms)"
+        timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch >"$OUT/locked-switch.json" || fail "the switch while locked answered"
+        POISE="$(wait_ready "$old")"
+        echo "switch-locked $t $(now_ms)" >>"$OUT/events.txt"
+        sleep 1
+        check "after a switch while locked it is still locked" "status | jq -e '.lock == \"locked\"' >/dev/null"
+        check "the lock client is alive after the switch" "kill -0 $LOCKER"
+    fi
 else
     say "skip lock: no swaylock"
 fi
