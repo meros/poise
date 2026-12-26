@@ -62,8 +62,9 @@ closed. Panels that never show pictures of windows can stay in:
 poise_private_layer <namespace> off|on|auto
 ```
 
-`off`: always in the share, such as a bar. `on`: never in it, such as notifications that show what is
-in a chat. `auto`, the default, is the rule above. It is a command and a setting.
+`off`: always in the share, such as a bar. Its menus still follow the rule above, as they may hold a
+picture. `on`: never in it, such as notifications that show what is in a chat. `auto`, the default,
+is the rule above. It is a command and a setting.
 
 ## What it cannot promise
 
@@ -74,7 +75,6 @@ in a chat. `auto`, the default, is the rule above. It is a command and a setting
 - **That a window is there,** its size, and that something in it changed.
 - **A picture that has already left** when you make a window private.
 - **A second camera,** or an HDMI splitter.
-
 - **After a live switch** Poise does not know who had which picture. Panels that were open then are
   left out of shares while a window is private, unless `poise_private_layer` says `off`.
 
