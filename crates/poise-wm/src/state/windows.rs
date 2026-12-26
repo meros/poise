@@ -1,0 +1,514 @@
+//! The life of a window: where it opens, what is known about it, and how it closes.
+
+use poise_math::Rect;
+use poise_types::Privacy;
+
+use super::WmState;
+use super::event::{ClosedWindow, ClosedWorkspace, ContainerContext, WmEvent};
+use crate::id::{NodeId, WindowId, WorkspaceId};
+use crate::tree::{AgentAnnotation, Container, LayoutMode, WindowMeta};
+
+/// Optional generic placement and metadata overrides when opening a new managed window.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OpenWindowOptions {
+    /// Target workspace to open the window on (`None` uses the active workspace).
+    pub target_workspace: Option<WorkspaceId>,
+    /// Where its app was started. An `assign` rule and [`Self::target_workspace`] come first.
+    pub started_at: Option<poise_shell::Place>,
+    /// When true, do not focus the newly opened window even if placed on the active workspace.
+    pub skip_focus: bool,
+    /// Initial container marks attached before running `for_window` rules.
+    pub marks: Vec<String>,
+    /// Optional initial floating override (`Some(true)` floats, `Some(false)` tiles).
+    pub floating: Option<bool>,
+    /// Optional initial structured metadata annotation.
+    pub annotation: AgentAnnotation,
+}
+
+impl WmState {
+    /// Open a new managed window on the active workspace with default options.
+    ///
+    /// For tests: the window takes [`Self::fresh_window_id`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_window(
+        &mut self,
+        title: impl Into<String>,
+        app_id: impl Into<String>,
+    ) -> (WindowId, Vec<WmEvent>) {
+        let window = self.fresh_window_id();
+        let events =
+            self.open_window_with_options(window, title, app_id, OpenWindowOptions::default());
+        (window, events)
+    }
+
+    /// Open `window`, which the engine named, with optional target workspace, focus suppression,
+    /// marks, initial floating state, and structured metadata annotation. A window the WM has
+    /// already is left alone.
+    pub fn open_window_with_options(
+        &mut self,
+        window: WindowId,
+        title: impl Into<String>,
+        app_id: impl Into<String>,
+        options: OpenWindowOptions,
+    ) -> Vec<WmEvent> {
+        if self.window_to_node.contains_key(&window) {
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        let active_ws_id = match self.active_workspace_id() {
+            Some(id) => id,
+            None => {
+                let (_, mut out_ev) =
+                    self.add_output("headless-0", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+                events.append(&mut out_ev);
+                self.active_workspace_id().expect("just created output")
+            }
+        };
+
+        let title = title.into();
+        let app_id = app_id.into();
+
+        let mut meta = self.new_window_meta(window, title, app_id);
+        let window_id = meta.window;
+        meta.annotation = options.annotation;
+        let has_initial_annotation = !meta.annotation.is_empty();
+
+        // An explicit target first, then Sway `assign [criteria] [→] [number] <workspace>`, then
+        // where the app was started.
+        let (ws_id, assigned_by_sway) = if let Some(explicit_ws) = options
+            .target_workspace
+            .filter(|id| self.workspaces.contains_key(id))
+        {
+            (explicit_ws, false)
+        } else if let Some((target_ws, by_number)) =
+            self.matching_assign_for_meta(&meta, active_ws_id)
+        {
+            (self.find_or_create_workspace(&target_ws, by_number), true)
+        } else if let Some(place) = &options.started_at {
+            (self.workspace_of_place(place), false)
+        } else {
+            (active_ws_id, false)
+        };
+        if assigned_by_sway {
+            self.applied_window_assigns.insert(window_id);
+        }
+        let node_id = self.insert_new_window(ws_id, meta);
+        if let Some(c) = self.containers.get_mut(&node_id) {
+            c.marks = options.marks;
+        }
+
+        let should_focus = ws_id == active_ws_id && !options.skip_focus;
+        if should_focus {
+            self.focus_new_window(node_id, &mut events);
+        } else {
+            self.set_focus_inactive(node_id);
+        }
+
+        events.push(WmEvent::WindowOpened {
+            window: window_id,
+            workspace: ws_id,
+        });
+        if has_initial_annotation {
+            events.push(WmEvent::WindowAnnotated { window: window_id });
+        }
+        if let Some(want_float) = options.floating {
+            self.set_floating(node_id, want_float, &mut events);
+        }
+        self.apply_rules_for_window(window_id, &mut events);
+        self.finish_changes(&mut events);
+        events
+    }
+
+    /// Open a new window directly on a specific workspace.
+    ///
+    /// For tests: the window takes [`Self::fresh_window_id`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_window_on_workspace(
+        &mut self,
+        ws_id: WorkspaceId,
+        title: impl Into<String>,
+        app_id: impl Into<String>,
+    ) -> Result<(WindowId, Vec<WmEvent>), String> {
+        if !self.workspaces.contains_key(&ws_id) {
+            return Err(format!("workspace {ws_id} not found"));
+        }
+        let mut events = Vec::new();
+        let window_id = self.fresh_window_id();
+        let meta = self.new_window_meta(window_id, title.into(), app_id.into());
+        let node_id = self.insert_new_window(ws_id, meta);
+        self.focus_new_window(node_id, &mut events);
+        events.push(WmEvent::WindowOpened {
+            window: window_id,
+            workspace: ws_id,
+        });
+        self.apply_rules_for_window(window_id, &mut events);
+        self.finish_changes(&mut events);
+        Ok((window_id, events))
+    }
+
+    /// Where a new window would open now ([`Self::workspace_of_place`] finds it again).
+    #[must_use]
+    pub fn place(&self) -> Option<poise_shell::Place> {
+        let ws = self.workspaces.get(&self.active_workspace_id()?)?;
+        Some(poise_shell::Place {
+            id: ws.id.raw(),
+            name: ws.name.clone(),
+            output: ws.output,
+        })
+    }
+
+    /// The workspace that `place` names. An empty one goes away when it is left; then it is made
+    /// again, on its output while that is there (as sway's `launcher_ctx_get_workspace`).
+    fn workspace_of_place(&mut self, place: &poise_shell::Place) -> WorkspaceId {
+        let same = self.workspaces.keys().find(|id| id.raw() == place.id);
+        if let Some(&id) = same {
+            return id;
+        }
+        if let Some(id) = self.find_workspace_by_name(&place.name) {
+            return id;
+        }
+        let output = place.output.filter(|o| self.outputs.contains_key(o));
+        self.create_workspace_internal(place.name.clone(), output.or(self.focused_output))
+    }
+
+    fn new_window_meta(&mut self, window: WindowId, title: String, app_id: String) -> WindowMeta {
+        self.next_window_id = self.next_window_id.max(window.raw() + 1);
+        WindowMeta {
+            window,
+            title,
+            app_id,
+            pid: None,
+            foreign_toplevel_id: format!("poise-win-{}", window.raw()),
+            border_none: false,
+            title_format: None,
+            annotation: AgentAnnotation::default(),
+            shell: crate::tree::WindowShell::XdgShell,
+            transient_for: None,
+            blur: None,
+            shadows: None,
+            view_scale: 1.0,
+            border_width: None,
+            corner_radius: None,
+            dim_inactive: None,
+            opacity: 1.0,
+            private: Privacy::Off,
+            urgent: false,
+        }
+    }
+
+    /// Put a new window on `ws`: after the container that was last focused there, and tiled even
+    /// when that one floats, unless it is inside a floating split.
+    fn insert_new_window(&mut self, ws: WorkspaceId, meta: WindowMeta) -> NodeId {
+        let window = meta.window;
+        let id = self.alloc_node_id();
+        self.containers
+            .insert(id, Container::new_leaf(id, ws, meta));
+        self.window_to_node.insert(window, id);
+        let root = self.workspaces[&ws].root;
+        let focused = match self.focused_node {
+            Some(f) if self.is_workspace_root(f) && self.active_workspace_id() == Some(ws) => root,
+            _ => self.focus_inactive(root),
+        };
+        let near = if self.is_floating_toplevel(focused) {
+            self.focus_inactive_layer(ws, false)
+                .map(|t| self.focus_inactive_window(t).unwrap_or(t))
+        } else {
+            Some(focused).filter(|f| *f != root && *f != id)
+        };
+        match near {
+            Some(near) => self.add_sibling(near, id, true),
+            None => {
+                self.add_tiling(ws, id);
+            }
+        }
+        id
+    }
+
+    fn focus_new_window(&mut self, id: NodeId, events: &mut Vec<WmEvent>) {
+        if self.obstructing_fullscreen(id).is_none() {
+            self.set_focus(id, events);
+        }
+    }
+
+    /// Apply the initial placement decided by [`crate::placement::initial_placement`]: float the
+    /// window (centered at `size` when the client asked for a fixed size) or leave it tiled.
+    pub fn apply_initial_placement(
+        &mut self,
+        window: WindowId,
+        placement: crate::placement::Placement,
+        size: Option<(f32, f32)>,
+    ) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        if placement != crate::placement::Placement::Floating {
+            return events;
+        }
+        let Some(&node_id) = self.window_to_node.get(&window) else {
+            return events;
+        };
+        let ws_id = match self.containers.get(&node_id) {
+            Some(c) => c.workspace,
+            None => return events,
+        };
+        self.set_floating(node_id, true, &mut events);
+        if let Some((w, h)) = size.filter(|(w, h)| *w > 0.0 && *h > 0.0) {
+            let area = self.workspace_area(ws_id);
+            let (w, h) = (w.min(area.w), h.min(area.h));
+            let rect = Rect::new(
+                area.x + (area.w - w) * 0.5,
+                area.y + (area.h - h) * 0.5,
+                w,
+                h,
+            );
+            self.place_floating(node_id, rect, &mut events);
+        }
+        self.finish_changes(&mut events);
+        events
+    }
+
+    /// Move `window` to `workspace_name` without switching the user's active workspace or
+    /// stealing human focus.
+    pub(super) fn assign_window_to_workspace(
+        &mut self,
+        window: WindowId,
+        workspace_name: &str,
+        match_by_number: bool,
+    ) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        let Some(&id) = self.window_to_node.get(&window) else {
+            return events;
+        };
+        let dst = self.find_or_create_workspace(workspace_name, match_by_number);
+        let hidden = self.is_scratchpad_hidden(id);
+        if self.workspace_of(id) == Some(dst) && !hidden {
+            return events;
+        }
+        let parent = self.parent(id);
+        let top = self.toplevel(id);
+        if hidden && top != id {
+            // Take it out of the hidden container that it is in.
+            self.add_tiling(dst, id);
+        } else if hidden {
+            self.scratchpad.retain(|n| *n != id);
+            self.add_floating(dst, id);
+        } else {
+            self.move_to_workspace_node(id, dst);
+        }
+        if let Some(parent) = parent {
+            self.reap_empty(parent);
+        }
+        self.set_focus_inactive(id);
+        self.finish_changes(&mut events);
+        events
+    }
+
+    /// What other programs know the window by (`World::window_identifier`).
+    pub fn set_window_identifier(&mut self, window: WindowId, identifier: String) {
+        if let Some(meta) = self
+            .window_to_node
+            .get(&window)
+            .and_then(|n| self.containers.get_mut(n))
+            .and_then(Container::as_leaf_mut)
+        {
+            meta.foreign_toplevel_id = identifier;
+        }
+    }
+
+    pub fn set_window_pid(&mut self, window: WindowId, pid: Option<i32>) {
+        if let Some(&node_id) = self.window_to_node.get(&window)
+            && let Some(meta) = self
+                .containers
+                .get_mut(&node_id)
+                .and_then(Container::as_leaf_mut)
+        {
+            meta.pid = pid;
+        }
+    }
+
+    /// Record which protocol a window speaks (`xdg_shell` or `xwayland`) and re-run
+    /// `for_window` rules, since `class`/`shell` criteria depend on it.
+    pub fn set_window_shell(
+        &mut self,
+        window: WindowId,
+        shell: crate::tree::WindowShell,
+    ) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        let changed = self
+            .window_to_node
+            .get(&window)
+            .and_then(|n| self.containers.get_mut(n))
+            .and_then(Container::as_leaf_mut)
+            .is_some_and(|meta| {
+                let changed = meta.shell != shell;
+                meta.shell = shell;
+                changed
+            });
+        if changed {
+            self.apply_assign_for_window(window, &mut events);
+            self.apply_rules_for_window(window, &mut events);
+            self.finish_changes(&mut events);
+        }
+        events
+    }
+
+    /// `window` is a dialog of `parent`. It shows above its parent when that is fullscreen, and
+    /// gets the focus that it could not have before this was known.
+    pub fn set_transient_for(
+        &mut self,
+        window: WindowId,
+        parent: Option<WindowId>,
+    ) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        let Some(&id) = self.window_to_node.get(&window) else {
+            return events;
+        };
+        let covered = self.obstructing_fullscreen(id);
+        if let Some(meta) = self
+            .containers
+            .get_mut(&id)
+            .and_then(Container::as_leaf_mut)
+        {
+            meta.transient_for = parent.filter(|p| *p != window);
+        }
+        if covered.is_some()
+            && self.obstructing_fullscreen(id).is_none()
+            && self.workspace_of(id) == self.active_workspace_id()
+        {
+            self.set_focus(id, &mut events);
+        }
+        self.finish_changes(&mut events);
+        events
+    }
+
+    pub fn update_window_metadata(
+        &mut self,
+        window: WindowId,
+        title: Option<String>,
+        app_id: Option<String>,
+    ) -> Vec<WmEvent> {
+        let mut changed = false;
+        let mut title_changed = false;
+        if let Some(&node_id) = self.window_to_node.get(&window)
+            && let Some(meta) = self
+                .containers
+                .get_mut(&node_id)
+                .and_then(Container::as_leaf_mut)
+        {
+            if let Some(t) = title
+                && meta.title != t
+            {
+                meta.title = t;
+                changed = true;
+                title_changed = true;
+            }
+            if let Some(a) = app_id
+                && meta.app_id != a
+            {
+                meta.app_id = a;
+                changed = true;
+            }
+        }
+        let mut events = Vec::new();
+        if title_changed {
+            events.push(WmEvent::WindowTitleChanged { window });
+        }
+        if changed {
+            events.push(WmEvent::WindowMetadataChanged { window });
+            self.apply_assign_for_window(window, &mut events);
+            self.apply_rules_for_window(window, &mut events);
+            self.finish_changes(&mut events);
+        }
+        events
+    }
+
+    /// Read structured AI-agent annotations attached to `window`, if it exists.
+    #[must_use]
+    pub fn window_annotation(&self, window: WindowId) -> Option<&AgentAnnotation> {
+        let node_id = *self.window_to_node.get(&window)?;
+        self.containers
+            .get(&node_id)
+            .and_then(Container::as_leaf)
+            .map(|m| &m.annotation)
+    }
+
+    /// Set or replace structured AI-agent annotations on `window`.
+    pub fn annotate_window(
+        &mut self,
+        window: WindowId,
+        annotation: AgentAnnotation,
+    ) -> Vec<WmEvent> {
+        let Some(&node_id) = self.window_to_node.get(&window) else {
+            return Vec::new();
+        };
+        if let Some(meta) = self
+            .containers
+            .get_mut(&node_id)
+            .and_then(Container::as_leaf_mut)
+        {
+            meta.annotation = annotation;
+            return vec![WmEvent::WindowAnnotated { window }];
+        }
+        Vec::new()
+    }
+
+    /// What the tree around `id` says about it.
+    #[must_use]
+    pub fn container_context(&self, id: NodeId) -> Option<ContainerContext> {
+        let c = self.containers.get(&id)?;
+        let parent_rect = c
+            .parent
+            .and_then(|parent| self.containers.get(&parent))
+            .map_or_else(|| self.workspace_area(c.workspace), |parent| parent.rect);
+        Some(ContainerContext {
+            parent_rect,
+            deco_rect: self.deco_rect_for_node(id),
+            focused: self.focused_node == Some(id),
+            in_scratchpad: self.scratchpad.contains(&id),
+            visible: c
+                .as_leaf()
+                .is_some_and(|meta| self.is_window_visible(meta.window)),
+            border_width: self.effective_border_width(id).round() as i32,
+            border_thickness: self.border_thickness(id).round() as i32,
+        })
+    }
+
+    /// What [`WmEvent::WorkspaceDestroyed`] tells about `id`. Call it before removing anything.
+    pub(crate) fn closing_workspace(&self, id: WorkspaceId) -> Option<ClosedWorkspace> {
+        let workspace = self.workspaces.get(&id)?.clone();
+        let output = workspace.output.and_then(|o| self.outputs.get(&o));
+        Some(ClosedWorkspace {
+            layout: self.layout_of(workspace.root).unwrap_or(LayoutMode::SplitH),
+            area: self.workspace_area(id),
+            output: output.map(|o| o.name.clone()),
+            workspace,
+        })
+    }
+
+    /// Close and remove a window from the container tree, collapsing empty splits and restoring focus.
+    pub fn close_window(&mut self, window: WindowId) -> Vec<WmEvent> {
+        let mut events = Vec::new();
+        let Some(&id) = self.window_to_node.get(&window) else {
+            return events;
+        };
+        let last = self
+            .container_context(id)
+            .map(|context| ClosedWindow {
+                container: self.containers[&id].clone(),
+                context,
+            })
+            .expect("a window has a container in the tree");
+        self.window_to_node.remove(&window);
+        self.applied_window_rules.remove(&window);
+        self.applied_window_assigns.remove(&window);
+        let parent = self.parent(id);
+        self.remove_container(id);
+        if let Some(parent) = parent {
+            self.reap_empty(parent);
+        }
+        events.push(WmEvent::WindowClosed {
+            window,
+            last: Box::new(last),
+        });
+        self.finish_changes(&mut events);
+        events
+    }
+}
