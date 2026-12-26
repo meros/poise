@@ -211,6 +211,14 @@
         }
       );
 
+      # programs.poise.enable: the login session and what it needs (docs/INSTALL.md).
+      nixosModules.default =
+        { lib, pkgs, ... }:
+        {
+          imports = [ ./nix/module.nix ];
+          programs.poise.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.poise;
+        };
+
       # A vkms card on its own seat for dev/run-vkms.sh (see docs/TESTING_AND_HARNESS.md).
       nixosModules.vkms = ./nix/vkms.nix;
 
