@@ -959,6 +959,62 @@ mod tests {
         assert_eq!(position(&state), (None, (0, 0)), "reload");
     }
 
+    /// `hdr try` goes back by itself to what was set before, and only `hdr on` keeps HDR.
+    #[test]
+    fn hdr_try_goes_back_unless_it_is_kept() {
+        use poise_types::OutputDirective::{self, Hdr, HdrTry, Scale};
+        let (_tmp, mut runtime, mut state) = make_test_runtime_and_state();
+        state.process_virtual_output_requests();
+        let ask = |state: &mut PoiseState, what: OutputDirective| {
+            state.request_output_directives("OUT-1", &[what]);
+            state.process_virtual_output_requests();
+        };
+        let hdr = |state: &PoiseState| {
+            let set = state.output_mgmt.overrides.get("OUT-1");
+            set.and_then(|o| o.hdr)
+        };
+        let saved = |state: &PoiseState| state.output_mgmt.lasting_overrides()["OUT-1"].hdr;
+        // Longer than a try lasts in tests.
+        let mut wait = |state: &mut PoiseState| {
+            let until = std::time::Instant::now() + Duration::from_millis(150);
+            while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+                runtime.event_loop.dispatch(Some(left), state).unwrap();
+            }
+            state.process_virtual_output_requests();
+        };
+
+        for before in [None, Some(false)] {
+            if let Some(on) = before {
+                ask(&mut state, Hdr(on));
+            }
+            ask(&mut state, HdrTry);
+            ask(&mut state, HdrTry);
+            ask(&mut state, Scale(1.5));
+            assert_eq!(hdr(&state), Some(true));
+            assert_eq!(saved(&state), before, "a live switch does not keep a try");
+            wait(&mut state);
+            assert_eq!(hdr(&state), before, "nobody kept it");
+            assert_eq!(state.output_mgmt.heads["OUT-1"].scale, 1.5);
+        }
+
+        ask(&mut state, HdrTry);
+        ask(&mut state, Hdr(true));
+        assert_eq!(saved(&state), Some(true));
+        wait(&mut state);
+        assert_eq!(hdr(&state), Some(true), "kept");
+
+        ask(&mut state, HdrTry);
+        state.reload_outputs();
+        state.process_virtual_output_requests();
+        ask(&mut state, Scale(1.5));
+        wait(&mut state);
+        assert_eq!(
+            hdr(&state),
+            None,
+            "a reload ends the try, and what was before it"
+        );
+    }
+
     #[test]
     fn emergency_exit_works_while_input_is_held() {
         use crate::drm::health::EmergencyChord;

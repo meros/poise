@@ -1677,6 +1677,11 @@ fn apply_output_directive(
         }
         return Ok(());
     }
+    if let ["hdr", "try"] = group {
+        return Err(Refused::Wrong(
+            "`hdr try` is a command, ignored here: use `hdr on`".to_string(),
+        ));
+    }
     if let Some(directive) = parse_output_directive(group) {
         let entry = cfg.output_entry_mut(selector);
         let enabled = entry.is_enabled();
@@ -2121,6 +2126,13 @@ seat * shortcuts_inhibitor disable
             block.input.shortcuts_inhibitor,
             ShortcutsInhibitorPolicy::Enable
         );
+    }
+
+    #[test]
+    fn hdr_try_is_only_a_command() {
+        let cfg = parse_sway_config("output eDP-1 {\n  hdr try\n  scale 1.5\n}\n");
+        let edp = cfg.output_config("eDP-1").expect("eDP-1");
+        assert_eq!((edp.hdr, edp.scale), (None, Some(1.5)));
     }
 
     #[test]

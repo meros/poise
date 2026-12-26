@@ -205,7 +205,7 @@ or `*`.
 | --- | --- |
 | `mode`, `position`, `scale`, `transform`, `bg`, `enable`, `disable`, `toggle` | As sway, but `transform` without `clockwise` and `anticlockwise` |
 | `adaptive_sync` | `on` and `off` as sway. `fullscreen` is **Poise's own**, and the default where the screen supports it: only while a fullscreen window covers the screen |
-| `hdr` | `on` or `off`. Default `off`. See [HARDWARE.md](HARDWARE.md) before you turn it on |
+| `hdr` | `on` or `off`. Default `off`. As a command also `try`, **Poise's own**: on for 15 seconds, then back unless `hdr on` follows. See [HARDWARE.md](HARDWARE.md) before you turn it on |
 | `sdr_brightness` | **Poise's own.** How bright white is on an HDR screen, in cd/m², or `auto`. Default `auto` |
 | `power`, `dpms` | Only as a command. In the config: a warning |
 | `max_render_time`, `allow_tearing`, `color_profile`, `render_bit_depth`, `scale_filter`, `subpixel`, `modeline`, `lock_exempt` | Ignored with a warning |

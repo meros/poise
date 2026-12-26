@@ -641,6 +641,8 @@ pub struct ClientState {
     /// Whether the last `xdg_toplevel.configure` had `suspended`.
     pub suspended: bool,
     pub close_requested: bool,
+    /// Every `zwlr_layer_surface_v1.closed`, in order.
+    pub layers_closed: Vec<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
     pub pending_configure_serial: Option<u32>,
     pub pending_layer_serial: Option<u32>,
     pub decoration_mode: Option<zxdg_toplevel_decoration_v1::Mode>,
@@ -1603,12 +1605,15 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for ClientState {
 impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for ClientState {
     fn event(
         state: &mut Self,
-        _: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        layer: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
         event: zwlr_layer_surface_v1::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if matches!(event, zwlr_layer_surface_v1::Event::Closed) {
+            state.layers_closed.push(layer.clone());
+        }
         if let zwlr_layer_surface_v1::Event::Configure {
             serial,
             width,
