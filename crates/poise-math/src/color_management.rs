@@ -1177,21 +1177,6 @@ pub fn transform_pixel(
     o.apply(s.apply(electrical_rgb))
 }
 
-/// Convert a perceptually uniform `Oklch` color (such as Poise's focused borders or AI status
-/// halos) directly into linear RGB in `dst_primaries`, preserving perceptual hue and chroma.
-#[must_use]
-pub fn oklch_to_working_linear(color: Oklch, dst_primaries: &ColorPrimaries) -> LinearRgba {
-    let srgb_lin = color.to_linear_rgba();
-    let mat = gamut_conversion_matrix(&ColorPrimaries::SRGB, dst_primaries, true);
-    let mapped = mat.mul_vec3([srgb_lin.r, srgb_lin.g, srgb_lin.b]);
-    LinearRgba::new(
-        mapped[0].max(0.0),
-        mapped[1].max(0.0),
-        mapped[2].max(0.0),
-        srgb_lin.a,
-    )
-}
-
 // ---------------------------------------------------------------------------
 // Transfer functions (exact SMPTE ST 2084 PQ, ARIB STD-B67 HLG, IEC sRGB)
 // ---------------------------------------------------------------------------
@@ -1565,19 +1550,6 @@ mod tests {
                 "peak should map near 1.0: {peak_sdr:?}"
             );
         }
-    }
-
-    #[test]
-    fn oklch_halo_converts_cleanly_into_bt2020_linear() {
-        let sky = Oklch::new(0.74, 0.14, 235.0, 1.0);
-        let srgb_lin = oklch_to_working_linear(sky, &ColorPrimaries::SRGB);
-        let bt2020_lin = oklch_to_working_linear(sky, &ColorPrimaries::BT2020);
-        // Converting BT.2020 linear back to sRGB linear must match exactly.
-        let back = gamut_conversion_matrix(&ColorPrimaries::BT2020, &ColorPrimaries::SRGB, true)
-            .mul_vec3([bt2020_lin.r, bt2020_lin.g, bt2020_lin.b]);
-        assert!((back[0] - srgb_lin.r).abs() < 1e-4);
-        assert!((back[1] - srgb_lin.g).abs() < 1e-4);
-        assert!((back[2] - srgb_lin.b).abs() < 1e-4);
     }
 
     #[test]

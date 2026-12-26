@@ -21,8 +21,7 @@ use serde_json::Value;
 
 pub use bridge::AiRuntimeBridge;
 pub use ipc::{
-    AiIpcClient, AiIpcServer, PendingVisualWait, PendingWait, PoiseAiAdapter,
-    default_ai_socket_for_ipc, poll_ai_ipc,
+    AiIpcClient, AiIpcServer, PendingVisualWait, PendingWait, PoiseAiAdapter, poll_ai_ipc,
 };
 pub use poise_ai::EventTopic;
 
