@@ -141,6 +141,7 @@ impl PoiseState {
                     }
                     PointerWarp::Absolute(at) => at,
                 };
+                self.pointer_is_back(false);
                 // Moving the pointer gives the shell events: after the call.
                 self.pending_pointer_warps.push(target);
             }

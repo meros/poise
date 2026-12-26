@@ -552,6 +552,7 @@ impl PoiseState {
     /// gesture go, they are replayed to the client in order, so no swipe is lost. While the session
     /// is locked the shell gets nothing.
     fn gesture_phase(&mut self, kind: GestureKind, phase: GesturePhase, time: u32) {
+        self.pointer_is_back(true);
         if let GesturePhase::Begin { .. } = phase {
             self.idle_notifier_state.notify_activity(&self.seat);
             // A begin without the last end: end that one first.
@@ -780,6 +781,9 @@ impl PoiseState {
         }
         let prev = std::mem::replace(&mut self.input_protocols.applied_input, next.clone());
         self.input_protocols.input_config_generation += 1;
+        if prev.hide_cursor != next.hide_cursor {
+            self.restart_pointer_hide();
+        }
         if let Some(keyboard) = self.seat.get_keyboard() {
             let xkb_changed = prev.xkb_layout != next.xkb_layout
                 || prev.xkb_variant != next.xkb_variant

@@ -1,5 +1,5 @@
 use poise_types::setting::{border_width, number};
-use poise_types::{BadValue, LookKind, Setting, TitleClass, TitleColors};
+use poise_types::{BadValue, HideCursor, LookKind, Setting, TitleClass, TitleColors};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -371,6 +371,8 @@ pub enum WmCommand {
     /// `seat <name> cursor move <dx> <dy>` / `seat <name> cursor set <x> <y>` (Sway): move the
     /// pointer like real input, for scripted tests.
     SeatCursor(CursorWarp),
+    /// `seat <name> hide_cursor <ms>|when-typing enable|disable`.
+    HideCursor(HideCursor),
     /// `output <target> enable|disable|toggle|mode|pos|scale|transform|adaptive_sync ...`
     OutputConfig {
         target: String,
@@ -1079,6 +1081,9 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         },
         // Sway configs and scripts have these, so they are no errors ([`crate::without_effect`]).
         dropped if READ_AND_DROPPED.contains(&dropped) => Ok(WmCommand::Nop(None)),
+        "seat" if rest.get(1) == Some(&"hide_cursor") => HideCursor::parse(&rest[2..])
+            .map(WmCommand::HideCursor)
+            .map_err(ParseCommandError::Invalid),
         "seat" => Ok(parse_seat_cursor(&rest).map_or(WmCommand::Nop(None), WmCommand::SeatCursor)),
         _ => Err(ParseCommandError::Unknown(cmd.to_string())),
     }

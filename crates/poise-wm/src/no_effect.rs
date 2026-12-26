@@ -138,10 +138,10 @@ fn command(segment: &str) -> Option<NoEffect> {
         {
             of("workspace <name> output", CONFIG_ONLY)
         }
-        ("seat", [_, "cursor", "move" | "set", ..]) => None,
+        ("seat", [_, "cursor", "move" | "set", ..] | [_, "hide_cursor", ..]) => None,
         ("seat", _) => of(
             "seat",
-            "only `cursor move` and `cursor set` work as commands",
+            "only `cursor move`, `cursor set` and `hide_cursor` work as commands",
         ),
         ("output", [_, setting, args @ ..]) => match (*setting, args) {
             ("bg" | "background", [_, _, _, ..]) => Some(BACKGROUND_FALLBACK),
@@ -194,7 +194,7 @@ mod tests {
             ("border toggle", "border toggle"),
             ("urgent deny", "urgent deny"),
             ("workspace 2 output DP-1", "workspace <name> output"),
-            ("seat * hide_cursor 3000", "seat"),
+            ("seat * idle_inhibit keyboard", "seat"),
             ("input * xkb_switch_layout next", "input"),
             ("inhibit_idle fullscreen", "inhibit_idle"),
             ("layer_effects bar 'shadows on'", "layer_effects shadows"),

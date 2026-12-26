@@ -115,6 +115,7 @@ pub enum WmEvent {
     ExitRequested,
     /// `seat <name> cursor move|set`: the backend moves the pointer as if by input.
     CursorWarpRequested(CursorWarp),
+    HideCursorRequested(poise_types::HideCursor),
     LayerEffectsUpdated {
         namespace: String,
     },
@@ -2398,6 +2399,7 @@ impl WmState {
             }
             WmCommand::ReloadConfig => events.push(WmEvent::ReloadRequested),
             WmCommand::Exit => events.push(WmEvent::ExitRequested),
+            WmCommand::HideCursor(set) => events.push(WmEvent::HideCursorRequested(set)),
             WmCommand::SeatCursor(warp) => events.push(WmEvent::CursorWarpRequested(warp)),
             WmCommand::SetBindingMode(mode) => {
                 if self.active_binding_mode != mode {

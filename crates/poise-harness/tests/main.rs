@@ -57,6 +57,7 @@ mod output_management;
 mod overview;
 mod overview_drag;
 mod per_output_scale;
+mod pointer_hides;
 mod pointer_on_screens;
 mod pointer_rebase;
 mod popup_arrival;

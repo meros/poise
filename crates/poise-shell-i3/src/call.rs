@@ -158,6 +158,7 @@ impl ShellI3 {
                         CursorWarp::Absolute { x, y } => PointerWarp::Absolute(Point::new(x, y)),
                     }));
                 }
+                WmEvent::HideCursorRequested(set) => self.set_hide_cursor(*set, fx),
                 WmEvent::BackgroundChanged { path, mode, .. } => {
                     self.set_background(path, mode, fx);
                 }
