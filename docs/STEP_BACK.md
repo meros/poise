@@ -48,6 +48,11 @@ base. That comes first, in small steps that change nothing on the screen.
 - **After a drop** you stay where you are, as with `move container to workspace`. The mark is on the
   window, so Enter goes to it. Only a window that lands on a workspace that a screen shows gets the
   focus.
+- **What moves while it is open is seen to move.** A window that a key or a command sends to another
+  workspace flies there, above the pictures, from where it was. So do the titles of a group with
+  its windows, and a whole workspace that goes to another screen. Pictures that make room glide, and
+  their names, lines and the mark go along. A new name fades in. All of it is on one spring, and
+  starts when the apps have drawn their new sizes (`crates/poise-look-edge/src/journey.rs`).
 - **The lowest free number** is one that no workspace has and that is not assigned to another
   screen. When a key of yours goes to that number, the workspace gets the name from there.
 - **Typing** looks in the title and the app of every window. Each word has to be there, in any order.

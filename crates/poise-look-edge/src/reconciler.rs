@@ -18,6 +18,7 @@ use poise_types::{
 
 use crate::cover::{self, Covers, DrawnPlace, Dress};
 use crate::edge::{self, EdgeState, EdgeStyle, Place};
+use crate::journey::{Flight, Journeys};
 use crate::overview::OverviewState;
 use crate::passage::{self, Part, Passages};
 use crate::settle::Settle;
@@ -230,8 +231,8 @@ struct WindowNodes {
     /// Between the space and the window group while `Placement.view` shows the window moved or
     /// scaled: `move_view` runs on it, so the open scale on the group composes with it.
     view_node: Option<SceneNodeId>,
-    /// The pointer carries the window, or let it go and it is not back at rest: the view node
-    /// goes on from where the copy was drawn.
+    /// The pointer carries the window, or let it go and it is not back at rest, or it flies from
+    /// one picture to another: the view node goes on from where the copy was drawn.
     carried: bool,
 }
 
@@ -251,31 +252,6 @@ impl WindowNodes {
             let parent = scene.get(view).and_then(|n| n.parent).unwrap_or(scene.root);
             scene.reparent(self.group_node, parent);
             scene.remove_node(view);
-        }
-    }
-}
-
-/// A window on its way to its place in a picture, above all of them.
-#[derive(Debug, Clone, Copy)]
-struct Flight {
-    /// What it hangs under until it is there.
-    above: SceneNodeId,
-    /// How the picture shows its space, scaled around this point.
-    to: View,
-    around: Point,
-}
-
-impl Flight {
-    /// How a window that is scaled around `pivot` is shown at its place in the picture.
-    fn view(&self, pivot: Point) -> NodeView {
-        let shown = |at: f32, around: f32, by: f32| around + by + (at - around) * self.to.scale;
-        NodeView {
-            offset: Point::new(
-                shown(pivot.x, self.around.x, self.to.offset.x) - pivot.x,
-                shown(pivot.y, self.around.y, self.to.offset.y) - pivot.y,
-            ),
-            scale: self.to.scale,
-            opacity: self.to.opacity,
         }
     }
 }
@@ -512,6 +488,8 @@ pub struct SceneReconciler {
     pub(crate) overview: OverviewState,
     /// Workspaces that go to another output, and what they cover and uncover.
     pub(crate) passages: Passages,
+    /// What flies from one picture of the overview to another.
+    pub(crate) journeys: Journeys,
     metrics: (MetricsKey, LookMetrics),
     output_metrics: BTreeMap<OutputId, LookMetrics>,
     hovered_tab: Option<(GroupId, ItemKey)>,
@@ -567,6 +545,7 @@ impl SceneReconciler {
             covers: Covers::default(),
             overview: OverviewState::default(),
             passages: Passages::default(),
+            journeys: Journeys::default(),
             metrics,
             output_metrics: BTreeMap::new(),
             hovered_tab: None,
@@ -835,8 +814,8 @@ impl SceneReconciler {
             && !self.open_anims.contains_key(&window)
     }
 
-    /// The way of window `p`, that the pointer has let go, to its place in `picture`, whose group
-    /// is `group`. `None` when it is there, or was not carried.
+    /// The way of window `p`, that the pointer has let go or that was in another picture, to its
+    /// place in `picture`, whose group is `group`. `None` when it is there, or does not fly.
     fn flight(
         &self,
         p: &Placement,
@@ -850,18 +829,50 @@ impl SceneReconciler {
         }
         let (space, node) = (picture?, nodes.view_node?);
         let above = scene.get(node)?.parent.filter(|above| *above != group)?;
-        let flight = Flight {
-            above,
-            to: space.view,
-            around: space.pivot,
+        let flight = Flight::new(above, space);
+        (!flight.is_over(node, scene)?).then_some(flight)
+    }
+
+    /// Take window `p` out of the picture it is drawn in, to fly to another one from there
+    /// ([`Self::flight`]). One that is not drawn, or that the pointer has, is left alone.
+    pub(crate) fn lift_window(&mut self, p: &Placement, scene: &mut SceneGraph, now_ms: u64) {
+        if !self.was_drawn(p.window)
+            || p.shown != Shown::Normal
+            || p.carried.is_some()
+            || p.view.is_some_and(|v| v.scale != 1.0)
+        {
+            return;
+        }
+        let Some(nodes) = self.window_nodes.get_mut(&p.window) else {
+            return;
         };
-        let (now, to) = (scene.node_view(node)?, flight.view(scene.view_pivot(node)?));
-        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
-        let there = scene.node_view_settled(node)
-            && near(now.offset.x, to.offset.x)
-            && near(now.offset.y, to.offset.y)
-            && (now.scale - to.scale).abs() < 1e-3;
-        (!there).then_some(flight)
+        let Some(group) = scene.get(nodes.group_node) else {
+            return;
+        };
+        let (rect, parent, z) = (group.local_rect, group.parent, group.z_index);
+        let view = nodes.view_node.unwrap_or_else(|| {
+            let view = scene.add_node(parent.unwrap_or(scene.root), edge::GROUP, rect);
+            if let Some(n) = scene.get_mut(view) {
+                n.z_index = z;
+            }
+            let (rest, at) = (NodeView::REST, rect.center());
+            scene.move_view(view, rest, at, Transition::Jump, now_ms);
+            scene.reparent(nodes.group_node, view);
+            view
+        });
+        scene.reparent_view(view, scene.root);
+        nodes.view_node = Some(view);
+        nodes.carried = true;
+    }
+
+    /// Whether `window` is about to fly to another picture, once the clients there are ready.
+    pub(crate) fn waits_to_fly(&self, window: WindowId) -> bool {
+        self.settle.is_held(window) && (self.window_nodes.get(&window)).is_some_and(|n| n.carried)
+    }
+
+    /// The height of the item at `index` of the desktop.
+    pub(crate) fn height_of(&self, index: usize) -> i32 {
+        self.heights[index]
     }
 
     /// Whether a shown tiled window other than `window`, under `parent`, is still drawn over
@@ -1059,7 +1070,11 @@ impl SceneReconciler {
                 scale: target.scale,
                 opacity: target.opacity,
             };
-            let transition = self.spring_for(target.motion);
+            let transition = if self.journeys.crossed(space.id) {
+                Transition::Jump
+            } else {
+                self.spring_for(target.motion)
+            };
             let group = match self.space_groups.get(&space.id).copied() {
                 Some(group) => Some(group),
                 None if has_items && moved => {
@@ -1476,6 +1491,7 @@ impl SceneReconciler {
         }
 
         self.note_crossing_places(desktop, scene);
+        self.step_journeys(desktop, scene, now_ms);
         self.step_passages(desktop, world, around.held, scene);
         self.update_spaces(desktop, world, scene, now_ms);
         self.step_covers(desktop, world, around.held, scene, now_ms);
@@ -1588,8 +1604,8 @@ impl SceneReconciler {
                 .space
                 .and_then(|s| self.space_groups.get(&s).copied())
                 .unwrap_or(scene.root);
-            // Let go over a picture, it flies there above all of them, and is in it once it is
-            // there: the picture would cut it.
+            // Let go over a picture, or moved from another one, it flies there above all of them,
+            // and is in it once it is there: the picture would cut it.
             let picture = (p.space.and_then(|s| desktop.space(s))).filter(|s| s.picture.is_some());
             let flight = self.flight(p, picture, parent, scene);
             let parent = flight.map_or(parent, |f| f.above);
@@ -2599,6 +2615,7 @@ impl SceneReconciler {
             .nodes()
             .chain(self.closing_windows.drain(..).map(|w| w.group_node))
             .chain(std::mem::take(&mut self.overview).nodes())
+            .chain(std::mem::take(&mut self.journeys).nodes())
             .chain(self.background_node.take())
             .collect::<Vec<_>>();
         for (_, window) in std::mem::take(&mut self.window_nodes) {
@@ -2616,12 +2633,17 @@ impl SceneReconciler {
         self.open_anims.clear();
         self.resize_crossfades.clear();
         self.covers = Covers::default();
+        self.passages = Passages::default();
+        for seen in self.spaces_seen.values_mut() {
+            // Where they go while another look draws is no move.
+            seen.output = None;
+        }
         self.invalidate();
     }
 }
 
 /// Give what is in the group of a space back to the root, and remove the group.
-fn ungroup(scene: &mut SceneGraph, group: SceneNodeId) {
+pub(crate) fn ungroup(scene: &mut SceneGraph, group: SceneNodeId) {
     let children = scene
         .get(group)
         .map(|n| n.children.clone())

@@ -4,9 +4,8 @@
 //! The real headless compositor runs on its own thread and serves real Wayland clients. With the
 //! recording renderer it does all the CPU work of a frame up to the render graph and sends nothing
 //! to a GPU. With `--renderer gles` it also draws every frame with the GLES renderer (on the GPU,
-//! or on llvmpipe with `--device software`), at most once per refresh as DRM does
-//! (docs/history/efficiency.md, M1). `--renderer compare` draws with GLES and with Vulkan and
-//! prints the two beside each other (docs/VULKAN.md).
+//! or on llvmpipe with `--device software`), at most once per refresh as DRM does. `--renderer
+//! compare` draws with GLES and with Vulkan and prints the two beside each other (docs/VULKAN.md).
 
 mod client;
 mod gpu;
@@ -689,8 +688,8 @@ impl Scene<'_> {
                 cpu_ns as f64 / 1e3 / frames as f64,
             );
             // Patches of last frame's paint order and render graph for each frame (the drag
-            // shortcut, docs/history/efficiency.md): a frame may resolve its paint order more than
-            // once, and 0 means the shortcut never fired.
+            // shortcut): a frame may resolve its paint order more than once, and 0 means the
+            // shortcut never fired.
             self.put(scene, "paint_patched", paint_patches as f64 / frames as f64);
             self.put(scene, "graph_patched", graph_patches as f64 / frames as f64);
         }
@@ -1050,7 +1049,7 @@ fn with_scene(
 
 /// An hour (or `minutes`) of mixed use on one GLES (or, with `--renderer vulkan`, Vulkan) compositor with 10 windows: commits, resizes,
 /// workspace switches, and windows that open and close. Heap and GPU memory are read each minute;
-/// it fails when the second half grows more than 5 % (docs/history/efficiency.md, M5).
+/// it fails when the second half grows more than 5 %.
 fn soak(options: Options, minutes: u64) -> bool {
     let renderer = match options.renderers {
         [Renderer::Vulkan] => Renderer::Vulkan,

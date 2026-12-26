@@ -60,6 +60,7 @@ mod output_enter_leave;
 mod output_management;
 mod overview;
 mod overview_drag;
+mod overview_moves;
 mod per_output_scale;
 mod pointer_hides;
 mod pointer_on_screens;

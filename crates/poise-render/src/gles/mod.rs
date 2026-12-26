@@ -438,8 +438,6 @@ pub struct GlesRenderBackend {
     pipeline: Option<GlesPipeline>,
     wallpaper: WallpaperSource,
     wallpaper_texture: Option<ImportedTexture>,
-    /// Pending output eviction threshold (`None` = default 600 frames).
-    pending_evict_idle_frames: Option<u64>,
     /// The GL state this backend set last (`state_cache.rs`); made again with the pipeline.
     gl_cache: std::rc::Rc<GlStateCache>,
     scene_format: TargetFormat,
@@ -459,7 +457,6 @@ impl Default for GlesRenderBackend {
             pipeline: None,
             wallpaper: WallpaperSource::default(),
             wallpaper_texture: None,
-            pending_evict_idle_frames: None,
             gl_cache: std::rc::Rc::default(),
             scene_format: TargetFormat::Srgb8A8,
             half_frost: true,
@@ -530,12 +527,6 @@ impl GlesRenderBackend {
     #[must_use]
     pub fn mipmap_cache_count(&self) -> usize {
         self.pipeline.as_ref().map_or(0, |p| p.mipmap_cache.len())
-    }
-
-    /// Schedule eviction of per-output FBO pools that have been idle for more than `max_idle_frames`
-    /// frames on the next GL pass (cleanly freeing GL textures/FBOs for unplugged monitors).
-    pub fn schedule_output_eviction(&mut self, max_idle_frames: u64) {
-        self.pending_evict_idle_frames = Some(max_idle_frames);
     }
 
     /// Free the GPU targets that no frame has needed for `idle_for`: blur, glass, x-ray, snapshot
@@ -681,37 +672,8 @@ impl GlesRenderBackend {
     /// Execute `graph` onto `target` with explicit physical output size, fractional scale,
     /// transform (`Transform::Normal` for DRM/KMS scanout FBOs, `Transform::Flipped180` for
     /// winit/windowed EGL), clear color, and optional software cursor texture, returning a GPU
-    /// `SyncPoint` for explicit KMS/atomic synchronization.
-    #[allow(clippy::too_many_arguments)]
-    pub fn render_output_frame(
-        &mut self,
-        renderer: &mut GlesRenderer,
-        target: &mut GlesTarget<'_>,
-        graph: &RenderGraph,
-        textures: &HashMap<u64, ImportedTexture>,
-        physical_size: Size<i32, Physical>,
-        scale: f32,
-        output_transform: Transform,
-        clear_color: LinearRgba,
-        software_cursor_texture: Option<&ImportedTexture>,
-    ) -> Result<(FrameStats, SyncPoint), RenderError> {
-        self.render_output_frame_with_options(
-            renderer,
-            target,
-            graph,
-            textures,
-            physical_size,
-            scale,
-            output_transform,
-            clear_color,
-            software_cursor_texture,
-            0,
-            false,
-        )
-    }
-
-    /// Execute `graph` onto `target` with swapchain `buffer_age` damage-history tracking and
-    /// 8-bit vs 10-bit quantization dithering selection.
+    /// `SyncPoint` for explicit KMS/atomic synchronization. `buffer_age` is the swapchain buffer's
+    /// age for the damage history, and `is_10bit_target` selects the dithering.
     #[allow(clippy::too_many_arguments)]
     pub fn render_output_frame_with_options(
         &mut self,
@@ -920,7 +882,6 @@ impl GlesRenderBackend {
         let origin_y = graph.output_rect.y;
         let wallpaper_tex = self.wallpaper_texture.clone();
         let wallpaper_gl_id = wallpaper_tex.as_ref().map(|t| t.texture.tex_id());
-        let pending_evict = self.pending_evict_idle_frames.take();
         let mut lap = Instant::now();
 
         let result = (|| -> Result<(), RenderError> {
@@ -949,9 +910,6 @@ impl GlesRenderBackend {
                 OutputPoolKey::from_output(graph.output_rect, out_w, out_h, scene_format);
             pipe.now = now;
             pipe.ensure_output_pool(gl, pool_key, frame_seq, now)?;
-            if let Some(max_idle) = pending_evict {
-                pipe.evict_stale_pools(gl, pool_key, max_idle);
-            }
 
             let working_prim = pipe.space.primaries;
             let space = (working_prim, pipe.space.display_curve && needs_float);
@@ -1912,28 +1870,6 @@ impl GlesPipeline {
         self.output_pools.insert(key, pool);
         self.pool_allocations = self.pool_allocations.saturating_add(1);
         Ok(())
-    }
-
-    fn evict_stale_pools(
-        &mut self,
-        gl: &CachedGl<'_>,
-        keep_key: OutputPoolKey,
-        max_idle_frames: u64,
-    ) {
-        let now = self.frame_seq;
-        let stale_keys: Vec<OutputPoolKey> = self
-            .output_pools
-            .iter()
-            .filter(|(k, p)| {
-                **k != keep_key && now.saturating_sub(p.last_used_frame) > max_idle_frames
-            })
-            .map(|(k, _)| *k)
-            .collect();
-        for k in stale_keys {
-            if let Some(pool) = self.output_pools.remove(&k) {
-                pool.destroy(gl);
-            }
-        }
     }
 
     /// Free what no frame has needed for `after`: the idle targets of every pool, offscreen group

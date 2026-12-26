@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use poise_desktop::{Desktop, Motion, Overview, PictureLabel, SearchField, SpaceId, View};
-use poise_math::Rect;
+use poise_math::{Point, Rect, SpringConfig};
 use poise_scene::{NodeView, SceneGraph, SceneNodeId, Transition};
 use poise_types::{OutputId, TextFont};
 
@@ -30,8 +30,11 @@ const PILL_PAD: f32 = 4.0;
 /// The bar after what was typed.
 const CARET: f32 = 1.5;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct LabelNodes {
+    /// All of it hangs under this, which glides as the pictures do.
+    group: SceneNodeId,
+    row: Rect,
     pill: Option<SceneNodeId>,
     key: Option<SceneNodeId>,
     key_line: Option<SceneNodeId>,
@@ -40,33 +43,20 @@ struct LabelNodes {
     note: Option<SceneNodeId>,
 }
 
-impl LabelNodes {
-    fn remove(self, scene: &mut SceneGraph) {
-        let nodes = [
-            self.pill,
-            self.key,
-            self.key_line,
-            self.key_text,
-            self.name,
-            self.note,
-        ];
-        for id in nodes.into_iter().flatten() {
-            scene.remove_node(id);
-        }
-    }
-}
-
 /// One output's overview as drawn.
 #[derive(Debug, Clone)]
 struct Drawn {
     /// The group of all of it.
     front: SceneNodeId,
     labels: BTreeMap<Option<SpaceId>, LabelNodes>,
-    /// The lines around pictures without windows and the empty last place, and its plus.
-    outlines: Vec<Option<SceneNodeId>>,
+    /// The lines around pictures without windows, and (`None`) around the empty last place, with
+    /// its plus.
+    outlines: BTreeMap<Option<SpaceId>, [Option<SceneNodeId>; 6]>,
     /// What the search field stands on, its edge, its text, the bar after it, and what it found.
     search: [Option<SceneNodeId>; 5],
     mark: Option<SceneNodeId>,
+    /// Where the mark goes, and whether the user sent it there: then it is quicker.
+    mark_to: Option<(Rect, bool)>,
 }
 
 /// What this look drew last of the overview.
@@ -120,6 +110,7 @@ impl SceneReconciler {
         now_ms: u64,
     ) {
         let (rect, center) = (overview.rect, overview.rect.center());
+        let fresh = !state.outputs.contains_key(&overview.output);
         let drawn = state.outputs.entry(overview.output).or_insert_with(|| {
             let front = scene.add_node(scene.root, GROUP, rect);
             if let Some(n) = scene.get_mut(front) {
@@ -132,9 +123,10 @@ impl SceneReconciler {
             Drawn {
                 front,
                 labels: BTreeMap::new(),
-                outlines: Vec::new(),
+                outlines: BTreeMap::new(),
                 search: [None; 5],
                 mark: None,
+                mark_to: None,
             }
         });
         if let Some(n) = scene.get_mut(drawn.front)
@@ -149,22 +141,66 @@ impl SceneReconciler {
         drawn.labels.retain(|space, nodes| {
             let stays = overview.labels.iter().any(|l| l.space == *space);
             if !stays {
-                std::mem::take(nodes).remove(scene);
+                scene.remove_node(nodes.group);
             }
             stays
         });
         for label in &overview.labels {
-            let nodes = drawn.labels.entry(label.space).or_default();
-            self.draw_label(label, nodes, drawn.front, scene);
+            let row = label.rect;
+            let nodes = drawn.labels.entry(label.space).or_insert_with(|| {
+                let group = scene.add_node(drawn.front, GROUP, row);
+                // One that comes later fades in, as the others make room for it.
+                let from = NodeView {
+                    opacity: if fresh { 1.0 } else { 0.0 },
+                    ..NodeView::REST
+                };
+                scene.move_view(group, from, row.center(), Transition::Jump, now_ms);
+                LabelNodes {
+                    group,
+                    row,
+                    pill: None,
+                    key: None,
+                    key_line: None,
+                    key_text: None,
+                    name: None,
+                    note: None,
+                }
+            });
+            if nodes.row != row {
+                // Written at its new place, it is drawn from where it was.
+                let by = Point::new(nodes.row.x - row.x, nodes.row.y - row.y);
+                scene.shift_view(nodes.group, by);
+                if let Some(n) = scene.get_mut(nodes.group) {
+                    n.local_rect = row;
+                }
+                nodes.row = row;
+            }
+            scene.move_view(nodes.group, NodeView::REST, row.center(), how, now_ms);
+            self.draw_label(label, nodes, scene);
         }
 
-        self.draw_outlines(overview, drawn, scene);
+        let glide = match how {
+            Transition::Spring(spring) => Some(spring),
+            _ => None,
+        };
+        self.draw_outlines(overview, drawn, glide, scene);
 
         self.draw_search(overview.search.as_ref(), drawn, scene);
 
         let mark = overview.mark.unwrap_or(rect).expand(MARK_GAP + MARK);
         let marked_before = (drawn.mark.and_then(|id| scene.get(id))).is_some_and(|n| n.visible);
-        let spring = match self.spring_for(Motion::SettleFast) {
+        // It goes along with what it is on, and is quicker when the user picks something else.
+        let picked = match drawn.mark_to {
+            Some((to, picked)) if to == mark => picked,
+            _ => !overview.mark_stays,
+        };
+        drawn.mark_to = Some((mark, picked));
+        let motion = if picked {
+            Motion::SettleFast
+        } else {
+            overview.view.motion
+        };
+        let spring = match self.spring_for(motion) {
             // It glides from one to the next, but does not come from nowhere.
             Transition::Spring(spring) if marked_before => Some(spring),
             _ => None,
@@ -183,7 +219,13 @@ impl SceneReconciler {
 
     /// The quiet lines: each light on dark, or dark on light, with its opposite around it, so that
     /// it is seen on any wallpaper.
-    fn draw_outlines(&self, overview: &Overview, drawn: &mut Drawn, scene: &mut SceneGraph) {
+    fn draw_outlines(
+        &self,
+        overview: &Overview,
+        drawn: &mut Drawn,
+        glide: Option<SpringConfig>,
+        scene: &mut SceneGraph,
+    ) {
         let (ink, _, paper) = self.label_colors();
         let radius = self.config.corner_radius * 0.5;
         let around = |rect: Rect| {
@@ -205,17 +247,26 @@ impl SceneReconciler {
             ]
         };
         let new_place = overview.new_place;
-        let lines: Vec<Draw> = (overview.outlines.iter().copied().chain(new_place))
-            .flat_map(around)
-            .chain(new_place.into_iter().flat_map(plus))
-            .collect();
-        let kept = lines.len().min(drawn.outlines.len());
-        for id in drawn.outlines.drain(kept..).flatten() {
-            scene.remove_node(id);
-        }
-        drawn.outlines.resize(lines.len(), None);
-        for (line, node) in lines.into_iter().zip(&mut drawn.outlines) {
-            (line.opacity(PLACE_INK)).put(scene, drawn.front, node, true, None);
+        drawn.outlines.retain(|space, nodes| {
+            let stays = match space {
+                Some(space) => overview.outlines.iter().any(|(s, _)| s == space),
+                None => new_place.is_some(),
+            };
+            if !stays {
+                for id in nodes.iter().flatten() {
+                    scene.remove_node(*id);
+                }
+            }
+            stays
+        });
+        let pictures = overview.outlines.iter().map(|&(s, rect)| (Some(s), rect));
+        for (space, rect) in pictures.chain(new_place.map(|place| (None, place))) {
+            let arms = space.is_none().then(|| plus(rect));
+            let lines = around(rect).into_iter().chain(arms.into_iter().flatten());
+            let nodes = drawn.outlines.entry(space).or_default();
+            for (line, node) in lines.zip(nodes) {
+                (line.opacity(PLACE_INK)).put(scene, drawn.front, node, true, glide);
+            }
         }
     }
 
@@ -256,13 +307,8 @@ impl SceneReconciler {
 
     /// The key, the name, and to the right the title or the number of windows. The name has the
     /// room it needs, and the rest is the note's.
-    fn draw_label(
-        &self,
-        label: &PictureLabel,
-        nodes: &mut LabelNodes,
-        parent: SceneNodeId,
-        scene: &mut SceneGraph,
-    ) {
+    fn draw_label(&self, label: &PictureLabel, nodes: &mut LabelNodes, scene: &mut SceneGraph) {
+        let parent = nodes.group;
         let (ink, soft, paper) = self.label_colors();
         let row = label.rect;
         let regular = TextFont::default().with_weight(500);
