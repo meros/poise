@@ -116,7 +116,12 @@ seconds and one video costs under 2 ms of CPU a frame:
 | `missed_vblanks` (`missed`) | The frame was done in time and still came a refresh late |
 | `late_flip_events` (`late_events`) | Poise was told or woken late; the frame before was on time |
 | `motion.skipped` | Refreshes in the middle of an animation that got no new frame, whatever the cause |
+| `motion.skipped_poise`, `_gpu`, `_other` | The same by cause: Poise committed too late, the GPU was not done, or the frame was ready and still came later |
 | `motion.error_us` / `frames` | How much further, or less far, a frame moved an animation than the time that passed on the screen |
+
+To tell lost frames from an app that draws 60 times a second on a 120 Hz screen, compare `frames` with
+`moving` in a log line: the frames beyond `moving` were drawn for an app, the pointer or a fade, and
+only `skipped` counts what an animation lost. A colour or opacity that fades is not counted as motion.
 
 Animations step from refresh to refresh by the kernel's times, so a loop that is woken late moves
 nothing too far. A frame that is begun too late for the next refresh moves on to the one after it.

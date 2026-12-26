@@ -3681,7 +3681,8 @@ impl DrmRuntime {
                 // follow. `missed` is judged by the kernel's flip timestamp; `gpu_late`
                 // are flips the GPU was not done for in time, and `late_events` those whose event
                 // the loop handled late. `moving` are the
-                // frames of an animation, `skipped` the refreshes that got none of them, and
+                // frames of an animation, `skipped` the refreshes that got none of them,
+                // by what was late for them, and
                 // `uneven_us` how far, on average, they moved it beside the time that passed.
                 let i = p.stats.take_interval();
                 let m = std::mem::take(&mut p.evenness.interval);
@@ -3689,7 +3690,7 @@ impl DrmRuntime {
                 let line = format!(
                     "last 30 s: frames={} vblanks={} missed={} gpu_late={} late_events={} \
                      gpu_max_ms={:.2} first_ms={} max_ms={:.2} moving={} skipped={} \
-                     uneven_us={} worst_uneven_us={} | total: frames={} direct={} \
+                     (poise={} gpu={} other={}) uneven_us={} worst_uneven_us={} | total: frames={} direct={} \
                      cursor_only={} vblanks={} missed={} gpu_late={} late_events={} \
                      avg_gpu_ms={:.2} kernel_timed={} gpu_timed={} timeouts={} errors={} \
                      busy={} avg_ms={:.2} max_ms={:.2}",
@@ -3704,6 +3705,9 @@ impl DrmRuntime {
                     i.max_frame_ms,
                     m.frames,
                     m.skipped,
+                    m.skipped_poise,
+                    m.skipped_gpu,
+                    m.skipped_other,
                     m.error_us.checked_div(m.frames).unwrap_or(0),
                     m.worst_us,
                     s.frames_presented,

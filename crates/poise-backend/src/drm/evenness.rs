@@ -18,11 +18,28 @@ pub type Springs = (u64, Duration);
 pub struct Totals {
     /// Frames that followed another one of the same animation.
     pub frames: u64,
-    /// Refreshes between them that showed the frame before once more.
+    /// Refreshes between them that showed the frame before once more: the sum of the three below.
     pub skipped: u64,
+    /// Because Poise committed the next frame too late for them.
+    pub skipped_poise: u64,
+    /// Because the GPU was not done with it, though it was committed in time.
+    pub skipped_gpu: u64,
+    /// Though it was done in time.
+    pub skipped_other: u64,
     /// How much further or less far than the time on the screen the frames moved, summed.
     pub error_us: u64,
     pub worst_us: u64,
+}
+
+/// A frame that came on the screen. Times are on `CLOCK_MONOTONIC`.
+#[derive(Debug, Clone, Copy)]
+pub struct Shown {
+    pub flip: Duration,
+    pub period: Duration,
+    /// How long before a refresh the frame for it is taken.
+    pub blank: Duration,
+    pub commit: Option<Duration>,
+    pub gpu_done: Option<Duration>,
 }
 
 #[derive(Debug, Default)]
@@ -41,8 +58,9 @@ impl Evenness {
         self.drawn = springs;
     }
 
-    /// The frame came on the screen at `flip`.
-    pub fn flipped(&mut self, flip: Duration, period: Duration) {
+    /// The frame came on the screen.
+    pub fn flipped(&mut self, frame: Shown) {
+        let Shown { flip, period, .. } = frame;
         let now = self.drawn.take().map(|springs| (springs, flip));
         if let (Some(((run, springs), _)), Some(((run_before, springs_before), flip_before))) =
             (now, self.shown)
@@ -51,9 +69,20 @@ impl Evenness {
             let passed = flip.saturating_sub(flip_before);
             let error = springs.saturating_sub(springs_before).abs_diff(passed);
             let refreshes = (passed.as_secs_f64() / period.as_secs_f64()).round() as u64;
+            let skipped = refreshes.saturating_sub(1);
+            // The first refresh it could have made is the one after the frame before.
+            let latch = (flip_before + period).saturating_sub(frame.blank);
+            let late = |at: Option<Duration>| at.is_some_and(|at| at > latch);
             for t in [&mut self.totals, &mut self.interval] {
                 t.frames += 1;
-                t.skipped += refreshes.saturating_sub(1);
+                t.skipped += skipped;
+                *if late(frame.commit) {
+                    &mut t.skipped_poise
+                } else if late(frame.gpu_done) {
+                    &mut t.skipped_gpu
+                } else {
+                    &mut t.skipped_other
+                } += skipped;
                 t.error_us += error.as_micros() as u64;
                 t.worst_us = t.worst_us.max(error.as_micros() as u64);
             }
@@ -68,12 +97,23 @@ mod tests {
 
     const MS: Duration = Duration::from_millis(1);
 
+    /// At `flip` ms, committed `ready.0` and done by the GPU `ready.1` ms after the start.
+    fn shown(flip: u32, ready: Option<(u32, u32)>) -> Shown {
+        Shown {
+            flip: MS * flip,
+            period: MS * 8,
+            blank: MS,
+            commit: ready.map(|r| MS * r.0),
+            gpu_done: ready.map(|r| MS * r.1),
+        }
+    }
+
     #[test]
     fn a_frame_that_moved_as_long_as_the_screen_waited_has_no_error() {
         let mut e = Evenness::default();
         for i in 1..=3 {
             e.drew(Some((1, MS * 8 * i)));
-            e.flipped(MS * (100 + 8 * i), MS * 8);
+            e.flipped(shown(100 + 8 * i, None));
         }
         assert_eq!((e.totals.frames, e.totals.skipped), (2, 0));
         assert_eq!(e.totals.error_us, 0);
@@ -84,7 +124,7 @@ mod tests {
         let mut e = Evenness::default();
         for (springs, flip) in [(8, 108), (13, 116), (24, 132)] {
             e.drew(Some((1, MS * springs)));
-            e.flipped(MS * flip, MS * 8);
+            e.flipped(shown(flip, None));
         }
         // 5 ms of motion in 8, then 11 in 16.
         assert_eq!((e.totals.error_us, e.totals.worst_us), (8_000, 5_000));
@@ -92,17 +132,37 @@ mod tests {
     }
 
     #[test]
+    fn a_skipped_refresh_is_put_down_to_what_was_late_for_it() {
+        // The frame before came at 100, so the first refresh to make is at 108, taken at 107.
+        for (commit, gpu_done, expected) in [
+            (103, 106, (0, 0, 1)),
+            (103, 109, (0, 1, 0)),
+            (110, 112, (1, 0, 0)),
+        ] {
+            let mut e = Evenness::default();
+            e.drew(Some((1, MS * 8)));
+            e.flipped(shown(100, None));
+            e.drew(Some((1, MS * 24)));
+            e.flipped(shown(116, Some((commit, gpu_done))));
+            let t = e.totals;
+            assert_eq!(t.skipped, 1);
+            let causes = (t.skipped_poise, t.skipped_gpu, t.skipped_other);
+            assert_eq!(causes, expected, "{commit} {gpu_done}");
+        }
+    }
+
+    #[test]
     fn rest_ends_an_animation() {
         let mut e = Evenness::default();
         e.drew(Some((1, MS)));
-        e.flipped(MS * 8, MS * 8);
+        e.flipped(shown(8, None));
         // Another animation, also when nothing was drawn between the two.
         e.drew(Some((2, MS * 900)));
-        e.flipped(MS * 1000, MS * 8);
+        e.flipped(shown(1000, None));
         e.drew(None);
-        e.flipped(MS * 1008, MS * 8);
+        e.flipped(shown(1008, None));
         e.drew(Some((2, MS * 916)));
-        e.flipped(MS * 1016, MS * 8);
+        e.flipped(shown(1016, None));
         assert_eq!(e.totals, Totals::default());
     }
 }

@@ -48,7 +48,7 @@ use smithay::wayland::shm::with_buffer_contents;
 use tracing::{debug, trace, warn};
 
 use crate::desktop_compat::monotonic_now;
-use crate::drm::evenness::Evenness;
+use crate::drm::evenness::{Evenness, Shown};
 use crate::drm::hdr::ConnectorHdrState;
 use crate::drm::health::{OutputStats, refresh_period};
 use crate::drm::late_draw::LateDraw;
@@ -1012,7 +1012,13 @@ impl KmsOutputPresenter {
         if let Some(flip) = kernel_flip {
             let period = refresh_period(mode_refresh_mhz(&self.mode));
             self.late_draw.flipped(flip, period);
-            self.evenness.flipped(flip, period);
+            self.evenness.flipped(Shown {
+                flip,
+                period,
+                blank: mode_vblank(&self.mode),
+                commit: self.stats.submitted_at(),
+                gpu_done,
+            });
         }
         if self.stats.record_vblank(
             Instant::now(),

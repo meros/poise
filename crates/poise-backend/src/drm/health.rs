@@ -105,6 +105,12 @@ impl OutputStats {
         std::mem::take(&mut self.interval)
     }
 
+    /// When the frame in flight was committed, on `CLOCK_MONOTONIC`.
+    #[must_use]
+    pub const fn submitted_at(&self) -> Option<Duration> {
+        self.flip_submitted_mono
+    }
+
     /// Record CPU time spent producing one frame.
     pub fn record_frame_time(&mut self, elapsed: Duration) {
         let ms = elapsed.as_secs_f32() * 1000.0;
