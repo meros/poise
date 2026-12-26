@@ -49,7 +49,8 @@ build:
 
 # Install into PREFIX, after `cargo build --release` of the three programs (dist/install.sh)
 install PREFIX="/usr/local":
-    ./dist/install.sh {{PREFIX}}
+    ./dist/licences.py > target/release/licences.txt
+    ./dist/install.sh {{PREFIX}} target/release target/release/licences.txt
 
 # Poise in a window (dev/run-nested.sh)
 nested *ARGS:

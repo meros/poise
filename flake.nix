@@ -113,6 +113,19 @@
               cargoExtraArgs = "--bin poise --bin poisectl --bin poise-host";
             }
           );
+          # Reads the vendored crates and builds nothing.
+          licences = craneLib.mkCargoDerivation (
+            commonArgs
+            // {
+              cargoArtifacts = null;
+              doInstallCargoArtifacts = false;
+              pnameSuffix = "-licences";
+              nativeBuildInputs = [ pkgs.python3 ];
+              buildInputs = [ ];
+              buildPhaseCargoCommand = "python3 ${./dist/licences.py} > licences.txt";
+              installPhaseCommand = "cp licences.txt $out";
+            }
+          );
           # Apart from the programs, so that a change of a session file compiles nothing.
           poisePkg =
             pkgs.runCommand "poise-${version}"
@@ -132,7 +145,9 @@
               ''
                 cp ${./LICENSE} LICENSE
                 cp -r ${./dist} dist
-                sh dist/install.sh $out ${programs}/bin
+                install -D ${./crates/poise-render/assets/fonts/Inter-LICENSE} \
+                  crates/poise-render/assets/fonts/Inter-LICENSE
+                sh dist/install.sh $out ${programs}/bin ${licences}
                 patchShebangs --host $out/bin/poise-session
 
                 # lib/ is only read for packages in systemd.packages; share/ is on the user
