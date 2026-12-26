@@ -41,7 +41,6 @@ fn desk() -> HeadlessCompositor {
 fn open(comp: &HeadlessCompositor, name: &str, argb: u32) -> WaylandTestClient {
     let mut client = WaylandTestClient::connect(&comp.wayland_socket);
     client.open_toplevel(name, name);
-    client.wait_for_configure();
     client.commit_solid_shm_buffer(argb);
     client.pump(Duration::from_millis(40));
     client
