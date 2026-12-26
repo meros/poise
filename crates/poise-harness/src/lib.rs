@@ -603,6 +603,8 @@ pub struct ClientState {
     pub output: Option<wl_output::WlOutput>,
     /// Every `wl_output` with the name it sent.
     pub outputs: Vec<(wl_output::WlOutput, String)>,
+    /// Those of [`Self::outputs`] that are still there, with the name of their global.
+    pub live_outputs: Vec<(u32, wl_output::WlOutput)>,
     /// Every `wl_surface.enter` (true) and `leave` (false), in order.
     pub surface_outputs: Vec<(wl_surface::WlSurface, bool, wl_output::WlOutput)>,
     pub dmabuf: Option<ZwpLinuxDmabufV1>,
@@ -1331,7 +1333,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        if let wl_registry::Event::Global {
+        if let wl_registry::Event::GlobalRemove { name } = event {
+            state.live_outputs.retain(|(global, _)| *global != name);
+        } else if let wl_registry::Event::Global {
             name,
             interface,
             version,
@@ -1356,6 +1360,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                 "wl_output" => {
                     let output: wl_output::WlOutput = registry.bind(name, version.min(4), qh, ());
                     state.output.get_or_insert_with(|| output.clone());
+                    state.live_outputs.push((name, output.clone()));
                     state.outputs.push((output, String::new()));
                 }
                 "zwp_linux_dmabuf_v1" => {
