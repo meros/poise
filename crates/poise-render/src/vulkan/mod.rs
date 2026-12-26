@@ -362,7 +362,7 @@ impl VulkanRenderBackend {
         self.draws_hidden = on;
     }
 
-    /// Blurs all of the output for glass and takes all its colours everywhere, for tests: the picture must be the same but for rounding.
+    /// Blurs all of the output for glass, for tests: the picture must be the same but for rounding.
     #[doc(hidden)]
     pub fn set_blurs_all(&mut self, on: bool) {
         self.blurs_all = on;
