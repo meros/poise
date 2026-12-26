@@ -296,6 +296,12 @@
             part = "fallback";
           };
 
+          # A newcomer who follows docs/INSTALL.md on NixOS (needs KVM).
+          install = import ./nix/install-test.nix {
+            inherit pkgs;
+            module = self.nixosModules.default;
+          };
+
           # The packaged poise-host switches to a Poise from an upgraded profile and keeps an app
           # (needs KVM).
           host-upgrade = import ./nix/host-upgrade-test.nix {
