@@ -423,6 +423,18 @@ fn the_overview_of_the_workspaces() {
     }
     settle(&mut clients);
     shoot("2-open");
+    // By a command: the focused window flies to the first workspace once the clients have drawn.
+    comp.run_command(&format!("move container to workspace {}", names[0]));
+    for (client, paper, ink) in &mut clients {
+        client.pump(Duration::from_millis(20));
+        draw_text(client, *paper, *ink);
+    }
+    for i in 0..4 {
+        comp.tick_ms(40.0);
+        shoot(&format!("2-open-flies-{i}"));
+    }
+    settle(&mut clients);
+    shoot("2-open-flown");
     // The focused window goes to the first workspace, and from there to the empty place.
     let rects = |of: &str, rect: &str| -> Vec<(u64, [f64; 4])> {
         let reply = comp.run_command("poise_inspect_overview");
@@ -466,18 +478,6 @@ fn the_overview_of_the_workspaces() {
     comp.run_command("poise_button 272 0");
     settle(&mut clients);
     shoot("2-open-new-workspace");
-    // By a command: the focused window flies to the first workspace once the clients have drawn.
-    comp.run_command(&format!("move container to workspace {}", names[0]));
-    for (client, paper, ink) in &mut clients {
-        client.pump(Duration::from_millis(20));
-        draw_text(client, *paper, *ink);
-    }
-    for i in 0..4 {
-        comp.tick_ms(40.0);
-        shoot(&format!("2-open-flies-{i}"));
-    }
-    settle(&mut clients);
-    shoot("2-open-flown");
     // Typed: `l`, `e`.
     for code in [38, 18] {
         comp.run_command(&format!("poise_key {code} 1"));
