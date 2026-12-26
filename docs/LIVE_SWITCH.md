@@ -65,6 +65,7 @@ Nothing stops, and `ctl` says why:
 | Keyboard layout, Caps Lock, Num Lock, binding mode | Stay |
 | A locked screen | Stays locked, and shows no window at any moment. The lock screen stays connected, also right after a change of scale or mode |
 | Screens that are off | Stay off |
+| Apps that were told that nobody sees them | Sleep on |
 | `exec` lines of the config | Do not run again |
 | Open menus, drags | Close |
 | Held keys and buttons | Are let go |

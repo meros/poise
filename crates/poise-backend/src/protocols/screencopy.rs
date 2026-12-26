@@ -760,6 +760,9 @@ pub fn service_captures(state: &mut PoiseState, renderer: &mut impl CaptureRende
         if !locked {
             state.gave_picture(client.as_ref(), p.source, without);
         }
+        if let CaptureSource::Toplevel(window) = p.source {
+            state.window_in_use(window);
+        }
         renderer.import_dmabufs(state, &compiled.graph);
         let sampled_buffers = crate::nested::collect_graph_buffers(&compiled.graph, state);
         match render_into_buffer(state, renderer, &compiled, &geo, &p.buffer, &kind) {
@@ -833,6 +836,18 @@ pub fn fail_all_captures(state: &mut PoiseState) {
     for p in std::mem::take(&mut state.screencopy.pending) {
         if p.alive() {
             fail_capture(&p, ext_frame::FailureReason::Unknown);
+        }
+    }
+}
+
+/// The client gave these up. A window that nobody waits for any more may soon be told so.
+fn drop_pending(state: &mut PoiseState, given_up: impl Fn(&PendingTarget) -> bool) {
+    let pending = std::mem::take(&mut state.screencopy.pending);
+    let (gone, kept): (Vec<_>, Vec<_>) = pending.into_iter().partition(|p| given_up(&p.target));
+    state.screencopy.pending = kept;
+    for p in gone {
+        if let CaptureSource::Toplevel(window) = p.source {
+            state.window_in_use(window);
         }
     }
 }
@@ -1388,8 +1403,9 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ExtSessionData> for PoiseState {
         _data: &ExtSessionData,
     ) {
         state.screencopy.sessions.retain(|s| s != resource);
-        state.screencopy.pending.retain(
-            |p| !matches!(&p.target, PendingTarget::Ext { session, .. } if session == resource),
+        drop_pending(
+            state,
+            |t| matches!(t, PendingTarget::Ext { session, .. } if session == resource),
         );
     }
 }
@@ -1479,9 +1495,10 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, ExtFrameData> for PoiseState {
                     buffer,
                     damage: Vec::new(),
                 });
-                if matches!(source, CaptureSource::Toplevel(_)) {
+                if let CaptureSource::Toplevel(window) = source {
                     // Out of sight it may wait for a callback that nothing answered so far.
                     state.frame_callbacks_waiting = true;
+                    state.window_in_use(window);
                 }
             }
             _ => {}
@@ -1499,8 +1516,9 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, ExtFrameData> for PoiseState {
         {
             inner.frame_active = false;
         }
-        state.screencopy.pending.retain(
-            |p| !matches!(&p.target, PendingTarget::Ext { frame, .. } if frame == resource),
+        drop_pending(
+            state,
+            |t| matches!(t, PendingTarget::Ext { frame, .. } if frame == resource),
         );
     }
 }

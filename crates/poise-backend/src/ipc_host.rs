@@ -97,6 +97,7 @@ impl EngineCommands<'_> {
             "keyboard_focus": keyboard_focus,
             "keyboard_grab": keyboard_grab,
             "idle_inhibit": state.idle_inhibit_json(),
+            "suspended": state.suspension.told(),
             "keys_to_shell": state.keys.to_shell,
             "locked_bindings_matched": state.keys.locked_bindings,
             "set_at_runtime": state.engine_settings(),

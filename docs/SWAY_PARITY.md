@@ -202,6 +202,39 @@ it does not take you there. It has 60 seconds (sway: 30). Poise knows it by its 
 child of the process it started; an X11 app only by its token. This is for the first window. An
 `assign` rule comes first.
 
+## Windows that nobody sees
+
+Sway tells an app nothing about this. Poise does, with the `suspended` state of xdg-shell 6, after 3
+seconds out of sight (as Mutter), so that apps can stop working for nobody. It takes it back before
+the frame that shows the window.
+
+| Told | Not told |
+| --- | --- |
+| On a workspace that is not shown, or scrolled out of a strip | Seen in the overview, in a peek, or on its way in or out |
+| Behind another tab or in a stack | Its picture is taken: shared, or live in a panel such as Super+Tab or a pin |
+| In the scratchpad | Only covered by other windows |
+| Under something fullscreen | It has not drawn anything yet |
+| The screen is off, or locked (also when its picture is taken) | |
+
+- **Covered windows** are left out on purpose. A drag, or a window that turns see-through, would
+  uncover them with an old picture, and what covers a window exactly changes at every step of a drag.
+- **A change of its size** wakes a window for 3 seconds, so that it has drawn at the new size when you
+  see it. So does the input of an agent.
+- **A live switch** keeps the state.
+- There is no setting for it.
+
+What apps do with it is up to them, and **Chrome 159 does nothing yet**: its pages still count as
+visible. Newer Chromium source has a switch for it. Measured on 26 December 2026, one run each on a
+busy laptop, with three Chrome windows on a hidden workspace (an animation with a timer, music, a
+video call to itself): 38 % of one core without the state, 37 % with it, so no difference. Hidden
+windows got no frame callbacks before either, so the animation stood still in both. The music and the
+call went on at full rate in both.
+
+**The rest of xdg-shell 6** was checked for the same promise: tiled edges, `wm_capabilities`
+(fullscreen only), moving a popup and `suspended` work, and `configure_bounds` says "unknown", which
+the protocol allows. This was read in the code, not tried with every app. One thing is missing: a popup with `set_reactive` (version 3) does not find a
+new place when its window moves.
+
 ## Programs for sway
 
 Checked on 24 December 2026 with the programs of the flake's nixpkgs, with sway's default config and
