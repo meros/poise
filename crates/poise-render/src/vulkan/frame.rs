@@ -81,7 +81,8 @@ pub(super) struct FrameContext<'a> {
     /// The graph's gamma-control ramp.
     pub ramp: Option<&'a Image>,
     pub text: &'a TextRuns,
-    /// Draws also what windows hide. For tests, to compare with.
+    /// Draws also what windows hide, and blurs all of the output for glass. For tests, to compare
+    /// with.
     pub draws_hidden: bool,
 }
 

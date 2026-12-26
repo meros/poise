@@ -150,7 +150,7 @@ impl Emitter<'_> {
             self.main_deps.push(pass_id);
 
             // A change under or near a card changes the card as far as the material reads.
-            let reach = glass.material.backdrop_reach();
+            let reach = glass.material.backdrop_margin();
             if reach > 0.0 {
                 for s in &glass.shapes {
                     let world_shape = Rect::new(

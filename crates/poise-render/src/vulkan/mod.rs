@@ -354,7 +354,8 @@ impl VulkanRenderBackend {
         self.half_frost = on;
     }
 
-    /// Draws also what windows hide, for tests: the picture must be the same.
+    /// Draws also what windows hide, and blurs all of the output for glass. For tests: the picture
+    /// must be the same.
     #[doc(hidden)]
     pub fn set_draws_hidden(&mut self, on: bool) {
         self.draws_hidden = on;
