@@ -3211,7 +3211,7 @@ impl DrmRuntime {
         if !state.output_mgmt.test_monitors.is_empty() {
             self.take_test_monitors(state);
         }
-        if !state.output_mgmt.pending.is_empty() || !state.output_mgmt.pending_gamma.is_empty() {
+        if state.output_mgmt.has_work() {
             self.process_output_requests(state);
         }
         // After the changes to outputs above, which decide who has to show a lock frame.

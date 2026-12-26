@@ -16,9 +16,10 @@ use smithay::reexports::drm::control::connector;
 #[serde(rename_all = "lowercase")]
 pub enum HdrDimming {
     /// The panel scales the whole picture, as in SDR: Poise sends white at the backlight's top.
-    #[default]
     Panel,
-    /// The panel shows PQ as sent: Poise sends white at the backlight's setting.
+    /// The panel shows PQ as sent: Poise sends white at the backlight's setting. So does the one
+    /// panel this was tried on (docs/HARDWARE.md).
+    #[default]
     Poise,
 }
 
