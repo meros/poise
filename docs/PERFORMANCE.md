@@ -140,8 +140,6 @@ Vulkan in turn, and the memory at rest (`--renderer compare --rest 12 --wallpape
 nothing. The picture is made by `dev/bench-wallpaper.py` (3840 x 2560, seed 9); its hash is in the
 file.
 
-Every recording since the first, with what changed, is in [the diary](history/performance-diary.md).
-
 ## What is not covered
 
 The code for real screens (`drm/`), several screens, X11 apps and panels. For those there are:

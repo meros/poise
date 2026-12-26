@@ -42,7 +42,7 @@ BIN="$(compare_bin)"
 mkdir -p "$OUT/results"
 
 # Scenes and how long each runs. Frame cost and latency: 5 runs of 60 s. Idle power: one run of
-# 300 s per login (docs/history/sota-gaps.md, "How to compare fairly").
+# 300 s per login (docs/COMPARE.md).
 FRAME_SCENES=(latency latency-video scroll video float-move)
 IDLE_SCENES=(callbacks blink static screen-off)
 if ((QUICK)); then

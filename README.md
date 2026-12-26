@@ -95,6 +95,7 @@ What differs from sway is in [SWAY_PARITY.md](docs/SWAY_PARITY.md). If something
 | [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Ways out, logs, reports |
 | [SWAY_PARITY.md](docs/SWAY_PARITY.md) | What differs from sway |
 | [AI_NATIVE_GUIDE.md](docs/AI_NATIVE_GUIDE.md) | Agents: sockets, tools, rights |
+| [SCREEN_CAPTURE.md](docs/SCREEN_CAPTURE.md) | Screenshots and screen sharing |
 | [RELEASE_NOTES.md](docs/RELEASE_NOTES.md) | What is new |
 | [SCOPE.md](docs/SCOPE.md) | What Poise says no to, and what to do with a bug |
 
@@ -105,7 +106,7 @@ What differs from sway is in [SWAY_PARITY.md](docs/SWAY_PARITY.md). If something
 | [TESTING_AND_HARNESS.md](docs/TESTING_AND_HARNESS.md) | Tests, and running Poise without a screen |
 | [PERFORMANCE.md](docs/PERFORMANCE.md), [COMPARE.md](docs/COMPARE.md) | Poise against its own baseline; beside other compositors |
 | [VULKAN.md](docs/VULKAN.md) | The Vulkan renderer |
-| [ROADMAP.md](docs/ROADMAP.md), [HISTORY.md](docs/HISTORY.md) | Now and next; how it got here |
+| [ROADMAP.md](docs/ROADMAP.md) | Now and next |
 
 `nix develop` gives a shell with everything needed to build, and `just` lists the commands.
 

@@ -143,8 +143,14 @@ the session.
 - **`SWAYSOCK` and X11.** The host owns both sockets and starts xwayland-satellite.
 
 The code: `crates/poise-host/src/`, on Poise's side `crates/poise-backend/src/host.rs` and
-`drm/host_session.rs`. Why it is built like this, and what was turned down, is in [the
-design](history/live-switch-design.md).
+`drm/host_session.rs`.
+
+**Why two processes, and why here.** What the apps would lose is the state of their protocol objects,
+which sits in Smithay beside the window manager: a process that kept it would hold most of Poise. So
+the cut is at the Wayland wire, and the host replays what it wrote down. Turned down: starting the
+new build in the same process (the same replay, and a crash still ends the session), apps that
+connect again by themselves (only Qt can), and loading the window manager as a library (covers too
+little, and a bad one ends the session).
 
 ## Tests and numbers
 

@@ -210,7 +210,7 @@ fn a_thousand_hertz_mouse_adds_nothing_up() {
 }
 
 /// A drag step changes the held window's nodes alone, and the scene patches its paint order
-/// there instead of walking the desktop (the drag shortcut, docs/history/efficiency.md). The
+/// there instead of walking the desktop (the drag shortcut). The
 /// counter is process-wide, and nextest runs each test in a process of its own.
 #[test]
 fn a_drag_step_patches_the_paint_order_and_the_graph() {

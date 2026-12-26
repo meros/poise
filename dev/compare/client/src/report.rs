@@ -62,7 +62,7 @@ pub fn metrics(r: &Value) -> Vec<(&'static str, f64)> {
         if let Some(rss) = f(c, &["rss_kb_end"]).filter(|r| *r > 0.0) {
             out.push(("RSS MiB", rss / 1024.0));
         }
-        // Memory at the end of the scene (docs/history/efficiency.md, section 1): PSS, swap and the
+        // Memory at the end of the scene (docs/COMPARE.md): PSS, swap and the
         // GPU memory the compositor does not share, and their sum.
         if let Some(m) = c
             .get("memory_end")

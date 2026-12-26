@@ -3,8 +3,8 @@
 //! Every commit gets a new buffer id in Poise, and each frame asks the renderer for the
 //! buffer's texture; the renderer keeps one texture per DMA-BUF, so only a buffer it has not
 //! seen is imported (`dmabuf_imports` in the debug dump). Each import binds the buffer into
-//! the GPU's address space, which every later submit locks (docs/history/efficiency.md, the
-//! freezes), so a steady window must add none. Buffers the client destroys must also leave the set
+//! the GPU's address space, which every later submit locks,
+//! so a steady window must add none. Buffers the client destroys must also leave the set
 //! the count is kept with.
 //!
 //! Draws on the GPU's render node at 60 Hz, as the DRM backend does; skipped without one.

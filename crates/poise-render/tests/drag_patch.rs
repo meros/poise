@@ -1,5 +1,5 @@
 //! A frame that moves a window patches the paint order where that window's nodes are, instead of
-//! walking the whole scene (the drag shortcut, docs/history/efficiency.md). Over random scenes and
+//! walking the whole scene (the drag shortcut). Over random scenes and
 //! random changes, two scenes get the same changes: one patches where it can, the other always
 //! walks in full. After each change both must give the same paint order, the same damage and the
 //! same render graph, which is what every renderer draws from.

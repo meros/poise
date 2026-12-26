@@ -2,8 +2,7 @@
 
 **The runs on a real screen have not been made yet.** So there are no results, only the tool.
 
-`dev/compare/` measures four compositors from the outside, in the same way for each. The reasons
-behind the method are in [sota-gaps.md](history/sota-gaps.md), "How to compare fairly". The internal
+`dev/compare/` measures four compositors from the outside, in the same way for each. The internal
 baselines in [PERFORMANCE.md](PERFORMANCE.md) catch Poise regressions in counts. This tool cannot
 replace them, and they cannot compare compositors.
 
@@ -21,7 +20,7 @@ end, and the battery once a second.
 | `scroll` | Text-like rows that scroll at the display rate, like a terminal flooded with output | 5 × 60 s |
 | `video` | A 60 fps animation in a 16:9 area, like a video player (only that area is damaged) | 5 × 60 s |
 | `float-move` | A fixed-size 600×400 window, floating in all four. A uinput pointer drags it with Super + left button in a circle, at 250 Hz | 5 × 60 s |
-| `callbacks` | Asks for a frame callback on every frame and commits nothing new (gap 4) | 1 × 300 s |
+| `callbacks` | Asks for a frame callback on every frame and commits nothing new | 1 × 300 s |
 | `blink` | A static terminal-like window with a cursor that blinks every 530 ms | 1 × 300 s |
 | `static` | One window, drawn once | 1 × 300 s |
 | `screen-off` | One static window, with the screen turned off through the compositor's own command | 1 × 300 s |
@@ -39,8 +38,8 @@ Measured for each run (raw JSON in `results/NN-<scene>-<run>.json`):
   engines. i915 and amdgpu report `drm-engine-*` in ns. xe reports `drm-cycles-*` against
   `drm-total-cycles-*`, which the tool turns into busy time over the scene.
 - **Wakeups**: the sum of `voluntary_ctxt_switches` over the compositor's threads.
-- **Memory**: the compositor's `VmRSS` at the start and the end, and its footprint
-  ([efficiency.md](history/efficiency.md), section 1): `Pss` and `Swap` from `smaps_rollup`, the
+- **Memory**: the compositor's `VmRSS` at the start and the end, and its footprint:
+  `Pss` and `Swap` from `smaps_rollup`, the
   peak `VmHWM`, and the GPU memory of its DRM clients from `fdinfo` (`drm-total-*`, `drm-shared-*`,
   `drm-resident-*`, summed over regions). The report shows PSS, swap, peak RSS, the GPU memory the
   compositor does not share (total minus shared: client buffers it imported and scanout buffers it
@@ -70,8 +69,8 @@ Otherwise the change is smaller than the spread, and the cell says `≈ not real
 ## What it cannot measure
 
 - **Real latency.** `wp_presentation` times come from each compositor's own clock reading, so the
-  latency here is relative. Real latency needs a photodiode on the screen, as
-  [sota-gaps.md](history/sota-gaps.md) describes. That tool is not built.
+  latency here is relative. Real latency needs a small device that presses a key
+  over USB and watches the screen with a photodiode. That tool is not built.
 - **Anything on vkms except that the tool works.** vkms has no GPU, no real refresh, no input and no
   battery. Its numbers say nothing about GPU cost, latency or power. sway on vkms uses the pixman
   renderer and Poise uses llvmpipe, so their CPU numbers on vkms are not comparable either.

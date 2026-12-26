@@ -2,8 +2,7 @@
 
 Poise is an engine for window systems, and the i3-like window manager is one shell on top of it.
 This page holds the two contracts between the parts, and the rules that every change keeps. The
-crates are in [ARCHITECTURE.md](ARCHITECTURE.md). How it came to be is in [the
-steps](history/engine-and-shell-steps.md).
+crates are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 - [Words](#words)
 - [Contract 1: engine and shell](#contract-1-engine-and-shell)

@@ -64,7 +64,7 @@ enum Kind {
     Scroll,
     /// A fixed-size window, which every compositor opens floating; something moves it.
     Float,
-    /// Asks only for frame callbacks and commits nothing new (gap 4 in docs/history/sota-gaps.md).
+    /// Asks only for frame callbacks and commits nothing new.
     Callbacks,
     /// A static terminal-like window with a blinking cursor (530 ms, as in GTK and foot).
     Blink,
