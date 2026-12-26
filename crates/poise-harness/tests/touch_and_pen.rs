@@ -1017,20 +1017,25 @@ fn a_touchscreen_that_was_just_added_outlives_poise() {
         // The kill comes a different time after the last save each round.
         std::thread::sleep(std::time::Duration::from_millis(17 + 3 * round));
         hosted(&desk, "nop");
-        let next = {
-            hosted(
-                &desk,
-                &format!("poise_test_screen_device add touch {FINGER}"),
-            );
-            desk.kill()
+        hosted(
+            &desk,
+            &format!("poise_test_screen_device add touch {FINGER}"),
+        );
+        // The command is answered before the state is saved and the app hears of touch. A Poise
+        // that dies before that takes nothing away, so the kill comes right after it.
+        let touch = |app: &RawClient| -> Vec<bool> {
+            app.of(seat, "capabilities")
+                .map(|e| e.word(0) & 4 != 0)
+                .collect()
         };
+        assert!(
+            app.wait(|app| touch(app).contains(&true)),
+            "round {round}: the app does not hear of touch"
+        );
+        let next = desk.kill();
         desk.wait_for(next);
         app.roundtrip();
-        let touch: Vec<bool> = app
-            .of(seat, "capabilities")
-            .map(|e| e.word(0) & 4 != 0)
-            .collect();
         // The next Poise tells it once more.
-        assert_eq!(touch, [false, true, true], "round {round}");
+        assert_eq!(touch(&app), [false, true, true], "round {round}");
     }
 }
