@@ -98,7 +98,7 @@ fn room(comp: &HeadlessCompositor) -> Vec<(String, i32, i32)> {
         .get_workspaces()
         .iter()
         .filter(|w| w.visible)
-        .map(|w| (w.output.clone(), w.rect.y as i32, w.rect.height as i32))
+        .map(|w| (w.output.clone(), w.rect.y, w.rect.height))
         .collect();
     all.sort();
     all
@@ -117,7 +117,7 @@ fn a_bar_is_closed_with_its_screen_and_takes_no_room_on_another() {
 
     unplug(&comp, "DP-1");
     settle(&mut client);
-    assert_eq!(client.state.layers_closed, [role.clone()]);
+    assert_eq!(client.state.layers_closed, std::slice::from_ref(&role));
     assert_eq!(room(&comp), before[1..], "HEADLESS-1 keeps its room");
 
     // What was on its way, and the late destroy, do no harm. It hears nothing more.
@@ -149,7 +149,7 @@ fn a_surface_that_named_no_screen_is_closed_with_the_one_it_got() {
     settle(&mut goes);
     settle(&mut stays);
     assert_eq!(goes.state.layers_closed, [role]);
-    assert_eq!(stays.state.layers_closed, []);
+    assert!(stays.state.layers_closed.is_empty());
 }
 
 /// Switched off for good is gone, as in sway. A dark screen, or one with another mode, is not.
@@ -169,7 +169,7 @@ fn only_a_disabled_screen_closes_its_surfaces() {
     ] {
         run(&comp, change);
         settle(&mut client);
-        assert_eq!(client.state.layers_closed, [], "{change}");
+        assert!(client.state.layers_closed.is_empty(), "{change}");
     }
     run(&comp, "output DP-1 disable");
     settle(&mut client);
@@ -296,9 +296,10 @@ fn hosted_bar(desk: &HostedDesk) -> (RawClient, u32, u32) {
 #[test]
 fn a_closed_surface_does_not_come_back_after_a_switch() {
     let desk = HostedDesk::start_with(&["--probation", "0"], &["--gles"]);
-    let before = desk.workspaces()[0].rect.clone();
+    let before = desk.workspaces()[0].rect;
     let (mut client, surface, role) = hosted_bar(&desk);
-    desk.command("poise_remove_virtual_output DP-1");
+    let gone = desk.command("poise_remove_virtual_output DP-1");
+    assert!(gone.contains("true"), "{gone}");
     client.expect(role, "closed");
     for _ in 0..2 {
         desk.kill_and_wait();
@@ -316,7 +317,7 @@ fn a_closed_surface_does_not_come_back_after_a_switch() {
 #[test]
 fn a_surface_whose_screen_is_gone_after_a_switch_is_closed() {
     let desk = HostedDesk::start_with(&["--probation", "0"], &["--gles"]);
-    let before = desk.workspaces()[0].rect.clone();
+    let before = desk.workspaces()[0].rect;
     let (mut client, surface, role) = hosted_bar(&desk);
     desk.kill_and_wait();
     client.expect(role, "closed");

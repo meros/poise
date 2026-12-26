@@ -306,6 +306,34 @@ impl PoiseState {
         }
     }
 
+    /// Dismiss every popup of the layer surface `layer`, innermost first: it is closed.
+    pub(crate) fn dismiss_popups_of_layer(&mut self, layer: &ObjectId) {
+        let mut chain: Vec<(i32, PopupSurface)> = self
+            .popups
+            .popups
+            .values()
+            .filter(|p| self.popup_root(&p.surface).as_ref() == Some(layer))
+            .map(|p| (p.depth, p.surface.clone()))
+            .collect();
+        chain.sort_by_key(|(d, _)| std::cmp::Reverse(*d));
+        for (_, popup) in chain {
+            popup.send_popup_done();
+        }
+    }
+
+    /// The surface that is not a popup at the root of `popup`'s chain.
+    fn popup_root(&self, popup: &PopupSurface) -> Option<ObjectId> {
+        let mut parent = popup.get_parent_surface()?.id();
+        // Bounded: a client can name parents in a circle.
+        for _ in 0..self.popups.popups.len() {
+            let Some(next) = self.popups.popups.get(&parent) else {
+                break;
+            };
+            parent = next.surface.get_parent_surface()?.id();
+        }
+        Some(parent)
+    }
+
     pub(crate) fn dismiss_popups_on_outside_press(&mut self) {
         if !self.popups.popups.values().any(|p| p.grabbed) {
             return;

@@ -37,6 +37,9 @@
 - **Windows that nobody sees are told so** after three seconds: on a hidden workspace, behind a tab,
   in the scratchpad, with the screen off or locked. Apps that listen can stop working for nobody;
   Chrome 159 does not listen yet. Shared windows, and those in the overview, are not told. [How](SWAY_PARITY.md#windows-that-nobody-sees).
+- **A panel is told when its screen goes away,** and closes with it, as in sway. Before, the bar of an
+  unplugged screen moved to another one and took room there.
+  [How](SWAY_PARITY.md#panels-when-a-screen-goes-away).
 - `poise-host ctl` and `poisectl` end quietly when the program that reads their output ends first.
 - Apps no longer lose touch for a moment when Poise crashes right after a touchscreen was added.
 - **mpv starts on a screen at scale 1.** Poise told it that its window was on the screen before

@@ -1456,6 +1456,13 @@ impl App {
         if parent.is("wl_registry") && self.bound_upstream(&made.args).is_none() {
             return false;
         }
+        // It may name no screen, but one that named a screen does not go to another.
+        if o.is("zwlr_layer_surface_v1") {
+            let mut named = made.args.iter().filter_map(Val::object);
+            if named.any(|k| k != 0 && !yes.contains(&k)) {
+                return false;
+            }
+        }
         let types = parent.iface.requests.get(usize::from(made.op));
         types.is_some_and(|m| {
             m.args.iter().zip(&made.args).all(|(ty, v)| match (ty, v) {
@@ -1774,6 +1781,21 @@ impl App {
         Ok(())
     }
 
+    /// A panel whose screen the new Poise does not have was not created again. Its app hears what it
+    /// hears when a screen is unplugged.
+    fn close_left_layers(&mut self) {
+        for key in self.ledger.keys() {
+            let Some(o) = self.ledger.get_mut(key) else {
+                continue;
+            };
+            let left = o.is("zwlr_layer_surface_v1") && o.alive && !o.inert && o.sid == 0;
+            if let Some(op) = o.iface.event("closed").filter(|_| left) {
+                o.inert = true;
+                self.send_down(key, op, &[]);
+            }
+        }
+    }
+
     /// Destroy the objects that only had to exist so that others could be created.
     fn drop_ghosts(&mut self) {
         for key in self.ledger.keys().into_iter().rev() {
@@ -1814,6 +1836,7 @@ impl App {
                 }
             }
         }
+        self.close_left_layers();
         // Frame callbacks and syncs that the old Poise owed. The app draws again now.
         for key in self.ledger.keys() {
             if self
