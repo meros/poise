@@ -1,6 +1,7 @@
 //! Every event we send must decode with the types of swayipc: a missing field ends the event
 //! stream of the client.
 
+use poise_ipc::features::FEATURES;
 use poise_ipc::{EventType, IpcMessage, IpcRouter, IpcSessionInfo, MessageType};
 use poise_math::Rect;
 use poise_wm::{WindowId, WmEvent, WmState};
@@ -420,6 +421,8 @@ fn swayipc_reads_every_answer() {
 
     let version: swayipc_types::Version = parse(&ask(M::GetVersion, ""));
     assert_eq!(version.loaded_config_file_name, session.config_path);
+    let version: serde_json::Value = parse(&ask(M::GetVersion, ""));
+    assert_eq!(version["poise_features"], serde_json::json!(FEATURES));
     let config: swayipc_types::Config = parse(&ask(M::GetConfig, ""));
     assert_eq!(config.config, session.config_text);
     let state: swayipc_types::BindingState = parse(&ask(M::GetBindingState, ""));

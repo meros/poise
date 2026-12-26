@@ -60,7 +60,7 @@ Nothing stops, and `ctl` says why:
 | Workspaces, window tree, floating windows, focus, marks, scratchpad | Stay |
 | Layout engine and its columns or ratios, `workspace_transform` | Stay |
 | Clipboard | Stays |
-| `swaymsg` and other clients of `SWAYSOCK` | Stay connected. They hear that workspaces, outputs and mode changed |
+| `swaymsg` and other clients of `SWAYSOCK` | Stay connected. They hear that workspaces, outputs and mode changed. A panel can [ask again what this build can do](PANELS.md#when-to-ask-again) |
 | Session services, such as the bar and the idle manager | Not restarted |
 | Keyboard layout, Caps Lock, Num Lock, binding mode | Stay |
 | A locked screen | Stays locked, and shows no window at any moment. The lock screen stays connected, also right after a change of scale or mode |

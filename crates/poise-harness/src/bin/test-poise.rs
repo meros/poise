@@ -39,6 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut float_shell = false;
     let mut slow_exit = Duration::ZERO;
     let mut pretend = Pretend::default();
+    let mut without_features = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -87,6 +88,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 cfg.lock_first_frame_limit = Some(Duration::from_secs_f32(value()?.parse()?));
             }
             "--without" => pretend.without.push(value()?),
+            // A name that `poise_features` does not have.
+            "--without-feature" => without_features.push(value()?),
             "--snapshot-format" => pretend.snapshot_format = Some(value()?.parse()?),
             "--protocol" => pretend.protocol = Some(value()?.parse()?),
             "--check-config" => return Ok(()),
@@ -97,6 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     cfg.pretend = pretend;
+    poise_ipc::features::pretend_without(without_features);
     cfg.shell = if float_shell {
         poise_shell_float::FloatShell::factory(config.engine_config(), config.terminal.clone())
     } else {
