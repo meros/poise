@@ -92,7 +92,8 @@ edited config counts after a switch.
 | `blur`, `shadows`, `poise_window_scale`, `border`, `title_format`, marks | Yes, with the window |
 
 A `reload` takes the output settings and the `client.*` colours back to the config, as it does
-without a switch.
+without a switch. What a program such as kanshi arranged stays then too, unless the config has other
+output settings.
 
 ## A bad new build, and a crash
 

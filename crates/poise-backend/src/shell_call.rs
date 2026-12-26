@@ -119,10 +119,10 @@ impl PoiseState {
                 self.running = false;
             }
             Effect::Configure(config) => self.configure_engine(*config),
-            Effect::ReloadOutputs => {
-                self.request_output_reload();
+            Effect::ReloadOutputs { changed } => {
+                self.request_output_reload(changed);
                 // The lid's bindings run again once the shell is back.
-                if self.output_mgmt.lid_closed == Some(true) {
+                if changed && self.output_mgmt.lid_closed == Some(true) {
                     self.deferred_switch_triggers.push("lid:on");
                 }
             }
