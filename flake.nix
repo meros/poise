@@ -163,13 +163,25 @@
           sccache = pkgs.writeShellScriptBin "sccache" ''
             TMPDIR=/tmp exec ${pkgs.lib.getExe pkgs.sccache} "$@"
           '';
+          forPeople = [
+            sccache
+            pkgs.rust-analyzer
+          ];
         in
         rec {
-          # What the checks on GitHub use (.github/workflows/): the default shell without the tools
-          # that only help a person.
-          ci = pkgs.mkShell {
+          # What the checks on GitHub use (.github/workflows/): the default shell without what only
+          # helps a person, and with Mesa's software Vulkan, since a runner has no graphics card.
+          ci = default.overrideAttrs (old: {
+            nativeBuildInputs = pkgs.lib.subtractLists forPeople old.nativeBuildInputs;
+            VK_DRIVER_FILES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json";
+            RUSTC_WRAPPER = "";
+            shellHook = "";
+          });
+
+          default = pkgs.mkShell {
             nativeBuildInputs =
               (nativeBuildDepsFor pkgs)
+              ++ forPeople
               ++ (with pkgs; [
                 cargo
                 rustc
@@ -192,13 +204,6 @@
             # (crates/poise-host/src/child_env.rs).
             POISE_ORIG_LD_LIBRARY_PATH = "";
             POISE_ORIG___EGL_VENDOR_LIBRARY_FILENAMES = "";
-          };
-
-          default = ci.overrideAttrs (old: {
-            nativeBuildInputs = old.nativeBuildInputs ++ [
-              sccache
-              pkgs.rust-analyzer
-            ];
 
             # Share compiled dependencies (including Smithay) across git worktrees via sccache.
             # Poise's own crates are not shared: the key holds the worktree's path (dev/gate.sh).
@@ -214,7 +219,7 @@
                 sccache --start-server </dev/null >/dev/null 2>&1 || true
               fi
             '';
-          });
+          };
         }
       );
 

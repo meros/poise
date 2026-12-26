@@ -79,11 +79,15 @@ jobs:
       - run: nix develop .#ci -c cargo clippy --locked --workspace --all-targets -- -D warnings
 
   tests:
-    name: Tests
+    name: Tests ${{ matrix.part }}/3
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     env:
       # Fail instead of skipping when satellite or Xwayland is missing.
       POISE_REQUIRE_XWAYLAND: "1"
@@ -103,4 +107,6 @@ jobs:
       - name: Build
         run: nix develop .#ci -c cargo nextest run --locked --workspace --no-run
       - name: Run
-        run: nix develop .#ci -c cargo nextest run --locked --workspace --no-fail-fast
+        run: >-
+          nix develop .#ci -c cargo nextest run --locked --workspace --no-fail-fast
+          --partition slice:${{ matrix.part }}/3
