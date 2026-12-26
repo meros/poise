@@ -164,6 +164,36 @@ fn apps_hear_before_the_frame_is_drawn() {
     assert_eq!(hooks.turns, 1, "the answer came after a frame");
 }
 
+/// The shell says only of a press whether it takes the key; the engine keeps back its release.
+#[test]
+fn the_client_gets_the_release_of_the_presses_it_got() {
+    use poise_shell::{KeyId, KeyReading, KeyReadings, Modifiers};
+    let config = poise_config::sway::parse_sway_config("bindsym Mod4+q nop\n");
+    let (_tmp, _runtime, mut state) = make_test_session(config);
+    let (bound, free) = (KeyId::seat(24), KeyId::seat(25));
+    let mut key = |id: KeyId, modifiers, key: &str, pressed| {
+        let reading = KeyReading {
+            modifiers,
+            key: key.to_string(),
+        };
+        let readings = KeyReadings {
+            binding: vec![reading.clone()],
+            text: reading,
+        };
+        let forwarded = state.route_key(id, &readings, pressed);
+        state.finish_key();
+        forwarded
+    };
+    assert!(!key(bound, Modifiers::SUPER, "q", true), "a binding");
+    assert!(key(free, Modifiers::SUPER, "w", true), "no binding");
+    // Super came up first: the release reads as a plain q, and is still the binding's.
+    assert!(!key(bound, Modifiers::NONE, "q", false));
+    assert!(key(free, Modifiers::NONE, "w", false));
+    // The next press of the same key is a new one.
+    assert!(key(bound, Modifiers::NONE, "q", true));
+    assert!(key(bound, Modifiers::NONE, "q", false));
+}
+
 #[test]
 fn held_input_only_switches_the_vt() {
     use smithay::backend::input::KeyState::{Pressed, Released};

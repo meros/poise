@@ -46,7 +46,8 @@ pub struct KeyContext<'a> {
 /// What the shell made of one key press or release.
 #[derive(Debug, Default, PartialEq)]
 pub struct KeyDecision {
-    /// Send the key to the client with keyboard focus.
+    /// Send the key to the client with keyboard focus. Of a release this says nothing about its
+    /// press: the engine keeps back the release of a press that the client did not get.
     pub forward: bool,
     /// The binding or mode action to run after the key event is delivered.
     pub action: Option<InputAction>,
@@ -77,8 +78,6 @@ struct Tap {
 /// What happened to the keys that are down.
 #[derive(Default)]
 pub(crate) struct KeyRouter {
-    /// Keys whose press a binding took, so that clients must not see the release either.
-    intercepted: HashSet<KeyId>,
     /// The `--release` binding of the last press. Any other press cancels it.
     awaiting_release: Option<(KeyId, KeyReading)>,
     /// The `--tap` binding of the key that went down last, until something else happens.
@@ -273,12 +272,11 @@ impl ShellI3 {
         let tap = self.keys.tap.take_if(|tap| pressed || tap.key == id);
 
         if !pressed {
-            // A client that saw the press always sees the release, or the key sticks there.
-            let forward = !self.keys.intercepted.remove(&id);
+            // Real keys were all let go when a hold began. One that comes up during it went down
+            // while nobody could see where it goes. Otherwise a client that saw the press always
+            // sees the release, or the key sticks there.
+            decision.forward = !cx.input_held || id.source != KeyId::SEAT;
             if cx.input_held {
-                // Real keys were all let go when the hold began. One that comes up now went down
-                // while nobody could see where it goes.
-                decision.forward = forward && id.source != KeyId::SEAT;
                 return decision;
             }
             let reading = match &self.keys.awaiting_release {
@@ -294,7 +292,6 @@ impl ShellI3 {
                         .lookup_full(&mode, text.modifiers, &text.key, false, false, cx.locked)
                         .is_some();
                     if is_release_binding {
-                        decision.forward = forward;
                         return decision;
                     }
                     text
@@ -305,7 +302,6 @@ impl ShellI3 {
                 tap.filter(|tap| !cx.locked && cx.now_ms.saturating_sub(tap.pressed_ms) < TAP_MS)
             {
                 decision.trigger = Some(binding_trigger(&tap.reading));
-                decision.forward = forward;
                 decision.action = Some(tap.action);
                 return decision;
             }
@@ -313,7 +309,6 @@ impl ShellI3 {
             if action.is_some() {
                 decision.trigger = Some(binding_trigger(&reading));
             }
-            decision.forward = forward;
             decision.action = action;
             return decision;
         }
@@ -328,7 +323,6 @@ impl ShellI3 {
                 })
                 .map(|(_, binding)| binding.action.clone())
                 .filter(|action| matches!(action, InputAction::SwitchVt(_)));
-            self.keys.intercepted.insert(id);
             return decision;
         }
 
@@ -370,11 +364,6 @@ impl ShellI3 {
         let (forward, action) = self.dispatch_key(&reading, true, cx, &mut decision);
         if action.is_some() {
             decision.trigger = Some(binding_trigger(&reading));
-        }
-        if forward {
-            self.keys.intercepted.remove(&id);
-        } else {
-            self.keys.intercepted.insert(id);
         }
         if let Some((_, binding)) = bound
             && !binding.no_repeat
@@ -562,7 +551,6 @@ impl ShellI3 {
             && (escapes(&key.readings.text) || key.readings.binding.iter().any(escapes))
             && (self.cancel_tile_drag(fx) || self.cancel_drag(eng, fx))
         {
-            self.keys.intercepted.insert(key.id);
             return Handled::Yes;
         }
         let decision = {
@@ -727,7 +715,7 @@ mod tests {
     const KEY: KeyId = KeyId::seat(30);
 
     #[test]
-    fn a_bound_press_and_its_release_never_reach_the_client() {
+    fn a_bound_press_never_reaches_the_client() {
         let mut shell = shell("bindsym Mod4+q kill\n");
         let engine = Engine::new();
         let cx = engine.cx(InhibitorState::default(), 0);
@@ -736,7 +724,6 @@ mod tests {
         assert_eq!(down.action, Some(InputAction::Wm(WmCommand::KillFocused)));
         assert!(down.trigger.is_some());
         let up = shell.route_key(KEY, &readings(Modifiers::SUPER, "q"), false, &cx);
-        assert!(!up.forward);
         assert_eq!(up.action, None);
 
         let other = shell.route_key(KEY, &readings(Modifiers::NONE, "q"), true, &cx);
