@@ -793,7 +793,9 @@ if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
         wait "$LOCKER" 2>/dev/null || true
         sleep 1.5
         if [[ -x "${GRIM:-}" ]]; then
-            seen="$(WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 20 "$GRIM" -t ppm - 2>>"$OUT/grim.log" | tail -n +4 |
+            # In two steps, so that a slow look at the pixels does not use up the time for the capture.
+            WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 20 "$GRIM" -t ppm "$OUT/unlocked.ppm" 2>>"$OUT/grim.log"
+            seen="$(tail -n +4 "$OUT/unlocked.ppm" |
                 od -An -v -tu1 -w3 | awk '$2 > 150 && $1 < 100 && $3 < 100 {g=1} $1 > 150 && $2 < 100 && $3 < 100 {r=1}
                     END {print (g ? "newest" : "no newest") (r ? ", old" : "")}')"
             expect "the unlock shows the newest content of the window" newest "$seen"

@@ -2,6 +2,7 @@
 
 mod copies;
 mod glass;
+mod hidden;
 mod surfaces;
 mod text;
 
@@ -30,6 +31,7 @@ use crate::geometry::{
     texture_quad_transform, whole_shown,
 };
 use crate::graph::{CursorPlanePlan, DrawOp, PassId, PassKind, RenderGraph, SceneSpace};
+use hidden::Below;
 use surfaces::SurfaceDraw;
 
 pub(super) use copies::{copy_rgb, decode_texture, fill_from};
@@ -79,6 +81,8 @@ pub(super) struct FrameContext<'a> {
     /// The graph's gamma-control ramp.
     pub ramp: Option<&'a Image>,
     pub text: &'a TextRuns,
+    /// Draws also what windows hide. For tests, to compare with.
+    pub draws_hidden: bool,
 }
 
 /// The target ops are drawn into: the output's scene, or an offscreen group.
@@ -365,8 +369,28 @@ impl FrameContext<'_> {
             Load::Clear(clear)
         };
         rec.open(self.dev, scene, load, limits.scissor(canvas.size));
+        let below = (xray == Some(false) && !self.draws_hidden)
+            .then(|| {
+                graph.passes.iter().find_map(|pass| match &pass.kind {
+                    PassKind::MainComposite { ops } => Some(hidden::below_windows(ops, canvas)),
+                    _ => None,
+                })
+            })
+            .flatten()
+            .flatten();
+        if let Some(below) = &below {
+            stats.hidden_pixels += below.hidden(limits, canvas);
+        }
         if let Some(wallpaper) = self.wallpaper {
-            self.draw_wallpaper(rec, canvas, colors, wallpaper, 1.0)?;
+            if let Some(below) = &below {
+                for piece in below.within(limits) {
+                    rec.scissor(self.dev, piece.scissor(canvas.size));
+                    self.draw_wallpaper(rec, canvas, colors, wallpaper, 1.0)?;
+                }
+                rec.scissor(self.dev, limits.scissor(canvas.size));
+            } else {
+                self.draw_wallpaper(rec, canvas, colors, wallpaper, 1.0)?;
+            }
         }
         for pass in &graph.passes {
             match &pass.kind {
@@ -397,6 +421,7 @@ impl FrameContext<'_> {
                         graph.output_rect,
                         limits,
                         xray,
+                        below.as_ref(),
                         stats,
                     )?;
                 }
@@ -427,9 +452,10 @@ impl FrameContext<'_> {
         output_rect: Rect,
         mut limits: Limits,
         mut draw_xray: bool,
+        below: Option<&Below>,
         stats: &mut FrameStats,
     ) -> Result<(), RenderError> {
-        for op in ops {
+        for (i, op) in ops.iter().enumerate() {
             if let DrawOp::Clip { rect } = op {
                 limits.clip = rect.map(|r| snap_to_pixels(canvas.to_phys(r)));
                 rec.scissor(self.dev, limits.scissor(canvas.size));
@@ -475,6 +501,14 @@ impl FrameContext<'_> {
                 _ => {}
             }
             if outside(limits.slice) {
+                continue;
+            }
+            if let Some(below) = below.filter(|below| i < below.ops) {
+                for piece in below.within(limits) {
+                    rec.scissor(self.dev, piece.scissor(canvas.size));
+                    self.draw_op(rec, op, canvas, colors, output_rect, piece, stats)?;
+                }
+                rec.scissor(self.dev, limits.scissor(canvas.size));
                 continue;
             }
             self.draw_op(rec, op, canvas, colors, output_rect, limits, stats)?;
