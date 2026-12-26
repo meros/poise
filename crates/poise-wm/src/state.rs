@@ -2470,6 +2470,14 @@ impl WmState {
                 });
             }
         }
+        for (id, before) in changes.fullscreen {
+            if self.containers.contains_key(&id) && self.fullscreen_mode(id) != before {
+                events.push(WmEvent::ContainerChanged {
+                    node: id,
+                    change: ContainerChange::FullscreenMode,
+                });
+            }
+        }
         for ws in changes.dirty_layout {
             self.relayout_workspace(ws, events);
         }
