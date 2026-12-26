@@ -87,7 +87,7 @@ pub struct ScreenInput {
     /// No client has the mouse pointer, whatever is under it: a finger or a pen was used last.
     pub(crate) pointer_away: bool,
     /// The cursor's image while a touch or `hide_cursor` hides the cursor.
-    hidden_cursor: Option<CursorImageStatus>,
+    pub(super) hidden_cursor: Option<CursorImageStatus>,
     /// When the mouse was last used ([`PoiseState::now_ms`]), for `hide_cursor <ms>`.
     pointer_used_ms: u64,
     /// The pointer events being sent now come from a finger.

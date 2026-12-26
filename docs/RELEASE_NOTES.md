@@ -39,6 +39,8 @@
 - Apps no longer lose touch for a moment when Poise crashes right after a touchscreen was added.
 - **mpv starts on a screen at scale 1.** Poise told it that its window was on the screen before
   the window was there, and mpv then asked for a size of 0x0 and was disconnected.
+- **`ffplay` opens its window on every scaled screen.** On some, such as 1280 pixels wide at scale
+  1.5, Poise told the hidden window its scale too early, and it was never shown.
 - **A mistake in the config shows on the screen,** with the file, the line and what is wrong. A
   reload with a mistake in the file changes nothing, as in sway, and a config that cannot be read at
   all no longer keeps Poise from starting. Lines of sway's that have no effect here stay in the log

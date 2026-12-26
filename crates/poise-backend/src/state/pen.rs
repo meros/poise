@@ -422,10 +422,15 @@ impl TabletSeatHandler for PoiseState {
         if !pens.any(|p| p.desc == *tool && p.over.is_some()) {
             return;
         }
-        if let CursorImageStatus::Surface(surface) = &image {
-            self.update_surface_output(surface);
-        }
+        let surface = match &image {
+            CursorImageStatus::Surface(surface) => Some(surface.clone()),
+            _ => None,
+        };
         self.set_cursor_image(image);
+        // Only the cursor in use has an output.
+        if let Some(surface) = surface {
+            self.update_surface_output(&surface);
+        }
     }
 }
 
