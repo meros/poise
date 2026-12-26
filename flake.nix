@@ -266,28 +266,15 @@
       # A vkms card on its own seat for dev/run-vkms.sh (see docs/TESTING_AND_HARNESS.md).
       nixosModules.vkms = ./nix/vkms.nix;
 
+      # The package, sessions in VMs, and what compiles nothing. Clippy and the tests are not here:
+      # they run in the dev shell, on GitHub (.github/workflows/checks.yml) and with `just`, and a
+      # second build of every crate in the sandbox would find nothing more.
       checks = forAllSystems (
         system:
         let
           pkgs = pkgsFor system;
           craneLib = crane.mkLib pkgs;
           src = sourceFor pkgs craneLib;
-          commonArgs = {
-            inherit src;
-            pname = "poise";
-            inherit version;
-            strictDeps = true;
-            nativeBuildInputs = nativeBuildDepsFor pkgs;
-            buildInputs = runtimeDepsFor pkgs;
-          };
-          # Shared dev-profile dependency artifacts for clippy and nextest checks.
-          # Using `dev` instead of crane's default `release` avoids compiling every integration
-          # test binary with opt-level=3 + lto=thin while keeping external deps at opt-level=2
-          # (via [profile.dev.package."*"] in Cargo.toml) and matching local `cargo nextest`.
-          devCommonArgs = commonArgs // {
-            CARGO_PROFILE = "dev";
-          };
-          devCargoArtifacts = craneLib.buildDepsOnly devCommonArgs;
         in
         {
           build = self.packages.${system}.poise;
@@ -368,24 +355,16 @@
 
           # Resolves the dependencies' features, so it needs the vendored crates, but builds nothing.
           bench-features = craneLib.mkCargoDerivation (
-            commonArgs
-            // {
+            {
+              inherit src version;
+              pname = "poise";
+              strictDeps = true;
               cargoArtifacts = null;
               doInstallCargoArtifacts = false;
               pnameSuffix = "-bench-features";
               nativeBuildInputs = [ pkgs.python3 ];
-              buildInputs = [ ];
               buildPhaseCargoCommand = "python3 ${./dev/check-bench-features.py}";
               installPhaseCommand = "touch $out";
-            }
-          );
-
-          clippy = craneLib.cargoClippy (
-            devCommonArgs
-            // {
-              cargoArtifacts = devCargoArtifacts;
-              doInstallCargoArtifacts = false;
-              cargoClippyExtraArgs = "--workspace --all-targets -- -D warnings";
             }
           );
 
@@ -454,33 +433,6 @@
 
                 touch $out
               '';
-
-          tests = craneLib.cargoNextest (
-            devCommonArgs
-            // {
-              cargoArtifacts = devCargoArtifacts;
-              doInstallCargoArtifacts = false;
-              cargoNextestExtraArgs = "--workspace";
-              # Tier 3 XWayland test: real satellite + Xwayland, and fail instead of skipping.
-              nativeBuildInputs = commonArgs.nativeBuildInputs ++ (xwaylandDepsFor pkgs);
-              POISE_REQUIRE_XWAYLAND = "1";
-              # The check shares the machine with other builds: stretch the harness's hang guards
-              # (crates/poise-harness/src/wait.rs). Tests wait for conditions, so this costs
-              # nothing unless something really hangs.
-              POISE_TEST_TIMEOUT_SCALE = "2";
-              # The two loader variables below are for Poise only, not for Xwayland (child_env.rs).
-              POISE_ORIG_LD_LIBRARY_PATH = "";
-              POISE_ORIG___EGL_VENDOR_LIBRARY_FILENAMES = "";
-              LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (runtimeDepsFor pkgs);
-              __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
-              VK_DRIVER_FILES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json";
-              VK_ICD_FILENAMES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json";
-              VK_ADD_LAYER_PATH = "${pkgs.vulkan-validation-layers}/share/vulkan/explicit_layer.d";
-              LIBGL_ALWAYS_SOFTWARE = "1";
-              GALLIUM_DRIVER = "llvmpipe";
-              MESA_SHADER_CACHE_DISABLE = "true";
-            }
-          );
         }
       );
     };

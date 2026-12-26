@@ -2,7 +2,7 @@
 
 `nix develop` has everything these need. `just` lists the shortcuts.
 
-- [Before something lands](#before-something-lands)
+- [What to run, and when](#what-to-run-and-when)
 - [The four levels](#the-four-levels)
 - [Writing a harness test](#writing-a-harness-test)
 - [Virtual screens](#virtual-screens)
@@ -10,18 +10,23 @@
 - [On a real screen](#on-a-real-screen)
 - [Real Chrome](#real-chrome)
 
-## Before something lands
+## What to run, and when
 
-```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo nextest run --workspace
-nix flake check                 # the same in a sandbox, the package, and VMs (needs KVM)
-```
+| When | Command | What |
+| --- | --- | --- |
+| After an edit | `just check` | Format, the [crate rules](ENGINE_AND_SHELL.md#crates), clippy. No tests: run the one you work on, `cargo nextest run --workspace <name>` |
+| Before a pull request | `just pr` | `just check`, and the tests of the crates you changed. In a fresh worktree the first build takes long; pushing a draft pull request is then the faster answer |
+| On the pull request | by itself | GitHub runs `just check`'s checks and every test (`.github/workflows/checks.yml`) |
+| On `main` | by itself | GitHub builds the package for x86 and ARM, tries real clients against it, and logs in, updates and crashes in virtual machines (`main.yml`) |
+| Before a release | `just gate <commit>` | Everything on a computer with a graphics card: all tests, virtual screens, the package, the VMs (needs KVM). `POISE_OLD=<an older poise>` adds a live switch from that build |
 
-`just check` does the first two and checks the [crate rules](ENGINE_AND_SHELL.md#crates); it runs no
-tests. `dev/gate.sh <commit>` runs what the sandbox cannot: the tests on the real graphics card and
-on virtual screens.
+GitHub's runners have no graphics card, so tests that need one skip themselves there. `just gate`
+fails when one does. A change to `drm/` also needs [virtual screens](#virtual-screens) before its
+pull request.
+
+Give each git worktree a `target` folder of its own. With one `CARGO_TARGET_DIR` for several, cargo can
+take a crate as built that came from another branch, and a check passes that should fail. The dev shell
+shares the compiled libraries through sccache, which is safe.
 
 ## The four levels
 

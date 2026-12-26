@@ -4,7 +4,7 @@
 //! Two font sources ([`FontSource`]):
 //!
 //! - **Embedded**: `Inter Regular` and `Inter Bold` 3.019 (SIL OFL 1.1), compiled in. The
-//!   default, and what every test and golden frame uses, so `nix flake check` and `llvmpipe`
+//!   default, and what every test and golden frame uses, so GitHub and `llvmpipe`
 //!   goldens never depend on the host's fonts. Bold is there so tests can exercise weights.
 //! - **System**: the fonts fontconfig's configuration names (read by `fontdb`, no libfontconfig),
 //!   plus Inter as the last resort, with per-glyph fallback to colour emoji and CJK fonts. The

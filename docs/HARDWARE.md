@@ -77,6 +77,7 @@ What is known, from kernel 7.3.9 and its `xe` driver, on 26 December 2026:
 - It is not panel self refresh or frame buffer compression: both were off in the black run. Nor is it
   the 10-bit picture: `crates/poise-render/tests/hdr_gpu_readback.rs` reads it back from the real
   card, with GLES and with Vulkan.
+- The screen ignores its backlight setting in HDR, so Poise dims the picture itself.
 - The screen's own Intel HDR registers (`0x344`, `0x354`) do not matter: it shows HDR without them.
 - Others see black too: a laptop with an Intel GPU and a Samsung OLED [goes black in
   GNOME](https://discussion.fedoraproject.org/t/black-screen-when-turning-on-hdr-in-gnome/160877) and

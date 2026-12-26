@@ -690,6 +690,15 @@ mod tests {
     }
 
     #[test]
+    fn a_new_sdr_white_costs_an_sdr_screen_nothing() {
+        let mut sdr = state(PretendHdr::Accept);
+        sdr.set_setting(Some(false));
+        let _ = sdr.take_dirty();
+        sdr.set_sdr_white(120.0);
+        assert!(!sdr.is_dirty() && sdr.target().is_none());
+    }
+
+    #[test]
     fn the_first_frame_refused_means_sdr_until_the_setting_changes() {
         let mut hdr = state(PretendHdr::RefuseFrame);
         turn_on(&mut hdr);

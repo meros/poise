@@ -2805,8 +2805,8 @@ impl WmState {
 
     /// Focus what was last focused on the visible workspace of `output`.
     pub(crate) fn focus_output(&mut self, output: OutputId, events: &mut Vec<WmEvent>) {
-        if let Some(ws) = self.outputs.get(&output).map(|o| o.active_workspace) {
-            self.focus_workspace_by_id(ws, events);
+        if let Some(id) = self.output_focus(output) {
+            self.set_focus(id, events);
         }
     }
 

@@ -2421,6 +2421,9 @@ impl DrmRuntime {
         for dev_id in &dev_ids {
             let t = Instant::now();
             if let Some(gpu) = self.gpus.get_mut(dev_id) {
+                // No retry here: in a login session logind takes the card back, once, and does not
+                // say when that fails. The kernel refuses Poise (EACCES); only releasing and taking the
+                // device anew could help.
                 if let Err(err) = gpu.drm.activate(true) {
                     warn!(?dev_id, "failed to reactivate DRM device: {err}");
                 }
@@ -3211,7 +3214,7 @@ impl DrmRuntime {
         if !state.output_mgmt.test_monitors.is_empty() {
             self.take_test_monitors(state);
         }
-        if !state.output_mgmt.pending.is_empty() || !state.output_mgmt.pending_gamma.is_empty() {
+        if state.output_mgmt.has_work() {
             self.process_output_requests(state);
         }
         // After the changes to outputs above, which decide who has to show a lock frame.

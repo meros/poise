@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Run the local part of a gate on a commit, in one fixed worktree that keeps its target folder.
+# Everything that a commit has to pass before a release, in one fixed worktree that keeps its target
+# folder: all tests (with a real graphics card, which GitHub does not have), the virtual screens, the
+# package and the sessions in VMs (or the run on GitHub that passed them on this commit). The last
+# line says PASS or FAIL, the commit and the package's store path.
 #
-#   dev/gate.sh COMMIT              GPU tests, run-vkms, bench build
+#   dev/gate.sh COMMIT              all of it
 #   dev/gate.sh --baseline COMMIT   then also `just baseline --runs 3` (about 20 minutes)
-#
-# `nix flake check` is the other part. It builds in its own sandbox and gains nothing from this.
 #
 # Why one place: cargo reuses what it built only under the same path, and sccache's key for Rust
 # holds the working directory and CARGO_MANIFEST_DIR, so two worktrees never share Poise's own
@@ -16,6 +17,7 @@
 #
 # Environment:
 #   POISE_GATE_DIR=<dir>   the gate worktree (default: .claude/worktrees/gate in the main checkout)
+#   POISE_OLD=<poise>      also switch live from this older build and back
 set -euo pipefail
 
 refuse() { echo "gate: $*" >&2; exit 2; }
@@ -49,22 +51,17 @@ main() {
     mkdir -p "$LOGS"
     echo "gate: ${sha:0:12} in $GATE, logs in $LOGS"
 
-    # The tests that open a render node, which the Nix sandbox does not have.
-    # All of a crate's test files are one program, so a file is chosen by its module's name.
-    local tests=(cargo nextest run -p poise-render -p poise-harness --test render --test harness)
-    local gpu
-    gpu="$(modules_with /dev/dri)"
-    [[ -n "$gpu" ]] || refuse "found no test that opens /dev/dri"
-    GPU_TESTS=("${tests[@]}" -E "test(/^($gpu)::/)")
+    # Every run names the whole workspace, so that all of them use one build.
+    TESTS=(cargo nextest run --workspace)
 
     # Tests left out of a normal run because they need a real GPU, by the words of their
-    # `#[ignore]`. The other ignored tests measure or draw pictures and stay out. The same
-    # packages as above, so that both runs use one build.
+    # `#[ignore]`. The other ignored tests measure or draw pictures and stay out.
+    # All of a crate's test files are one program, so a file is chosen by its module's name.
     local ignored
     ignored="$(modules_with '#\[ignore = "needs a GPU')"
     IGNORED_GPU_TESTS=()
     # Two at a time: they draw 4K pictures.
-    [[ -z "$ignored" ]] || IGNORED_GPU_TESTS=("${tests[@]}" -E "test(/^($ignored)::/)"
+    [[ -z "$ignored" ]] || IGNORED_GPU_TESTS=("${TESTS[@]}" -E "test(/^($ignored)::/)"
         --run-ignored only --test-threads 2)
 
     # Its own package since poise-bench; older commits have it in poise-harness.
@@ -81,14 +78,39 @@ main() {
     wait "$debug" || ok=0
     [[ $ok == 1 ]] || { echo "gate: FAIL: a build failed" >&2; exit 1; }
 
-    step gpu-tests gpu_tests || ok=0
+    step tests all_tests || ok=0
     if [[ ${#IGNORED_GPU_TESTS[@]} -gt 0 ]]; then
         step gpu-ignored-tests ignored_gpu_tests || ok=0
     fi
+    if [[ -n "${POISE_OLD:-}" ]]; then
+        # The tests of a switch between two of this build are among all the tests above.
+        step old-switch "${TESTS[@]}" -E 'test(/^live_switch_old_build::/)' --run-ignored all || ok=0
+    fi
     step run-vkms dev/run-vkms.sh || ok=0
+    step package package || ok=0
+    local vms
+    vms="$(passed_on_github)"
+    if [[ -n "$vms" ]]; then
+        echo "gate: the VMs passed on GitHub: $vms"
+    else
+        step nix-check nix flake check --print-build-logs || ok=0
+    fi
     if [[ $baseline == 1 && $ok == 1 ]]; then step baseline just baseline --runs 3 || ok=0; fi
-    [[ $ok == 1 ]] || { echo "gate: FAIL ${sha:0:12}" >&2; exit 1; }
-    echo "gate: PASS ${sha:0:12} (without nix flake check)"
+    local store
+    store="$(cat "$LOGS/store-path" 2>/dev/null || echo "no package")"
+    [[ $ok == 1 ]] || { echo "gate: FAIL $sha $store" >&2; exit 1; }
+    echo "gate: PASS $sha $store"
+}
+
+# The address of a run of .github/workflows/main.yml that passed on this commit, if there is one.
+passed_on_github() {
+    command -v gh >/dev/null || return 0
+    gh run list --workflow main.yml --commit "$SHA" --status success --limit 1 \
+        --json url --jq '.[].url' 2>/dev/null || true
+}
+
+package() {
+    in_shell nix build --no-link --print-out-paths --print-build-logs .#poise >"$LOGS/store-path"
 }
 
 # modules_with PATTERN: the names of the test files that hold it, as `a|b|c`.
@@ -104,22 +126,18 @@ in_shell() {
 }
 
 # `set -e` is off inside a step (it runs left of `||`), so these return their failures.
-# nextest refuses --no-fail-fast beside --no-run, so only the runs have it.
 debug_builds() {
-    in_shell "${GPU_TESTS[@]}" --no-run || return
-    if [[ ${#IGNORED_GPU_TESTS[@]} -gt 0 ]]; then
-        in_shell "${IGNORED_GPU_TESTS[@]}" --no-run || return
-    fi
+    in_shell "${TESTS[@]}" --no-run || return
     # What dev/run-vkms.sh builds.
     in_shell cargo build --bin poise --bin poisectl --bin lock-fader --bin busy-window
 }
 
-gpu_tests() {
-    in_shell "${GPU_TESTS[@]}" --no-fail-fast --success-output final 2>&1 \
-        | tee "$LOGS/gpu-output.log" || return
-    # These tests pass when they find no GPU. In a gate that is a failure.
-    if grep -E 'skipping: no |render-node half of this test did not run' "$LOGS/gpu-output.log"; then
-        echo "gate: a GPU test skipped itself" >&2
+all_tests() {
+    POISE_REQUIRE_XWAYLAND=1 in_shell "${TESTS[@]}" --no-fail-fast --success-output final 2>&1 \
+        | tee "$LOGS/tests-output.log" || return
+    # The tests of the graphics card pass when they find none. In a gate that is a failure.
+    if grep -E 'skipping: no |render-node half of this test did not run' "$LOGS/tests-output.log"; then
+        echo "gate: a test of the graphics card skipped itself" >&2
         return 1
     fi
 }
