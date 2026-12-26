@@ -515,6 +515,11 @@ fn compare(sway: &mut Sway, steps: &[&str]) -> Result<(), String> {
         if ours.text != theirs.text && *step == "open" && before.contains('!') {
             return Ok(());
         }
+        // Deliberate difference: sway can have two fullscreen containers on a workspace, one inside
+        // what arrived there. Poise has one, which `check_invariants` looked at above.
+        if theirs.text.lines().any(|l| l.matches("!1").count() > 1) {
+            return Ok(());
+        }
         // Deliberate difference: these also work on a workspace, and `layout` on a floating split.
         if ours.text != theirs.text && works_higher_up(step) && split_focused(&before) {
             return Ok(());
