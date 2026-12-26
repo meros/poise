@@ -82,6 +82,28 @@ pub mod wlrfx_client {
     );
 }
 
+pub mod window_view_client {
+    #![allow(dead_code, non_camel_case_types, unused_unsafe, unused_variables)]
+    #![allow(non_upper_case_globals, non_snake_case, unused_imports)]
+    #![allow(missing_docs, clippy::all)]
+
+    use wayland_client;
+    use wayland_client::protocol::*;
+
+    pub mod __interfaces {
+        use wayland_client::backend as wayland_backend;
+        use wayland_client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!(
+            "../poise-backend/protocols/poise-window-view-v1.xml"
+        );
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_client_code!("../poise-backend/protocols/poise-window-view-v1.xml");
+}
+
+use window_view_client::poise_window_view_manager_v1::PoiseWindowViewManagerV1;
+use window_view_client::poise_window_view_v1::PoiseWindowViewV1;
 use wlrfx_client::wlrfx_background_effect_shape_manager_v1::WlrfxBackgroundEffectShapeManagerV1;
 use wlrfx_client::wlrfx_background_effect_shape_v1::WlrfxBackgroundEffectShapeV1;
 
@@ -591,6 +613,7 @@ pub struct ClientState {
     pub layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
     pub effect_shape_mgr: Option<WlrfxBackgroundEffectShapeManagerV1>,
     pub alpha_mgr: Option<WpAlphaModifierV1>,
+    pub window_view_mgr: Option<PoiseWindowViewManagerV1>,
     pub session_lock_mgr: Option<ExtSessionLockManagerV1>,
 
     pub surface: Option<wl_surface::WlSurface>,
@@ -959,6 +982,18 @@ impl WaylandTestClient {
         });
         let raw = (f64::from(alpha.clamp(0.0, 1.0)) * f64::from(u32::MAX)).round() as u32;
         alpha_obj.set_multiplier(raw);
+    }
+
+    /// Let the window named `identifier` show in the surface at `to` (x, y, width, height), from
+    /// the next commit on.
+    pub fn add_view(&mut self, identifier: &str, to: [f64; 4]) -> PoiseWindowViewV1 {
+        let qh = self.queue.handle();
+        let surface = self.state.surface.as_ref().expect("wl_surface");
+        let mgr = self.state.window_view_mgr.as_ref();
+        let mgr = mgr.expect("poise_window_view_manager_v1 global");
+        let view = mgr.get_view(surface, identifier.to_string(), &qh, ());
+        view.set_destination(to[0], to[1], to[2], to[3]);
+        view
     }
 
     /// Ask for a frame callback and commit nothing else: no buffer, no damage.
@@ -1344,6 +1379,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                 }
                 "wlrfx_background_effect_shape_manager_v1" => {
                     state.effect_shape_mgr = Some(registry.bind(name, version.min(2), qh, ()));
+                }
+                "poise_window_view_manager_v1" => {
+                    state.window_view_mgr = Some(registry.bind(name, version.min(1), qh, ()));
                 }
                 "wp_alpha_modifier_v1" => {
                     state.alpha_mgr = Some(registry.bind(name, version.min(1), qh, ()));
@@ -1787,5 +1825,7 @@ delegate_noop!(ClientState: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
 delegate_noop!(ClientState: ignore WlrfxBackgroundEffectShapeManagerV1);
 delegate_noop!(ClientState: ignore WlrfxBackgroundEffectShapeV1);
 delegate_noop!(ClientState: ignore WpAlphaModifierV1);
+delegate_noop!(ClientState: ignore PoiseWindowViewManagerV1);
+delegate_noop!(ClientState: ignore PoiseWindowViewV1);
 delegate_noop!(ClientState: ignore WpAlphaModifierSurfaceV1);
 delegate_noop!(ClientState: ignore ExtSessionLockManagerV1);

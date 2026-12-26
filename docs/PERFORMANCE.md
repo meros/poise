@@ -1,11 +1,10 @@
 # Performance
 
 Poise is measured against its own earlier numbers. The benchmark runs a whole Poise without a
-screen, and fails when a count gets more than 10 % worse. [COMPARE.md](COMPARE.md) measures Poise
-beside other compositors, and needs a real screen.
+screen, and fails when a count gets more than 10 % worse.
 
-**No number here comes from a real screen.** Power, missed frames and delay on one are not known
-yet.
+**No number here comes from a real screen,** and there is no tool here that measures one. Power,
+missed frames and delay there are not known, nor how Poise does beside other compositors.
 
 - [Run it](#run-it)
 - [What it measures](#what-it-measures)
@@ -52,6 +51,8 @@ corners, blur, shadows and animations, in the look `edge`.
 | `overview_live` | A frame in the overview, for which every window has a new picture |
 | `overview_video` | The same, but one window has a new picture |
 | `overview_drag` | A tile carried over the pictures of the overview |
+| `pin_video` | A panel shows a hidden window live ([its protocol](ENGINE_AND_SHELL.md#windows-in-a-panel)), and the window has a new picture |
+| `pin_videos` | The same with ten windows, and each has a new picture |
 | `idle` | Nothing happens for 30 s |
 
 For each step: instructions, allocations, times the look drew the desktop, frames, configures and
@@ -103,6 +104,24 @@ seconds and one video costs under 2 ms of CPU a frame:
   (`graph_patched` is 0). With 40 new pictures a frame takes 27 million instructions, with one of 40
   it takes 3.9 million. How much of that is the graph is not measured.
 
+## Videos in a panel
+
+A panel that lets Poise draw a window ([how](ENGINE_AND_SHELL.md#windows-in-a-panel)) against one that
+captures it. Posture's pins, 1920x1080 videos in graphics memory on a workspace out of sight, Poise
+offscreen at 60 Hz on the Intel Core Ultra 7 258V, 26 December 2026, one run of three seconds each.
+"GPU" is the busy share of the render engine, Poise + the panel.
+
+| Videos | Captured: pictures, copies | GPU | Drawn by Poise: pictures, copies | GPU |
+| --- | --- | --- | --- | --- |
+| One at 30 a second | 72, 72 | 6.0 + 1.8 % | 93, 0 | 8.2 + 0 % |
+| One at 60 | 68, 68 | 5.9 + 1.8 % | 182, 0 | 16.3 + 0 % |
+| Ten at 30 | 628, 625 | 23.8 + 54.3 % | 920, 0 | 20.8 + 0 % |
+| Ten at 60 | 797, 793 | 24.1 + 47.6 % | 1107, 0 | 24.8 + 0 % |
+
+**One video uses more of the GPU than before, because now every picture of it is shown.** For each
+picture it uses less. The panel does nothing while a video plays. A video at 60 in a panel costs what
+it costs on its own workspace (17.6 %).
+
 ## When it fails
 
 Only counts decide: instructions, allocations, redraws, configures, wakeups and memory. They do not
@@ -140,16 +159,11 @@ Vulkan in turn, and the memory at rest (`--renderer compare --rest 12 --wallpape
 nothing. The picture is made by `dev/bench-wallpaper.py` (3840 x 2560, seed 9); its hash is in the
 file.
 
-Every recording since the first, with what changed, is in [the diary](history/performance-diary.md).
-
 ## What is not covered
 
-The code for real screens (`drm/`), several screens, X11 apps and panels. For those there are:
-
-- `crates/poise-render/tests/`: tests that count GL calls, graphics memory and what is drawn again;
-- `dev/compare`: any compositor from the outside;
-- [`dev/perf-session`](../dev/perf-session/README.md): frames, power saving of the panel and stalls,
-  in the running session.
+The code for real screens (`drm/`), several screens, X11 apps and panels. The tests in `crates/poise-render/tests/` count GL calls, graphics memory and what is drawn
+again. In a running session `poisectl debug dump` counts the frames of each screen, and the log names
+what a slow frame waited for.
 
 **Without a graphics driver** Poise draws with Mesa's llvmpipe on 2 threads instead of all (on a
 screen or in a window), because each thread wakes up for every frame. `LP_NUM_THREADS` changes it.

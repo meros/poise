@@ -197,6 +197,7 @@ impl PoiseState {
             }
         }
         self.cover_leaving(at_least, &mut covers);
+        self.cover_view_fades(&private, &mut covers);
         self.cover_engine_nodes(&private, &mut covers);
         self.leave_panels_out(&private, share, &mut covers);
         (!covers.is_empty()).then_some(covers)

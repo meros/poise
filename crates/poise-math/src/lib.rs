@@ -15,14 +15,14 @@ pub use color_management::{
     LuminanceRange, MasteringDisplayMetadata, Mat3, NamedPrimaries, OutputColorTransform,
     PrimariesSpec, RenderingIntent, SDR_DISPLAY_GAMMA, SdrPlaneEncoder, SurfaceColorTransform,
     TransferFunction, WP_CHROMATICITY_SCALE, WP_MIN_LUMINANCE_SCALE, bradford_adaptation_matrix,
-    gamut_conversion_matrix, hlg_oetf, hlg_oetf_inv, nits_to_pq, oklch_to_working_linear, pq_eotf,
-    pq_oetf, pq_to_nits, sdr_display_light, sdr_display_light_inverse, srgb_eotf_extended,
-    srgb_oetf_extended, tonemap_bt2408_rgb, tonemap_bt2408_scalar, transform_pixel,
+    gamut_conversion_matrix, hlg_oetf, hlg_oetf_inv, nits_to_pq, pq_eotf, pq_oetf, pq_to_nits,
+    sdr_display_light, sdr_display_light_inverse, srgb_eotf_extended, srgb_oetf_extended,
+    tonemap_bt2408_rgb, tonemap_bt2408_scalar, transform_pixel,
 };
 pub use geom::{Point, Rect, Size, whole_pixel};
 pub use mat4::{Affine2D, Mat4};
 pub use sdf::Squircle;
 pub use spring::{
-    DEFAULT_RUBBER_BAND_RESISTANCE, EPSILON_ANGLE, EPSILON_NORMALIZED, EPSILON_PIXELS,
-    ScrollInertia, Spring, SpringConfig, SpringRect, SpringUnit, rubber_band, rubber_band_clamp,
+    DEFAULT_RUBBER_BAND_RESISTANCE, EPSILON_ANGLE, EPSILON_NORMALIZED, EPSILON_PIXELS, Spring,
+    SpringConfig, SpringRect, SpringUnit, rubber_band, rubber_band_clamp,
 };

@@ -52,9 +52,6 @@ crates/
 └── poise-bench         the benchmark
 ```
 
-`dev/compare/client` holds the test client that [COMPARE.md](COMPARE.md) runs on several
-compositors.
-
 The crates above `poise-desktop` know nothing of those below. `poise-math`, `poise-types`,
 `poise-scene`, `poise-wm`, `poise-input`, `poise-ipc`, `poise-config` and `poise-ai` use no Smithay,
 no Wayland and no graphics library, so they build in moments and their tests need no screen.
@@ -126,8 +123,8 @@ On a computer without a graphics driver Poise draws with Mesa's llvmpipe, on two
 Clients can say which colours their content has (`wp-color-management-v1`). Poise converts it into
 the scene and encodes for the screen. There are no ICC profiles.
 
-**HDR10 outputs** (`output <name> hdr on|off`; unset: off, `HDR_BY_DEFAULT` in `drm/hdr.rs`). It is
-parked: see [HARDWARE.md](HARDWARE.md#hdr). `on` needs a connector with `HDR_OUTPUT_METADATA` and
+**HDR10 outputs** (`output <name> hdr on|off`; unset: off, `HDR_BY_DEFAULT` in `drm/hdr.rs`). What
+is known of it on real screens: [HARDWARE.md](HARDWARE.md#hdr). `on` needs a connector with `HDR_OUTPUT_METADATA` and
 `BT2020_RGB`, an EDID that says PQ and 10 bits, and a 10-bit scanout format; else the output stays
 SDR. Peak, frame average, black and primaries come from the EDID.
 
@@ -150,7 +147,8 @@ SDR. Peak, frame average, black and primaries come from the EDID.
 - **Wayland.** The adapters are in `crates/poise-backend/src/`. A client from a sandbox
   (`wp-security-context-v1`) does not see the protocols for capture, injected input and window
   lists. Not built: `ext-workspace`, `xdg-foreign`, `fifo`, `commit-timing`,
-  `ext-background-effect`.
+  `ext-background-effect`. Poise's own is `poise_window_view_v1`: a panel shows a window live, and
+  Poise draws it ([ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#windows-in-a-panel)).
 - **`SWAYSOCK`** speaks sway's IPC, so `swaymsg`, bars and scripts work.
 - **`POISE_AI_SOCK`** is JSON-RPC for agents: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md). A
   program that connects without a token has all rights, so any program of the same user can use it.

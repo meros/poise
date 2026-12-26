@@ -4,11 +4,17 @@
 //!  live_switch_old_build:: --run-ignored all`
 
 use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
 
+use poise_harness::WaylandTestClient;
 use poise_harness::capture::CaptureClient;
 use poise_harness::hosted::HostedDesk;
 use poise_harness::input_client::InputTestClient;
 use serde_json::{Value, json};
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
+    Anchor, KeyboardInteractivity,
+};
 
 fn switch(desk: &HostedDesk, command: &[String]) {
     let mut args = vec!["switch", "--"];
@@ -93,7 +99,7 @@ fn old_build(desk: &HostedDesk) -> Vec<String> {
 /// Builds up to 0.9.0 gave `poise-win-N` in the tree and another identifier in the list. A client
 /// that was there before the switch gets new ones, the same in both.
 fn new_identifiers(desk: &HostedDesk, list: &mut CaptureClient, windows: usize) {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let until = std::time::Instant::now() + Duration::from_secs(5);
     let tree = desk.identifiers();
     assert_eq!(tree.len(), windows, "{tree:?}");
     assert!(
@@ -102,7 +108,7 @@ fn new_identifiers(desk: &HostedDesk, list: &mut CaptureClient, windows: usize) 
     );
     while list.listed() != tree {
         assert!(std::time::Instant::now() < until, "{:?}", list.listed());
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -149,7 +155,7 @@ fn a_window_on_a_hidden_workspace_stays_in_reach() {
     };
     let _ = desk.command("[title=^mine$] focus");
     // Poise reports its state at most every 16 ms.
-    let wait = || std::thread::sleep(std::time::Duration::from_millis(100));
+    let wait = || std::thread::sleep(Duration::from_millis(100));
     wait();
     eprintln!("in the older build: {:?}", places(&desk));
 
@@ -199,7 +205,7 @@ fn windows_of_an_older_build_get_new_identifiers() {
     let mut list = CaptureClient::connect(&desk.wayland_socket);
     assert_eq!(list.listed().len(), 2);
     // Poise reports its state at most every 16 ms.
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    std::thread::sleep(Duration::from_millis(100));
 
     switch(&desk, &new);
     for app in &mut apps {
@@ -226,7 +232,7 @@ fn the_retro_look_goes_to_an_older_build_and_back() {
         dump["set_at_runtime"]["look"].clone()
     };
     // Poise reports its state at most every 16 ms.
-    let wait = || std::thread::sleep(std::time::Duration::from_millis(100));
+    let wait = || std::thread::sleep(Duration::from_millis(100));
     let reply = desk.command("poise_look retro");
     assert!(reply.contains("true"), "{reply}");
     assert_eq!(look(), "retro");
@@ -241,7 +247,7 @@ fn the_retro_look_goes_to_an_older_build_and_back() {
 
 /// The sizes of the windows on the screen, when the overview is closed and nothing moves.
 fn sizes_at_rest(desk: &HostedDesk) -> Vec<[i64; 2]> {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let until = std::time::Instant::now() + Duration::from_secs(5);
     let mut before = Vec::new();
     loop {
         let state: Value =
@@ -256,7 +262,7 @@ fn sizes_at_rest(desk: &HostedDesk) -> Vec<[i64; 2]> {
         }
         assert!(std::time::Instant::now() < until, "not at rest: {state}");
         before = now;
-        std::thread::sleep(std::time::Duration::from_millis(60));
+        std::thread::sleep(Duration::from_millis(60));
     }
 }
 
@@ -295,7 +301,7 @@ fn a_switch_from_an_open_or_half_open_overview_ends_it() {
                 serde_json::from_str(&desk.command("poise_inspect_overview")).expect("json");
             assert_eq!(state["active"], true, "{state}");
             // Poise reports its state at most every 16 ms.
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(100));
 
             switch(&desk, to);
             for (_, app) in &mut apps {
@@ -306,4 +312,68 @@ fn a_switch_from_an_open_or_half_open_overview_ends_it() {
             all_in_reach(&desk, &mut apps);
         }
     }
+}
+
+/// A build that knows no window views: the panel stays, and can show the window again when a build
+/// that knows them comes back. The window has a new identifier then, so the panel asks anew.
+#[test]
+#[ignore = "needs an older build of Poise in POISE_OLD, without poise_window_view_v1"]
+fn a_panel_with_a_window_view_outlives_a_build_without_them() {
+    let args = ["--probation", "0", "--switch-limit", "20"];
+    let desk = HostedDesk::start_with(&args, &["--gles"]);
+    let new: Vec<String> =
+        serde_json::from_value(desk.status()["command"].clone()).expect("command");
+    let mut app = WaylandTestClient::connect(&desk.wayland_socket);
+    app.open_toplevel("video", "video");
+    app.pump_until(|s| s.configure_count > 0);
+    app.commit_solid_shm_buffer(0xFFE0_1818);
+    app.pump(Duration::from_millis(80));
+    let id = desk.identifiers().keys().next().expect("a window").clone();
+    let _ = desk.command("move container to workspace 2");
+    let mut panel = WaylandTestClient::connect(&desk.wayland_socket);
+    panel.open_layer_surface_configured(
+        Layer::Top,
+        "panel",
+        Anchor::Top | Anchor::Left,
+        (0, 0, 0, 0),
+        (320, 200),
+        0,
+        KeyboardInteractivity::None,
+        None,
+    );
+    panel.commit_solid_shm_buffer(0xFF80_8080);
+    let view = panel.add_view(&id, [0.0, 0.0, 160.0, 100.0]);
+    panel.commit_surface();
+    let mut red_at = |panel: &mut WaylandTestClient, x: u32, y: u32| {
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < until {
+            app.pump(Duration::from_millis(20));
+            panel.pump(Duration::from_millis(20));
+            let px = desk.picture().map(|frame| frame.pixel(x, y));
+            if px.is_some_and(|px| px[0] > 200 && px[1] < 60) {
+                return;
+            }
+        }
+        panic!("no window in the panel at {x},{y}");
+    };
+    red_at(&mut panel, 40, 50);
+
+    switch(&desk, &old_build(&desk));
+    // It goes on to move its view, as if it had not noticed.
+    view.set_destination(160.0, 100.0, 160.0, 100.0);
+    panel.commit_solid_shm_buffer(0xFF80_8080);
+    panel
+        .queue
+        .roundtrip(&mut panel.state)
+        .expect("still connected");
+
+    switch(&desk, &new);
+    panel
+        .queue
+        .roundtrip(&mut panel.state)
+        .expect("still connected");
+    let id = desk.identifiers().keys().next().expect("a window").clone();
+    let _again = panel.add_view(&id, [160.0, 100.0, 160.0, 100.0]);
+    panel.commit_surface();
+    red_at(&mut panel, 200, 150);
 }

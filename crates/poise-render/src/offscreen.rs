@@ -187,10 +187,6 @@ impl OffscreenGlesRenderer {
         self.textures.remove(&buffer_id);
     }
 
-    pub fn clear_textures(&mut self) {
-        self.textures.clear();
-    }
-
     fn ensure_target(&mut self, width: u32, height: u32) -> Result<&mut GlesTexture, RenderError> {
         let want = Size::<i32, BufferCoord>::from((width.max(1) as i32, height.max(1) as i32));
         let recreate = self.target_tex.as_ref().is_none_or(|(sz, _)| *sz != want);
@@ -1589,6 +1585,7 @@ mod tests {
                 source: src_surf,
                 window: None,
                 prefer_mipmapped: true,
+                cut: None,
             },
             Rect::new(40.0, 40.0, 64.0, 64.0),
         );

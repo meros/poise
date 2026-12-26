@@ -1106,6 +1106,10 @@ impl PoiseConfig {
             child_env: Vec::new(),
             snapshot_format: 0,
             settle_hold_ms: Some(self.layout.settle_hold_ms),
+            crossfade_ms: self.appearance.animates().then(|| {
+                let moving = self.appearance.edge.animation.moving;
+                moving.map_or(self.appearance.animation_duration_ms, |t| t.0)
+            }),
         }
     }
 

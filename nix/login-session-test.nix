@@ -1,6 +1,6 @@
 # Poise as a login session, end to end in a VM: greetd runs a session dispatcher that starts
-# poise-session when ~/.config/poise/use-poise-session exists and sway otherwise (the setup in
-# docs/history/dogfooding.md), with the startup line Home Manager writes into a sway config.
+# poise-session when ~/.config/poise/use-poise-session exists and sway otherwise, with
+# the startup line Home Manager writes into a sway config.
 #
 # poise-session runs Poise under poise-host. The test upgrades the user's profile and switches,
 # goes back, breaks builds, kills Poise and the host, and checks that an app and every session
@@ -339,6 +339,15 @@ pkgs.testers.runNixOSTest {
     # logind stops a user's manager 10 s after their last session ends. Keep it, so the checks
     # after a log-out can still ask it, however slow the host is.
     services.logind.settings.Login.UserStopDelaySec = "infinity";
+    # A card that is plugged in cannot be opened for a moment after Poise hears of it, as when the
+    # kernel announces it too early: udev runs this before it tells anyone.
+    services.udev.extraRules = ''
+      ACTION=="add", SUBSYSTEM=="drm", KERNEL=="card1", RUN+="${pkgs.writeShellScript "card-too-early" ''
+        ${pkgs.coreutils}/bin/mv /dev/dri/card1 /dev/dri/not-yet
+        ${pkgs.systemd}/bin/systemd-run --no-block ${pkgs.bash}/bin/sh -c \
+          '${pkgs.coreutils}/bin/sleep 0.3; ${pkgs.coreutils}/bin/mv /dev/dri/not-yet /dev/dri/card1'
+      ''}"
+    '';
     systemd.tmpfiles.rules = [
       "d /home/alice/.config 0755 alice users"
       "d /home/alice/.config/sway 0755 alice users"

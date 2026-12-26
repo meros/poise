@@ -20,11 +20,17 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
     zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
 };
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::{self, Anchor, ZwlrLayerSurfaceV1},
+};
 use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
+use crate::window_view::poise_window_view_manager_v1::PoiseWindowViewManagerV1;
+use crate::window_view::poise_window_view_v1::PoiseWindowViewV1;
 use crate::{HEIGHT, WIDTH};
 
 #[derive(Default)]
@@ -35,6 +41,15 @@ struct Globals {
     seat: Option<wl_seat::WlSeat>,
     pointers: Option<ZwlrVirtualPointerManagerV1>,
     keyboards: Option<ZwpVirtualKeyboardManagerV1>,
+    layers: Option<ZwlrLayerShellV1>,
+    views: Option<PoiseWindowViewManagerV1>,
+}
+
+/// A panel that shows windows of other clients (or, here, of this one).
+pub struct Panel {
+    surface: wl_surface::WlSurface,
+    layer: ZwlrLayerSurfaceV1,
+    views: Vec<PoiseWindowViewV1>,
 }
 
 struct Window {
@@ -54,6 +69,7 @@ pub struct State {
     focus: Option<wl_surface::WlSurface>,
     commits: u32,
     pub configures: u64,
+    panel_configured: bool,
     pub motions: u64,
     /// Every key press, with the index of the window that got it.
     pub presses: Vec<(u32, Option<usize>)>,
@@ -186,6 +202,61 @@ impl App {
         window.xdg.destroy();
         window.surface.destroy();
         flush(&self.conn);
+    }
+
+    /// A panel with pictures of `size`, `columns` in a row, one for each window named.
+    pub fn open_panel(
+        &mut self,
+        columns: usize,
+        size: (i32, i32),
+        identifiers: &[String],
+    ) -> Panel {
+        let qh = self.queue.handle();
+        let globals = &self.state.globals;
+        let compositor = globals.compositor.as_ref().expect("wl_compositor");
+        let surface = compositor.create_surface(&qh, ());
+        let layers = globals.layers.as_ref().expect("layer shell");
+        let layer =
+            layers.get_layer_surface(&surface, None, Layer::Top, "baseline".into(), &qh, ());
+        let rows = identifiers.len().div_ceil(columns);
+        let (w, h) = (size.0 * columns as i32, size.1 * rows as i32);
+        layer.set_size(w as u32, h as u32);
+        layer.set_anchor(Anchor::Bottom | Anchor::Right);
+        surface.commit();
+        self.state.panel_configured = false;
+        let configured = self.pump_until(Duration::from_secs(5), |s| s.panel_configured);
+        assert!(configured, "the panel got no configure");
+        let manager = self.state.globals.views.as_ref().expect("window views");
+        let mut views = Vec::with_capacity(identifiers.len());
+        for (i, identifier) in identifiers.iter().enumerate() {
+            let view = manager.get_view(&surface, identifier.clone(), &qh, ());
+            let (x, y) = (i % columns * size.0 as usize, i / columns * size.1 as usize);
+            view.set_destination(
+                x as f64 + 4.0,
+                y as f64 + 4.0,
+                f64::from(size.0) - 8.0,
+                f64::from(size.1) - 8.0,
+            );
+            view.set_corner_radii(10.0, 10.0, 10.0, 10.0);
+            views.push(view);
+        }
+        let buffer = self.state.buffer((w, h), 0, &qh);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, w, h);
+        surface.commit();
+        self.queue.roundtrip(&mut self.state).expect("map panel");
+        Panel {
+            surface,
+            layer,
+            views,
+        }
+    }
+
+    pub fn close_panel(&mut self, panel: Panel) {
+        panel.views.iter().for_each(PoiseWindowViewV1::destroy);
+        panel.layer.destroy();
+        panel.surface.destroy();
+        self.queue.roundtrip(&mut self.state).expect("close panel");
     }
 
     /// Draw new content in one window and ask for a frame callback, as a video or a game does.
@@ -347,7 +418,25 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
             "wl_seat" => g.seat = Some(registry.bind(name, 5, qh, ())),
             "zwlr_virtual_pointer_manager_v1" => g.pointers = Some(registry.bind(name, 1, qh, ())),
             "zwp_virtual_keyboard_manager_v1" => g.keyboards = Some(registry.bind(name, 1, qh, ())),
+            "zwlr_layer_shell_v1" => g.layers = Some(registry.bind(name, 1, qh, ())),
+            "poise_window_view_manager_v1" => g.views = Some(registry.bind(name, 1, qh, ())),
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        layer: &ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_layer_surface_v1::Event::Configure { serial, .. } = event {
+            layer.ack_configure(serial);
+            state.panel_configured = true;
         }
     }
 }
@@ -457,6 +546,9 @@ delegate_noop!(State: ignore wl_seat::WlSeat);
 delegate_noop!(State: ignore wl_shm::WlShm);
 delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore wl_surface::WlSurface);
+delegate_noop!(State: ZwlrLayerShellV1);
+delegate_noop!(State: PoiseWindowViewManagerV1);
+delegate_noop!(State: PoiseWindowViewV1);
 delegate_noop!(State: ZwlrVirtualPointerManagerV1);
 delegate_noop!(State: ZwlrVirtualPointerV1);
 delegate_noop!(State: ZwpVirtualKeyboardManagerV1);

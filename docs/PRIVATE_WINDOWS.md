@@ -17,7 +17,7 @@ too. `swaymsg -t get_tree` says `"poise_private": "on"` or `"always"` on the win
 | A shared or recorded screen | Covered | Covered |
 | Sharing that window alone | Refused | Refused |
 | Your screenshots | Shown | Covered |
-| Live pictures in your own panels | Shown | Refused |
+| Live pictures in your own panels | Shown | Refused. Shown when Poise draws them ([window views](ENGINE_AND_SHELL.md#windows-in-a-panel)), as on the screen itself |
 | Pictures for AI agents | Refused | Refused |
 
 ## What a share shows
@@ -56,7 +56,8 @@ a share.
 pictures of windows. But what it draws is on the screen, and the screen may be shared. So once a
 program has a picture of a private window, its layer surfaces are left out of shares, and what is
 behind them shows. They are back when the window is private no more, by a command or because it
-closed. Panels that never show pictures of windows can stay in:
+closed. A panel that lets Poise draw the window has no picture of it, so it stays in the share, and
+the window in it is covered like the window itself. Panels that never show pictures of windows can stay in:
 
 ```
 poise_private_layer <namespace> off|on|auto
@@ -81,7 +82,7 @@ is the rule above. It is a command and a setting.
 ## Why these choices
 
 - **The name.** niri says `block-out-from`, Hyprland `no_screen_share`. Sway has neither, so by our
-  [rule for names](history/landscape-2026-12.md#names-and-files) it starts with `poise_`.
+  [rule for names](SWAY_PARITY.md#two-rules) it starts with `poise_`.
 - **Two levels.** niri has them too. A screenshot is something you do on purpose and see before you
   send it. Black boxes in it would mostly annoy, so it needs `always`.
 - **Refusing a private window alone.** Others share a black window, and you find out from the people

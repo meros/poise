@@ -39,11 +39,20 @@
         ];
 
       # XWayland: satellite is started lazily by Poise and launches Xwayland itself.
-      xwaylandDepsFor =
-        pkgs: with pkgs; [
-          xwayland-satellite
-          xwayland
-        ];
+      xwaylandDepsFor = pkgs: [
+        (pkgs.xwayland-satellite.overrideAttrs (old: {
+          # Satellite 0.8.3 can go to sleep on an X11 event that it has already read, and then a new
+          # window does not appear until something else happens. Drop this with the next release.
+          patches = (old.patches or [ ]) ++ [
+            (pkgs.fetchpatch {
+              name = "drain-x11-events-before-sleep.patch";
+              url = "https://github.com/Supreeeme/xwayland-satellite/commit/779151fdfc034048c770edbfd2818c7a3389bd12.patch";
+              hash = "sha256-8OwUWgpqYYMvxzKoJFsuSntW3m2C3tnGhDJr0nNAmLs=";
+            })
+          ];
+        }))
+        pkgs.xwayland
+      ];
 
       nativeBuildDepsFor =
         pkgs: with pkgs; [
@@ -296,6 +305,12 @@
             part = "fallback";
           };
 
+          # A newcomer who follows docs/INSTALL.md on NixOS (needs KVM).
+          install = import ./nix/install-test.nix {
+            inherit pkgs;
+            module = self.nixosModules.default;
+          };
+
           # The packaged poise-host switches to a Poise from an upgraded profile and keeps an app
           # (needs KVM).
           host-upgrade = import ./nix/host-upgrade-test.nix {
@@ -329,15 +344,6 @@
             pname = "poise";
             inherit version;
           };
-
-          # The scripts in dev/ that read or change the owner's session, on stand-ins for it.
-          dev-scripts =
-            pkgs.runCommand "poise-dev-scripts" { nativeBuildInputs = [ pkgs.python3 ]; }
-              ''
-                cp -r ${./dev} dev
-                python3 dev/test-dev-scripts.py
-                touch $out
-              '';
 
           # Reads only the workspace's own manifests, so it needs neither vendored crates nor network.
           crate-deps =

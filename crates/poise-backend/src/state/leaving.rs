@@ -203,11 +203,13 @@ impl PoiseState {
         }
     }
 
-    /// The buffers that a surface of a client, or the picture of a window that went, shows.
+    /// The buffers that a surface of a client, or the picture of a window that went or changed
+    /// size, shows.
     pub(super) fn shown_buffers(&self) -> HashSet<u64> {
         let mut shown = HashSet::new();
         let leaving = self.leaving.iter().map(|l| &l.surface);
-        for &sid in self.surface_to_id.values().chain(leaving) {
+        let fading = self.window_views.pictures();
+        for &sid in self.surface_to_id.values().chain(leaving).chain(fading) {
             if let Some(src) = self.scene.surfaces.get(sid) {
                 shown.extend(src.live_buffer.map(|b| b.id));
                 shown.extend(src.frozen_snapshot.map(|b| b.id));

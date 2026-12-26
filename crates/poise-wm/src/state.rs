@@ -1494,17 +1494,6 @@ impl WmState {
         self.find_or_create_workspace(name, false)
     }
 
-    /// Set floating state for a specific managed window and emit resulting WM events.
-    pub fn set_window_floating(&mut self, window: WindowId, floating: bool) -> Vec<WmEvent> {
-        let Some(&node_id) = self.window_to_node.get(&window) else {
-            return Vec::new();
-        };
-        let mut events = Vec::new();
-        self.set_floating(node_id, floating, &mut events);
-        self.finish_changes(&mut events);
-        events
-    }
-
     /// What other programs know the window by (`World::window_identifier`).
     pub fn set_window_identifier(&mut self, window: WindowId, identifier: String) {
         if let Some(meta) = self
@@ -2213,17 +2202,6 @@ impl WmState {
         }
     }
 
-    /// Move or resize the floating container that `window` is in (e.g. `Mod4`+drag). `rect` is
-    /// that of the whole container.
-    pub fn set_floating_rect(&mut self, window: WindowId, rect: Rect) -> Vec<WmEvent> {
-        let mut events = Vec::new();
-        if let Some(&id) = self.window_to_node.get(&window) {
-            self.place_floating(self.toplevel(id), rect, &mut events);
-            self.finish_changes(&mut events);
-        }
-        events
-    }
-
     /// The rectangle of the floating container that `window` is in.
     #[must_use]
     pub fn floating_rect(&self, window: WindowId) -> Option<Rect> {
@@ -2489,6 +2467,14 @@ impl WmState {
                     window,
                     from_workspace: from,
                     to_workspace: to,
+                });
+            }
+        }
+        for (id, before) in changes.fullscreen {
+            if self.containers.contains_key(&id) && self.fullscreen_mode(id) != before {
+                events.push(WmEvent::ContainerChanged {
+                    node: id,
+                    change: ContainerChange::FullscreenMode,
                 });
             }
         }

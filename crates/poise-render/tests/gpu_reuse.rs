@@ -1,10 +1,8 @@
 #![cfg(feature = "gles")]
-//! What landing G frees must not come back at a bad moment (docs/history/efficiency.md, landing G):
-//! mipmap pyramids over the byte budget are not built again every frame while two outputs draw
-//! them, and blur targets made again after an idle spell cost no missed frame.
+//! GPU memory that was freed does not come back at a bad moment: mipmap pyramids over the byte
+//! budget are not built again every frame while two outputs draw them.
 
 use crate::support::buffer;
-use crate::support::render_node;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -16,7 +14,6 @@ use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{KmsCapabilities, RenderGraph};
 use poise_scene::{NodeView, SceneGraph, SceneNodeKind, Transition};
 use poise_wm::WindowBlur;
-use render_node::render_node;
 
 /// The laptop's panel and an external screen to its right, in logical pixels at scale 1.
 const LAPTOP: Rect = Rect {
@@ -84,6 +81,7 @@ fn overview(gpu: &mut OffscreenGlesRenderer) -> SceneGraph {
                 source: surface,
                 window: None,
                 prefer_mipmapped: true,
+                cut: None,
             },
             thumb,
         );
@@ -268,124 +266,6 @@ fn blurred(gpu: &mut OffscreenGlesRenderer) -> SceneGraph {
         scene.get_mut(node).unwrap().z_index = 10;
     }
     scene
-}
-
-fn millis(d: Duration) -> f64 {
-    d.as_secs_f64() * 1000.0
-}
-
-fn median(mut v: Vec<f64>) -> f64 {
-    v.sort_by(f64::total_cmp);
-    v[v.len() / 2]
-}
-
-/// How long a full blurred frame on the GPU takes when its blur targets are there, and when they
-/// were freed after an idle spell and are made again. Run on the machine whose numbers you want,
-/// with the system GL driver:
-///
-/// `cargo test -p poise-render --features gles --release --test render --no-run`, then run the
-/// printed binary with `. nix/system-gl.sh` sourced and `gpu_reuse:: --ignored --nocapture`.
-#[test]
-#[ignore = "needs a GPU render node; prints timings"]
-fn blur_targets_made_again_after_idle_cost_no_missed_frame() {
-    let mut gpu = render_node(2880, 1800);
-    let scene = blurred(&mut gpu);
-    let laptop = graph(&scene, LAPTOP);
-    let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
-    let frame = |gpu: &mut OffscreenGlesRenderer| {
-        let start = Instant::now();
-        let stats = gpu.render_frame(&laptop, &textures).expect("render");
-        assert!(stats.blur_passes > 0, "{stats:?}");
-        millis(start.elapsed())
-    };
-
-    let cold = frame(&mut gpu);
-    let mut warm: Vec<f64> = (0..60).map(|_| frame(&mut gpu)).collect();
-    let mut again = Vec::new();
-    for _ in 0..20 {
-        gpu.backend
-            .trim(&mut gpu.renderer, Duration::ZERO)
-            .expect("trim");
-        assert_eq!(gpu.backend().gpu_memory().glass, 0);
-        again.push(frame(&mut gpu));
-        for _ in 0..5 {
-            warm.push(frame(&mut gpu));
-        }
-    }
-    let worst = again.iter().copied().fold(0.0, f64::max);
-    let warm_worst = warm.iter().copied().fold(0.0, f64::max);
-    let warm = median(warm);
-    gpu.render_frame(&graph(&scene, EXTERNAL), &textures)
-        .expect("render");
-    let memory = gpu.backend().gpu_memory();
-    println!(
-        "both outputs blurred, GPU memory MiB: total {:.1}, scene {:.1}, blur copies {:.1}, \
-         blur pyramids {:.1}, glyph atlas {:.1}",
-        memory.total as f64 / 1048576.0,
-        memory.scene as f64 / 1048576.0,
-        memory.glass as f64 / 1048576.0,
-        memory.blur_pyramid as f64 / 1048576.0,
-        memory.glyph_atlas as f64 / 1048576.0,
-    );
-    println!(
-        "2880x1800, two blurred windows: cold {cold:.2} ms, warm median {warm:.2} ms, \
-         warm worst {warm_worst:.2} ms; made again median {:.2} ms, worst {worst:.2} ms \
-         (120 Hz frame: 8.33 ms)",
-        median(again.clone())
-    );
-    gpu.textures = textures;
-}
-
-/// A full blurred frame at 2880x1800 in each scene target format, warm, CPU plus GPU (the frame
-/// waits for the GPU as DRM does without a fence). Run as the test above.
-#[test]
-#[ignore = "needs a GPU render node; prints timings"]
-fn full_redraw_with_blur_by_scene_target_format() {
-    use poise_render::gles::TargetFormat;
-
-    let mut gpu = render_node(2880, 1800);
-    let scene = blurred(&mut gpu);
-    let laptop = graph(&scene, LAPTOP);
-    let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
-    let formats = [
-        TargetFormat::Rgba16F,
-        TargetFormat::Rgb10A2,
-        TargetFormat::Srgb8A8,
-        TargetFormat::Rgba8,
-    ];
-    // Interleaved rounds, so a clock or thermal change hits every format alike.
-    let mut times: Vec<Vec<f64>> = vec![Vec::new(); formats.len()];
-    for _round in 0..6 {
-        for (i, &format) in formats.iter().enumerate() {
-            gpu.backend.set_scene_format(format);
-            for n in 0..25 {
-                let start = Instant::now();
-                let stats = gpu.render_frame(&laptop, &textures).expect("render");
-                assert!(stats.blur_passes > 0, "{stats:?}");
-                if n >= 5 {
-                    times[i].push(millis(start.elapsed()));
-                }
-            }
-        }
-    }
-    let memory = gpu.backend().gpu_memory();
-    println!(
-        "GPU memory now (last format) MiB: total {:.1}, scene {:.1}",
-        memory.total as f64 / 1048576.0,
-        memory.scene as f64 / 1048576.0
-    );
-    for (format, t) in formats.iter().zip(times) {
-        let worst = t.iter().copied().fold(0.0, f64::max);
-        let mut sorted = t.clone();
-        sorted.sort_by(f64::total_cmp);
-        let p90 = sorted[sorted.len() * 9 / 10];
-        println!(
-            "{format:?}: median {:.2} ms, p90 {p90:.2} ms, worst {worst:.2} ms over {} frames",
-            median(t),
-            sorted.len()
-        );
-    }
-    gpu.textures = textures;
 }
 
 /// A window in a picture of a quarter of its size is drawn from its small copy, in which fine lines

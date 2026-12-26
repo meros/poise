@@ -2,8 +2,8 @@
 //!
 //! Targets hold their bottom row first, as GL's do, and a [`Scissor`] is in those rows.
 
-use poise_math::{Mat4, Rect};
-use poise_scene::HeavySides;
+use poise_math::{Mat4, Rect, Squircle};
+use poise_scene::{HeavySides, RoundedRect};
 
 use crate::graph::{DrawOp, PassKind, RenderGraph};
 
@@ -89,6 +89,60 @@ pub fn quad_local_units(world_transform: &Mat4) -> f32 {
         1.0
     } else {
         1.0 / s
+    }
+}
+
+/// The shape a texture is drawn through, in the units of its quad.
+#[derive(Debug, Clone, Copy)]
+pub struct QuadShape {
+    pub rect: [f32; 4],
+    /// Top left, top right, bottom right, bottom left.
+    pub radii: [f32; 4],
+    pub exponent: f32,
+}
+
+impl QuadShape {
+    /// All of a quad of `size`, within `clip`.
+    pub fn whole((w, h): (f32, f32), clip: Option<Squircle>) -> Self {
+        let (radius, exponent) = clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent));
+        Self {
+            rect: [0.0, 0.0, w, h],
+            radii: [radius; 4],
+            exponent,
+        }
+    }
+
+    /// `rounded`, in the coordinates of `local`, for a quad of `size` that draws `local`.
+    pub fn cut(rounded: RoundedRect, local: Rect, size: (f32, f32)) -> Self {
+        let kx = size.0 / local.w.max(1e-4);
+        let ky = size.1 / local.h.max(1e-4);
+        let r = rounded.rect;
+        Self {
+            rect: [
+                (r.x - local.x) * kx,
+                (r.y - local.y) * ky,
+                r.w * kx,
+                r.h * ky,
+            ],
+            radii: rounded.radii.map(|radius| radius * kx.min(ky)),
+            exponent: 2.0,
+        }
+    }
+
+    /// It cuts nothing off.
+    pub fn is_sharp(&self) -> bool {
+        self.radii.iter().all(|r| *r <= 0.001)
+    }
+}
+
+/// The size on the output of all of a texture of `texture` pixels, when its part `src` is shown at
+/// `shown`: what the level of a small copy is chosen by.
+pub fn whole_shown(shown: (f32, f32), src: Option<Rect>, texture: (f32, f32)) -> (f32, f32) {
+    match src {
+        Some(src) if src.w > 0.0 && src.h > 0.0 => {
+            (shown.0 * texture.0 / src.w, shown.1 * texture.1 / src.h)
+        }
+        _ => shown,
     }
 }
 

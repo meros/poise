@@ -153,7 +153,13 @@ It has no name in the list, since the registry already says whether it is there.
 | Global | What for |
 | --- | --- |
 | `wlrfx_background_effect_shape_manager_v1` | The exact shape of the glass in your surface: [the protocol](../crates/poise-backend/protocols/wlrfx-background-effect-shape-v1.xml) |
+| `poise_window_view_manager_v1` | Show a window live in your panel, drawn by Poise: see [Windows in a panel](ENGINE_AND_SHELL.md#windows-in-a-panel). Programs in a sandbox do not get it |
 | `wp_alpha_modifier_v1` | Fade a surface without drawing it again |
+| `poise_window_view_manager_v1` | Show a window live in your surface: you say where, and Poise draws it. [How it works](ENGINE_AND_SHELL.md#windows-in-a-panel), [the protocol](../crates/poise-backend/protocols/poise-window-view-v1.xml) |
+
+A program from a sandbox does not see the last one. If Poise is replaced by a build without it, your
+panel stays connected and its views show nothing. When a build that has it is back, make the views
+again: a window that went through a build up to 0.9.0 has a new identifier.
 
 ## What Poise does not have
 

@@ -1,8 +1,8 @@
 # Hardware
 
-Poise has run as a daily session on one kind of computer: a laptop with an Intel Lunar Lake
-processor (`xe` driver), a 2880x1800 120 Hz screen and an external 4K screen. Everything else is
-untested. This page says what Poise needs from the hardware and what its limits are.
+Poise is tested with an Intel Lunar Lake processor (`xe` driver), a 2880x1800 120 Hz screen and an
+external 4K screen. Everything else is untested. This page says what Poise needs from the hardware
+and what its limits are.
 
 ## Graphics
 
@@ -54,8 +54,8 @@ off panel self refresh meanwhile.
 ## HDR
 
 `output <name> hdr on` turns HDR10 on, where the screen and the driver say they can. It is **off by
-default and parked**: on one laptop's built-in screen (eDP 1.5, Intel) the picture is black while it
-is on. There is no record of a correct HDR picture on any other screen.
+default**. On the one screen it was tried on, a laptop's built-in OLED (eDP 1.5, Intel), it shows a
+right picture, but it was black there in earlier trials and nobody knows why.
 
 **To get the picture back,** from another screen: `poisectl output eDP-1 hdr off`. Without one,
 press Ctrl+Alt+F3: Poise turns HDR off before the console shows. There, before you go back:
@@ -66,12 +66,25 @@ poisectl -s "$(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock | head -1)" output eDP-1 hdr 
 
 Take `hdr on` out of the config too. After a crash HDR always starts off.
 
-What is known: the kernel accepts everything and logs no error, and the 10-bit picture Poise draws is
-right (read back from the real card). The screen also has an HDR interface of Intel's own, which the
-kernel uses only up to eDP 1.4b. Writing its registers by hand while HDR was on did not help. The cause
-is not known. `dev/hdr-control-run.sh` shows HDR on the same screen with plain sway, to tell Poise from
-the kernel and the panel. The
-whole search is in [hardware-probe.md](history/hardware-probe.md#hdr-on-the-built-in-panel).
+What is known, from kernel 7.3.9 and its `xe` driver, on 26 December 2026:
+
+- Windows looked right in Poise with HDR on, three times out of three. The same screen showed HDR10
+  under plain sway and in all six steps of `dev/hdr-panel-probe.c`, which goes from what sway sends to
+  what Poise sends: 120 Hz, the metadata values, three commits instead of one, the gamma ramp.
+- Poise was black there on 23 December, and plain sway once on the 26th, minutes before it worked. In
+  that black run the screen's sink status (DPCD register `0x205`) read `05` while HDR was on. It read `01` in every run
+  with a picture. That is one case, not a proof.
+- It is not panel self refresh or frame buffer compression: both were off in the black run. Nor is it
+  the 10-bit picture: `crates/poise-render/tests/hdr_gpu_readback.rs` reads it back from the real
+  card, with GLES and with Vulkan.
+- The screen's own Intel HDR registers (`0x344`, `0x354`) do not matter: it shows HDR without them.
+- Others see black too: a laptop with an Intel GPU and a Samsung OLED [goes black in
+  GNOME](https://discussion.fedoraproject.org/t/black-screen-when-turning-on-hdr-in-gnome/160877) and
+  works in Windows.
+
+If it is black again, turn HDR off and on once and note whether that helps. `dev/hdr-control-run.sh`
+shows HDR on the same screen with plain sway, or with the probe, and saves the registers and the
+kernel's log for each.
 
 ## Input
 

@@ -170,13 +170,9 @@ fn churn(seed: u64, frames: usize) -> u64 {
         // Shadows round a little differently when drawn in pieces: the mirror's tolerance for
         // effects. A leftover is far beyond it.
         let (diff, mask) = partial.diff(&full, 4).expect("same size");
-        if diff.diff_ratio() > 0.0
-            && let Some(dir) = std::env::var_os("POISE_DAMAGE_CHURN_DUMP")
-        {
-            let path = std::path::PathBuf::from(dir).join(format!("{seed}-{frame}.png"));
-            RgbaFrame::horizontal_strip(&[&partial, &full, &mask], 4, [255, 0, 255, 255])
-                .save_png(path)
-                .expect("dump");
+        if diff.diff_ratio() > 0.0 {
+            let name = format!("damage-churn-{seed}-{frame}");
+            crate::support::failed::save(&name, &partial, &full, &mask);
         }
         assert!(
             diff.diff_ratio() == 0.0,

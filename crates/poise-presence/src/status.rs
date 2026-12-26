@@ -95,18 +95,6 @@ impl AgentStatus {
         }
     }
 
-    /// Colour of the dot on a card.
-    #[must_use]
-    pub fn dot_oklch(self, now_ms: u64) -> Oklch {
-        let base = self.border_oklch(now_ms);
-        Oklch::new(
-            (base.l + 0.08).min(0.94),
-            (base.c + 0.02).min(0.24),
-            base.h,
-            1.0,
-        )
-    }
-
     /// sRGB tint of a card's glass.
     #[must_use]
     pub const fn glass_fill(self) -> [u8; 3] {

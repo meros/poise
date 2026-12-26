@@ -245,6 +245,17 @@ impl World {
         format!("poise-{}-{}", self.window_token, id.0)
     }
 
+    /// The window with this [`Self::window_identifier`], if it exists.
+    #[must_use]
+    pub fn window_by_identifier(&self, identifier: &str) -> Option<WindowId> {
+        let rest = identifier.strip_prefix("poise-")?;
+        let id = rest
+            .strip_prefix(self.window_token.as_str())?
+            .strip_prefix('-')?;
+        let id = WindowId(id.parse().ok()?);
+        self.windows.contains_key(&id).then_some(id)
+    }
+
     /// What makes this session's window identifiers its own. For the session.
     #[must_use]
     pub fn window_token(&self) -> &str {

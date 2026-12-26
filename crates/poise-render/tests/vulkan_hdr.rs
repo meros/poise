@@ -8,14 +8,13 @@
 //!   and 10-bit `A2B10G10R10` scanout packing.
 //! - Mixed HDR10 + Windows-scRGB + SDR composition with ITU-R BT.2408 Hermite tone-mapping.
 //! - Direct Scanout demotion on color-space mismatch and promotion on HDR10 match.
-//! - `Plane4Renderer` runtime selection (`Vulkan` & `Gles`).
 
 use poise_math::{
     ColorDescription, LinearRgba, Oklch, Rect, RenderingIntent, Squircle, nits_to_pq,
 };
 use poise_render::{
-    ActiveRendererKind, KmsCapabilities, Plane4Renderer, PrimaryPlanePlan, RenderGraph,
-    RendererPreference, RgbaFrame, ScanoutDemotionReason, VulkanRenderBackend,
+    ActiveRendererKind, KmsCapabilities, PrimaryPlanePlan, RenderGraph, RgbaFrame,
+    ScanoutDemotionReason, VulkanRenderBackend,
 };
 use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
 use poise_wm::LayerEffects;
@@ -588,39 +587,6 @@ fn direct_scanout_demotes_on_color_space_mismatch_and_promotes_on_hdr10_match() 
     };
     let hdr_graph = RenderGraph::compile_for_output(&scene, output, vec![output], hdr_caps, None);
     assert!(hdr_graph.direct_scanout);
-}
-
-#[test]
-fn plane4_renderer_selection_supports_vulkan_and_gles() {
-    let output = Rect::new(0.0, 0.0, 64.0, 64.0);
-    let mut scene = SceneGraph::new();
-    scene.add_node(
-        scene.root,
-        SceneNodeKind::SolidRect {
-            color: LinearRgba::new(0.2, 0.5, 0.8, 1.0),
-        },
-        output,
-    );
-    let graph = RenderGraph::compile(&scene, output, vec![output]);
-
-    let (mut vk_renderer, vk_report) =
-        Plane4Renderer::new(RendererPreference::Vulkan, true).expect("Vulkan software init");
-    assert_eq!(vk_report.active, ActiveRendererKind::Vulkan);
-    assert_eq!(vk_renderer.kind(), ActiveRendererKind::Vulkan);
-    let (vk_stats, vk_img) = vk_renderer.render_rgba(&graph).expect("vk render");
-    assert_eq!(vk_stats.renderer_kind, ActiveRendererKind::Vulkan);
-    assert!(vk_img.pixel(32, 32)[2] > vk_img.pixel(32, 32)[0]);
-
-    #[cfg(feature = "gles")]
-    {
-        let (mut gl_renderer, gl_report) =
-            Plane4Renderer::new(RendererPreference::Gles, true).expect("GLES software init");
-        assert_eq!(gl_report.active, ActiveRendererKind::Gles);
-        assert_eq!(gl_renderer.kind(), ActiveRendererKind::Gles);
-        let (gl_stats, gl_img) = gl_renderer.render_rgba(&graph).expect("gles render");
-        assert_eq!(gl_stats.renderer_kind, ActiveRendererKind::Gles);
-        assert!(gl_img.pixel(32, 32)[2] > gl_img.pixel(32, 32)[0]);
-    }
 }
 
 #[test]

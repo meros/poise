@@ -100,12 +100,6 @@ impl PoiseLayerSurface {
             self.shell_surface.configure(serial, width, height);
         }
     }
-
-    pub fn send_closed(&self) {
-        if self.shell_surface.is_alive() {
-            self.shell_surface.closed();
-        }
-    }
 }
 
 /// Global state for `zwlr_layer_shell_v1`.

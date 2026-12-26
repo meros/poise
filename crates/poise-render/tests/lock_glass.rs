@@ -8,10 +8,8 @@
 //! in a canary green that no backdrop pixel can produce, and check every locked frame — the
 //! partial frame that takes the lock and the partial frame of a clock tick after it — at
 //! scales 1, 1.5 and 2.
-//!
-//! `POISE_LOCK_GLASS_DUMP=<dir>` saves each scale's locked frame there.
 
-use crate::support::mirror;
+use crate::support::{failed, mirror};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -397,14 +395,8 @@ fn assert_no_canary(frame: &RgbaFrame, what: &str) {
 
 fn assert_same(got: &RgbaFrame, want: &RgbaFrame, tolerance: u8, what: &str) {
     let (diff, mask) = got.diff(want, tolerance).expect("same size");
-    if diff.differing_pixels > 0
-        && let Some(dir) = std::env::var_os("POISE_LOCK_GLASS_DUMP")
-    {
-        let name = what.replace([' ', ','], "-");
-        RgbaFrame::horizontal_strip(&[got, want, &mask], 8, [255, 0, 255, 255])
-            .downscale_max_width(2400)
-            .save_png(PathBuf::from(dir).join(format!("diff-{name}.png")))
-            .expect("dump");
+    if diff.differing_pixels > 0 {
+        failed::save(&format!("lock-glass-{what}"), got, want, &mask);
     }
     assert_eq!(
         diff.differing_pixels,
@@ -452,24 +444,6 @@ fn check(scale: f32) {
         0,
         &format!("scale {scale}, full redraw"),
     );
-
-    if let Some(dir) = std::env::var_os("POISE_LOCK_GLASS_DUMP") {
-        let dir = PathBuf::from(dir);
-        std::fs::create_dir_all(&dir).expect("dump dir");
-        locked
-            .save_png(dir.join(format!("lock-glass-{scale}.png")))
-            .expect("dump");
-        let mut bare = build(scale, false, false);
-        bare.lock();
-        RgbaFrame::horizontal_strip(
-            &[&unlocked, &locked, &full(&bare, scale)],
-            8,
-            [255, 0, 255, 255],
-        )
-        .downscale_max_width(2400)
-        .save_png(dir.join(format!("lock-glass-strip-{scale}.png")))
-        .expect("dump");
-    }
 
     // The clock ticks: a partial frame of the digits, the glass under them read again.
     d.tick(scale);

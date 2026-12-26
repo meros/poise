@@ -19,7 +19,7 @@
 //! Typing finds windows by title and app. The others fade, and only the found ones can be marked,
 //! also one behind another tab: by its title there.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use poise_config::{InputAction, Keymap};
 use poise_desktop::{
@@ -99,6 +99,10 @@ pub struct OverviewMode {
     pub tiles: Vec<Tile>,
     /// Where the pictures are, as last arranged.
     pub(crate) pictures: Vec<(WorkspaceId, Rect)>,
+    /// Which place of the grid each workspace has, as last arranged.
+    places: BTreeMap<OutputId, Places>,
+    /// It closed, and everything is on its way back.
+    closing: bool,
     /// The empty last place of each output, and the size of the pictures there.
     pub(crate) new_places: Vec<(OutputId, Rect, f32)>,
     /// The key and the name of the workspace that would be there.
@@ -115,6 +119,34 @@ pub struct OverviewMode {
     /// What the user typed, and the windows that finds. `None` when nothing was typed.
     pub(crate) typed: String,
     found: Option<BTreeSet<WindowId>>,
+}
+
+/// The places of the grid of one output.
+#[derive(Debug, Clone)]
+struct Places {
+    /// The workspaces by place. While the overview closes, one that is gone keeps its place, and
+    /// one that is new may have the last.
+    order: Vec<WorkspaceId>,
+    /// How many places there are, with the empty last one.
+    count: usize,
+}
+
+impl Places {
+    fn new(order: Vec<WorkspaceId>) -> Self {
+        let count = order.len() + 1;
+        Self { order, count }
+    }
+
+    /// The same places for `now`, the workspaces there are now: a new one takes the empty last
+    /// place. `None` when there is no room for all.
+    fn kept(mut self, now: &[WorkspaceId]) -> Option<Self> {
+        for ws in now {
+            if !self.order.contains(ws) {
+                self.order.push(*ws);
+            }
+        }
+        (self.order.len() <= self.count).then_some(self)
+    }
 }
 
 /// What stands below the picture of a workspace.
@@ -138,6 +170,8 @@ impl Default for OverviewMode {
             marked: None,
             tiles: Vec::new(),
             pictures: Vec::new(),
+            places: BTreeMap::new(),
+            closing: false,
             new_places: Vec::new(),
             new_names: Vec::new(),
             hand: None,
@@ -219,6 +253,7 @@ impl OverviewMode {
     /// Everything goes back to where it is.
     pub fn close(&mut self) {
         self.held = None;
+        self.closing = true;
         self.progress = 0.0;
         self.motion = Motion::Settle;
         self.typed.clear();
@@ -338,9 +373,13 @@ impl OverviewMode {
     /// Show the workspaces of every output as pictures: `desktop` has each space where it is
     /// without the overview, and gets it where the overview has it now. An output with something
     /// fullscreen and without the focus is left alone.
+    ///
+    /// While it closes the places stay as the user last saw them, so that it goes nearer to what
+    /// was picked also when that made a workspace or removed the empty one that was left.
     pub fn arrange(&mut self, desktop: &mut Desktop, wm: &WmState, world: &World) {
         self.tiles.clear();
         let before = std::mem::take(&mut self.pictures);
+        let mut places_before = std::mem::take(&mut self.places);
         self.new_places.clear();
         let t = self.progress.clamp(0.0, 1.0);
         for (&output, info) in &wm.outputs {
@@ -350,16 +389,24 @@ impl OverviewMode {
             }
             let rect = info.rect;
             let usable = world.output(output).map_or(rect, |o| o.usable);
-            let places = wm.workspaces_on_output(output);
-            let Some(front) = places.iter().position(|w| *w == front) else {
+            let here = wm.workspaces_on_output(output);
+            let places = (places_before.remove(&output))
+                .filter(|_| self.closing)
+                .and_then(|places| places.kept(&here))
+                .unwrap_or_else(|| Places::new(here.clone()));
+            let Some(front) = places.order.iter().position(|w| *w == front) else {
                 continue;
             };
-            let grid = Grid::new(rect, usable, places.len() + 1);
-            let mut labels = Vec::with_capacity(places.len());
+            let grid = Grid::new(rect, usable, places.count);
+            let last = places.count - 1;
+            let mut labels = Vec::with_capacity(places.count);
             let mut outlines = Vec::new();
             let under = (wm.tiled_drag().and_then(poise_wm::TiledDrag::over))
                 .filter(|_| self.hand.is_some());
-            for (i, &ws) in places.iter().enumerate() {
+            for (i, &ws) in places.order.iter().enumerate() {
+                if !here.contains(&ws) {
+                    continue;
+                }
                 // One that comes while the others are here already comes in its place.
                 let joins = !before.is_empty() && before.iter().all(|(w, _)| *w != ws);
                 self.show_picture(desktop, wm, &grid, (ws, i, front), rect, joins);
@@ -368,7 +415,9 @@ impl OverviewMode {
                 let empty = !(desktop.placements()).any(|p| {
                     p.shown == Shown::Normal && p.space.is_some_and(|s| WorkspaceId::from(s) == ws)
                 });
-                if empty || matches!(under, Some(Over::Workspace(over, _)) if over == ws) {
+                let over = matches!(under, Some(Over::Workspace(over, _)) if over == ws);
+                // The last place has its own line.
+                if (empty || over) && i != last {
                     outlines.push(grid.pictures[i]);
                 }
                 if let Some(words) = self.labels.iter().find(|w| w.workspace == ws) {
@@ -383,7 +432,7 @@ impl OverviewMode {
                     });
                 }
             }
-            let last = places.len();
+            self.places.insert(output, places);
             let new_place = grid.pictures[last];
             self.new_places
                 .push((output, new_place, new_place.w / rect.w));
@@ -593,7 +642,11 @@ impl OverviewMode {
             Place {
                 view,
                 clip: rect,
-                enter_from: Some(if joins { view } else { start }),
+                enter_from: Some(match (joins, self.closing) {
+                    (true, true) => shifted(grid.far(i)),
+                    (true, false) => view,
+                    (false, _) => start,
+                }),
             }
             .put(space);
             // The shadows of its windows go into the gap; what a strip has beyond its edge is cut.

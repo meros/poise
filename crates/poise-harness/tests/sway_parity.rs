@@ -68,6 +68,12 @@ const SCENARIOS: &[&str] = &[
     "open|open|splitv|open|focus parent|fullscreen|focus child|focus up|focus left|fullscreen|focus parent|fullscreen",
     "open|open|fullscreen global|workspace 3|focus output right|fullscreen disable",
     "open|open|fullscreen|move container to workspace 3|workspace 3|open|move scratchpad",
+    "open|open|splith|open|focus parent|mark a|workspace 3|open|open|fullscreen|swap container with mark a|fullscreen",
+    "open|open|splith|open|focus parent|mark a|focus child|fullscreen|workspace 3|open|fullscreen|swap container with mark a",
+    "open|mark a|open|fullscreen|swap container with mark a|swap container with mark a|fullscreen",
+    "open|mark a|workspace 3|open|fullscreen global|swap container with mark a",
+    "open|mark a|fullscreen|workspace 3|open|fullscreen|swap container with mark a|workspace 1",
+    "open|mark a|floating enable|fullscreen|workspace 3|open|fullscreen|[con_mark=a] move container to workspace 3",
     // Resize.
     "open|open|open|resize grow width 10 ppt|resize shrink left 100 px|resize set width 50 ppt|resize set 400 px 200 px",
     "open|open|splitv|open|resize grow up 10|resize grow left 10|resize shrink height 50 px or 5 ppt|resize set height 25 ppt",
@@ -507,6 +513,11 @@ fn compare(sway: &mut Sway, steps: &[&str]) -> Result<(), String> {
         }
         // Deliberate difference: a window that opens inside what is fullscreen gets the focus.
         if ours.text != theirs.text && *step == "open" && before.contains('!') {
+            return Ok(());
+        }
+        // Deliberate difference: sway can have two fullscreen containers on a workspace, one inside
+        // what arrived there. Poise has one, which `check_invariants` looked at above.
+        if theirs.text.lines().any(|l| l.matches("!1").count() > 1) {
             return Ok(());
         }
         // Deliberate difference: these also work on a workspace, and `layout` on a floating split.

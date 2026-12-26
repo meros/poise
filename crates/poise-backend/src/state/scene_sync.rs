@@ -146,6 +146,7 @@ impl PoiseState {
         }
         self.sync_panels();
         self.sync_subsurface_rects();
+        self.sync_window_views(shell);
         // Titles, app ids, focus, fullscreen and outputs are all in the desktop; mapped is a
         // surface fact. Unchanged, the list for foreign-toplevel clients is unchanged too.
         let foreign_key = (
@@ -181,6 +182,7 @@ impl PoiseState {
         if dt_secs > 0.0 {
             let _ = self.scene.tick(dt_secs);
             self.sync_subsurface_rects();
+            self.sync_window_views(shell);
             self.sync_popup_rects();
             self.sync_ime_popup_rects();
         }

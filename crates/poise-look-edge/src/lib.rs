@@ -12,6 +12,4 @@ pub mod reconciler;
 pub mod settle;
 
 pub use edge::EdgeStyle;
-pub use reconciler::{
-    ReconcilerConfig, ResizeKind, SceneReconciler, Surroundings, badge_glass_material,
-};
+pub use reconciler::{ReconcilerConfig, ResizeKind, SceneReconciler, Surroundings};

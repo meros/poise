@@ -37,6 +37,7 @@ impl PoiseState {
     /// and not at all under a lock.
     fn drawing_surfaces_on_output(&self, output_id: OutputId) -> poise_scene::SurfaceSet {
         let mut surfaces = self.visible_surfaces_on_output(output_id);
+        self.leave_views_to_their_pace(output_id, &mut surfaces);
         if !self.is_session_locked() {
             let filmed = self.filmed.borrow();
             let next = filmed.may_draw.iter().copied();

@@ -322,14 +322,9 @@ fn check(glass: Glass, scale: f32) {
         let mut fresh = renderer(&s);
         let (_, full) = render_aged(&mut fresh, &graph(&s.scene, scale, vec![OUTPUT]), 0);
         let (diff, mask) = partial.diff(&full, 2).expect("same size");
-        if diff.diff_ratio() >= 0.0005
-            && let Some(dir) = std::env::var_os("POISE_BLUR_DAMAGE_DUMP")
-        {
-            let dir = std::path::PathBuf::from(dir);
-            let name = format!("{glass:?}-{scale}-{item}");
-            RgbaFrame::horizontal_strip(&[&partial, &full, &mask], 4, [255, 0, 255, 255])
-                .save_png(dir.join(format!("{name}.png")))
-                .expect("dump");
+        if diff.diff_ratio() >= 0.0005 {
+            let name = format!("blur-damage-{glass:?}-{scale}-{item}");
+            crate::support::failed::save(&name, &partial, &full, &mask);
         }
         assert!(
             diff.diff_ratio() < 0.0005,
