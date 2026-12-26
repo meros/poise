@@ -123,8 +123,8 @@ On a computer without a graphics driver Poise draws with Mesa's llvmpipe, on two
 Clients can say which colours their content has (`wp-color-management-v1`). Poise converts it into
 the scene and encodes for the screen. There are no ICC profiles.
 
-**HDR10 outputs** (`output <name> hdr on|off`; unset: off, `HDR_BY_DEFAULT` in `drm/hdr.rs`). It is
-parked: see [HARDWARE.md](HARDWARE.md#hdr). `on` needs a connector with `HDR_OUTPUT_METADATA` and
+**HDR10 outputs** (`output <name> hdr on|off`; unset: off, `HDR_BY_DEFAULT` in `drm/hdr.rs`). What
+is known of it on real screens: [HARDWARE.md](HARDWARE.md#hdr). `on` needs a connector with `HDR_OUTPUT_METADATA` and
 `BT2020_RGB`, an EDID that says PQ and 10 bits, and a 10-bit scanout format; else the output stays
 SDR. Peak, frame average, black and primaries come from the EDID.
 

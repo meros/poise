@@ -71,7 +71,7 @@ A new build that crashes, hangs or does not start is replaced by the old one wit
 
 ## What does not work
 
-- **HDR** is off by default. On one laptop's built-in screen it gives a black picture.
+- **HDR** is off by default. It works on one laptop's built-in screen, which has also been black with it.
 - **One graphics card.** Screens on a second one stay dark.
 - **Settings for one input device.** Poise has one set for all keyboards, one for mice and one for
   touchpads.
