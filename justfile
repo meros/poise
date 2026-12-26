@@ -33,13 +33,25 @@ pr BASE="origin/main": check
     #!/usr/bin/env bash
     set -euo pipefail
     from="$(git merge-base "{{BASE}}" HEAD)"
-    crates="$({ git diff --name-only "$from"; git ls-files --others --exclude-standard; } \
-        | sed -n 's|^crates/\([^/]*\)/.*|package(=\1)|p' | sort -u | paste -sd+)"
-    [[ -n "$crates" ]] || { echo "no crate differs from {{BASE}}: no tests to run"; exit 0; }
-    echo "tests: $crates"
+    # A changed test file stands for its own tests, anything else in a crate for all of the crate's.
+    # Where the test files are one program (tests/main.rs), a file is a module of it.
+    tests="$({ git diff --name-only "$from"; git ls-files --others --exclude-standard; } | sort -u \
+        | while IFS=/ read -r top crate dir file rest; do
+            [[ "$top" == crates && -n "$dir" ]] || continue
+            name="${file%.rs}"
+            if [[ "$dir" != tests || "$file" != *.rs || "$name" == main || ! -e "crates/$crate/tests/$file" ]]; then
+                echo "package(=$crate)"
+            elif [[ -e "crates/$crate/tests/main.rs" ]]; then
+                echo "(package(=$crate) & test(/^$name::/))"
+            else
+                echo "(package(=$crate) & binary(=$name))"
+            fi
+        done | sort -u | paste -sd'|')"
+    [[ -n "$tests" ]] || { echo "no crate differs from {{BASE}}: no tests to run"; exit 0; }
+    echo "tests: $tests"
     # Always the whole workspace, with a filter: with -p cargo picks other features for the
     # libraries, and builds them again.
-    cargo nextest run --workspace --no-tests pass -E "$crates"
+    cargo nextest run --workspace --no-tests pass -E "$tests"
 
 # Dependency direction between the workspace crates (docs/ENGINE_AND_SHELL.md), and the bench's features
 check-deps:
