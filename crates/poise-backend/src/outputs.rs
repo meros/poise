@@ -18,7 +18,9 @@
 //! ([`PoiseState::flush_output_heads`]): a client that answers a half-way state is cancelled.
 
 use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
 
+use calloop::timer::{TimeoutAction, Timer};
 use poise_shell::EngineConfig;
 use poise_shell::config::OutputConfig;
 use poise_types::{
@@ -383,6 +385,22 @@ pub struct GammaChange {
     pub table: Option<Vec<u16>>,
 }
 
+/// How long `hdr try` waits for `hdr on`.
+const HDR_TRY: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(15)
+};
+
+/// `hdr try` on one output, until it is kept, ended or [`HDR_TRY`] is over.
+#[derive(Debug)]
+struct HdrTry {
+    /// The override to go back to.
+    before: Option<bool>,
+    /// A later try has another one, so that the timer of this one does not end it.
+    id: u64,
+}
+
 /// All output-management state owned by `PoiseState`.
 #[derive(Default)]
 pub struct OutputManagement {
@@ -390,6 +408,9 @@ pub struct OutputManagement {
     /// Runtime overrides layered over the Sway config (IPC, protocol, switch bindings).
     pub overrides: BTreeMap<String, OutputConfig>,
     pub pending: Vec<OutputRequest>,
+    /// By output name.
+    hdr_tries: BTreeMap<String, HdrTry>,
+    last_hdr_try: u64,
     /// `zwlr_output_manager_v1` configuration serial.
     pub serial: u32,
     /// Heads changed since the manager clients last heard ([`PoiseState::flush_output_heads`]).
@@ -418,6 +439,17 @@ impl OutputManagement {
     #[must_use]
     pub fn has_work(&self) -> bool {
         !self.pending.is_empty() || !self.pending_gamma.is_empty() || self.backlight_changed
+    }
+
+    /// The overrides without what `hdr try` only tries.
+    pub(crate) fn lasting_overrides(&self) -> BTreeMap<String, OutputConfig> {
+        let mut overrides = self.overrides.clone();
+        for (name, tried) in &self.hdr_tries {
+            if let Some(o) = overrides.get_mut(name) {
+                o.hdr = tried.before;
+            }
+        }
+        overrides
     }
 }
 
@@ -843,6 +875,10 @@ impl PoiseState {
         ) {
             request.candidate = om.overrides.clone();
         }
+        if matches!(request.origin, RequestOrigin::Reload) {
+            om.hdr_tries.clear();
+        }
+        let mut tries = Vec::new();
         if let RequestOrigin::Ipc { names, directives } = &request.origin {
             let asks_mode = |d: &OutputDirective| matches!(d, OutputDirective::Mode { .. });
             if directives.iter().any(asks_mode) {
@@ -857,7 +893,31 @@ impl PoiseState {
                 let entry = (request.candidate.entry(name.clone()))
                     .or_insert_with(|| OutputConfig::named(name.clone()));
                 for d in directives {
+                    match d {
+                        OutputDirective::Hdr(_) => {
+                            om.hdr_tries.remove(name);
+                        }
+                        OutputDirective::HdrTry => {
+                            om.last_hdr_try += 1;
+                            let id = om.last_hdr_try;
+                            let before = entry.hdr;
+                            (om.hdr_tries.entry(name.clone()))
+                                .and_modify(|t| t.id = id)
+                                .or_insert(HdrTry { before, id });
+                            tries.push((name.clone(), id));
+                        }
+                        _ => {}
+                    }
                     entry.apply_directive(d, enabled);
+                }
+            }
+        }
+        for (name, id) in tries {
+            if let Err(err) = self.time_hdr_try(&name, id) {
+                warn!("hdr try: no timer to go back, so HDR stays as it was: {err}");
+                let before = self.output_mgmt.hdr_tries.remove(&name);
+                if let Some(o) = request.candidate.get_mut(&name) {
+                    o.hdr = before.and_then(|t| t.before);
                 }
             }
         }
@@ -894,6 +954,37 @@ impl PoiseState {
             plan,
             changes,
         })
+    }
+
+    fn time_hdr_try(&mut self, name: &str, id: u64) -> Result<(), String> {
+        let output = name.to_owned();
+        let timer = Timer::from_duration(HDR_TRY);
+        self.loop_handle
+            .insert_source(timer, move |_, _, state| {
+                state.end_hdr_try(&output, id);
+                TimeoutAction::Drop
+            })
+            .map_err(|err| err.to_string())?;
+        info!(output = %name, "HDR goes back in {HDR_TRY:?} unless `hdr on` keeps it");
+        Ok(())
+    }
+
+    /// Nobody kept HDR: back to what the output had before the try.
+    fn end_hdr_try(&mut self, name: &str, id: u64) {
+        let om = &mut self.output_mgmt;
+        if om.hdr_tries.get(name).is_none_or(|t| t.id != id) {
+            return;
+        }
+        let before = om.hdr_tries.remove(name).and_then(|t| t.before);
+        info!(output = %name, "HDR was not kept, going back");
+        // A client's layout that still waits was made while HDR was tried.
+        let waiting = om.pending.iter_mut().map(|r| &mut r.candidate);
+        for overrides in waiting.chain([&mut om.overrides]) {
+            if let Some(o) = overrides.get_mut(name) {
+                o.hdr = before;
+            }
+        }
+        self.request_output_reconcile();
     }
 
     /// Who asked for an output change, for the log.
