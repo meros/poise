@@ -240,8 +240,8 @@ impl PoiseState {
         }
     }
 
-    /// The panels that may show a picture of one of `private`, and with `share` those that are to be in
-    /// none.
+    /// The panels that may show a picture of one of `private`, and with `share` those that are never
+    /// to be shared.
     fn leave_panels_out(&self, private: &[WindowId], share: bool, covers: &mut Covers) {
         for layer in self.layer_surfaces.values() {
             let out = match self.plan.private_layers.get(&layer.namespace) {
