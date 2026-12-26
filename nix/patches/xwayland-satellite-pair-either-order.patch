@@ -1,0 +1,837 @@
+diff --git a/src/server/dispatch.rs b/src/server/dispatch.rs
+index 3815022..c420a15 100644
+--- a/src/server/dispatch.rs
++++ b/src/server/dispatch.rs
+@@ -1,5 +1,5 @@
+ use super::*;
+-use hecs::{CommandBuffer, DynamicBundle};
++use hecs::{CommandBuffer, EntityRef};
+ use log::{debug, error, trace, warn};
+ use macros::simple_event_shunt;
+ use std::sync::{Arc, OnceLock};
+@@ -80,6 +80,15 @@ impl<S: X11Selection> Dispatch<WlCallback, ()> for InnerServerState<S> {
+     }
+ }
+ 
++/// Whether the surface can take a buffer. Until then, its buffer is held.
++fn is_configured(surface: &EntityRef) -> bool {
++    // A surface with a serial that no window has yet will get a role with its window.
++    let waits_for_window = surface.has::<SurfaceSerial>() && !surface.has::<x::Window>();
++    let role = surface.get::<&SurfaceRole>();
++    let xdg = role.as_ref().and_then(|role| role.xdg());
++    !waits_for_window && xdg.is_none_or(|xdg| xdg.configured)
++}
++
+ impl<S: X11Selection> Dispatch<WlSurface, Entity> for InnerServerState<S> {
+     fn request(
+         state: &mut Self,
+@@ -91,9 +100,8 @@ impl<S: X11Selection> Dispatch<WlSurface, Entity> for InnerServerState<S> {
+         data_init: &mut wayland_server::DataInit<'_, Self>,
+     ) {
+         let data = state.world.entity(*entity).unwrap();
++        let configured = is_configured(&data);
+         let mut role = data.get::<&mut SurfaceRole>();
+-        let xdg = role.as_ref().and_then(|role| role.xdg());
+-        let configured = xdg.is_none_or(|xdg| xdg.configured);
+         let client = data.get::<&client::wl_surface::WlSurface>().unwrap();
+ 
+         let mut cmd = CommandBuffer::new();
+@@ -161,6 +169,9 @@ impl<S: X11Selection> Dispatch<WlSurface, Entity> for InnerServerState<S> {
+                 viewport.destroy();
+ 
+                 cmd.remove::<event::SurfaceBundle>(*entity);
++                cmd.remove_one::<SurfaceAttach>(*entity);
++                cmd.remove_one::<HeldSyncPoints>(*entity);
++                cmd.remove_one::<WlCallback>(*entity);
+                 if let Some(f) = fractional {
+                     f.destroy();
+                     cmd.remove_one::<WpFractionalScaleV1>(*entity);
+@@ -1253,16 +1264,17 @@ impl<S: X11Selection>
+         use s_sync::wp_linux_drm_syncobj_manager_v1::Request;
+         match request {
+             Request::GetSurface { id, surface } => {
++                let entity = surface.data().copied().unwrap();
+                 let c_surface = state
+                     .world
+-                    .get::<&client::wl_surface::WlSurface>(surface.data().copied().unwrap())
++                    .get::<&client::wl_surface::WlSurface>(entity)
+                     .unwrap();
+                 let client = client.get_surface(&c_surface, &state.qh, ());
+-                data_init.init(id, client);
++                data_init.init(id, (client, entity));
+             }
+             Request::ImportTimeline { id, fd } => {
+                 let timeline = client.import_timeline(fd.as_fd(), &state.qh, ());
+-                data_init.init(id, timeline);
++                data_init.init(id, SyncTimeline(timeline));
+             }
+             Request::Destroy => {
+                 client.destroy();
+@@ -1275,60 +1287,100 @@ impl<S: X11Selection>
+ impl<S: X11Selection>
+     Dispatch<
+         s_sync::wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1,
+-        c_sync::wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1,
++        (
++            c_sync::wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1,
++            Entity,
++        ),
+     > for InnerServerState<S>
+ {
+     fn request(
+-        _: &mut Self,
++        state: &mut Self,
+         _: &Client,
+         _: &s_sync::wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1,
+         request: <s_sync::wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1 as Resource>::Request,
+-        client: &c_sync::wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1,
++        (client, entity): &(
++            c_sync::wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1,
++            Entity,
++        ),
+         _: &DisplayHandle,
+         _: &mut wayland_server::DataInit<'_, Self>,
+     ) {
+         use s_sync::wp_linux_drm_syncobj_surface_v1::Request;
+-        match request {
+-            Request::SetAcquirePoint {
+-                timeline,
+-                point_hi,
+-                point_lo,
+-            } => {
+-                let c_timeline: &c_sync::wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1 = timeline.data().unwrap();
+-                client.set_acquire_point(c_timeline, point_hi, point_lo);
+-            }
+-            Request::SetReleasePoint {
+-                timeline,
+-                point_hi,
+-                point_lo,
+-            } => {
+-                let c_timeline: &c_sync::wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1 = timeline.data().unwrap();
+-                client.set_release_point(c_timeline, point_hi, point_lo);
++        // Sync points without a buffer are a protocol error, so hold them for as long as the buffer.
++        let is_point = matches!(
++            request,
++            Request::SetAcquirePoint { .. } | Request::SetReleasePoint { .. }
++        );
++        let surface = state.world.entity(*entity).ok();
++        if let Some(surface) = surface.filter(|s| is_point && !is_configured(s)) {
++            if let Some(mut held) = surface.get::<&mut HeldSyncPoints>() {
++                // Only the last acquire point and the last release point count.
++                let kind = std::mem::discriminant(&request);
++                held.0.retain(|(_, r)| std::mem::discriminant(r) != kind);
++                held.0.push((client.clone(), request));
++            } else {
++                let held = HeldSyncPoints(vec![(client.clone(), request)]);
++                state.world.insert_one(*entity, held).unwrap();
+             }
+-            Request::Destroy => client.destroy(),
+-            other => warn!("unhandled drm syncobj surface request: {other:?}"),
++            return;
++        }
++        forward_sync_request(client, request);
++    }
++}
++
++/// Our side of a timeline. A held sync point keeps it alive after Xwayland has destroyed its own.
++struct SyncTimeline(c_sync::wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1);
++
++impl Drop for SyncTimeline {
++    fn drop(&mut self) {
++        self.0.destroy();
++    }
++}
++
++pub(super) fn forward_sync_request(
++    client: &c_sync::wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1,
++    request: s_sync::wp_linux_drm_syncobj_surface_v1::Request,
++) {
++    use s_sync::wp_linux_drm_syncobj_surface_v1::Request;
++    match request {
++        Request::SetAcquirePoint {
++            timeline,
++            point_hi,
++            point_lo,
++        } => {
++            let SyncTimeline(c_timeline) = timeline.data().unwrap();
++            client.set_acquire_point(c_timeline, point_hi, point_lo);
++        }
++        Request::SetReleasePoint {
++            timeline,
++            point_hi,
++            point_lo,
++        } => {
++            let SyncTimeline(c_timeline) = timeline.data().unwrap();
++            client.set_release_point(c_timeline, point_hi, point_lo);
+         }
++        Request::Destroy => client.destroy(),
++        other => warn!("unhandled drm syncobj surface request: {other:?}"),
+     }
+ }
+ 
+ impl<S: X11Selection>
+-    Dispatch<
+-        s_sync::wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1,
+-        c_sync::wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1,
+-    > for InnerServerState<S>
++    Dispatch<s_sync::wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1, SyncTimeline>
++    for InnerServerState<S>
+ {
+     fn request(
+         _: &mut Self,
+         _: &Client,
+         _: &s_sync::wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1,
+         request: <s_sync::wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1 as Resource>::Request,
+-        client: &c_sync::wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1,
++        _: &SyncTimeline,
+         _: &DisplayHandle,
+         _: &mut wayland_server::DataInit<'_, Self>,
+     ) {
+         use s_sync::wp_linux_drm_syncobj_timeline_v1::Request;
+         match request {
+-            Request::Destroy => client.destroy(),
++            // Destroyed when dropped.
++            Request::Destroy => {}
+             other => warn!("unhandled drm syncobj timeline request: {other:?}"),
+         }
+     }
+@@ -1552,7 +1604,6 @@ impl<S: X11Selection> Dispatch<XwaylandSurfaceV1, Entity> for InnerServerState<S
+                 serial_lo,
+                 serial_hi,
+             } => {
+-                let surface_id = state.world.get::<&WlSurface>(*entity).unwrap().id();
+                 let serial = SurfaceSerial([serial_lo, serial_hi]);
+                 let win_entity = state
+                     .world
+@@ -1563,26 +1614,7 @@ impl<S: X11Selection> Dispatch<XwaylandSurfaceV1, Entity> for InnerServerState<S
+                     .map(|i| i.0);
+ 
+                 if let Some(win_entity) = win_entity {
+-                    let bundle = state.world.take(win_entity).unwrap();
+-                    if !bundle.has::<x::Window>() {
+-                        warn!(
+-                            "Window with same serial ({serial:?}) as {surface_id} has been destroyed?"
+-                        );
+-                        return;
+-                    }
+-                    let mut builder = hecs::EntityBuilder::new();
+-                    builder.add_bundle(bundle);
+-                    state.world.insert(*entity, builder.build()).unwrap();
+-                    state.world.remove_one::<SurfaceSerial>(*entity).unwrap();
+-                    let data = state.world.entity(*entity).unwrap();
+-                    let win = data.get::<&x::Window>().as_deref().copied().unwrap();
+-                    state.windows.insert(win, *entity);
+-                    debug!("associate {surface_id} with {win:?} (serial {serial:?})");
+-                    if data.get::<&WindowData>().unwrap().mapped
+-                        && state.create_role_window(win, *entity)
+-                    {
+-                        state.activate_window(win);
+-                    }
++                    state.associate_window(win_entity, *entity);
+                 } else {
+                     state.world.insert(*entity, (serial,)).unwrap();
+                 }
+diff --git a/src/server/event.rs b/src/server/event.rs
+index acf51d9..7fe70c1 100644
+--- a/src/server/event.rs
++++ b/src/server/event.rs
+@@ -345,11 +345,12 @@ impl SurfaceEvents {
+             update_surface_viewport(&state.world, state.world.query_one(target).unwrap());
+         }
+ 
+-        let (surface, attach, callback) = state
++        let (surface, attach, held_sync_points, callback) = state
+             .world
+             .query_one_mut::<(
+                 &client::wl_surface::WlSurface,
+                 Option<&SurfaceAttach>,
++                Option<&mut HeldSyncPoints>,
+                 Option<&WlCallback>,
+             )>(target)
+             .unwrap();
+@@ -364,6 +365,17 @@ impl SurfaceEvents {
+             surface.frame(&state.qh, cb.clone());
+             cmd.remove_one::<client::wl_callback::WlCallback>(target);
+         }
++        if let Some(held) = held_sync_points {
++            // Xwayland can have destroyed the buffer meanwhile.
++            let has_buffer = attach
++                .and_then(|attach| attach.buffer.as_ref())
++                .is_some_and(|buffer| buffer.is_alive());
++            for (client, request) in std::mem::take(&mut held.0) {
++                if has_buffer {
++                    dispatch::forward_sync_request(&client, request);
++                }
++            }
++        }
+         surface.commit();
+         cmd.run_on(&mut state.world);
+     }
+diff --git a/src/server/mod.rs b/src/server/mod.rs
+index a436331..059a4a8 100644
+--- a/src/server/mod.rs
++++ b/src/server/mod.rs
+@@ -13,7 +13,7 @@ use crate::xstate::{
+ use crate::{X11Selection, XConnection, timespec_from_millis};
+ use clientside::MyWorld;
+ use decoration::{DecorationsData, DecorationsDataSatellite};
+-use hecs::Entity;
++use hecs::{DynamicBundle, Entity};
+ use log::{debug, error, warn};
+ use rustix::event::{PollFd, PollFlags, poll};
+ use rustix::fs::Timespec;
+@@ -29,6 +29,10 @@ use wayland_client::{
+     globals::{Global, registry_queue_init},
+     protocol as client,
+ };
++use wayland_protocols::wp::linux_drm_syncobj::v1::{
++    client::wp_linux_drm_syncobj_surface_v1 as client_sync,
++    server::wp_linux_drm_syncobj_surface_v1 as server_sync,
++};
+ use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
+ use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::{self};
+ use wayland_protocols::xdg::shell::client::xdg_positioner::ConstraintAdjustment;
+@@ -188,6 +192,14 @@ struct SurfaceAttach {
+ #[derive(PartialEq, Eq, Debug)]
+ struct SurfaceSerial([u32; 2]);
+ 
++/// Explicit sync requests for the buffer in [`SurfaceAttach`].
++struct HeldSyncPoints(
++    Vec<(
++        client_sync::WpLinuxDrmSyncobjSurfaceV1,
++        server_sync::Request,
++    )>,
++);
++
+ #[derive(Debug)]
+ enum SurfaceRole {
+     Toplevel(Option<ToplevelData>),
+@@ -1062,7 +1074,47 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+             return;
+         };
+ 
+-        self.world.insert(id, (SurfaceSerial(serial),)).unwrap();
++        let serial = SurfaceSerial(serial);
++        // The X11 and Wayland connections are not ordered with each other, so the surface may
++        // already have been given this serial.
++        let surface_entity = self
++            .world
++            .query_mut::<&SurfaceSerial>()
++            .with::<&WlSurface>()
++            .without::<&x::Window>()
++            .into_iter()
++            .find(|(_, surface_serial)| **surface_serial == serial)
++            .map(|i| i.0);
++
++        self.world.insert(id, (serial,)).unwrap();
++        if let Some(surface_entity) = surface_entity {
++            self.associate_window(id, surface_entity);
++        }
++    }
++
++    /// Merges a window into the surface that has the same serial.
++    fn associate_window(&mut self, win_entity: Entity, surface_entity: Entity) {
++        let surface_id = self.world.get::<&WlSurface>(surface_entity).unwrap().id();
++        let bundle = self.world.take(win_entity).unwrap();
++        if !bundle.has::<x::Window>() {
++            warn!("Window with same serial as {surface_id} has been destroyed?");
++            return;
++        }
++        let mut builder = hecs::EntityBuilder::new();
++        builder.add_bundle(bundle);
++        self.world.insert(surface_entity, builder.build()).unwrap();
++        let serial = self
++            .world
++            .remove_one::<SurfaceSerial>(surface_entity)
++            .unwrap();
++        let data = self.world.entity(surface_entity).unwrap();
++        let win = data.get::<&x::Window>().as_deref().copied().unwrap();
++        self.windows.insert(win, surface_entity);
++        debug!("associate {surface_id} with {win:?} (serial {serial:?})");
++        if data.get::<&WindowData>().unwrap().mapped && self.create_role_window(win, surface_entity)
++        {
++            self.activate_window(win);
++        }
+     }
+ 
+     pub fn can_change_position(&self, window: x::Window) -> bool {
+@@ -1414,7 +1466,17 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+ 
+             let window_data = data.get::<&WindowData>().unwrap();
+             if window_data.attrs.role.is_popup() {
+-                popup_for = self.last_hovered.or(self.last_focused_toplevel);
++                // The parent's surface can be gone while its unmap is still on its way over X11.
++                let is_alive = |window: &x::Window| {
++                    self.windows.get(window).is_some_and(|id| {
++                        let parent = self.world.entity(*id).unwrap();
++                        parent.has::<WlSurface>() && parent.has::<SurfaceRole>()
++                    })
++                };
++                popup_for = self
++                    .last_hovered
++                    .filter(is_alive)
++                    .or(self.last_focused_toplevel.filter(is_alive));
+             }
+             splash = window_data.attrs.role == WindowRole::Splash;
+ 
+diff --git a/src/server/tests.rs b/src/server/tests.rs
+index fa70c7d..f810bc7 100644
+--- a/src/server/tests.rs
++++ b/src/server/tests.rs
+@@ -14,6 +14,7 @@ use wayland_client::{
+     backend::{Backend, ObjectData, ObjectId, WaylandError, protocol::Message},
+     protocol::{
+         wl_buffer::WlBuffer,
++        wl_callback::WlCallback,
+         wl_compositor::WlCompositor,
+         wl_display::WlDisplay,
+         wl_keyboard::WlKeyboard,
+@@ -27,7 +28,11 @@ use wayland_client::{
+         wl_touch::{self, WlTouch},
+     },
+ };
+-use wayland_protocols::wp::linux_drm_syncobj::v1::client::wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1;
++use wayland_protocols::wp::linux_drm_syncobj::v1::client::{
++    wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1,
++    wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1,
++    wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1,
++};
+ use wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1;
+ use wayland_protocols::{
+     wp::{
+@@ -114,6 +119,7 @@ struct Compositor {
+     seat: TestObject<WlSeat>,
+     tablet_man: TestObject<ZwpTabletManagerV2>,
+     pointer_constraints: TestObject<ZwpPointerConstraintsV1>,
++    syncobj: TestObject<WpLinuxDrmSyncobjManagerV1>,
+ } => CompositorOptional
+ 
+ }
+@@ -149,6 +155,26 @@ impl Compositor {
+ 
+         (buffer, surface)
+     }
++
++    fn create_sync_surface(&self, surface: &WlSurface) -> TestObject<WpLinuxDrmSyncobjSurfaceV1> {
++        TestObject::from_request(
++            &self.syncobj.obj,
++            Req::<WpLinuxDrmSyncobjManagerV1>::GetSurface {
++                surface: surface.clone(),
++            },
++        )
++    }
++
++    /// Sets an acquire point on a timeline that is destroyed right after, as Xwayland may do.
++    fn set_acquire_point(&self, surface: &TestObject<WpLinuxDrmSyncobjSurfaceV1>, point: u32) {
++        let fd = unsafe { BorrowedFd::borrow_raw(0) };
++        let timeline = TestObject::<WpLinuxDrmSyncobjTimelineV1>::from_request(
++            &self.syncobj.obj,
++            Req::<WpLinuxDrmSyncobjManagerV1>::ImportTimeline { fd },
++        );
++        surface.obj.set_acquire_point(&timeline.obj, 0, point);
++        timeline.obj.destroy();
++    }
+ }
+ 
+ #[derive(Debug, Default)]
+@@ -462,6 +488,7 @@ impl<C: XConnection> TestFixture<C> {
+                     x if x == ZwpPointerConstraintsV1::interface().name => {
+                         bind!(pointer_constraints)
+                     }
++                    x if x == WpLinuxDrmSyncobjManagerV1::interface().name => bind!(syncobj),
+                     _ => {}
+                 }
+             }
+@@ -670,6 +697,12 @@ impl TestFixture<FakeXConnection> {
+     }
+ 
+     fn associate_window(&mut self, comp: &Compositor, window: Window, surface: &WlSurface) {
++        let serial = self.set_surface_serial(comp, surface);
++        self.satellite.set_window_serial(window, serial);
++    }
++
++    /// Gives the surface the next serial, which its window must be given too.
++    fn set_surface_serial(&mut self, comp: &Compositor, surface: &WlSurface) -> [u32; 2] {
+         let xwl = TestObject::<XwaylandSurfaceV1>::from_request(
+             &comp.shell.obj,
+             Req::<XwaylandShellV1>::GetXwaylandSurface {
+@@ -687,8 +720,7 @@ impl TestFixture<FakeXConnection> {
+             serial_hi,
+         })
+         .unwrap();
+-        self.satellite
+-            .set_window_serial(window, [serial_lo, serial_hi]);
++        [serial_lo, serial_hi]
+     }
+ 
+     #[track_caller]
+@@ -2928,6 +2960,240 @@ fn quick_empty_data_offer() {
+     assert!(selection.is_none());
+ }
+ 
++const MAPPED_50X50: WindowData = WindowData {
++    mapped: true,
++    dims: WindowDims {
++        x: 0,
++        y: 0,
++        width: 50,
++        height: 50,
++    },
++    fullscreen: false,
++};
++
++#[test]
++fn surface_serial_before_window_serial() {
++    let (mut f, comp) = TestFixture::new_with_compositor();
++    let (buffer, surface) = comp.create_surface();
++    let window = Window::new(1);
++    f.new_window(window, false, MAPPED_50X50);
++    f.satellite.map_window(window);
++
++    let serial = f.set_surface_serial(&comp, &surface.obj);
++    surface.obj.attach(Some(&buffer.obj), 0, 0);
++    surface.obj.commit();
++    f.run();
++    f.run();
++    f.satellite.set_window_serial(window, serial);
++    f.run();
++    f.run();
++
++    let id = f.check_new_surface();
++    let surface_data = f.testwl.get_surface_data(id).unwrap();
++    assert!(
++        matches!(surface_data.role, Some(testwl::SurfaceRole::Toplevel(_))),
++        "surface role: {:?}",
++        surface_data.role
++    );
++
++    f.testwl
++        .configure_toplevel(id, 100, 100, vec![xdg_toplevel::State::Activated]);
++    f.run();
++    assert!(f.testwl.get_surface_data(id).unwrap().buffer.is_some());
++}
++
++#[test]
++fn sync_points_wait_with_their_buffer() {
++    let (mut f, comp) = TestFixture::new_with_compositor();
++    let (buffer, surface) = comp.create_surface();
++    let sync_surface = comp.create_sync_surface(&surface.obj);
++    let window = Window::new(1);
++    f.new_window(window, false, MAPPED_50X50);
++    f.satellite.map_window(window);
++
++    let serial = f.set_surface_serial(&comp, &surface.obj);
++    for point in [1, 2] {
++        comp.set_acquire_point(&sync_surface, point);
++        surface.obj.attach(Some(&buffer.obj), 0, 0);
++        surface.obj.commit();
++        f.run();
++        f.run();
++    }
++    f.satellite.set_window_serial(window, serial);
++    f.run();
++    f.run();
++
++    // The window has its role now, but the surface is not configured yet.
++    comp.set_acquire_point(&sync_surface, 3);
++    surface.obj.attach(Some(&buffer.obj), 0, 0);
++    surface.obj.commit();
++    f.run();
++    f.run();
++    let id = f.check_new_surface();
++    assert_eq!(f.testwl.get_surface_data(id).unwrap().acquire_point, None);
++
++    f.testwl
++        .configure_toplevel(id, 100, 100, vec![xdg_toplevel::State::Activated]);
++    f.run();
++    f.run();
++    let data = f.testwl.get_surface_data(id).unwrap();
++    assert!(data.buffer.is_some());
++    assert_eq!(data.acquire_point, Some(3));
++
++    comp.set_acquire_point(&sync_surface, 4);
++    surface.obj.attach(Some(&buffer.obj), 0, 0);
++    surface.obj.commit();
++    f.run();
++    f.run();
++    let data = f.testwl.get_surface_data(id).unwrap();
++    assert_eq!(data.acquire_point, Some(4));
++}
++
++#[test]
++fn held_sync_points_of_unmapped_window_are_not_committed() {
++    let (mut f, comp) = TestFixture::new_with_compositor();
++    let (buffer, surface) = comp.create_surface();
++    let sync_surface = comp.create_sync_surface(&surface.obj);
++    let window = Window::new(1);
++    f.new_window(window, false, MAPPED_50X50);
++    f.satellite.map_window(window);
++
++    let serial = f.set_surface_serial(&comp, &surface.obj);
++    comp.set_acquire_point(&sync_surface, 1);
++    surface.obj.attach(Some(&buffer.obj), 0, 0);
++    surface.obj.commit();
++    f.run();
++    f.run();
++    f.satellite.unmap_window(window);
++    f.satellite.set_window_serial(window, serial);
++    surface.obj.commit();
++    f.run();
++    f.run();
++
++    let id = f.check_new_surface();
++    assert_eq!(f.testwl.get_surface_data(id).unwrap().acquire_point, None);
++}
++
++#[test]
++fn held_sync_points_of_destroyed_buffer_are_not_committed() {
++    let (mut f, comp) = TestFixture::new_with_compositor();
++    let (buffer, surface) = comp.create_surface();
++    let sync_surface = comp.create_sync_surface(&surface.obj);
++    let window = Window::new(1);
++    f.new_window(window, false, MAPPED_50X50);
++    f.satellite.map_window(window);
++
++    let serial = f.set_surface_serial(&comp, &surface.obj);
++    comp.set_acquire_point(&sync_surface, 1);
++    surface.obj.attach(Some(&buffer.obj), 0, 0);
++    surface.obj.commit();
++    buffer.obj.destroy();
++    f.run();
++    f.run();
++    f.satellite.set_window_serial(window, serial);
++    f.run();
++    f.run();
++
++    let id = f.check_new_surface();
++    f.testwl
++        .configure_toplevel(id, 100, 100, vec![xdg_toplevel::State::Activated]);
++    f.run();
++    f.run();
++    let data = f.testwl.get_surface_data(id).unwrap();
++    assert_eq!(data.acquire_point, None);
++}
++
++#[test]
++fn popup_serial_after_parent_surface_destroyed() {
++    let (mut f, comp) = TestFixture::new_with_compositor();
++    TestObject::<WlPointer>::from_request(&comp.seat.obj, wl_seat::Request::GetPointer {});
++    let toplevel = Window::new(1);
++    let (toplevel_surface, toplevel_id) = f.create_toplevel(&comp, toplevel);
++    f.testwl.move_pointer_to(toplevel_id, 0.0, 0.0);
++    f.run();
++    assert_eq!(f.satellite.last_hovered, Some(toplevel));
++
++    let (_buffer, surface) = comp.create_surface();
++    let popup = Window::new(2);
++    f.new_window(popup, true, MAPPED_50X50);
++    f.satellite.map_window(popup);
++    let serial = f.set_surface_serial(&comp, &surface.obj);
++    toplevel_surface.obj.destroy();
++    f.run();
++    f.run();
++    assert!(f.testwl.get_surface_data(toplevel_id).is_none());
++
++    f.satellite.set_window_serial(popup, serial);
++    f.satellite.unmap_window(toplevel);
++    f.run();
++    let id = f.check_new_surface();
++    let role = &f.testwl.get_surface_data(id).unwrap().role;
++    assert!(
++        matches!(role, Some(testwl::SurfaceRole::Toplevel(_))),
++        "surface role: {role:?}"
++    );
++}
++
++#[test]
++fn popup_after_focused_toplevel_unmapped() {
++    let (mut f, comp) = TestFixture::new_with_compositor();
++    let toplevel = Window::new(1);
++    let (_toplevel_surface, _) = f.create_toplevel(&comp, toplevel);
++    f.satellite.unmap_window(toplevel);
++    // As after a keyboard enter that was already on its way.
++    f.satellite.last_focused_toplevel = Some(toplevel);
++
++    let (buffer, surface) = comp.create_surface();
++    let popup = Window::new(2);
++    f.new_window(popup, true, MAPPED_50X50);
++    f.map_window(&comp, popup, &surface.obj, &buffer);
++    f.run();
++    let id = f.check_new_surface();
++    let role = &f.testwl.get_surface_data(id).unwrap().role;
++    assert!(
++        matches!(role, Some(testwl::SurfaceRole::Toplevel(_))),
++        "surface role: {role:?}"
++    );
++}
++
++#[test]
++fn remapped_surface_keeps_its_own_buffer_and_frame() {
++    let (mut f, comp) = TestFixture::new_with_compositor();
++    let window = Window::new(1);
++    let (old_buffer, old_surface) = comp.create_surface();
++    f.new_window(window, false, MAPPED_50X50);
++    f.map_window(&comp, window, &old_surface.obj, &old_buffer);
++    TestObject::<WlCallback>::from_request(&old_surface.obj, Req::<WlSurface>::Frame {});
++    f.run();
++
++    // Unmapped before the first configure, so the old buffer and frame are still held.
++    f.satellite.unmap_window(window);
++    old_surface.obj.destroy();
++    old_buffer.obj.destroy();
++    f.run();
++
++    let (buffer, surface) = comp.create_surface();
++    f.satellite.map_window(window);
++    let serial = f.set_surface_serial(&comp, &surface.obj);
++    surface.obj.attach(Some(&buffer.obj), 0, 0);
++    let frame = TestObject::<WlCallback>::from_request(&surface.obj, Req::<WlSurface>::Frame {});
++    surface.obj.commit();
++    f.run();
++    f.run();
++    f.satellite.set_window_serial(window, serial);
++    f.run();
++    f.run();
++
++    let id = f.check_new_surface();
++    f.testwl
++        .configure_toplevel(id, 100, 100, vec![xdg_toplevel::State::Activated]);
++    f.run();
++    assert!(f.testwl.get_surface_data(id).unwrap().buffer.is_some());
++    f.run();
++    f.run();
++    assert_eq!(frame.data.events.lock().unwrap().len(), 1);
++}
++
+ #[test]
+ fn quick_destroy_window_with_serial() {
+     let (mut f, comp) = TestFixture::new_with_compositor();
+diff --git a/testwl/src/lib.rs b/testwl/src/lib.rs
+index b9b5503..eeb58c3 100644
+--- a/testwl/src/lib.rs
++++ b/testwl/src/lib.rs
+@@ -6,7 +6,11 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+ use std::os::unix::net::UnixStream;
+ use std::sync::{Arc, Mutex, OnceLock};
+ use std::time::Instant;
+-use wayland_protocols::wp::linux_drm_syncobj::v1::server::wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1;
++use wayland_protocols::wp::linux_drm_syncobj::v1::server::{
++    wp_linux_drm_syncobj_manager_v1::{self, WpLinuxDrmSyncobjManagerV1},
++    wp_linux_drm_syncobj_surface_v1::{self, WpLinuxDrmSyncobjSurfaceV1},
++    wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1,
++};
+ use wayland_protocols::wp::primary_selection::zv1::server::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
+ use wayland_protocols::wp::primary_selection::zv1::server::zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1;
+ use wayland_protocols::wp::primary_selection::zv1::server::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
+@@ -116,6 +120,9 @@ pub struct SurfaceData {
+     pub viewport: Option<Viewport>,
+     pub moving: bool,
+     pub resizing: Option<xdg_toplevel::ResizeEdge>,
++    pending_acquire_point: Option<u32>,
++    /// The low half of the last committed acquire point.
++    pub acquire_point: Option<u32>,
+ }
+ 
+ impl SurfaceData {
+@@ -482,7 +489,9 @@ impl Server {
+         dh.create_global::<State, ZwpPointerConstraintsV1, _>(1, ());
+         global_noop!(ZwpLinuxDmabufV1);
+         global_noop!(ZwpRelativePointerManagerV1);
+-        global_noop!(WpLinuxDrmSyncobjManagerV1);
++        if noops {
++            dh.create_global::<State, WpLinuxDrmSyncobjManagerV1, _>(1, ());
++        }
+ 
+         struct HandlerData;
+         impl ObjectData<State> for HandlerData {
+@@ -1021,6 +1030,7 @@ simple_global_dispatch!(ZxdgDecorationManagerV1);
+ simple_global_dispatch!(WpViewporter);
+ simple_global_dispatch!(WpFractionalScaleManagerV1);
+ simple_global_dispatch!(ZwpPointerConstraintsV1);
++simple_global_dispatch!(WpLinuxDrmSyncobjManagerV1);
+ 
+ impl Dispatch<ZwpTabletManagerV2, ()> for State {
+     fn request(
+@@ -1965,6 +1975,8 @@ impl Dispatch<WlCompositor, ()> for State {
+                         viewport: None,
+                         moving: false,
+                         resizing: None,
++                        pending_acquire_point: None,
++                        acquire_point: None,
+                     },
+                 );
+                 state.last_surface_id = Some(SurfaceId(id));
+@@ -2045,7 +2057,12 @@ impl Dispatch<WlSurface, ()> for State {
+                     height,
+                 });
+             }
+-            Commit => {}
++            Commit => {
++                if let Some(point) = data.pending_acquire_point.take() {
++                    assert!(data.buffer.is_some(), "sync point without a buffer");
++                    data.acquire_point = Some(point);
++                }
++            }
+             Destroy => {
+                 let id = SurfaceId(resource.id().protocol_id());
+                 if let Some(kb) = state
+@@ -2443,6 +2460,59 @@ impl Dispatch<WpFractionalScaleV1, SurfaceId> for State {
+     }
+ }
+ 
++impl Dispatch<WpLinuxDrmSyncobjManagerV1, ()> for State {
++    fn request(
++        _: &mut Self,
++        _: &Client,
++        _: &WpLinuxDrmSyncobjManagerV1,
++        request: <WpLinuxDrmSyncobjManagerV1 as Resource>::Request,
++        _: &(),
++        _: &DisplayHandle,
++        data_init: &mut wayland_server::DataInit<'_, Self>,
++    ) {
++        match request {
++            wp_linux_drm_syncobj_manager_v1::Request::GetSurface { id, surface } => {
++                data_init.init(id, SurfaceId(surface.id().protocol_id()));
++            }
++            wp_linux_drm_syncobj_manager_v1::Request::ImportTimeline { id, .. } => {
++                data_init.init(id, ());
++            }
++            _ => {}
++        }
++    }
++}
++
++impl Dispatch<WpLinuxDrmSyncobjSurfaceV1, SurfaceId> for State {
++    fn request(
++        state: &mut Self,
++        _: &Client,
++        _: &WpLinuxDrmSyncobjSurfaceV1,
++        request: <WpLinuxDrmSyncobjSurfaceV1 as Resource>::Request,
++        surface_id: &SurfaceId,
++        _: &DisplayHandle,
++        _: &mut wayland_server::DataInit<'_, Self>,
++    ) {
++        if let wp_linux_drm_syncobj_surface_v1::Request::SetAcquirePoint { point_lo, .. } = request
++        {
++            let data = state.surfaces.get_mut(surface_id).unwrap();
++            data.pending_acquire_point = Some(point_lo);
++        }
++    }
++}
++
++impl Dispatch<WpLinuxDrmSyncobjTimelineV1, ()> for State {
++    fn request(
++        _: &mut Self,
++        _: &Client,
++        _: &WpLinuxDrmSyncobjTimelineV1,
++        _: <WpLinuxDrmSyncobjTimelineV1 as Resource>::Request,
++        _: &(),
++        _: &DisplayHandle,
++        _: &mut wayland_server::DataInit<'_, Self>,
++    ) {
++    }
++}
++
+ impl Dispatch<ZwpPointerConstraintsV1, ()> for State {
+     fn request(
+         state: &mut Self,
