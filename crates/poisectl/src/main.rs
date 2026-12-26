@@ -1,3 +1,12 @@
+/// In place of std's, which panics when nobody reads any more (`poisectl | grep -q x`). The
+/// program goes on without the output, to the exit code it would have had.
+macro_rules! println {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($arg)*);
+    }};
+}
+
 mod cli;
 
 use std::path::PathBuf;

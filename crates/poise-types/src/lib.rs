@@ -8,6 +8,7 @@ pub mod id;
 pub mod layer;
 pub mod look;
 pub mod output;
+pub mod pointer;
 pub mod privacy;
 pub mod setting;
 pub mod text;
@@ -27,6 +28,7 @@ pub use output::{
     AdaptiveSync, DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform,
     parse_output_directive, parse_output_directives, split_output_directives,
 };
+pub use pointer::HideCursor;
 pub use privacy::Privacy;
 pub use setting::{
     BadValue, CornerShape, EdgeAnimation, EdgeSettings, MotionKind, MotionTime, NextWindow,

@@ -1,4 +1,4 @@
-//! Small copies of what is drawn much smaller than it is: the windows and the wallpaper in the
+//! Small copies of what is drawn much smaller than it is: the windows in the
 //! overview's pictures, and thumbnails. Drawn straight from its full picture, a small one
 //! flickers and loses its text, as most of its pixels are never read.
 //!
@@ -19,20 +19,14 @@ pub const COPY_BELOW: f32 = 0.5;
 /// 2880x1800. It always makes one copy, however large.
 pub const PIXELS_PER_FRAME: u64 = 12_000_000;
 
-/// What a copy is of. One for each window, so that a new picture replaces the copy of the last.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CopyOf {
-    Surface(SurfaceId),
-    Wallpaper,
-}
-
 /// Which picture a copy was made from: the id of its buffer, and the commit.
 pub type Picture = (u64, u64);
 
 /// A copy that a frame wants to draw from.
 #[derive(Debug, Clone, Copy)]
 pub struct Wanted {
-    pub of: CopyOf,
+    /// One copy for each window, so that a new picture replaces the copy of the last.
+    pub of: SurfaceId,
     pub picture: Picture,
     /// How many pixels the full picture has.
     pub pixels: u64,
@@ -41,21 +35,14 @@ pub struct Wanted {
     pub at: Rect,
 }
 
-/// The copies `graph` wants. `wallpaper` is which picture that is, and its number of pixels.
-pub fn wanted(graph: &RenderGraph, wallpaper: Option<(Picture, u64)>) -> Vec<Wanted> {
+/// The copies `graph` wants.
+pub fn wanted(graph: &RenderGraph) -> Vec<Wanted> {
     let of_pass = |kind: &PassKind| match kind {
         PassKind::MipmapDownscale { source, buffer, at } => Some(Wanted {
-            of: CopyOf::Surface(*source),
+            of: *source,
             picture: (buffer.id, buffer.generation),
             pixels: u64::from(buffer.width) * u64::from(buffer.height),
             opaque: buffer.opaque,
-            at: *at,
-        }),
-        PassKind::WallpaperCopy { at } => wallpaper.map(|(picture, pixels)| Wanted {
-            of: CopyOf::Wallpaper,
-            picture,
-            pixels,
-            opaque: true,
             at: *at,
         }),
         _ => None,
@@ -74,7 +61,7 @@ pub fn wanted(graph: &RenderGraph, wallpaper: Option<(Picture, u64)>) -> Vec<Wan
 pub fn choose(
     mut missing: Vec<Wanted>,
     output: Rect,
-    made: impl Fn(CopyOf) -> Option<u64>,
+    made: impl Fn(SurfaceId) -> Option<u64>,
 ) -> (Vec<Wanted>, Vec<Wanted>) {
     let middle = output.center();
     let key = |w: &Wanted| {
@@ -106,7 +93,7 @@ mod tests {
 
     fn want(id: u64, x: f32, pixels: u64) -> Wanted {
         Wanted {
-            of: CopyOf::Surface(SurfaceId(id)),
+            of: SurfaceId(id),
             picture: (id, 1),
             pixels,
             opaque: true,
@@ -115,11 +102,7 @@ mod tests {
     }
 
     fn ids(list: &[Wanted]) -> Vec<u64> {
-        let id = |w: &Wanted| match w.of {
-            CopyOf::Surface(id) => id.0,
-            CopyOf::Wallpaper => 0,
-        };
-        list.iter().map(id).collect()
+        list.iter().map(|w| w.of.0).collect()
     }
 
     const OUTPUT: Rect = Rect::new(0.0, 0.0, 1000.0, 1000.0);
@@ -154,8 +137,8 @@ mod tests {
             want(3, 0.0, whole),
         ];
         let made = |of| match of {
-            CopyOf::Surface(SurfaceId(1)) => Some(9),
-            CopyOf::Surface(SurfaceId(2)) => Some(4),
+            SurfaceId(1) => Some(9),
+            SurfaceId(2) => Some(4),
             _ => None,
         };
         let mut order = Vec::new();

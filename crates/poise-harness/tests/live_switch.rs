@@ -611,3 +611,15 @@ fn window_identifiers_survive_a_crash() {
     assert_eq!(after.len(), 3, "{after:?}");
     assert_eq!(list.listed(), after);
 }
+
+/// `poise-host ctl status | grep -q x` printed a panic when grep ended first.
+#[test]
+fn ctl_ends_quietly_when_nobody_reads_its_answer() {
+    let desk = HostedDesk::start();
+    let out = desk.ctl_unread(&["status"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    // The answer still decides the exit code.
+    let out = desk.ctl_unread(&["vt", "99"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+}

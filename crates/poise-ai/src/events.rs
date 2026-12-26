@@ -677,6 +677,7 @@ pub fn translate_wm_event(
         | WmEvent::SettingRequested(_)
         | WmEvent::ExitRequested
         | WmEvent::CursorWarpRequested(_)
+        | WmEvent::HideCursorRequested(_)
         // The shell tells the agents itself, by whatever way it opens or closes.
         | WmEvent::OverviewShown(_)
         | WmEvent::WorkspaceTitleChanged { .. }

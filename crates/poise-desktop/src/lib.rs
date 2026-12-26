@@ -47,8 +47,7 @@ pub struct Desktop {
 }
 
 /// An output seen from further away: each of its workspaces is a picture ([`Space::picture`]) in
-/// a grid. Behind the pictures is one plain surface, and nothing else of the output but its
-/// panels shows.
+/// a grid. The wallpaper, what lies on it and the panels stay as they are.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Overview {
     pub output: OutputId,
@@ -63,6 +62,9 @@ pub struct Overview {
     pub labels: Vec<PictureLabel>,
     /// The last place, for a workspace that is not there yet: nothing but its edge and a plus.
     pub new_place: Option<Rect>,
+    /// Pictures that need a line around them to be seen: those without a window, and the one that
+    /// something is carried over.
+    pub outlines: Vec<Rect>,
     /// The picked one of the windows, the title of one that is behind another tab, or a whole
     /// empty picture.
     pub mark: Option<Rect>,
@@ -177,18 +179,10 @@ pub struct Space {
     /// Where a space that was out of sight comes in from. Start here when it is drawn now and was
     /// not drawn last time.
     pub enter_from: Option<View>,
-    /// The space is shown as a picture of its output.
-    pub picture: Option<Picture>,
-}
-
-/// A space as one picture, moved and scaled as a whole by [`Space::view`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Picture {
-    /// What of the space the picture has, in the space's own coordinates: nothing outside of it
-    /// is drawn.
-    pub part: Rect,
-    /// The wallpaper and what lies on it are drawn behind the space's windows, in `part`.
-    pub background: bool,
+    /// The space is shown as a picture of its output, moved and scaled as a whole by
+    /// [`Self::view`]: the windows alone. Nothing outside of this rectangle, in the space's own
+    /// coordinates, is drawn.
+    pub picture: Option<Rect>,
 }
 
 /// How something is shown compared with where it is.

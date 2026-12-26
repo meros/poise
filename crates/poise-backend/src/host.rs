@@ -540,9 +540,8 @@ impl PoiseState {
             });
         }
         let pointer = Point::new(snapshot.pointer.0, snapshot.pointer.1);
-        if self.output_at(pointer).is_some() {
-            self.pointer_pos = pointer;
-        }
+        // The screen it was on may be gone by now.
+        self.pointer_pos = self.on_screens(pointer);
         snapshot
             .windows
             .into_iter()
@@ -788,6 +787,7 @@ impl PoiseState {
         {
             self.host_frames();
         }
+        let new_touchscreen = self.has_unsaved_touchscreen();
         let Some(host) = &mut self.host else { return };
         if host.gone {
             return;
@@ -809,12 +809,29 @@ impl PoiseState {
                 .borrow_mut()
                 .send(&FromPoise::Locked { locked });
         }
-        host.look_again = host.looked.elapsed() < SNAPSHOT_EVERY;
+        host.look_again = !new_touchscreen && host.looked.elapsed() < SNAPSHOT_EVERY;
         if !host.look_again {
             self.send_snapshot(false);
         }
         if let Some(host) = &mut self.host {
             let _ = host.channel.borrow_mut().flush();
+        }
+    }
+
+    /// The seat got touch, and the saved state does not say so. That does not wait for its turn:
+    /// the next Poise would take the capability away from apps that heard of it
+    /// (`screen_device_removed` says why it must not go).
+    fn has_unsaved_touchscreen(&self) -> bool {
+        self.seat.get_touch().is_some()
+            && self.host.as_ref().is_some_and(|h| {
+                h.settled && !h.gone && h.last.as_ref().is_none_or(|last| !last.touchscreen)
+            })
+    }
+
+    /// Save a new touchscreen before the apps hear of it.
+    pub(crate) fn save_new_touchscreen(&mut self) {
+        if self.has_unsaved_touchscreen() {
+            self.report_to_host();
         }
     }
 

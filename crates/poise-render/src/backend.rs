@@ -267,7 +267,7 @@ impl RenderBackend for RecordingBackend {
         for pass in &graph.passes {
             match &pass.kind {
                 PassKind::DirectScanout { .. } => stats.direct_scanout = true,
-                PassKind::MipmapDownscale { .. } | PassKind::WallpaperCopy { .. } => {
+                PassKind::MipmapDownscale { .. } => {
                     stats.mipmap_passes += 1;
                 }
                 PassKind::OffscreenGroup { .. } => stats.offscreen_group_passes += 1,

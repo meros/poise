@@ -79,12 +79,9 @@ pub enum SceneNodeKind {
     SolidRect {
         color: LinearRgba,
     },
-    /// The compositor's own wallpaper of the output, drawn once more in this node's rectangle and
-    /// at this place in the paint order; `plain` without one. The one beneath the paint order
-    /// stays.
-    Wallpaper {
-        plain: LinearRgba,
-    },
+    /// The compositor's own wallpaper of the output this node covers (black without one), drawn
+    /// once more at this place in the paint order. The one beneath the paint order stays.
+    Wallpaper,
     /// Hollow $C^2$ squircle outline ring with optional specular rim highlight
     /// (used for Oklch agent presence rims, and provenance pulses).
     HaloOutline {
@@ -235,12 +232,29 @@ pub enum SceneOverride {
 /// Resolved liquid-glass / backdrop effect attached to a rendered surface node.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedGlass {
-    /// Exact rounded/feathered shapes in surface-local logical coordinates.
+    /// Exact rounded/feathered shapes from the corner of what is drawn, in logical pixels of the
+    /// output: as large as the views above the node show them.
     pub shapes: Vec<EffectShape>,
     /// Active per-namespace material parameters.
     pub material: LayerEffects,
     /// Alpha multiplier (`wp_alpha_modifier_v1` × node opacity) scaling glass frost & tint together.
     pub effective_alpha: f32,
+}
+
+impl ResolvedGlass {
+    /// As a view that scales by `sx` and `sy` shows it.
+    fn scaled(mut self, sx: f32, sy: f32) -> Self {
+        if (sx - 1.0).abs() > 1e-4 || (sy - 1.0).abs() > 1e-4 {
+            let s = sx.min(sy);
+            for shape in &mut self.shapes {
+                let r = shape.rect;
+                shape.rect = Rect::new(r.x * sx, r.y * sy, r.w * sx, r.h * sy);
+                shape.radii = shape.radii.map(|r| r * s);
+                shape.feather *= s;
+            }
+        }
+        self
+    }
 }
 
 /// Resolved ancestor `WindowGroup` clip mask carried down to descendants for exact hit-testing.
@@ -1855,7 +1869,7 @@ impl SceneGraph {
                     needs_offscreen_clip: resolved.needs_offscreen,
                     hit: HitTag::Auto,
                     content_below: 0.0,
-                    glass: resolved.glass,
+                    glass: resolved.glass.map(|g| g.scaled(sx, sy)),
                     fill_key: self.fill_key_for(kind),
                     only_output: None,
                     color_description: resolved.color_description,
@@ -2112,7 +2126,7 @@ impl SceneGraph {
                     )),
             hit: node.hit,
             content_below: 0.0,
-            glass: resolved.glass,
+            glass: resolved.glass.map(|g| g.scaled(sx, sy)),
             fill_key: self.fill_key_for(&node.kind),
             only_output,
             color_description: resolved.color_description,
@@ -2556,8 +2570,7 @@ fn hash_layer_effects(effects: &BTreeMap<String, LayerEffects>) -> u64 {
 fn hash_kind(h: &mut Fingerprint, kind: &SceneNodeKind) {
     std::mem::discriminant(kind).hash(h);
     match kind {
-        SceneNodeKind::Root => {}
-        SceneNodeKind::Wallpaper { plain } => hash_linear_rgba(h, *plain),
+        SceneNodeKind::Root | SceneNodeKind::Wallpaper => {}
         SceneNodeKind::Group { offscreen_required } => offscreen_required.hash(h),
         SceneNodeKind::SurfaceInstance {
             surface,
@@ -3439,6 +3452,36 @@ mod tests {
             .filter_map(|n| n.glass.as_ref())
             .flat_map(|g| g.shapes.iter().map(|s| s.rect))
             .collect()
+    }
+
+    #[test]
+    fn glass_is_as_large_as_its_view_shows_it() {
+        let shape = Rect::new(40.0, 20.0, 400.0, 100.0);
+        let (mut graph, surface) = glass_surface(false, shape);
+        let buffer = BufferHandle {
+            id: 7,
+            width: 1440,
+            height: 900,
+            opaque: false,
+            generation: 1,
+        };
+        graph.surfaces.commit_buffer(surface, Some(buffer), vec![]);
+        let node = graph.get(graph.root).expect("root").children[0];
+        let small = crate::NodeView {
+            scale: 0.25,
+            ..crate::NodeView::REST
+        };
+        graph.move_view(
+            node,
+            small,
+            Rect::new(0.0, 0.0, 0.0, 0.0).center(),
+            crate::Transition::Jump,
+            0,
+        );
+        assert_eq!(glass_rects(&graph), vec![Rect::new(10.0, 5.0, 100.0, 25.0)]);
+        let order = graph.collect_paint_order();
+        let glass = order.iter().find_map(|n| n.glass.as_ref()).expect("glass");
+        assert_eq!(glass.shapes[0].radii, [4.0; 4]);
     }
 
     #[test]

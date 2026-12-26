@@ -23,15 +23,8 @@ pub(crate) fn wants(
     let desktop = input.desktop;
     let mut out = Vec::new();
     for output in input.outputs {
-        let stepped_back = desktop.overviews.iter().any(|o| o.output == output.id);
-        // The overview's surface goes a little past the output: a renderer takes an opaque
-        // rectangle of just its size for the desktop, and shows the wallpaper instead.
-        let (color, rect) = if stepped_back {
-            (theme.shadow, output.rect.expand(4.0))
-        } else {
-            (theme.desktop, output.rect)
-        };
-        let mut bg = Want::new(Key::Background(output.id), None, solid(color), rect);
+        let color = solid(theme.desktop);
+        let mut bg = Want::new(Key::Background(output.id), None, color, output.rect);
         bg.tag = Some(Tag::Desktop(output.id));
         out.push(bg);
     }
@@ -42,10 +35,7 @@ pub(crate) fn wants(
     // Where each drawn space is, for the menu.
     let mut placed: BTreeMap<ItemKey, (Mat4, f32)> = BTreeMap::new();
 
-    // What a picture has behind its windows is below its other spaces, as the still one of a strip.
-    let (backed, others): (Vec<_>, Vec<_>) =
-        (desktop.spaces.iter()).partition(|s| s.picture.is_some_and(|p| p.background));
-    for space in backed.into_iter().chain(others) {
+    for space in &desktop.spaces {
         if space.output.is_none() || !space.view.is_visible() {
             continue;
         }
@@ -72,22 +62,11 @@ pub(crate) fn wants(
         // that cannot be undone (scale 0) shows nothing.
         // A picture is cut to its own part, which moves with it.
         let clip = match space.picture {
-            Some(picture) => Some(picture.part),
+            Some(part) => Some(part),
             None => inverse_rect(space_tx, space.clip),
         };
         node.clip_rect = Some(clip.unwrap_or_default());
         out.push(node);
-        if let Some(picture) = space.picture.filter(|p| p.background) {
-            out.push(Want::new(
-                Key::Picture(space.id),
-                Some(Key::Space(space.id)),
-                SceneNodeKind::Wallpaper {
-                    plain: theme.desktop.linear(),
-                },
-                picture.part,
-            ));
-        }
-
         for item in desktop.items.iter().filter(|i| i.space() == Some(space.id)) {
             if !drawn(item) {
                 continue;
@@ -256,38 +235,49 @@ fn overview_wants(
             push(words(key, ink), at);
             x = cap.right() + 8.0;
         }
-        for ((text, color), names) in [
-            (&label.name, theme.highlight),
-            (&label.note, theme.icon_text),
-        ]
-        .into_iter()
-        .zip([None, label.note_names])
-        {
+        // On a plate, as it stands on the wallpaper.
+        for (text, names) in [(&label.name, None), (&label.note, label.note_names)] {
             let whole = width(text);
             let w = whole.min(row.right() - x);
             // Cut to less than this it says nothing. A short one, such as `1`, is whole.
             if !text.is_empty() && w >= whole.min(h * 0.5) {
-                push(words(text, color).naming(names), Rect::new(x, y, w, h));
+                push(solid(theme.face), Rect::new(x - 4.0, y, w + 8.0, h));
+                push(
+                    words(text, theme.menu_text).naming(names),
+                    Rect::new(x, y, w, h),
+                );
                 x += w + 8.0;
             }
         }
     }
-    if let Some(place) = overview.new_place {
-        let r = whole(place);
-        let middle = whole(Rect::new(r.center().x, r.center().y, 0.0, 0.0));
-        let arm = (8.0 * u).min(r.h * 0.25);
-        let lines = [
-            Rect::new(r.x, r.y, r.w, u),
-            Rect::new(r.x, r.bottom() - u, r.w, u),
-            Rect::new(r.x, r.y + u, u, r.h - 2.0 * u),
-            Rect::new(r.right() - u, r.y + u, u, r.h - 2.0 * u),
+    // Lines around what has no window, white in black, so that they are seen on any wallpaper.
+    let mut lines: Vec<(Rgb, Rect)> = Vec::new();
+    let mut frame = |r: Rect| {
+        for (color, r) in [(theme.line, r.expand(u)), (theme.highlight, r)] {
+            let sides = [
+                Rect::new(r.x, r.y, r.w, u),
+                Rect::new(r.x, r.bottom() - u, r.w, u),
+                Rect::new(r.x, r.y + u, u, r.h - 2.0 * u),
+                Rect::new(r.right() - u, r.y + u, u, r.h - 2.0 * u),
+            ];
+            lines.extend(sides.map(|side| (color, side)));
+        }
+    };
+    let places = overview.outlines.iter().copied().chain(overview.new_place);
+    places.map(whole).for_each(&mut frame);
+    if let Some(place) = overview.new_place.map(whole) {
+        let middle = whole(Rect::new(place.center().x, place.center().y, 0.0, 0.0));
+        let arm = (8.0 * u).min(place.h * 0.25);
+        let arms = [
             Rect::new(middle.x - arm, middle.y, 2.0 * arm + u, u),
             Rect::new(middle.x, middle.y - arm, u, 2.0 * arm + u),
         ];
-        for (n, line) in lines.into_iter().enumerate() {
-            let key = Key::NewPlace(overview.output, n as u16);
-            out.push(Want::new(key, None, solid(theme.icon_text), line));
-        }
+        lines.extend(arms.map(|r| (theme.line, r.expand(u))));
+        lines.extend(arms.map(|r| (theme.highlight, r)));
+    }
+    for (n, (color, line)) in lines.into_iter().enumerate() {
+        let key = Key::NewPlace(overview.output, n as u16);
+        out.push(Want::new(key, None, solid(color), line));
     }
     if let Some(search) = &overview.search {
         // An edit field: white in a line, and a bar after the text.

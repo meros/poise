@@ -23,8 +23,8 @@ use std::collections::BTreeSet;
 
 use poise_config::{InputAction, Keymap};
 use poise_desktop::{
-    Desktop, Item, ItemKey, Motion, Overview, Picture, PictureLabel, SearchField, Shown, Space,
-    SpaceId, View,
+    Desktop, Item, ItemKey, Motion, Overview, PictureLabel, SearchField, Shown, Space, SpaceId,
+    View,
 };
 use poise_input::{Modifiers, hit_test};
 use poise_look_edge::SceneReconciler;
@@ -48,10 +48,11 @@ const HAND: SpaceId = SpaceId(u64::MAX);
 /// How much is left of a window that what was typed does not find, and of a whole picture with
 /// nothing that it finds.
 const FADED: f32 = 0.2;
-const FADED_PICTURE: f32 = 0.15;
 /// The field with what was typed, at the top between the panels and the pictures.
 const FIELD: (f32, f32) = (360.0, 28.0);
 const FIELD_GAP: f32 = 6.0;
+/// How far around a picture its windows' shadows are drawn: half of the gap to the next.
+const PICTURE_EDGE: f32 = crate::grid::GAP / 2.0;
 /// More is no search.
 const TYPED_MAX: usize = 60;
 
@@ -355,12 +356,21 @@ impl OverviewMode {
             };
             let grid = Grid::new(rect, usable, places.len() + 1);
             let mut labels = Vec::with_capacity(places.len());
+            let mut outlines = Vec::new();
+            let under = (wm.tiled_drag().and_then(poise_wm::TiledDrag::over))
+                .filter(|_| self.hand.is_some());
             for (i, &ws) in places.iter().enumerate() {
                 // One that comes while the others are here already comes in its place.
                 let joins = !before.is_empty() && before.iter().all(|(w, _)| *w != ws);
                 self.show_picture(desktop, wm, &grid, (ws, i, front), rect, joins);
                 self.add_tiles(desktop, wm, &grid, (ws, i), output, rect);
                 self.pictures.push((ws, grid.pictures[i]));
+                let empty = !(desktop.placements()).any(|p| {
+                    p.shown == Shown::Normal && p.space.is_some_and(|s| WorkspaceId::from(s) == ws)
+                });
+                if empty || matches!(under, Some(Over::Workspace(over, _)) if over == ws) {
+                    outlines.push(grid.pictures[i]);
+                }
                 if let Some(words) = self.labels.iter().find(|w| w.workspace == ws) {
                     labels.push(PictureLabel {
                         space: Some(ws.into()),
@@ -414,6 +424,7 @@ impl OverviewMode {
                 enter_from: near,
                 labels,
                 new_place: Some(new_place),
+                outlines,
                 mark: None,
                 search,
             });
@@ -457,7 +468,7 @@ impl OverviewMode {
             let is_lit = |s: SpaceId| lit.contains(&WorkspaceId::from(s));
             for space in &mut desktop.spaces {
                 if space.picture.is_some() && !is_lit(space.id) {
-                    space.view.opacity *= FADED_PICTURE;
+                    space.view.opacity *= FADED;
                 }
             }
             for item in &mut desktop.items {
@@ -585,10 +596,13 @@ impl OverviewMode {
                 enter_from: Some(if joins { view } else { start }),
             }
             .put(space);
-            space.picture = Some(Picture {
-                part: Rect::new(rect.x + scroll, rect.y, rect.w, rect.h),
-                background: base,
-            });
+            // The shadows of its windows go into the gap; what a strip has beyond its edge is cut.
+            let more = if strip.is_some() {
+                0.0
+            } else {
+                PICTURE_EDGE / grid.far(i).scale
+            };
+            space.picture = Some(Rect::new(rect.x + scroll, rect.y, rect.w, rect.h).expand(more));
         }
     }
 

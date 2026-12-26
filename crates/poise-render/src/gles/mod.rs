@@ -31,7 +31,7 @@ use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, Rect, RenderingIntent, Squircle,
     Srgba, SurfaceColorTransform, TransferFunction, gamut_conversion_matrix,
 };
-use poise_scene::{EffectShape, HeavySides, MAX_EFFECT_SHAPES};
+use poise_scene::{EffectShape, HeavySides, MAX_EFFECT_SHAPES, SurfaceId};
 use poise_types::{FontFamily, GlassSurfaceKind, LayerEffects, TextFont, Wallpaper, WindowBlur};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::gles::ffi::types::{GLenum, GLint, GLsizei, GLuint};
@@ -52,7 +52,7 @@ use self::programs::{
 };
 use self::state_cache::{CachedGl, GlStateCache};
 use crate::backend::{ActiveRendererKind, FrameStats, RenderError};
-use crate::copies::{self, COPY_BELOW, CopyOf, Wanted};
+use crate::copies::{self, Wanted};
 use crate::damage::{
     backdrop_need, band_strips, blur_band, damage_covers_full_output, partial_backdrop_reads,
     physical_damage_rects,
@@ -401,7 +401,7 @@ struct GlesPipeline {
     /// When a frame last used each slot of `offscreen_group_fbos`.
     offscreen_group_used: Vec<Instant>,
     /// Cached Lanczos-2 downscale mipmap pyramids keyed by `BufferHandle::id`.
-    mipmap_cache: HashMap<CopyOf, MipmapPyramid>,
+    mipmap_cache: HashMap<SurfaceId, MipmapPyramid>,
 
     /// Tiny 32x32 scratch FBO for one-shot DMA-BUF edge-color sampling on grow animations.
     edge_sample_fbo: Option<FboTarget>,
@@ -995,17 +995,10 @@ impl GlesRenderBackend {
             // ── Pre-passes: Lanczos-2 MipmapDownscale & OffscreenGroup ──
             let mut offscreen_group_slots: HashMap<PassId, usize> = HashMap::new();
             let mut next_group_slot = 0usize;
-            pipe.make_copies(
-                gl,
-                graph,
-                textures,
-                wallpaper_tex.as_ref(),
-                &working_prim,
-                stats,
-            );
+            pipe.make_copies(gl, graph, textures, &working_prim, stats);
             for pass in &graph.passes {
                 match &pass.kind {
-                    PassKind::MipmapDownscale { .. } | PassKind::WallpaperCopy { .. } => {
+                    PassKind::MipmapDownscale { .. } => {
                         stats.mipmap_passes += 1;
                     }
                     PassKind::OffscreenGroup { bounds, ops, .. } => {
@@ -1241,8 +1234,7 @@ impl GlesRenderBackend {
 
                 // Optional aspect-fill desktop wallpaper rendered in linear F16 space.
                 if let Some(wp) = wallpaper_tex.as_ref() {
-                    let whole = Rect::new(0.0, 0.0, out_w as f32, out_h as f32);
-                    pipe.draw_wallpaper(gl, wp, whole, 1.0, &working_prim, out_w, out_h);
+                    pipe.draw_wallpaper(gl, wp, 1.0, &working_prim, out_w, out_h);
                 }
 
                 for pass in &graph.passes {
@@ -1272,7 +1264,6 @@ impl GlesRenderBackend {
                             }
                         }
                         PassKind::MipmapDownscale { .. }
-                        | PassKind::WallpaperCopy { .. }
                         | PassKind::OffscreenGroup { .. }
                         | PassKind::BackdropBlur { .. } => {}
                         PassKind::LiquidGlass { .. } => {
@@ -1983,7 +1974,7 @@ impl GlesPipeline {
                 fbo.destroy(gl);
             }
         }
-        let old: Vec<CopyOf> = self
+        let old: Vec<SurfaceId> = self
             .mipmap_cache
             .iter()
             .filter(|(_, p)| idle_since(Some(p.last_used), now, after))
@@ -2063,15 +2054,10 @@ impl GlesPipeline {
         gl: &CachedGl<'_>,
         graph: &RenderGraph,
         textures: &HashMap<u64, ImportedTexture>,
-        wallpaper: Option<&ImportedTexture>,
         working_prim: &ColorPrimaries,
         stats: &mut FrameStats,
     ) {
-        let shown = wallpaper.map(|w| {
-            let pixels = u64::from(w.texture.width()) * u64::from(w.texture.height());
-            ((u64::from(w.texture.tex_id()), 0), pixels)
-        });
-        let mut missing = copies::wanted(graph, shown);
+        let mut missing = copies::wanted(graph);
         missing.retain(|w| {
             let Some(pyramid) = self.mipmap_cache.get_mut(&w.of) else {
                 return true;
@@ -2087,11 +2073,7 @@ impl GlesPipeline {
         let (make, wait) = copies::choose(missing, graph.output_rect, made);
         stats.copies_wait_at = wait.iter().map(|w| w.at).collect();
         for want in make {
-            let texture = match want.of {
-                CopyOf::Surface(_) => textures.get(&want.picture.0),
-                CopyOf::Wallpaper => wallpaper,
-            };
-            if let Some(texture) = texture
+            if let Some(texture) = textures.get(&want.picture.0)
                 && self.make_copy(gl, want, texture, working_prim)
             {
                 stats.mipmap_builds += 1;
@@ -2250,13 +2232,11 @@ impl GlesPipeline {
         false
     }
 
-    /// Draw the wallpaper aspect-filled into `dst` (physical pixels), in linear F16 space.
-    #[allow(clippy::too_many_arguments)]
+    /// Draw the wallpaper aspect-filled over the whole output, in linear F16 space.
     fn draw_wallpaper(
         &mut self,
         gl: &CachedGl<'_>,
         wp: &ImportedTexture,
-        dst: Rect,
         opacity: f32,
         working_prim: &ColorPrimaries,
         out_w: i32,
@@ -2264,7 +2244,8 @@ impl GlesPipeline {
     ) {
         let wp_w = wp.texture.width().max(1) as f32;
         let wp_h = wp.texture.height().max(1) as f32;
-        let (dst_w, dst_h) = (dst.w, dst.h);
+        let dst_w = out_w as f32;
+        let dst_h = out_h as f32;
         let src_aspect = wp_w / wp_h;
         let dst_aspect = dst_w / dst_h;
         let src_crop = if src_aspect > dst_aspect {
@@ -2274,25 +2255,6 @@ impl GlesPipeline {
             let crop_h = wp_w / dst_aspect;
             Rect::new(0.0, (wp_h - crop_h) * 0.5, wp_w, crop_h)
         };
-        if dst_w < src_crop.w * COPY_BELOW
-            && let Some(level) = self
-                .mipmap_cache
-                .get(&CopyOf::Wallpaper)
-                .and_then(|p| p.select_level(dst_w * wp_w / src_crop.w, dst_h * wp_h / src_crop.h))
-        {
-            self.draw_linear_fbo_tex(
-                gl,
-                Mat4::translation(dst.x, dst.y, 0.0),
-                (dst_w, dst_h),
-                level.tex,
-                wp.source_uv(Some(src_crop)),
-                opacity,
-                None,
-                out_w,
-                out_h,
-            );
-            return;
-        }
         let xform = SurfaceColorTransform::new(
             &ColorDescription::srgb(),
             working_prim,
@@ -2300,7 +2262,7 @@ impl GlesPipeline {
         );
         self.draw_surface(
             gl,
-            Mat4::translation(dst.x, dst.y, 0.0),
+            Mat4::IDENTITY,
             (dst_w, dst_h),
             wp,
             true,
@@ -2360,23 +2322,19 @@ impl GlesPipeline {
         };
 
         match op {
-            DrawOp::Wallpaper {
-                rect,
-                opacity,
-                plain,
-            } => {
+            DrawOp::Wallpaper { rect, opacity } => {
                 if *opacity <= 0.001 {
                     return;
                 }
-                let r = to_phys(*rect);
                 if let Some(wp) = wallpaper {
-                    self.draw_wallpaper(gl, wp, r, *opacity, working_prim, out_w, out_h);
+                    self.draw_wallpaper(gl, wp, *opacity, working_prim, out_w, out_h);
                 } else {
+                    let r = to_phys(*rect);
                     self.draw_solid_squircle(
                         gl,
                         Mat4::translation(r.x, r.y, 0.0),
                         (r.w, r.h),
-                        map_ui_color(*plain),
+                        LinearRgba::BLACK,
                         *opacity,
                         None,
                         0.0,
@@ -2692,7 +2650,7 @@ impl GlesPipeline {
                     if *mipmapped
                         && fill_key.is_none()
                         && SceneSpace::is_sdr_light(color_description)
-                        && let Some(pyramid) = self.mipmap_cache.get(&CopyOf::Surface(*surface))
+                        && let Some(pyramid) = self.mipmap_cache.get(surface)
                         && (shown.0 < tex.texture.width() as f32 * 0.85
                             || shown.1 < tex.texture.height() as f32 * 0.85)
                         && let Some(lvl) = pyramid.select_level(shown.0, shown.1)

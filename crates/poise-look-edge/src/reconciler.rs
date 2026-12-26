@@ -982,7 +982,6 @@ impl SceneReconciler {
 
     /// Give the windows of `id` back to the root and drop its group and clip.
     fn drop_space_group(&mut self, id: SpaceId, scene: &mut SceneGraph) {
-        self.overview.drop_backing(id, scene);
         if let Some(group) = self.space_groups.remove(&id) {
             ungroup(scene, group);
         }
@@ -1022,9 +1021,7 @@ impl SceneReconciler {
             let moved = target.is_visible() && !(at_place && target.opacity == 1.0)
                 || clipped
                 || space.picture.is_some();
-            // A picture shows its wallpaper, also with nothing on it.
-            let has_items = space.picture.is_some_and(|p| p.background)
-                || desktop.items.iter().any(|i| i.space() == Some(space.id));
+            let has_items = desktop.items.iter().any(|i| i.space() == Some(space.id));
             let seen = self.spaces_seen.get(&space.id).copied();
             let to = NodeView {
                 offset: target.offset,
@@ -1097,24 +1094,11 @@ impl SceneReconciler {
                         n.local_rect = space.clip;
                     }
                     // Unlike the clip above it, this one moves with the picture.
-                    let part = space.picture.map(|p| p.part);
+                    let part = space.picture;
                     if let Some(n) = scene.get_mut(group)
                         && n.clip_rect != part
                     {
                         n.clip_rect = part;
-                    }
-                    match space.picture.filter(|p| p.background) {
-                        Some(picture) => {
-                            self.overview.back(
-                                space.id,
-                                picture,
-                                self.config.background_color,
-                                space.clip,
-                                group,
-                                scene,
-                            );
-                        }
-                        None => self.overview.drop_backing(space.id, scene),
                     }
                 }
             }
@@ -1129,11 +1113,7 @@ impl SceneReconciler {
         // Spaces that show moved are below what is at the root, in the order of their items.
         let mut z = Z_SPACES.0;
         let mut placed: Vec<SpaceId> = Vec::new();
-        // A picture's wallpaper is below all that is on it, also in the still space of a strip.
-        let backed = desktop.spaces.iter();
-        let backed = backed.filter(|s| s.picture.is_some_and(|p| p.background));
-        let items = desktop.items.iter().filter_map(Item::space);
-        for space in backed.map(|s| s.id).chain(items) {
+        for space in desktop.items.iter().filter_map(Item::space) {
             let Some(&group) = self.space_groups.get(&space) else {
                 continue;
             };

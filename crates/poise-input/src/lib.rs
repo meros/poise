@@ -7,6 +7,7 @@ pub mod gesture;
 pub mod hit_test;
 pub mod inhibit;
 pub mod keymap;
+pub mod screens;
 
 pub use constraint::{RegionOp, confine_point, region_contains};
 pub use gesture::{
@@ -20,3 +21,4 @@ pub use inhibit::{
 pub use keymap::{
     BindingAction, KeyReading, Keybinding, Keymap, Modifiers, SwitchBinding, TAP_MS, keycode_key,
 };
+pub use screens::{move_on_screens, nearest_on_screens};

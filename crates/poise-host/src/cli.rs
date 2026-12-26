@@ -8,6 +8,15 @@ use std::time::Duration;
 use crate::host::{Host, Options};
 use crate::{read_ahead, sys};
 
+/// In place of std's, which panics when nobody reads any more (`poise-host ctl status | grep -q x`). The
+/// program goes on without the output, to the exit code it would have had.
+macro_rules! println {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($arg)*);
+    }};
+}
+
 const USAGE: &str = "\
 poise-host: owns the connections of all apps, so that Poise can restart under them
 

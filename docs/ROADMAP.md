@@ -33,7 +33,7 @@ Version 0.9.0 is `4d19ebd7`. After it:
 Work now lands as pull requests. The latest: **Step back**, an overview of all workspaces as small live
 pictures ([design](STEP_BACK.md)). All eight steps are done: it can be used, and its small pictures are
 clear and cheap. Windows are dragged in it to any workspace and screen, and to an empty
-place that makes a new one. Typing finds a window.
+place that makes a new one. Typing finds a window. The wallpaper stays put, and only the windows shrink.
 
 ## Next
 

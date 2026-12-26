@@ -203,13 +203,9 @@ pub enum DrawOp {
     /// physical pixels by the backend), until the next `Clip`. `None` lifts the clip. Backdrop
     /// materials under a clip also sample only inside it. Emitted from scene `clip_rect`s.
     Clip { rect: Option<Rect> },
-    /// The output's wallpaper once more, in `rect`; `plain` without a wallpaper.
+    /// The output's wallpaper once more, over what is drawn so far; black without a wallpaper.
     /// `rect` is the whole output.
-    Wallpaper {
-        rect: Rect,
-        opacity: f32,
-        plain: LinearRgba,
-    },
+    Wallpaper { rect: Rect, opacity: f32 },
     SolidRect {
         rect: Rect,
         local_rect: Rect,
@@ -350,8 +346,6 @@ pub enum PassKind {
         /// Where it is drawn: around all the places.
         at: Rect,
     },
-    /// The same of the wallpaper, for the pictures of the overview.
-    WallpaperCopy { at: Rect },
     /// Offscreen group render pass preventing rounded-clip subsurface bleed.
     OffscreenGroup {
         node_id: SceneNodeId,
@@ -776,12 +770,9 @@ impl RenderGraph {
         if let Some(rec) = rec {
             rec.patchable = consumed_by_group.is_empty()
                 && mipmap_passes.is_empty()
-                && !passes.iter().any(|p| {
-                    matches!(
-                        p.kind,
-                        PassKind::OffscreenGroup { .. } | PassKind::WallpaperCopy { .. }
-                    )
-                });
+                && !passes
+                    .iter()
+                    .any(|p| matches!(p.kind, PassKind::OffscreenGroup { .. }));
             rec.growths = growths;
             rec.culled = culled;
             rec.cull = cull;
@@ -938,16 +929,6 @@ impl Emitter<'_> {
         self.mipmap_passes.insert(surface, id);
     }
 
-    fn copy_wallpaper(&mut self, place: Rect) {
-        for pass in &mut self.passes {
-            if let PassKind::WallpaperCopy { at } = &mut pass.kind {
-                *at = at.union(place);
-                return;
-            }
-        }
-        self.copy_pass(PassKind::WallpaperCopy { at: place });
-    }
-
     fn copy_pass(&mut self, kind: PassKind) -> PassId {
         let id = PassId(self.pass_base + self.passes.len());
         self.passes.push(RenderPass {
@@ -1046,14 +1027,10 @@ impl Emitter<'_> {
                     clip: node.clip,
                 });
             }
-            SceneNodeKind::Wallpaper { plain } => {
-                if node.world_bounds.w < self.output_rect.w * COPY_BELOW {
-                    self.copy_wallpaper(node.world_bounds);
-                }
+            SceneNodeKind::Wallpaper => {
                 self.ops.push(DrawOp::Wallpaper {
                     rect: node.world_bounds,
                     opacity: node.opacity,
-                    plain: *plain,
                 });
             }
             SceneNodeKind::TabSlot { color, .. } => {

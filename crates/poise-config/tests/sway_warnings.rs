@@ -169,6 +169,8 @@ fn dropped_seat_settings_warn() {
     assert!(only("seat * hide_cursr 5").contains("unknown seat setting"));
     assert!(only("seat * shortcuts_inhibitor maybe").contains("cannot read"));
     assert_silent("seat * shortcuts_inhibitor disable");
+    assert_silent("seat * {\nhide_cursor when-typing enable\nhide_cursor 3000\n}");
+    assert!(only("seat * hide_cursor soon").contains("ignored"));
 }
 
 #[test]

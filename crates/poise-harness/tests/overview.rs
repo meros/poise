@@ -9,6 +9,7 @@ use std::time::Duration;
 use poise_config::{GestureBinding, InputAction, LookKind, PoiseConfig};
 use poise_harness::common::run;
 use poise_harness::{HeadlessCompositor, RecordedPointerEvent, WaylandTestClient};
+use poise_render::RgbaFrame;
 use serde_json::Value;
 
 const W: f64 = 1280.0;
@@ -1023,6 +1024,119 @@ fn every_screen_shows_its_own_and_a_film_goes_on() {
     let s = inspect(&comp);
     assert_eq!(pictures(&s).len(), 1, "{s}");
     assert_eq!(drawn(&s, idb), screens[1], "{s}");
+}
+
+/// The wallpaper stays where it is, at its full size, while the overview opens, is open and
+/// closes: a workspace is only its windows. In light and dark, on each screen.
+#[test]
+fn the_wallpaper_stays_put_and_only_the_windows_shrink() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("wallpaper.png");
+    // No two places of it look the same.
+    let (w, h) = (W as u32, H as u32);
+    let pixel = |x: u32, y: u32| [(x * 200 / w) as u8, (y * 200 / h) as u8, 120, 255];
+    let data = (0..h).flat_map(|y| (0..w).flat_map(move |x| pixel(x, y)));
+    RgbaFrame::from_rgba(w, h, data.collect())
+        .and_then(|picture| picture.save_png(&path))
+        .expect("the wallpaper");
+    for (screen, left) in [("HEADLESS-1", 0.0), ("HEADLESS-2", W)] {
+        let mut config = config();
+        // So that wallpaper shows beside the windows of a workspace, too.
+        config.layout.outer_gap = 120.0;
+        config.appearance.shadow.enabled = false;
+        config.wallpaper.path = Some(path.display().to_string().into());
+        config.wallpaper.mode = "fill".to_string();
+        let comp = HeadlessCompositor::start_with_two_outputs_and_gles(w, h, config);
+        run(&comp, &format!("focus output {screen}"));
+        let bare = comp.capture();
+        let (mut a, _) = open(&comp, "a", 0xFF80_2020);
+        run(&comp, "workspace 7");
+        let (mut b, idb) = open(&comp, "b", 0xFF20_8020);
+        settle(&comp, &mut [&mut a, &mut b]);
+        for tone in ["dark", "light"] {
+            run(&comp, &format!("poise_edge tone {tone}"));
+            let same = |what: &str, grid: Option<&Value>| {
+                let what = format!("{screen}, {tone}, {what}");
+                same_beside_the_windows(&comp, &bare, left, idb, grid, &what);
+            };
+            same("closed", None);
+            run(&comp, "poise_overview open");
+            settle(&comp, &mut [&mut a, &mut b]);
+            let grid = inspect(&comp);
+            same("open", Some(&grid));
+            run(&comp, "poise_overview close");
+            settle(&comp, &mut [&mut a, &mut b]);
+            same("closed again", None);
+            // Four fingers up and down again.
+            run(&comp, "poise_gesture_begin swipe 4");
+            for dy in [-75, -75, -90, 60, 75] {
+                run(&comp, &format!("poise_gesture_update 0 {dy}"));
+                same(&format!("the fingers moved {dy}"), Some(&grid));
+            }
+            run(&comp, "poise_gesture_end");
+            settle(&comp, &mut [&mut a, &mut b]);
+            same("the fingers let go", None);
+        }
+    }
+}
+
+/// Every eighth pixel of the screen at `left` that no window, name, line or plus sign is on is
+/// as in `bare`. `grid` is the open overview; between open and closed its names and places are
+/// where the picture of the window `by` shows that they are.
+fn same_beside_the_windows(
+    comp: &HeadlessCompositor,
+    bare: &RgbaFrame,
+    left: f64,
+    by: u64,
+    grid: Option<&Value>,
+    what: &str,
+) {
+    let now = comp.capture();
+    let state = inspect(comp);
+    let list = |of: &Value, name: &str, rect: &str| -> Vec<[f64; 4]> {
+        let all = of[name].as_array().into_iter().flatten();
+        let side = |r: &Value, i: usize| r[rect][i].as_f64().expect("a number");
+        all.map(|r| [0, 1, 2, 3].map(|i| side(r, i))).collect()
+    };
+    let mut over = list(&state, "windows", "drawn");
+    if let Some(grid) = grid {
+        let (far, at) = (drawn(grid, by), drawn(&state, by));
+        let scale = at[2] / far[2];
+        let mut add = |[x, y, w, h]: [f64; 4]| {
+            let (x, y) = ((x - far[0]) * scale + at[0], (y - far[1]) * scale + at[1]);
+            over.push([x, y, w * scale, h * scale]);
+        };
+        let empty = list(grid, "new_places", "rect");
+        for [x, y, w, h] in list(grid, "pictures", "rect").iter().chain(&empty) {
+            add([*x, y + h, *w, 50.0]);
+        }
+        for [x, y, w, h] in empty {
+            for line in [[x, y, w, 0.0], [x, y, 0.0, h], [x + w, y, 0.0, h]] {
+                add(line);
+            }
+            add([x + w / 2.0 - 20.0, y + h / 2.0 - 20.0, 40.0, 40.0]);
+        }
+    }
+    let mut seen = 0;
+    for y in (4..now.height).step_by(8) {
+        for x in (4..now.width).step_by(8) {
+            let (at_x, at_y) = (f64::from(x) + left, f64::from(y));
+            // The ring of the mark is around its window.
+            let near = |[x, y, w, h]: &[f64; 4]| {
+                (x - 16.0..x + w + 16.0).contains(&at_x) && (y - 16.0..y + h + 16.0).contains(&at_y)
+            };
+            if over.iter().any(near) {
+                continue;
+            }
+            seen += 1;
+            let (is, was) = (now.pixel(x, y), bare.pixel(x, y));
+            assert!(
+                is.iter().zip(was).all(|(a, b)| a.abs_diff(b) <= 2),
+                "{what}: {is:?} at {x}, {y} was {was:?}: {state}"
+            );
+        }
+    }
+    assert!(seen > 1500, "{what}: only {seen} places to look at");
 }
 
 #[test]

@@ -145,6 +145,13 @@ Because Poise is different:
   only passing over changes nothing. Dropped there, or moved there by `move position`, it ends that
   fullscreen, so it is in sight with the focus; in sway it has the focus behind the fullscreen
   window. Escape during a drag of a floating window gives it back the place and size it had.
+- The pointer crosses from screen to screen only where they touch, and slides along every other edge.
+  In sway a fast flick over an edge can land on a screen that does not touch there. A screen with a
+  gap around it is still reached, from the nearest place. When a screen moves or changes scale, the
+  pointer stays at its place on it.
+- `hide_cursor when-typing` leaves the pointer alone while an app has locked or confined it. In sway
+  the app loses it, which disturbs games. An unknown word after `when-typing` is an error; sway reads
+  it as `disable`.
 - A floating window dragged to a screen edge snaps to half, a quarter or all of the screen
   (`floating_snap off` turns it off). Sway leaves it where it is let go.
 - `poise_engine master-stack` has no nested splits to act on: windows move in one flat order,

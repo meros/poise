@@ -321,6 +321,7 @@ impl SharedRuntime {
             }
         };
         consider(&mut earliest, state.next_key_repeat_deadline());
+        consider(&mut earliest, state.next_pointer_hide());
         // A new window settling: wake each frame until it commits or its timeout passes.
         consider(
             &mut earliest,
@@ -382,12 +383,14 @@ impl SharedRuntime {
             state.finish_new_pointers();
             state.color_management_state.flush_pending_infos();
             state.tick_key_repeat();
+            state.tick_pointer_hide();
 
             // The shell answers what waits on its sockets (non-blocking) and sends its events.
             // The engine answers its part after `post_dispatch`, so that a command sees what
             // the commands before it queued (an output change, a frame to capture).
             state.poll_shell();
 
+            state.save_new_touchscreen();
             // Before the frame: an app starts on what it was told while this one is drawn.
             let _ = self.display.flush_clients();
 
