@@ -433,7 +433,11 @@ fn daily_driver_protocols_and_session_lock_work_end_to_end() {
 
 #[test]
 fn sway_ipc_daily_driver_queries_and_nop_binding_events() {
-    let comp = HeadlessCompositor::start(1280, 720);
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("config");
+    let mode = "mode \"posture-jump\" {\nbindsym Escape mode default\n}\n";
+    std::fs::write(&path, mode).expect("write the config");
+    let comp = HeadlessCompositor::start_with_config_file(1280, 720, path);
 
     let mut ipc = comp.ipc();
     let inputs = ipc
@@ -446,7 +450,11 @@ fn sway_ipc_daily_driver_queries_and_nop_binding_events() {
         .expect("get_seats");
     assert!(seats.payload_str().unwrap().contains("seat0"));
 
-    let _ = comp.run_command("mode posture-jump");
+    let entered = comp.run_command("mode posture-jump");
+    assert!(entered.contains("\"success\": true"), "{entered}");
+    // A mode that the config does not have fails, and the one in force stays.
+    let unknown = comp.run_command("mode no-such-mode");
+    assert!(unknown.contains("\"success\": false"), "{unknown}");
     let state = ipc
         .send(poise_ipc::MessageType::GetBindingState, &[])
         .expect("get_binding_state");
