@@ -725,12 +725,13 @@ if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
     }
     # First a lock under `lock_fade`, left with SIGUSR1 (swaylock unlocks). Its frames are opaque, so
     # the fade is over at once; while it could still fade out, nothing is drawn.
+    confirmed="$(confirmed_locks)"
     ipc lock_fade on 1000
     env -u LD_LIBRARY_PATH WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 30 "$SWAYLOCK" -C /dev/null -c 202020 \
         >>"$OUT/swaylock.log" 2>&1 &
     LOCKER=$!
-    for _ in $(seq 1 50); do
-        grep -q 'confirmed locked' "$LOG" && break
+    for _ in $(seq 1 100); do
+        (($(confirmed_locks) > confirmed)) && break
         sleep 0.1
     done
     sleep 1
