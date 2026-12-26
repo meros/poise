@@ -7,7 +7,7 @@ use std::time::Duration;
 use poise_harness::common::{lock, run, unlock};
 use poise_harness::hosted::HostedDesk;
 use poise_harness::raw_client::{A, RawClient};
-use poise_harness::{HeadlessCompositor, RecordedKeyboardEvent, WaylandTestClient};
+use poise_harness::{ClientState, HeadlessCompositor, RecordedKeyboardEvent, WaylandTestClient};
 use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::xdg::shell::client::xdg_popup::XdgPopup;
@@ -33,13 +33,18 @@ fn unplug(comp: &HeadlessCompositor, name: &str) {
     run(comp, &format!("poise_remove_virtual_output {name}"));
 }
 
+/// The screen `name` that is there now. One of that name that was unplugged does not count.
 fn screen(client: &mut WaylandTestClient, name: &str) -> WlOutput {
+    let find = |s: &ClientState| {
+        let live = |o| s.live_outputs.iter().any(|(_, l)| l == o);
+        let mut found = s.outputs.iter().filter(|(o, n)| n == name && live(o));
+        found.next().map(|(o, _)| o.clone())
+    };
     assert!(
-        client.pump_until(|s| s.outputs.iter().any(|(_, n)| n == name)),
+        client.pump_until(|s| find(s).is_some()),
         "no wl_output {name}"
     );
-    let outputs = &client.state.outputs;
-    outputs.iter().rfind(|(_, n)| n == name).unwrap().0.clone()
+    find(&client.state).unwrap()
 }
 
 /// Ask for a layer surface, a bar at the top edge of `output`, without a buffer yet.
