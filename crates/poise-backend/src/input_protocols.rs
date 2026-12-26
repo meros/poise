@@ -293,9 +293,13 @@ impl PoiseState {
             Some(active) => {
                 let clamped =
                     confine_point(&active.region, active.bounds, self.pointer_pos, target);
-                self.forward_pointer_motion_unconstrained(clamped, time_msec);
+                let at = self.along_screens(self.pointer_pos, clamped);
+                self.forward_pointer_motion_unconstrained(at, time_msec);
             }
-            None => self.forward_pointer_motion_unconstrained(target, time_msec),
+            None => {
+                let at = self.along_screens(self.pointer_pos, target);
+                self.forward_pointer_motion_unconstrained(at, time_msec);
+            }
         }
         self.send_relative_motion(dx, dy, dx_unaccel, dy_unaccel, utime);
         self.refresh_pointer_constraint();
@@ -414,7 +418,7 @@ impl PoiseState {
             });
             debug!("pointer constraint deactivated (focus changed)");
             if let (Some(h), Some(o)) = (hint, origin) {
-                self.pointer_pos = Point::new(o.x + h.x as f32, o.y + h.y as f32);
+                self.pointer_pos = self.on_screens(Point::new(o.x + h.x as f32, o.y + h.y as f32));
                 self.cursor_dirty = true;
             }
         }

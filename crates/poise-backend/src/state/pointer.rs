@@ -2,10 +2,11 @@
 
 use std::sync::atomic::Ordering;
 
-use poise_math::Point;
+use poise_math::{Point, Rect};
 use poise_render::CursorDescriptor;
 use poise_scene::SurfaceId;
 use poise_shell::{Handled, HitTarget};
+use poise_types::OutputId;
 use smithay::backend::input::AxisSource;
 use smithay::input::pointer::{AxisFrame, CursorImageStatus, CursorImageSurfaceData};
 use smithay::reexports::wayland_server::Resource;
@@ -90,7 +91,8 @@ impl PoiseState {
     /// Absolute pointer motion without pointer-constraint handling (see `input_protocols`).
     pub(crate) fn forward_pointer_motion_unconstrained(&mut self, pos: Point, time_msec: u32) {
         self.idle_notifier_state.notify_activity(&self.seat);
-        self.pointer_pos = self.clamp_pointer_to_outputs(pos);
+        self.pointer_pos = self.on_screens(pos);
+        self.pointer_screen = self.output_at(self.pointer_pos);
         self.sync_dnd_icon();
 
         // The shell holds the pointer (a drag): no client sees it move, and the shell hears of it
@@ -373,14 +375,73 @@ impl PoiseState {
         }
     }
 
-    pub(super) fn clamp_pointer_to_outputs(&self, pos: Point) -> Point {
-        if let Some(bounds) = self.total_output_bounds() {
-            Point::new(
-                pos.x.clamp(bounds.x, (bounds.right() - 1.0).max(bounds.x)),
-                pos.y.clamp(bounds.y, (bounds.bottom() - 1.0).max(bounds.y)),
-            )
-        } else {
-            pos
+    /// `at`, or the nearest place to it that is on a screen: for a pointer that is put somewhere.
+    /// Without a screen it stays where it is.
+    pub(crate) fn on_screens(&self, at: Point) -> Point {
+        if self.output_at(at).is_some() {
+            return at;
+        }
+        poise_input::nearest_on_screens(&self.screens(), at).unwrap_or(self.pointer_pos)
+    }
+
+    /// Where a pointer at `from` comes to when the mouse moves it towards `to`: along the edges of
+    /// the screens, and over them only where screens touch.
+    pub(crate) fn along_screens(&self, from: Point, to: Point) -> Point {
+        let on_one = self
+            .world
+            .outputs()
+            .any(|(_, o)| o.rect.contains(from) && o.rect.contains(to));
+        if on_one {
+            return to;
+        }
+        poise_input::move_on_screens(&self.screens(), from, to)
+    }
+
+    fn screens(&self) -> Vec<Rect> {
+        self.world.outputs().map(|(_, o)| o.rect).collect()
+    }
+
+    /// The screen the pointer is on. While outputs change one after another, two of them can be
+    /// at the same place for a moment; it stays with the one it was on.
+    pub(super) fn screen_with_pointer(&self) -> Option<OutputId> {
+        self.pointer_screen
+            .filter(|&o| {
+                self.output_rect_for(o)
+                    .is_some_and(|r| r.contains(self.pointer_pos))
+            })
+            .or_else(|| self.output_at(self.pointer_pos))
+    }
+
+    /// The screen under the pointer went from `was` to `now`: the pointer goes with it.
+    pub(super) fn carry_pointer(&mut self, output: OutputId, was: Rect, now: Rect) {
+        let at = Point::new(
+            self.pointer_pos.x - was.x + now.x,
+            self.pointer_pos.y - was.y + now.y,
+        );
+        let at = poise_input::nearest_on_screens(&[now], at);
+        self.put_pointer(at.unwrap_or(self.pointer_pos));
+        self.pointer_screen = Some(output);
+    }
+
+    /// Bring the pointer back on a screen after one came or went.
+    pub(super) fn keep_pointer_on_screens(&mut self) {
+        self.put_pointer(self.on_screens(self.pointer_pos));
+        self.pointer_screen = self.screen_with_pointer();
+    }
+
+    /// Move the pointer without a mouse that moved. The next frame gives it to what is under it
+    /// ([`Self::rebase_pointer`]), and tells the shell when it holds something.
+    fn put_pointer(&mut self, at: Point) {
+        if at == self.pointer_pos {
+            return;
+        }
+        self.pointer_pos = at;
+        self.cursor_dirty = true;
+        // For that frame; a screen came, went or changed, which draws them all anyway.
+        self.scene.damage.mark_full();
+        self.sync_dnd_icon();
+        if self.shell_pointer_capture {
+            self.held_motion = Some(self.now_ms() as u32);
         }
     }
 

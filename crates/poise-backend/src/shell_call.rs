@@ -137,7 +137,7 @@ impl PoiseState {
                     PointerWarp::Relative { dx, dy } => {
                         let base = self.pending_pointer_warps.last().copied();
                         let base = base.unwrap_or(self.pointer_pos);
-                        Point::new(base.x + dx, base.y + dy)
+                        self.along_screens(base, Point::new(base.x + dx, base.y + dy))
                     }
                     PointerWarp::Absolute(at) => at,
                 };

@@ -540,9 +540,8 @@ impl PoiseState {
             });
         }
         let pointer = Point::new(snapshot.pointer.0, snapshot.pointer.1);
-        if self.output_at(pointer).is_some() {
-            self.pointer_pos = pointer;
-        }
+        // The screen it was on may be gone by now.
+        self.pointer_pos = self.on_screens(pointer);
         snapshot
             .windows
             .into_iter()
