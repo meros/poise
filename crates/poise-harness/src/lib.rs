@@ -1242,15 +1242,16 @@ impl WaylandTestClient {
     }
 
     /// Wait for the next configure and return the last size so far: (0, 0) when the compositor has
-    /// only let the client choose. The hang guard ends the wait too.
+    /// only let the client choose. Panics when none comes.
     pub fn wait_for_configure(&mut self) -> (i32, i32) {
         let start_count = self.state.configure_count;
         let mut patience = wait::Patience::new();
-        while !patience.exhausted() {
+        loop {
             let _ = self.queue.roundtrip(&mut self.state);
             if self.state.configure_count > start_count {
                 break;
             }
+            assert!(!patience.exhausted(), "no configure came");
             std::thread::sleep(wait::POLL);
         }
         self.state.last_configure_size.unwrap_or((0, 0))
