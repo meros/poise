@@ -2,9 +2,12 @@
 //! be the same to the bit as with all of it drawn, on SDR and HDR outputs.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use poise_math::{ColorDescription, LinearRgba, Rect, Squircle, Srgba};
-use poise_render::{KmsCapabilities, RenderGraph, VulkanDevicePreference, VulkanRenderBackend};
+use poise_math::{ColorDescription, LinearRgba, Mat4, Rect, Squircle, Srgba};
+use poise_render::{
+    CaptureLook, KmsCapabilities, RenderGraph, VulkanDevicePreference, VulkanRenderBackend,
+};
 use poise_scene::{
     BufferHandle, EffectShape, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceEffectShapeState,
     SurfaceId,
@@ -55,6 +58,8 @@ struct Stage {
     scene: SceneGraph,
     scale: f32,
     color: ColorDescription,
+    /// Night light, where Poise and not the screen applies it.
+    ramp: Option<Arc<[u16]>>,
 }
 
 impl Stage {
@@ -65,6 +70,7 @@ impl Stage {
             scene,
             scale,
             color,
+            ramp: None,
         };
         if layer {
             for (id, rect, z) in [
@@ -193,6 +199,7 @@ impl Stage {
             direct_scanout_enabled: false,
             output_color: self.color.clone(),
             scale: self.scale,
+            sdr_ramp: self.ramp.clone(),
             ..KmsCapabilities::default()
         };
         RenderGraph::compile_for_output(&self.scene, OUT, damage, caps, None)
@@ -313,6 +320,77 @@ fn every_frame_of_an_animation() {
             }
             assert!(hidden > 6, "the wallpaper was cut in {hidden} frames");
             assert!(partial > 6, "only {partial} partial frames");
+        }
+    }
+}
+
+#[test]
+fn half_off_the_screen_faded_zoomed_and_at_night() {
+    let warm: Vec<u16> = [1.0_f32, 0.8, 0.5]
+        .into_iter()
+        .flat_map(|c| (0..256).map(move |i| (i as f32 * 257.0 * c) as u16))
+        .collect();
+    for layer in [false, true] {
+        let mut gpus = backends(layer);
+        for color in outputs() {
+            let mut stage = Stage::new(layer, 1.0, color.clone());
+            stage.ramp = color.is_hdr().then(|| warm.clone().into());
+            let left = stage.window(LEFT, true);
+            let right = stage.window(RIGHT, true);
+            stage.bar();
+            assert!(same_picture(&stage, &mut gpus) > 0.7);
+
+            // Out over the left edge and the top.
+            stage.place(&left, Rect::new(-150.3, 40.7, LEFT.w, LEFT.h), 1.0);
+            stage.place(&right, Rect::new(170.2, -90.0, RIGHT.w, RIGHT.h), 1.0);
+            assert!(same_picture(&stage, &mut gpus) > 0.3);
+            // A tile over another one shows what is really below it.
+            stage.place(&right, Rect::new(100.2, -90.0, RIGHT.w, RIGHT.h), 1.0);
+            same_picture(&stage, &mut gpus);
+
+            // A window that fades hides nothing. The other one still does.
+            stage.place(&left, LEFT, 1.0);
+            stage.place(&right, RIGHT, 0.6);
+            let share = same_picture(&stage, &mut gpus);
+            assert!((0.3..0.5).contains(&share), "{share}");
+
+            // As in the overview.
+            stage.place(&right, RIGHT, 1.0);
+            for id in left.iter().chain(&right) {
+                stage.scene.get_mut(*id).unwrap().transform = Mat4::scale(0.61, 0.61, 1.0);
+            }
+            same_picture(&stage, &mut gpus);
+        }
+    }
+}
+
+/// A screenshot or a shared screen.
+#[test]
+fn captures() {
+    for layer in [false, true] {
+        let mut gpus = backends(layer);
+        for color in outputs() {
+            let mut stage = Stage::new(layer, 1.0, color);
+            stage.window(LEFT, true);
+            stage.window(RIGHT, true);
+            stage.bar();
+            let graph = stage.graph(vec![OUT]);
+            for (wallpaper, clear_color) in [
+                (true, LinearRgba::BLACK),
+                (false, LinearRgba::new(0.0, 0.0, 0.0, 0.0)),
+            ] {
+                let look = CaptureLook {
+                    clear_color,
+                    wallpaper,
+                    size: (640, 400),
+                };
+                let [all, some] = gpus.each_mut().map(|gpu| {
+                    gpu.render_rgba(&graph).unwrap();
+                    gpu.capture_rgba(&graph, look).unwrap();
+                    gpu.capture_rgba(&graph, look).unwrap().1
+                });
+                assert!(all.data == some.data, "wallpaper {wallpaper}, {layer}");
+            }
         }
     }
 }
