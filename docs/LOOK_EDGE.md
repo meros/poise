@@ -66,7 +66,8 @@ again.
 ## Motion
 
 Windows open from 96 % in 300 ms and close in 200, a ring or a pill changes in 150 ms and a window
-is lifted in 300. A ring fades where it is; it never flies from one window to the next. Another tab
+is lifted in 300. Its shadow fits it all the way: only the window is on a spring, never how far the
+shadow reaches. A ring fades where it is; it never flies from one window to the next. Another tab
 shows in one frame. Nothing moves once a change is over, urgent rings and agents' tags included.
 Client content is never stretched ([ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#never-stretch)).
 
