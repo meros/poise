@@ -50,6 +50,7 @@ corners, blur, shadows and animations, in the look `edge`.
 | `open_close` | A window opens (`window_open`) and closes (`window_close`), with its animation |
 | `overview` | The overview opens, or closes ([STEP_BACK.md](STEP_BACK.md)) |
 | `overview_live` | A tenth of a second in the overview, while every window plays a video. `pictures` is how many each may draw in it |
+| `overview_drag` | A tile carried over the pictures of the overview |
 | `idle` | Nothing happens for 30 s |
 
 For each step: instructions, allocations, times the look drew the desktop, frames, configures and

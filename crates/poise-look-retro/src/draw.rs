@@ -285,6 +285,40 @@ fn overview_wants(
             out.push(Want::new(key, None, solid(theme.icon_text), line));
         }
     }
+    if let Some(search) = &overview.search {
+        // An edit field: white in a line, and a bar after the text.
+        let r = whole(search.rect);
+        let inside = Rect::new(r.x + u, r.y + u, r.w - 2.0 * u, r.h - 2.0 * u);
+        let words = |text: &str, color: Rgb| SceneNodeKind::TextLabel {
+            text: text.to_string(),
+            color: color.linear(),
+            font_size: theme.font_size,
+            font: theme.font.clone(),
+        };
+        let width = |text: &str| measure(text, theme.font_size).ceil() + u;
+        let h = size::CAPTION;
+        let y = snap(r.y + (r.h - h) * 0.5);
+        let note = width(&search.note);
+        let text = width(&search.text).min((r.w - note - 24.0).max(1.0));
+        let x = inside.x + 8.0;
+        let pieces = [
+            (solid(theme.line), r),
+            (solid(theme.window), inside),
+            (
+                words(&search.text, theme.menu_text),
+                Rect::new(x, y, text, h),
+            ),
+            (solid(theme.menu_text), Rect::new(x + text + u, y, u, h)),
+            (
+                words(&search.note, theme.menu_disabled_text),
+                Rect::new(inside.right() - 8.0 - note, y, note, h),
+            ),
+        ];
+        for (n, (kind, rect)) in pieces.into_iter().enumerate() {
+            let key = Key::Search(overview.output, n as u16);
+            out.push(Want::new(key, None, kind, whole(rect)));
+        }
+    }
     if let Some(mark) = overview.mark {
         let thick = 3.0 * u;
         let r = whole(mark.expand(thick));

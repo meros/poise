@@ -89,6 +89,7 @@ fn tiles(state: &Value) -> Vec<u64> {
 /// Evdev codes.
 const ESCAPE: u32 = 1;
 const TWO: u32 = 3;
+const BACKSPACE: u32 = 14;
 const TAB: u32 = 15;
 const RETURN: u32 = 28;
 const SHIFT: u32 = 42;
@@ -748,6 +749,131 @@ fn the_users_own_keys_work_in_it() {
     key(&comp, SUPER, false);
     let s = inspect(&comp);
     assert_eq!((active(&comp), workspace(&s).as_str()), (false, "2"), "{s}");
+}
+
+/// Type lower-case letters and spaces.
+fn type_in(comp: &HeadlessCompositor, text: &str) {
+    const ROWS: [(u32, &str); 3] = [(16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm")];
+    for c in text.chars() {
+        let on = |(first, row): &(u32, &str)| row.find(c).map(|i| first + i as u32);
+        press(comp, ROWS.iter().find_map(on).unwrap_or(57));
+    }
+}
+
+fn typed(comp: &HeadlessCompositor) -> String {
+    inspect(comp)["typed"].as_str().expect("open").to_string()
+}
+
+#[test]
+fn typing_finds_windows_and_escape_empties_the_field_first() {
+    let comp = start(config());
+    let (mut a, ida) = open(&comp, "letter", 0xFF80_2020);
+    let (mut b, idb) = open(&comp, "log", 0xFF20_8020);
+    run(&comp, "workspace 2");
+    let (mut c, idc) = open(&comp, "browser log", 0xFF20_8020);
+    run(&comp, "workspace 1");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    run(&comp, "poise_overview open");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    let configures = |c: &[&WaylandTestClient]| -> Vec<_> {
+        c.iter().map(|c| c.state.configure_count).collect()
+    };
+    let told = configures(&[&a, &b, &c]);
+    assert_eq!(inspect(&comp)["marked"].as_u64(), Some(idb));
+
+    // A space alone is no search.
+    type_in(&comp, " l");
+    assert_eq!(typed(&comp), "l");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    assert_eq!(tiles(&inspect(&comp)), [ida, idb, idc]);
+    assert_eq!(inspect(&comp)["marked"].as_u64(), Some(idb), "it stays");
+    type_in(&comp, "og");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    assert_eq!(tiles(&inspect(&comp)), [idb, idc], "and no empty place");
+    // Every word has to be there, in any order. The mark goes to what is found.
+    type_in(&comp, " bro");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    let s = inspect(&comp);
+    assert_eq!(tiles(&s), [idc]);
+    assert_eq!(s["marked"].as_u64(), Some(idc));
+    press(&comp, LEFT);
+    assert_eq!(inspect(&comp)["marked"].as_u64(), Some(idc), "only that");
+
+    // Nothing is found: Return waits for another word.
+    type_in(&comp, "x");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    assert_eq!(inspect(&comp)["marked"].as_u64(), None);
+    press(&comp, RETURN);
+    assert!(active(&comp));
+    press(&comp, BACKSPACE);
+    assert_eq!(typed(&comp), "log bro");
+
+    press(&comp, ESCAPE);
+    assert!(active(&comp), "the first one empties the field");
+    assert_eq!(typed(&comp), "");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    assert!(tiles(&inspect(&comp)).contains(&ida));
+    press(&comp, ESCAPE);
+    assert!(!active(&comp));
+    assert_eq!(inspect(&comp)["focused"].as_u64(), Some(idb));
+    assert_eq!(configures(&[&a, &b, &c]), told, "no program was told");
+
+    // It starts empty the next time, and Return goes to what was found.
+    run(&comp, "poise_overview open");
+    assert_eq!(typed(&comp), "");
+    type_in(&comp, "browser");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    press(&comp, RETURN);
+    assert!(!active(&comp));
+    assert_eq!(inspect(&comp)["focused"].as_u64(), Some(idc));
+}
+
+/// The title of a tab in the back is marked, inside the picture, and Return brings it to the front.
+#[test]
+fn typing_finds_a_window_behind_a_tab() {
+    let comp = start(config());
+    let (mut a, ida) = open(&comp, "apple", 0xFF80_2020);
+    run(&comp, "layout tabbed");
+    let (mut b, idb) = open(&comp, "berry", 0xFF20_8020);
+    settle(&comp, &mut [&mut a, &mut b]);
+    run(&comp, "poise_overview open");
+    settle(&comp, &mut [&mut a, &mut b]);
+    assert!(!tiles(&inspect(&comp)).contains(&ida));
+    type_in(&comp, "apple");
+    settle(&comp, &mut [&mut a, &mut b]);
+    let s = inspect(&comp);
+    assert_eq!(tiles(&s), [ida]);
+    assert_eq!(s["marked"].as_u64(), Some(ida));
+    assert_eq!(s["focused"].as_u64(), Some(idb));
+    press(&comp, RETURN);
+    assert_eq!(inspect(&comp)["focused"].as_u64(), Some(ida));
+}
+
+/// With Super held a letter is the user's binding, also while there is something in the field.
+#[test]
+fn bindings_work_while_something_is_typed() {
+    let comp = start(bound(
+        "bindsym $mod+1 workspace number 1\nbindsym $mod+t move container to workspace number 5\nbindsym $mod+2 workspace number 2",
+    ));
+    let (mut a, _) = open(&comp, "apple", 0xFF80_2020);
+    let (mut b, _) = open(&comp, "berry", 0xFF20_8020);
+    settle(&comp, &mut [&mut a, &mut b]);
+    run(&comp, "poise_overview open");
+    type_in(&comp, "apple");
+    settle(&comp, &mut [&mut a, &mut b]);
+    key(&comp, SUPER, true);
+    type_in(&comp, "t");
+    key(&comp, SUPER, false);
+    settle(&comp, &mut [&mut a, &mut b]);
+    assert_eq!(typed(&comp), "apple");
+    assert!(active(&comp));
+    let names: Vec<_> = pictures(&inspect(&comp)).into_iter().map(|p| p.0).collect();
+    assert_eq!(names, ["1", "5"], "the found one went, not the focused one");
+    key(&comp, SUPER, true);
+    press(&comp, TWO);
+    key(&comp, SUPER, false);
+    assert!(!active(&comp));
+    assert_eq!(workspace(&inspect(&comp)), "2");
 }
 
 #[test]

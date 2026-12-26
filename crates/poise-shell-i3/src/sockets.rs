@@ -153,6 +153,7 @@ impl ShellI3 {
                 let labels = o.labels.iter().map(|l| json!([l.key, l.name, l.note]));
                 labels.collect::<Vec<_>>()
             }),
+            "typed": overview.map(|o| &o.typed),
             "windows": windows,
             "focused": focused,
             "workspace": self

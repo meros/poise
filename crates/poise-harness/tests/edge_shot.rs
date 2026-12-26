@@ -466,6 +466,23 @@ fn the_overview_of_the_workspaces() {
     comp.run_command("poise_button 272 0");
     settle(&mut clients);
     shoot("2-open-new-workspace");
+    // Typed: `l`, `e`.
+    for code in [38, 18] {
+        comp.run_command(&format!("poise_key {code} 1"));
+        comp.run_command(&format!("poise_key {code} 0"));
+    }
+    settle(&mut clients);
+    shoot("2-open-typed");
+    // `br` instead, in a picture with other windows.
+    for code in [14, 14, 48, 19] {
+        comp.run_command(&format!("poise_key {code} 1"));
+        comp.run_command(&format!("poise_key {code} 0"));
+    }
+    settle(&mut clients);
+    shoot("2-open-typed-again");
+    comp.run_command("poise_key 1 1");
+    comp.run_command("poise_key 1 0");
+    settle(&mut clients);
     // Down (108): the picture below.
     comp.run_command("poise_key 108 1");
     comp.run_command("poise_key 108 0");

@@ -17,7 +17,8 @@ desktop on top. It is written in Rust.
 - **A new version without logging out.** `poise-host ctl switch` replaces the running Poise while
   every app stays open. A Poise that crashes starts again the same way.
 - **An overview** of all workspaces, small and live, that follows four fingers on the touchpad, and
-  workspaces that follow them sideways. A key can open it too: see [SETTINGS.md](docs/SETTINGS.md).
+  workspaces that follow them sideways. Drag windows in it, also to another screen, and type to find
+  one. A key can open it too: see [SETTINGS.md](docs/SETTINGS.md).
 - **Its own look**, [Edge, lift, glass](docs/LOOK_EDGE.md): the edge shows the focus, a shadow shows
   what is loose. There is a retro look too.
 - **Two more layouts** beside sway's tree: master-stack and a scrolling strip. See

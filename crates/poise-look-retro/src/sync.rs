@@ -24,6 +24,8 @@ pub(crate) enum Key {
     Label(OutputId, Option<SpaceId>, u16),
     /// A line around the empty last place of an overview, or of the plus in it, numbered.
     NewPlace(OutputId, u16),
+    /// A piece of the field with what was typed in an overview, numbered.
+    Search(OutputId, u16),
     /// A line around the picked one in the overview, numbered.
     Mark(OutputId, u16),
     Menu(u16),
