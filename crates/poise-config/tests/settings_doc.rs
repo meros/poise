@@ -81,7 +81,7 @@ fn the_settings_of_edge_have_the_defaults_shown() {
 
 #[test]
 fn every_command_is_documented() {
-    let src = include_str!("../../poise-wm/src/command.rs");
+    let src = include_str!("../../poise-wm/src/command/parse.rs");
     let mut names = arms(
         src,
         "match head.to_ascii_lowercase().as_str() {",
