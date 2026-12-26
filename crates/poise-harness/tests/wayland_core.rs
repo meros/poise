@@ -730,10 +730,10 @@ fn tier3_real_wayland_clients_render_tiled_overview_and_glass_via_llvmpipe() {
     let overview_png = out_dir.path().join("tier3-overview.png");
     let (overview_frame, overview_meta) = comp.capture_png(&overview_png);
     // The overview scales the live windows themselves. Beside the empty last place they are below
-    // half their size, so each of the three is made smaller in steps, and the panel over them.
+    // half their size, so each of the three is made smaller in steps.
     assert_eq!(
         overview_meta["mipmap_passes"].as_u64(),
-        Some(4),
+        Some(3),
         "{overview_meta}"
     );
     assert!(
@@ -743,7 +743,7 @@ fn tier3_real_wayland_clients_render_tiled_overview_and_glass_via_llvmpipe() {
     let margin = overview_frame.pixel(12, 12);
     assert!(
         margin[0] < 64 && margin[1] < 64 && margin[2] < 72,
-        "the overview's margin should show the dark backdrop, not a window: {margin:?}"
+        "the overview's margin should show the dark desktop, not a window: {margin:?}"
     );
 }
 

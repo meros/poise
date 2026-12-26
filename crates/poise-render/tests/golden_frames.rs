@@ -672,7 +672,7 @@ fn golden_overview_live_windows() {
     let (frame, stats) = gpu.render_graph(&graph).expect("render the overview");
     assert_eq!(stats.unique_surface_sources, 4);
 
-    // The corner is outside every cell.
+    // The corner is outside every cell: the desktop's own background.
     let corner = frame.pixel(6, 6);
     assert!(
         corner[0] < 60 && corner[1] < 60 && corner[2] < 80,

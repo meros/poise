@@ -1,6 +1,6 @@
 //! Draws one compiled `RenderGraph`: the same steps as `gles/mod.rs`, on Vulkan.
 
-use crate::copies::{COPY_BELOW, CopyOf, Picture};
+use crate::copies::Picture;
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -8,7 +8,7 @@ use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Mat3, Mat4, Rect, RenderingIntent, Squircle,
     Srgba, SurfaceColorTransform, TransferFunction, gamut_conversion_matrix,
 };
-use poise_scene::{EffectShape, HeavySides, MAX_EFFECT_SHAPES};
+use poise_scene::{EffectShape, HeavySides, MAX_EFFECT_SHAPES, SurfaceId};
 use poise_types::{FillKey, FontFamily, GlassSurfaceKind, LayerEffects, WindowBlur};
 
 use super::device::{Device, Image, ImageState};
@@ -76,7 +76,7 @@ pub(super) struct FrameContext<'a> {
     pub wallpaper: Option<&'a Texture>,
     pub cursor: Option<&'a Texture>,
     pub pool: &'a OutputPool,
-    pub pyramids: &'a HashMap<CopyOf, Pyramid>,
+    pub pyramids: &'a HashMap<SurfaceId, Pyramid>,
     pub edge_colors: &'a HashMap<u64, LinearRgba>,
     pub atlas: &'a Image,
     /// The graph's gamma-control ramp.
@@ -442,7 +442,7 @@ impl FrameContext<'_> {
             stats.blur_band_slices += repeated.blur_band_slices;
         }
         for pass in &graph.passes {
-            if let PassKind::MipmapDownscale { .. } | PassKind::WallpaperCopy { .. } = pass.kind {
+            if let PassKind::MipmapDownscale { .. } = pass.kind {
                 stats.mipmap_passes += 1;
             }
         }
@@ -500,9 +500,7 @@ impl FrameContext<'_> {
         };
         rec.open(self.dev, scene, load, limits.scissor(canvas.size));
         if let Some(wallpaper) = self.wallpaper {
-            let [w, h] = canvas.size_f32();
-            let whole = Rect::new(0.0, 0.0, w, h);
-            self.draw_wallpaper(rec, canvas, colors, wallpaper, whole, 1.0)?;
+            self.draw_wallpaper(rec, canvas, colors, wallpaper, 1.0)?;
         }
         for pass in &graph.passes {
             match &pass.kind {
@@ -538,7 +536,6 @@ impl FrameContext<'_> {
                 }
                 PassKind::LiquidGlass { .. } => stats.liquid_glass_passes += 1,
                 PassKind::MipmapDownscale { .. }
-                | PassKind::WallpaperCopy { .. }
                 | PassKind::OffscreenGroup { .. }
                 | PassKind::BackdropBlur { .. } => {}
             }
@@ -662,24 +659,20 @@ impl FrameContext<'_> {
             scale_clip(clip, scale * quad_local_units(world))
         };
         match op {
-            DrawOp::Wallpaper {
-                rect,
-                opacity,
-                plain,
-            } => {
+            DrawOp::Wallpaper { rect, opacity } => {
                 if *opacity <= 0.001 {
                     return Ok(());
                 }
-                let r = canvas.to_phys(*rect);
                 if let Some(wallpaper) = self.wallpaper {
-                    return self.draw_wallpaper(rec, canvas, colors, wallpaper, r, *opacity);
+                    return self.draw_wallpaper(rec, canvas, colors, wallpaper, *opacity);
                 }
+                let r = canvas.to_phys(*rect);
                 self.draw_solid(
                     rec,
                     canvas,
                     Mat4::translation(r.x, r.y, 0.0),
                     (r.w, r.h),
-                    colors.ui(*plain),
+                    LinearRgba::BLACK,
                     *opacity,
                     None,
                     0.0,
@@ -849,10 +842,7 @@ impl FrameContext<'_> {
                     && fill_key.is_none()
                     && SceneSpace::is_sdr_light(color_description)
                     && (shown.0 < tw * 0.85 || shown.1 < th * 0.85)
-                    && let Some(level) = self
-                        .pyramids
-                        .get(&CopyOf::Surface(*surface))
-                        .and_then(|p| p.select(shown))
+                    && let Some(level) = self.pyramids.get(surface).and_then(|p| p.select(shown))
                 {
                     let uv = tex.source_uv(*src_rect);
                     return self.draw_linear(rec, canvas, m, size, level, uv, *opacity, clip);
@@ -1302,18 +1292,17 @@ impl FrameContext<'_> {
         )
     }
 
-    /// The wallpaper, cropped to fill `dst` (physical pixels of the canvas).
+    /// The wallpaper, cropped to fill the output.
     fn draw_wallpaper(
         &self,
         rec: &mut Recorder,
         canvas: Canvas,
         colors: &Colors,
         wallpaper: &Texture,
-        dst: Rect,
         opacity: f32,
     ) -> Result<(), RenderError> {
         let (w, h) = (wallpaper.image.width as f32, wallpaper.image.height as f32);
-        let (dw, dh) = (dst.w, dst.h);
+        let [dw, dh] = canvas.size_f32();
         let aspect = dw / dh;
         let crop = if w / h > aspect {
             let cw = h * aspect;
@@ -1322,17 +1311,7 @@ impl FrameContext<'_> {
             let ch = w / aspect;
             Rect::new(0.0, (h - ch) * 0.5, w, ch)
         };
-        let at = Mat4::translation(dst.x, dst.y, 0.0);
-        if dw < crop.w * COPY_BELOW
-            && let Some(level) = self
-                .pyramids
-                .get(&CopyOf::Wallpaper)
-                .and_then(|p| p.select((dw * w / crop.w, dh * h / crop.h)))
-        {
-            let uv = wallpaper.source_uv(Some(crop));
-            return self.draw_linear(rec, canvas, at, (dw, dh), level, uv, opacity, None);
-        }
-        let mut draw = SurfaceDraw::plain(at, (dw, dh), true, srgb_to(colors));
+        let mut draw = SurfaceDraw::plain(Mat4::IDENTITY, (dw, dh), true, srgb_to(colors));
         draw.src = Some(crop);
         draw.opacity = opacity;
         self.draw_surface(rec, canvas, wallpaper, &draw)

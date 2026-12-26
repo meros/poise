@@ -18,11 +18,10 @@ pub(crate) enum Key {
     Piece(ItemKey, u16),
     /// A line of the outline of `Desktop.previews[i]`, numbered.
     Preview(u16, u16),
-    /// The desktop behind the windows of a picture.
-    Picture(SpaceId),
     /// A piece of what stands below a picture, or below the empty last place, numbered.
     Label(OutputId, Option<SpaceId>, u16),
-    /// A line around the empty last place of an overview, or of the plus in it, numbered.
+    /// A line around the empty last place of an overview, of the plus in it, or around a picture
+    /// without windows, numbered.
     NewPlace(OutputId, u16),
     /// A piece of the field with what was typed in an overview, numbered.
     Search(OutputId, u16),

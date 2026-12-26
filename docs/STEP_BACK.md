@@ -23,12 +23,19 @@ base. That comes first, in small steps that change nothing on the screen.
 | The empty last place | A click makes a new workspace, a drop moves the window there. It gets the lowest free number |
 
 - **Order:** as in the bar (sway's order), never the latest used, so that places stay put.
-- **Each picture is the whole workspace:** its layout, its gaps, its wallpaper. Titles of tabs show;
-  the windows behind them do not. Typing finds them, and marks their title.
-- **Under each picture:** the key that goes there, the name, and the marked window's title or the
-  number of windows. The workspace you came from has a filled key.
-- **Panels** stay in place at full size, above it, and get their clicks and scrolls. The layers `bottom` and `background` belong to
-  each picture.
+- **The wallpaper stays put,** at its full size, while the overview opens, is open and closes. Only
+  the windows shrink. The first version gave each workspace a small wallpaper of its own on a dim
+  background; the owner tried it and wanted one wallpaper with only windows on it.
+- **Each picture is the windows of a workspace,** in their layout, with their gaps and shadows and
+  nothing behind or around them. Titles of tabs show; the windows behind them do not. Typing finds
+  them, and marks their title.
+- **A thin line** shows a workspace only where no window does: around one without windows, around
+  the empty last place, which has a plus sign, and around the one that a carried window is over.
+- **Under each picture,** on a small plate so that it can be read on any wallpaper: the key that
+  goes there, the name, and the marked window's title or the number of windows. The workspace you
+  came from has a filled key.
+- **Panels** stay in place at full size, above it, and get their clicks and scrolls. The
+  layers `bottom` and `background` stay in place too, below the pictures.
 - **Screens:** every screen shows its own workspaces. One with a fullscreen window is left alone,
   unless it has the focus: a film goes on.
 - **A click** on the frame or the title of a window counts as the window, and beside its windows as
@@ -170,7 +177,7 @@ any point for a floating window.
   that the screen is not drawn again for each.
 - **The first frame is the risk.** Every window needs a small copy to look clear: about 7 MB for a
   full 2880x1800 window and 11 MB for 3840x2160, by arithmetic. Poise keeps 64 MB of them, and more
-  while they are in use. A window has one, drawn below half its size, and so has the wallpaper. A
+  while they are in use. A window has one, drawn below half its size. A
   frame copies at most 12 million pixels, two such windows, nearest first (`copies.rs`); until its
   turn a window is drawn from the copy of what it showed before, or from its full picture.
 - **Animation time** is the look's, for windows that find their place. The overview has no setting

@@ -12,7 +12,7 @@ use poise_math::{Point, Rect};
 
 /// Free around the grid, and between its pictures.
 const MARGIN: f32 = 40.0;
-const GAP: f32 = 32.0;
+pub const GAP: f32 = 32.0;
 /// Below each picture, for its key, name and title.
 const LABEL: f32 = 40.0;
 /// Between a picture and its label.

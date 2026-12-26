@@ -305,7 +305,8 @@ fn escape_and_a_drop_on_nothing_give_it_back() {
     same(desk.drawn(a), [0.0, 0.0, W / 2.0, H]);
 }
 
-/// The place is seen: it is tinted above the window that is there now.
+/// The place is seen: it is tinted above the window that is there now, and only there. The
+/// workspace has a line around it while something is over it.
 #[test]
 fn the_preview_is_above_the_windows() {
     let mut desk = Desk::new(HeadlessCompositor::start_with_gles(
@@ -323,6 +324,11 @@ fn the_preview_is_above_the_windows() {
     };
     let (target, low) = (desk.drawn(b), part(desk.drawn(b), 0.5, 0.95));
     let plain = look(&desk, low);
+    let [x, y, w, h] = desk.picture("1").expect("its picture");
+    let beside = [(x + w + 8.0, y + h * 0.9), (x + w * 0.9, y + h + 10.0)];
+    let wallpaper = beside.map(|at| look(&desk, at));
+    let line = |desk: &Desk| [-1.0, 0.0, 1.0].map(|by| look(desk, (x + by, y + h * 0.5)));
+    let no_line = line(&desk);
     desk.carry(a, part(target, 0.95, 0.2));
     desk.settle();
     let place = desk.preview().expect("a place");
@@ -332,6 +338,8 @@ fn the_preview_is_above_the_windows() {
         "clear of the copy"
     );
     assert_ne!(look(&desk, low), plain);
+    assert_eq!(beside.map(|at| look(&desk, at)), wallpaper, "not outside");
+    assert_ne!(line(&desk), no_line);
     desk.button(false);
     desk.settle();
     assert_eq!(look(&desk, low), plain, "and gone after the drop");
