@@ -465,12 +465,12 @@ impl WmState {
                 Some(focus) => self.set_focus(focus, events),
                 None => self.sync_focus_to_active_workspace(events),
             }
-        } else if left && self.workspace_of(id) != Some(target.workspace) {
-            if let Some(next) = self.focus_left_behind(target.workspace, parent)
-                && self.active_workspace_id() == Some(target.workspace)
-            {
-                self.set_focus(next, events);
-            }
+        } else if left
+            && self.workspace_of(id) != Some(target.workspace)
+            && self.active_workspace_id() == Some(target.workspace)
+            && let Some(next) = self.focus_left_behind(target.workspace, parent)
+        {
+            self.set_focus(next, events);
         }
         if let Some(parent) = parent {
             self.reap_empty(parent);
