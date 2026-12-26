@@ -226,6 +226,7 @@ pub struct SceneNode {
     /// cuts everything: solids, text, surfaces with their subsurfaces, materials. Popups are not
     /// under their window's group, so it never cuts them. The renderer snaps its edges to whole
     /// pixels; under a transform that is not axis-aligned it clips to its screen bounding box.
+    /// Equal to `local_rect`, it stays so while a spring moves that (`SceneGraph::animate_rect_to`).
     pub clip_rect: Option<Rect>,
     pub z_index: i32,
     pub visible: bool,

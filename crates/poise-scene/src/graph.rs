@@ -719,6 +719,7 @@ impl SceneGraph {
             return views;
         }
         let mut animating = false;
+        let mut cuts_moved = false;
         let mut changed_nodes: Vec<(SceneNodeId, Rect, Rect)> = Vec::new();
         let rest_scale = self.rest_scale;
         for node in self.nodes.values_mut() {
@@ -732,6 +733,10 @@ impl SceneGraph {
                 let next = spring.current();
                 if !prev.approx_eq(next, 0.01) {
                     changed_nodes.push((node.id, prev, next));
+                    if node.clip_rect == Some(prev) {
+                        node.clip_rect = Some(next);
+                        cuts_moved = true;
+                    }
                     node.local_rect = next;
                 }
                 animating |= still;
@@ -753,6 +758,10 @@ impl SceneGraph {
                 self.node_revs.insert(id, self.generation);
                 // Rects and opacity only: no node changes its place in the paint order.
                 self.record_touch(id);
+            }
+            if cuts_moved {
+                // What they cut comes into sight or goes.
+                self.structure_changed();
             }
             // The parts of a window move together, under one parent.
             let mut above: Option<(SceneNodeId, Mat4)> = None;

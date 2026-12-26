@@ -1591,9 +1591,11 @@ impl SceneReconciler {
                 continue;
             }
             let flight = self.journeys.strip(g.id);
-            if flight.is_some_and(|f| f.waits)
-                && let Some(strip) = strips.get_mut(&g.id)
-            {
+            let travels = self.passages.travels(g.space);
+            let waits = flight.is_some_and(|f| f.waits)
+                || travels && g.space.is_some_and(|s| self.passages.waits(s));
+            if waits && let Some(strip) = strips.get_mut(&g.id) {
+                // It goes with its windows, and they wait.
                 strip.seen = true;
                 continue;
             }
@@ -1601,6 +1603,7 @@ impl SceneReconciler {
             // In a picture they glide as the windows there do.
             let glides = parent == scene.root
                 || flight.is_some()
+                || travels
                 || (g.space.and_then(|s| desktop.space(s))).is_some_and(|s| s.picture.is_some());
             let z = self.heights[index];
             let bar = Rect::new(

@@ -122,6 +122,11 @@ impl Settle {
             .retain(|w, h| live.contains(w) && (held.contains(w) || holding.contains(&h.space)));
     }
 
+    /// The whole of `space` waits this frame, also what floats or is fullscreen in it.
+    pub fn hold_space(&mut self, space: SpaceId) {
+        self.holding.insert(Some(space));
+    }
+
     /// Whether `window` opened and is not drawn yet.
     #[must_use]
     pub fn is_opening(&self, window: WindowId) -> bool {

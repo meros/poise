@@ -20,6 +20,7 @@ use crate::cover::{self, Covers, DrawnPlace, Dress};
 use crate::edge::{self, EdgeState, EdgeStyle, Place};
 use crate::journey::{Flight, Journeys};
 use crate::overview::OverviewState;
+use crate::passage::{self, Part, Passages};
 use crate::settle::Settle;
 
 /// Visual tuning for `SceneReconciler`.
@@ -260,6 +261,7 @@ impl WindowNodes {
 struct SpaceSeen {
     /// On screen, or about to be.
     visible: bool,
+    output: Option<OutputId>,
 }
 
 /// Bands of heights at the root, low to high. Each item takes [`Z_STEP`] of them, so that the
@@ -268,6 +270,9 @@ const Z_TILES: (i32, i32) = (10, 249);
 /// Fullscreen and what is above it, below the `top` layer (600).
 const Z_FULLSCREEN: (i32, i32) = (500, 599);
 const Z_STEP: i32 = 4;
+/// How much higher the tiles of a workspace are that goes to another output: above the windows of
+/// every output it passes.
+const Z_TRAVELS: i32 = 120;
 /// Spaces that show moved are drawn in a group of their own, from here, above the `bottom` layer.
 const Z_SPACES: (i32, i32) = (-80, -11);
 
@@ -481,6 +486,8 @@ pub struct SceneReconciler {
     pub(crate) covers: Covers,
     /// The overview of the workspaces.
     pub(crate) overview: OverviewState,
+    /// Workspaces that go to another output, and what they cover and uncover.
+    pub(crate) passages: Passages,
     /// What flies from one picture of the overview to another.
     pub(crate) journeys: Journeys,
     metrics: (MetricsKey, LookMetrics),
@@ -537,6 +544,7 @@ impl SceneReconciler {
             edge: EdgeState::default(),
             covers: Covers::default(),
             overview: OverviewState::default(),
+            passages: Passages::default(),
             journeys: Journeys::default(),
             metrics,
             output_metrics: BTreeMap::new(),
@@ -703,6 +711,17 @@ impl SceneReconciler {
     #[must_use]
     pub fn space_group(&self, space: SpaceId) -> Option<SceneNodeId> {
         self.space_groups.get(&space).copied()
+    }
+
+    /// The node that cuts `space` to its place, while it has one.
+    pub(crate) fn space_clip(&self, space: SpaceId) -> Option<SceneNodeId> {
+        self.space_clips.get(&space).copied()
+    }
+
+    /// The output that `space` showed on in the last pass, if it showed.
+    pub(crate) fn last_shown_on(&self, space: SpaceId) -> Option<OutputId> {
+        let seen = self.spaces_seen.get(&space).filter(|s| s.visible)?;
+        seen.output
     }
 
     /// Whether `space` has stopped moving, wherever it is drawn.
@@ -1025,11 +1044,23 @@ impl SceneReconciler {
             .retain(|id, _| desktop.space(*id).is_some());
 
         for space in &desktop.spaces {
-            let target = space.view;
+            let part = self.passages.part(space.id);
+            let waits = self.passages.waits(space.id);
+            let below_other = matches!(part, Some(Part::Sinks | Part::Rises));
+            let target = match part {
+                Some(Part::Sinks) => passage::below(space),
+                Some(Part::Rises | Part::Travels) => passage::whole(space),
+                None => space.view,
+            };
+            // What sinks or rises stays on its own output.
+            let clip_to = (space.output.filter(|_| below_other))
+                .and_then(|o| world.output(o))
+                .map_or(space.clip, |o| o.rect);
             let at_place = target.offset == poise_math::Point::ZERO && target.scale == 1.0;
             // Kept to part of the desktop at rest, as a strip whose viewport is at its start.
             let clipped = target.is_visible() && all_outputs.is_some_and(|all| space.clip != all);
             let moved = target.is_visible() && !(at_place && target.opacity == 1.0)
+                || below_other
                 || clipped
                 || space.picture.is_some();
             let has_items = desktop.items.iter().any(|i| i.space() == Some(space.id));
@@ -1052,10 +1083,10 @@ impl SceneReconciler {
                         SceneNodeKind::Group {
                             offscreen_required: false,
                         },
-                        space.clip,
+                        clip_to,
                     );
                     if let Some(n) = scene.get_mut(clip) {
-                        n.clip_rect = Some(space.clip);
+                        n.clip_rect = Some(clip_to);
                     }
                     self.space_clips.insert(space.id, clip);
                     let group = scene.add_node(
@@ -1063,11 +1094,15 @@ impl SceneReconciler {
                         SceneNodeKind::Group {
                             offscreen_required: false,
                         },
-                        space.clip,
+                        clip_to,
                     );
                     // From where it was last drawn: at rest, or out of sight at the place it
                     // comes in from.
-                    let start = if seen.is_some_and(|s| s.visible) {
+                    let start = if part == Some(Part::Sinks) {
+                        passage::whole(space)
+                    } else if part == Some(Part::Rises) {
+                        passage::below(space)
+                    } else if seen.is_some_and(|s| s.visible) {
                         View::REST
                     } else {
                         space.enter_from.unwrap_or(View {
@@ -1087,26 +1122,43 @@ impl SceneReconciler {
                 None => None,
             };
             if let Some(group) = group {
-                scene.move_view(group, to, space.pivot, transition, now_ms);
+                if !waits {
+                    // Scaled around another output's middle it would jump.
+                    let pivot = (part == Some(Part::Travels))
+                        .then(|| scene.view_pivot(group))
+                        .flatten()
+                        .unwrap_or(space.pivot);
+                    scene.move_view(group, to, pivot, transition, now_ms);
+                }
+                // Nobody means what goes away.
+                let hits = (part == Some(Part::Sinks)).then_some(Rect::ZERO);
+                scene.set_hit_place(group, hits);
                 let back = !moved && scene.node_view_settled(group);
                 if !has_items || back {
                     self.drop_space_group(space.id, scene);
+                } else if part == Some(Part::Travels) {
+                    if !waits {
+                        self.move_cut(space, clipped, group, scene);
+                    }
                 } else if moved {
                     if let Some(clip) = self.space_clips.get(&space.id).copied()
                         && let Some(n) = scene.get_mut(clip)
-                        && (n.clip_rect != Some(space.clip) || n.local_rect != space.clip)
+                        && (n.clip_rect != Some(clip_to)
+                            || n.local_rect != clip_to
+                            || n.anim_rect.is_some())
                     {
-                        n.clip_rect = Some(space.clip);
-                        n.local_rect = space.clip;
+                        n.clip_rect = Some(clip_to);
+                        n.local_rect = clip_to;
+                        n.anim_rect = None;
                     }
                     // Drawn only where its output is, until it is back at rest: on the way
                     // back the desktop already says all outputs.
-                    let only_output = Some(space.clip);
+                    let only_output = Some(clip_to);
                     if let Some(n) = scene.get_mut(group)
-                        && (n.only_output != only_output || n.local_rect != space.clip)
+                        && (n.only_output != only_output || n.local_rect != clip_to)
                     {
                         n.only_output = only_output;
-                        n.local_rect = space.clip;
+                        n.local_rect = clip_to;
                     }
                     // Unlike the clip above it, this one moves with the picture.
                     let part = space.picture;
@@ -1120,7 +1172,8 @@ impl SceneReconciler {
             self.spaces_seen.insert(
                 space.id,
                 SpaceSeen {
-                    visible: target.is_visible(),
+                    visible: space.view.is_visible(),
+                    output: space.output,
                 },
             );
         }
@@ -1128,7 +1181,13 @@ impl SceneReconciler {
         // Spaces that show moved are below what is at the root, in the order of their items.
         let mut z = Z_SPACES.0;
         let mut placed: Vec<SpaceId> = Vec::new();
-        for space in desktop.items.iter().filter_map(Item::space) {
+        // What goes to another output is above all of them.
+        let spaces = |travels: bool| {
+            let passages = &self.passages;
+            (desktop.items.iter().filter_map(Item::space))
+                .filter(move |s| passages.travels(Some(*s)) == travels)
+        };
+        for space in spaces(false).chain(spaces(true)) {
             let Some(&group) = self.space_groups.get(&space) else {
                 continue;
             };
@@ -1152,6 +1211,25 @@ impl SceneReconciler {
         }
     }
 
+    /// Let what cuts a space go along to its new output, in step with its windows. One that is not
+    /// `clipped` there is not cut on the way either.
+    fn move_cut(&self, space: &Space, clipped: bool, group: SceneNodeId, scene: &mut SceneGraph) {
+        if let Some(clip) = self.space_clip(space.id) {
+            if clipped {
+                set_node_rect(scene, clip, space.clip, true, self.config.spring);
+            } else if scene.get(clip).is_some_and(|n| n.clip_rect.is_some())
+                && let Some(n) = scene.get_mut(clip)
+            {
+                n.clip_rect = None;
+            }
+        }
+        if scene.get(group).is_some_and(|n| n.only_output.is_some())
+            && let Some(n) = scene.get_mut(group)
+        {
+            n.only_output = None;
+        }
+    }
+
     /// The height of each item, in the order of `desktop.items`: by its place in that order,
     /// within the band of tiles, or of what is fullscreen and above.
     /// The items are in the order they are drawn in, so no item takes a lower band than one
@@ -1172,7 +1250,14 @@ impl SceneReconciler {
         // The height of the run of tiles that the last ranked item belongs to, and whether that
         // run is what the user moved last: those are above the others, never in their run.
         let mut tiles_at: Option<(i32, bool)> = None;
+        let mut sinking = Z_TILES.0;
         for item in &desktop.items {
+            if self.passages.sinks(item.space()) {
+                // In a group of its own: they keep their order, and lift nothing outside of it.
+                self.heights.push(sinking);
+                sinking = (sinking + Z_STEP).min(Z_TILES.1 - (Z_STEP - 1));
+                continue;
+            }
             let fullscreen = match item {
                 Item::Window(p) => p.in_fullscreen,
                 Item::Group(g) => g.in_fullscreen,
@@ -1208,7 +1293,13 @@ impl SceneReconciler {
                 }
             };
             tiles_at = tile.then_some((z, lifted));
-            self.heights.push(z);
+            let above = if band == 0 && self.passages.travels(item.space()) {
+                Z_TRAVELS
+            } else {
+                0
+            };
+            self.heights
+                .push((z + above).min(tops[band] - (Z_STEP - 1)));
         }
     }
 
@@ -1401,6 +1492,7 @@ impl SceneReconciler {
 
         self.note_crossing_places(desktop, scene);
         self.step_journeys(desktop, scene, now_ms);
+        self.step_passages(desktop, world, around.held, scene);
         self.update_spaces(desktop, world, scene, now_ms);
         self.step_covers(desktop, world, around.held, scene, now_ms);
         self.update_heights(desktop);
@@ -1428,6 +1520,9 @@ impl SceneReconciler {
                 self.config.settle_timeout_ms,
                 now_ms,
             );
+        }
+        for space in self.passages.waiting_travellers() {
+            self.settle.hold_space(space);
         }
 
         // Advance and prune active closing/hiding window ghost animations.
@@ -1479,7 +1574,7 @@ impl SceneReconciler {
         let open_scale_cfg = self.config.open_scale.clamp(0.5, 1.0);
 
         // A settle can end on its timeout with nothing else changed: then every window may move.
-        let skip_at_rest = only_time_moved && !self.settle.is_settling();
+        let skip_at_rest = only_time_moved && !self.settle.is_settling() && !self.passages.ended;
 
         // New windows come last, so they see where the others are drawn this frame.
         let mut order = std::mem::take(&mut self.window_order);
@@ -1494,7 +1589,9 @@ impl SceneReconciler {
             let win = p.window;
             // A space that fades in or out is a spring in the scene: a window at rest in it is
             // drawn or hidden as that fade crosses zero, so its pass runs when that flips.
+            let travels = self.passages.travels(p.space);
             if skip_at_rest
+                && !travels
                 && self.at_rest(win)
                 && self.window_visuals.get(&win).is_some_and(|pv| {
                     pv.last_visible == self.placement_visible(desktop, p, scene)
@@ -1534,7 +1631,7 @@ impl SceneReconciler {
                 self.settle.hold(
                     win,
                     p.space,
-                    !is_floating && !is_fullscreen,
+                    travels || !is_floating && !is_fullscreen,
                     prev_vis.map(|pv| (pv.last_target_rect, pv.last_content_rect)),
                 )
             }
@@ -1549,7 +1646,7 @@ impl SceneReconciler {
             let under_cover = matches!(p.shown, Shown::Covered | Shown::Normal) && shows <= 0.0;
             let unseen = under_cover || prev_vis.is_some_and(|pv| pv.under_cover);
             let animate_node = self.config.animate_layout
-                && (!in_moved_space || crossing || picture.is_some())
+                && (!in_moved_space || crossing || picture.is_some() || travels)
                 && !placed_at_once
                 && !unseen;
             // Its picture grows and fades, and its rect glides: each has a time of its own.
@@ -2114,6 +2211,8 @@ impl SceneReconciler {
             // Input is where the window goes, and what is covered has none.
             let hit_place = if p.shown == Shown::Covered {
                 Some(Rect::ZERO)
+            } else if travels && !in_moved_space {
+                Some(p.content)
             } else {
                 crossing.then_some(content_rect)
             };
@@ -2534,6 +2633,11 @@ impl SceneReconciler {
         self.open_anims.clear();
         self.resize_crossfades.clear();
         self.covers = Covers::default();
+        self.passages = Passages::default();
+        for seen in self.spaces_seen.values_mut() {
+            // Where they go while another look draws is no move.
+            seen.output = None;
+        }
         self.invalidate();
     }
 }

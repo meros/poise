@@ -71,6 +71,19 @@ shadow reaches. A ring fades where it is; it never flies from one window to the 
 shows in one frame. Nothing moves once a change is over, urgent rings and agents' tags included.
 Client content is never stretched ([ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#never-stretch)).
 
+A workspace that goes to another screen (`move workspace to output`) is one motion of three parts:
+
+- **The workspace** travels as one sheet, above everything else. Nothing else crosses the edge
+  between the screens.
+- **What the target showed** stays on its screen, steps back to 94 % and fades out below the sheet.
+- **What the source shows next** was below the sheet, so it does the same the other way round.
+
+All three start in one frame, once the apps have drawn their new sizes (or `settle_hold_ms` has
+passed), and run on the spring of `animation move`. The wallpaper and the panels stand still, and a
+screen with nothing below shows its wallpaper. Clicks go to where the workspace arrives. Called back
+midway, it turns round from where it is. A switch of workspace on one screen stays a cut. The code
+is in `crates/poise-look-edge/src/passage.rs`.
+
 Where the next window opens shows when the user chooses the side (`split`, `layout toggle split`),
 also when it is the side it was already, and not again until then: while the user works, it is
 away. The side of the ring swells and settles back on the spring that the windows move with, and
