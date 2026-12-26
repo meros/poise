@@ -44,6 +44,8 @@ const SCENARIOS: &[&str] = &[
     "open|open|splitv|open|focus next|focus next|focus prev|focus next sibling|focus prev sibling",
     "open|open|floating enable|focus mode_toggle|focus mode_toggle|focus tiling|focus floating",
     "open|open|move container to workspace 3|workspace 3|workspace back_and_forth",
+    "open|focus parent|focus output right|focus output left|workspace 1",
+    "open|open|splitv|focus parent|focus parent|focus output right|open|move container to output left",
     // Splits and layouts.
     "open|splitv|splith|split toggle|split none|open|split toggle|open|split none",
     "open|open|layout toggle split|layout toggle|layout toggle all|layout toggle all|layout default",

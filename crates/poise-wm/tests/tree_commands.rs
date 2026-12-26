@@ -377,6 +377,23 @@ fn windows_belong_to_an_output_also_while_hidden() {
     assert_eq!(output(&desk, parked), "O0");
 }
 
+/// As in sway: `focus output` goes to what had the focus there, and switching to the workspace to
+/// a window on it.
+#[test]
+fn focus_output_returns_to_a_whole_workspace() {
+    let mut desk = Desk::build("open a; open b; focus parent; focus output right");
+    desk.run("focus output left");
+    assert_eq!(desk.tree(), "H[a b]*");
+    desk.run("focus output left; focus output right");
+    assert_eq!(desk.tree(), "H[a b]*");
+    // What moves there goes beside everything, not beside the last window.
+    desk.run("focus child; splitv; focus parent; focus parent; focus output right; open c");
+    desk.run("move container to output left");
+    assert_eq!(desk.named("1"), "H[a V[b] c]");
+    desk.run("workspace 1");
+    assert_eq!(desk.tree(), "H[a V[b] c*]");
+}
+
 #[test]
 fn a_workspace_that_moves_focuses_its_last_window() {
     let mut desk = Desk::new(2);
