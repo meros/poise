@@ -124,6 +124,9 @@ Sway does something that looks like a mistake:
   further". Poise reports success.
 - `move container to mark` with a wrong mark, and other failing moves of a whole workspace, leave a
   new split behind in sway. In Poise a failed command changes nothing.
+- With a whole workspace focused, sway measures `move container to output <direction>` from the top left
+  corner of all outputs, because the split it just made has no place yet. So it can pick another output,
+  or find none and fail. Poise goes by the output that the workspace is on.
 - Commands that cannot do anything (`resize set` at the limit, for example) sometimes report success
   in sway. Poise reports why not.
 - A container that goes to another output by itself does not count as a workspace switch in sway, so

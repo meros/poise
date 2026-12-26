@@ -520,6 +520,14 @@ fn compare(sway: &mut Sway, steps: &[&str]) -> Result<(), String> {
         if theirs.text.lines().any(|l| l.matches("!1").count() > 1) {
             return Ok(());
         }
+        // Deliberate difference: sway looks for the output from the wrong place, and finds none.
+        if step.starts_with("move container to output")
+            && sway_ok == [false]
+            && poise_ok == [true]
+            && split_focused(&before)
+        {
+            return Ok(());
+        }
         // Deliberate difference: these also work on a workspace, and `layout` on a floating split.
         if ours.text != theirs.text && works_higher_up(step) && split_focused(&before) {
             return Ok(());
