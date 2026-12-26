@@ -69,8 +69,9 @@ fi
 [[ -r "$CARD" && -w "$CARD" ]] || die "$CARD is not read/writable by $(id -un) (group $(stat -c %G "$CARD"))"
 
 # One run at a time: the next lines plug screens in, which another run would see. Poise holds the
-# lock too, so a run that was killed keeps the card for as long as its Poise lives.
-exec 8>"${XDG_RUNTIME_DIR:-/tmp}/poise-vkms.lock"
+# lock too, so a run that was killed keeps the card for as long as its Poise lives. The path is
+# fixed: not every shell has XDG_RUNTIME_DIR.
+exec 8>/tmp/poise-vkms.lock
 if ! flock -n 8; then
     say "waiting for another run on $CARD"
     flock -w 900 8 || die "another run still has $CARD"
