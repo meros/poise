@@ -39,11 +39,20 @@
         ];
 
       # XWayland: satellite is started lazily by Poise and launches Xwayland itself.
-      xwaylandDepsFor =
-        pkgs: with pkgs; [
-          xwayland-satellite
-          xwayland
-        ];
+      xwaylandDepsFor = pkgs: [
+        (pkgs.xwayland-satellite.overrideAttrs (old: {
+          # Satellite 0.8.3 can go to sleep on an X11 event that it has already read, and then a new
+          # window does not appear until something else happens. Drop this with the next release.
+          patches = (old.patches or [ ]) ++ [
+            (pkgs.fetchpatch {
+              name = "drain-x11-events-before-sleep.patch";
+              url = "https://github.com/Supreeeme/xwayland-satellite/commit/779151fdfc034048c770edbfd2818c7a3389bd12.patch";
+              hash = "sha256-8OwUWgpqYYMvxzKoJFsuSntW3m2C3tnGhDJr0nNAmLs=";
+            })
+          ];
+        }))
+        pkgs.xwayland
+      ];
 
       nativeBuildDepsFor =
         pkgs: with pkgs; [
