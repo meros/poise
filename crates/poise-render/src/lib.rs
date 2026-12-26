@@ -24,6 +24,8 @@ pub mod png;
 #[cfg(feature = "gles")]
 pub mod shaders;
 #[cfg(any(feature = "gles", feature = "vulkan"))]
+mod spectrum;
+#[cfg(any(feature = "gles", feature = "vulkan"))]
 mod targets;
 #[cfg(feature = "vulkan")]
 pub mod vulkan;
