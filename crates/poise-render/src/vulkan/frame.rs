@@ -83,7 +83,7 @@ pub(super) struct FrameContext<'a> {
     pub text: &'a TextRuns,
     /// Draws also what windows hide. For tests, to compare with.
     pub draws_hidden: bool,
-    /// Blurs all of the output for glass. For tests, to compare with.
+    /// Blurs all of the output for glass, and takes all its colours everywhere. For tests, to compare with.
     pub blurs_all: bool,
 }
 

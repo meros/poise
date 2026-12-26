@@ -7,7 +7,7 @@ use poise_types::{GlassSurfaceKind, LayerEffects, WindowBlur};
 use super::{Canvas, FrameContext, Limits, clip_params, missing_target, quad_params};
 use crate::backend::RenderError;
 use crate::geometry::Scissor;
-use crate::spectrum::spectral_taps;
+use crate::spectrum::{ONE_TAP_SPREAD, spectral_taps};
 use crate::targets::MAX_KAWASE_LEVELS;
 use crate::vulkan::Texture;
 use crate::vulkan::device::ImageState;
@@ -277,6 +277,7 @@ impl FrameContext<'_> {
             u_tail_length: material.tail_length,
             u_refraction: material.refraction,
             u_samples: taps as i32,
+            u_one_tap_spread: if self.blurs_all { 0.0 } else { ONE_TAP_SPREAD },
             u_spectrum: spectrum,
             u_reflection: material.reflection,
             u_reflect_blur: material.reflect_blur,

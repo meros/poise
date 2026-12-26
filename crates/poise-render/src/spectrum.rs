@@ -6,6 +6,10 @@ use poise_types::LayerEffects;
 /// Size of `u_spectrum` in the glass shader.
 const MAX_TAPS: usize = 16;
 
+/// Colours that leave the glass this close together, in pixels, take one tap: of a blurred picture
+/// that shows the same.
+pub const ONE_TAP_SPREAD: f32 = 0.25;
+
 /// How many taps the glass shader takes, and for each its share of red, green and blue and the
 /// inverse of the glass's index of refraction there.
 pub fn spectral_taps(material: &LayerEffects) -> (usize, [[f32; 4]; MAX_TAPS]) {

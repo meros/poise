@@ -15,7 +15,7 @@ use super::state_cache::CachedGl;
 use crate::OutputPoolKey;
 use crate::damage::band_strips;
 use crate::graph::{DrawOp, PassKind, RenderGraph};
-use crate::spectrum::spectral_taps;
+use crate::spectrum::{ONE_TAP_SPREAD, spectral_taps};
 use crate::targets::{MAX_KAWASE_LEVELS, fit_region, kawase_full};
 
 impl GlesPipeline {
@@ -656,6 +656,7 @@ impl GlesPipeline {
             gl.Uniform1i(p.u_surface_kind, surface_kind);
             gl.Uniform1f(p.u_refraction, material.refraction);
             gl.Uniform1i(p.u_samples, taps as GLint);
+            gl.Uniform1f(p.u_one_tap_spread, ONE_TAP_SPREAD);
             gl.Uniform4fv(p.u_spectrum, taps as GLint, spectrum.as_ptr().cast());
             gl.Uniform1f(p.u_reflection, material.reflection);
             gl.Uniform1f(p.u_reflect_blur, material.reflect_blur);

@@ -1182,6 +1182,7 @@ uniform float u_tail;               // droplet: weight of the gentle part
 uniform float u_tail_length;        // droplet: its length, in slab thicknesses
 uniform float u_refraction;         // index at the sodium D line
 uniform int u_samples;              // spectral taps, 1..16
+uniform float u_one_tap_spread;     // colours that leave the glass closer than this, in pixels, are one
 uniform vec4 u_spectrum[16];        // of each tap: its share of the colour, 1 / index of refraction
 uniform float u_reflection;         // weight on the Fresnel term, 1 is physical
 uniform float u_reflect_blur;       // 0 sharp reflection .. 1 fully blurred
@@ -1558,11 +1559,20 @@ void main() {
     if (grad == vec2(0.0) && d_in > 5.0 * LIP_W) {
         trans = backdrop_linear_at(p, depth_blur);
     } else {
-        trans = vec3(0.0);
-        for (int i = 0; i < MAX_SPECTRAL; i++) {
-            if (i >= u_samples) { break; }
-            vec3 r = refract(INCIDENT, n, u_spectrum[i].a);
-            trans += u_spectrum[i].rgb * backdrop_linear_at(slab_exit(ps, r.xy * (h0 / -r.z), s_rect, s_radii), depth_blur);
+        // Far from the rim the colours leave the glass at nearly one point: one tap shows the same.
+        vec3 first = refract(INCIDENT, n, u_spectrum[0].a);
+        vec3 last = refract(INCIDENT, n, u_spectrum[u_samples - 1].a);
+        float spread = h0 * length(first.xy / first.z - last.xy / last.z);
+        if (u_has_frost != 0 && u_frost_reach > 0.999 && spread < u_one_tap_spread) {
+            vec3 r = refract(INCIDENT, n, 1.0 / max(u_refraction, 1.0001));
+            trans = backdrop_linear_at(slab_exit(ps, r.xy * (h0 / -r.z), s_rect, s_radii), depth_blur);
+        } else {
+            trans = vec3(0.0);
+            for (int i = 0; i < MAX_SPECTRAL; i++) {
+                if (i >= u_samples) { break; }
+                vec3 r = refract(INCIDENT, n, u_spectrum[i].a);
+                trans += u_spectrum[i].rgb * backdrop_linear_at(slab_exit(ps, r.xy * (h0 / -r.z), s_rect, s_radii), depth_blur);
+            }
         }
     }
 

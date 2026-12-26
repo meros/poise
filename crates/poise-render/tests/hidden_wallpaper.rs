@@ -440,3 +440,27 @@ fn glass_shows_the_same_with_a_small_margin() {
         }
     }
 }
+
+/// Inside a large panel one tap stands for all colours.
+#[test]
+fn the_inside_of_a_large_panel_looks_as_with_all_its_colours() {
+    let mut gpus = backends(true);
+    gpus[0].set_blurs_all(true);
+    let panel = Rect::new(40.0, 30.0, 560.0, 340.0);
+    let material = "liquid_glass_surface droplet; liquid_glass_dispersion 0.012; \
+        liquid_glass_frost_radius 18; liquid_glass_frost 0.35; liquid_glass_bezel 18; \
+        liquid_glass_thickness 150; liquid_glass_reflection 0.08; liquid_glass_lensing 0.05; \
+        liquid_glass_photochromic 0.89";
+    for color in outputs() {
+        let mut stage = Stage::new(true, 2.0, color);
+        stage.glass(panel, 18.0, material);
+        let graph = stage.graph(vec![OUT]);
+        let [all, some] = gpus.each_mut().map(|gpu| {
+            gpu.render_hdr(&graph).unwrap();
+            gpu.render_hdr(&graph).unwrap().1.rgba_f32
+        });
+        let off = all.iter().zip(&some).map(|(a, b)| (a - b).abs());
+        let most = off.fold(0.0, f32::max);
+        assert!(most <= 2.1 / 255.0, "off by {most}");
+    }
+}
