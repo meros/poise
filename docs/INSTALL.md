@@ -10,32 +10,59 @@
 
 ## What you need
 
-- Linux on x86_64 or aarch64, with [Nix](https://nixos.org) and flakes turned on. aarch64 is built
-  from the same code, but nobody has run it.
+- Linux on x86_64 or aarch64, with [Nix](https://nixos.org) and flakes turned on. aarch64 builds
+  from the same code, but has not been tested yet.
 - Linux 6.8 or newer to keep the picture still during a crash or a switch. With an older kernel the
   apps survive too, but the screens go dark for a moment.
-- A graphics driver with OpenGL ES 3. Poise is used on Intel graphics (`xe`); others have not been
-  tried.
+- A graphics driver with OpenGL ES 3. Poise is tested with Intel graphics (`xe`); others have not been
+  tested yet.
 - systemd and logind, or seatd.
 
 On NixOS, Poise uses the system's graphics driver. On other distributions it uses the one that Nix
-brings, and that has not been tried.
+brings, which has not been tested yet.
 
 ## Install
+
+There is no binary cache: Nix builds Poise on your computer.
+
+### NixOS
+
+Add Poise to the flake of your system, and turn it on:
+
+```nix
+{
+  inputs.poise.url = "github:meros/poise";
+
+  outputs = { nixpkgs, poise, ... }: {
+    nixosConfigurations.<name> = nixpkgs.lib.nixosSystem {
+      modules = [
+        ./configuration.nix
+        poise.nixosModules.default
+        { programs.poise.enable = true; }
+      ];
+    };
+  };
+}
+```
+
+After `nixos-rebuild switch`, Poise is a session in the login screen. The module also sets up screen
+sharing, polkit and the password check of `swaylock`. It installs a terminal, a launcher, a screen
+lock and the tools for screenshots, the clipboard and brightness; to choose them yourself, set
+`programs.poise.extraPackages`.
+
+### Any Linux with Nix
 
 ```sh
 nix profile add github:meros/poise
 ```
 
-There is no binary cache: Nix builds Poise on your computer. From a checkout it is
-`git clone https://github.com/meros/poise && cd poise && nix profile add .`
+From a checkout it is `git clone https://github.com/meros/poise && cd poise && nix profile add .`
 
-This gives you `poise`, `poisectl` (its command line tool), `poise-host` and `poise-session` (what
-the login screen starts), and the X11 support. Panels, launchers, lock screens and terminals are
-your own choice, as with sway.
+### What you get
 
-There is no NixOS module for the login session, and no Home Manager module. To add the package to a
-NixOS configuration, use this flake's `packages.<system>.default` or its overlay.
+`poise`, `poisectl` (its command line tool), `poise-host` and `poise-session` (what the login screen
+starts), and the X11 support. Panels, launchers, lock screens and terminals are your own choice, as
+with sway. There is no Home Manager module: Poise reads the sway config that Home Manager writes.
 
 ## Try it first
 
@@ -52,11 +79,16 @@ key bindings first, so a binding that both have may never reach the window.
 
 ## Log in
 
-**A login screen that reads session files** (GDM, SDDM, tuigreet with `--sessions`) needs
-`share/wayland-sessions/poise.desktop` from the package. On NixOS:
+**A login screen that reads session files** (GDM, SDDM, tuigreet with `--sessions`) shows Poise once
+it finds `share/wayland-sessions/poise.desktop` from the package. On NixOS the module does this. For
+a NixOS without a login screen:
 
 ```nix
-services.displayManager.sessionPackages = [ poise ];   # the package from this flake
+services.greetd = {
+  enable = true;
+  settings.default_session.command =
+    "${pkgs.tuigreet}/bin/tuigreet --sessions ${config.services.displayManager.sessionData.desktops}/share/wayland-sessions";
+};
 ```
 
 **A login screen that starts one command** (greetd without a list) should start `poise-session`.
@@ -74,21 +106,19 @@ press Ctrl+Alt+F2, log in there and see [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
 
 ## Screen sharing
 
-Install `xdg-desktop-portal`, `xdg-desktop-portal-wlr` for the screen and `xdg-desktop-portal-gtk`
-for the rest. The package says which portal does what, so add it too. On NixOS:
+On NixOS the module sets it up. A share asks with `fuzzel` which screen or window to show; for another
+program, set `xdg.portal.wlr.settings.screencast.chooser_cmd`, with its full path.
 
-```nix
-xdg.portal = {
-  enable = true;
-  extraPortals = [ pkgs.xdg-desktop-portal-wlr pkgs.xdg-desktop-portal-gtk ];
-  configPackages = [ poise ];
-};
-```
+Elsewhere, install `xdg-desktop-portal`, `xdg-desktop-portal-wlr` for the screen and
+`xdg-desktop-portal-gtk` for the rest. `share/xdg-desktop-portal/poise-portals.conf` in the package
+says which of them does what.
 
 ## Update
 
+On NixOS, `nix flake update poise` in your system's flake and then `nixos-rebuild switch`. In a Nix
+profile, `nix profile upgrade poise` (in a checkout, `git pull` first). Then, in the running session:
+
 ```sh
-nix profile upgrade poise      # in a checkout, `git pull` first
 poise-host ctl switch
 ```
 
@@ -102,6 +132,6 @@ the new build. `poise-host` itself is only replaced at a login. More in
 | To | Do |
 | --- | --- |
 | The build before, now | `poise-host ctl back` |
-| The build before, from the next login | `nix profile rollback` |
+| The build before, from the next login | `nixos-rebuild switch --rollback`, or `nix profile rollback` |
 | A login without `poise-host` | `touch ~/.config/poise/no-host` |
-| No Poise | Choose another session, then `nix profile remove poise` |
+| No Poise | Choose another session, then take the module out, or `nix profile remove poise` |
