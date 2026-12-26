@@ -88,7 +88,9 @@ plug_all
 CONNECTED=0
 if [[ -r "$SCREENS/connector0/status" ]]; then
     # What sysfs says of a screen is from the last time that someone asked the card.
-    CONNECTED="$(cat "$SCREENS"/*/status | grep -cx 1 || true)"
+    for st in "$SCREENS"/*/status; do
+        [[ "$(cat "$st")" == 1 ]] && CONNECTED=$((CONNECTED + 1))
+    done
 else
     for st in /sys/class/drm/"$(basename "$CARD")"-*/status; do
         [[ "$st" == *Writeback* ]] && continue
