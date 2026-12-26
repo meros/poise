@@ -57,8 +57,13 @@ off panel self refresh meanwhile.
 default**. On the one screen it was tried on, a laptop's built-in OLED (eDP 1.5, Intel), it shows a
 right picture, but it was black there in earlier trials and nobody knows why.
 
-**To get the picture back,** from another screen: `poisectl output eDP-1 hdr off`. Without one,
-press Ctrl+Alt+F3: Poise turns HDR off before the console shows. There, before you go back:
+**Try it first:** `poisectl output eDP-1 hdr try` turns HDR on for 15 seconds, and then the screen goes
+back by itself to what it had. `poisectl output eDP-1 hdr on` within that time keeps it, until you log
+out or reload the config.
+
+**To get the picture back** when HDR is on to stay, from another screen: `poisectl output eDP-1 hdr
+off`. Without one, press Ctrl+Alt+F3: Poise turns HDR off before the console shows. There, before you
+go back:
 
 ```sh
 poisectl -s "$(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock | head -1)" output eDP-1 hdr off

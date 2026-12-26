@@ -215,6 +215,8 @@ pub enum OutputDirective {
     Transform(OutputTransform),
     AdaptiveSync(AdaptiveSync),
     Hdr(bool),
+    /// HDR on, and back by itself unless [`Self::Hdr`] follows soon. Only as a command.
+    HdrTry,
     /// What SDR white shows as on an HDR output, in cd/m²; `None` follows the backlight.
     SdrBrightness(Option<f32>),
 }
@@ -260,7 +262,10 @@ pub fn parse_output_directive(tokens: &[&str]) -> Option<OutputDirective> {
         }
         "transform" => OutputTransform::parse(rest.first()?).map(OutputDirective::Transform),
         "adaptive_sync" => AdaptiveSync::parse(rest.first()?).map(OutputDirective::AdaptiveSync),
-        "hdr" => parse_bool(rest.first()?).map(OutputDirective::Hdr),
+        "hdr" => match *rest.first()? {
+            "try" => Some(OutputDirective::HdrTry),
+            on => parse_bool(on).map(OutputDirective::Hdr),
+        },
         "sdr_brightness" => match *rest.first()? {
             "auto" => Some(OutputDirective::SdrBrightness(None)),
             nits => {
@@ -473,6 +478,8 @@ mod tests {
         let parse = parse_output_directive;
         assert_eq!(parse(&["hdr", "on"]), Some(OutputDirective::Hdr(true)));
         assert_eq!(parse(&["hdr", "off"]), Some(OutputDirective::Hdr(false)));
+        assert_eq!(parse(&["hdr", "try"]), Some(OutputDirective::HdrTry));
+        assert_eq!(parse(&["hdr", "maybe"]), None);
         let white = |v| Some(OutputDirective::SdrBrightness(v));
         assert_eq!(parse(&["sdr_brightness", "250"]), white(Some(250.0)));
         assert_eq!(parse(&["sdr_brightness", "auto"]), white(None));
