@@ -214,7 +214,7 @@ impl FrameContext<'_> {
         let wide_target = effects.frost_wide.as_ref().ok_or_else(missing_target)?;
         let reach = material.backdrop_reach() * scale + 16.0;
         let margin = material.backdrop_margin() * scale + 16.0;
-        let region = if self.draws_hidden {
+        let region = if self.blurs_all {
             Rect::new(0.0, 0.0, out_w, out_h)
         } else {
             limits.reached(bounds.expand(margin), reach, canvas.size)

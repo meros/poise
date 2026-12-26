@@ -272,7 +272,8 @@ impl LayerEffects {
     }
 
     /// How far beyond its shape the material reads, in logical pixels: what lies further away does
-    /// not show in it. The shader keeps refracted light inside the shape (`slab_exit`; at the rim it
+    /// not show in it. A change inside the shape can show further away, see
+    /// [`Self::backdrop_reach`]. The shader keeps refracted light inside the shape (`slab_exit`; at the rim it
     /// starts up to 7 physical pixels outside), so only the rim's reflection counts, and the blur's
     /// own footprint.
     #[must_use]
