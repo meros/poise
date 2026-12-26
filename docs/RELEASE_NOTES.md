@@ -9,6 +9,9 @@
   launcher. An app that asks by itself is marked urgent. Links in Alacritty need a small script now:
   see [who comes forward](SWAY_PARITY.md#who-comes-forward-and-where-apps-open).
 - **An app opens on the workspace where you started it,** also when it is slow and you have gone on.
+- **You choose what follows your fingers:** `bindgesture swipe:3:horizontal poise_follow workspace`,
+  and the same for the overview and for a workspace that scrolls. A `bindgesture` line now leaves the
+  other direction of the same fingers alone, and `unbindgesture` works. [How](SETTINGS.md#touchpad-gestures).
 - **Private windows:** `for_window [app_id="..."] poise_private on` keeps a window out of screen
   sharing. You see it as always, and others see a grey area. [What it does and what it cannot
   do](PRIVATE_WINDOWS.md).

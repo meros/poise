@@ -438,3 +438,73 @@ fn private_windows_and_panels() {
     let text = only("poise_private_layer bar maybe");
     assert!(text.contains("expected <namespace> on|off|auto"), "{text}");
 }
+
+/// A swipe that `poise_follow` cannot follow, and two lines for one swipe: an error that says what
+/// to write, or where the other line is.
+#[test]
+fn a_gesture_that_cannot_be_is_an_error() {
+    const FOLLOW: &str = "bindgesture swipe:3:horizontal poise_follow workspace";
+    for (src, part) in [
+        (
+            "bindgesture swipe:3:vertical poise_follow workspace",
+            "write `bindgesture swipe:3:horizontal poise_follow workspace`",
+        ),
+        (
+            "bindgesture swipe:3:left poise_follow workspace",
+            "goes both ways",
+        ),
+        (
+            "bindgesture swipe:3:horizontal focus left",
+            "a command runs on `left` or `right`",
+        ),
+        (
+            "bindgesture swipe:3:vertical poise_follow fullscreen",
+            "expected `workspace`",
+        ),
+        (
+            "bindgesture swipe:3:vertical poise_follow",
+            "needs what follows",
+        ),
+        (
+            "bindgesture swipe:horizontal poise_follow strip",
+            "no such gesture",
+        ),
+        (
+            "bindgesture pinch:3:vertical poise_follow overview",
+            "no such gesture",
+        ),
+        ("unbindgesture swipe:3:left", "no line before this one"),
+        (
+            &format!("{FOLLOW}\nbindgesture swipe:3:left focus left"),
+            "line 1 binds this gesture too: only this line, `swipe:3:left`, counts",
+        ),
+        (
+            &format!("bindgesture swipe:3:left focus left\n{FOLLOW}"),
+            "line 1 binds this gesture too: only this line, `swipe:3:horizontal`, counts",
+        ),
+        (&format!("{FOLLOW}\n{FOLLOW}"), "line 1 binds this gesture"),
+    ] {
+        let errors = errors(src);
+        assert_eq!(errors.len(), 1, "{src}: {errors:#?}");
+        assert!(errors[0].contains(part), "{src}: {errors:?}");
+    }
+}
+
+/// Sway takes two of its own lines for one gesture, and the later one counts.
+#[test]
+fn two_lines_of_sways_for_one_gesture_are_a_warning() {
+    let two = "bindgesture swipe:3:left focus left\nbindgesture swipe:3:left focus right";
+    assert_eq!(errors(two), [""; 0]);
+    assert!(only(two).contains("line 1 binds this gesture too"));
+    let quiet = two.replace("\nbindgesture", "\nbindgesture --no-warn");
+    assert_silent(&quiet);
+    let bindings = parse_sway_config_with_base(&quiet, None, None)
+        .config
+        .gesture_bindings;
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].raw_command, "focus right");
+    assert_silent(
+        "bindgesture swipe:3:up focus parent\nbindgesture swipe:3:horizontal poise_follow strip workspace\n\
+         bindgesture swipe:3 nop",
+    );
+}

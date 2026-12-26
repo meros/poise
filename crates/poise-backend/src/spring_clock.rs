@@ -34,25 +34,6 @@ pub fn refresh_before(flip: Duration, ready: Duration, period: Duration) -> Dura
     flip + period * u32::try_from(late).unwrap_or(0)
 }
 
-/// How long the frames of an animation take of late, from the start of the work until the screen can
-/// show them: the middle one of the last three. One slow frame, such as the first that draws a new
-/// effect, says nothing about the next.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct FrameTime([Duration; 3]);
-
-impl FrameTime {
-    pub const fn took(&mut self, time: Duration) {
-        self.0 = [self.0[1], self.0[2], time];
-    }
-
-    #[must_use]
-    pub fn expected(&self) -> Duration {
-        let mut times = self.0;
-        times.sort_unstable();
-        times[1]
-    }
-}
-
 /// The springs' clock on a real screen, on `CLOCK_MONOTONIC`.
 ///
 /// While frames follow each other, each moves the springs from its refresh to the next, by the
@@ -287,19 +268,6 @@ mod tests {
                 assert!(off < US, "{off:?} off at {period:?}");
             }
         }
-    }
-
-    #[test]
-    fn one_slow_frame_does_not_move_the_next_ones_ahead() {
-        let mut time = FrameTime::default();
-        for ms in [2, 2, 60, 2] {
-            time.took(US * ms * 1000);
-            assert!(time.expected() <= US * 2_000, "{time:?}");
-        }
-        // Two in a row do: the frames have become slower.
-        time.took(US * 12_000);
-        time.took(US * 12_000);
-        assert_eq!(time.expected(), US * 12_000);
     }
 
     #[test]

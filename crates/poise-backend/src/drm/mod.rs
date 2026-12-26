@@ -3351,31 +3351,27 @@ impl DrmRuntime {
     }
 
     /// The refresh that a frame drawn now for this output follows on the screen, after the one at
-    /// `flip`: a later one when the loop came late, or when such frames take longer than what is
-    /// left until the next. The frame has to be done when the blank before its refresh begins.
+    /// `flip`: a later one when the loop came too late for the next.
+    ///
+    /// Only from what is known now. A guess at how long the frame will take was wrong more often
+    /// than right, and it moved the springs ahead for every other output too.
     fn refresh_to_follow(
-        &mut self,
+        &self,
         dev_id: libc::dev_t,
         crtc: crtc::Handle,
         flip: Duration,
     ) -> Duration {
-        let presenter = self
-            .gpus
-            .get_mut(&dev_id)
-            .and_then(|g| g.outputs.get_mut(&crtc));
+        let presenter = self.gpus.get(&dev_id).and_then(|g| g.outputs.get(&crtc));
         let Some(p) = presenter else {
             return flip;
         };
-        let now = crate::desktop_compat::monotonic_now();
-        p.began = Some(now);
         if p.vrr.active() {
             // The screen waits for the frame: no refresh is ever over.
             return flip;
         }
-        let ready = now + p.takes.expected() + mode_vblank(&p.mode);
         refresh_before(
             flip,
-            ready,
+            crate::desktop_compat::monotonic_now() + mode_vblank(&p.mode),
             health::refresh_period(mode_refresh_mhz(&p.mode)),
         )
     }
@@ -3468,6 +3464,7 @@ impl DrmRuntime {
         if !presenter.needs_work() {
             return;
         }
+        let on_its_way = presenter.vblank_pending;
         let was_lit = presenter.power.lit();
         let started = Instant::now();
         let used = stall::ThreadUse::now();
@@ -3513,12 +3510,9 @@ impl DrmRuntime {
         }
         let elapsed = started.elapsed();
         presenter.stats.record_frame_time(elapsed);
-        if presenter.vblank_pending {
-            let shows = self.springs.shows();
-            if shows.is_none() {
-                presenter.began = None;
-            }
-            presenter.evenness.drew(shows);
+        // Not again while that frame is on its way: it still shows the springs as they were.
+        if presenter.vblank_pending && !on_its_way {
+            presenter.evenness.drew(self.springs.shows());
         }
         let (last_log, unlogged) = &mut presenter.slow_frames;
         if elapsed >= SLOW_FRAME && last_log.is_some_and(|t| t.elapsed() < SLOW_FRAME_LOG_INTERVAL)
