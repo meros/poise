@@ -707,3 +707,91 @@ fn a_refusal_tells_subsurfaces_from_layer_surfaces() {
     assert_eq!(add(2, Some(1)), "subsurfaces");
     assert_eq!(add(3, None), "layer_surface");
 }
+
+/// Chrome and mpv draw in a format with alpha and say that all of the window is opaque.
+#[test]
+fn an_opaque_region_is_enough_for_direct_scanout() {
+    use poise_scene::InputRegionOp::{Add, Subtract};
+    let output = Rect::new(0.0, 0.0, 1440.0, 900.0);
+    let mut scene = SceneGraph::new();
+    let surface = scene.surfaces.create_surface();
+    let buffer = BufferHandle {
+        id: 1,
+        generation: 1,
+        width: 2880,
+        height: 1800,
+        opaque: false,
+    };
+    scene.surfaces.set_viewport(surface, None, Some((1440.0, 900.0)));
+    scene
+        .surfaces
+        .commit_buffer(surface, Some(buffer), Vec::new());
+    let kind = SceneNodeKind::SurfaceInstance {
+        surface,
+        window: None,
+        use_frozen_snapshot: false,
+    };
+    let node = scene.add_node(scene.root, kind, output);
+    let plan = |scene: &SceneGraph| {
+        let caps = KmsCapabilities {
+            scale: 2.0,
+            ..KmsCapabilities::default()
+        };
+        RenderGraph::compile_for_output(scene, output, vec![output], caps, None)
+            .kms_plan
+            .primary
+    };
+    let refused = |reason| PrimaryPlanePlan::GpuComposite { reason };
+    let alpha = refused(ScanoutDemotionReason::NonOpaqueBuffer);
+    assert_eq!(plan(&scene), alpha, "no region");
+
+    let mut region = vec![Add(output)];
+    scene.surfaces.set_opaque_region(surface, region.clone());
+    match plan(&scene) {
+        PrimaryPlanePlan::DirectScanout { buffer, .. } => {
+            assert!(buffer.opaque, "shown in the format without alpha");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Rounded corners, or anything else left out.
+    region.push(Subtract(Rect::new(0.0, 0.0, 4.0, 4.0)));
+    scene.surfaces.set_opaque_region(surface, region);
+    assert_eq!(plan(&scene), alpha, "a corner is see-through");
+    let short = vec![Add(Rect::new(0.0, 0.0, 1440.0, 899.0))];
+    scene.surfaces.set_opaque_region(surface, short);
+    assert_eq!(plan(&scene), alpha, "the last row is see-through");
+
+    scene.surfaces.set_opaque_region(surface, vec![Add(output)]);
+    scene.surfaces.set_alpha_multiplier(surface, 0.5);
+    let faded = refused(ScanoutDemotionReason::FractionalOpacity);
+    assert_eq!(plan(&scene), faded);
+    scene.surfaces.set_alpha_multiplier(surface, 1.0);
+
+    // A solid over the window (a dimming) is drawn. One under it is not seen.
+    let color = LinearRgba::new(0.0, 0.0, 0.0, 0.5);
+    let dim = scene.add_node(scene.root, SceneNodeKind::SolidRect { color }, output);
+    scene.get_mut(dim).expect("dim").z_index = 1;
+    let two = refused(ScanoutDemotionReason::MultipleVisibleSurfaces);
+    assert_eq!(plan(&scene), two);
+    scene.get_mut(dim).expect("dim").z_index = -1;
+    assert!(matches!(
+        plan(&scene),
+        PrimaryPlanePlan::DirectScanout { .. }
+    ));
+
+    // The region says nothing about a frozen picture of the window.
+    if let SceneNodeKind::SurfaceInstance {
+        use_frozen_snapshot,
+        ..
+    } = &mut scene.get_mut(node).expect("node").kind
+    {
+        *use_frozen_snapshot = true;
+    }
+    scene.surfaces.freeze_current_frame(surface);
+    let newer = BufferHandle { id: 2, ..buffer };
+    scene
+        .surfaces
+        .commit_buffer(surface, Some(newer), Vec::new());
+    assert_eq!(plan(&scene), alpha, "frozen");
+}

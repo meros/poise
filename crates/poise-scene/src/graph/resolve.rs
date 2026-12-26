@@ -47,6 +47,9 @@ pub struct ResolvedNode {
     /// For an x-ray `BackdropBlur`: how much of its backdrop is what really lies under it, not the
     /// x-ray blur. 0 while no other window's content does, 1 once enough of it does.
     pub content_below: f32,
+    /// Nothing below shows through the surface: its buffer has no alpha, or the client's opaque
+    /// region covers all that is drawn of it. (`buffer.opaque` is the buffer's format alone.)
+    pub opaque: bool,
     /// Present when this surface has an active backdrop glass/blur effect.
     pub glass: Option<ResolvedGlass>,
     /// Marker paint to take out of `buffer` because glass stands in for it.
@@ -199,6 +202,7 @@ impl SceneGraph {
             ancestor_clips: Arc::clone(ancestor_clips),
             clip_rect,
             buffer: resolved.buffer,
+            opaque: self.is_opaque(&node.kind, resolved.buffer),
             src_rect: resolved.src_rect,
             input_region: resolved.input_region,
             needs_offscreen_clip: resolved.needs_offscreen
@@ -216,6 +220,20 @@ impl SceneGraph {
             color_description: resolved.color_description,
             rendering_intent: resolved.rendering_intent,
         })
+    }
+
+    /// See [`ResolvedNode::opaque`].
+    pub(super) fn is_opaque(&self, kind: &SceneNodeKind, buffer: Option<BufferHandle>) -> bool {
+        let Some(buffer) = buffer else {
+            return false;
+        };
+        if buffer.opaque {
+            return true;
+        }
+        // The region belongs to the buffer that is live, not to a frozen picture.
+        kind.surface_id()
+            .and_then(|id| self.surfaces.get(id))
+            .is_some_and(|s| s.live_buffer == Some(buffer) && !s.is_translucent())
     }
 
     pub(super) fn resolve_kind_media(

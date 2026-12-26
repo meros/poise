@@ -100,7 +100,8 @@ input while it is up. The window tree changes only when the user picks something
 
 1. **Direct scanout.** A window that covers the screen, is opaque and has nothing above it goes to
    the screen without being drawn. The pointer has a plane of its own. More planes for single
-   windows exist in the code and are used where the driver accepts them.
+   windows exist in the code and are used where the driver accepts them. More:
+   [DIRECT_SCANOUT.md](DIRECT_SCANOUT.md).
 2. **Damage.** What changed grows by the reach of a blur over it. Nothing else is drawn. Windows
    hidden behind opaque ones are left out.
 3. **Blur, glass and shadows** are drawn into targets that are made when needed, and freed after 10
