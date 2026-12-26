@@ -256,6 +256,10 @@ the frame that shows the window.
 - **A live switch** keeps the state.
 - There is no setting for it.
 
+**A screen that is off** lets no app draw, as in sway: its windows and panels get no frame callbacks,
+and one at once when it is on again. The lock still gets one a second, so that it can always finish.
+So does a window whose picture is taken.
+
 What apps do with it is up to them, and **Chrome 159 does nothing yet**: its pages still count as
 visible. Newer Chromium source has a switch for it. Measured on 26 December 2026, one run each on a
 busy laptop, with three Chrome windows on a hidden workspace (an animation with a timer, music, a

@@ -104,8 +104,8 @@ use poise_types::{AdaptiveSync, OutputModeInfo, OutputTransform};
 const ANIMATION_TICK_INTERVAL: Duration = Duration::from_millis(8);
 /// Conservative cursor bounding-box margin in logical pixels for multi-output cursor hit-testing.
 const CURSOR_HIT_MARGIN: f32 = 128.0;
-/// Clients on a dark output have no vblank to wait for. They get a frame callback this often, so
-/// none of them hangs waiting for one, and none draws at full speed for nobody.
+/// A dark output has no vblank. Who may draw there all the same, the lock and a window whose
+/// picture is awaited, gets a frame callback this often.
 const DARK_FRAME_INTERVAL: Duration = Duration::from_secs(1);
 /// A frame this slow is logged with where its time went.
 const SLOW_FRAME: Duration = Duration::from_millis(250);

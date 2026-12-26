@@ -20,6 +20,7 @@ mod client_fullscreen;
 mod closing_fade;
 mod color_management;
 mod config_errors;
+mod dark_screen;
 mod desktop_compat;
 mod disconnect_log;
 mod dmabuf_release;
