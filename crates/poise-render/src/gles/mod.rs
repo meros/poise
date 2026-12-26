@@ -2069,8 +2069,8 @@ impl GlesPipeline {
         if missing.is_empty() {
             return;
         }
-        let made = |of| self.mipmap_cache.get(&of).map(|p| p.made_in_frame);
-        let (make, wait) = copies::choose(missing, graph.output_rect, made);
+        let has_one = |of| self.mipmap_cache.contains_key(&of);
+        let (make, wait) = copies::choose(missing, graph.output_rect, has_one);
         stats.copies_wait_at = wait.iter().map(|w| w.at).collect();
         for want in make {
             if let Some(texture) = textures.get(&want.picture.0)
@@ -2096,8 +2096,9 @@ impl GlesPipeline {
             return false;
         }
 
-        // Step 0: Decode source surface (2D or External OES) into a base linear F16 FBO.
-        let Ok(base_fbo) = create_fbo(gl, src_w, src_h, self.scene_format) else {
+        // The first copy, at half size: each of its pixels is the light of the four under it.
+        let (mut cur_w, mut cur_h) = ((src_w / 2).max(1), (src_h / 2).max(1));
+        let Ok(half) = create_fbo(gl, cur_w, cur_h, self.scene_format) else {
             return false;
         };
         let xform = SurfaceColorTransform::new(
@@ -2105,18 +2106,33 @@ impl GlesPipeline {
             working_prim,
             RenderingIntent::Perceptual,
         );
+        let prog = if imported.is_external {
+            self.tex_ext_prog.as_ref()
+        } else {
+            Some(&self.tex_2d_prog)
+        };
+        let halve = |x: f32, y: f32| {
+            if let Some(prog) = prog {
+                // SAFETY: a program of this context, which is current.
+                unsafe {
+                    gl.UseProgram(prog.id);
+                    gl.Uniform2f(prog.u_halve, x, y);
+                }
+            }
+        };
         unsafe {
             gl.Disable(ffi::SCISSOR_TEST);
             gl.Disable(ffi::BLEND);
-            gl.BindFramebuffer(ffi::FRAMEBUFFER, base_fbo.fbo);
-            gl.Viewport(0, 0, src_w, src_h);
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, half.fbo);
+            gl.Viewport(0, 0, cur_w, cur_h);
             gl.ClearColor(0.0, 0.0, 0.0, 0.0);
             gl.Clear(ffi::COLOR_BUFFER_BIT);
         }
+        halve(0.25 / cur_w as f32, 0.25 / cur_h as f32);
         self.draw_surface(
             gl,
             Mat4::IDENTITY,
-            (src_w as f32, src_h as f32),
+            (cur_w as f32, cur_h as f32),
             imported,
             opaque,
             None,
@@ -2125,15 +2141,14 @@ impl GlesPipeline {
             None,
             false,
             &xform,
-            src_w,
-            src_h,
+            cur_w,
+            cur_h,
         );
+        halve(0.0, 0.0);
 
-        // Step 1..N: Separable 2-pass Lanczos-2 halving pyramid in linear F16 space.
-        let mut levels = Vec::new();
-        let mut cur_tex = base_fbo.tex;
-        let mut cur_w = src_w;
-        let mut cur_h = src_h;
+        // The next ones, each half of the last: separable 2-pass Lanczos-2 in linear light.
+        let mut cur_tex = half.tex;
+        let mut levels = vec![half];
 
         while (cur_w > 32 || cur_h > 32) && levels.len() < 6 {
             let next_w = (cur_w / 2).max(1);
@@ -2180,14 +2195,8 @@ impl GlesPipeline {
             levels.push(next_lvl);
         }
 
-        base_fbo.destroy(gl);
-
-        if levels.is_empty() {
-            return false;
-        }
         let copy = MipmapPyramid {
             picture: want.picture,
-            made_in_frame: self.frame_seq,
             levels,
             last_used_frame: self.frame_seq,
             last_used: self.now,

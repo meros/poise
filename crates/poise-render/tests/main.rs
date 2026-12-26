@@ -8,9 +8,10 @@
 
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod blur_partial_damage;
+#[cfg(feature = "vulkan")]
+mod copy_cost;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
 mod crossfade_alpha;
-#[cfg(all(feature = "gles", feature = "vulkan"))]
 mod damage_churn;
 mod drag_patch;
 mod g2_formats;

@@ -667,8 +667,8 @@ impl Scene<'_> {
         self.put(&scene, "us_p95", quantile(&mut us, 0.95));
     }
 
-    /// Open and close the overview of the two workspaces, and stay in it while every window plays
-    /// a video: a step is then a tenth of a second.
+    /// Open and close the overview of the two workspaces, and stay in it while every window has a
+    /// new picture for each frame, and while one has.
     fn overview(&mut self, quick: bool) {
         let scale = if quick { 1 } else { 2 };
         let rest = Duration::from_millis(800);
@@ -676,22 +676,19 @@ impl Scene<'_> {
             input.binding(KEY_O);
         });
         self.overview_to_frame(4 * scale);
-        if !wanted("overview_live") {
+        if !wanted("overview_live") && !wanted("overview_video") {
             return;
         }
         self.input.binding(KEY_O);
-        let (steps, played) = (10 * scale, self.app.state.played);
-        let tenth = Duration::from_millis(100);
-        self.cost("overview_live", steps, tenth, |app, _, i| {
-            if i == 0 {
-                app.play(true);
-            }
+        // Every window, with the one on workspace 2.
+        let windows = 0..=self.windows;
+        self.cost("overview_live", 60 * scale, FRAME, |app, _, _| {
+            windows.clone().for_each(|index| app.commit(index));
         });
-        // With the one on workspace 2.
-        let windows = (self.windows + 1) as f64;
-        let pictures = (self.app.state.played - played) as f64 / windows;
-        self.put("overview_live", "pictures", pictures / steps as f64);
-        self.app.play(false);
+        // One of them alone: what the others cost while they only stand there.
+        self.cost("overview_video", 60 * scale, FRAME, |app, _, _| {
+            app.commit(0)
+        });
         self.input.binding(KEY_O);
         settle(self.app);
     }
