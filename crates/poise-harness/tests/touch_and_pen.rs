@@ -958,7 +958,7 @@ fn a_live_switch_sends_no_scale_for_the_cursor_of_a_removed_pen() {
         let cursor = app.c.surface();
         let cursor_scale = scale_of(&mut app, cursor);
         app.sync();
-        assert_eq!(app.c.count(cursor_scale, "preferred_scale"), 1);
+        assert_eq!(app.c.count(cursor_scale, "preferred_scale"), 0, "no role");
         for round in 0..3 {
             app.c.events.clear();
             desk.kill_and_wait();

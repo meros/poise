@@ -5,6 +5,8 @@
 use std::time::Duration;
 
 use poise_harness::common::{run, two_scale_desk};
+use poise_harness::input_client::InputTestClient;
+use poise_harness::raw_client::{A, RawClient};
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
@@ -191,4 +193,88 @@ fn a_lock_surface_has_the_scale_of_its_output() {
     locker.state.surface = Some(surface);
     locker.commit_solid_shm_buffer(0xFF10_1014);
     assert_eq!(told(&mut locker, &scale), [PANEL]);
+}
+
+fn scale_object(app: &mut RawClient, surface: u32) -> u32 {
+    let manager = app.global("wp_fractional_scale_manager_v1");
+    app.call(manager, "get_fractional_scale", vec![A::O(surface)])
+}
+
+fn scales(app: &RawClient, scale: u32) -> Vec<u32> {
+    let events = app.of(scale, "preferred_scale");
+    events.map(|e| e.word(0)).collect()
+}
+
+/// What SDL does: the surface and its scale object first, the toplevel when the window is shown.
+/// A scale for the hidden window is a size event, which ffplay takes for its window being open.
+#[test]
+fn a_surface_hears_its_scale_when_it_gets_a_role() {
+    let comp = two_scale_desk();
+    let mut app = RawClient::connect(&comp.wayland_socket);
+    let surface = app.surface();
+    let scale = scale_object(&mut app, surface);
+    let child = app.surface();
+    let child_scale = scale_object(&mut app, child);
+    let subcompositor = app.global("wl_subcompositor");
+    let args = vec![A::O(child), A::O(surface)];
+    app.call(subcompositor, "get_subsurface", args);
+    app.call(child, "commit", vec![]);
+    app.call(surface, "commit", vec![]);
+    app.roundtrip();
+    // The focus on another output is no reason either.
+    run(&comp, "focus output DP-1");
+    app.roundtrip();
+    assert_eq!(scales(&app, scale), [0; 0], "no role");
+    assert_eq!(scales(&app, child_scale), [0; 0], "its parent has no role");
+
+    let shell = app.global("xdg_wm_base");
+    let xdg = app.call(shell, "get_xdg_surface", vec![A::O(surface)]);
+    app.call(xdg, "get_toplevel", vec![]);
+    app.call(surface, "commit", vec![]);
+    app.expect(xdg, "configure");
+    assert_eq!(scales(&app, scale), [MONITOR]);
+    assert_eq!(scales(&app, child_scale), [MONITOR]);
+    let heard = |object, name| {
+        let mut events = app.events.iter();
+        events.position(|e| e.object == object && e.name == name)
+    };
+    assert!(
+        heard(scale, "preferred_scale") < heard(xdg, "configure"),
+        "the scale comes with the size"
+    );
+}
+
+/// A cursor and the icon of a drag make their scale object before they have their role, too.
+#[test]
+fn a_cursor_and_a_drag_icon_hear_their_scale_at_once() {
+    let comp = two_scale_desk();
+    let mut app = RawClient::connect(&comp.wayland_socket);
+    let seat = app.global("wl_seat");
+    let pointer = app.call(seat, "get_pointer", vec![]);
+    let window = app.window("app");
+    let mut ptr = InputTestClient::connect(&comp.wayland_socket);
+    ptr.create_virtual_pointer();
+    run(&comp, "poise_motion_abs 300 300");
+    let enter = app.expect(pointer, "enter").word(0);
+
+    let cursor = app.surface();
+    let cursor_scale = scale_object(&mut app, cursor);
+    app.roundtrip();
+    assert_eq!(scales(&app, cursor_scale), [0; 0], "no role");
+    let args = vec![A::U(enter), A::O(cursor), A::I(0), A::I(0)];
+    app.call(pointer, "set_cursor", args);
+    app.roundtrip();
+    assert_eq!(scales(&app, cursor_scale), [PANEL]);
+
+    ptr.virtual_pointer_button(0x110, true);
+    let press = app.expect(pointer, "button").word(0);
+    let manager = app.global("wl_data_device_manager");
+    let device = app.call(manager, "get_data_device", vec![A::O(seat)]);
+    let source = app.call(manager, "create_data_source", vec![]);
+    let icon = app.surface();
+    let icon_scale = scale_object(&mut app, icon);
+    let args = vec![A::O(source), A::O(window.surface), A::O(icon), A::U(press)];
+    app.call(device, "start_drag", args);
+    app.roundtrip();
+    assert_eq!(scales(&app, icon_scale), [PANEL]);
 }

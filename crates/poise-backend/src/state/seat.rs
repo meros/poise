@@ -140,10 +140,15 @@ impl SeatHandler for PoiseState {
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
-        if let CursorImageStatus::Surface(surface) = &image {
-            self.update_surface_output(surface);
-        }
+        let surface = match &image {
+            CursorImageStatus::Surface(surface) => Some(surface.clone()),
+            _ => None,
+        };
         self.set_cursor_image(image);
+        // Only the cursor in use has an output.
+        if let Some(surface) = surface {
+            self.update_surface_output(&surface);
+        }
     }
 
     fn led_state_changed(

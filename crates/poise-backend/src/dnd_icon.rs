@@ -55,6 +55,7 @@ impl PoiseState {
             .or(self.primary_output_id)
             .and_then(|id| self.outputs.get(&id))
         {
+            Self::set_surface_preferred_scale(&icon, f64::from(self.output_scale(out.id)));
             out.smithay_output.enter(&icon);
         }
         // Offsets given before the drag began do not count.
