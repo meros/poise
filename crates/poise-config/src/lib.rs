@@ -268,10 +268,13 @@ pub struct PoiseConfig {
     /// `bindgesture ... poise_follow` (Poise): what follows the fingers, by the lines of the
     /// config. What counts is [`Self::swipe_follow`].
     pub swipe_follows: Vec<SwipeFollow>,
-    /// `poise_overview_gesture <fingers>|off` (Poise): a vertical swipe with this many fingers
-    /// opens the overview and follows the fingers, unless a `bindgesture` takes it first. `0`:
-    /// off. Four by default, so three-finger swipes stay the clients' and the bindings'.
-    pub overview_swipe_fingers: u32,
+    /// A vertical swipe with one of these numbers of fingers opens the overview and follows the
+    /// fingers, unless the config binds that swipe. `poise_overview_gesture <fingers>|off` (Poise)
+    /// sets this and [`Self::workspace_swipe_fingers`]. TOML takes one number too.
+    #[serde(deserialize_with = "swipes::one_or_more")]
+    pub overview_swipe_fingers: Vec<u32>,
+    /// A horizontal swipe with this many fingers moves the workspaces. `0`: off.
+    pub workspace_swipe_fingers: u32,
     /// `poise_strip_gesture <fingers>|off` (Poise): on a workspace whose engine scrolls a strip,
     /// a horizontal swipe with this many fingers scrolls it and follows the fingers. `0`: off.
     pub strip_swipe_fingers: u32,
@@ -344,7 +347,8 @@ impl Default for PoiseConfig {
             switch_bindings: Vec::new(),
             gesture_bindings: Vec::new(),
             swipe_follows: Vec::new(),
-            overview_swipe_fingers: 4,
+            overview_swipe_fingers: vec![3, 4],
+            workspace_swipe_fingers: 4,
             strip_swipe_fingers: 3,
             startup_exec: Vec::new(),
             startup_exec_always: Vec::new(),
@@ -456,6 +460,7 @@ impl PoiseConfig {
                 || self.gesture_bindings != next.gesture_bindings
                 || self.swipe_follows != next.swipe_follows
                 || self.overview_swipe_fingers != next.overview_swipe_fingers
+                || self.workspace_swipe_fingers != next.workspace_swipe_fingers
                 || self.strip_swipe_fingers != next.strip_swipe_fingers,
             input_changed: self.input != next.input,
             wallpaper_changed: self.wallpaper != next.wallpaper,

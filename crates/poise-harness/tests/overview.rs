@@ -385,13 +385,15 @@ fn other_finger_counts_stay_the_clients() {
     let comp = start(config());
     let (mut a, _) = open(&comp, "a", 0xFF80_2020);
     settle(&comp, &mut [&mut a]);
-    run(&comp, "poise_gesture swipe 3 0 -300");
+    run(&comp, "poise_gesture swipe 5 0 -300");
     assert_eq!(inspect(&comp)["active"], false);
     let mut off = config();
-    off.overview_swipe_fingers = 0;
+    off.overview_swipe_fingers.clear();
     let comp = start(off);
-    run(&comp, "poise_gesture swipe 4 0 -300");
-    assert_eq!(inspect(&comp)["active"], false);
+    for fingers in [3, 4] {
+        run(&comp, &format!("poise_gesture swipe {fingers} 0 -300"));
+        assert_eq!(inspect(&comp)["active"], false, "{fingers}");
+    }
 }
 
 #[test]
@@ -556,9 +558,9 @@ fn a_three_finger_swipe_scrolls_a_strip_with_the_fingers() {
     settle(&comp, &mut [&mut a, &mut b, &mut c]);
     assert!(drawn(&inspect(&comp), ida)[0].abs() < 1.0);
 
-    // Vertical three-finger swipes on a strip do nothing, and open no overview.
+    // Up with the same fingers: the overview, here as on every workspace.
     run(&comp, "poise_gesture swipe 3 0 -300");
-    assert_eq!(inspect(&comp)["active"], false);
+    assert_eq!(inspect(&comp)["active"], true);
     let _ = idb;
 }
 
@@ -617,7 +619,7 @@ fn the_config_says_what_follows_the_fingers() {
 fn a_swipe_the_shell_lets_go_reaches_the_client_whole() {
     use poise_harness::input_client::InputTestClient;
 
-    let comp = start(config());
+    let comp = start(bound("unbindgesture swipe:3:vertical"));
     run(&comp, "poise_engine scrolling");
     let mut app = InputTestClient::connect(&comp.wayland_socket);
     app.open_toplevel("app");
@@ -627,7 +629,7 @@ fn a_swipe_the_shell_lets_go_reaches_the_client_whole() {
     run(&comp, "poise_motion_abs 300 300");
     assert!(app.wait_until(|s| s.pointer_inside));
 
-    // Vertical with three fingers on a strip: the strip has no use for it.
+    // Vertical with three fingers, which the config gives to the app.
     run(&comp, "poise_gesture_begin swipe 3");
     run(&comp, "poise_gesture_update 0 -5");
     run(&comp, "poise_gesture_update 0 -5");
@@ -1040,7 +1042,7 @@ fn a_short_tap_on_super_opens_it_and_a_second_one_closes_it() {
             "poise_motion_abs 260 260",
             "poise_button 272 0",
         ],
-        vec!["poise_gesture swipe 3 0 -200"],
+        vec!["poise_gesture swipe 5 0 -200"],
         vec!["poise_gesture pinch 2 0 0 1.4"],
     ] {
         key(&comp, SUPER, true);

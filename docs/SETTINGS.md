@@ -68,8 +68,6 @@ They are for a file that sway does not read: sway reports them as errors.
 | `poise_look` | `edge`, `retro` | `edge` | Which look draws the desktop: [Edge, lift, glass](LOOK_EDGE.md) or Retro, in the style of early 1990s desktops. Its old name `win31` still works. `poise --look` wins over it |
 | `poise_config_error` | `on`, `off` | `on` | Shows the errors of this file on the screen: see [When a line is wrong](#when-a-line-is-wrong). `off` is for a panel that shows them itself |
 | `poise_ai_socket` | `on`, `off` | `off` | The socket for AI agents: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md). `poise --ai-socket <path>` turns it on too |
-| `poise_overview_gesture` | `2` to `5`, `off` | `4` | A vertical swipe with this many fingers opens the overview, and a horizontal one moves the workspaces. Short for two lines of [`bindgesture`](#touchpad-gestures) |
-| `poise_strip_gesture` | `2` to `5`, `off` | `3` | A horizontal swipe with this many fingers scrolls a workspace with the `scrolling` layout. Short for a line of [`bindgesture`](#touchpad-gestures) |
 | `poise_private_layer <namespace>` | `on`, `off`, `auto` | `auto` | Whether that panel is kept out of screen shares: see [Private windows](#private-windows) |
 | `floating_snap` | `on`, `off` | `on` | A floating window dragged to an edge or a corner of the screen takes half or a quarter of it |
 | `settle_hold_ms` | milliseconds | `50` | How long a layout change waits for the windows to draw at their new size. `0` never waits |
@@ -247,9 +245,9 @@ Without a line of yours:
 
 | Swipe | What follows |
 | --- | --- |
-| Four fingers up and down | The overview |
+| Three or four fingers up and down | The overview |
 | Four fingers sideways | The workspaces |
-| Three fingers sideways | The strip |
+| Three fingers sideways | The strip, on a workspace with the `scrolling` layout |
 
 - **A line of yours takes the place of these for its own direction only.** `swipe:4:up` leaves four
   fingers sideways as they are.
@@ -258,6 +256,9 @@ Without a line of yours:
   `unbindgesture swipe:4:vertical` gives the app that swipe.
 - **Two lines for one gesture:** the later one counts. It is [an error](#when-a-line-is-wrong) that
   says where the other line is, or a warning when both are sway's own.
+- **Two short forms:** `poise_overview_gesture 3` gives the overview and the workspaces to three
+  fingers and to no other number. `poise_strip_gesture 4` does the same for the strip. Both take `2`
+  to `5`, or `off`.
 - Fullscreen, closing and other commands run once. They do not follow the fingers.
 
 ## Commands
@@ -453,7 +454,8 @@ terminal = "alacritty"
 focus_follows_mouse = "yes"
 focus_wrapping = "yes"
 focus_on_window_activation = "smart"
-overview_swipe_fingers = 4
+overview_swipe_fingers = [3, 4]
+workspace_swipe_fingers = 4
 strip_swipe_fingers = 3
 startup_exec = []
 startup_exec_always = []

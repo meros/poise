@@ -24,9 +24,9 @@ Each works without the other. This is version 0.9, an early version: see
   apps stay open. A build that crashes, hangs or does not become ready is replaced by the old one
   by itself. After a crash, Poise starts again and apps stay open
   ([docs/LIVE_SWITCH.md](docs/LIVE_SWITCH.md)).
-- **Overview.** All workspaces of a screen appear as small live pictures. Swipe four fingers up on
-  the touchpad to open it; it follows your fingers. `poise_overview` opens it too, or `Super+Tab`
-  without your own config. Drag windows between workspaces and screens, or type to find one. Four
+- **Overview.** All workspaces of a screen appear as small live pictures. Swipe three or four fingers
+  up on the touchpad to open it; it follows your fingers. `poise_overview` opens it too, or
+  `Super+Tab` without your own config. Drag windows between workspaces and screens, or type to find one. Four
   fingers sideways switch workspaces and follow your fingers.
 - **Sway compatible.** Poise reads `~/.config/poise/config`, or `~/.config/sway/config` without
   it. `poise --check-config` names lines with a mistake and lines without effect. See

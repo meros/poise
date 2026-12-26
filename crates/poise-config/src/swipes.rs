@@ -2,7 +2,7 @@
 //! Poise's own swipes where it has none.
 
 use poise_input::{GestureDirection, GestureKind};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::PoiseConfig;
 use crate::bindings::GestureBinding;
@@ -80,6 +80,21 @@ pub struct SwipeFollow {
     pub follow: Vec<Follow>,
 }
 
+/// Numbers of fingers, or one number, as TOML files have from before there could be more. `0` is none.
+pub(crate) fn one_or_more<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<u32>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Fingers {
+        One(u32),
+        More(Vec<u32>),
+    }
+    let fingers = match Fingers::deserialize(from)? {
+        Fingers::One(n) => vec![n],
+        Fingers::More(all) => all,
+    };
+    Ok(fingers.into_iter().filter(|n| *n > 0).collect())
+}
+
 /// Whether the binding runs on a swipe with so many fingers along `axis`.
 fn runs_on(binding: &GestureBinding, fingers: u32, axis: Axis) -> bool {
     let along = binding.directions.is_empty() || binding.directions.iter().any(|d| axis.has(*d));
@@ -99,12 +114,13 @@ impl PoiseConfig {
         if fingers == 0 || bindings.any(|b| runs_on(b, fingers, axis)) {
             return Vec::new();
         }
-        let strip = fingers == self.strip_swipe_fingers;
-        let overview = fingers == self.overview_swipe_fingers;
         [
-            (strip, Follow::Strip),
-            (overview, Follow::Workspace),
-            (overview, Follow::Overview),
+            (fingers == self.strip_swipe_fingers, Follow::Strip),
+            (fingers == self.workspace_swipe_fingers, Follow::Workspace),
+            (
+                self.overview_swipe_fingers.contains(&fingers),
+                Follow::Overview,
+            ),
         ]
         .into_iter()
         .filter(|(on, what)| *on && what.axis() == axis)
