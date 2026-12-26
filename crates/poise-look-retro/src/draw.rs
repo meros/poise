@@ -263,7 +263,11 @@ fn overview_wants(
             lines.extend(sides.map(|side| (color, side)));
         }
     };
-    let places = overview.outlines.iter().copied().chain(overview.new_place);
+    let places = overview
+        .outlines
+        .iter()
+        .map(|(_, r)| *r)
+        .chain(overview.new_place);
     places.map(whole).for_each(&mut frame);
     if let Some(place) = overview.new_place.map(whole) {
         let middle = whole(Rect::new(place.center().x, place.center().y, 0.0, 0.0));
