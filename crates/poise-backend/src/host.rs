@@ -4,40 +4,35 @@
 //! (`--host-fd`), hands over the apps, and replays their objects when Poise is not the first of the
 //! session. Poise tells the host the protocols it speaks, and what the next Poise needs.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+mod channel;
+
+use std::collections::HashMap;
 use std::io;
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use calloop::generic::Generic;
 use calloop::{Interest, LoopHandle, Mode, PostAction};
-use poise_host::control::{
-    ClientInfo, FromHost, FromPoise, Hello, Lock, MAX_FRAME, PROTOCOL, Welcome, Xwayland,
-};
-use poise_host::wire::{Conn, FdCount, Link};
+use poise_host::control::{ClientInfo, FromHost, FromPoise, Lock, Welcome};
+use poise_host::wire::Link;
 use poise_math::Point;
-use poise_shell::config::XwaylandMode;
 use poise_types::WindowId;
 use serde::{Deserialize, Serialize};
+use smithay::reexports::wayland_server::Client;
 use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::reexports::wayland_server::{Client, Resource};
 use smithay::utils::SERIAL_COUNTER;
 use tracing::{debug, error, info, warn};
+use wayland_server::Resource;
 
 use crate::runtime_settings::EngineSettings;
 use crate::state::{PoiseClientState, PoiseState, SessionLockStatus};
-use crate::xwayland::find_satellite;
+use channel::wait;
 
-/// How long the host may take to answer.
-const WELCOME_LIMIT: Duration = Duration::from_secs(20);
-/// How long the host may take to open a device (one logind round trip, usually a millisecond).
-const DEVICE_LIMIT: Duration = Duration::from_secs(5);
+pub use channel::{Channel, HostConnection, SharedChannel};
+
 /// The first frame waits so long for the apps to be back.
 const HOLD_LIMIT: Duration = Duration::from_millis(1500);
 /// Least time between two looks at the session state.
@@ -148,207 +143,6 @@ pub struct Pretend {
 pub enum SeatSignal {
     Pause,
     Activate,
-}
-
-/// The control socket. The host link and the seat session (`drm::host_session`) share it: libinput
-/// opens devices in the middle of its own dispatch, where only the session is at hand.
-pub struct Channel {
-    conn: Conn,
-    /// Messages read while waiting for a device, with their descriptors, in order.
-    waiting: VecDeque<(FromHost, Vec<OwnedFd>)>,
-    /// `Pause` and `Activate`, for the DRM backend.
-    seat: VecDeque<SeatSignal>,
-    next_id: u64,
-}
-
-pub type SharedChannel = Rc<RefCell<Channel>>;
-
-impl Channel {
-    fn new(conn: Conn) -> Self {
-        Self {
-            conn,
-            waiting: VecDeque::new(),
-            seat: VecDeque::new(),
-            next_id: 0,
-        }
-    }
-
-    pub(crate) fn send(&mut self, message: &FromPoise) {
-        send(&mut self.conn, message);
-    }
-
-    pub(crate) fn flush(&mut self) -> Link {
-        self.conn.flush()
-    }
-
-    /// The next message: one that waited, or the next whole frame.
-    fn next(&mut self) -> Result<Option<(FromHost, Vec<OwnedFd>)>, String> {
-        if let Some(message) = self.waiting.pop_front() {
-            return Ok(Some(message));
-        }
-        self.read_frame()
-    }
-
-    fn read_frame(&mut self) -> Result<Option<(FromHost, Vec<OwnedFd>)>, String> {
-        let Some(frame) = self.conn.next_frame(MAX_FRAME).map_err(|e| e.to_string())? else {
-            return Ok(None);
-        };
-        let message = serde_json::from_slice(&frame).unwrap_or_else(|err| {
-            warn!("cannot read a message from poise-host: {err}");
-            FromHost::Unknown
-        });
-        let mut fds = Vec::new();
-        for _ in 0..descriptors(&message) {
-            let held = self
-                .conn
-                .fds
-                .pop_front()
-                .ok_or("a message from poise-host came without its descriptor")?;
-            // SAFETY: `held` is open until the end of this block.
-            let fd = unsafe { BorrowedFd::borrow_raw(held.as_raw_fd()) }
-                .try_clone_to_owned()
-                .map_err(|e| e.to_string())?;
-            fds.push(fd);
-        }
-        Ok(Some((message, fds)))
-    }
-
-    /// Ask the host to open a seat device, and wait for it.
-    ///
-    /// # Errors
-    /// The host refused or is gone.
-    pub fn open_device(&mut self, path: &Path) -> io::Result<OwnedFd> {
-        self.next_id += 1;
-        let id = self.next_id;
-        let path = path.to_string_lossy().into_owned();
-        self.send(&FromPoise::OpenDevice {
-            id,
-            path: path.clone(),
-        });
-        let until = Instant::now() + DEVICE_LIMIT;
-        loop {
-            while let Some((message, mut fds)) = self.read_frame().map_err(io::Error::other)? {
-                match message {
-                    FromHost::DeviceOpened { id: got, error, .. } if got == id => {
-                        return match error {
-                            Some(error) => Err(io::Error::other(format!("{path}: {error}"))),
-                            None => fds
-                                .pop()
-                                .ok_or_else(|| io::Error::other("poise-host sent no descriptor")),
-                        };
-                    }
-                    other => self.waiting.push_back((other, fds)),
-                }
-            }
-            if wait(&mut self.conn, until)? == Link::Closed {
-                return Err(io::Error::other("poise-host is gone"));
-            }
-        }
-    }
-
-    /// `Pause` and `Activate` since the last call.
-    pub fn take_seat_signals(&mut self) -> Vec<SeatSignal> {
-        self.seat.drain(..).collect()
-    }
-}
-
-/// How many descriptors come with `message`.
-const fn descriptors(message: &FromHost) -> usize {
-    match message {
-        FromHost::Client(_) | FromHost::DeviceOpened { error: None, .. } => 1,
-        _ => 0,
-    }
-}
-
-/// A host that has accepted this Poise.
-pub struct HostConnection {
-    channel: SharedChannel,
-    pub welcome: Welcome,
-}
-
-impl HostConnection {
-    /// The control socket, for a seat session when the host owns the seat.
-    #[must_use]
-    pub fn channel(&self) -> SharedChannel {
-        Rc::clone(&self.channel)
-    }
-}
-
-impl HostConnection {
-    /// # Errors
-    /// The host is gone, or cannot work with this build.
-    pub fn connect(
-        fd: &OwnedFd,
-        config: &poise_shell::EngineConfig,
-        pretend: &Pretend,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
-        let sock = UnixStream::from(fd.try_clone()?);
-        let mut conn = Conn::new(sock, FdCount::default())?;
-        let satellite = match config.xwayland {
-            XwaylandMode::Disable => None,
-            _ => find_satellite().map(|p| p.to_string_lossy().into_owned()),
-        };
-        let mut interfaces = crate::protocols::tables::interfaces();
-        interfaces.retain(|i| !pretend.without.contains(&i.name));
-        let hello = Hello {
-            protocol: pretend.protocol.unwrap_or(PROTOCOL),
-            version: env!("CARGO_PKG_VERSION").to_owned(),
-            interfaces,
-            xwayland: Xwayland {
-                satellite,
-                force: config.xwayland == XwaylandMode::Force,
-            },
-            snapshot_format: pretend.snapshot_format.unwrap_or(config.snapshot_format),
-        };
-        send(&mut conn, &FromPoise::Hello(hello));
-        let until = Instant::now() + WELCOME_LIMIT;
-        loop {
-            let link = wait(&mut conn, until)?;
-            if let Some(frame) = conn.next_frame(MAX_FRAME).map_err(|e| e.to_string())? {
-                return match serde_json::from_slice(&frame)? {
-                    FromHost::Welcome(welcome) => Ok(Self {
-                        channel: Rc::new(RefCell::new(Channel::new(conn))),
-                        welcome,
-                    }),
-                    FromHost::Refused { reason } => Err(format!("poise-host: {reason}").into()),
-                    _ => Err("poise-host did not say welcome".into()),
-                };
-            }
-            if link == Link::Closed {
-                return Err("poise-host closed the control socket".into());
-            }
-        }
-    }
-}
-
-fn send(conn: &mut Conn, message: &FromPoise) {
-    match serde_json::to_vec(message) {
-        Ok(frame) => conn.send_frame(&frame, Vec::new()),
-        Err(err) => error!("cannot write a message for poise-host: {err}"),
-    }
-}
-
-/// Write what is queued and read once, when there is something or the time is up.
-fn wait(conn: &mut Conn, until: Instant) -> io::Result<Link> {
-    if conn.flush() == Link::Closed {
-        return Ok(Link::Closed);
-    }
-    let left = until.saturating_duration_since(Instant::now());
-    if left.is_zero() {
-        return Err(io::Error::other("poise-host does not answer"));
-    }
-    let events = if conn.queued() > 0 {
-        libc::POLLIN | libc::POLLOUT
-    } else {
-        libc::POLLIN
-    };
-    let mut fds = [libc::pollfd {
-        fd: conn.raw_fd(),
-        events,
-        revents: 0,
-    }];
-    poise_host::sys::poll(&mut fds, Some(left));
-    Ok(conn.read())
 }
 
 /// An app as the host knows it.
@@ -963,113 +757,4 @@ pub(crate) fn host_info(client: &Client) -> Option<&ClientInfo> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use poise_host::wire::HeldFd;
-
-    fn pair() -> (Channel, Conn) {
-        let (ours, theirs) = UnixStream::pair().unwrap();
-        let channel = Channel::new(Conn::new(ours, FdCount::default()).unwrap());
-        (channel, Conn::new(theirs, FdCount::default()).unwrap())
-    }
-
-    fn host_says(host: &mut Conn, message: &FromHost, file: Option<&str>) {
-        let fds = file
-            .map(|f| {
-                vec![HeldFd::new(
-                    std::fs::File::open(f).unwrap().into(),
-                    &FdCount::default(),
-                )]
-            })
-            .unwrap_or_default();
-        host.send_frame(&serde_json::to_vec(message).unwrap(), fds);
-        while host.queued() > 0 {
-            assert_eq!(host.flush(), Link::Open);
-        }
-    }
-
-    fn target(fd: &OwnedFd) -> String {
-        std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))
-            .unwrap()
-            .to_string_lossy()
-            .into_owned()
-    }
-
-    fn app(id: u64) -> ClientInfo {
-        ClientInfo {
-            id,
-            pid: 1,
-            uid: 0,
-            gid: 0,
-            sandbox: None,
-            xwayland: false,
-            replay: false,
-            lock: false,
-        }
-    }
-
-    #[test]
-    fn a_device_arrives_after_other_messages_and_their_descriptors() {
-        let (mut channel, mut host) = pair();
-        host_says(&mut host, &FromHost::Client(app(7)), Some("/dev/null"));
-        host_says(&mut host, &FromHost::Pause, None);
-        let opened = FromHost::DeviceOpened {
-            id: 1,
-            path: "/dev/dri/card9".into(),
-            error: None,
-        };
-        host_says(&mut host, &opened, Some("/dev/zero"));
-        let fd = channel.open_device(Path::new("/dev/dri/card9")).unwrap();
-        assert_eq!(target(&fd), "/dev/zero");
-        // The host got the request.
-        host.read();
-        let frame = host.next_frame(MAX_FRAME).unwrap().unwrap();
-        let request: FromPoise = serde_json::from_slice(&frame).unwrap();
-        assert!(
-            matches!(request, FromPoise::OpenDevice { id: 1, ref path } if path == "/dev/dri/card9")
-        );
-        // What came before waits, in order, with its own descriptor.
-        let (message, fds) = channel.next().unwrap().unwrap();
-        assert!(matches!(message, FromHost::Client(ref i) if i.id == 7));
-        assert_eq!(target(&fds[0]), "/dev/null");
-        assert!(matches!(
-            channel.next().unwrap().unwrap().0,
-            FromHost::Pause
-        ));
-        assert!(channel.next().unwrap().is_none());
-    }
-
-    #[test]
-    fn a_refused_device_is_an_error() {
-        let (mut channel, mut host) = pair();
-        let refused = FromHost::DeviceOpened {
-            id: 1,
-            path: "/dev/dri/card0".into(),
-            error: Some("not an allowed card".into()),
-        };
-        host_says(&mut host, &refused, None);
-        let err = channel
-            .open_device(Path::new("/dev/dri/card0"))
-            .unwrap_err();
-        assert!(err.to_string().contains("not an allowed card"), "{err}");
-    }
-
-    #[test]
-    fn a_host_that_is_gone_is_an_error() {
-        let (mut channel, host) = pair();
-        drop(host);
-        assert!(channel.open_device(Path::new("/dev/dri/card0")).is_err());
-    }
-
-    #[test]
-    fn a_snapshot_of_a_build_before_the_settings_reads() {
-        let old = serde_json::json!({
-            "windows": [], "wm": {}, "layer_effects": [], "xkb_layout": 1,
-            "pointer": [3.0, 4.0], "outputs_off": ["DP-1"],
-        });
-        let read: Snapshot = serde_json::from_value(old).unwrap();
-        assert_eq!(read.settings, EngineSettings::default());
-        assert_eq!(read.outputs_off, ["DP-1"]);
-        assert!(read.shell.contains_key("wm"));
-    }
-}
+mod tests;
