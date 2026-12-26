@@ -127,14 +127,16 @@ impl ShellI3 {
 
     /// Bring the notice up to date with the screen, before a frame.
     pub(crate) fn update_config_notice(&mut self, locked: bool) {
-        if self.config_notice.welcome && self.wm.containers.values().any(|c| c.as_leaf().is_some()) {
+        if self.config_notice.welcome && self.wm.containers.values().any(|c| c.as_leaf().is_some())
+        {
             self.config_notice.welcome = false;
         }
         let welcome = self.welcome_open();
         let output = (self.wm.focused_output)
             .or_else(|| self.wm.outputs.keys().next().copied())
             .and_then(|id| self.wm.outputs.get(&id));
-        let Some(output) = output.filter(|_| !locked && (welcome || self.config_notice_open())) else {
+        let Some(output) = output.filter(|_| !locked && (welcome || self.config_notice_open()))
+        else {
             self.config_notice.laid = None;
             return;
         };
@@ -319,6 +321,7 @@ fn lay_out_welcome(keys: &[(&str, &str)], key: &Key, measure: &dyn TextMeasure) 
     }
     after.extend([
         "Your own settings start with",
+        "mkdir -p ~/.config/poise",
         "poise --default-config > ~/.config/poise/config",
         "This goes away with the first window, or with a click.",
     ]);

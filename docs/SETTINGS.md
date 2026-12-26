@@ -363,7 +363,7 @@ poise --default-config > ~/.config/poise/config
 | --- | --- |
 | `Super+Return` | Terminal: the first of foot, alacritty, kitty, ghostty, wezterm, konsole, gnome-terminal and xterm that is installed |
 | `Super+D` | Launcher: the first of fuzzel, wofi, rofi, tofi, bemenu and wmenu |
-| `Super+Escape` | Lock with swaylock or gtklock. Only if the system has a PAM file for it, because without one nobody could unlock the screen |
+| `Super+Ctrl+L` | Lock with swaylock or gtklock. Only if the system has a PAM file for it, because without one nobody could unlock the screen |
 | The keys for sound and brightness | With `wpctl` or `pactl`; with `brightnessctl` or `light`. They work while locked |
 | `Print`, `Shift+Print` | With `grim`: the screen into a file. With `slurp` and `wl-copy` too: a part of it to the clipboard |
 | `Super+Q`, `Super+Shift+Q` | Close the window |

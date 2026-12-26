@@ -20,15 +20,16 @@ fn newcomer() -> (HeadlessCompositor, tempfile::TempDir) {
     (comp, home)
 }
 
-/// The paper of the note, left of its text and above the middle: even, and unlike the desktop.
+/// The paper of the note is warm, and the desktop blue.
 fn shows_note(comp: &HeadlessCompositor) -> bool {
     comp.tick_ms(500.0);
     let frame = comp.capture();
     if let Ok(path) = std::env::var("POISE_FIRST_RUN_SHOT") {
         frame.save_png(path).expect("the picture");
     }
-    let (note, desktop) = (frame.pixel(W / 2, H / 2 - 80), frame.pixel(20, H / 2 - 80));
-    note.iter().zip(desktop).any(|(a, b)| a.abs_diff(b) > 24)
+    // Left of the text, in its margin.
+    let [red, _, blue, _] = frame.pixel(W / 2 - 176, H / 2);
+    red >= blue
 }
 
 #[test]

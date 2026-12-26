@@ -50,10 +50,7 @@ const ROLES: [(&str, &[Choice]); 11] = [
     (
         "louder",
         &[
-            (
-                "wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+",
-                &["wpctl"],
-            ),
+            ("wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+", &["wpctl"]),
             ("pactl set-sink-volume @DEFAULT_SINK@ +5%", &["pactl"]),
         ],
     ),
@@ -103,25 +100,20 @@ const ROLES: [(&str, &[Choice]); 11] = [
     ),
 ];
 
+const SUPER_CTRL: Modifiers = Modifiers {
+    ctrl: true,
+    ..Modifiers::SUPER
+};
+
 /// The keys that the note on the first screen names, as it writes them, and what they do.
 const SHOWN: [(Modifiers, &str, &str, &str); 7] = [
     (Modifiers::SUPER, "return", "Super + Return", "Terminal"),
     (Modifiers::SUPER, "d", "Super + D", "Start a program"),
     (Modifiers::SUPER, "q", "Super + Q", "Close the window"),
     (Modifiers::SUPER, "tab", "Super + Tab", "See all workspaces"),
-    (
-        Modifiers::SUPER,
-        "1",
-        "Super + 1 to 9",
-        "Go to a workspace",
-    ),
-    (Modifiers::SUPER, "escape", "Super + Escape", "Lock the screen"),
-    (
-        Modifiers::SUPER_SHIFT,
-        "e",
-        "Super + Shift + E",
-        "Log out",
-    ),
+    (Modifiers::SUPER, "1", "Super + 1 to 9", "Go to a workspace"),
+    (SUPER_CTRL, "l", "Super + Ctrl + L", "Lock the screen"),
+    (Modifiers::SUPER_SHIFT, "e", "Super + Shift + E", "Log out"),
 ];
 
 /// The key that opens a terminal, by its name in [`SHOWN`].
@@ -245,18 +237,14 @@ mod tests {
             .map(|(name, _)| *name)
             .collect();
         assert!(names.contains(&TERMINAL_KEY), "{names:?}");
-        assert!(!names.contains(&"Super + Escape"), "{names:?}");
+        assert!(!names.contains(&"Super + Ctrl + L"), "{names:?}");
     }
 
     /// Nobody could unlock it.
     #[test]
     fn no_key_locks_the_screen_without_a_way_to_check_the_password() {
         let locks = |has: &dyn Fn(&str) -> bool| {
-            key(
-                &PoiseConfig::first_run_with(&|p| has(p)),
-                Modifiers::SUPER,
-                "escape",
-            )
+            key(&PoiseConfig::first_run_with(&|p| has(p)), SUPER_CTRL, "l")
         };
         assert_eq!(locks(&|p| p == "swaylock"), None);
         assert!(locks(&|p| p.ends_with("swaylock")).is_some());
@@ -281,7 +269,8 @@ mod tests {
         config.appearance = config.appearance.for_look(crate::LookKind::Edge);
         let mut want = plain;
         want.appearance = want.appearance.for_look(crate::LookKind::Edge);
-        want.floating_modifier = config.floating_modifier;
+        // The same ring, as checked above, written as a hex colour.
+        want.appearance.focused_border = config.appearance.focused_border;
         assert_eq!(config, want);
     }
 }
