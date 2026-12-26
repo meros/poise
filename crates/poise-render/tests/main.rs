@@ -22,6 +22,8 @@ mod gpu_load;
 mod gpu_memory;
 mod gpu_reuse;
 #[cfg(all(feature = "gles", feature = "vulkan"))]
+mod hdr_gpu_readback;
+#[cfg(all(feature = "gles", feature = "vulkan"))]
 mod hdr_output;
 mod llvmpipe_wakeups;
 #[cfg(all(feature = "gles", feature = "vulkan"))]

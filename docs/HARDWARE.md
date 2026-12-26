@@ -66,10 +66,11 @@ poisectl -s "$(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock | head -1)" output eDP-1 hdr 
 
 Take `hdr on` out of the config too. After a crash HDR always starts off.
 
-What is known: the kernel accepts everything and logs no error. The screen also has an HDR interface
-of Intel's own, which the kernel uses only up to eDP 1.4b. Writing its registers by hand while HDR
-was on did not help. The cause is not known, and Poise's own 10-bit picture has not been ruled out.
-The next step is to draw into such a buffer on the real card without a screen, and read it back. The
+What is known: the kernel accepts everything and logs no error, and the 10-bit picture Poise draws is
+right (read back from the real card). The screen also has an HDR interface of Intel's own, which the
+kernel uses only up to eDP 1.4b. Writing its registers by hand while HDR was on did not help. The cause
+is not known. `dev/hdr-control-run.sh` shows HDR on the same screen with plain sway, to tell Poise from
+the kernel and the panel. The
 whole search is in [hardware-probe.md](history/hardware-probe.md#hdr-on-the-built-in-panel).
 
 ## Input
