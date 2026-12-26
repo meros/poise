@@ -276,7 +276,7 @@ impl Recorder {
             }
             dev.destroy_buffer(self.quad);
             dev.raw.destroy_sampler(self.sampler, None);
-            if let Some(timing) = self.timing.take() {
+            if let Some(timing) = self.timing {
                 dev.raw.destroy_query_pool(timing.pool, None);
             }
             dev.raw.destroy_command_pool(self.pool, None);

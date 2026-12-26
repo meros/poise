@@ -166,10 +166,11 @@ fn an_animated_frame_pass_by_pass() {
             }
             std::thread::sleep(FRAME.saturating_sub(started.elapsed()));
         }
-        let long = totals.iter().filter(|t| **t > 6_000.0).count() * 100 / totals.len();
+        let over = |us: f64| totals.iter().filter(|t| **t > us).count() * 100 / totals.len();
+        let (long, missed) = (over(6_000.0), over(7_800.0));
         let slowest = totals.iter().copied().fold(0.0, f64::max);
         println!(
-            "\n{name}: {} frames, GPU {:.2} ms (slowest {:.2}), over 6 ms: {long} %, {} MHz",
+            "\n{name}: {} frames, GPU {:.2} ms (slowest {:.2}), over 6 ms: {long} %, over 7.8 ms: {missed} %, {} MHz",
             totals.len(),
             middle(&mut totals) / 1e3,
             slowest / 1e3,
