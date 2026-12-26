@@ -101,6 +101,11 @@ exec systemd-cat -t poise-session poise-session
 At the login Poise runs your config's `exec` lines, gives the systemd user session its environment
 and starts `poise-session.target`. Log out with `exit` (Super+Shift+E without a config).
 
+**The first screen.** With a sway config you see your own desktop. Without any config the desktop is
+empty, with a note that names the keys: Super+Return for a terminal, Super+D to start a program,
+Super+Ctrl+L to lock. They start what is installed. [SETTINGS.md](SETTINGS.md#keys-without-a-config)
+has all of them, and how to make a config of your own.
+
 **Take a way back with you.** Keep the old session in the login screen. If Poise does not come up,
 press Ctrl+Alt+F2, log in there and see [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
