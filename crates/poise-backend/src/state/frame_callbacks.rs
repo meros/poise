@@ -1,5 +1,7 @@
 //! Which clients wait for a frame callback, and answering them.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use poise_types::{OutputId, WindowId};
 use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::compositor::{
@@ -9,18 +11,37 @@ use smithay::wayland::presentation::PresentationFeedbackCachedState;
 
 use super::PoiseState;
 
+/// A window is filmed when its new pictures are at most this far apart.
+const FILMED_WITHIN_MS: u64 = 100;
+
+/// The windows that clients take pictures of, one after the other.
+#[derive(Debug, Default)]
+pub(crate) struct Filmed {
+    /// When a client last got a new picture of each window, in `now_ms`.
+    given_at: BTreeMap<WindowId, u64>,
+    /// Those that draw their next picture in the next frame, before it is asked for.
+    may_draw: BTreeSet<WindowId>,
+}
+
+impl Filmed {
+    pub(crate) fn forget(&mut self, window: WindowId) {
+        self.given_at.remove(&window);
+        self.may_draw.remove(&window);
+    }
+}
+
 impl PoiseState {
     /// The surfaces whose clients draw at the pace of `output_id`: those visible on it, and its
-    /// windows out of sight that a client waits for a new picture of (a pinned workspace). Such a
-    /// window draws as often as its pictures are asked for, and not at all under a lock.
+    /// windows out of sight that a client waits for a new picture of (a pinned workspace) or films
+    /// ([`Self::gave_new_picture`]). Such a window draws as often as its pictures are asked for,
+    /// and not at all under a lock.
     fn drawing_surfaces_on_output(&self, output_id: OutputId) -> poise_scene::SurfaceSet {
         let mut surfaces = self.visible_surfaces_on_output(output_id);
         if !self.is_session_locked() {
-            for window in self.screencopy.awaited_windows() {
-                let output = (self.window_plan(window).and_then(|p| p.output))
-                    .filter(|o| self.outputs.contains_key(o))
-                    .or(self.primary_output_id);
-                if output == Some(output_id)
+            let filmed = self.filmed.borrow();
+            let next = filmed.may_draw.iter().copied();
+            for window in self.screencopy.awaited_windows().chain(next) {
+                if self.pace_output(window) == Some(output_id)
                     && let Some(sid) = self.window_surface_id(window)
                 {
                     self.collect_surface_with_subsurfaces(sid, &mut surfaces);
@@ -30,11 +51,35 @@ impl PoiseState {
         surfaces
     }
 
+    /// The output at whose pace `window` draws while it is captured.
+    fn pace_output(&self, window: WindowId) -> Option<OutputId> {
+        (self.window_plan(window).and_then(|p| p.output))
+            .filter(|o| self.outputs.contains_key(o))
+            .or(self.primary_output_id)
+    }
+
+    /// A client got a new picture of `window`. Of one that is filmed the next picture is asked for
+    /// soon, so the window draws it already in the next frame: waiting for the question costs a
+    /// frame for every picture, and a video at 60 is seen at 30.
+    ///
+    /// One picture now and then does not count: the window would draw once more for nobody, and
+    /// the next picture would show that old state.
+    pub(crate) fn gave_new_picture(&self, window: WindowId) {
+        let now = self.now_ms();
+        let mut filmed = self.filmed.borrow_mut();
+        let last = filmed.given_at.insert(window, now);
+        if last.is_some_and(|at| now.saturating_sub(at) <= FILMED_WITHIN_MS) {
+            filmed.may_draw.insert(window);
+        }
+    }
+
     /// Fire `wl_surface.frame` callbacks ONLY for surfaces that draw at the pace of `output_id`
     /// (visible on it, or captured out of sight), stamped with `time_ms` (real kernel VBlank millisecond timestamp on DRM/KMS).
     pub fn send_frame_callbacks_for_output(&self, output_id: OutputId, time_ms: u32) {
         self.callbacks_may_have_changed();
-        for sid in self.drawing_surfaces_on_output(output_id) {
+        let surfaces = self.drawing_surfaces_on_output(output_id);
+        (self.filmed.borrow_mut().may_draw).retain(|w| self.pace_output(*w) != Some(output_id));
+        for sid in surfaces {
             let Some(wl_surf) = self.surface_id_to_wl.get(&sid) else {
                 continue;
             };

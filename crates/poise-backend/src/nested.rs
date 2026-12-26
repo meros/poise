@@ -724,6 +724,11 @@ impl BackendLoopHooks for OffscreenHooks {
         }
         let elapsed = self.last_frame.elapsed();
         if !self.force_render && elapsed < FRAME_INTERVAL_60HZ {
+            // Between two frames too, as DRM does: a question that came just after a frame would
+            // wait for a whole one.
+            if state.screencopy.pending_count() > 0 {
+                self.offscreen.service_captures(state);
+            }
             return;
         }
         self.force_render = false;
