@@ -786,6 +786,13 @@ impl KmsOutputPresenter {
         &mut self,
         target: &mut Option<poise_math::ColorDescription>,
     ) -> Result<(), String> {
+        // Read before the screen goes dark: after a black picture, the kernel's word on its link.
+        let link = super::object_property(self.surface.device_fd(), self.connector, "link-status");
+        let link_was = match link {
+            Some(0) => "good",
+            Some(_) => "bad",
+            None => "unknown",
+        };
         if self.power.lit() {
             self.surface
                 .clear()
@@ -810,6 +817,7 @@ impl KmsOutputPresenter {
             hdr = target.is_some(),
             peak_nits = target.as_ref().map(poise_math::ColorDescription::effective_peak_nits),
             sdr_white_nits = target.as_ref().map(|t| t.luminances.reference_white_nits),
+            link_was,
             "connector switched"
         );
         Ok(())
