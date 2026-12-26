@@ -34,7 +34,11 @@ fn an_unknown_part_is_an_error() {
 #[test]
 fn the_old_commands_fail_as_any_unknown_command() {
     let comp = HeadlessCompositor::start(1280, 720);
-    for command in ["poise_debug_dump", "poise_inspect_layers", "poise_engine_debug"] {
+    for command in [
+        "poise_debug_dump",
+        "poise_inspect_layers",
+        "poise_engine_debug",
+    ] {
         let reply = json(&comp.run_command(command));
         assert_eq!(reply[0]["success"], false, "{command}: {reply}");
     }
