@@ -287,17 +287,26 @@ if [[ -n "$WAYLAND_NAME" && -n "$TERM_BIN" ]]; then
     check "busy clients present new frames" \
         "[.backend.gpus[].outputs[].stats.frames_presented] | add > $load_frames + 100"
     check "no window drawn before its texture was uploaded" "$outputs | all(.stats.missing_textures == 0)"
-    # A fullscreen window: each frame goes straight to the screen, or is counted with the reason.
-    ipc fullscreen enable
-    sleep 2
-    dump >"$OUT/dump.json"
-    cp "$OUT/dump.json" "$OUT/dump-fullscreen.json"
-    check "frames of a fullscreen window are direct, or counted by why not" \
-        "$outputs | map(.stats | .direct_scanout_frames + ([.scanout_refused[]] | add // 0)) | add > 0"
-    say "     fullscreen: $(jq -c "[$outputs[] | {name, direct: .stats.direct_scanout_frames, refused: .stats.scanout_refused}]" "$OUT/dump.json")"
-    ipc fullscreen disable
     kill "${CLIENTS[@]}" 2>/dev/null || true
     wait "${CLIENTS[@]}" 2>/dev/null || true
+    # A fullscreen window: each frame goes straight to the screen, or is counted with the reason.
+    env -u LD_LIBRARY_PATH LIBGL_ALWAYS_SOFTWARE=1 WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 60 "$TERM_BIN" \
+        -e sh -c 'while :; do seq 1 200; done' >>"$OUT/clients.log" 2>&1 &
+    FULL=$!
+    made=no
+    for _ in $(seq 1 40); do
+        # Refused until the window is there.
+        ipc fullscreen enable 2>/dev/null && made=yes && break
+        sleep 0.5
+    done
+    sleep 3
+    dump >"$OUT/dump.json"
+    cp "$OUT/dump.json" "$OUT/dump-fullscreen.json"
+    check "frames of a fullscreen window are direct, or counted by why not (fullscreen: $made)" \
+        "$outputs | map(.stats | .direct_scanout_frames + ([.scanout_refused[]] | add // 0)) | add > 0"
+    say "     fullscreen: $(jq -c "[$outputs[] | {name, direct: .stats.direct_scanout_frames, refused: .stats.scanout_refused}]" "$OUT/dump.json")"
+    kill "$FULL" 2>/dev/null || true
+    wait "$FULL" 2>/dev/null || true
 else
     say "skip client load: foot or alacritty not on PATH"
 fi
