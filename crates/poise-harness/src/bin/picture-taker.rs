@@ -9,6 +9,7 @@
 //! - `session <file>`: the next picture of an `ext-image-copy-capture` session of the screen
 //! - `window <file> <title>`: the same of a window
 //! - `panel <namespace> <argb> <x> <y> <w> <h>`: open or draw again a layer surface
+//! - `menu <argb> <x> <y> <w> <h>`: open a menu of it, at a place in it
 //!
 //! A picture is written as its width and height (`u32`) and its RGBA bytes.
 
@@ -21,6 +22,7 @@ use poise_harness::capture::CaptureClient;
 use poise_render::RgbaFrame;
 use wayland_client::protocol::wl_shm::Format;
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1;
+use wayland_protocols::xdg::shell::client::xdg_positioner;
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 struct Taker {
@@ -91,6 +93,35 @@ impl Taker {
         Ok(())
     }
 
+    fn menu(&mut self, words: &[&str]) -> Result<(), String> {
+        let ([argb, x, y, w, h], Some(panel)) = (words, &mut self.panel) else {
+            return Err("menu <argb> <x> <y> <w> <h>, of a panel".into());
+        };
+        let number = |s: &str| s.parse::<i32>().map_err(|e| e.to_string());
+        let (x, y, w, h) = (number(x)?, number(y)?, number(w)?, number(h)?);
+        let argb = u32::from_str_radix(argb, 16).map_err(|e| e.to_string())?;
+        let qh = panel.queue.handle();
+        let shell = panel.state.wm_base.clone().ok_or("no xdg_wm_base")?;
+        let positioner = shell.create_positioner(&qh, ());
+        positioner.set_size(w, h);
+        positioner.set_anchor_rect(x, y, 1, 1);
+        positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+        positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+        let compositor = panel.state.compositor.clone().ok_or("no wl_compositor")?;
+        let surface = compositor.create_surface(&qh, ());
+        let xdg = shell.get_xdg_surface(&surface, &qh, ());
+        let popup = xdg.get_popup(None, &positioner, &qh, ());
+        let layer = panel.state.layer_surface.as_ref().ok_or("no panel")?;
+        layer.get_popup(&popup);
+        surface.commit();
+        if !panel.pump_until(|s| s.popup_configures.iter().any(|(p, _)| *p == popup)) {
+            return Err("the menu got no configure".into());
+        }
+        panel.commit_framed_buffer(&surface, &xdg, (w, h), 0, 1, argb);
+        panel.pump(std::time::Duration::from_millis(30));
+        Ok(())
+    }
+
     fn obey(&mut self, line: &str) -> Result<(), String> {
         let words: Vec<&str> = line.split_whitespace().collect();
         let (file, picture) = match words.as_slice() {
@@ -99,6 +130,7 @@ impl Taker {
             ["session", file] => (file, self.session(None)?),
             ["window", file, title] => (file, self.session(Some(title))?),
             ["panel", rest @ ..] => return self.panel(rest),
+            ["menu", rest @ ..] => return self.menu(rest),
             _ => return Err(format!("what is {line:?}?")),
         };
         let mut bytes = Vec::with_capacity(picture.data.len() + 8);

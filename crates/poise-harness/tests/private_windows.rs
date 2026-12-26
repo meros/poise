@@ -420,6 +420,30 @@ fn a_bar_does_not_flicker_before_it_says_that_it_shows_no_windows() {
     }
 }
 
+/// A bar shows no windows, and a menu of it a small picture of one: its word is for itself.
+#[test]
+fn a_menu_with_a_picture_is_left_out_and_its_bar_is_not() {
+    let comp = desk();
+    let _apps = two(&comp);
+    let mut portal = Taker::portal(&comp.wayland_socket);
+    let mut bar = Taker::start(&comp.wayland_socket);
+    let white = 0xFFF0_F0F0;
+    bar.panel("bar", white, [0, 0, 640, 30]);
+    run(&comp, "poise_private_layer bar off");
+    bar.window("secret").expect("live");
+    bar.menu(RED, [400, 30, 120, 80]);
+    comp.tick_ms(1000.0);
+    assert!(near(comp.capture().pixel(460, 70), RED), "no menu");
+    let shared = only_on_the_screen(&comp, &mut portal, "menu");
+    assert!(near(shared.pixel(300, 15), white), "the bar went too");
+    assert!(near(shared.pixel(460, 70), GREEN), "a hole");
+
+    run(&comp, "[title=secret] poise_private off");
+    comp.tick_ms(16.0);
+    let shared = portal.take("screen");
+    assert!(near(shared.pixel(460, 70), RED), "it stays away");
+}
+
 #[test]
 fn rules_and_undo() {
     let comp = desk();
