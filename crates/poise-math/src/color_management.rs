@@ -6,8 +6,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::color::{LinearRgba, Oklch};
-
 /// Scale factor used by `wp-color-management-v1` for CIE 1931 xy chromaticity coordinates.
 pub const WP_CHROMATICITY_SCALE: f64 = 1_000_000.0;
 /// Scale factor used by CTA-861-G / DRM `HDR_OUTPUT_METADATA` (units of 0.00002).
