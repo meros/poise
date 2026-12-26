@@ -118,7 +118,7 @@ fn wl_dmabuf(client: &Client, qh: &QueueHandle<Client>, dmabuf: &Dmabuf) -> wl_b
 
 fn imports(comp: &HeadlessCompositor) -> (u64, u64) {
     let dump: serde_json::Value =
-        serde_json::from_str(&comp.run_command("poise_debug_dump")).expect("debug dump json");
+        serde_json::from_str(&comp.inspect("dump")).expect("debug dump json");
     let backend = &dump["backend"];
     (
         backend["dmabuf_imports"].as_u64().expect("dmabuf_imports"),
@@ -238,7 +238,7 @@ fn the_dmabuf_of_a_window_that_closed_goes_after_its_fade() {
     });
     let held = || {
         let dump: serde_json::Value =
-            serde_json::from_str(&comp.run_command("poise_debug_dump")).expect("debug dump json");
+            serde_json::from_str(&comp.inspect("dump")).expect("debug dump json");
         ["closing_pictures", "client_textures", "client_buffers"]
             .map(|what| dump["backend"][what].as_u64().expect(what))
     };

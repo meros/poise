@@ -238,6 +238,15 @@ impl HostedDesk {
         self.ipc().run_command(cmd).expect("run_command")
     }
 
+    /// Look inside Poise ([`IpcClient::inspect`]).
+    ///
+    /// # Panics
+    /// IPC does not work.
+    #[must_use]
+    pub fn inspect(&self, what: &str) -> String {
+        self.ipc().inspect(what).expect("inspect")
+    }
+
     /// # Panics
     /// IPC does not work.
     #[must_use]

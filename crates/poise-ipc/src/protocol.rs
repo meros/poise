@@ -26,6 +26,9 @@ pub enum MessageType {
     GetBindingState = 12,
     GetInputs = 100,
     GetSeats = 101,
+    /// Poise's own: look inside Poise, for tests and bug reports ([`crate::IpcClient::inspect`]).
+    /// Far from the numbers that sway gives out.
+    PoiseInspect = 0x1000,
 }
 
 impl MessageType {
@@ -47,6 +50,7 @@ impl MessageType {
             12 => Some(Self::GetBindingState),
             100 => Some(Self::GetInputs),
             101 => Some(Self::GetSeats),
+            0x1000 => Some(Self::PoiseInspect),
             _ => None,
         }
     }

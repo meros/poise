@@ -1,6 +1,6 @@
 //! How agents show on windows: the border and badge of a status as
 //! [`StyleOverrides`] for the desktop, and what agents did to windows lately, for
-//! `poise_inspect_visuals`. The shell owns this; the look only sees borders and badges,
+//! `poisectl debug visuals`. The shell owns this; the look only sees borders and badges,
 //! never the word "agent". See `docs/ENGINE_AND_SHELL.md`.
 
 mod status;
@@ -19,7 +19,7 @@ pub const DEFAULT_PROVENANCE_PULSE_MS: u64 = 1_200;
 /// The border of a window with an agent status is at least this wide.
 const STATUS_BORDER: f32 = 3.0;
 
-/// What an agent did to a window. No look draws it; `poise_inspect_visuals` tells it.
+/// What an agent did to a window. No look draws it; `poisectl debug visuals` tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProvenanceKind {

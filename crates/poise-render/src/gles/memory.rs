@@ -1,4 +1,4 @@
-//! What the GLES backend holds on the GPU ([`GpuMemory`]), for `poise_debug_dump` and the baseline
+//! What the GLES backend holds on the GPU ([`GpuMemory`]), for `poisectl debug dump` and the baseline
 //! benchmark. Sizes are computed from each target's width, height and format, the way the driver
 //! allocates them before padding and compression.
 

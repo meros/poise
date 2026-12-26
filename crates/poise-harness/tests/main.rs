@@ -53,6 +53,7 @@ mod live_switch_sync;
 mod lock_fade;
 mod logout;
 mod look_choice;
+mod look_inside;
 mod look_retro;
 mod loop_rules;
 mod moved_on_top;

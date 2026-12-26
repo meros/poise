@@ -531,7 +531,7 @@ fn a_reload_brings_rules_to_open_windows() {
     // The config wins over a panel, and what panels said before stays.
     let reply = comp.run_command("poise_private_layer bar on");
     assert!(reply.contains("the config sets it"), "{reply}");
-    let dump = comp.run_command("poise_debug_dump");
+    let dump = comp.inspect("dump");
     let dump: serde_json::Value = serde_json::from_str(&dump).expect("json");
     let layers = &dump["set_at_runtime"]["private_layers"];
     assert_eq!(layers, &serde_json::json!({ "clock": true }));
@@ -576,7 +576,7 @@ fn a_live_switch_keeps_it_private() {
     let (ok, reply) = desk.ctl(&["switch"]);
     assert!(ok, "{reply}");
     assert_eq!(private(&desk), "always");
-    let dump = desk.command("poise_debug_dump");
+    let dump = desk.inspect("dump");
     let dump: serde_json::Value = serde_json::from_str(&dump).expect("json");
     let layers = &dump["set_at_runtime"]["private_layers"];
     assert_eq!(layers["bar"], false, "the panel's word is lost");

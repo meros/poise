@@ -543,9 +543,8 @@ fn a_returning_window_that_never_answers_holds_the_layout_only_until_the_timeout
     assert_eq!(before.len(), 2);
 
     desk.kill_and_wait();
-    let inspect = || -> Value {
-        serde_json::from_str(&desk.command("poise_inspect_overview")).expect("overview json")
-    };
+    let inspect =
+        || -> Value { serde_json::from_str(&desk.inspect("overview")).expect("overview json") };
     // Only `quick` answers from here on.
     let until = Instant::now() + T;
     let mut state = inspect();

@@ -77,7 +77,7 @@ impl Desk {
     }
 
     fn input(&self) -> Value {
-        serde_json::from_str(&self.0.run_command("poise_inspect_input")).expect("json")
+        serde_json::from_str(&self.0.inspect("input")).expect("json")
     }
 
     fn focused(&self) -> String {
@@ -651,8 +651,7 @@ fn a_tile_held_by_a_finger_or_pen_is_given_back_by_a_lock_and_by_escape() {
         out
     };
     let held = || {
-        let dump: Value =
-            serde_json::from_str(&desk.0.run_command("poise_inspect_overview")).expect("json");
+        let dump: Value = serde_json::from_str(&desk.0.inspect("overview")).expect("json");
         // The held tile is drawn as a small copy.
         let small = |w: &Value| w["drawn"][3].as_f64().is_some_and(|h| h < 900.0);
         dump["windows"]

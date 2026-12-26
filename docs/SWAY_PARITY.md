@@ -15,7 +15,8 @@ A command that cannot be carried out gives `success: false` with a reason and ch
 2. **What Poise cannot do gets an error, never a false success.**
 
 The rest does not belong in sway's protocol. Changing the version goes through `poise-host`'s own
-socket ([LIVE_SWITCH.md](LIVE_SWITCH.md)). Agents have theirs, `POISE_AI_SOCK`
+socket ([LIVE_SWITCH.md](LIVE_SWITCH.md)). Looking inside Poise (`poisectl debug dump`) is an IPC
+message of Poise's own, 0x1000, and no command. Agents have theirs, `POISE_AI_SOCK`
 ([AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md)).
 
 A command that does only a part of what sway's does succeeds with a `warning` in its reply, beside

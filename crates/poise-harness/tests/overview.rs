@@ -30,7 +30,7 @@ fn start(config: PoiseConfig) -> HeadlessCompositor {
 }
 
 fn inspect(comp: &HeadlessCompositor) -> Value {
-    serde_json::from_str(&comp.run_command("poise_inspect_overview")).expect("overview json")
+    serde_json::from_str(&comp.inspect("overview")).expect("overview json")
 }
 
 /// Open a window that draws, and return it with its id.
@@ -502,8 +502,7 @@ fn past_the_last_workspace_the_fingers_pull_a_rubber_band() {
 fn the_debug_dump_names_the_engine_of_each_workspace() {
     let comp = start(config());
     let engine = |comp: &HeadlessCompositor| {
-        let dump: Value =
-            serde_json::from_str(&comp.run_command("poise_debug_dump")).expect("debug dump json");
+        let dump: Value = serde_json::from_str(&comp.inspect("dump")).expect("debug dump json");
         dump["workspaces"][0]["layout_engine"].clone()
     };
     assert_eq!(engine(&comp), "manual-tree");
@@ -1285,7 +1284,7 @@ fn a_panel_works_above_it() {
     settle(&comp, &mut [&mut a]);
     a.clear_input_events();
     panel.clear_input_events();
-    let dump: Value = serde_json::from_str(&comp.run_command("poise_inspect_layers")).unwrap();
+    let dump: Value = serde_json::from_str(&comp.inspect("layers")).unwrap();
     let rect = &dump["layers"][0]["rect"];
     let at = ["x", "y", "w", "h"].map(|side| rect[side].as_f64().expect("where the panel is"));
     let (x, y) = center(at);

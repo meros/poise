@@ -83,7 +83,7 @@ impl Desk {
     }
 
     pub fn look(&self) -> Value {
-        serde_json::from_str(&self.comp.run_command("poise_inspect_overview")).expect("json")
+        serde_json::from_str(&self.comp.inspect("overview")).expect("json")
     }
 
     pub fn drawn(&self, id: u64) -> Box4 {

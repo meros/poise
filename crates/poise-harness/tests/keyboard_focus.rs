@@ -9,7 +9,7 @@ use serde_json::Value;
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 fn dump(comp: &HeadlessCompositor) -> Value {
-    serde_json::from_str(&comp.run_command("poise_debug_dump")).expect("debug dump json")
+    serde_json::from_str(&comp.inspect("dump")).expect("debug dump json")
 }
 
 fn entered(state: &ClientState) -> bool {

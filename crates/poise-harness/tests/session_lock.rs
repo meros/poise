@@ -304,7 +304,7 @@ fn behind_the_lock_the_shell_gets_no_key_and_locked_bindings_run() {
     let (_app, _) = open_app(&comp);
     let mut locker = lock(&comp);
     let dump = |comp: &HeadlessCompositor| -> Value {
-        serde_json::from_str(&comp.run_command("poise_debug_dump")).expect("dump json")
+        serde_json::from_str(&comp.inspect("dump")).expect("dump json")
     };
     let before = dump(&comp);
     for key in [X, VOLUME_UP, X] {
@@ -433,8 +433,7 @@ fn an_unlock_by_a_second_lock_client_gives_the_keyboard_back_too() {
     let mut tiles = pointer_on_the_first_keyboard_on_the_third(&comp);
     drop(lock(&comp));
     wait::wait_for("the dead lock client's surface is gone", || {
-        let state: Value =
-            serde_json::from_str(&comp.run_command("poise_inspect_v2")).expect("inspect json");
+        let state: Value = serde_json::from_str(&comp.inspect("v2")).expect("inspect json");
         state["lock_surface_count"] == 0
     });
     let mut second = lock(&comp);

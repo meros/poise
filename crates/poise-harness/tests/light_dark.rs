@@ -271,8 +271,7 @@ fn a_reload_brings_the_colours_of_the_config_back() {
     write("#204060");
     let comp = HeadlessCompositor::start_with_config_file(W, H, path.clone());
     let set = || {
-        let dump: serde_json::Value =
-            serde_json::from_str(&comp.run_command("poise_debug_dump")).expect("json");
+        let dump: serde_json::Value = serde_json::from_str(&comp.inspect("dump")).expect("json");
         dump["set_at_runtime"]["title_colors"].clone()
     };
     let none = serde_json::json!([]);

@@ -18,8 +18,7 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_ba
 const BTN_LEFT: u32 = 0x110;
 
 fn ping(comp: &HeadlessCompositor) -> Value {
-    let dump: Value =
-        serde_json::from_str(&comp.run_command("poise_debug_dump")).expect("debug dump json");
+    let dump: Value = serde_json::from_str(&comp.inspect("dump")).expect("debug dump json");
     dump["xdg_ping"].clone()
 }
 

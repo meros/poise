@@ -280,8 +280,8 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `poise_config_error close` | Takes the box with the errors of the config off the screen |
 | `floating_snap on\|off\|toggle` | As the setting |
 
-Other commands that start with `poise_` (`poise_debug_dump`, `poise_inspect_*`, `poise_screenshot`
-and more) are for tests. They can change at any time.
+Other commands that start with `poise_` (`poise_screenshot`, `poise_click` and more) are
+for tests. They can change at any time. To look inside Poise, use `poisectl debug dump`.
 
 ### Settings that are commands too
 

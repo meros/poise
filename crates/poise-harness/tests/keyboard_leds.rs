@@ -10,8 +10,7 @@ const KEY_CAPSLOCK: u32 = 58;
 const KEY_NUMLOCK: u32 = 69;
 
 fn leds(comp: &HeadlessCompositor) -> Value {
-    let dump: Value =
-        serde_json::from_str(&comp.run_command("poise_debug_dump")).expect("debug dump json");
+    let dump: Value = serde_json::from_str(&comp.inspect("dump")).expect("debug dump json");
     dump["keyboard_leds"].clone()
 }
 

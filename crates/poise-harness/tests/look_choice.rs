@@ -134,8 +134,7 @@ fn a_reload_changes_the_look_only_when_the_file_names_another() {
     write(&path, "gaps inner 4\n");
     let comp = HeadlessCompositor::start_with_config_file(W, H, path.clone());
     let set = || {
-        let dump: serde_json::Value =
-            serde_json::from_str(&comp.run_command("poise_debug_dump")).expect("json");
+        let dump: serde_json::Value = serde_json::from_str(&comp.inspect("dump")).expect("json");
         dump["set_at_runtime"]["look"].clone()
     };
     let reply = comp.run_command("poise_look retro");

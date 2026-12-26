@@ -96,7 +96,7 @@ fn posture_glass_surface_extensions_work_end_to_end() {
     bar.set_alpha_multiplier(0.75);
     bar.commit_surface();
 
-    let inspect_json = comp.run_command("poise_inspect_glass");
+    let inspect_json = comp.inspect("glass");
     let inspect: serde_json::Value =
         serde_json::from_str(&inspect_json).expect("valid inspect json");
 
@@ -124,14 +124,13 @@ fn posture_glass_surface_extensions_work_end_to_end() {
     // Sending explicit empty shapes clears the background effect without destroying the surface!
     bar.set_feathered_effect_shapes(&[]);
     bar.commit_surface();
-    let after_clear: serde_json::Value =
-        serde_json::from_str(&comp.run_command("poise_inspect_glass")).unwrap();
+    let after_clear: serde_json::Value = serde_json::from_str(&comp.inspect("glass")).unwrap();
     assert_eq!(after_clear["resolved_glass"].as_array().unwrap().len(), 0);
 }
 
 /// The x of every glass shape Poise draws now.
 fn glass_xs(comp: &HeadlessCompositor) -> Vec<f64> {
-    let json = comp.run_command("poise_inspect_glass");
+    let json = comp.inspect("glass");
     let inspect: serde_json::Value = serde_json::from_str(&json).expect("valid inspect json");
     inspect["resolved_glass"]
         .as_array()
@@ -274,7 +273,7 @@ fn gtk4_protocols_dmabuf_decoration_viewporter_fractional_scale_and_subsurfaces(
     client.attach_child_subsurface(16, 12, 64, 32);
 
     let inspect: serde_json::Value =
-        serde_json::from_str(&comp.run_command("poise_inspect_glass")).expect("inspect json");
+        serde_json::from_str(&comp.inspect("glass")).expect("inspect json");
     let surfaces = inspect["surfaces"].as_array().expect("surfaces array");
     assert!(
         surfaces.iter().any(|s| s["subsurface_count"] == 1),
@@ -315,7 +314,7 @@ fn layer_shell_geometry_exclusive_zone_keyboard_interactivity_and_input_clipping
     assert_eq!(win.wait_for_size((1280, 674)), (1280, 674));
 
     let inspect: serde_json::Value =
-        serde_json::from_str(&comp.run_command("poise_inspect_layers")).expect("layers json");
+        serde_json::from_str(&comp.inspect("layers")).expect("layers json");
     assert_eq!(inspect["usable_area"]["y"].as_f64().unwrap().round(), 46.0);
     assert_eq!(inspect["usable_area"]["h"].as_f64().unwrap().round(), 674.0);
 
@@ -344,14 +343,12 @@ fn layer_shell_geometry_exclusive_zone_keyboard_interactivity_and_input_clipping
         zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive,
         None,
     );
-    let with_helm: serde_json::Value =
-        serde_json::from_str(&comp.run_command("poise_inspect_layers")).unwrap();
+    let with_helm: serde_json::Value = serde_json::from_str(&comp.inspect("layers")).unwrap();
     assert_eq!(with_helm["keyboard_focus_layer"], "posture-helm");
 
     // Destroying helm returns keyboard focus cleanly to the tiled window.
     helm.destroy_layer_surface();
-    let after_helm: serde_json::Value =
-        serde_json::from_str(&comp.run_command("poise_inspect_layers")).unwrap();
+    let after_helm: serde_json::Value = serde_json::from_str(&comp.inspect("layers")).unwrap();
     assert!(after_helm["keyboard_focus_layer"].is_null());
 }
 
@@ -419,16 +416,14 @@ fn daily_driver_protocols_and_session_lock_work_end_to_end() {
         "session must confirm locked"
     );
 
-    let inspect: serde_json::Value =
-        serde_json::from_str(&comp.run_command("poise_inspect_glass")).unwrap();
+    let inspect: serde_json::Value = serde_json::from_str(&comp.inspect("glass")).unwrap();
     assert_eq!(inspect["locked"], true);
 
     if let Some(lock) = client.state.session_lock.take() {
         lock.unlock_and_destroy();
     }
     client.pump(Duration::from_millis(80));
-    let inspect2: serde_json::Value =
-        serde_json::from_str(&comp.run_command("poise_inspect_glass")).unwrap();
+    let inspect2: serde_json::Value = serde_json::from_str(&comp.inspect("glass")).unwrap();
     assert_eq!(inspect2["locked"], false);
 }
 
@@ -520,8 +515,7 @@ fn dmabuf_and_fractional_scale_protocols_work_end_to_end() {
         "scale 1.5 => 180/120"
     );
 
-    let inspect: serde_json::Value =
-        serde_json::from_str(&comp.run_command("poise_inspect_v2")).unwrap();
+    let inspect: serde_json::Value = serde_json::from_str(&comp.inspect("v2")).unwrap();
     assert_eq!(inspect["dmabuf_enabled"], true);
     assert_eq!(inspect["fractional_scale_enabled"], true);
     assert_eq!(inspect["outputs"][0]["scale"], 1.5);
@@ -580,8 +574,7 @@ fn session_lock_protocol_locks_configures_rejects_duplicate_and_unlocks() {
         .ack_configure(serial);
     locker.commit_solid_shm_buffer(0xFF10_1014);
 
-    let inspect_locked: serde_json::Value =
-        serde_json::from_str(&comp.run_command("poise_inspect_v2")).unwrap();
+    let inspect_locked: serde_json::Value = serde_json::from_str(&comp.inspect("v2")).unwrap();
     assert_eq!(inspect_locked["session_locked"], true);
     assert_eq!(inspect_locked["lock_surface_count"], 1);
 
@@ -608,8 +601,7 @@ fn session_lock_protocol_locks_configures_rejects_duplicate_and_unlocks() {
         .unwrap()
         .unlock_and_destroy();
     locker.pump(Duration::from_millis(80));
-    let inspect_unlocked: serde_json::Value =
-        serde_json::from_str(&comp.run_command("poise_inspect_v2")).unwrap();
+    let inspect_unlocked: serde_json::Value = serde_json::from_str(&comp.inspect("v2")).unwrap();
     assert_eq!(inspect_unlocked["session_locked"], false);
     assert_eq!(inspect_unlocked["lock_surface_count"], 0);
 }
@@ -853,7 +845,7 @@ fn fullscreen_hides_the_bar_also_for_a_group_of_windows() {
 
     let visible = |namespace: &str| {
         let layers: serde_json::Value =
-            serde_json::from_str(&comp.run_command("poise_inspect_layers")).expect("layers json");
+            serde_json::from_str(&comp.inspect("layers")).expect("layers json");
         layers["layers"]
             .as_array()
             .expect("layers")

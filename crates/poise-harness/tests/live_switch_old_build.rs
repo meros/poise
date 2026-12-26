@@ -228,7 +228,7 @@ fn the_retro_look_goes_to_an_older_build_and_back() {
         serde_json::from_value(desk.status()["command"].clone()).expect("command");
     let old = old_build(&desk);
     let look = || {
-        let dump: Value = serde_json::from_str(&desk.command("poise_debug_dump")).expect("json");
+        let dump: Value = serde_json::from_str(&desk.inspect("dump")).expect("json");
         dump["set_at_runtime"]["look"].clone()
     };
     // Poise reports its state at most every 16 ms.
@@ -250,8 +250,7 @@ fn sizes_at_rest(desk: &HostedDesk) -> Vec<[i64; 2]> {
     let until = std::time::Instant::now() + Duration::from_secs(5);
     let mut before = Vec::new();
     loop {
-        let state: Value =
-            serde_json::from_str(&desk.command("poise_inspect_overview")).expect("json");
+        let state: Value = serde_json::from_str(&desk.inspect("overview")).expect("json");
         #[expect(clippy::cast_possible_truncation, reason = "pixels")]
         let size = |w: &Value| [2, 3].map(|i| w["drawn"][i].as_f64().expect("size").round() as i64);
         let windows = state["windows"].as_array().expect("windows");
@@ -297,8 +296,7 @@ fn a_switch_from_an_open_or_half_open_overview_ends_it() {
                 let reply = desk.command(command);
                 assert!(reply.contains("true"), "{command}: {reply}");
             }
-            let state: Value =
-                serde_json::from_str(&desk.command("poise_inspect_overview")).expect("json");
+            let state: Value = serde_json::from_str(&desk.inspect("overview")).expect("json");
             assert_eq!(state["active"], true, "{state}");
             // Poise reports its state at most every 16 ms.
             std::thread::sleep(Duration::from_millis(100));

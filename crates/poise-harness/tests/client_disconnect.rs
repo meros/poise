@@ -10,7 +10,7 @@ use wayland_protocols::xdg::shell::client::xdg_positioner;
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 fn inspect(comp: &HeadlessCompositor, what: &str) -> Value {
-    serde_json::from_str(&comp.run_command(what)).expect("inspect json")
+    serde_json::from_str(&comp.inspect(what)).expect("inspect json")
 }
 
 /// Poll `what` until `done` holds, and return the last reply either way.
@@ -53,13 +53,13 @@ fn dead_layer_client_releases_its_surface_and_exclusive_zone() {
     app.open_toplevel("alacritty", "Alacritty");
 
     let bar = open_bar(&comp);
-    let with_bar = inspect(&comp, "poise_inspect_layers");
+    let with_bar = inspect(&comp, "layers");
     assert_eq!(with_bar["usable_area"]["h"], 680.0);
     assert_eq!(with_bar["keyboard_focus_layer"], "posture-bar");
     app.wait_for_size((1280, 680));
 
     drop(bar);
-    let after = inspect_until(&comp, "poise_inspect_layers", |v| {
+    let after = inspect_until(&comp, "layers", |v| {
         v["layers"].as_array().is_some_and(Vec::is_empty)
     });
     assert_eq!(after["layers"], serde_json::json!([]));
@@ -73,11 +73,11 @@ fn dead_layer_client_releases_its_surface_and_exclusive_zone() {
         "keyboard focus returns to the window"
     );
     assert_eq!(app.wait_for_size((1280, 720)), (1280, 720));
-    assert_eq!(surface_count(&inspect(&comp, "poise_inspect_glass")), 1);
+    assert_eq!(surface_count(&inspect(&comp, "glass")), 1);
 
     // A restarted bar gets the same place as the first one, not the one below it.
     let _bar = open_bar(&comp);
-    let restarted = inspect(&comp, "poise_inspect_layers");
+    let restarted = inspect(&comp, "layers");
     assert_eq!(restarted["layers"].as_array().unwrap().len(), 1);
     assert_eq!(restarted["layers"][0]["rect"]["y"], 0.0);
     assert_eq!(restarted["usable_area"]["h"], 680.0);
@@ -92,7 +92,7 @@ fn layer_role_destroyed_after_its_wl_surface_releases_the_exclusive_zone() {
     bar.state.layer_surface.take().unwrap().destroy();
     bar.pump(Duration::from_millis(30));
 
-    let after = inspect(&comp, "poise_inspect_layers");
+    let after = inspect(&comp, "layers");
     assert_eq!(after["layers"], serde_json::json!([]));
     assert_eq!(after["usable_area"]["h"], 720.0);
 }
@@ -102,7 +102,7 @@ fn dead_client_leaves_no_popup_behind() {
     let comp = HeadlessCompositor::start(1280, 720);
     let mut app = WaylandTestClient::connect(&comp.wayland_socket);
     app.open_toplevel("menu-owner", "demo");
-    let window_only = inspect(&comp, "poise_inspect_visuals")["paint_node_count"]
+    let window_only = inspect(&comp, "visuals")["paint_node_count"]
         .as_u64()
         .unwrap();
 
@@ -127,16 +127,16 @@ fn dead_client_leaves_no_popup_behind() {
     app.state.last_configure_size = Some((120, 80));
     app.commit_solid_shm_buffer(0xFFCC_3322);
 
-    let with_popup = inspect(&comp, "poise_inspect_visuals")["paint_node_count"]
+    let with_popup = inspect(&comp, "visuals")["paint_node_count"]
         .as_u64()
         .unwrap();
     assert!(with_popup > window_only, "the popup must be painted");
-    assert_eq!(surface_count(&inspect(&comp, "poise_inspect_glass")), 2);
+    assert_eq!(surface_count(&inspect(&comp, "glass")), 2);
 
     drop(app);
-    let after = inspect_until(&comp, "poise_inspect_glass", |v| surface_count(v) == 0);
+    let after = inspect_until(&comp, "glass", |v| surface_count(v) == 0);
     assert_eq!(surface_count(&after), 0, "{after}");
-    let nodes = inspect(&comp, "poise_inspect_visuals")["paint_node_count"]
+    let nodes = inspect(&comp, "visuals")["paint_node_count"]
         .as_u64()
         .unwrap();
     assert!(nodes < window_only, "{nodes} nodes painted after the death");
@@ -167,7 +167,7 @@ fn draw_lock_surface(locker: &mut WaylandTestClient) {
 }
 
 fn paint_nodes(comp: &HeadlessCompositor) -> u64 {
-    inspect(comp, "poise_inspect_visuals")["paint_node_count"]
+    inspect(comp, "visuals")["paint_node_count"]
         .as_u64()
         .unwrap()
 }
@@ -178,17 +178,17 @@ fn dead_lock_client_loses_its_surface_but_the_session_stays_locked() {
     let comp = HeadlessCompositor::start(1280, 720);
     let mut locker = request_lock(&comp);
     draw_lock_surface(&mut locker);
-    let locked = inspect(&comp, "poise_inspect_v2");
+    let locked = inspect(&comp, "v2");
     assert_eq!(locked["session_locked"], true);
     assert_eq!(locked["lock_surface_count"], 1);
 
     drop(locker);
-    let after = inspect_until(&comp, "poise_inspect_v2", |v| v["lock_surface_count"] == 0);
+    let after = inspect_until(&comp, "v2", |v| v["lock_surface_count"] == 0);
     assert_eq!(after["lock_surface_count"], 0);
     assert_eq!(after["session_locked"], true, "a dead locker never unlocks");
-    let layers = inspect(&comp, "poise_inspect_layers");
+    let layers = inspect(&comp, "layers");
     assert!(layers["keyboard_focus_surface_id"].is_null());
-    assert_eq!(surface_count(&inspect(&comp, "poise_inspect_glass")), 0);
+    assert_eq!(surface_count(&inspect(&comp, "glass")), 0);
 }
 
 /// Without a takeover the user could never get back into the session.
@@ -202,7 +202,7 @@ fn new_locker_takes_over_from_a_dead_one_and_unlocks() {
     draw_lock_surface(&mut first);
     let nodes_locked = paint_nodes(&comp);
     drop(first);
-    inspect_until(&comp, "poise_inspect_v2", |v| v["lock_surface_count"] == 0);
+    inspect_until(&comp, "v2", |v| v["lock_surface_count"] == 0);
     let nodes_blank = paint_nodes(&comp);
     assert!(nodes_blank < nodes_locked);
 
@@ -213,7 +213,7 @@ fn new_locker_takes_over_from_a_dead_one_and_unlocks() {
         assert!(!crashing.state.session_finished_event);
         draw_lock_surface(&mut crashing);
         drop(crashing);
-        let v = inspect_until(&comp, "poise_inspect_v2", |v| v["lock_surface_count"] == 0);
+        let v = inspect_until(&comp, "v2", |v| v["lock_surface_count"] == 0);
         assert_eq!(v["session_locked"], true);
         assert_eq!(paint_nodes(&comp), nodes_blank, "the desktop stays hidden");
     }
@@ -221,7 +221,7 @@ fn new_locker_takes_over_from_a_dead_one_and_unlocks() {
     let mut second = request_lock(&comp);
     assert!(second.state.session_locked_event, "the new locker owns it");
     assert!(!second.state.session_finished_event);
-    let v = inspect(&comp, "poise_inspect_v2");
+    let v = inspect(&comp, "v2");
     assert_eq!(v["session_locked"], true);
     assert_eq!(v["lock_surface_count"], 1);
     draw_lock_surface(&mut second);
@@ -237,9 +237,9 @@ fn new_locker_takes_over_from_a_dead_one_and_unlocks() {
     let lock = second.state.session_lock.take().unwrap();
     lock.unlock_and_destroy();
     second.pump(Duration::from_millis(80));
-    let v = inspect(&comp, "poise_inspect_v2");
+    let v = inspect(&comp, "v2");
     assert_eq!(v["session_locked"], false);
-    let layers = inspect(&comp, "poise_inspect_layers");
+    let layers = inspect(&comp, "layers");
     assert!(
         !layers["keyboard_focus_surface_id"].is_null(),
         "keyboard focus returns to the window"
@@ -253,13 +253,13 @@ fn rejected_locker_cannot_cover_or_unlock_a_live_lock() {
     let comp = HeadlessCompositor::start(1280, 720);
     let mut owner = request_lock(&comp);
     draw_lock_surface(&mut owner);
-    let focus = inspect(&comp, "poise_inspect_layers")["keyboard_focus_surface_id"].clone();
+    let focus = inspect(&comp, "layers")["keyboard_focus_surface_id"].clone();
     assert!(!focus.is_null());
 
     let mut intruder = request_lock(&comp);
     assert!(intruder.state.session_finished_event);
     assert!(!intruder.state.session_locked_event);
-    let layers = inspect(&comp, "poise_inspect_layers");
+    let layers = inspect(&comp, "layers");
     assert_eq!(layers["keyboard_focus_surface_id"], focus);
 
     let lock = intruder.state.session_lock.take().unwrap();
@@ -268,12 +268,12 @@ fn rejected_locker_cannot_cover_or_unlock_a_live_lock() {
     std::thread::sleep(Duration::from_millis(80));
     drop(intruder);
     std::thread::sleep(Duration::from_millis(80));
-    let v = inspect(&comp, "poise_inspect_v2");
+    let v = inspect(&comp, "v2");
     assert_eq!(v["session_locked"], true);
     assert_eq!(v["lock_surface_count"], 1, "the owner keeps its surface");
 
     let lock = owner.state.session_lock.take().unwrap();
     lock.unlock_and_destroy();
     owner.pump(Duration::from_millis(80));
-    assert_eq!(inspect(&comp, "poise_inspect_v2")["session_locked"], false);
+    assert_eq!(inspect(&comp, "v2")["session_locked"], false);
 }
