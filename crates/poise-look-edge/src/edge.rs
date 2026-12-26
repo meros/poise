@@ -1192,11 +1192,6 @@ fn sentence(text: &str) -> String {
 }
 
 impl SceneReconciler {
-    /// What is behind the pictures of an overview.
-    pub(crate) fn plain_surface(&self) -> LinearRgba {
-        self.palette().tone.glass.to_linear()
-    }
-
     pub(crate) fn ring_color(&self) -> LinearRgba {
         self.palette().ring
     }

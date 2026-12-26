@@ -602,21 +602,19 @@ fn previews_are_outlines_that_take_no_clicks() {
     );
 }
 
-/// The overview: one grey surface with the wallpaper only inside the pictures, and every name on
-/// it, also one as short as `1`. It is not cut by the renderer's rule for a desktop's background.
+/// The overview: the wallpaper as at rest, every name on a plate, also one as short as `1`, and a
+/// line around a workspace without windows. It is not cut by the renderer's rule for a desktop's
+/// background.
 #[test]
-fn the_overview_has_the_wallpaper_in_its_pictures_only() {
-    use poise_desktop::{Overview, Picture, PictureLabel, SearchField, View};
+fn the_overview_is_on_the_wallpaper() {
+    use poise_desktop::{Overview, PictureLabel, SearchField, View};
 
     let mut look = look();
     let wm = TestWm::new(OutputId(1), OUTPUT);
     let mut desktop = wm.desktop(&look.metrics(1.0));
     let space = &mut desktop.spaces[0];
     space.view.scale = 0.5;
-    space.picture = Some(Picture {
-        part: OUTPUT,
-        background: true,
-    });
+    space.picture = Some(OUTPUT);
     let space = space.id;
     desktop.overviews = vec![Overview {
         output: wm.output,
@@ -632,6 +630,7 @@ fn the_overview_has_the_wallpaper_in_its_pictures_only() {
             current: true,
         }],
         new_place: None,
+        outlines: vec![Rect::new(160.0, 90.0, 320.0, 180.0)],
         mark: None,
         search: Some(SearchField {
             rect: Rect::new(200.0, 6.0, 240.0, 28.0),
@@ -653,10 +652,15 @@ fn the_overview_has_the_wallpaper_in_its_pictures_only() {
             "{at:?} at {x}, {y} is not {color:?}"
         );
     };
-    near(320, 180, wallpaper);
-    let grey = look.theme.shadow;
-    for (x, y) in [(2, 2), (100, 180), (320, 60), (637, 357)] {
-        near(x, y, [grey.0, grey.1, grey.2]);
+    for (x, y) in [(320, 180), (2, 2), (100, 180), (320, 60), (637, 357)] {
+        near(x, y, wallpaper);
+    }
+    // The line around the workspace: white in black.
+    let across: Vec<_> = (154..166)
+        .map(|x| frame.pixel(x, 180)[..3].to_vec())
+        .collect();
+    for color in [[0; 3], [255; 3]] {
+        assert!(across.iter().any(|at| at[..] == color), "{across:?}");
     }
     // The field with what was typed: white, in a black line.
     near(320, 20, [255; 3]);

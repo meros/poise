@@ -71,9 +71,7 @@ pub fn session_lock_fade_overrides(
         if alpha > 0.0 {
             overrides.push(SceneOverride::InjectNode {
                 id: SceneNodeId(u64::MAX - 70_000 - idx as u64),
-                kind: SceneNodeKind::Wallpaper {
-                    plain: LinearRgba::BLACK,
-                },
+                kind: SceneNodeKind::Wallpaper,
                 local_rect: rect,
                 transform: Mat4::IDENTITY,
                 opacity: alpha,

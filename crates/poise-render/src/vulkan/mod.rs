@@ -31,7 +31,7 @@ use poise_math::{ColorPrimaries, LinearRgba, Rect};
 use tracing::{debug, info};
 
 use crate::backend::{ActiveRendererKind, FrameStats, HdrFrame, RenderError};
-use crate::copies::{self, CopyOf};
+use crate::copies;
 use crate::edge_fill::{EDGE_SAMPLE, half_to_f32, sampled_edge_color};
 use crate::font::GlyphAtlas;
 use crate::graph::{DrawOp, PassKind, RenderGraph, ramp_texels};
@@ -47,6 +47,7 @@ pub use dmabuf::{DmabufDesc, DmabufFormat, DmabufPlane};
 use dmabuf::{DmabufKey, Use};
 use frame::{FrameContext, Output, Pyramid};
 use pipelines::{Pipelines, Program};
+use poise_scene::SurfaceId;
 use pool::{Environment, FramePlan, OutputPool, PoolKey, Redraw, vk_format};
 use recorder::Recorder;
 
@@ -200,7 +201,7 @@ struct Resources {
     pools: Vec<OutputPool>,
     /// Where frames for the CPU are drawn.
     memory: HashMap<MemoryKey, MemoryTarget>,
-    pyramids: HashMap<CopyOf, Pyramid>,
+    pyramids: HashMap<SurfaceId, Pyramid>,
     textures: HashMap<u64, Texture>,
     /// Client dmabufs seen lately. A client draws into a few buffers in turn, and each commit gives
     /// one of them a new id.
@@ -1598,11 +1599,7 @@ impl VulkanRenderBackend {
         let primaries = graph.working_primaries();
         let frame_seq = self.frame_seq;
         let res = self.res.as_mut().expect("resources live until drop");
-        let wallpaper = res.wallpaper.as_ref().map(|w| {
-            let pixels = u64::from(w.image.width) * u64::from(w.image.height);
-            ((res.wallpaper_id, 0), pixels)
-        });
-        let mut missing = copies::wanted(graph, wallpaper);
+        let mut missing = copies::wanted(graph);
         missing.retain(|w| {
             let Some(pyramid) = res.pyramids.get_mut(&w.of) else {
                 return true;
@@ -1619,11 +1616,7 @@ impl VulkanRenderBackend {
         stats.copies_wait_at = wait.iter().map(|w| w.at).collect();
         for want in make {
             let res = self.res.as_mut().expect("resources live until drop");
-            let texture = match want.of {
-                CopyOf::Surface(_) => res.textures.get(&want.picture.0),
-                CopyOf::Wallpaper => res.wallpaper.as_ref(),
-            };
-            let Some(texture) = texture else {
+            let Some(texture) = res.textures.get(&want.picture.0) else {
                 continue;
             };
             let opaque = texture.opaque || want.opaque;
