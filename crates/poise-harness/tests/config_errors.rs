@@ -243,7 +243,7 @@ fn a_command_that_does_nothing_says_so() {
         "output NOPE-1 power off",
         "output * bg /not/there.png fill",
         "output * subpixel rgb",
-        "layer_effects bar 'sparkle on'",
+        "layer_effects bar 'blur perhaps'",
         "focus_follows_mouse no",
         "border none",
         "urgent enable",
@@ -258,4 +258,13 @@ fn a_command_that_does_nothing_says_so() {
     assert_eq!(reply[0]["success"], true);
     assert!(reply[0]["warning"].as_str().expect("why").contains("pixel"));
     assert_eq!(desk.run("border none")[0].get("warning"), None);
+    // Posture asks with this, and takes a failure for "the compositor slides my panels".
+    let reply = desk.run("layer_effects \"posture-motion-probe\" \"motion probe\"");
+    assert_eq!(reply[0]["success"], true, "{reply:?}");
+    assert!(
+        reply[0]["warning"]
+            .as_str()
+            .expect("why")
+            .contains("not known")
+    );
 }

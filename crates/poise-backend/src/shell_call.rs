@@ -189,6 +189,7 @@ impl PoiseState {
         self.configure_serials.remove(&window);
         self.live_windows.remove(&window);
         self.let_draw_at.remove(&window);
+        self.filmed.borrow_mut().forget(window);
     }
 
     /// What waited for the shell to be back: pointer warps (on DRM they wait for the frame) and

@@ -30,8 +30,12 @@
   screens touch. When its screen is unplugged it goes to the nearest one.
 - **The pointer can hide while you type:** `seat * hide_cursor when-typing enable`, as in sway, and
   `seat * hide_cursor 3000` after three seconds without use. Both are off by default.
+- **A pinned window plays at full speed.** A video on a hidden workspace that a panel shows live had 20 to
+  30 pictures a second; now it has as many as the panel asks for, up to the rate of the screen.
 - `poise-host ctl` and `poisectl` end quietly when the program that reads their output ends first.
 - Apps no longer lose touch for a moment when Poise crashes right after a touchscreen was added.
+- **mpv starts on a screen at scale 1.** Poise told it that its window was on the screen before
+  the window was there, and mpv then asked for a size of 0x0 and was disconnected.
 - **A mistake in the config shows on the screen,** with the file, the line and what is wrong. A
   reload with a mistake in the file changes nothing, as in sway, and a config that cannot be read at
   all no longer keeps Poise from starting. Lines of sway's that have no effect here stay in the log

@@ -11,8 +11,8 @@
 //!
 //! A window is captured from its own surfaces, not from the screen: on a hidden workspace or
 //! under other windows it gives the same picture, a new one is due when the window itself draws
-//! (a pin on top of it does not count), and while a client waits for one the window gets its
-//! frame callbacks also out of sight.
+//! (a pin on top of it does not count), and while a client waits for one, or takes one after the
+//! other, the window gets its frame callbacks also out of sight.
 //!
 //! While the session is locked (`ext-session-lock-v1`) every capture yields an opaque black
 //! frame, and a window that a client has a picture of already gives none until the unlock: neither
@@ -764,6 +764,11 @@ pub fn service_captures(state: &mut PoiseState, renderer: &mut impl CaptureRende
         let sampled_buffers = crate::nested::collect_graph_buffers(&compiled.graph, state);
         match render_into_buffer(state, renderer, &compiled, &geo, &p.buffer, &kind) {
             Ok(sync) => {
+                if let CaptureSource::Toplevel(window) = p.source
+                    && !locked
+                {
+                    state.gave_new_picture(window);
+                }
                 if sync.is_reached() {
                     drop(sampled_buffers);
                     send_ready(&p, &geo, &damage);

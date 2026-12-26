@@ -124,10 +124,34 @@ impl Default for LayerEffects {
     }
 }
 
+/// Why a `layer_effects` list is not taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LayerEffectsError {
+    /// No effect has this name.
+    Unknown(String),
+    /// The effect is known and does not take the value.
+    Value(String),
+}
+
+impl std::fmt::Display for LayerEffectsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unknown(name) => write!(f, "unknown layer_effects directive `{name}`"),
+            Self::Value(why) => f.write_str(why),
+        }
+    }
+}
+
+impl From<String> for LayerEffectsError {
+    fn from(why: String) -> Self {
+        Self::Value(why)
+    }
+}
+
 impl LayerEffects {
     /// Merge a semicolon-separated `layer_effects` directive list onto `self`,
     /// preserving any fields not mentioned (exact SwayFX/Posture `layer_criteria_add` semantics).
-    pub fn apply_directives(&mut self, directives: &str) -> Result<(), String> {
+    pub fn apply_directives(&mut self, directives: &str) -> Result<(), LayerEffectsError> {
         let mut next = self.clone();
         for item in directives.split(';') {
             let trimmed = item.trim();
@@ -175,7 +199,7 @@ impl LayerEffects {
                     if s == "none" || is_valid_hex_rgb(s) {
                         next.fill_color = s.to_string();
                     } else {
-                        return Err(format!("invalid liquid_glass_fill_color `{s}`"));
+                        return Err(format!("invalid liquid_glass_fill_color `{s}`").into());
                     }
                 }
                 "liquid_glass_fill_key" => {
@@ -194,7 +218,7 @@ impl LayerEffects {
                             next.fill_key_tolerance = 2.0 / 255.0;
                         }
                     } else {
-                        return Err(format!("invalid liquid_glass_fill_key `{s}`"));
+                        return Err(format!("invalid liquid_glass_fill_key `{s}`").into());
                     }
                 }
                 "liquid_glass_fill_key_alpha" => next.fill_key_alpha = parse_f32(key, val)?,
@@ -213,7 +237,7 @@ impl LayerEffects {
                     let _ = parse_toggle(val)?;
                 }
                 other => {
-                    return Err(format!("unknown layer_effects directive `{other}`"));
+                    return Err(LayerEffectsError::Unknown(other.to_string()));
                 }
             }
         }

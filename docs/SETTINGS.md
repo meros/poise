@@ -346,7 +346,8 @@ file is silent, as in sway. Of `client.focused` and the others, only the colours
 | `title_format` with `%title` and the like | Fails: the window keeps its own title. `title_format %title` alone takes a fixed text away |
 | `urgent deny` | Fails: the app may still ask for attention |
 | `inhibit_idle`, `max_render_time`, `allow_tearing`, `shortcuts_inhibitor` | Fail |
-| `output` or `layer_effects` with something that nobody has | Fails, and none of it counts |
+| `output` with something that nobody has | Fails, and none of it counts |
+| `layer_effects` with an effect that nobody has | Succeeds with a warning, as in SwayFX, and none of it counts |
 | `mode` with a name that the config does not have, `output` with one that is not connected | Fails |
 
 These work in the config file only; as a command they fail and say so, so change them there and

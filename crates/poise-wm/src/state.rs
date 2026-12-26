@@ -12,7 +12,7 @@ use crate::command::{
 };
 use crate::exec::FocusWrapping;
 use crate::gaps::{Gaps, OwnGaps, SideGaps};
-use crate::glass::LayerEffects;
+use crate::glass::{LayerEffects, LayerEffectsError};
 use crate::history::{
     CommandPreview, HistoryStepOutcome, LayoutDiff, TransactionOutcome, WmCheckpoint, WmHistory,
     WmSnapshot,
@@ -2577,11 +2577,23 @@ impl WmState {
                 namespace,
                 directives,
             } => {
-                let entry = self.layer_effects.entry(namespace.clone()).or_default();
-                entry
-                    .apply_directives(&directives)
-                    .map_err(|err| CommandError::invalid(format!("layer_effects: {err}")))?;
-                events.push(WmEvent::LayerEffectsUpdated { namespace });
+                let mut effects = self
+                    .layer_effects
+                    .get(&namespace)
+                    .cloned()
+                    .unwrap_or_default();
+                match effects.apply_directives(&directives) {
+                    Ok(()) => {
+                        self.layer_effects.insert(namespace.clone(), effects);
+                        events.push(WmEvent::LayerEffectsUpdated { namespace });
+                    }
+                    // As SwayFX. Posture asks with a wrong `motion` whether the compositor slides
+                    // its panels, and takes a failure for yes.
+                    Err(LayerEffectsError::Unknown(_)) => {}
+                    Err(err) => {
+                        return Err(CommandError::invalid(format!("layer_effects: {err}")));
+                    }
+                }
             }
             WmCommand::WorkspaceTransform {
                 target,

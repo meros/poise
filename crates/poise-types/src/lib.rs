@@ -19,7 +19,9 @@ pub mod window_effects;
 
 pub use config_report::{ConfigProblem, ConfigReport, InForce};
 pub use font::{FontDescription, FontStyle};
-pub use glass::{FillKey, GlassSurfaceKind, LayerEffects, parse_hex_rgb, parse_hex_rgba};
+pub use glass::{
+    FillKey, GlassSurfaceKind, LayerEffects, LayerEffectsError, parse_hex_rgb, parse_hex_rgba,
+};
 pub use id::{OutputId, WindowId};
 pub use layer::{
     LayerAnchor, LayerArrangement, LayerExclusiveZone, LayerKeyboardInteractivity, LayerMargins,

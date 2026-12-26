@@ -5,6 +5,7 @@
 //! nobody looks for an effect that is not there.
 
 use crate::command::{parse_criteria_prefix, split_shell_tokens, split_unquoted};
+use crate::glass::{LayerEffects, LayerEffectsError};
 use crate::output::{is_unsupported_output_setting, split_output_directives};
 
 /// One thing that is read and has no effect. Say it once per `what`, not per line.
@@ -52,6 +53,13 @@ pub const TRANSFORM_DIRECTION: NoEffect = NoEffect {
 pub(crate) const X11_CRITERIA: NoEffect = NoEffect {
     what: "[instance] and [id]",
     instead: "X11 instances and window ids are not known, so these criteria match no window",
+};
+
+/// `layer_effects <namespace>` with a name that is no effect. It succeeds, as in SwayFX: Posture
+/// takes a failure for "the compositor knows `motion`" and then leaves its panels still.
+const UNKNOWN_EFFECT: NoEffect = NoEffect {
+    what: "layer_effects",
+    instead: "an effect in the command is not known, so none of them is used",
 };
 
 const PART_OF_OUTPUT: NoEffect = NoEffect {
@@ -207,9 +215,13 @@ pub(crate) fn part_of(segment: &str) -> Option<NoEffect> {
             .iter()
             .any(|group| is_unsupported_output_setting(group[0]))
             .then_some(PART_OF_OUTPUT),
-        ("layer_effects", [_, effects @ ..]) => layer_effects_without_effect(&effects.join(" "))
-            .first()
-            .copied(),
+        ("layer_effects", [_, effects @ ..]) => {
+            let effects = effects.join(" ");
+            match LayerEffects::default().apply_directives(&effects) {
+                Err(LayerEffectsError::Unknown(_)) => Some(UNKNOWN_EFFECT),
+                _ => layer_effects_without_effect(&effects).first().copied(),
+            }
+        }
         _ => None,
     }
 }
@@ -354,9 +366,28 @@ mod tests {
         // Nothing of a command with a mistake is done.
         for line in [
             "output O scale 2 sparkle 1",
-            "layer_effects bar 'blur on; sparkle 3'",
+            "layer_effects bar 'blur perhaps'",
         ] {
             assert!(told(line).result.is_err(), "{line}");
+        }
+    }
+
+    /// Posture's question, word for word: a failure means that the compositor slides the panels.
+    #[test]
+    fn an_unknown_layer_effect_succeeds_with_a_warning_and_changes_nothing() {
+        let mut wm = crate::WmState::new();
+        wm.run_commands("layer_effects bar 'blur on'");
+        let before = wm.layer_effects.clone();
+        for line in [
+            "layer_effects \"posture-motion-probe\" \"motion probe\"",
+            "layer_effects bar 'blur off; motion slide top 40'",
+        ] {
+            let (events, outcomes) = wm.run_commands_told(line);
+            assert_eq!(outcomes[0].result, Ok(()), "{line}");
+            let warning = outcomes[0].warning.as_deref().expect(line);
+            assert!(warning.contains("not known"), "{line}: {warning}");
+            assert!(events.is_empty(), "{line}: {events:?}");
+            assert_eq!(wm.layer_effects, before, "{line}");
         }
     }
 }
