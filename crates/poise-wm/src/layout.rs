@@ -28,19 +28,7 @@ pub struct Spacing {
 
 /// Compute `(total_bar_height, single_row_height)` reserved at the top of a container for its
 /// tab/stack chrome. Shared by layout arrangement, scene projection, and IPC `deco_rect` so
-/// geometry never drifts.
-#[must_use]
-pub fn tab_bar_metrics(
-    layout: LayoutMode,
-    child_count: usize,
-    area: Rect,
-    tab_bar_height: f32,
-) -> (f32, f32) {
-    tab_bar_metrics_ex(layout, child_count, area, tab_bar_height, false)
-}
-
-/// Like [`tab_bar_metrics`], with optional `hide_lone_tab` suppression for single-child
-/// tabbed/stacked containers.
+/// geometry never drifts. With `hide_lone_tab` a container of one child has none.
 #[must_use]
 pub fn tab_bar_metrics_ex(
     layout: LayoutMode,

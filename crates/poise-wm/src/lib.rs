@@ -57,7 +57,7 @@ pub use layout::{
     Adjust, Column, ColumnWidth, DEFAULT_TAB_BAR_HEIGHT, EngineCommand, EngineOutcome, EngineState,
     EngineView, FocusStep, LayoutEngine, LayoutEngineKind, ManualTreeLayout, MasterStackLayout,
     MoveStep, ResizeStep, ScrollCommand, ScrollingLayout, Spacing, Viewport, WidthChange,
-    arrange_workspace, tab_bar_metrics, tab_bar_metrics_ex,
+    arrange_workspace, tab_bar_metrics_ex,
 };
 pub use no_effect::{
     BACKGROUND_FALLBACK, BORDER_NORMAL, NoEffect, TRANSFORM_DIRECTION,
@@ -68,7 +68,7 @@ pub use output::{
     is_unsupported_output_setting, parse_output_directive, parse_output_directives,
     split_output_directives,
 };
-pub use placement::{Placement, WindowHints, X11WindowType, initial_placement};
+pub use placement::{Placement, WindowHints, initial_placement};
 pub use poise_shell::{DeviceSettings, InputDeviceInfo};
 pub use session::{SESSION_FORMAT, SessionOutput, WmSession};
 pub use snap::{Snap, SnapPreview, SnapZone};

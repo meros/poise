@@ -41,7 +41,7 @@ pub use graph::{
 };
 pub use kept::KeptGraph;
 #[cfg(any(feature = "gles", feature = "vulkan"))]
-pub use pipeline::{Plane4Renderer, RendererSelectionReport};
+pub use pipeline::RendererSelectionReport;
 pub use png::{GoldenDiff, PngError, RgbaFrame};
 #[cfg(any(feature = "gles", feature = "vulkan"))]
 pub use targets::{FLOAT_HOLD, OutputPoolKey, TargetFormat, scene_format_for};

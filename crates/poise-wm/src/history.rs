@@ -151,16 +151,6 @@ impl WmSnapshot {
     }
 
     #[must_use]
-    pub fn workspace_count(&self) -> usize {
-        self.workspaces.len()
-    }
-
-    #[must_use]
-    pub fn window_count(&self) -> usize {
-        self.window_to_node.len()
-    }
-
-    #[must_use]
     pub fn active_workspace_id(&self) -> Option<WorkspaceId> {
         let oid = self.focused_output?;
         self.outputs.get(&oid).map(|o| o.active_workspace)
@@ -176,25 +166,6 @@ impl WmSnapshot {
     pub fn window_workspace(&self, window: WindowId) -> Option<WorkspaceId> {
         let nid = *self.window_to_node.get(&window)?;
         self.containers.get(&nid).map(|c| c.workspace)
-    }
-
-    /// Return all visible (non-scratchpad, non-empty) window rects on `workspace`, sorted by
-    /// `WindowId` for deterministic scene projection.
-    #[must_use]
-    pub fn workspace_window_rects(&self, workspace: WorkspaceId) -> Vec<(WindowId, Rect)> {
-        let mut out: Vec<(WindowId, Rect)> = self
-            .window_to_node
-            .iter()
-            .filter_map(|(&win, &nid)| {
-                let c = self.containers.get(&nid)?;
-                if c.workspace != workspace || self.is_hidden(nid) || c.rect.is_empty() {
-                    return None;
-                }
-                Some((win, c.rect))
-            })
-            .collect();
-        out.sort_by_key(|(w, _)| w.raw());
-        out
     }
 
     /// The container directly on the workspace or in the scratchpad that `id` is in.
