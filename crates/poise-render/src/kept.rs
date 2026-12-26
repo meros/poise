@@ -1,9 +1,9 @@
 //! A render graph kept from frame to frame and patched where the paint order changed (the drag
-//! shortcut, docs/history/efficiency.md). A window that moves changes its own entries of the paint
-//! order alone; the graph then writes those entries again in place, redoes the culling only where
-//! they were and are (and where that changes what is culled), and grows the frame's damage anew.
-//! Whatever it cannot patch exactly it compiles in full, as [`RenderGraph::compile_for_output`]
-//! does, and debug builds compare every patch with a full compile.
+//! shortcut). A window that moves changes its own entries of the paint order alone; the graph then
+//! writes those entries again in place, redoes the culling only where they were and are (and where
+//! that changes what is culled), and grows the frame's damage anew. Whatever it cannot patch
+//! exactly it compiles in full, as [`RenderGraph::compile_for_output`] does, and debug builds
+//! compare every patch with a full compile.
 
 use std::collections::{BTreeMap, HashSet};
 

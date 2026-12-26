@@ -1564,6 +1564,7 @@ impl SceneReconciler {
         scene: &mut SceneGraph,
         now_ms: u64,
     ) {
+        self.step_strip_flights(desktop, scene, now_ms);
         let mut strips = std::mem::take(&mut self.edge.strips);
         for strip in strips.values_mut() {
             strip.seen = false;
@@ -1589,7 +1590,18 @@ impl SceneReconciler {
             if g.slots.is_empty() || shows <= 0.0 || !self.space_visible(desktop, g.space, scene) {
                 continue;
             }
-            let parent = self.space_parent(g.space, scene);
+            let flight = self.journeys.strip(g.id);
+            if flight.is_some_and(|f| f.waits)
+                && let Some(strip) = strips.get_mut(&g.id)
+            {
+                strip.seen = true;
+                continue;
+            }
+            let parent = flight.map_or_else(|| self.space_parent(g.space, scene), |f| f.node);
+            // In a picture they glide as the windows there do.
+            let glides = parent == scene.root
+                || flight.is_some()
+                || (g.space.and_then(|s| desktop.space(s))).is_some_and(|s| s.picture.is_some());
             let z = self.heights[index];
             let bar = Rect::new(
                 g.outer.x,
@@ -1601,7 +1613,7 @@ impl SceneReconciler {
             let strip = strips.entry(g.id).or_default();
             strip.seen = true;
             let spring = match self.spring_for(g.motion) {
-                Transition::Spring(spring) if parent == scene.root && !fresh => Some(spring),
+                Transition::Spring(spring) if glides && !fresh => Some(spring),
                 _ => None,
             };
             for id in strip.nodes() {
@@ -1788,6 +1800,27 @@ impl SceneReconciler {
             strip.seen
         });
         self.edge.strips = strips;
+    }
+
+    /// Take the titles of `group` out of the picture they are drawn in, all under one node that is
+    /// shown by a view, and give that. `None`: none are drawn.
+    pub(crate) fn lift_strip(
+        &self,
+        group: GroupId,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) -> Option<SceneNodeId> {
+        let nodes: Vec<SceneNodeId> = self.edge.strips.get(&group)?.nodes();
+        let first = nodes.iter().find_map(|id| scene.get(*id))?;
+        let (parent, rect) = (first.parent?, first.local_rect);
+        let holder = scene.add_node(parent, GROUP, rect);
+        let (rest, at) = (NodeView::REST, rect.center());
+        scene.move_view(holder, rest, at, Transition::Jump, now_ms);
+        for id in nodes {
+            scene.reparent(id, holder);
+        }
+        scene.reparent_view(holder, scene.root);
+        Some(holder)
     }
 
     /// The node that what is in `space` hangs under.

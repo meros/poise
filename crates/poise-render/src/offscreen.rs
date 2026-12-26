@@ -1372,8 +1372,9 @@ mod tests {
         let (hits, misses) = offscreen.backend().xray_cache_stats();
         assert_eq!((hits, misses), (2, 2));
 
-        // Evict idle pools after 1 idle frame when rendering A again -> B's pool is cleanly evicted.
-        offscreen.backend_mut().schedule_output_eviction(0);
+        // An output that is not drawn any more, as an unplugged one, loses its pool.
+        let later = std::time::Instant::now() + crate::targets::POOL_RELEASE_AFTER * 2;
+        offscreen.backend_mut().set_fixed_time(Some(later));
         let _ = offscreen
             .render_rgba(&graph_a, &textures)
             .expect("A3 evict");

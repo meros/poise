@@ -95,6 +95,8 @@ pub struct OverviewMode {
     held: Option<Fingers>,
     /// Under the pointer, chosen with the arrows, or what had the focus when it opened.
     pub marked: Option<Target>,
+    /// What the mark was drawn on, as last arranged.
+    mark_drawn: Option<Target>,
     /// What can be marked, in reading order, as last arranged.
     pub tiles: Vec<Tile>,
     /// Where the pictures are, as last arranged.
@@ -168,6 +170,7 @@ impl Default for OverviewMode {
             motion: Motion::Settle,
             held: None,
             marked: None,
+            mark_drawn: None,
             tiles: Vec::new(),
             pictures: Vec::new(),
             places: BTreeMap::new(),
@@ -418,7 +421,7 @@ impl OverviewMode {
                 let over = matches!(under, Some(Over::Workspace(over, _)) if over == ws);
                 // The last place has its own line.
                 if (empty || over) && i != last {
-                    outlines.push(grid.pictures[i]);
+                    outlines.push((ws.into(), grid.pictures[i]));
                 }
                 if let Some(words) = self.labels.iter().find(|w| w.workspace == ws) {
                     labels.push(PictureLabel {
@@ -475,6 +478,7 @@ impl OverviewMode {
                 new_place: Some(new_place),
                 outlines,
                 mark: None,
+                mark_stays: false,
                 search,
             });
         }
@@ -510,7 +514,9 @@ impl OverviewMode {
             && let Some(overview) = (desktop.overviews.iter_mut()).find(|o| o.output == tile.output)
         {
             overview.mark = Some(tile.rect);
+            overview.mark_stays = self.mark_drawn == Some(tile.target);
         }
+        self.mark_drawn = marked.map(|t| t.target);
         if let Some(found) = &self.found {
             let nodes = found.iter().filter_map(|w| wm.window_to_node.get(w));
             let lit: BTreeSet<_> = nodes.filter_map(|n| wm.workspace_of(*n)).collect();

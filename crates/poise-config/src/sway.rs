@@ -1140,6 +1140,11 @@ fn apply_output_directive(
         }
         return Ok(());
     }
+    if let ["hdr", "try"] = group {
+        return Err(Refused::Wrong(
+            "`hdr try` is a command, ignored here: use `hdr on`".to_string(),
+        ));
+    }
     if let Some(directive) = parse_output_directive(group) {
         let entry = cfg.output_entry_mut(selector);
         let enabled = entry.is_enabled();

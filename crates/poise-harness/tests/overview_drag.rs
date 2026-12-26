@@ -8,13 +8,13 @@ use poise_harness::common::run;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use serde_json::Value;
 
-const W: f64 = 1280.0;
-const H: f64 = 720.0;
+pub const W: f64 = 1280.0;
+pub const H: f64 = 720.0;
 const ESCAPE: u32 = 1;
 
-type Box4 = [f64; 4];
+pub type Box4 = [f64; 4];
 
-fn config() -> PoiseConfig {
+pub fn config() -> PoiseConfig {
     let mut config = PoiseConfig::default();
     config.layout.inner_gap = 0.0;
     config.layout.outer_gap = 0.0;
@@ -25,20 +25,20 @@ fn config() -> PoiseConfig {
 }
 
 /// A session with windows, and where the pointer is.
-struct Desk {
-    comp: HeadlessCompositor,
+pub struct Desk {
+    pub comp: HeadlessCompositor,
     clients: Vec<WaylandTestClient>,
 }
 
 impl Desk {
-    fn new(comp: HeadlessCompositor) -> Self {
+    pub fn new(comp: HeadlessCompositor) -> Self {
         Self {
             comp,
             clients: Vec::new(),
         }
     }
 
-    fn one_screen() -> Self {
+    pub fn one_screen() -> Self {
         Self::new(HeadlessCompositor::start_with_manual_clock(
             W as u32,
             H as u32,
@@ -46,11 +46,11 @@ impl Desk {
         ))
     }
 
-    fn run(&self, command: &str) {
+    pub fn run(&self, command: &str) {
         run(&self.comp, command);
     }
 
-    fn open(&mut self, name: &str) -> u64 {
+    pub fn open(&mut self, name: &str) -> u64 {
         let mut client = WaylandTestClient::connect(&self.comp.wayland_socket);
         client.open_toplevel(name, name);
         client.commit_solid_shm_buffer(0xFF80_2020);
@@ -61,27 +61,32 @@ impl Desk {
     }
 
     /// Let every client draw what it was told, and the springs come to rest.
-    fn settle(&mut self) {
+    pub fn settle(&mut self) {
         for _ in 0..3 {
-            for c in &mut self.clients {
-                c.commit_solid_shm_buffer(0xFF30_6090);
-                c.pump(Duration::from_millis(10));
-            }
+            self.draw();
             self.comp.tick_ms(500.0);
         }
     }
 
-    fn overview(&mut self) {
+    /// Every client draws at the size it was told.
+    pub fn draw(&mut self) {
+        for c in &mut self.clients {
+            c.commit_solid_shm_buffer(0xFF30_6090);
+            c.pump(Duration::from_millis(10));
+        }
+    }
+
+    pub fn overview(&mut self) {
         self.settle();
         self.run("poise_overview open");
         self.settle();
     }
 
-    fn look(&self) -> Value {
+    pub fn look(&self) -> Value {
         serde_json::from_str(&self.comp.run_command("poise_inspect_overview")).expect("json")
     }
 
-    fn drawn(&self, id: u64) -> Box4 {
+    pub fn drawn(&self, id: u64) -> Box4 {
         let state = self.look();
         let windows = state["windows"].as_array().unwrap();
         let found = windows.iter().find(|w| w["id"].as_u64() == Some(id));
@@ -89,7 +94,7 @@ impl Desk {
     }
 
     /// The picture of a workspace.
-    fn picture(&self, name: &str) -> Option<Box4> {
+    pub fn picture(&self, name: &str) -> Option<Box4> {
         let state = self.look();
         let all = state["pictures"].as_array().expect("pictures");
         let found = all.iter().find(|p| p["workspace"] == name);
@@ -97,42 +102,42 @@ impl Desk {
     }
 
     /// The empty last place of a screen.
-    fn new_place(&self, screen: usize) -> Box4 {
+    pub fn new_place(&self, screen: usize) -> Box4 {
         rect(&self.look()["new_places"][screen]["rect"])
     }
 
     /// The shape where a drop now puts the window.
-    fn preview(&self) -> Option<Box4> {
+    pub fn preview(&self) -> Option<Box4> {
         let state = self.look();
         let all = state["previews"].as_array().expect("previews");
         all.iter().find(|p| p[0] == "Drop").map(|p| rect(&p[1]))
     }
 
-    fn point(&self, (x, y): (f64, f64)) {
+    pub fn point(&self, (x, y): (f64, f64)) {
         self.run(&format!("poise_motion_abs {x} {y}"));
     }
 
-    fn button(&self, down: bool) {
+    pub fn button(&self, down: bool) {
         self.run(&format!("poise_button 272 {}", u8::from(down)));
     }
 
     /// Take `id` by its middle to `to`.
-    fn carry(&self, id: u64, to: (f64, f64)) {
+    pub fn carry(&self, id: u64, to: (f64, f64)) {
         self.point(center(self.drawn(id)));
         self.button(true);
         self.point(to);
     }
 
-    fn active(&self) -> bool {
+    pub fn active(&self) -> bool {
         self.look()["active"] == true
     }
 
-    fn workspace(&self) -> String {
+    pub fn workspace(&self) -> String {
         self.look()["workspace"].as_str().expect("one").to_string()
     }
 
     /// The names of the workspaces that are there.
-    fn workspaces(&self) -> Vec<String> {
+    pub fn workspaces(&self) -> Vec<String> {
         let state = self.look();
         let all = state["pictures"].as_array().expect("pictures");
         let name = |p: &Value| p["workspace"].as_str().unwrap().to_string();
@@ -140,7 +145,7 @@ impl Desk {
     }
 
     /// How often each client was told a size.
-    fn told(&mut self) -> Vec<u32> {
+    pub fn told(&mut self) -> Vec<u32> {
         for c in &mut self.clients {
             c.pump(Duration::from_millis(20));
         }
@@ -150,11 +155,11 @@ impl Desk {
     }
 }
 
-fn rect(value: &Value) -> Box4 {
+pub fn rect(value: &Value) -> Box4 {
     [0, 1, 2, 3].map(|i| value[i].as_f64().expect("a number"))
 }
 
-fn center(r: Box4) -> (f64, f64) {
+pub fn center(r: Box4) -> (f64, f64) {
     part(r, 0.5, 0.5)
 }
 
@@ -163,7 +168,7 @@ fn part(r: Box4, x: f64, y: f64) -> (f64, f64) {
 }
 
 #[track_caller]
-fn same(a: Box4, b: Box4) {
+pub fn same(a: Box4, b: Box4) {
     let near = a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1.0);
     assert!(near, "{a:?} is not {b:?}");
 }

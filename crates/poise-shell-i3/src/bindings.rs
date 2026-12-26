@@ -492,29 +492,6 @@ impl ShellI3 {
         self.keys.repeat = None;
     }
 
-    /// Whether a binding took the press of `id`, which then must not reach the client on
-    /// release either. Forgets it.
-    pub fn take_intercepted(&mut self, id: KeyId) -> bool {
-        self.keys.intercepted.remove(&id)
-    }
-
-    /// A keyboard went away: forget its keys.
-    pub fn forget_key_source(&mut self, source: KeySource) {
-        let keys = &mut self.keys;
-        keys.intercepted.retain(|k| k.source != source);
-        keys.tap.take_if(|tap| tap.key.source == source);
-        if keys.repeat.as_ref().is_some_and(|r| r.key.source == source) {
-            keys.repeat = None;
-        }
-        if keys
-            .awaiting_release
-            .as_ref()
-            .is_some_and(|(k, _)| k.source == source)
-        {
-            keys.awaiting_release = None;
-        }
-    }
-
     /// Whether a button press with `modifiers` held starts a `floating_modifier` drag of the
     /// floating window under the pointer: `Some(true)` resizes it, `Some(false)` moves it.
     /// Left moves and right resizes, or the other way with `inverse`.
@@ -842,20 +819,6 @@ mod tests {
         // Locking stops a binding that does not run while locked.
         assert_eq!(shell.tick_key_repeat(true, 1_500), None);
         assert_eq!(shell.next_key_repeat_deadline(false, 1_500), None);
-    }
-
-    #[test]
-    fn a_keyboard_that_goes_away_takes_its_keys_with_it() {
-        let mut shell = shell("bindsym Mod4+q kill\n");
-        let engine = Engine::new();
-        let cx = engine.cx(InhibitorState::default(), 0);
-        let virtual_key = KeyId {
-            source: 3,
-            code: 30,
-        };
-        shell.route_key(virtual_key, &readings(Modifiers::SUPER, "q"), true, &cx);
-        shell.forget_key_source(3);
-        assert!(!shell.take_intercepted(virtual_key));
     }
 
     #[test]

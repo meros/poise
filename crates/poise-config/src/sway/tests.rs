@@ -379,6 +379,13 @@ seat * shortcuts_inhibitor disable
 }
 
 #[test]
+fn hdr_try_is_only_a_command() {
+    let cfg = parse_sway_config("output eDP-1 {\n  hdr try\n  scale 1.5\n}\n");
+    let edp = cfg.output_config("eDP-1").expect("eDP-1");
+    assert_eq!((edp.hdr, edp.scale), (None, Some(1.5)));
+}
+
+#[test]
 fn parses_sway_output_directives_single_line_and_block() {
     let cfg = parse_sway_config(
         r#"

@@ -50,7 +50,7 @@ impl PoiseState {
         let locks = self.keyboard_leds.state();
         let num_lock = self.engine_config.input.xkb_numlock;
         EngineSettings {
-            outputs: self.output_mgmt.overrides.clone(),
+            outputs: self.output_mgmt.lasting_overrides(),
             hdr_dimming: self.output_mgmt.hdr_dimming,
             caps_lock: locks.caps == Some(true),
             num_lock: locks.num.filter(|on| *on != num_lock),
