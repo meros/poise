@@ -1002,3 +1002,34 @@ fn a_mapping_that_fits_no_screen_is_logged_once() {
         assert!(lines[0].contains(part), "no {part}: {}", lines[0]);
     }
 }
+
+/// Poise saves its state at most every 16 ms, and apps hear of touch at once. One that died in
+/// between left the next one without the touchscreen, and apps lost `wl_touch` for a moment, at
+/// which GTK 4 can crash.
+#[test]
+fn a_touchscreen_that_was_just_added_outlives_poise() {
+    for round in 0..5 {
+        let desk = HostedDesk::start();
+        let mut app = RawClient::connect(&desk.wayland_socket);
+        let seat = app.global("wl_seat");
+        app.roundtrip();
+        // The kill comes a different time after the last save each round.
+        std::thread::sleep(std::time::Duration::from_millis(17 + 3 * round));
+        hosted(&desk, "nop");
+        let next = {
+            hosted(
+                &desk,
+                &format!("poise_test_screen_device add touch {FINGER}"),
+            );
+            desk.kill()
+        };
+        desk.wait_for(next);
+        app.roundtrip();
+        let touch: Vec<bool> = app
+            .of(seat, "capabilities")
+            .map(|e| e.word(0) & 4 != 0)
+            .collect();
+        // The next Poise tells it once more.
+        assert_eq!(touch, [false, true, true], "round {round}");
+    }
+}

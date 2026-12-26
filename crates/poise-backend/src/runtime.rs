@@ -390,6 +390,7 @@ impl SharedRuntime {
             // the commands before it queued (an output change, a frame to capture).
             state.poll_shell();
 
+            state.save_new_touchscreen();
             // Before the frame: an app starts on what it was told while this one is drawn.
             let _ = self.display.flush_clients();
 
