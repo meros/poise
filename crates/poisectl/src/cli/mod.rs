@@ -1,6 +1,7 @@
 //! CLI command modules for `poisectl`.
 
 pub mod ai;
+mod installed;
 pub mod report;
 pub mod sway;
 
