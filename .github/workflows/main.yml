@@ -1,0 +1,50 @@
+# The slow checks, on what has landed: the package, and whole sessions in virtual machines.
+# Run it by hand on a branch that changes nix/, dist/ or the flake.
+name: Main
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: main-${{ github.ref }}
+
+jobs:
+  package:
+    name: Package and session (x86)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+      - name: Package
+        run: nix build --no-link --print-build-logs .#poise
+      - name: Real clients against it
+        run: nix build --no-link --print-build-logs .#checks.x86_64-linux.desktop-compat-smoke
+      - name: Let the build users open KVM
+        run: sudo chmod 666 /dev/kvm
+      - name: Login and upgrade in virtual machines
+        run: |
+          c=.#checks.x86_64-linux
+          nix build --no-link --print-build-logs --keep-going --max-jobs 1 \
+            $c.login-session $c.login-fallback $c.host-upgrade
+
+  package-arm:
+    name: Package (ARM)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: nix build --no-link --print-build-logs .#poise
