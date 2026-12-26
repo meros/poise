@@ -2,11 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use poise_config::InputAction;
-use poise_config::PoiseConfig;
+use poise_config::{ConfigWarning, InputAction, PoiseConfig};
 use poise_wm::Wallpaper;
 
-/// Result of a config check: hard errors fail the check, warnings are informational.
+/// Result of a config check: errors fail the check, warnings are informational.
 #[derive(Debug, Default)]
 pub struct ConfigReport {
     pub path: Option<PathBuf>,
@@ -34,9 +33,14 @@ pub fn check(config: &PoiseConfig, path: Option<PathBuf>) -> ConfigReport {
         path,
         ..ConfigReport::default()
     };
-    report
-        .warnings
-        .extend(config.parse_warnings.iter().map(ToString::to_string));
+    for problem in &config.parse_warnings {
+        let list = if problem.error {
+            &mut report.errors
+        } else {
+            &mut report.warnings
+        };
+        list.push(problem.to_string());
+    }
     if let Err(err) = config.validate() {
         report.errors.push(err.to_string());
     }
@@ -98,7 +102,8 @@ pub fn run(explicit: Option<&Path>) -> i32 {
     let (config, path) = match PoiseConfig::load_auto(explicit) {
         Ok(pair) => pair,
         Err(err) => {
-            eprintln!("poise: config error: {err}");
+            let path = PoiseConfig::find_auto(explicit);
+            println!("error: {}", ConfigWarning::of_error(path.as_deref(), &err));
             return 1;
         }
     };
@@ -128,6 +133,10 @@ pub fn run(explicit: Option<&Path>) -> i32 {
         }
         0
     } else {
+        match report.errors.len() {
+            1 => println!("the config has an error"),
+            n => println!("the config has {n} errors"),
+        }
         1
     }
 }

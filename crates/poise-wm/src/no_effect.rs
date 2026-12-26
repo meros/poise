@@ -1,11 +1,11 @@
-//! Commands that sway configs have and Poise reads without an error, but does not (fully) do.
+//! Commands that sway configs have and that Poise does not, or not fully, do.
 //!
-//! The command still succeeds, because the config or script around it must go on. This says what
-//! to write in the log, so that nobody looks for an effect that is not there.
+//! In a config they are a warning, because the config was written for sway too. As a command, what
+//! does nothing at all fails, and what does a part succeeds with a `warning` in the reply, so that
+//! nobody looks for an effect that is not there.
 
-use crate::LayerEffects;
 use crate::command::{parse_criteria_prefix, split_shell_tokens, split_unquoted};
-use crate::output::{parse_output_directive, split_output_directives};
+use crate::output::{is_unsupported_output_setting, split_output_directives};
 
 /// One thing that is read and has no effect. Say it once per `what`, not per line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +19,14 @@ pub struct NoEffect {
 impl std::fmt::Display for NoEffect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "has no effect in Poise: {}", self.instead)
+    }
+}
+
+impl NoEffect {
+    /// As the reply to a command.
+    #[must_use]
+    pub fn as_error(&self) -> String {
+        format!("`{}` {self}", self.what)
     }
 }
 
@@ -41,13 +49,18 @@ pub const TRANSFORM_DIRECTION: NoEffect = NoEffect {
 };
 
 /// `[instance=...]` and `[id=...]`.
-const X11_CRITERIA: NoEffect = NoEffect {
+pub(crate) const X11_CRITERIA: NoEffect = NoEffect {
     what: "[instance] and [id]",
     instead: "X11 instances and window ids are not known, so these criteria match no window",
 };
 
+const PART_OF_OUTPUT: NoEffect = NoEffect {
+    what: "part of an output command",
+    instead: "a setting in it is not supported",
+};
+
 const CONFIG_ONLY: &str = "it is read from the config file only, so change it there and reload";
-const UNSUPPORTED: &str = "it is not supported, ignored";
+const UNSUPPORTED: &str = "it is not supported";
 
 /// What in the effects of a `layer_effects` is read and dropped, when it is turned on.
 #[must_use]
@@ -79,9 +92,10 @@ const PLACEHOLDERS: [&str; 6] = [
     "%sandbox",
 ];
 
-/// Whether a `title_format` asks for more than a fixed text.
+/// Whether a `title_format` asks for more than a fixed text. `%title` alone is the window's own
+/// title, which it has without one.
 pub(crate) fn has_title_placeholder(format: &str) -> bool {
-    PLACEHOLDERS.iter().any(|p| format.contains(p))
+    format != "%title" && PLACEHOLDERS.iter().any(|p| format.contains(p))
 }
 
 /// What in `commands` (a command list, also with `for_window` or `assign` before it) has no
@@ -108,26 +122,22 @@ pub fn without_effect(commands: &str) -> Vec<NoEffect> {
             Ok(None) => group,
             Err(_) => continue,
         };
-        if keyword.eq_ignore_ascii_case("layer_effects") {
-            let words = split_shell_tokens(group);
-            let effects = words.get(2..).unwrap_or_default().join(" ");
-            found.extend(layer_effects_without_effect(&effects));
-        }
         if !assign {
-            found.extend(split_unquoted(rest, ',').into_iter().filter_map(command));
+            let of = |segment: &str| nothing_of(segment).or_else(|| part_of(segment));
+            found.extend(split_unquoted(rest, ',').into_iter().filter_map(of));
         }
     }
     found
 }
 
-fn command(segment: &str) -> Option<NoEffect> {
+/// What makes the command do nothing at all. It is then [`crate::WmCommand::NoEffect`], which
+/// fails: in a config it is a warning.
+pub(crate) fn nothing_of(segment: &str) -> Option<NoEffect> {
     let tokens = split_shell_tokens(segment);
     let words: Vec<&str> = tokens.iter().map(String::as_str).collect();
     let (head, args) = words.split_first()?;
     let of = |what, instead| Some(NoEffect { what, instead });
     match (head.to_ascii_lowercase().as_str(), args) {
-        ("border", ["normal" | "csd", ..]) => Some(BORDER_NORMAL),
-        ("border", ["toggle", ..]) => of("border toggle", "it only turns the border on"),
         ("title_format", format) if has_title_placeholder(&format.join(" ")) => of(
             "title_format with %title and the like",
             "only a fixed text is used, so the window keeps its own title",
@@ -138,36 +148,41 @@ fn command(segment: &str) -> Option<NoEffect> {
         {
             of("workspace <name> output", CONFIG_ONLY)
         }
-        ("seat", [_, "cursor", "move" | "set", ..] | [_, "hide_cursor", ..]) => None,
-        ("seat", _) => of(
+        ("seat", [_, "xcursor_theme" | "shortcuts_inhibitor", ..]) => of("seat", CONFIG_ONLY),
+        (
+            "seat",
+            [
+                _,
+                "attach" | "fallback" | "idle_inhibit" | "idle_wake" | "keyboard_grouping"
+                | "pointer_constraint",
+                ..,
+            ]
+            | [_, "cursor", "press" | "release", ..],
+        ) => of(
             "seat",
             "only `cursor move`, `cursor set` and `hide_cursor` work as commands",
         ),
-        ("output", [_, setting, args @ ..]) => match (*setting, args) {
-            ("bg" | "background", [_, _, _, ..]) => Some(BACKGROUND_FALLBACK),
-            ("bg" | "background" | "power" | "dpms", _) => None,
-            ("transform", [_, "clockwise" | "anticlockwise", ..]) => Some(TRANSFORM_DIRECTION),
-            _ => split_output_directives(&words[2..])
-                .iter()
-                .any(|group| parse_output_directive(group).is_none())
-                .then_some(NoEffect {
-                    what: "part of an output command",
-                    instead: "a setting in it is not known or not supported; the others are used",
-                }),
-        },
-        ("layer_effects", [_, effects @ ..])
-            if LayerEffects::default()
-                .apply_directives(&effects.join(" "))
-                .is_err() =>
+        ("output", [_, settings @ ..])
+            if !settings.is_empty()
+                && split_output_directives(settings)
+                    .iter()
+                    .all(|group| is_unsupported_output_setting(group[0])) =>
         {
-            of(
-                "layer_effects",
-                "an effect in the command is not known, so none of them is used",
-            )
+            Some(PART_OF_OUTPUT)
+        }
+        ("layer_effects", [_, effects @ ..]) => {
+            let effects = effects.join(" ");
+            let items = effects.split(';').filter(|item| !item.trim().is_empty());
+            let dropped = layer_effects_without_effect(&effects);
+            dropped
+                .first()
+                .copied()
+                .filter(|_| dropped.len() == items.count())
         }
         ("input", _) => of("input", CONFIG_ONLY),
         ("inhibit_idle", _) => of("inhibit_idle", UNSUPPORTED),
         ("max_render_time", _) => of("max_render_time", UNSUPPORTED),
+        ("allow_tearing", _) => of("allow_tearing", UNSUPPORTED),
         ("shortcuts_inhibitor", _) => of(
             "shortcuts_inhibitor for one window",
             "it is set for all windows, with `seat * shortcuts_inhibitor` in the config file",
@@ -177,21 +192,43 @@ fn command(segment: &str) -> Option<NoEffect> {
     }
 }
 
+/// What in a command has no effect, while the rest of it has.
+pub(crate) fn part_of(segment: &str) -> Option<NoEffect> {
+    let tokens = split_shell_tokens(segment);
+    let words: Vec<&str> = tokens.iter().map(String::as_str).collect();
+    let (head, args) = words.split_first()?;
+    match (head.to_ascii_lowercase().as_str(), args) {
+        ("border", ["normal" | "csd", ..]) => Some(BORDER_NORMAL),
+        ("output", [_, "bg" | "background", _, _, _, ..]) => Some(BACKGROUND_FALLBACK),
+        ("output", [_, "bg" | "background" | "power" | "dpms", ..]) => None,
+        ("output", [_, "transform", _, "clockwise" | "anticlockwise", ..]) => {
+            Some(TRANSFORM_DIRECTION)
+        }
+        ("output", [_, settings @ ..]) => split_output_directives(settings)
+            .iter()
+            .any(|group| is_unsupported_output_setting(group[0]))
+            .then_some(PART_OF_OUTPUT),
+        ("layer_effects", [_, effects @ ..]) => layer_effects_without_effect(&effects.join(" "))
+            .first()
+            .copied(),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{WmCommand, parse_command_list, parse_sway_commands};
+    use crate::command::parse_sway_commands;
 
     fn whats(commands: &str) -> Vec<&'static str> {
         without_effect(commands).iter().map(|n| n.what).collect()
     }
 
     #[test]
-    fn a_command_that_does_nothing_succeeds_and_is_reported() {
+    fn a_command_with_no_or_only_part_of_its_effect_is_reported() {
         for (line, what) in [
             ("border normal", "border normal"),
             ("border csd", "border normal"),
-            ("border toggle", "border toggle"),
             ("urgent deny", "urgent deny"),
             ("workspace 2 output DP-1", "workspace <name> output"),
             ("seat * idle_inhibit keyboard", "seat"),
@@ -207,10 +244,6 @@ mod tests {
                 "fallback colour of output bg",
             ),
             ("output X scale 2 subpixel rgb", "part of an output command"),
-            (
-                "layer_effects bar 'blur enable; sparkle 3'",
-                "layer_effects",
-            ),
             ("[app_id=x instance=y] kill", "[instance] and [id]"),
             ("for_window [instance=y] border none", "[instance] and [id]"),
             (
@@ -267,15 +300,64 @@ mod tests {
         assert_eq!(format(&wm), None);
     }
 
-    /// The parser gives `Nop(None)` for what it reads and drops, so each of those is reported.
+    /// What does nothing fails and says why, and the commands after it run.
     #[test]
-    fn nothing_is_dropped_in_silence() {
-        for head in crate::command::READ_AND_DROPPED {
-            let line = format!("{head} x");
-            let (commands, error) = parse_command_list(&line);
-            assert_eq!((commands, error), (vec![WmCommand::Nop(None)], None));
-            let in_sway_too = ["client.placeholder", "client.background"].contains(&head);
-            assert_eq!(without_effect(&line).is_empty(), in_sway_too, "{head}");
+    fn what_does_nothing_is_a_failure() {
+        for line in [
+            "inhibit_idle open",
+            "max_render_time 5",
+            "allow_tearing yes",
+            "shortcuts_inhibitor disable",
+            "urgent deny",
+            "title_format \"[X] %title\"",
+            "input * tap enabled",
+            "seat * idle_inhibit keyboard",
+            "seat * xcursor_theme Adwaita",
+            "workspace 2 output DP-1",
+            "output X subpixel rgb",
+            "layer_effects bar 'shadows on'",
+        ] {
+            let mut wm = crate::WmState::new();
+            wm.add_output("O", poise_math::Rect::new(0.0, 0.0, 800.0, 600.0), 1.0);
+            wm.open_window("a", "a");
+            let outcomes = wm
+                .run_commands_told(&format!("{line}; gaps inner current set 5"))
+                .1;
+            assert_eq!(outcomes.len(), 2, "{line}");
+            let error = outcomes[0].result.as_ref().expect_err(line).to_string();
+            assert!(
+                error.contains("has no effect in Poise: "),
+                "{line}: {error}"
+            );
+            assert_eq!(outcomes[1].result, Ok(()), "{line}");
+        }
+    }
+
+    #[test]
+    fn what_does_a_part_succeeds_with_a_warning() {
+        let mut wm = crate::WmState::new();
+        wm.add_output("O", poise_math::Rect::new(0.0, 0.0, 800.0, 600.0), 1.0);
+        wm.open_window("a", "a");
+        let mut told = |line: &str| wm.run_commands_told(line).1.remove(0);
+        for (line, part) in [
+            ("border normal 3", "read as `pixel`"),
+            ("output O scale 1 subpixel rgb", "not supported"),
+            ("output O bg /dev/null fit #102030", "default colour"),
+            ("layer_effects bar 'blur on; shadows on'", "layer surfaces"),
+            ("for_window [app_id=x] inhibit_idle open", "`inhibit_idle`"),
+        ] {
+            let outcome = told(line);
+            assert_eq!(outcome.result, Ok(()), "{line}");
+            let warning = outcome.warning.expect(line);
+            assert!(warning.contains(part), "{line}: {warning}");
+        }
+        assert_eq!(told("border none").warning, None);
+        // Nothing of a command with a mistake is done.
+        for line in [
+            "output O scale 2 sparkle 1",
+            "layer_effects bar 'blur on; sparkle 3'",
+        ] {
+            assert!(told(line).result.is_err(), "{line}");
         }
     }
 }

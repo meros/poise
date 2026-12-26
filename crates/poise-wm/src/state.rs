@@ -6,8 +6,8 @@ use poise_shell::Edges;
 use poise_types::{Privacy, Setting};
 
 use crate::command::{
-    CommandError, CursorWarp, OutputPowerAction, ParseCommandError, WmCommand, parse_command_list,
-    parse_workspace_num,
+    CommandError, CommandOutcome, CursorWarp, OutputPowerAction, ParseCommandError, WmCommand,
+    parse_command_list, parse_commands_with_text, parse_workspace_num,
 };
 use crate::exec::FocusWrapping;
 use crate::gaps::{Gaps, OwnGaps, SideGaps};
@@ -21,6 +21,7 @@ use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::layout::{
     DEFAULT_TAB_BAR_HEIGHT, LayoutEngineKind, Spacing, arrange_workspace, layout_subtree,
 };
+use crate::no_effect::{NoEffect, without_effect};
 use crate::tree::{
     AgentAnnotation, BindingEventInfo, Container, ContainerKind, FullscreenMode, HideEdgeBorders,
     InputDeviceInfo, LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta,
@@ -106,6 +107,12 @@ pub enum WmEvent {
         workspace: WorkspaceId,
     },
     ReloadRequested,
+    /// The user has read what is wrong with the config.
+    ConfigErrorClosed,
+    /// `reload` of a config with errors: the shell tells what is wrong, and nothing changes.
+    ReloadRefused,
+    /// The shell read the config, at start or for a reload (it adds this one itself).
+    ConfigRead(Box<poise_types::ConfigReport>),
     LookRequested(poise_types::LookKind),
     /// A setting of how windows look, as a command: it holds until the config is read again.
     SettingRequested(Box<poise_types::Setting>),
@@ -236,6 +243,17 @@ pub struct OpenWindowOptions {
     pub annotation: AgentAnnotation,
 }
 
+/// Reads the config as a reload would and says what is wrong with it. The WM knows no file, so
+/// the shell gives it this; without it a `reload` always goes on.
+#[derive(Clone, Default)]
+pub struct ConfigCheck(pub Option<std::sync::Arc<dyn Fn() -> Result<(), String> + Send + Sync>>);
+
+impl std::fmt::Debug for ConfigCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ConfigCheck({})", self.0.is_some())
+    }
+}
+
 /// Pure, deterministic window manager state.
 #[derive(Debug, Clone)]
 pub struct WmState {
@@ -343,6 +361,10 @@ pub struct WmState {
     pub active_binding_trigger: Option<BindingEventInfo>,
     /// Live input devices reported via Sway IPC `get_inputs` / `get_seats`.
     pub input_devices: Vec<InputDeviceInfo>,
+    /// The binding modes of the config. `mode` takes no other; empty when nobody said.
+    pub binding_modes: Vec<String>,
+    /// What `reload` asks before it says that it worked.
+    pub config_check: ConfigCheck,
     /// Active seat name reported via Sway IPC `get_seats`.
     pub seat_name: String,
     /// Bounded transactional undo/redo checkpoint stack.
@@ -438,6 +460,8 @@ impl WmState {
             snap: crate::snap::Snap::default(),
             active_binding_trigger: None,
             input_devices: Vec::new(),
+            binding_modes: Vec::new(),
+            config_check: ConfigCheck::default(),
             seat_name: "seat0".to_string(),
             history: WmHistory::default(),
             workspace_home: BTreeMap::new(),
@@ -1697,6 +1721,8 @@ impl WmState {
             snap: self.snap.clone(),
             active_binding_trigger: self.active_binding_trigger.clone(),
             input_devices: self.input_devices.clone(),
+            binding_modes: self.binding_modes.clone(),
+            config_check: self.config_check.clone(),
             seat_name: self.seat_name.clone(),
             history: WmHistory::new(self.history.capacity()),
             workspace_home: self.workspace_home.clone(),
@@ -2345,14 +2371,23 @@ impl WmState {
     /// Run a line of sway commands as sway does: each one has a result, and the list ends at the
     /// first command that is not valid. What comes before that one still runs.
     pub fn run_commands(&mut self, line: &str) -> (Vec<WmEvent>, Vec<Result<(), CommandError>>) {
-        let (commands, parse_error) = parse_command_list(line);
+        let (events, outcomes) = self.run_commands_told(line);
+        (events, outcomes.into_iter().map(|o| o.result).collect())
+    }
+
+    /// [`Self::run_commands`], and what of each command that succeeded has no effect.
+    pub fn run_commands_told(&mut self, line: &str) -> (Vec<WmEvent>, Vec<CommandOutcome>) {
+        let (commands, parse_error) = parse_commands_with_text(line);
         let mut events = Vec::new();
         let mut results = Vec::with_capacity(commands.len());
-        for command in commands {
+        for (command, text) in commands {
             let (changes, result) = self.try_apply(command);
             events.extend(changes);
             let ends_list = result.as_ref().is_err_and(CommandError::ends_list);
-            results.push(result);
+            let warning = (result.is_ok())
+                .then(|| without_effect(text).first().map(NoEffect::as_error))
+                .flatten();
+            results.push(CommandOutcome { result, warning });
             if ends_list {
                 return (events, results);
             }
@@ -2364,7 +2399,10 @@ impl WmState {
             {
                 text = format!("{text}, keeping {now}");
             }
-            results.push(Err(CommandError::invalid(text)));
+            results.push(CommandOutcome {
+                result: Err(CommandError::invalid(text)),
+                warning: None,
+            });
         }
         (events, results)
     }
@@ -2441,11 +2479,30 @@ impl WmState {
             WmCommand::SetTitleColors { class, colors } => {
                 events.push(WmEvent::TitleColorsRequested(class, colors));
             }
-            WmCommand::ReloadConfig => events.push(WmEvent::ReloadRequested),
+            WmCommand::NoEffect(why) => return Err(CommandError::Failed(why)),
+            WmCommand::CloseConfigError => events.push(WmEvent::ConfigErrorClosed),
+            WmCommand::ReloadConfig => {
+                if let Some(check) = &self.config_check.0
+                    && let Err(why) = check()
+                {
+                    events.push(WmEvent::ReloadRefused);
+                    return Err(CommandError::Failed(why));
+                }
+                events.push(WmEvent::ReloadRequested);
+            }
             WmCommand::Exit => events.push(WmEvent::ExitRequested),
             WmCommand::HideCursor(set) => events.push(WmEvent::HideCursorRequested(set)),
             WmCommand::SeatCursor(warp) => events.push(WmEvent::CursorWarpRequested(warp)),
             WmCommand::SetBindingMode(mode) => {
+                // As sway. Without the list there is nothing to compare with.
+                if !self.binding_modes.is_empty()
+                    && mode != "default"
+                    && !self.binding_modes.contains(&mode)
+                {
+                    return Err(CommandError::invalid(format!(
+                        "Unknown/invalid mode '{mode}'"
+                    )));
+                }
                 if self.active_binding_mode != mode {
                     self.active_binding_mode = mode.clone();
                     events.push(WmEvent::BindingModeChanged { mode });
@@ -2456,9 +2513,10 @@ impl WmState {
                 directives,
             } => {
                 let entry = self.layer_effects.entry(namespace.clone()).or_default();
-                if entry.apply_directives(&directives).is_ok() {
-                    events.push(WmEvent::LayerEffectsUpdated { namespace });
-                }
+                entry
+                    .apply_directives(&directives)
+                    .map_err(|err| CommandError::invalid(format!("layer_effects: {err}")))?;
+                events.push(WmEvent::LayerEffectsUpdated { namespace });
             }
             WmCommand::WorkspaceTransform {
                 target,
@@ -2502,17 +2560,26 @@ impl WmState {
                 if !same_match {
                     self.criteria_matches = self.match_criteria(&criteria);
                 }
+                if self.criteria_matches.is_empty()
+                    && (criteria.instance.is_some() || criteria.id.is_some())
+                {
+                    return Err(CommandError::failed(format!(
+                        "No matching node: {}",
+                        crate::no_effect::X11_CRITERIA.instead
+                    )));
+                }
                 return self.run_on_matches(*inner, events);
             }
             WmCommand::SetWorkspaceEngine(engine) => {
-                if let Some(ws_id) = self.active_workspace_id() {
-                    if let Some(ws) = self.workspaces.get_mut(&ws_id) {
-                        ws.layout_engine = engine;
-                        // Nothing holds a strip that is not shown.
-                        ws.engine_state.scrolling.held = false;
-                    }
-                    self.mark_dirty(ws_id);
+                let ws_id = self
+                    .active_workspace_id()
+                    .ok_or_else(|| CommandError::failed("No workspace is focused"))?;
+                if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+                    ws.layout_engine = engine;
+                    // Nothing holds a strip that is not shown.
+                    ws.engine_state.scrolling.held = false;
                 }
+                self.mark_dirty(ws_id);
             }
             WmCommand::Layout(cmd) => self.engine_command(&cmd, events)?,
             WmCommand::SetFloatingSnap(on) => {
@@ -2566,6 +2633,11 @@ impl WmState {
                 self.focus_output(out_id, events);
             }
             WmCommand::OutputPower { target, action } => {
+                let gone = |o: &crate::OutputRef| o.is_named(&target);
+                // One that is unplugged can only be told to come back on.
+                if !(action == OutputPowerAction::On && self.output_powered_off.iter().any(gone)) {
+                    self.check_output(&target)?;
+                }
                 if action == OutputPowerAction::On {
                     // Also for an output that is unplugged right now.
                     self.output_powered_off
@@ -2592,22 +2664,32 @@ impl WmState {
                 }
             }
             WmCommand::OutputBackground { target, path, mode } => {
-                events.push(WmEvent::BackgroundChanged { target, path, mode });
+                self.check_output(&target)?;
+                match poise_types::Wallpaper::from_background(&path, &mode) {
+                    Some(poise_types::Wallpaper::Image(file)) if !file.exists() => {
+                        return Err(CommandError::failed(format!(
+                            "There is no picture at {}",
+                            file.display()
+                        )));
+                    }
+                    _ => events.push(WmEvent::BackgroundChanged { target, path, mode }),
+                }
             }
             WmCommand::Undo => {
-                if let Some(step) = self.undo() {
-                    events.extend(step.events);
-                }
+                let step = self.undo();
+                let step = step.ok_or_else(|| CommandError::failed("There is nothing to undo"))?;
+                events.extend(step.events);
             }
             WmCommand::Redo => {
-                if let Some(step) = self.redo() {
-                    events.extend(step.events);
-                }
+                let step = self.redo();
+                let step = step.ok_or_else(|| CommandError::failed("There is nothing to redo"))?;
+                events.extend(step.events);
             }
             WmCommand::AnnotateWindow { window, annotation } => {
                 events.extend(self.annotate_window(window, annotation));
             }
             WmCommand::OutputConfig { target, directives } => {
+                self.check_output(&target)?;
                 events.push(WmEvent::OutputConfigRequested { target, directives });
             }
             tree_command => return self.run_tree_command(tree_command, selected, events),
@@ -2640,6 +2722,22 @@ impl WmState {
             self.finish_changes(events);
         }
         result
+    }
+
+    /// Whether `target` is an output, one that is disabled too, or `*`.
+    fn check_output(&self, target: &str) -> Result<(), CommandError> {
+        let disabled = |o: &poise_types::DisabledOutput| {
+            o.name == target || format!("{} {} {}", o.make, o.model, o.serial) == target
+        };
+        if target == "*"
+            || self.find_output_by_name(target).is_some()
+            || self.disabled_outputs.iter().any(disabled)
+        {
+            return Ok(());
+        }
+        Err(CommandError::failed(format!(
+            "There is no output '{target}'"
+        )))
     }
 
     /// Focus what was last focused on the visible workspace of `output`.

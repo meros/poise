@@ -1,5 +1,7 @@
-//! The values of a TOML config that a setting does not take. As in the sway syntax, each one is a
-//! warning with its line and its range, and the rest of the file counts.
+//! The values of a TOML config that a setting does not take, and the keys that are no setting. As
+//! in the sway syntax, each one is an error with its line, and the rest of the file counts.
+
+use std::collections::BTreeMap;
 
 use poise_types::{BadValue, Setting};
 use poise_wm::parse_gap;
@@ -95,10 +97,48 @@ pub(crate) fn take_bad_values(src: &str, file: &mut Table) -> Vec<ConfigWarning>
             line: line_of(src, tables, key),
             directive: format!("{} = {value}", path.join(".")),
             message: format!("{}{keeping}", bad.expects),
+            error: true,
         });
     }
     warnings.sort_by_key(|w| w.line);
     warnings
+}
+
+/// Settings that Poise had once. A file that still has one is right, and nothing reads it.
+const GONE: [(&str, &str); 3] = [
+    (
+        "appearance.tab_bar_height",
+        "the font gives the height of titles",
+    ),
+    (
+        "appearance.unfocused_border",
+        "`client.unfocused` has the colour",
+    ),
+    (
+        "mouse_warping",
+        "the pointer stays where it is when the focus moves",
+    ),
+];
+
+/// `path` (`layout.outputs.0.name`) is in the file and nothing reads it.
+pub(crate) fn unknown_key(src: &str, path: &str) -> ConfigWarning {
+    let keys: Vec<String> = path
+        .split('.')
+        .filter(|k| *k != "?")
+        .map(str::to_string)
+        .collect();
+    let (key, tables) = keys.split_last().map_or(("", &[][..]), |(k, t)| (k, t));
+    let gone = GONE.iter().find(|(name, _)| *name == path);
+    ConfigWarning {
+        file: None,
+        line: line_of(src, tables, key),
+        directive: keys.join("."),
+        message: match gone {
+            Some((_, instead)) => format!("has no effect in Poise: {instead}"),
+            None => "no setting has this name".to_string(),
+        },
+        error: gone.is_none(),
+    }
 }
 
 fn check(setting: &str, value: &str) -> Result<(), BadValue> {
@@ -135,11 +175,28 @@ fn line_of(src: &str, tables: &[String], key: &str) -> usize {
     let whole = |s: &[String]| plain(&s.join("."));
     let full = whole(&[tables, &[key.to_string()]].concat());
     let mut section = String::new();
+    // How many `[[array]]` headers there were of each name.
+    let mut arrays: BTreeMap<String, usize> = BTreeMap::new();
     let mut best = (0, 1);
     for (index, line) in src.lines().enumerate() {
         let line = line.trim();
         if line.starts_with('[') {
             section = plain(line.split('#').next().unwrap_or(line));
+            if line.starts_with("[[") {
+                let count = arrays.entry(section.clone()).or_default();
+                section = format!("{section}.{count}");
+                *count += 1;
+            } else if let Some((array, count)) = arrays
+                .iter()
+                .find(|(array, _)| section.starts_with(&format!("{array}.")))
+            {
+                let rest = &section[array.len()..];
+                section = format!("{array}.{}{rest}", count - 1);
+            }
+            // A table that is itself unknown.
+            if full == section || full.starts_with(&format!("{section}.")) {
+                best = best.max((section.len(), index + 1));
+            }
             continue;
         }
         let Some((left, _)) = line.split_once('=') else {
@@ -166,7 +223,7 @@ mod tests {
     use crate::PoiseConfig;
 
     #[test]
-    fn a_bad_value_is_a_warning_and_the_rest_counts() {
+    fn a_bad_value_is_an_error_and_the_rest_counts() {
         let src = "\
 [layout]
 inner_gap = -5.0
@@ -207,7 +264,9 @@ inner = 600
                 "line 8: appearance.edge.tone = grey: must be auto, light or dark, keeping auto",
             ]
         );
-        assert_eq!(shown.len(), 8, "{shown:#?}");
+        assert_eq!(shown.len(), 9, "{shown:#?}");
+        assert!(shown.contains(&"line 11: other: no setting has this name".to_string()));
+        assert!(config.parse_warnings.iter().all(|w| w.error));
         assert_eq!(config.layout.inner_gap, 4.0);
         assert_eq!(config.layout.side_gaps.left, Some(-3.0));
         assert_eq!(config.appearance.border_width, 3.0);
@@ -221,5 +280,50 @@ inner = 600
             "line 2: appearance.edge.animation.open = 0: must be off, or 1 to 5000 ms, keeping 300"
         );
         assert_eq!(config.appearance.motion().close_ms, 0.0);
+    }
+
+    #[test]
+    fn an_unknown_key_is_named_with_its_line() {
+        let src = "\
+terminl = \"foot\"
+mouse_warping = \"none\"
+[[outputs]]
+name = \"A\"
+[[outputs]]
+name = \"B\"
+scael = 2.0
+[input.touchpad]
+tapp = true
+";
+        let config = PoiseConfig::from_toml(src).expect("loads");
+        let shown: Vec<_> = (config.parse_warnings.iter())
+            .map(|w| (w.line, w.directive.as_str(), w.error))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (1, "terminl", true),
+                (2, "mouse_warping", false),
+                (7, "outputs.1.scael", true),
+                (9, "input.touchpad.tapp", true),
+            ]
+        );
+        assert_eq!(config.outputs.len(), 2);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_names_the_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for (src, line) in [
+            ("terminal = \"foot\"\nthis = = not\n", 2),
+            ("[layout]\nsmart_gaps = \"off\"\ninner_gap = \"wide\"\n", 3),
+            ("[input]\n\nrepeat_rate = \"fast\"\n", 3),
+        ] {
+            std::fs::write(&path, src).unwrap();
+            let problems = PoiseConfig::load_without_errors(&path).expect_err(src);
+            assert_eq!(problems[0].line, line, "{src}: {problems:?}");
+            assert_eq!(problems[0].file.as_deref(), Some(path.as_path()));
+        }
     }
 }

@@ -18,9 +18,9 @@ The rest does not belong in sway's protocol. Changing the version goes through `
 socket ([LIVE_SWITCH.md](LIVE_SWITCH.md)). Agents have theirs, `POISE_AI_SOCK`
 ([AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md)).
 
-Not everything follows the rules yet. Some commands, such as `inhibit_idle`, report
-success and do nothing: the log says so once, and [SETTINGS.md](SETTINGS.md#read-but-without-effect)
-lists them. A few of Poise's own names lack the prefix: `floating_snap`, `settle_hold_ms`,
+A command that does only a part of what sway's does succeeds with a `warning` in its reply, beside
+`success`. [SETTINGS.md](SETTINGS.md#read-but-without-effect) lists what fails and what warns. Not
+everything follows the first rule yet: a few of Poise's own names lack the prefix: `floating_snap`, `settle_hold_ms`,
 `lock_fade`, short forms such as `overview`, and two additions under `output`:
 `adaptive_sync fullscreen` and `sdr_brightness`.
 
@@ -67,8 +67,18 @@ match nothing.
 `scratchpad_state`, the hidden `__i3` output for the scratchpad, and `representation`. Changes are
 announced as `window` events (`move`, `floating`, `fullscreen_mode`, `mark`).
 
-Poise's own event is `poise_overview`, with `change` `open` or `close`. Only a program that
-subscribes to it by that name gets it.
+### Poise's own events
+
+Only a program that subscribes to them by name gets them.
+
+- `poise_overview`, with `change` `open` or `close`.
+- `poise_config`, when the config was read: `change` is `loaded` or `failed`. `errors` and `warnings`
+  are lists of `file`, `line`, `directive` and `message`; `line` is 0 when it is about the whole
+  file. `in_force` says which settings count now: `all` of the file's, the `rest` of it (at the start,
+  without the lines with an error), those from `before` a reload that failed, or the `defaults`. The
+  first one comes right after subscribing, with `first` `true`, so a panel that starts later than
+  Poise knows it too.
+
 
 `window` and `workspace` events always carry the full node. `close` and `empty` have it as it was
 before it went away. As in sway, there is no `window` event when nothing gets the focus.

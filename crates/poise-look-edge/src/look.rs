@@ -3,7 +3,9 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 
-use poise_desktop::{Desktop, GroupId, ItemKey, Look, LookMetrics, Panels, Surroundings};
+use poise_desktop::{
+    Desktop, GroupId, ItemKey, Look, LookMetrics, NoticeStyle, Panels, Surroundings,
+};
 use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
 use poise_shell::World;
 use poise_types::{OutputId, WindowId};
@@ -11,6 +13,10 @@ use poise_types::{OutputId, WindowId};
 use crate::SceneReconciler;
 
 impl Look for SceneReconciler {
+    fn notice_style(&self) -> NoticeStyle {
+        Self::notice_style(self)
+    }
+
     fn output_metrics(
         &mut self,
         scales: &BTreeMap<OutputId, f32>,

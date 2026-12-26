@@ -30,13 +30,31 @@ Poise reads the first of these that exists:
 TOML, any other as sway's syntax. Variables (`set $x`), `include` with `*`, `?`, `[...]` and `**`,
 and lines continued with `\` work as in sway.
 
-`poise --check-config` checks the file and starts nothing. It warns, with file and line, about most
-settings that Poise does not apply as written, once for each kind. The same warnings are in the log
-at start and at each `reload`.
+### When a line is wrong
 
-A value that does not fit is never bent into shape: the setting stays as it was, and the warning
-says what fits, as in `config:41: corner_radius 200: must be 0 to 99, keeping 16`. The same setting
-as a command fails with the same words and changes nothing.
+**An error** is a mistake: a setting that nobody has, a value that does not fit, a key that does not
+exist. A box at the top of the screen says what is wrong, with the file and the line, and it needs
+no panel.
+
+- At the start the lines with an error are left out and the rest of the file counts. If the file
+  cannot be read at all, the built-in settings count.
+- A `reload` with an error changes nothing: the settings from before stay, and the command fails and
+  says why.
+- The box goes away when the file is right again and reloaded, with a click on it, or with
+  `poise_config_error close`. It waits while the screen is locked.
+
+**A warning** is a line that sway or SwayFX takes and that has no effect here. It never shows on the
+screen and stops nothing. It is in the log, once for each kind, and in `poise --check-config`.
+
+A value that does not fit is never bent into shape: the setting stays as it was, and the error says
+what fits, as in `config:41: corner_radius 200: must be 0 to 99, keeping 16`. The same setting as a
+command fails with the same words and changes nothing.
+
+`poise --check-config` checks the file, names every error and warning, and starts nothing. With an
+error it ends with status 1, and `poise-host ctl switch` refuses to switch.
+
+A panel can show the errors itself: turn the box off with `poise_config_error off` and subscribe to
+[`poise_config`](SWAY_PARITY.md#poises-own-events) on the command socket.
 
 What a command changes stays over a live switch. A `reload` goes back to the file.
 
@@ -47,6 +65,7 @@ They are for a file that sway does not read: sway reports them as errors.
 | Setting | Values | Default | What it does |
 | --- | --- | --- | --- |
 | `poise_look` | `edge`, `retro` | `edge` | Which look draws the desktop: [Edge, lift, glass](LOOK_EDGE.md) or Retro, in the style of early 1990s desktops. Its old name `win31` still works. `poise --look` wins over it |
+| `poise_config_error` | `on`, `off` | `on` | Shows the errors of this file on the screen: see [When a line is wrong](#when-a-line-is-wrong). `off` is for a panel that shows them itself |
 | `poise_ai_socket` | `on`, `off` | `off` | The socket for AI agents: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md). `poise --ai-socket <path>` turns it on too |
 | `poise_overview_gesture` | `2` to `5`, `off` | `4` | A vertical swipe with this many fingers opens the overview |
 | `poise_strip_gesture` | `2` to `5`, `off` | `3` | A horizontal swipe with this many fingers scrolls a workspace with the `scrolling` layout |
@@ -206,9 +225,10 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `poise_engine manual\|master-stack\|scrolling` | Layout of the focused workspace: see [LAYOUTS.md](LAYOUTS.md) |
 | `poise_layout ...` | A change inside that layout: `master_count`, `master_ratio`, `column_width`, `scroll`, `center`, `consume`, `expel` |
 | `poise_window_scale <factor>\|+<d>\|-<d>\|reset` | Shows a window larger or smaller, without telling the app |
-| `poise_undo`, `poise_redo` | Takes back the last layout change, or does it again |
+| `poise_undo`, `poise_redo` | Takes back the last change that an AI agent made, or does it again. Fails when there is none |
 | `poise_approve`, `poise_reject` | Says yes or no to what an AI agent asks, shown at the top of the screen. Only alone in a `bindsym` or `bindcode`, and without a default key: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md#3-say-yes-or-no) |
 | `poise_private_layer <namespace> on\|off\|auto` | As the setting, which wins where the config has it. It stays, also over a reload and a live switch |
+| `poise_config_error close` | Takes the box with the errors of the config off the screen |
 | `floating_snap on\|off\|toggle` | As the setting |
 
 Other commands that start with `poise_` (`poise_debug_dump`, `poise_inspect_*`, `poise_screenshot`
@@ -277,9 +297,10 @@ show what is in a chat, unless you have `poise_private_layer <namespace> on` for
 
 ## Read, but without effect
 
-Configs and scripts made for sway hold these lines, so Poise reads them without an error, and a
-command among them reports success. The log says once for each kind that it does nothing, and so
-does `poise --check-config` for those in the config.
+Configs made for sway hold these lines, so they are warnings and no errors: the log and `poise
+--check-config` name each kind once. As a command, what does nothing fails and says why, and what
+does only a part succeeds with a `warning` in the reply. `poisectl` ends with status 2 when a command
+failed, as `swaymsg` does.
 
 **In the config file**
 
@@ -295,28 +316,36 @@ does `poise --check-config` for those in the config.
 | `--input-device` for `bindsym`, `bindcode` and `bindgesture` | The binding is for every device |
 | The criteria `[instance=...]` and `[id=...]` | They match no window |
 | `shadows`, `blur_xray` and `liquid_glass_debug` in `layer_effects` | Nothing |
+| `bar`, `no_focus`, `tiling_drag`, `tiling_drag_threshold`, `show_marks`, `new_window`, `new_float`, `default_orientation`, `titlebar_separator`, `primary_selection`, `popup_during_fullscreen`, `force_display_urgency_hint`, `force_focus_wrapping`, `swaybg_command`, `swaynag_command`, `create_output`, `client.focused_tab_title`, `allow_tearing`, `scratchpad_minimize`, `shadows_on_csd`, `blur_ignore_transparent` | Nothing. Start a bar with `exec` |
+| `unbindsym`, `unbindcode`, `unbindswitch`, `unbindgesture` | The binding stays |
+| `workspace <name>` alone | Poise starts on its first workspace |
 | `map_to_region`, `map_from_region`, `tool_mode`, `calibration_matrix` and `events` in `input` | Nothing. A touchscreen or pen covers its whole screen |
 | `clockwise` and `anticlockwise` after `output <name> transform <angle>` | The angle counts from upright, not from now |
 
-Some things pass without a line in the log. Of `client.focused` and the others, only the colours
-named [above](#sways-settings) count. An `include` with `*`, `?` or `[` that finds no file is silent
-too, as in sway.
+An `include` of a file that is not there is a warning, and one with `*`, `?` or `[` that finds no
+file is silent, as in sway. Of `client.focused` and the others, only the colours named
+[above](#sways-settings) count, which passes without a line in the log.
 
 **As a command**
 
 | Command | What Poise does |
 | --- | --- |
-| `border normal`, `border csd` | Read as `border pixel` |
-| `border toggle` | Only gives the border back |
-| `title_format` with `%title` and the like | The window keeps its own title |
-| `urgent deny` | The app may still ask for attention |
-| `inhibit_idle`, `max_render_time`, `shortcuts_inhibitor` | Nothing |
-| `output` with a part that Poise does not know | The other parts count |
-| `layer_effects` with an effect that Poise does not know | None of them counts |
+| `border normal`, `border csd` | Read as `border pixel`, with a warning |
+| `output` with a part of sway's that Poise does not have, `bg` with a colour after the picture, `transform` with `clockwise` | The other parts count, with a warning |
+| `title_format` with `%title` and the like | Fails: the window keeps its own title. `title_format %title` alone takes a fixed text away |
+| `urgent deny` | Fails: the app may still ask for attention |
+| `inhibit_idle`, `max_render_time`, `allow_tearing`, `shortcuts_inhibitor` | Fail |
+| `output` or `layer_effects` with something that nobody has | Fails, and none of it counts |
+| `mode` with a name that the config does not have, `output` with one that is not connected | Fails |
 
-These work in the config file only; change them there and `reload`: `input`, `seat` (but for
-`cursor move`, `cursor set` and `hide_cursor`) and `workspace <name> output`. `client.placeholder` and
-`client.background` do nothing at all, as in sway.
+These work in the config file only; as a command they fail and say so, so change them there and
+`reload`: `input`, `seat` (but for `cursor move`, `cursor set` and `hide_cursor`), `workspace <name>
+output`, `set`, `bindsym`, `bindcode`, `bindswitch`, `bindgesture`, `assign`, `include`,
+`floating_modifier`, `floating_minimum_size`, `floating_maximum_size`, `focus_follows_mouse`,
+`focus_wrapping`, `focus_on_window_activation`, `hide_edge_borders`, `mouse_warping`, `smart_gaps`,
+`smart_borders`, `titlebar_border_thickness`, `workspace_layout`, `workspace_auto_back_and_forth`,
+`xwayland`, `settle_hold_ms`, `poise_ai_socket`, `poise_overview_gesture` and `poise_strip_gesture`.
+`client.placeholder` and `client.background` do nothing at all, as in sway.
 
 ## Keys without a config
 
@@ -356,6 +385,7 @@ startup_exec_always = []
 xwayland = "enable"
 renderer = "auto"
 ai_socket = false
+config_error = true
 
 # Lists and tables that are easier to write in sway's syntax.
 outputs = []

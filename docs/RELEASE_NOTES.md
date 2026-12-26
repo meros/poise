@@ -32,6 +32,16 @@
   `seat * hide_cursor 3000` after three seconds without use. Both are off by default.
 - `poise-host ctl` and `poisectl` end quietly when the program that reads their output ends first.
 - Apps no longer lose touch for a moment when Poise crashes right after a touchscreen was added.
+- **A mistake in the config shows on the screen,** with the file, the line and what is wrong. A
+  reload with a mistake in the file changes nothing, as in sway, and a config that cannot be read at
+  all no longer keeps Poise from starting. Lines of sway's that have no effect here stay in the log
+  and in `poise --check-config`. A panel can show the errors instead: see
+  [When a line is wrong](SETTINGS.md#when-a-line-is-wrong).
+- **No command says "done" for nothing.** `inhibit_idle`, `input ...`, a `mode` that does not exist
+  and others like them now fail and say why, and `border toggle` really toggles. Scripts that check
+  the answer may see a failure where there was a false success.
+- `poise --check-config` ends with status 1 when a line has a mistake, and `poise-host ctl switch`
+  then refuses. In a TOML file, a key that no setting has is a mistake too.
 - **A value out of range says so,** with the file, the line and what fits, and the old value stays.
   Before, some were bent to the nearest one or dropped without a word.
 

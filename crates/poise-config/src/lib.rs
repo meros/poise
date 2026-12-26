@@ -23,8 +23,8 @@ pub use poise_shell::config::{
     XcursorTheme, XwaylandMode,
 };
 use poise_types::{
-    CornerShape, EdgeSettings, FontDescription, MotionKind, MotionTime, Setting, TitleBars,
-    WindowDim,
+    ConfigProblem, ConfigReport, CornerShape, EdgeSettings, FontDescription, InForce, MotionKind,
+    MotionTime, Setting, TitleBars, WindowDim,
 };
 use poise_wm::{
     BoundWorkspace, HideEdgeBorders, LayerEffects, LayoutMode, OwnGaps, SideGaps, SmartBorders,
@@ -38,28 +38,92 @@ use thiserror::Error;
 pub enum ConfigError {
     #[error("failed to read config file: {0}")]
     Io(#[from] std::io::Error),
-    #[error("invalid TOML config: {0}")]
-    Parse(#[from] toml::de::Error),
+    /// `line` is 0 when the parser does not say where.
+    #[error("invalid TOML config: {message}")]
+    Parse { line: usize, message: String },
     #[error("invalid configuration value: {0}")]
     Validation(String),
 }
 
-/// Non-fatal diagnostic warning collected while parsing a Sway/SwayFX config file.
+impl ConfigError {
+    /// What is wrong, without the words that say it is the config.
+    fn message(&self) -> String {
+        match self {
+            Self::Io(err) => format!("the file cannot be read: {err}"),
+            Self::Parse { message, .. } | Self::Validation(message) => message.clone(),
+        }
+    }
+}
+
+/// A line of the config that is not applied as it is written. The rest of the file counts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigWarning {
     pub file: Option<PathBuf>,
     pub line: usize,
     pub directive: String,
     pub message: String,
+    /// A mistake, in sway too: it shows on the screen, and a reload with one changes nothing.
+    /// Otherwise the line is right for sway and has no effect here, which only the log,
+    /// `--check-config` and the `poise_config` event tell.
+    pub error: bool,
+}
+
+impl ConfigWarning {
+    /// A file that cannot be read at all.
+    #[must_use]
+    pub fn of_error(path: Option<&Path>, error: &ConfigError) -> Self {
+        Self {
+            file: path.map(Path::to_path_buf),
+            line: match error {
+                ConfigError::Parse { line, .. } => *line,
+                ConfigError::Io(_) | ConfigError::Validation(_) => 0,
+            },
+            directive: String::new(),
+            message: error.message(),
+            error: true,
+        }
+    }
+
+    fn problem(&self) -> ConfigProblem {
+        ConfigProblem {
+            file: self.file.as_ref().map(|f| f.display().to_string()),
+            line: self.line,
+            directive: self.directive.clone(),
+            message: self.message.clone(),
+        }
+    }
+}
+
+/// The report of a file whose lines have `problems`.
+#[must_use]
+pub fn config_report(
+    path: Option<&Path>,
+    in_force: InForce,
+    problems: &[ConfigWarning],
+) -> ConfigReport {
+    let of = |error| {
+        let those = problems.iter().filter(move |w| w.error == error);
+        those.map(ConfigWarning::problem).collect()
+    };
+    ConfigReport {
+        path: path.map(|p| p.display().to_string()),
+        in_force,
+        errors: of(true),
+        warnings: of(false),
+    }
 }
 
 impl std::fmt::Display for ConfigWarning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.file {
-            Some(file) => write!(f, "{}:{}", file.display(), self.line)?,
-            None => write!(f, "line {}", self.line)?,
+        match (&self.file, self.line) {
+            (Some(file), 0) => write!(f, "{}", file.display())?,
+            (Some(file), line) => write!(f, "{}:{line}", file.display())?,
+            (None, line) => write!(f, "line {line}")?,
         }
-        write!(f, ": {}: {}", self.directive, self.message)
+        if !self.directive.is_empty() {
+            write!(f, ": {}", self.directive)?;
+        }
+        write!(f, ": {}", self.message)
     }
 }
 
@@ -693,7 +757,13 @@ pub struct PoiseConfig {
     /// `poise_ai_socket on|off` (Poise): listen for AI agents on `POISE_AI_SOCK`. Off by default:
     /// any program of the user has full control through it.
     pub ai_socket: bool,
-    /// Structured non-fatal warnings collected while parsing a Sway config file.
+    /// `poise_config_error on|off` (Poise): show the errors of the config on the screen. Off is
+    /// for a panel that shows them itself, from the `poise_config` event.
+    pub config_error: bool,
+    /// The file could not be read, so these are the built-in settings.
+    #[serde(skip)]
+    pub unreadable: bool,
+    /// The lines that are not applied as they are written.
     #[serde(skip)]
     pub parse_warnings: Vec<ConfigWarning>,
 }
@@ -749,6 +819,8 @@ impl Default for PoiseConfig {
             xwayland: XwaylandMode::default(),
             renderer: RendererBackendConfig::default(),
             ai_socket: false,
+            config_error: true,
+            unreadable: false,
             parse_warnings: Vec::new(),
         }
     }
@@ -789,14 +861,25 @@ impl ConfigDiff {
 
 impl PoiseConfig {
     pub fn from_toml(src: &str) -> Result<Self, ConfigError> {
-        let mut file: toml::Table = toml::from_str(src)?;
-        let warnings = toml_check::take_bad_values(src, &mut file);
-        // Without a bad value the text itself is read: its errors name the line.
-        let mut cfg: Self = if warnings.is_empty() {
-            toml::from_str(src)?
-        } else {
-            file.clone().try_into()?
+        let parse_error = |err: &toml::de::Error| ConfigError::Parse {
+            line: err.span().map_or(0, |span| {
+                1 + src[..span.start.min(src.len())].matches('\n').count()
+            }),
+            message: err.message().to_string(),
         };
+        let mut file: toml::Table = toml::from_str(src).map_err(|err| parse_error(&err))?;
+        let mut warnings = toml_check::take_bad_values(src, &mut file);
+        let mut unknown = Vec::new();
+        let read = serde_ignored::deserialize(toml::Value::Table(file.clone()), |path| {
+            unknown.push(path.to_string());
+        });
+        let mut cfg: Self = read.map_err(|err: toml::de::Error| {
+            // Read from the text the same error names its line.
+            let whole = toml::from_str::<Self>(src).err();
+            parse_error(whole.as_ref().unwrap_or(&err))
+        })?;
+        warnings.extend(unknown.iter().map(|key| toml_check::unknown_key(src, key)));
+        warnings.sort_by_key(|w| w.line);
         cfg.parse_warnings = warnings;
         if let Some(appearance) = file.get("appearance").and_then(toml::Value::as_table) {
             cfg.appearance.explicit = Explicit::of_toml(appearance);
@@ -836,6 +919,46 @@ impl PoiseConfig {
         match Self::find_auto(explicit) {
             Some(path) => Ok((Self::load_file(&path)?, Some(path))),
             None => Ok((Self::default(), None)),
+        }
+    }
+
+    /// The built-in settings, for a file at `path` that cannot be read because of `error`.
+    #[must_use]
+    pub fn unreadable(path: Option<&Path>, error: &ConfigError) -> Self {
+        Self {
+            unreadable: true,
+            parse_warnings: vec![ConfigWarning::of_error(path, error)],
+            ..Self::default()
+        }
+    }
+
+    /// What became of the file at `path`, read at the start.
+    #[must_use]
+    pub fn report(&self, path: Option<&Path>) -> ConfigReport {
+        let in_force = match (self.unreadable, self.parse_warnings.iter().any(|w| w.error)) {
+            (true, _) => InForce::Defaults,
+            (false, true) => InForce::Rest,
+            (false, false) => InForce::All,
+        };
+        config_report(path, in_force, &self.parse_warnings)
+    }
+
+    /// The file at `path` for a reload, which takes all of it or nothing, as sway does: with an
+    /// error in it, all that is to say about its lines.
+    pub fn load_without_errors(path: impl AsRef<Path>) -> Result<Self, Vec<ConfigWarning>> {
+        let path = path.as_ref();
+        match Self::load_file(path) {
+            Ok(mut config) if config.parse_warnings.iter().any(|w| w.error) => {
+                // What the line would leave in force does not count: the file is not taken.
+                for problem in &mut config.parse_warnings {
+                    if let Some(at) = problem.message.rfind(", keeping ") {
+                        problem.message.truncate(at);
+                    }
+                }
+                Err(config.parse_warnings)
+            }
+            Ok(config) => Ok(config),
+            Err(err) => Err(vec![ConfigWarning::of_error(Some(path), &err)]),
         }
     }
 

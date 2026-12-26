@@ -117,6 +117,8 @@ pub struct SessionFacts {
 pub trait IpcHost {
     fn wm(&mut self) -> &mut WmState;
     fn session_facts(&mut self) -> SessionFacts;
+    /// What became of the config when it was last read.
+    fn config_report(&self) -> &poise_types::ConfigReport;
     /// What commands changed in the shell since the config was read.
     fn set_at_runtime(&mut self) -> Value;
     /// What the look draws now, for windows that `events` closes too
@@ -346,8 +348,10 @@ fn answer(host: &mut impl IpcHost, client: &mut IpcClient, msg: &IpcMessage) -> 
                 host.process_wm_events(outcome.wm_events);
             }
             client.subscribe(&outcome.subscribed_events);
-            !outcome.subscribed_events.contains(&EventType::Tick)
-                || write(client, IpcRouter::first_tick_event())
+            let asks_for = |event| outcome.subscribed_events.contains(&event);
+            (!asks_for(EventType::Tick) || write(client, IpcRouter::first_tick_event()))
+                && (!asks_for(EventType::PoiseConfig)
+                    || write(client, IpcRouter::first_config_event(host.config_report())))
         }
         Err(err) => {
             warn!("ipc routing error: {err}");

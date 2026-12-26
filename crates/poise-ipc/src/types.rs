@@ -33,15 +33,19 @@ pub struct CommandReply {
     pub parse_error: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Poise's own: what of a command that succeeded has no effect, and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
-impl From<Result<(), poise_wm::CommandError>> for CommandReply {
-    fn from(result: Result<(), poise_wm::CommandError>) -> Self {
-        let error = result.err();
+impl From<poise_wm::CommandOutcome> for CommandReply {
+    fn from(outcome: poise_wm::CommandOutcome) -> Self {
+        let error = outcome.result.err();
         Self {
             success: error.is_none(),
             parse_error: error.as_ref().map(poise_wm::CommandError::ends_list),
             error: error.map(|e| e.to_string()),
+            warning: outcome.warning,
         }
     }
 }

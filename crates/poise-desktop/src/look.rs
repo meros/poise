@@ -4,10 +4,10 @@
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_math::{Point, Rect};
+use poise_math::{LinearRgba, Point, Rect};
 use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
 use poise_shell::World;
-use poise_types::{LayerEffects, OutputId, WindowId};
+use poise_types::{LayerEffects, OutputId, TextFont, WindowId};
 
 use crate::{Desktop, GroupId, ItemKey, LookMetrics, Part};
 
@@ -42,6 +42,20 @@ pub enum Panels {
     Under { z: i32, opacity: f32 },
     /// Not drawn.
     Hidden,
+}
+
+/// The colours, the corners and the font of a box with text that the shell lays out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoticeStyle {
+    pub paper: LinearRgba,
+    /// Text that matters, and other text.
+    pub ink: LinearRgba,
+    pub soft: LinearRgba,
+    /// The title and the line around the box, for something that is wrong.
+    pub accent: LinearRgba,
+    pub radius: f32,
+    pub font: TextFont,
+    pub font_size: f32,
 }
 
 /// A look: metrics for layout, a scene from a desktop, and what its parts mean.
@@ -100,6 +114,9 @@ pub trait Look: Any {
         let _ = (window, revs, desktop, around, scene, now_ms);
         false
     }
+
+    /// How this look draws a notice of the shell, such as the errors of the config.
+    fn notice_style(&self) -> NoticeStyle;
 
     /// Take everything this look drew out of `scene`: another look takes over.
     fn clear(&mut self, scene: &mut SceneGraph);

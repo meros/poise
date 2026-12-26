@@ -175,6 +175,14 @@ impl ShellI3 {
         Some(visible(&format!("{held}{}", binding.key)))
     }
 
+    /// Where the prompt on `output` ends, for what is drawn below it.
+    pub(crate) fn approval_prompt_bottom(&self, output: OutputId) -> Option<f32> {
+        let prompt = self.ai.prompts.shown.as_ref();
+        prompt
+            .filter(|p| p.output == output)
+            .map(|p| p.rect.bottom())
+    }
+
     /// What draws the prompt.
     pub(crate) fn approval_prompt_nodes(&self) -> Vec<SceneOverride> {
         let Some(prompt) = &self.ai.prompts.shown else {

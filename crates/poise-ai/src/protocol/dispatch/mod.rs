@@ -207,8 +207,10 @@ fn command_needs(command: &WmCommand) -> Needs {
             Reach::Session,
         ),
         WmCommand::Exit
-        // Bars take it as an order, and what Poise reads and drops comes as one too.
+        // Bars take it as an order.
         | WmCommand::Nop(_)
+        | WmCommand::NoEffect(_)
+        | WmCommand::CloseConfigError
         | WmCommand::SetFullscreen { global: true, .. }
         | WmCommand::HideCursor(_)
         | WmCommand::SetFloatingSnap(_)
@@ -258,6 +260,7 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::ToggleSticky
         | WmCommand::SetSticky(_)
         | WmCommand::SetBorderWidth(_)
+        | WmCommand::ToggleBorder
         | WmCommand::SetOpacity(_)
         | WmCommand::SetWindowDim(_)
         | WmCommand::SetUrgent(_)

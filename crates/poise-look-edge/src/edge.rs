@@ -12,8 +12,8 @@
 use std::collections::BTreeMap;
 
 use poise_desktop::{
-    Badge, Desktop, FrameKind, GroupId, Item, ItemKey, Motion, Placement, Preview, PreviewKind,
-    Resize, Selection, SpaceId,
+    Badge, Desktop, FrameKind, GroupId, Item, ItemKey, Motion, NoticeStyle, Placement, Preview,
+    PreviewKind, Resize, Selection, SpaceId,
 };
 use poise_math::{LinearRgba, Mat4, Rect, SpringConfig, Squircle, Srgba};
 use poise_scene::{
@@ -1208,6 +1208,19 @@ impl SceneReconciler {
         let tone = self.palette().tone;
         let [ink, soft, paper] = [tone.ink, tone.ink_soft, tone.glass].map(Srgba::to_linear);
         (ink, soft, paper)
+    }
+
+    pub(crate) fn notice_style(&self) -> NoticeStyle {
+        let (ink, soft, paper) = self.label_colors();
+        NoticeStyle {
+            paper,
+            ink,
+            soft,
+            accent: self.palette().tone.danger.to_linear(),
+            radius: 10.0,
+            font: TextFont::default(),
+            font_size: text_px(&self.config),
+        }
     }
 
     pub(crate) fn label_width(&self, text: &str, font: &TextFont) -> f32 {
