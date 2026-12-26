@@ -280,11 +280,10 @@ How the workspaces are shown is one part of the shell, the stage
 - A touchpad gesture reaches the shell at its begin. The shell takes it, gives it to the client, or
   waits: then the engine keeps the steps, and replays them to the client if the shell lets the
   gesture go.
-- The order: a `bindgesture` for that kind and number of fingers, then the overview's and the
-  strip's own swipes, then the client.
-- With four fingers, up and down is the overview and sideways the workspaces. With three, sideways
-  scrolls a strip. Both numbers are settings (`poise_overview_gesture`, `poise_strip_gesture`). The
-  direction is decided after 12 pixels.
+- What the config has for the fingers and the direction decides: something that follows
+  (`poise_follow`), or a `bindgesture` command, which runs at the end. Then the client. The shell
+  knows the direction after 12 pixels, and nothing of the way is lost.
+- What follows without a line in the config is in [SETTINGS.md](SETTINGS.md#touchpad-gestures).
 - On release the speed decides where it lands: position plus 0.2 s of the speed.
 - The overview is one camera on a grid of all workspaces of an output (`grid.rs`): one view for each
   workspace, and one for the names below them. The first view of a workspace out of sight is where

@@ -9,6 +9,7 @@ mod load;
 mod report;
 pub mod sway;
 mod sway_input;
+mod swipes;
 mod toml_check;
 
 use std::collections::BTreeMap;
@@ -32,6 +33,7 @@ use poise_wm::{
 };
 pub use report::{ConfigError, ConfigWarning, config_report};
 use serde::{Deserialize, Deserializer, Serialize};
+pub use swipes::{Axis, Follow, SwipeFollow};
 
 /// Sway `focus_follows_mouse yes|no|always`.
 ///
@@ -263,6 +265,9 @@ pub struct PoiseConfig {
     pub switch_bindings: Vec<SwitchBinding>,
     /// Sway `bindgesture` touchpad gesture bindings.
     pub gesture_bindings: Vec<GestureBinding>,
+    /// `bindgesture ... poise_follow` (Poise): what follows the fingers, by the lines of the
+    /// config. What counts is [`Self::swipe_follow`].
+    pub swipe_follows: Vec<SwipeFollow>,
     /// `poise_overview_gesture <fingers>|off` (Poise): a vertical swipe with this many fingers
     /// opens the overview and follows the fingers, unless a `bindgesture` takes it first. `0`:
     /// off. Four by default, so three-finger swipes stay the clients' and the bindings'.
@@ -338,6 +343,7 @@ impl Default for PoiseConfig {
             custom_keybindings: Vec::new(),
             switch_bindings: Vec::new(),
             gesture_bindings: Vec::new(),
+            swipe_follows: Vec::new(),
             overview_swipe_fingers: 4,
             strip_swipe_fingers: 3,
             startup_exec: Vec::new(),
@@ -448,6 +454,7 @@ impl PoiseConfig {
                 || self.custom_keybindings != next.custom_keybindings
                 || self.switch_bindings != next.switch_bindings
                 || self.gesture_bindings != next.gesture_bindings
+                || self.swipe_follows != next.swipe_follows
                 || self.overview_swipe_fingers != next.overview_swipe_fingers
                 || self.strip_swipe_fingers != next.strip_swipe_fingers,
             input_changed: self.input != next.input,
