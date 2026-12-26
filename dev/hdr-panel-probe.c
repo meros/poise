@@ -1,4 +1,4 @@
-// Finds what Poise does differently when HDR10 leaves a built-in panel black that shows it under sway:
+// Shows HDR10 on a built-in panel step by step, for a panel that goes black in Poise but not under sway:
 // docs/HARDWARE.md, "HDR".
 //
 //   hdr-panel-probe <card> <aux device or -> [connector, eDP-1] [seconds for each number, 4]
