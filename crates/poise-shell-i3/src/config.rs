@@ -28,8 +28,12 @@ impl ShellI3 {
         wm.workspace_outputs = config.workspace_outputs.clone();
         wm.workspace_bindings = config.bound_workspaces();
         wm.binding_modes = self.binding_modes();
-        wm.config_check = poise_wm::ConfigCheck(self.config_path.clone().map(|path| {
-            let check = move || crate::config_notice::check_config(&path);
+        let (path, first_run) = (self.config_path.clone(), config.first_run.is_some());
+        wm.config_check = poise_wm::ConfigCheck((path.is_some() || first_run).then(|| {
+            let check = move || match path.clone().or_else(|| PoiseConfig::find_auto(None)) {
+                Some(path) => crate::config_notice::check_config(&path),
+                None => Ok(()),
+            };
             std::sync::Arc::new(check) as _
         }));
         wm.input_devices = wm_input_devices(config);
@@ -153,8 +157,11 @@ impl ShellI3 {
     /// Read the config file again and apply only the sections that changed; with an error in the
     /// file nothing changes, and [`Self::config_report`] has it. `primary_output`
     /// is the output whose wallpaper counts when no output has focus. Without a config file
-    /// only the outputs are matched again.
+    /// only the outputs are matched again. Who started without one may have written it since.
     pub fn reload_config(&mut self, primary_output: Option<OutputId>) -> Vec<ShellAction> {
+        if self.config_path.is_none() && self.config.first_run.is_some() {
+            self.config_path = PoiseConfig::find_auto(None);
+        }
         let Some(path) = self.config_path.clone() else {
             return vec![ShellAction::ReloadOutputs];
         };
@@ -436,9 +443,11 @@ pub fn wm_input_devices(config: &PoiseConfig) -> Vec<InputDeviceInfo> {
 /// The text `GET_CONFIG` answers with: the config file Poise loaded, verbatim, as sway answers with
 /// the main file it read (includes are not expanded). Clients parse it: Posture's held-Super sheet
 /// builds its rows from the `bindsym` lines, and a TOML dump of the parsed config has none. Only a
-/// session without a file (built-in defaults) gets the TOML dump.
+/// session without a file gets the text of `PoiseConfig::first_run`, or a TOML dump of a config that a
+/// test made.
 #[must_use]
 pub fn config_text(config: &PoiseConfig, path: Option<&std::path::Path>) -> String {
     path.and_then(|p| std::fs::read_to_string(p).ok())
+        .or_else(|| config.first_run.clone())
         .unwrap_or_else(|| config.to_toml_string())
 }

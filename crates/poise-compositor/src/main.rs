@@ -24,7 +24,7 @@ enum BackendMode {
 
 fn main() {
     let state_dir = safety::state_dir();
-    // `--check-config` and `--version` must not touch logging sinks or the VT.
+    // `--check-config`, `--default-config` and `--version` must not touch logging sinks or the VT.
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     if raw_args.iter().any(|a| a == "--check-config") {
         let explicit = raw_args
@@ -33,6 +33,10 @@ fn main() {
             .and_then(|i| raw_args.get(i + 1))
             .map(PathBuf::from);
         std::process::exit(check_config::run(explicit.as_deref()));
+    }
+    if raw_args.iter().any(|a| a == "--default-config") {
+        print!("{}", poise_config::first_run::default_config_text());
+        return;
     }
     if raw_args.iter().any(|a| a == "--version" || a == "-V") {
         println!("poise {}", env!("CARGO_PKG_VERSION"));
@@ -212,6 +216,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                        --exec <cmd>                  Run this command when Poise is ready\n  \
                        --host-fd <fd>                Run under poise-host, which passes this (see docs/LIVE_SWITCH.md)\n  \
                        --check-config                Parse and check the config, then exit\n  \
+                       --default-config              Print the config of somebody without one, as a start\n  \
                        --version                     Print the version\n\n\
                      ENVIRONMENT:\n  \
                        POISE_LOG                     Log filter (tracing env-filter syntax, default info,smithay=warn)\n  \

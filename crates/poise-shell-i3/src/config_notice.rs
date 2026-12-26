@@ -3,10 +3,14 @@
 //! `poise_config_error close`) closes it. Poise draws it itself, so it needs no panel; a panel
 //! that shows the errors in its own way turns it off with `poise_config_error off` and listens to
 //! the `poise_config` event.
+//!
+//! The same box, in the middle of the screen, names the most important keys to somebody who has no
+//! config ([`PoiseConfig::first_run`]). It goes with the first window, or with a click.
 
 use std::sync::Arc;
 
 use poise_config::PoiseConfig;
+use poise_config::first_run::{TERMINAL_KEY, keys_to_show};
 use poise_desktop::NoticeStyle;
 use poise_math::{Mat4, Point, Rect, Squircle};
 use poise_render::font::RendererTextMeasure;
@@ -36,6 +40,8 @@ const NODE: u64 = u64::MAX - 91_000;
 #[derive(Debug, Default)]
 pub(crate) struct ConfigNotice {
     open: bool,
+    /// The keys are to be shown, once no error is.
+    welcome: bool,
     laid: Option<(Key, Laid)>,
     measure: Option<Arc<RendererTextMeasure>>,
     /// The button that closed it: its release is not the client's either.
@@ -44,6 +50,7 @@ pub(crate) struct ConfigNotice {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Key {
+    welcome: bool,
     output: OutputId,
     area: Rect,
     style: NoticeStyle,
@@ -70,9 +77,10 @@ enum Role {
 }
 
 impl ConfigNotice {
-    pub(crate) fn new(report: &ConfigReport) -> Self {
+    pub(crate) fn new(report: &ConfigReport, first_run: bool) -> Self {
         Self {
             open: report.failed(),
+            welcome: first_run,
             ..Self::default()
         }
     }
@@ -82,6 +90,7 @@ impl ShellI3 {
     /// The config was read again: show its errors, or take the notice away, and tell who listens.
     pub(crate) fn config_was_read(&mut self, report: ConfigReport) {
         self.config_notice.open = report.failed();
+        self.config_notice.welcome = false;
         self.config_notice.laid = None;
         self.ipc
             .events
@@ -101,18 +110,31 @@ impl ShellI3 {
         self.config_notice.open && self.config.config_error
     }
 
+    /// Whether the keys for a newcomer are on the screen (behind a lock they wait).
+    #[must_use]
+    pub fn welcome_open(&self) -> bool {
+        self.config_notice.welcome && !self.config_notice_open()
+    }
+
     /// The user has seen it.
     pub(crate) fn close_config_notice(&mut self) {
+        if self.welcome_open() {
+            self.config_notice.welcome = false;
+        }
         self.config_notice.open = false;
         self.config_notice.laid = None;
     }
 
     /// Bring the notice up to date with the screen, before a frame.
     pub(crate) fn update_config_notice(&mut self, locked: bool) {
+        if self.config_notice.welcome && self.wm.containers.values().any(|c| c.as_leaf().is_some()) {
+            self.config_notice.welcome = false;
+        }
+        let welcome = self.welcome_open();
         let output = (self.wm.focused_output)
             .or_else(|| self.wm.outputs.keys().next().copied())
             .and_then(|id| self.wm.outputs.get(&id));
-        let Some(output) = output.filter(|_| !locked && self.config_notice_open()) else {
+        let Some(output) = output.filter(|_| !locked && (welcome || self.config_notice_open())) else {
             self.config_notice.laid = None;
             return;
         };
@@ -122,6 +144,7 @@ impl ShellI3 {
             area = Rect::new(area.x, area.y + top, area.w, area.h - top);
         }
         let key = Key {
+            welcome,
             output: output.id,
             area,
             style: self.look.notice_style(),
@@ -133,7 +156,11 @@ impl ShellI3 {
             .config_notice
             .measure
             .get_or_insert_with(|| Arc::new(RendererTextMeasure::new()));
-        let laid = lay_out(&self.config_report, &key, measure.as_ref());
+        let laid = if welcome {
+            lay_out_welcome(&keys_to_show(&self.keymap), &key, measure.as_ref())
+        } else {
+            lay_out(&self.config_report, &key, measure.as_ref())
+        };
         self.config_notice.laid = Some((key, laid));
     }
 
@@ -161,14 +188,17 @@ impl ShellI3 {
 
     /// What draws the notice.
     pub(crate) fn config_notice_nodes(&self) -> Vec<SceneOverride> {
-        let Some((Key { style, .. }, laid)) = &self.config_notice.laid else {
+        let Some((key, laid)) = &self.config_notice.laid else {
             return Vec::new();
         };
+        let style = &key.style;
+        // The accent is for what is wrong.
+        let strong = if key.welcome { style.ink } else { style.accent };
         let mut parts = vec![
             (SceneNodeKind::SolidRect { color: style.paper }, laid.rect),
             (
                 SceneNodeKind::HaloOutline {
-                    color: style.accent,
+                    color: if key.welcome { style.soft } else { strong },
                     thickness: 1.0,
                     rim_highlight: 0.0,
                     heavy: None,
@@ -180,7 +210,7 @@ impl ShellI3 {
             let kind = SceneNodeKind::TextLabel {
                 text: t.text.clone(),
                 color: match t.role {
-                    Role::Title => style.accent,
+                    Role::Title => strong,
                     Role::Body => style.ink,
                     Role::Soft => style.soft,
                 },
@@ -274,6 +304,60 @@ fn lay_out(report: &ConfigReport, key: &Key, measure: &dyn TextMeasure) -> Laid 
         rect: Rect::new(x, top, width, y + PAD - top),
         texts,
     }
+}
+
+/// The keys and what they do, in the middle of the screen.
+fn lay_out_welcome(keys: &[(&str, &str)], key: &Key, measure: &dyn TextMeasure) -> Laid {
+    let Key { area, style, .. } = key;
+    let row = (measure.line_height(&style.font, style.font_size) + 4.0).round();
+    let width_of = |text: &str, role: Role| {
+        (measure.text_width(text, &font_of(style, role), style.font_size) + 1.0).ceil()
+    };
+    let mut after = Vec::new();
+    if !keys.iter().any(|(name, _)| *name == TERMINAL_KEY) {
+        after.push("No terminal was found. Install foot, alacritty or kitty.");
+    }
+    after.extend([
+        "Your own settings start with",
+        "poise --default-config > ~/.config/poise/config",
+        "This goes away with the first window, or with a click.",
+    ]);
+    let names = keys.iter().map(|(name, _)| width_of(name, Role::Body));
+    let names = names.fold(0.0, f32::max) + 2.0 * PAD;
+    let does = keys.iter().map(|(_, does)| width_of(does, Role::Soft));
+    let below = after.iter().map(|text| width_of(text, Role::Soft));
+    let inner = below.fold(names + does.fold(0.0, f32::max), f32::max);
+    let gaps = 2.0 * GAP;
+    let rows: f32 = (0..=keys.len() + after.len()).map(|_| row).sum();
+    let size = (inner + 4.0 * PAD, rows + gaps + 4.0 * PAD);
+    let rect = Rect::new(
+        (area.x + (area.w - size.0) / 2.0).round(),
+        (area.y + (area.h - size.1) / 2.0).round(),
+        size.0,
+        size.1,
+    );
+    let (x, mut y) = (rect.x + 2.0 * PAD, rect.y + 2.0 * PAD);
+    let mut texts = Vec::new();
+    let mut put = |text: &str, role: Role, x: f32, y: f32, w: f32| {
+        texts.push(Text {
+            text: text.to_string(),
+            role,
+            rect: Rect::new(x, y, w, row),
+        });
+    };
+    put("Welcome to Poise", Role::Title, x, y, inner);
+    y += row + GAP;
+    for (name, does) in keys {
+        put(name, Role::Body, x, y, names);
+        put(does, Role::Soft, x + names, y, inner - names);
+        y += row;
+    }
+    y += GAP;
+    for text in after {
+        put(text, Role::Soft, x, y, inner);
+        y += row;
+    }
+    Laid { rect, texts }
 }
 
 const fn in_force(what: InForce) -> &'static str {
@@ -378,6 +462,37 @@ mod tests {
         );
         assert_eq!(wrap("0123456789ab", 2, fits), ["0123456789", "ab"]);
         assert_eq!(wrap("ååååååååååå", 1, fits), ["ååååååååå…"]);
+    }
+
+    #[test]
+    fn a_newcomer_sees_the_keys_until_the_first_window() {
+        let shown = |shell: &mut ShellI3, locked| {
+            shell.update_config_notice(locked);
+            !shell.config_notice_nodes().is_empty()
+        };
+        let screen = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        let start = |config: PoiseConfig| {
+            let mut shell = ShellI3::new(config, None, false);
+            shell.wm.add_output("A", screen, 1.0);
+            shell
+        };
+        // Any other config, also the built-in settings of a test or of a file that is broken.
+        assert!(!shown(&mut start(PoiseConfig::default()), false));
+        assert!(!shown(&mut start(PoiseConfig::from_sway_config("")), false));
+
+        let mut shell = start(PoiseConfig::first_run());
+        assert!(!shown(&mut shell, true), "never on a locked screen");
+        assert!(shown(&mut shell, false));
+        let rect = shell.config_notice.laid.as_ref().expect("laid out").1.rect;
+        assert!(screen.contains(Point::new(rect.x, rect.y)), "{rect:?}");
+        assert!(shell.on_config_notice(screen.center()));
+        shell.wm.open_window("a", "a");
+        assert!(!shown(&mut shell, false));
+
+        let mut shell = start(PoiseConfig::first_run());
+        assert!(shown(&mut shell, false));
+        assert!(shell.config_notice_button(0x110, true, screen.center()));
+        assert!(!shown(&mut shell, false));
     }
 
     /// It shows below what an agent asks, not while the screen is locked, and not after a close.

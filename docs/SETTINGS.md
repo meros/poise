@@ -24,7 +24,7 @@ Poise reads the first of these that exists:
 2. `~/.config/poise/config.toml`, in [TOML](#the-toml-file)
 3. `~/.config/poise/config`, in sway's syntax
 4. `~/.config/sway/config`
-5. none: the built-in defaults and [keys](#keys-without-a-config)
+5. none: the built-in defaults, with [keys](#keys-without-a-config) for what is installed
 
 `$XDG_CONFIG_HOME` replaces `~/.config` when it is set. A file whose name ends in `.toml` is read as
 TOML, any other as sway's syntax. Variables (`set $x`), `include` with `*`, `?`, `[...]` and `**`,
@@ -350,22 +350,46 @@ output`, `set`, `bindsym`, `bindcode`, `bindswitch`, `bindgesture`, `assign`, `i
 
 ## Keys without a config
 
-A config with at least one `bindsym` replaces all of these except the last two rows.
+With no config at all, Poise makes one for what is installed, and a note in the middle of the screen
+names the most important keys until the first window opens. `poise --default-config` prints that
+config, as a start for one of your own:
+
+```sh
+mkdir -p ~/.config/poise
+poise --default-config > ~/.config/poise/config
+```
 
 | Keys | What they do |
 | --- | --- |
-| `Super+Return` | Terminal (`terminal` in TOML, default `alacritty`) |
+| `Super+Return` | Terminal: the first of foot, alacritty, kitty, ghostty, wezterm, konsole, gnome-terminal and xterm that is installed |
+| `Super+D` | Launcher: the first of fuzzel, wofi, rofi, tofi, bemenu and wmenu |
+| `Super+Escape` | Lock with swaylock or gtklock. Only if the system has a PAM file for it, because without one nobody could unlock the screen |
+| The keys for sound and brightness | With `wpctl` or `pactl`; with `brightnessctl` or `light`. They work while locked |
+| `Print`, `Shift+Print` | With `grim`: the screen into a file. With `slurp` and `wl-copy` too: a part of it to the clipboard |
 | `Super+Q`, `Super+Shift+Q` | Close the window |
-| `Super+H/J/K/L`, with `Shift` | Move the focus; move the window |
+| `Super+H/J/K/L` or the arrows, with `Shift` | Move the focus; move the window |
 | `Super+1` to `9`, with `Shift` | Go to a workspace; send the window there |
 | `Super+B`, `Super+V` | Split side by side; split one above the other |
 | `Super+W`, `Super+S`, `Super+E` | Tabbed; stacked; back to split |
 | `Super+F`, `Super+Shift+Space` | Fullscreen; floating |
 | `Super+Tab` | Overview |
-| `Super+O` | Small preview of the window |
 | `Super+Shift+C`, `Super+Shift+E` | Reload the config; log out |
+
+A key whose program is not installed is left out, and `poise --default-config` shows it as a comment.
+Other packages, such as a panel, can add to these settings with files in `/etc/poise/config.d` whose
+name ends in `.conf`. Of two bindings for one key the last one counts. Somebody with a config includes
+such a file themselves.
+
+These keys work with every config:
+
+| Keys | What they do |
+| --- | --- |
 | `Ctrl+Alt+F1` to `F12` | Another text console. Works while locked |
 | `Ctrl+Alt+Shift+Escape` | Emergency exit, on a real screen. Not while locked |
+
+A config without a single key binding has the keys above from `Super+Q` on, without the arrows. It
+also has `Super+O` for a small preview of the window, and `Super+Return` for the terminal (`terminal`
+in TOML, default `alacritty`).
 
 ## The TOML file
 
