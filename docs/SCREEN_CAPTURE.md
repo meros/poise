@@ -16,7 +16,7 @@ own buffer, on a transparent background; popups and subsurfaces are not included
 `create_pointer_cursor_session` hands out a stopped session.
 
 Private windows (`poise_private`) are covered in shares and refused alone. Who asks decides:
-[PRIVATE_WINDOWS.md](../docs/PRIVATE_WINDOWS.md). `crates/poise-backend/src/privacy.rs` has the rule, and
+[PRIVATE_WINDOWS.md](PRIVATE_WINDOWS.md). `crates/poise-backend/src/privacy.rs` has the rule, and
 `crates/poise-harness/tests/private_windows.rs` reads the pictures that other programs get.
 
 Sandboxed (Flatpak, `wp_security_context_v1`) clients do not see these globals; they capture through the portal below.

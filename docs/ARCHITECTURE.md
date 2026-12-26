@@ -52,9 +52,6 @@ crates/
 └── poise-bench         the benchmark
 ```
 
-`dev/compare/client` holds the test client that [COMPARE.md](COMPARE.md) runs on several
-compositors.
-
 The crates above `poise-desktop` know nothing of those below. `poise-math`, `poise-types`,
 `poise-scene`, `poise-wm`, `poise-input`, `poise-ipc`, `poise-config` and `poise-ai` use no Smithay,
 no Wayland and no graphics library, so they build in moments and their tests need no screen.

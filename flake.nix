@@ -330,15 +330,6 @@
             inherit version;
           };
 
-          # The scripts in dev/ that read or change the owner's session, on stand-ins for it.
-          dev-scripts =
-            pkgs.runCommand "poise-dev-scripts" { nativeBuildInputs = [ pkgs.python3 ]; }
-              ''
-                cp -r ${./dev} dev
-                python3 dev/test-dev-scripts.py
-                touch $out
-              '';
-
           # Reads only the workspace's own manifests, so it needs neither vendored crates nor network.
           crate-deps =
             pkgs.runCommand "poise-crate-deps"

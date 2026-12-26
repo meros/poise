@@ -1,5 +1,5 @@
 #![cfg(feature = "gles")]
-//! What the GLES renderer holds on the GPU (docs/history/efficiency.md, landing G): blur and glass
+//! What the GLES renderer holds on the GPU: blur and glass
 //! targets are made when a frame first needs them, a plain blur makes no wide frost, and targets no
 //! frame needs any more are freed again.
 

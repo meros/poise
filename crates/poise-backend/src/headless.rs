@@ -59,8 +59,8 @@ pub struct HeadlessConfig {
     pub syncobj_device: Option<DrmDeviceFd>,
     /// Draw every frame with the GLES renderer on `llvmpipe`, uploading client buffers the way
     /// DRM does, and draw at most once per refresh (60 Hz) as DRM does, instead of recording the
-    /// render graph whenever there is damage. For the baseline benchmark's renderer numbers
-    /// (docs/history/efficiency.md, M1 and M6). Implies `enable_offscreen_gles`.
+    /// render graph whenever there is damage. For the baseline benchmark's renderer numbers.
+    /// Implies `enable_offscreen_gles`.
     pub render_gles: bool,
     /// With `render_gles`: draw on the GPU's render node when there is one (the driver path DRM
     /// uses), not on llvmpipe, which does the GPU's work on the CPU.
