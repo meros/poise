@@ -133,8 +133,8 @@ SDR. Peak, frame average, black and primaries come from the EDID.
   BT.2020 PQ. The scene target is `RGBA16F` only while HDR or wide-gamut content is shown and for 10
   s after it (`RenderGraph::needs_float_scene`, `scene_format_for`). Captures use the SDR encoding.
 - *SDR white*: `sdr_brightness <nits>|auto`. `auto` follows a backlight that counts in cd/m² (its
-  maximum is the EDID's frame average), else 203. Whether such a panel also dims a PQ picture itself
-  is not documented: `poise_hdr_dimming panel|poise` over IPC switches between the two assumptions.
+  maximum is the EDID's frame average), else 203. Poise dims the picture itself then: the one
+  panel tried ignores its backlight in HDR. `poise_hdr_dimming panel` over IPC is for one that does not.
 - *Switching*: the connector is switched only while its CRTC is dark, after a test commit, so no
   frame is shown with the wrong encoding. A refusal at the test, the switch or the first frame goes
   back to SDR and stands until the `hdr` setting changes. Poise's own VT switch turns HDR off first.
