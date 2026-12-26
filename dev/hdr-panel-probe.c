@@ -1,13 +1,10 @@
-// Finds the part of HDR10 that leaves a built-in panel black: docs/HARDWARE.md, "HDR".
+// Finds what Poise does differently when HDR10 leaves a built-in panel black that shows it under sway:
+// docs/HARDWARE.md, "HDR".
 //
 //   hdr-panel-probe <card> <aux device or -> [connector, eDP-1] [seconds for each number, 4]
 //
-// It draws the numbers 1 to 7 on the panel, each with a little more of HDR on, and prints what it set and what
-// the panel's registers then hold. It needs root and a text console of its own: dev/hdr-control-run.sh runs it.
-//
-// 1 to 5 are full mode sets, where the xe driver cuts the panel's power and so clears its registers. 6 changes
-// only the content of the metadata packet, which the driver does without a mode set (a commit that would need
-// one is refused here). So in 6 the registers written in 5 are in place before the panel sees PQ.
+// It draws the numbers 1 to 6 on the panel, all in HDR10, from what sway does to what Poise does, and prints
+// what the panel's registers hold. It needs root and a text console of its own: dev/hdr-control-run.sh runs it.
 #include <drm_fourcc.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -21,7 +18,7 @@
 #include <xf86drmMode.h>
 
 static int fd, aux = -1;
-static uint32_t conn, crtc, plane, mode_blob;
+static uint32_t conn, crtc, plane, slow, fast;
 static drmModeModeInfo mode;
 
 static uint32_t prop(uint32_t obj, uint32_t type, const char *name, uint64_t *value) {
@@ -64,16 +61,19 @@ static void reg(const char *what, unsigned at, int len) {
     printf("\n");
 }
 
-static void put(const char *what, unsigned at, const uint8_t *b, int len) {
-    if (aux < 0) return;
-    if (pwrite(aux, b, len, at) != len) printf("   write 0x%03x failed: %s\n", at, strerror(errno));
-    reg(what, at, len);
-}
-
-static uint32_t metadata(int eotf) { // CTA-861: 0 SDR, 2 PQ. The other fields stay 0, "unknown", as sway sends.
+static uint32_t metadata(int poise) { // CTA-861, PQ. sway leaves all else at 0, "unknown"; Poise fills it in from the EDID.
     struct hdr_output_metadata m = {0};
+    struct hdr_metadata_infoframe *i = &m.hdmi_metadata_type1;
     uint32_t id = 0;
-    m.hdmi_metadata_type1.eotf = eotf;
+    i->eotf = 2;
+    if (poise) { // the Samsung ATNA40HQ02 of docs/HARDWARE.md
+        static const uint16_t primaries[3][2] = {{34131, 15820}, {12256, 35693}, {6982, 2197}};
+        for (int k = 0; k < 3; k++) i->display_primaries[k].x = primaries[k][0], i->display_primaries[k].y = primaries[k][1];
+        i->white_point.x = 15625, i->white_point.y = 16455;
+        i->max_display_mastering_luminance = i->max_cll = 993;
+        i->min_display_mastering_luminance = 2;
+        i->max_fall = 497;
+    }
     if (drmModeCreatePropertyBlob(fd, &m, sizeof m, &id)) perror("metadata");
     return id;
 }
@@ -110,45 +110,89 @@ static uint32_t picture(int number) {
     return fb;
 }
 
-static int show(int number, const char *what, int eotf, int bt2020, int modeset, int seconds) {
-    printf("-- %d: %s\n", number, what);
-    drmModeAtomicReq *req = drmModeAtomicAlloc();
-    const uint32_t C = DRM_MODE_OBJECT_CONNECTOR, R = DRM_MODE_OBJECT_CRTC, P = DRM_MODE_OBJECT_PLANE;
-    set(req, conn, C, "HDR_OUTPUT_METADATA", eotf < 0 ? 0 : metadata(eotf));
-    set(req, conn, C, "Colorspace", bt2020 ? enum_value("Colorspace", "BT2020_RGB") : 0);
-    set(req, plane, P, "FB_ID", picture(number));
-    if (modeset) {
-        set(req, conn, C, "CRTC_ID", crtc);
-        set(req, conn, C, "max bpc", 10);
-        set(req, crtc, R, "MODE_ID", mode_blob);
-        set(req, crtc, R, "ACTIVE", 1);
-        set(req, crtc, R, "VRR_ENABLED", 0);
-        set(req, crtc, R, "DEGAMMA_LUT", 0);
-        set(req, crtc, R, "CTM", 0);
-        set(req, crtc, R, "GAMMA_LUT", 0);
-        set(req, plane, P, "CRTC_ID", crtc);
-        set(req, plane, P, "SRC_X", 0);
-        set(req, plane, P, "SRC_Y", 0);
-        set(req, plane, P, "SRC_W", (uint64_t)mode.hdisplay << 16);
-        set(req, plane, P, "SRC_H", (uint64_t)mode.vdisplay << 16);
-        set(req, plane, P, "CRTC_X", 0);
-        set(req, plane, P, "CRTC_Y", 0);
-        set(req, plane, P, "CRTC_W", mode.hdisplay);
-        set(req, plane, P, "CRTC_H", mode.vdisplay);
-    }
-    int r = drmModeAtomicCommit(fd, req, modeset ? DRM_MODE_ATOMIC_ALLOW_MODESET : 0, NULL);
+static void light(drmModeAtomicReq *req, uint32_t mode_blob, uint32_t fb) {
+    const uint32_t R = DRM_MODE_OBJECT_CRTC, P = DRM_MODE_OBJECT_PLANE;
+    set(req, conn, DRM_MODE_OBJECT_CONNECTOR, "CRTC_ID", crtc);
+    set(req, crtc, R, "MODE_ID", mode_blob);
+    set(req, crtc, R, "ACTIVE", 1);
+    set(req, crtc, R, "VRR_ENABLED", 0);
+    set(req, crtc, R, "DEGAMMA_LUT", 0);
+    set(req, crtc, R, "CTM", 0);
+    set(req, crtc, R, "GAMMA_LUT", 0);
+    set(req, plane, P, "FB_ID", fb);
+    set(req, plane, P, "CRTC_ID", crtc);
+    set(req, plane, P, "SRC_X", 0);
+    set(req, plane, P, "SRC_Y", 0);
+    set(req, plane, P, "SRC_W", (uint64_t)mode.hdisplay << 16);
+    set(req, plane, P, "SRC_H", (uint64_t)mode.vdisplay << 16);
+    set(req, plane, P, "CRTC_X", 0);
+    set(req, plane, P, "CRTC_Y", 0);
+    set(req, plane, P, "CRTC_W", mode.hdisplay);
+    set(req, plane, P, "CRTC_H", mode.vdisplay);
+}
+
+static void colour(drmModeAtomicReq *req, int hdr, int poise) {
+    const uint32_t C = DRM_MODE_OBJECT_CONNECTOR;
+    set(req, conn, C, "HDR_OUTPUT_METADATA", hdr ? metadata(poise) : 0);
+    set(req, conn, C, "Colorspace", hdr ? enum_value("Colorspace", "BT2020_RGB") : 0);
+    set(req, conn, C, "max bpc", 10);
+}
+
+static void commit(const char *what, drmModeAtomicReq *req) {
+    int r = drmModeAtomicCommit(fd, req, DRM_MODE_ATOMIC_ALLOW_MODESET, NULL);
     drmModeAtomicFree(req);
-    printf("   %s: %s\n", modeset ? "mode set" : "no mode set", r ? strerror(-r) : "done");
-    if (!r && seconds) {
+    printf("   %s: %s\n", what, r ? strerror(-r) : "done");
+}
+
+static void dark(void) { // what smithay's clear() does
+    drmModeAtomicReq *req = drmModeAtomicAlloc();
+    set(req, conn, DRM_MODE_OBJECT_CONNECTOR, "CRTC_ID", 0);
+    set(req, crtc, DRM_MODE_OBJECT_CRTC, "MODE_ID", 0);
+    set(req, crtc, DRM_MODE_OBJECT_CRTC, "ACTIVE", 0);
+    set(req, plane, DRM_MODE_OBJECT_PLANE, "FB_ID", 0);
+    set(req, plane, DRM_MODE_OBJECT_PLANE, "CRTC_ID", 0);
+    commit("dark", req);
+}
+
+static void identity_ramp(void) {
+    drmModeCrtc *c = drmModeGetCrtc(fd, crtc);
+    int n = c ? c->gamma_size : 0;
+    drmModeFreeCrtc(c);
+    if (n < 2) return;
+    uint16_t *ramp = malloc(n * sizeof *ramp);
+    for (int i = 0; ramp && i < n; i++) ramp[i] = (uint32_t)i * 65535 / (n - 1);
+    int r = ramp ? drmModeCrtcSetGamma(fd, crtc, n, ramp, ramp, ramp) : -ENOMEM;
+    printf("   gamma ramp of %d: %s\n", n, r ? strerror(errno) : "done");
+    free(ramp);
+}
+
+static void readings(int seconds) {
+    // 0x205 showed 05 all through a black picture under sway, and 01 through a good one.
+    for (int i = 0; i < seconds; i++) {
         sleep(1);
-        reg("intel control", 0x344, 1);
-        reg("intel nits", 0x354, 2);
-        reg("vesa mode", 0x721, 1);
-        reg("vesa target", 0x734, 3);
         reg("sink", 0x205, 1);
-        sleep(seconds);
     }
-    return r;
+    reg("link", 0x202, 3);
+    reg("vesa mode", 0x721, 1);
+    reg("vesa target", 0x734, 3);
+}
+
+static void show(int number, const char *what, uint32_t mode_blob, int poise, int three, int ramp, int seconds) {
+    printf("-- %d: %s\n", number, what);
+    uint32_t fb = picture(number);
+    drmModeAtomicReq *req = drmModeAtomicAlloc();
+    if (three) {
+        dark();
+        colour(req, 1, poise);
+        commit("connector", req);
+        req = drmModeAtomicAlloc();
+    } else {
+        colour(req, 1, poise);
+    }
+    light(req, mode_blob, fb);
+    commit("lit", req);
+    if (ramp) identity_ramp();
+    readings(seconds);
 }
 
 static void find(const char *name) {
@@ -160,7 +204,13 @@ static void find(const char *name) {
         snprintf(is, sizeof is, "%s-%u", drmModeGetConnectorTypeName(c->connector_type), c->connector_type_id);
         if (!strcmp(is, name) && c->count_modes) {
             conn = c->connector_id;
-            mode = c->modes[0]; // the preferred one
+            drmModeModeInfo quick = mode = c->modes[0]; // the preferred one, as sway takes
+            for (int m = 1; m < c->count_modes; m++)
+                if (c->modes[m].hdisplay == mode.hdisplay && c->modes[m].vdisplay == mode.vdisplay && c->modes[m].vrefresh > quick.vrefresh)
+                    quick = c->modes[m];
+            drmModeCreatePropertyBlob(fd, &mode, sizeof mode, &slow);
+            drmModeCreatePropertyBlob(fd, &quick, sizeof quick, &fast);
+            printf("%ux%u at %u and %u Hz\n", mode.hdisplay, mode.vdisplay, mode.vrefresh, quick.vrefresh);
             uint32_t possible = 0;
             for (int e = 0; e < c->count_encoders; e++) {
                 drmModeEncoder *enc = drmModeGetEncoder(fd, c->encoders[e]);
@@ -200,31 +250,19 @@ int main(int argc, char **argv) {
     if (drmSetClientCap(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) || drmSetClientCap(fd, DRM_CLIENT_CAP_ATOMIC, 1)) { perror("atomic"); return 1; }
     find(argc > 3 ? argv[3] : "eDP-1");
     if (!conn || !crtc || !plane) { fprintf(stderr, "no such screen, or it has no CRTC\n"); return 1; }
-    drmModeCreatePropertyBlob(fd, &mode, sizeof mode, &mode_blob);
-    printf("%ux%u at %u Hz, connector %u, CRTC %u, plane %u\n", mode.hdisplay, mode.vdisplay, mode.vrefresh, conn, crtc, plane);
+    printf("connector %u, CRTC %u, plane %u\n", conn, crtc, plane);
 
-    show(1, "SDR, 10 bits", -1, 0, 1, seconds);
-    show(2, "BT.2020 colours, no metadata", -1, 1, 1, seconds);
-    show(3, "a metadata packet that says SDR", 0, 0, 1, seconds);
-    show(4, "a metadata packet that says PQ, without BT.2020", 2, 0, 1, seconds);
-    if (!show(5, "BT.2020 and a packet that says SDR, then the Intel registers", 0, 1, 1, 0)) {
-        sleep(1);
-        put("intel nits", 0x354, (const uint8_t[]){0x2c, 0x01, 0, 0}, 4); // 300
-        put("intel control", 0x344, (const uint8_t[]){0x93}, 1);          // PQ, BT.2020, brightness, registers over packets
-        sleep(seconds);
-        if (!show(6, "the packet now says PQ, registers already set", 2, 1, 0, seconds)) {
-            uint32_t seven = picture(7);
-            printf("-- 7: and VESA brightness control off\n");
-            put("vesa mode", 0x721, (const uint8_t[]){0x00}, 1);
-            drmModeAtomicReq *req = drmModeAtomicAlloc();
-            set(req, plane, DRM_MODE_OBJECT_PLANE, "FB_ID", seven);
-            int r = drmModeAtomicCommit(fd, req, 0, NULL);
-            printf("   picture: %s\n", r ? strerror(-r) : "done");
-            drmModeAtomicFree(req);
-            sleep(seconds);
-        }
-    }
-    printf("-- back to SDR\n"); // a mode set: the panel's registers start over
-    show(1, "SDR", -1, 0, 1, 1);
+    show(1, "as sway: 60 Hz, one commit, empty metadata", slow, 0, 0, 0, seconds);
+    show(2, "120 Hz", fast, 0, 0, 0, seconds);
+    show(3, "60 Hz, with Poise's metadata", slow, 1, 0, 0, seconds);
+    show(4, "120 Hz, with Poise's metadata", fast, 1, 0, 0, seconds);
+    show(5, "the same in Poise's three commits", fast, 1, 1, 0, seconds);
+    show(6, "and Poise's gamma ramp", fast, 1, 1, 1, seconds);
+
+    printf("-- back to SDR\n");
+    drmModeAtomicReq *req = drmModeAtomicAlloc();
+    colour(req, 0, 0);
+    light(req, fast, picture(0));
+    commit("SDR", req);
     return 0;
 }

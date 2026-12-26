@@ -4,15 +4,15 @@
 # Poise from one of the kernel or the panel: docs/HARDWARE.md, "HDR".
 #
 #   as root, from a Poise login:  dev/hdr-control-run.sh <sway> <swaybg>     (store paths, about 30 s)
-#   the parts of HDR one by one:  dev/hdr-control-run.sh --probe <hdr-panel-probe>   (about 45 s)
+#   from sway's way to Poise's:   dev/hdr-control-run.sh --probe <hdr-panel-probe>   (about 1 min)
 #
-# The second form shows the numbers of dev/hdr-panel-probe.c instead: the numbers seen on the built-in screen
-# tell which part of HDR leaves it black. Build it with
+# The second form shows the numbers of dev/hdr-panel-probe.c instead of sway: the first one missing on the
+# built-in screen names what Poise does that leaves it black. Build it with
 #   nix shell nixpkgs#gcc nixpkgs#pkg-config nixpkgs#libdrm.dev -c sh -c \
 #     'cc -O2 -o hdr-panel-probe dev/hdr-panel-probe.c $(pkg-config --cflags --libs libdrm)'
 #
-# Only the built-in screen counts: about 5 s SDR (blue), 10 s HDR (green), then Poise again, 5 s in HDR. Other
-# screens are grey meanwhile. All is put back at the end, when the script is stopped, and after 90 s by a timer
+# Only the built-in screen counts: about 5 s SDR (blue), 10 s HDR (green), then Poise again, 8 s in HDR. Other
+# screens are grey meanwhile. All is put back at the end, when the script is stopped, and after 2 min by a timer
 # of its own if the script was killed. The readings go to ~/.local/state/poise/hdr-control/<time>/.
 set -euo pipefail
 export PATH="$PATH:/run/current-system/sw/bin"
@@ -117,7 +117,7 @@ finish() {
 SELF="/run/$RESCUE.sh"
 install -m 700 "$0" "$SELF"
 systemctl stop "$RESCUE.timer" 2>/dev/null || true
-systemd-run --quiet --collect --unit="$RESCUE" --on-active=90 --timer-property=AccuracySec=1 \
+systemd-run --quiet --collect --unit="$RESCUE" --on-active=120 --timer-property=AccuracySec=1 \
     "$(command -v bash)" "$SELF" --restore "$TARGET_UID" "$HOME_VT" "$OLD_DEBUG"
 trap finish EXIT
 trap 'exit 130' INT TERM HUP
@@ -136,34 +136,34 @@ if [[ -n "$PROBE" ]]; then
     card="${node[0]##*/}"
     chvt "$VT"
     sleep 1
-    timeout -k 2 60 "$PROBE" "/dev/dri/${card%%-*}" "$AUX" eDP-1 4 || echo "the probe ended with $?"
-    exit 0
+    timeout -k 2 50 "$PROBE" "/dev/dri/${card%%-*}" "$AUX" eDP-1 4 || echo "the probe ended with $?"
+else
+    systemd-run --quiet --collect --unit="$UNIT" --uid="$LOGIN" \
+        -p PAMName=login -p TTYPath="/dev/tty$VT" -p StandardInput=tty -p StandardOutput=journal -p StandardError=journal \
+        -p TTYReset=yes -p TTYVHangup=yes -p RuntimeMaxSec=60 -p TimeoutStopSec=5 \
+        --setenv=XDG_RUNTIME_DIR="$RUN" --setenv=XDG_SEAT=seat0 --setenv=XDG_VTNR="$VT" --setenv=XDG_SESSION_TYPE=wayland --setenv=XDG_SESSION_CLASS=user \
+        --setenv=SWAYSOCK="$CTL" --setenv=WLR_RENDERER=vulkan --setenv=PATH="$SWAY:$SWAYBG:/run/current-system/sw/bin" \
+        "$SWAY/sway" -d -c "$CONF"
+    chvt "$VT"
+    for _ in {1..40}; do [[ -S "$CTL" ]] && sway -t get_outputs >/dev/null 2>&1 && break; sleep 0.25; done
+    [[ -S "$CTL" ]] || { echo "sway did not start:"; log | tail -20; exit 1; }
+    sleep 3
+    regs "sway SDR"
+    sway "output eDP-1 hdr on" >/dev/null || true
+    sway "output eDP-1 bg #20a040 solid_color" >/dev/null || true
+    sleep 5
+    regs "sway HDR"
+    OUTPUTS="$(sway -t get_outputs -r || true)"
+    jq -c '[.[] | {name, active, hdr, features}]' <<<"$OUTPUTS" || true
+    if jq -e 'any(.[]; .name == "eDP-1" and .hdr)' <<<"$OUTPUTS" >/dev/null; then echo "sway turned HDR on for eDP-1"
+    else echo "SWAY DID NOT TURN HDR ON: its picture says nothing about HDR"; fi
+    sleep 4
+    systemctl stop "$UNIT" || true
 fi
-systemd-run --quiet --collect --unit="$UNIT" --uid="$LOGIN" \
-    -p PAMName=login -p TTYPath="/dev/tty$VT" -p StandardInput=tty -p StandardOutput=journal -p StandardError=journal \
-    -p TTYReset=yes -p TTYVHangup=yes -p RuntimeMaxSec=60 -p TimeoutStopSec=5 \
-    --setenv=XDG_RUNTIME_DIR="$RUN" --setenv=XDG_SEAT=seat0 --setenv=XDG_VTNR="$VT" --setenv=XDG_SESSION_TYPE=wayland --setenv=XDG_SESSION_CLASS=user \
-    --setenv=SWAYSOCK="$CTL" --setenv=WLR_RENDERER=vulkan --setenv=PATH="$SWAY:$SWAYBG:/run/current-system/sw/bin" \
-    "$SWAY/sway" -d -c "$CONF"
-chvt "$VT"
-for _ in {1..40}; do [[ -S "$CTL" ]] && sway -t get_outputs >/dev/null 2>&1 && break; sleep 0.25; done
-[[ -S "$CTL" ]] || { echo "sway did not start:"; log | tail -20; exit 1; }
-sleep 3
-regs "sway SDR"
-sway "output eDP-1 hdr on" >/dev/null || true
-sway "output eDP-1 bg #20a040 solid_color" >/dev/null || true
-sleep 5
-regs "sway HDR"
-OUTPUTS="$(sway -t get_outputs -r || true)"
-jq -c '[.[] | {name, active, hdr, features}]' <<<"$OUTPUTS" || true
-if jq -e 'any(.[]; .name == "eDP-1" and .hdr)' <<<"$OUTPUTS" >/dev/null; then echo "sway turned HDR on for eDP-1"
-else echo "SWAY DID NOT TURN HDR ON: its picture says nothing about HDR"; fi
-sleep 4
-systemctl stop "$UNIT" || true
 chvt "$HOME_VT"
 sleep 3
 poise output eDP-1 hdr on >/dev/null
 sleep 3
 regs "Poise HDR"
 screens
-sleep 2
+sleep 5
