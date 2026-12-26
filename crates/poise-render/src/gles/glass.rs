@@ -15,6 +15,7 @@ use super::state_cache::CachedGl;
 use crate::OutputPoolKey;
 use crate::damage::band_strips;
 use crate::graph::{DrawOp, PassKind, RenderGraph};
+use crate::spectrum::spectral_taps;
 use crate::targets::{MAX_KAWASE_LEVELS, fit_region, kawase_full};
 
 impl GlesPipeline {
@@ -540,6 +541,7 @@ impl GlesPipeline {
         };
 
         let (has_fill_color, fill_rgb) = parse_hex_linear_rgb(&material.fill_color);
+        let (taps, spectrum) = spectral_taps(material);
         let pool = &self.output_pools[&pool_key];
         let glass = pool.glass_fbos.as_ref().expect("glass_fbos");
         let reach_px = material.backdrop_reach() * scale + 16.0;
@@ -653,8 +655,8 @@ impl GlesPipeline {
             };
             gl.Uniform1i(p.u_surface_kind, surface_kind);
             gl.Uniform1f(p.u_refraction, material.refraction);
-            gl.Uniform1f(p.u_dispersion, material.dispersion);
-            gl.Uniform1i(p.u_samples, material.samples as GLint);
+            gl.Uniform1i(p.u_samples, taps as GLint);
+            gl.Uniform4fv(p.u_spectrum, taps as GLint, spectrum.as_ptr().cast());
             gl.Uniform1f(p.u_reflection, material.reflection);
             gl.Uniform1f(p.u_reflect_blur, material.reflect_blur);
             gl.Uniform1f(p.u_lensing, material.lensing);
