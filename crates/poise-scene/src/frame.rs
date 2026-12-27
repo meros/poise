@@ -7,7 +7,7 @@
 //! divided by the scale of that moment. So a window that is zoomed while its place stands still
 //! keeps its edge, ring and corners on screen in every frame, and its content is never stretched.
 
-use poise_math::{Mat4, Point, Rect, Squircle};
+use poise_math::{Mat4, Point, Rect, SpringConfig, Squircle};
 
 use crate::graph::{SceneGraph, SceneNodeId, SceneNodeKind};
 use crate::motion::{Camera, Moving, Seen, Transition};
@@ -72,6 +72,12 @@ impl Geometry {
     pub fn rect(&self) -> Rect {
         let [x, y, w, h] = self.outer.map(|v| v as f32);
         Rect::new(x, y, w, h)
+    }
+
+    /// Whether it has a ring that can be seen.
+    #[must_use]
+    pub fn has_ring(&self) -> bool {
+        self.ring > 0.01
     }
 
     fn values(&self) -> [f64; N] {
@@ -404,6 +410,13 @@ impl SceneGraph {
         (self.motion.frames.get(&id)).is_some_and(|f| f.shape.left.is_some())
     }
 
+    /// The spring that the window in group `id` is on its way on.
+    #[must_use]
+    pub fn frame_spring(&self, id: SceneNodeId) -> Option<SpringConfig> {
+        let left = self.motion.frames.get(&id)?.shape.left?;
+        Some(left.spring)
+    }
+
     pub(crate) fn advance_frames(&mut self, t: f64, px: f64) {
         let mut moved = Vec::new();
         for (&id, frame) in &mut self.motion.frames {
@@ -497,7 +510,7 @@ impl SceneGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poise_math::{LinearRgba, SpringConfig};
+    use poise_math::LinearRgba;
 
     const HOW: Transition = Transition::Spring(SpringConfig {
         stiffness: 420.0,
@@ -564,7 +577,7 @@ mod tests {
                 self.scene.world_bounds(self.group).expect("group"),
                 self.scene.world_bounds(self.content).expect("content"),
                 thickness * scale,
-                ring.clip.expect("round").radius * scale,
+                ring.clip.map_or(0.0, |clip| clip.radius) * scale,
             )
         }
     }
@@ -668,5 +681,73 @@ mod tests {
                 .approx_eq(before.0, 0.01)
         );
         assert!(!w.scene.frame_moves(w.group));
+    }
+
+    /// Taken out of a flight to a picture that itself moves, it goes on as fast as it was seen to.
+    #[test]
+    fn a_window_that_leaves_its_flight_keeps_its_speed() {
+        let place = Rect::new(100.0, 50.0, 1000.0, 700.0);
+        let mut w = Window::new(at(place, 1.0));
+        let space = SceneNodeKind::Group {
+            offscreen_required: false,
+        };
+        let space = w.scene.add_node(w.scene.root, space, Rect::ZERO);
+        let view = |x: f32| crate::NodeView {
+            offset: Point::new(x, 0.0),
+            scale: 0.3,
+            opacity: 1.0,
+        };
+        let scene = &mut w.scene;
+        scene.move_view(space, view(0.0), Point::ZERO, Transition::Jump, 0);
+        scene.move_view(space, view(3000.0), Point::ZERO, HOW, 0);
+        let goal = at(Rect::new(500.0, 500.0, 800.0, 600.0), 1.0);
+        scene.move_frame(w.group, goal, Some(space), 2.0, HOW);
+        for _ in 0..5 {
+            scene.tick_f64(1.0 / 60.0);
+        }
+        let x = |scene: &SceneGraph| scene.frame(w.group).expect("frame").outer[0];
+        let start = x(scene);
+        scene.tick_f64(1e-3);
+        let speed = x(scene) - start;
+        assert!(speed > 5.0, "{speed}");
+        let start = x(scene);
+        scene.reparent_frame(w.group, scene.root);
+        assert!((x(scene) - start).abs() < 1e-6);
+        scene.tick_f64(1e-3);
+        let next = x(scene) - start;
+        assert!((next / speed - 1.0).abs() < 0.05, "{speed} and then {next}");
+    }
+
+    /// To fullscreen, turned round on the way: the ring, the corners and what is around the window
+    /// have come as far as its edge in every frame.
+    #[test]
+    fn the_ring_and_corners_go_as_far_as_the_edge() {
+        let (small, all) = (
+            Rect::new(300.0, 100.0, 400.0, 300.0),
+            Rect::new(0.0, 0.0, 1600.0, 900.0),
+        );
+        let normal = at(small, 1.0);
+        let full = Geometry {
+            parts: 0.0,
+            ..Geometry::new(all, all, 1.0, Point::ZERO, all.center())
+        };
+        let mut w = Window::new(normal);
+        for (goal, frames) in [(full, 5), (normal, 3), (full, 4), (normal, 90)] {
+            w.scene.move_frame(w.group, goal, None, 2.0, HOW);
+            for _ in 0..frames {
+                w.scene.tick_f64(1.0 / 60.0);
+                let now = w.scene.frame(w.group).expect("frame");
+                let shown = 1.0 - (now.outer[2] - 400.0) / 1200.0;
+                let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{now:?}");
+                near(now.parts, shown);
+                near(now.ring, 4.0 * shown);
+                near(now.radius, 12.0 * shown);
+                near(now.outer[0], 300.0 * shown);
+                let (_, _, ring, corner) = w.drawn();
+                assert!((f64::from(ring) - now.ring).abs() < 1e-3);
+                assert!((f64::from(corner) - now.radius).abs() < 1e-2);
+            }
+        }
+        assert_eq!(w.scene.frame(w.group), Some(normal));
     }
 }

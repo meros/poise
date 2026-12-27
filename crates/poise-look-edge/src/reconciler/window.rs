@@ -165,6 +165,8 @@ impl SceneReconciler {
             scene.set_hit_place(entry.surface_node, covered.then_some(Rect::ZERO));
         }
 
+        // Also one whose ring is still to grow, or not gone yet.
+        let framed = step.goal.has_ring() || scene.frame(group).is_some_and(|f| f.has_ring());
         self.window_visuals.insert(
             win,
             WindowVisualState {
@@ -182,6 +184,8 @@ impl SceneReconciler {
                 last_open_scale: opened.scale,
                 last_open_alpha: opened.alpha,
                 last_shows: step.shows,
+                last_parts: paint.parts,
+                last_framed: framed,
                 under_cover: step.under_cover,
             },
         );
@@ -190,8 +194,7 @@ impl SceneReconciler {
             group,
             visible,
             content: step.content,
-            // Also one whose ring is still to grow.
-            framed: step.goal.ring > 0.01 || scene.frame(group).is_some_and(|f| f.ring > 0.01),
+            framed,
             opacity: paint.opacity,
             parts: paint.parts,
         };
@@ -363,7 +366,10 @@ impl SceneReconciler {
         let how = if !glides {
             Transition::Jump
         } else if resized_by_key {
-            self.spring_for(Motion::SettleFast)
+            // A key does not hurry a window that still has a way to go for something else.
+            let group = self.window_nodes.get(&win).map(|n| n.group_node);
+            let runs = group.and_then(|g| scene.frame_spring(g));
+            self.fast_unless(runs)
         } else {
             self.spring_for(Motion::Settle)
         };

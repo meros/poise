@@ -259,14 +259,24 @@ impl<const N: usize> Moving<N> {
     }
 
     /// The same as seen from elsewhere, drawn where it is and as fast, and on its way to the same
-    /// goal. `view` is what it is seen through there, at a time.
-    fn seen_through(&mut self, view: impl Fn(f64) -> Camera, start: f64)
-    where
+    /// goal. `view` is what it is seen through there, at a time, and `goal` where it goes at a
+    /// time, if that moves.
+    fn seen_through(
+        &mut self,
+        view: impl Fn(f64) -> Camera,
+        goal: impl Fn(f64) -> Option<[f64; N]>,
+        start: f64,
+    ) where
         [f64; N]: Seen,
     {
-        let drawn = |t: f64| self.at(t).seen(view(t));
+        let goal = |t: f64| goal(t).unwrap_or(self.goal);
+        let drawn = |t: f64| {
+            let (goal, left) = (goal(t), self.left.map(|m| m.at(t).0));
+            let at: [f64; N] = std::array::from_fn(|i| goal[i] + left.map_or(0.0, |l| l[i]));
+            at.seen(view(t))
+        };
         let (now, soon) = (drawn(start), drawn(start + MOMENT));
-        let goal = self.goal.seen(view(start));
+        let goal = goal(start).seen(view(start));
         let from: [f64; N] = std::array::from_fn(|i| now[i] - goal[i]);
         let speed: [f64; N] = std::array::from_fn(|i| (soon[i] - now[i]) / MOMENT);
         let spring = self.left.map(|m| m.spring).unwrap_or_default();
@@ -613,7 +623,9 @@ impl SceneGraph {
             return;
         };
         let start = self.motion.start;
-        (view.values).seen_through(|t| self.camera_between(id, parent, t), start);
+        let (through, opacity) = (view.through, view.values.goal[3]);
+        let goal = |t| Some([0.0, 0.0, 1.0, opacity].seen(self.camera(through?, t)));
+        (view.values).seen_through(|t| self.camera_between(id, parent, t), goal, start);
         view.through = None;
         self.reparent(id, parent);
         let values = view.values.at(self.motion.time);
@@ -627,7 +639,9 @@ impl SceneGraph {
             return;
         };
         let start = self.motion.start;
-        (frame.shape).seen_through(|t| self.camera_between(id, parent, t), start);
+        let through = frame.through;
+        let goal = |t| through.map(|(node, place)| place.seen(self.camera(node, t)));
+        (frame.shape).seen_through(|t| self.camera_between(id, parent, t), goal, start);
         frame.through = None;
         self.reparent(id, parent);
         self.motion.frames.insert(id, frame);
@@ -690,6 +704,20 @@ impl SceneGraph {
     pub fn node_view_settled(&self, id: SceneNodeId) -> bool {
         let view = self.motion.views.get(&id);
         view.is_none_or(|v| v.values.left.is_none())
+    }
+
+    /// The spring that the view of `id` is on its way on.
+    #[must_use]
+    pub fn view_spring(&self, id: SceneNodeId) -> Option<SpringConfig> {
+        let view = self.motion.views.get(&id)?;
+        view.values.left.map(|left| left.spring)
+    }
+
+    /// Whether fingers or the pointer had the view of `id` when it was told last
+    /// ([`Transition::Follow`]).
+    #[must_use]
+    pub fn view_held(&self, id: SceneNodeId) -> bool {
+        (self.motion.views.get(&id)).is_some_and(|v| v.values.held.is_some())
     }
 }
 

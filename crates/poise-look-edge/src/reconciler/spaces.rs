@@ -1,7 +1,7 @@
 //! The spaces of the desktop: which are seen, which are drawn moved or scaled in a group of their
 //! own, and how high each item of them lies.
 
-use poise_desktop::{Desktop, Item, Motion, Shown, SpaceId, View};
+use poise_desktop::{Desktop, FrameKind, Item, Motion, Shown, SpaceId, View};
 use poise_math::Rect;
 use poise_scene::{NodeView, SceneGraph, SceneNodeId, SceneNodeKind, Transition};
 use poise_shell::{Edges, World};
@@ -134,7 +134,8 @@ impl SceneReconciler {
 
     /// Before the spaces change: take each window that goes to another space, or to another output
     /// with its picture, out of the one it is drawn in. It goes on from where it is on screen,
-    /// above everything, until it is in the next one ([`Self::reconcile_window`]).
+    /// above everything, until it is in the next one ([`Self::reconcile_window`]). One that becomes
+    /// fullscreen, or stops being it, too: its space may show otherwise at once.
     pub(super) fn loosen_windows(&mut self, desktop: &Desktop, scene: &mut SceneGraph) {
         for p in desktop.placements() {
             let Some(seen) = self.window_visuals.get(&p.window) else {
@@ -142,13 +143,15 @@ impl SceneReconciler {
             };
             let space = p.space.and_then(|s| desktop.space(s));
             let picture = space.is_some_and(|s| s.picture.is_some());
+            let full = p.frame.kind == FrameKind::Fullscreen;
             let moved = seen.space != p.space
+                || full != (seen.goal.parts == 0.0)
                 || picture && space.is_some_and(|s| self.journeys.crossed(s.id));
             if moved
                 && seen.last_visible
                 && let Some(nodes) = self.window_nodes.get_mut(&p.window)
-                && !nodes.loose
             {
+                // Also one that flies already: the picture it flies to is elsewhere at once.
                 nodes.loose = true;
                 scene.reparent_frame(nodes.group_node, scene.root);
             }
@@ -231,7 +234,12 @@ impl SceneReconciler {
             let transition = if self.journeys.crossed(space.id) {
                 Transition::Jump
             } else {
-                self.spring_for(target.motion)
+                let runs = (self.space_groups.get(&space.id)).and_then(|&g| scene.view_spring(g));
+                if target.motion == Motion::SettleFast {
+                    self.fast_unless(runs)
+                } else {
+                    self.spring_for(target.motion)
+                }
             };
             let group = match self.space_groups.get(&space.id).copied() {
                 Some(group) => Some(group),
@@ -280,9 +288,11 @@ impl SceneReconciler {
                 None => None,
             };
             if let Some(group) = group {
-                // A strip is scrolled together with its windows, so it waits when they do.
+                // A strip is scrolled together with its windows, so it waits when they do. What
+                // fingers let go of does not: it goes back from where they had it.
                 let stays = waits
                     || self.settle.holds(Some(space.id))
+                        && !scene.view_held(group)
                         && part.is_none()
                         && matches!(target.motion, Motion::Settle | Motion::SettleFast)
                         && passage::shows_plainly(space)

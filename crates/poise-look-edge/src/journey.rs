@@ -101,9 +101,11 @@ impl SceneReconciler {
         for g in desktop.groups() {
             let now = home(g.space);
             let moved = journeys.groups.get(&g.id).is_some_and(|w| *w != now);
-            if moved
+            if moved && let Some(flight) = journeys.strips.get(&g.id) {
+                // The picture it flies to is elsewhere at once.
+                scene.reparent_view(flight.node, scene.root);
+            } else if moved
                 && is_picture(g.space)
-                && !journeys.strips.contains_key(&g.id)
                 && let Some((node, bar)) = self.lift_strip(g.id, scene, now_ms)
             {
                 let flight = StripFlight {

@@ -82,6 +82,10 @@ struct WindowVisualState {
     last_open_alpha: f32,
     /// How much of it showed, below something fullscreen that comes.
     last_shows: f32,
+    /// How much was drawn of what is around it ([`Geometry::parts`]).
+    last_parts: f32,
+    /// It had a ring, or the rest of one.
+    last_framed: bool,
     /// Not drawn only because something fullscreen covers it.
     under_cover: bool,
 }
@@ -391,7 +395,12 @@ impl SceneReconciler {
     /// time, and it is not waiting to be revealed or to take its normal height. Its springs run in
     /// the scene on their own.
     fn at_rest(&self, window: WindowId) -> bool {
-        self.window_visuals.contains_key(&window)
+        // What is around it is painted by the look, as much as shows on its way to fullscreen, and
+        // its lines as long as it has a ring.
+        let whole = |seen: &WindowVisualState| {
+            seen.last_parts == seen.goal.parts as f32 && seen.last_framed == seen.goal.has_ring()
+        };
+        self.window_visuals.get(&window).is_some_and(whole)
             && !self.settle.is_opening(window)
             && !self.settle.is_below(window)
             && self.edge.at_rest(window)
@@ -425,6 +434,17 @@ impl SceneReconciler {
             }),
             Motion::SettleFast => Transition::Spring(self.resize_spring()),
             Motion::Jump => Transition::Jump,
+        }
+    }
+
+    /// How a resize key moves something, unless that still `runs` on a softer spring: then it had a
+    /// long way to go, and would jump there.
+    pub(crate) fn fast_unless(&self, runs: Option<SpringConfig>) -> Transition {
+        match (self.spring_for(Motion::SettleFast), runs) {
+            (Transition::Spring(fast), Some(runs)) if runs.stiffness < fast.stiffness => {
+                Transition::Spring(runs)
+            }
+            (how, _) => how,
         }
     }
 
