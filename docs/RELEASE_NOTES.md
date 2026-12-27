@@ -17,6 +17,12 @@ each release says which pair was tested together. Tags never move. The `main` br
 and passes the same automatic checks, but has been used for less time. Fixes go into the next
 version; older versions get none, and no support is promised ([SCOPE.md](SCOPE.md)).
 
+## Not released yet
+
+- **Master-stack:** `poise_layout stack_zoom toggle` zooms out the windows beside the master, and
+  `poise_layout promote` makes the focused window the master. Neither has a default key.
+  [How it works](LAYOUTS.md#zoom-out-the-stack-and-promote)
+
 ## 0.10.0
 
 This is the first tagged release of Poise, a tiling Wayland compositor for Linux written in Rust

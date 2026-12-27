@@ -1,5 +1,6 @@
 //! Master-stack: the first windows in one column on the left, the rest stacked on the right
-//! (dwm, xmonad). Its state is how many windows the master column holds and how wide it is.
+//! (dwm, xmonad). Its state is how many windows the master column holds, how wide it is, and how far
+//! the stack is zoomed out.
 
 use std::collections::BTreeMap;
 
@@ -8,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     EngineCommand, EngineOutcome, EngineView, FocusStep, LayoutEngine, MoveStep, ResizeStep,
-    Spacing, collect_leaves,
+    Spacing, Zoom, ZoomChange, collect_leaves,
 };
 use crate::command::{Direction, ResizeEdge};
 use crate::id::NodeId;
@@ -16,6 +17,8 @@ use crate::tree::{Container, Workspace};
 
 const MIN_RATIO: f32 = 0.2;
 const MAX_RATIO: f32 = 0.8;
+/// Below this, text cannot be read and clients are told huge sizes.
+const MIN_ZOOM: f32 = 0.25;
 
 /// Master column on the left, stack column on the right.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -25,6 +28,10 @@ pub struct MasterStackLayout {
     pub master_ratio: f32,
     /// How many windows the master column holds, at least one.
     pub master_count: u32,
+    /// Whether the stack is shown zoomed out.
+    pub stack_zoomed: bool,
+    /// How large the stack's windows are shown while it is, below 1. Kept while it is not.
+    pub stack_zoom: f32,
 }
 
 impl Default for MasterStackLayout {
@@ -32,6 +39,8 @@ impl Default for MasterStackLayout {
         Self {
             master_ratio: 0.55,
             master_count: 1,
+            stack_zoomed: false,
+            stack_zoom: 0.5,
         }
     }
 }
@@ -44,6 +53,26 @@ impl MasterStackLayout {
 
     fn set_ratio(&mut self, ratio: f32) {
         self.master_ratio = ratio.clamp(MIN_RATIO, MAX_RATIO);
+    }
+
+    fn masters(&self) -> usize {
+        self.master_count.max(1) as usize
+    }
+
+    fn change_zoom(&mut self, change: ZoomChange) {
+        match change {
+            ZoomChange::Toggle => self.stack_zoomed = !self.stack_zoomed,
+            ZoomChange::On => self.stack_zoomed = true,
+            ZoomChange::Off => self.stack_zoomed = false,
+            ZoomChange::To(adjust) => {
+                let shown = self.zoom().map_or(1.0, |z| z.scale);
+                let zoom = adjust.apply(shown * 100.0) / 100.0;
+                self.stack_zoomed = zoom < 0.995;
+                if self.stack_zoomed {
+                    self.stack_zoom = zoom.max(MIN_ZOOM);
+                }
+            }
+        }
     }
 }
 
@@ -83,7 +112,7 @@ impl LayoutEngine for MasterStackLayout {
         }
         let mut leaves = Vec::new();
         collect_leaves(workspace.root, containers, &mut leaves);
-        let masters = (self.master_count.max(1) as usize).min(leaves.len());
+        let masters = self.masters().min(leaves.len());
         let stack = leaves.len() - masters;
         // One master keeps the exact height of the area, as before there could be more.
         let master_column = |w: f32| {
@@ -132,7 +161,7 @@ impl LayoutEngine for MasterStackLayout {
         let Some(at) = view.windows.iter().position(|n| *n == id) else {
             return ResizeStep::Refused("The window is not tiled here");
         };
-        let masters = (self.master_count.max(1) as usize).min(view.windows.len());
+        let masters = self.masters().min(view.windows.len());
         if view.windows.len() <= masters {
             return ResizeStep::Refused("All windows are in the master column");
         }
@@ -155,7 +184,7 @@ impl LayoutEngine for MasterStackLayout {
 
     fn command(
         &mut self,
-        _view: &EngineView<'_>,
+        view: &EngineView<'_>,
         cmd: &EngineCommand,
     ) -> Result<EngineOutcome, String> {
         match *cmd {
@@ -166,6 +195,15 @@ impl LayoutEngine for MasterStackLayout {
             EngineCommand::MasterRatio(adjust) => {
                 self.set_ratio(adjust.apply(self.master_ratio * 100.0) / 100.0);
             }
+            EngineCommand::StackZoom(change) => self.change_zoom(change),
+            EngineCommand::Promote => {
+                let focused = view.focused.ok_or("The focused window is not tiled here")?;
+                let master = view.windows[0];
+                return Ok(EngineOutcome {
+                    swap: (focused != master).then_some((focused, master)),
+                    ..EngineOutcome::default()
+                });
+            }
             _ => {
                 return Err(format!(
                     "The {} layout has no columns to scroll",
@@ -175,11 +213,19 @@ impl LayoutEngine for MasterStackLayout {
         }
         Ok(EngineOutcome::relayout())
     }
+
+    fn zoom(&self) -> Option<Zoom> {
+        self.stack_zoomed.then(|| Zoom {
+            from: self.masters(),
+            scale: self.stack_zoom.clamp(MIN_ZOOM, 1.0),
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::Adjust;
 
     #[test]
     fn cells_fill_their_column() {
@@ -196,5 +242,23 @@ mod tests {
         assert_eq!(m.master_ratio, MAX_RATIO);
         m.set_ratio(-1.0);
         assert_eq!(m.master_ratio, MIN_RATIO);
+    }
+
+    #[test]
+    fn a_zoom_is_kept_while_it_is_off() {
+        let mut m = MasterStackLayout::default();
+        assert_eq!(m.zoom(), None);
+        let mut shown = |change| {
+            m.change_zoom(change);
+            m.zoom().map(|z| (z.scale * 100.0).round())
+        };
+        assert_eq!(shown(ZoomChange::Toggle), Some(50.0));
+        assert_eq!(shown(ZoomChange::To(Adjust::By(10.0))), Some(60.0));
+        assert_eq!(shown(ZoomChange::Toggle), None);
+        assert_eq!(shown(ZoomChange::On), Some(60.0));
+        assert_eq!(shown(ZoomChange::To(Adjust::By(40.0))), None);
+        assert_eq!(shown(ZoomChange::To(Adjust::By(-10.0))), Some(90.0));
+        assert_eq!(shown(ZoomChange::To(Adjust::Set(1.0))), Some(25.0));
+        assert_eq!(shown(ZoomChange::Off), None);
     }
 }

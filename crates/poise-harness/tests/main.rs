@@ -79,6 +79,7 @@ mod sdr_targets;
 mod selection_after_focus_loss;
 mod session_lock;
 mod shell_float;
+mod stack_zoom;
 mod stage;
 mod suspended;
 mod sway_parity;

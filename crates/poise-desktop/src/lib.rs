@@ -292,6 +292,9 @@ pub struct Placement {
     pub in_fullscreen: bool,
     /// An overview moves single windows with this.
     pub view: Option<View>,
+    /// How large the layout shows it: below 1 it is zoomed out. `outer` is larger than its place
+    /// then, around the same center, and `view.scale` has this in it. See [`Self::place`].
+    pub zoom: f32,
     /// The pointer carries this tile as a small copy, and has it by this point of `outer`: `view`
     /// scales around it instead of around the center, and moves it to the pointer. Its offset
     /// follows; the scale it gets, it gets with `Settle`.
@@ -320,6 +323,14 @@ pub struct Placement {
     pub lifted: bool,
     pub plan: WindowPlan,
     pub frame: Frame,
+}
+
+impl Placement {
+    /// The place in the layout that it fills.
+    #[must_use]
+    pub fn place(&self) -> Rect {
+        self.outer.scaled(self.zoom)
+    }
 }
 
 /// Whether something would be drawn if its space were on screen.
