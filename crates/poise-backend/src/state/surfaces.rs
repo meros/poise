@@ -437,7 +437,7 @@ impl CompositorHandler for PoiseState {
         add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
             // First: what is not taken is not waited for.
             state.skip_outgrown_replay(surface);
-            state.wait_for_acquire_point(surface);
+            state.wait_for_client_drawing(surface);
         });
     }
 
