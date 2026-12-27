@@ -266,7 +266,9 @@ keeps its speed. The WM and the look never handle a speed themselves: `SceneGrap
   capture get a black picture. The lock is confirmed when every lit screen has shown a frame drawn
   after it.
 - **Config:** the shell reads it. The engine gets its settings in one effect, `Configure`.
-- **Undo** is the WM's. It copes with windows that have closed since.
+- **Undo** is the WM's. The result depends on the saved layout, and on the screens, windows and settings
+  there are now. A screen that came or went since is handled as if that happened after the undo. A live
+  switch puts its layout on the screens with the same function (`settle_on_outputs`).
 - **Direct scanout** is the engine's choice. A look helps by drawing nothing over a fullscreen
   window.
 - **Live switch:** the engine keeps the window ids and the shell's snapshot. `restore` comes before

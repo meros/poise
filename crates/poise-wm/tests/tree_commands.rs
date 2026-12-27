@@ -1194,10 +1194,10 @@ const COMMANDS: &[&str] = &[
     "drag cancel",
 ];
 
-/// Undo of an unplug brings the output back but can leave the workspace's note of its home; a
-/// switch must not act on that note and move the workspace away.
+/// Undo after an unplug does not bring the output back, and a switch to the next Poise agrees on
+/// where everything is.
 #[test]
-fn a_switch_after_undoing_an_unplug_keeps_the_tree() {
+fn a_switch_after_an_unplug_and_an_undo_keeps_the_tree() {
     let mut desk = Desk::new(2);
     for text in ["move workspace to output right", "splith"] {
         let commands = parse_sway_commands(text).expect("valid command");
@@ -1209,7 +1209,8 @@ fn a_switch_after_undoing_an_unplug_keeps_the_tree() {
     desk.wm.remove_output(o1);
     desk.wm.apply(WmCommand::FocusOutputName("O0".into()));
     desk.wm.undo().expect("undo");
-    assert_eq!(desk.switched(&["O0", "O1"]).all(), desk.all());
+    assert!(desk.wm.find_output_by_name("O1").is_none());
+    assert_eq!(desk.switched(&["O0"]).all(), desk.all());
 }
 
 /// `PROPTEST_CASES` asks for a longer run.
