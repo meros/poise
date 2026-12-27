@@ -451,9 +451,12 @@ impl Builder<'_> {
 
     /// The side the next window opens at, when `container` has the focus and is alone in its split.
     fn opens_at(&self, container: &Container) -> Option<OpensAt> {
-        let side = self.wm.opens_beside(container.id)?;
-        (self.wm.focused_node == Some(container.id)).then_some(OpensAt {
-            side,
+        // Asked for every window, and a flat layout places all of them to answer.
+        if self.wm.focused_node != Some(container.id) {
+            return None;
+        }
+        Some(OpensAt {
+            side: self.wm.opens_beside(container.id)?,
             serial: self.wm.split_command_seq,
         })
     }
