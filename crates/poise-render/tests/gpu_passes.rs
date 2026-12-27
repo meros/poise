@@ -13,8 +13,13 @@ use std::time::{Duration, Instant};
 
 use poise_look_edge::{EdgeStyle, ReconcilerConfig};
 use poise_math::{ColorDescription, Rect};
-use poise_render::{KmsCapabilities, RenderGraph, VulkanDevicePreference, VulkanRenderBackend};
-use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
+use poise_render::{
+    DrawOp, KmsCapabilities, PassKind, RenderGraph, VulkanDevicePreference, VulkanRenderBackend,
+};
+use poise_scene::{
+    BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState, SurfaceId,
+};
+use poise_shell_i3::OverviewMode;
 use poise_testkit::LookRig;
 use poise_types::WindowBlur;
 use poise_wm::{LayerEffects, SplitOrientation, WindowShadow, WmCommand, WmState};
@@ -60,6 +65,23 @@ fn buffer(vk: &mut VulkanRenderBackend, id: u64, w: f32, h: f32, opaque: bool) -
     }
 }
 
+/// The bar and the cards, as Posture's.
+fn glass_effects(wm: &mut WmState) {
+    // Posture's bar is thinner glass than its cards.
+    for (name, thickness) in [("bar", 84), ("panel", 150)] {
+        let mut fx = LayerEffects::default();
+        fx.apply_directives(&format!(
+            "liquid_glass enable; liquid_glass_surface droplet; liquid_glass_refraction 1.56; \
+             liquid_glass_lensing 0.05; liquid_glass_dispersion 0.012; liquid_glass_samples 8; \
+             liquid_glass_frost_radius 18; liquid_glass_frost 0.35; liquid_glass_bezel 18; \
+             liquid_glass_thickness {thickness}; liquid_glass_reflection 0.08; \
+             liquid_glass_reflect_blur 0.07; liquid_glass_specular 0; liquid_glass_shine 4096"
+        ))
+        .unwrap();
+        wm.layer_effects.insert(name.to_string(), fx);
+    }
+}
+
 /// Four tiled see-through windows with blur over a wallpaper. `floating`: one more, which casts a
 /// shadow and blurs what is really below. `glass`: liquid glass over them, as Posture's.
 fn scene(vk: &mut VulkanRenderBackend, floating: bool, glass: Glass) -> SceneGraph {
@@ -74,19 +96,7 @@ fn scene(vk: &mut VulkanRenderBackend, floating: bool, glass: Glass) -> SceneGra
         windows.push(wm.open_window("e", "e").0);
         wm.apply(WmCommand::SetFloating(true));
     }
-    // Posture's bar is thinner glass than its cards.
-    for (name, thickness) in [("bar", 84), ("panel", 150)] {
-        let mut fx = LayerEffects::default();
-        fx.apply_directives(&format!(
-            "liquid_glass enable; liquid_glass_surface droplet; liquid_glass_refraction 1.56; \
-             liquid_glass_lensing 0.05; liquid_glass_dispersion 0.012; liquid_glass_samples 8; \
-             liquid_glass_frost_radius 18; liquid_glass_frost 0.35; liquid_glass_bezel 18; \
-             liquid_glass_thickness {thickness}; liquid_glass_reflection 0.08; \
-             liquid_glass_reflect_blur 0.07; liquid_glass_specular 0; liquid_glass_shine 4096"
-        ))
-        .unwrap();
-        wm.layer_effects.insert(name.to_string(), fx);
-    }
+    glass_effects(&mut wm);
     let mut scene = SceneGraph::new();
     let mut look = LookRig::new(ReconcilerConfig {
         corner_radius: 14.0,
@@ -151,6 +161,298 @@ fn clock() -> f64 {
         .ok()
         .and_then(|mhz| mhz.trim().parse().ok())
         .unwrap_or(0.0)
+}
+
+/// A screen, and how long one of its frames is.
+struct Screen {
+    name: &'static str,
+    rect: Rect,
+    scale: f32,
+    frame: Duration,
+    /// The ids of its pictures begin here.
+    ids: u64,
+    windows: &'static [(u64, usize)],
+}
+
+/// The owner's two screens and windows on 27 December 2026: a workspace and how many it has.
+const LAPTOP: Screen = Screen {
+    name: "eDP-1, 2880x1800",
+    rect: Rect {
+        x: 2560.0,
+        y: 149.0,
+        w: 1440.0,
+        h: 900.0,
+    },
+    scale: 2.0,
+    frame: FRAME,
+    ids: 100,
+    windows: &[(33, 1), (34, 1)],
+};
+const DESK: Screen = Screen {
+    name: "DP-4, 3840x2160",
+    rect: Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 2560.0,
+        h: 1440.0,
+    },
+    scale: 1.5,
+    frame: Duration::from_micros(16_667),
+    ids: 200,
+    windows: &[(1, 2), (38, 1)],
+};
+
+/// `screen` with its windows, `progress` of the way into the overview. Gives the surface that shows
+/// a video, with its picture.
+fn overview(
+    vk: &mut VulkanRenderBackend,
+    screen: &Screen,
+    progress: f32,
+    glass: Glass,
+) -> (SceneGraph, SurfaceId, BufferHandle) {
+    let mut wm = WmState::new();
+    wm.add_output(screen.name, screen.rect, screen.scale);
+    wm.set_gaps(4.0, 0.0);
+    glass_effects(&mut wm);
+    let mut windows = Vec::new();
+    for (workspace, count) in screen.windows.iter().rev() {
+        wm.apply(WmCommand::FocusWorkspace(workspace.to_string()));
+        for _ in 0..*count {
+            windows.push(wm.open_window("a", "a").0);
+        }
+    }
+    let mut scene = SceneGraph::new();
+    let mut look = LookRig::new(ReconcilerConfig {
+        corner_radius: 14.0,
+        animate_layout: false,
+        blur: WindowBlur {
+            enabled: true,
+            passes: 1,
+            ..WindowBlur::default()
+        },
+        ..ReconcilerConfig::default()
+    });
+    look.reconcile(&wm, &mut scene, 0);
+    if progress > 0.0 {
+        let styles = look.presence.styles(&wm);
+        let metrics = look.look.output_metrics(wm.outputs.keys().copied()).clone();
+        let mut desktop = look.cache.desktop(&wm, &metrics, &styles).clone();
+        let world = poise_testkit::world_of(&wm);
+        let mut overview = OverviewMode::default();
+        overview.progress = progress;
+        overview.read(&wm, &poise_config::default_keymap("foot"));
+        overview.arrange(&mut desktop, &wm, &world);
+        let held = std::collections::BTreeSet::new();
+        let around = poise_look_edge::Surroundings {
+            held: &held,
+            layer_effects: &wm.layer_effects,
+        };
+        (look.look).reconcile(&desktop, &world, &around, &mut scene, 0);
+    }
+    let mut video = None;
+    for (i, &window) in windows.iter().enumerate() {
+        let r = wm.window_rect(window).unwrap();
+        let pixels = screen.scale / SCALE;
+        // The last is a browser, the others see-through terminals.
+        let opaque = i + 1 == windows.len();
+        let shown = buffer(
+            vk,
+            screen.ids + 10 + i as u64,
+            r.w * pixels,
+            r.h * pixels,
+            opaque,
+        );
+        let surface = look.surface_for_window(window).unwrap();
+        scene.surfaces.commit_buffer(surface, Some(shown), vec![]);
+        video = Some((surface, shown));
+    }
+    let mut layer = |id, z, name: &str, at: Rect, card: Option<Rect>| {
+        let pixels = screen.scale / SCALE;
+        let shown = buffer(
+            vk,
+            screen.ids + id,
+            at.w * pixels,
+            at.h * pixels,
+            card.is_none(),
+        );
+        let surface = scene.surfaces.create_surface();
+        let namespace = name.to_string();
+        (scene.surfaces).set_layer_namespace(surface, Some(namespace.clone()));
+        if let Some(rect) = card {
+            let shape = EffectShape {
+                rect,
+                radii: [18.0; 4],
+                feather: 1.5,
+            };
+            let shapes = SurfaceEffectShapeState::Explicit(vec![shape]);
+            scene.surfaces.set_effect_shape(surface, shapes);
+        }
+        (scene.surfaces).commit_buffer(surface, Some(shown), vec![]);
+        let kind = SceneNodeKind::LayerSurface { surface, namespace };
+        let node = scene.add_node(scene.root, kind, at);
+        scene.get_mut(node).unwrap().z_index = z;
+    };
+    let all = screen.rect;
+    layer(1, -500, "wallpaper", all, None);
+    let bar = Rect::new(all.x, all.bottom() - BAR.h, all.w, BAR.h);
+    let shape = Rect::new(8.0, 2.0, bar.w - 16.0, bar.h - 4.0);
+    layer(2, 600, "bar", bar, Some(shape));
+    if glass == Glass::Panel {
+        let card = Rect::new(all.w - 400.0, 60.0, 380.0, 500.0);
+        layer(3, 700, "panel", all, Some(card));
+    }
+    let (surface, shown) = video.unwrap();
+    (scene, surface, shown)
+}
+
+/// What the overview costs on each of the two screens, on its way and open, and with a window that
+/// shows a video of 60 pictures a second. `whole` is also what is made before the frame: the small
+/// copies of windows.
+#[test]
+#[ignore = "a measurement, for a machine with a GPU"]
+fn the_overview_pass_by_pass() {
+    let secs = std::env::var("POISE_PASSES_SECS").map_or(3, |s| s.parse().unwrap());
+    let hdr = ColorDescription::hdr10_bt2020_pq(500.0, 203.0);
+    let sdr = ColorDescription::srgb();
+    for (screen, range, color) in [
+        (&LAPTOP, "HDR", &hdr),
+        (&LAPTOP, "SDR", &sdr),
+        (&DESK, "SDR", &sdr),
+    ] {
+        for (what, progress, video, glass) in [
+            ("no overview", 0.0, false, Glass::Bar),
+            ("a panel", 0.0, false, Glass::Panel),
+            ("half open", 0.5, false, Glass::Bar),
+            ("open", 1.0, false, Glass::Bar),
+            ("open, with a video", 1.0, true, Glass::Bar),
+        ] {
+            let mut vk = VulkanRenderBackend::new(VulkanDevicePreference::Auto).expect("Vulkan");
+            let (mut scene, surface, mut shown) = overview(&mut vk, screen, progress, glass);
+            vk.time_passes().unwrap();
+            let caps = KmsCapabilities {
+                scale: screen.scale,
+                output_color: color.clone(),
+                ..KmsCapabilities::default()
+            };
+            let (mut whole, mut gpu, mut clocks) = (Vec::new(), Vec::new(), Vec::new());
+            let mut passes: Vec<(String, Vec<f64>)> = Vec::new();
+            let mut ops = String::new();
+            let warm = 30;
+            let frames = warm + (Duration::from_secs(secs).as_micros() / screen.frame.as_micros());
+            for i in 0..frames {
+                let begin = Instant::now();
+                if video && (screen.frame > FRAME || i % 2 == 0) {
+                    shown.generation += 1;
+                    (scene.surfaces).commit_buffer(surface, Some(shown), vec![]);
+                }
+                let all = vec![screen.rect];
+                let caps = caps.clone();
+                let graph = RenderGraph::compile_for_output(&scene, screen.rect, all, caps, None);
+                vk.render_unread(&graph).unwrap();
+                let times = vk.pass_times().unwrap();
+                if i >= warm {
+                    whole.push(begin.elapsed().as_secs_f64() * 1e6);
+                    gpu.push(times.last().map_or(0.0, |t| t.2));
+                    clocks.push(clock());
+                    passes.resize_with(times.len(), Default::default);
+                    for (pass, (what, from, to)) in passes.iter_mut().zip(times) {
+                        pass.0 = what;
+                        pass.1.push(to - from);
+                    }
+                } else if ops.is_empty() {
+                    ops = blurs(&graph);
+                }
+                let mut next = begin + screen.frame;
+                while Instant::now() > next {
+                    next += screen.frame;
+                }
+                std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            }
+            println!(
+                "\n{}, {range}, {what}: GPU {:.2} ms, whole {:.2} ms, {} MHz; {ops}",
+                screen.name,
+                middle(&mut gpu) / 1e3,
+                middle(&mut whole) / 1e3,
+                middle(&mut clocks),
+            );
+            for (what, us) in &mut passes {
+                println!("  {:6.2} ms  {what}", middle(us) / 1e3);
+            }
+        }
+    }
+}
+
+/// How long the laptop's frame takes from its beginning until the GPU is done, alone and when the
+/// other screen's frame was begun just before. Both come from one queue, as in Poise.
+#[test]
+#[ignore = "a measurement, for a machine with a GPU"]
+fn two_screens_at_once() {
+    let hdr = ColorDescription::hdr10_bt2020_pq(500.0, 203.0);
+    let sdr = ColorDescription::srgb();
+    for (what, progress, glass) in [
+        ("windows", 0.0, Glass::Bar),
+        ("overview half open", 0.5, Glass::Bar),
+        ("a panel on the other screen", 0.0, Glass::Panel),
+    ] {
+        let mut vk = VulkanRenderBackend::new(VulkanDevicePreference::Auto).expect("Vulkan");
+        let (desk, ..) = overview(&mut vk, &DESK, progress, glass);
+        let (laptop, ..) = overview(&mut vk, &LAPTOP, progress, Glass::Bar);
+        vk.time_passes().unwrap();
+        let graph = |scene: &SceneGraph, screen: &Screen, color: &ColorDescription| {
+            let caps = KmsCapabilities {
+                scale: screen.scale,
+                output_color: color.clone(),
+                ..KmsCapabilities::default()
+            };
+            RenderGraph::compile_for_output(scene, screen.rect, vec![screen.rect], caps, None)
+        };
+        let (mut alone, mut after, mut clocks) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..400 {
+            let begin = Instant::now();
+            let both = i % 2 == 0;
+            if both {
+                vk.render_unread(&graph(&desk, &DESK, &sdr)).unwrap();
+            }
+            vk.render_unread(&graph(&laptop, &LAPTOP, &hdr)).unwrap();
+            vk.pass_times().unwrap();
+            let took = begin.elapsed().as_secs_f64() * 1e6;
+            if i > 40 {
+                if both { &mut after } else { &mut alone }.push(took);
+                clocks.push(clock());
+            }
+            std::thread::sleep((begin + FRAME).saturating_duration_since(Instant::now()));
+        }
+        let late = |v: &[f64]| v.iter().filter(|t| **t > 7_800.0).count() * 100 / v.len();
+        println!(
+            "\n{what}: alone {:.2} ms, {} % late; after the other screen's {:.2} ms, {} % late; {} MHz",
+            middle(&mut alone) / 1e3,
+            late(&alone),
+            middle(&mut after) / 1e3,
+            late(&after),
+            middle(&mut clocks),
+        );
+    }
+}
+
+/// How many windows blur what is really below them, and how many share one blur.
+fn blurs(graph: &RenderGraph) -> String {
+    let (mut own, mut shared, mut copies) = (0, 0, 0);
+    for pass in &graph.passes {
+        match &pass.kind {
+            PassKind::MainComposite { ops } => {
+                for op in ops {
+                    match op {
+                        DrawOp::BackdropBlurOverlay { xray: false, .. } => own += 1,
+                        DrawOp::BackdropBlurOverlay { xray: true, .. } => shared += 1,
+                        _ => {}
+                    }
+                }
+            }
+            PassKind::MipmapDownscale { .. } => copies += 1,
+            _ => {}
+        }
+    }
+    format!("{own} own blurs, {shared} of the shared one, {copies} small copies")
 }
 
 fn middle(values: &mut [f64]) -> f64 {
