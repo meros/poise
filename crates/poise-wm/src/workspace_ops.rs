@@ -6,7 +6,7 @@ use poise_math::{Point, Rect};
 use serde::{Deserialize, Serialize};
 
 use crate::command::{CommandError, Direction, parse_workspace_num};
-use crate::id::{OutputId, WorkspaceId};
+use crate::id::{NodeId, OutputId, WorkspaceId};
 use crate::state::{WmEvent, WmState};
 
 /// Names that mean "a workspace relative to the current one" and so cannot name a workspace.
@@ -196,10 +196,10 @@ impl WmState {
         }
         let relative = match name {
             "current" => self.active_workspace_id(),
-            "next" => self.neighbour_workspace(1, true),
-            "prev" => self.neighbour_workspace(-1, true),
-            "next_on_output" => self.neighbour_workspace(1, false),
-            "prev_on_output" => self.neighbour_workspace(-1, false),
+            "next" => self.beside_active(1, true),
+            "prev" => self.beside_active(-1, true),
+            "next_on_output" => self.beside_active(1, false),
+            "prev_on_output" => self.beside_active(-1, false),
             "back_and_forth" => {
                 let Some(previous) = self.previous_workspace.clone() else {
                     return Err(CommandError::invalid("There is no previous workspace"));
@@ -224,9 +224,19 @@ impl WmState {
         list.into_iter().map(|(_, id)| id).collect()
     }
 
-    /// One step from the active workspace, going round at the ends. Across outputs, numbered
+    fn beside_active(&self, step: isize, across_outputs: bool) -> Option<WorkspaceId> {
+        self.neighbour_workspace(self.active_workspace_id()?, step, across_outputs)
+    }
+
+    /// One step from the workspace `from`, going round at the ends. Across outputs, numbered
     /// workspaces come first, by number, and then the others, as in sway.
-    fn neighbour_workspace(&self, step: isize, across_outputs: bool) -> Option<WorkspaceId> {
+    #[must_use]
+    pub fn neighbour_workspace(
+        &self,
+        from: WorkspaceId,
+        step: isize,
+        across_outputs: bool,
+    ) -> Option<WorkspaceId> {
         let list = if across_outputs {
             let mut all: Vec<WorkspaceId> = self
                 .outputs
@@ -239,10 +249,9 @@ impl WmState {
             });
             all
         } else {
-            self.workspaces_on_output(self.focused_output?)
+            self.workspaces_on_output(self.workspaces.get(&from)?.output?)
         };
-        let active = self.active_workspace_id()?;
-        let at = list.iter().position(|w| *w == active)?;
+        let at = list.iter().position(|w| *w == from)?;
         let len = isize::try_from(list.len()).ok()?;
         let next = (isize::try_from(at).ok()? + step).rem_euclid(len);
         list.get(usize::try_from(next).ok()?).copied()
@@ -286,20 +295,28 @@ impl WmState {
     }
 
     /// `move workspace to output <name|direction|current>`.
-    pub(crate) fn move_active_workspace_to_output(
+    pub(crate) fn move_workspace_to_output(
         &mut self,
+        selected: Option<NodeId>,
         target: &str,
         events: &mut Vec<WmEvent>,
     ) -> Result<(), CommandError> {
-        let ws_id = self
-            .active_workspace_id()
-            .ok_or_else(|| CommandError::failed("No workspace to move"))?;
-        let dst = self.resolve_output_target(target).ok_or_else(|| {
+        let ws_id = match selected {
+            Some(node) => self.workspace_of(node),
+            None => self.active_workspace_id(),
+        }
+        .ok_or_else(|| CommandError::failed("No workspace to move"))?;
+        // A direction counts from where the workspace is.
+        let src = self.workspaces.get(&ws_id).and_then(|ws| ws.output);
+        let dst = match src {
+            Some(src) => self.output_by_name_or_direction(target, src, None),
+            None => self.resolve_output_target(target),
+        }
+        .ok_or_else(|| {
             CommandError::Failed(format!("Can't find output with name/direction '{target}'"))
         })?;
         // It belongs there now, before the outputs that it waits for.
         self.prefer_home(ws_id, dst);
-        let src = self.workspaces.get(&ws_id).and_then(|ws| ws.output);
         if src == Some(dst) {
             return Ok(());
         }
@@ -340,7 +357,8 @@ impl WmState {
     }
 
     /// The closest output that lies entirely beyond the `dir` edge of `from`.
-    pub(crate) fn output_in_direction(&self, from: OutputId, dir: Direction) -> Option<OutputId> {
+    #[must_use]
+    pub fn output_in_direction(&self, from: OutputId, dir: Direction) -> Option<OutputId> {
         let center = self.outputs.get(&from)?.rect.center();
         let found = self.outputs_beyond(from, center, dir);
         found

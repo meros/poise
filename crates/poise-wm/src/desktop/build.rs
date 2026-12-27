@@ -45,6 +45,12 @@ pub(super) fn desktop(
             .map(|&ws| (ws, Presented::of(wm, ws)))
             .collect(),
         resting: resting_focus(wm),
+        zooms: wm
+            .workspaces
+            .keys()
+            .filter_map(|&ws| wm.zoomed_tiles(ws))
+            .flat_map(|(tiles, scale)| tiles.into_iter().map(move |id| (id, scale)))
+            .collect(),
     };
 
     let windows: Vec<(NodeId, Placement)> = wm
@@ -274,6 +280,8 @@ struct Builder<'a> {
     hidden_borders: BTreeMap<WorkspaceId, bool>,
     presented: BTreeMap<WorkspaceId, Presented>,
     resting: Vec<NodeId>,
+    /// The tiles that their engine shows zoomed out.
+    zooms: BTreeMap<NodeId, f32>,
 }
 
 impl Builder<'_> {
@@ -293,8 +301,18 @@ impl Builder<'_> {
             .and_then(|o| self.metrics.get(&o))
             .unwrap_or(&self.no_metrics);
 
-        let frame = self.window_frame(container, meta, style, floating);
-        let outer = container.rect;
+        let mut frame = self.window_frame(container, meta, style, floating);
+        // Zoomed out, the window is laid out larger around the same center, and the view brings it
+        // back to its place. Its border is as wide on screen as that of the others.
+        let zoom = self.zooms.get(&id).copied().unwrap_or(1.0);
+        let outer = container.rect.scaled(1.0 / zoom);
+        if zoom != 1.0 {
+            let border = metrics.border_width(frame.kind, &frame.style);
+            if border > 0.0 {
+                frame.style.border_width = Some(border / zoom);
+            }
+        }
+        let shown_scale = zoom * meta.view_scale;
         let content = metrics.content_rect(frame.kind, &frame.style, outer);
         let (_, _, w, h) = content.to_i32_rounded();
         let tiled = !fullscreen && !floating;
@@ -327,12 +345,13 @@ impl Builder<'_> {
             in_fullscreen: wm.fullscreen_ancestor(id).is_some(),
             // Around the center of `outer`. The look draws it so; nothing else changes.
             view: match carried {
-                Some(drag) => Some(drag.view(outer)),
-                None => (meta.view_scale != 1.0).then_some(View {
-                    scale: meta.view_scale,
+                Some(drag) => Some(drag.view(outer, zoom)),
+                None => (shown_scale != 1.0).then_some(View {
+                    scale: shown_scale,
                     ..View::REST
                 }),
             },
+            zoom,
             carried: carried.map(|drag| drag.held(outer)),
             motion: Motion::Jump,
             in_focus,
@@ -360,7 +379,7 @@ impl Builder<'_> {
                 live: false,
                 serial: 0,
                 frame: outer,
-                shown_scale: meta.view_scale,
+                shown_scale,
                 private: wm.privacy_of(meta.window),
             },
             frame,
@@ -411,7 +430,20 @@ impl Builder<'_> {
             && in_sight(landing.workspace)
         {
             let space = Some(self.still_space_of(landing.workspace));
-            let mut add = |rect, kind| out.push(Preview { space, rect, kind });
+            // Seen as a picture, a strip is whole: what counts is the place on it, not where that
+            // is on the screen once the strip has scrolled there. Past its end is no room yet.
+            let ws = wm.workspaces.get(&landing.workspace);
+            let strip = (ws.and_then(|ws| ws.engine_state.engine(ws.layout_engine).viewport()))
+                .filter(|_| drag.over().is_some());
+            let by = strip.map_or(0.0, |v| {
+                let area = wm.workspace_area(landing.workspace);
+                let last = area.right() + v.max - v.x - landing.rect.w;
+                (landing.scroll - v.x).min(last - landing.rect.x)
+            });
+            let mut add = |rect: Rect, kind| {
+                let rect = rect.translate(by, 0.0);
+                out.push(Preview { space, rect, kind });
+            };
             add(landing.rect, PreviewKind::Drop);
             if let Some(title) = landing.title {
                 add(title, PreviewKind::DropTitle);

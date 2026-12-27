@@ -17,6 +17,24 @@ each release says which pair was tested together. Tags never move. The `main` br
 and passes the same automatic checks, but has been used for less time. Fixes go into the next
 version; older versions get none, and no support is promised ([SCOPE.md](SCOPE.md)).
 
+## Not released yet
+
+- **Focus keys in the overview:** Your keys for `focus left|right|up|down` move the mark from the
+  marked window, as the plain arrows do. Before, the mark jumped back to the focused window after
+  you moved another one by key. `move workspace to output` by key takes the workspace of the marked
+  window. [How it works](STEP_BACK.md#use)
+- **Scripts with `[criteria] move workspace to output`:** Check them. This now moves the workspace of
+  the window that the criteria match, and a direction counts from its screen, as in sway. Before,
+  the criteria were ignored and the focused workspace moved.
+- **Dwindle:** `poise_engine dwindle` tiles by itself, as in Hyprland: each new window takes half of
+  the focused one, along its longer side. `poise_layout preselect left` picks the side of the next
+  one. It has no default key. Before `ctl back` to an older build, set those workspaces to
+  `poise_engine manual`, or all windows are laid out anew. [How it works](LAYOUTS.md#dwindle)
+- **Swap:** `swap container with` works between two windows of a scrolling strip. It did nothing.
+- **Short freezes:** Poise's log now says what a frame of 250 ms or more waited for: the driver call,
+  the kernel function, and the programs involved. This does not fix the freezes, but a report with
+  these lines helps to find their cause. [What the lines mean](VULKAN.md)
+
 ## 0.10.0
 
 This is the first tagged release of Poise, a tiling Wayland compositor for Linux written in Rust
@@ -83,6 +101,9 @@ New users can skip to "Install, and go back". If you ran a build that says 0.9.0
   the same time, such as ten small videos in a panel. Seen with Intel graphics, where the driver
   sometimes takes over 40 ms for one picture; others were not tried. Vulkan did not do this in the
   same test. [How to choose](VULKAN.md#choose-gles)
+- **Short freezes:** At times the picture stands still for 1 to 5 seconds while Poise waits for the
+  graphics driver. Seen a few times with Intel graphics, mostly while the computer was busy. The
+  cause is not known yet.
 - **Variable refresh rate, touch, and pens:** Not tested on real screens yet, only with simulated
   ones.
 - **Screen sharing during switches:** Screen recordings and shares stop at a switch and must be
@@ -117,6 +138,9 @@ Full steps are in [INSTALL.md](INSTALL.md).
 - **Launch workspace:** An app opens on the workspace where you started it, even if it starts
   slowly and you have already moved on.
 - **Gaps:** Works as in sway, with per-side, per-workspace, negative, and plus/minus/toggle gaps.
+- **Master-stack:** `poise_layout stack_zoom toggle` shows the windows beside the master zoomed out,
+  and `poise_layout promote` makes the focused window the master. Neither has a default key. X11
+  apps look less sharp when zoomed out. [How it works](LAYOUTS.md#zoom-out-the-stack-and-promote)
 
 #### Look and motion
 
@@ -133,6 +157,15 @@ Full steps are in [INSTALL.md](INSTALL.md).
 
 - **Live overview:** View all workspaces as live pictures, drag windows between them, or type to
   find a window. [Overview](STEP_BACK.md#use)
+- **One empty place in the overview:** Each screen has one, always the last. The empty workspace you
+  come from is that place, so the grid looks the same as from a workspace with windows.
+- **Moving windows by key in the overview:** Your keys for `move left|right|up|down` take the marked
+  window through the workspaces in the order they are shown, and to the next screen only after the
+  last one. You stay where you are. [How it works](STEP_BACK.md#use)
+- **Overview of workspaces that scroll:** They are shown whole, in wider pictures, instead of cut to
+  what the screen shows. Every window along them can be picked, dragged and dropped beside.
+- **Translucent windows in the overview:** They are as see-through there as on their workspace.
+  Before, they were more see-through.
 - **Gestures:** Choose what follows your fingers. [Gestures](SETTINGS.md#touchpad-gestures)
   Example: `bindgesture swipe:3:horizontal poise_follow workspace`; `unbindgesture` works too.
 
@@ -179,6 +212,7 @@ Full steps are in [INSTALL.md](INSTALL.md).
 
 #### Fixed
 
+- **Frozen windows:** Chrome no longer freezes at times after a change of look or window size.
 - **Video players:** `mpv` at scale 1 and `ffplay` on some scaled screens now open their window.
 - **X11 apps:** They no longer fail to start at times, and their menus no longer stay away.
 - **Ended programs:** Programs that exit no longer stay in the process list.

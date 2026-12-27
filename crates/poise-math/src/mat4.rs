@@ -331,10 +331,12 @@ impl Mat4 {
     /// projection (`[0, 0, *, 1]` bottom row on the $z=0$ plane).
     #[must_use]
     pub fn to_affine_2d(self) -> Option<Affine2D> {
-        let eps = 1e-6;
-        if self.cols[0][3].abs() <= eps
-            && self.cols[1][3].abs() <= eps
-            && (self.cols[3][3] - 1.0).abs() <= eps
+        // Leaving out a perspective term moves a point by the term times the square of its distance
+        // from the origin: 1e-6 is 4 px at 2000 px, this is 0.01 px at 10000.
+        let perspective = 1e-10;
+        if self.cols[0][3].abs() <= perspective
+            && self.cols[1][3].abs() <= perspective
+            && (self.cols[3][3] - 1.0).abs() <= 1e-6
         {
             Some(Affine2D {
                 a: self.cols[0][0],
@@ -651,6 +653,21 @@ mod tests {
                 (recovered.x - local.x).abs() < 1e-3 && (recovered.y - local.y).abs() < 1e-3,
                 "expected {local:?}, got {recovered:?} from world {world:?}"
             );
+        }
+    }
+
+    /// The perspective of a card that has all but stopped tilting is a millionth, and still moves a
+    /// far corner by pixels.
+    #[test]
+    fn the_last_of_a_tilt_is_no_flat_transform() {
+        let m = Mat4::perspective_z(1500.0)
+            * Mat4::rotation_x(0.001_531_918_3)
+            * Mat4::scale(0.25, 0.876_317_1, 1.0);
+        for y in [155.705_98, 2000.0] {
+            let local = Point::new(0.0, y);
+            let world = m.transform_point_2d(local);
+            let back = m.unproject_to_z0(world).expect("invertible");
+            assert!((back.y - y).abs() < 1e-2, "{} vs {y}", back.y);
         }
     }
 

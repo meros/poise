@@ -165,7 +165,7 @@ impl WmState {
                 self.focus_workspace(&name, by_number, false, events)?;
             }
             WmCommand::MoveWorkspaceToOutput(target) => {
-                self.move_active_workspace_to_output(&target, events)?;
+                self.move_workspace_to_output(selected, &target, events)?;
             }
             WmCommand::RenameWorkspace {
                 old,

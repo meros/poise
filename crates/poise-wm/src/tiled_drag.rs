@@ -22,7 +22,8 @@ pub const CARRY_SCALE: f32 = 0.55;
 /// What the pointer is over while the workspaces are shown as pictures.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Over {
-    /// This point of a workspace, where it is on the screen when the workspace is shown.
+    /// This point of a workspace, where it is on the screen when the workspace is shown. On a
+    /// strip that is wider than the screen it can be beyond the edges.
     Workspace(WorkspaceId, Point),
     /// The place on this output of a workspace that is not there yet.
     NewWorkspace(OutputId),
@@ -86,12 +87,13 @@ impl TiledDrag {
         )
     }
 
-    /// How the window at `outer` is shown: that point is under the pointer.
-    pub(crate) fn view(&self, outer: Rect) -> View {
+    /// How the window at `outer`, which its place shows at `zoom`, is shown: that point is under the
+    /// pointer.
+    pub(crate) fn view(&self, outer: Rect, zoom: f32) -> View {
         let held = self.held(outer);
         View {
             offset: Point::new(self.drawn.x - held.x, self.drawn.y - held.y),
-            scale: CARRY_SCALE,
+            scale: CARRY_SCALE * zoom,
             opacity: 1.0,
             motion: Motion::Follow,
         }
@@ -294,9 +296,12 @@ impl WmState {
         if self.fullscreen_on(workspace).is_some() {
             return None;
         }
+        // What floats does not scroll with a strip: let go beyond the screen, it stays at its edge.
+        let screen = self.workspace_output_rect(workspace)?;
+        let x = at.x.clamp(screen.x, screen.right());
         Some(DropTarget::Place {
             workspace,
-            x: (at.x - rect.w * drag.grip.0).round() as i32,
+            x: (x - rect.w * drag.grip.0).round() as i32,
             y: (at.y - rect.h * drag.grip.1).round() as i32,
         })
     }
