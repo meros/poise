@@ -64,6 +64,12 @@ impl Evenness {
         self.shown = None;
     }
 
+    /// The output is dark, or another session has it.
+    pub const fn not_shown(&mut self) {
+        self.drawn = None;
+        self.shown = None;
+    }
+
     /// The frame came on the screen.
     pub fn flipped(&mut self, frame: Shown) {
         let Shown { flip, period, .. } = frame;
@@ -146,6 +152,21 @@ mod tests {
             e.flipped(shown(8 * i, Some((8 * i - 5, 8 * i - 3))));
             e.nothing_to_show();
         }
+        assert_eq!(e.totals, Totals::default());
+    }
+
+    #[test]
+    fn a_dark_screen_loses_no_refresh() {
+        let mut e = Evenness::default();
+        e.drew(Some((1, MS * 8)));
+        e.flipped(shown(8, None));
+        // A frame on its way goes too: its flip never comes.
+        e.drew(Some((1, MS * 16)));
+        e.not_shown();
+        // The same animation still runs, on another output.
+        e.flipped(shown(25_000, None));
+        e.drew(Some((1, MS * 25_008)));
+        e.flipped(shown(25_008, None));
         assert_eq!(e.totals, Totals::default());
     }
 

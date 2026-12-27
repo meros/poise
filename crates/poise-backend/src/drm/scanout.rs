@@ -475,6 +475,7 @@ impl KmsOutputPresenter {
     fn went_dark(&mut self) {
         self.power.turned_off();
         self.hdr.went_dark();
+        self.evenness.not_shown();
         self.active_frame = None;
         self.pending_frame = None;
         self.last_direct_scanout = false;
@@ -702,6 +703,7 @@ impl KmsOutputPresenter {
         self.pending_frame = None;
         self.active_frame = None;
         self.draw_at = None;
+        self.evenness.not_shown();
         self.stats.clear_pending_flip(false);
         self.pending_damage.mark_full();
         self.needs_redraw = true;
