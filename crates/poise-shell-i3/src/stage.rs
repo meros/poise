@@ -39,7 +39,8 @@ pub struct StageKey {
 struct Start {
     /// The outputs and what each showed then.
     shown: Vec<(OutputId, Rect, WorkspaceId)>,
-    places: BTreeMap<SpaceId, Place>,
+    /// And how far the strip in it was scrolled.
+    places: BTreeMap<SpaceId, (Place, f32)>,
 }
 
 /// How a space is shown.
@@ -284,6 +285,11 @@ impl Stage {
 
     /// Show the spaces where they were when the overview opened.
     fn keep_start(&mut self, wm: &WmState) {
+        let scroll = |id: SpaceId| {
+            let ws = WorkspaceId::from(id);
+            let strip = wm.strip_scroll(ws).filter(|_| id == SpaceId::from(ws));
+            strip.unwrap_or(0.0)
+        };
         let shown = || {
             wm.outputs
                 .values()
@@ -293,7 +299,10 @@ impl Stage {
             && start.shown.iter().copied().eq(shown())
         {
             for space in &mut self.desktop.spaces {
-                if let Some(&place) = start.places.get(&space.id) {
+                if let Some(&(mut place, scrolled)) = start.places.get(&space.id) {
+                    // A window picked further along the strip scrolls it there.
+                    let by = scroll(space.id) - scrolled;
+                    place.view.offset.x -= by * place.view.scale;
                     place.put(space);
                 }
             }
@@ -302,7 +311,9 @@ impl Stage {
         let places = self.desktop.spaces.iter();
         self.start = Some(Start {
             shown: shown().collect(),
-            places: places.map(|s| (s.id, Place::of(s))).collect(),
+            places: places
+                .map(|s| (s.id, (Place::of(s), scroll(s.id))))
+                .collect(),
         });
     }
 }

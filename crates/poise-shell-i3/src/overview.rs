@@ -12,7 +12,8 @@
 //! one half ([`Fingers::landing`]), so a short flick opens it and a slow, short drag does not.
 //! The settle that follows starts at the speed of the fingers.
 //!
-//! The last place of each output is empty: a workspace that is not there yet. A window that the
+//! Each output has one empty place, the last: the empty workspace that it shows ([`empty_on`]), or
+//! else one that is not there yet. So the grid is the same from both. A window that the
 //! pointer carries ([`crate::carry`]) hangs above all pictures at their size, and
 //! [`OverviewMode::over`] says what it is over; the WM knows what a drop there does.
 //!
@@ -32,10 +33,10 @@ use poise_math::{Point, Rect};
 use poise_scene::SceneGraph;
 use poise_shell::World;
 use poise_types::{OutputId, WindowId};
-use poise_wm::{BoundWorkspace, Over, WindowCriteria, WmCommand, WmState, WorkspaceId};
+use poise_wm::{BoundWorkspace, Direction, Over, WindowCriteria, WmCommand, WmState, WorkspaceId};
 
 use crate::fingers::{Ends, Fingers};
-use crate::grid::{Grid, between};
+use crate::grid::{Extent, Grid, between};
 use crate::mode::{InputEvent, ModeOutcome, PointerButton};
 use crate::stage::Place;
 
@@ -62,7 +63,7 @@ pub enum Target {
     Window(WindowId),
     /// A workspace with nothing on it.
     Workspace(WorkspaceId),
-    /// The empty last place of an output.
+    /// The empty last place of an output that shows no empty workspace.
     NewWorkspace(OutputId),
 }
 
@@ -107,7 +108,7 @@ pub struct OverviewMode {
     closing: bool,
     /// The empty last place of each output, and the size of the pictures there.
     pub(crate) new_places: Vec<(OutputId, Rect, f32)>,
-    /// The key and the name of the workspace that would be there.
+    /// The key and the name of the workspace that is or would be there.
     pub(crate) new_names: Vec<(OutputId, Option<String>, String)>,
     /// The window that the pointer carries, and where that is.
     hand: Option<(WindowId, Point)>,
@@ -115,6 +116,8 @@ pub struct OverviewMode {
     keys: Option<Vec<(BoundWorkspace, String)>>,
     /// The window that had the focus when it was last arranged: the mark goes along with it.
     focused: Option<Option<WindowId>>,
+    /// A key moves this one: it keeps the mark, also when the focus stays behind.
+    moving: Option<WindowId>,
     /// What stands below the pictures, and how many times that has changed.
     pub(crate) labels: Vec<Words>,
     label_changes: u64,
@@ -126,24 +129,33 @@ pub struct OverviewMode {
 /// The places of the grid of one output.
 #[derive(Debug, Clone)]
 struct Places {
-    /// The workspaces by place. While the overview closes, one that is gone keeps its place, and
-    /// one that is new may have the last.
+    /// The workspaces by place: those with windows as in the bar, and in the last place the empty
+    /// one, if there is one. While the overview closes, one that is gone keeps its place, and one
+    /// that is new gets the last.
     order: Vec<WorkspaceId>,
     /// How many places there are, with the empty last one.
     count: usize,
 }
 
 impl Places {
-    fn new(order: Vec<WorkspaceId>) -> Self {
+    /// The places for the workspaces `here`, of which `empty` is the empty one.
+    fn new(here: &[WorkspaceId], empty: Option<WorkspaceId>) -> Self {
+        let mut order = here.to_vec();
+        order.retain(|ws| Some(*ws) != empty);
         let count = order.len() + 1;
+        order.extend(empty);
         Self { order, count }
     }
 
     /// The same places for `now`, the workspaces there are now: a new one takes the empty last
-    /// place. `None` when there is no room for all.
+    /// place, also from an empty one that is gone. `None` when there is no room for all.
     fn kept(mut self, now: &[WorkspaceId]) -> Option<Self> {
         for ws in now {
             if !self.order.contains(ws) {
+                let full = self.order.len() == self.count;
+                if full && self.order.last().is_some_and(|last| !now.contains(last)) {
+                    self.order.pop();
+                }
                 self.order.push(*ws);
             }
         }
@@ -180,6 +192,7 @@ impl Default for OverviewMode {
             hand: None,
             keys: None,
             focused: None,
+            moving: None,
             labels: Vec::new(),
             label_changes: 0,
             typed: String::new(),
@@ -288,7 +301,10 @@ impl OverviewMode {
         let drag = wm.tiled_drag().filter(|d| d.over().is_some());
         self.hand = drag.map(|d| (d.window(), d.drawn_at()));
         let focused = wm.focused_window();
-        if self.focused != Some(focused) {
+        if let Some(window) = self.moving.take() {
+            self.focused = Some(focused);
+            self.marked = Some(Target::Window(window));
+        } else if self.focused != Some(focused) {
             self.focused = Some(focused);
             self.marked = match (focused, wm.active_workspace_id()) {
                 (Some(window), _) => Some(Target::Window(window)),
@@ -327,6 +343,10 @@ impl OverviewMode {
             .collect();
         let new_names: Vec<_> = (wm.outputs.keys())
             .map(|&output| {
+                let there = empty_on(wm, output);
+                if let Some(words) = labels.iter().find(|w| Some(w.workspace) == there) {
+                    return (output, words.key.clone(), words.name.clone());
+                }
                 let name = wm.free_workspace_name(output);
                 let num = poise_wm::parse_workspace_num(&name);
                 let key = key_of(keys, &name, num);
@@ -375,7 +395,7 @@ impl OverviewMode {
 
     /// Show the workspaces of every output as pictures: `desktop` has each space where it is
     /// without the overview, and gets it where the overview has it now. An output with something
-    /// fullscreen and without the focus is left alone.
+    /// fullscreen and without the focus is left alone ([`is_shown_on`]).
     ///
     /// While it closes the places stay as the user last saw them, so that it goes nearer to what
     /// was picked also when that made a workspace or removed the empty one that was left.
@@ -387,7 +407,7 @@ impl OverviewMode {
         let t = self.progress.clamp(0.0, 1.0);
         for (&output, info) in &wm.outputs {
             let front = info.active_workspace;
-            if wm.focused_output != Some(output) && wm.is_output_covered(output) {
+            if !is_shown_on(output, wm) {
                 continue;
             }
             let rect = info.rect;
@@ -396,11 +416,18 @@ impl OverviewMode {
             let places = (places_before.remove(&output))
                 .filter(|_| self.closing)
                 .and_then(|places| places.kept(&here))
-                .unwrap_or_else(|| Places::new(here.clone()));
+                .unwrap_or_else(|| Places::new(&here, empty_on(wm, output)));
             let Some(front) = places.order.iter().position(|w| *w == front) else {
                 continue;
             };
-            let grid = Grid::new(rect, usable, places.count);
+            let extent = |i| {
+                let ws = places.order.get(i).filter(|ws| here.contains(ws));
+                ws.map_or_else(Extent::default, |ws| Extent {
+                    more: wm.strip_overflow(*ws),
+                    scroll: wm.strip_scroll(*ws).unwrap_or(0.0),
+                })
+            };
+            let grid = Grid::new(rect, usable, (0..places.count).map(extent).collect());
             let last = places.count - 1;
             let mut labels = Vec::with_capacity(places.count);
             let mut outlines = Vec::new();
@@ -419,8 +446,11 @@ impl OverviewMode {
                     p.shown == Shown::Normal && p.space.is_some_and(|s| WorkspaceId::from(s) == ws)
                 });
                 let over = matches!(under, Some(Over::Workspace(over, _)) if over == ws);
-                // The last place has its own line.
-                if (empty || over) && i != last {
+                // The last place has its own line and label.
+                if i == last {
+                    continue;
+                }
+                if empty || over {
                     outlines.push((ws.into(), grid.pictures[i]));
                 }
                 if let Some(words) = self.labels.iter().find(|w| w.workspace == ws) {
@@ -435,11 +465,12 @@ impl OverviewMode {
                     });
                 }
             }
+            let taken = places.order.get(last).is_some_and(|ws| here.contains(ws));
             self.places.insert(output, places);
             let new_place = grid.pictures[last];
             self.new_places
                 .push((output, new_place, new_place.w / rect.w));
-            if self.found.is_none() {
+            if self.found.is_none() && !taken {
                 self.tiles.push(Tile {
                     target: Target::NewWorkspace(output),
                     output,
@@ -465,7 +496,7 @@ impl OverviewMode {
                     name: name.clone(),
                     note: String::new(),
                     note_names: None,
-                    current: false,
+                    current: front == last,
                 });
             }
             let near = grid.camera(front);
@@ -541,8 +572,8 @@ impl OverviewMode {
         self.lift(desktop, wm);
     }
 
-    /// Hang the carried window under the pointer, above all pictures and at the size it has in
-    /// them.
+    /// Hang the carried window under the pointer, above all pictures and at the size it has in the
+    /// one below it: a long strip is smaller than the others.
     fn lift(&self, desktop: &mut Desktop, wm: &WmState) {
         let Some((window, at)) = self.hand else {
             return;
@@ -559,13 +590,20 @@ impl OverviewMode {
         else {
             return;
         };
+        let below = match drag.over() {
+            Some(Over::Workspace(ws, _)) => (self.pictures.iter())
+                .find(|(of, _)| *of == ws)
+                .and_then(|(_, r)| Some(r.h / wm.workspace_output_rect(ws)?.h)),
+            _ => None,
+        };
+        let scale = below.unwrap_or(scale);
         let held = drag.held(p.outer);
         p.space = Some(HAND);
         p.shown = Shown::Normal;
         p.carried = Some(held);
         p.view = Some(View {
             offset: Point::new(at.x - held.x, at.y - held.y),
-            scale,
+            scale: scale * p.zoom,
             opacity: 1.0,
             motion: Motion::Follow,
         });
@@ -590,11 +628,13 @@ impl OverviewMode {
             let Some(output) = output.and_then(|o| wm.outputs.get(&o)) else {
                 return Over::Nothing;
             };
-            let scale = output.rect.w / picture.w;
+            // The strip's own place, without its scroll, is where it is on the screen.
+            let scroll = wm.strip_scroll(*ws).unwrap_or(0.0);
+            let scale = output.rect.h / picture.h;
             return Over::Workspace(
                 *ws,
                 Point::new(
-                    output.rect.x + (at.x - picture.x) * scale,
+                    output.rect.x + (at.x - picture.x) * scale - scroll,
                     output.rect.y + (at.y - picture.y) * scale,
                 ),
             );
@@ -627,16 +667,21 @@ impl OverviewMode {
         joins: bool,
     ) {
         let t = self.progress.clamp(0.0, 1.0);
-        let strip = wm.strip_scroll(ws);
+        let scroll = wm.strip_scroll(ws).unwrap_or(0.0);
+        let more = wm.strip_overflow(ws);
         for space in &mut desktop.spaces {
             if WorkspaceId::from(space.id) != ws {
                 continue;
             }
-            let base = space.id == SpaceId::from(ws);
-            // The strip is drawn shifted by its scroll; the still space above it is not.
-            let scroll = strip.filter(|_| base).unwrap_or(0.0);
+            // All of the strip is in the picture. The still space above it is where the output is
+            // on the strip, so what floats stays above the same windows.
+            let at = if space.id == SpaceId::from(ws) {
+                0.0
+            } else {
+                scroll
+            };
             let shifted = |v: View| View {
-                offset: Point::new(v.offset.x - scroll * v.scale, v.offset.y),
+                offset: Point::new(v.offset.x + at * v.scale, v.offset.y),
                 ..v
             };
             let start = if space.view.is_visible() {
@@ -655,13 +700,10 @@ impl OverviewMode {
                 }),
             }
             .put(space);
-            // The shadows of its windows go into the gap; what a strip has beyond its edge is cut.
-            let more = if strip.is_some() {
-                0.0
-            } else {
-                PICTURE_EDGE / grid.far(i).scale
-            };
-            space.picture = Some(Rect::new(rect.x + scroll, rect.y, rect.w, rect.h).expand(more));
+            // The shadows of its windows go into the gap.
+            let edge = PICTURE_EDGE / grid.far(i).scale;
+            let whole = Rect::new(rect.x - at, rect.y, rect.w + more, rect.h);
+            space.picture = Some(whole.expand(edge));
         }
     }
 
@@ -676,8 +718,8 @@ impl OverviewMode {
         rect: Rect,
     ) {
         let picture = grid.pictures[i];
-        let scale = picture.w / rect.w;
-        let strip = wm.strip_scroll(ws);
+        let scale = picture.h / rect.h;
+        let scroll = wm.strip_scroll(ws).unwrap_or(0.0);
         let first = self.tiles.len();
         for p in desktop.placements() {
             let Some(space) = p.space.filter(|s| WorkspaceId::from(*s) == ws) else {
@@ -687,7 +729,7 @@ impl OverviewMode {
                 continue;
             }
             let place = match p.shown {
-                Shown::Normal => Some(p.outer),
+                Shown::Normal => Some(p.place()),
                 // Behind another tab, what was typed finds it by its title.
                 Shown::Hidden if self.found.is_some() => title_of(desktop, wm, p.window),
                 _ => None,
@@ -695,9 +737,14 @@ impl OverviewMode {
             let Some(place) = place else {
                 continue;
             };
-            let scroll = strip.filter(|_| space == SpaceId::from(ws)).unwrap_or(0.0);
+            // What floats does not scroll with the strip.
+            let at = if space == SpaceId::from(ws) {
+                0.0
+            } else {
+                scroll
+            };
             let drawn = Rect::new(
-                picture.x + (place.x - scroll - rect.x) * scale,
+                picture.x + (place.x + at - rect.x) * scale,
                 picture.y + (place.y - rect.y) * scale,
                 place.w * scale,
                 place.h * scale,
@@ -903,7 +950,13 @@ impl OverviewMode {
         let Some(action) = bound else {
             return ModeOutcome::Consumed;
         };
-        let action = self.aimed(action, wm);
+        let Some(action) = self.marks(action) else {
+            return ModeOutcome::Consumed;
+        };
+        let action = self.aimed(&action, wm);
+        if keeps_the_mark(&action) {
+            self.moving = self.marked_window().or(wm.focused_window());
+        }
         if goes_to_a_workspace(&action) {
             ModeOutcome::Pop {
                 commit: Some(action),
@@ -921,31 +974,77 @@ impl OverviewMode {
         }
     }
 
-    /// The user's binding `action`, with what moves or closes a window aimed at the marked one.
-    /// The others work on what has the focus, as always.
+    /// Do what the user's binding `action` does to the mark: `focus <direction>` goes on from what
+    /// is marked, as the plain arrows do, and the focus stays. Returns what else it does.
+    fn marks(&mut self, action: &InputAction) -> Option<InputAction> {
+        let mut is_other = |command: &WmCommand| {
+            match command {
+                WmCommand::FocusDirection(Direction::Left) => self.go(-1.0, 0.0),
+                WmCommand::FocusDirection(Direction::Right) => self.go(1.0, 0.0),
+                WmCommand::FocusDirection(Direction::Up) => self.go(0.0, -1.0),
+                WmCommand::FocusDirection(Direction::Down) => self.go(0.0, 1.0),
+                _ => return true,
+            }
+            false
+        };
+        match action {
+            InputAction::Wm(command) => is_other(command).then(|| action.clone()),
+            InputAction::WmSequence {
+                commands,
+                raw_command,
+            } => {
+                let others: Vec<_> = commands.iter().filter(|c| is_other(c)).cloned().collect();
+                (!others.is_empty()).then(|| InputAction::WmSequence {
+                    commands: others,
+                    raw_command: raw_command.clone(),
+                })
+            }
+            _ => Some(action.clone()),
+        }
+    }
+
+    /// The user's binding `action`, with what moves or closes a window aimed at the marked one,
+    /// and with nothing to do when something else than a window is marked. What moves it goes from
+    /// where that window is, as the workspaces are shown. `move workspace to output` takes the
+    /// marked window's workspace, or the empty one in front when that is marked. The others work
+    /// on what has the focus, as always.
     fn aimed(&self, action: &InputAction, wm: &WmState) -> InputAction {
-        let node = self
-            .marked_window()
+        // Until it is first drawn nothing is marked, and the focus says what is meant.
+        let drawn = self.marked.is_some() || self.found.is_some();
+        let window = if drawn {
+            self.marked_window()
+        } else {
+            wm.focused_window()
+        };
+        let node = window
             .filter(|w| wm.focused_window() != Some(*w))
             .and_then(|w| wm.window_to_node.get(&w));
-        let Some(node) = node else {
-            return action.clone();
-        };
-        let aim = |command: &WmCommand| match command {
-            WmCommand::MoveToWorkspace(_)
+        let from = window.and_then(|w| wm.workspace_of(*wm.window_to_node.get(&w)?));
+        let in_front = matches!(self.marked, Some(Target::Workspace(ws)) if wm.active_workspace_id() == Some(ws));
+        let aim = |command: &WmCommand| match self.as_shown(command, from, wm) {
+            command @ (WmCommand::MoveToWorkspace(_)
             | WmCommand::MoveToWorkspaceNumber(_)
             | WmCommand::MoveToOutput(_)
             | WmCommand::MoveToMark(_)
             | WmCommand::MoveToScratchpad
-            | WmCommand::KillFocused => WmCommand::WithCriteria {
-                criteria: Box::new(WindowCriteria {
-                    con_id: Some(node.raw()),
-                    ..WindowCriteria::default()
-                }),
-                same_match: false,
-                inner: Box::new(command.clone()),
+            | WmCommand::MoveShown { .. }
+            | WmCommand::MoveWorkspaceToOutput(_)
+            | WmCommand::KillFocused) => match node {
+                Some(node) => WmCommand::WithCriteria {
+                    criteria: Box::new(WindowCriteria {
+                        con_id: Some(node.raw()),
+                        ..WindowCriteria::default()
+                    }),
+                    same_match: false,
+                    inner: Box::new(command),
+                },
+                None if matches!(command, WmCommand::MoveWorkspaceToOutput(_)) && in_front => {
+                    command
+                }
+                None if drawn && window.is_none() => WmCommand::Nop(None),
+                None => command,
             },
-            other => other.clone(),
+            other => other,
         };
         match action {
             InputAction::Wm(command) => InputAction::Wm(aim(command)),
@@ -959,6 +1058,106 @@ impl OverviewMode {
             other => other.clone(),
         }
     }
+
+    /// `command` for a window on `from`, when it says where to go from what a screen shows: here
+    /// every workspace is in sight, so it goes by the pictures.
+    fn as_shown(&self, command: &WmCommand, from: Option<WorkspaceId>, wm: &WmState) -> WmCommand {
+        let step = |direction, px| WmCommand::MoveShown {
+            direction,
+            px,
+            beyond: from.and_then(|ws| self.beyond(ws, direction, wm)),
+        };
+        match command {
+            WmCommand::MoveDirection(direction) => step(*direction, 10.0),
+            WmCommand::MoveDirectionBy { direction, px } => step(*direction, *px),
+            WmCommand::MoveToWorkspace(name) => {
+                let (by, across) = match name.as_str() {
+                    "next" => (1, true),
+                    "prev" => (-1, true),
+                    "next_on_output" => (1, false),
+                    "prev_on_output" => (-1, false),
+                    _ => return command.clone(),
+                };
+                let to = from.and_then(|ws| wm.neighbour_workspace(ws, by, across));
+                let to = to.and_then(|ws| wm.workspaces.get(&ws));
+                to.map_or_else(
+                    || command.clone(),
+                    |ws| WmCommand::MoveToWorkspace(ws.name.clone()),
+                )
+            }
+            _ => command.clone(),
+        }
+    }
+
+    /// The workspace after `ws` in direction `dir`: left and right go through those of its screen
+    /// in the order they are shown, from row to row, and up and down through the rows. Only past
+    /// the last one it is the nearest of the next screen that shows its own. The empty place counts
+    /// only on a screen that has nothing else: with a window it goes to its place in the order.
+    fn beyond(&self, ws: WorkspaceId, dir: Direction, wm: &WmState) -> Option<WorkspaceId> {
+        let output = wm.workspaces.get(&ws)?.output?;
+        let next_screen = || {
+            wm.output_in_direction(output, dir)
+                .filter(|o| is_shown_on(*o, wm))
+        };
+        let with_windows = |on: OutputId| {
+            let mut there = wm.workspaces_on_output(on);
+            let empty = empty_on(wm, on);
+            there.retain(|w| Some(*w) != empty);
+            there
+        };
+        if dir.is_horizontal() {
+            let here = with_windows(output);
+            let at = here.iter().position(|w| *w == ws)?;
+            let beside = if dir.is_forward() {
+                here.get(at + 1)
+            } else {
+                at.checked_sub(1).and_then(|i| here.get(i))
+            };
+            return beside.copied().or_else(|| {
+                let next = next_screen()?;
+                let there = with_windows(next);
+                let nearest = if dir.is_forward() {
+                    there.first()
+                } else {
+                    there.last()
+                };
+                nearest.copied().or_else(|| empty_on(wm, next))
+            });
+        }
+        let from = self.pictures.iter().find(|(w, _)| *w == ws)?.1;
+        let ahead = |r: &Rect| {
+            if dir.is_forward() {
+                r.y - from.y
+            } else {
+                from.y - r.y
+            }
+        };
+        let nearest = |on: OutputId| {
+            let those = with_windows(on);
+            let there = (self.pictures.iter()).filter(|(w, r)| ahead(r) > 1.0 && those.contains(w));
+            let aside = |r: &Rect| (r.center().x - from.center().x).abs();
+            let by_row = |a: &Rect, b: &Rect| {
+                (ahead(a).total_cmp(&ahead(b))).then(aside(a).total_cmp(&aside(b)))
+            };
+            there.min_by(|a, b| by_row(&a.1, &b.1)).map(|(w, _)| *w)
+        };
+        nearest(output).or_else(|| {
+            let next = next_screen()?;
+            nearest(next).or_else(|| empty_on(wm, next))
+        })
+    }
+}
+
+/// Whether the overview is on `output`: one with something fullscreen and without the focus is
+/// left alone.
+fn is_shown_on(output: OutputId, wm: &WmState) -> bool {
+    wm.focused_output == Some(output) || !wm.is_output_covered(output)
+}
+
+/// The empty workspace that `output` shows. One that is not shown goes away with its last window.
+fn empty_on(wm: &WmState, output: OutputId) -> Option<WorkspaceId> {
+    let shown = wm.outputs.get(&output)?.active_workspace;
+    (wm.window_count_on(shown) == 0).then_some(shown)
 }
 
 /// Whether each of `words`, in lower case, is in the title or the app of `window`.
@@ -1039,6 +1238,26 @@ pub fn on_panel(scene: &SceneGraph, pos: Point) -> bool {
         .filter(|h| h.is_layer)
         .and_then(|h| scene.get(h.node_id))
         .is_some_and(|n| n.z_index >= 0)
+}
+
+/// Whether `action` moves the marked window, alone or with its workspace, which then stays marked
+/// wherever the focus goes.
+fn keeps_the_mark(action: &InputAction) -> bool {
+    let moves = |c: &WmCommand| {
+        let c = match c {
+            WmCommand::WithCriteria { inner, .. } => &**inner,
+            other => other,
+        };
+        matches!(
+            c,
+            WmCommand::MoveShown { .. } | WmCommand::MoveWorkspaceToOutput(_)
+        )
+    };
+    match action {
+        InputAction::Wm(command) => moves(command),
+        InputAction::WmSequence { commands, .. } => commands.iter().any(moves),
+        _ => false,
+    }
 }
 
 fn goes_to_a_workspace(action: &InputAction) -> bool {

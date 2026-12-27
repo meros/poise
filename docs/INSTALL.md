@@ -2,6 +2,7 @@
 
 - [What you need](#what-you-need)
 - [Install](#install)
+- [Stay on a release](#stay-on-a-release)
 - [Try it first](#try-it-first)
 - [Log in](#log-in)
 - [Screen sharing](#screen-sharing)
@@ -57,6 +58,21 @@ nix profile add github:meros/poise
 ```
 
 From a checkout it is `git clone https://github.com/meros/poise && cd poise && nix profile add .`
+
+### Stay on a release
+
+`github:meros/poise` is the newest `main`. A tag from the [list of
+releases](https://github.com/meros/poise/releases) keeps you on that version:
+
+```nix
+inputs.poise.url = "github:meros/poise/<tag>";
+```
+
+In a Nix profile, `nix profile add github:meros/poise/<tag>`. A tag never moves, so `nix flake update`
+and `nix profile upgrade` change nothing then. To update, read "What you must do" in the [release
+notes](RELEASE_NOTES.md). Then write the new tag in the flake and rebuild, or `nix profile remove poise`
+and add the new one, and [switch](#update). Posture has tags of its own; the notes say which two were
+tested together.
 
 ### What you get
 

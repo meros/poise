@@ -717,7 +717,7 @@ impl ShellI3 {
             };
             let _ = wm.event(world, &Event::Request { window, request });
         }
-        let rect = wm.window_rect(window)?;
+        let rect = wm.frame_rect(window)?;
         let fullscreen = wm.is_window_fullscreen(window);
         let floating = wm
             .window_to_node

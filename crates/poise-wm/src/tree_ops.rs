@@ -251,6 +251,14 @@ impl WmState {
         crate::desktop::viewport_of(self.workspaces.get(&ws)?)
     }
 
+    /// How much wider than the output the strip of `ws` is: how far it can scroll. 0 without one.
+    #[must_use]
+    pub fn strip_overflow(&self, ws: WorkspaceId) -> f32 {
+        let viewport = (self.workspaces.get(&ws))
+            .and_then(|ws| ws.engine_state.engine(ws.layout_engine).viewport());
+        viewport.map_or(0.0, |v| v.max)
+    }
+
     /// Something fullscreen covers `output`: on its visible workspace, or on all outputs.
     #[must_use]
     pub fn is_output_covered(&self, output: OutputId) -> bool {

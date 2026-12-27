@@ -7,7 +7,10 @@
 //! every window at once, are made over a few frames, nearest first. Until then a window is drawn from
 //! its full picture, which is just as new.
 
-use poise_math::Rect;
+use poise_math::{
+    ColorDescription, ColorPrimaries, Rect, RenderingIntent, SurfaceColorTransform,
+    TransferFunction,
+};
 use poise_scene::SurfaceId;
 
 use crate::graph::{PassKind, RenderGraph};
@@ -34,6 +37,28 @@ pub struct Wanted {
     pub opaque: bool,
     /// Where it is drawn.
     pub at: Rect,
+}
+
+/// How a copy is decoded: as sRGB, to the scene's primaries.
+#[must_use]
+pub fn decoding(working: &ColorPrimaries) -> SurfaceColorTransform {
+    SurfaceColorTransform::new(
+        &ColorDescription::srgb(),
+        working,
+        RenderingIntent::Perceptual,
+    )
+}
+
+/// Whether the copy of a client with the colours `color` blends as in sRGB. Its full picture does
+/// too, so a translucent window does not get more see-through when it is drawn small.
+#[must_use]
+pub fn blends_in_srgb(
+    srgb_blend: bool,
+    color: &ColorDescription,
+    opaque: bool,
+    opacity: f32,
+) -> bool {
+    srgb_blend && color.transfer == TransferFunction::Srgb && (!opaque || opacity < 0.999)
 }
 
 /// The copies `graph` wants.

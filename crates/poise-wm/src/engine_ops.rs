@@ -1,9 +1,11 @@
 //! How the WM asks a workspace's [`LayoutEngine`] about its tiled windows.
 
+use poise_math::Rect;
+
 use crate::command::CommandError;
-use crate::id::{NodeId, WorkspaceId};
+use crate::id::{NodeId, WindowId, WorkspaceId};
 use crate::layout::{EngineCommand, EngineView, LayoutEngine};
-use crate::state::{WmEvent, WmState};
+use crate::state::{ContainerChange, WmEvent, WmState};
 
 impl WmState {
     /// The tiled windows of `ws` in tree pre-order: what an engine places.
@@ -62,6 +64,36 @@ impl WmState {
         Some(result)
     }
 
+    /// The tiled windows of `ws` that its engine shows zoomed out, and how large.
+    pub(crate) fn zoomed_tiles(&self, ws: WorkspaceId) -> Option<(Vec<NodeId>, f32)> {
+        let workspace = self.workspaces.get(&ws)?;
+        let zoom = workspace
+            .engine_state
+            .engine(workspace.layout_engine)
+            .zoom()?;
+        let mut tiles = self.engine_windows(ws);
+        tiles.drain(..zoom.from.min(tiles.len()));
+        tiles.retain(|id| self.fullscreen_ancestor(*id).is_none());
+        Some((tiles, zoom.scale))
+    }
+
+    /// How large the window `id` is shown by the engine of its workspace: 1, or less when it is
+    /// zoomed out.
+    pub(crate) fn tile_zoom(&self, id: NodeId) -> f32 {
+        self.workspace_of(id)
+            .and_then(|ws| self.zoomed_tiles(ws))
+            .filter(|(tiles, _)| tiles.contains(&id))
+            .map_or(1.0, |(_, scale)| scale)
+    }
+
+    /// The rect that the frame of `window` is laid out in: [`Self::window_rect`], or a larger one
+    /// around the same center when its engine shows it zoomed out.
+    #[must_use]
+    pub fn frame_rect(&self, window: WindowId) -> Option<Rect> {
+        let id = *self.window_to_node.get(&window)?;
+        Some(self.window_rect(window)?.scaled(1.0 / self.tile_zoom(id)))
+    }
+
     /// `poise_layout ...` on the focused workspace.
     pub(crate) fn engine_command(
         &mut self,
@@ -75,6 +107,18 @@ impl WmState {
             .with_engine(ws, |engine, view| engine.command(view, cmd))
             .unwrap_or_else(|| Err("No workspace is focused".into()))
             .map_err(CommandError::failed)?;
+        if let Some((id, other)) = outcome.swap {
+            // To trade places is to trade fullscreen too, which would put the wrong one in front.
+            if self.fullscreen_on(ws).is_some() {
+                return Err(CommandError::failed("A window is fullscreen here"));
+            }
+            self.swap_places(id, other);
+            self.lifted = Some(id);
+            self.announce_window(id, ContainerChange::Move, events);
+        }
+        if outcome.side_chosen {
+            self.split_command_seq = self.split_command_seq.wrapping_add(1);
+        }
         if outcome.relayout {
             self.mark_dirty(ws);
         }
