@@ -266,7 +266,7 @@ impl WmState {
     /// The floating container whose center is the closest one in direction `dir`.
     fn floating_neighbour(&self, id: NodeId, dir: Direction) -> Option<NodeId> {
         let along = |n: NodeId| {
-            let center = self.containers[&n].floating_rect.center();
+            let center = self.floating_outer(n).center();
             if dir.is_horizontal() {
                 center.x
             } else {

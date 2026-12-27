@@ -6,7 +6,9 @@ mod rules;
 mod words;
 
 use poise_shell::input_settings::InputChange;
-use poise_types::{BadValue, HideCursor, LookKind, Privacy, Setting, TitleClass, TitleColors};
+use poise_types::{
+    BadValue, Border, HideCursor, LookKind, Privacy, Setting, TitleClass, TitleColors,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -275,11 +277,13 @@ pub enum WmCommand {
     SetSticky(bool),
     /// `urgent enable|disable`: the window asks for attention, or no longer.
     SetUrgent(bool),
-    SetBorderNone(bool),
-    /// `border toggle`: a border, or none.
+    /// `border normal|pixel|none [<width>]`.
+    SetBorder {
+        border: Border,
+        width: Option<f32>,
+    },
+    /// `border toggle`: no border, or what the window has without a rule.
     ToggleBorder,
-    /// `border pixel <n>`: a border of this width around the window.
-    SetBorderWidth(f32),
     /// `opacity [set|plus|minus] <n>`.
     SetOpacity(Adjust),
     /// `dim_inactive <n>`: how much the window is dimmed without focus.

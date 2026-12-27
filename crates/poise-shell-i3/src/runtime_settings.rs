@@ -372,8 +372,12 @@ mod tests {
         let gaps = (wm.inner_gap, wm.outer_gap, wm.side_gaps, &wm.workspace_gaps);
         let own: Vec<_> = wm.workspaces.values().map(|w| w.gaps).collect();
         format!(
-            "{edge:?} {gaps:?} {own:?} {} {:?} {} {:?}",
-            wm.border_width, wm.floating_border_width, wm.smart_corner_radius, wm.settings_now
+            "{edge:?} {gaps:?} {own:?} {} {:?} {:?} {} {:?}",
+            wm.border_width,
+            wm.floating_border_width,
+            wm.floating_border,
+            wm.smart_corner_radius,
+            wm.settings_now
         )
     }
 
@@ -383,6 +387,7 @@ mod tests {
         for line in [
             "default_border pixel 7",
             "default_floating_border pixel 0",
+            "default_floating_border normal 2",
             "corner_radius 3",
             "smart_corner_radius on",
             "blur_xray on",

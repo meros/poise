@@ -86,7 +86,7 @@ impl SceneReconciler {
         }
 
         let style = &p.frame.style;
-        let border_w = self.metrics.1.border_width(p.frame.kind, style);
+        let border_w = self.metrics.1.border_width(p.frame.kind, style, p.zoom);
         let frame = self.edge_frame(p, desktop, border_w, false, true, now_ms);
         for (id, rect) in [
             (entry.group_node, p.outer),

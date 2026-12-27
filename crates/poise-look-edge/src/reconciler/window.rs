@@ -415,7 +415,7 @@ impl SceneReconciler {
         let style = &p.frame.style;
 
         let laid_out = Dress {
-            border: self.metrics.1.border_width(p.frame.kind, style),
+            border: self.metrics.1.border_width(p.frame.kind, style, p.zoom),
             radius: if is_fullscreen {
                 0.0
             } else {

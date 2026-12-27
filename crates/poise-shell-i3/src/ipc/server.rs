@@ -467,7 +467,7 @@ mod tests {
             !server.note_without_effect("inhibit_idle focus"),
             "said before"
         );
-        assert!(server.note_without_effect("inhibit_idle open, border normal"));
+        assert!(server.note_without_effect("inhibit_idle open, border csd"));
         assert_eq!(server.without_effect.len(), 2);
         drop(server);
         let _ = std::fs::remove_file(path);

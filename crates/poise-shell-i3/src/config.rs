@@ -321,6 +321,7 @@ pub(crate) fn set_appearance(wm: &mut WmState, appearance: &AppearanceConfig, lo
     let appearance = appearance.for_look(look);
     wm.border_width = appearance.border_width;
     wm.floating_border_width = appearance.floating_border_width;
+    wm.floating_border = appearance.floating_border;
     wm.smart_borders = appearance.smart_borders;
     wm.hide_edge_borders = appearance.hide_edge_borders;
     wm.hide_lone_tab = appearance.hide_lone_tab;

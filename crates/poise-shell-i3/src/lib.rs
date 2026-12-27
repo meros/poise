@@ -433,33 +433,6 @@ impl ShellI3 {
         }
     }
 
-    /// The size to tell each window when its frame is the rect given: what the look's frame for
-    /// it leaves. The same rule as the content that is drawn (`LookMetrics::content_rect`).
-    pub fn configure_sizes(
-        &mut self,
-        world: &World,
-        frames: impl IntoIterator<Item = (WindowId, poise_math::Rect)>,
-    ) -> Vec<(WindowId, (i32, i32))> {
-        self.refresh_look_scales(world);
-        let styles = self.presence.styles(&self.wm);
-        let metrics = self.look.output_metrics(&self.look_scales);
-        let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
-        frames
-            .into_iter()
-            .map(|(window, rect)| {
-                let content = desktop.placement(window).map_or(rect, |p| {
-                    self.look.metrics_of(p.plan.output).content_rect(
-                        p.frame.kind,
-                        &p.frame.style,
-                        rect,
-                    )
-                });
-                let (_, _, w, h) = content.to_i32_rounded();
-                (window, (w.max(1), h.max(1)))
-            })
-            .collect()
-    }
-
     /// The WM asked to configure `window`: its plan gets a new serial, so the engine sends a
     /// configure even when nothing in it changed.
     pub fn request_configure(&mut self, window: WindowId) {
@@ -725,35 +698,21 @@ impl ShellI3 {
             };
             let _ = wm.event(world, &Event::Request { window, request });
         }
-        let rect = wm.frame_rect(window)?;
-        let fullscreen = wm.is_window_fullscreen(window);
-        let floating = wm
-            .window_to_node
-            .get(&window)
-            .is_some_and(|&nid| wm.is_floating(nid));
-        let states = poise_shell::WindowStates {
-            tiled: if fullscreen || floating {
-                poise_shell::Edges::NONE
-            } else {
-                poise_shell::Edges::ALL
-            },
-            fullscreen,
-            activated: wm.focused_window() == Some(window),
-            ..poise_shell::WindowStates::default()
-        };
-        let output = wm.window_output(window);
-        // The content size comes from the look's frame of the window in that layout: measure it
-        // on the copy, with a cache of its own, and put the real ones back.
+        // The copy is laid out with a cache of its own, as the real one will be.
         let real_wm = std::mem::replace(&mut self.wm, wm);
         let real_cache = std::mem::take(&mut self.desktop_cache);
-        let size = self.configure_sizes(world, [(window, rect)])[0].1;
+        let placed = self.current_desktop(world).placement(window);
+        let preview = placed.map(|p| {
+            let (_, _, w, h) = p.content.to_i32_rounded();
+            poise_shell::OpenPreview {
+                size: (w.max(1), h.max(1)),
+                states: p.plan.states,
+                output: p.plan.output,
+            }
+        });
         self.wm = real_wm;
         self.desktop_cache = real_cache;
-        Some(poise_shell::OpenPreview {
-            size,
-            states,
-            output,
-        })
+        preview
     }
 }
 

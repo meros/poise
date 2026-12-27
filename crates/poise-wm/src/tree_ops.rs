@@ -580,6 +580,7 @@ impl WmState {
             c.floating = before.floating;
             if before.floating {
                 c.floating_rect = before.floating_rect;
+                c.maximised = before.maximised;
                 c.scratchpad_area = before.scratchpad_area;
             }
         }

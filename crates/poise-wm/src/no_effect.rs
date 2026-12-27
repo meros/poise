@@ -31,10 +31,16 @@ impl NoEffect {
     }
 }
 
-/// `border normal|csd`, also in `default_border` and `default_floating_border`.
+/// `default_border normal`.
 pub const BORDER_NORMAL: NoEffect = NoEffect {
-    what: "border normal",
-    instead: "`normal` and `csd` are read as `pixel`",
+    what: "default_border normal",
+    instead: "a tile has no title bar, but in the look `retro`",
+};
+
+/// `border csd`, also in `default_border` and `default_floating_border`.
+pub const BORDER_CSD: NoEffect = NoEffect {
+    what: "border csd",
+    instead: "it is read as `normal`, and the app says who draws its title bar",
 };
 
 /// `output <name> bg <file> <mode> <colour>`.
@@ -205,7 +211,7 @@ pub(crate) fn part_of(segment: &str) -> Option<NoEffect> {
     let words: Vec<&str> = tokens.iter().map(String::as_str).collect();
     let (head, args) = words.split_first()?;
     match (head.to_ascii_lowercase().as_str(), args) {
-        ("border", ["normal" | "csd", ..]) => Some(BORDER_NORMAL),
+        ("border", ["csd", ..]) => Some(BORDER_CSD),
         ("output", [_, "bg" | "background", _, _, _, ..]) => Some(BACKGROUND_FALLBACK),
         ("output", [_, "bg" | "background" | "power" | "dpms", ..]) => None,
         ("output", [_, "transform", _, "clockwise" | "anticlockwise", ..]) => {
@@ -238,8 +244,7 @@ mod tests {
     #[test]
     fn a_command_with_no_or_only_part_of_its_effect_is_reported() {
         for (line, what) in [
-            ("border normal", "border normal"),
-            ("border csd", "border normal"),
+            ("border csd", "border csd"),
             ("urgent deny", "urgent deny"),
             ("workspace 2 output DP-1", "workspace <name> output"),
             ("seat * idle_inhibit keyboard", "seat"),
@@ -272,6 +277,7 @@ mod tests {
         for line in [
             "border none",
             "border pixel",
+            "border normal 3",
             "border pixel 3, opacity 0.9, corner_radius 4",
             "poise_edge lines off",
             "urgent allow",
@@ -281,7 +287,7 @@ mod tests {
             "input type:touchpad tap enabled",
             "input * xkb_switch_layout next",
             "workspace number 3 output x",
-            "exec 'notify; border normal, opacity 1'",
+            "exec 'notify; border csd, opacity 1'",
             "output * power off",
             "output X scale 2 position 0 0",
             "output X transform 90",
@@ -351,7 +357,7 @@ mod tests {
         wm.open_window("a", "a");
         let mut told = |line: &str| wm.run_commands_told(line).1.remove(0);
         for (line, part) in [
-            ("border normal 3", "read as `pixel`"),
+            ("border csd 3", "read as `normal`"),
             ("output O scale 1 subpixel rgb", "not supported"),
             ("output O bg /dev/null fit #102030", "default colour"),
             ("layer_effects bar 'blur on; shadows on'", "layer surfaces"),

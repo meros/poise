@@ -41,8 +41,10 @@ pub struct Grab {
 pub(crate) struct DragHome {
     /// When it was picked up.
     workspace: WorkspaceId,
+    /// Its [`crate::Container::floating_rect`].
     rect: Rect,
-    /// The last place it had that no fullscreen window covers.
+    maximised: bool,
+    /// The last such rect it had that no fullscreen window covers.
     in_reach: Rect,
 }
 
@@ -78,8 +80,8 @@ impl WmState {
         ((min_w, min_h), (max_w, max_h))
     }
 
-    /// Begin an interactive floating move/resize drag for `window`, returning its initial floating
-    /// rectangle if `window` is inside a visible, non-fullscreen floating container.
+    /// Begin an interactive floating move/resize drag for `window`, returning where it is with its
+    /// frame, if `window` is inside a visible, non-fullscreen floating container.
     pub fn begin_floating_drag(&mut self, window: crate::id::WindowId) -> Option<Rect> {
         let node = *self.window_to_node.get(&window)?;
         let top = self.toplevel(node);
@@ -87,16 +89,18 @@ impl WmState {
         if !c.floating || self.is_scratchpad_hidden(top) || self.has_fullscreen(top) {
             return None;
         }
-        let (workspace, rect) = (c.workspace, c.floating_rect);
+        let (workspace, rect, maximised) = (c.workspace, c.floating_rect, c.maximised);
+        let outer = self.floating_outer(top);
         self.active_floating_drag = Some(top);
         self.floating_drag_home = Some(DragHome {
             workspace,
             rect,
+            maximised,
             in_reach: rect,
         });
         self.held_edges = Edges::NONE;
-        self.snap_begin(rect);
-        Some(rect)
+        self.snap_begin(outer);
+        Some(outer)
     }
 
     /// The floating container that the pointer holds, if it still floats.
@@ -135,7 +139,7 @@ impl WmState {
     pub(crate) fn held_in_reach(&self) -> Option<(NodeId, Rect)> {
         let top = self.active_floating_drag?;
         let c = self.containers.get(&top).filter(|c| c.floating)?;
-        let to = self.workspace_at(c.floating_rect)?;
+        let to = self.workspace_at(self.floating_place(top))?;
         if to == c.workspace || self.is_scratchpad_hidden(top) {
             return None;
         }
@@ -236,6 +240,7 @@ impl WmState {
         if self.is_scratchpad_hidden(top) || self.has_fullscreen(top) {
             return events;
         }
+        self.leave_maximised(top, rect);
         let rect = self.snap_update(top, rect);
         let ((min_w, min_h), (max_w, max_h)) = self.floating_limits();
         let clamped = Rect::new(
@@ -245,8 +250,10 @@ impl WmState {
             rect.h.clamp(min_h, max_h),
         );
         // A single window that only moves, the usual step: nothing inside it to lay out.
+        self.set_floating_outer(top, clamped);
+        self.pending.dirty_layout.remove(&ws);
+        let own = self.containers[&top].floating_rect;
         let moves = self.containers.get_mut(&top).is_some_and(|c| {
-            c.floating_rect = clamped;
             let moves = c.is_leaf() && c.rect.w == clamped.w && c.rect.h == clamped.h;
             if moves {
                 c.rect = clamped;
@@ -275,7 +282,7 @@ impl WmState {
         let to = self.workspace_at(clamped).filter(|to| *to != ws);
         let waits = to.is_some_and(|to| self.fullscreen_over(to, top).is_some());
         if !waits && let Some(home) = &mut self.floating_drag_home {
-            home.in_reach = clamped;
+            home.in_reach = own;
         }
         if on_output
             && !waits
@@ -307,6 +314,20 @@ impl WmState {
         events
     }
 
+    /// A maximised window that is moved gets its own size back, under the pointer; one that is
+    /// resized starts from the size it is shown at.
+    fn leave_maximised(&mut self, top: NodeId, rect: Rect) {
+        if !self.containers.get(&top).is_some_and(|c| c.maximised) {
+            return;
+        }
+        if self.held_edges == Edges::NONE {
+            self.snap_out(self.floating_place(top).size(), rect);
+        }
+        if let Some(c) = self.containers.get_mut(&top) {
+            c.maximised = false;
+        }
+    }
+
     /// Finish an interactive floating drag/resize and emit a single layout checkpoint.
     pub fn end_floating_drag(&mut self, window: crate::id::WindowId) -> Vec<WmEvent> {
         let mut events = Vec::new();
@@ -324,9 +345,10 @@ impl WmState {
         let Some((ws, rect)) = self
             .containers
             .get(&top)
-            .filter(|c| c.floating)
-            .map(|c| (c.workspace, c.floating_rect))
+            .filter(|c| c.floating && !c.maximised)
+            .map(|c| (c.workspace, self.floating_place(top)))
         else {
+            // One that is maximised still was not moved.
             return events;
         };
         if self.is_scratchpad_hidden(top) {
@@ -399,6 +421,7 @@ impl WmState {
         let from = self.containers[&top].workspace;
         if let Some(c) = self.containers.get_mut(&top) {
             c.floating_rect = home.rect;
+            c.maximised = home.maximised;
         }
         if from != home.workspace {
             self.add_floating(home.workspace, top);
@@ -429,14 +452,14 @@ impl WmState {
         )
     }
 
-    /// Move a floating container to `rect`. It goes to the workspace of the output that its
-    /// center is on, or nearest to.
+    /// Move a floating container, its title bar included, to `rect`. It goes to the workspace of
+    /// the output that its center is on, or nearest to.
     pub(crate) fn place_floating(&mut self, id: NodeId, rect: Rect, events: &mut Vec<WmEvent>) {
-        let Some(c) = self.containers.get_mut(&id).filter(|c| c.floating) else {
+        let Some(ws) = (self.containers.get(&id).filter(|c| c.floating)).map(|c| c.workspace)
+        else {
             return;
         };
-        c.floating_rect = rect;
-        let ws = c.workspace;
+        self.set_floating_outer(id, rect);
         if self.is_scratchpad_hidden(id) {
             return;
         }

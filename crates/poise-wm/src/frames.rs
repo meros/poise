@@ -1,0 +1,290 @@
+//! What frame a window has, and where one that floats is with it.
+//!
+//! Both follow from facts: what the app asked, what the user's rule says, the role that the window
+//! has now, and where the user put it. Nothing here is kept, so any way to the same facts gives the
+//! same window.
+
+use poise_desktop::FrameKind;
+use poise_math::Rect;
+use poise_types::Border;
+
+use crate::id::{NodeId, WorkspaceId};
+use crate::state::WmState;
+use crate::tree::{Container, HideEdgeBorders, SmartBorders, WindowMeta};
+
+/// The frame of one window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowFrame {
+    pub kind: FrameKind,
+    /// The width of its border, in place of the look's.
+    pub border: Option<f32>,
+}
+
+impl WmState {
+    /// The frame of the window `meta` in `container`. `lone`: [`Self::hides_lone_border`] of its
+    /// workspace.
+    pub(crate) fn window_frame(
+        &self,
+        container: &Container,
+        meta: &WindowMeta,
+        lone: bool,
+    ) -> WindowFrame {
+        let kind = if container.fullscreen.is_fullscreen() {
+            FrameKind::Fullscreen
+        } else {
+            self.frame_at_rest(container, meta)
+        };
+        let border = if lone && !self.is_floating(container.id) {
+            Some(0.0)
+        } else {
+            self.own_border(container.id, meta)
+        };
+        WindowFrame { kind, border }
+    }
+
+    /// Which frame a window has when it is not fullscreen.
+    pub(crate) fn frame_at_rest(&self, container: &Container, meta: &WindowMeta) -> FrameKind {
+        let floats = container.floating;
+        let rule = meta.border.or(self.floating_border.filter(|_| floats));
+        if rule == Some(Border::None) {
+            FrameKind::Bare
+        } else if !meta.decoration.wants_bar()
+            || (floats && rule == Some(Border::Pixel))
+            || self.deco_rect_for_node(container.id).is_some()
+        {
+            // Its title is on the tab, if it has one.
+            FrameKind::Plain
+        } else if !floats {
+            FrameKind::Normal
+        } else if container.maximised {
+            FrameKind::Maximised
+        } else if meta.transient_for.is_some() {
+            FrameKind::Dialog
+        } else {
+            FrameKind::Floating
+        }
+    }
+
+    /// The width that a rule gives the border of a window.
+    fn own_border(&self, id: NodeId, meta: &WindowMeta) -> Option<f32> {
+        let floating = || self.floating_border_width.filter(|_| self.is_floating(id));
+        meta.border_width.or_else(floating)
+    }
+
+    /// Width of the border of `id` when it is shown, whatever `border none`, fullscreen or smart
+    /// borders say.
+    #[must_use]
+    pub fn border_thickness(&self, id: NodeId) -> f32 {
+        let meta = self.containers.get(&id).and_then(Container::as_leaf);
+        let floating = || self.floating_border_width.filter(|_| self.is_floating(id));
+        meta.map_or_else(floating, |meta| self.own_border(id, meta))
+            .unwrap_or(self.border_width)
+            .max(0.0)
+    }
+
+    /// The width of the border that `id` has now.
+    #[must_use]
+    pub fn effective_border_width(&self, id: NodeId) -> f32 {
+        let Some(c) = self.containers.get(&id) else {
+            return self.border_width.max(0.0);
+        };
+        let lone = self.hides_lone_border(c.workspace);
+        let Some(meta) = c.as_leaf() else {
+            let hidden = c.fullscreen.is_fullscreen() || (lone && !self.is_floating(id));
+            return if hidden {
+                0.0
+            } else {
+                self.border_thickness(id)
+            };
+        };
+        let frame = self.window_frame(c, meta, lone);
+        match frame.kind {
+            FrameKind::Fullscreen | FrameKind::Bare => 0.0,
+            _ => frame.border.unwrap_or(self.border_width).max(0.0),
+        }
+    }
+
+    /// `smart_borders` and `hide_edge_borders smart` take the border from a lone tiled window.
+    pub(crate) fn hides_lone_border(&self, ws: WorkspaceId) -> bool {
+        if self.tiled_window_count(ws) > 1 {
+            return false;
+        }
+        let no_gaps = self.effective_workspace_gaps(ws).is_none();
+        match (self.smart_borders, self.hide_edge_borders) {
+            (SmartBorders::On, _) | (_, HideEdgeBorders::Smart) => true,
+            (SmartBorders::NoGaps, _) | (_, HideEdgeBorders::SmartNoGaps) => no_gaps,
+            _ => false,
+        }
+    }
+
+    /// Height of the title bar on the floating container `id`, 0 without one. It is the same
+    /// while the window is maximised or fullscreen, so its place does not depend on that.
+    #[must_use]
+    pub fn title_bar_height(&self, id: NodeId) -> f32 {
+        let floating = self.containers.get(&id).filter(|c| c.floating);
+        floating
+            .and_then(|c| Some(self.frame_at_rest(c, c.as_leaf()?)))
+            .map_or(0.0, |kind| self.look_metrics.frame(kind).inner.top)
+    }
+
+    /// Where the floating container `id` is when it is neither maximised nor fullscreen, its title
+    /// bar included. The bar goes on top of [`Container::floating_rect`], so the content stays
+    /// where it is when the bar comes or goes; where the work area leaves no room above, the
+    /// window makes room. One that the pointer holds is where it is held.
+    #[must_use]
+    pub fn floating_place(&self, id: NodeId) -> Rect {
+        let Some(c) = self.containers.get(&id) else {
+            return Rect::ZERO;
+        };
+        let bar = self.title_bar_height(id);
+        let own = c.floating_rect;
+        let place = Rect::new(own.x, own.y - bar, own.w, own.h + bar);
+        if bar <= 0.0 || self.active_floating_drag == Some(id) {
+            return place;
+        }
+        let over = self.work_area(c.workspace).y - place.y;
+        place.translate(0.0, over.clamp(0.0, bar))
+    }
+
+    /// Where the floating container `id` goes, unless it is fullscreen.
+    pub(crate) fn floating_outer(&self, id: NodeId) -> Rect {
+        match self.containers.get(&id) {
+            Some(c) if c.maximised => self.work_area(c.workspace),
+            _ => self.floating_place(id),
+        }
+    }
+
+    /// Put the floating container `id` at `outer`, its title bar included. It is not maximised
+    /// from then on.
+    pub(crate) fn set_floating_outer(&mut self, id: NodeId, outer: Rect) {
+        let bar = self.title_bar_height(id).min(outer.h);
+        if let Some(c) = self.containers.get_mut(&id) {
+            c.floating_rect = Rect::new(outer.x, outer.y + bar, outer.w, outer.h - bar);
+            c.maximised = false;
+        }
+        self.mark_node_dirty(id);
+    }
+
+    /// The part of the output that panels leave to `ws`, without any gap.
+    pub(crate) fn work_area(&self, ws: WorkspaceId) -> Rect {
+        let output = self.workspaces.get(&ws).and_then(|ws| ws.output);
+        output
+            .and_then(|id| self.outputs.get(&id))
+            .map_or(Rect::new(0.0, 0.0, 1280.0, 720.0), |o| o.usable_area)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use poise_desktop::{FrameMetrics, Insets, LookMetrics};
+    use poise_shell::DecorationWish;
+
+    use super::*;
+    use crate::id::WindowId;
+
+    const BAR: f32 = 30.0;
+
+    /// A look with borders of 2 and a title bar on what floats, and one window.
+    fn wm() -> (WmState, WindowId, NodeId) {
+        let mut wm = WmState::new();
+        let _ = wm.add_output("a", Rect::new(0.0, 0.0, 1000.0, 800.0), 1.0);
+        wm.border_width = 2.0;
+        let mut look = LookMetrics::default();
+        for (kind, top) in [(FrameKind::Normal, 0.0), (FrameKind::Floating, BAR)] {
+            let inner = Insets {
+                top,
+                ..Insets::default()
+            };
+            look.frames
+                .insert(kind, FrameMetrics { border: 2.0, inner });
+        }
+        wm.look_metrics = look;
+        let (window, _) = wm.open_window("one", "app");
+        let id = wm.window_to_node[&window];
+        (wm, window, id)
+    }
+
+    fn kind(wm: &WmState, id: NodeId) -> FrameKind {
+        let c = &wm.containers[&id];
+        wm.window_frame(c, c.as_leaf().unwrap(), false).kind
+    }
+
+    fn run(wm: &mut WmState, command: &str) {
+        let (_, results) = wm.run_commands(command);
+        assert!(results.iter().all(Result::is_ok), "{command}: {results:?}");
+    }
+
+    #[test]
+    fn the_frame_follows_the_table_of_the_design() {
+        use DecorationWish::{Client, None as Never, Open, Server};
+        let (mut wm, window, id) = wm();
+        for wish in [Server, Open, Client, Never] {
+            wm.set_window_decoration(window, wish);
+            let own_bar = matches!(wish, Client | Never);
+            for (rule, bare, pixel) in [
+                ("border normal", false, false),
+                ("border pixel", false, true),
+                ("border none", true, false),
+            ] {
+                run(&mut wm, rule);
+                let expect = |tile: bool| match () {
+                    () if bare => FrameKind::Bare,
+                    () if own_bar || (pixel && !tile) => FrameKind::Plain,
+                    () if tile => FrameKind::Normal,
+                    () => FrameKind::Floating,
+                };
+                assert_eq!(kind(&wm, id), expect(true), "tile, {wish:?}, {rule}");
+                run(&mut wm, "floating enable");
+                assert_eq!(kind(&wm, id), expect(false), "float, {wish:?}, {rule}");
+                run(&mut wm, "fullscreen enable");
+                assert_eq!(kind(&wm, id), FrameKind::Fullscreen);
+                run(&mut wm, "fullscreen disable, floating disable");
+                assert_eq!(kind(&wm, id), expect(true), "tile again, {wish:?}, {rule}");
+            }
+        }
+    }
+
+    #[test]
+    fn default_floating_border_is_for_floats_and_a_rule_of_the_window_comes_first() {
+        let (mut wm, window, id) = wm();
+        wm.set_window_decoration(window, DecorationWish::Server);
+        wm.floating_border = Some(Border::Pixel);
+        assert_eq!(kind(&wm, id), FrameKind::Normal);
+        run(&mut wm, "floating enable");
+        assert_eq!(kind(&wm, id), FrameKind::Plain);
+        run(&mut wm, "border normal");
+        assert_eq!(kind(&wm, id), FrameKind::Floating);
+    }
+
+    #[test]
+    fn the_content_stays_when_the_bar_comes_and_the_window_stays_on_the_screen() {
+        let (mut wm, window, id) = wm();
+        run(&mut wm, "floating enable");
+        for (y, moved) in [(100.0, 0.0), (10.0, 20.0), (0.0, BAR)] {
+            wm.set_window_decoration(window, DecorationWish::Client);
+            let own = Rect::new(100.0, y, 400.0, 300.0);
+            wm.set_floating_outer(id, own);
+            assert_eq!(wm.floating_place(id), own);
+            wm.set_window_decoration(window, DecorationWish::Server);
+            let place = wm.floating_place(id);
+            assert_eq!(place, Rect::new(100.0, y - BAR + moved, 400.0, 330.0));
+            wm.set_window_decoration(window, DecorationWish::Client);
+            assert_eq!(wm.floating_place(id), own, "and back");
+        }
+    }
+
+    #[test]
+    fn a_session_of_an_older_poise_still_says_border_none() {
+        let (mut wm, _, id) = wm();
+        run(&mut wm, "border none");
+        let meta = wm.containers[&id].as_leaf().unwrap();
+        let mut json = serde_json::to_value(meta).unwrap();
+        assert_eq!(json["border_none"], true, "an older Poise reads this");
+        json.as_object_mut().unwrap().remove("border");
+        let read: WindowMeta = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(read.border, Some(Border::None));
+        json["border_none"] = false.into();
+        let read: WindowMeta = serde_json::from_value(json).unwrap();
+        assert_eq!(read.border, None);
+    }
+}

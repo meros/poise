@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use poise_math::Rect;
 use poise_shell::DecorationWish;
-use poise_types::Privacy;
+use poise_types::{Border, Privacy};
 use serde::{Deserialize, Serialize};
 
 use crate::command::Direction;
@@ -138,7 +138,9 @@ pub struct WindowMeta {
     pub app_id: String,
     pub pid: Option<i32>,
     pub foreign_toplevel_id: String,
-    pub border_none: bool,
+    /// What the user's rule says of the frame (`border`); `None` without a rule.
+    #[serde(flatten, with = "border_rule")]
+    pub border: Option<Border>,
     pub title_format: Option<String>,
     #[serde(default)]
     pub annotation: AgentAnnotation,
@@ -181,6 +183,34 @@ pub struct WindowMeta {
     /// no session, and undo leaves it.
     #[serde(skip)]
     pub decoration: DecorationWish,
+}
+
+/// [`WindowMeta::border`] in a session. An older Poise writes and reads only `border_none`.
+mod border_rule {
+    use poise_types::Border;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Stored {
+        #[serde(default)]
+        border_none: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        border: Option<Border>,
+    }
+
+    #[allow(clippy::ref_option, clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+    pub fn serialize<S: Serializer>(border: &Option<Border>, s: S) -> Result<S::Ok, S::Error> {
+        Stored {
+            border_none: *border == Some(Border::None),
+            border: border.filter(|b| *b != Border::None),
+        }
+        .serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Border>, D::Error> {
+        let stored = Stored::deserialize(d)?;
+        Ok(stored.border.or(stored.border_none.then_some(Border::None)))
+    }
 }
 
 /// Bounds of [`WindowMeta::view_scale`].
@@ -508,7 +538,13 @@ pub struct Container {
     /// This container itself floats (it is in its workspace's floating list or the scratchpad).
     /// For "floats, or is inside something that floats" use [`crate::WmState::is_floating`].
     pub floating: bool,
+    /// Where it floats, with its border and without Poise's title bar
+    /// ([`crate::WmState::floating_place`]). It stays the same while the window is maximised or
+    /// fullscreen.
     pub floating_rect: Rect,
+    /// It floats, and fills the space that the panels leave.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maximised: bool,
     /// For scratchpad containers: the output that `floating_rect` was last placed on. Showing it
     /// on another output scales the position accordingly.
     pub scratchpad_area: Rect,
@@ -533,6 +569,7 @@ impl Container {
             marks: Vec::new(),
             floating: false,
             floating_rect: Rect::ZERO,
+            maximised: false,
             scratchpad_area: Rect::ZERO,
             sticky: false,
             fullscreen: FullscreenMode::None,
@@ -609,6 +646,7 @@ impl Container {
             && self.marks == other.marks
             && self.floating == other.floating
             && self.floating_rect == other.floating_rect
+            && self.maximised == other.maximised
             && self.scratchpad_area == other.scratchpad_area
             && self.sticky == other.sticky
             && self.fullscreen == other.fullscreen

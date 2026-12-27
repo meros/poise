@@ -11,11 +11,12 @@ use poise_math::{Point, Rect, Size};
 use poise_shell::{Edges, Focus, SizeRule, WindowPlan, WindowStates};
 use poise_types::{OutputId, WindowId};
 
+use crate::frames::WindowFrame;
 use crate::id::{NodeId, WorkspaceId};
 use crate::layout::LayoutEngineKind;
 use crate::state::WmState;
 use crate::tiled_drag::TiledDrag;
-use crate::tree::{Container, HideEdgeBorders, LayoutMode, SmartBorders, WindowMeta, Workspace};
+use crate::tree::{Container, LayoutMode, WindowMeta, Workspace};
 use crate::workspace_transform::WorkspaceTransform;
 
 pub(super) fn desktop(
@@ -37,7 +38,7 @@ pub(super) fn desktop(
         hidden_borders: wm
             .workspaces
             .keys()
-            .map(|&ws| (ws, hides_lone_border(wm, ws)))
+            .map(|&ws| (ws, wm.hides_lone_border(ws)))
             .collect(),
         presented: wm
             .workspaces
@@ -249,19 +250,6 @@ pub(super) fn scrolled(view: View, x: f32) -> View {
     }
 }
 
-/// `smart_borders` and `hide_edge_borders smart` take the border from a lone tiled window.
-fn hides_lone_border(wm: &WmState, ws: WorkspaceId) -> bool {
-    if wm.tiled_window_count(ws) > 1 {
-        return false;
-    }
-    let no_gaps = wm.effective_workspace_gaps(ws).is_none();
-    match (wm.smart_borders, wm.hide_edge_borders) {
-        (SmartBorders::On, _) | (_, HideEdgeBorders::Smart) => true,
-        (SmartBorders::NoGaps, _) | (_, HideEdgeBorders::SmartNoGaps) => no_gaps,
-        _ => false,
-    }
-}
-
 /// On each output but the focused one, what the focus goes to when the user goes there.
 fn resting_focus(wm: &WmState) -> Vec<NodeId> {
     wm.outputs
@@ -302,19 +290,13 @@ impl Builder<'_> {
             .and_then(|o| self.metrics.get(&o))
             .unwrap_or(&self.no_metrics);
 
-        let mut frame = self.window_frame(container, meta, style, floating);
+        let frame = self.window_frame(container, meta, style, floating);
         // Zoomed out, the window is laid out larger around the same center, and the view brings it
         // back to its place. Its border is as wide on screen as that of the others.
         let zoom = self.zooms.get(&id).copied().unwrap_or(1.0);
         let outer = container.rect.scaled(1.0 / zoom);
-        if zoom != 1.0 {
-            let border = metrics.border_width(frame.kind, &frame.style);
-            if border > 0.0 {
-                frame.style.border_width = Some(border / zoom);
-            }
-        }
         let shown_scale = zoom * meta.view_scale;
-        let content = metrics.content_rect(frame.kind, &frame.style, outer);
+        let content = metrics.content_rect(frame.kind, &frame.style, outer, zoom);
         let (_, _, w, h) = content.to_i32_rounded();
         let tiled = !fullscreen && !floating;
         let space = self.space_of(container);
@@ -372,6 +354,7 @@ impl Builder<'_> {
                 states: WindowStates {
                     tiled: if tiled { Edges::ALL } else { Edges::NONE },
                     fullscreen,
+                    maximised: container.floating && container.maximised && !fullscreen,
                     activated: wm.focused_node == Some(id),
                     ..WindowStates::default()
                 },
@@ -518,24 +501,14 @@ impl Builder<'_> {
         floating: bool,
     ) -> Frame {
         let wm = self.wm;
-        let bare = meta.border_none && style.min_border.is_none() && style.border_width.is_none();
-        let kind = if container.fullscreen.is_fullscreen() {
-            FrameKind::Fullscreen
-        } else if bare {
-            FrameKind::Bare
-        } else if container.floating && meta.transient_for.is_some() {
-            FrameKind::Dialog
-        } else {
-            FrameKind::Normal
-        };
-        let rule = if !floating && self.hidden_borders.get(&container.workspace) == Some(&true) {
-            Some(0.0)
-        } else {
-            let floats = wm.floating_border_width.filter(|_| floating);
-            meta.border_width.or(floats)
-        };
-        if !bare {
-            style.border_width = style.border_width.or(rule);
+        let lone = self.hidden_borders.get(&container.workspace) == Some(&true);
+        let WindowFrame { mut kind, border } = wm.window_frame(container, meta, lone);
+        // What the shell shows on a window has a border also where the user wants none.
+        if kind == FrameKind::Bare && (style.min_border.is_some() || style.border_width.is_some()) {
+            kind = FrameKind::Plain;
+        }
+        if kind != FrameKind::Bare {
+            style.border_width = style.border_width.or(border);
         }
         style.blur = style.blur.or(meta.blur);
         // As in SwayFX: no gaps, no shadows between the tiles.
@@ -549,7 +522,7 @@ impl Builder<'_> {
             && wm.smart_corner_radius
             && wm.tiled_window_count(container.workspace) <= 1
             && wm.effective_workspace_gaps(container.workspace).is_none();
-        let radius = if fills_screen {
+        let radius = if fills_screen || (container.floating && container.maximised) {
             Some(0.0)
         } else {
             meta.corner_radius
@@ -558,11 +531,20 @@ impl Builder<'_> {
         style.dim_inactive = style.dim_inactive.or(meta.dim_inactive);
         let see_through = (meta.opacity < 1.0).then_some(meta.opacity);
         style.opacity = style.opacity.or(see_through);
-        let parts = PartSet::EMPTY.with(PartKind::Title).with(PartKind::Close);
+        let mut parts = PartSet::EMPTY;
+        if !matches!(
+            kind,
+            FrameKind::Plain | FrameKind::Bare | FrameKind::Fullscreen
+        ) {
+            parts = parts.with(PartKind::Title).with(PartKind::Close);
+        }
+        if matches!(kind, FrameKind::Floating | FrameKind::Maximised) {
+            parts = parts.with(PartKind::Maximise);
+        }
         Frame {
             kind,
             label: wm.container_tab_label(container.id).0,
-            parts: if floating && kind != FrameKind::Fullscreen {
+            parts: if floating && !matches!(kind, FrameKind::Fullscreen | FrameKind::Maximised) {
                 parts.with(PartKind::Edge)
             } else {
                 parts

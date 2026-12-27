@@ -226,7 +226,7 @@ impl WmState {
     }
 
     fn resize_floating(&mut self, id: NodeId, edge: ResizeEdge, px: f32) -> CommandResult {
-        let rect = self.containers[&id].floating_rect;
+        let rect = self.floating_place(id);
         let (min, max) = self.floating_limits();
         let (mut dw, mut dh) = (0.0, 0.0);
         if edge.is_horizontal() {
@@ -244,7 +244,7 @@ impl WmState {
             ResizeEdge::Up => (0.0, -dh),
             ResizeEdge::Right | ResizeEdge::Down => (0.0, 0.0),
         };
-        self.resize_floating_to(
+        self.set_floating_outer(
             id,
             Rect::new(rect.x + dx, rect.y + dy, rect.w + dw, rect.h + dh),
         );
@@ -252,14 +252,6 @@ impl WmState {
         self.last_resize = Some((id, moved_edges(edge, true)));
         self.last_resized_windows = self.windows_under(id).into_iter().collect();
         Ok(())
-    }
-
-    fn resize_floating_to(&mut self, id: NodeId, rect: Rect) {
-        if let Some(c) = self.containers.get_mut(&id) {
-            c.floating_rect = rect;
-            let ws = c.workspace;
-            self.mark_dirty(ws);
-        }
     }
 
     pub(super) fn resize_set(
@@ -290,11 +282,11 @@ impl WmState {
                 };
                 Ok(px.max(min).min(max))
             };
-            let rect = self.containers[&id].floating_rect;
+            let rect = self.floating_place(id);
             let (min, max) = self.floating_limits();
             let w = resolve(width, rect.w, area.w, min.0, max.0)?;
             let h = resolve(height, rect.h, area.h, min.1, max.1)?;
-            self.resize_floating_to(
+            self.set_floating_outer(
                 id,
                 Rect::new(
                     rect.x - (w - rect.w) / 2.0,

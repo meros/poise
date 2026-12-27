@@ -1,5 +1,7 @@
 //! The drop of a dragged tile: [`WmCommand::DropWindow`](crate::command::WmCommand::DropWindow).
 
+use poise_math::{Point, Rect};
+
 use super::CommandResult;
 use crate::command::{CommandError, Direction};
 use crate::id::{NodeId, WindowId, WorkspaceId};
@@ -92,11 +94,9 @@ impl WmState {
                     }
                     self.move_to_workspace_node(id, workspace);
                 }
-                if let Some(c) = self.containers.get_mut(&id) {
-                    c.floating_rect.x = x as f32;
-                    c.floating_rect.y = y as f32;
-                }
-                self.mark_dirty(workspace);
+                let size = self.floating_place(id).size();
+                let at = Point::new(x as f32, y as f32);
+                self.set_floating_outer(id, Rect::from_origin_size(at, size));
             }
         }
         let to = self.workspace_of(id).ok_or_else(gone)?;

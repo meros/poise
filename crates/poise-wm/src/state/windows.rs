@@ -1,11 +1,12 @@
 //! The life of a window: where it opens, what is known about it, and how it closes.
 
+use poise_desktop::FrameKind;
 use poise_math::Rect;
 use poise_shell::DecorationWish;
 use poise_types::Privacy;
 
 use super::WmState;
-use super::event::{ClosedWindow, ClosedWorkspace, ContainerContext, WmEvent};
+use super::event::{ClosedWindow, ClosedWorkspace, ContainerContext, ShownBorder, WmEvent};
 use crate::id::{NodeId, WindowId, WorkspaceId};
 use crate::tree::{AgentAnnotation, Container, LayoutMode, WindowMeta};
 
@@ -180,7 +181,7 @@ impl WmState {
             app_id,
             pid: None,
             foreign_toplevel_id: format!("poise-win-{}", window.raw()),
-            border_none: false,
+            border: None,
             title_format: None,
             annotation: AgentAnnotation::default(),
             shell: crate::tree::WindowShell::XdgShell,
@@ -320,7 +321,10 @@ impl WmState {
         let Some(&id) = self.window_to_node.get(&window) else {
             return;
         };
-        if let Some(meta) = self.containers.get_mut(&id).and_then(Container::as_leaf_mut)
+        if let Some(meta) = self
+            .containers
+            .get_mut(&id)
+            .and_then(Container::as_leaf_mut)
             && meta.decoration != wish
         {
             meta.decoration = wish;
@@ -484,7 +488,26 @@ impl WmState {
                 .is_some_and(|meta| self.is_window_visible(meta.window)),
             border_width: self.effective_border_width(id).round() as i32,
             border_thickness: self.border_thickness(id).round() as i32,
+            border: self.shown_border(id),
+            title_bar: if c.fullscreen.is_fullscreen() {
+                0.0
+            } else {
+                self.title_bar_height(id)
+            },
         })
+    }
+
+    fn shown_border(&self, id: NodeId) -> ShownBorder {
+        let leaf = (self.containers.get(&id)).and_then(|c| Some((c, c.as_leaf()?)));
+        let Some((c, meta)) = leaf else {
+            return ShownBorder::Pixel;
+        };
+        match self.frame_at_rest(c, meta) {
+            FrameKind::Bare => ShownBorder::None,
+            _ if self.title_bar_height(id) > 0.0 => ShownBorder::Normal,
+            _ if c.floating && meta.decoration == DecorationWish::Client => ShownBorder::Csd,
+            _ => ShownBorder::Pixel,
+        }
     }
 
     /// What [`WmEvent::WorkspaceDestroyed`] tells about `id`. Call it before removing anything.

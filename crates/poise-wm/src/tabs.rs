@@ -40,9 +40,10 @@ pub struct TabBarLayout {
 }
 
 impl WmState {
-    /// Take over what layout must know about the look: so far the height of one row of titles,
-    /// the same on every output. The rest of [`LookMetrics`] is not read yet. Lays nothing out.
+    /// Take over what layout must know about the look, the same on every output: the height of one
+    /// row of titles, and of the bar on a window that floats. Lays nothing out.
     pub fn take_look_metrics(&mut self, metrics: &LookMetrics) {
+        self.look_metrics.clone_from(metrics);
         if let Some(titles) = metrics.groups.get(&GroupKind::Tabs) {
             self.tab_bar_height = titles.per_slot.max(0.0);
         }

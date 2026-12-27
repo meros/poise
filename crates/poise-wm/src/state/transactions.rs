@@ -159,6 +159,8 @@ impl WmState {
             smart_gaps: self.smart_gaps,
             border_width: self.border_width,
             floating_border_width: self.floating_border_width,
+            floating_border: self.floating_border,
+            look_metrics: self.look_metrics.clone(),
             smart_borders: self.smart_borders,
             hide_edge_borders: self.hide_edge_borders,
             smart_corner_radius: self.smart_corner_radius,

@@ -608,19 +608,7 @@ pub(crate) fn collect_leaves(
     }
 }
 
-fn arrange_floating(
-    workspace: &Workspace,
-    spacing: Spacing,
-    containers: &mut BTreeMap<NodeId, Container>,
-) {
-    for &id in &workspace.floating {
-        if let Some(rect) = containers.get(&id).map(|c| c.floating_rect) {
-            layout_subtree(id, rect, spacing, containers);
-        }
-    }
-}
-
-/// Lay out a workspace with its engine, then its floating containers.
+/// Lay out the tiles of a workspace with its engine.
 pub fn arrange_workspace(
     workspace: &mut Workspace,
     area: Rect,
@@ -636,7 +624,6 @@ pub fn arrange_workspace(
     if kind.is_automatic() {
         enclose_children(workspace.root, containers);
     }
-    arrange_floating(workspace, spacing, containers);
 }
 
 /// Give every container below `id` that holds others the rect around them, and return the one

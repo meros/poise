@@ -15,7 +15,7 @@ mod resize;
 pub use floating::{FLOATING_MIN, Grab};
 pub use navigation::FocusWrapping;
 
-use poise_types::{Privacy, Setting};
+use poise_types::{Border, Privacy, Setting};
 
 use crate::command::{CommandError, WmCommand};
 use crate::id::{NodeId, WorkspaceId};
@@ -163,15 +163,12 @@ impl WmState {
                 self.mark_urgent(window, on);
                 Ok(())
             }
-            WmCommand::SetBorderNone(none) => {
-                self.edit_window(target, |meta| meta.border_none = none)
-            }
-            WmCommand::ToggleBorder => {
-                self.edit_window(target, |meta| meta.border_none = !meta.border_none)
-            }
-            WmCommand::SetBorderWidth(width) => self.edit_window(target, |meta| {
-                meta.border_none = false;
-                meta.border_width = Some(width);
+            WmCommand::SetBorder { border, width } => self.edit_window(target, |meta| {
+                meta.border = Some(border);
+                meta.border_width = width.or(meta.border_width);
+            }),
+            WmCommand::ToggleBorder => self.edit_window(target, |meta| {
+                meta.border = (meta.border != Some(Border::None)).then_some(Border::None);
             }),
             WmCommand::SetOpacity(adjust) => {
                 let now = self.first_window(target).map_or(1.0, |meta| meta.opacity);

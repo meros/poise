@@ -324,7 +324,11 @@ fn border_before_3b(wm: &WmState, border_width: f32, window: WindowId) -> f32 {
         .as_leaf()
         .and_then(|meta| AgentStatus::from_annotation(&meta.annotation))
         .is_some();
-    if container.as_leaf().is_some_and(|meta| meta.border_none) && !has_agent_status {
+    if container
+        .as_leaf()
+        .is_some_and(|meta| meta.border == Some(poise_types::Border::None))
+        && !has_agent_status
+    {
         return 0.0;
     }
     let own = container.as_leaf().and_then(|meta| meta.border_width);
@@ -381,10 +385,10 @@ fn compare(
         prop_assert_eq!(p.content, content, "content of {}, {}", window, context);
         let output = p.plan.output.expect("a test always has an output");
         let metrics = &metrics[&output];
-        let border = metrics.border_width(p.frame.kind, &p.frame.style);
+        let border = metrics.border_width(p.frame.kind, &p.frame.style, 1.0);
         prop_assert_eq!(border, before, "border of {}, {}", window, context);
         prop_assert_eq!(
-            metrics.content_rect(p.frame.kind, &p.frame.style, outer),
+            metrics.content_rect(p.frame.kind, &p.frame.style, outer, 1.0),
             content,
             "content the backend configures, {}",
             context

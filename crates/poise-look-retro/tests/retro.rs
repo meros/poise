@@ -695,6 +695,10 @@ fn i3_desktop(look: &RetroLook) -> (WmState, Desktop, OutputId) {
         },
     );
     let _ = editor;
+    // Poise draws the title bars of all of them.
+    for window in wm.window_to_node.keys().copied().collect::<Vec<_>>() {
+        wm.set_window_decoration(window, poise_shell::DecorationWish::Server);
+    }
     let metrics_map = BTreeMap::from([(output, metrics)]);
     let desktop = DesktopCache::default()
         .desktop(&wm, &metrics_map, &BTreeMap::new())

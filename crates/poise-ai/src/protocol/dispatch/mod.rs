@@ -263,12 +263,11 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::SetFullscreen { global: false, .. }
         | WmCommand::ToggleSticky
         | WmCommand::SetSticky(_)
-        | WmCommand::SetBorderWidth(_)
+        | WmCommand::SetBorder { .. }
         | WmCommand::ToggleBorder
         | WmCommand::SetOpacity(_)
         | WmCommand::SetWindowDim(_)
         | WmCommand::SetUrgent(_)
-        | WmCommand::SetBorderNone(_)
         | WmCommand::SetTitleFormat(_)
         | WmCommand::SetWindowBlur(_)
         | WmCommand::SetWindowShadows(_)

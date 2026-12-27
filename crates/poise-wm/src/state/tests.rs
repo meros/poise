@@ -553,7 +553,10 @@ fn for_window_dispatches_arbitrary_sway_commands_once_per_window() {
     assert_eq!(wm.workspaces[&ws_pip].name, "3");
     let n_pip = wm.window_to_node[&w_pip];
     assert!(wm.containers[&n_pip].sticky);
-    assert!(wm.containers[&n_pip].as_leaf().unwrap().border_none);
+    assert_eq!(
+        wm.containers[&n_pip].as_leaf().unwrap().border,
+        Some(poise_types::Border::None)
+    );
 
     // Moving w_pip back to workspace 1 and changing title again must NOT re-trigger rule2.
     let (_, res) = wm.run_commands(r#"[app_id="firefox"] move container to workspace 1"#);
