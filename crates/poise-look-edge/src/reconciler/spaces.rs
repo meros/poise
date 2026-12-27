@@ -229,7 +229,10 @@ impl SceneReconciler {
                 || below_other
                 || clipped
                 || space.picture.is_some();
-            let has_items = desktop.items.iter().any(|i| i.space() == Some(space.id));
+            // A picture without items has a group too: where a drop would land is drawn in it, also
+            // above a strip on which nothing floats, and fades out there.
+            let in_use = space.picture.is_some()
+                || desktop.items.iter().any(|i| i.space() == Some(space.id));
             let seen = self.spaces_seen.get(&space.id).copied();
             let to = NodeView {
                 offset: target.offset,
@@ -243,7 +246,7 @@ impl SceneReconciler {
             };
             let group = match self.space_groups.get(&space.id).copied() {
                 Some(group) => Some(group),
-                None if has_items && moved => {
+                None if in_use && moved => {
                     let clip = scene.add_node(
                         scene.root,
                         SceneNodeKind::Group {
@@ -300,7 +303,7 @@ impl SceneReconciler {
                 let hits = (part == Some(Part::Sinks)).then_some(Rect::ZERO);
                 scene.set_hit_place(group, hits);
                 let back = !moved && scene.node_view_settled(group);
-                if !has_items || back {
+                if !in_use || back {
                     self.drop_space_group(space.id, scene);
                 } else if part == Some(Part::Travels) {
                     if !waits {
@@ -353,7 +356,11 @@ impl SceneReconciler {
             (desktop.items.iter().filter_map(Item::space))
                 .filter(move |s| passages.travels(Some(*s)) == travels)
         };
-        for space in spaces(false).chain(spaces(true)) {
+        // Pictures without items hold no more than previews, which are above every picture.
+        let pictures = desktop.spaces.iter().filter(|s| s.picture.is_some());
+        let empty = (pictures.map(|s| s.id))
+            .filter(|id| !desktop.items.iter().any(|i| i.space() == Some(*id)));
+        for space in spaces(false).chain(empty).chain(spaces(true)) {
             let Some(&group) = self.space_groups.get(&space) else {
                 continue;
             };
