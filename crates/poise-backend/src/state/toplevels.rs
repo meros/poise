@@ -1,6 +1,6 @@
 //! Windows (`xdg_toplevel`): configures, requests and decoration.
 
-use poise_shell::{Edges, SizeRule, WindowPlan, WindowStates};
+use poise_shell::{DecorationWish, Edges, SizeRule, WindowPlan, WindowStates};
 use poise_types::WindowId;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
@@ -95,37 +95,19 @@ fn xdg_resize_edges(edge: xdg_toplevel::ResizeEdge) -> Option<Edges> {
 
 impl XdgDecorationHandler for PoiseState {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
-        toplevel.with_pending_state(|state| {
-            state.decoration_mode = Some(DecorationMode::ServerSide);
-        });
-        if toplevel.is_initial_configure_sent() {
-            toplevel.send_configure();
-        }
+        self.decoration_asked(&toplevel, DecorationWish::Open);
     }
 
     fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
         let wish = match mode {
-            DecorationMode::ClientSide => poise_shell::Decoration::Client,
-            _ => poise_shell::Decoration::Server,
+            DecorationMode::ClientSide => DecorationWish::Client,
+            _ => DecorationWish::Server,
         };
-        self.wished_decoration(&toplevel, Some(wish));
-        // Poise tiles with server-side Oklch squircle borders.
-        toplevel.with_pending_state(|state| {
-            state.decoration_mode = Some(DecorationMode::ServerSide);
-        });
-        if toplevel.is_initial_configure_sent() {
-            toplevel.send_pending_configure();
-        }
+        self.decoration_asked(&toplevel, wish);
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
-        self.wished_decoration(&toplevel, None);
-        toplevel.with_pending_state(|state| {
-            state.decoration_mode = Some(DecorationMode::ServerSide);
-        });
-        if toplevel.is_initial_configure_sent() {
-            toplevel.send_pending_configure();
-        }
+        self.decoration_asked(&toplevel, DecorationWish::Open);
     }
 }
 

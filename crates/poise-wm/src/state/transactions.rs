@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use poise_shell::DecorationWish;
 use poise_types::Privacy;
 
 use super::WmState;
@@ -273,9 +274,10 @@ impl WmState {
             }
         }
         self.workspaces = snapshot.workspaces;
-        // Nor does it make a window public again.
-        let private: BTreeMap<WindowId, Privacy> = (self.containers.values())
-            .filter_map(|c| c.as_leaf().map(|meta| (meta.window, meta.private)))
+        // Nor does it make a window public again, or take back what an app said.
+        let live: BTreeMap<WindowId, (Privacy, DecorationWish)> = (self.containers.values())
+            .filter_map(|c| c.as_leaf())
+            .map(|meta| (meta.window, (meta.private, meta.decoration)))
             .collect();
         self.containers = snapshot.containers;
         for meta in self
@@ -283,8 +285,8 @@ impl WmState {
             .values_mut()
             .filter_map(Container::as_leaf_mut)
         {
-            if let Some(&now) = private.get(&meta.window) {
-                meta.private = now;
+            if let Some(&now) = live.get(&meta.window) {
+                (meta.private, meta.decoration) = now;
             }
         }
         self.window_to_node = snapshot.window_to_node;

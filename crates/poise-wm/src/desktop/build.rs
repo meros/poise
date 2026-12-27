@@ -8,7 +8,7 @@ use poise_desktop::{
     StyleOverrides, View,
 };
 use poise_math::{Point, Rect, Size};
-use poise_shell::{Decoration, Edges, Focus, SizeRule, WindowPlan, WindowStates};
+use poise_shell::{Edges, Focus, SizeRule, WindowPlan, WindowStates};
 use poise_types::{OutputId, WindowId};
 
 use crate::id::{NodeId, WorkspaceId};
@@ -375,7 +375,7 @@ impl Builder<'_> {
                     activated: wm.focused_node == Some(id),
                     ..WindowStates::default()
                 },
-                decoration: Decoration::Server,
+                decoration: meta.decoration.answer(),
                 // Set from the spaces once they are all known.
                 live: false,
                 serial: 0,

@@ -216,6 +216,37 @@ pub enum Decoration {
     Client,
 }
 
+/// What an app asked for with `xdg-decoration`. An X11 window has what xwayland-satellite asks
+/// for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DecorationWish {
+    /// It never asks: it has no decoration object. Such an app draws its own bar, or has none.
+    #[default]
+    None,
+    /// It has a decoration object and leaves the choice open.
+    Open,
+    Server,
+    Client,
+}
+
+impl DecorationWish {
+    /// Who draws the frame. Only the wish counts, never the place of the window, so nothing
+    /// changes under an app that runs.
+    #[must_use]
+    pub const fn answer(self) -> Decoration {
+        match self {
+            Self::Client => Decoration::Client,
+            Self::None | Self::Open | Self::Server => Decoration::Server,
+        }
+    }
+
+    /// The app leaves its title bar to the compositor.
+    #[must_use]
+    pub const fn wants_bar(self) -> bool {
+        matches!(self, Self::Open | Self::Server)
+    }
+}
+
 /// Who gets the keys. Lock, an exclusive layer surface and a popup grab come before this.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Focus {

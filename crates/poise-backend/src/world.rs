@@ -7,11 +7,12 @@
 use poise_math::Rect;
 use poise_scene::SurfaceId;
 use poise_shell::{
-    Decoration, DeviceKind, Effects, Event, InputDevice, OutputInfo, Request, Shell, WindowCommit,
-    WindowInfo, WindowStates, X11Properties,
+    Decoration, DecorationWish, DeviceKind, Effects, Event, InputDevice, OutputInfo, Request,
+    Shell, WindowCommit, WindowInfo, WindowStates, X11Properties,
 };
 use poise_types::{OutputId, WindowId};
 use smithay::backend::input::{Device, DeviceCapability};
+use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::with_states;
@@ -125,7 +126,7 @@ impl PoiseState {
             .get(sid)
             .and_then(|s| s.live_buffer)
             .is_some();
-        let wished_decoration = if take {
+        let decoration = if take {
             self.toplevel_policy.take_decoration_wish(&surface.id())
         } else {
             self.toplevel_policy.decoration_wish(&surface.id())
@@ -141,7 +142,7 @@ impl PoiseState {
             modal: false,
             min_size: says.min_size,
             max_size: says.max_size,
-            wished_decoration,
+            decoration,
             urgent: false,
             size: says.size,
             has_content,
@@ -347,19 +348,23 @@ impl PoiseState {
         });
     }
 
-    pub(crate) fn wished_decoration(
-        &mut self,
-        toplevel: &ToplevelSurface,
-        wish: Option<Decoration>,
-    ) {
+    /// `toplevel` asked for a decoration: note it, and answer. The configure goes out here: the
+    /// shell hears of it after.
+    pub(crate) fn decoration_asked(&mut self, toplevel: &ToplevelSurface, wish: DecorationWish) {
+        let mode = match wish.answer() {
+            Decoration::Client => DecorationMode::ClientSide,
+            Decoration::Server => DecorationMode::ServerSide,
+        };
+        toplevel.with_pending_state(|state| state.decoration_mode = Some(mode));
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
         let key = toplevel.wl_surface().id();
         let Some(&window) = self.surface_to_window.get(&key) else {
             self.toplevel_policy.wish_decoration(key, wish);
             return;
         };
-        let changes = self
-            .world
-            .update_window(window, |w| w.wished_decoration = wish);
+        let changes = self.world.update_window(window, |w| w.decoration = wish);
         if changes.any() {
             self.deliver(&Event::WindowChanged { window, changes });
         }

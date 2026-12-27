@@ -1,6 +1,7 @@
 //! The life of a window: where it opens, what is known about it, and how it closes.
 
 use poise_math::Rect;
+use poise_shell::DecorationWish;
 use poise_types::Privacy;
 
 use super::WmState;
@@ -192,6 +193,7 @@ impl WmState {
             dim_inactive: None,
             opacity: 1.0,
             private: Privacy::Off,
+            decoration: DecorationWish::None,
             urgent: false,
         }
     }
@@ -310,6 +312,20 @@ impl WmState {
             .and_then(Container::as_leaf_mut)
         {
             meta.foreign_toplevel_id = identifier;
+        }
+    }
+
+    /// Note what the app of `window` asks for with `xdg-decoration`.
+    pub fn set_window_decoration(&mut self, window: WindowId, wish: DecorationWish) {
+        let Some(&id) = self.window_to_node.get(&window) else {
+            return;
+        };
+        if let Some(meta) = self.containers.get_mut(&id).and_then(Container::as_leaf_mut)
+            && meta.decoration != wish
+        {
+            meta.decoration = wish;
+            // It may have a title bar now, or none.
+            self.mark_node_dirty(id);
         }
     }
 

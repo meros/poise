@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use poise_math::Rect;
+use poise_shell::DecorationWish;
 use poise_types::Privacy;
 use serde::{Deserialize, Serialize};
 
@@ -176,6 +177,10 @@ pub struct WindowMeta {
     /// `poise_private`. [`crate::WmState::privacy_of`] counts the windows it is a dialog of too.
     #[serde(default, skip_serializing_if = "Privacy::is_off")]
     pub private: Privacy,
+    /// What its app asks for with `xdg-decoration`. A copy of what the engine knows, so it is in
+    /// no session, and undo leaves it.
+    #[serde(skip)]
+    pub decoration: DecorationWish,
 }
 
 /// Bounds of [`WindowMeta::view_scale`].

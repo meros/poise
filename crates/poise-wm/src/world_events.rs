@@ -96,6 +96,7 @@ impl WmState {
         };
         self.set_window_identifier(window, world.window_identifier(window));
         let mut events = Vec::new();
+        self.set_window_decoration(window, info.decoration);
         if info.pid.is_some() {
             self.set_window_pid(window, info.pid);
         }
@@ -136,6 +137,10 @@ impl WmState {
                 changes.title.then(|| info.title.clone()),
                 changes.app_id.then(|| info.app_id.clone()),
             );
+        }
+        if changes.decoration {
+            self.set_window_decoration(window, info.decoration);
+            self.finish_changes(&mut events);
         }
         if changes.parent {
             if info.has_parent {

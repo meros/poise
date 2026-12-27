@@ -29,6 +29,7 @@ impl ShellI3 {
                 let (title, app_id, pid) = (info.title.clone(), info.app_id.clone(), info.pid);
                 let identifier = eng.world().window_identifier(*window);
                 self.wm.set_window_identifier(*window, identifier);
+                self.wm.set_window_decoration(*window, info.decoration);
                 let events = self.wm.return_window(*window, title, app_id, pid);
                 self.handle_wm_events(eng, events, fx);
                 return;

@@ -321,7 +321,7 @@ impl WmState {
         self.pending.dirty_focus = true;
     }
 
-    fn mark_node_dirty(&mut self, id: NodeId) {
+    pub(crate) fn mark_node_dirty(&mut self, id: NodeId) {
         if let Some(ws) = self.workspace_of(id) {
             self.mark_dirty(ws);
         }
