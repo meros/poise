@@ -7,6 +7,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::command::{Direction, SplitOrientation};
+use crate::layout::{ALL_LAYOUTS, LayoutEngineKind};
 
 fn output_power(wm: &WmState, name: &str) -> bool {
     let out = wm.outputs.values().find(|o| o.name == name);
@@ -307,8 +308,7 @@ enum TxOp {
     MoveToWs(u8),
     SetLayout(LayoutMode),
     SetGaps(u8),
-    MasterStack,
-    ManualTree,
+    Layout(LayoutEngineKind),
 }
 
 fn tx_op_strategy() -> impl Strategy<Value = TxOp> {
@@ -330,8 +330,7 @@ fn tx_op_strategy() -> impl Strategy<Value = TxOp> {
         Just(TxOp::SetLayout(LayoutMode::Tabbed)),
         Just(TxOp::SetLayout(LayoutMode::Stacked)),
         (0u8..=16).prop_map(TxOp::SetGaps),
-        Just(TxOp::MasterStack),
-        Just(TxOp::ManualTree),
+        prop::sample::select(&ALL_LAYOUTS[..]).prop_map(TxOp::Layout),
     ]
 }
 
@@ -353,8 +352,7 @@ fn tx_op_to_cmd(op: &TxOp) -> WmCommand {
             inner: Some(f32::from(*g)),
             outer: None,
         },
-        TxOp::MasterStack => WmCommand::SetWorkspaceEngine(LayoutEngineKind::MasterStack),
-        TxOp::ManualTree => WmCommand::SetWorkspaceEngine(LayoutEngineKind::ManualTree),
+        TxOp::Layout(kind) => WmCommand::SetWorkspaceEngine(*kind),
     }
 }
 

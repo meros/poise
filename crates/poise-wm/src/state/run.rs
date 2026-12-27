@@ -12,7 +12,6 @@ use crate::command::{
 use crate::criteria::WindowCriteria;
 use crate::glass::LayerEffectsError;
 use crate::id::{NodeId, OutputId};
-use crate::layout::LayoutEngineKind;
 use crate::no_effect::{NoEffect, without_effect};
 
 impl WmState {
@@ -147,8 +146,12 @@ impl WmState {
                 same_match,
                 inner,
             } => self.run_with_criteria(&criteria, same_match, *inner, events)?,
-            WmCommand::SetWorkspaceEngine(engine) => self.choose_engine(engine)?,
-            WmCommand::Layout(cmd) => self.engine_command(&cmd, events)?,
+            WmCommand::SetWorkspaceEngine(kind) => {
+                let ws = self.active_workspace_id();
+                let ws = ws.ok_or_else(|| CommandError::failed("No workspace is focused"))?;
+                self.choose_layout(ws, kind);
+            }
+            WmCommand::Layout(cmd) => self.say_to_layout(&cmd, events)?,
             WmCommand::SetFloatingSnap(on) => {
                 self.snap.enabled = on.unwrap_or(!self.snap.enabled);
                 if !self.snap.enabled {
@@ -348,20 +351,6 @@ impl WmState {
         self.run_on_matches(cmd, events)
     }
 
-    /// `poise_engine`, for the workspace in front.
-    fn choose_engine(&mut self, engine: LayoutEngineKind) -> Result<(), CommandError> {
-        let ws_id = self
-            .active_workspace_id()
-            .ok_or_else(|| CommandError::failed("No workspace is focused"))?;
-        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
-            ws.layout_engine = engine;
-            // Nothing holds a strip that is not shown.
-            ws.engine_state.scrolling.held = false;
-        }
-        self.mark_dirty(ws_id);
-        Ok(())
-    }
-
     /// `output <name>|* power`.
     fn power_outputs(
         &mut self,
@@ -533,6 +522,7 @@ impl WmState {
         for ws in changes.dirty_layout {
             self.relayout_workspace(ws, events);
         }
+        self.settle_layouts();
         self.refresh_tiled_drag();
     }
 }

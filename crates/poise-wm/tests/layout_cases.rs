@@ -2,7 +2,7 @@
 //! screen beside them do.
 
 use poise_math::Rect;
-use poise_wm::{WindowId, WmState};
+use poise_wm::{ALL_LAYOUTS, LayoutEngineKind, WindowId, WmCommand, WmState};
 
 /// `outputs` screens of 1000x500 side by side, the first with the focus.
 fn desk(outputs: usize) -> WmState {
@@ -161,4 +161,229 @@ fn a_column_far_out_goes_to_the_screen_beside_its_own() {
     let ws = wm.window_workspace(window(&wm, "f")).expect("a workspace");
     let output = wm.workspaces[&ws].output.expect("an output");
     assert_ne!(wm.outputs[&output].name, "far");
+}
+
+const FLAT: [&str; 3] = ["master-stack", "dwindle", "scrolling"];
+
+#[test]
+fn a_tab_that_gets_a_place_of_its_own_is_shown() {
+    for group in ["tabbed", "stacking"] {
+        for layout in FLAT {
+            let mut wm = desk(1);
+            run(
+                &mut wm,
+                &format!("open a; splith; layout {group}; open b; open c; focus parent; open d"),
+            );
+            assert!(!wm.is_window_visible(window(&wm, "a")));
+            run(&mut wm, &format!("poise_engine {layout}"));
+            let shown = |wm: &WmState, name: &str| {
+                let desktop = poise_wm::desktop::DesktopCache::default()
+                    .desktop(wm, &Default::default(), &Default::default())
+                    .clone();
+                let id = window(wm, name);
+                let place = desktop.placement(id).expect("a placement");
+                assert_eq!(
+                    place.shown == poise_desktop::Shown::Normal,
+                    wm.is_window_visible(id)
+                );
+                wm.is_window_visible(id)
+            };
+            for name in ["a", "b", "c", "d"] {
+                assert!(shown(&wm, name), "{name} of {group} in {layout}");
+            }
+            // The members of a group that is fullscreen share one place again.
+            run(&mut wm, "[title=b] focus; focus parent; fullscreen enable");
+            let seen = ["a", "b", "c", "d"].map(|name| shown(&wm, name));
+            assert_eq!(seen, [false, true, false, false], "{group} in {layout}");
+            run(&mut wm, "fullscreen disable; poise_engine manual");
+            let seen = ["a", "b", "c", "d"].map(|name| shown(&wm, name));
+            assert_eq!(seen, [false, true, false, true], "{group}");
+        }
+    }
+}
+
+#[test]
+fn a_flat_layout_starts_with_the_order_of_the_last_one() {
+    for (from, to) in [
+        ("master-stack", "scrolling"),
+        ("scrolling", "dwindle"),
+        ("dwindle", "master-stack"),
+    ] {
+        let mut wm = desk(1);
+        run(
+            &mut wm,
+            &format!("poise_engine {from}; open a; open b; focus left; move right"),
+        );
+        assert_eq!(in_order(&wm), "b a", "{from}");
+        run(&mut wm, &format!("poise_engine {to}"));
+        assert_eq!(in_order(&wm), "b a", "{from} to {to}");
+        run(&mut wm, "poise_engine manual");
+        assert_eq!(in_order(&wm), "a b", "the tree is as it was");
+    }
+}
+
+#[test]
+fn focus_next_goes_through_the_order_and_around() {
+    for layout in FLAT {
+        let mut wm = desk(1);
+        run(
+            &mut wm,
+            &format!("open a; open b; open c; open d; poise_engine {layout}; [title=a] focus"),
+        );
+        for next in ["b", "c", "d", "a"] {
+            run(&mut wm, "focus next");
+            assert_eq!(focused(&wm), next, "{layout}");
+        }
+        run(&mut wm, "focus prev");
+        assert_eq!(focused(&wm), "d", "{layout}");
+        wm.focus_wrapping = poise_wm::FocusWrapping::No;
+        run(&mut wm, "focus next");
+        assert_eq!(focused(&wm), "d", "{layout}");
+    }
+}
+
+#[test]
+fn a_move_and_the_way_back_trade_with_the_same_window() {
+    // Right of a are b and c. The last one there is c, but a trades with b.
+    let mut wm = desk(1);
+    run(
+        &mut wm,
+        "poise_engine dwindle; open a; open b; open c; focus up; focus left",
+    );
+    let before = ["a", "b", "c"].map(|name| rect(&wm, name));
+    run(&mut wm, "move right; [title=c] focus; [title=a] focus");
+    run(&mut wm, "move left; move right");
+    run(&mut wm, "move left");
+    assert_eq!(rect(&wm, "a"), before[0]);
+    assert_eq!(focused(&wm), "a");
+}
+
+#[test]
+fn a_group_goes_as_one_or_not_at_all() {
+    let group = "open a; open b; splitv; open c; focus parent";
+    for layout in FLAT {
+        let mut wm = desk(1);
+        run(
+            &mut wm,
+            &format!("{group}; poise_engine {layout}; move left"),
+        );
+        assert_eq!(in_order(&wm), "b c a", "{layout}");
+    }
+    // Once something is between them they are no block any more.
+    let mut wm = desk(1);
+    let apart = "poise_engine scrolling; [title=b] focus; move left; focus parent";
+    run(&mut wm, &format!("{group}; {apart}"));
+    let (_, results) = wm.run_commands("move right");
+    let refused = results[0].as_ref().expect_err("c is not beside b");
+    assert!(
+        refused.to_string().contains("do not lie together"),
+        "{refused}"
+    );
+    assert_eq!(in_order(&wm), "b a c");
+}
+
+#[test]
+fn nothing_is_reordered_below_a_fullscreen_window() {
+    for (layout, words) in [
+        ("master-stack", &["promote"][..]),
+        ("scrolling", &["consume left", "expel"]),
+        ("dwindle", &["swap_split"]),
+    ] {
+        let mut wm = desk(1);
+        run(
+            &mut wm,
+            &format!("poise_engine {layout}; open a; open b; fullscreen enable"),
+        );
+        for word in words {
+            let (_, results) = wm.run_commands(&format!("poise_layout {word}"));
+            assert!(results[0].is_err(), "{word}");
+        }
+        run(&mut wm, "fullscreen disable");
+        assert_eq!(in_order(&wm), "a b", "{layout}");
+    }
+}
+
+#[test]
+fn a_session_of_an_older_poise_keeps_its_layouts() {
+    let mut wm = desk(1);
+    run(&mut wm, "open a; open b");
+    let (a, b) = (window(&wm, "a").0, window(&wm, "b").0);
+    let ws = &wm.workspaces[&wm.active_workspace_id().expect("a workspace")];
+    let mut json = serde_json::to_value(ws).expect("serializes");
+    json["layout_engine"] = "dwindle".into();
+    json["engine_state"] = serde_json::json!({
+        "master_stack": {
+            "master_ratio": 0.6, "master_count": 2, "stack_zoomed": true, "stack_zoom": 0.5
+        },
+        "scrolling": {
+            "columns": [{ "windows": [b], "width": { "proportion": 0.5 }, "active": 0 }],
+            "viewport": 5.0,
+            "focus": b,
+            "default_width": { "proportion": 0.5 },
+            "area": { "x": 0.0, "y": 0.0, "w": 1000.0, "h": 500.0 },
+            "gap": 4.0,
+            "held": true
+        },
+        "dwindle": {
+            "root": [{ "window": b }],
+            "focus": b,
+            "recent": [b],
+            "preselect": null,
+            "area": { "x": 0.0, "y": 0.0, "w": 1000.0, "h": 500.0 },
+            "gap": 4.0
+        }
+    });
+    let old: poise_wm::Workspace = serde_json::from_value(json).expect("an older workspace");
+    assert_eq!(old.engine_state.master_stack.master_count, 2);
+    assert_eq!(old.engine_state.scrolling.columns.len(), 1);
+    assert!(!old.engine_state.scrolling.held, "nobody holds it any more");
+    wm.workspaces.insert(old.id, old);
+    // What it did not know yet comes in where a window opens.
+    run(&mut wm, "gaps inner current set 0");
+    assert_eq!(in_order(&wm), "b a");
+    assert_ne!(a, b);
+}
+
+/// The compiler asks a new layout for its words; this asks for the rest of what a user meets.
+#[test]
+fn every_layout_has_its_words_and_its_place_in_the_docs() {
+    let docs = include_str!("../../../docs/LAYOUTS.md");
+    for (i, kind) in ALL_LAYOUTS.into_iter().enumerate() {
+        for word in kind.words() {
+            let parsed = poise_wm::parse_sway_commands(&format!("poise_engine {word}"));
+            assert_eq!(
+                parsed,
+                Ok(vec![WmCommand::SetWorkspaceEngine(kind)]),
+                "{word}"
+            );
+        }
+        assert!(
+            docs.contains(&format!("poise_engine {}", kind.name())),
+            "{kind:?}"
+        );
+        // Without a wildcard: a new kind has to come to `ALL_LAYOUTS` too.
+        let at = match kind {
+            LayoutEngineKind::ManualTree => 0,
+            LayoutEngineKind::MasterStack => 1,
+            LayoutEngineKind::Scrolling => 2,
+            LayoutEngineKind::Dwindle => 3,
+        };
+        assert_eq!(at, i);
+    }
+}
+
+#[test]
+fn a_strip_that_is_not_in_front_is_held_by_nobody() {
+    let mut wm = desk(2);
+    run(
+        &mut wm,
+        "poise_engine scrolling; open a; open b; open c; poise_layout scroll -200; \
+         focus output O1",
+    );
+    let c = wm.screen_rect(wm.window_to_node[&window(&wm, "c")]);
+    assert_eq!(
+        c.map(|r| r.right()),
+        Some(1000.0),
+        "it shows what was used last"
+    );
 }

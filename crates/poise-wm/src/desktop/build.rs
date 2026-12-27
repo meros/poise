@@ -12,7 +12,8 @@ use poise_shell::{Decoration, Edges, Focus, SizeRule, WindowPlan, WindowStates};
 use poise_types::{OutputId, WindowId};
 
 use crate::id::{NodeId, WorkspaceId};
-use crate::layout::LayoutEngineKind;
+use crate::layout::Viewport;
+use crate::placed::At;
 use crate::state::WmState;
 use crate::tiled_drag::TiledDrag;
 use crate::tree::{Container, HideEdgeBorders, LayoutMode, SmartBorders, WindowMeta, Workspace};
@@ -24,10 +25,12 @@ pub(super) fn desktop(
     styles: &BTreeMap<WindowId, StyleOverrides>,
 ) -> Desktop {
     let mut spaces: Vec<Space> = Vec::with_capacity(wm.workspaces.len());
+    let viewports = viewports(wm);
     for ws in wm.workspaces.values() {
-        spaces.push(space(wm, ws, true));
-        if viewport_of(ws).is_some() {
-            spaces.push(space(wm, ws, false));
+        let viewport = viewports.get(&ws.id);
+        spaces.push(space(wm, ws, viewport, true));
+        if viewport.is_some() {
+            spaces.push(space(wm, ws, viewport, false));
         }
     }
     let builder = Builder {
@@ -45,12 +48,8 @@ pub(super) fn desktop(
             .map(|&ws| (ws, Presented::of(wm, ws)))
             .collect(),
         resting: resting_focus(wm),
-        zooms: wm
-            .workspaces
-            .keys()
-            .filter_map(|&ws| wm.zoomed_tiles(ws))
-            .flat_map(|(tiles, scale)| tiles.into_iter().map(move |id| (id, scale)))
-            .collect(),
+        zooms: wm.workspaces.keys().flat_map(|&ws| wm.zooms(ws)).collect(),
+        viewports,
     };
 
     let windows: Vec<(NodeId, Placement)> = wm
@@ -93,7 +92,7 @@ pub(super) fn desktop(
         .filter_map(|preview| {
             let ws = wm.outputs.get(&preview.output)?.active_workspace;
             // Floating windows of a strip are in its still space; so is where they snap to.
-            let space = if wm.workspaces.get(&ws).and_then(viewport_of).is_some() {
+            let space = if builder.viewports.contains_key(&ws) {
                 super::still_space(ws)
             } else {
                 ws.into()
@@ -168,7 +167,7 @@ fn away_transform(wm: &WmState, ws: WorkspaceId) -> Option<&WorkspaceTransform> 
 
 /// The space of `ws`, or with `strip` false the still space above the strip of a workspace that
 /// scrolls one.
-fn space(wm: &WmState, ws: &Workspace, strip: bool) -> Space {
+fn space(wm: &WmState, ws: &Workspace, viewport: Option<&Viewport>, strip: bool) -> Space {
     let output = ws.output.filter(|o| wm.outputs.contains_key(o));
     let full = wm
         .workspace_output_rect(ws.id)
@@ -208,9 +207,9 @@ fn space(wm: &WmState, ws: &Workspace, strip: bool) -> Space {
         .map(|place| view_at(place, 0.0));
     // An engine with a strip wider than the output scrolls the whole space: windows keep their
     // rects, and what is off to the side is not drawn on the next output.
-    let viewport = viewport_of(ws).filter(|_| strip);
+    let viewport = viewport.filter(|_| strip);
     let (view, enter_from) = match viewport {
-        Some(x) => (scrolled(view, x), enter_from.map(|v| scrolled(v, x))),
+        Some(v) => (scrolled(view, v.x), enter_from.map(|e| scrolled(e, v.x))),
         None => (view, enter_from),
     };
     let clip = if away.is_some() || output.is_none() || viewport.is_some() {
@@ -233,12 +232,10 @@ fn space(wm: &WmState, ws: &Workspace, strip: bool) -> Space {
     }
 }
 
-/// How far the engine of `ws` has scrolled its strip, if it has one.
-pub(crate) fn viewport_of(ws: &Workspace) -> Option<f32> {
-    ws.engine_state
-        .engine(ws.layout_engine)
-        .viewport()
-        .map(|v| v.x)
+/// Where the screen is on each strip.
+pub(super) fn viewports(wm: &WmState) -> BTreeMap<WorkspaceId, Viewport> {
+    let all = wm.workspaces.keys();
+    all.filter_map(|&ws| Some((ws, wm.viewport(ws)?))).collect()
 }
 
 /// `view` with its content moved `x` to the left, before the scale.
@@ -281,8 +278,9 @@ struct Builder<'a> {
     hidden_borders: BTreeMap<WorkspaceId, bool>,
     presented: BTreeMap<WorkspaceId, Presented>,
     resting: Vec<NodeId>,
-    /// The tiles that their engine shows zoomed out.
+    /// The windows that are shown larger or smaller.
     zooms: BTreeMap<NodeId, f32>,
+    viewports: BTreeMap<WorkspaceId, Viewport>,
 }
 
 impl Builder<'_> {
@@ -396,7 +394,7 @@ impl Builder<'_> {
 
     /// The space of `ws` that does not scroll.
     fn still_space_of(&self, ws: WorkspaceId) -> poise_desktop::SpaceId {
-        if self.wm.workspaces.get(&ws).and_then(viewport_of).is_some() {
+        if self.viewports.contains_key(&ws) {
             super::still_space(ws)
         } else {
             ws.into()
@@ -433,9 +431,7 @@ impl Builder<'_> {
             let space = Some(self.still_space_of(landing.workspace));
             // Seen as a picture, a strip is whole: what counts is the place on it, not where that
             // is on the screen once the strip has scrolled there. Past its end is no room yet.
-            let ws = wm.workspaces.get(&landing.workspace);
-            let strip = (ws.and_then(|ws| ws.engine_state.engine(ws.layout_engine).viewport()))
-                .filter(|_| drag.over().is_some());
+            let strip = (self.viewports.get(&landing.workspace)).filter(|_| drag.over().is_some());
             let by = strip.map_or(0.0, |v| {
                 let area = wm.workspace_area(landing.workspace);
                 let last = area.right() + v.max - v.x - landing.rect.w;
@@ -598,7 +594,7 @@ impl Builder<'_> {
         let wm = self.wm;
         let container = wm.containers.get(&id)?;
         let kind = group_kind(container.layout_mode())?;
-        let slots = if self.has_titles(container) {
+        let slots = if self.wm.has_titles(container.id) {
             self.slots(container, window_styles)
         } else {
             Vec::new()
@@ -650,18 +646,6 @@ impl Builder<'_> {
         covered_all
             && self.presented.get(&ws) == Some(&Presented::Transformed)
             && away_transform(wm, ws).is_some_and(|t| t.alpha <= 0.001)
-    }
-
-    /// `MasterStack` lays out windows without regard for the groups they are in, and has room for
-    /// titles only in what floats or is fullscreen.
-    fn has_titles(&self, container: &Container) -> bool {
-        self.wm.is_floating(container.id)
-            || self.wm.fullscreen_ancestor(container.id).is_some()
-            || self
-                .wm
-                .workspaces
-                .get(&container.workspace)
-                .is_some_and(|ws| ws.layout_engine == LayoutEngineKind::ManualTree)
     }
 
     fn slots(
@@ -732,16 +716,8 @@ impl Builder<'_> {
         let ws = covering.unwrap_or(container.workspace);
         // Floating and fullscreen windows stay where they are on the output while a strip under
         // them scrolls.
-        let still = wm
-            .workspaces
-            .get(&ws)
-            .is_some_and(|w| viewport_of(w).is_some())
-            && (wm.is_floating(container.id)
-                || std::iter::successors(Some(container.id), |n| wm.parent(*n)).any(|n| {
-                    wm.containers
-                        .get(&n)
-                        .is_some_and(|c| c.fullscreen.is_fullscreen())
-                }));
+        let still = self.viewports.contains_key(&ws)
+            && matches!(wm.placed(container.id), Some(At::Screen(_)));
         Some(if still {
             super::still_space(ws)
         } else {
@@ -777,16 +753,7 @@ impl Builder<'_> {
         };
         let covered =
             (wm.obstructing_fullscreen(id).is_some() && !wm.is_held_floating(id)) || root_covered();
-        // Nothing outside of a fullscreen container matters to what is in it.
-        let top = wm.fullscreen_ancestor(id);
-        let in_front = std::iter::successors(Some(id), |n| wm.parent(*n))
-            .take_while(|n| Some(*n) != top)
-            .all(|n| {
-                wm.parent(n).is_none_or(|p| {
-                    group_kind(wm.layout_of(p)).is_none() || wm.active_child(p) == Some(n)
-                })
-            });
-        match (in_front, covered) {
+        match (wm.has_own_place(id), covered) {
             (false, _) => Shown::Hidden,
             (true, true) => Shown::Covered,
             (true, false) => Shown::Normal,

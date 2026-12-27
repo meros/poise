@@ -21,13 +21,11 @@ use crate::glass::LayerEffects;
 use crate::history::WmHistory;
 use crate::homes::OutputRef;
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
-use crate::layout::{
-    DEFAULT_TAB_BAR_HEIGHT, LayoutEngineKind, Spacing, arrange_workspace, layout_subtree,
-};
 use crate::tree::{
     BindingEventInfo, Container, ContainerKind, FullscreenMode, HideEdgeBorders, LayoutMode,
     Output, SmartBorders, SmartGaps, WindowAssignRule, WindowRule, Workspace,
 };
+use crate::tree_layout::{DEFAULT_TAB_BAR_HEIGHT, Spacing, layout_subtree};
 use crate::tree_ops::PendingChanges;
 use crate::workspace_ops::{BoundWorkspace, WorkspaceAssignment};
 use crate::workspace_transform::{WorkspaceTransform, WorkspaceTransformTarget};
@@ -502,7 +500,7 @@ impl WmState {
                 output: resolved_output,
                 root: root_id,
                 floating: Vec::new(),
-                layout_engine: LayoutEngineKind::ManualTree,
+                layout_engine: Default::default(),
                 engine_state: Default::default(),
                 gaps: OwnGaps::default(),
                 title: None,
@@ -621,24 +619,9 @@ impl WmState {
         let Some(&id) = self.window_to_node.get(&window) else {
             return false;
         };
-        if self.is_scratchpad_hidden(id) || self.obstructing_fullscreen(id).is_some() {
-            return false;
-        }
-        // Below tabs and stacks, only the active branch of each shows. Nothing outside of a
-        // fullscreen container matters to what is in it.
-        let top = self.fullscreen_ancestor(id);
-        let mut child = id;
-        while Some(child) != top
-            && let Some(parent) = self.parent(child)
-        {
-            if self.layout_of(parent).is_some_and(|l| !l.is_split())
-                && self.active_child(parent) != Some(child)
-            {
-                return false;
-            }
-            child = parent;
-        }
-        true
+        !self.is_scratchpad_hidden(id)
+            && self.obstructing_fullscreen(id).is_none()
+            && self.has_own_place(id)
     }
 
     #[must_use]
@@ -876,13 +859,7 @@ impl WmState {
             tab_bar_height: self.tab_bar_height.max(0.0),
             hide_lone_tab: self.hide_lone_tab,
         };
-        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
-            arrange_workspace(ws, area, spacing, &mut self.containers);
-        }
-        // An engine that scrolls keeps the focused window in view, also right after it took over.
-        if self.focused_node.and_then(|id| self.workspace_of(id)) == Some(ws_id) {
-            self.engine_focus_changed();
-        }
+        self.lay_out(ws_id, area, spacing);
         if let Some(id) = self.fullscreen_on(ws_id) {
             layout_subtree(id, full_output_rect, spacing, &mut self.containers);
         }
@@ -899,7 +876,7 @@ impl WmState {
 
         // A configure carries a size, not a place. On a strip, windows that only move along when
         // a column opens or closes next to them are not told anything.
-        let size_only = ws.layout_engine == LayoutEngineKind::Scrolling;
+        let size_only = self.viewport(ws_id).is_some();
         let mut configures_to_emit = Vec::new();
         for c in self.containers.values() {
             if c.workspace == ws_id

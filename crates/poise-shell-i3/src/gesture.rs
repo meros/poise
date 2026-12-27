@@ -20,7 +20,7 @@ use poise_config::{Axis, Follow, GestureOutcome, InputAction};
 use poise_input::GestureKind as BindKind;
 use poise_shell::{Gesture, GestureKind, GesturePhase};
 use poise_types::WindowId;
-use poise_wm::{EngineCommand, LayoutEngineKind, ScrollCommand, WmCommand};
+use poise_wm::{EngineCommand, ScrollCommand, WmCommand};
 use serde_json::json;
 
 use crate::ShellI3;
@@ -253,10 +253,8 @@ impl ShellI3 {
     fn follow_now(&self, fingers: u32, axis: Axis) -> Option<Follow> {
         let on_desktop = self.stage.overview().is_none();
         let on_strip = || {
-            self.wm
-                .active_workspace_id()
-                .and_then(|id| self.wm.workspaces.get(&id))
-                .is_some_and(|ws| ws.layout_engine == LayoutEngineKind::Scrolling)
+            let ws = self.wm.active_workspace_id();
+            ws.is_some_and(|ws| self.wm.strip_scroll(ws).is_some())
         };
         let follow = self.config.swipe_follow(fingers, axis);
         follow.into_iter().find(|what| match what {

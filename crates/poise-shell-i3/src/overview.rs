@@ -33,7 +33,9 @@ use poise_math::{Point, Rect};
 use poise_scene::SceneGraph;
 use poise_shell::World;
 use poise_types::{OutputId, WindowId};
-use poise_wm::{BoundWorkspace, Direction, Over, WindowCriteria, WmCommand, WmState, WorkspaceId};
+use poise_wm::{
+    Beyond, BoundWorkspace, Direction, Over, WindowCriteria, WmCommand, WmState, WorkspaceId,
+};
 
 use crate::fingers::{Ends, Fingers};
 use crate::grid::{Extent, Grid, between};
@@ -1027,7 +1029,7 @@ impl OverviewMode {
             | WmCommand::MoveToOutput(_)
             | WmCommand::MoveToMark(_)
             | WmCommand::MoveToScratchpad
-            | WmCommand::MoveShown { .. }
+            | WmCommand::MoveDirectionBy { .. }
             | WmCommand::MoveWorkspaceToOutput(_)
             | WmCommand::KillFocused) => match node {
                 Some(node) => WmCommand::WithCriteria {
@@ -1062,14 +1064,15 @@ impl OverviewMode {
     /// `command` for a window on `from`, when it says where to go from what a screen shows: here
     /// every workspace is in sight, so it goes by the pictures.
     fn as_shown(&self, command: &WmCommand, from: Option<WorkspaceId>, wm: &WmState) -> WmCommand {
-        let step = |direction, px| WmCommand::MoveShown {
+        let step = |direction, px| WmCommand::MoveDirectionBy {
             direction,
             px,
-            beyond: from.and_then(|ws| self.beyond(ws, direction, wm)),
+            beyond: (from.and_then(|ws| self.beyond(ws, direction, wm)))
+                .map_or(Beyond::Nothing, Beyond::Workspace),
         };
         match command {
             WmCommand::MoveDirection(direction) => step(*direction, 10.0),
-            WmCommand::MoveDirectionBy { direction, px } => step(*direction, *px),
+            WmCommand::MoveDirectionBy { direction, px, .. } => step(*direction, *px),
             WmCommand::MoveToWorkspace(name) => {
                 let (by, across) = match name.as_str() {
                     "next" => (1, true),
@@ -1248,10 +1251,10 @@ fn keeps_the_mark(action: &InputAction) -> bool {
             WmCommand::WithCriteria { inner, .. } => &**inner,
             other => other,
         };
-        matches!(
-            c,
-            WmCommand::MoveShown { .. } | WmCommand::MoveWorkspaceToOutput(_)
-        )
+        match c {
+            WmCommand::MoveDirectionBy { beyond, .. } => *beyond != Beyond::Output,
+            other => matches!(other, WmCommand::MoveWorkspaceToOutput(_)),
+        }
     };
     match action {
         InputAction::Wm(command) => moves(command),

@@ -260,12 +260,12 @@ impl WmState {
                 let meta = c.as_leaf()?;
                 Some((meta.window, c.rect))
             }));
-            let spacing = crate::layout::Spacing {
+            let spacing = crate::tree_layout::Spacing {
                 inner_gap: self.set_gaps_of(ws).inner,
                 tab_bar_height: self.tab_bar_height.max(0.0),
                 hide_lone_tab: self.hide_lone_tab,
             };
-            crate::layout::layout_subtree(top, clamped, spacing, &mut self.containers);
+            crate::tree_layout::layout_subtree(top, clamped, spacing, &mut self.containers);
         }
 
         // If the floating container crossed onto another output, follow it without triggering a
