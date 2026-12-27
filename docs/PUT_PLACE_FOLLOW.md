@@ -1,8 +1,9 @@
 # Put, place, follow: how Poise stays small while it gets more modes
 
-A proposal, 27 December 2026. Researched at f4f751ad; #140, #141 and #142 have landed
-since. Nothing of it is built. Reviewed in three rounds; numbers are from
-throwaway tests, unless it says "read".
+The principles behind layouts, input and motion, and why they are as they are. Built in December 2026.
+How each part works is in [LAYOUTS.md](LAYOUTS.md), [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md),
+[LOOK_EDGE.md](LOOK_EDGE.md) and [TILED_DRAG.md](TILED_DRAG.md), which count where they say something
+else. "Today" below is the time before it. Numbers are from tests that were made for the design.
 
 ```text
 key, drag, script ─▶ PUT ─▶ state ─▶ PLACE ─▶ goals ─▶ FOLLOW(time) ─▶ scene ─▶ pixels
@@ -85,8 +86,6 @@ One owner for each input device, by type:
 | Pointer | `Free`, `Press`, `Carry`, `Seam`, `ClientGrab` |
 | Touchpad | today's `gesture::Claim` |
 | Menu | open or not |
-
-The goal, for step 6. Today the overview cancels a carried tile and lock keeps a floating drag.
 
 | Pointer has | A swipe starts | The overview opens | It closes | Lock |
 |---|---|---|---|---|
@@ -191,42 +190,14 @@ the scale it is shown at. Zoomed out it shows more, zoomed in it shows less, lar
 10. The same script gives the same scene. The same goals at the same times give the same places at any frame rate, while no
     frame takes over 50 ms.
 
-## 7. Order of work
+## Not done
 
-| # | Step | The owner sees |
-|---|---|---|
-| 1 | Fix what was found: the bugs below, the speed cap, a resize lost to undo, Retro's menu keys, fullscreen groups, aim of repeat, tap and gestures | fixes |
-| 2 | Laws 1, 4, 7, 8 as random tests, known failures listed | |
-| 3 | Title bars for floating windows in Edge, the answer to apps, `floats`, maximise, focus among floats. The bar appears at once, no fade yet | **floating desktop** |
-| – | **Stop. The owner uses it.** | |
-| 4 | The layout contract: facade, then one layout per PR | master-stack's focus |
-| 5 | FOLLOW: formula and one clock, then the geometry as one, then the layer above | bars and frames glide |
-| 6 | Camera, owner of the pointer, `on_desktop()` | |
-
-Laws 2 and 5 come with step 4, law 10 with 5, laws 3, 6 and 9 with 6. Each step lands alone, with its docs. `just baseline` for 3, 5 and 6. After 4, stop again: 5 and 6 go on only if the laws or daily use
-show a need.
-
-Not now: a crate for layouts, a theme per workspace, KDE's title bar protocol, turning all tiles into floats at once, a recorder of
-input. For now a script and a clock in the harness reproduce a bug.
-
-## The bugs for step 1
-
-Run in a throwaway copy:
-
-- **A.** `poise_engine scrolling`; open a; `poise_engine manual`; open b, c, d; `poise_engine scrolling`: the strip is a d c b.
-- **B.** `poise_engine master-stack`; open a, b; `focus left`; `fullscreen enable`; `move right`: b is fullscreen and has the focus.
-- **B2.** Master-stack, a fullscreen group of tabs a and b, focus b, `move right`: another window is fullscreen and none has the focus.
-- **C.** Strip with a, b, c on a 1000 px screen; `floating enable` on c: it is at x = 1024.
-- **D.** Screen 2 has a strip a, b; `move left` there, go to screen 1, `focus right`: the second column has the focus, not the first.
-- **E.** A 40 px resize step, and a normal layout change within some ms: the spring goes up to 75 px too far (computed, not seen).
-
-Read in the code, not run:
-
-- A resize by the edge between tiles, held while the overview opens, is kept but can't be undone.
-- Retro's menu compares keys with "Escape" and "Up", but they arrive in lower case.
-- A held key, a tap and `bindgesture` do not follow the overview's mark, as keys do.
-- A floating window that is dragged while the overview opens goes on in screen coordinates.
-- `move container to output` measures from strip coordinates and can choose the wrong screen of several.
+- A crate for the layouts, a theme per workspace, KDE's title bar protocol, turning all tiles into floats at once, a recorder of
+  input. For now a script and a clock in the harness reproduce a bug.
+- When a screen leaves the overview because something on it goes fullscreen, the other windows on it jump to their places.
+- A swipe keeps the workspaces it began with: one that changes its screen in the middle of it jumps.
+- After a command during a resize by an edge, one `poise_undo` takes back both, and the next changes nothing.
+- An app that destroys its decoration object while it runs is treated as before that.
 
 ## Must stay
 
