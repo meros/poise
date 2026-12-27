@@ -16,7 +16,7 @@ use super::resize::{ResizeCrossfadeAnim, ResizeKind};
 use super::{OpenAnim, SceneReconciler, WindowVisualState};
 use crate::cover::{self, Dress};
 use crate::edge::{EdgeFrame, Place};
-use crate::journey::Flight;
+use crate::journey::{Flight, place_ahead};
 
 /// What is true of a window in this frame.
 #[derive(Clone, Copy)]
@@ -589,9 +589,13 @@ impl SceneReconciler {
             } else if entry.carried && self.settle.is_held(win) {
                 // Let go, and its new place waits for the clients: so does the copy.
             } else {
+                if flight.is_some()
+                    && let Some(now) = scene.get(entry.group_node).map(|n| n.local_rect)
+                {
+                    place_ahead(scene, node, now.center(), target_rect.center());
+                }
                 // Another pivot would move what is drawn scaled.
-                let pivot = entry
-                    .carried
+                let pivot = (entry.carried && flight.is_none())
                     .then_some(node)
                     .and_then(|n| scene.view_pivot(n))
                     .unwrap_or(target_rect.center());

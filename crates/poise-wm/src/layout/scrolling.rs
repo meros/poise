@@ -481,6 +481,21 @@ impl LayoutEngine for ScrollingLayout {
         true
     }
 
+    /// Left and right are the ends of the strip. From above or below it opens as a new one does.
+    fn enter(&mut self, view: &EngineView<'_>, id: NodeId, dir: Direction) {
+        let new = view.window_of(id).filter(|w| self.position(*w).is_none());
+        let Some(window) = new.filter(|_| dir.is_horizontal()) else {
+            return;
+        };
+        let at = if dir.is_forward() {
+            0
+        } else {
+            self.columns.len()
+        };
+        self.columns
+            .insert(at, Column::new(window, self.default_width));
+    }
+
     fn swap_windows(&mut self, view: &EngineView<'_>, a: NodeId, b: NodeId) -> bool {
         let (Some(a), Some(b)) = (view.window_of(a), view.window_of(b)) else {
             return false;

@@ -133,7 +133,13 @@ impl WmState {
     }
 
     /// To a side of everything tiled on `ws`.
-    fn drop_beside_all(&mut self, id: NodeId, ws: WorkspaceId, root: NodeId, side: Direction) {
+    pub(super) fn drop_beside_all(
+        &mut self,
+        id: NodeId,
+        ws: WorkspaceId,
+        root: NodeId,
+        side: Direction,
+    ) {
         self.detach(id);
         self.reset_size(id);
         let layout = self.layout_of(root).unwrap_or(LayoutMode::SplitH);
