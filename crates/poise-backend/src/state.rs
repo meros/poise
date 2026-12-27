@@ -369,6 +369,9 @@ pub struct PoiseState {
     pub dmabuf_imports: u64,
     pub committed_buffers: HashMap<u64, CommittedBufferRecord>,
     pub surface_latest_buffer: poise_scene::SurfaceMap<u64>,
+    /// The generation of the surfaces, and what the shell retained, when unused buffers were
+    /// last let go.
+    pruned_at: (u64, Vec<u64>),
     surface_damage_commits: poise_scene::SurfaceMap<CommitCounter>,
     pub gles_textures: HashMap<u64, ImportedTexture>,
     /// The last pictures of windows that went, while the look fades them out.
@@ -640,6 +643,7 @@ impl PoiseState {
             dmabuf_imports: 0,
             committed_buffers: HashMap::new(),
             surface_latest_buffer: Default::default(),
+            pruned_at: Default::default(),
             surface_damage_commits: Default::default(),
             gles_textures: HashMap::new(),
             leaving: Vec::new(),

@@ -278,6 +278,21 @@ fn the_empty_place_makes_a_workspace() {
     assert_eq!(desk.workspace(), "4");
 }
 
+/// From an empty workspace the empty place is that one: a drop goes there, and makes no other.
+#[test]
+fn a_drop_on_the_empty_workspace_one_is_on_goes_there() {
+    let mut desk = Desk::one_screen();
+    let (a, _) = (desk.open("a"), desk.open("b"));
+    desk.run("workspace 7");
+    desk.overview();
+    assert_eq!(desk.look()["new_places"][0]["name"], "7");
+    desk.carry(a, center(desk.new_place(0)));
+    desk.button(false);
+    desk.settle();
+    assert_eq!(desk.workspaces(), ["1", "7"]);
+    same(desk.drawn(a), desk.picture("7").expect("its picture"));
+}
+
 #[test]
 fn escape_and_a_drop_on_nothing_give_it_back() {
     let mut desk = Desk::one_screen();
@@ -421,4 +436,180 @@ fn it_flies_from_the_hand_to_its_place() {
     }
     desk.settle();
     same(desk.drawn(a), to);
+}
+
+/// A strip of `columns` windows of half a screen each on workspace 1, and one window on 2.
+fn strip(columns: usize) -> (Desk, Vec<u64>, u64) {
+    let mut desk = Desk::one_screen();
+    desk.run("poise_engine scrolling");
+    let windows = (0..columns).map(|i| desk.open(&format!("w{i}"))).collect();
+    desk.run("workspace 2");
+    let other = desk.open("other");
+    desk.run("workspace 1");
+    (desk, windows, other)
+}
+
+fn within(r: Box4, outer: Box4) -> bool {
+    r[0] >= outer[0] - 1.0
+        && r[1] >= outer[1] - 1.0
+        && r[0] + r[2] <= outer[0] + outer[2] + 1.0
+        && r[1] + r[3] <= outer[1] + outer[3] + 1.0
+}
+
+/// All of a strip is in its picture, from two screens to ten, and each window can be marked.
+#[test]
+fn a_strip_is_shown_whole() {
+    for columns in [4, 20] {
+        let (mut desk, windows, other) = strip(columns);
+        let before = desk.drawn(windows[columns - 1]);
+        let told = desk.told();
+        desk.overview();
+        assert_eq!(desk.told(), told, "nobody is told");
+        let picture = desk.picture("1").expect("its picture");
+        assert!(within(picture, [0.0, 0.0, W, H]), "{picture:?}");
+        let want = picture[2] / columns as f64;
+        for (i, id) in windows.iter().enumerate() {
+            let r = desk.drawn(*id);
+            same(
+                r,
+                [picture[0] + want * i as f64, picture[1], want, picture[3]],
+            );
+        }
+        let state = desk.look();
+        let tiles = state["tiles"].as_array().expect("tiles");
+        assert_eq!(tiles.len(), columns + 1, "{state}");
+        let other = desk.drawn(other);
+        assert!(other[3] >= picture[3] - 1.0, "{other:?} {picture:?}");
+
+        // It closes to where it was.
+        desk.run("poise_overview close");
+        desk.settle();
+        same(desk.drawn(windows[columns - 1]), before);
+    }
+}
+
+/// A click on a window far along the strip goes there, straight: the way back ends where the
+/// strip is scrolled to then.
+#[test]
+fn a_click_goes_to_a_window_far_along_the_strip() {
+    let (mut desk, windows, _) = strip(8);
+    desk.overview();
+    assert_eq!(desk.look()["focused"].as_u64(), windows.last().copied());
+    desk.point(center(desk.drawn(windows[0])));
+    desk.button(true);
+    desk.button(false);
+    assert!(!desk.active());
+    desk.draw();
+    let mut last = desk.drawn(windows[0]);
+    for _ in 0..60 {
+        desk.comp.tick_ms(16.0);
+        let now = desk.drawn(windows[0]);
+        assert!(
+            (now[0] - last[0]).abs() < W / 4.0 && now[0] > -W / 4.0,
+            "it jumps from {last:?} to {now:?}"
+        );
+        last = now;
+    }
+    desk.settle();
+    same(desk.drawn(windows[0]), [0.0, 0.0, W / 2.0, H]);
+    assert_eq!(desk.look()["focused"].as_u64(), Some(windows[0]));
+}
+
+/// Along the strip, far from what the screen shows of it, and from another workspace.
+#[test]
+fn a_drop_on_a_strip_lands_where_the_preview_was() {
+    let (mut desk, windows, other) = strip(8);
+    desk.overview();
+    let picture = desk.picture("1").expect("its picture");
+    // The last one to the left of the second.
+    desk.carry(windows[7], part(desk.drawn(windows[1]), 0.05, 0.5));
+    let place = desk.preview().expect("a place");
+    same(place, desk.drawn(windows[1]));
+    desk.button(false);
+    desk.settle();
+    same(desk.drawn(windows[7]), place);
+    same(desk.picture("1").expect("as wide as before"), picture);
+
+    // One more at the end: there is no room yet, and the preview is at the edge.
+    desk.carry(other, part(desk.drawn(windows[6]), 0.95, 0.5));
+    let place = desk.preview().expect("a place");
+    assert!(within(place, picture), "{place:?} {picture:?}");
+    assert!((place[0] + place[2] - picture[0] - picture[2]).abs() < 1.0);
+    // In the hand it gets as large as the windows there.
+    desk.settle();
+    let held = desk.drawn(other);
+    assert!((held[3] - picture[3]).abs() < 1.0, "{held:?} {picture:?}");
+    desk.button(false);
+    desk.settle();
+    let (own, before) = (desk.drawn(other), desk.drawn(windows[6]));
+    assert!(
+        (own[0] - before[0] - before[2]).abs() < 1.0,
+        "{own:?} {before:?}"
+    );
+    assert!(within(own, desk.picture("1").expect("wider now")));
+}
+
+/// What floats above a strip is above the part that the screen shows, also when it is let go
+/// further along.
+#[test]
+fn a_floating_window_stays_on_the_screen_of_a_strip() {
+    let (mut desk, windows, _) = strip(8);
+    let float = desk.open("float");
+    desk.run("floating enable");
+    desk.run("resize set 400 300");
+    desk.run("move position 100 100");
+    desk.settle();
+    let (on_screen, under) = (desk.drawn(float), desk.drawn(windows[7]));
+    desk.run("poise_overview open");
+    desk.settle();
+    let picture = desk.picture("1").expect("its picture");
+    let scale = picture[3] / H;
+    let (small, below) = (desk.drawn(float), desk.drawn(windows[7]));
+    assert!(within(small, picture));
+    let from = |a: Box4, b: Box4| a[0] - b[0];
+    assert!((from(small, below) - from(on_screen, under) * scale).abs() < 1.0);
+
+    desk.carry(float, part(desk.drawn(windows[0]), 0.5, 0.5));
+    desk.button(false);
+    desk.settle();
+    desk.run("poise_overview close");
+    desk.settle();
+    let r = desk.drawn(float);
+    assert!(r[0] + r[2] > 0.0 && r[0] < W, "it can be seen: {r:?}");
+}
+
+/// A stack that is zoomed out fills the same places in the pictures, and a tile of it is carried
+/// to a strip at the size of the windows there.
+#[test]
+fn a_zoomed_out_tile_fills_its_place_and_goes_to_a_strip() {
+    let (mut desk, strip, _) = strip(8);
+    desk.run("workspace 3");
+    desk.run("poise_engine master-stack");
+    let (master, tile) = (desk.open("master"), desk.open("tile"));
+    desk.settle();
+    let on_screen = desk.drawn(tile);
+    desk.run("poise_layout stack_zoom on");
+    desk.settle();
+    same(desk.drawn(tile), on_screen);
+    desk.overview();
+    let picture = desk.picture("3").expect("its picture");
+    let scale = picture[3] / H;
+    let at = |r: Box4| {
+        let (x, y) = (picture[0] + r[0] * scale, picture[1] + r[1] * scale);
+        [x, y, r[2] * scale, r[3] * scale]
+    };
+    same(desk.drawn(tile), at(on_screen));
+    same(desk.drawn(master), at([0.0, 0.0, on_screen[0], H]));
+
+    let long = desk.picture("1").expect("its picture");
+    desk.carry(tile, part(desk.drawn(strip[1]), 0.05, 0.5));
+    desk.settle();
+    assert!((desk.drawn(tile)[3] - long[3]).abs() < 1.0);
+    let place = desk.preview().expect("a place");
+    same(place, desk.drawn(strip[1]));
+    desk.button(false);
+    desk.settle();
+    let (own, next) = (desk.drawn(tile), desk.drawn(strip[1]));
+    assert!((own[0] + own[2] - next[0]).abs() < 1.0, "{own:?} {next:?}");
+    assert!((own[2] - next[2]).abs() < 1.0, "{own:?} {next:?}");
 }

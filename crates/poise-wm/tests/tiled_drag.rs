@@ -709,7 +709,7 @@ fn desks() -> impl Strategy<Value = (Vec<Option<usize>>, u8, f32)> {
         3 => (0..COMMANDS.len()).prop_map(Some),
     ];
     let steps = prop::collection::vec(step, 2..24);
-    (steps, 0..5u8, prop_oneof![Just(0.0f32), Just(10.0)])
+    (steps, 0..6u8, prop_oneof![Just(0.0f32), Just(10.0)])
 }
 
 fn random_desk((steps, engine, gap): &(Vec<Option<usize>>, u8, f32)) -> Desk {
@@ -718,6 +718,7 @@ fn random_desk((steps, engine, gap): &(Vec<Option<usize>>, u8, f32)) -> Desk {
     match engine {
         0 => desk.run("poise_engine scrolling"),
         1 => desk.run("poise_engine master-stack"),
+        2 => desk.run("poise_engine dwindle"),
         _ => {}
     }
     for (i, step) in steps.iter().enumerate() {

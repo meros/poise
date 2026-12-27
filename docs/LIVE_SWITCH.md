@@ -166,7 +166,7 @@ log-out.
 
 | Measured | Result |
 | --- | --- |
-| Seven switches in real login sessions on one laptop, 23 and 24 December 2026 | 472 to 1077 ms, no fallback |
+| Seven switches in real login sessions with Intel graphics, 23 and 24 December 2026 | 472 to 1077 ms, no fallback |
 | Virtual screens, switch | 11 to 15 ms |
 | Virtual screens, crash | 147 to 342 ms |
 | The cost of the host for one input event | 7 to 10 µs |

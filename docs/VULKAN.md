@@ -50,14 +50,14 @@ sleep, lock and replug were planned, and the owner chose to release without them
 | GPU time | edge, with a wallpaper, 1, 10 and 40 windows: no scene slower than GLES | Met: 2 to 14 % less for each frame with 1 window, 1 to 18 % less with 10. With 40, from 6 % less to 3 % more, which is within the spread, and 46 % less while tiles are resized |
 | CPU time | the same runs: no scene with more CPU time than GLES | **Met but for one:** a held resize key with 40 windows takes 16 to 18 % more (3.7 against 3.1 ms for each frame), because of `no-slab`: see below. A tile dragged with a 1000 Hz mouse, 10 windows, took 21 % more in this recording and 5 % less in the one without a wallpaper. Elsewhere the same or less within the spread, which is often 20 % and more |
 | GPU memory | the kernel's count at most 10 % above GLES | Met: below GLES at the peak and at rest, with 1, 10 and 40 windows (117 against 131 MB at rest with 1). In a run on 24 December it was 11 % above for about 10 s after drawing with 1 window; this recording does not show that |
-| Real use | three normal days with sleep, lock, replug and the big screen, without an error | **Not done.** In use on one laptop since 23 December 2026 |
+| Real use | three normal days with sleep, lock, replug and the big screen, without an error | **Not done.** In use since 23 December 2026 |
 | Sleep and wake | the first frame is no slower than with GLES | Two short sleeps worked, 24 s and 5 s on 25 December 2026 (lid closed and opened), without a crash or a fallback. The first frame took 0.39 and 0.40 s, all but 0.02 s of it the kernel setting the screen's mode. **Not done:** a long sleep, and the same with GLES |
 | A live switch | (not on the list then) | Done on the laptop's own screen on 25 December 2026, from one Vulkan build to the next: no window lost, the first picture 0.33 s after the new Poise started |
 | A login with Vulkan | (not on the list then) | Done twice, both on 25 December 2026 after a restart of the computer, without a fallback. The first time, on the laptop's own screen (2880x1800, 120 Hz), the first picture came 1.9 s after Poise started, and the first 409 frames missed no refresh |
 | Fallback | a Vulkan that cannot start, and one that fails while it draws, end in GLES | Tested on the virtual card, and at logins in a virtual machine where Vulkan crashed or hung |
 
 The numbers are from `docs/baselines/v0.9-wallpaper.json`, recorded on 25 December 2026: paired,
-alternating runs without a screen, on one laptop with Intel Lunar Lake graphics and Mesa 26.3.2.
+alternating runs without a screen, with Intel Lunar Lake graphics and Mesa 26.3.2.
 **On AMD and NVIDIA Vulkan has never been tried.**
 
 **Single long frames.** The log names what a slow frame waited for. Known causes:

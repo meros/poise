@@ -18,7 +18,7 @@ The answer to `GET_VERSION` has a list of names, `poise_features`:
 
 ```
 $ swaymsg -r -t get_version
-{ "human_readable": "poise 0.9.0", "variant": "poise", ...,
+{ "human_readable": "poise 0.10.0", "variant": "poise", ...,
   "poise_features": ["layer_effects", "liquid_glass", "tab_strip", ...] }
 ```
 
