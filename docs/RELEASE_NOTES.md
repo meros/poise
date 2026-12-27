@@ -144,6 +144,10 @@ Full steps are in [INSTALL.md](INSTALL.md).
 - **Moving windows by key in the overview:** Your keys for `move left|right|up|down` take the marked
   window through the workspaces in the order they are shown, and to the next screen only after the
   last one. You stay where you are. [How it works](STEP_BACK.md#use)
+- **Overview of workspaces that scroll:** They are shown whole, in wider pictures, instead of cut to
+  what the screen shows. Every window along them can be picked, dragged and dropped beside.
+- **Translucent windows in the overview:** They are as see-through there as on their workspace.
+  Before, they were more see-through.
 - **Gestures:** Choose what follows your fingers. [Gestures](SETTINGS.md#touchpad-gestures)
   Example: `bindgesture swipe:3:horizontal poise_follow workspace`; `unbindgesture` works too.
 
