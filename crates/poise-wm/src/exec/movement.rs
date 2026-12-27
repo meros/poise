@@ -11,6 +11,14 @@ use crate::tree::{FullscreenMode, LayoutMode};
 
 const STICKY_STAYS: &str = "Can't move sticky container to another workspace on the same output";
 
+/// Where a container goes that is at the edge of its workspace.
+#[derive(Debug, Clone, Copy)]
+enum Beyond {
+    /// To what the next output in that direction shows.
+    Output,
+    Workspace(Option<WorkspaceId>),
+}
+
 impl WmState {
     pub(super) fn move_direction(
         &mut self,
@@ -23,35 +31,100 @@ impl WmState {
             return self.move_workspace_direction(target, dir, events);
         };
         if self.is_floating_toplevel(id) {
-            if self.fullscreen_mode(id).is_fullscreen() {
-                return Err(CommandError::failed(
-                    "Cannot move fullscreen floating container",
-                ));
-            }
-            let rect = self.containers[&id].floating_rect;
-            let (dx, dy) = match dir {
-                Direction::Left => (-px, 0.0),
-                Direction::Right => (px, 0.0),
-                Direction::Up => (0.0, -px),
-                Direction::Down => (0.0, px),
-            };
-            let rect = Rect::new(rect.x + dx, rect.y + dy, rect.w, rect.h);
-            self.place_floating(id, rect, events);
-            return Ok(());
+            return self.nudge_floating(id, dir, px, events);
         }
         let old_parent = self.parent(id);
-        let moved = if self.is_flat(target.workspace) && !self.is_floating(id) {
-            self.move_in_flat_order(id, dir)
-        } else {
-            self.move_in_tree(id, dir)
-        };
-        if moved {
+        if self.move_tiled(id, target.workspace, dir, Beyond::Output) {
             if let Some(parent) = old_parent {
                 self.reap_empty(parent);
             }
             self.after_move(id, events);
         }
         Ok(())
+    }
+
+    /// [`WmCommand::MoveShown`](crate::WmCommand::MoveShown): one step in its layout, or at the
+    /// edge to `beyond`. A step that nobody would see, of what has that whole side already, is none.
+    pub(super) fn move_shown(
+        &mut self,
+        target: Target,
+        dir: Direction,
+        px: f32,
+        beyond: Option<WorkspaceId>,
+        events: &mut Vec<WmEvent>,
+    ) -> CommandResult {
+        self.check_movable(target)?;
+        let from = target.workspace;
+        let id = self.container_or_group(target)?;
+        if self.is_floating_toplevel(id) {
+            return self.nudge_floating(id, dir, px, events);
+        }
+        let old_parent = self.parent(id);
+        let beyond = Beyond::Workspace(beyond.filter(|ws| *ws != from));
+        let moved = (self.has_whole_side(id, from, dir) && self.move_beyond(id, dir, beyond))
+            || self.move_tiled(id, from, dir, beyond);
+        if moved && let Some(to) = self.workspace_of(id) {
+            self.stay_after_move(id, (from, old_parent), to, events);
+            self.announce_window(id, ContainerChange::Move, events);
+        }
+        Ok(())
+    }
+
+    /// Whether all of the side of `ws` in direction `dir` is `id`'s, so that it has no room there.
+    fn has_whole_side(&self, id: NodeId, ws: WorkspaceId, dir: Direction) -> bool {
+        if self.is_floating(id) {
+            return false;
+        }
+        let by_tree = !self.is_flat(ws);
+        std::iter::successors(Some(id), |n| self.parent(*n)).all(|node| {
+            let Some(parent) = self.parent(node) else {
+                return true;
+            };
+            let siblings = self.children(parent);
+            let last = if dir.is_forward() {
+                siblings.last()
+            } else {
+                siblings.first()
+            };
+            // Out of tabs is a step that is seen, and an engine has its own order.
+            let along =
+                (self.layout_of(parent)).is_some_and(|l| l.is_split() && l.is_parallel_to(dir));
+            siblings.len() == 1 || (by_tree && along && last == Some(&node))
+        })
+    }
+
+    /// `move <direction> <px>` of a floating window.
+    fn nudge_floating(
+        &mut self,
+        id: NodeId,
+        dir: Direction,
+        px: f32,
+        events: &mut Vec<WmEvent>,
+    ) -> CommandResult {
+        if self.fullscreen_mode(id).is_fullscreen() {
+            return Err(CommandError::failed(
+                "Cannot move fullscreen floating container",
+            ));
+        }
+        let rect = self.containers[&id].floating_rect;
+        let (dx, dy) = match dir {
+            Direction::Left => (-px, 0.0),
+            Direction::Right => (px, 0.0),
+            Direction::Up => (0.0, -px),
+            Direction::Down => (0.0, px),
+        };
+        let rect = Rect::new(rect.x + dx, rect.y + dy, rect.w, rect.h);
+        self.place_floating(id, rect, events);
+        Ok(())
+    }
+
+    /// One step in the layout of `ws`, or out of it at its edge. Returns whether anything moved.
+    fn move_tiled(&mut self, id: NodeId, ws: WorkspaceId, dir: Direction, beyond: Beyond) -> bool {
+        if self.is_flat(ws) && !self.is_floating(id) {
+            self.move_in_flat_order(id, dir, beyond)
+        } else {
+            self.move_in_tree(id, dir, beyond)
+        }
     }
 
     /// Everything tiled on a workspace fills it, so it can only go to the next output.
@@ -67,7 +140,7 @@ impl WmState {
             .and_then(|w| self.output_in_direction(w.output?, dir))
             .ok_or_else(|| CommandError::failed("There is no output in that direction"))?;
         let id = self.container_or_group(target)?;
-        if self.move_to_next_output(id, dir) {
+        if self.move_beyond(id, dir, Beyond::Output) {
             self.after_move(id, events);
         }
         Ok(())
@@ -102,7 +175,7 @@ impl WmState {
             .is_some_and(|w| w.layout_engine.is_automatic())
     }
 
-    fn move_in_flat_order(&mut self, id: NodeId, dir: Direction) -> bool {
+    fn move_in_flat_order(&mut self, id: NodeId, dir: Direction, beyond: Beyond) -> bool {
         let Some(ws) = self.workspace_of(id) else {
             return false;
         };
@@ -115,16 +188,16 @@ impl WmState {
                 self.mark_dirty(ws);
                 true
             }
-            Some(MoveStep::Edge) => self.move_to_next_output(id, dir),
-            Some(MoveStep::Tree) | None => self.move_in_tree(id, dir),
+            Some(MoveStep::Edge) => self.move_beyond(id, dir, beyond),
+            Some(MoveStep::Tree) | None => self.move_in_tree(id, dir, beyond),
         }
     }
 
     /// Sway `container_move_in_direction`. Returns whether anything moved.
-    fn move_in_tree(&mut self, id: NodeId, dir: Direction) -> bool {
+    fn move_in_tree(&mut self, id: NodeId, dir: Direction, beyond: Beyond) -> bool {
         match self.fullscreen_mode(id) {
             FullscreenMode::None => {}
-            FullscreenMode::Workspace => return self.move_to_next_output(id, dir),
+            FullscreenMode::Workspace => return self.move_beyond(id, dir, beyond),
             FullscreenMode::Global => return false,
         }
 
@@ -174,7 +247,7 @@ impl WmState {
                 return true;
             }
             if self.is_workspace_root(parent) {
-                return self.move_to_next_output(id, dir);
+                return self.move_beyond(id, dir, beyond);
             }
             // It is at the edge of its own parent: look further out.
             current = parent;
@@ -189,7 +262,7 @@ impl WmState {
             parent.is_some_and(|p| self.is_at_workspace_level(p) && self.children(p).len() == 1);
         if !wrapped && lone_child {
             // Like i3, an only child counts as being at the edge of the workspace itself.
-            return self.move_to_next_output(id, dir);
+            return self.move_beyond(id, dir, beyond);
         }
         let (Some(outer), Some(ws)) = (self.parent(ancestor), self.workspace_of(ancestor)) else {
             return false;
@@ -250,36 +323,51 @@ impl WmState {
         }
     }
 
-    fn move_to_next_output(&mut self, id: NodeId, dir: Direction) -> bool {
-        let Some(ws) = self
-            .workspace_of(id)
-            .and_then(|ws| self.workspaces.get(&ws)?.output)
-            .and_then(|output| self.output_in_direction(output, dir))
-            .and_then(|output| self.outputs.get(&output))
-            .map(|output| output.active_workspace)
-        else {
+    /// Out of its workspace, which it is at the edge of. Returns whether there is a place to go.
+    fn move_beyond(&mut self, id: NodeId, dir: Direction, beyond: Beyond) -> bool {
+        let ws = match beyond {
+            Beyond::Output => self
+                .workspace_of(id)
+                .and_then(|ws| self.workspaces.get(&ws)?.output)
+                .and_then(|output| self.output_in_direction(output, dir))
+                .and_then(|output| self.outputs.get(&output))
+                .map(|output| output.active_workspace),
+            Beyond::Workspace(ws) => ws.filter(|ws| self.workspaces.contains_key(ws)),
+        };
+        let Some(ws) = ws else {
             return false;
         };
         match self.fullscreen_mode(id) {
-            FullscreenMode::None => self.enter_workspace(id, ws, dir),
+            FullscreenMode::None => {
+                let turns = matches!(beyond, Beyond::Workspace(_));
+                self.enter_workspace(id, ws, dir, turns);
+            }
             FullscreenMode::Workspace => self.move_to_workspace_node(id, ws),
             FullscreenMode::Global => return false,
         }
         true
     }
 
-    /// Move `id` to the side of `ws` that it enters from when it goes in direction `dir`.
-    fn enter_workspace(&mut self, id: NodeId, ws: WorkspaceId, dir: Direction) {
+    /// Move `id` to the side of `ws` that it enters from when it goes in direction `dir`. Where
+    /// that runs the other way sway puts it beside the window that had the focus. With `turns` it
+    /// goes to that side there too, of everything.
+    fn enter_workspace(&mut self, id: NodeId, ws: WorkspaceId, dir: Direction, turns: bool) {
         let Some(root) = self.root_of(ws) else {
             return;
         };
         self.reset_size(id);
-        if self.layout_of(root).is_some_and(|l| l.is_parallel_to(dir)) {
+        let flat = self.is_flat(ws);
+        if flat || self.layout_of(root).is_some_and(|l| l.is_parallel_to(dir)) {
             let index = if dir.is_forward() { 0 } else { usize::MAX };
             self.insert_tiling(ws, id, index);
+            if flat {
+                self.with_engine(ws, |engine, view| engine.enter(view, id, dir));
+                self.mark_dirty(ws);
+            }
             return;
         }
         match self.focus_inactive_layer(ws, false) {
+            Some(_) if turns => self.drop_beside_all(id, ws, root, dir.opposite()),
             Some(inside) => self.move_next_to(id, self.toplevel(inside), dir),
             None => {
                 self.add_tiling(ws, id);

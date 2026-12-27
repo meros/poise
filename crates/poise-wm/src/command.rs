@@ -247,6 +247,15 @@ pub enum WmCommand {
         direction: Direction,
         px: f32,
     },
+    /// A `move <direction>` in the overview, where every workspace is in sight: at the edge of its
+    /// workspace the container goes to `beyond`, and the user stays where they are. No text
+    /// command says this.
+    MoveShown {
+        direction: Direction,
+        px: f32,
+        /// `None`: nothing is shown further that way.
+        beyond: Option<crate::WorkspaceId>,
+    },
     MovePosition {
         target: PositionTarget,
         /// Relative to all outputs instead of the workspace.

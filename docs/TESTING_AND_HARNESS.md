@@ -19,6 +19,7 @@
 | On the pull request | by itself | GitHub runs `just check`'s checks and every test (`.github/workflows/checks.yml`) |
 | On `main` | by itself | GitHub Actions builds the package for x86 (on the owner's server) and ARM, tries real clients against it, and logs in, updates and crashes in virtual machines (`main.yml`) |
 | Before a release | `just gate <commit>` | Everything on a computer with a graphics card: all tests, virtual screens, the package, the VMs (needs KVM). `POISE_OLD=<an older poise>` adds a live switch from that build |
+| To release | `dev/release.sh <commit>` | Checks that the commit can be released and prints the release. `--publish` tags it. Its first lines say what comes before and after |
 
 GitHub's runners have no graphics card, so tests that need one skip themselves there. `just gate`
 fails when one does. A change to `drm/` also needs [virtual screens](#virtual-screens) before its

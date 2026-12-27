@@ -811,21 +811,80 @@ fn it_goes_nearer_to_the_empty_place_also_when_the_new_number_is_in_the_middle()
         }
     }
 
-    // Open again, it is where its number says.
+    // Open again, it is still in the place that was picked: it is the empty one.
     settle(&comp, &mut [&mut a, &mut b]);
     run(&comp, "poise_overview open");
     settle(&comp, &mut [&mut a, &mut b]);
     let names: Vec<_> = pictures(&inspect(&comp)).into_iter().map(|p| p.0).collect();
-    assert_eq!(names, ["1", "2", "3"]);
+    assert_eq!(names, ["1", "3", "2"]);
 }
 
-/// The empty workspace that the user leaves is gone at once. The others do not move up into its
-/// place on the way.
+/// Workspaces 1 and 3 with a window each, and the user on `from`, with the overview open.
+fn one_and_three_seen_from(from: &str) -> (HeadlessCompositor, [WaylandTestClient; 2], [u64; 2]) {
+    let comp = start(bound(KEYS));
+    let (mut a, ida) = open(&comp, "a", 0xFF80_2020);
+    run(&comp, "workspace 3");
+    let (mut b, idb) = open(&comp, "b", 0xFF20_8020);
+    run(&comp, &format!("workspace {from}"));
+    settle(&comp, &mut [&mut a, &mut b]);
+    run(&comp, "poise_overview open");
+    settle(&comp, &mut [&mut a, &mut b]);
+    (comp, [a, b], [ida, idb])
+}
+
+/// There is one empty place, the last, and everything is in the same place whether the user comes
+/// from an empty workspace, also one with a number in the middle, or from one with a window.
+#[test]
+fn the_grid_is_the_same_from_an_empty_workspace() {
+    let (comp, _clients, ids) = one_and_three_seen_from("1");
+    let full = inspect(&comp);
+    let (comp, _clients, same_ids) = one_and_three_seen_from("2");
+    let empty = inspect(&comp);
+    for (a, b) in ids.into_iter().zip(same_ids) {
+        assert_eq!(drawn(&full, a), drawn(&empty, b), "{full}\n{empty}");
+    }
+    assert_eq!(full["new_places"], empty["new_places"]);
+    let all = pictures(&empty);
+    let names: Vec<_> = all.iter().map(|p| p.0.as_str()).collect();
+    assert_eq!(names, ["1", "3", "2"]);
+    let place = &empty["new_places"][0]["rect"];
+    assert_eq!(
+        all[2].1,
+        [0, 1, 2, 3].map(|i| place[i].as_f64().unwrap()),
+        "the empty workspace is the empty place"
+    );
+
+    // A click there only closes: the user is there.
+    let s = pick_the_new_place(&comp);
+    assert_eq!((active(&comp), workspace(&s).as_str()), (false, "2"));
+}
+
+/// An empty workspace that a window comes to goes to its place in the order, with a new empty
+/// place after it. Without windows again it is the empty place.
+#[test]
+fn an_empty_workspace_gets_its_place_with_its_first_window() {
+    let (comp, [mut a, mut b], _) = one_and_three_seen_from("2");
+    let names = |s: &Value| -> Vec<_> { pictures(s).into_iter().map(|p| p.0).collect() };
+    let (mut c, _) = open(&comp, "c", 0xFF20_2080);
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    let s = inspect(&comp);
+    assert_eq!(names(&s), ["1", "2", "3"], "{s}");
+    assert_eq!(s["new_places"][0]["name"], "4", "{s}");
+    drop(c);
+    comp.tick_ms(50.0);
+    settle(&comp, &mut [&mut a, &mut b]);
+    let s = inspect(&comp);
+    assert_eq!(names(&s), ["1", "3", "2"], "{s}");
+    assert_eq!(s["new_places"].as_array().unwrap().len(), 1, "{s}");
+}
+
+/// The empty workspace that the user leaves is gone at once, and the new one that a key goes to
+/// takes its place. The others do not move up on the way.
 #[test]
 fn the_places_stay_when_an_empty_workspace_is_left_for_a_new_one() {
-    let comp = start(config());
+    let comp = start(bound(KEYS));
     let (mut a, ida) = open(&comp, "a", 0xFF80_2020);
-    run(&comp, "workspace 2");
+    run(&comp, "workspace 4");
     let (mut b, idb) = open(&comp, "b", 0xFF20_8020);
     run(&comp, "workspace 3");
     settle(&comp, &mut [&mut a, &mut b]);
@@ -834,20 +893,23 @@ fn the_places_stay_when_an_empty_workspace_is_left_for_a_new_one() {
     let open = inspect(&comp);
     let place = &open["new_places"][0]["rect"];
     let place = center([0, 1, 2, 3].map(|i| place[i].as_f64().unwrap()));
-    // Two by two: 2 is right above the empty place, and 1 to the left of 2.
-    let (one, two) = (center(drawn(&open, ida)), center(drawn(&open, idb)));
-    assert!((two.0 - place.0).abs() < 1.0 && one.0 < two.0, "{open}");
 
-    let s = pick_the_new_place(&comp);
-    let (to_one, to_two) = (center(drawn(&s, ida)), center(drawn(&s, idb)));
-    assert!(
-        to_two.0 < two.0 && to_two.1 < two.1,
-        "{two:?} to {to_two:?}"
-    );
-    assert!(
-        to_one.0 < one.0 && to_one.1 < one.1,
-        "{one:?} to {to_one:?}"
-    );
+    key(&comp, SUPER, true);
+    press(&comp, TWO);
+    key(&comp, SUPER, false);
+    comp.tick_ms(16.0);
+    comp.tick_ms(60.0);
+    let s = inspect(&comp);
+    assert_eq!((active(&comp), workspace(&s).as_str()), (false, "2"));
+    for id in [ida, idb] {
+        let (from, to) = (center(drawn(&open, id)), center(drawn(&s, id)));
+        for (from, to, place) in [(from.0, to.0, place.0), (from.1, to.1, place.1)] {
+            let side = from - place;
+            if side.abs() > 1.0 {
+                assert!((to - from) * side > 0.0, "{id}: {from} to {to}, {place}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -885,6 +947,34 @@ fn the_users_own_keys_work_in_it() {
     key(&comp, SUPER, false);
     let s = inspect(&comp);
     assert_eq!((active(&comp), workspace(&s).as_str()), (false, "2"), "{s}");
+}
+
+/// `next` is the one after the marked window's workspace, not after the one in front.
+#[test]
+fn next_counts_from_the_marked_window() {
+    let comp = start(bound(
+        "bindsym $mod+t move container to workspace next_on_output",
+    ));
+    let (mut a, ida) = open(&comp, "a", 0xFF80_2020);
+    run(&comp, "workspace number 2");
+    let (mut b, idb) = open(&comp, "b", 0xFF20_8020);
+    run(&comp, "workspace number 3");
+    let (mut c, _) = open(&comp, "c", 0xFF20_2080);
+    run(&comp, "workspace number 1");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    run(&comp, "poise_overview open");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    press(&comp, RIGHT);
+    assert_eq!(inspect(&comp)["marked"].as_u64(), Some(idb));
+    key(&comp, SUPER, true);
+    type_in(&comp, "t");
+    key(&comp, SUPER, false);
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    let s = inspect(&comp);
+    let names: Vec<_> = pictures(&s).into_iter().map(|p| p.0).collect();
+    assert_eq!(names, ["1", "3"], "{s}");
+    let three = pictures(&s)[1].1;
+    assert!(inside(drawn(&s, idb), three) && !inside(drawn(&s, ida), three));
 }
 
 /// Type lower-case letters and spaces.

@@ -58,6 +58,18 @@ impl Evenness {
         self.drawn = springs;
     }
 
+    /// After a refresh there is nothing new for this output. A spring that runs then moves something
+    /// on another one, so no refresh is lost here until the next frame.
+    pub const fn nothing_to_show(&mut self) {
+        self.shown = None;
+    }
+
+    /// The output is dark, or another session has it.
+    pub const fn not_shown(&mut self) {
+        self.drawn = None;
+        self.shown = None;
+    }
+
     /// The frame came on the screen.
     pub fn flipped(&mut self, frame: Shown) {
         let Shown { flip, period, .. } = frame;
@@ -129,6 +141,33 @@ mod tests {
         // 5 ms of motion in 8, then 11 in 16.
         assert_eq!((e.totals.error_us, e.totals.worst_us), (8_000, 5_000));
         assert_eq!((e.totals.frames, e.totals.skipped), (2, 1));
+    }
+
+    #[test]
+    fn a_refresh_with_nothing_to_show_is_not_lost() {
+        let mut e = Evenness::default();
+        // Another output's window moves all the time; here a clock changes now and then.
+        for i in [1, 12, 25] {
+            e.drew(Some((1, MS * 8 * i)));
+            e.flipped(shown(8 * i, Some((8 * i - 5, 8 * i - 3))));
+            e.nothing_to_show();
+        }
+        assert_eq!(e.totals, Totals::default());
+    }
+
+    #[test]
+    fn a_dark_screen_loses_no_refresh() {
+        let mut e = Evenness::default();
+        e.drew(Some((1, MS * 8)));
+        e.flipped(shown(8, None));
+        // A frame on its way goes too: its flip never comes.
+        e.drew(Some((1, MS * 16)));
+        e.not_shown();
+        // The same animation still runs, on another output.
+        e.flipped(shown(25_000, None));
+        e.drew(Some((1, MS * 25_008)));
+        e.flipped(shown(25_008, None));
+        assert_eq!(e.totals, Totals::default());
     }
 
     #[test]

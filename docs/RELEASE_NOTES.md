@@ -1,187 +1,226 @@
 # Release notes
 
-## After 0.9.0
+Newest first. Each version starts with what you must do.
 
-- **The socket for AI agents is off** until the config has `poise_ai_socket on`. If your agents use
-  Poise, add that line before you update. A version up to 0.9.0 only writes a line about it in the
-  log.
-- **An app comes forward only when you did something for it:** a clicked link, a notification, the
-  launcher. An app that asks by itself is marked urgent. Links in Alacritty need a small script now:
-  see [who comes forward](SWAY_PARITY.md#who-comes-forward-and-where-apps-open).
-- **An app opens on the workspace where you started it,** also when it is slow and you have gone on.
-- **Three fingers up open the overview too,** as four do. If another program, such as
-  libinput-gestures, uses that swipe, take its line away: both would act. To keep three fingers for
-  the app: `unbindgesture swipe:3:vertical`.
-- **You choose what follows your fingers:** `bindgesture swipe:3:horizontal poise_follow workspace`,
-  and the same for the overview and for a workspace that scrolls. A `bindgesture` line now leaves the
-  other direction of the same fingers alone, and `unbindgesture` works. [How](SETTINGS.md#touchpad-gestures).
-- **Private windows:** `for_window [app_id="..."] poise_private on` keeps a window out of screen
-  sharing. You see it as always, and others see a grey area. [What it does and what it cannot
-  do](PRIVATE_WINDOWS.md).
-- **A panel can ask what Poise can do:** `poise_features` in the answer to `get_version`. [Interfaces
-  for panels](PANELS.md) says what each name promises.
-- A program that Poise started and that ended is gone from the process list. Before, it stayed there as
-  `<defunct>` until the next switch or login.
-- The look `win31` is now called `retro`. The old name still works in a config, in a command and
-  over a live switch.
-- **The look can be set.** Every setting of borders, corners, blur, shadows, titles and motion works
-  as a command too, at once, and many also for one window: `swaymsg corner_radius 8`,
-  `for_window [app_id="mpv"] opacity 0.9`. A command holds until a reload, also over a live switch.
-  Nothing changes for a config without them. [SETTINGS.md](SETTINGS.md) has them all.
-- **Gaps as in sway:** for each side, for one workspace, negative ones, and with `plus`, `minus` and
-  `toggle`.
-- **`opacity` and `border pixel <n>`** do what they say. Before, they reported success and did
-  nothing.
-- **Dimming:** `default_dim_inactive 0.15` darkens windows without the focus.
-- **`poise_edge { ... }`** holds what only this look has: a ring for a lone window, the mark for the
-  next window, thin lines, light or dark, the shape of corners, shadows under tiles, solid tabs, and
-  the times of each motion.
-- **A workspace that goes to another screen is one motion.** It travels whole, what it covers sinks
-  back below it, and what it leaves comes up. Before, both screens changed in one frame while the
-  windows were still on their way. `poise_edge { animation move off }` makes it a cut.
-- **The pointer cannot leave the screens.** It slides along the edge, and crosses only where two
-  screens touch. When its screen is unplugged it goes to the nearest one.
-- **The pointer can hide while you type:** `seat * hide_cursor when-typing enable`, as in sway, and
-  `seat * hide_cursor 3000` after three seconds without use. Both are off by default.
-- **A pinned window plays at full speed.** A video on a hidden workspace that a panel shows live had 20 to
-  30 pictures a second; now it has as many as the panel asks for, up to the rate of the screen.
-- **Windows that nobody sees are told so** after three seconds: on a hidden workspace, behind a tab,
-  in the scratchpad, with the screen off or locked. Apps that listen can stop working for nobody;
-  Chrome 159 does not listen yet. Shared windows, and those in the overview, are not told. [How](SWAY_PARITY.md#windows-that-nobody-sees).
-- **A panel is told when its screen goes away,** and closes with it, as in sway. Before, the bar of an
-  unplugged screen moved to another one and took room there.
-  [How](SWAY_PARITY.md#panels-when-a-screen-goes-away).
-- **A screen that is off costs less:** apps on it no longer draw at all. Before, each one that kept
-  drawing did so once a second, all night.
-- **Panels can show live windows for almost nothing.** With `poise_window_view_v1` a panel says which
-  window goes where, and Poise draws it there: sharp when small, at full speed, and without a copy.
-  [How it works](ENGINE_AND_SHELL.md#windows-in-a-panel).
-- **A live switch works while the screen is locked,** from another computer for example. The screen
-  stays locked, and the lock screen stays open. It counts from the first login after the update:
-  the `poise-host` that runs now still refuses.
-- `poise-host ctl` and `poisectl` end quietly when the program that reads their output ends first.
-- Apps no longer lose touch for a moment when Poise crashes right after a touchscreen was added.
-- **mpv starts on a screen at scale 1.** Poise told it that its window was on the screen before
-  the window was there, and mpv then asked for a size of 0x0 and was disconnected.
-- **`ffplay` opens its window on every scaled screen.** On some, such as 1280 pixels wide at scale
-  1.5, Poise told the hidden window its scale too early, and it was never shown.
-- **A mistake in the config shows on the screen,** with the file, the line and what is wrong. A
-  reload with a mistake in the file changes nothing, as in sway, and a config that cannot be read at
-  all no longer keeps Poise from starting. Lines of sway's that have no effect here stay in the log
-  and in `poise --check-config`. A panel can show the errors instead: see
-  [When a line is wrong](SETTINGS.md#when-a-line-is-wrong).
-- **`input` works for one device,** by its identifier, by `type:` or by `*`, with sway's order, at
-  start, at a reload, when a device is plugged in, and as a command. Nearly all of sway's settings are
-  there now. Two keyboards can have different layouts, `xkb_switch_layout` switches them, and
-  `get_inputs` and the new `input` event tell what is in force. Two things differ from before: `*`
-  reaches touchpads too, and a setting for one device no longer reaches the others of its kind.
-  Tested with simulated devices only. See [Input](SETTINGS.md#input-output-and-seat).
-- Programs that use the Rust library swayipc can read the version of Poise. `get_workspaces` has all
-  that sway sends, and a workspace or screen has the same id there as in `get_tree`.
-- **No command says "done" for nothing.** `inhibit_idle`, a `mode` that does not exist
-  and others like them now fail and say why, and `border toggle` really toggles. Scripts that check
-  the answer may see a failure where there was a false success.
-- `poise --check-config` ends with status 1 when a line has a mistake, and `poise-host ctl switch`
-  then refuses. In a TOML file, a key that no setting has is a mistake too.
-- **A value out of range says so,** with the file, the line and what fits, and the old value stays.
-  Before, some were bent to the nearest one or dropped without a word.
+## What a version number means
 
-## 0.9
+Poise is young, so numbers start with 0. The middle number goes up (0.10 to 0.11) when something
+may need a change from you. The last number (0.10.1) is for fixes only: your config, commands,
+and `poise_features` names keep working. Anything removed or changed is listed under "What you
+must do". Where possible, the old name keeps working or an error says what is wrong. Run
+`poise --check-config` to catch it before you switch. What sway names follows sway; these rules
+cover Poise's own names.
 
-The first version meant for every day, for people who like sway.
+[Posture](https://github.com/meros/posture), the desktop shell made with Poise, checks features
+by name ([PANELS.md](PANELS.md)) and never compares versions. You can update the two separately;
+each release says which pair was tested together. Tags never move. The `main` branch is newer
+and passes the same automatic checks, but has been used for less time. Fixes go into the next
+version; older versions get none, and no support is promised ([SCOPE.md](SCOPE.md)).
 
-**What you get**
+## 0.10.0
 
-- **Your sway config works.** Poise reads it, answers `swaymsg`, and keeps sway's window tree.
-  `poise --check-config` names the lines that it does not apply.
-- **New versions without logging out.** After `nix profile upgrade poise`, `poise-host ctl switch`
-  starts the new build. Your apps stay open, in their places. `poise-host ctl back` returns to the
-  old one. If Poise crashes, it starts again and the apps stay too.
-- **A look of its own.** A coloured line shows the focus, a shadow shows what floats, and glass is
-  for titles and previews. A look in the style of early 1990s desktops is there as well:
-  `poise_look retro`.
-- **An overview** of all windows with four fingers up on the touchpad, or Super+Tab. Four fingers
-  sideways go to the next workspace.
-- **Layout changes in one piece.** The windows change size together, and their content is never
-  stretched. A slow app is waited for 50 ms at most.
-- **Two more layouts:** master-stack and a scrolling strip, for one workspace at a time.
-- **Snapping.** Drag a floating window to an edge or a corner for a half or a quarter of the screen.
-- **Light and dark.** `client.focused` and the others work as commands too. When your panel sends
-  new colours, rings and titles fade to them. They stay over a live switch; a reload puts the
-  config's own back.
-- **Undo** for layout changes.
-- **Agents.** AI agents can read the desktop, run commands and take pictures of windows, through a
-  socket or an MCP server. An agent that uses a token has only the rights you give it, and can be
-  made to wait for your approval: a line at the top of the screen shows what it asks, and two keys
-  of your choice answer. Any program of yours that connects without a token has full control, and
-  can approve too: approval guides agents, it does not stop a hostile program.
-- **A lock that holds.** No window shows before you unlock, also when Poise crashes or is replaced
-  while locked.
-- **Drag a tiled window with the mouse.** Hold Super (`floating_modifier`) and the left button, and
-  move. A preview shows where it lands: beside a window, in its place, among tabs, or on an empty
-  workspace, also on another screen. Escape gives it back.
-- **Touchscreens and pens** work, with `map_to_output` as in sway. Tested with simulated devices
-  only, not on real screens.
+This is the first tagged release of Poise, a tiling Wayland compositor for Linux written in Rust
+that reads a sway config. It is for people who like sway's keys and config and want updates
+without logging out, a calm look, and an overview. Poise is not a full desktop: panels, a
+launcher, and a lock screen are separate programs. Tested with Posture 0.1.0. Earlier builds
+from `main` showed version 0.9, which had no tag.
 
-**What changed, if you ran Poise before**
+### What you must do
 
-- The look `fx` is gone. A config that names it, or `swayfx`, gets the look `edge` and a line in the
-  log. The glow, the pill and the short pulse on an agent's window went with it: a tag and a steady
-  ring show its state.
-- `tab_bar_height` and `unfocused_border` are gone from the TOML file.
-- Much around AI agents is gone: the command palette and `poisectl ai do`, the agent overlay, older
-  layouts, layout profiles and recipes, workflows, AI rules (use `for_window`), agents' own hidden
-  workspaces, handoffs between agents, callouts, spotlight and guided tours. The MCP server has 24
-  tools instead of 62. An old name answers that it was removed in Poise 0.9. A hidden workspace of
-  an agent becomes an ordinary one at the switch, so no window is lost.
-- Vulkan draws, and OpenGL ES where no graphics card can do it. The file `~/.config/poise/no-vulkan`
-  brings OpenGL ES back: see [VULKAN.md](VULKAN.md#choose-gles).
-- Snapping is on. `floating_snap off` turns it off.
-- After an unlock the keyboard is back in the window that had it, also when the pointer is over
-  another one.
-- Apps hear their new size and scale before the next frame is drawn, also while they are hidden.
-- Many things take less work than in version 0.8, but not all. In the benchmark an app's frame takes
-  8 to 39 % fewer instructions, and a resize with 40 windows 55 % fewer. A workspace switch takes
-  2.6 times more with 10 or 40 windows, because it is animated now.
-- The wallpaper is scaled 5 to 10 times faster. The first picture after a switch waits for it.
-- `poise-host ctl switch` reads the new Poise into memory before it stops the old one, so that a
-  busy disk does not make the pause long.
-- A graphics card that is unplugged is closed at once, not first at log-out.
-- GTK 4 programs, bars and lock screens too, crashed at a live switch when a pen device was present,
-  and when a touchscreen went away with a finger on them. Both are faults in GTK 4; Poise now works
-  around them. One limit stays: [going back to an older build](LIVE_SWITCH.md#what-survives).
-- Apps keep touch also when Poise ends twice in quick succession, before the touchscreen is back.
-  Losing it could crash GTK 4 programs.
-- Poise no longer crashes at the very end of shutting down. It was seen with software drawing, and
-  nothing was lost.
-- Waybar and swayr work: Poise answers in the same words as sway. Which programs were tried is in
-  [SWAY_PARITY.md](SWAY_PARITY.md#programs-for-sway).
-- `output <name> transform 90` and `270` turn the screen the same way as in sway. Before, they
-  turned it the other way, so change your config if you had turned the angle round.
-- A login on a computer without 3D graphics, such as a virtual machine, no longer stays black.
-- Services that an earlier login left behind are stopped before Poise starts. A password prompt
-  (polkit agent) could stop working because of them.
-- The refresh rate varies only while something fullscreen covers the screen.
-  `output <name> adaptive_sync on` is as sway does it.
+New users can skip to "Install, and go back". If you ran a build that says 0.9.0:
 
-**What does not work yet**
+1. **Log out and in once:** Do this after updating so the new `poise-host` runs. Until then,
+   switching while the screen is locked is refused; all else comes with `poise-host ctl switch`.
+2. **AI agent socket:** The socket is off by default now. Add `poise_ai_socket on` to your config
+   if you use it.
+3. **Check your config:** Run `poise --check-config`. It exits with status 1 on a bad line, and
+   `poise-host ctl switch` then refuses to switch.
+4. **Touchpad three-finger swipe:** Three fingers up opens the overview. Remove it from tools like
+   libinput-gestures, or keep it for apps with `unbindgesture swipe:3:vertical`.
+5. **`input` blocks:** `input *` reaches touchpads now, and one device's rule no longer reaches
+   others of its kind. Check your `input` blocks. [Input](SETTINGS.md#input-output-and-seat)
+6. **Scripts:** Commands that did nothing and said "done" now fail and say why (for example
+   `inhibit_idle`, or a `mode` that does not exist). `[criteria] move workspace to output` now moves
+   the workspace of the window that matches, as in sway. It moved the focused workspace before.
+7. **Debug commands:** `poise_debug_dump` and `poise_inspect_*` are gone. Use
+   `poisectl debug <part>` instead, such as `poisectl debug dump`.
+8. **Links in Alacritty:** Links only mark the browser urgent, as Alacritty sends no token. A small
+   script helps: [who comes forward](SWAY_PARITY.md#who-comes-forward-and-where-apps-open).
+9. **Window look settings:** `opacity`, `border pixel <n>`, and `gaps` do what they say now. A
+   config that sets them can look different.
 
-- Poise has run every day on one laptop only, with Intel graphics and NixOS.
-- HDR is off, and gives a black picture on that laptop's own screen.
-- One graphics card. The settings for one input device have not been tried on many real devices.
-- Vulkan as the default is new. It has run on one kind of Intel graphics only, never on AMD or
-  NVIDIA. A login on a real screen has worked once. It has not been through several normal days, or
-  a real sleep and wake: see [VULKAN.md](VULKAN.md#why-vulkan-is-the-default).
-- Three things cost more, by the benchmark. The causes are known, and the fixes come in the next
-  version: see [PERFORMANCE.md](PERFORMANCE.md#where-09-costs-more).
-  - Moving a 1000 Hz mouse while something fades, with 10 to 40 windows: 5 to 7 times more
-    instructions for each event than in 0.8.
-  - The focus ring starts to change one frame later: 17 ms in the benchmark, instead of 0.5 to 1 ms.
-  - Holding a resize key with 40 windows: 16 to 18 % more CPU time with Vulkan than with OpenGL ES.
-- How much power Poise uses, and how it does beside other compositors, has not been measured on a
-  real screen.
+### What you get
 
-More in [HARDWARE.md](HARDWARE.md) and [SWAY_PARITY.md](SWAY_PARITY.md).
+- **Sway config and `swaymsg`:** Your sway config and `swaymsg` work. Run `poise --check-config`
+  to see what does not apply.
+- **Updates without logging out:** Switch to a new build while apps stay open. If it fails, the old
+  one comes back by itself. `poise-host ctl back` returns to the old one when you want.
+- **Workspace overview:** View all workspaces as live pictures with three or four fingers up, or
+  `Super+Tab` when you have no config of your own.
+- **Layouts and snapping:** Use sway's manual tree, a dwindle layout as in Hyprland, a master-stack
+  layout, or a scrolling strip per workspace, plus window snapping.
+- **Look:** A coloured focus ring, shadows, and glass tabs.
+- **Private windows:** Mark windows as private to keep them out of screen shares.
+- **AI agent socket:** An optional socket for AI agents, off by default.
 
-**To start,** see [INSTALL.md](INSTALL.md). A session that runs a Poise from before `poise-host`
-needs one log-out; after that, no update does.
+### What it needs
+
+- **System:** Linux on x86_64 (aarch64 builds, not tested). Tested on NixOS.
+- **Nix with flakes:** There is no binary cache, so Nix compiles Poise on your computer.
+- **Graphics and session:** A graphics driver with OpenGL ES 3, plus systemd and logind or seatd.
+- **Kernel:** Linux 6.8 or newer keeps the picture still during a switch.
+
+### Known limits
+
+- **Tested hardware:** Tested on NixOS with Intel graphics (Lunar Lake, `xe` driver), a 2880x1800
+  screen at 120 Hz and an external 4K screen, and in virtual machines. AMD, NVIDIA, and other
+  distributions are not tested.
+- **One graphics card:** Screens connected to a second graphics card stay dark.
+- **HDR:** Off by default, because a built-in OLED screen has shown both a right picture and a black
+  one, and the cause is not known. Not tested on external screens. [HDR](HARDWARE.md#hdr)
+- **OpenGL ES is slower than Vulkan:** Vulkan is the default on a real graphics card, and OpenGL ES
+  draws where Vulkan cannot. In most scenes it needs more graphics time. It can drop many frames
+  while several apps that draw in shared memory, not on the graphics card, change their picture at
+  the same time, such as ten small videos in a panel. Seen with Intel graphics, where the driver
+  sometimes takes over 40 ms for one picture; others were not tried. Vulkan did not do this in the
+  same test. [How to choose](VULKAN.md#choose-gles)
+- **Short freezes:** At times the picture stands still for 1 to 5 seconds while Poise waits for the
+  graphics driver. Seen a few times with Intel graphics, mostly while the computer was busy. The
+  cause is not known yet. The log says what a frame of 250 ms or more waited for, so a report with
+  those lines helps. [What the lines mean](VULKAN.md)
+- **Variable refresh rate, touch, and pens:** Not tested on real screens yet, only with simulated
+  ones.
+- **Screen sharing during switches:** Screen recordings and shares stop at a switch and must be
+  started again.
+- **Missing features:** No colour profiles, zoom, screen reader, on-screen keyboard, or touchscreen
+  gestures. `bar` blocks do nothing; Waybar works.
+- **More details:** See [HARDWARE.md](HARDWARE.md), [SWAY_PARITY.md](SWAY_PARITY.md), and
+  [ROADMAP.md](ROADMAP.md).
+
+### Install, and go back
+
+```nix
+inputs.poise.url = "github:meros/poise/v0.10.0";
+# modules: poise.nixosModules.default  and  { programs.poise.enable = true; }
+```
+
+With Nix on another Linux: `nix profile add github:meros/poise/v0.10.0`.
+
+`poise --nested --exec alacritty` tries it in a window first. Keep another session in the login
+screen.
+
+To go back, run `poise-host ctl back` to return to the previous build with your apps open, or
+`nixos-rebuild switch --rollback` for the next login (`nix profile rollback` in a profile).
+Full steps are in [INSTALL.md](INSTALL.md).
+
+### New since 0.9
+
+#### Windows and layouts
+
+- **Who comes forward:** An app comes forward only when you did something for it: a clicked link, a
+  notification, the launcher. Others are marked urgent.
+- **Launch workspace:** An app opens on the workspace where you started it, even if it starts
+  slowly and you have already moved on.
+- **Gaps:** Works as in sway, with per-side, per-workspace, negative, and plus/minus/toggle gaps.
+- **Master-stack:** `poise_layout stack_zoom toggle` shows the windows beside the master zoomed out,
+  and `poise_layout promote` makes the focused window the master. Neither has a default key. X11
+  apps look less sharp when zoomed out. [How it works](LAYOUTS.md#zoom-out-the-stack-and-promote)
+- **Dwindle:** `poise_engine dwindle` tiles by itself: each new window takes half of the focused
+  one, along its longer side. `poise_layout preselect left` picks the side of the next one. It has
+  no default key. Before `ctl back` to an older build, set those workspaces to `poise_engine
+  manual`, or all windows are laid out anew. [How it works](LAYOUTS.md#dwindle)
+
+#### Look and motion
+
+- **The look as commands:** Every setting of the look works as a command too, and many for one
+  window: `for_window [app_id="mpv"] opacity 0.9`. A command holds until a reload.
+  [All settings](SETTINGS.md)
+- **The `edge` look and dimming:** `default_dim_inactive 0.15` darkens unfocused windows. Settings
+  unique to `edge` live in `poise_edge { ... }`. [The look edge](SETTINGS.md#the-look-edge)
+- **Renamed `retro` look:** The look `win31` is now called `retro`; the old name still works.
+- **Workspace motion:** Moving a workspace between screens is one motion; use
+  `poise_edge { animation move off }` for a cut. Animations step evenly when the computer is busy.
+
+#### Overview and touchpad
+
+- **Live overview:** View all workspaces as live pictures, drag windows between them, or type to
+  find a window. [Overview](STEP_BACK.md#use)
+- **One empty place in the overview:** Each screen has one, always the last. The empty workspace you
+  come from is that place, so the grid looks the same as from a workspace with windows.
+- **Moving windows by key in the overview:** Your keys for `move left|right|up|down` take the marked
+  window through the workspaces in the order they are shown, and to the next screen only after the
+  last one. You stay where you are. The window flies straight there, and comes in on the side it
+  came from: first when you go right, last when you go left. [How it works](STEP_BACK.md#use)
+- **Focus keys in the overview:** Your keys for `focus left|right|up|down` move the mark from the
+  marked window, as the plain arrows do. `move workspace to output` by key takes the workspace of
+  the marked window.
+- **Overview of workspaces that scroll:** They are shown whole, in wider pictures, instead of cut to
+  what the screen shows. Every window along them can be picked, dragged and dropped beside.
+- **Translucent windows in the overview:** They are as see-through there as on their workspace.
+  Before, they were more see-through.
+- **Gestures:** Choose what follows your fingers. [Gestures](SETTINGS.md#touchpad-gestures)
+  Example: `bindgesture swipe:3:horizontal poise_follow workspace`; `unbindgesture` works too.
+
+#### Screens and power
+
+- **Hidden windows:** A window that nobody sees is told so after three seconds, so that its app can
+  rest. Apps on a screen that is off do not draw. [How](SWAY_PARITY.md#windows-that-nobody-sees)
+- **Docks and display modes:** Workspaces follow their monitor when a dock changes its connector
+  name. A mode the graphics card refuses no longer leaves the screen dark.
+- **Fullscreen video:** A window that fills the screen, such as Chrome or mpv, can go straight to
+  the screen without being drawn, which saves work. Seen on an external 4K screen only.
+  [When, and why not](DIRECT_SCANOUT.md)
+- **HDR test command:** `output <name> hdr try` turns HDR on for 15 seconds, then turns it back off
+  unless you keep it.
+
+#### Input
+
+- **Per-device input settings:** `input` matches one device, `type:`, or `*` in config and
+  commands, so two keyboards can use different layouts. Tested with simulated devices only.
+- **Pointer:** Cannot leave the screens. Off by default, it can hide while typing or after a time:
+  `seat * hide_cursor when-typing enable` and `seat * hide_cursor 3000`.
+
+#### Config and commands
+
+- **Config errors:** Show on screen with file, line, and cause. A bad reload changes nothing, and
+  unreadable files do not block Poise. [When a line is wrong](SETTINGS.md#when-a-line-is-wrong)
+- **Out-of-range values:** An out-of-range value reports an error and keeps the old value.
+
+#### Panels and screen sharing
+
+- **Private windows:** Hide windows from shares with `for_window [app_id="..."] poise_private on`.
+  Others see a grey area. [What it can and cannot do](PRIVATE_WINDOWS.md)
+- **Panel features:** Panels can ask what Poise can do with `poise_features`.
+  [Interfaces for panels](PANELS.md)
+- **Live panels and lifecycle:** Panels can show live windows drawn by Poise at full speed, and a
+  panel closes with its screen as in sway.
+
+#### Install and updates
+
+- **NixOS module:** Enable Poise with `programs.poise.enable`. With no config, Poise binds keys for
+  installed programs and shows a note naming them.
+- **Bug reports:** `poisectl report` creates a single bug-report file kept on your computer.
+- **Locked switch:** A live switch works while the screen is locked, and the screen stays locked.
+
+#### Fixed
+
+- **Frozen windows:** Chrome no longer freezes at times after a change of look or window size.
+- **Slow programs:** A program that takes long to draw its picture holds back only its own window.
+  Before, the whole screen waited for it, unless the program used explicit sync.
+- **Swap:** `swap container with` works between two windows of a scrolling strip. It did nothing.
+- **Video players:** `mpv` at scale 1 and `ffplay` on some scaled screens now open their window.
+- **X11 apps:** They no longer fail to start at times, and their menus no longer stay away.
+- **Ended programs:** Programs that exit no longer stay in the process list.
+- **Touch after crash:** Apps keep touch if Poise crashes right after a touchscreen is added.
+- **HDR brightness:** Brightness keys now work while a screen is in HDR.
+- **Unknown app values:** An unknown value from an app no longer ends the session.
+
+## 0.9 and before
+
+Version 0.9 (24 December 2026) had no tag or release. It brought updates without logging out by
+default, Vulkan, layouts that change in one piece, snapping, and touch and pen.
+
+If your config is from before 0.9: the `fx` look is gone and gives `edge`; `tab_bar_height` and
+`unfocused_border` are gone from the TOML file; `output <name> transform 90` and `270` now turn
+the same way as in sway (before, they turned the other way round); many AI agent commands are
+gone, and an old name says so. The details are in the git history.

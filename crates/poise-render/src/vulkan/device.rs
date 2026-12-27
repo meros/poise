@@ -14,6 +14,7 @@ use tracing::warn;
 use super::dmabuf::{self, DmabufFormat};
 use super::{VulkanCapabilities, VulkanDevicePreference, vk_err};
 use crate::backend::RenderError;
+use crate::driver_time::driver_call;
 
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
 
@@ -204,8 +205,10 @@ impl Device {
             .semaphores(&semaphores)
             .values(&values);
         // SAFETY: as in `completed`; the submission was made.
-        unsafe { self.raw.wait_semaphores(&info, u64::MAX) }
-            .map_err(|e| self.lost("vkWaitSemaphores", e))
+        driver_call("vkWaitSemaphores", || unsafe {
+            self.raw.wait_semaphores(&info, u64::MAX)
+        })
+        .map_err(|e| self.lost("vkWaitSemaphores", e))
     }
 
     /// An error after which nothing more can be drawn.
@@ -218,7 +221,9 @@ impl Device {
     pub fn wait_idle(&self) {
         let _queue = self.gate.hold();
         // SAFETY: the device is alive, and nobody else uses its queue.
-        let _ = unsafe { self.raw.device_wait_idle() };
+        let _ = driver_call("vkDeviceWaitIdle", || unsafe {
+            self.raw.device_wait_idle()
+        });
     }
 
     pub fn waker(&self) -> GpuWaker {
@@ -390,8 +395,10 @@ impl Device {
             .allocation_size(req.size)
             .memory_type_index(index);
         // SAFETY: the index is one of this device's memory types.
-        let memory = unsafe { self.raw.allocate_memory(&info, None) }
-            .map_err(|e| vk_err("vkAllocateMemory", e))?;
+        let memory = driver_call("vkAllocateMemory", || unsafe {
+            self.raw.allocate_memory(&info, None)
+        })
+        .map_err(|e| vk_err("vkAllocateMemory", e))?;
         self.allocations.borrow_mut().insert(
             memory,
             Allocation {
@@ -416,9 +423,9 @@ impl Device {
             return Ok(ptr);
         }
         // SAFETY: the memory is this device's and not mapped.
-        let ptr = unsafe {
+        let ptr = driver_call("vkMapMemory", || unsafe {
             (self.raw).map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
-        }
+        })
         .map_err(|e| vk_err("vkMapMemory", e))?;
         let ptr = NonNull::new(ptr.cast()).expect("mapped memory is not null");
         if let Some(a) = self.allocations.borrow_mut().get_mut(&memory) {
@@ -466,7 +473,9 @@ impl Device {
         }
         self.allocations.borrow_mut().remove(&memory);
         // SAFETY: the caller's promise; freeing unmaps it.
-        unsafe { self.raw.free_memory(memory, None) };
+        driver_call("vkFreeMemory", || unsafe {
+            self.raw.free_memory(memory, None)
+        });
     }
 
     /// Frees all spare memory, as when nothing is drawn for a while.
@@ -476,7 +485,9 @@ impl Device {
         for memory in spare {
             allocations.remove(&memory);
             // SAFETY: spare memory is used by nothing.
-            unsafe { self.raw.free_memory(memory, None) };
+            driver_call("vkFreeMemory", || unsafe {
+                self.raw.free_memory(memory, None)
+            });
         }
     }
 

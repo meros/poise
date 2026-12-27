@@ -629,7 +629,10 @@ impl VulkanRenderBackend {
         let shown = self.shown_dmabufs(graph);
         self.make_rgb_copies(graph)?;
         for id in &shown {
-            waits.extend(self.res_mut().textures[id].wait());
+            if let Some(fence) = self.res_mut().textures[id].wait() {
+                stats.unfinished_buffers.push(*id);
+                waits.push(fence);
+            }
         }
         let drawn = self.record(
             graph,

@@ -9,7 +9,7 @@
 //! dump say why ([`start_vulkan`]).
 
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use poise_math::{LinearRgba, Rect};
 use poise_render::gles::{
@@ -376,6 +376,47 @@ impl VulkanScene {
         drawn
     }
 
+    /// Imports the dmabufs of `graph` that are not here yet. Returns the one that took longest.
+    pub(crate) fn import_and_time(
+        &mut self,
+        state: &mut PoiseState,
+        graph: &RenderGraph,
+    ) -> Option<(u64, Duration)> {
+        let mut slowest: Option<(u64, Duration)> = None;
+        let mut needed = Vec::new();
+        collect_graph_buffer_ids(graph, &mut needed);
+        for id in needed {
+            if state.vulkan_textures.contains(&id) {
+                continue;
+            }
+            let Some((dmabuf, opaque)) = state
+                .committed_buffers
+                .get(&id)
+                .and_then(|rec| rec.dmabuf.clone().map(|d| (d, rec.opaque)))
+            else {
+                continue;
+            };
+            let started = Instant::now();
+            let imported = with_desc(&dmabuf, |desc| self.vk.import_dmabuf(id, desc, opaque));
+            let took = started.elapsed();
+            if slowest.is_none_or(|(_, longest)| took > longest) {
+                slowest = Some((id, took));
+            }
+            match imported {
+                Ok(()) => {
+                    state.vulkan_textures.insert(id);
+                    state.pending_dmabuf_imports.retain(|p| p.buffer_id != id);
+                    if state.imported_dmabufs.insert(dmabuf.weak()) {
+                        state.dmabuf_imports += 1;
+                        state.imported_dmabufs.retain(|d| !d.is_gone());
+                    }
+                }
+                Err(err) => warn!(id, "a client's dmabuf could not be imported: {err}"),
+            }
+        }
+        slowest
+    }
+
     /// Gives back the memory of uploads while nothing is drawn.
     pub(crate) fn release_uploads(&mut self) {
         if let Err(err) = self.vk.release_uploads() {
@@ -516,31 +557,7 @@ impl VulkanScene {
 
 impl CaptureRenderer for VulkanScene {
     fn import_dmabufs(&mut self, state: &mut PoiseState, graph: &RenderGraph) {
-        let mut needed = Vec::new();
-        collect_graph_buffer_ids(graph, &mut needed);
-        for id in needed {
-            if state.vulkan_textures.contains(&id) {
-                continue;
-            }
-            let Some((dmabuf, opaque)) = state
-                .committed_buffers
-                .get(&id)
-                .and_then(|rec| rec.dmabuf.clone().map(|d| (d, rec.opaque)))
-            else {
-                continue;
-            };
-            match with_desc(&dmabuf, |desc| self.vk.import_dmabuf(id, desc, opaque)) {
-                Ok(()) => {
-                    state.vulkan_textures.insert(id);
-                    state.pending_dmabuf_imports.retain(|p| p.buffer_id != id);
-                    if state.imported_dmabufs.insert(dmabuf.weak()) {
-                        state.dmabuf_imports += 1;
-                        state.imported_dmabufs.retain(|d| !d.is_gone());
-                    }
-                }
-                Err(err) => warn!(id, "a client's dmabuf could not be imported: {err}"),
-            }
-        }
+        let _ = self.import_and_time(state, graph);
     }
 
     fn capture(

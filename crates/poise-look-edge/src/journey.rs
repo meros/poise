@@ -19,6 +19,8 @@ use poise_math::Point;
 use poise_scene::{NodeView, SceneGraph, SceneNodeId};
 use poise_types::{OutputId, WindowId};
 
+use crate::cover::shift_tree;
+use crate::edge::bar_of;
 use crate::reconciler::{SceneReconciler, ungroup};
 
 /// The way of something to its place in a picture, above all of them.
@@ -64,6 +66,27 @@ impl Flight {
                 && (now.scale - to.scale).abs() < 1e-3,
         )
     }
+}
+
+/// Let what hangs under the view `node`, now around `from`, have its new place around `to` at
+/// once, drawn where it is: the view alone brings it there. Places on two screens are far apart,
+/// and a place that glided while the scale changes would go there in a wide bow.
+pub(crate) fn place_ahead(scene: &mut SceneGraph, node: SceneNodeId, from: Point, to: Point) {
+    let (Some(view), Some(pivot)) = (scene.node_view(node), scene.view_pivot(node)) else {
+        return;
+    };
+    let by = Point::new(to.x - from.x, to.y - from.y);
+    if by.x.abs() < 0.01 && by.y.abs() < 0.01 && pivot == to {
+        return;
+    }
+    let drawn = |from: f32, pivot: f32| pivot + (from - pivot) * view.scale;
+    let shift = Point::new(drawn(from.x, pivot.x) - to.x, drawn(from.y, pivot.y) - to.y);
+    let below = scene.get(node).map(|n| n.children.clone());
+    for child in below.unwrap_or_default() {
+        shift_tree(scene, child, by.x, by.y);
+    }
+    // It scales around `to` from the next `move_view` on.
+    scene.shift_view(node, shift);
 }
 
 /// The titles of a group on their way.
@@ -199,18 +222,23 @@ impl SceneReconciler {
             let space = g.space.and_then(|s| desktop.space(s));
             let flight = space.map(|s| Flight::new(scene.root, s));
             let flight = flight.filter(|f| f.is_over(strip.node, scene) == Some(false));
-            let (Some(flight), Some(pivot)) = (flight, scene.view_pivot(strip.node)) else {
+            let around = scene.get(strip.node).map(|n| n.local_rect.center());
+            let (Some(flight), Some(around)) = (flight, around) else {
                 ungroup(scene, strip.node);
                 strips.remove(&g.id);
                 continue;
             };
+            let bar = bar_of(g);
+            let pivot = bar.center();
+            place_ahead(scene, strip.node, around, pivot);
             let how = self.spring_for(Motion::Settle);
             scene.move_view(strip.node, flight.view(pivot), pivot, how, now_ms);
             let z = self.height_of(index);
             if let Some(n) = scene.get_mut(strip.node)
-                && n.z_index != z
+                && (n.z_index != z || n.local_rect != bar)
             {
                 n.z_index = z;
+                n.local_rect = bar;
             }
         }
         self.journeys.strips = strips;

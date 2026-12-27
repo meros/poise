@@ -4,13 +4,17 @@
 //! A buffer held forever stalls it after a couple of frames: its menus (plain `xdg_popup`s on
 //! DMA-BUFs) stayed on the first frames of their fade-in, grey translucent boxes.
 //!
-//! Needs a DRM render node to allocate DMA-BUFs; skipped without one (CI, sandboxes).
+//! The first test needs a DRM render node to allocate DMA-BUFs, and is skipped without one (CI,
+//! sandboxes). The others only look at who holds the buffers: memory files stand in for them.
 
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
+use poise_config::{LookKind, PoiseConfig, XwaylandMode};
 use poise_harness::HeadlessCompositor;
 use poise_harness::common::render_node;
+use poise_harness::raw_client::{A, RawClient};
 use smithay::backend::allocator::dmabuf::{AsDmabuf, Dmabuf};
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::{Allocator, Buffer as _, Fourcc, Modifier};
@@ -160,4 +164,171 @@ fn a_replaced_dmabuf_of_a_surface_without_a_window_is_released() {
         !client.released.contains(&2),
         "the buffer on screen was released"
     );
+}
+
+const SIDE: i32 = 64;
+
+/// A buffer of the dmabuf protocol. Nothing draws it here, so a memory file will do.
+fn stand_in_dmabuf(client: &mut RawClient) -> u32 {
+    let len = i64::from(SIDE * SIDE * 4);
+    // SAFETY: the name is a C string, and the new descriptor belongs to nobody else.
+    let fd = unsafe {
+        let fd = libc::memfd_create(c"dmabuf".as_ptr(), libc::MFD_CLOEXEC);
+        assert!(fd >= 0, "no memory file");
+        assert_eq!(libc::ftruncate(fd, len), 0);
+        OwnedFd::from_raw_fd(fd)
+    };
+    let dmabuf = client.global("zwp_linux_dmabuf_v1");
+    let params = client.call(dmabuf, "create_params", vec![]);
+    let plane = vec![
+        A::Fd(fd),
+        A::U(0),
+        A::U(0),
+        A::U(SIDE as u32 * 4),
+        A::U(0),
+        A::U(0),
+    ];
+    client.call(params, "add", plane);
+    let format = A::U(Fourcc::Argb8888 as u32);
+    let args = vec![A::I(SIDE), A::I(SIDE), format, A::U(0)];
+    let buffer = client.call(params, "create_immed", args);
+    client.call(params, "destroy", vec![]);
+    buffer
+}
+
+fn show(client: &mut RawClient, surface: u32, buffer: u32) {
+    client.call(surface, "attach", vec![A::O(buffer), A::I(0), A::I(0)]);
+    let all = vec![A::I(0), A::I(0), A::I(SIDE), A::I(SIDE)];
+    client.call(surface, "damage_buffer", all);
+    client.call(surface, "commit", vec![]);
+    client.roundtrip();
+}
+
+fn with_look(look: LookKind) -> PoiseConfig {
+    let mut config = PoiseConfig {
+        xwayland: XwaylandMode::Disable,
+        ..PoiseConfig::default()
+    };
+    config.appearance.look = look;
+    config
+}
+
+/// A client with three buffers, as Chrome: `resize` gives its window another size, it has two
+/// frames of the old size under way, and draws no more until it has its buffers back. Nothing
+/// else commits or changes. Poise must give back the two that were replaced, also the one that it
+/// kept on the screen while it waited for the new size.
+fn replaced_buffers_come_back(look: LookKind, animate: bool, before: &[&str], resize: &str) {
+    let mut config = with_look(look);
+    config.appearance.animate_layout = animate;
+    let comp = HeadlessCompositor::start_with_manual_clock(1280, 800, config);
+    let run = |command: &str| {
+        let reply = comp.run_command(command);
+        assert!(reply.contains("\"success\": true"), "{command}: {reply}");
+    };
+    // It draws once.
+    let mut other = RawClient::connect(&comp.wayland_socket);
+    other.window("beside");
+    let mut client = RawClient::connect(&comp.wayland_socket);
+    let window = client.window("three-buffers");
+    for command in before {
+        run(command);
+    }
+    client.roundtrip();
+    let buffers = [(); 3].map(|()| stand_in_dmabuf(&mut client));
+    show(&mut client, window.surface, buffers[0]);
+    comp.tick_ms(2000.0);
+    client.roundtrip();
+    assert_eq!(
+        client.count(buffers[0], "release"),
+        0,
+        "it is on the screen"
+    );
+
+    // From here on it does not answer a configure: it cannot draw the new size.
+    client.polite = false;
+    let told = client.count(window.xdg, "configure");
+    run(resize);
+    client.roundtrip();
+    let now = client.count(window.xdg, "configure");
+    assert!(now > told, "{resize} gives the window another size");
+    show(&mut client, window.surface, buffers[1]);
+    show(&mut client, window.surface, buffers[2]);
+
+    // Past the wait for the client and every animation.
+    for _ in 0..40 {
+        comp.tick_ms(100.0);
+    }
+    client.roundtrip();
+    let released = buffers.map(|b| client.count(b, "release"));
+    assert_eq!(
+        released,
+        [1, 1, 0],
+        "{look:?}, {resize}: releases of the frame at the resize, the next, and the shown one"
+    );
+}
+
+#[test]
+fn the_frame_held_for_another_look_is_released_without_a_commit() {
+    replaced_buffers_come_back(LookKind::Edge, true, &[], "poise_look retro");
+    replaced_buffers_come_back(LookKind::Retro, true, &[], "poise_look edge");
+}
+
+#[test]
+fn the_frame_held_for_a_resize_is_released_without_a_commit() {
+    for (look, animate) in [
+        (LookKind::Retro, true),
+        (LookKind::Edge, true),
+        (LookKind::Edge, false),
+    ] {
+        let floating = ["floating enable", "resize set 300 200"];
+        replaced_buffers_come_back(look, animate, &floating, "resize set 500 400");
+    }
+}
+
+#[test]
+fn the_frame_held_for_the_stack_zoom_or_a_promotion_is_released_without_a_commit() {
+    for (look, animate) in [(LookKind::Retro, true), (LookKind::Edge, false)] {
+        let stack = ["poise_engine master-stack"];
+        for change in ["poise_layout stack_zoom toggle", "poise_layout promote"] {
+            replaced_buffers_come_back(look, animate, &stack, change);
+        }
+        let zoomed = [
+            "poise_engine master-stack",
+            "poise_layout stack_zoom toggle",
+        ];
+        replaced_buffers_come_back(look, animate, &zoomed, "poise_layout promote");
+    }
+}
+
+/// A client that no layout waits for any more, as it answers too late: its first commit after
+/// another resize gives back the frame from before, also where nobody sees the window.
+#[test]
+fn the_frame_a_slow_hidden_window_held_is_released_by_its_commit() {
+    let comp = HeadlessCompositor::start_with_manual_clock(1280, 800, with_look(LookKind::Retro));
+    let run = |command: &str| {
+        let reply = comp.run_command(command);
+        assert!(reply.contains("\"success\": true"), "{command}: {reply}");
+    };
+    let mut client = RawClient::connect(&comp.wayland_socket);
+    let window = client.window("slow");
+    run("floating enable");
+    run("resize set 300 200");
+    client.roundtrip();
+    let buffers = [(); 2].map(|()| stand_in_dmabuf(&mut client));
+    show(&mut client, window.surface, buffers[0]);
+    comp.tick_ms(2000.0);
+
+    client.polite = false;
+    run("resize set 400 300");
+    for _ in 0..40 {
+        comp.tick_ms(100.0);
+    }
+    run("[app_id=slow] move container to workspace 9");
+    comp.tick_ms(1000.0);
+    run("[app_id=slow] resize set 500 400");
+    comp.tick_ms(1000.0);
+    show(&mut client, window.surface, buffers[1]);
+    client.roundtrip();
+    let released = buffers.map(|b| client.count(b, "release"));
+    assert_eq!(released, [1, 0]);
 }

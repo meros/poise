@@ -206,7 +206,8 @@ moves, swaps, resizes, windows that open or close, fullscreen, and a new scale.
 - A see-through window shows the same colour in every frame of the fade, and the blurred wallpaper
   behind it, or the blurred windows while others move beneath it.
 
-Scaling is wanted, and allowed, in six places: `poise_window_scale`, the overview, windows that
+Scaling is wanted, and allowed, in seven places: `poise_window_scale`, a master-stack's stack that
+is zoomed out, the overview, windows that
 open and close, `workspace_transform`, a window in a panel, and a workspace that another one covers
 or uncovers when it goes to another screen. The look `retro` jumps and never animates.
 
@@ -287,7 +288,8 @@ How the workspaces are shown is one part of the shell, the stage
 - What follows without a line in the config is in [SETTINGS.md](SETTINGS.md#touchpad-gestures).
 - On release the speed decides where it lands: position plus 0.2 s of the speed.
 - The overview is one camera on a grid of all workspaces of an output (`grid.rs`): one view for each
-  workspace, and one for the names below them. The first view of a workspace out of sight is where
+  workspace, and one for the names below them. A strip that scrolls is whole there, in a wider
+  picture. The first view of a workspace out of sight is where
   the camera would see it from the workspace in front.
 - While the overview is up, a press, a scroll and a hover go to the shell, but for those on a panel.
   Open menus close.

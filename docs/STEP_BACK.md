@@ -19,20 +19,35 @@ base. That comes first, in small steps that change nothing on the screen.
 | Arrows | Mark the next window in that direction, also on the other screen |
 | Letters | Filter: windows that do not match fade. Escape empties the field first, then closes |
 | Super+letter, Super+Shift+letter | The user's own bindings work as always: go to that workspace, move the marked window there |
+| Super+arrow (`focus <direction>`) | As the plain arrows: the mark goes on from the marked window |
+| Super+Shift+arrow (`move <direction>`) | The marked window goes one step, through the workspaces as they are shown |
 | Drag a window | It lands exactly where the preview shows, also on another screen |
-| The empty last place | A click makes a new workspace, a drop moves the window there. It gets the lowest free number |
+| The empty last place | A click goes to an empty workspace, a drop moves the window there. It is the empty one you came from, or else a new one with the lowest free number |
 
 - **Order:** as in the bar (sway's order), never the latest used, so that places stay put.
   While it closes they stay too: it goes nearer to the place that was picked, also when the new
   workspace gets a number in the middle or the empty one that was left is gone.
+- **One empty place on each screen, always the last.** An empty workspace that the screen shows is
+  that place, whatever its number, and there is no second one beside it. So the grid is the same
+  when you come from an empty workspace as from one with windows. When the workspace you are on
+  loses its last window it becomes the empty place, and when it gets a window it goes to its place
+  in the order. The first version showed the empty workspace in the order and a new place as well:
+  two empty frames that did the same.
 - **The wallpaper stays put,** at its full size, while the overview opens, is open and closes. Only
   the windows shrink. The first version gave each workspace a small wallpaper of its own on a dim
   background; the owner tried it and wanted one wallpaper with only windows on it.
 - **Each picture is the windows of a workspace,** in their layout, with their gaps and shadows and
   nothing behind or around them. Titles of tabs show; the windows behind them do not. Typing finds
   them, and marks their title.
-- **A thin line** shows a workspace only where no window does: around one without windows, around
-  the empty last place, which has a plus sign, and around the one that a carried window is over.
+- **A strip is shown whole.** A workspace that scrolls sideways has a picture as wide as all its
+  columns, and takes that much more of its row. All pictures have one scale, but for a strip that is
+  too long for a row at that scale: it gets a row of its own, as wide as the screen allows, and is
+  smaller. So a long strip does not make the others small. Twenty columns of half a screen are 85 px
+  high on a 1440x900 screen. What floats above a strip is over the part that the screen shows. A
+  window in the hand has the size of the picture below it. The first version cut a strip to what
+  the screen shows of it.
+- **A thin line** shows a workspace only where no window does: around the empty last place, which
+  has a plus sign, and around the one that a carried window is over.
 - **Under each picture,** on a small plate so that it can be read on any wallpaper: the key that
   goes there, the name, and the marked window's title or the number of windows. The workspace you
   came from has a filled key.
@@ -48,10 +63,31 @@ base. That comes first, in small steps that change nothing on the screen.
 - **After a drop** you stay where you are, as with `move container to workspace`. The mark is on the
   window, so Enter goes to it. Only a window that lands on a workspace that a screen shows gets the
   focus.
+- **`move <direction>` by a key** goes by the pictures, since no workspace is "the one on screen"
+  here. The marked window moves in its layout first. At the edge, left and right go to the workspace
+  before or after it in the order they are shown, from row to row, and up and down to the picture
+  above or below. Only past the last one it goes to the next screen, to the workspace nearest to
+  where it came from. The window comes in at the side it came from, beside everything there
+  however that is laid out (from above or below, a scrolling strip opens it as a new one), and
+  keeps the mark. As after a drop, you stay where you are.
+  - Not to the empty last place, unless the next screen has nothing else: with a window the
+    workspace goes to its place in the order, so the window could jump back to the start.
+  - Not to a screen that is left alone for its fullscreen window, where it would be out of sight.
+  - A floating window goes some pixels, as always. A held key does not repeat.
+  - `move container to workspace next` and its like count from the marked window's workspace.
+  - `move workspace to output` by a key takes the marked window's workspace, and a direction counts
+    from the screen that one is on. As always the other screen then shows it and it has the focus.
+    The window keeps the mark.
+  - When something other than a window is marked, keys that move or close a window do nothing.
+  - The same commands over IPC mean what they always mean.
+- **`focus <direction>` by a key** moves only the mark, so after a move it goes on from the window
+  that moved and not from where the focus is. The focus stays until Enter or a click. A held key
+  does not repeat. `focus next`, `focus parent` and `focus output` still act on the focus.
 - **What moves while it is open is seen to move.** A window that a key or a command sends to another
   workspace flies there, above the pictures, from where it was. So do the titles of a group with
   its windows, and a whole workspace that goes to another screen. Pictures that make room glide, and
-  their names, lines and the mark go along. A new name fades in. All of it is on one spring, and
+  their names, lines and the mark go along. The way is straight, also between screens of other
+  sizes. A new name fades in. All of it is on one spring, and
   starts when the apps have drawn their new sizes (`crates/poise-look-edge/src/journey.rs`).
 - **The lowest free number** is one that no workspace has and that is not assigned to another
   screen. When a key of yours goes to that number, the workspace gets the name from there.

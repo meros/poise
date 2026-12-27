@@ -437,7 +437,7 @@ impl CompositorHandler for PoiseState {
         add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
             // First: what is not taken is not waited for.
             state.skip_outgrown_replay(surface);
-            state.wait_for_acquire_point(surface);
+            state.wait_for_client_drawing(surface);
         });
     }
 
@@ -624,7 +624,10 @@ impl CompositorHandler for PoiseState {
             {
                 // A window a transaction holds keeps showing the frame it froze until it applies.
                 if !self.transactions.waits_for(window_id) {
+                    // It may let go of an older frame, whose buffer the full pass gives back.
+                    let held_gen = self.scene.surfaces.generation();
                     self.scene.surfaces.sync_snapshot_to_live(sid);
+                    world_changed |= self.scene.surfaces.generation() != held_gen;
                 }
                 if !buffer_removed && !self.content_changed.contains(&window_id) {
                     self.content_changed.push(window_id);

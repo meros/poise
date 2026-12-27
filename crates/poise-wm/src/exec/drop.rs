@@ -100,26 +100,46 @@ impl WmState {
             }
         }
         let to = self.workspace_of(id).ok_or_else(gone)?;
-        let next = (self.focused_node == Some(id) && !self.is_workspace_shown(to))
-            .then(|| self.focus_left_behind(from, old_parent));
+        self.stay_after_move(id, (from, old_parent), to, events);
+        self.announce(id, ContainerChange::Move, events);
+        Ok(())
+    }
+
+    /// `id` went from a workspace and a parent there to `to`, and the user stays where they are:
+    /// it gets the focus only on a workspace that a screen shows.
+    pub(super) fn stay_after_move(
+        &mut self,
+        id: NodeId,
+        (from, old_parent): (WorkspaceId, Option<NodeId>),
+        to: WorkspaceId,
+        events: &mut Vec<WmEvent>,
+    ) {
+        let focused = (self.focused_node).filter(|f| *f == id || self.has_ancestor(*f, id));
+        let shown = self.is_workspace_shown(to);
+        let next = (focused.is_some() && !shown).then(|| self.focus_left_behind(from, old_parent));
         if let Some(parent) = old_parent {
             self.reap_empty(parent);
         }
-        if self.is_workspace_shown(to) {
-            self.set_focus(id, events);
+        let moved = focused.unwrap_or(id);
+        if shown {
+            self.set_focus(moved, events);
         } else {
-            self.set_focus_inactive(id);
+            self.set_focus_inactive(moved);
         }
         if let Some(next) = next.flatten() {
             self.set_focus(next, events);
         }
         self.lifted = Some(id);
-        self.announce(id, ContainerChange::Move, events);
-        Ok(())
     }
 
     /// To a side of everything tiled on `ws`.
-    fn drop_beside_all(&mut self, id: NodeId, ws: WorkspaceId, root: NodeId, side: Direction) {
+    pub(super) fn drop_beside_all(
+        &mut self,
+        id: NodeId,
+        ws: WorkspaceId,
+        root: NodeId,
+        side: Direction,
+    ) {
         self.detach(id);
         self.reset_size(id);
         let layout = self.layout_of(root).unwrap_or(LayoutMode::SplitH);

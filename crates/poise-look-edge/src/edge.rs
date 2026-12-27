@@ -37,6 +37,7 @@ use fade::{Fade, lerp};
 use palette::{Paint, Palette, Ring, Tone, hex, outside_line};
 use panels::{Panel, dimming};
 use strips::Strip;
+pub(crate) use strips::bar_of;
 
 pub(crate) use brush::{Draw, Place};
 pub(crate) use fade::{arriving, leaving};
