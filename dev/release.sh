@@ -86,7 +86,7 @@ main() {
         --json databaseId,workflowName,event,headBranch,status,conclusion,createdAt,url)"
     passed Checks
     passed Main
-    text="$(git show "$sha:docs/RELEASE_NOTES.md" | notes "$version" "$repo")"
+    text="$({ git show "$sha:docs/RELEASE_NOTES.md" 2>/dev/null || true; } | notes "$version" "$repo")"
     [[ -n "${text//[[:space:]]/}" ]] || problem "docs/RELEASE_NOTES.md has no section '## $version'"
     on="$(git ls-remote origin "refs/tags/$tag" | cut -f1)"
     [[ -z "$on" || "$on" == "$sha" ]] || problem "$tag exists, on ${on:0:12}. A tag never moves: take the next version"
