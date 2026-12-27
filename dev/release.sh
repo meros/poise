@@ -17,7 +17,8 @@
 # 2. dev/gate.sh passes on the commit, on a computer with a graphics card.
 # 3. The pair passes on the two commits that the notes name. In Posture:
 #    POISE_FLAKE=github:meros/poise/<commit> dev/pair-test.sh OUTDIR
-# 4. The commit has been in daily use. Tag that one, not a newer main. Poise first, then Posture.
+# 4. The commit has run for at least a full day on real screens. Tag that one, not a newer main.
+#    Poise first, then Posture.
 # After it: set the next version with `-dev` on main, such as 0.11.0-dev, so that a build from main
 # does not call itself the release.
 set -euo pipefail

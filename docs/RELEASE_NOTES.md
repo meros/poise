@@ -71,11 +71,12 @@ New users can skip to "Install, and go back". If you ran a build that says 0.9.0
 
 ### Known limits
 
-- **Tested hardware:** Used daily on NixOS with Intel graphics (Lunar Lake, `xe` driver) only, and
-  tested in virtual machines. AMD, NVIDIA, and other distributions are not tested.
+- **Tested hardware:** Tested on NixOS with Intel graphics (Lunar Lake, `xe` driver), a 2880x1800
+  screen at 120 Hz and an external 4K screen, and in virtual machines. AMD, NVIDIA, and other
+  distributions are not tested.
 - **One graphics card:** Screens connected to a second graphics card stay dark.
-- **HDR:** Off by default. The built-in laptop screen it was tried on has shown a right picture and
-  has also been black, and the cause is not known. [HDR](HARDWARE.md#hdr)
+- **HDR:** Off by default, because a built-in OLED screen has shown both a right picture and a black
+  one, and the cause is not known. Not tested on external screens. [HDR](HARDWARE.md#hdr)
 - **Vulkan and OpenGL ES:** Vulkan is the default. OpenGL ES draws where Vulkan cannot. In most
   scenes it needs more graphics time, and with ten pinned videos at once it can lose frames.
   [How to choose](VULKAN.md#choose-gles)
