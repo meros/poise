@@ -284,3 +284,67 @@ fn a_window_in_the_hand_comes_along_to_the_next_workspace() {
     let now = desk.drawn(b);
     assert!(is_by(center(now), to) && now[2] == 400.0, "{now:?}");
 }
+
+/// A button that went down in an app comes up there too, also when the shell took another button
+/// meanwhile.
+#[test]
+fn an_app_hears_its_button_come_up_after_a_resize_with_the_other() {
+    use poise_harness::input_client::InputTestClient;
+    let comp = HeadlessCompositor::start_with_manual_clock(W as u32, H as u32, config());
+    let mut apps: Vec<_> = (0..2)
+        .map(|_| {
+            let mut app = InputTestClient::connect(&comp.wayland_socket);
+            app.open_toplevel("app");
+            app.bind_pointer();
+            app
+        })
+        .collect();
+    comp.tick_ms(1000.0);
+    let run = |command: &str| comp.run_command(command);
+    run("poise_motion_abs 200 300");
+    run("poise_button 272 1");
+    run("poise_key 125 1");
+    run("poise_button 273 1");
+    run("poise_key 125 0");
+    run("poise_motion_abs 260 300");
+    run("poise_button 272 0");
+    run("poise_button 273 0");
+    run("poise_motion_abs 1000 300");
+    comp.tick_ms(100.0);
+    for app in &mut apps {
+        app.roundtrip();
+    }
+    assert_eq!(apps[0].state.buttons, [(272, true), (272, false)]);
+    assert!(apps[1].state.pointer_inside, "the pointer is free");
+}
+
+/// An app that asks to be moved by its own title bar has the pointer no more once that ends.
+#[test]
+fn the_pointer_is_free_after_an_app_was_moved_by_its_title_bar() {
+    use poise_harness::input_client::InputTestClient;
+    let comp = HeadlessCompositor::start_with_manual_clock(W as u32, H as u32, config());
+    let mut apps: Vec<_> = (0..2)
+        .map(|_| {
+            let mut app = InputTestClient::connect(&comp.wayland_socket);
+            app.open_toplevel("app");
+            app.bind_pointer();
+            app
+        })
+        .collect();
+    let run = |command: &str| comp.run_command(command);
+    run("floating enable; resize set 300 200; move position 700 300");
+    comp.tick_ms(1000.0);
+    run("poise_motion_abs 750 350");
+    run("poise_button 272 1");
+    apps[1].roundtrip();
+    let serial = apps[1].state.last_button_serial.expect("pressed");
+    apps[1].request_toplevel_move(serial);
+    apps[1].roundtrip();
+    run("poise_motion_abs 850 350");
+    comp.tick_ms(16.0);
+    run("poise_button 272 0");
+    run("poise_motion_abs 200 300");
+    comp.tick_ms(16.0);
+    apps[0].roundtrip();
+    assert!(apps[0].state.pointer_inside);
+}

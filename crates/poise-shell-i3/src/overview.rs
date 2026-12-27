@@ -913,10 +913,11 @@ impl OverviewMode {
                 WmCommand::FocusDirection(Direction::Up) => self.go(0.0, -1.0),
                 WmCommand::FocusDirection(Direction::Down) => self.go(0.0, 1.0),
                 command if means_the_mark(&command) => {
-                    if moves(&command) {
+                    let to = self.at_the_mark(&command, wm);
+                    if moves(&command) && !matches!(to, WmCommand::Nop(_)) {
                         self.moving = self.marked_window().or(wm.focused_window());
                     }
-                    aimed.push(self.at_the_mark(&command, wm));
+                    aimed.push(to);
                 }
                 other => aimed.push(other),
             }

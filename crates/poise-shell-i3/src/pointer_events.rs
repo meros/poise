@@ -3,6 +3,7 @@
 
 use poise_config::{FocusFollowsMouse, InputAction};
 use poise_math::{Point, Rect};
+use poise_scene::SceneGraph;
 use poise_shell::{Axis, Effect, Effects, Engine, Handled, Modifiers};
 use poise_types::{OutputId, WindowId};
 use poise_wm::WmCommand;
@@ -57,7 +58,7 @@ impl ShellI3 {
         // Focus follows the mouse for windows; an exclusive layer surface keeps the keyboard.
         if !quiet && self.config.focus_follows_mouse.is_enabled() && !eng.world().seat().layer_focus
         {
-            let window = self.window_at(eng.scene(), at);
+            let window = self.in_sight_at(eng.scene(), at);
             self.focus_follows_pointer(eng, at, window, fx);
         }
         Handled::No
@@ -68,6 +69,13 @@ impl ShellI3 {
         if let Some(shape) = self.edge_cursor_at(eng.scene(), at) {
             fx.push(Effect::CursorShape(shape));
         }
+    }
+
+    /// The window at `at` that can get the focus from the pointer: not one behind another tab, whose
+    /// title is there, as in sway.
+    fn in_sight_at(&self, scene: &SceneGraph, at: Point) -> Option<WindowId> {
+        self.window_at(scene, at)
+            .filter(|w| self.wm.is_window_visible(*w))
     }
 
     /// Focus what the pointer is over, honoring `focus_follows_mouse yes|always`.
@@ -100,7 +108,7 @@ impl ShellI3 {
         // entered nothing, as in sway, so the focus stays, for example with a workspace that
         // went to another output.
         let came_to_pointer = was_at.is_some_and(|was| {
-            let window = self.window_at(eng.scene(), was);
+            let window = self.in_sight_at(eng.scene(), was);
             (window, output_at(was)) == under
         });
         if came_to_pointer && !always {
