@@ -447,7 +447,11 @@ impl WmState {
         let destination = self
             .container_with_mark(mark)
             .ok_or_else(|| CommandError::Failed(format!("Mark '{mark}' not found")))?;
-        self.move_to_node(target, destination, events)
+        self.move_to_node(target, destination, events)?;
+        if let Some(id) = target.container {
+            self.follow_to(id, destination);
+        }
+        Ok(())
     }
 
     /// Sway `cmd_move_container`, after the destination is known. `destination` is a container

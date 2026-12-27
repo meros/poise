@@ -398,6 +398,25 @@ fn a_group_that_lies_together_changes_places_with_a_window() {
 }
 
 #[test]
+fn a_window_goes_beside_the_mark_that_it_is_moved_to() {
+    for layout in FLAT {
+        let mut wm = desk(1);
+        run(
+            &mut wm,
+            &format!(
+                "poise_engine {layout}; open a; mark a; open b; open c; move container to mark a"
+            ),
+        );
+        assert_eq!(in_order(&wm), "a c b", "{layout}");
+        run(
+            &mut wm,
+            "[title=b] focus; workspace 2; open d; move container to mark a; workspace 1",
+        );
+        assert_eq!(in_order(&wm), "a d c b", "{layout}");
+    }
+}
+
+#[test]
 fn what_does_not_scroll_is_where_it_is() {
     // Two screens at the right, one above the other, and a window that floats off the first one.
     let mut wm = desk(1);

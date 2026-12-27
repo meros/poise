@@ -128,6 +128,21 @@ impl WmState {
         }
     }
 
+    /// `id` went next to `destination` in the tree, as with `move container to mark`: so it does in the
+    /// flat layout there.
+    pub(crate) fn follow_to(&mut self, id: NodeId, destination: NodeId) {
+        let what = self.windows_under(id);
+        let there = self.windows_under(destination);
+        let next_to = there.into_iter().rfind(|w| !what.contains(w));
+        if let (Some(ws), Some(next_to)) = (self.workspace_of(destination), next_to)
+            && matches!(self.arrangement_of(destination), Arrangement::Flat(..))
+            && matches!(self.arrangement_of(id), Arrangement::Flat(..))
+            && self.workspace_of(id) == Some(ws)
+        {
+            self.put_flat(ws, &what, Spot::Beside(next_to, Direction::Right));
+        }
+    }
+
     /// One step of `id` in what arranges it. In the tree, `seen` leaves out the steps that nobody
     /// would see: of what has all of that side already.
     pub(crate) fn step(&mut self, id: NodeId, dir: Direction, seen: bool) -> Put {
