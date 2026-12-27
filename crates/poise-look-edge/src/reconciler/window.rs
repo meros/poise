@@ -182,6 +182,7 @@ impl SceneReconciler {
                 last_open_scale: opened.scale,
                 last_open_alpha: opened.alpha,
                 last_shows: step.shows,
+                last_parts: paint.parts,
                 under_cover: step.under_cover,
             },
         );

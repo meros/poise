@@ -82,6 +82,8 @@ struct WindowVisualState {
     last_open_alpha: f32,
     /// How much of it showed, below something fullscreen that comes.
     last_shows: f32,
+    /// How much was drawn of what is around it ([`Geometry::parts`]).
+    last_parts: f32,
     /// Not drawn only because something fullscreen covers it.
     under_cover: bool,
 }
@@ -391,7 +393,9 @@ impl SceneReconciler {
     /// time, and it is not waiting to be revealed or to take its normal height. Its springs run in
     /// the scene on their own.
     fn at_rest(&self, window: WindowId) -> bool {
-        self.window_visuals.contains_key(&window)
+        // What is around it is painted by the look, as much as shows on its way to fullscreen.
+        let whole = |seen: &WindowVisualState| seen.last_parts == seen.goal.parts as f32;
+        self.window_visuals.get(&window).is_some_and(whole)
             && !self.settle.is_opening(window)
             && !self.settle.is_below(window)
             && self.edge.at_rest(window)

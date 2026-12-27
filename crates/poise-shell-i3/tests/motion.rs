@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use poise_config::{Follow, InputAction, PoiseConfig};
 use poise_math::Rect;
-use poise_scene::{BufferHandle, SceneGraph, SceneNodeKind};
+use poise_scene::{BufferHandle, ResolvedNode, SceneGraph, SceneNodeKind};
 use poise_shell_i3::ShellI3;
 use poise_testkit::world_of;
 use poise_types::WindowId;
@@ -262,6 +262,40 @@ fn a_window_in_the_overview_goes_fullscreen_from_its_place() {
     }
 }
 
+/// A pass that draws everything anew changes nothing of what is at rest.
+fn is_whole(rig: &mut Rig) -> Result<(), String> {
+    rig.rest();
+    rig.frames(2);
+    let rest = rig.scene.collect_paint_order();
+    rig.shell.look.invalidate();
+    rig.pass(0.0);
+    let anew = rig.scene.collect_paint_order();
+    if rest.len() != anew.len() {
+        return Err(format!("{} nodes, not {}", rest.len(), anew.len()));
+    }
+    let text = |n: &ResolvedNode| format!("{n:?}");
+    let other = (rest.iter().zip(anew.iter())).find(|(a, b)| text(a) != text(b));
+    other.map_or(Ok(()), |(a, b)| Err(format!("{a:?} is {b:?}")))
+}
+
+/// What is around a window goes with it to fullscreen and back all the way, also when that began
+/// on a workspace that did not show.
+#[test]
+fn a_window_that_shows_on_its_way_to_fullscreen_gets_there_whole() {
+    for toggles in 1..3 {
+        let mut rig = Rig::new();
+        rig.run("[title=^w3$] move container to workspace 2");
+        for _ in 0..toggles {
+            rig.rest();
+            rig.run("[title=^w3$] fullscreen toggle");
+        }
+        rig.frames(5);
+        rig.overview();
+        rig.pass(0.0);
+        is_whole(&mut rig).expect("whole");
+    }
+}
+
 /// Without fullscreen: the overview leaves an output that has it out, and all of that output jumps
 /// back to its place. `follow.rs` of the look has fullscreen without the overview.
 const STEPS: &[&str] = &[
@@ -326,5 +360,29 @@ proptest! {
         }
         rig.held.clear();
         rig.rest();
+    }
+
+    /// What is at rest is drawn as if it had never been anywhere else.
+    #[test]
+    fn rest_is_the_whole_picture(script in prop::collection::vec((0..STEPS.len() + 8, 0..6_usize, 0..12_u32), 1..8)) {
+        let mut rig = Rig::new();
+        let mut log = String::new();
+        for (what, pick, frames) in script {
+            let what = STEPS.get(what).copied().unwrap_or("[title=%] fullscreen toggle");
+            log += &format!("{what} {pick} {frames}; ");
+            match what {
+                "@overview" => rig.overview(),
+                "@swipe" => rig.swipe(35.0, frames),
+                "@hold" | "@let-go" => {}
+                command => {
+                    rig.shell.wm.run_commands(&command.replace('%', &format!("^w{pick}$")));
+                }
+            }
+            rig.pass(0.0);
+            rig.frames(frames);
+        }
+        if let Err(what) = is_whole(&mut rig) {
+            prop_assert!(false, "{what} at the end of: {log}");
+        }
     }
 }
