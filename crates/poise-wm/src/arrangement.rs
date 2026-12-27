@@ -219,8 +219,21 @@ impl WmState {
     }
 
     /// The windows of `ws` that are shown larger or smaller than their apps draw them, and how much.
-    /// Everything that has to do with that asks here.
+    /// Everything that has to do with that asks here. A window's own zoom goes before that of its
+    /// layout, and stays when it floats or is fullscreen.
     pub(crate) fn zooms(&self, ws: WorkspaceId) -> BTreeMap<NodeId, f32> {
+        let mut zooms = self.layout_zooms(ws);
+        let nodes = self.workspace_nodes(ws).into_iter();
+        zooms.extend(nodes.filter_map(|id| Some((id, self.own_zoom(id)?))));
+        zooms.retain(|_, zoom| *zoom != 1.0);
+        zooms
+    }
+
+    fn own_zoom(&self, id: NodeId) -> Option<f32> {
+        self.containers.get(&id)?.as_leaf()?.zoom
+    }
+
+    fn layout_zooms(&self, ws: WorkspaceId) -> BTreeMap<NodeId, f32> {
         let tiles = self.placed_flat(ws).unwrap_or_default().tiles;
         (tiles.into_iter().filter(|t| t.zoom != 1.0))
             .filter_map(|t| Some((self.node_of(t.window)?, t.zoom)))
@@ -230,8 +243,13 @@ impl WmState {
 
     /// How large the window `id` is shown: 1, or its zoom.
     pub(crate) fn zoom_of(&self, id: NodeId) -> f32 {
+        self.own_zoom(id).unwrap_or_else(|| self.layout_zoom_of(id))
+    }
+
+    /// The same without a zoom of its own.
+    pub(crate) fn layout_zoom_of(&self, id: NodeId) -> f32 {
         let ws = self.workspace_of(id);
-        ws.and_then(|ws| self.zooms(ws).get(&id).copied())
+        ws.and_then(|ws| self.layout_zooms(ws).get(&id).copied())
             .unwrap_or(1.0)
     }
 

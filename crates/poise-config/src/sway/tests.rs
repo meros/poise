@@ -553,6 +553,20 @@ unknown_magic_directive 42
         })
     );
     assert!(cfg.floating_modifier.inverse);
+    let zoom = |lines: &str| PoiseConfig::from_sway_config(lines).zoom_keys();
+    let alt_ctrl = Modifiers {
+        alt: true,
+        ctrl: true,
+        ..Modifiers::NONE
+    };
+    assert_eq!(
+        cfg.zoom_keys(),
+        Some(alt_ctrl),
+        "those of the floating modifier"
+    );
+    assert_eq!(zoom("poise_zoom_modifier Mod4"), Some(Modifiers::SUPER));
+    assert_eq!(zoom("poise_zoom_modifier none"), None);
+    assert_eq!(zoom("floating_modifier none"), None);
     assert!(cfg.ai_socket);
     assert_eq!(cfg.keep_ready, ["foot -e top"]);
     assert!(

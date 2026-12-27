@@ -1,4 +1,5 @@
-//! Tier 3: the stack of a master-stack workspace zoomed out, as its apps and the pointer see it.
+//! Tier 3: zoomed windows as their apps and the pointer see them: the stack of a master-stack
+//! workspace, and any window by the wheel.
 
 use std::time::Duration;
 
@@ -142,4 +143,51 @@ fn a_menu_opens_where_the_app_puts_it() {
         (-100, -100),
         "the screen ends"
     );
+}
+
+/// Super, Ctrl and the wheel zoom the window below the pointer, wherever the focus is, and the
+/// middle button takes it back. No app hears of any of it.
+#[test]
+fn the_wheel_zooms_any_window_and_a_middle_click_takes_it_back() {
+    use poise_harness::input_client::InputTestClient;
+    const MIDDLE: u32 = 0x112;
+
+    let comp = HeadlessCompositor::start_with_config(1000, 600, flat_config());
+    let mut a = open(&comp, "a", (1000, 600));
+    let mut b = open(&comp, "b", (500, 600));
+    draw_at(&mut a, (500, 600));
+    let mut mouse = InputTestClient::connect(&comp.wayland_socket);
+    mouse.bind_pointer();
+    mouse.create_virtual_pointer();
+    mouse.virtual_pointer_motion_absolute(100, 300, 1000, 600);
+    comp.tick_ms(100.0);
+    run(&comp, "[app_id=b] focus");
+    let keys = |down: u32| {
+        run(&comp, &format!("poise_key 125 {down}"));
+        run(&comp, &format!("poise_key 29 {down}"));
+    };
+
+    keys(1);
+    mouse.virtual_pointer_scroll(15.0 * 2.0);
+    draw_at(&mut a, (625, 750));
+    // Only half a click each: together one.
+    mouse.virtual_pointer_scroll(7.5);
+    mouse.virtual_pointer_scroll(7.5);
+    draw_at(&mut a, (714, 857));
+    mouse.virtual_pointer_button(MIDDLE, true);
+    mouse.virtual_pointer_button(MIDDLE, false);
+    draw_at(&mut a, (500, 600));
+    // Larger, with less room for the app.
+    mouse.virtual_pointer_scroll(-150.0);
+    draw_at(&mut a, (250, 300));
+    keys(0);
+    b.pump(Duration::from_millis(60));
+    assert_eq!(b.state.last_configure_size, Some((500, 600)));
+    let (x, y) = pointer_in(&comp, &mut a, (100, 300));
+    assert!((x - 50.0).abs() < 1.5 && (y - 150.0).abs() < 1.5, "{x} {y}");
+
+    run(&comp, "[app_id=a] fullscreen enable");
+    draw_at(&mut a, (500, 300));
+    run(&comp, "[app_id=a] poise_window_zoom reset");
+    draw_at(&mut a, (1000, 600));
 }

@@ -11,7 +11,10 @@ use poise_wm::{
 };
 
 use super::words::strip_exec_prefix;
-use super::{At, ParseCtx, Refused, parse_floating_modifier, parse_size_pair, parse_sway_bool};
+use super::{
+    At, ParseCtx, Refused, parse_floating_modifier, parse_size_pair, parse_sway_bool,
+    parse_zoom_modifier,
+};
 use crate::{FocusFollowsMouse, FocusOnWindowActivation, PoiseConfig, XwaylandMode};
 
 const MOUSE_WARPING: NoEffect = NoEffect {
@@ -100,6 +103,17 @@ impl ParseCtx {
                 let modifier = parse_floating_modifier(d.args);
                 let message = "invalid floating_modifier directive";
                 self.set(d, modifier, message, |c, m| c.floating_modifier = m);
+            }
+            "poise_zoom_modifier" => {
+                let keys = value.and_then(parse_zoom_modifier);
+                self.set(
+                    d,
+                    keys,
+                    "expected modifiers such as Mod4+Ctrl, or none",
+                    |c, m| {
+                        c.zoom_modifier = m;
+                    },
+                );
             }
             "floating_minimum_size" => {
                 let size = parse_size_pair(d.args);

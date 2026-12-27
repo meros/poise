@@ -141,6 +141,10 @@ Full steps are in [INSTALL.md](INSTALL.md).
   the look `edge`, with maximise and close. Apps with a bar of their own, such as Chrome, keep it, also
   as tiles; no window has two. `default_floating_border pixel` turns the bars off, and `border pixel`
   does it for one window. Tiles look as before. [How it works](LOOK_EDGE.md#title-bars)
+- **Zoom any window:** Hold `Mod4+Ctrl` (your `floating_modifier` and Ctrl) and turn the wheel to zoom
+  the window below the pointer in its place; a middle click takes it back. As a command:
+  `poise_window_zoom +10|-10|<percent>|reset`. No default keys.
+  [How it works](LAYOUTS.md#zoom-any-window)
 - **Floating desktop:** `poise_engine floating` opens new windows of a workspace floating, in the size that
   the app asks for. `poise_maximize` fills the screen with a floating window and puts it back; a double
   click on its title bar does the same. No default keys. [How it works](LAYOUTS.md#floating-desktop)

@@ -130,6 +130,7 @@ The same tap closes the overview: it is looked at before the overview gets its k
 | A floating window dragged, and snap | Poise | One carry |
 | A strip that scrolls | Poise | Uses the fingers; its place stays with the layout |
 | `poise_window_scale` | Poise | As it is: a setting of one window, kept with the window |
+| `poise_window_zoom` | Poise | The same: on the desktop only, with the wheel or a key |
 | Picture in picture | Poise | As it is |
 | Super+Tab: which workspaces, in what order | Posture | As it is |
 | Pins, the bar's peek, window search | Posture | Share one crate for live pictures |

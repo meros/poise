@@ -318,6 +318,9 @@ pub enum WmCommand {
     /// `poise_window_scale <factor>|+d|-d|reset`: show the window at another scale than its
     /// layout rect, live and without telling the client.
     SetWindowScale(Adjust),
+    /// `poise_window_zoom <percent>|+n|-n|reset`: show the window at this many percent in its place,
+    /// with as much more or less room for its app. `None` is `reset`: as its layout has it.
+    SetWindowZoom(Option<Adjust>),
     /// Register a `for_window [criteria] <command>` rule at runtime.
     ForWindow(Box<WindowRule>),
     /// Toggle or set `hide_lone_tab` (`hide_lone_tab on|off|enable|disable|toggle`).

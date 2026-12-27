@@ -156,6 +156,7 @@ their own. `animation_duration_ms 0` turns off everything that moves, whatever `
 | `hide_edge_borders` | `none`, `smart` and `smart_no_gaps` |
 | `default_border`, `default_floating_border` | `none`, `normal <width>` or `pixel <width>`, with `0` to `20`. Default `normal 2`; floating windows as the others. For floating windows, `default_floating_border normal` leaves the title bar to Poise when the app does, and `pixel` gives them a border only. Tiles have no title bar in the look `edge` |
 | `floating_modifier` | As sway, also to resize tiles. Default `Mod4`; sway has none |
+| `poise_zoom_modifier` | Of Poise. Modifiers such as `Mod4+Ctrl`, or `none`. Default those of `floating_modifier` and Ctrl. While they are held, the wheel [zooms the window](LAYOUTS.md#zoom-any-window) below the pointer, and a middle click takes that back |
 | `floating_minimum_size`, `floating_maximum_size` | As sway |
 | `focus_follows_mouse`, `focus_wrapping` | As sway |
 | `focus_on_window_activation` | As sway. An app that asks without a click, key, touch or pen action behind it is only marked urgent: see [who comes forward](SWAY_PARITY.md#who-comes-forward-and-where-apps-open) |
@@ -302,6 +303,7 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `poise_engine manual\|dwindle\|master-stack\|scrolling\|floating` | Layout of the focused workspace; with `floating`, windows open floating there: see [LAYOUTS.md](LAYOUTS.md) |
 | `poise_maximize [enable\|disable\|toggle]` | A floating window fills the space that the panels leave, and goes back to its place. Fails for a tile |
 | `poise_layout ...` | A change inside that layout: `master_count`, `master_ratio`, `stack_zoom`, `promote`, `column_width`, `scroll`, `center`, `consume`, `expel`, `toggle_split`, `swap_split`, `balance`, `preselect` |
+| `poise_window_zoom <percent>\|+<n>\|-<n>\|reset` | Zooms a window in its place: its app gets more room, smaller, or less room, larger: see [LAYOUTS.md](LAYOUTS.md#zoom-any-window) |
 | `poise_window_scale <factor>\|+<d>\|-<d>\|reset` | Shows a window larger or smaller, without telling the app |
 | `poise_undo`, `poise_redo` | Takes back the last step, or does it again: what an AI agent changed, a tile you dropped, or an edge you dragged. Only the layout goes back: screens, settings such as gaps, and what an app says of itself stay as they are now. Fails when there is none |
 | `poise_approve`, `poise_reject` | Says yes or no to what an AI agent asks, shown at the top of the screen. Only alone in a `bindsym` or `bindcode`, and without a default key: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md#3-say-yes-or-no) |
@@ -425,7 +427,8 @@ output`, `set`, `bindsym`, `bindcode`, `bindswitch`, `bindgesture`, `unbindgestu
 `floating_modifier`, `floating_minimum_size`, `floating_maximum_size`, `focus_follows_mouse`,
 `focus_wrapping`, `focus_on_window_activation`, `hide_edge_borders`, `mouse_warping`, `smart_gaps`,
 `smart_borders`, `titlebar_border_thickness`, `workspace_layout`, `workspace_auto_back_and_forth`,
-`xwayland`, `settle_hold_ms`, `poise_keep_ready`, `poise_ai_socket`, `poise_overview_gesture` and `poise_strip_gesture`.
+`xwayland`, `settle_hold_ms`, `poise_keep_ready`, `poise_ai_socket`, `poise_overview_gesture`, `poise_strip_gesture`
+and `poise_zoom_modifier`.
 `client.placeholder` and `client.background` do nothing at all, as in sway.
 
 ## Keys without a config
@@ -503,6 +506,7 @@ custom_keybindings = []
 switch_bindings = []
 gesture_bindings = []
 swipe_follows = []
+zoom_modifier = "floating_and_ctrl" # or "off", or { keys = { super_key = true } }
 layer_effects = {}
 
 [floating_modifier]

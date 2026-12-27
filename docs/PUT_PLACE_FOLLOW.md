@@ -169,7 +169,7 @@ the scale it is shown at. Zoomed out it shows more, zoomed in it shows less, lar
   10 percent for each notch, and stops at 100 on its way past it. A middle click with the same keys
   held resets it. The app gets neither. `poise_zoom_modifier <keys>|none` changes the keys.
 - The zoom belongs to the window. It goes with the window between workspaces and layouts, and undo,
-  sessions and a live switch keep it. One turn of the wheel is one undo step.
+  sessions and a live switch keep it. Like a key, the wheel is no undo step of its own.
 - It takes the place of the stack's zoom for that window. `reset` gives the window back to its
   layout: 100 percent, or the stack's zoom.
 - Border, corners and title bar keep their size on the screen. A floating window keeps its frame.

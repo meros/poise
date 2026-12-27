@@ -1,11 +1,13 @@
 //! `mark`, `unmark`, `swap` and `kill`, and per-window settings.
 
+use std::collections::BTreeMap;
+
 use super::{CommandResult, Target};
 use crate::command::{CommandError, SwapTarget};
-use crate::id::NodeId;
-use crate::layout::Put;
+use crate::id::{NodeId, WindowId};
+use crate::layout::{Adjust, Put};
 use crate::state::{ContainerChange, WmEvent, WmState};
-use crate::tree::{Container, WindowMeta};
+use crate::tree::{Container, WindowMeta, ZOOM_RANGE};
 
 impl WmState {
     /// Every container at and below the target.
@@ -21,6 +23,28 @@ impl WmState {
         self.target_nodes(target)
             .into_iter()
             .find_map(|id| self.containers.get(&id)?.as_leaf())
+    }
+
+    /// `poise_window_zoom`. On its way past 100 percent a step stops there. What the layout gives a
+    /// window anyway is no zoom of its own.
+    pub(super) fn zoom_window(&mut self, target: Target, change: Option<Adjust>) -> CommandResult {
+        let nodes = self.target_nodes(target).into_iter();
+        let now: BTreeMap<WindowId, (f32, f32)> = nodes
+            .filter_map(|id| {
+                let window = self.containers.get(&id)?.as_leaf()?.window;
+                Some((window, (self.zoom_of(id), self.layout_zoom_of(id))))
+            })
+            .collect();
+        self.edit_window(target, |meta| {
+            meta.zoom = change.zip(now.get(&meta.window)).and_then(|(by, was)| {
+                let (from, layout) = (was.0 * 100.0, was.1);
+                let to = by.apply(from);
+                let passes = matches!(by, Adjust::By(_)) && (from - 100.0) * (to - 100.0) < -0.01;
+                let to = if passes { 100.0 } else { to } / 100.0;
+                let to = to.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+                ((to - layout).abs() > 1e-3).then_some(to)
+            });
+        })
     }
 
     /// Change a setting of every window of the target.

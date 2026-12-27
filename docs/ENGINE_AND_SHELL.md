@@ -206,8 +206,8 @@ moves, swaps, resizes, windows that open or close, fullscreen, and a new scale.
 - A see-through window shows the same colour in every frame of the fade, and the blurred wallpaper
   behind it, or the blurred windows while others move beneath it.
 
-Scaling is wanted, and allowed, in seven places: `poise_window_scale`, a master-stack's stack that
-is zoomed out, the overview, windows that
+Scaling is wanted, and allowed, in eight places: `poise_window_scale`, `poise_window_zoom`,
+a master-stack's stack that is zoomed out, the overview, windows that
 open and close, `workspace_transform`, a window in a panel, and a workspace that another one takes the
 place of or makes room for, by a switch or a move to another screen. The look `retro` jumps and never animates.
 

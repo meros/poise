@@ -245,6 +245,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         "poise_redo" => Ok(WmCommand::Redo),
         "poise_engine" => parse_workspace_engine(&rest, cmd),
         "floating_snap" => parse_floating_snap(&rest, cmd),
+        "poise_window_zoom" => parse_window_zoom(&rest, cmd),
         "poise_window_scale" => parse_window_scale(&rest, cmd),
         "poise_layout" => parse_engine_command(&rest)
             .map(WmCommand::Layout)
@@ -471,6 +472,24 @@ fn parse_floating_snap(rest: &[&str], full: &str) -> Result<WmCommand, ParseComm
         Some("toggle") => Ok(WmCommand::SetFloatingSnap(None)),
         _ => Err(ParseCommandError::Unknown(full.to_string())),
     }
+}
+
+fn parse_window_zoom(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
+    let unknown = || ParseCommandError::Unknown(full.to_string());
+    let [word] = rest else {
+        return Err(unknown());
+    };
+    if *word == "reset" {
+        return Ok(WmCommand::SetWindowZoom(None));
+    }
+    let number = word.trim_end_matches('%').parse::<f32>();
+    let value = number.ok().filter(|v| v.is_finite()).ok_or_else(unknown)?;
+    let change = if word.starts_with(['+', '-']) {
+        Adjust::By(value)
+    } else {
+        Adjust::Set(value)
+    };
+    Ok(WmCommand::SetWindowZoom(Some(change)))
 }
 
 fn parse_window_scale(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {

@@ -277,6 +277,34 @@ window shows its old frame clipped, never stretched, until it catches up. Drags,
 keys never wait. `settle_hold_ms <ms>` in a sway config, or `layout.settle_hold_ms = 50` in TOML; `0` shows
 every change at once. The whole rule: [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#the-settle-rule).
 
+## Zoom any window
+
+A window can be zoomed in its place, in every layout, also when it floats or is fullscreen. The
+frame stays where it is, and the app gets more room and is drawn smaller, or less room and is drawn
+larger. It draws at the scale it is shown at, so text is sharp (X11 apps are not told the scale).
+
+Hold the keys of `floating_modifier` and Ctrl (`Mod4+Ctrl` if you changed nothing) and turn the
+wheel: the window below the pointer zooms by 10 percent for each click. A middle click with the same
+keys takes the zoom back. [`poise_zoom_modifier`](SETTINGS.md) changes the keys or turns this off.
+There are no keys for it until you bind them:
+
+```
+bindsym Mod4+Ctrl+plus poise_window_zoom +10
+bindsym Mod4+Ctrl+minus poise_window_zoom -10
+bindsym Mod4+Ctrl+0 poise_window_zoom reset
+```
+
+- From 25 to 300 percent. A number sets it, and a step that would pass 100 stops there.
+- The zoom belongs to the window: it goes with it to other workspaces and layouts, and undo and a
+  live switch keep it. It works with criteria: `for_window [app_id="foot"] poise_window_zoom 120`.
+- It goes before the zoom of the [stack](#zoom-out-the-stack-and-promote). `reset` gives the window
+  back to its layout.
+- Borders, corners and title bars keep their size on the screen. IPC reports the place on it.
+- In the overview the wheel does not zoom.
+
+`poise_window_scale` is another thing: the window itself is shown smaller or larger than its place,
+and its app does not get another size.
+
 ## Scaled windows
 
 `poise_window_scale <factor>|+<d>|-<d>|reset` shows a window smaller or larger than its place in the

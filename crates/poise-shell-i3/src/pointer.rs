@@ -28,7 +28,7 @@ pub(crate) const DOUBLE_CLICK_PX: f32 = 4.0;
 const TAB_SCROLL_THRESHOLD: f64 = 10.0;
 
 const BTN_LEFT: u32 = 0x110;
-const BTN_MIDDLE: u32 = 0x112;
+pub(crate) const BTN_MIDDLE: u32 = 0x112;
 
 /// What the engine does for the shell after an input event or a mode change.
 #[derive(Debug, Clone, PartialEq)]
@@ -152,6 +152,8 @@ pub(crate) struct PointerState {
     cursor: Option<CursorShape>,
     /// The wheel over a tab bar, until it turns far enough.
     tab_scroll: f64,
+    /// The window that the wheel zooms, and the part of a click that has done nothing yet.
+    pub(crate) zooming: (Option<WindowId>, f64),
 }
 
 /// A window that floats fills the work area, or has its own size again.

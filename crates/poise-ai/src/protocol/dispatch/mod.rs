@@ -273,6 +273,7 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::SetWindowBlur(_)
         | WmCommand::SetWindowShadows(_)
         | WmCommand::SetWindowScale(_)
+        | WmCommand::SetWindowZoom(_)
         | WmCommand::FocusWorkspace(_)
         | WmCommand::FocusWorkspaceNumber(_)
         | WmCommand::FocusWorkspaceNoBackAndForth { .. }

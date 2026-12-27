@@ -6,13 +6,16 @@ use poise_math::{Point, Rect};
 use poise_scene::SceneGraph;
 use poise_shell::{Axis, Effect, Effects, Engine, Handled, Modifiers};
 use poise_types::{OutputId, WindowId};
-use poise_wm::WmCommand;
+use poise_wm::{Adjust, WindowCriteria, WmCommand};
 
 use crate::ShellI3;
 use crate::hold::{On, Owner};
 use crate::mode::{InputEvent, ModeOutcome, PointerButton, on_panel};
-use crate::pointer::DragEdges;
+use crate::pointer::{BTN_MIDDLE, DragEdges};
 use crate::stage::Pressed;
+
+/// How far a click of the wheel scrolls, for a device that only tells how far.
+const WHEEL_CLICK: f64 = 15.0;
 
 /// Where the pointer was last, for focus that follows it.
 pub(crate) type PointerOver = (Option<WindowId>, Option<OutputId>);
@@ -213,7 +216,8 @@ impl ShellI3 {
 
     /// What a press means with modifiers, before the desktop and the client get it:
     /// `floating_modifier` with the left and the right button moves and resizes a floating window
-    /// or a tile from anywhere in it. What the wheel means with them is in
+    /// or a tile from anywhere in it, and the middle button with the keys for a zoom takes that of
+    /// the window back. What the wheel means with them is in
     /// [`Self::wheel_with_modifiers`].
     fn press_with_modifiers(
         &mut self,
@@ -223,6 +227,13 @@ impl ShellI3 {
         modifiers: Modifiers,
         fx: &mut Effects,
     ) -> bool {
+        if button == BTN_MIDDLE && self.zooms_with(modifiers) {
+            let window = self.window_at(eng.scene(), at);
+            if let Some(window) = window {
+                self.zoom(eng, window, None, fx);
+            }
+            return window.is_some();
+        }
         let Some(is_resize) = self.floating_modifier_drag(button, modifiers) else {
             return false;
         };
@@ -324,7 +335,7 @@ impl ShellI3 {
         if !self.stage.on_desktop() {
             return Handled::from_bool(!on_panel(eng.scene(), at));
         }
-        if self.owner.is_free() && self.wheel_with_modifiers(modifiers) {
+        if self.owner.is_free() && self.wheel_with_modifiers(eng, axis, at, modifiers, fx) {
             return Handled::Yes;
         }
         // The wheel over a tab bar cycles its tabs without scrolling the client.
@@ -339,9 +350,60 @@ impl ShellI3 {
     }
 
     /// What the wheel means with modifiers on the desktop, before a tab bar and the client get it,
-    /// as [`Self::press_with_modifiers`] says it for the buttons. Nothing so far.
-    #[allow(clippy::unused_self)]
-    const fn wheel_with_modifiers(&self, _modifiers: Modifiers) -> bool {
-        false
+    /// as [`Self::press_with_modifiers`] says it for the buttons: it zooms the window at `at`, ten
+    /// percent for a click of the wheel.
+    fn wheel_with_modifiers(
+        &mut self,
+        eng: &mut dyn Engine,
+        axis: Axis,
+        at: Point,
+        modifiers: Modifiers,
+        fx: &mut Effects,
+    ) -> bool {
+        if !self.zooms_with(modifiers) {
+            return false;
+        }
+        let Some(window) = self.window_at(eng.scene(), at) else {
+            return false;
+        };
+        let clicks = if axis.vertical_v120 == 0 {
+            axis.vertical / WHEEL_CLICK
+        } else {
+            f64::from(axis.vertical_v120) / 120.0
+        };
+        if self.pointer.zooming.0 != Some(window) {
+            self.pointer.zooming = (Some(window), 0.0);
+        }
+        self.pointer.zooming.1 -= clicks;
+        let whole = self.pointer.zooming.1.trunc();
+        if whole != 0.0 {
+            self.pointer.zooming.1 -= whole;
+            self.zoom(eng, window, Some(Adjust::By(whole as f32 * 10.0)), fx);
+        }
+        true
+    }
+
+    fn zooms_with(&self, modifiers: Modifiers) -> bool {
+        self.config.zoom_keys().is_some_and(|k| modifiers.has(k))
+    }
+
+    fn zoom(
+        &mut self,
+        eng: &mut dyn Engine,
+        window: WindowId,
+        change: Option<Adjust>,
+        fx: &mut Effects,
+    ) {
+        let node = self.wm.window_to_node.get(&window);
+        let command = WmCommand::WithCriteria {
+            criteria: Box::new(WindowCriteria {
+                con_id: node.map(|n| n.raw()),
+                ..WindowCriteria::default()
+            }),
+            same_match: false,
+            inner: Box::new(WmCommand::SetWindowZoom(change)),
+        };
+        let events = self.wm.apply(command);
+        self.handle_wm_events(eng, events, fx);
     }
 }

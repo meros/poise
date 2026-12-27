@@ -185,6 +185,10 @@ pub struct WindowMeta {
     /// at (`WindowPlan::shown_scale`). It stays live, and Sway IPC reports the layout rect.
     #[serde(default = "unit_scale", skip_serializing_if = "is_unit_scale")]
     pub view_scale: f32,
+    /// How large the window is shown in its place (`poise_window_zoom`): its app gets as much more or
+    /// less room. `None` leaves that to the layout. [`crate::WmState`]'s `zoom_of` is what counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<f32>,
     /// `border pixel <n>`; `None` is the width of the other windows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub border_width: Option<f32>,
@@ -237,6 +241,9 @@ mod border_rule {
 /// Bounds of [`WindowMeta::view_scale`].
 pub const VIEW_SCALE_RANGE: (f32, f32) = (0.1, 4.0);
 
+/// Bounds of [`WindowMeta::zoom`].
+pub const ZOOM_RANGE: (f32, f32) = (0.25, 3.0);
+
 const fn unit_scale() -> f32 {
     1.0
 }
@@ -257,6 +264,7 @@ impl WindowMeta {
             blur: self.blur,
             shadows: self.shadows,
             view_scale: self.view_scale,
+            zoom: self.zoom,
             border_width: self.border_width,
             corner_radius: self.corner_radius,
             dim_inactive: self.dim_inactive,

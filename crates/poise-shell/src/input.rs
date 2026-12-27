@@ -30,6 +30,16 @@ impl Modifiers {
         true
     }
 
+    /// Whether all of `these` are held. Others may be too.
+    #[must_use]
+    pub const fn has(self, these: Self) -> bool {
+        (self.super_key || !these.super_key)
+            && (self.alt || !these.alt)
+            && (self.ctrl || !these.ctrl)
+            && (self.shift || !these.shift)
+            && (self.mod5 || !these.mod5)
+    }
+
     pub const NONE: Self = Self {
         super_key: false,
         alt: false,

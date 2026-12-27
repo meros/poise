@@ -239,6 +239,7 @@ impl WmState {
                     meta.view_scale = adjust.apply(meta.view_scale).clamp(min, max);
                 })
             }
+            WmCommand::SetWindowZoom(change) => self.zoom_window(target, change),
             WmCommand::SwapContainer(with) => self.swap_with(target, &with, events),
             WmCommand::DropWindow { window, to } => self.drop_window(window, to, events),
             WmCommand::Resize { edge, amount, or } => self.resize(target, edge, amount, or),

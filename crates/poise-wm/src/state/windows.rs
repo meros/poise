@@ -194,6 +194,7 @@ impl WmState {
             blur: None,
             shadows: None,
             view_scale: 1.0,
+            zoom: None,
             border_width: None,
             corner_radius: None,
             dim_inactive: None,

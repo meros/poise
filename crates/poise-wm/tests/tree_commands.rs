@@ -1102,6 +1102,8 @@ fn undo_brings_the_tree_back() {
 
 /// Everything a sequence can be made of. `%` is a window that may not exist.
 const COMMANDS: &[&str] = &[
+    "poise_window_zoom -20",
+    "poise_window_zoom reset",
     "open",
     "open",
     "open",

@@ -266,6 +266,8 @@ const COMMANDS: &[&str] = &[
     "poise_maximize",
     "border none",
     "border pixel 3",
+    "poise_window_zoom +30",
+    "poise_window_zoom reset",
     "poise_workspace_title 1 first",
 ];
 

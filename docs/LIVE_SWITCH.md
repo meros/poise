@@ -90,7 +90,7 @@ edited config counts after a switch.
 | `output`: `bg`, `mode`, `scale`, `position`, `transform`, `adaptive_sync`, `sdr_brightness`, `hdr off`, `enable`, `disable`, `power` | Yes, also when a program such as kanshi set them |
 | `output ... hdr on` | Over a switch. After a crash or a fallback HDR starts off, also when the config turns it on |
 | `poise_look`, `client.*`, `gaps`, `floating_snap`, `hide_lone_tab`, `for_window`, `layer_effects` | Yes |
-| `blur`, `shadows`, `poise_window_scale`, `border`, `title_format`, marks | Yes, with the window |
+| `blur`, `shadows`, `poise_window_scale`, `poise_window_zoom`, `border`, `title_format`, marks | Yes, with the window |
 
 A `reload` takes the output settings and the `client.*` colours back to the config, as it does
 without a switch. What a program such as kanshi arranged stays then too, unless the config has other
