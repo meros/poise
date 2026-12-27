@@ -69,6 +69,8 @@ use mode::{SwapchainFormat, crtc_is_lit, is_10bit, probe_primary_plane_props};
 pub struct FrameSteps {
     /// Importing client buffers into GL.
     pub import: Duration,
+    /// The buffer that took longest to import, with Vulkan.
+    pub slowest_import: Option<(u64, Duration)>,
     /// Drawing into the swapchain buffer, with what the draw needs first (binding, wallpaper).
     pub draw: Duration,
     /// The part of `draw` that uploads a wallpaper picture that became ready.
@@ -231,6 +233,8 @@ pub struct KmsOutputPresenter {
     pub pending_damage: DamageTracker,
     /// Where the last drawn frame lacks small copies, which the next one makes.
     copies_wait_at: Vec<Rect>,
+    /// Buffers in the last frame that their clients were still drawing into.
+    pub(super) unfinished_buffers: Vec<u64>,
     /// The output's render graph, patched where a drag step moved a window.
     kept_graph: poise_render::KeptGraph,
     /// Wanted power state and whether the CRTC is really on.
@@ -441,6 +445,7 @@ impl KmsOutputPresenter {
             cursor_dirty: true,
             pending_damage: DamageTracker::new(),
             copies_wait_at: Vec::new(),
+            unfinished_buffers: Vec::new(),
             kept_graph: poise_render::KeptGraph::new(),
             power,
             gamma_stale: false,

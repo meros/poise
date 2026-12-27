@@ -9,6 +9,7 @@ use super::device::Device;
 use super::shaders::{self, FIRST_SAMPLER, FRAG_BLOCK, INPUT_ATTACHMENT, MAX_SAMPLERS, VERT_BLOCK};
 use super::vk_err;
 use crate::backend::RenderError;
+use crate::driver_time::driver_call;
 
 /// Encoded 8-bit copies of the scene, for blur and glass.
 pub(super) const EFFECT_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
@@ -394,9 +395,10 @@ fn build(
     // SAFETY: every structure the info points to is alive here; the modules are only needed while
     // the pipeline is made.
     unsafe {
-        let made = dev
-            .raw
-            .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None);
+        let made = driver_call("vkCreateGraphicsPipelines", || {
+            dev.raw
+                .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
+        });
         dev.raw.destroy_shader_module(vert, None);
         dev.raw.destroy_shader_module(frag, None);
         made.map(|p| p[0])

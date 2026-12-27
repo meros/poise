@@ -12,7 +12,7 @@ use super::KmsOutputPresenter;
 use super::cursor::software_cursor_icon;
 use super::mode::is_10bit;
 use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
-use crate::renderer::{CaptureRenderer, ScreenFrame, ScreenRenderer, VulkanScene};
+use crate::renderer::{ScreenFrame, ScreenRenderer, VulkanScene};
 use crate::state::PoiseState;
 use crate::xcursor::named_cursor_signature;
 
@@ -114,7 +114,7 @@ impl KmsOutputPresenter {
         age: u8,
     ) -> Result<Option<std::os::fd::OwnedFd>, String> {
         let started = Instant::now();
-        scene.import_dmabufs(state, graph);
+        self.frame_steps.slowest_import = scene.import_and_time(state, graph);
         let sampled = collect_graph_buffers(graph, state);
         let imported = Instant::now();
         self.frame_steps.import += imported - started;
@@ -144,6 +144,7 @@ impl KmsOutputPresenter {
         self.frame_steps.draw += imported.elapsed();
         self.stats.missing_textures += stats.missing_textures as u64;
         self.copies_wait_at = stats.copies_wait_at;
+        self.unfinished_buffers = stats.unfinished_buffers;
 
         // The clients get their buffers back when Vulkan has read them. No fence means that it has.
         let fence = done.export();

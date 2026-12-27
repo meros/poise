@@ -6,6 +6,8 @@ pub mod backend;
 pub mod copies;
 #[cfg(any(feature = "gles", feature = "vulkan"))]
 mod damage;
+#[cfg(feature = "vulkan")]
+mod driver_time;
 #[cfg(any(feature = "gles", feature = "vulkan"))]
 mod edge_fill;
 pub mod font;
@@ -36,6 +38,8 @@ pub use backend::{
     ActiveRendererKind, FrameCpuTimes, FrameStats, HdrFrame, RecordingBackend, RenderBackend,
     RenderError, RendererPreference,
 };
+#[cfg(feature = "vulkan")]
+pub use driver_time::{DriverTime, driver_call, take_driver_time};
 pub use graph::{
     CursorDescriptor, CursorPlanePlan, DrawOp, KmsCapabilities, KmsScanoutPlan, OverlayPlanePlan,
     PassId, PassKind, PrimaryPlanePlan, RenderGraph, RenderPass, ScanoutDemotionReason, SceneSpace,

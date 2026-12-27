@@ -34,6 +34,7 @@ mod power_and_gamma;
 mod priority;
 pub mod scanout;
 mod stall;
+mod stall_watch;
 mod takeover;
 pub mod vrr;
 
@@ -178,6 +179,8 @@ struct DrmRuntime {
     hidden_release: hidden_release::HiddenRelease,
     /// The same for what only a lit screen needs: the screens' own buffers.
     dark_release: hidden_release::HiddenRelease,
+    /// Notes what a slow frame waits for. Made with the first frame; `None` inside when it cannot.
+    stall_watch: Option<Option<stall_watch::StallWatch>>,
     /// `POISE_TEST_LIGHT_FAILURES`: so many frames fail that would light a screen after its buffers
     /// were freed, as if there were no memory for new ones.
     test_light_failures: u32,
@@ -421,6 +424,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         gpu_restore: None,
         hidden_release: hidden_release::HiddenRelease::default(),
         dark_release: hidden_release::HiddenRelease::default(),
+        stall_watch: None,
         test_light_failures: std::env::var("LIBSEAT_BACKEND")
             .is_ok_and(|b| b == "noop")
             .then(|| {

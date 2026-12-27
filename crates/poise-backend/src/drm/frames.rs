@@ -11,7 +11,7 @@ use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_pre
 use tracing::{debug, error, info, warn};
 
 use super::connectors::mode_info;
-use super::{DARK_FRAME_INTERVAL, DrmRuntime, health, scanout, stall};
+use super::{DARK_FRAME_INTERVAL, DrmRuntime, health, scanout, stall, stall_watch};
 use crate::drm::output::{mode_refresh_mhz, mode_vblank};
 use crate::drm::scanout::KmsOutputPresenter;
 use crate::nested::flush_pending_shm_uploads_gles;
@@ -28,6 +28,21 @@ const SLOW_FRAME: Duration = Duration::from_millis(250);
 
 /// Conservative cursor bounding-box margin in logical pixels for multi-output cursor hit-testing.
 const CURSOR_HIT_MARGIN: f32 = 128.0;
+
+/// The program that drew `buffer`, for the log.
+fn client_name(state: &PoiseState, buffer: u64) -> String {
+    let program = state
+        .committed_buffers
+        .get(&buffer)
+        .and_then(|record| {
+            state.pid_of(&wayland_server::Resource::client(&*record.renderer_buffer)?)
+        })
+        .map(|pid| {
+            let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+            format!("{}[{pid}]", name.trim())
+        });
+    program.unwrap_or_else(|| "unknown".into())
+}
 
 impl DrmRuntime {
     pub(super) fn handle_drm_event(
@@ -515,6 +530,11 @@ impl DrmRuntime {
         }
         let on_its_way = presenter.vblank_pending;
         let was_lit = presenter.power.lit();
+        let watch = self
+            .stall_watch
+            .get_or_insert_with(stall_watch::StallWatch::start);
+        let watched = watch.as_ref().map(stall_watch::StallWatch::frame);
+        let _ = poise_render::take_driver_time();
         let started = Instant::now();
         let used = stall::ThreadUse::now();
         let mut screen =
@@ -527,6 +547,7 @@ impl DrmRuntime {
             presenter.render_and_present(state, &mut screen)
         };
         if screen.failed() {
+            drop(watched);
             // Not the screen's fault. Vulkan fails twice at most, then GLES draws this.
             self.replace_vulkan(state, dev_id);
             self.render_single_output(state, dev_id, crtc);
@@ -553,11 +574,13 @@ impl DrmRuntime {
             result = presenter.render_and_present(state, &mut screen);
         }
         if screen.failed() {
+            drop(watched);
             self.replace_vulkan(state, dev_id);
             self.render_single_output(state, dev_id, crtc);
             return;
         }
         let elapsed = started.elapsed();
+        drop(watched);
         presenter.stats.record_frame_time(elapsed);
         // Not again while that frame is on its way: it still shows the springs as they were.
         if presenter.vblank_pending && !on_its_way {
@@ -570,6 +593,8 @@ impl DrmRuntime {
         } else if elapsed >= SLOW_FRAME {
             let steps = presenter.frame_steps;
             let used = used.since();
+            let driver = poise_render::take_driver_time();
+            let (slowest_call, slowest) = driver.slowest.unwrap_or_default();
             *last_log = Some(Instant::now());
             warn!(
                 output = %presenter.name,
@@ -581,6 +606,19 @@ impl DrmRuntime {
                 import_ms = steps.import.as_millis() as u64,
                 draw_ms = steps.draw.as_millis() as u64,
                 kms_ms = elapsed.saturating_sub(steps.import + steps.draw).as_millis() as u64,
+                driver_ms = driver.total.as_millis() as u64,
+                driver_calls = driver.calls,
+                slowest_call,
+                slowest_call_ms = slowest.as_millis() as u64,
+                slowest_import = %steps.slowest_import.map_or_else(String::new, |(buffer, took)| {
+                    format!("{} {} ms", client_name(state, buffer), took.as_millis())
+                }),
+                unfinished_clients = %presenter
+                    .unfinished_buffers
+                    .iter()
+                    .map(|&buffer| client_name(state, buffer))
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 bind_ms = steps
                     .draw
                     .saturating_sub(gl_total(&steps.gl) + steps.wallpaper + steps.cursor)

@@ -31,6 +31,9 @@ version; older versions get none, and no support is promised ([SCOPE.md](SCOPE.m
   one. It has no default key. Before `ctl back` to an older build, set those workspaces to
   `poise_engine manual`, or all windows are laid out anew. [How it works](LAYOUTS.md#dwindle)
 - **Swap:** `swap container with` works between two windows of a scrolling strip. It did nothing.
+- **Short freezes:** Poise's log now says what a frame of 250 ms or more waited for: the driver call,
+  the kernel function, and the programs involved. This does not fix the freezes, but a report with
+  these lines helps to find their cause. [What the lines mean](VULKAN.md)
 
 ## 0.10.0
 

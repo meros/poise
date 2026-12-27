@@ -182,6 +182,8 @@ pub struct FrameStats {
     pub text_draw_calls: usize,
     /// Visible surfaces drawn as a placeholder because their buffer had no uploaded texture.
     pub missing_textures: usize,
+    /// Buffers whose client was still drawing into them: the GPU waits for that before it draws.
+    pub unfinished_buffers: Vec<u64>,
     /// True when the output frame was rendered in HDR / wide-gamut mode.
     pub hdr_active: bool,
     /// Which renderer executed this frame.
