@@ -1511,6 +1511,7 @@ dependencies = [
 name = "poise-harness"
 version = "0.10.0"
 dependencies = [
+ "ash",
  "libc",
  "poise-ai",
  "poise-backend",
