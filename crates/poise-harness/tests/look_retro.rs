@@ -205,3 +205,40 @@ fn a_click_outside_closes_the_menu_and_maximize_makes_the_window_fullscreen() {
         "Maximize makes the i3 window fullscreen"
     );
 }
+
+/// The keys of an open menu: Down marks the first entry that can act, here Maximize, and Return
+/// chooses it. Escape closes the menu.
+#[test]
+fn the_keyboard_works_in_the_system_menu() {
+    const ESCAPE: u32 = 1;
+    const RETURN: u32 = 28;
+    const DOWN: u32 = 108;
+    let comp = retro();
+    let mut app = WaylandTestClient::connect(&comp.wayland_socket);
+    app.open_toplevel("Notes", "notes");
+    app.commit_solid_shm_buffer(0xffff_ffff);
+    comp.tick_ms(16.0);
+    let mut ptr = InputTestClient::connect(&comp.wayland_socket);
+    ptr.create_virtual_pointer();
+    let press = |key: u32| {
+        comp.run_command(&format!("poise_key {key} 1"));
+        comp.run_command(&format!("poise_key {key} 0"));
+        comp.tick_ms(16.0);
+    };
+    let fullscreen = || find(&tree(&comp), "notes").unwrap()["fullscreen_mode"].clone();
+    let (box_x, title_y) = ((BORDER + 9) as u32, (BORDER + TITLE / 2) as u32);
+
+    click(&mut ptr, box_x, title_y);
+    comp.tick_ms(16.0);
+    press(ESCAPE);
+    press(DOWN);
+    press(RETURN);
+    assert_eq!(fullscreen(), 0, "Escape closed it");
+
+    comp.tick_ms(1000.0);
+    click(&mut ptr, box_x, title_y);
+    comp.tick_ms(16.0);
+    press(DOWN);
+    press(RETURN);
+    assert_eq!(fullscreen(), 1);
+}

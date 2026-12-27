@@ -179,7 +179,7 @@ impl ShellI3 {
         }
         self.ipc.events.extend(events);
         self.check_tile_drag(fx);
-        self.check_seam(fx);
+        self.check_seam(eng, fx);
     }
 
     /// Do the shell's actions; what is the engine's goes into `fx`.

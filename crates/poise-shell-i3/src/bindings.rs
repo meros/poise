@@ -598,7 +598,7 @@ impl ShellI3 {
         }
         self.wm.active_binding_trigger = None;
         self.check_tile_drag(fx);
-        self.check_seam(fx);
+        self.check_seam(eng, fx);
         self.arm_key_repeat(eng, fx);
         Handled::from_bool(!decision.forward)
     }

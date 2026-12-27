@@ -69,11 +69,8 @@ impl ShellI3 {
         fx.push(Effect::Redraw);
     }
 
-    /// The pointer is on no edge any more; one that it holds stays where it is.
+    /// The pointer is on no edge any more.
     pub(crate) fn leave_seam(&mut self, fx: &mut Effects) {
-        if self.seam.hold.take().is_some() {
-            fx.push(Effect::ReleasePointer);
-        }
         if self.wm.leave_seams() || self.seam.cursor.is_some() {
             self.show_seam(fx);
         }
@@ -148,13 +145,15 @@ impl ShellI3 {
         true
     }
 
-    /// The button came up: the edge stays.
-    pub(crate) fn drop_seam(&mut self, eng: &mut dyn Engine, at: Point, fx: &mut Effects) {
-        self.seam.hold = None;
+    /// The pointer lets the edge go where it is, as one step to undo.
+    pub(crate) fn drop_seam(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
+        if self.seam.hold.take().is_none() {
+            return;
+        }
         let events = self.wm.drop_seams();
-        self.handle_wm_events(eng, events, fx);
         fx.push(Effect::ReleasePointer);
-        self.hover_seam(eng, at, fx);
+        self.show_seam(fx);
+        self.handle_wm_events(eng, events, fx);
     }
 
     /// The edge goes back to where it was taken. Returns whether one was held.
@@ -170,10 +169,9 @@ impl ShellI3 {
     }
 
     /// Something changed under the pointer: an edge that is gone or out of sight is let go.
-    pub(crate) fn check_seam(&mut self, fx: &mut Effects) {
-        if self.wm.seam_axes().is_some()
-            && (self.stage.overview().is_some() || !self.wm.has_seams())
-        {
+    pub(crate) fn check_seam(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
+        if self.wm.seam_axes().is_some() && (!self.stage.at_rest() || !self.wm.has_seams()) {
+            self.drop_seam(eng, fx);
             self.leave_seam(fx);
         }
     }

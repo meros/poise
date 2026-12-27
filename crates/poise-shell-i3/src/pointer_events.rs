@@ -126,7 +126,8 @@ impl ShellI3 {
         }
         if let Some(held) = self.seam_button() {
             if !pressed && held == button {
-                self.drop_seam(eng, at, fx);
+                self.drop_seam(eng, fx);
+                self.hover_seam(eng, at, fx);
             }
             return Handled::Yes;
         }

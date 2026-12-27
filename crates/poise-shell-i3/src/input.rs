@@ -47,7 +47,7 @@ impl ShellI3 {
     /// over the entries that can act, Return chooses one. Other keys go on, so bindings work.
     fn menu_key(&mut self, key: &str, pressed: bool) -> Option<Vec<ShellAction>> {
         let menu = self.system_menu.as_mut()?;
-        if !matches!(key, "Escape" | "Up" | "Down" | "Return" | "KP_Enter") {
+        if !matches!(key, "escape" | "up" | "down" | "return" | "kp_enter") {
             return None;
         }
         if !pressed {
@@ -60,20 +60,20 @@ impl ShellI3 {
             .highlighted
             .and_then(|h| usable.iter().position(|&i| i == h));
         match key {
-            "Escape" => {
+            "escape" => {
                 self.system_menu = None;
             }
-            "Up" | "Down" if !usable.is_empty() => {
+            "up" | "down" if !usable.is_empty() => {
                 let n = usable.len();
                 let next = match (key, at) {
-                    ("Down", Some(p)) => (p + 1) % n,
-                    ("Up", Some(p)) => (p + n - 1) % n,
-                    ("Down", None) => 0,
+                    ("down", Some(p)) => (p + 1) % n,
+                    ("up", Some(p)) => (p + n - 1) % n,
+                    ("down", None) => 0,
                     _ => n - 1,
                 };
                 menu.highlighted = Some(usable[next]);
             }
-            "Return" | "KP_Enter" => {
+            "return" | "kp_enter" => {
                 let window = menu.window;
                 let command = menu.highlighted.and_then(|h| menu.command(h));
                 self.system_menu = None;
