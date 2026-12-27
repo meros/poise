@@ -484,14 +484,18 @@ impl KmsOutputPresenter {
         self.swapchain.reset_buffer_ages();
     }
 
+    /// Whether the picture on this output is to change, apart from the cursor.
+    #[must_use]
+    pub fn has_changes(&self) -> bool {
+        self.needs_redraw || self.pending_damage.is_dirty()
+    }
+
     /// Whether this output has pending primary-plane or cursor-plane work to present.
     #[must_use]
     pub fn needs_work(&self) -> bool {
         let now = Instant::now();
         self.draw_at.is_none()
-            && (self.needs_redraw
-                || self.pending_damage.is_dirty()
-                || (self.cursor_dirty && self.vrr.cursor_wait(now).is_none()))
+            && (self.has_changes() || (self.cursor_dirty && self.vrr.cursor_wait(now).is_none()))
             && self.power.may_render(now)
             && self.stats.ready(now)
     }
