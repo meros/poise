@@ -1,6 +1,6 @@
 //! Outputs come, change and go, and each always shows one workspace.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use poise_math::{Point, Rect};
 
@@ -9,6 +9,7 @@ use super::event::WmEvent;
 use crate::command::CommandError;
 use crate::homes::OutputRef;
 use crate::id::{OutputId, WorkspaceId};
+use crate::session::SessionOutput;
 use crate::tree::Output;
 use crate::workspace_ops::OutputNames;
 
@@ -63,8 +64,44 @@ impl WmState {
             return events;
         }
         self.disabled_outputs.retain(|d| d.name != name);
-        let names = OutputNames::new(&name, &make, &model, &serial);
-        let monitor = OutputRef::new(&name, &make, &model, &serial);
+        let output = Output {
+            id: output_id,
+            name,
+            make,
+            model,
+            serial,
+            rect,
+            usable_area: rect,
+            scale: scale.clamp(0.25, 8.0),
+            refresh_mhz,
+            power: true,
+            active_workspace: WorkspaceId(0),
+            mode_size: (
+                (rect.w * scale).round().max(1.0) as u32,
+                (rect.h * scale).round().max(1.0) as u32,
+            ),
+            modes: Vec::new(),
+            transform: crate::output::OutputTransform::Normal,
+            adaptive_sync: false,
+        };
+        let monitor = output.output_ref();
+        self.output_came(output, &mut events);
+        if self.take_powered_off(&monitor)
+            && let Some(output) = self.outputs.get_mut(&output_id)
+        {
+            output.power = false;
+        }
+        self.refresh_tiled_drag();
+        events.push(WmEvent::OutputAdded(output_id));
+        events
+    }
+
+    /// `output` is there now: the workspaces that belong on it go there, and it shows one of them,
+    /// or a new one.
+    fn output_came(&mut self, mut output: Output, events: &mut Vec<WmEvent>) {
+        let output_id = output.id;
+        let names = OutputNames::new(&output.name, &output.make, &output.model, &output.serial);
+        let monitor = output.output_ref();
         self.recognise_monitor(&monitor);
 
         // Sway semantics: workspaces evacuated from this output (or pinned to it via
@@ -75,7 +112,7 @@ impl WmState {
             .filter(|ws| {
                 self.belongs_on(ws.id, &monitor)
                     || self.is_assigned_to_new_output(&ws.name, &names)
-                    || ws.output.is_none_or(|o| !self.outputs.contains_key(&o))
+                    || ws.output.is_none_or(|o| o == output_id)
             })
             .map(|ws| ws.id)
             .collect();
@@ -89,7 +126,7 @@ impl WmState {
         let in_view = focused.or_else(|| returning.iter().copied().find(shown));
         returning.retain(|ws| Some(*ws) == in_view || !shown(ws));
         let remembered = self.take_last_active(&monitor);
-        let active_ws = match in_view.or(remembered.filter(|w| returning.contains(w))) {
+        output.active_workspace = match in_view.or(remembered.filter(|w| returning.contains(w))) {
             Some(ws) => ws,
             None => match returning.first() {
                 Some(&ws) => ws,
@@ -102,28 +139,6 @@ impl WmState {
                     ws
                 }
             },
-        };
-
-        let power = !self.take_powered_off(&monitor);
-        let output = Output {
-            id: output_id,
-            name,
-            make,
-            model,
-            serial,
-            rect,
-            usable_area: rect,
-            scale: scale.clamp(0.25, 8.0),
-            refresh_mhz,
-            power,
-            active_workspace: active_ws,
-            mode_size: (
-                (rect.w * scale).round().max(1.0) as u32,
-                (rect.h * scale).round().max(1.0) as u32,
-            ),
-            modes: Vec::new(),
-            transform: crate::output::OutputTransform::Normal,
-            adaptive_sync: false,
         };
         self.outputs.insert(output_id, output);
 
@@ -139,7 +154,7 @@ impl WmState {
         }
         for prev in previous_owners {
             if prev != output_id && self.outputs.contains_key(&prev) {
-                self.ensure_output_has_active_workspace(prev, &mut events);
+                self.ensure_output_has_active_workspace(prev, events);
             }
         }
 
@@ -150,13 +165,11 @@ impl WmState {
         {
             self.focused_output = Some(output_id);
         }
-        self.relayout_output(output_id, &mut events);
-        if !returning.is_empty() {
-            self.sync_focus_to_active_workspace(&mut events);
+        self.relayout_output(output_id, events);
+        // Where the same workspace is still in view, whatever has the focus on it keeps it.
+        if self.focused_node.and_then(|id| self.workspace_of(id)) != self.active_workspace_id() {
+            self.sync_focus_to_active_workspace(events);
         }
-        self.refresh_tiled_drag();
-        events.push(WmEvent::OutputAdded(output_id));
-        events
     }
 
     /// Make sure `output_id`'s `active_workspace` actually lives on it, picking another of its
@@ -286,13 +299,7 @@ impl WmState {
         let Some(removed) = self.outputs.remove(&output_id) else {
             return events;
         };
-        let fallback_output = self
-            .focused_output
-            .filter(|o| self.outputs.contains_key(o))
-            .or_else(|| self.outputs.keys().next().copied());
         let monitor = removed.output_ref();
-        self.output_last_active
-            .insert(monitor.clone(), removed.active_workspace);
         if !removed.power {
             self.output_powered_off.insert(monitor.clone());
         }
@@ -310,20 +317,95 @@ impl WmState {
         {
             self.relayout_workspace(spanning, &mut events);
         }
-        for ws_id in migrated {
-            self.remember_home(ws_id, monitor.clone());
-            if let Some(ws) = self.workspaces.get_mut(&ws_id) {
-                ws.output = fallback_output;
-            }
-            self.relayout_workspace(ws_id, &mut events);
-        }
-        if self.focused_output == Some(output_id) || self.focused_output.is_none() {
-            self.focused_output = fallback_output;
-            self.sync_focus_to_active_workspace(&mut events);
-        }
+        self.output_went(&monitor, removed.active_workspace, migrated, &mut events);
         self.refresh_tiled_drag();
         events.push(WmEvent::OutputRemoved(output_id));
         events
+    }
+
+    /// `monitor`, which showed `shown`, is gone: its `workspaces` go to another output, and wait
+    /// there for it to come back.
+    fn output_went(
+        &mut self,
+        monitor: &OutputRef,
+        shown: WorkspaceId,
+        workspaces: Vec<WorkspaceId>,
+        events: &mut Vec<WmEvent>,
+    ) {
+        let had_focus = self
+            .focused_output
+            .is_none_or(|o| !self.outputs.contains_key(&o));
+        let fallback = self
+            .focused_output
+            .filter(|_| !had_focus)
+            .or_else(|| self.outputs.keys().next().copied());
+        self.output_last_active.insert(monitor.clone(), shown);
+        for ws_id in workspaces {
+            self.remember_home(ws_id, monitor.clone());
+            if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+                ws.output = fallback;
+            }
+            self.relayout_workspace(ws_id, events);
+        }
+        if had_focus {
+            self.focused_output = fallback;
+            self.sync_focus_to_active_workspace(events);
+        }
+    }
+
+    /// The workspaces and the focus are those of an earlier time, when the outputs were `saved`.
+    /// Put them on the outputs that are there now, as if the ones that are missing were unplugged
+    /// after that time, and the new ones plugged in.
+    ///
+    /// A workspace whose output is not in `saved` is on one of now already.
+    pub(crate) fn settle_on_outputs(&mut self, saved: &[SessionOutput]) {
+        let mut events = Vec::new();
+        let mut came = std::mem::take(&mut self.outputs);
+        let mut now: BTreeMap<OutputId, OutputId> = came.keys().map(|id| (*id, *id)).collect();
+        for old in saved {
+            now.remove(&old.id);
+        }
+        for old in saved {
+            let old_ref = old.output_ref();
+            let same = came.values().find(|o| o.output_ref().may_be(&old_ref));
+            if let Some(mut output) = same.map(|o| o.id).and_then(|id| came.remove(&id)) {
+                output.active_workspace = old.active_workspace;
+                now.insert(old.id, output.id);
+                self.outputs.insert(output.id, output);
+            }
+        }
+        let mut waiting: BTreeMap<OutputId, Vec<WorkspaceId>> = BTreeMap::new();
+        for ws in self.workspaces.values_mut() {
+            let old = ws.output.take();
+            ws.output = old.and_then(|o| now.get(&o).copied());
+            if let (Some(old), None) = (old, ws.output) {
+                waiting.entry(old).or_default().push(ws.id);
+            }
+        }
+        self.focused_output = self.focused_output.and_then(|o| now.get(&o).copied());
+        for old in saved.iter().filter(|o| !now.contains_key(&o.id)) {
+            let workspaces = waiting.remove(&old.id).unwrap_or_default();
+            self.output_went(
+                &old.output_ref(),
+                old.active_workspace,
+                workspaces,
+                &mut events,
+            );
+        }
+        // An older Poise may have left one on no output.
+        let fallback = self.focused_output;
+        let fallback = fallback.or_else(|| self.outputs.keys().next().copied());
+        for ws in self.workspaces.values_mut() {
+            ws.output = ws.output.or(fallback);
+        }
+        for output in came.into_values() {
+            self.output_came(output, &mut events);
+        }
+        let workspaces = &self.workspaces;
+        self.workspace_home
+            .retain(|w, _| workspaces.contains_key(w));
+        self.output_last_active
+            .retain(|_, w| workspaces.contains_key(w));
     }
 
     /// Find which output contains logical point `pos`, if any.

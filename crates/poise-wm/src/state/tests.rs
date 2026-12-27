@@ -13,10 +13,14 @@ fn output_power(wm: &WmState, name: &str) -> bool {
     out.expect("output exists").power
 }
 
-fn run(wm: &mut WmState, command: &str) {
+fn parse(command: &str) -> Vec<WmCommand> {
     let (commands, error) = crate::command::parse_command_list(command);
     assert!(error.is_none(), "{command}: {error:?}");
-    wm.apply_transaction(command, commands);
+    commands
+}
+
+fn run(wm: &mut WmState, command: &str) {
+    wm.apply_transaction(command, parse(command));
 }
 
 #[test]
@@ -269,27 +273,9 @@ fn transaction_dry_run_undo_redo_and_annotations() {
     // Ensure w1 is still valid and bounded history evicts oldest.
     assert!(wm.window_rect(w1).is_some());
     wm.history = WmHistory::new(2);
-    wm.apply_transaction(
-        "t1",
-        vec![WmCommand::SetGaps {
-            inner: Some(4.0),
-            outer: None,
-        }],
-    );
-    wm.apply_transaction(
-        "t2",
-        vec![WmCommand::SetGaps {
-            inner: Some(8.0),
-            outer: None,
-        }],
-    );
-    wm.apply_transaction(
-        "t3",
-        vec![WmCommand::SetGaps {
-            inner: Some(12.0),
-            outer: None,
-        }],
-    );
+    wm.apply_transaction("t1", parse("splitv"));
+    wm.apply_transaction("t2", parse("layout tabbed"));
+    wm.apply_transaction("t3", parse("layout splith"));
     assert_eq!(wm.history.undo_depth(), 2);
     assert_eq!(wm.history.undo_entries()[0].label, "t2");
     assert_eq!(wm.history.undo_entries()[1].label, "t3");
@@ -306,7 +292,6 @@ enum TxOp {
     SwitchWs(u8),
     MoveToWs(u8),
     SetLayout(LayoutMode),
-    SetGaps(u8),
     MasterStack,
     ManualTree,
 }
@@ -329,7 +314,6 @@ fn tx_op_strategy() -> impl Strategy<Value = TxOp> {
         Just(TxOp::SetLayout(LayoutMode::SplitV)),
         Just(TxOp::SetLayout(LayoutMode::Tabbed)),
         Just(TxOp::SetLayout(LayoutMode::Stacked)),
-        (0u8..=16).prop_map(TxOp::SetGaps),
         Just(TxOp::MasterStack),
         Just(TxOp::ManualTree),
     ]
@@ -349,10 +333,6 @@ fn tx_op_to_cmd(op: &TxOp) -> WmCommand {
         TxOp::SwitchWs(n) => WmCommand::FocusWorkspace(n.to_string()),
         TxOp::MoveToWs(n) => WmCommand::MoveToWorkspace(n.to_string()),
         TxOp::SetLayout(l) => WmCommand::SetLayout(*l),
-        TxOp::SetGaps(g) => WmCommand::SetGaps {
-            inner: Some(f32::from(*g)),
-            outer: None,
-        },
         TxOp::MasterStack => WmCommand::SetWorkspaceEngine(LayoutEngineKind::MasterStack),
         TxOp::ManualTree => WmCommand::SetWorkspaceEngine(LayoutEngineKind::ManualTree),
     }
@@ -582,22 +562,11 @@ fn clone_without_history_skips_history_and_preserves_state() {
     let mut wm = WmState::new();
     wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
     let (w1, _) = wm.open_window("a", "foot");
-    wm.apply_transaction(
-        "gap1",
-        vec![WmCommand::SetGaps {
-            inner: Some(6.0),
-            outer: None,
-        }],
-    );
-    wm.apply_transaction(
-        "gap2",
-        vec![WmCommand::SetGaps {
-            inner: Some(12.0),
-            outer: None,
-        }],
-    );
+    run(&mut wm, "splitv");
+    run(&mut wm, "layout tabbed");
     assert_eq!(wm.history.undo_depth(), 2);
 
+    wm.set_gaps(12.0, 0.0);
     let cloned = wm.clone_without_history();
     assert_eq!(cloned.history.undo_depth(), 0);
     assert_eq!(cloned.history.redo_depth(), 0);
@@ -636,7 +605,6 @@ fn focus_hover_avoids_relayout_and_structural_eq_ignores_focus_seq() {
 
     // Focus A -> B -> A incremented `focus_seq`, yet snapshots remain structurally equal!
     let snap_after = WmSnapshot::capture(&wm);
-    assert_ne!(snap_before.next_focus_seq, snap_after.next_focus_seq);
     assert!(snap_before.structural_eq(&snap_after));
 
     // By contrast, switching active tab inside a Tabbed container DOES mark layout dirty.

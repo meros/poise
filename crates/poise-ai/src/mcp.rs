@@ -607,7 +607,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "poise_run_commands",
-            "description": "Execute Sway/Poise WM commands atomically as a single undoable transaction, or preview their LayoutDiff with dry_run: true. Aim at a window with its node_id from the snapshot, for example `[con_id=<node_id>] move container to workspace 3`.",
+            "description": "Execute Sway/Poise WM commands atomically as a single transaction, or preview their LayoutDiff with dry_run: true. Aim at a window with its node_id from the snapshot, for example `[con_id=<node_id>] move container to workspace 3`. poise_undo takes back what they do to the layout, not the settings they change.",
             "inputSchema": {
                 "type": "object",
                 "required": ["commands"],
@@ -626,7 +626,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "poise_undo",
-            "description": "Atomically revert the most recent transactional layout/window change.",
+            "description": "Atomically revert the most recent transactional layout/window change. Settings (gaps, modes, layer effects) and the outputs stay as they are now.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
         json!({

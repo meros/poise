@@ -2,8 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_types::Privacy;
-
 use super::WmState;
 use super::event::WmEvent;
 use crate::command::WmCommand;
@@ -11,8 +9,9 @@ use crate::history::{
     CommandPreview, HistoryStepOutcome, LayoutDiff, TransactionOutcome, WmCheckpoint, WmHistory,
     WmSnapshot,
 };
-use crate::id::{OutputId, WindowId};
-use crate::tree::{Container, FullscreenMode};
+use crate::id::{NodeId, WindowId, WorkspaceId};
+use crate::session::SessionOutput;
+use crate::tree::{Container, FullscreenMode, Workspace};
 
 impl WmState {
     /// Evaluate `commands` against an isolated clone of `self` without mutating live state,
@@ -68,7 +67,7 @@ impl WmState {
         let after = WmSnapshot::capture(self);
         let diff = before.diff_against(&after, &events);
 
-        let checkpoint_id = if !before.structural_eq(&after) {
+        let checkpoint_id = if self.is_step_from(&before) {
             Some(
                 self.history
                     .push_undo(label.clone(), command_count, self.clock_ms, before),
@@ -97,13 +96,14 @@ impl WmState {
     /// Undo the most recent checkpoint in `self.history` in one atomic step.
     pub fn undo(&mut self) -> Option<HistoryStepOutcome> {
         let checkpoint = self.history.pop_undo()?;
+        let mut events = self.give_back_held_seams();
         let current = WmSnapshot::capture(self);
         let entry = checkpoint.summary.clone();
         self.history.push_redo(WmCheckpoint {
             summary: entry.clone(),
             snapshot: current.clone(),
         });
-        let events = self.restore_snapshot(checkpoint.snapshot, &current, &entry.label, false);
+        events.extend(self.restore_snapshot(checkpoint.snapshot, &current, &entry.label, false));
         let after = WmSnapshot::capture(self);
         let diff = current.diff_against(&after, &events);
         Some(HistoryStepOutcome {
@@ -116,13 +116,14 @@ impl WmState {
     /// Redo the most recently undone checkpoint in `self.history` in one atomic step.
     pub fn redo(&mut self) -> Option<HistoryStepOutcome> {
         let checkpoint = self.history.pop_redo()?;
+        let mut events = self.give_back_held_seams();
         let current = WmSnapshot::capture(self);
         let entry = checkpoint.summary.clone();
         self.history.push_undo_raw(WmCheckpoint {
             summary: entry.clone(),
             snapshot: current.clone(),
         });
-        let events = self.restore_snapshot(checkpoint.snapshot, &current, &entry.label, true);
+        events.extend(self.restore_snapshot(checkpoint.snapshot, &current, &entry.label, true));
         let after = WmSnapshot::capture(self);
         let diff = current.diff_against(&after, &events);
         Some(HistoryStepOutcome {
@@ -213,120 +214,169 @@ impl WmState {
     fn restore_snapshot(
         &mut self,
         snapshot: WmSnapshot,
-        before: &WmSnapshot,
+        now: &WmSnapshot,
         label: &str,
         is_redo: bool,
     ) -> Vec<WmEvent> {
-        // Track currently live windows so restoring a snapshot never resurrects destroyed Wayland
-        // clients or orphans windows opened after the checkpoint was captured.
-        let live_windows: BTreeSet<WindowId> = self.window_to_node.keys().copied().collect();
-        let added_since = self.opened_since(&snapshot);
-        self.take_layout(snapshot);
-
-        // Reconcile windows closed since the checkpoint was taken.
-        let vanished: Vec<WindowId> = self
+        let outputs = self.take_layout(snapshot, now);
+        let opened = self.keep_opened_since(now);
+        self.keep_shown_on_new_outputs(&outputs, now);
+        self.settle_on_outputs(&outputs);
+        for id in opened {
+            // Sticky, it is on whatever its output shows.
+            if self.is_sticky(id)
+                && let Some(ws) = self.workspace_of(id)
+                && let Some(output) = self.workspaces.get(&ws).and_then(|w| w.output)
+                && let Some(shown) = self.outputs.get(&output).map(|o| o.active_workspace)
+                && shown != ws
+            {
+                self.move_sticky(ws, shown);
+            }
+        }
+        let closed: Vec<WindowId> = self
             .window_to_node
             .keys()
             .copied()
-            .filter(|w| !live_windows.contains(w))
+            .filter(|w| !now.window_to_node.contains_key(w))
             .collect();
-        for w in vanished {
-            let _ = self.close_window(w);
+        for window in closed {
+            let _ = self.close_window(window);
         }
-
-        self.attach_again(added_since);
-        // Outputs may have changed since the snapshot, and with them every size. The events for
-        // that come from the comparison with `before`.
-        self.finish_changes(&mut Vec::new());
-        self.events_since(before, label, is_redo)
+        // The events come from the comparison with `now`.
+        self.finish_restored(&mut Vec::new());
+        self.events_since(now, label, is_redo)
     }
 
-    /// The windows that are not in `snapshot`, with what to give them back in it.
-    fn opened_since(&self, snapshot: &WmSnapshot) -> Vec<(WindowId, Container)> {
-        self.window_to_node
-            .iter()
-            .filter(|(w, _)| !snapshot.window_to_node.contains_key(w))
-            .filter_map(|(&w, &nid)| {
-                let mut c = self.containers.get(&nid)?.clone();
-                c.floating = self.is_floating(nid);
-                Some((w, c))
-            })
-            .collect()
-    }
-
-    /// Put the layout of `snapshot` in place of this one.
-    fn take_layout(&mut self, snapshot: WmSnapshot) {
-        // Preserve monotonic ID allocators so future nodes/workspaces never collide.
-        self.next_output_id = self.next_output_id.max(snapshot.next_output_id);
-        self.next_workspace_id = self.next_workspace_id.max(snapshot.next_workspace_id);
-        self.next_node_id = self.next_node_id.max(snapshot.next_node_id);
-        self.next_window_id = self.next_window_id.max(snapshot.next_window_id);
-        self.next_focus_seq = self.next_focus_seq.max(snapshot.next_focus_seq);
-
-        // Undo is about the layout: it never turns a screen on or off.
-        let live_power: BTreeMap<OutputId, bool> =
-            self.outputs.iter().map(|(&id, o)| (id, o.power)).collect();
-        self.outputs = snapshot.outputs;
-        for (id, out) in &mut self.outputs {
-            if let Some(&power) = live_power.get(id) {
-                out.power = power;
-            }
-        }
+    /// Put the layout of `snapshot` in place of `now`. Returns the outputs it is for.
+    fn take_layout(&mut self, snapshot: WmSnapshot, now: &WmSnapshot) -> Vec<SessionOutput> {
         self.workspaces = snapshot.workspaces;
-        // Nor does it make a window public again.
-        let private: BTreeMap<WindowId, Privacy> = (self.containers.values())
-            .filter_map(|c| c.as_leaf().map(|meta| (meta.window, meta.private)))
-            .collect();
         self.containers = snapshot.containers;
-        for meta in self
-            .containers
-            .values_mut()
-            .filter_map(Container::as_leaf_mut)
-        {
-            if let Some(&now) = private.get(&meta.window) {
-                meta.private = now;
-            }
-        }
         self.window_to_node = snapshot.window_to_node;
         self.scratchpad = snapshot.scratchpad;
         self.focused_output = snapshot.focused_output;
         self.focused_node = snapshot.focused_node;
-        self.inner_gap = snapshot.inner_gap;
-        self.outer_gap = snapshot.outer_gap;
-        self.side_gaps = snapshot.side_gaps;
-        self.default_layout = snapshot.default_layout;
-        self.active_binding_mode = snapshot.active_binding_mode;
-        self.layer_effects = snapshot.layer_effects;
+        self.workspace_home = snapshot.workspace_home;
+        self.output_last_active = snapshot.output_last_active;
         self.workspace_transforms
             .retain(|ws, _| self.workspaces.contains_key(ws));
+        // Settings, which a reload takes back.
+        for (id, workspace) in &mut self.workspaces {
+            workspace.gaps = now.workspaces.get(id).map(|ws| ws.gaps).unwrap_or_default();
+        }
+        let leaves = self.containers.values_mut();
+        for meta in leaves.filter_map(Container::as_leaf_mut) {
+            if let Some(now) = now.window(meta.window) {
+                meta.keep_facts(now);
+            }
+        }
+        snapshot.outputs
     }
 
-    /// Re-attach windows opened since the checkpoint so they are never lost.
-    fn attach_again(&mut self, opened: Vec<(WindowId, Container)>) {
-        for (window, mut container) in opened {
-            let Some(ws) = Some(container.workspace)
-                .filter(|ws| self.workspaces.contains_key(ws))
-                .or_else(|| self.active_workspace_id())
-                .or_else(|| self.workspaces.keys().next().copied())
-            else {
+    /// The windows of `now` that the restored layout does not know stay on their workspace, or in
+    /// the scratchpad. Returns their containers.
+    fn keep_opened_since(&mut self, now: &WmSnapshot) -> Vec<NodeId> {
+        let opened: Vec<(WindowId, &Container)> = now
+            .window_to_node
+            .iter()
+            .filter(|(w, _)| !self.window_to_node.contains_key(w))
+            .filter_map(|(w, id)| Some((*w, now.containers.get(id)?)))
+            .collect();
+        let mut kept = Vec::new();
+        for (window, was) in opened {
+            let id = was.id;
+            let Some(ws) = self.keep_workspace(now, was.workspace) else {
                 continue;
             };
-            let id = self.alloc_node_id();
-            let floats = container.floating;
-            container.id = id;
-            container.parent = None;
-            container.workspace = ws;
-            container.fullscreen = FullscreenMode::None;
-            container.focus_seq = 0;
+            let floats = now.is_floating(id);
+            let container = Container {
+                parent: None,
+                workspace: ws,
+                fullscreen: FullscreenMode::None,
+                focus_seq: 0,
+                floating: floats,
+                ..was.clone()
+            };
             self.containers.insert(id, container);
             self.window_to_node.insert(window, id);
             self.reset_size(id);
-            if floats {
+            // The restored workspace may have the place and size that its output had then.
+            let area = |containers: &BTreeMap<NodeId, Container>, ws: Option<&Workspace>| {
+                Some(containers.get(&ws?.root)?.rect)
+            };
+            let from = area(&now.containers, now.workspaces.get(&was.workspace));
+            let to = area(&self.containers, self.workspaces.get(&ws));
+            if let (Some(from), Some(to)) = (from, to)
+                && floats
+                && from != to
+                && !from.is_empty()
+            {
+                self.carry_over(id, from, to);
+            }
+            if now.is_hidden(id) {
+                self.scratchpad.push(id);
+            } else if floats {
                 self.add_floating(ws, id);
             } else {
                 self.add_tiling(ws, id);
             }
+            kept.push(id);
         }
+        kept
+    }
+
+    /// The outputs that are not in `saved` go on showing what they show, where the restored layout
+    /// has that on no other output.
+    fn keep_shown_on_new_outputs(&mut self, saved: &[SessionOutput], now: &WmSnapshot) {
+        for output in &now.outputs {
+            let output_ref = output.output_ref();
+            if saved.iter().any(|o| o.output_ref().may_be(&output_ref)) {
+                continue;
+            }
+            if let Some(shown) = self.keep_workspace(now, output.active_workspace) {
+                self.output_last_active.insert(output_ref, shown);
+            }
+        }
+    }
+
+    /// The workspace that `id` of `now` is in the restored layout: by its id, else by its name.
+    /// Where there is none it comes along, without its windows.
+    fn keep_workspace(&mut self, now: &WmSnapshot, id: WorkspaceId) -> Option<WorkspaceId> {
+        if self.workspaces.contains_key(&id) {
+            return Some(id);
+        }
+        let was = now.workspaces.get(&id)?;
+        if let Some(same) = self.find_workspace_by_name(&was.name) {
+            return Some(same);
+        }
+        let old_root = now.containers.get(&was.root)?;
+        let layout = self.initial_layout(was.output);
+        let mut root = Container::new_branch(was.root, id, layout);
+        root.rect = old_root.rect;
+        self.containers.insert(was.root, root);
+        let floating = Vec::new();
+        self.workspaces.insert(
+            id,
+            Workspace {
+                floating,
+                ..was.clone()
+            },
+        );
+        if let Some(homes) = now.workspace_home.get(&id) {
+            self.workspace_home.insert(id, homes.clone());
+        }
+        Some(id)
+    }
+
+    /// Whether an undo to `before` would change anything. A command that only changes a setting
+    /// moves windows too, and undo does not take that back.
+    pub(crate) fn is_step_from(&self, before: &WmSnapshot) -> bool {
+        let now = WmSnapshot::capture(self);
+        if before.structural_eq(&now) {
+            return false;
+        }
+        let mut back = self.clone_without_history();
+        back.restore_snapshot(before.clone(), &now, "", false);
+        !WmSnapshot::capture(&back).structural_eq(&now)
     }
 
     /// Downstream configure, focus, workspace, and layout events for every change since `before`.
@@ -335,7 +385,7 @@ impl WmState {
         let mut changed_workspaces = BTreeSet::new();
 
         for (&oid, out) in &self.outputs {
-            let prev_ws = before.outputs.get(&oid).map(|o| o.active_workspace);
+            let prev_ws = before.shown_on(oid);
             if prev_ws != Some(out.active_workspace)
                 && let Some(ws) = self.workspaces.get(&out.active_workspace)
             {

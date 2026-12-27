@@ -556,8 +556,17 @@ impl WmState {
         events
     }
 
+    /// Before an undo: what it brings back has no edges that a pointer holds.
+    pub(crate) fn give_back_held_seams(&mut self) -> Vec<WmEvent> {
+        if self.seam_before.is_some() {
+            self.cancel_seams()
+        } else {
+            Vec::new()
+        }
+    }
+
     fn commit_seams(&mut self, before: WmSnapshot, events: &mut Vec<WmEvent>) {
-        if before.structural_eq(&WmSnapshot::capture(self)) {
+        if !self.is_step_from(&before) {
             return;
         }
         let label = "resize tiles".to_string();
