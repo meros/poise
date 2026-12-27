@@ -17,13 +17,6 @@ each release says which pair was tested together. Tags never move. The `main` br
 and passes the same automatic checks, but has been used for less time. Fixes go into the next
 version; older versions get none, and no support is promised ([SCOPE.md](SCOPE.md)).
 
-## Not released yet
-
-- **Overview:** Each screen has one empty place, always the last. The empty workspace you come from
-  is that place, so the grid looks the same as from a workspace with windows.
-- **Overview:** A translucent window, such as a terminal, is as see-through there as on its
-  workspace. It was more see-through.
-
 ## 0.10.0
 
 This is the first tagged release of Poise, a tiling Wayland compositor for Linux written in Rust
@@ -146,6 +139,11 @@ Full steps are in [INSTALL.md](INSTALL.md).
 
 - **Live overview:** View all workspaces as live pictures, drag windows between them, or type to
   find a window. [Overview](STEP_BACK.md#use)
+- **One empty place in the overview:** Each screen has one, always the last. The empty workspace you
+  come from is that place, so the grid looks the same as from a workspace with windows.
+- **Moving windows by key in the overview:** Your keys for `move left|right|up|down` take the marked
+  window through the workspaces in the order they are shown, and to the next screen only after the
+  last one. You stay where you are. [How it works](STEP_BACK.md#use)
 - **Gestures:** Choose what follows your fingers. [Gestures](SETTINGS.md#touchpad-gestures)
   Example: `bindgesture swipe:3:horizontal poise_follow workspace`; `unbindgesture` works too.
 
@@ -192,8 +190,7 @@ Full steps are in [INSTALL.md](INSTALL.md).
 
 #### Fixed
 
-- **Frozen windows:** A window that waits for its last picture to be given back, as Chrome does, no
-  longer freezes at times after a change of look or size.
+- **Frozen windows:** Chrome no longer freezes at times after a change of look or window size.
 - **Video players:** `mpv` at scale 1 and `ffplay` on some scaled screens now open their window.
 - **X11 apps:** They no longer fail to start at times, and their menus no longer stay away.
 - **Ended programs:** Programs that exit no longer stay in the process list.
