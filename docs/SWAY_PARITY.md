@@ -52,7 +52,7 @@ everything follows the first rule yet: a few of Poise's own names lack the prefi
 | `resize set [width] <n> [px\|ppt] [[height] <n> [px\|ppt]]` | As sway. |
 | `floating`, `sticky`, `fullscreen [enable\|disable\|toggle] [global]` | As sway, also for containers with children, and for whole workspaces (see below). |
 | `mark [--add\|--replace] [--toggle] <m>`, `unmark [<m>]` | As sway. |
-| `border none\|pixel [<n>]\|toggle` | As sway, `0` to `20`. `normal` and `csd` are read as `pixel`: there is no title bar on a single window, and `toggle` only gives the border back. |
+| `border none\|normal [<n>]\|pixel [<n>]\|toggle` | As sway, `0` to `20`, for floating windows: `normal` has a title bar and `pixel` none. A tile has a title bar in the look `retro` only, and `normal` and `pixel` are the same there. An app that wants its own title bar keeps it and gets none from Poise; `csd` is read as `normal`. |
 | `gaps <kind> all\|current set\|plus\|minus\|toggle <n>`, `workspace <name> gaps <kind> <n>` | As sway, with `inner`, `outer`, `horizontal`, `vertical`, `top`, `right`, `bottom` and `left`. `workspace <name> gaps` works at once too; in sway only for a workspace that is made later. More than `500` is refused. |
 | `opacity [set\|plus\|minus] <n>` | As sway, with window, border and shadow together. A result below `0` or above `1` is refused. |
 | `kill` | As sway: asks every window of the container to close. |
@@ -66,7 +66,9 @@ match nothing.
 
 `get_tree` has sway's shape, with the focus order of every container, `floating`,
 `scratchpad_state`, the hidden `__i3` output for the scratchpad, and `representation`. Changes are
-announced as `window` events (`move`, `floating`, `fullscreen_mode`, `mark`).
+announced as `window` events (`move`, `floating`, `fullscreen_mode`, `mark`). `border` is `normal` for a
+window with a title bar of Poise, whose `deco_rect` is above its `rect`; `csd` for a floating one
+whose app asked to draw its own; and else `pixel` or `none`.
 
 ### Poise's own events
 
@@ -88,8 +90,9 @@ before it went away. As in sway, there is no `window` event when nothing gets th
 Windows that ask for fullscreen themselves (a video in a browser, F11, games, also through X11) get
 it as in sway: on their own workspace, or on the visible workspace of the output that they name. One
 that has the focus takes it along; one that opens fullscreen on another output does not take it
-there. The client is told its state whatever changed it (a key, IPC, undo, another window). Maximize
-and minimize requests are answered and change nothing.
+there. The client is told its state whatever changed it (a key, IPC, undo, another window). Requests to
+maximise are answered and change nothing, but for a floating window on a
+[floating desktop](LAYOUTS.md#floating-desktop). There is no minimise, and `wm_capabilities` says so.
 
 ## Touchscreens and pens
 
@@ -199,6 +202,10 @@ Because Poise is different:
 - `hide_cursor when-typing` leaves the pointer alone while an app has locked or confined it. In sway
   the app loses it, which disturbs games. An unknown word after `when-typing` is an error; sway reads
   it as `disable`.
+- An app that asks to draw its own title bar may do so everywhere. In sway only a floating one may, so
+  its size changes when it starts to float.
+- A floating window can be maximised (`poise_maximize`), and a workspace can open its windows floating
+  (`poise_engine floating`).
 - A floating window dragged to a screen edge snaps to half, a quarter or all of the screen
   (`floating_snap off` turns it off). Sway leaves it where it is let go.
 - `poise_engine master-stack` has no nested splits to act on: windows move in one flat order,

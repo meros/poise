@@ -165,6 +165,38 @@ More in [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#the-overview-and-swipes):
 4. The scene measures what moves with `Follow` and starts the next spring at that speed.
 5. A horizontal four-finger swipe moves between workspaces the same way, following the fingers.
 
+## Floating desktop
+
+```sh
+swaymsg poise_engine floating       # any other word of poise_engine ends it
+swaymsg poise_maximize              # and again to go back
+```
+
+On such a workspace windows open floating, each in the size that its app asks for, a step beside the
+others and in view. It is a setting of the workspace (`Workspace::floats`) and not a layout of its own:
+
+- **What is there stays.** Tiles go on in the layout that the workspace had, below the floating windows.
+  `floating disable` makes a tile of any window.
+- **`focus <dir>`** goes by where windows are, over floating windows and tiles, and then to the next screen.
+- **A window that is sent away** is a tile on a workspace with tiles, and floats again when it comes back.
+  One that floats because you asked (`floating enable`), a dialog and the scratchpad float everywhere.
+  `WmState::floats_at` is the only place that decides this.
+- **Maximise** fills the space that the panels leave, without gaps and with the title bar. It works for
+  every floating window but a dialog, by `poise_maximize`, a double click on the title bar or its
+  button. Dragged away, the window has its own size again, under the pointer. An app may maximise its own window on such a
+  workspace only: elsewhere its request changes nothing, as in sway.
+- **Minimise** is not there, and apps are told so.
+
+Without a title bar too, a floating window can be moved with `floating_modifier` and the left button,
+resized by its edges or with the right button, and closed with `kill`.
+
+The size of a floating window is that of its content (`Container::floating_rect`). The border and the
+title bar go around it (`crates/poise-wm/src/frames.rs`), so the content keeps its size and place when a
+title bar comes or goes. At the top of the screen the window moves down to make room.
+
+Set the workspace back before `ctl back` to an older build: that one does not know the setting, and
+new windows open as tiles there.
+
 ## Snap-to-edge
 
 A floating window dragged with the pointer to an output edge snaps to that half on release, to a
