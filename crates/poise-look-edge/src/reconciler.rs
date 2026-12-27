@@ -66,6 +66,8 @@ impl OpenAnim {
 struct WindowVisualState {
     last_target_rect: Rect,
     last_content_rect: Rect,
+    /// The zoom that those rects are laid out for.
+    last_zoom: f32,
     last_visible: bool,
     last_in_tabbed: bool,
     last_floating: bool,
