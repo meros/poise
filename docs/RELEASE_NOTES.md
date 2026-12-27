@@ -19,6 +19,13 @@ version; older versions get none, and no support is promised ([SCOPE.md](SCOPE.m
 
 ## Not released yet
 
+- **Focus keys in the overview:** Your keys for `focus left|right|up|down` move the mark from the
+  marked window, as the plain arrows do. Before, the mark jumped back to the focused window after
+  you moved another one by key. `move workspace to output` by key takes the workspace of the marked
+  window. [How it works](STEP_BACK.md#use)
+- **Scripts with `[criteria] move workspace to output`:** Check them. This now moves the workspace of
+  the window that the criteria match, and a direction counts from its screen, as in sway. Before,
+  the criteria were ignored and the focused workspace moved.
 - **Dwindle:** `poise_engine dwindle` tiles by itself, as in Hyprland: each new window takes half of
   the focused one, along its longer side. `poise_layout preselect left` picks the side of the next
   one. It has no default key. Before `ctl back` to an older build, set those workspaces to

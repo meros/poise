@@ -950,8 +950,11 @@ impl OverviewMode {
         let Some(action) = bound else {
             return ModeOutcome::Consumed;
         };
-        let action = self.aimed(action, wm);
-        if moves_as_shown(&action) {
+        let Some(action) = self.marks(action) else {
+            return ModeOutcome::Consumed;
+        };
+        let action = self.aimed(&action, wm);
+        if keeps_the_mark(&action) {
             self.moving = self.marked_window().or(wm.focused_window());
         }
         if goes_to_a_workspace(&action) {
@@ -971,10 +974,40 @@ impl OverviewMode {
         }
     }
 
+    /// Do what the user's binding `action` does to the mark: `focus <direction>` goes on from what
+    /// is marked, as the plain arrows do, and the focus stays. Returns what else it does.
+    fn marks(&mut self, action: &InputAction) -> Option<InputAction> {
+        let mut is_other = |command: &WmCommand| {
+            match command {
+                WmCommand::FocusDirection(Direction::Left) => self.go(-1.0, 0.0),
+                WmCommand::FocusDirection(Direction::Right) => self.go(1.0, 0.0),
+                WmCommand::FocusDirection(Direction::Up) => self.go(0.0, -1.0),
+                WmCommand::FocusDirection(Direction::Down) => self.go(0.0, 1.0),
+                _ => return true,
+            }
+            false
+        };
+        match action {
+            InputAction::Wm(command) => is_other(command).then(|| action.clone()),
+            InputAction::WmSequence {
+                commands,
+                raw_command,
+            } => {
+                let others: Vec<_> = commands.iter().filter(|c| is_other(c)).cloned().collect();
+                (!others.is_empty()).then(|| InputAction::WmSequence {
+                    commands: others,
+                    raw_command: raw_command.clone(),
+                })
+            }
+            _ => Some(action.clone()),
+        }
+    }
+
     /// The user's binding `action`, with what moves or closes a window aimed at the marked one,
     /// and with nothing to do when something else than a window is marked. What moves it goes from
-    /// where that window is, as the workspaces are shown. The others work on what has the focus,
-    /// as always.
+    /// where that window is, as the workspaces are shown. `move workspace to output` takes the
+    /// marked window's workspace, or the empty one in front when that is marked. The others work
+    /// on what has the focus, as always.
     fn aimed(&self, action: &InputAction, wm: &WmState) -> InputAction {
         // Until it is first drawn nothing is marked, and the focus says what is meant.
         let drawn = self.marked.is_some() || self.found.is_some();
@@ -987,6 +1020,7 @@ impl OverviewMode {
             .filter(|w| wm.focused_window() != Some(*w))
             .and_then(|w| wm.window_to_node.get(&w));
         let from = window.and_then(|w| wm.workspace_of(*wm.window_to_node.get(&w)?));
+        let in_front = matches!(self.marked, Some(Target::Workspace(ws)) if wm.active_workspace_id() == Some(ws));
         let aim = |command: &WmCommand| match self.as_shown(command, from, wm) {
             command @ (WmCommand::MoveToWorkspace(_)
             | WmCommand::MoveToWorkspaceNumber(_)
@@ -994,6 +1028,7 @@ impl OverviewMode {
             | WmCommand::MoveToMark(_)
             | WmCommand::MoveToScratchpad
             | WmCommand::MoveShown { .. }
+            | WmCommand::MoveWorkspaceToOutput(_)
             | WmCommand::KillFocused) => match node {
                 Some(node) => WmCommand::WithCriteria {
                     criteria: Box::new(WindowCriteria {
@@ -1003,6 +1038,9 @@ impl OverviewMode {
                     same_match: false,
                     inner: Box::new(command),
                 },
+                None if matches!(command, WmCommand::MoveWorkspaceToOutput(_)) && in_front => {
+                    command
+                }
                 None if drawn && window.is_none() => WmCommand::Nop(None),
                 None => command,
             },
@@ -1202,10 +1240,18 @@ pub fn on_panel(scene: &SceneGraph, pos: Point) -> bool {
         .is_some_and(|n| n.z_index >= 0)
 }
 
-fn moves_as_shown(action: &InputAction) -> bool {
-    let moves = |c: &WmCommand| match c {
-        WmCommand::WithCriteria { inner, .. } => matches!(**inner, WmCommand::MoveShown { .. }),
-        other => matches!(other, WmCommand::MoveShown { .. }),
+/// Whether `action` moves the marked window, alone or with its workspace, which then stays marked
+/// wherever the focus goes.
+fn keeps_the_mark(action: &InputAction) -> bool {
+    let moves = |c: &WmCommand| {
+        let c = match c {
+            WmCommand::WithCriteria { inner, .. } => &**inner,
+            other => other,
+        };
+        matches!(
+            c,
+            WmCommand::MoveShown { .. } | WmCommand::MoveWorkspaceToOutput(_)
+        )
     };
     match action {
         InputAction::Wm(command) => moves(command),

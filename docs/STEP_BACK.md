@@ -19,6 +19,7 @@ base. That comes first, in small steps that change nothing on the screen.
 | Arrows | Mark the next window in that direction, also on the other screen |
 | Letters | Filter: windows that do not match fade. Escape empties the field first, then closes |
 | Super+letter, Super+Shift+letter | The user's own bindings work as always: go to that workspace, move the marked window there |
+| Super+arrow (`focus <direction>`) | As the plain arrows: the mark goes on from the marked window |
 | Super+Shift+arrow (`move <direction>`) | The marked window goes one step, through the workspaces as they are shown |
 | Drag a window | It lands exactly where the preview shows, also on another screen |
 | The empty last place | A click goes to an empty workspace, a drop moves the window there. It is the empty one you came from, or else a new one with the lowest free number |
@@ -73,8 +74,14 @@ base. That comes first, in small steps that change nothing on the screen.
   - Not to a screen that is left alone for its fullscreen window, where it would be out of sight.
   - A floating window goes some pixels, as always. A held key does not repeat.
   - `move container to workspace next` and its like count from the marked window's workspace.
+  - `move workspace to output` by a key takes the marked window's workspace, and a direction counts
+    from the screen that one is on. As always the other screen then shows it and it has the focus.
+    The window keeps the mark.
   - When something other than a window is marked, keys that move or close a window do nothing.
   - The same commands over IPC mean what they always mean.
+- **`focus <direction>` by a key** moves only the mark, so after a move it goes on from the window
+  that moved and not from where the focus is. The focus stays until Enter or a click. A held key
+  does not repeat. `focus next`, `focus parent` and `focus output` still act on the focus.
 - **What moves while it is open is seen to move.** A window that a key or a command sends to another
   workspace flies there, above the pictures, from where it was. So do the titles of a group with
   its windows, and a whole workspace that goes to another screen. Pictures that make room glide, and
