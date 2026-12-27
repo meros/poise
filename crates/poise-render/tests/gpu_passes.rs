@@ -241,7 +241,7 @@ fn overview(
         let mut overview = OverviewMode::default();
         overview.progress = progress;
         overview.read(&wm, &poise_config::default_keymap("foot"));
-        overview.arrange(&mut desktop, &wm, &world);
+        let _ = overview.arrange(&mut desktop, &wm, &world);
         let held = std::collections::BTreeSet::new();
         let around = poise_look_edge::Surroundings {
             held: &held,
