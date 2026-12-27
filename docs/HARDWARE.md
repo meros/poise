@@ -14,10 +14,8 @@ and what its limits are.
   minute. With `--renderer gles` the renderer is not repaired: Poise has to start again.
 - **A lost page flip** is noticed after 500 ms, and the screen starts again.
 - **Direct scanout.** A fullscreen window that covers the screen and is opaque goes straight to the
-  screen, with nothing drawn above it. It has been seen on the external 4K screen only.
-  `direct_scanout_frames` in `poisectl debug dump` counts it, and `scanout_refused` counts the
-  frames that were drawn instead, by reason. The health line in the log has both, as `direct` and
-  `fullscreen_drawn`.
+  screen, without being drawn. It has been seen on an external 4K screen only. When it happens and
+  how to see why not: [DIRECT_SCANOUT.md](DIRECT_SCANOUT.md).
 
 ## Screens
 
