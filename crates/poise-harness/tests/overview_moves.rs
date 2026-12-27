@@ -366,3 +366,24 @@ fn a_move_leaves_a_screen_with_a_film_alone() {
     arrow(&mut desk, RIGHT, true);
     assert_eq!(home(&desk, a), "1");
 }
+
+/// The workspace that loses its last window is the empty last place, and a move goes past it.
+#[test]
+fn a_move_goes_past_the_empty_place() {
+    let mut desk = two_screens();
+    desk.run("workspace 2");
+    desk.open("c");
+    desk.run("workspace 1");
+    let a = desk.open("a");
+    desk.run("focus output HEADLESS-2");
+    desk.run("workspace 7");
+    desk.open("d");
+    desk.run("focus output HEADLESS-1");
+    desk.overview();
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        arrow(&mut desk, RIGHT, true);
+        seen.push(home(&desk, a));
+    }
+    assert_eq!(seen, ["2", "2", "7"]);
+}

@@ -24,6 +24,9 @@ version; older versions get none, and no support is promised ([SCOPE.md](SCOPE.m
   [How it works](LAYOUTS.md#zoom-out-the-stack-and-promote)
 - **Overview:** Each screen has one empty place, always the last. The empty workspace you come from
   is that place, so the grid looks the same as from a workspace with windows.
+- **Overview, moving windows by key:** `move left|right|up|down` moves the marked window through the
+  workspaces in the order they are shown, and to the next screen only after the last one. You stay
+  where you are. [How it works](STEP_BACK.md#use)
 
 ## 0.10.0
 
