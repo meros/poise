@@ -78,17 +78,27 @@ impl Fixture {
     }
 
     fn draw(&mut self, desktop: &Desktop) {
-        self.draw_at(desktop, 0);
-    }
-
-    fn draw_at(&mut self, desktop: &Desktop, now_ms: u64) {
         let around = Surroundings {
             held: &BTreeSet::new(),
             layer_effects: &BTreeMap::new(),
         };
         let world = world_of(&self.wm);
         self.look
-            .reconcile(desktop, &world, &around, &mut self.scene, now_ms);
+            .reconcile(desktop, &world, &around, &mut self.scene, 0);
+    }
+
+    /// As the engine does it: a pass only where the look says that there is something to draw.
+    fn frame(&mut self, now_ms: u64) {
+        let desktop = self.desktop();
+        let around = Surroundings {
+            held: &BTreeSet::new(),
+            layer_effects: &BTreeMap::new(),
+        };
+        let world = world_of(&self.wm);
+        let builds = self.cache.builds();
+        self.look
+            .reconcile_if_changed(builds, &desktop, &world, &around, &mut self.scene, now_ms);
+        self.scene.tick_f64(0.016);
     }
 
     /// Show the floating window `zoom` times as large with the same place on the screen, as the
@@ -288,11 +298,9 @@ fn the_bar_glides_with_its_window() {
     let mut f = Fixture::with(DecorationWish::Server, true);
     let mut now = 0;
     let mut settle = |f: &mut Fixture| {
-        let desktop = f.desktop();
         let mut seen = Vec::new();
         for _ in 0..90 {
-            f.draw_at(&desktop, now);
-            f.scene.tick_f64(0.016);
+            f.frame(now);
             now += 16;
             let group = f.look.group_node_for_window(f.window).expect("drawn");
             let frame = f.scene.frame(group).expect("a place");
@@ -335,6 +343,11 @@ fn the_bar_glides_with_its_window() {
             result.expect(line);
         }
         let seen = settle(&mut f);
+        let words = (f.scene.nodes.values())
+            .filter(|n| n.visible && matches!(n.kind, SceneNodeKind::TextLabel { .. }));
+        let words: Vec<f32> = words.map(|n| n.opacity).collect();
+        let whole: &[f32] = if to > 0.0 { &[1.0] } else { &[] };
+        assert_eq!(words, whole, "{line}: the title, and nothing left of it");
         assert!((seen[89] - to).abs() < 0.01, "{line}: {seen:?}");
         if from != to {
             let between = |h: &&f32| **h > 1.0 && **h < BAR - 1.0;

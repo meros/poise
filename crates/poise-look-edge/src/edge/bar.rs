@@ -130,11 +130,14 @@ pub(super) struct Bar {
     /// The height it goes to, in its pixels, and how long such a pixel is.
     high: f32,
     px: f32,
+    /// It is not as wide or as high as where it goes, so what is on it is not in its place yet.
+    glides: bool,
 }
 
 impl Bar {
-    pub(super) fn done(&self) -> bool {
-        self.maximise.fill.done() && self.close.fill.done()
+    /// As `EdgeWindow::changes`.
+    pub(super) fn changes(&self) -> bool {
+        self.glides || !self.maximise.fill.done() || !self.close.fill.done()
     }
 
     /// Head for what the pointer is on.
@@ -282,6 +285,9 @@ impl SceneReconciler {
         // One that goes is drawn until the content has its room.
         let (w, drawn) = frame.title();
         let has = bar.has.contains(PartKind::Title) || bar.back.is_some();
+        let goal = scene.frame_goal(at.group).unwrap_or(frame);
+        bar.glides =
+            has && (goal.title(), goal.title_pixel()) != (frame.title(), frame.title_pixel());
         if !has || drawn < 0.01 || at.parts <= 0.001 {
             bar.remove_bar(scene);
             return;

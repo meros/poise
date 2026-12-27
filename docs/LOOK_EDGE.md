@@ -130,6 +130,9 @@ screen or goes back. In a group the tabs are the titles, and in fullscreen there
 - `border pixel` takes the bar away, `border none` the ring too, `border normal` gives both back;
   `default_floating_border` does it for all.
 - The bar has one height on the screen, also when the window is shown zoomed.
+- When it comes or goes, it grows out of the content or back into it on the same way as the window. It is
+  a part of the window's geometry (`Hold::Title` in `crates/poise-scene/src/frame.rs`), and content and bar
+  are cut out of one round shape, so nothing shows between them.
 
 `WmState::frame_at_rest` says which frame a window has, and `LookMetrics::content_rect` how much
 room that takes. `edge/bar.rs` has one list of the parts of a bar, for drawing and for the pointer.

@@ -669,7 +669,7 @@ fn the_edges_between_tiles_under_the_mouse() {
 
 /// Title bars of floating windows (docs/LOOK_EDGE.md): some windows over each other with and
 /// without the focus, a long title, one below the pointer, one that is maximised, and zoomed.
-/// `POISE_EDGE_SHOT_LIGHT` takes light colours, and `POISE_EDGE_SHOT_SCALE` the scale.
+/// `POISE_EDGE_SHOT_LIGHT` takes light colours.
 #[test]
 #[ignore = "draws pictures of a given config; see the module docs"]
 fn title_bars_of_floating_windows() {
@@ -683,9 +683,7 @@ fn title_bars_of_floating_windows() {
     config.startup_exec_always.clear();
     config.xwayland = poise_config::XwaylandMode::Disable;
     let light = std::env::var_os("POISE_EDGE_SHOT_LIGHT").is_some();
-    let scale = std::env::var("POISE_EDGE_SHOT_SCALE").map_or(1, |s| s.parse().expect("a scale"));
-    let comp = HeadlessCompositor::start_with_gles(1200 * scale, 760 * scale, config, true);
-    comp.run_command(&format!("output HEADLESS-1 scale {scale}"));
+    let comp = HeadlessCompositor::start_with_gles(1200, 760, config, true);
     if light {
         comp.run_command("client.focused #2b5f3d #2b5f3d #ffffff #2b5f3d #2b5f3d");
         comp.run_command("client.unfocused #dbd8d1 #dbd8d1 #282624 #dbd8d1 #dbd8d1");
@@ -705,7 +703,7 @@ fn title_bars_of_floating_windows() {
     };
     let look = if light { "light" } else { "dark" };
     let shoot = |name: &str| {
-        let out = dir.join(format!("bars-{look}-{scale}x-{name}.png"));
+        let out = dir.join(format!("bars-{look}-{name}.png"));
         comp.capture_png(&out);
         eprintln!("{}", out.display());
     };
@@ -754,8 +752,21 @@ fn title_bars_of_floating_windows() {
     run("poise_maximize disable");
     run("[app_id=\"^terminal$\"] border none");
     run("[app_id=\"^editor$\"] border pixel");
-    // As the zoom of a window does it.
     run("[app_id=\"^notes$\"] focus");
     settle(&mut clients);
     shoot("4-other-borders");
+    // The bar grows out of a tile that starts to float.
+    run("[app_id=\"^notes$\"] floating disable");
+    settle(&mut clients);
+    run("[app_id=\"^notes$\"] floating enable");
+    for at in ["a", "b", "c"] {
+        for (client, paper, ink) in &mut clients {
+            client.pump(Duration::from_millis(5));
+            draw_text(client, *paper, *ink);
+        }
+        for _ in 0..3 {
+            comp.tick_ms(16.0);
+        }
+        shoot(&format!("5-gliding-{at}"));
+    }
 }

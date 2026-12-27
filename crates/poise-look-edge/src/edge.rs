@@ -231,7 +231,7 @@ impl EdgeWindow {
             || !self.ring.done()
             || !self.lift.done()
             || !self.dim.done()
-            || !self.bar.done()
+            || self.bar.changes()
             || !self.shows.done()
             || self.urgent_since.is_some_and(|t| t != BREATHED)
     }
@@ -600,14 +600,6 @@ impl SceneReconciler {
         };
         let dim = w.dim.draw(now_ms);
         let shows = w.shows.draw(now_ms);
-        let changes = w.changes();
-        if changes != self.edge.changing.contains(&p.window) {
-            if changes {
-                self.edge.changing.push(p.window);
-            } else {
-                self.edge.changing.retain(|w| *w != p.window);
-            }
-        }
         EdgeFrame {
             heavy: heavy.map(Box::new),
             ring: ring.color,
@@ -749,6 +741,14 @@ impl SceneReconciler {
             brush.tag(scene, at.group, &mut w.tag, rect, words, 4, true, how);
         } else {
             remove_tag(scene, &mut w.tag);
+        }
+        let changes = w.changes();
+        if changes != self.edge.changing.contains(&p.window) {
+            if changes {
+                self.edge.changing.push(p.window);
+            } else {
+                self.edge.changing.retain(|w| *w != p.window);
+            }
         }
         self.edge.windows.insert(p.window, w);
     }
