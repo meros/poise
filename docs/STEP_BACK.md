@@ -61,8 +61,8 @@ base. That comes first, in small steps that change nothing on the screen.
   above or below. Only past the last one it goes to the next screen, to the workspace nearest to
   where it came from. The window comes in at the side it came from, and keeps the mark. As
   after a drop, you stay where you are.
-  - Not to the empty last place: that workspace gets the lowest free number, so the window could
-    jump back to the middle.
+  - Not to the empty last place, unless the next screen has nothing else: with a window the
+    workspace goes to its place in the order, so the window could jump back to the start.
   - Not to a screen that is left alone for its fullscreen window, where it would be out of sight.
   - A floating window goes some pixels, as always. A held key does not repeat.
   - `move container to workspace next` and its like count from the marked window's workspace.
