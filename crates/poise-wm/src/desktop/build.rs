@@ -49,7 +49,11 @@ pub(super) fn desktop(
             .map(|&ws| (ws, Presented::of(wm, ws)))
             .collect(),
         resting: resting_focus(wm),
-        zooms: wm.workspaces.keys().flat_map(|&ws| wm.layout_zooms(ws)).collect(),
+        zooms: wm
+            .workspaces
+            .keys()
+            .flat_map(|&ws| wm.layout_zooms(ws))
+            .collect(),
         viewports,
     };
 

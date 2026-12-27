@@ -283,9 +283,11 @@ fn the_bar_moves_maximises_and_closes_its_window() {
 
         // Other buttons do nothing.
         d.click(BTN_MIDDLE);
+        d.wait();
         d.click(BTN_RIGHT);
+        d.click(BTN_LEFT);
         d.settle();
-        assert!(close(d.drawn(app), was));
+        assert!(close(d.drawn(app), was), "one click is no double click");
         d.wait();
 
         // Two clicks fill the work area, and two give the size back.

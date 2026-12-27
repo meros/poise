@@ -852,6 +852,30 @@ mod cases {
     }
 
     /// A menu that opens under a still pointer has it at once, also above an edge between tiles.
+    /// Fingers that scrolled an app go up with the keys of the zoom down: the app hears that they
+    /// did, or it scrolls on.
+    #[test]
+    fn the_end_of_a_scroll_reaches_the_app_whatever_keys_are_down() {
+        let mut rig = two();
+        let keys = rig.shell.config.zoom_keys().expect("zoom keys");
+        let at = Point::new(300.0, 300.0);
+        let mut turn = |vertical| {
+            rig.send(&Event::PointerAxis {
+                axis: poise_shell::Axis {
+                    vertical,
+                    source: poise_shell::AxisSource::Finger,
+                    ..poise_shell::Axis::default()
+                },
+                at,
+                hit: None,
+                modifiers: keys,
+                time_ms: 0,
+            })
+        };
+        assert!(turn(5.0), "this zooms");
+        assert!(!turn(0.0), "this is for the app");
+    }
+
     #[test]
     fn an_edge_below_a_new_menu_is_not_taken() {
         let mut rig = two();

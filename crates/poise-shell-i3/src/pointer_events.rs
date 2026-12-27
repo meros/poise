@@ -360,6 +360,12 @@ impl ShellI3 {
         modifiers: Modifiers,
         fx: &mut Effects,
     ) -> bool {
+        // The fingers went up: what is left of a click counts no more, and the app that they
+        // scrolled before the keys went down has to know.
+        if axis.horizontal == 0.0 && axis.vertical == 0.0 {
+            self.pointer.zooming = (None, 0.0);
+            return false;
+        }
         if !self.zooms_with(modifiers) {
             return false;
         }
@@ -394,10 +400,13 @@ impl ShellI3 {
         change: Option<Adjust>,
         fx: &mut Effects,
     ) {
-        let node = self.wm.window_to_node.get(&window);
+        // Without a window to name, the command would be for all of them.
+        let Some(node) = self.wm.window_to_node.get(&window) else {
+            return;
+        };
         let command = WmCommand::WithCriteria {
             criteria: Box::new(WindowCriteria {
-                con_id: node.map(|n| n.raw()),
+                con_id: Some(node.raw()),
                 ..WindowCriteria::default()
             }),
             same_match: false,

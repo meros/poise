@@ -195,8 +195,9 @@ impl ShellI3 {
         }
 
         let at = self.look.part_at(scene, pos);
+        let left = button == BTN_LEFT;
         let double = at.is_some_and(|at| {
-            self.pointer.last_part_press.is_some_and(|last| {
+            left && self.pointer.last_part_press.is_some_and(|last| {
                 last.item == at.item
                     && last.part == at.part
                     && now_ms.saturating_sub(last.ms) <= DOUBLE_CLICK_MS
@@ -204,14 +205,14 @@ impl ShellI3 {
             })
         });
         if let Some(at) = at {
-            self.pointer.last_part_press = (!double).then_some(PartPress {
+            // Two clicks of the left button: another one in between starts anew.
+            self.pointer.last_part_press = (left && !double).then_some(PartPress {
                 item: at.item,
                 part: at.part,
                 at: pos,
                 ms: now_ms,
             });
         }
-        let left = button == BTN_LEFT;
         let middle = button == BTN_MIDDLE;
 
         // A click outside an open menu closes it and does nothing else, unless it is the second

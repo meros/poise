@@ -2666,3 +2666,32 @@ fn the_way_to_fullscreen_and_back_ends_in_full() {
         }
     }
 }
+
+/// A bar that is on its way when its window goes out of sight keeps nothing running.
+#[test]
+fn a_bar_on_its_way_stops_when_its_window_is_out_of_sight() {
+    for (there, away) in [
+        ("floating enable", "workspace 2"),
+        ("floating enable", "move scratchpad"),
+        ("floating disable", "workspace 2"),
+        ("floating disable", "fullscreen enable"),
+        ("poise_window_zoom 50", "workspace 2"),
+    ] {
+        let (mut wm, _, _, mut fx, mut scene, mut now) = two_tiles(None);
+        if there != "floating enable" {
+            wm.run_commands("floating enable");
+        }
+        let mut run = |wm: &WmState, frames: u32| {
+            for _ in 0..frames {
+                now += 8;
+                fx.draw(wm, &mut scene, now, 0.008);
+            }
+            fx.look.edge.running() || scene.has_active_animations()
+        };
+        assert!(!run(&wm, 400));
+        wm.run_commands(there);
+        assert!(run(&wm, 4), "{there}: on its way");
+        wm.run_commands(away);
+        assert!(!run(&wm, 600), "{there}, then {away}");
+    }
+}

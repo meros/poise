@@ -465,7 +465,8 @@ fn a_snapped_window_that_was_given_back_still_knows_its_own_size() {
         let start = desk.wm.begin_floating_drag(window).expect("floats");
         let grab = start.center();
         desk.wm.pointer = Some(to);
-        let _ = (desk.wm).update_floating_drag(window, start.translate(to.x - grab.x, to.y - grab.y));
+        let _ =
+            (desk.wm).update_floating_drag(window, start.translate(to.x - grab.x, to.y - grab.y));
         if let_go {
             desk.wm.end_floating_drag(window);
         } else {
@@ -538,7 +539,8 @@ fn sessions_have_the_place_that_older_builds_read_and_write() {
     assert_eq!(old, shown, "with the border, without the bar");
     let session = serde_json::from_value(json).expect("a session");
     desk.wm.restore_session(session).expect("restored");
-    desk.wm.set_window_decoration(window, DecorationWish::Server);
+    desk.wm
+        .set_window_decoration(window, DecorationWish::Server);
     let _ = desk.wm.return_window(window, "a".into(), "a".into(), None);
     assert_eq!(desk.outer(window), place);
 }
