@@ -5,7 +5,8 @@
 //! frame steps aside when that saves the other one, and only when its own refresh looks safe.
 //!
 //! It only changes when a frame is begun, never which refresh it is for, and it draws nothing
-//! ahead. What a frame costs is estimated from the frames before it, so now and then a guess is wrong.
+//! ahead. What a frame costs is estimated from the frames before it, so now and then a guess is
+//! wrong.
 
 use std::time::Duration;
 
@@ -154,7 +155,7 @@ impl Turns {
         let submitted = begins + turns.cpu;
         let first = submitted.max(free) + other_gpu;
         let behind = submitted.max(free.max(mine.now + self.cpu) + gpu) + other_gpu;
-        // Near the edge it goes on as it did: the animation is even while every frame does the same.
+        // Near the edge it goes on as it did: motion is even while every frame does the same.
         let (near, spare) = if self.again {
             (SPARE * 2, SPARE / 2)
         } else {

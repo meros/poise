@@ -132,9 +132,8 @@ often that motion was less even with it.
 right before the refresh of a 120 Hz screen can make that one's next frame late. So a frame steps
 aside for one that is due sooner, when that saves the other and its own refresh looks safe, by what
 the frames before it cost (`drm/turns.rs`); `gave_way` counts it for each output. Measured in a GPU
-test, not in Poise on real screens, on the Intel Core Ultra 7 258V on
-27 December 2026, frames of 2880x1800 at 120 Hz and 3840x2160 at 60 Hz through one queue, both moving
-all the time:
+test, not in Poise on real screens, on the Intel Core Ultra 7 258V on 27 December 2026: frames of
+2880x1800 at 120 Hz and 3840x2160 at 60 Hz through one queue, both moving all the time:
 
 | GPU clock | Refreshes with a new frame, 120 Hz | 60 Hz |
 | --- | --- | --- |
