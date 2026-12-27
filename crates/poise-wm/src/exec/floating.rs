@@ -547,7 +547,7 @@ impl WmState {
                 Rect::new(x, y, size.w, size.h)
             })
             .find(|at| {
-                let hides = |o: &Rect| (o.x - at.x).abs() < 16.0 && (o.y - at.y).abs() < 16.0;
+                let hides = |o: &Rect| (o.x - at.x).abs() < STEP && (o.y - at.y).abs() < STEP;
                 !others.iter().any(hides)
             })
             .unwrap_or(middle)

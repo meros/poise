@@ -149,6 +149,22 @@ fn windows_open_floating_in_their_own_size_one_beside_the_other() {
 }
 
 #[test]
+fn a_window_with_its_own_bar_does_not_open_over_one_of_the_same_size() {
+    let mut desk = Desk::new();
+    desk.run("poise_engine floating");
+    let ours = desk.app("ours");
+    let own_bar = desk.open(WindowInfo {
+        decoration: DecorationWish::Client,
+        ..app("own bar")
+    });
+    let (a, b) = (desk.outer(ours), desk.outer(own_bar));
+    assert!(
+        (b.x - a.x).abs() >= 32.0 || (b.y - a.y).abs() >= 32.0,
+        "{a:?} {b:?}"
+    );
+}
+
+#[test]
 fn a_window_larger_than_the_screen_fits_and_one_that_says_no_size_gets_one() {
     let mut desk = Desk::new();
     desk.run("poise_engine floating");
