@@ -119,7 +119,8 @@ fn node_local_point(
     if scene.hit_place(node.id).is_some_and(takes_none) {
         return None;
     }
-    if !node_clips_contain(node, world_point) {
+    // The round corners of a window group cut its surface, and not what the shell draws around it.
+    if node.clip_rect.is_some_and(|c| !c.contains(world_point)) {
         return None;
     }
     let local = node.world_transform.unproject_to_z0(world_point)?;

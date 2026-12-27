@@ -3,14 +3,14 @@
 use std::sync::atomic::Ordering;
 
 use poise_math::Rect;
-use poise_shell::{Edges, Focus, Shell, WindowPlan};
+use poise_shell::{Edges, Focus, Shell, WindowPlan, WindowStates};
 use poise_types::{OutputId, Wallpaper, WindowId};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::Size as SmithaySize;
 
 use super::PoiseState;
-use super::toplevels::{plan_size, tiled_states};
+use super::toplevels::{plan_size, set_layout_states, set_state};
 
 impl PoiseState {
     /// Returns whether clients may have something to be told: more than places changed.
@@ -315,28 +315,18 @@ impl PoiseState {
             // goes out of the transaction.
             let resizing = wp.is_some_and(|p| p.states.resizing);
             let resizing_changed = toplevel.with_pending_state(|state| {
-                if resizing {
-                    state.states.set(xdg_toplevel::State::Resizing)
-                } else {
-                    state.states.unset(xdg_toplevel::State::Resizing)
-                }
+                set_state(state, xdg_toplevel::State::Resizing, resizing)
             });
-            let fullscreen = wp.is_some_and(|p| p.states.fullscreen);
-            let tiled = wp.map_or(Edges::ALL, |p| p.states.tiled);
+            let states = wp.map_or(
+                WindowStates {
+                    tiled: Edges::ALL,
+                    ..WindowStates::default()
+                },
+                |p| p.states,
+            );
             let content_size = wp.map(|p| SmithaySize::from(plan_size(p)));
             let changed = toplevel.with_pending_state(|state| {
-                let mut changed = if fullscreen {
-                    state.states.set(xdg_toplevel::State::Fullscreen)
-                } else {
-                    state.states.unset(xdg_toplevel::State::Fullscreen)
-                };
-                for (edge, on) in tiled_states(tiled) {
-                    changed |= if on {
-                        state.states.set(edge)
-                    } else {
-                        state.states.unset(edge)
-                    };
-                }
+                let mut changed = set_layout_states(state, &states);
                 if let Some(sz) = content_size
                     && state.size != Some(sz)
                 {

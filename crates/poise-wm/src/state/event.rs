@@ -194,6 +194,22 @@ pub struct ContainerContext {
     /// Width of the border when it is shown: the theme's, or the floating one for a floating
     /// container. Sway keeps it as `current_border_width` under `border none`.
     pub border_thickness: i32,
+    /// Windows only.
+    pub border: ShownBorder,
+    /// Height of the title bar on a floating window, at the top of its rect.
+    pub title_bar: f32,
+}
+
+/// The border of a window, in the words of sway's IPC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShownBorder {
+    /// `border none`.
+    None,
+    Pixel,
+    /// With a title bar of Poise's.
+    Normal,
+    /// The app draws the title bar of a floating window.
+    Csd,
 }
 
 /// A window just before it left the tree.

@@ -27,11 +27,13 @@ pub struct Geometry {
     pub ring_out: f64,
     /// Of the outer corners.
     pub radius: f64,
+    /// How large a pixel of its title is drawn: what is zoomed has a title as large as the others.
+    pub pixel: f64,
     /// How much shows of what is around a window, as its shadow: none on a fullscreen one.
     pub parts: f64,
 }
 
-const N: usize = 13;
+const N: usize = 14;
 
 impl Geometry {
     /// The edges `outer` and `content`, both laid out at the window's own scale, drawn moved by
@@ -63,6 +65,7 @@ impl Geometry {
             ring: 0.0,
             ring_out: 0.0,
             radius: 0.0,
+            pixel: s,
             parts: 1.0,
         }
     }
@@ -84,11 +87,28 @@ impl Geometry {
         let ([x, y, w, h], [l, t, r, b]) = (self.outer, self.inset);
         let g = self;
         [
-            x, y, w, h, g.scale, l, t, r, b, g.ring, g.ring_out, g.radius, g.parts,
+            x, y, w, h, g.scale, l, t, r, b, g.ring, g.ring_out, g.radius, g.pixel, g.parts,
         ]
     }
 
-    fn of([x, y, w, h, scale, l, t, r, b, ring, ring_out, radius, parts]: [f64; N]) -> Self {
+    fn of(
+        [
+            x,
+            y,
+            w,
+            h,
+            scale,
+            l,
+            t,
+            r,
+            b,
+            ring,
+            ring_out,
+            radius,
+            pixel,
+            parts,
+        ]: [f64; N],
+    ) -> Self {
         Self {
             outer: [x, y, w, h],
             scale,
@@ -96,6 +116,7 @@ impl Geometry {
             ring,
             ring_out,
             radius,
+            pixel,
             parts,
         }
     }
@@ -112,16 +133,50 @@ impl Geometry {
         let around = |by: f64| [mx - hw - by, my - hh - by, mx + hw + by, my + hh + by];
         let outer = around(0.0);
         let inner = [outer[0] + l, outer[1] + t, outer[2] - r, outer[3] - b];
+        // The title is between them.
+        let top = (outer[1] + ring - out).min(inner[1]);
+        let middle = (top + inner[1]) * 0.5;
         match hold {
             Hold::Outer => outer,
             Hold::Ring => around(out),
             Hold::Inner => inner,
-            Hold::Title => {
-                let top = outer[1] + ring - out;
-                [inner[0], top.min(inner[1]), inner[2], inner[1]]
-            }
+            Hold::Inside => [inner[0], top, inner[2], inner[3]],
+            Hold::Title => [inner[0], top, inner[2], inner[1]],
+            Hold::TitleLine => [inner[0], inner[1], inner[2], inner[1]],
+            Hold::TitleLeft => [inner[0], middle, inner[0], middle],
+            Hold::TitleMiddle => [mx, middle, mx, middle],
+            Hold::TitleRight => [inner[2], middle, inner[2], middle],
             Hold::TopMiddle => [mx, outer[1], mx, outer[1]],
             Hold::BottomRight => [outer[2], outer[3], outer[2], outer[3]],
+        }
+    }
+
+    /// The length of a pixel of the title, laid out at the window's own scale.
+    #[must_use]
+    pub fn title_pixel(&self) -> f64 {
+        self.pixel / self.scale.max(1e-6)
+    }
+
+    /// The width and height of the title, in its own pixels.
+    #[must_use]
+    pub fn title(&self) -> (f32, f32) {
+        let [l, t, r, b] = self.edges(Hold::Title);
+        let px = self.title_pixel().max(1e-6);
+        (((r - l) / px) as f32, ((b - t) / px) as f32)
+    }
+
+    /// How far the round shape of a window goes on past the top and the bottom of a part of it:
+    /// the title and the content are cut out of one shape.
+    fn past(&self, hold: Hold) -> [f32; 2] {
+        let long = |hold| {
+            let [_, t, _, b] = self.edges(hold);
+            let long = (b - t) as f32;
+            if long > 0.01 { long } else { 0.0 }
+        };
+        match hold {
+            Hold::Inner => [long(Hold::Title), 0.0],
+            Hold::Title => [0.0, long(Hold::Inner)],
+            _ => [0.0; 2],
         }
     }
 
@@ -152,6 +207,7 @@ impl Seen for [f64; N] {
             ring: g.ring * s,
             ring_out: g.ring_out * s,
             radius: g.radius * s,
+            pixel: g.pixel * s,
             parts: g.parts,
         }
         .values()
@@ -167,12 +223,31 @@ pub enum Hold {
     Ring,
     /// The content.
     Inner,
-    /// The room above the content, inside of the ring.
+    /// The content and the title above it, inside of the ring.
+    Inside,
+    /// The title alone.
     Title,
+    /// Where the title and the content meet, a line.
+    TitleLine,
+    /// The middle of the height of the title at its left, in its middle and at its right, points.
+    TitleLeft,
+    TitleMiddle,
+    TitleRight,
     /// The middle of the upper edge, a point.
     TopMiddle,
     /// The lower right corner, a point.
     BottomRight,
+}
+
+impl Hold {
+    /// What goes by it is measured in the pixels of the title.
+    const fn is_title(self) -> bool {
+        use Hold::{Title, TitleLeft, TitleLine, TitleMiddle, TitleRight};
+        matches!(
+            self,
+            Title | TitleLine | TitleLeft | TitleMiddle | TitleRight
+        )
+    }
 }
 
 /// Which corners of a window the corners of a node follow, and how much rounder they are.
@@ -192,6 +267,8 @@ pub struct Part {
     /// How far its left, top, right and bottom are from those edges.
     pub by: [f32; 4],
     pub corner: Corner,
+    /// How far it is turned around its middle.
+    pub turn: f32,
     /// It is the ring: an outline as wide as that.
     pub ring: bool,
 }
@@ -203,6 +280,7 @@ impl Part {
             hold,
             by: [0.0; 4],
             corner,
+            turn: 0.0,
             ring: false,
         }
     }
@@ -220,6 +298,7 @@ impl Part {
 pub struct PartShape {
     pub rect: Rect,
     pub clip: Option<Squircle>,
+    pub transform: Mat4,
     /// The width of the ring, laid out at the window's own scale.
     pub line: Option<f32>,
 }
@@ -242,16 +321,32 @@ pub(crate) struct Frame {
 impl Frame {
     fn part(&self, g: &Geometry, part: Part) -> PartShape {
         let edges = g.edges(part.hold);
-        let [l, t, r, b]: [f64; 4] = std::array::from_fn(|i| edges[i] + f64::from(part.by[i]));
+        let px = if part.hold.is_title() {
+            g.title_pixel()
+        } else {
+            1.0
+        };
+        let [l, t, r, b]: [f64; 4] = std::array::from_fn(|i| edges[i] + f64::from(part.by[i]) * px);
         let radius = g.corner(part.corner) as f32;
+        let rect = Rect::new(
+            l as f32,
+            t as f32,
+            (r - l).max(0.0) as f32,
+            (b - t).max(0.0) as f32,
+        );
+        let transform = if part.turn == 0.0 {
+            Mat4::IDENTITY
+        } else {
+            let c = rect.center();
+            Mat4::translation(c.x, c.y, 0.0)
+                * Mat4::rotation_z(part.turn)
+                * Mat4::translation(-c.x, -c.y, 0.0)
+        };
         PartShape {
-            rect: Rect::new(
-                l as f32,
-                t as f32,
-                (r - l).max(0.0) as f32,
-                (b - t).max(0.0) as f32,
-            ),
-            clip: (radius > 0.0).then(|| Squircle::new(radius, self.corner)),
+            rect,
+            clip: (radius > 0.0)
+                .then(|| Squircle::new(radius, self.corner).going_on(g.past(part.hold))),
+            transform,
             line: part.ring.then(|| (g.ring / g.scale.max(1e-6)) as f32),
         }
     }
@@ -426,6 +521,7 @@ impl SceneGraph {
             let mut near = [px; N];
             let [_, _, w, h, scale, ..] = frame.shape.goal;
             near[4] = px * scale / w.max(h).max(1.0);
+            near[N - 2] = near[4];
             near[N - 1] = 2e-3;
             frame.shape.runs(t, near);
             moved.push(id);
@@ -452,10 +548,11 @@ impl SceneGraph {
         } else {
             Mat4::IDENTITY
         };
-        self.write_part(id, whole, true, Some(transform));
+        self.write_part(id, whole, true, transform);
         for &(node, part) in &frame.parts {
             let own = part.corner == Corner::Own;
-            self.write_part(node, frame.part(&now, part), !own, None);
+            let shape = frame.part(&now, part);
+            self.write_part(node, shape, !own, shape.transform);
         }
         if let Some((node, place)) = frame.hits {
             // Said in the coordinates that the group has now: it is scaled around its middle.
@@ -473,13 +570,7 @@ impl SceneGraph {
         self.motion.frames.insert(id, frame);
     }
 
-    fn write_part(
-        &mut self,
-        id: SceneNodeId,
-        shape: PartShape,
-        shaped: bool,
-        transform: Option<Mat4>,
-    ) {
+    fn write_part(&mut self, id: SceneNodeId, shape: PartShape, shaped: bool, transform: Mat4) {
         let Some(node) = self.get(id) else { return };
         let line = shape.line.filter(|line| {
             matches!(node.kind, SceneNodeKind::HaloOutline { thickness, .. } if thickness != *line)
@@ -487,7 +578,7 @@ impl SceneGraph {
         let same = node.local_rect == shape.rect
             && (!shaped || node.clip == shape.clip)
             && line.is_none()
-            && transform.is_none_or(|t| node.transform == t);
+            && node.transform == transform;
         if same {
             return;
         }
@@ -496,9 +587,7 @@ impl SceneGraph {
             if shaped {
                 n.clip = shape.clip;
             }
-            if let Some(transform) = transform {
-                n.transform = transform;
-            }
+            n.transform = transform;
             if let (Some(line), SceneNodeKind::HaloOutline { thickness, .. }) = (line, &mut n.kind)
             {
                 *thickness = line;
@@ -749,5 +838,28 @@ mod tests {
             }
         }
         assert_eq!(w.scene.frame(w.group), Some(normal));
+    }
+
+    /// The title is what the content leaves above it inside of the ring, and is as high on screen
+    /// at any zoom.
+    #[test]
+    fn the_title_is_a_part_of_the_place() {
+        let outer = Rect::new(100.0, 50.0, 400.0, 240.0);
+        for zoom in [0.5, 1.0, 2.0] {
+            let laid_out = outer.scaled(1.0 / zoom);
+            let mut content = laid_out.inset(2.0 / zoom);
+            let mut g = Geometry {
+                ring: 2.0,
+                pixel: 1.0,
+                ..Geometry::new(laid_out, content, zoom, Point::ZERO, laid_out.center())
+            };
+            assert_eq!(g.title(), (396.0, 0.0));
+            content.y += 32.0 / zoom;
+            content.h -= 32.0 / zoom;
+            g.inset = Geometry::new(laid_out, content, zoom, Point::ZERO, Point::ZERO).inset;
+            assert_eq!(g.title(), (396.0, 32.0));
+            assert_eq!(g.past(Hold::Inner), [32.0 / zoom, 0.0]);
+            assert_eq!(g.past(Hold::Outer), [0.0; 2]);
+        }
     }
 }

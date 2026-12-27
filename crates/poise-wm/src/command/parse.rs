@@ -2,7 +2,9 @@
 
 use poise_shell::input_settings::{InputChange, InputProblem};
 use poise_types::setting::{border_width, number};
-use poise_types::{BadValue, HideCursor, LookKind, Privacy, Setting, TitleClass, TitleColors};
+use poise_types::{
+    BadValue, Border, HideCursor, LookKind, Privacy, Setting, TitleClass, TitleColors,
+};
 
 use super::elsewhere::{CONFIG_ONLY, config_only, is_word_of_sway_only};
 use super::rules::parse_for_window_rule;
@@ -198,6 +200,12 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         | "client.unfocused"
         | "client.urgent") => parse_title_colors(directive, &rest, cmd),
         "fullscreen" => parse_fullscreen(&rest),
+        "poise_maximize" => match rest.as_slice() {
+            [] | ["toggle"] => Ok(WmCommand::SetMaximised(None)),
+            ["enable"] => Ok(WmCommand::SetMaximised(Some(true))),
+            ["disable"] => Ok(WmCommand::SetMaximised(Some(false))),
+            _ => Err(expected("poise_maximize [enable|disable|toggle]")),
+        },
         "workspace" => parse_workspace(&rest),
         "rename" => parse_rename(&rest, cmd),
         "move" => parse_move_command(&rest, cmd),
@@ -291,15 +299,18 @@ fn parse_split(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
 }
 
 fn parse_border(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
-    match rest.first().copied() {
-        Some("none") => Ok(WmCommand::SetBorderNone(true)),
-        Some("pixel" | "normal" | "csd") if rest.len() > 1 => border_width(rest)
-            .map(WmCommand::SetBorderWidth)
-            .ok_or_else(|| bad_value("border", rest, "must be 0 to 20")),
-        Some("pixel" | "normal" | "csd") => Ok(WmCommand::SetBorderNone(false)),
-        Some("toggle") => Ok(WmCommand::ToggleBorder),
-        _ => Err(ParseCommandError::Unknown(full.to_string())),
+    let word = rest.first().copied().unwrap_or_default();
+    if word == "toggle" {
+        return Ok(WmCommand::ToggleBorder);
     }
+    let border = Border::parse(word).ok_or_else(|| ParseCommandError::Unknown(full.to_string()))?;
+    let width = if border != Border::None && rest.len() > 1 {
+        let width = border_width(rest);
+        Some(width.ok_or_else(|| bad_value("border", rest, "must be 0 to 20"))?)
+    } else {
+        None
+    };
+    Ok(WmCommand::SetBorder { border, width })
 }
 
 fn parse_title_colors(
@@ -442,6 +453,9 @@ fn parse_workspace_title(rest: &[&str]) -> Result<WmCommand, ParseCommandError> 
 }
 
 fn parse_workspace_engine(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
+    if matches!(rest.first(), Some(&("floating" | "float"))) {
+        return Ok(WmCommand::FloatWorkspace);
+    }
     let named = |kind: &LayoutEngineKind| rest.first().is_some_and(|w| kind.words().contains(w));
     let kind = ALL_LAYOUTS.into_iter().find(named);
     kind.map(WmCommand::SetWorkspaceEngine)

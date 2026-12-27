@@ -29,8 +29,11 @@ use crate::tree_layout::{DEFAULT_TAB_BAR_HEIGHT, Spacing, layout_subtree};
 use crate::tree_ops::PendingChanges;
 use crate::workspace_ops::{BoundWorkspace, WorkspaceAssignment};
 use crate::workspace_transform::{WorkspaceTransform, WorkspaceTransformTarget};
+use poise_types::Border;
 
-pub use event::{ClosedWindow, ClosedWorkspace, ContainerChange, ContainerContext, WmEvent};
+pub use event::{
+    ClosedWindow, ClosedWorkspace, ContainerChange, ContainerContext, ShownBorder, WmEvent,
+};
 pub use windows::OpenWindowOptions;
 
 /// Reads the config as a reload would and says what is wrong with it. The WM knows no file, so
@@ -89,6 +92,10 @@ pub struct WmState {
     pub border_width: f32,
     /// Optional floating border width (`default_floating_border`); `None` inherits `border_width`.
     pub floating_border_width: Option<f32>,
+    /// What `default_floating_border` says of the title bar; `None` when it is not set.
+    pub floating_border: Option<Border>,
+    /// What layout must know of the look ([`Self::take_look_metrics`]).
+    pub(crate) look_metrics: poise_desktop::LookMetrics,
     /// Sway `smart_borders on|no_gaps|off`.
     pub smart_borders: SmartBorders,
     /// Sway `hide_edge_borders none|smart|smart_no_gaps`.
@@ -225,6 +232,8 @@ impl WmState {
             smart_gaps: SmartGaps::Off,
             border_width: 2.0,
             floating_border_width: None,
+            floating_border: None,
+            look_metrics: poise_desktop::LookMetrics::default(),
             smart_borders: SmartBorders::Off,
             hide_edge_borders: HideEdgeBorders::None,
             smart_corner_radius: false,
@@ -359,53 +368,6 @@ impl WmState {
         self.containers.get(id)?.as_leaf().map(|m| m.title.as_str())
     }
 
-    /// Width of the border of `id` when it is shown, whatever `border none`, fullscreen or smart
-    /// borders say: the floating border for a floating container, else the theme's.
-    #[must_use]
-    pub fn border_thickness(&self, id: NodeId) -> f32 {
-        let own = self
-            .containers
-            .get(&id)
-            .and_then(|c| c.as_leaf()?.border_width);
-        let floating = self.floating_border_width.filter(|_| self.is_floating(id));
-        own.or(floating).unwrap_or(self.border_width).max(0.0)
-    }
-
-    /// Effective border width in logical pixels for container `id`, honoring `border_none`,
-    /// `default_floating_border`, `smart_borders`, `hide_edge_borders`, and fullscreen state.
-    #[must_use]
-    pub fn effective_border_width(&self, id: NodeId) -> f32 {
-        let Some(c) = self.containers.get(&id) else {
-            return self.border_width.max(0.0);
-        };
-        if c.fullscreen.is_fullscreen() {
-            return 0.0;
-        }
-        if c.as_leaf().is_some_and(|m| m.border_none) {
-            return 0.0;
-        }
-        if self.is_floating(id) {
-            return self.border_thickness(id);
-        }
-        let tiled_count = self.tiled_window_count(c.workspace);
-        if tiled_count <= 1 {
-            let effective_gaps_zero = { self.effective_workspace_gaps(c.workspace).is_none() };
-            let suppress = match self.smart_borders {
-                SmartBorders::On => true,
-                SmartBorders::NoGaps => effective_gaps_zero,
-                SmartBorders::Off => false,
-            } || match self.hide_edge_borders {
-                HideEdgeBorders::Smart => true,
-                HideEdgeBorders::SmartNoGaps => effective_gaps_zero,
-                _ => false,
-            };
-            if suppress {
-                return 0.0;
-            }
-        }
-        self.border_thickness(id)
-    }
-
     /// Effective `(inner_gap, outer_gap)` for `ws_id`, applying Sway's `smart_gaps` policy.
     #[must_use]
     pub fn effective_workspace_gaps(&self, ws_id: WorkspaceId) -> Gaps {
@@ -494,6 +456,7 @@ impl WmState {
                 floating: Vec::new(),
                 layout_engine: Default::default(),
                 engine_state: Default::default(),
+                floats: false,
                 gaps: OwnGaps::default(),
                 title: None,
             },
@@ -659,8 +622,8 @@ impl WmState {
     #[must_use]
     pub fn floating_rect(&self, window: WindowId) -> Option<Rect> {
         let top = self.toplevel(*self.window_to_node.get(&window)?);
-        let c = self.containers.get(&top)?;
-        c.floating.then_some(c.floating_rect)
+        let floats = self.containers.get(&top)?.floating;
+        floats.then(|| self.floating_place(top))
     }
 
     /// Fullscreen state of the window itself; a window inside a fullscreen container is not.
@@ -801,13 +764,6 @@ impl WmState {
 
     #[must_use]
     pub fn workspace_area(&self, ws_id: WorkspaceId) -> Rect {
-        let raw = match self.workspaces.get(&ws_id) {
-            Some(ws) => ws
-                .output
-                .and_then(|oid| self.outputs.get(&oid))
-                .map_or(Rect::new(0.0, 0.0, 1280.0, 720.0), |o| o.usable_area),
-            None => Rect::new(0.0, 0.0, 1280.0, 720.0),
-        };
         // As in sway, the inner gap also separates the windows from the edges of the workspace,
         // subject to `smart_gaps`.
         let [top, right, bottom, left] = self.effective_workspace_gaps(ws_id).edges();
@@ -817,7 +773,7 @@ impl WmState {
             bottom,
             left,
         }
-        .apply(raw)
+        .apply(self.work_area(ws_id))
     }
 
     pub(crate) fn relayout_workspace(&mut self, ws_id: WorkspaceId, events: &mut Vec<WmEvent>) {

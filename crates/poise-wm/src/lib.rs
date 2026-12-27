@@ -9,6 +9,7 @@ pub mod criteria;
 pub mod desktop;
 pub mod exec;
 mod focus;
+pub mod frames;
 pub mod gaps;
 pub mod history;
 pub mod homes;
@@ -62,7 +63,7 @@ pub use layout::{
     ZoomChange,
 };
 pub use no_effect::{
-    BACKGROUND_FALLBACK, BORDER_NORMAL, NoEffect, TRANSFORM_DIRECTION,
+    BACKGROUND_FALLBACK, BORDER_CSD, BORDER_NORMAL, NoEffect, TRANSFORM_DIRECTION,
     layer_effects_without_effect, without_effect,
 };
 pub use output::{
@@ -78,15 +79,15 @@ pub use session::{SESSION_FORMAT, SessionOutput, WmSession};
 pub use snap::{Snap, SnapPreview, SnapZone};
 pub use state::{
     ClosedWindow, ClosedWorkspace, ConfigCheck, ContainerChange, ContainerContext,
-    OpenWindowOptions, WmEvent, WmState,
+    OpenWindowOptions, ShownBorder, WmEvent, WmState,
 };
 pub use tabs::{TabBarLayout, TabSlotLayout};
 pub use tiled_drag::{Over, TiledDrag};
 pub use tiled_drop::{Drop, Landing};
 pub use tree::{
-    AgentAnnotation, BindingEventInfo, Container, ContainerKind, FullscreenMode, HideEdgeBorders,
-    LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta, WindowRule,
-    WindowShell, Workspace,
+    AgentAnnotation, BindingEventInfo, Container, ContainerKind, FloatReason, FullscreenMode,
+    HideEdgeBorders, LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta,
+    WindowRule, WindowShell, Workspace,
 };
 pub use tree_layout::{DEFAULT_TAB_BAR_HEIGHT, Spacing, tab_bar_metrics_ex};
 pub use wallpaper::Wallpaper;

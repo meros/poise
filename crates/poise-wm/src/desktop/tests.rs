@@ -692,7 +692,6 @@ fn a_zoomed_out_tile_fills_its_place() {
     assert_eq!(wm.window_rect(b), Some(old.outer));
     assert_eq!(new.view.map(|v| v.scale), Some(0.5));
     assert_eq!(new.plan.shown_scale, 0.5);
-    assert_eq!(new.frame.style.border_width, Some(4.0));
     let shown = Rect::new(
         new.outer.center().x + (new.content.x - new.outer.center().x) * 0.5,
         new.outer.center().y + (new.content.y - new.outer.center().y) * 0.5,

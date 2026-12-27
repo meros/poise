@@ -286,7 +286,7 @@ impl GlesPipeline {
         };
         let [ou0, ov0, odu, odv] = old_tex.source_uv(old_src_rect);
         let [nu0, nv0, ndu, ndv] = new_tex.source_uv(new_src_rect);
-        let (radius, exp) = clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent));
+        let (radius, exp) = clip.map_or((0.0, 2.0), Squircle::signed);
         let gamut_cols = color_xform.gamut_matrix.to_cols_array();
 
         unsafe {

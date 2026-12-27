@@ -10,8 +10,8 @@ use poise_input::Modifiers;
 use poise_math::{Point, Rect};
 use poise_scene::{SceneGraph, SurfaceId};
 use poise_shell::{
-    Effect, Effects, Engine, Event, Frame, Gesture, GestureKind, GesturePhase, Inhibitor, KeyId,
-    KeyReading, KeyReadings, OutputInfo, Shell, WindowInfo, World,
+    DecorationWish, Effect, Effects, Engine, Event, Frame, Gesture, GestureKind, GesturePhase,
+    Inhibitor, KeyId, KeyReading, KeyReadings, OutputInfo, Shell, WindowInfo, World,
 };
 use poise_types::{OutputId, WindowId};
 use poise_wm::{TiledDrag, WmSnapshot, WmState, WorkspaceId};
@@ -31,7 +31,7 @@ const SUPER: Modifiers = Modifiers {
 const TOGGLE: &str = "poise_overview";
 
 /// What the user can say with keys, each on one of [`KEYS`].
-const COMMANDS: [&str; 22] = [
+const COMMANDS: [&str; 26] = [
     TOGGLE,
     "workspace 1",
     "workspace 2",
@@ -54,8 +54,14 @@ const COMMANDS: [&str; 22] = [
     "scratchpad show",
     "kill",
     "reload",
+    "poise_engine floating",
+    "poise_maximize toggle",
+    "border toggle",
+    "focus mode_toggle",
 ];
-const KEYS: &str = "abcdefghijklmnopqrstuv";
+const KEYS: &str = "abcdefghijklmnopqrstuvwxyz";
+/// More than the strip around a floating window that resizes it.
+const STRIP: f32 = 8.0;
 
 struct Fake {
     world: World,
@@ -185,9 +191,15 @@ impl Rig {
     }
 
     fn open(&mut self) -> WindowId {
+        // Two of three leave their title bar to the look.
+        let decoration = match self.eng.surfaces.len() % 3 {
+            2 => DecorationWish::Client,
+            _ => DecorationWish::Server,
+        };
         let window = self.eng.world.open_window(WindowInfo {
             size: (400, 300),
             has_content: true,
+            decoration,
             ..WindowInfo::default()
         });
         let surface = self.eng.scene.surfaces.create_surface();
@@ -399,7 +411,8 @@ impl Rig {
         assert!(!self.shell.holds_seam() || self.shell.wm.has_seams());
     }
 
-    /// Law 6: the middle of a window that is drawn and that no other covers hits it.
+    /// Law 6: the middle of a window that is drawn and that no other covers hits it, and so does
+    /// the middle of its title bar.
     fn check_hits(&mut self) {
         let half_open = self
             .shell
@@ -410,6 +423,7 @@ impl Rig {
         if carries || half_open || self.eng.world.locked() {
             return;
         }
+        let mut bars = BTreeMap::new();
         // Each window with the part of the screen that it can be seen in.
         let places: Vec<(WindowId, Rect, Option<Rect>)> =
             if let Some(overview) = self.shell.stage.overview() {
@@ -419,6 +433,10 @@ impl Rig {
                     .collect()
             } else if self.shell.stage.at_rest() {
                 let desktop = self.shell.current_desktop(&self.eng.world);
+                bars = (desktop.placements())
+                    .map(|p| (p.window, p.content.y - p.outer.y))
+                    .filter(|(_, high)| *high > 0.0)
+                    .collect();
                 let drawn = desktop.placements().filter(|p| p.shown == Shown::Normal);
                 drawn
                     .filter_map(|p| {
@@ -435,19 +453,31 @@ impl Rig {
         for (window, rect, clip) in &places {
             let at = rect.center();
             // A strip goes on past its screen, but is not drawn there.
-            if clip.is_some_and(|clip| !clip.contains(at)) {
-                continue;
-            }
-            let covered = |(w, r, _): &(WindowId, Rect, _)| w != window && r.contains(at);
-            if places.iter().any(covered) || !screens.iter().any(|s| s.contains(at)) {
-                continue;
-            }
-            let hit = match self.shell.stage.overview() {
-                Some(overview) => overview.at(&self.eng.scene, at).and_then(Target::window),
-                // Also by the title that a look draws around a small one.
-                None => self.shell.window_at(&self.eng.scene, at),
+            let covers =
+                |(w, r, _): &(WindowId, Rect, _), at| w != window && r.expand(STRIP).contains(at);
+            let free = |at: Point| {
+                clip.is_none_or(|clip| clip.contains(at))
+                    && !places.iter().any(|p| covers(p, at))
+                    && screens.iter().any(|s| s.contains(at))
             };
-            assert_eq!(hit, Some(*window), "{places:?}");
+            if free(at) {
+                let hit = match self.shell.stage.overview() {
+                    Some(overview) => overview.at(&self.eng.scene, at).and_then(Target::window),
+                    // Also by the title that a look draws around a small one.
+                    None => self.shell.window_at(&self.eng.scene, at),
+                };
+                assert_eq!(hit, Some(*window), "{places:?}");
+            }
+            let Some(high) = bars.get(window) else {
+                continue;
+            };
+            let at = Point::new(at.x, rect.y + high * 0.5);
+            if free(at) {
+                let on = self.shell.window_at(&self.eng.scene, at);
+                assert_eq!(on, Some(*window), "its title bar: {places:?}");
+                let below = poise_input::hit_test(&self.eng.scene, at);
+                assert!(below.is_none(), "nothing falls through");
+            }
         }
     }
 }

@@ -6,13 +6,13 @@
 //! [`ShellAction`]s; the engine runs them, because it still owns the WM and drags until step 8.
 
 use poise_config::InputConfig;
-use poise_desktop::{ItemKey, Part, ResizeEdge};
+use poise_desktop::{ItemKey, Part, ResizeEdge, window_of_frame};
 use poise_input::SceneHit;
 use poise_look_edge::SceneReconciler;
 use poise_look_retro::Target;
 use poise_math::Point;
 use poise_scene::SceneGraph;
-use poise_shell::Effects;
+use poise_shell::{CursorShape, Effects};
 use poise_types::{Wallpaper, WindowId};
 use poise_wm::{NodeId, WmCommand, WmEvent};
 
@@ -22,6 +22,8 @@ use crate::system_menu::OpenMenu;
 
 /// Two presses on the same part within this long are a double click.
 pub(crate) const DOUBLE_CLICK_MS: u64 = 400;
+/// The second click of a double click is at most this far from the first.
+pub(crate) const DOUBLE_CLICK_PX: f32 = 4.0;
 /// How far the wheel turns over a tab bar before the next tab is active.
 const TAB_SCROLL_THRESHOLD: f64 = 10.0;
 
@@ -109,13 +111,58 @@ impl From<DragEdges> for poise_shell::Edges {
     }
 }
 
+/// The window whose content or frame is on top at `at` in the scene. On the desktop
+/// [`ShellI3::window_at`] is the one to ask: it knows what the look has at a tab too.
+pub(crate) fn window_drawn_at(scene: &SceneGraph, at: Point) -> Option<WindowId> {
+    match poise_input::hit_test_scene(scene, at)? {
+        SceneHit::Surface(hit) => hit.window_id,
+        SceneHit::Shell { tag, .. } => window_of_frame(tag),
+    }
+}
+
+/// The cursor that says what a drag from `edge` does.
+const fn edge_cursor(edge: ResizeEdge) -> CursorShape {
+    match edge {
+        ResizeEdge::Left => CursorShape::ResizeW,
+        ResizeEdge::Right => CursorShape::ResizeE,
+        ResizeEdge::Top => CursorShape::ResizeN,
+        ResizeEdge::Bottom => CursorShape::ResizeS,
+        ResizeEdge::TopLeft => CursorShape::ResizeNw,
+        ResizeEdge::TopRight => CursorShape::ResizeNe,
+        ResizeEdge::BottomLeft => CursorShape::ResizeSw,
+        ResizeEdge::BottomRight => CursorShape::ResizeSe,
+    }
+}
+
+/// The last press on a part of what the look drew.
+#[derive(Debug, Clone, Copy)]
+struct PartPress {
+    item: ItemKey,
+    part: Part,
+    at: Point,
+    ms: u64,
+}
+
 /// The shell's pointer state.
 #[derive(Debug, Default)]
 pub(crate) struct PointerState {
     /// The last press on a part, for double clicks.
-    last_part_press: Option<(ItemKey, Part, u64)>,
+    last_part_press: Option<PartPress>,
+    /// The cursor of the edge of a window under the pointer.
+    cursor: Option<CursorShape>,
     /// The wheel over a tab bar, until it turns far enough.
     tab_scroll: f64,
+}
+
+/// A window that floats fills the work area, or has its own size again.
+fn maximise(window: WindowId) -> Vec<ShellAction> {
+    vec![ShellAction::WmList {
+        commands: vec![
+            WmCommand::FocusWindow(window),
+            WmCommand::SetMaximised(None),
+        ],
+        stop_at_list_end: true,
+    }]
 }
 
 impl ShellI3 {
@@ -147,12 +194,20 @@ impl ShellI3 {
 
         let at = self.look.part_at(scene, pos);
         let double = at.is_some_and(|at| {
-            self.pointer.last_part_press.is_some_and(|(item, part, t)| {
-                item == at.item && part == at.part && now_ms.saturating_sub(t) <= DOUBLE_CLICK_MS
+            self.pointer.last_part_press.is_some_and(|last| {
+                last.item == at.item
+                    && last.part == at.part
+                    && now_ms.saturating_sub(last.ms) <= DOUBLE_CLICK_MS
+                    && last.at.distance_to(pos) <= DOUBLE_CLICK_PX
             })
         });
         if let Some(at) = at {
-            self.pointer.last_part_press = (!double).then_some((at.item, at.part, now_ms));
+            self.pointer.last_part_press = (!double).then_some(PartPress {
+                item: at.item,
+                part: at.part,
+                at: pos,
+                ms: now_ms,
+            });
         }
         let left = button == BTN_LEFT;
         let middle = button == BTN_MIDDLE;
@@ -174,7 +229,11 @@ impl ShellI3 {
 
         let at = at?;
         let actions = match (at.item, at.part) {
-            (ItemKey::Window(win), Part::Menu | Part::Close) if left && double => {
+            (ItemKey::Window(win), Part::Close | Part::Maximise) if left => {
+                self.press_is_on(On::Button(win, at.part), fx);
+                Vec::new()
+            }
+            (ItemKey::Window(win), Part::Menu) if left && double => {
                 vec![ShellAction::Wm(WmCommand::CloseWindow(win))]
             }
             (ItemKey::Window(win), Part::Menu) if left => {
@@ -184,7 +243,10 @@ impl ShellI3 {
                     ShellAction::Redraw,
                 ]
             }
-            (ItemKey::Window(win), Part::Title | Part::Close) if left => {
+            (ItemKey::Window(win), Part::Title) if left && double && self.wm.can_fill(win) => {
+                maximise(win)
+            }
+            (ItemKey::Window(win), Part::Title) if left => {
                 vec![ShellAction::FocusAndDrag {
                     window: win,
                     edge: None,
@@ -218,7 +280,9 @@ impl ShellI3 {
     }
 
     /// The window that is at `pos`, by its content or by the frame that the look draws around it
-    /// ([`Look::part_at`](poise_desktop::Look::part_at)): a title bar hides what is behind it.
+    /// ([`Look::part_at`](poise_desktop::Look::part_at)): a title bar hides what is behind it. All
+    /// that is about a window and not about its app asks this: focus that follows the mouse,
+    /// `floating_modifier`, a press, the edges between tiles.
     pub(crate) fn window_at(&self, scene: &SceneGraph, pos: Point) -> Option<WindowId> {
         if crate::mode::on_panel(scene, pos) {
             return None;
@@ -235,7 +299,26 @@ impl ShellI3 {
                 let shown = self.wm.focus_inactive_window(NodeId::from(group))?;
                 Some(self.wm.containers.get(&shown)?.as_leaf()?.window)
             }
-            None => poise_input::hit_test(scene, pos).and_then(|h| h.window_id),
+            None => window_drawn_at(scene, pos),
+        }
+    }
+
+    /// The button of a title bar that went down on `window` came up at `pos`: it acts when the
+    /// pointer is still on it.
+    pub(crate) fn release_on_button(
+        &self,
+        scene: &SceneGraph,
+        pos: Point,
+        (window, part): (WindowId, Part),
+    ) -> Vec<ShellAction> {
+        let on = self.look.part_at(scene, pos);
+        if !on.is_some_and(|on| on.item == ItemKey::Window(window) && on.part == part) {
+            return Vec::new();
+        }
+        if part == Part::Close {
+            vec![ShellAction::Wm(WmCommand::CloseWindow(window))]
+        } else {
+            maximise(window)
         }
     }
 
@@ -277,6 +360,14 @@ impl ShellI3 {
             self.pointer.tab_scroll = 0.0;
             changed = true;
         }
+        let part = (self.stage.on_desktop())
+            .then(|| self.look.part_at(scene, pos))
+            .flatten();
+        let button = part.and_then(|on| match (on.item, on.part) {
+            (ItemKey::Window(w), Part::Close | Part::Maximise) => Some((w, on.part)),
+            _ => None,
+        });
+        changed |= self.look.set_hovered_button(button);
         if self.system_menu.is_some() {
             let entry = match self.retro().and_then(|l| l.hit_at(scene, pos)) {
                 Some(Target::MenuEntry(i)) => Some(i),
@@ -290,6 +381,26 @@ impl ShellI3 {
             }
         }
         changed
+    }
+
+    /// The cursor for what is at `at`: that of an edge that can be dragged. `Some` when it
+    /// changes; `Some(None)` gives it back to the app.
+    pub(crate) fn edge_cursor_at(
+        &mut self,
+        scene: &SceneGraph,
+        at: Option<Point>,
+    ) -> Option<Option<CursorShape>> {
+        let part = at.filter(|_| self.stage.on_desktop());
+        let shape = match part
+            .and_then(|at| self.look.part_at(scene, at))
+            .map(|p| p.part)
+        {
+            Some(Part::Edge(edge)) => Some(edge_cursor(edge)),
+            _ => None,
+        };
+        let changes = self.pointer.cursor != shape;
+        self.pointer.cursor = shape;
+        changes.then_some(shape)
     }
 
     /// Whether `pos` is on the open system menu, which takes the pointer from the window below

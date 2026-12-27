@@ -137,6 +137,14 @@ Full steps are in [INSTALL.md](INSTALL.md).
   one, along its longer side. `poise_layout preselect left` picks the side of the next one. It has
   no default key. Before `ctl back` to an older build, set those workspaces to `poise_engine
   manual`, or all windows are laid out anew. [How it works](LAYOUTS.md#dwindle)
+- **Title bars on floating windows:** A floating window whose app leaves it to Poise has a title bar in
+  the look `edge`, with maximise and close. Apps with a bar of their own, such as Chrome, keep it, also
+  as tiles; no window has two. `default_floating_border pixel` turns the bars off, and `border pixel`
+  does it for one window. Tiles look as before. [How it works](LOOK_EDGE.md#title-bars)
+- **Floating desktop:** `poise_engine floating` opens new windows of a workspace floating, in the size that
+  the app asks for. `poise_maximize` fills the screen with a floating window and puts it back; a double
+  click on its title bar does the same. No default keys. [How it works](LAYOUTS.md#floating-desktop)
+- **Resize floating windows by their edges:** Without a modifier, from just outside the border.
 - **Resize tiles with the mouse:** Drag the edge between two tiles, or the corner where edges meet.
   Super and a right-drag inside a tile moves its nearest edges. A double-click makes both sides
   equal, and Esc puts the sizes back. [How it works](LAYOUTS.md#resizing-tiles-with-the-mouse)

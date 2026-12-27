@@ -37,6 +37,9 @@ pub struct SemanticWorkspace {
     pub output: Option<String>,
     pub layout: String,
     pub layout_engine: LayoutEngineKind,
+    /// New windows float there (`poise_engine floating`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub floats: bool,
     pub focused: bool,
     pub focused_window: Option<u64>,
     pub window_ids: Vec<u64>,
@@ -244,6 +247,7 @@ pub fn build_semantic_snapshot(
                 output: output_name,
                 layout: root_layout,
                 layout_engine: ws.layout_engine,
+                floats: ws.floats,
                 focused: active_ws_id == Some(ws.id),
                 focused_window: ws_focused_window,
                 window_ids: windows_by_ws.remove(&ws.id).unwrap_or_default(),

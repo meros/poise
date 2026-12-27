@@ -327,7 +327,7 @@ pub enum Setting {
     /// `default_border`.
     BorderWidth(f32),
     /// `default_floating_border`.
-    FloatingBorderWidth(f32),
+    FloatingBorder(Border, f32),
     CornerRadius(f32),
     SmartCornerRadius(bool),
     Blur(bool),
@@ -381,7 +381,7 @@ pub fn switch(word: &str) -> Option<bool> {
 
 const COLOR: &str = "must be a #rrggbb or #rrggbbaa colour";
 const SWITCH: &str = "must be on or off";
-const BORDER: &str = "must be `none`, or `pixel` with 0 to 20";
+const BORDER: &str = "must be `none`, or `normal` or `pixel` with 0 to 20";
 
 impl Setting {
     /// The first word of every setting.
@@ -514,10 +514,12 @@ impl Setting {
         };
         Some(match name {
             "default_border" | "default_floating_border" => {
-                let make = if name == "default_border" {
-                    Self::BorderWidth
-                } else {
-                    Self::FloatingBorderWidth
+                let border = args.first().and_then(|word| Border::parse(word));
+                let make = |width| match border {
+                    Some(border) if name == "default_floating_border" => {
+                        Self::FloatingBorder(border, width)
+                    }
+                    _ => Self::BorderWidth(width),
                 };
                 border_width(args).map(make).ok_or_else(|| match args {
                     ["pixel" | "normal" | "csd", word] if word.parse::<f32>().is_ok() => {
@@ -582,7 +584,7 @@ impl Setting {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::BorderWidth(_) => "default_border",
-            Self::FloatingBorderWidth(_) => "default_floating_border",
+            Self::FloatingBorder(..) => "default_floating_border",
             Self::CornerRadius(_) => "corner_radius",
             Self::SmartCornerRadius(_) => "smart_corner_radius",
             Self::Blur(_) => "blur",
@@ -625,7 +627,9 @@ impl Setting {
     pub fn value(&self) -> String {
         let on_off = |on: bool| if on { "on" } else { "off" }.to_string();
         match self {
-            Self::BorderWidth(w) | Self::FloatingBorderWidth(w) => format!("pixel {w}"),
+            Self::BorderWidth(w) => format!("pixel {w}"),
+            Self::FloatingBorder(Border::None, _) => Border::None.as_str().to_string(),
+            Self::FloatingBorder(border, w) => format!("{} {w}", border.as_str()),
             Self::SmartCornerRadius(on)
             | Self::Blur(on)
             | Self::BlurXray(on)
@@ -665,8 +669,40 @@ impl Setting {
     }
 }
 
-/// The width that `none`, `pixel [<n>]` and the like ask for. `normal` and `csd` are read as
-/// `pixel`, whose width is sway's 2 when none is given.
+/// What `border`, `default_floating_border` and rules say of the frame of a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Border {
+    /// A border, and a title bar on a floating window whose app leaves that to Poise.
+    Normal,
+    /// A border, and no title bar on a floating window.
+    Pixel,
+    None,
+}
+
+impl Border {
+    /// `csd` is `normal`: the app says itself who draws its title bar.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "normal" | "csd" => Some(Self::Normal),
+            "pixel" => Some(Self::Pixel),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Pixel => "pixel",
+            Self::None => "none",
+        }
+    }
+}
+
+/// The width that `none`, `normal|pixel|csd [<n>]` ask for. It is sway's 2 when none is given.
 #[must_use]
 pub fn border_width(args: &[&str]) -> Option<f32> {
     match args {
@@ -877,6 +913,14 @@ mod tests {
             assert_eq!(parse(line).map(|s| s.to_string()), Ok(line.to_string()));
         }
         assert_eq!(parse("default_border none"), Ok(Setting::BorderWidth(0.0)));
+        for (line, border, width) in [
+            ("default_floating_border normal", Border::Normal, 2.0),
+            ("default_floating_border csd 1", Border::Normal, 1.0),
+            ("default_floating_border pixel 3", Border::Pixel, 3.0),
+            ("default_floating_border none", Border::None, 0.0),
+        ] {
+            assert_eq!(parse(line), Ok(Setting::FloatingBorder(border, width)));
+        }
         assert_eq!(
             parse("titlebar_padding 5"),
             Ok(Setting::TitlePadding([5.0; 2]))

@@ -14,6 +14,7 @@
 //! The touchpad has an owner of its own (`gesture::Claim`). How a window is carried is in
 //! [`crate::carry`], and the edges are in [`crate::seam_drag`].
 
+use poise_desktop::Part;
 use poise_math::Point;
 use poise_shell::{Effect, Effects, Engine};
 use poise_types::WindowId;
@@ -26,7 +27,7 @@ use crate::stage::Arrangement;
 
 /// How far the pointer goes with the button down before it picks a tile up: a hand is not quite
 /// still when it clicks.
-const PICK_UP: f32 = 4.0;
+pub(crate) const PICK_UP: f32 = 4.0;
 
 /// Who has the pointer's buttons.
 #[derive(Debug, Clone, Copy, Default)]
@@ -56,6 +57,8 @@ pub(crate) enum On {
     Nothing,
     /// An entry of the system menu. It acts when the button comes up on it too.
     Entry(usize),
+    /// A button of the title bar of a window. It acts when the button comes up on it too.
+    Button(WindowId, Part),
     /// A window that the pointer picks up when it goes further, and else clicks.
     Window(WindowId),
 }
@@ -161,7 +164,7 @@ impl ShellI3 {
             Owner::Free
             | Owner::ClientGrab
             | Owner::Press {
-                on: On::Nothing | On::Entry(_),
+                on: On::Nothing | On::Entry(_) | On::Button(..),
                 ..
             } => false,
             Owner::Press {
@@ -216,7 +219,7 @@ impl ShellI3 {
                     // It did already what it does. Only its release is awaited.
                     On::Nothing if why != Why::Lock => End::Keep,
                     On::Entry(_) if why == Why::Escape => End::Keep,
-                    On::Nothing | On::Entry(_) | On::Window(_) => End::GiveBack,
+                    On::Nothing | On::Entry(_) | On::Button(..) | On::Window(_) => End::GiveBack,
                 },
             },
             Owner::Carry(carry) => match why {
@@ -262,6 +265,10 @@ impl ShellI3 {
             On::Nothing => {}
             On::Entry(entry) => {
                 let actions = self.release_on_menu(eng.scene(), at, entry);
+                self.run_actions(eng, actions, fx);
+            }
+            On::Button(window, part) => {
+                let actions = self.release_on_button(eng.scene(), at, (window, part));
                 self.run_actions(eng, actions, fx);
             }
             On::Window(window) if self.stage.on_desktop() => {
@@ -327,7 +334,7 @@ impl ShellI3 {
                 On::Nothing => false,
                 On::Entry(_) => self.system_menu.is_none(),
                 On::Window(w) if self.stage.on_desktop() => !self.wm.is_draggable_tile(w),
-                On::Window(w) => !self.wm.window_to_node.contains_key(&w),
+                On::Button(w, _) | On::Window(w) => !self.wm.window_to_node.contains_key(&w),
             },
             Owner::Carry(carry) => match carry.how {
                 How::Floating { .. } => !self.wm.is_floating_drag_of(carry.window),

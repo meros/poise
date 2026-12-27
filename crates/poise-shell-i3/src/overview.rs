@@ -31,7 +31,7 @@ use poise_desktop::{
     Camera, Desktop, Item, ItemKey, Motion, Overview, PictureLabel, SearchField, Shown, SpaceId,
     View,
 };
-use poise_input::{Modifiers, hit_test};
+use poise_input::Modifiers;
 use poise_look_edge::SceneReconciler;
 use poise_math::{Point, Rect};
 use poise_scene::SceneGraph;
@@ -43,6 +43,7 @@ use poise_wm::{
 };
 
 use crate::fingers::{Ends, Fingers};
+use crate::pointer::window_drawn_at;
 use crate::stage::Place;
 use grid::{Extent, Grid, between};
 
@@ -798,13 +799,16 @@ impl OverviewMode {
     /// or else the workspace whose picture it is.
     #[must_use]
     pub fn at(&self, scene: &SceneGraph, pos: Point) -> Option<Target> {
-        let hit = hit_test(scene, pos).and_then(|h| h.window_id);
-        let window = hit.or_else(|| match poise_input::hit_test_scene(scene, pos)? {
-            poise_input::SceneHit::Shell { tag, .. } => match SceneReconciler::slot_of_tag(tag)? {
-                (_, ItemKey::Window(w)) => Some(w),
-                (_, ItemKey::Group(_)) => None,
-            },
-            _ => None,
+        let window = window_drawn_at(scene, pos).or_else(|| {
+            match poise_input::hit_test_scene(scene, pos)? {
+                poise_input::SceneHit::Shell { tag, .. } => {
+                    match SceneReconciler::slot_of_tag(tag)? {
+                        (_, ItemKey::Window(w)) => Some(w),
+                        (_, ItemKey::Group(_)) => None,
+                    }
+                }
+                _ => None,
+            }
         });
         window.map(Target::Window).or_else(|| {
             // Its frame, which not every look has a window's name on.

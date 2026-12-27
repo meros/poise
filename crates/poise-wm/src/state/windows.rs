@@ -1,10 +1,12 @@
 //! The life of a window: where it opens, what is known about it, and how it closes.
 
-use poise_math::Rect;
+use poise_desktop::FrameKind;
+use poise_math::{Rect, Size};
+use poise_shell::DecorationWish;
 use poise_types::Privacy;
 
 use super::WmState;
-use super::event::{ClosedWindow, ClosedWorkspace, ContainerContext, WmEvent};
+use super::event::{ClosedWindow, ClosedWorkspace, ContainerContext, ShownBorder, WmEvent};
 use crate::id::{NodeId, WindowId, WorkspaceId};
 use crate::tree::{AgentAnnotation, Container, LayoutMode, WindowMeta};
 
@@ -23,6 +25,10 @@ pub struct OpenWindowOptions {
     pub floating: Option<bool>,
     /// Optional initial structured metadata annotation.
     pub annotation: AgentAnnotation,
+    /// What its app asks for with `xdg-decoration`.
+    pub decoration: DecorationWish,
+    /// The size its app gave it.
+    pub size: Option<Size>,
 }
 
 impl WmState {
@@ -71,6 +77,7 @@ impl WmState {
         let mut meta = self.new_window_meta(window, title, app_id);
         let window_id = meta.window;
         meta.annotation = options.annotation;
+        meta.decoration = options.decoration;
         let has_initial_annotation = !meta.annotation.is_empty();
 
         // An explicit target first, then Sway `assign [criteria] [→] [number] <workspace>`, then
@@ -92,7 +99,7 @@ impl WmState {
         if assigned_by_sway {
             self.applied_window_assigns.insert(window_id);
         }
-        let node_id = self.insert_new_window(ws_id, meta);
+        let node_id = self.insert_new_window(ws_id, meta, options.size);
         if let Some(c) = self.containers.get_mut(&node_id) {
             c.marks = options.marks;
         }
@@ -135,7 +142,7 @@ impl WmState {
         let mut events = Vec::new();
         let window_id = self.fresh_window_id();
         let meta = self.new_window_meta(window_id, title.into(), app_id.into());
-        let node_id = self.insert_new_window(ws_id, meta);
+        let node_id = self.insert_new_window(ws_id, meta, None);
         self.focus_new_window(node_id, &mut events);
         events.push(WmEvent::WindowOpened {
             window: window_id,
@@ -179,7 +186,7 @@ impl WmState {
             app_id,
             pid: None,
             foreign_toplevel_id: format!("poise-win-{}", window.raw()),
-            border_none: false,
+            border: None,
             title_format: None,
             annotation: AgentAnnotation::default(),
             shell: crate::tree::WindowShell::XdgShell,
@@ -192,18 +199,29 @@ impl WmState {
             dim_inactive: None,
             opacity: 1.0,
             private: Privacy::Off,
+            decoration: DecorationWish::None,
             urgent: false,
         }
     }
 
     /// Put a new window on `ws`: after the container that was last focused there, and tiled even
-    /// when that one floats, unless it is inside a floating split.
-    fn insert_new_window(&mut self, ws: WorkspaceId, meta: WindowMeta) -> NodeId {
+    /// when that one floats, unless it is inside a floating split. On a floating desktop it
+    /// floats, as large as its app wants.
+    fn insert_new_window(
+        &mut self,
+        ws: WorkspaceId,
+        meta: WindowMeta,
+        size: Option<Size>,
+    ) -> NodeId {
         let window = meta.window;
         let id = self.alloc_node_id();
         self.containers
             .insert(id, Container::new_leaf(id, ws, meta));
         self.window_to_node.insert(window, id);
+        if self.floats_at(id, ws) {
+            self.float_on(ws, id, size);
+            return id;
+        }
         let root = self.workspaces[&ws].root;
         let focused = match self.focused_node {
             Some(f) if self.is_workspace_root(f) && self.active_workspace_id() == Some(ws) => root,
@@ -231,7 +249,8 @@ impl WmState {
     }
 
     /// Apply the initial placement decided by [`crate::placement::initial_placement`]: float the
-    /// window (centered at `size` when the client asked for a fixed size) or leave it tiled.
+    /// window or leave it where it is. With a fixed `size` it is in the middle; on a floating
+    /// desktop, where it has the size of its app already, over its parent.
     pub fn apply_initial_placement(
         &mut self,
         window: WindowId,
@@ -249,13 +268,30 @@ impl WmState {
             Some(c) => c.workspace,
             None => return events,
         };
+        let covered = self.obstructing_fullscreen(node_id);
         self.set_floating(node_id, true, &mut events);
-        if let Some((w, h)) = size.filter(|(w, h)| *w > 0.0 && *h > 0.0) {
+        self.focus_uncovered(node_id, covered, &mut events);
+        let desktop = self.workspaces.get(&ws_id).is_some_and(|ws| ws.floats);
+        let own = (self.containers.get(&node_id).filter(|_| desktop)).map(|c| {
+            let parent = c.as_leaf().and_then(|m| m.transient_for);
+            (c.floating_rect.size(), parent)
+        });
+        let size = size
+            .filter(|(w, h)| *w > 0.0 && *h > 0.0)
+            .map(|(w, h)| Size::new(w, h))
+            .or(own.map(|(size, _)| size));
+        if let Some(size) = size {
             let area = self.workspace_area(ws_id);
-            let (w, h) = (w.min(area.w), h.min(area.h));
+            let over = own
+                .and_then(|(_, parent)| self.window_rect(parent?))
+                .map_or(area, |r| r.intersection(area).unwrap_or(area));
+            let size = self.framed_size(node_id, size);
+            let (w, h) = (size.w.min(area.w), size.h.min(area.h));
+            let x = over.x + (over.w - w) * 0.5;
+            let y = over.y + (over.h - h) * 0.5;
             let rect = Rect::new(
-                area.x + (area.w - w) * 0.5,
-                area.y + (area.h - h) * 0.5,
+                x.clamp(area.x, area.right() - w),
+                y.clamp(area.y, area.bottom() - h),
                 w,
                 h,
             );
@@ -310,6 +346,23 @@ impl WmState {
             .and_then(Container::as_leaf_mut)
         {
             meta.foreign_toplevel_id = identifier;
+        }
+    }
+
+    /// Note what the app of `window` asks for with `xdg-decoration`.
+    pub fn set_window_decoration(&mut self, window: WindowId, wish: DecorationWish) {
+        let Some(&id) = self.window_to_node.get(&window) else {
+            return;
+        };
+        if let Some(meta) = self
+            .containers
+            .get_mut(&id)
+            .and_then(Container::as_leaf_mut)
+            && meta.decoration != wish
+        {
+            meta.decoration = wish;
+            // It may have a title bar now, or none.
+            self.mark_node_dirty(id);
         }
     }
 
@@ -369,14 +422,20 @@ impl WmState {
         {
             meta.transient_for = parent.filter(|p| *p != window);
         }
+        self.focus_uncovered(id, covered, &mut events);
+        self.finish_changes(&mut events);
+        events
+    }
+
+    /// Focus the new window `id` when something fullscreen covered it (`covered`) until it became
+    /// known as a dialog of that: a dialog is one that floats and has a parent, in either order.
+    fn focus_uncovered(&mut self, id: NodeId, covered: Option<NodeId>, events: &mut Vec<WmEvent>) {
         if covered.is_some()
             && self.obstructing_fullscreen(id).is_none()
             && self.workspace_of(id) == self.active_workspace_id()
         {
-            self.set_focus(id, &mut events);
+            self.set_focus(id, events);
         }
-        self.finish_changes(&mut events);
-        events
     }
 
     pub fn update_window_metadata(
@@ -468,7 +527,26 @@ impl WmState {
                 .is_some_and(|meta| self.is_window_visible(meta.window)),
             border_width: self.effective_border_width(id).round() as i32,
             border_thickness: self.border_thickness(id).round() as i32,
+            border: self.shown_border(id),
+            title_bar: if c.fullscreen.is_fullscreen() {
+                0.0
+            } else {
+                self.title_bar_height(id)
+            },
         })
+    }
+
+    fn shown_border(&self, id: NodeId) -> ShownBorder {
+        let leaf = (self.containers.get(&id)).and_then(|c| Some((c, c.as_leaf()?)));
+        let Some((c, meta)) = leaf else {
+            return ShownBorder::Pixel;
+        };
+        match self.frame_at_rest(c, meta) {
+            FrameKind::Bare => ShownBorder::None,
+            _ if self.title_bar_height(id) > 0.0 => ShownBorder::Normal,
+            _ if c.floating && meta.decoration == DecorationWish::Client => ShownBorder::Csd,
+            _ => ShownBorder::Pixel,
+        }
     }
 
     /// What [`WmEvent::WorkspaceDestroyed`] tells about `id`. Call it before removing anything.

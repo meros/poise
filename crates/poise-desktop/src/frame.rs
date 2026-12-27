@@ -18,11 +18,17 @@ pub struct Frame {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FrameKind {
+    /// A tile, or a window in a container that floats.
     #[default]
     Normal,
+    /// It floats, and leaves its title bar to Poise. So do the two after it.
+    Floating,
     /// A floating window that belongs to another one.
     Dialog,
+    /// It floats, and fills the space that the panels leave.
     Maximised,
+    /// A border and no title bar: the app has its own, or the user wants none.
+    Plain,
     /// Covers its output alone.
     Fullscreen,
     /// The user wants no frame.
@@ -62,8 +68,9 @@ pub struct Badge {
 /// What layout must know about a look. Plain data, made by the look for each output.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LookMetrics {
-    /// A kind that is missing has no frame when it is fullscreen or bare, and else the frame of
-    /// [`FrameKind::Normal`].
+    /// A kind that is missing has the frame of [`FrameKind::Normal`]; a dialog and a maximised
+    /// window first that of [`FrameKind::Floating`], and a plain one only the border. Fullscreen
+    /// and bare ones have none.
     pub frames: BTreeMap<FrameKind, FrameMetrics>,
     pub groups: BTreeMap<GroupKind, GroupInsets>,
     pub minimised: Size,
@@ -112,37 +119,55 @@ impl LookMetrics {
     #[must_use]
     pub fn frame(&self, kind: FrameKind) -> FrameMetrics {
         let own = self.frames.get(&kind);
+        let normal = self.frames.get(&FrameKind::Normal);
         let fallback = match kind {
             FrameKind::Fullscreen | FrameKind::Bare => None,
-            _ => self.frames.get(&FrameKind::Normal),
+            FrameKind::Dialog | FrameKind::Maximised => {
+                self.frames.get(&FrameKind::Floating).or(normal)
+            }
+            FrameKind::Plain => {
+                return own.copied().unwrap_or(FrameMetrics {
+                    border: normal.map_or(0.0, |f| f.border),
+                    inner: Insets::default(),
+                });
+            }
+            FrameKind::Normal | FrameKind::Floating => normal,
         };
         own.or(fallback).copied().unwrap_or_default()
     }
 
-    /// Border width of a frame, on the edges that have one.
+    /// Border width of a frame, on the edges that have one, in the window's own coordinates: a
+    /// window that is shown at `zoom` has a border as wide on the screen as the others.
     #[must_use]
-    pub fn border_width(&self, kind: FrameKind, style: &StyleOverrides) -> f32 {
+    pub fn border_width(&self, kind: FrameKind, style: &StyleOverrides, zoom: f32) -> f32 {
         let own = self.frame(kind).border;
         if kind == FrameKind::Fullscreen {
-            return own.max(0.0);
+            return own.max(0.0) / zoom;
         }
-        style
+        let width = style
             .border_width
             .unwrap_or(own)
-            .max(style.min_border.unwrap_or(0.0))
-            .max(0.0)
+            .max(style.min_border.unwrap_or(0.0));
+        width.max(0.0) / zoom
     }
 
-    /// Where the client draws inside of `outer`. The only place that works this out.
+    /// Where the client draws inside of `outer`, both in the window's own coordinates. The frame
+    /// keeps its size on the screen at any `zoom`. The only place that works this out.
     #[must_use]
-    pub fn content_rect(&self, kind: FrameKind, style: &StyleOverrides, outer: Rect) -> Rect {
-        let border = self.border_width(kind, style);
+    pub fn content_rect(
+        &self,
+        kind: FrameKind,
+        style: &StyleOverrides,
+        outer: Rect,
+        zoom: f32,
+    ) -> Rect {
+        let border = self.border_width(kind, style, zoom);
         let inner = self.frame(kind).inner;
         Insets {
-            left: border + inner.left,
-            right: border + inner.right,
-            top: border + inner.top,
-            bottom: border + inner.bottom,
+            left: border + inner.left / zoom,
+            right: border + inner.right / zoom,
+            top: border + inner.top / zoom,
+            bottom: border + inner.bottom / zoom,
         }
         .apply(outer)
     }
@@ -172,10 +197,19 @@ mod tests {
         let m = metrics();
         let style = StyleOverrides::default();
         let framed = Rect::new(12.0, 40.0, 196.0, 78.0);
-        assert_eq!(m.content_rect(FrameKind::Normal, &style, OUTER), framed);
-        assert_eq!(m.content_rect(FrameKind::Dialog, &style, OUTER), framed);
-        assert_eq!(m.content_rect(FrameKind::Bare, &style, OUTER), OUTER);
-        assert_eq!(m.content_rect(FrameKind::Fullscreen, &style, OUTER), OUTER);
+        assert_eq!(
+            m.content_rect(FrameKind::Normal, &style, OUTER, 1.0),
+            framed
+        );
+        assert_eq!(
+            m.content_rect(FrameKind::Dialog, &style, OUTER, 1.0),
+            framed
+        );
+        assert_eq!(m.content_rect(FrameKind::Bare, &style, OUTER, 1.0), OUTER);
+        assert_eq!(
+            m.content_rect(FrameKind::Fullscreen, &style, OUTER, 1.0),
+            OUTER
+        );
     }
 
     #[test]
@@ -186,21 +220,62 @@ mod tests {
             ..StyleOverrides::default()
         };
         let no_border = Rect::new(10.0, 38.0, 200.0, 82.0);
-        assert_eq!(m.content_rect(FrameKind::Normal, &style, OUTER), no_border);
+        assert_eq!(
+            m.content_rect(FrameKind::Normal, &style, OUTER, 1.0),
+            no_border
+        );
 
         style.min_border = Some(3.0);
-        assert_eq!(m.border_width(FrameKind::Normal, &style), 3.0);
-        assert_eq!(m.border_width(FrameKind::Bare, &style), 3.0);
-        assert_eq!(m.border_width(FrameKind::Fullscreen, &style), 0.0);
+        assert_eq!(m.border_width(FrameKind::Normal, &style, 1.0), 3.0);
+        assert_eq!(m.border_width(FrameKind::Bare, &style, 1.0), 3.0);
+        assert_eq!(m.border_width(FrameKind::Fullscreen, &style, 1.0), 0.0);
 
-        let content = m.content_rect(FrameKind::Normal, &style, OUTER);
+        let content = m.content_rect(FrameKind::Normal, &style, OUTER, 1.0);
         assert_eq!(content, Rect::new(13.0, 41.0, 194.0, 76.0));
     }
 
     #[test]
     fn content_never_has_a_negative_size() {
         let tiny = Rect::new(0.0, 0.0, 3.0, 3.0);
-        let content = metrics().content_rect(FrameKind::Normal, &StyleOverrides::default(), tiny);
+        let content =
+            metrics().content_rect(FrameKind::Normal, &StyleOverrides::default(), tiny, 1.0);
         assert_eq!((content.w, content.h), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_plain_frame_is_the_border_alone_and_floats_may_differ_from_tiles() {
+        let mut m = metrics();
+        let style = StyleOverrides::default();
+        let content = |m: &LookMetrics, kind| m.content_rect(kind, &style, OUTER, 1.0);
+        let border = Rect::new(12.0, 22.0, 196.0, 96.0);
+        assert_eq!(content(&m, FrameKind::Plain), border);
+
+        // No bar on tiles, one on what floats.
+        let bar = m.frame(FrameKind::Normal);
+        m.frames.insert(FrameKind::Floating, bar);
+        let tile = FrameMetrics {
+            border: 2.0,
+            inner: Insets::default(),
+        };
+        m.frames.insert(FrameKind::Normal, tile);
+        assert_eq!(content(&m, FrameKind::Normal), border);
+        assert_eq!(content(&m, FrameKind::Plain), border);
+        let framed = Rect::new(12.0, 40.0, 196.0, 78.0);
+        for kind in [FrameKind::Floating, FrameKind::Dialog, FrameKind::Maximised] {
+            assert_eq!(content(&m, kind), framed);
+        }
+    }
+
+    #[test]
+    fn a_zoomed_frame_keeps_its_size_on_the_screen() {
+        let m = metrics();
+        let style = StyleOverrides::default();
+        for zoom in [0.25, 0.5, 2.0, 3.0] {
+            let content = m.content_rect(FrameKind::Normal, &style, OUTER, zoom);
+            let near = |a: f32, b: f32| assert!((a * zoom - b).abs() < 0.01, "{a} at {zoom}");
+            near(content.x - OUTER.x, 2.0);
+            near(content.y - OUTER.y, 20.0);
+            near(OUTER.bottom() - content.bottom(), 2.0);
+        }
     }
 }

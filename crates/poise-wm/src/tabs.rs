@@ -40,9 +40,10 @@ pub struct TabBarLayout {
 }
 
 impl WmState {
-    /// Take over what layout must know about the look: so far the height of one row of titles,
-    /// the same on every output. The rest of [`LookMetrics`] is not read yet. Lays nothing out.
+    /// Take over what layout must know about the look, the same on every output: the height of one
+    /// row of titles, and of the bar on a window that floats. Lays nothing out.
     pub fn take_look_metrics(&mut self, metrics: &LookMetrics) {
+        self.look_metrics.clone_from(metrics);
         if let Some(titles) = metrics.groups.get(&GroupKind::Tabs) {
             self.tab_bar_height = titles.per_slot.max(0.0);
         }
@@ -114,6 +115,11 @@ impl WmState {
         } else {
             Rect::new(0.0, index as f32 * row_h, width, row_h)
         })
+    }
+
+    /// Whether the title of `id` is on a tab, in place of a title bar.
+    pub(crate) fn has_tab(&self, id: NodeId) -> bool {
+        self.parent(id).is_some_and(|p| self.has_titles(p)) && self.deco_rect_for_node(id).is_some()
     }
 
     /// Title bar of `id` relative to its parent, if that is tabbed or stacked.

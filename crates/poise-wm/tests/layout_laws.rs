@@ -5,10 +5,12 @@
 use std::collections::BTreeMap;
 
 use poise_math::{Point, Rect};
-use poise_wm::{ALL_LAYOUTS, LayoutEngineKind, OutputId, WindowId, WmCommand, WmSnapshot, WmState};
+use poise_wm::{
+    ALL_LAYOUTS, FloatReason, LayoutEngineKind, OutputId, WindowId, WmCommand, WmSnapshot, WmState,
+};
 use proptest::prelude::*;
 
-const COMMANDS: [&str; 37] = [
+const COMMANDS: [&str; 41] = [
     "splitv",
     "splith",
     "layout tabbed",
@@ -46,6 +48,10 @@ const COMMANDS: [&str; 37] = [
     "swap container with mark m",
     "move container to mark m",
     "poise_layout consume right",
+    "poise_engine floating",
+    "poise_maximize",
+    "border none",
+    "border normal",
 ];
 
 #[derive(Debug, Clone)]
@@ -184,12 +190,38 @@ proptest! {
         prop_assert!(before.structural_eq(&WmSnapshot::capture(&wm)));
     }
 
+    /// What floats has the place that follows from its content's, and a maximised one all that the
+    /// panels leave. On a workspace that is no floating desktop nothing floats for that reason.
+    #[test]
+    fn what_floats_is_where_its_state_says(desk in desks(&ALL_LAYOUTS)) {
+        let wm = desk.build();
+        for ws in wm.workspaces.values().filter(|ws| ws.output.is_some()) {
+            for id in &ws.floating {
+                let c = &wm.containers[id];
+                if c.fullscreen.is_fullscreen() {
+                    continue;
+                }
+                let place = wm.floating_place(*id);
+                let output = &wm.outputs[&ws.output.expect("an output")];
+                let expected = if c.maximised { output.usable_area } else { place };
+                prop_assert_eq!(c.rect, expected);
+                let content = c.floating_rect.size();
+                let frame = place.w - content.w;
+                prop_assert!(frame >= 0.0 && place.h - content.h >= frame);
+                prop_assert!(ws.floats || c.sticky || c.float_reason == FloatReason::Asked);
+            }
+        }
+    }
+
     /// Law 4: past the edge of its screen a window is nearest to the edge of the next one, and the focus
-    /// back and forth finds it again.
+    /// back and forth finds it again. A floating desktop has no edge that windows are beside.
     #[test]
     fn a_window_moved_over_an_edge_is_found_there(desk in desks(&ALL_LAYOUTS)) {
         let mut wm = desk.build();
         let Some(window) = focused_tile(&wm) else { return Ok(()) };
+        if wm.workspaces.values().any(|ws| ws.floats) {
+            return Ok(());
+        }
         let from = wm.focused_output.expect("an output");
         let (way, back) = if from == output(&wm, "O0") {
             ("right", "left")

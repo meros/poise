@@ -87,7 +87,7 @@ impl WmState {
                 "Cannot move fullscreen floating container",
             ));
         }
-        let rect = self.containers[&id].floating_rect;
+        let rect = self.floating_place(id);
         let (dx, dy) = match dir {
             Direction::Left => (-px, 0.0),
             Direction::Right => (px, 0.0),
@@ -325,7 +325,12 @@ impl WmState {
         let Some(from) = self.workspace_of(id).filter(|from| *from != ws) else {
             return;
         };
-        if self.is_floating_toplevel(id) {
+        let floats = self.floats_at(id, ws);
+        if floats && !self.is_floating_toplevel(id) {
+            self.float_on(ws, id, None);
+            return;
+        }
+        if floats {
             let (old, new) = (self.workspace_area(from), self.workspace_area(ws));
             self.add_floating(ws, id);
             if old != new && !self.fullscreen_mode(id).is_fullscreen() {
@@ -350,7 +355,7 @@ impl WmState {
         let Some(ws) = self.workspace_of(destination) else {
             return;
         };
-        if self.is_floating_toplevel(id) {
+        if self.is_floating_toplevel(id) || self.floats_at(id, ws) {
             self.move_to_workspace_node(id, ws);
             return;
         }
@@ -560,7 +565,7 @@ impl WmState {
             target.workspace
         };
         let area = self.workspace_area(ws);
-        let size = self.containers[&id].floating_rect;
+        let size = self.floating_place(id);
         let origin = match position {
             PositionTarget::Center => {
                 let within = if absolute {

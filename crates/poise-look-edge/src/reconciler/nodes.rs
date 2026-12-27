@@ -71,6 +71,13 @@ pub(crate) fn write_part(
     };
     update_node_if_changed(scene, id, visible, z_index, opacity, clip, kind);
     scene.place_rect(id, shape.rect);
+    if scene
+        .get(id)
+        .is_some_and(|n| n.transform != shape.transform)
+        && let Some(n) = scene.get_mut(id)
+    {
+        n.transform = shape.transform;
+    }
 }
 
 pub(crate) fn set_node_rect(

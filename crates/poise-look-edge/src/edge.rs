@@ -9,6 +9,7 @@
 //! its colour: the renderer blends an outline's opacity as clients and the mockup do, in sRGB,
 //! and a colour's alpha in linear light.
 
+mod bar;
 mod brush;
 mod fade;
 mod palette;
@@ -18,9 +19,10 @@ mod strips;
 use std::collections::BTreeMap;
 
 use poise_desktop::{
-    Badge, Desktop, FrameKind, GroupId, Item, Motion, NoticeStyle, Placement, PreviewKind, SpaceId,
+    Badge, Desktop, FrameKind, GroupId, Item, Motion, NoticeStyle, Part, Placement, PreviewKind,
+    SpaceId,
 };
-use poise_math::{LinearRgba, Rect, Srgba};
+use poise_math::{LinearRgba, Point, Rect, Srgba};
 use poise_scene::{
     Corner, HeavySides, Hold, NodeView, SceneGraph, SceneNodeId, SceneNodeKind, TextFont,
     Transition,
@@ -33,6 +35,7 @@ use poise_types::{
 use crate::SceneReconciler;
 use crate::opening::Opening;
 use crate::reconciler::{ReconcilerConfig, remove_aux_node, shadow_part};
+use bar::Bar;
 use brush::{Brush, How, Pane, TagNodes, remove_pane, remove_tag, wider};
 use fade::{Fade, lerp};
 use palette::{Paint, Palette, Ring, Tone, hex, outside_line};
@@ -90,6 +93,11 @@ const BLACK: Srgba = hex(0x00_0000);
 
 /// Height of one row of titles with the room below it.
 pub(crate) fn row_height(config: &ReconcilerConfig) -> f32 {
+    bar_height(config) + STRIP_GAP
+}
+
+/// Height of a tab strip, and of the title bar of a floating window.
+pub(crate) fn bar_height(config: &ReconcilerConfig) -> f32 {
     let font = config.text_measure.as_ref().map_or(0.0, |m| {
         m.line_height(&TextFont::default(), text_px(config))
     });
@@ -98,7 +106,7 @@ pub(crate) fn row_height(config: &ReconcilerConfig) -> f32 {
         // As the default strip has it, at least 4 px above and below the text in its pill.
         _ => STRIP_H.max(font + 4.0 * STRIP_INSET),
     };
-    strip.ceil() + STRIP_GAP
+    strip.ceil()
 }
 
 fn text_px(config: &ReconcilerConfig) -> f32 {
@@ -189,6 +197,7 @@ struct EdgeWindow {
     pin: Pane,
     pin_parts: [Option<SceneNodeId>; 4],
     tag: TagNodes,
+    bar: Bar,
 }
 
 impl EdgeWindow {
@@ -210,6 +219,7 @@ impl EdgeWindow {
             pin: Pane::default(),
             pin_parts: [None; 4],
             tag: TagNodes::default(),
+            bar: Bar::default(),
         }
     }
 
@@ -221,6 +231,7 @@ impl EdgeWindow {
             || !self.ring.done()
             || !self.lift.done()
             || !self.dim.done()
+            || self.bar.changes()
             || !self.shows.done()
             || self.urgent_since.is_some_and(|t| t != BREATHED)
     }
@@ -295,6 +306,17 @@ impl EdgeState {
     #[cfg(test)]
     pub(crate) fn preview_groups(&self) -> impl Iterator<Item = SceneNodeId> + '_ {
         self.previews.iter().filter_map(|(_, panel)| panel.group)
+    }
+
+    /// The part of the frame of `window` that is `local` in `node`.
+    pub(crate) fn part_at(
+        &self,
+        scene: &SceneGraph,
+        window: WindowId,
+        node: SceneNodeId,
+        local: Point,
+    ) -> Option<Part> {
+        self.windows.get(&window)?.bar.part_at(scene, node, local)
     }
 
     /// The glass of the tag on `window`.
@@ -516,6 +538,10 @@ impl SceneReconciler {
         } else {
             p.frame.style.dim_inactive.unwrap_or(style.dim.amount)
         };
+        let hovered = self.hovered_button();
+        let hovered = hovered
+            .filter(|(w, _)| *w == p.window)
+            .map(|(_, part)| part);
         let shows = p.view.map_or(1.0, |v| v.opacity);
         // The new window is not drawn yet, and this one has not made room for it.
         let waits = self.settle.is_held(p.window);
@@ -548,6 +574,7 @@ impl SceneReconciler {
         }
         w.dim.head_in(dim, ring_ms, turns, now_ms);
         w.lift.head(lift, animate, now_ms);
+        w.bar.hover(hovered, ring_ms, turns, now_ms);
         w.shows.head_in(shows, STATE_MS, animate, now_ms);
         w.moving = crossing;
         w.urgent_since = match w.urgent_since {
@@ -573,14 +600,6 @@ impl SceneReconciler {
         };
         let dim = w.dim.draw(now_ms);
         let shows = w.shows.draw(now_ms);
-        let changes = w.changes();
-        if changes != self.edge.changing.contains(&p.window) {
-            if changes {
-                self.edge.changing.push(p.window);
-            } else {
-                self.edge.changing.retain(|w| *w != p.window);
-            }
-        }
         EdgeFrame {
             heavy: heavy.map(Box::new),
             ring: ring.color,
@@ -593,7 +612,7 @@ impl SceneReconciler {
         }
     }
 
-    /// Draw the lines, the marks and the tags of `p` in its group.
+    /// Draw the title bar, the lines, the marks and the tags of `p` in its group.
     pub(crate) fn draw_edge_window(
         &mut self,
         scene: &mut SceneGraph,
@@ -601,6 +620,7 @@ impl SceneReconciler {
         frame: &EdgeFrame,
         at: &Place,
         glass: &BTreeMap<String, LayerEffects>,
+        now_ms: u64,
     ) {
         let Some(mut w) = self.edge.windows.remove(&p.window) else {
             return;
@@ -635,14 +655,14 @@ impl SceneReconciler {
                 at.group,
                 &mut w.hairline,
                 framed && frame.ring_opacity < 0.999,
-                with(Hold::Inner),
+                with(Hold::Inside),
             );
         // Beside the ring it would be a second line.
         let (rim, strength) = palette.rim;
         let rim = (rim, strength * (1.0 - frame.ring_opacity) * lines);
         Draw::line(rim, wider(0.0), 2)
             .corner(Corner::Inner(0.0))
-            .put(scene, at.group, &mut w.rim, framed, with(Hold::Inner));
+            .put(scene, at.group, &mut w.rim, framed, with(Hold::Inside));
 
         let contact = SceneNodeKind::WindowShadow {
             color: frame.contact.color,
@@ -666,7 +686,7 @@ impl SceneReconciler {
         let (color, strength) = frame.dim;
         if strength > 0.001 {
             let over = dimming(color, strength);
-            Draw::solid(LinearRgba { a: 1.0, ..over }, wider(0.0), 1)
+            Draw::solid(LinearRgba { a: 1.0, ..over }, wider(0.0), 3)
                 .opacity(over.a * at.opacity)
                 .corner(Corner::Inner(0.0))
                 .put(
@@ -674,13 +694,14 @@ impl SceneReconciler {
                     at.group,
                     &mut w.dimmer,
                     at.visible,
-                    with(Hold::Inner),
+                    with(Hold::Inside),
                 );
         } else {
             remove_aux_node(scene, &mut w.dimmer);
         }
 
         let brush = self.brush(glass);
+        self.draw_bar(scene, p, at, &brush, &mut w.bar, now_ms);
         if p.sticky && framed {
             let pin = Rect::new(-12.0, -8.0, 24.0, 16.0);
             let how = with(Hold::TopMiddle);
@@ -720,6 +741,14 @@ impl SceneReconciler {
             brush.tag(scene, at.group, &mut w.tag, rect, words, 4, true, how);
         } else {
             remove_tag(scene, &mut w.tag);
+        }
+        let changes = w.changes();
+        if changes != self.edge.changing.contains(&p.window) {
+            if changes {
+                self.edge.changing.push(p.window);
+            } else {
+                self.edge.changing.retain(|w| *w != p.window);
+            }
         }
         self.edge.windows.insert(p.window, w);
     }

@@ -122,6 +122,14 @@ impl NormalMode {
                 pressed,
             } => match hit_test_scene(scene, *pos) {
                 Some(SceneHit::Shell { tag, .. }) => {
+                    if let Some(window) = poise_desktop::window_of_frame(tag) {
+                        // The frame of a window, where it has no part of its own.
+                        return if *pressed {
+                            ModeOutcome::Action(InputAction::Wm(WmCommand::FocusWindow(window)))
+                        } else {
+                            ModeOutcome::Consumed
+                        };
+                    }
                     // A part the shell tagged: never a client's. Tab slots act here.
                     let Some((group, item)) = SceneReconciler::slot_of_tag(tag) else {
                         return ModeOutcome::Consumed;

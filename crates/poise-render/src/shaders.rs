@@ -110,7 +110,18 @@ void main() {
 macro_rules! squircle_sdf_glsl {
     () => {
         r#"
+// A negative radius leaves the top corners square, a negative n the bottom ones: the shape goes on
+// past them, by as much as leaves room for the round ones.
 float sd_squircle(vec2 p, vec2 size, float radius, float n) {
+    if (radius < 0.0) {
+        radius = -radius;
+        p.y += 2.0 * radius;
+        size.y += 2.0 * radius;
+    }
+    if (n < 0.0) {
+        n = -n;
+        size.y += 2.0 * radius;
+    }
     vec2 half_sz = size * 0.5;
     vec2 d = abs(p - half_sz);
     float r = clamp(radius, 0.0, min(half_sz.x, half_sz.y));
@@ -324,7 +335,7 @@ void main() {
 "#,
             $color,
             r#"    vec3 rgb = u_color.rgb;
-    if (u_rim_highlight > 0.001 && (u_corner_radius > 0.5 || u_border_thickness > 0.001)) {
+    if (u_rim_highlight > 0.001 && (abs(u_corner_radius) > 0.5 || u_border_thickness > 0.001)) {
         // Subtle 1px HiDPI inner specular highlight biased toward the top edge.
         float rim = smoothstep(-2.0, -0.4, dist) * smoothstep(0.4, -0.4, dist);
         float top_bias = mix(1.0, 0.25, clamp(v_uv.y, 0.0, 1.0));
@@ -806,7 +817,7 @@ vec4 sample_new_at(vec2 norm_uv) {
 
 void main() {
     float mask = 1.0;
-    if (u_corner_radius > 0.001) {
+    if (abs(u_corner_radius) > 0.001) {
         float dist = sd_squircle(v_local_px, u_rect_size, u_corner_radius, u_squircle_exp);
         float aa = sdf_aa_halfwidth(dist);
         mask = smoothstep(aa, -aa, dist);
@@ -1049,7 +1060,7 @@ float noise_at(vec2 p) {
 
 void main() {
     float mask = 1.0;
-    if (u_corner_radius > 0.001) {
+    if (abs(u_corner_radius) > 0.001) {
         float dist = sd_squircle(v_local_px, u_rect_size, u_corner_radius, u_squircle_exp);
         float aa = sdf_aa_halfwidth(dist);
         mask = smoothstep(aa, -aa, dist);

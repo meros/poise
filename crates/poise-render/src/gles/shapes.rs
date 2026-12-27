@@ -27,7 +27,7 @@ impl GlesPipeline {
         out_w: i32,
         out_h: i32,
     ) {
-        let (radius, exp) = clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent));
+        let (radius, exp) = clip.map_or((0.0, 2.0), Squircle::signed);
         // An unrounded rect that stays axis-aligned on screen gets exact box-filter coverage:
         // sharp on whole pixels, the covered fraction on a fractional edge. The quad grows by one
         // screen pixel on each side so the pixels a fractional edge half covers are shaded.
@@ -125,7 +125,7 @@ impl GlesPipeline {
         out_w: i32,
         out_h: i32,
     ) {
-        let (radius, exp) = clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent));
+        let (radius, exp) = clip.map_or((0.0, 2.0), Squircle::signed);
         let quad = window.expand(blur_radius);
         let transform = Mat4::translation(quad.x + offset[0], quad.y + offset[1], 0.0);
         let p = &self.shadow_prog;

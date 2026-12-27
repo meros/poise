@@ -11,7 +11,7 @@ use crate::command::{
 };
 use crate::criteria::WindowCriteria;
 use crate::glass::LayerEffectsError;
-use crate::id::{NodeId, OutputId};
+use crate::id::{NodeId, OutputId, WorkspaceId};
 use crate::no_effect::{NoEffect, without_effect};
 
 impl WmState {
@@ -147,9 +147,13 @@ impl WmState {
                 inner,
             } => self.run_with_criteria(&criteria, same_match, *inner, events)?,
             WmCommand::SetWorkspaceEngine(kind) => {
-                let ws = self.active_workspace_id();
-                let ws = ws.ok_or_else(|| CommandError::failed("No workspace is focused"))?;
+                let ws = self.focused_workspace()?;
                 self.choose_layout(ws, kind);
+                self.set_floats(ws, false, events);
+            }
+            WmCommand::FloatWorkspace => {
+                let ws = self.focused_workspace()?;
+                self.set_floats(ws, true, events);
             }
             WmCommand::Layout(cmd) => self.say_to_layout(&cmd, events)?,
             WmCommand::SetFloatingSnap(on) => {
@@ -349,6 +353,11 @@ impl WmState {
             )));
         }
         self.run_on_matches(cmd, events)
+    }
+
+    fn focused_workspace(&self) -> Result<WorkspaceId, CommandError> {
+        self.active_workspace_id()
+            .ok_or_else(|| CommandError::failed("No workspace is focused"))
     }
 
     /// `output <name>|* power`.

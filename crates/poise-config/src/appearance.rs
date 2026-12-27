@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use poise_math::{Oklch, SpringConfig};
 use poise_types::{
-    CornerShape, EdgeSettings, FontDescription, LookKind, MotionKind, MotionTime, Setting,
+    Border, CornerShape, EdgeSettings, FontDescription, LookKind, MotionKind, MotionTime, Setting,
     TitleBars, WindowDim,
 };
 use poise_wm::{HideEdgeBorders, SmartBorders, WindowBlur, WindowShadow};
@@ -59,6 +59,10 @@ pub struct AppearanceConfig {
     /// Optional border width for floating containers (`default_floating_border`);
     /// `None` inherits `border_width`.
     pub floating_border_width: Option<f32>,
+    /// `default_floating_border normal|pixel|none`: whether floating windows have a title bar.
+    /// Without it they have one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub floating_border: Option<Border>,
     /// Sway `smart_borders on|no_gaps|off`.
     pub smart_borders: SmartBorders,
     /// Sway `hide_edge_borders none|smart|smart_no_gaps`.
@@ -109,6 +113,7 @@ impl Default for AppearanceConfig {
             look: LookKind::Edge,
             border_width: 2.0,
             floating_border_width: None,
+            floating_border: None,
             smart_borders: SmartBorders::Off,
             hide_edge_borders: HideEdgeBorders::None,
             corner_radius: 12.0,
@@ -252,7 +257,10 @@ impl AppearanceConfig {
                 self.border_width = *w;
                 self.explicit.border_width = true;
             }
-            Setting::FloatingBorderWidth(w) => self.floating_border_width = Some(*w),
+            Setting::FloatingBorder(border, w) => {
+                self.floating_border = Some(*border);
+                self.floating_border_width = Some(*w);
+            }
             Setting::CornerRadius(r) => {
                 self.corner_radius = *r;
                 self.explicit.corner_radius = true;
@@ -332,7 +340,10 @@ impl AppearanceConfig {
         let time = |kind, ms| Setting::Animation(kind, MotionTime(ms));
         let mut now: BTreeMap<String, String> = [
             Setting::BorderWidth(a.border_width),
-            Setting::FloatingBorderWidth(a.floating_border_width.unwrap_or(a.border_width)),
+            Setting::FloatingBorder(
+                a.floating_border.unwrap_or(Border::Normal),
+                a.floating_border_width.unwrap_or(a.border_width),
+            ),
             Setting::CornerRadius(a.corner_radius),
             Setting::SmartCornerRadius(a.smart_corner_radius),
             Setting::Blur(a.blur.enabled),

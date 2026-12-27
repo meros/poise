@@ -23,7 +23,7 @@ use crate::seams::Seam;
 use crate::state::WmState;
 use crate::tiled_drop::Drop;
 use crate::tree::{LayoutMode, Workspace};
-use crate::tree_layout::{Spacing, arrange_floating, enclose_children, layout_subtree};
+use crate::tree_layout::{Spacing, enclose_children, layout_subtree};
 
 mod change;
 
@@ -125,7 +125,9 @@ impl WmState {
                 }
             }
         }
-        arrange_floating(w, spacing, &mut self.containers);
+        for id in w.floating.clone() {
+            layout_subtree(id, self.floating_outer(id), spacing, &mut self.containers);
+        }
         debug_assert_eq!(self.audit_order(ws), Ok(()));
     }
 

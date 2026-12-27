@@ -6,7 +6,9 @@ mod rules;
 mod words;
 
 use poise_shell::input_settings::InputChange;
-use poise_types::{BadValue, HideCursor, LookKind, Privacy, Setting, TitleClass, TitleColors};
+use poise_types::{
+    BadValue, Border, HideCursor, LookKind, Privacy, Setting, TitleClass, TitleColors,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -248,7 +250,10 @@ pub enum WmCommand {
     /// `layout default`: back to the split layout from before `tabbed` or `stacking`.
     LayoutDefault,
     LayoutToggle(LayoutToggle),
+    /// `poise_engine <name>`: how the tiles of the workspace are laid out. Windows open as tiles.
     SetWorkspaceEngine(LayoutEngineKind),
+    /// `poise_engine floating`: windows open floating on the workspace.
+    FloatWorkspace,
     /// `poise_layout ...`: a command for the engine of the focused workspace.
     Layout(EngineCommand),
     /// `floating_snap on|off|toggle`: snap dragged floating windows to output edges and corners.
@@ -278,15 +283,20 @@ pub enum WmCommand {
         #[serde(default)]
         global: bool,
     },
+    /// `poise_maximize [enable|disable|toggle]`: a floating window fills the space that the panels
+    /// leave. `None` toggles.
+    SetMaximised(Option<bool>),
     ToggleSticky,
     SetSticky(bool),
     /// `urgent enable|disable`: the window asks for attention, or no longer.
     SetUrgent(bool),
-    SetBorderNone(bool),
-    /// `border toggle`: a border, or none.
+    /// `border normal|pixel|none [<width>]`.
+    SetBorder {
+        border: Border,
+        width: Option<f32>,
+    },
+    /// `border toggle`: no border, or what the window has without a rule.
     ToggleBorder,
-    /// `border pixel <n>`: a border of this width around the window.
-    SetBorderWidth(f32),
     /// `opacity [set|plus|minus] <n>`.
     SetOpacity(Adjust),
     /// `dim_inactive <n>`: how much the window is dimmed without focus.

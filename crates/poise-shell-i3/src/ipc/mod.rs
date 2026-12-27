@@ -85,8 +85,8 @@ pub fn drawn_frames(look: &dyn Look, desktop: &Desktop) -> DrawnFrames {
         .placements()
         .map(|p| {
             let metrics = look.metrics_of(p.plan.output);
-            // Of the place in the layout, also for a window that is shown zoomed out in it.
-            let border = metrics.border_width(p.frame.kind, &p.frame.style) * p.zoom;
+            // Of the place in the layout, also for a window that is shown zoomed in it.
+            let border = metrics.border_width(p.frame.kind, &p.frame.style, 1.0);
             let border = border.round() as i32;
             let content = Rect::new(
                 (p.content.x - p.outer.x) * p.zoom,
@@ -185,8 +185,9 @@ pub fn debug_dump(host: &mut impl IpcHost, engine: Option<&str>) -> Value {
             .as_str()
             .and_then(|name| wm.find_workspace_by_name(name))
             .and_then(|id| wm.workspaces.get(&id))
-            .map(|ws| ws.layout_engine);
-        workspace["layout_engine"] = json!(layout);
+            .map(|ws| (ws.layout_engine, ws.floats));
+        workspace["layout_engine"] = json!(layout.map(|(engine, _)| engine));
+        workspace["floats"] = json!(layout.is_some_and(|(_, floats)| floats));
     }
     let mut dump = json!({
         "version": env!("CARGO_PKG_VERSION"),

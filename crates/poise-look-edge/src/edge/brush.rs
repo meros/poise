@@ -53,6 +53,7 @@ pub(crate) struct Draw {
     z: i32,
     opacity: f32,
     clip: Option<Squircle>,
+    turn: f32,
     corner: Corner,
 }
 
@@ -64,6 +65,7 @@ impl Draw {
             z,
             opacity: 1.0,
             clip: None,
+            turn: 0.0,
             corner: Corner::Own,
         }
     }
@@ -106,6 +108,18 @@ impl Draw {
         self.clip((radius > 0.0).then(|| Squircle::new(radius, 2.0)))
     }
 
+    /// Less of it shows, by the factor `part`.
+    pub(super) const fn faded(mut self, part: f32) -> Self {
+        self.opacity *= part;
+        self
+    }
+
+    /// Turned by `angle` around its middle, in a window that it follows.
+    pub(super) const fn turned(mut self, angle: f32) -> Self {
+        self.turn = angle;
+        self
+    }
+
     pub(super) const fn clip(mut self, clip: Option<Squircle>) -> Self {
         self.clip = clip;
         self
@@ -141,6 +155,7 @@ impl Draw {
             let r = self.rect;
             let part = Part {
                 by: [r.x, r.y, r.right(), r.bottom()],
+                turn: self.turn,
                 ..Part::new(hold, self.corner)
             };
             write_part(scene, (parent, id), part, shows, z, opacity, clip, kind);

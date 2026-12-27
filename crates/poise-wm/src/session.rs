@@ -227,11 +227,13 @@ impl WmState {
         meta.app_id = app_id;
         meta.pid = pid;
         self.skip_matching_rules(window);
+        let mut events = Vec::new();
         if new_title {
-            vec![WmEvent::WindowTitleChanged { window }]
-        } else {
-            Vec::new()
+            events.push(WmEvent::WindowTitleChanged { window });
         }
+        // What its app asks for is known only now, and with it the frame.
+        self.finish_changes(&mut events);
+        events
     }
 }
 

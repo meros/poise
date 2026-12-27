@@ -10,7 +10,7 @@ use poise_desktop::{
 };
 use poise_math::Rect;
 use poise_shell::Edges;
-use poise_types::{OutputId, WindowId};
+use poise_types::{Border, OutputId, WindowId};
 
 use crate::gaps::{OwnGaps, SideGaps};
 use crate::id::{NodeId, WorkspaceId};
@@ -206,7 +206,7 @@ impl DesktopCache {
         };
         p.outer = outer;
         p.plan.frame = outer;
-        p.content = metrics.content_rect(p.frame.kind, &p.frame.style, outer);
+        p.content = metrics.content_rect(p.frame.kind, &p.frame.style, outer, p.zoom);
         true
     }
 
@@ -269,6 +269,7 @@ struct Settings {
     side_gaps: SideGaps,
     smart_gaps: SmartGaps,
     floating_border_width: Option<f32>,
+    floating_border: Option<Border>,
     smart_borders: SmartBorders,
     hide_edge_borders: HideEdgeBorders,
     smart_corner_radius: bool,
@@ -330,6 +331,7 @@ impl Inputs {
             side_gaps: wm.side_gaps,
             smart_gaps: wm.smart_gaps,
             floating_border_width: wm.floating_border_width,
+            floating_border: wm.floating_border,
             smart_borders: wm.smart_borders,
             hide_edge_borders: wm.hide_edge_borders,
             smart_corner_radius: wm.smart_corner_radius,

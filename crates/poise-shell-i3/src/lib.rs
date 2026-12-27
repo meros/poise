@@ -438,33 +438,6 @@ impl ShellI3 {
         }
     }
 
-    /// The size to tell each window when its frame is the rect given: what the look's frame for
-    /// it leaves. The same rule as the content that is drawn (`LookMetrics::content_rect`).
-    pub fn configure_sizes(
-        &mut self,
-        world: &World,
-        frames: impl IntoIterator<Item = (WindowId, poise_math::Rect)>,
-    ) -> Vec<(WindowId, (i32, i32))> {
-        self.refresh_look_scales(world);
-        let styles = self.presence.styles(&self.wm);
-        let metrics = self.look.output_metrics(&self.look_scales);
-        let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
-        frames
-            .into_iter()
-            .map(|(window, rect)| {
-                let content = desktop.placement(window).map_or(rect, |p| {
-                    self.look.metrics_of(p.plan.output).content_rect(
-                        p.frame.kind,
-                        &p.frame.style,
-                        rect,
-                    )
-                });
-                let (_, _, w, h) = content.to_i32_rounded();
-                (window, (w.max(1), h.max(1)))
-            })
-            .collect()
-    }
-
     /// The WM asked to configure `window`: its plan gets a new serial, so the engine sends a
     /// configure even when nothing in it changed.
     pub fn request_configure(&mut self, window: WindowId) {
@@ -709,12 +682,11 @@ impl ShellI3 {
         self.wm.event(world, event)
     }
 
-    /// Where a toplevel that has not mapped yet would go: `window`, already in the copy `world`,
-    /// is opened into the copy `wm` as [`Event::WindowOpened`] would open it, and made fullscreen if it asked before its first commit. Nothing of the shell
-    /// changes; the engine reads the rect and the states off `wm` for the initial configure.
-    /// The first configure of a window that has not mapped (`Shell::preview_open`): worked
-    /// out on a copy of the WM. Until it maps, the windows already there keep their place,
-    /// their size and the focus (as in sway, only a mapped toplevel is in the layout).
+    /// The first configure of a window that has not mapped (`Shell::preview_open`): `window` is
+    /// opened into a copy of the WM as [`Event::WindowOpened`] would open it, and made fullscreen
+    /// if it asked before its first commit. The size is (0, 0) when the app chooses it. Nothing of
+    /// the shell changes: until it maps, the windows already there keep their place, their size and
+    /// the focus (as in sway, only a mapped toplevel is in the layout).
     pub(crate) fn open_preview(
         &mut self,
         world: &World,
@@ -730,35 +702,26 @@ impl ShellI3 {
             };
             let _ = wm.event(world, &Event::Request { window, request });
         }
-        let rect = wm.frame_rect(window)?;
-        let fullscreen = wm.is_window_fullscreen(window);
-        let floating = wm
-            .window_to_node
-            .get(&window)
-            .is_some_and(|&nid| wm.is_floating(nid));
-        let states = poise_shell::WindowStates {
-            tiled: if fullscreen || floating {
-                poise_shell::Edges::NONE
-            } else {
-                poise_shell::Edges::ALL
-            },
-            fullscreen,
-            activated: wm.focused_window() == Some(window),
-            ..poise_shell::WindowStates::default()
-        };
-        let output = wm.window_output(window);
-        // The content size comes from the look's frame of the window in that layout: measure it
-        // on the copy, with a cache of its own, and put the real ones back.
+        let chooses = wm.app_chooses_size(world, window);
+        // The copy is laid out with a cache of its own, as the real one will be.
         let real_wm = std::mem::replace(&mut self.wm, wm);
         let real_cache = std::mem::take(&mut self.desktop_cache);
-        let size = self.configure_sizes(world, [(window, rect)])[0].1;
+        let placed = self.current_desktop(world).placement(window);
+        let preview = placed.map(|p| {
+            let (_, _, w, h) = p.content.to_i32_rounded();
+            poise_shell::OpenPreview {
+                size: if chooses {
+                    (0, 0)
+                } else {
+                    (w.max(1), h.max(1))
+                },
+                states: p.plan.states,
+                output: p.plan.output,
+            }
+        });
         self.wm = real_wm;
         self.desktop_cache = real_cache;
-        Some(poise_shell::OpenPreview {
-            size,
-            states,
-            output,
-        })
+        preview
     }
 }
 

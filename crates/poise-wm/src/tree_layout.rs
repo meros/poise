@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use poise_math::Rect;
 
 use crate::id::NodeId;
-use crate::tree::{Container, ContainerKind, LayoutMode, Workspace};
+use crate::tree::{Container, ContainerKind, LayoutMode};
 
 /// Default logical height of a single tab/stack title bar row in pixels.
 pub const DEFAULT_TAB_BAR_HEIGHT: f32 = 26.0;
@@ -165,18 +165,6 @@ fn normalize_fractions(
         }
     }
     normalized
-}
-
-pub(crate) fn arrange_floating(
-    workspace: &Workspace,
-    spacing: Spacing,
-    containers: &mut BTreeMap<NodeId, Container>,
-) {
-    for &id in &workspace.floating {
-        if let Some(rect) = containers.get(&id).map(|c| c.floating_rect) {
-            layout_subtree(id, rect, spacing, containers);
-        }
-    }
 }
 
 /// Give every container below `id` that holds others the rect around them, and return the one

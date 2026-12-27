@@ -104,11 +104,14 @@ pub struct QuadShape {
 impl QuadShape {
     /// All of a quad of `size`, within `clip`.
     pub fn whole((w, h): (f32, f32), clip: Option<Squircle>) -> Self {
-        let (radius, exponent) = clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent));
+        let clip = clip.unwrap_or(Squircle::new(0.0, 2.0));
+        // A side that the shape goes on past is no edge of it: an edge would be soft, and what is
+        // below would show between two pieces of one window.
+        let [above, below] = clip.past;
         Self {
-            rect: [0.0, 0.0, w, h],
-            radii: [radius; 4],
-            exponent,
+            rect: [0.0, -above, w, h + above + below],
+            radii: [clip.radius; 4],
+            exponent: clip.exponent,
         }
     }
 

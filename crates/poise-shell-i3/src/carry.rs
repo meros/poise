@@ -15,7 +15,7 @@ use poise_types::WindowId;
 use poise_wm::{Grab, Over, TiledDrag, WmCommand, WmEvent};
 
 use crate::ShellI3;
-use crate::hold::{Owner, Why};
+use crate::hold::{Owner, PICK_UP, Why};
 use crate::pointer::DragEdges;
 
 /// A window that the pointer carries.
@@ -198,6 +198,13 @@ impl ShellI3 {
         at: Point,
         fx: &mut Effects,
     ) {
+        // A hand is not quite still when it clicks, and here that would undo the maximising.
+        if let Hand::At(from) = hand
+            && at.distance_to(from) < PICK_UP
+            && self.wm.is_filling(carry.window)
+        {
+            return;
+        }
         // Made at the first motion, from where the press was: a press without motion leaves a
         // window that still animates alone.
         let grab = match hand {

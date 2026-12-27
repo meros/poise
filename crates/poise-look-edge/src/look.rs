@@ -4,8 +4,9 @@ use std::any::Any;
 use std::collections::BTreeMap;
 
 use poise_desktop::{
-    Desktop, GroupId, ItemKey, Look, LookMetrics, NoticeStyle, Panels, Surroundings,
+    Desktop, GroupId, ItemKey, Look, LookMetrics, NoticeStyle, Panels, Part, PartAt, Surroundings,
 };
+use poise_math::Point;
 use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
 use poise_shell::World;
 use poise_types::{OutputId, WindowId};
@@ -110,6 +111,14 @@ impl Look for SceneReconciler {
 
     fn set_hovered_tab(&mut self, hovered: Option<(GroupId, ItemKey)>) -> bool {
         Self::set_hovered_tab(self, hovered)
+    }
+
+    fn part_at(&self, scene: &SceneGraph, point: Point) -> Option<PartAt> {
+        Self::part_at(self, scene, point)
+    }
+
+    fn set_hovered_button(&mut self, hovered: Option<(WindowId, Part)>) -> bool {
+        Self::set_hovered_button(self, hovered)
     }
 
     fn as_any(&self) -> &dyn Any {

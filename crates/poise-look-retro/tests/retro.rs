@@ -695,6 +695,10 @@ fn i3_desktop(look: &RetroLook) -> (WmState, Desktop, OutputId) {
         },
     );
     let _ = editor;
+    // Poise draws the title bars of all of them.
+    for window in wm.window_to_node.keys().copied().collect::<Vec<_>>() {
+        wm.set_window_decoration(window, poise_shell::DecorationWish::Server);
+    }
     let metrics_map = BTreeMap::from([(output, metrics)]);
     let desktop = DesktopCache::default()
         .desktop(&wm, &metrics_map, &BTreeMap::new())
@@ -763,11 +767,19 @@ fn every_part_of_the_i3_desktop_maps_back_to_its_hit() {
             Item::Window(p) => {
                 let key = ItemKey::Window(p.window);
                 let pts = frame_points(p.outer, p.content);
-                // i3 has no menu and closes from the same box.
-                expect("close", pts.menu, part(key, Part::Close));
-                expect("title", pts.title, part(key, Part::Title));
-                // No minimise and no maximise on i3: the title reaches to the corner.
-                expect("title end", pts.maximise, part(key, Part::Title));
+                // The title of a window in a group is on its tab.
+                if p.frame.parts.contains(poise_desktop::PartKind::Title) {
+                    // i3 has no menu and closes from the same box.
+                    expect("close", pts.menu, part(key, Part::Close));
+                    expect("title", pts.title, part(key, Part::Title));
+                    // Only what floats is maximised: else the title reaches to the corner.
+                    let end = if p.frame.parts.contains(poise_desktop::PartKind::Maximise) {
+                        Part::Maximise
+                    } else {
+                        Part::Title
+                    };
+                    expect("title end", pts.maximise, part(key, end));
+                }
                 expect("client", pts.client, Target::Client(p.window));
                 if p.frame.parts.contains(poise_desktop::PartKind::Edge) {
                     for (edge, at) in &pts.edges {

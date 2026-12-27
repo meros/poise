@@ -198,7 +198,7 @@ impl SceneReconciler {
             opacity: paint.opacity,
             parts: paint.parts,
         };
-        self.draw_edge_window(scene, p, &paint.frame, &place, around.layer_effects);
+        self.draw_edge_window(scene, p, &paint.frame, &place, around.layer_effects, now_ms);
     }
 
     /// The geometry of `p` where it is laid out at `outer`, with its content at `content`.
@@ -208,7 +208,7 @@ impl SceneReconciler {
         let view = p.view.unwrap_or(poise_desktop::View::REST);
         let pivot = p.carried.unwrap_or(outer.center());
         let scale = f64::from(view.scale);
-        let border = f64::from(self.metrics.1.border_width(p.frame.kind, style));
+        let border = f64::from(self.metrics.1.border_width(p.frame.kind, style, p.zoom));
         // On the small copy that the pointer carries the ring keeps its width: it grows outwards.
         let ring = border
             * if p.carried.is_some() {
@@ -223,6 +223,7 @@ impl SceneReconciler {
             ring,
             ring_out: ring - border * scale,
             radius: radius / f64::from(p.zoom) * scale,
+            pixel: scale / f64::from(p.zoom),
             parts: if fullscreen { 0.0 } else { 1.0 },
             ..Geometry::new(outer, content, view.scale, view.offset, pivot)
         }

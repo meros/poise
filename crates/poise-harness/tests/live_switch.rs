@@ -337,7 +337,7 @@ fn a_switch_to_the_31_look_and_back_keeps_the_desktop() {
         ("four", "move container to workspace 7"),
     ] {
         let mut app = InputTestClient::connect(&desk.wayland_socket);
-        app.open_toplevel(name);
+        app.open_with_bar_of_poise(name);
         app.roundtrip();
         let _ = desk.command(after);
         apps.push(app);

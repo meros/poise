@@ -159,6 +159,8 @@ impl WmState {
             smart_gaps: self.smart_gaps,
             border_width: self.border_width,
             floating_border_width: self.floating_border_width,
+            floating_border: self.floating_border,
+            look_metrics: self.look_metrics.clone(),
             smart_borders: self.smart_borders,
             hide_edge_borders: self.hide_edge_borders,
             smart_corner_radius: self.smart_corner_radius,
@@ -305,8 +307,10 @@ impl WmState {
                 && let Some(c) = self.containers.get_mut(&id)
             {
                 // It floated as a part of a group, which had the place.
+                let group = &now.containers[&now.toplevel(id)];
                 c.floating_rect = was.rect;
-                c.sticky = now.containers[&now.toplevel(id)].sticky;
+                c.sticky = group.sticky;
+                c.float_reason = group.float_reason;
             }
             self.window_to_node.insert(window, id);
             self.reset_size(id);
@@ -326,10 +330,14 @@ impl WmState {
             if now.scratchpad.contains(&now.toplevel(id)) {
                 self.scratchpad.push(id);
             }
-            if !floats {
+            if floats && now.is_hidden(id) {
+                // It stays in the scratchpad.
+            } else if !self.floats_at(id, ws) {
                 self.add_tiling(ws, id);
-            } else if !now.is_hidden(id) {
+            } else if floats {
                 self.add_floating(ws, id);
+            } else {
+                self.float_on(ws, id, None);
             }
             kept.push(id);
         }

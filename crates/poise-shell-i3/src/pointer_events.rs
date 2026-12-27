@@ -42,15 +42,19 @@ impl ShellI3 {
         // The shell's menu and its notice take the pointer from the window below them.
         if self.pointer_over_menu(eng.scene(), at) || self.on_config_notice(at) {
             self.leave_seam(fx);
+            self.point_at_edge(eng, None, fx);
             return Handled::Yes;
         }
         let ModeOutcome::ForwardToClient { .. } = outcome else {
             self.leave_seam(fx);
+            self.point_at_edge(eng, None, fx);
             return Handled::Yes;
         };
         if self.hover_seam(eng, at, fx) {
+            self.edge_cursor_at(eng.scene(), None);
             return Handled::Yes;
         }
+        self.point_at_edge(eng, Some(at), fx);
         // Focus follows the mouse for windows; an exclusive layer surface keeps the keyboard.
         if !quiet && self.config.focus_follows_mouse.is_enabled() && !eng.world().seat().layer_focus
         {
@@ -58,6 +62,13 @@ impl ShellI3 {
             self.focus_follows_pointer(eng, at, window, fx);
         }
         Handled::No
+    }
+
+    /// The cursor says which edge of a floating window is at `at`.
+    fn point_at_edge(&mut self, eng: &dyn Engine, at: Option<Point>, fx: &mut Effects) {
+        if let Some(shape) = self.edge_cursor_at(eng.scene(), at) {
+            fx.push(Effect::CursorShape(shape));
+        }
     }
 
     /// The window at `at` that can get the focus from the pointer: not one behind another tab, whose

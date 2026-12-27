@@ -154,7 +154,7 @@ their own. `animation_duration_ms 0` turns off everything that moves, whatever `
 | `gaps` | As sway: `inner`, `outer`, `horizontal`, `vertical`, `top`, `right`, `bottom`, `left`, up to `500`. All but `inner` may be negative, to take back the inner gap at the edges. Default `gaps inner 4` and `gaps outer 0` |
 | `smart_gaps`, `smart_borders` | As sway |
 | `hide_edge_borders` | `none`, `smart` and `smart_no_gaps` |
-| `default_border`, `default_floating_border` | `none` or `pixel <width>`, with `0` to `20`. Default `pixel 2`; floating windows as the others |
+| `default_border`, `default_floating_border` | `none`, `normal <width>` or `pixel <width>`, with `0` to `20`. Default `normal 2`; floating windows as the others. For floating windows, `default_floating_border normal` leaves the title bar to Poise when the app does, and `pixel` gives them a border only. Tiles have no title bar in the look `edge` |
 | `floating_modifier` | As sway, also to resize tiles. Default `Mod4`; sway has none |
 | `floating_minimum_size`, `floating_maximum_size` | As sway |
 | `focus_follows_mouse`, `focus_wrapping` | As sway |
@@ -299,7 +299,8 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `poise_look edge\|retro` | Changes the look at once. It stays, also over a live switch, until the config names another look and is reloaded |
 | `poise_overview [toggle\|open\|close]` | Opens or closes the overview, all workspaces as small live pictures (`overview` works too) |
 | `poise_workspace_title <workspace> <text>` | What the overview calls that workspace. Without a text: its own name again |
-| `poise_engine manual\|dwindle\|master-stack\|scrolling` | Layout of the focused workspace: see [LAYOUTS.md](LAYOUTS.md) |
+| `poise_engine manual\|dwindle\|master-stack\|scrolling\|floating` | Layout of the focused workspace; with `floating`, windows open floating there: see [LAYOUTS.md](LAYOUTS.md) |
+| `poise_maximize [enable\|disable\|toggle]` | A floating window fills the space that the panels leave, and goes back to its place. Fails for a tile |
 | `poise_layout ...` | A change inside that layout: `master_count`, `master_ratio`, `stack_zoom`, `promote`, `column_width`, `scroll`, `center`, `consume`, `expel`, `toggle_split`, `swap_split`, `balance`, `preselect` |
 | `poise_window_scale <factor>\|+<d>\|-<d>\|reset` | Shows a window larger or smaller, without telling the app |
 | `poise_undo`, `poise_redo` | Takes back the last step, or does it again: what an AI agent changed, a tile you dropped, or an edge you dragged. Only the layout goes back: screens, settings such as gaps, and what an app says of itself stay as they are now. Fails when there is none |
@@ -387,7 +388,8 @@ failed, as `swaymsg` does.
 | `hide_edge_borders vertical\|horizontal\|both` | The borders stay |
 | `hide_edge_borders --i3` | Write `hide_lone_tab on` |
 | `titlebar_border_thickness` | Nothing |
-| `default_border normal\|csd`, `default_floating_border normal\|csd` | Read as `pixel`. The width counts |
+| `default_border normal` | Read as `pixel`: a tile has no title bar. The width counts |
+| `default_border csd`, `default_floating_border csd` | Read as `normal`: an app that wants its own title bar has it |
 | The colour after the picture in `output <name> bg` | The space that the picture leaves free keeps the default colour |
 | `bindsym` and `bindcode` for mouse buttons | Nothing |
 | `--input-device` for `bindsym`, `bindcode` and `bindgesture` | The binding is for every device |
@@ -408,7 +410,7 @@ file is silent, as in sway. Of `client.focused` and the others, only the colours
 
 | Command | What Poise does |
 | --- | --- |
-| `border normal`, `border csd` | Read as `border pixel`, with a warning |
+| `border csd` | Read as `border normal`, with a warning |
 | `output` with a part of sway's that Poise does not have, `bg` with a colour after the picture, `transform` with `clockwise` | The other parts count, with a warning |
 | `title_format` with `%title` and the like | Fails: the window keeps its own title. `title_format %title` alone takes a fixed text away |
 | `urgent deny` | Fails: the app may still ask for attention |
@@ -595,6 +597,7 @@ These have no default value and are left out above:
 | --- | --- |
 | `appearance.font` | As sway's `font`: `"Sans Medium 10"`. Without it, the system's sans-serif |
 | `appearance.floating_border_width` | Number. Without it, `border_width` |
+| `appearance.floating_border` | `"normal"`, `"pixel"` or `"none"`, as `default_floating_border` |
 | `appearance.shadow.inactive_color`, `appearance.titles` | Easier in sway's syntax |
 | `appearance.edge.corner_shape` | As in `poise_edge`. Without it, `corner_exponent` |
 | `appearance.edge.open_scale` | As in `poise_edge`. Without it, `appearance.open_scale` |

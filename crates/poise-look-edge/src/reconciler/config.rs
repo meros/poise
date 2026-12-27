@@ -173,8 +173,8 @@ impl ReconcilerConfig {
         }
     }
 
-    /// What layout must know about this look: a border on every edge, and one row of titles per
-    /// group. The same on every output, as sway's font height is.
+    /// What layout must know about this look: a border on every edge, a title bar on what
+    /// floats, and one row of titles per group. The same on every output, as sway's font height is.
     #[must_use]
     pub fn metrics(&self) -> LookMetrics {
         let mut metrics = LookMetrics::default();
@@ -183,6 +183,15 @@ impl ReconcilerConfig {
             inner: Insets::default(),
         };
         metrics.frames.insert(FrameKind::Normal, frame);
+        // Tiles have no title bar, and that of a floating window is as high as the tab strip.
+        let floating = FrameMetrics {
+            inner: Insets {
+                top: edge::bar_height(self),
+                ..Insets::default()
+            },
+            ..frame
+        };
+        metrics.frames.insert(FrameKind::Floating, floating);
         let titles = GroupInsets {
             insets: Insets::default(),
             per_slot: edge::row_height(self),

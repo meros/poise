@@ -18,7 +18,10 @@ pub use camera::Camera;
 pub use frame::{
     Badge, Frame, FrameKind, FrameMetrics, GroupInsets, Insets, LookMetrics, StyleOverrides,
 };
-pub use hit::{Hit, Modifiers, Part, PartKind, PartPointer, PartSet, PointerAction, ResizeEdge};
+pub use hit::{
+    Hit, Modifiers, Part, PartKind, PartPointer, PartSet, PointerAction, ResizeEdge, frame_tag,
+    window_of_frame,
+};
 pub use look::{Look, NoticeStyle, Panels, PartAt, Surroundings};
 
 define_id!(SpaceId, "space");

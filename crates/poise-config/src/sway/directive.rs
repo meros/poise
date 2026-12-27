@@ -4,9 +4,10 @@ use std::path::Path;
 
 use poise_types::{LookKind, Setting, TitleClass, TitleColors};
 use poise_wm::{
-    BORDER_NORMAL, FocusWrapping, HideEdgeBorders, LayoutMode, NoEffect, ParseCommandError,
-    SmartBorders, SmartGaps, WorkspaceAssignment, is_word_of_sway_only, parse_assign_rule,
-    parse_for_window_rule, parse_gap, parse_private_layer, parse_sway_commands, set_gap,
+    BORDER_CSD, BORDER_NORMAL, FocusWrapping, HideEdgeBorders, LayoutMode, NoEffect,
+    ParseCommandError, SmartBorders, SmartGaps, WorkspaceAssignment, is_word_of_sway_only,
+    parse_assign_rule, parse_for_window_rule, parse_gap, parse_private_layer, parse_sway_commands,
+    set_gap,
 };
 
 use super::words::strip_exec_prefix;
@@ -87,8 +88,12 @@ impl ParseCtx {
             "hide_edge_borders" => self.hide_edge_borders(d),
             name if Setting::NAMES.contains(&name) => {
                 self.setting(name, d.args, d.at);
-                if name.starts_with("default_") && matches!(value, Some("normal" | "csd")) {
-                    self.no_effect(d.at, BORDER_NORMAL);
+                match (name, value) {
+                    ("default_border", Some("normal")) => self.no_effect(d.at, BORDER_NORMAL),
+                    ("default_border" | "default_floating_border", Some("csd")) => {
+                        self.no_effect(d.at, BORDER_CSD);
+                    }
+                    _ => {}
                 }
             }
             "floating_modifier" => {

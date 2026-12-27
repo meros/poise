@@ -3,7 +3,8 @@
 
 use poise_math::{Point, Rect};
 use poise_wm::{
-    LayoutMode, OutputId, WindowId, WmState, WorkspaceAssignment, WorkspaceId, parse_sway_commands,
+    FloatReason, LayoutMode, NodeId, OutputId, WindowId, WmState, WorkspaceAssignment, WorkspaceId,
+    parse_sway_commands,
 };
 use proptest::prelude::*;
 
@@ -261,6 +262,10 @@ const COMMANDS: &[&str] = &[
     "poise_engine scrolling",
     "poise_engine dwindle",
     "poise_engine manual",
+    "poise_engine floating",
+    "poise_maximize",
+    "border none",
+    "border pixel 3",
     "poise_workspace_title 1 first",
 ];
 
@@ -418,10 +423,16 @@ proptest! {
         // A screen that comes leaves the focus of what covers all screens to the next command.
         quietly(&mut wm, "nop");
         let (before, now) = (facts(&wm), picture(&wm));
-        // How a window that the step does not know is held.
+        // How a window that the step does not know is held. One that floats for its desktop does so
+        // as long as that is one.
+        let floats = |wm: &WmState, id: NodeId| {
+            let up = std::iter::successors(Some(id), |n| wm.containers[n].parent);
+            let asked = |n: NodeId| wm.containers[&n].float_reason == FloatReason::Asked;
+            wm.is_floating(id) && up.last().is_some_and(asked)
+        };
         let held = |wm: &WmState| {
             let new = wm.window_to_node.iter().filter(|(w, _)| w.raw() > 3);
-            new.map(|(w, n)| (*w, wm.is_floating(*n), wm.is_scratchpad_hidden(*n)))
+            new.map(|(w, n)| (*w, floats(wm, *n), wm.is_scratchpad_hidden(*n)))
                 .collect::<Vec<_>>()
         };
         let held_before = held(&wm);

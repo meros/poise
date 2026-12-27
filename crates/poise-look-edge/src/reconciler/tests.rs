@@ -128,7 +128,7 @@ impl LookRig {
         let p = desktop.placement(window).expect("placed");
         self.look
             .metrics_of(p.plan.output)
-            .content_rect(p.frame.kind, &p.frame.style, p.outer)
+            .content_rect(p.frame.kind, &p.frame.style, p.outer, 1.0)
     }
 }
 

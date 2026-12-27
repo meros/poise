@@ -263,7 +263,7 @@ fn gtk4_protocols_dmabuf_decoration_viewporter_fractional_scale_and_subsurfaces(
     client.request_decoration();
     assert_eq!(
         client.state.decoration_mode,
-        Some(zxdg_toplevel_decoration_v1::Mode::ServerSide)
+        Some(zxdg_toplevel_decoration_v1::Mode::ClientSide)
     );
 
     client.bind_fractional_scale();

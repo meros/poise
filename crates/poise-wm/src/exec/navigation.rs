@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use poise_math::Point;
+
 use super::{CommandResult, Target};
 use crate::command::{CommandError, Direction, FocusLayer};
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
@@ -156,7 +158,22 @@ impl WmState {
         descend: bool,
         events: &mut Vec<WmEvent>,
     ) -> CommandResult {
+        let covered = target
+            .container
+            .is_some_and(|id| self.fullscreen_ancestor(id).is_some());
+        let floats = !covered
+            && self
+                .workspaces
+                .get(&target.workspace)
+                .is_some_and(|w| w.floats);
         let next = match target.container {
+            Some(id) if floats => {
+                self.neighbour_in_sight(target.workspace, id, dir)
+                    .or_else(|| {
+                        let output = self.next_output(target.workspace, dir)?;
+                        self.entry_of_output(output, dir)
+                    })
+            }
             None => self
                 .next_output(target.workspace, dir)
                 .and_then(|output| self.entry_of_output(output, dir)),
@@ -185,6 +202,14 @@ impl WmState {
             return Some(self.focus_inactive(fullscreen));
         }
         let root = self.root_of(ws)?;
+        if self.workspaces.get(&ws)?.floats {
+            // The one nearest to where the focus comes from.
+            let nearest = self.windows_in_sight(ws).into_iter().min_by(|a, b| {
+                let along = |id| self.along(id, dir).0;
+                along(*a).total_cmp(&along(*b))
+            });
+            return Some(nearest.unwrap_or(root));
+        }
         let entry = self.entry_tile(ws, dir);
         Some(entry.map_or(root, |id| self.focus_inactive_window(id).unwrap_or(id)))
     }
@@ -263,10 +288,47 @@ impl WmState {
         self.beyond_workspace(ws, dir).or_else(|| wrap_to.map(into))
     }
 
+    /// How far the center of `id` is in direction `dir`, and where it is across that.
+    fn along(&self, id: NodeId, dir: Direction) -> (f32, f32) {
+        let rect = self.screen_rect(id);
+        let center = rect.map_or(Point::ZERO, |r| r.center());
+        let (along, across) = if dir.is_horizontal() {
+            (center.x, center.y)
+        } else {
+            (center.y, center.x)
+        };
+        (if dir.is_forward() { along } else { -along }, across)
+    }
+
+    /// The windows of `ws` that are not behind a tab.
+    fn windows_in_sight(&self, ws: WorkspaceId) -> Vec<NodeId> {
+        let windows = self.window_to_node.iter();
+        windows
+            .filter(|(_, id)| self.workspace_of(**id) == Some(ws))
+            .filter(|(w, _)| self.is_window_visible(**w))
+            .map(|(_, id)| *id)
+            .collect()
+    }
+
+    /// On a floating desktop: the window nearest to `id` in direction `dir`, tile or not. Its
+    /// center is ahead, and at most twice as far to the side.
+    fn neighbour_in_sight(&self, ws: WorkspaceId, id: NodeId, dir: Direction) -> Option<NodeId> {
+        let (from, beside) = self.along(id, dir);
+        let ahead = |n: NodeId| {
+            let (along, across) = self.along(n, dir);
+            let (far, aside) = (along - from, (across - beside).abs());
+            (far > 0.5 && aside <= 2.0 * far).then_some((n, far + aside))
+        };
+        let near = |a: &(NodeId, f32), b: &(NodeId, f32)| a.1.total_cmp(&b.1);
+        let windows = self.windows_in_sight(ws).into_iter();
+        let next = windows.filter(|n| *n != id && !self.has_ancestor(*n, id));
+        next.filter_map(ahead).min_by(near).map(|(n, _)| n)
+    }
+
     /// The floating container whose center is the closest one in direction `dir`.
     fn floating_neighbour(&self, id: NodeId, dir: Direction) -> Option<NodeId> {
         let along = |n: NodeId| {
-            let center = self.containers[&n].floating_rect.center();
+            let center = self.floating_outer(n).center();
             if dir.is_horizontal() {
                 center.x
             } else {

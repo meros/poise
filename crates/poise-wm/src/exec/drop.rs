@@ -1,5 +1,7 @@
 //! The drop of a dragged tile: [`WmCommand::DropWindow`](crate::command::WmCommand::DropWindow).
 
+use poise_math::{Point, Rect};
+
 use super::CommandResult;
 use crate::command::{CommandError, Direction};
 use crate::id::{NodeId, WindowId, WorkspaceId};
@@ -35,7 +37,9 @@ impl WmState {
                 if !self.workspaces.contains_key(&ws) {
                     return Err(gone());
                 }
-                if let Put::Refused(why) = self.put_tile(id, ws, at) {
+                if ws != from && at == Spot::New && self.floats_at(id, ws) {
+                    self.move_to_workspace_node(id, ws);
+                } else if let Put::Refused(why) = self.put_tile(id, ws, at) {
                     return Err(CommandError::failed(why));
                 }
             }
@@ -71,11 +75,12 @@ impl WmState {
                     }
                     self.move_to_workspace_node(id, ws);
                 }
-                if let Some(c) = self.containers.get_mut(&id) {
-                    c.floating_rect.x = x as f32;
-                    c.floating_rect.y = y as f32;
+                // On another workspace it may be a tile.
+                if self.is_floating_toplevel(id) {
+                    let size = self.floating_place(id).size();
+                    let at = Point::new(x as f32, y as f32);
+                    self.set_floating_outer(id, Rect::from_origin_size(at, size));
                 }
-                self.mark_dirty(ws);
             }
         }
         let now = self.workspace_of(id).ok_or_else(gone)?;

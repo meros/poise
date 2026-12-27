@@ -114,7 +114,8 @@ fn hints_from_the_world_place_a_new_window() {
     assert!(floats(&wm, fixed));
     assert_eq!(meta(&wm, fixed).shell, WindowShell::Xwayland);
     let rect = wm.window_rect(fixed).expect("placed");
-    assert_eq!((rect.w, rect.h), (300.0, 200.0));
+    // The client draws 300 x 200, in a border of 2.
+    assert_eq!((rect.w, rect.h), (304.0, 204.0));
 }
 
 #[test]
