@@ -243,11 +243,20 @@ impl PoiseState {
         self.with_shell(|shell, me| me.prune_unused_textures_with(shell));
     }
 
+    /// [`Self::prune_unused_textures_with`], if a surface or what the shell retains is another
+    /// than at the last time.
+    pub(super) fn prune_what_was_let_go(&mut self, shell: &dyn Shell) {
+        let (surfaces, retained) = &self.pruned_at;
+        if *surfaces != self.scene.surfaces.generation() || *retained != shell.retained_buffers() {
+            self.prune_unused_textures_with(shell);
+        }
+    }
+
     pub(super) fn prune_unused_textures_with(&mut self, shell: &dyn Shell) {
         let mut live_ids = self.shown_buffers();
-        for id in shell.retained_buffers() {
-            live_ids.insert(id);
-        }
+        let retained = shell.retained_buffers();
+        live_ids.extend(&retained);
+        self.pruned_at = (self.scene.surfaces.generation(), retained);
         self.committed_buffers.retain(|id, _| live_ids.contains(id));
         self.gles_textures.retain(|id, _| live_ids.contains(id));
         self.vulkan_textures.retain(|id| live_ids.contains(id));

@@ -179,6 +179,7 @@ Full steps are in [INSTALL.md](INSTALL.md).
 
 #### Fixed
 
+- **Frozen windows:** Chrome no longer stops at times after a change of look or window size.
 - **Video players:** `mpv` at scale 1 and `ffplay` on some scaled screens now open their window.
 - **X11 apps:** They no longer fail to start at times, and their menus no longer stay away.
 - **Ended programs:** Programs that exit no longer stay in the process list.
