@@ -16,6 +16,7 @@ pub mod idle_inhibit;
 pub mod input_devices;
 pub mod input_protocols;
 pub mod ipc_host;
+mod keep_ready;
 pub mod keyboard_leds;
 pub mod keys;
 pub mod late_pointer;

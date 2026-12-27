@@ -142,6 +142,7 @@ impl PoiseState {
     /// resources owned by a destroyed `wl_surface` (subsurfaces, cursors, popups, bare surfaces).
     pub(crate) fn forget_surface(&mut self, key: &ObjectId) {
         self.pending_toplevels.remove(key);
+        self.forget_ready_window(key);
         self.toplevel_policy.forget_surface(key);
         self.activation.forget_surface(key);
         self.forget_dnd_icon_surface(key);
@@ -573,14 +574,8 @@ impl CompositorHandler for PoiseState {
             } else {
                 None
             };
-            if returned.is_some()
-                || self
-                    .scene
-                    .surfaces
-                    .get(sid)
-                    .and_then(|s| s.live_buffer)
-                    .is_some()
-            {
+            let drawn = self.scene.surfaces.get(sid).and_then(|s| s.live_buffer);
+            if returned.is_some() || (drawn.is_some() && !self.stays_ready(surface)) {
                 self.open_toplevel(surface, toplevel, sid, returned);
                 world_changed = true;
                 just_materialized = true;

@@ -280,6 +280,9 @@ pub struct PoiseConfig {
     pub strip_swipe_fingers: u32,
     pub startup_exec: Vec<String>,
     pub startup_exec_always: Vec<String>,
+    /// `poise_keep_ready <command>` (Poise): start it ahead of time, and open that window when
+    /// `exec` runs the same command.
+    pub keep_ready: Vec<String>,
     /// Sway `xwayland enable|disable|force`.
     pub xwayland: XwaylandMode,
     /// GPU renderer selection (`auto`, `gles`, `vulkan`).
@@ -352,6 +355,7 @@ impl Default for PoiseConfig {
             strip_swipe_fingers: 3,
             startup_exec: Vec::new(),
             startup_exec_always: Vec::new(),
+            keep_ready: Vec::new(),
             xwayland: XwaylandMode::default(),
             renderer: RendererBackendConfig::default(),
             ai_socket: false,
@@ -422,6 +426,7 @@ impl PoiseConfig {
             child_env: Vec::new(),
             snapshot_format: 0,
             settle_hold_ms: Some(self.layout.settle_hold_ms),
+            keep_ready: self.keep_ready.clone(),
             crossfade_ms: self.appearance.animates().then(|| {
                 let moving = self.appearance.edge.animation.moving;
                 moving.map_or(self.appearance.animation_duration_ms, |t| t.0)
