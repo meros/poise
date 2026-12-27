@@ -13,6 +13,7 @@ use smithay::reexports::drm::control::{
 use tracing::warn;
 
 use crate::drm::edid::EdidHdr;
+use crate::outputs::HDR_BY_DEFAULT;
 
 /// Linux DRM `DRM_STATIC_METADATA_TYPE1`.
 pub const DRM_STATIC_METADATA_TYPE1: u32 = 0;
@@ -278,10 +279,6 @@ impl PretendHdr {
     }
 }
 
-/// Whether an output that supports HDR10 shows it when nothing in the config or over IPC says
-/// `hdr on|off`. Off only until the owner has tried HDR on the built-in panel: it is not known
-/// yet whether that panel still follows the backlight in HDR. Flip this to `true` after the trial.
-pub const HDR_BY_DEFAULT: bool = false;
 /// How long a VT switch may take to pause the session before HDR comes back.
 const LEAVE_LIMIT: Duration = Duration::from_secs(2);
 /// Failed frames in a row that take an output that has shown HDR back to SDR. One can be a

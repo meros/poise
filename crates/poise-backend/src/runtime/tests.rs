@@ -640,8 +640,8 @@ fn hdr_try_goes_back_unless_it_is_kept() {
 
 #[test]
 fn emergency_exit_works_while_input_is_held() {
-    use crate::drm::health::EmergencyChord;
     use crate::keys::PhysicalKey;
+    use crate::keys::emergency::EmergencyChord;
     use smithay::backend::input::KeyState::{Pressed, Released};
     const CTRL: u32 = 37;
     const ALT: u32 = 64;
