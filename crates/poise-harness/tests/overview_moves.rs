@@ -423,7 +423,8 @@ fn the_marked_windows_workspace_goes_to_another_screen() {
     config.custom_keybindings = keys.custom_keybindings;
     let comp = HeadlessCompositor::start_with_two_outputs(W as u32, H as u32, config);
     let mut desk = Desk::new(comp);
-    desk.run("workspace 2");
+    // Not "2": without keys for workspaces the second screen starts on that one.
+    desk.run("workspace 5");
     let (c, d) = (desk.open("c"), desk.open("d"));
     desk.run("workspace 1");
     let a = desk.open("a");
@@ -435,7 +436,7 @@ fn the_marked_windows_workspace_goes_to_another_screen() {
     assert!(desk.drawn(c)[0] > W && desk.drawn(d)[0] > W);
     assert!(desk.drawn(a)[0] < W);
     assert_eq!((desk.active(), marked(&desk)), (true, Some(c)));
-    assert_eq!(desk.workspace(), "2");
+    assert_eq!(desk.workspace(), "5");
 
     // From the other side: the focus is on that screen now, and the marked window is not.
     for _ in 0..3 {
