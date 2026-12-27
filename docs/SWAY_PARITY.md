@@ -200,6 +200,7 @@ Because Poise is different:
   (`floating_snap off` turns it off). Sway leaves it where it is let go.
 - `poise_engine master-stack` has no nested splits to act on: windows move in one flat order,
   `resize width` moves the edge between the columns, and `resize height` gives an error.
+- `poise_engine dwindle` has splits of its own, so `split` and `layout` change only the tree below it.
 - On and off words are `enable`, `on`, `yes`, `true`, `1`, `active`, their opposites, and `toggle`.
   Anything else is an error; sway reads unknown words as `disable`.
 

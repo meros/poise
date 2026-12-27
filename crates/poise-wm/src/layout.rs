@@ -10,9 +10,11 @@ use crate::command::{Direction, ResizeEdge};
 use crate::id::{NodeId, WindowId};
 use crate::tree::{Container, ContainerKind, LayoutMode, Workspace};
 
+mod dwindle;
 mod master_stack;
 mod scrolling;
 
+pub use dwindle::DwindleLayout;
 pub use master_stack::MasterStackLayout;
 pub use scrolling::{Column, ColumnWidth, ScrollingLayout};
 
@@ -73,6 +75,8 @@ pub enum LayoutEngineKind {
     MasterStack,
     /// Columns on a strip wider than the output, and a viewport onto it (niri, PaperWM).
     Scrolling,
+    /// Each new window takes half of the focused one (Hyprland, bspwm).
+    Dwindle,
 }
 
 impl LayoutEngineKind {
@@ -103,6 +107,15 @@ impl EngineView<'_> {
             .get(&id)
             .and_then(Container::as_leaf)
             .map(|m| m.window)
+    }
+
+    /// The container of the tiled window `window`.
+    #[must_use]
+    pub fn node_of(&self, window: WindowId) -> Option<NodeId> {
+        self.windows
+            .iter()
+            .copied()
+            .find(|n| self.window_of(*n) == Some(window))
     }
 
     /// The tiled window before or after `id` in the flat order.
@@ -225,6 +238,14 @@ pub enum EngineCommand {
     Consume(Direction),
     /// The focused window leaves its column for a new one right of it.
     Expel,
+    /// The focused window and what it shares its split with lie the other way.
+    ToggleSplit,
+    /// The two halves of the focused window's split trade places.
+    SwapSplit,
+    /// Every window gets the same area.
+    Balance,
+    /// The next window opens at this side of the focused one. `None` takes that back.
+    Preselect(Option<Direction>),
 }
 
 /// What the WM does after an engine took a command.
@@ -236,6 +257,8 @@ pub struct EngineOutcome {
     pub focus: Option<NodeId>,
     /// The first window, which the user moves, trades places in the tree with the second.
     pub swap: Option<(NodeId, NodeId)>,
+    /// The user chose where the next window opens ([`LayoutEngine::opens_at`]).
+    pub side_chosen: bool,
 }
 
 impl EngineOutcome {
@@ -245,6 +268,7 @@ impl EngineOutcome {
             relayout: true,
             focus: None,
             swap: None,
+            side_chosen: false,
         }
     }
 }
@@ -360,6 +384,11 @@ pub trait LayoutEngine {
         None
     }
 
+    /// The side of `window` that the next window opens at, when the user chose one.
+    fn opens_at(&self, _window: WindowId) -> Option<Direction> {
+        None
+    }
+
     /// The windows that are shown zoomed out, for an engine that does that.
     fn zoom(&self) -> Option<Zoom> {
         None
@@ -377,6 +406,8 @@ pub struct EngineState {
     pub master_stack: MasterStackLayout,
     #[serde(skip_serializing_if = "ScrollingLayout::is_default")]
     pub scrolling: ScrollingLayout,
+    #[serde(skip_serializing_if = "DwindleLayout::is_default")]
+    pub dwindle: DwindleLayout,
 }
 
 impl EngineState {
@@ -391,6 +422,7 @@ impl EngineState {
             LayoutEngineKind::ManualTree => &self.manual,
             LayoutEngineKind::MasterStack => &self.master_stack,
             LayoutEngineKind::Scrolling => &self.scrolling,
+            LayoutEngineKind::Dwindle => &self.dwindle,
         }
     }
 
@@ -399,6 +431,7 @@ impl EngineState {
             LayoutEngineKind::ManualTree => &mut self.manual,
             LayoutEngineKind::MasterStack => &mut self.master_stack,
             LayoutEngineKind::Scrolling => &mut self.scrolling,
+            LayoutEngineKind::Dwindle => &mut self.dwindle,
         }
     }
 }

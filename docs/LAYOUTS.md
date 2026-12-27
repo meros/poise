@@ -29,6 +29,7 @@ they were. A workspace that never left the manual tree serializes exactly as bef
 | Engine | `poise_engine` | State | Commands |
 | --- | --- | --- | --- |
 | Manual i3 tree | `manual` | the tree | all of sway's |
+| Dwindle | `dwindle` | a binary tree of splits (orientation, ratio), the side chosen for the next window | `poise_layout preselect left\|right\|up\|down\|off`, `toggle_split`, `swap_split`, `balance`; `move` trades places, `resize` moves the nearest edge |
 | Master-stack | `master-stack` | master count, master ratio, zoom of the stack | `poise_layout master_count +1\|-1\|N`, `master_ratio +5\|-5\|P`, `stack_zoom toggle\|on\|off\|+10\|-10\|P`, `promote`; `resize width` moves the edge between the columns |
 | Scrolling strip | `scrolling` | columns (windows, width, active row), viewport, held | `poise_layout column_width cycle\|+N\|-N\|Nppt\|Npx`, `consume left\|right`, `expel`, `scroll <px>`, `scroll end`, `center`; `move` reorders columns, `resize width` changes the column |
 
@@ -38,13 +39,13 @@ they were. A workspace that never left the manual tree serializes exactly as bef
 There is no default binding. From a terminal:
 
 ```sh
-swaymsg poise_engine scrolling      # or master-stack
+swaymsg poise_engine dwindle        # or master-stack, or scrolling
 swaymsg poise_engine manual         # back to the i3 tree
 ```
 
 A look at another engine changes nothing: back on `manual`, the splits, tabs, sizes and floating
 windows are as they were. What you do meanwhile stays: in master-stack `move` trades places in the
-tree, and a window that opened or closed did so in the tree too. `layout tabbed` and the other tree
+tree (dwindle and the strip have an order of their own), and a window that opened or closed did so in the tree too. `layout tabbed` and the other tree
 commands change the tree below the engine, so they show when you go back
 (`crates/poise-wm/tests/tree_commands.rs`).
 
@@ -52,11 +53,52 @@ sway does not check the command of a `bindsym` until the key is pressed (`sway -
 SwayFX 0.6.2), so these lines can stand in a config that sway reads too:
 
 ```
+bindsym Mod4+Ctrl+d poise_engine dwindle
 bindsym Mod4+Ctrl+m poise_engine master-stack
 bindsym Mod4+Ctrl+n poise_engine scrolling
 bindsym Mod4+Ctrl+t poise_engine manual
 bindsym Mod4+Ctrl+w poise_layout column_width cycle
 ```
+
+### Dwindle
+
+A new window takes half of the focused one, along its longer side: to the right in a wide place,
+below in a tall one. You never have to say `split` first, and only the window that is split changes
+size. Hyprland's default layout and bspwm work this way.
+
+```
+bindsym Mod4+Ctrl+Left poise_layout preselect left
+bindsym Mod4+Ctrl+Up poise_layout preselect up
+bindsym Mod4+t poise_layout toggle_split
+bindsym Mod4+b poise_layout balance
+```
+
+- **The next window.** `preselect <side>` chooses where the next window opens beside the focused one,
+  once. The look marks that side, as after a `split` in the manual tree. `off` takes it back.
+- **The split.** `toggle_split` turns the split of the focused window between side by side and above
+  each other, `swap_split` swaps its halves, and `balance` gives every window the same area.
+- **Closing.** What was beside a closed window takes its place. Splits in there turn if that place is
+  now wide instead of tall, or the other way round. So does everything when the screen turns.
+- **Splits that stay.** A split that you chose (`preselect`, `toggle_split`, a dropped tile) never
+  turns, and resizing turns none. In Hyprland a resize can, unless `preserve_split` is on.
+- **Focus and move.** `focus <dir>` goes straight across the edge; of two windows there, to the one
+  that had the focus last. `move <dir>` trades places with the window that `focus` would go to.
+- **Drag a tile.** Dropped on the edge of another window it splits that one, on the centre the two
+  trade places ([TILED_DRAG.md](TILED_DRAG.md)).
+- **Going back to an old build.** A Poise without this layout does not know the word. After
+  `poise-host ctl back` to one, the apps stay but every workspace is laid out anew, so first put
+  each dwindle workspace on `poise_engine manual`.
+
+Where it comes from, and what was left out:
+
+| Mechanism | Found in | Here |
+| --- | --- | --- |
+| Split the focused window | Hyprland dwindle, bspwm `longest_side` | `dwindle` |
+| The new window goes where the pointer is | Hyprland `force_split 0`, `smart_split` | Left out: the same key would give different results. `preselect` says it instead |
+| Splits follow the shape of their place at every change | Hyprland without `preserve_split` | Only when a neighbour closes or the screen turns |
+| Always spiral, or always turn | bspwm `spiral`, `alternate` | Left out: they ignore the shape of the place |
+| A master column | dwm, xmonad, rivertile, Hyprland master | `master-stack` |
+| A strip that scrolls | niri, PaperWM | `scrolling` |
 
 ### Zoom out the stack, and promote
 

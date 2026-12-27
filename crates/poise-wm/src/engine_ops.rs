@@ -116,6 +116,9 @@ impl WmState {
             self.lifted = Some(id);
             self.announce_window(id, ContainerChange::Move, events);
         }
+        if outcome.side_chosen {
+            self.split_command_seq = self.split_command_seq.wrapping_add(1);
+        }
         if outcome.relayout {
             self.mark_dirty(ws);
         }

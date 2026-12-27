@@ -204,12 +204,7 @@ impl LayoutEngine for MasterStackLayout {
                     ..EngineOutcome::default()
                 });
             }
-            _ => {
-                return Err(format!(
-                    "The {} layout has no columns to scroll",
-                    self.name()
-                ));
-            }
+            _ => return Err(format!("The {} layout has no such command", self.name())),
         }
         Ok(EngineOutcome::relayout())
     }
