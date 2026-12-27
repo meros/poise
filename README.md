@@ -18,7 +18,7 @@ launcher, control panel, notifications and lock screen; Poise draws the glass of
 works without the other. On GitHub, [a test in Posture's
 repository](https://github.com/meros/posture/blob/main/nix/pair-test.nix) installs and uses them
 together in a NixOS virtual machine, covering login, launcher, lock, password dialog, screen
-sharing, and log out. This is version 0.9, an early version: see [Limitations](#limitations).
+sharing, and log out. This is an early version (0.10): see [Limitations](#limitations).
 
 ## Features
 
@@ -106,6 +106,9 @@ Try it in a window or check your config first:
 poise --nested --exec alacritty
 poise --check-config
 ```
+
+These follow the newest `main`. To stay on a [release](https://github.com/meros/poise/releases), put
+its tag at the end: `github:meros/poise/<tag>`.
 
 Keep another session to log in to. [docs/INSTALL.md](docs/INSTALL.md) has the full steps and the
 way back.
