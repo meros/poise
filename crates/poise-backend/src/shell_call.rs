@@ -109,7 +109,9 @@ impl PoiseState {
             Effect::Spawn(cmd) if self.shell_starting => self.startup_commands.push(cmd),
             Effect::Spawn(cmd) => {
                 let place = shell.place();
-                self.spawn_app(&cmd, place);
+                if !self.use_ready_window(&cmd, place.as_ref()) {
+                    self.spawn_app(&cmd, place);
+                }
             }
             Effect::SwitchVt(vt) => {
                 info!(vt, "VT switch requested");
@@ -171,6 +173,8 @@ impl PoiseState {
         self.transactions
             .set_hold_ms(config.settle_hold_ms.unwrap_or(crate::transaction::HOLD_MS));
         self.engine_config = config;
+        let ready = self.engine_config.keep_ready.clone();
+        self.set_keep_ready(&ready);
         if input_changed {
             let input = self.engine_config.input.clone();
             // Programs started from now on get the new pointer theme.
@@ -205,6 +209,7 @@ impl PoiseState {
             self.cursor_dirty = true;
         }
         self.tell_input_news();
+        self.open_ready_windows();
         for trigger in std::mem::take(&mut self.deferred_switch_triggers) {
             self.handle_switch_trigger(trigger);
         }

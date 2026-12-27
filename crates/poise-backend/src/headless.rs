@@ -408,6 +408,7 @@ where
         "poise headless compositor ready"
     );
     on_ready(&runtime.wayland_label, &cfg.ipc_socket);
+    state.start_keep_ready();
 
     if let Some(cmd) = cfg
         .exec_on_start

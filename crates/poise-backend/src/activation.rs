@@ -83,7 +83,7 @@ fn parent_in_stat(stat: &str) -> Option<i32> {
     rest.split_whitespace().nth(1)?.parse().ok()
 }
 
-fn parent_of(pid: i32) -> Option<i32> {
+pub(crate) fn parent_of(pid: i32) -> Option<i32> {
     parent_in_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
@@ -176,6 +176,11 @@ impl PoiseState {
         if let Ok(pid) = i32::try_from(pid) {
             self.activation.starts.push(Start { pid, token });
         }
+    }
+
+    /// The window of `surface` opens with `token`, as if its app had handed it over.
+    pub(crate) fn token_for_window(&mut self, surface: &WlSurface, token: XdgActivationToken) {
+        self.activation.early.insert(surface.id(), token);
     }
 
     /// The token of the app that opens a window: the one it handed over, else that of the

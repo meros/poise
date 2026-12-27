@@ -187,6 +187,9 @@ Full steps are in [INSTALL.md](INSTALL.md).
 - **A workspace you move to another screen stays there:** Holding the key a little long no longer
   brings it back, and a nudge of the mouse no longer takes the focus back to the old screen. `move
   workspace to output <direction>` stops at the last screen instead of going round as in sway.
+- **Windows that open at once:** `poise_keep_ready alacritty` starts a terminal ahead of time, and the
+  key that runs `alacritty` then shows it with its prompt, about 10 ms after the press instead of some
+  hundred. Off until you ask for it. [How it works](SETTINGS.md#windows-that-open-at-once)
 - **Fullscreen video:** A window that fills the screen, such as Chrome or mpv, can go straight to
   the screen without being drawn, which saves work. Seen on an external 4K screen only.
   [When, and why not](DIRECT_SCANOUT.md)

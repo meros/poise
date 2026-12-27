@@ -519,6 +519,7 @@ settle_hold_ms 80
 poise_overview_gesture 3
 poise_strip_gesture off
 poise_ai_socket on
+poise_keep_ready $term -e top
 smart_gaps inverse_outer
 smart_borders no_gaps
 hide_edge_borders smart_no_gaps
@@ -553,6 +554,7 @@ unknown_magic_directive 42
     );
     assert!(cfg.floating_modifier.inverse);
     assert!(cfg.ai_socket);
+    assert_eq!(cfg.keep_ready, ["foot -e top"]);
     assert!(
         !parse_sway_config("gaps inner 4").ai_socket,
         "off by default"

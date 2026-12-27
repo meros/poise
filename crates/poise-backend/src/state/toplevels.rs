@@ -160,6 +160,7 @@ impl XdgShellHandler for PoiseState {
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let key = surface.wl_surface().id();
         self.pending_toplevels.remove(&key);
+        self.forget_ready_window(&key);
         self.toplevel_policy.forget_surface(&key);
         if let Some(&window_id) = self.surface_to_window.get(&key) {
             let _ = self.unmap_toplevel(window_id, surface.wl_surface());

@@ -56,6 +56,7 @@ const ENGINE_KEYS: &[&str] = &[
     "outputs_off",
     "suspended",
     "settings",
+    "keep_ready",
 ];
 
 /// What the next Poise gets. The host keeps it without looking inside.
@@ -95,6 +96,9 @@ struct Snapshot {
     /// What else commands and clients changed since the config was read.
     #[serde(default, deserialize_with = "poise_shell::config::or_default")]
     settings: EngineSettings,
+    /// The programs that are started and whose window waits for their command.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    keep_ready: Vec<(String, i32)>,
 }
 
 /// Outputs powered off in the last Poise, from the snapshot in the welcome. Read before the
@@ -335,6 +339,7 @@ impl PoiseState {
             self.expect_touchscreen();
         }
         self.suspension.restore(snapshot.suspended);
+        self.restore_keep_ready(snapshot.keep_ready);
         self.restore_keyboard_locks(snapshot.settings.caps_lock, snapshot.settings.num_lock);
         if snapshot.xkb_layout > 0
             && let Some(keyboard) = self.seat.get_keyboard()
@@ -680,6 +685,7 @@ impl PoiseState {
                 .map(|(_, o)| o.name.clone())
                 .collect(),
             settings: self.engine_settings(),
+            keep_ready: self.keep_ready.told(),
         };
         snapshot.windows.sort_unstable_by_key(|(w, ..)| *w);
         let dh = self.display_handle.backend_handle();

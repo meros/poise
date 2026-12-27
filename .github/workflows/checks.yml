@@ -1,4 +1,5 @@
 # What every pull request has to pass. It must answer within minutes: slow checks are in main.yml.
+# scripts/merge-queue.sh runs the same on several pull requests together: change both.
 #
 # Safe for a pull request from anybody: GitHub's own runners, a token that can only read, no
 # secrets. Only main writes the cache. GitHub keeps what a pull request's run stores apart from

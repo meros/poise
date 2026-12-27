@@ -245,6 +245,7 @@ impl ParseCtx {
             }
             "exec" => self.exec(d, |c| &mut c.startup_exec),
             "exec_always" => self.exec(d, |c| &mut c.startup_exec_always),
+            "poise_keep_ready" => self.exec(d, |c| &mut c.keep_ready),
             // No effect in sway either; there for i3 configs.
             "client.placeholder" | "client.background" => {}
             word if is_word_of_sway_only(word) => {
