@@ -773,13 +773,18 @@ impl DrmRuntime {
         let read = (!due.is_empty()).then(crate::desktop_compat::monotonic_now);
         // However often the mouse reports, what it holds moves once a frame.
         if !self.held_frame_comes(state) {
-            let dt = if state.scene.has_active_animations() {
+            let dt = if state.motion_runs() {
                 self.step_between_refreshes(&due)
             } else {
                 0.0
             };
+            if dt == 0.0 {
+                // It is drawn at the next refresh, on its way since now.
+                let since = self.springs.since(crate::desktop_compat::monotonic_now());
+                state.scene.begins_after(since.as_secs_f64());
+            }
             state.sync_scene(dt);
-            self.springs.ran(state.scene.has_active_animations());
+            self.springs.ran(state.motion_runs());
             state.rebase_pointer();
         }
 

@@ -362,9 +362,7 @@ impl NestedHooks {
         self.force_render
             || state.scene.damage.is_dirty()
             || state.held_motion_waits()
-            || state.scene.has_active_animations()
-            || state.look_animating()
-            || state.look_settling()
+            || state.motion_runs()
             || state.pending_screenshot_path.is_some()
             || state.screencopy.pending_count() > 0
             || state.has_pending_frame_callbacks()
@@ -403,7 +401,7 @@ impl BackendLoopHooks for NestedHooks {
         self.last_frame = Instant::now();
 
         state.sync_scene(dt);
-        self.springs_ran = state.scene.has_active_animations();
+        self.springs_ran = state.motion_runs();
         state.rebase_pointer();
         if let Some(vulkan) = &mut self.vulkan {
             vulkan.scene.ensure_wallpaper(state, true);
@@ -694,9 +692,7 @@ impl OffscreenHooks {
         self.force_render
             || state.scene.damage.is_dirty()
             || state.held_motion_waits()
-            || state.scene.has_active_animations()
-            || state.look_animating()
-            || state.look_settling()
+            || state.motion_runs()
             || state.pending_screenshot_path.is_some()
             || state.screencopy.pending_count() > 0
             || state.has_pending_frame_callbacks()
@@ -739,7 +735,7 @@ impl BackendLoopHooks for OffscreenHooks {
         self.last_frame = Instant::now();
 
         state.sync_scene(dt);
-        self.springs_ran = state.scene.has_active_animations();
+        self.springs_ran = state.motion_runs();
         state.rebase_pointer();
         self.offscreen.ensure_wallpaper(state);
         self.offscreen.service_captures(state);

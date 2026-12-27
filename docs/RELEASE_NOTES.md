@@ -152,6 +152,10 @@ Full steps are in [INSTALL.md](INSTALL.md).
 - **Workspace motion:** A switch fades one workspace out and the next one in, a little smaller below
   it, and keys go there at once. Moving a workspace between screens is one motion. Use
   `poise_edge { animation move off }` for a cut. Animations step evenly when the computer is busy.
+- **Windows move as one:** A window's place, zoom, border, corners and titles, and the scroll of its
+  workspace, wait for slow apps together and then move together. A tile goes straight to its place
+  after a resize key: it swung past it before. `stack_zoom` and `poise_window_scale` grow or shrink
+  the content in a frame that stands still. The same change looks the same at any refresh rate.
 - **Two moving screens:** When two screens move at once, a frame can wait for one of the other
   screen that is due sooner. The gain is small: in a test at the lowest graphics speed, a 120 Hz
   screen got a new picture at 63 % of its refreshes instead of 59.5 %, and a 60 Hz one at 97.8 %

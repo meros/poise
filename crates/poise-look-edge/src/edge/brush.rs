@@ -2,31 +2,47 @@
 
 use std::collections::BTreeMap;
 
-use poise_math::{LinearRgba, Mat4, Rect, SpringConfig, Squircle};
-use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, TextFont};
+use poise_math::{LinearRgba, Rect, SpringConfig, Squircle};
+use poise_scene::{Corner, Hold, Part, SceneGraph, SceneNodeId, SceneNodeKind, TextFont};
 use poise_types::{GlassSurfaceKind, LayerEffects, TextMeasure, WindowId};
 
 use super::palette::{Paint, Tone, paint};
-use crate::reconciler::{remove_aux_node, set_node_rect, update_node_if_changed};
+use crate::reconciler::{remove_aux_node, set_node_rect, update_node_if_changed, write_part};
 
-/// Where a window is drawn, and how its nodes get there.
+/// What is drawn of a window, for the nodes around it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Place {
     pub(crate) group: SceneNodeId,
     pub(crate) visible: bool,
-    pub(crate) outer: Rect,
+    /// The size of its content where it goes.
     pub(crate) content: Rect,
-    pub(crate) border_w: f32,
-    /// How far the ring reaches out of `outer`.
-    pub(crate) ring_out: f32,
-    /// Radius of the outer corners, 0 for sharp ones.
-    pub(crate) radius: f32,
+    /// It has a border.
+    pub(crate) framed: bool,
     /// How much shows of the window itself (`opacity`).
     pub(crate) opacity: f32,
     /// How much shows of the lines around the window.
     pub(crate) parts: f32,
-    pub(crate) animate: bool,
-    pub(crate) spring: SpringConfig,
+}
+
+/// How a node gets to its rect.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum How {
+    Jump,
+    Glide(SpringConfig),
+    /// It follows the window whose group it is in. Its rect counts from those edges: `x` and `y`
+    /// from the left and top one, the far ends from the right and bottom one.
+    With(Hold),
+}
+
+impl From<Option<SpringConfig>> for How {
+    fn from(spring: Option<SpringConfig>) -> Self {
+        spring.map_or(Self::Jump, Self::Glide)
+    }
+}
+
+/// The rect of what is `by` larger than the window edges it follows.
+pub(super) const fn wider(by: f32) -> Rect {
+    Rect::new(-by, -by, 2.0 * by, 2.0 * by)
 }
 
 /// One node: made when it is missing, written when it changed.
@@ -37,6 +53,7 @@ pub(crate) struct Draw {
     z: i32,
     opacity: f32,
     clip: Option<Squircle>,
+    corner: Corner,
 }
 
 impl Draw {
@@ -47,6 +64,7 @@ impl Draw {
             z,
             opacity: 1.0,
             clip: None,
+            corner: Corner::Own,
         }
     }
 
@@ -93,14 +111,20 @@ impl Draw {
         self
     }
 
-    /// Put it under `parent`; its rect jumps, or moves with `spring`.
+    /// The corners of the window it follows.
+    pub(super) const fn corner(mut self, corner: Corner) -> Self {
+        self.corner = corner;
+        self
+    }
+
+    /// Put it under `parent`; its rect jumps, glides, or follows the window there.
     pub(crate) fn put(
         self,
         scene: &mut SceneGraph,
         parent: SceneNodeId,
         slot: &mut Option<SceneNodeId>,
         visible: bool,
-        spring: Option<SpringConfig>,
+        how: impl Into<How>,
     ) -> SceneNodeId {
         let id = match *slot {
             Some(id) if scene.get(id).is_some() => id,
@@ -110,25 +134,24 @@ impl Draw {
                 id
             }
         };
-        update_node_if_changed(
-            scene,
-            id,
-            visible && self.opacity > 0.001,
-            self.z,
-            self.opacity,
-            None,
-            self.clip,
-            Mat4::IDENTITY,
-            self.kind,
-        );
-        let still = SpringConfig::snappy();
-        set_node_rect(
-            scene,
-            id,
-            self.rect,
-            spring.is_some(),
-            spring.unwrap_or(still),
-        );
+        let shows = visible && self.opacity > 0.001;
+        let (z, opacity, clip, kind) = (self.z, self.opacity, self.clip, self.kind);
+        let how = how.into();
+        if let How::With(hold) = how {
+            let r = self.rect;
+            let part = Part {
+                by: [r.x, r.y, r.right(), r.bottom()],
+                ..Part::new(hold, self.corner)
+            };
+            write_part(scene, (parent, id), part, shows, z, opacity, clip, kind);
+            return id;
+        }
+        update_node_if_changed(scene, id, shows, z, opacity, clip, kind);
+        let (glides, spring) = match how {
+            How::Glide(spring) => (true, spring),
+            _ => (false, SpringConfig::snappy()),
+        };
+        set_node_rect(scene, id, self.rect, glides, spring);
         id
     }
 }
@@ -152,18 +175,19 @@ impl Brush<'_> {
         radius: f32,
         z: i32,
         visible: bool,
-        spring: Option<SpringConfig>,
+        how: impl Into<How>,
     ) {
+        let how = how.into();
         let radius = radius.min(rect.h * 0.5).min(rect.w * 0.5).max(0.0);
         let kind = SceneNodeKind::LiquidGlassRect {
             material: Box::new(glass_of(self.glass, &self.tone, rect.h.min(rect.w))),
             radii: [radius; 4],
             feather: 0.75,
         };
-        Draw::new(kind, rect, z).put(scene, parent, &mut pane.glass, visible, spring);
+        Draw::new(kind, rect, z).put(scene, parent, &mut pane.glass, visible, how);
         Draw::line(paint(self.tone.glass_rim), rect, z)
             .round(radius)
-            .put(scene, parent, &mut pane.rim, visible, spring);
+            .put(scene, parent, &mut pane.rim, visible, how);
     }
 
     pub(super) fn text_width(&self, text: &str, font: &TextFont) -> f32 {
@@ -219,8 +243,9 @@ impl Brush<'_> {
         (dot, text, more): (Option<LinearRgba>, &str, &str),
         z: i32,
         visible: bool,
-        spring: Option<SpringConfig>,
+        how: impl Into<How>,
     ) {
+        let how = how.into();
         self.pane(
             scene,
             parent,
@@ -229,7 +254,7 @@ impl Brush<'_> {
             rect.h * 0.5,
             z,
             visible,
-            spring,
+            how,
         );
         let font = TextFont::default().with_weight(500);
         let mut x = rect.x + 13.0;
@@ -240,7 +265,7 @@ impl Brush<'_> {
                 parent,
                 &mut nodes.dot,
                 visible,
-                spring,
+                how,
             );
             x += 16.0;
         } else {
@@ -257,7 +282,7 @@ impl Brush<'_> {
             let at = Rect::new(x, rect.y, width, rect.h);
             self.label(words, ink, 500, at, z + 1)
                 .opacity(opacity)
-                .put(scene, parent, slot, visible, spring);
+                .put(scene, parent, slot, visible, how);
             x += width + 7.0;
         }
     }

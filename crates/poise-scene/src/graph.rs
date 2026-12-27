@@ -8,7 +8,7 @@ mod resolve;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use poise_math::{Mat4, Rect, SpringConfig, SpringRect};
+use poise_math::{Mat4, Rect};
 use poise_types::{LayerEffects, WindowId};
 
 use crate::damage::{DamageTracker, NodeDamageState};
@@ -47,22 +47,10 @@ pub struct SceneGraph {
     pub(crate) motion: crate::motion::Motions,
     /// Where nodes take hits that are drawn elsewhere ([`Self::set_hit_place`]).
     hit_places: BTreeMap<SceneNodeId, Rect>,
-    /// Calls of `tick_f64`: a spring that settles without moving a node changes no generation.
-    ticks: u64,
-    /// `(generation, ticks, any node spring running)` from the last full look
-    /// (`has_active_animations`); the loop asks several times per dispatch, also for a pointer
-    /// motion that changes nothing (step 7b part 2, item D).
-    springs_running: Mutex<Option<(u64, u64, bool)>>,
     /// The largest scale of the outputs ([`Self::set_rest_scale`]): a node's place and size come
     /// to rest within a share of a physical pixel of it.
     pub(crate) rest_scale: f64,
 }
-
-/// How near its target, in physical pixels, a node's place and size come to rest.
-pub const REST_PHYSICAL_PX: f64 = 0.25;
-/// How slow, in physical pixels per second, they must be to rest there. A critically damped
-/// spring at [`REST_PHYSICAL_PX`] from its target moves about 5 px/s.
-pub const REST_PHYSICAL_PX_PER_S: f64 = 6.0;
 
 impl Clone for SceneGraph {
     fn clone(&self) -> Self {
@@ -105,8 +93,6 @@ impl Clone for SceneGraph {
             last_damage_key: self.last_damage_key,
             motion: self.motion.clone(),
             hit_places: self.hit_places.clone(),
-            ticks: self.ticks,
-            springs_running: Mutex::new(None),
             rest_scale: self.rest_scale,
         }
     }
@@ -172,7 +158,7 @@ impl SceneGraph {
     }
 
     /// A change the journal does not describe: the next paint order is built anew.
-    fn structure_changed(&mut self) {
+    pub(crate) fn structure_changed(&mut self) {
         self.structure_gen = self.generation;
         self.journal.clear();
     }
@@ -346,8 +332,6 @@ impl SceneGraph {
                 z_index: 0,
                 visible: true,
                 only_output: None,
-                anim_rect: None,
-                anim_opacity: None,
                 hit: HitTag::Auto,
             },
         );
@@ -368,8 +352,6 @@ impl SceneGraph {
             last_damage_key: None,
             motion: crate::motion::Motions::default(),
             hit_places: BTreeMap::new(),
-            ticks: 0,
-            springs_running: Mutex::new(None),
             rest_scale: 1.0,
         }
     }
@@ -397,8 +379,6 @@ impl SceneGraph {
             z_index: 0,
             visible: true,
             only_output: None,
-            anim_rect: None,
-            anim_opacity: None,
             hit: HitTag::Auto,
         };
         self.nodes.insert(id, node);
@@ -480,7 +460,8 @@ impl SceneGraph {
             return;
         }
         let removed_world_aabb = self.world_bounds(id);
-        self.motion.forget(id);
+        let parent = self.nodes.get(&id).and_then(|n| n.parent);
+        self.motion.forget(id, parent);
         self.hit_places.remove(&id);
         if let Some(node) = self.nodes.remove(&id) {
             self.bump_generation();
@@ -604,24 +585,6 @@ impl SceneGraph {
         }
     }
 
-    /// Set a spring-animated target rect for `id`, preserving any in-flight velocity.
-    pub fn animate_rect_to(&mut self, id: SceneNodeId, target: Rect, config: SpringConfig) {
-        if let Some(node) = self.nodes.get_mut(&id) {
-            match &mut node.anim_rect {
-                Some(spring) => {
-                    spring.set_config(config);
-                    spring.set_target(target);
-                }
-                None => {
-                    let mut spring = SpringRect::new(node.local_rect, config);
-                    spring.set_target(target);
-                    node.anim_rect = Some(spring);
-                }
-            }
-            self.touch(id);
-        }
-    }
-
     /// Set non-destructive composition overrides (e.g. active OverviewMode) without coarse
     /// full-screen invalidation: `commit_damage_diff` diffs exact world-space AABBs.
     pub fn set_overrides(&mut self, overrides: Vec<SceneOverride>) {
@@ -640,156 +603,6 @@ impl SceneGraph {
             self.structure_changed();
         }
         prev
-    }
-
-    /// Returns `true` if any node in the graph currently has an unsettled spring animation.
-    #[must_use]
-    pub fn has_active_animations(&self) -> bool {
-        self.motion.is_animating() || self.node_springs_running()
-    }
-
-    /// Whether a node's rect or opacity spring still runs. Springs change only through a mutation
-    /// (which bumps the generation) or `tick_f64` (which counts), so the answer is kept until one
-    /// of those happens.
-    fn node_springs_running(&self) -> bool {
-        let scan = || {
-            self.nodes.values().any(|n| {
-                n.anim_rect.as_ref().is_some_and(|s| !s.is_settled())
-                    || n.anim_opacity.as_ref().is_some_and(|s| !s.is_settled())
-            })
-        };
-        let mut kept = self
-            .springs_running
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((generation, ticks, running)) = *kept
-            && generation == self.generation
-            && ticks == self.ticks
-        {
-            debug_assert_eq!(
-                running,
-                scan(),
-                "a spring changed without a generation bump or a tick"
-            );
-            return running;
-        }
-        let running = scan();
-        *kept = Some((self.generation, self.ticks, running));
-        running
-    }
-
-    /// Advance all analytical `f64` spring animations by `dt_secs`.
-    /// Returns `true` if any animation is still running.
-    pub fn tick(&mut self, dt_secs: f32) -> bool {
-        self.tick_f64(f64::from(dt_secs))
-    }
-
-    /// Advance all analytical `f64` spring animations by `dt_secs` (`f64`).
-    /// Returns `true` if any animation is still running.
-    pub fn tick_f64(&mut self, dt_secs: f64) -> bool {
-        // Kept from the last mutation or tick: with no node spring running, a step moves none of
-        // them, and the walk over every node is left out (a frame of a look fade at 40 windows
-        // spent most of its tick there).
-        let springs = self.node_springs_running();
-        self.ticks = self.ticks.wrapping_add(1);
-        let views = self.step_views(dt_secs);
-        if !springs {
-            #[cfg(debug_assertions)]
-            for node in self.nodes.values() {
-                if let Some(spring) = &node.anim_rect {
-                    debug_assert!(
-                        node.local_rect.approx_eq(spring.current(), 0.01),
-                        "a resting rect spring of node {:?} is not where the node is",
-                        node.id
-                    );
-                }
-                if let Some(spring) = &node.anim_opacity {
-                    debug_assert!(
-                        (node.opacity - spring.value_f32().clamp(0.0, 1.0)).abs() <= 1e-4,
-                        "a resting opacity spring of node {:?} is not the node's opacity",
-                        node.id
-                    );
-                }
-            }
-            *self
-                .springs_running
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some((self.generation, self.ticks, false));
-            return views;
-        }
-        let mut animating = false;
-        let mut cuts_moved = false;
-        let mut changed_nodes: Vec<(SceneNodeId, Rect, Rect)> = Vec::new();
-        let rest_scale = self.rest_scale;
-        for node in self.nodes.values_mut() {
-            if let Some(spring) = &mut node.anim_rect {
-                let prev = node.local_rect;
-                let still = spring.step_to_rest(
-                    dt_secs,
-                    REST_PHYSICAL_PX / rest_scale,
-                    REST_PHYSICAL_PX_PER_S / rest_scale,
-                );
-                let next = spring.current();
-                if !prev.approx_eq(next, 0.01) {
-                    changed_nodes.push((node.id, prev, next));
-                    if node.clip_rect == Some(prev) {
-                        node.clip_rect = Some(next);
-                        cuts_moved = true;
-                    }
-                    node.local_rect = next;
-                }
-                animating |= still;
-            }
-            if let Some(op_spring) = &mut node.anim_opacity {
-                let prev = node.opacity;
-                let still = op_spring.step(dt_secs);
-                let next_op = op_spring.value_f32().clamp(0.0, 1.0);
-                if (prev - next_op).abs() > 1e-4 {
-                    changed_nodes.push((node.id, node.local_rect, node.local_rect));
-                    node.opacity = next_op;
-                }
-                animating |= still;
-            }
-        }
-        if !changed_nodes.is_empty() {
-            self.bump_generation();
-            for &(id, _, _) in &changed_nodes {
-                self.node_revs.insert(id, self.generation);
-                // Rects and opacity only: no node changes its place in the paint order.
-                self.record_touch(id);
-            }
-            if cuts_moved {
-                // What they cut comes into sight or goes.
-                self.structure_changed();
-            }
-            // The parts of a window move together, under one parent.
-            let mut above: Option<(SceneNodeId, Mat4)> = None;
-            for (id, prev_local, next_local) in changed_nodes {
-                let Some((transform, parent)) = self.get(id).map(|n| (n.transform, n.parent))
-                else {
-                    continue;
-                };
-                let wt = match (parent, above) {
-                    (None, _) => transform,
-                    (Some(parent), Some((of, wt))) if of == parent => wt * transform,
-                    (Some(parent), _) => {
-                        let wt = self.world_transform(parent).unwrap_or(Mat4::IDENTITY);
-                        above = Some((parent, wt));
-                        wt * transform
-                    }
-                };
-                let prev_world = wt.transform_rect_aabb(prev_local);
-                let next_world = wt.transform_rect_aabb(next_local);
-                self.damage.add_moved_rect(prev_world, next_world);
-            }
-        }
-        *self
-            .springs_running
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some((self.generation, self.ticks, animating));
-        views || animating
     }
 }
 

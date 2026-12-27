@@ -7,7 +7,7 @@
 //!   ([`FADE_MS`]), and back in when it leaves;
 //! - the panels it covers stay in full below it until it covers them;
 //! - it is drawn above all of that, on the way back too, until it is in its place;
-//! - its border, corners and shadow go as far as the window has come ([`Crossing::dress`]).
+//! - its border, corners and shadow are part of its geometry, so they go as far as it has come.
 //!
 //! When the window covers its output and lets nothing through, the panels go unseen, and what is
 //! below is back at once when it leaves. Through a translucent one all of it shows, so there it
@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use poise_desktop::{Desktop, Group, GroupId, Item, ItemKey, Panels, Placement, Shown, SpaceId};
 use poise_math::Rect;
-use poise_scene::{SceneGraph, SceneNodeId};
+use poise_scene::SceneGraph;
 use poise_shell::World;
 use poise_types::{OutputId, WindowId};
 
@@ -31,31 +31,6 @@ const Z_PANELS: i32 = 480;
 /// The same where the window is drawn in the group of its space, which is below the tiles.
 const Z_PANELS_LOW: i32 = -90;
 
-/// What of a window's frame is drawn: the sizes, and how much of the other parts shows.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Dress {
-    pub(crate) border: f32,
-    pub(crate) radius: f32,
-    /// Shadow, halo, badge and lines: 1 on a normal window, 0 on a fullscreen one.
-    pub(crate) parts: f32,
-}
-
-/// A window on its way to fullscreen or back.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Crossing {
-    normal: (Rect, Dress),
-    full: (Rect, Dress),
-    pub(crate) leaving: bool,
-}
-
-/// How far apart the edges of two rects are, all four together.
-fn apart(a: Rect, b: Rect) -> f32 {
-    (a.x - b.x).abs()
-        + (a.y - b.y).abs()
-        + (a.right() - b.right()).abs()
-        + (a.bottom() - b.bottom()).abs()
-}
-
 /// Whether `drawn` covers all of `place`, but for a pixel at its edges.
 fn fills(drawn: Rect, place: Rect) -> bool {
     let inside = place.inset(1.0);
@@ -64,54 +39,24 @@ fn fills(drawn: Rect, place: Rect) -> bool {
         .is_some_and(|i| i.approx_eq(inside, 0.01))
 }
 
-impl Crossing {
-    /// The frame of the window where it is `drawn` now. `goal` is the one it is on its way to.
-    pub(crate) fn dress(&mut self, goal: Dress, drawn: Rect) -> Dress {
-        if self.leaving {
-            self.normal.1 = goal;
-        } else {
-            self.full.1 = goal;
-        }
-        let way = apart(self.normal.0, self.full.0);
-        let full = if way < 1.0 {
-            f32::from(!self.leaving)
-        } else {
-            (1.0 - apart(drawn, self.full.0) / way).clamp(0.0, 1.0)
-        };
-        let mix = |a: f32, b: f32| a + (b - a) * full;
-        let (a, b) = (self.normal.1, self.full.1);
-        Dress {
-            border: mix(a.border, b.border),
-            radius: mix(a.radius, b.radius),
-            parts: mix(a.parts, b.parts),
-        }
-    }
-
-    /// The window is drawn in another space now, where its old place is `dx`, `dy` further.
-    pub(crate) fn shift(&mut self, dx: f32, dy: f32) {
-        let from = if self.leaving {
-            &mut self.full.0
-        } else {
-            &mut self.normal.0
-        };
-        from.x += dx;
-        from.y += dy;
-    }
-}
-
 /// Something that fades out below a fullscreen window, or back in. Eased out both ways, and it
 /// can turn round at any opacity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Shade {
+    /// As it was drawn last.
     opacity: f32,
+    from: f32,
     to: f32,
+    since_ms: u64,
 }
 
 impl Shade {
     fn at(opacity: f32) -> Self {
         Self {
             opacity,
+            from: opacity,
             to: opacity,
+            since_ms: 0,
         }
     }
 
@@ -119,19 +64,16 @@ impl Shade {
         self.opacity != self.to
     }
 
-    /// On towards `to`. One that rested until now starts with this pass.
-    fn step(&mut self, to: f32, passed_ms: f32) {
-        if self.running() {
-            let part = passed_ms / FADE_MS;
-            // Quick first, slow at the end: the distance left is the square of the time left.
-            let left = |far: f32| (far.sqrt() - part).max(0.0).powi(2);
-            self.opacity = if to < self.opacity {
-                left(self.opacity)
-            } else {
-                1.0 - left(1.0 - self.opacity)
-            };
+    /// Towards `to`, as it is at `now_ms`. One that rested until now starts with this pass.
+    fn step(&mut self, to: f32, now_ms: u64) {
+        let part = now_ms.saturating_sub(self.since_ms) as f32 / FADE_MS;
+        let way = self.from - self.to;
+        // Quick first, slow at the end: the distance left is the square of the time left.
+        let left = (way.abs().sqrt() - part).max(0.0).powi(2);
+        self.opacity = self.to + left.copysign(way);
+        if to != self.to {
+            (self.from, self.to, self.since_ms) = (self.opacity, to, now_ms);
         }
-        self.to = to;
     }
 }
 
@@ -141,7 +83,8 @@ pub(crate) struct Covers {
     /// In something fullscreen as of the last pass.
     full: BTreeSet<WindowId>,
     full_groups: BTreeSet<GroupId>,
-    crossings: BTreeMap<WindowId, Crossing>,
+    /// Windows on their way to fullscreen, and (`true`) back.
+    crossings: BTreeMap<WindowId, bool>,
     /// Groups that were fullscreen, while their windows are on the way back.
     leaving_groups: BTreeSet<GroupId>,
     /// Outputs that something fullscreen does not cover yet.
@@ -150,11 +93,7 @@ pub(crate) struct Covers {
     shades: BTreeMap<ItemKey, Shade>,
     /// The same for the blur behind the windows that are fullscreen themselves, or were.
     blurs: BTreeMap<WindowId, Shade>,
-    /// When the last pass was.
-    at_ms: u64,
     panels: BTreeMap<OutputId, Panels>,
-    /// Where a window that crosses into another space was drawn on screen.
-    drawn_at: Vec<(WindowId, Rect)>,
     /// A crossing or a blur ended with this pass: its window is drawn once more, as at rest, and
     /// so is what was drawn above or below it.
     pub(crate) ended: bool,
@@ -170,10 +109,6 @@ impl Covers {
             || !self.blurs.is_empty()
     }
 
-    pub(crate) fn crossing(&mut self, window: WindowId) -> Option<&mut Crossing> {
-        self.crossings.get_mut(&window)
-    }
-
     pub(crate) fn is_crossing(&self, window: WindowId) -> bool {
         self.crossings.contains_key(&window)
     }
@@ -184,7 +119,7 @@ impl Covers {
     }
 
     fn any_leaving(&self) -> bool {
-        self.crossings.values().any(|c| c.leaving)
+        self.crossings.values().any(|leaving| *leaving)
     }
 
     /// `item` leaves fullscreen: it stays above everything until it is in its place. So does a
@@ -192,7 +127,7 @@ impl Covers {
     pub(crate) fn stays_above(&self, item: &Item, high: impl Fn(WindowId) -> bool) -> bool {
         match item {
             Item::Window(p) => {
-                self.crossings.get(&p.window).is_some_and(|c| c.leaving)
+                self.crossings.get(&p.window) == Some(&true)
                     || (!p.in_fullscreen
                         && p.shown == Shown::Normal
                         && self.any_leaving()
@@ -205,47 +140,9 @@ impl Covers {
     pub(crate) fn panels(&self, output: OutputId) -> Option<Panels> {
         self.panels.get(&output).copied()
     }
-
-    /// Where `window` was drawn on screen before it crossed, once.
-    pub(crate) fn take_drawn_at(&mut self, window: WindowId) -> Option<Rect> {
-        let at = self.drawn_at.iter().position(|(w, _)| *w == window)?;
-        Some(self.drawn_at.swap_remove(at).1)
-    }
-}
-
-/// Move `id` and what is below it by `dx`, `dy`, also where they are on their way to.
-pub(crate) fn shift_tree(scene: &mut SceneGraph, id: SceneNodeId, dx: f32, dy: f32) {
-    let Some(node) = scene.get_mut(id) else {
-        return;
-    };
-    node.local_rect.x += dx;
-    node.local_rect.y += dy;
-    if let Some(spring) = &mut node.anim_rect {
-        for (axis, by) in [(&mut spring.x, dx), (&mut spring.y, dy)] {
-            axis.value += f64::from(by);
-            axis.target += f64::from(by);
-        }
-    }
-    for child in node.children.clone() {
-        shift_tree(scene, child, dx, dy);
-    }
 }
 
 impl SceneReconciler {
-    /// Before the spaces change: note where windows are drawn that become fullscreen or stop
-    /// being it, as they may go to another space with other coordinates.
-    pub(crate) fn note_crossing_places(&mut self, desktop: &Desktop, scene: &SceneGraph) {
-        self.covers.drawn_at.clear();
-        for p in desktop.placements() {
-            if p.in_fullscreen != self.covers.full.contains(&p.window)
-                && let Some(group) = self.group_node_for_window(p.window)
-                && let Some(rect) = scene.world_bounds(group)
-            {
-                self.covers.drawn_at.push((p.window, rect));
-            }
-        }
-    }
-
     /// Work out what comes, goes and is covered, before anything is drawn.
     pub(crate) fn step_covers(
         &mut self,
@@ -257,8 +154,6 @@ impl SceneReconciler {
     ) {
         let mut covers = std::mem::take(&mut self.covers);
         let animates = self.config.moves();
-        let passed = now_ms.saturating_sub(covers.at_ms) as f32;
-        covers.at_ms = now_ms;
         covers.ended = false;
         let on_screen = |p: &Placement| {
             p.shown != Shown::Hidden
@@ -288,7 +183,7 @@ impl SceneReconciler {
             })
             .collect();
         let unseen_on = |id: OutputId| uncovered.contains(&(id, true));
-        self.step_blurs(&mut covers, desktop, held, passed, &on_screen);
+        self.step_blurs(&mut covers, desktop, held, now_ms, &on_screen);
         let mut full = BTreeSet::new();
         // Where something fullscreen arrives.
         let mut arrives: Vec<OutputId> = Vec::new();
@@ -311,39 +206,13 @@ impl SceneReconciler {
                 arrives.extend(
                     world
                         .outputs()
-                        .filter(|(_, o)| o.rect.intersects(p.outer) && new_on(o.rect))
+                        .filter(|(_, o)| o.rect.intersects(p.place()) && new_on(o.rect))
                         .map(|(id, _)| id),
                 );
             }
-            if let Some(c) = covers.crossings.get_mut(&p.window) {
-                c.leaving = !p.in_fullscreen;
-                if c.leaving {
-                    c.normal.0 = p.outer;
-                } else {
-                    c.full.0 = p.outer;
-                }
-            } else if p.in_fullscreen != was
-                && animates
-                && shows
-                && let Some(last) = last
-            {
-                let goal = (p.outer, last.dress);
-                covers.crossings.insert(
-                    p.window,
-                    if comes {
-                        Crossing {
-                            normal: (last.drawn, last.dress),
-                            full: goal,
-                            leaving: false,
-                        }
-                    } else {
-                        Crossing {
-                            normal: goal,
-                            full: (last.goal, last.dress),
-                            leaving: true,
-                        }
-                    },
-                );
+            let known = covers.crossings.contains_key(&p.window);
+            if known || p.in_fullscreen != was && animates && shows && last.is_some() {
+                covers.crossings.insert(p.window, !p.in_fullscreen);
             }
         }
         covers.full = full;
@@ -353,7 +222,7 @@ impl SceneReconciler {
                 on_screen(p)
                     && self
                         .drawn_place(*w, scene)
-                        .is_some_and(|d| !d.settled || !d.drawn.approx_eq(p.outer, 0.5))
+                        .is_some_and(|d| !d.settled || !d.goal.approx_eq(p.place(), 0.5))
             })
         });
         covers.ended |= covers.crossings.len() < before;
@@ -379,7 +248,7 @@ impl SceneReconciler {
             world,
             held,
             scene,
-            passed,
+            now_ms,
             &unseen_on,
             &on_screen,
         );
@@ -398,7 +267,7 @@ impl SceneReconciler {
                 .filter(|p| {
                     p.in_fullscreen
                         && p.shown == Shown::Normal
-                        && p.outer.intersects(output.rect)
+                        && p.place().intersects(output.rect)
                         && on_screen(p)
                 })
                 .collect();
@@ -406,7 +275,7 @@ impl SceneReconciler {
                 if !animates || unseen_on(*id) {
                     return false;
                 }
-                under.step(1.0, passed);
+                under.step(1.0, now_ms);
                 return under.running();
             }
             if !animates {
@@ -421,7 +290,7 @@ impl SceneReconciler {
                     .drawn_place(p.window, scene)
                     .filter(|_| self.is_drawn_whole(p.window));
                 let reached =
-                    |d: DrawnPlace| d.goal.approx_eq(p.outer, 0.5) && fills(d.drawn, d.goal);
+                    |d: DrawnPlace| d.goal.approx_eq(p.place(), 0.5) && fills(d.drawn, d.goal);
                 there &= place.is_some_and(reached);
                 rests &= place.is_some_and(|d| reached(d) && d.settled)
                     && !covers.crossings.contains_key(&p.window)
@@ -429,9 +298,9 @@ impl SceneReconciler {
                 lets_through |= self.lets_through(p.window, scene);
             }
             if !there {
-                under.step(1.0, passed);
+                under.step(1.0, now_ms);
             } else if lets_through {
-                under.step(0.0, passed);
+                under.step(0.0, now_ms);
             } else if rests {
                 *under = Shade::at(0.0);
             }
@@ -455,7 +324,7 @@ impl SceneReconciler {
         covers: &mut Covers,
         desktop: &Desktop,
         held: &BTreeSet<WindowId>,
-        passed: f32,
+        now_ms: u64,
         on_screen: &impl Fn(&Placement) -> bool,
     ) {
         for p in desktop.placements() {
@@ -481,7 +350,7 @@ impl SceneReconciler {
             if !self.config.moves() {
                 return to < 1.0 && held.contains(w);
             }
-            shade.step(to, passed);
+            shade.step(to, now_ms);
             shade.running()
         });
         covers.ended |= covers.blurs.len() < before;
@@ -497,7 +366,7 @@ impl SceneReconciler {
         world: &World,
         held: &BTreeSet<WindowId>,
         scene: &SceneGraph,
-        passed: f32,
+        now_ms: u64,
         unseen_on: &impl Fn(OutputId) -> bool,
         on_screen: &impl Fn(&Placement) -> bool,
     ) {
@@ -536,7 +405,7 @@ impl SceneReconciler {
                     let over = |p: &&Placement| {
                         p.in_fullscreen
                             && p.shown == Shown::Normal
-                            && rect.is_some_and(|r| p.outer.intersects(r))
+                            && rect.is_some_and(|r| p.place().intersects(r))
                             && on_screen(p)
                     };
                     let mut over = desktop.placements().filter(over);
@@ -554,7 +423,7 @@ impl SceneReconciler {
                                     && !self.lets_through(p.window, scene)
                             })
                         });
-                        shade.step(if comes { 0.0 } else { shade.opacity }, passed);
+                        shade.step(if comes { 0.0 } else { shade.opacity }, now_ms);
                         !hidden && shade.opacity > 0.0
                     } else {
                         // Nothing moves: it is there as soon as it is drawn at its new size.
@@ -566,7 +435,7 @@ impl SceneReconciler {
                         && self.space_visible(desktop, space, scene)
                         && output.is_none_or(|o| !unseen_on(o))
                         && {
-                            shade.step(1.0, passed);
+                            shade.step(1.0, now_ms);
                             shade.running()
                         }
                 }
@@ -657,9 +526,8 @@ impl SceneReconciler {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DrawnPlace {
     pub(crate) drawn: Rect,
-    /// Where it was last told to go, and the frame it has there.
+    /// Where it was last told to go.
     pub(crate) goal: Rect,
-    pub(crate) dress: Dress,
     pub(crate) settled: bool,
 }
 
@@ -667,25 +535,15 @@ pub(crate) struct DrawnPlace {
 mod tests {
     use super::*;
 
-    const NORMAL: Dress = Dress {
-        border: 4.0,
-        radius: 12.0,
-        parts: 1.0,
-    };
-    const FULL: Dress = Dress {
-        border: 0.0,
-        radius: 0.0,
-        parts: 0.0,
-    };
-
     #[test]
     fn a_fade_is_quick_first_and_over_in_time() {
+        let half = (FADE_MS / 2.0) as u64;
         let mut shade = Shade::at(1.0);
-        shade.step(0.0, 5000.0);
+        shade.step(0.0, 5000);
         assert_eq!(shade.opacity, 1.0, "it starts with the pass that says so");
-        shade.step(0.0, FADE_MS / 2.0);
+        shade.step(0.0, 5000 + half);
         assert!((shade.opacity - 0.25).abs() < 1e-4, "{shade:?}");
-        shade.step(0.0, FADE_MS / 2.0 + 0.1);
+        shade.step(0.0, 5000 + 2 * half + 1);
         assert_eq!(shade.opacity, 0.0);
         assert!(!shade.running());
     }
@@ -693,51 +551,18 @@ mod tests {
     #[test]
     fn a_fade_turns_round_where_it_is() {
         let mut shade = Shade::at(1.0);
-        shade.step(0.0, 0.0);
-        shade.step(0.0, 40.0);
+        shade.step(0.0, 0);
+        shade.step(0.0, 40);
         let turned = shade.opacity;
-        shade.step(1.0, 1.0);
+        shade.step(1.0, 40);
+        assert_eq!(shade.opacity, turned);
+        shade.step(1.0, 41);
         assert!(
             shade.opacity > turned && shade.opacity < turned + 0.03,
             "{turned} to {shade:?}"
         );
-        shade.step(1.0, FADE_MS);
+        shade.step(1.0, 40 + FADE_MS as u64);
         assert_eq!(shade.opacity, 1.0);
         assert!(!shade.running());
-    }
-
-    #[test]
-    fn the_frame_goes_as_far_as_the_window_has_come() {
-        let (small, all) = (
-            Rect::new(100.0, 100.0, 200.0, 200.0),
-            Rect::new(0.0, 0.0, 800.0, 600.0),
-        );
-        let mut c = Crossing {
-            normal: (small, NORMAL),
-            full: (all, FULL),
-            leaving: false,
-        };
-        assert_eq!(c.dress(FULL, small), NORMAL);
-        assert_eq!(c.dress(FULL, all), FULL);
-        let half = Rect::new(50.0, 50.0, 500.0, 400.0);
-        let on_the_way = c.dress(FULL, half);
-        assert!((on_the_way.border - 2.0).abs() < 0.01, "{on_the_way:?}");
-        // It turns round there, and nothing of the frame jumps.
-        c.leaving = true;
-        assert_eq!(c.dress(NORMAL, half), on_the_way);
-        assert_eq!(c.dress(NORMAL, small), NORMAL);
-    }
-
-    #[test]
-    fn a_window_that_has_no_way_to_go_has_its_new_frame_at_once() {
-        let all = Rect::new(0.0, 0.0, 800.0, 600.0);
-        let mut c = Crossing {
-            normal: (all, NORMAL),
-            full: (all, FULL),
-            leaving: false,
-        };
-        assert_eq!(c.dress(FULL, all), FULL);
-        c.leaving = true;
-        assert_eq!(c.dress(NORMAL, all), NORMAL);
     }
 }

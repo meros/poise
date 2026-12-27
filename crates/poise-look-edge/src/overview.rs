@@ -169,7 +169,7 @@ impl SceneReconciler {
             if nodes.row != row {
                 // Written at its new place, it is drawn from where it was.
                 let by = Point::new(nodes.row.x - row.x, nodes.row.y - row.y);
-                scene.shift_view(nodes.group, by);
+                scene.shift_view(nodes.group, by, how);
                 if let Some(n) = scene.get_mut(nodes.group) {
                     n.local_rect = row;
                 }

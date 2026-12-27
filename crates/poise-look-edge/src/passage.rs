@@ -228,18 +228,17 @@ impl SceneReconciler {
 
     /// Whether nothing of a passage that runs moves any more.
     fn has_arrived(&self, desktop: &Desktop, id: SpaceId, part: Part, scene: &SceneGraph) -> bool {
-        let still = |node| {
-            let spring = scene.get(node).and_then(|n| n.anim_rect.as_ref());
-            spring.is_none_or(|s| s.is_settled())
-        };
         self.space_settled(id, scene)
-            && self.space_clip(id).is_none_or(still)
+            && self
+                .space_clip(id)
+                .is_none_or(|clip| !scene.rect_moves(clip))
             && (part != Part::Travels
                 || desktop
                     .placements()
                     .filter(|p| p.space == Some(id))
                     .all(|p| {
-                        self.group_node_for_window(p.window).is_none_or(still)
+                        self.group_node_for_window(p.window)
+                            .is_none_or(|group| !scene.frame_moves(group))
                             && !self.has_active_resize_crossfade(p.window)
                     }))
     }

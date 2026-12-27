@@ -78,7 +78,7 @@ beside it: the file says what the parts share. Paths here start in `crates/`.
 | How the workspaces are shown | `poise-shell-i3/src/stage.rs`; from a workspace to the screen and back: `poise-desktop/src/camera.rs` |
 | The overview | `poise-shell-i3/src/overview.rs` (what it does), `poise-look-edge/src/overview.rs` (how it looks) |
 | Rings, title bars, tabs, colours | `poise-look-edge/src/edge.rs` and `poise-look-edge/src/edge/` |
-| How windows move | `poise-look-edge/src/reconciler.rs`; the springs: `poise-math/src/spring.rs` |
+| How windows move | `poise-look-edge/src/reconciler.rs`; the motions: `poise-scene/src/motion.rs`, `frame.rs` (a window's geometry), `poise-math/src/motion.rs` (the formula) |
 | When a new layout shows | `poise-backend/src/transaction.rs` (the settle rule) |
 | A Wayland protocol | `poise-backend/src/protocols/`, or by subject in `poise-backend/src/state/` |
 | The session lock | `poise-backend/src/state/lock.rs` and `poise-backend/src/session_lock.rs` |
@@ -117,7 +117,8 @@ tests: see [SWAY_PARITY.md](SWAY_PARITY.md). Each workspace may use another layo
 ## The scene
 
 `poise-scene` keeps one graph of nodes for all screens. Each node has a rect, a transform, an
-opacity, a clip with round corners, and a goal that a spring takes it to.
+opacity and a clip with round corners. What moves has a goal and the rest of the way to it, a formula of
+the scene's clock: see [Motion and velocity](ENGINE_AND_SHELL.md#motion-and-velocity).
 
 - A window's buffers live in a store beside the graph. Several nodes can show the same window
   without a copy, and the client does not notice.

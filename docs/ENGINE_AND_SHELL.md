@@ -248,9 +248,27 @@ The WM says why something moved, and the look picks the movement:
 | `SettleFast` | The same, after a resize key | A spring that is there in about a frame |
 | `Jump` | It has nowhere to come from | No motion |
 
-Held still for 50 ms before the release, a spring starts from rest. A spring that gets a new goal
-keeps its speed. The WM and the look never handle a speed themselves: `SceneGraph::move_rect` and
-`move_view` do it.
+Held still for 50 ms before the release, a spring starts from rest. The speed counts by when the
+samples came, not by when frames were drawn. A spring that gets a new goal keeps its speed, but a
+softer one never so much that it goes past the goal: only a finger throws. The WM and the look never
+handle a speed themselves: the scene does.
+
+What moves is a goal and the rest of the way to it, and that rest is a formula of time (`Motion` in
+`poise-math`). So the same goals at the same times are drawn at the same places at 60, 120 and 240 Hz
+and with uneven frames. No value depends on how many frames there were.
+
+- **One clock** (`SceneGraph::begin`), made from the refreshes, for the springs, fades, windows that
+  open and cross-fades alike. It moves at most 50 ms a frame, and stands while nothing moves. Double
+  clicks, the wait for a client and the speed of a finger use real time.
+- **When a goal is set** between two refreshes on a real screen, its motion starts at that moment.
+- **A window's geometry is one motion** (`SceneGraph::move_frame`): the place as drawn, the scale of
+  its content, the border and the corners. The size it is laid out at is the size as drawn divided by
+  the scale, so a zoom in its place never moves its frame or stretches anything.
+- **On the way out of a workspace** a window lies above all of them and heads for its place as seen
+  through the workspace now, so it arrives also while that moves.
+
+`poise-look-edge/tests/follow.rs` checks this on random desktops: nothing jumps, every edge goes
+straight to its goal from rest, and frames do not matter.
 
 ## Who decides what
 
