@@ -111,17 +111,45 @@ fn near(a: [u8; 4], b: [u8; 4]) -> bool {
     a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= TOLERANCE)
 }
 
-/// Every flat spot of `frame`: a pixel like its four neighbours.
+/// A pixel like its four neighbours.
+fn is_flat(frame: &RgbaFrame, x: u32, y: u32) -> bool {
+    let c = frame.pixel(x, y);
+    [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
+        .iter()
+        .all(|&(x, y)| near(frame.pixel(x, y), c))
+}
+
+/// Every flat spot of `frame`.
 fn flat_spots(frame: &RgbaFrame) -> impl Iterator<Item = ((u32, u32), [u8; 4])> + '_ {
     (1..H - 1).flat_map(move |y| {
-        (1..W - 1).filter_map(move |x| {
-            let c = frame.pixel(x, y);
-            [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
-                .iter()
-                .all(|&(x, y)| near(frame.pixel(x, y), c))
-                .then_some(((x, y), c))
-        })
+        (1..W - 1)
+            .filter(move |&x| is_flat(frame, x, y))
+            .map(move |x| ((x, y), frame.pixel(x, y)))
     })
+}
+
+/// Every flat spot of `frame` with a colour that is not in `known`. A frame has few colours, but
+/// dithered, so that they change from pixel to pixel: those just found to be known are remembered,
+/// each in a slot of its own, and only the others are compared and have their neighbours looked at.
+fn strange_spots(frame: &RgbaFrame, known: &[[u8; 4]]) -> Vec<((u32, u32), [u8; 4])> {
+    let mut remembered = [0; 256];
+    let mut strange = Vec::new();
+    for y in 1..H - 1 {
+        for x in 1..W - 1 {
+            let c = frame.pixel(x, y);
+            let number = u32::from_ne_bytes(c);
+            let slot = number.wrapping_mul(0x9E37_79B1) as usize >> 24;
+            if number != 0 && remembered[slot] == number {
+                continue;
+            }
+            if known.iter().any(|k| near(*k, c)) {
+                remembered[slot] = number;
+            } else if is_flat(frame, x, y) {
+                strange.push(((x, y), c));
+            }
+        }
+    }
+    strange
 }
 
 struct Film<'a> {
@@ -183,9 +211,8 @@ impl<'a> Film<'a> {
         for i in 0..FRAMES {
             let frame = self.shot(&format!("{label}-{i:03}.png"));
             moving += usize::from(frame.data != last.data);
-            let bad: Vec<_> = flat_spots(&frame)
-                .filter(|((_, y), c)| !rows.contains(y) && !at_rest.iter().any(|r| near(*r, *c)))
-                .collect();
+            let mut bad = strange_spots(&frame, &at_rest);
+            bad.retain(|((_, y), _)| !rows.contains(y));
             if let Some(((x, y), c)) = bad.first() {
                 wrong.push(format!(
                     "frame {i}: {} pixels, first {c:?} at ({x}, {y})",
