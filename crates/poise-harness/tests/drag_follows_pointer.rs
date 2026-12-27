@@ -550,3 +550,31 @@ fn a_zoomed_window_grabbed_while_it_still_moves_does_not_jump() {
         );
     }
 }
+
+/// The corner of a zoomed window that is resized goes as far as the pointer, on the screen.
+#[test]
+fn the_corner_of_a_zoomed_window_follows_the_pointer() {
+    for zoom in [50, 200] {
+        let mut d = Drag::start(false);
+        d.comp.run_command(&format!("poise_window_zoom {zoom}"));
+        d.settle();
+        d.to(650.0, 460.0);
+        let [x, y, w, h] = d.drawn();
+        d.grab(BTN_RIGHT);
+        for i in 1..=10 {
+            d.to(650.0 + f64::from(i) * 9.0, 460.0 + f64::from(i) * 6.0);
+            d.app.roundtrip();
+            d.comp.tick_ms(8.0);
+        }
+        d.settle();
+        let now = d.drawn();
+        let want = [x, y, w + 90.0, h + 60.0];
+        assert!(
+            now.iter().zip(want).all(|(a, b)| (a - b).abs() < 1.1),
+            "{zoom} %: {now:?}, not {want:?}"
+        );
+        d.button(BTN_RIGHT, false);
+        d.settle();
+        assert_eq!(d.drawn(), now, "it stays where it was let go");
+    }
+}

@@ -191,3 +191,37 @@ fn the_wheel_zooms_any_window_and_a_middle_click_takes_it_back() {
     run(&comp, "[app_id=a] poise_window_zoom reset");
     draw_at(&mut a, (1000, 600));
 }
+
+/// Whole pixels of the app do not divide the screen evenly at every zoom: it covers it all the
+/// same, to the last row and column.
+#[test]
+fn a_zoomed_fullscreen_window_leaves_no_gap_at_the_screen_edges() {
+    let comp = HeadlessCompositor::start_with_gles(1000, 600, flat_config(), true);
+    let mut a = open(&comp, "a", (1000, 600));
+    for zoom in [30, 70, 90, 110, 130, 170, 300] {
+        run(&comp, "fullscreen enable");
+        run(&comp, &format!("poise_window_zoom {zoom}"));
+        for _ in 0..3 {
+            a.pump(Duration::from_millis(30));
+            a.commit_solid_shm_buffer(0xFFFF_FFFF);
+        }
+        a.pump(Duration::from_millis(60));
+        comp.tick_ms(100.0);
+        let frame = comp.capture();
+        for (x, y) in [
+            (0, 0),
+            (999, 0),
+            (0, 599),
+            (999, 599),
+            (500, 599),
+            (999, 300),
+        ] {
+            let [r, g, b, _] = frame.pixel(x, y);
+            assert!(
+                r > 250 && g > 250 && b > 250,
+                "{zoom} %: {r} {g} {b} at {x} {y}, the app has {:?}",
+                a.state.last_configure_size
+            );
+        }
+    }
+}
