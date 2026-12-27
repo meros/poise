@@ -147,8 +147,8 @@ impl SceneReconciler {
             if moved
                 && seen.last_visible
                 && let Some(nodes) = self.window_nodes.get_mut(&p.window)
-                && !nodes.loose
             {
+                // Also one that flies already: the picture it flies to is elsewhere at once.
                 nodes.loose = true;
                 scene.reparent_frame(nodes.group_node, scene.root);
             }
@@ -231,7 +231,17 @@ impl SceneReconciler {
             let transition = if self.journeys.crossed(space.id) {
                 Transition::Jump
             } else {
-                self.spring_for(target.motion)
+                let runs = (self.space_groups.get(&space.id)).and_then(|&g| scene.view_spring(g));
+                match self.spring_for(target.motion) {
+                    // A resize key does not hurry a scroll that still has a long way to go.
+                    Transition::Spring(quick) if target.motion == Motion::SettleFast => {
+                        Transition::Spring(
+                            runs.filter(|r| r.stiffness < quick.stiffness)
+                                .unwrap_or(quick),
+                        )
+                    }
+                    how => how,
+                }
             };
             let group = match self.space_groups.get(&space.id).copied() {
                 Some(group) => Some(group),
@@ -280,9 +290,11 @@ impl SceneReconciler {
                 None => None,
             };
             if let Some(group) = group {
-                // A strip is scrolled together with its windows, so it waits when they do.
+                // A strip is scrolled together with its windows, so it waits when they do. What
+                // fingers let go of does not: it goes back from where they had it.
                 let stays = waits
                     || self.settle.holds(Some(space.id))
+                        && !scene.view_held(group)
                         && part.is_none()
                         && matches!(target.motion, Motion::Settle | Motion::SettleFast)
                         && passage::shows_plainly(space)
