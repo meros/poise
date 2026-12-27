@@ -704,6 +704,7 @@ impl FrameContext<'_> {
                     [0.0, 0.0, 1.0, 1.0],
                     *opacity,
                     QuadShape::whole(size, quad_clip(Some(*clip), world_transform)),
+                    None,
                 )
             }
             DrawOp::Surface { .. } => self.draw_window(rec, op, canvas, colors),

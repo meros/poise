@@ -459,7 +459,7 @@ impl ColorManagementHandler for PoiseState {
             && let Some(out_id) = self
                 .window_plan(win_id)
                 .map(|p| p.frame)
-                .and_then(|r| self.output_at(Point::new(r.x + 1.0, r.y + 1.0)))
+                .and_then(|r| self.output_at(r.center()))
             && let Some(out) = self.outputs.get(&out_id)
         {
             return out.color_description.clone();
