@@ -90,6 +90,9 @@ New users can skip to "Install, and go back". If you ran a build that says 0.9.0
   the same time, such as ten small videos in a panel. Seen with Intel graphics, where the driver
   sometimes takes over 40 ms for one picture; others were not tried. Vulkan did not do this in the
   same test. [How to choose](VULKAN.md#choose-gles)
+- **Short freezes:** At times the picture stands still for 1 to 5 seconds while Poise waits for the
+  graphics driver. Seen a few times with Intel graphics, mostly while the computer was busy. The
+  cause is not known yet.
 - **Variable refresh rate, touch, and pens:** Not tested on real screens yet, only with simulated
   ones.
 - **Screen sharing during switches:** Screen recordings and shares stop at a switch and must be
