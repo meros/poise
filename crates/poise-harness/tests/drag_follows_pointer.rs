@@ -523,3 +523,30 @@ fn over_a_fullscreen_window_it_shows_escape_gives_it_back_and_a_drop_lands() {
     assert!(d.drawn()[0] > f64::from(W));
     assert!(d.app.state.keyboard_focused, "it has the focus, in sight");
 }
+
+/// The same for a window shown at half its size, that still moves or still gets its zoom.
+#[test]
+fn a_zoomed_window_grabbed_while_it_still_moves_does_not_jump() {
+    for on_its_way in ["move position 380 240", "poise_window_zoom 100"] {
+        let mut d = Drag::start(false);
+        d.comp.run_command("poise_window_zoom 50");
+        d.settle();
+        d.to(420.0, 260.0);
+        d.comp.run_command(on_its_way);
+        for _ in 0..4 {
+            d.app.roundtrip();
+            d.comp.tick_ms(8.0);
+        }
+        let before = d.drawn();
+        d.grab(BTN_LEFT);
+        d.to(440.0, 260.0);
+        let after = d.drawn();
+        // The part of the window that is under the pointer stays there.
+        let part = |at: f64, r: [f64; 4]| [(at - r[0]) / r[2], (260.0 - r[1]) / r[3]];
+        let (was, is) = (part(420.0, before), part(440.0, after));
+        assert!(
+            (was[0] - is[0]).abs() < 0.01 && (was[1] - is[1]).abs() < 0.01,
+            "{on_its_way}: {before:?}, then {after:?}"
+        );
+    }
+}

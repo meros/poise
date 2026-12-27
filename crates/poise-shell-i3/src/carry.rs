@@ -9,6 +9,7 @@
 //!
 //! When it begins and ends is in [`crate::hold`].
 
+use poise_desktop::View;
 use poise_math::{Point, Rect};
 use poise_shell::{Effect, Effects, Engine};
 use poise_types::WindowId;
@@ -262,14 +263,23 @@ impl ShellI3 {
     /// How far from its place `window` is drawn at the point `at` of the screen: zero, unless it
     /// still moves there.
     fn drawn_shift(&mut self, eng: &dyn Engine, window: WindowId, at: Point) -> Point {
-        let node = self.look.anchor_node(window);
-        let Some(drawn) = node.and_then(|n| eng.scene().get(n)).map(|n| n.local_rect) else {
+        let scene = eng.scene();
+        let node = self.look.anchor_node(window).and_then(|n| scene.get(n));
+        let Some(node) = node else {
             return Point::ZERO;
         };
+        // The frame around it is what gets a zoom.
+        let frame = node.parent.and_then(|f| scene.get(f));
+        let drawn = frame.map_or(node.local_rect, |f| {
+            f.transform.transform_rect_aabb(node.local_rect)
+        });
         let Some(place) = self
             .current_desktop(eng.world())
             .placement(window)
-            .map(|p| p.content)
+            .map(|p| {
+                let view = p.view.unwrap_or(View::REST);
+                view.camera(p.outer.center()).rect_to_screen(p.content)
+            })
         else {
             return Point::ZERO;
         };
