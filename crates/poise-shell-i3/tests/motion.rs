@@ -196,6 +196,29 @@ fn a_resize_key_does_not_hurry_a_strip_that_scrolls() {
     assert!(next < usual * 1.5 + 45.0, "{usual} and then {next}");
 }
 
+/// Nor does it end the way of a window that something else moved.
+#[test]
+fn a_resize_key_does_not_hurry_a_window_that_flies() {
+    let mut rig = Rig::new();
+    rig.run("[title=^w2$] move container to workspace 3");
+    let far = |rig: &mut Rig| {
+        let before = rig.drawn();
+        rig.frames(1);
+        moved(&before, &rig.drawn())
+    };
+    let usual = far(&mut rig).max(far(&mut rig));
+    assert!(usual > 50.0, "{usual}");
+    rig.run("[title=^w2$] resize grow width 40 px");
+    let next = far(&mut rig);
+    assert!(next < usual * 1.5 + 45.0, "{usual} and then {next}");
+    // At rest it keeps up with the key.
+    rig.rest();
+    let before = rig.drawn();
+    rig.run("[title=^w2$] resize grow width 40 px");
+    rig.frames(2);
+    assert!(moved(&before, &rig.drawn()) > 38.0);
+}
+
 /// Windows with their titles fly to another picture, and that goes to the other screen meanwhile.
 #[test]
 fn a_picture_that_changes_screen_takes_nothing_along_that_flies_to_it() {

@@ -364,7 +364,10 @@ impl SceneReconciler {
         let how = if !glides {
             Transition::Jump
         } else if resized_by_key {
-            self.spring_for(Motion::SettleFast)
+            // A key does not hurry a window that still has a way to go for something else.
+            let group = self.window_nodes.get(&win).map(|n| n.group_node);
+            let runs = group.and_then(|g| scene.frame_spring(g));
+            self.fast_unless(runs)
         } else {
             self.spring_for(Motion::Settle)
         };

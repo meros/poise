@@ -235,15 +235,10 @@ impl SceneReconciler {
                 Transition::Jump
             } else {
                 let runs = (self.space_groups.get(&space.id)).and_then(|&g| scene.view_spring(g));
-                match self.spring_for(target.motion) {
-                    // A resize key does not hurry a scroll that still has a long way to go.
-                    Transition::Spring(quick) if target.motion == Motion::SettleFast => {
-                        Transition::Spring(
-                            runs.filter(|r| r.stiffness < quick.stiffness)
-                                .unwrap_or(quick),
-                        )
-                    }
-                    how => how,
+                if target.motion == Motion::SettleFast {
+                    self.fast_unless(runs)
+                } else {
+                    self.spring_for(target.motion)
                 }
             };
             let group = match self.space_groups.get(&space.id).copied() {

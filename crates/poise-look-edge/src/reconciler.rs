@@ -432,6 +432,17 @@ impl SceneReconciler {
         }
     }
 
+    /// How a resize key moves something, unless that still `runs` on a softer spring: then it had a
+    /// long way to go, and would jump there.
+    pub(crate) fn fast_unless(&self, runs: Option<SpringConfig>) -> Transition {
+        match (self.spring_for(Motion::SettleFast), runs) {
+            (Transition::Spring(fast), Some(runs)) if runs.stiffness < fast.stiffness => {
+                Transition::Spring(runs)
+            }
+            (how, _) => how,
+        }
+    }
+
     /// The spring of a resize key: critically damped, and there in about a frame (90 % of the way
     /// in 11 ms with the default `spring_stiffness`), so that the window keeps up with the key.
     fn resize_spring(&self) -> SpringConfig {

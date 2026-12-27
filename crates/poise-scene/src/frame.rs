@@ -7,7 +7,7 @@
 //! divided by the scale of that moment. So a window that is zoomed while its place stands still
 //! keeps its edge, ring and corners on screen in every frame, and its content is never stretched.
 
-use poise_math::{Mat4, Point, Rect, Squircle};
+use poise_math::{Mat4, Point, Rect, SpringConfig, Squircle};
 
 use crate::graph::{SceneGraph, SceneNodeId, SceneNodeKind};
 use crate::motion::{Camera, Moving, Seen, Transition};
@@ -404,6 +404,13 @@ impl SceneGraph {
         (self.motion.frames.get(&id)).is_some_and(|f| f.shape.left.is_some())
     }
 
+    /// The spring that the window in group `id` is on its way on.
+    #[must_use]
+    pub fn frame_spring(&self, id: SceneNodeId) -> Option<SpringConfig> {
+        let left = self.motion.frames.get(&id)?.shape.left?;
+        Some(left.spring)
+    }
+
     pub(crate) fn advance_frames(&mut self, t: f64, px: f64) {
         let mut moved = Vec::new();
         for (&id, frame) in &mut self.motion.frames {
@@ -497,7 +504,7 @@ impl SceneGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poise_math::{LinearRgba, SpringConfig};
+    use poise_math::LinearRgba;
 
     const HOW: Transition = Transition::Spring(SpringConfig {
         stiffness: 420.0,
