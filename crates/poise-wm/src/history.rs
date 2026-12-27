@@ -167,13 +167,15 @@ impl WmSnapshot {
     }
 
     /// The container directly on the workspace or in the scratchpad that `id` is in.
-    fn toplevel(&self, id: NodeId) -> NodeId {
+    pub(crate) fn toplevel(&self, id: NodeId) -> NodeId {
+        let is_root = |id: NodeId| {
+            let on = self.containers.get(&id).map(|c| c.workspace);
+            on.and_then(|ws| self.workspaces.get(&ws))
+                .is_some_and(|ws| ws.root == id)
+        };
         let mut top = id;
         while let Some(parent) = self.containers.get(&top).and_then(|c| c.parent)
-            && self
-                .containers
-                .get(&parent)
-                .is_some_and(|p| p.parent.is_some())
+            && !is_root(parent)
         {
             top = parent;
         }

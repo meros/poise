@@ -201,8 +201,8 @@ impl WmState {
 
         self.focused_output = session.focused_output;
         self.focused_node = session.focused_node;
+        self.settle_on_outputs(&session.outputs, &BTreeMap::new());
         self.repair_fullscreen();
-        self.settle_on_outputs(&session.outputs);
     }
 
     /// The app of a restored window is connected again. The window keeps its place, so rules that

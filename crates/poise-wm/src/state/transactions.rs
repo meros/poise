@@ -9,7 +9,7 @@ use crate::history::{
     CommandPreview, HistoryStepOutcome, LayoutDiff, TransactionOutcome, WmCheckpoint, WmHistory,
     WmSnapshot,
 };
-use crate::id::{NodeId, WindowId, WorkspaceId};
+use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::session::SessionOutput;
 use crate::tree::{Container, FullscreenMode, Workspace};
 
@@ -220,8 +220,8 @@ impl WmState {
     ) -> Vec<WmEvent> {
         let outputs = self.take_layout(snapshot, now);
         let opened = self.keep_opened_since(now);
-        self.keep_shown_on_new_outputs(&outputs, now);
-        self.settle_on_outputs(&outputs);
+        let showing = self.keep_shown_on_new_outputs(&outputs, now);
+        self.settle_on_outputs(&outputs, &showing);
         for id in opened {
             // Sticky, it is on whatever its output shows.
             if self.is_sticky(id)
@@ -297,6 +297,14 @@ impl WmState {
                 ..was.clone()
             };
             self.containers.insert(id, container);
+            if was.parent.is_some()
+                && floats
+                && let Some(c) = self.containers.get_mut(&id)
+            {
+                // It floated as a part of a group, which had the place.
+                c.floating_rect = was.rect;
+                c.sticky = now.containers[&now.toplevel(id)].sticky;
+            }
             self.window_to_node.insert(window, id);
             self.reset_size(id);
             // The restored workspace may have the place and size that its output had then.
@@ -312,30 +320,41 @@ impl WmState {
             {
                 self.carry_over(id, from, to);
             }
-            if now.is_hidden(id) {
+            if now.scratchpad.contains(&now.toplevel(id)) {
                 self.scratchpad.push(id);
-            } else if floats {
-                self.add_floating(ws, id);
-            } else {
+            }
+            if !floats {
                 self.add_tiling(ws, id);
+            } else if !now.is_hidden(id) {
+                self.add_floating(ws, id);
             }
             kept.push(id);
         }
         kept
     }
 
-    /// The outputs that are not in `saved` go on showing what they show, where the restored layout
-    /// has that on no other output.
-    fn keep_shown_on_new_outputs(&mut self, saved: &[SessionOutput], now: &WmSnapshot) {
+    /// What the outputs that are not in `saved` show. They go on with it, unless the restored layout
+    /// has it on another output.
+    fn keep_shown_on_new_outputs(
+        &mut self,
+        saved: &[SessionOutput],
+        now: &WmSnapshot,
+    ) -> BTreeMap<OutputId, WorkspaceId> {
+        let mut showing = BTreeMap::new();
         for output in &now.outputs {
             let output_ref = output.output_ref();
-            if saved.iter().any(|o| o.output_ref().may_be(&output_ref)) {
+            let known = |o: &SessionOutput| {
+                o.output_ref().may_be(&output_ref)
+                    || o.monitor.is_some() && o.monitor == output.monitor
+            };
+            if saved.iter().any(known) {
                 continue;
             }
             if let Some(shown) = self.keep_workspace(now, output.active_workspace) {
-                self.output_last_active.insert(output_ref, shown);
+                showing.insert(output.id, shown);
             }
         }
+        showing
     }
 
     /// The workspace that `id` of `now` is in the restored layout: by its id, else by its name.

@@ -85,7 +85,7 @@ impl WmState {
             adaptive_sync: false,
         };
         let monitor = output.output_ref();
-        self.output_came(output, &mut events);
+        self.output_came(output, None, &mut events);
         if self.take_powered_off(&monitor)
             && let Some(output) = self.outputs.get_mut(&output_id)
         {
@@ -97,8 +97,13 @@ impl WmState {
     }
 
     /// `output` is there now: the workspaces that belong on it go there, and it shows one of them,
-    /// or a new one.
-    fn output_came(&mut self, mut output: Output, events: &mut Vec<WmEvent>) {
+    /// or a new one: `shows`, or else what it showed when it went away.
+    fn output_came(
+        &mut self,
+        mut output: Output,
+        shows: Option<WorkspaceId>,
+        events: &mut Vec<WmEvent>,
+    ) {
         let output_id = output.id;
         let names = OutputNames::new(&output.name, &output.make, &output.model, &output.serial);
         let monitor = output.output_ref();
@@ -125,7 +130,8 @@ impl WmState {
             .filter(|ws| returning.contains(ws));
         let in_view = focused.or_else(|| returning.iter().copied().find(shown));
         returning.retain(|ws| Some(*ws) == in_view || !shown(ws));
-        let remembered = self.take_last_active(&monitor);
+        let last = self.take_last_active(&monitor);
+        let remembered = shows.filter(|ws| returning.contains(ws)).or(last);
         output.active_workspace = match in_view.or(remembered.filter(|w| returning.contains(w))) {
             Some(ws) => ws,
             None => match returning.first() {
@@ -357,8 +363,13 @@ impl WmState {
     /// Put them on the outputs that are there now, as if the ones that are missing were unplugged
     /// after that time, and the new ones plugged in.
     ///
-    /// A workspace whose output is not in `saved` is on one of now already.
-    pub(crate) fn settle_on_outputs(&mut self, saved: &[SessionOutput]) {
+    /// A workspace whose output is not in `saved` is on one of now already. `showing` is what new
+    /// outputs show, if that comes to them.
+    pub(crate) fn settle_on_outputs(
+        &mut self,
+        saved: &[SessionOutput],
+        showing: &BTreeMap<OutputId, WorkspaceId>,
+    ) {
         let mut events = Vec::new();
         let mut came = std::mem::take(&mut self.outputs);
         let mut now: BTreeMap<OutputId, OutputId> = came.keys().map(|id| (*id, *id)).collect();
@@ -399,7 +410,8 @@ impl WmState {
             ws.output = ws.output.or(fallback);
         }
         for output in came.into_values() {
-            self.output_came(output, &mut events);
+            let shows = showing.get(&output.id).copied();
+            self.output_came(output, shows, &mut events);
         }
         let workspaces = &self.workspaces;
         self.workspace_home

@@ -37,7 +37,8 @@ fn picture(wm: &WmState) -> Vec<String> {
         let shown = output.is_some_and(|o| o.active_workspace == ws.id);
         // An empty one out of sight waits for the next change to go.
         if shown || wm.window_count_on(ws.id) > 0 {
-            lines.push(format!("{} on {on}, shown {shown}", ws.name));
+            let engine = ws.layout_engine;
+            lines.push(format!("{} on {on}, shown {shown}, {engine:?}", ws.name));
         }
     }
     for (window, node) in &wm.window_to_node {
@@ -47,7 +48,12 @@ fn picture(wm: &WmState) -> Vec<String> {
         if wm.is_scratchpad_hidden(*node) {
             lines.push(format!("{title} put away"));
         } else {
-            lines.push(format!("{title} on {ws} at {:?}", c.rect));
+            let (floats, sticky) = (wm.is_floating(*node), wm.is_sticky(*node));
+            let full = c.fullscreen;
+            lines.push(format!(
+                "{title} on {ws} at {:?}, {floats} {sticky} {full:?}",
+                c.rect
+            ));
         }
     }
     lines.sort();
@@ -116,6 +122,24 @@ fn a_new_size_of_a_screen_stays() {
     let windows = wm.window_to_node.keys().filter_map(|w| wm.window_rect(*w));
     let widths = windows.filter(|r| r.x < 500.0).map(|r| r.w);
     assert!((widths.sum::<f32>() - 500.0).abs() < 0.5, "sizes follow it");
+}
+
+#[test]
+fn a_monitor_that_came_back_on_another_port_is_the_same_one() {
+    let (mut wm, ..) = two_screens();
+    plug(&mut wm, "HDMI");
+    run(&mut wm, "focus output HDMI");
+    wm.open_window("d", "d");
+    run(&mut wm, "focus output eDP-1");
+    run(&mut wm, "move left");
+    happen(&mut wm, "redock", 0);
+    wm.undo().expect("a step");
+    let hdmi = wm.find_output_by_name("HDMI-2").expect("on its new port");
+    let d = wm.window_to_node.keys().next_back().expect("d");
+    assert_eq!(
+        wm.window_workspace(*d),
+        Some(wm.outputs[&hdmi].active_workspace)
+    );
 }
 
 #[test]
@@ -250,31 +274,46 @@ const EVENTS: &[&str] = &[
     "plug HDMI",
     "shrink eDP-1",
     "bar DP-1",
+    "redock",
     "open",
     "close",
     "title",
     "gaps",
     "mode",
+    "group",
+    "float",
+    "put away",
+    "workspace",
 ];
 
+/// The HDMI one says what it is, so it is known on another port too.
+const HDMI: &str = "Dell U27 7";
+
 fn plug(wm: &mut WmState, name: &str) {
-    let rect = match name {
-        "eDP-1" => LAPTOP,
-        "DP-1" => DESK,
-        _ => Rect::new(2600.0, 0.0, 800.0, 1200.0),
-    };
-    if wm.find_output_by_name(name).is_none() {
-        wm.add_output(name, rect, 1.0);
+    let rect = Rect::new(2600.0, 0.0, 800.0, 1200.0);
+    let known = if name.starts_with("HDMI") { HDMI } else { name };
+    if wm.find_output_by_name(known).is_some() {
+        return;
     }
+    match name {
+        "eDP-1" => wm.add_output(name, LAPTOP, 1.0),
+        "DP-1" => wm.add_output(name, DESK, 1.0),
+        _ => wm.add_output_detailed(name, "Dell", "U27", "7", rect, 1.0, 60_000),
+    };
+}
+
+/// A command of the user, which makes no step.
+fn quietly(wm: &mut WmState, text: &str) {
+    wm.run_commands(text);
 }
 
 fn happen(wm: &mut WmState, event: &str, pick: usize) {
     let (what, name) = event.split_once(' ').unwrap_or((event, ""));
-    let output = wm.find_output_by_name(name);
+    let output = wm.find_output_by_name(if name == "HDMI" { HDMI } else { name });
     let windows: Vec<WindowId> = wm.window_to_node.keys().copied().collect();
     let window = (!windows.is_empty()).then(|| windows[pick % windows.len()]);
     match (what, output, window) {
-        ("unplug", Some(output), _) if wm.outputs.len() > 1 => {
+        ("unplug", Some(output), _) => {
             wm.remove_output(output);
         }
         ("plug", ..) => plug(wm, name),
@@ -284,6 +323,21 @@ fn happen(wm: &mut WmState, event: &str, pick: usize) {
         ("bar", Some(output), _) => {
             wm.set_output_usable_area(output, Rect::new(1000.0, 40.0, 1600.0, 860.0));
         }
+        ("redock", ..) => {
+            if let Some(output) = wm.find_output_by_name(HDMI) {
+                let port = wm.outputs[&output].name.clone();
+                wm.remove_output(output);
+                plug(wm, if port == "HDMI" { "HDMI-2" } else { "HDMI" });
+            }
+        }
+        ("group", ..) => {
+            quietly(wm, "splitv");
+            wm.open_window(format!("new{}", windows.len()), "new");
+            quietly(wm, "focus parent");
+        }
+        ("float", ..) => quietly(wm, "floating toggle"),
+        ("put", ..) => quietly(wm, "move scratchpad"),
+        ("workspace", ..) => quietly(wm, &format!("workspace {}", pick + 3)),
         ("open", ..) => {
             wm.open_window(format!("new{}", windows.len()), "new");
         }
@@ -304,6 +358,9 @@ fn happen(wm: &mut WmState, event: &str, pick: usize) {
 /// A desktop after `setup`, and one step from there.
 fn desktop(setup: &[usize], step: usize) -> WmState {
     let (mut wm, ..) = two_screens();
+    if setup.len().is_multiple_of(2) {
+        plug(&mut wm, "HDMI");
+    }
     wm.workspace_outputs = vec![WorkspaceAssignment {
         workspace: "5".into(),
         outputs: vec!["HDMI".into()],
@@ -328,8 +385,13 @@ fn facts(wm: &WmState) -> String {
         .map(|w| wm.window_title(*w))
         .collect();
     format!(
-        "{outputs:?} {titles:?} {} {} {}",
-        wm.inner_gap, wm.outer_gap, wm.active_binding_mode
+        "{outputs:?} {titles:?} {} {} {:?} {:?} {} {:?}",
+        wm.inner_gap,
+        wm.outer_gap,
+        wm.side_gaps,
+        wm.default_layout,
+        wm.active_binding_mode,
+        wm.layer_effects
     )
 }
 
@@ -354,7 +416,15 @@ proptest! {
             happen(&mut wm, EVENTS[*event], *pick);
         }
         let (before, now) = (facts(&wm), picture(&wm));
+        // How a window that the step does not know is held.
+        let held = |wm: &WmState| {
+            let new = wm.window_to_node.iter().filter(|(w, _)| w.raw() > 3);
+            new.map(|(w, n)| (*w, wm.is_floating(*n), wm.is_scratchpad_hidden(*n)))
+                .collect::<Vec<_>>()
+        };
+        let held_before = held(&wm);
         if wm.undo().is_some() {
+            prop_assert_eq!(held(&wm), held_before);
             prop_assert_eq!(wm.check_invariants(), Ok(()));
             prop_assert_eq!(facts(&wm), before.clone());
             for output in wm.outputs.values() {
@@ -373,7 +443,7 @@ proptest! {
     fn undo_and_a_screen_go_in_any_order(
         setup in prop::collection::vec(0..COMMANDS.len(), 0..10),
         step in 0..COMMANDS.len(),
-        event in 0usize..6,
+        event in 0usize..9,
     ) {
         let mut first = desktop(&setup, step);
         let mut last = first.clone();
