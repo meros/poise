@@ -52,6 +52,7 @@ use crate::drm::health::{OutputStats, refresh_period};
 use crate::drm::late_draw::LateDraw;
 use crate::drm::output::{mode_refresh_mhz, mode_vblank};
 use crate::drm::power::OutputPower;
+use crate::drm::turns::{Came, Turns};
 use crate::drm::vrr::Vrr;
 use crate::outputs::TestRefusal;
 use crate::renderer::ScreenRenderer;
@@ -222,6 +223,10 @@ pub struct KmsOutputPresenter {
     pub held_check: HeldCheck,
     /// How long such a frame may wait, from how the ones before went.
     pub late_draw: LateDraw,
+    /// What decides whether a frame lets another output's go first.
+    pub turns: Turns,
+    /// The finish fence of the frame that the GPU got right before the one in flight.
+    drawn_before: Option<std::os::fd::OwnedFd>,
     /// How evenly animations run here.
     pub evenness: Evenness,
     /// Primary plane / scene content needs a render or scanout update.
@@ -452,6 +457,8 @@ impl KmsOutputPresenter {
             frame_done_at: Instant::now(),
             ready_fence: None,
             last_render_fence: None,
+            turns: Turns::default(),
+            drawn_before: None,
             last_direct_scanout: false,
             last_hardware_cursor: false,
             last_overlay_count: 0,
@@ -582,6 +589,17 @@ impl KmsOutputPresenter {
         if let Some(flip) = kernel_flip {
             let period = refresh_period(mode_refresh_mhz(&self.mode));
             self.late_draw.flipped(flip, period);
+            let gpu_free = self
+                .drawn_before
+                .take()
+                .and_then(|f| crate::drm::fence_time::signaled_at(f.as_fd()));
+            self.turns.came(Came {
+                flip,
+                period,
+                commit: self.stats.submitted_at(),
+                gpu_done: gpu_done.filter(|_| !was_direct),
+                gpu_free,
+            });
             self.evenness.flipped(Shown {
                 flip,
                 period,
@@ -622,6 +640,20 @@ impl KmsOutputPresenter {
         self.pending_damage.mark_full();
         self.needs_redraw = true;
         true
+    }
+
+    /// A frame of this output went to the GPU, right after the one that `last` is the fence of.
+    pub fn drawn_after(&mut self, last: &mut Option<std::os::fd::OwnedFd>) {
+        let fence = self.ready_fence.as_ref().and_then(|f| f.try_clone().ok());
+        self.drawn_before = std::mem::replace(last, fence);
+    }
+
+    /// Whether the GPU still draws the frame in flight.
+    #[must_use]
+    pub fn drawing(&self) -> bool {
+        self.ready_fence
+            .as_ref()
+            .is_some_and(|f| crate::drm::fence_time::signaled_at(f.as_fd()).is_none())
     }
 
     /// JSON snapshot for `poisectl debug dump`.
@@ -674,6 +706,7 @@ impl KmsOutputPresenter {
             "stats": self.stats,
             "drag": self.late_draw.totals,
             "motion": self.evenness.totals,
+            "gave_way": self.turns.gave_way(),
             "held_check": self.held_check,
         })
     }

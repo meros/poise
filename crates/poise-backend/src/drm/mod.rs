@@ -36,6 +36,7 @@ pub mod scanout;
 mod stall;
 mod stall_watch;
 mod takeover;
+mod turns;
 pub mod vrr;
 
 use std::cell::RefCell;
@@ -181,6 +182,8 @@ struct DrmRuntime {
     dark_release: hidden_release::HiddenRelease,
     /// Notes what a slow frame waits for. Made with the first frame; `None` inside when it cannot.
     stall_watch: Option<Option<stall_watch::StallWatch>>,
+    /// A frame may let another output go first ([`turns`]); not with `POISE_URGENT_FIRST=0`.
+    urgent_first: bool,
     /// `POISE_TEST_LIGHT_FAILURES`: so many frames fail that would light a screen after its buffers
     /// were freed, as if there were no memory for new ones.
     test_light_failures: u32,
@@ -425,6 +428,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         hidden_release: hidden_release::HiddenRelease::default(),
         dark_release: hidden_release::HiddenRelease::default(),
         stall_watch: None,
+        urgent_first: std::env::var("POISE_URGENT_FIRST").as_deref() != Ok("0"),
         test_light_failures: std::env::var("LIBSEAT_BACKEND")
             .is_ok_and(|b| b == "noop")
             .then(|| {
