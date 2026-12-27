@@ -1404,7 +1404,7 @@ dependencies = [
 
 [[package]]
 name = "poise-ai"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "poise-math",
  "poise-wm",
@@ -1416,7 +1416,7 @@ dependencies = [
 
 [[package]]
 name = "poise-backend"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "calloop 0.14.4",
  "input",
@@ -1445,7 +1445,7 @@ dependencies = [
 
 [[package]]
 name = "poise-bench"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "libc",
  "poise-backend",
@@ -1464,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "poise-compositor"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "libc",
  "poise-backend",
@@ -1481,7 +1481,7 @@ dependencies = [
 
 [[package]]
 name = "poise-config"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "poise-input",
  "poise-math",
@@ -1498,7 +1498,7 @@ dependencies = [
 
 [[package]]
 name = "poise-desktop"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "poise-math",
  "poise-scene",
@@ -1509,7 +1509,7 @@ dependencies = [
 
 [[package]]
 name = "poise-harness"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "libc",
  "poise-ai",
@@ -1539,7 +1539,7 @@ dependencies = [
 
 [[package]]
 name = "poise-host"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "drm",
  "libc",
@@ -1551,7 +1551,7 @@ dependencies = [
 
 [[package]]
 name = "poise-input"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "poise-math",
  "poise-scene",
@@ -1562,7 +1562,7 @@ dependencies = [
 
 [[package]]
 name = "poise-ipc"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "poise-math",
  "poise-types",
@@ -1576,7 +1576,7 @@ dependencies = [
 
 [[package]]
 name = "poise-look-edge"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "poise-desktop",
  "poise-math",
@@ -1591,7 +1591,7 @@ dependencies = [
 
 [[package]]
 name = "poise-look-retro"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "poise-desktop",
  "poise-math",
@@ -1605,7 +1605,7 @@ dependencies = [
 
 [[package]]
 name = "poise-math"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "proptest",
  "serde",
@@ -1613,7 +1613,7 @@ dependencies = [
 
 [[package]]
 name = "poise-presence"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "poise-desktop",
  "poise-math",
@@ -1623,7 +1623,7 @@ dependencies = [
 
 [[package]]
 name = "poise-render"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "ash",
  "cosmic-text",
@@ -1647,7 +1647,7 @@ dependencies = [
 
 [[package]]
 name = "poise-scene"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "poise-math",
  "poise-types",
@@ -1656,7 +1656,7 @@ dependencies = [
 
 [[package]]
 name = "poise-shell"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "poise-math",
  "poise-scene",
@@ -1667,7 +1667,7 @@ dependencies = [
 
 [[package]]
 name = "poise-shell-float"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "poise-input",
  "poise-math",
@@ -1680,7 +1680,7 @@ dependencies = [
 
 [[package]]
 name = "poise-shell-i3"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "poise-ai",
  "poise-config",
@@ -1707,7 +1707,7 @@ dependencies = [
 
 [[package]]
 name = "poise-testkit"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "poise-desktop",
  "poise-look-edge",
@@ -1720,7 +1720,7 @@ dependencies = [
 
 [[package]]
 name = "poise-types"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "poise-math",
  "serde",
@@ -1730,7 +1730,7 @@ dependencies = [
 
 [[package]]
 name = "poise-wm"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "poise-desktop",
  "poise-math",
@@ -1746,7 +1746,7 @@ dependencies = [
 
 [[package]]
 name = "poisectl"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "poise-ai",
  "poise-ipc",
