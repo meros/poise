@@ -4,7 +4,7 @@
 //! all read; [`WindowPaint`] is the frame around it.
 
 use poise_desktop::{Desktop, FrameKind, Motion, Placement, Shown, Surroundings, View};
-use poise_math::{Mat4, Point, Rect, Squircle};
+use poise_math::{Mat4, Point, Rect, SpringConfig, Squircle};
 use poise_scene::{
     CrossfadeParams, NodeView, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId, Transition,
 };
@@ -431,10 +431,18 @@ impl SceneReconciler {
             .get(&win)
             .and_then(|n| scene.get(n.group_node))
             .map_or(target_rect, |n| n.local_rect);
-        let dress = self
-            .covers
-            .crossing(win)
-            .map_or(goal, |c| c.dress(goal, drawn_now));
+        let dress = match self.covers.crossing(win) {
+            Some(c) => c.dress(goal, drawn_now),
+            // On its way to another zoom, its border and corners keep their size on screen.
+            None => {
+                let by = self.zoom_left(p, step, scene);
+                Dress {
+                    border: goal.border * by,
+                    radius: goal.radius * by,
+                    ..goal
+                }
+            }
+        };
         let border_w = dress.border;
         let corner_radius = dress.radius;
         let outer_clip = if corner_radius > 0.01 {
@@ -517,6 +525,21 @@ impl SceneReconciler {
             border: border_kind,
         };
         (paint, kinds)
+    }
+
+    /// The zoom that window `p` goes to, as a part of the one it is drawn at now.
+    fn zoom_left(&self, p: &Placement, step: &WindowStep, scene: &SceneGraph) -> f32 {
+        let Some(nodes) = self.window_nodes.get(&step.win) else {
+            return 1.0;
+        };
+        let starts = step.glides && step.prev_vis.is_some_and(|pv| pv.last_zoom != step.zoom);
+        if p.carried.is_some() || !(nodes.zooming || starts) {
+            return 1.0;
+        }
+        // A scale of its own comes on top.
+        let own = p.view.map_or(1.0, |v| v.scale) / p.zoom;
+        let shown = (nodes.view_node.and_then(|n| scene.node_view(n))).map_or(1.0, |v| v.scale);
+        step.zoom * own / shown.max(0.01)
     }
 
     /// Shown moved or scaled by the WM (`poise_window_scale`, an overview): a view node
@@ -619,18 +642,62 @@ impl SceneReconciler {
                 {
                     place_ahead(scene, node, now.center(), target_rect.center());
                 }
-                // Another pivot would move what is drawn scaled.
-                let pivot = (entry.carried && flight.is_none())
-                    .then_some(node)
-                    .and_then(|n| scene.view_pivot(n))
-                    .unwrap_or(target_rect.center());
-                let to = flight.map_or(to, |f| f.view(pivot));
-                scene.move_view(node, to, pivot, self.spring_for(motion), now_ms);
+                let zooms = prev_vis.is_some_and(|pv| pv.last_zoom != zoom);
+                if let Some(spring) = self.spring_with_place(step, *entry, motion, scene) {
+                    let pivot = target_rect.center();
+                    scene.move_view_with_place(node, to, pivot, spring, now_ms);
+                    entry.zooming |= zooms;
+                    // What the pointer let go of is in its place, also where that is zoomed out.
+                    entry.carried &= !scene.node_view_settled(node);
+                } else {
+                    // Another pivot would move what is drawn scaled.
+                    let pivot = (entry.carried && flight.is_none())
+                        .then_some(node)
+                        .and_then(|n| scene.view_pivot(n))
+                        .unwrap_or(target_rect.center());
+                    let to = flight.map_or(to, |f| f.view(pivot));
+                    scene.move_view(node, to, pivot, self.spring_for(motion), now_ms);
+                }
+                entry.zooming &= !scene.node_view_settled(node);
                 if view_at_rest && flight.is_none() && scene.node_view_settled(node) {
                     entry.unwrap_view(scene);
                 }
             }
         }
+    }
+
+    /// The spring of the view of a window whose rect glides: the same as that of the rect, so that
+    /// the two are one motion on screen. `None`: the view goes by itself, as `motion` says.
+    fn spring_with_place(
+        &self,
+        step: &WindowStep,
+        entry: WindowNodes,
+        motion: Motion,
+        scene: &SceneGraph,
+    ) -> Option<SpringConfig> {
+        // While it opens, its rect is placed at once.
+        if step.flight.is_some() || !step.glides || self.open_anims.contains_key(&step.win) {
+            return None;
+        }
+        let rect_moves = step
+            .prev_vis
+            .is_some_and(|pv| pv.last_target_rect != step.target_rect)
+            || scene
+                .get(entry.group_node)
+                .and_then(|n| n.anim_rect.as_ref())
+                .is_some_and(|s| !s.is_settled());
+        if !rect_moves && !matches!(motion, Motion::Settle | Motion::SettleFast) {
+            return None;
+        }
+        // A new size ends the cross-fade of a resize key that still runs.
+        let by_key = step.resized_by_key
+            || !step.rect_size_changed
+                && (self.resize_crossfades.get(&step.win)).is_some_and(|rc| rc.by_key);
+        Some(if by_key {
+            self.resize_spring()
+        } else {
+            self.config.spring
+        })
     }
 
     /// Open / Show / Hide transition state machine (SwayFX PR #48):
@@ -1016,5 +1083,6 @@ fn add_window_nodes(
         surface_node,
         view_node: None,
         carried: false,
+        zooming: false,
     }
 }

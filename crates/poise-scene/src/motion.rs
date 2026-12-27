@@ -105,10 +105,40 @@ impl NodeView {
 
 #[derive(Debug, Clone, PartialEq)]
 struct ViewMotion {
-    /// Offset x and y, scale, opacity.
+    /// Offset x and y, scale, opacity. With `inverse`, instead of offset and scale: how far the
+    /// view moves the origin divided by its scale, x and y, and one divided by its scale.
     springs: [Spring; 4],
+    /// See [`SceneGraph::move_view_with_place`].
+    inverse: bool,
     pivot: Point,
     held: Option<VelocityTracker<4>>,
+}
+
+/// A value of the first three springs of a view and how fast it changes.
+type ViewState = ([f64; 3], [f64; 3]);
+
+/// From offset and scale to the inverse, for a view that scales around `pivot`.
+fn to_inverse(([x, y, s], [vx, vy, vs]): ViewState, pivot: Point) -> ViewState {
+    let s = s.max(1e-3);
+    let (px, py) = (f64::from(pivot.x), f64::from(pivot.y));
+    let (tx, ty) = (x + px * (1.0 - s), y + py * (1.0 - s));
+    let (vtx, vty) = (vx - px * vs, vy - py * vs);
+    let vq = -vs / (s * s);
+    (
+        [tx / s, ty / s, 1.0 / s],
+        [vtx / s + tx * vq, vty / s + ty * vq, vq],
+    )
+}
+
+/// What [`to_inverse`] undoes.
+fn from_inverse(([x, y, q], [vx, vy, vq]): ViewState, pivot: Point) -> ViewState {
+    let s = 1.0 / q.max(1e-3);
+    let (px, py) = (f64::from(pivot.x), f64::from(pivot.y));
+    let vs = -vq * s * s;
+    (
+        [x * s - px * (1.0 - s), y * s - py * (1.0 - s), s],
+        [vx * s + x * vs + px * vs, vy * s + y * vs + py * vs, vs],
+    )
 }
 
 impl ViewMotion {
@@ -129,7 +159,56 @@ impl ViewMotion {
     }
 
     fn view(&self) -> NodeView {
-        NodeView::from_array(self.springs.map(|s| s.value))
+        let [x, y, scale, opacity] = self.springs.map(|s| s.value);
+        let [x, y, scale] = if self.inverse {
+            from_inverse(([x, y, scale], [0.0; 3]), self.pivot).0
+        } else {
+            [x, y, scale]
+        };
+        NodeView::from_array([x, y, scale, opacity])
+    }
+
+    /// Keep the springs as the inverse of the view, or not, and go on as it goes now.
+    fn keep_inverse(&mut self, inverse: bool) {
+        if self.inverse == inverse {
+            return;
+        }
+        self.inverse = inverse;
+        let turn = if inverse { to_inverse } else { from_inverse };
+        let of = |get: fn(&Spring) -> f64| -> [f64; 3] {
+            std::array::from_fn(|i| get(&self.springs[i]))
+        };
+        let (values, velocities) = turn((of(|s| s.value), of(|s| s.velocity)), self.pivot);
+        let (targets, _) = turn((of(|s| s.target), [0.0; 3]), self.pivot);
+        for (i, spring) in self.springs[..3].iter_mut().enumerate() {
+            spring.value = values[i];
+            spring.velocity = velocities[i];
+            spring.target = targets[i];
+        }
+    }
+
+    /// One step of the springs of an inverse. They come to rest together, as their errors cancel
+    /// out on the way. Returns whether they still run.
+    fn step_inverse(&mut self, dt_secs: f64, rest_scale: f64) -> bool {
+        /// A quarter of a pixel, 2500 pixels away.
+        const REST_INVERSE_SCALE: f64 = 1e-4;
+        let speed_of = crate::graph::REST_PHYSICAL_PX_PER_S / crate::graph::REST_PHYSICAL_PX;
+        let px = crate::graph::REST_PHYSICAL_PX / rest_scale;
+        let near = |s: &Spring, distance: f64| {
+            (s.value - s.target).abs() <= distance && s.velocity.abs() <= distance * speed_of
+        };
+        for spring in &mut self.springs[..3] {
+            (spring.value, spring.velocity) = spring.evaluate(dt_secs);
+        }
+        let fades = self.springs[3].step(dt_secs);
+        let [x, y, scale, _] = &self.springs;
+        let rests = near(x, px) && near(y, px) && near(scale, REST_INVERSE_SCALE);
+        if rests {
+            for spring in &mut self.springs[..3] {
+                spring.snap_to(spring.target);
+            }
+        }
+        fades || !rests
     }
 
     fn transform(&self) -> Mat4 {
@@ -139,6 +218,10 @@ impl ViewMotion {
     }
 
     fn is_settled(&self) -> bool {
+        if self.inverse {
+            let there = |s: &Spring| s.value == s.target && s.velocity == 0.0;
+            return self.springs[..3].iter().all(there) && self.springs[3].is_settled();
+        }
         self.springs.iter().all(Spring::is_settled)
     }
 }
@@ -183,9 +266,11 @@ impl SceneGraph {
         let target = view.to_array();
         let motion = self.motion.views.entry(id).or_insert_with(|| ViewMotion {
             springs: target.map(|v| Spring::new(v, SpringConfig::default())),
+            inverse: false,
             pivot,
             held: None,
         });
+        motion.keep_inverse(false);
         motion.pivot = pivot;
         match transition {
             Transition::Jump | Transition::Follow => {
@@ -217,6 +302,50 @@ impl SceneGraph {
         self.show_view(id, transform, opacity);
     }
 
+    /// [`Self::move_view`] on a spring, for a node whose own place goes to a new one on the same
+    /// spring, from the same moment on: what is seen of it goes straight from the old place to the
+    /// new one.
+    ///
+    /// A place that grows while its scale gets smaller at an even pace is seen to swell on its way,
+    /// and to go in a bow. With the inverse of the view on the spring, what is drawn is always a
+    /// mean of the two places, as nearer and further things are in a perspective.
+    pub fn move_view_with_place(
+        &mut self,
+        id: SceneNodeId,
+        view: NodeView,
+        pivot: Point,
+        config: SpringConfig,
+        now_ms: u64,
+    ) {
+        if self.get(id).is_none() {
+            return;
+        }
+        let target = view.to_array();
+        let motion = self.motion.views.entry(id).or_insert_with(|| ViewMotion {
+            springs: target.map(|v| Spring::new(v, SpringConfig::default())),
+            inverse: false,
+            pivot,
+            held: None,
+        });
+        if let Some(track) = motion.held.take() {
+            motion.keep_inverse(false);
+            for (spring, v) in motion.springs.iter_mut().zip(track.velocity(now_ms)) {
+                spring.velocity = v;
+            }
+        }
+        motion.keep_inverse(true);
+        motion.pivot = pivot;
+        let [x, y, scale, opacity] = target;
+        let ([x, y, scale], _) = to_inverse(([x, y, scale], [0.0; 3]), pivot);
+        let configs = view_configs(config);
+        for (i, to) in [x, y, scale, opacity].into_iter().enumerate() {
+            motion.springs[i].config = configs[i];
+            motion.springs[i].set_target(to);
+        }
+        let (transform, opacity) = (motion.transform(), motion.view().opacity);
+        self.show_view(id, transform, opacity);
+    }
+
     /// [`Self::move_view`] for what the pointer carries: the offset follows it, and scale and
     /// opacity get there in the way `rest` says.
     pub fn carry_view(
@@ -235,9 +364,11 @@ impl SceneGraph {
             springs: NodeView::REST
                 .to_array()
                 .map(|v| Spring::new(v, SpringConfig::default())),
+            inverse: false,
             pivot,
             held: None,
         });
+        motion.keep_inverse(false);
         motion.pivot = pivot;
         for (i, spring) in motion.springs.iter_mut().enumerate() {
             match rest {
@@ -263,6 +394,7 @@ impl SceneGraph {
         let Some(motion) = self.motion.views.get_mut(&id) else {
             return;
         };
+        motion.keep_inverse(false);
         motion.springs[0].value += f64::from(by.x);
         motion.springs[1].value += f64::from(by.y);
         let (transform, opacity) = (motion.transform(), motion.view().opacity);
@@ -281,6 +413,7 @@ impl SceneGraph {
         let (Some(back), Some(motion)) = (below.inverse(), self.motion.views.get_mut(&id)) else {
             return;
         };
+        motion.keep_inverse(false);
         let pivot = motion.pivot;
         let at = back.transform_point_2d(drawn.transform_point_2d(pivot));
         let scale = drawn.approx_2d_scale().0 / below.approx_2d_scale().0;
@@ -333,6 +466,11 @@ impl SceneGraph {
         let mut shown = Vec::new();
         for (&id, motion) in &mut self.motion.views {
             if motion.is_settled() {
+                continue;
+            }
+            if motion.inverse {
+                running |= motion.step_inverse(dt_secs, rest_scale);
+                shown.push((id, motion.transform(), motion.view().opacity));
                 continue;
             }
             let mut still = false;
@@ -417,6 +555,26 @@ mod tests {
             "{frames} against {plain_frames}"
         );
         assert_eq!(scene.node_view(id).unwrap().offset.x, 1500.0);
+    }
+
+    /// The inverse of a view says the same as the view, also how fast it goes.
+    #[test]
+    fn a_view_goes_on_the_same_when_its_springs_turn() {
+        let pivot = Point::new(700.0, -300.0);
+        let state = ([40.0, -25.0, 0.6], [300.0, -80.0, -2.0]);
+        let (values, velocities) = from_inverse(to_inverse(state, pivot), pivot);
+        for i in 0..3 {
+            assert!((values[i] - state.0[i]).abs() < 1e-9, "{values:?}");
+            assert!((velocities[i] - state.1[i]).abs() < 1e-9, "{velocities:?}");
+        }
+        // The speed is that of the values a moment later.
+        let dt = 1e-6;
+        let later: [f64; 3] = std::array::from_fn(|i| state.0[i] + state.1[i] * dt);
+        let (now, speed) = to_inverse(state, pivot);
+        let (then, _) = to_inverse((later, [0.0; 3]), pivot);
+        for i in 0..3 {
+            assert!(((then[i] - now[i]) / dt - speed[i]).abs() < 0.05, "{i}");
+        }
     }
 
     /// While a view still zooms, its offset is not snapped even when near and slow: the two

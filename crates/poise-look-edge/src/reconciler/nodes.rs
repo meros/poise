@@ -17,6 +17,8 @@ pub(super) struct WindowNodes {
     /// The pointer carries the window, or let it go and it is not back at rest, or it flies from
     /// one picture to another: the view node goes on from where the copy was drawn.
     pub(super) carried: bool,
+    /// Its layout shows it at another zoom than before, and the view is on its way there.
+    pub(super) zooming: bool,
 }
 
 impl WindowNodes {
