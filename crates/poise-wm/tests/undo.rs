@@ -358,7 +358,7 @@ fn happen(wm: &mut WmState, event: &str, pick: usize) {
 /// A desktop after `setup`, and one step from there.
 fn desktop(setup: &[usize], step: usize) -> WmState {
     let (mut wm, ..) = two_screens();
-    if setup.len().is_multiple_of(2) {
+    if setup.len() % 2 == 0 {
         plug(&mut wm, "HDMI");
     }
     wm.workspace_outputs = vec![WorkspaceAssignment {
@@ -415,6 +415,8 @@ proptest! {
         for (event, pick) in &events {
             happen(&mut wm, EVENTS[*event], *pick);
         }
+        // A screen that comes leaves the focus of what covers all screens to the next command.
+        quietly(&mut wm, "nop");
         let (before, now) = (facts(&wm), picture(&wm));
         // How a window that the step does not know is held.
         let held = |wm: &WmState| {
@@ -449,6 +451,7 @@ proptest! {
         let mut last = first.clone();
         if first.undo().is_some() {
             happen(&mut first, EVENTS[event], 0);
+            quietly(&mut first, "nop");
             happen(&mut last, EVENTS[event], 0);
             last.undo().expect("the same step");
             prop_assert_eq!(picture(&last), picture(&first));
