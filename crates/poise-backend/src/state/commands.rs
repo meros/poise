@@ -246,7 +246,7 @@ impl PoiseState {
         } else if let Some(who) = trimmed.strip_prefix("poise_hdr_dimming ") {
             // Whether a panel in HDR scales the picture by its backlight setting is not
             // documented; `panel` is for one that does.
-            use crate::drm::backlight::HdrDimming;
+            use crate::outputs::HdrDimming;
             let dimming = match who.trim() {
                 "panel" => Some(HdrDimming::Panel),
                 "poise" => Some(HdrDimming::Poise),

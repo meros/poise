@@ -11,7 +11,7 @@ use poise_shell::config::{OutputConfig, or_default};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::drm::backlight::HdrDimming;
+use crate::outputs::HdrDimming;
 use crate::state::PoiseState;
 
 /// Every field is read by itself: a value that another build wrote differently is left out, and

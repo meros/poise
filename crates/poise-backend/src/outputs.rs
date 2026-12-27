@@ -27,6 +27,7 @@ use calloop::timer::{TimeoutAction, Timer};
 use poise_shell::EngineConfig;
 use poise_shell::config::OutputConfig;
 use poise_types::{DisabledOutput, OutputDirective, OutputId, OutputModeInfo, OutputTransform};
+use serde::{Deserialize, Serialize};
 use smithay::utils::Transform;
 use tracing::{info, warn};
 use wayland_server::Resource;
@@ -35,13 +36,29 @@ use wayland_server::backend::GlobalId;
 use wayland_protocols_wlr::gamma_control::v1::server::zwlr_gamma_control_v1::ZwlrGammaControlV1;
 use wayland_protocols_wlr::output_management::v1::server::zwlr_output_configuration_v1::ZwlrOutputConfigurationV1;
 
-use crate::drm::hdr::HDR_BY_DEFAULT;
 use crate::protocols::output_management::ManagerInstance;
 use crate::state::PoiseState;
 use head::same_mode;
 
 pub use head::{HeadCaps, HeadInfo, Reread, TestMonitor, TestRefusal, mode_name};
 pub use plan::{HeadPlan, effective_config, resolve_plan};
+
+/// Whether an output that supports HDR10 shows it when nothing in the config or over IPC says
+/// `hdr on|off`. Off only until the owner has tried HDR on the built-in panel: it is not known
+/// yet whether that panel still follows the backlight in HDR. Flip this to `true` after the trial.
+pub const HDR_BY_DEFAULT: bool = false;
+
+/// Who dims SDR white when the backlight setting goes down while the output is HDR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HdrDimming {
+    /// The panel scales the whole picture, as in SDR: Poise sends white at the backlight's top.
+    Panel,
+    /// The panel shows PQ as sent: Poise sends white at the backlight's setting. So does the one
+    /// panel this was tried on (docs/HARDWARE.md).
+    #[default]
+    Poise,
+}
 
 /// Where an output request came from (decides strictness and how the answer is delivered).
 #[derive(Debug)]
@@ -166,7 +183,7 @@ pub struct OutputManagement {
     pub virtual_gamma: HashMap<OutputId, Vec<u16>>,
     /// A backlight setting changed: SDR white of the HDR outputs may follow it.
     pub backlight_changed: bool,
-    pub hdr_dimming: crate::drm::backlight::HdrDimming,
+    pub hdr_dimming: HdrDimming,
     /// Lid switch state as last reported (`lid:on` = closed).
     pub lid_closed: Option<bool>,
     /// By port ([`TestRefusal`]).
