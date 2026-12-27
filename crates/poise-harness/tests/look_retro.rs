@@ -243,3 +243,39 @@ fn the_keyboard_works_in_the_system_menu() {
     press(RETURN);
     assert_eq!(fullscreen(), 1);
 }
+
+/// The title bar of a floating window hides what is behind it: an edge between two tiles, and the
+/// tiles from Super and the left button.
+#[test]
+fn the_title_of_a_floating_window_hides_the_tiles_behind_it() {
+    let comp = retro();
+    let mut apps = Vec::new();
+    for name in ["left", "right", "above"] {
+        let mut app = WaylandTestClient::connect(&comp.wayland_socket);
+        app.open_toplevel(name, name);
+        app.commit_solid_shm_buffer(0xffff_ffff);
+        apps.push(app);
+    }
+    comp.run_command("floating enable, resize set 400 300, move absolute position 440 200");
+    comp.tick_ms(16.0);
+    let rect = |name: &str| {
+        let tree = tree(&comp);
+        let rect = &find(&tree, name).expect("open")["rect"];
+        ["x", "y", "width"].map(|k| rect[k].as_i64().expect("a number"))
+    };
+    let (left, above) = (rect("left"), rect("above"));
+    let title = i64::from(BORDER + TITLE / 2);
+    for modifier in [false, true] {
+        let y = rect("above")[1] + title;
+        comp.run_command(&format!("poise_motion_abs {} {y}", W / 2));
+        comp.tick_ms(16.0);
+        comp.run_command(&format!("poise_key 125 {}", u8::from(modifier)));
+        comp.run_command("poise_button 272 1");
+        comp.run_command("poise_key 125 0");
+        comp.run_command(&format!("poise_motion_abs {} {}", W / 2, y + 40));
+        comp.run_command("poise_button 272 0");
+        comp.tick_ms(16.0);
+    }
+    assert_eq!(rect("left"), left, "the edge stays");
+    assert_eq!(rect("above"), [above[0], above[1] + 80, above[2]]);
+}

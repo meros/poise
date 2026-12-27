@@ -217,6 +217,28 @@ impl ShellI3 {
         Some(actions)
     }
 
+    /// The window that is at `pos`, by its content or by the frame that the look draws around it
+    /// ([`Look::part_at`](poise_desktop::Look::part_at)): a title bar hides what is behind it.
+    pub(crate) fn window_at(&self, scene: &SceneGraph, pos: Point) -> Option<WindowId> {
+        if crate::mode::on_panel(scene, pos) {
+            return None;
+        }
+        let framed = self
+            .look
+            .part_at(scene, pos)
+            .map(|at| match (at.item, at.part) {
+                (_, Part::Slot(item)) | (item, _) => item,
+            });
+        match framed {
+            Some(ItemKey::Window(window)) => Some(window),
+            Some(ItemKey::Group(group)) => {
+                let shown = self.wm.focus_inactive_window(NodeId::from(group))?;
+                Some(self.wm.containers.get(&shown)?.as_leaf()?.window)
+            }
+            None => poise_input::hit_test(scene, pos).and_then(|h| h.window_id),
+        }
+    }
+
     /// The button that went down on the entry `pressed` of the menu came up at `pos`: the entry acts
     /// when that is on it too.
     pub(crate) fn release_on_menu(

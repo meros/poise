@@ -53,7 +53,7 @@ impl ShellI3 {
         // Focus follows the mouse for windows; an exclusive layer surface keeps the keyboard.
         if !quiet && self.config.focus_follows_mouse.is_enabled() && !eng.world().seat().layer_focus
         {
-            let window = poise_input::hit_test(eng.scene(), at).and_then(|h| h.window_id);
+            let window = self.window_at(eng.scene(), at);
             self.focus_follows_pointer(eng, at, window, fx);
         }
         Handled::No
@@ -89,7 +89,7 @@ impl ShellI3 {
         // entered nothing, as in sway, so the focus stays, for example with a workspace that
         // went to another output.
         let came_to_pointer = was_at.is_some_and(|was| {
-            let window = poise_input::hit_test(eng.scene(), was).and_then(|h| h.window_id);
+            let window = self.window_at(eng.scene(), was);
             (window, output_at(was)) == under
         });
         if came_to_pointer && !always {
@@ -207,7 +207,7 @@ impl ShellI3 {
         let Some(is_resize) = self.floating_modifier_drag(button, modifiers) else {
             return false;
         };
-        let Some(win) = poise_input::hit_test(eng.scene(), at).and_then(|h| h.window_id) else {
+        let Some(win) = self.window_at(eng.scene(), at) else {
             return false;
         };
         let edges = |rect: Rect, pointer: Point| {
@@ -272,7 +272,7 @@ impl ShellI3 {
 
     /// A click focuses the output it is on and brings a floating window to the front.
     fn focus_on_press(&mut self, eng: &mut dyn Engine, at: Point, fx: &mut Effects) {
-        let window = poise_input::hit_test(eng.scene(), at).and_then(|h| h.window_id);
+        let window = self.window_at(eng.scene(), at);
         let output = eng
             .world()
             .outputs()

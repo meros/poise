@@ -35,7 +35,7 @@ impl ShellI3 {
         {
             return false;
         }
-        let window = poise_input::hit_test(eng.scene(), at).and_then(|h| h.window_id);
+        let window = self.window_at(eng.scene(), at);
         window.is_none_or(|w| self.wm.is_draggable_tile(w) && !self.wm.is_inside_tile(w, at))
     }
 
