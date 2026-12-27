@@ -632,7 +632,8 @@ impl LayoutEngine for DwindleLayout {
         }
         let sign = if path[depth] == 0 { 1.0 } else { -1.0 };
         let wanted = split.ratio + sign * ppt / 100.0 * whole / usable;
-        let ratio = wanted.clamp(first, 1.0 - second);
+        // With no room to spare, rounding can put the upper limit just below the lower one.
+        let ratio = wanted.clamp(first, (1.0 - second).max(first));
         // The limit may lie the other way, when a window is smaller than the least already.
         if (ratio - split.ratio) * sign * ppt.signum() < 1e-5 {
             return NO_ROOM;
