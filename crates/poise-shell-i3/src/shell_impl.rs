@@ -26,146 +26,9 @@ impl Shell for ShellI3 {
     }
 
     fn event(&mut self, eng: &mut dyn Engine, ev: &Event, fx: &mut Effects) -> Handled {
-        match ev {
-            Event::Key {
-                key,
-                readings,
-                pressed,
-                inhibitor,
-                held,
-                from_device,
-                ..
-            } => {
-                let key = crate::bindings::KeyEvent {
-                    id: *key,
-                    readings,
-                    pressed: *pressed,
-                    inhibitor: *inhibitor,
-                    held: *held,
-                    from_device: *from_device,
-                };
-                self.key_event(eng, &key, fx)
-            }
-            Event::LockedBinding {
-                binding,
-                pressed,
-                held,
-            } => {
-                self.locked_binding(eng, *binding, *pressed, *held, fx);
-                Handled::No
-            }
-            Event::Timer(crate::bindings::KEY_REPEAT_TIMER) => {
-                self.key_repeat_due(eng, fx);
-                Handled::No
-            }
-            Event::PointerMotion { at, .. } => self.pointer_motion_event(eng, *at, fx),
-            Event::PointerButton {
-                button,
-                pressed,
-                at,
-                modifiers,
-                ..
-            } => self.pointer_button_event(eng, *button, *pressed, *at, *modifiers, fx),
-            Event::PointerAxis { axis, at, .. } => self.pointer_axis_event(eng, *axis, *at, fx),
-            Event::Gesture(gesture) => {
-                // A finger that only rests on the touchpad is a hold.
-                if gesture.kind != poise_shell::GestureKind::Hold {
-                    self.no_tap();
-                }
-                let route = self.gesture(gesture);
-                // A swipe the shell takes moves what it shows (a strip, the overview, the
-                // workspaces) also when the WM has no event for it.
-                if !route.forward && !route.pending {
-                    fx.push(Effect::Redraw);
-                }
-                self.run_actions(eng, route.actions, fx);
-                // The fingers may have closed the overview, or opened it.
-                self.check_tile_drag(fx);
-                self.check_seam(eng, fx);
-                if let Some(action) = route.binding {
-                    tracing::info!(?action, "gesture binding fired");
-                    self.execute_input_action(eng, action, fx);
-                }
-                if route.pending {
-                    Handled::Pending
-                } else {
-                    Handled::from_bool(!route.forward)
-                }
-            }
-            Event::Switch { switch, on } => {
-                self.switch_event(eng, *switch, *on, fx);
-                Handled::No
-            }
-            Event::LayerOpened {
-                id,
-                namespace,
-                layer,
-            } => {
-                let payload =
-                    serde_json::json!({ "id": id, "namespace": namespace, "layer": layer });
-                let topic = crate::ai::EventTopic::Layer;
-                self.ai
-                    .push_event(eng.now_ms(), topic, "layer.opened", payload);
-                Handled::No
-            }
-            Event::LayerClosed { id, namespace } => {
-                let payload = serde_json::json!({ "id": id, "namespace": namespace });
-                let topic = crate::ai::EventTopic::Layer;
-                self.ai
-                    .push_event(eng.now_ms(), topic, "layer.closed", payload);
-                Handled::No
-            }
-            Event::ContentChanged(windows) => {
-                for &window in windows {
-                    self.ai.mark_window_visually_dirty(window);
-                }
-                Handled::No
-            }
-            Event::Presented { .. } => {
-                self.approval_prompt_presented(eng.now_ms());
-                Handled::No
-            }
-            Event::LockChanged => {
-                self.hide_approval_prompt();
-                self.stage.close_overview();
-                self.world_event(eng, ev, fx);
-                Handled::No
-            }
-            Event::OutputPowered { output, power } => {
-                if let Some(out) = self.wm.outputs.get_mut(output)
-                    && out.power != *power
-                {
-                    out.power = *power;
-                    let event = poise_wm::WmEvent::OutputPowerChanged {
-                        output: *output,
-                        power: *power,
-                    };
-                    self.ipc.events.push(event);
-                    // The plan's `outputs_off` changes.
-                    fx.push(poise_shell::Effect::Redraw);
-                }
-                Handled::No
-            }
-            Event::InputChanged { change, device } => {
-                let (change, device) = (*change, device.clone());
-                let event = poise_wm::WmEvent::InputChanged { change, device };
-                self.ipc.events.push(event);
-                Handled::No
-            }
-            Event::Restored => {
-                self.restored(eng, fx);
-                Handled::No
-            }
-            Event::EngineReply(reply) => {
-                self.engine_reply(eng, reply.clone(), fx);
-                Handled::No
-            }
-            Event::Timer(_) | Event::Frame { .. } => Handled::No,
-            _ => {
-                self.world_event(eng, ev, fx);
-                Handled::No
-            }
-        }
+        let handled = self.take_event(eng, ev, fx);
+        self.check_hold(eng, fx);
+        handled
     }
 
     fn plan(&mut self, world: &World, _now_ms: u64) -> &Plan {
@@ -187,11 +50,11 @@ impl Shell for ShellI3 {
             .or_else(|| frame.world.outputs().next().map(|(id, _)| id))
             .and_then(|id| self.wm.outputs.get(&id))
             .map_or(Rect::new(0.0, 0.0, 1280.0, 720.0), |o| o.rect);
-        // The overview shows no picture in picture.
-        let mut nodes = if self.stage.overview().is_some() {
-            Vec::new()
-        } else {
+        // A picture in picture is on the desktop alone.
+        let mut nodes = if self.stage.on_desktop() {
             self.mode.scene_overrides(frame.surfaces, output)
+        } else {
+            Vec::new()
         };
         nodes.extend(self.config_notice_nodes());
         nodes.extend(self.approval_prompt_nodes());
@@ -201,9 +64,9 @@ impl Shell for ShellI3 {
     fn drawn(&self, _scene: &SceneGraph, _now_ms: u64) -> Drawn {
         Drawn {
             settling: self.look.is_settling(),
-            // A swipe and an overview that closes draw until the look has the spaces at rest.
+            // The stage draws until the look has the spaces at rest.
             animating: self.look.has_running_effects() || self.stage.is_settling(),
-            overlay: self.stage.overview().is_some(),
+            overlay: !self.stage.on_desktop(),
         }
     }
 
@@ -251,5 +114,151 @@ impl Shell for ShellI3 {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+}
+
+impl ShellI3 {
+    fn take_event(&mut self, eng: &mut dyn Engine, ev: &Event, fx: &mut Effects) -> Handled {
+        match ev {
+            Event::Key {
+                key,
+                readings,
+                pressed,
+                inhibitor,
+                held,
+                from_device,
+                ..
+            } => {
+                let key = crate::bindings::KeyEvent {
+                    id: *key,
+                    readings,
+                    pressed: *pressed,
+                    inhibitor: *inhibitor,
+                    held: *held,
+                    from_device: *from_device,
+                };
+                self.key_event(eng, &key, fx)
+            }
+            Event::LockedBinding {
+                binding,
+                pressed,
+                held,
+            } => {
+                self.locked_binding(eng, *binding, *pressed, *held, fx);
+                Handled::No
+            }
+            Event::Timer(crate::bindings::KEY_REPEAT_TIMER) => {
+                self.key_repeat_due(eng, fx);
+                Handled::No
+            }
+            Event::PointerMotion { at, .. } => self.pointer_motion_event(eng, *at, fx),
+            Event::PointerButton {
+                button,
+                pressed,
+                at,
+                modifiers,
+                ..
+            } => self.pointer_button_event(eng, *button, *pressed, *at, *modifiers, fx),
+            Event::PointerAxis {
+                axis,
+                at,
+                modifiers,
+                ..
+            } => self.pointer_axis_event(eng, *axis, *at, *modifiers, fx),
+            Event::Gesture(gesture) => {
+                // A finger that only rests on the touchpad is a hold.
+                if gesture.kind != poise_shell::GestureKind::Hold {
+                    self.no_tap();
+                }
+                let route = self.gesture(gesture);
+                // A swipe the shell takes moves what it shows (a strip, the workspaces)
+                // also when the WM has no event for it.
+                if !route.forward && !route.pending {
+                    fx.push(Effect::Redraw);
+                }
+                self.run_actions(eng, route.actions, fx);
+                if let Some(action) = route.binding {
+                    tracing::info!(?action, "gesture binding fired");
+                    self.execute_input_action(eng, action, fx);
+                }
+                if route.pending {
+                    Handled::Pending
+                } else {
+                    Handled::from_bool(!route.forward)
+                }
+            }
+            Event::Switch { switch, on } => {
+                self.switch_event(eng, *switch, *on, fx);
+                Handled::No
+            }
+            Event::LayerOpened {
+                id,
+                namespace,
+                layer,
+            } => {
+                let payload =
+                    serde_json::json!({ "id": id, "namespace": namespace, "layer": layer });
+                let topic = crate::ai::EventTopic::Layer;
+                self.ai
+                    .push_event(eng.now_ms(), topic, "layer.opened", payload);
+                Handled::No
+            }
+            Event::LayerClosed { id, namespace } => {
+                let payload = serde_json::json!({ "id": id, "namespace": namespace });
+                let topic = crate::ai::EventTopic::Layer;
+                self.ai
+                    .push_event(eng.now_ms(), topic, "layer.closed", payload);
+                Handled::No
+            }
+            Event::ContentChanged(windows) => {
+                for &window in windows {
+                    self.ai.mark_window_visually_dirty(window);
+                }
+                Handled::No
+            }
+            Event::Presented { .. } => {
+                self.approval_prompt_presented(eng.now_ms());
+                Handled::No
+            }
+            Event::LockChanged => {
+                self.hide_approval_prompt();
+                self.world_event(eng, ev, fx);
+                Handled::No
+            }
+            Event::OutputPowered { output, power } => {
+                if let Some(out) = self.wm.outputs.get_mut(output)
+                    && out.power != *power
+                {
+                    out.power = *power;
+                    let event = poise_wm::WmEvent::OutputPowerChanged {
+                        output: *output,
+                        power: *power,
+                    };
+                    self.ipc.events.push(event);
+                    // The plan's `outputs_off` changes.
+                    fx.push(poise_shell::Effect::Redraw);
+                }
+                Handled::No
+            }
+            Event::InputChanged { change, device } => {
+                let (change, device) = (*change, device.clone());
+                let event = poise_wm::WmEvent::InputChanged { change, device };
+                self.ipc.events.push(event);
+                Handled::No
+            }
+            Event::Restored => {
+                self.restored(eng, fx);
+                Handled::No
+            }
+            Event::EngineReply(reply) => {
+                self.engine_reply(eng, reply.clone(), fx);
+                Handled::No
+            }
+            Event::Timer(_) | Event::Frame { .. } => Handled::No,
+            _ => {
+                self.world_event(eng, ev, fx);
+                Handled::No
+            }
+        }
     }
 }

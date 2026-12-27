@@ -1,5 +1,5 @@
 //! Fingers that hold a value: how far it is, how fast it goes, and where it lands when they let
-//! go. The overview, the swipe between workspaces and a strip that scrolls all follow this.
+//! go. The workspaces and a strip that scrolls all follow this.
 
 use std::collections::VecDeque;
 

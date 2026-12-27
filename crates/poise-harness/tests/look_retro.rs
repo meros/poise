@@ -235,7 +235,8 @@ fn the_keyboard_works_in_the_system_menu() {
     press(RETURN);
     assert_eq!(fullscreen(), 0, "Escape closed it");
 
-    comp.tick_ms(1000.0);
+    // Later than a double click, which closes the window.
+    std::thread::sleep(std::time::Duration::from_millis(450));
     click(&mut ptr, box_x, title_y);
     comp.tick_ms(16.0);
     press(DOWN);

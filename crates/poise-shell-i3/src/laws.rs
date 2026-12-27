@@ -1,0 +1,703 @@
+//! The laws of docs/PUT_PLACE_FOLLOW.md that are about input, on random input: the hand holds
+//! nothing that is gone (9), a window is hit where it is drawn (6), and a drop does the same from
+//! the desktop and the overview (3).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use poise_config::PoiseConfig;
+use poise_desktop::{Camera, Shown};
+use poise_input::Modifiers;
+use poise_math::{Point, Rect};
+use poise_scene::{SceneGraph, SurfaceId};
+use poise_shell::{
+    Effect, Effects, Engine, Event, Frame, Gesture, GestureKind, GesturePhase, Inhibitor, KeyId,
+    KeyReading, KeyReadings, OutputInfo, Shell, WindowInfo, World,
+};
+use poise_types::{OutputId, WindowId};
+use poise_wm::{TiledDrag, WmSnapshot, WmState, WorkspaceId};
+use proptest::prelude::*;
+
+use crate::ShellI3;
+use crate::hold::{Owner, Why};
+
+const LEFT: u32 = 0x110;
+const RIGHT: u32 = 0x111;
+const SCREEN: Rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
+const SUPER: Modifiers = Modifiers {
+    super_key: true,
+    ..Modifiers::NONE
+};
+const TOGGLE: &str = "poise_overview";
+
+/// What the user can say with keys, each on one of [`KEYS`].
+const COMMANDS: [&str; 22] = [
+    TOGGLE,
+    "workspace 1",
+    "workspace 2",
+    "move container to workspace 2",
+    "move left",
+    "move right",
+    "move down",
+    "focus left",
+    "focus right",
+    "floating toggle",
+    "fullscreen toggle",
+    "layout tabbed",
+    "layout splitv",
+    "poise_engine master-stack",
+    "poise_engine dwindle",
+    "poise_engine scrolling",
+    "poise_engine manual",
+    "resize grow width 80 px",
+    "move scratchpad",
+    "scratchpad show",
+    "kill",
+    "reload",
+];
+const KEYS: &str = "abcdefghijklmnopqrstuv";
+
+struct Fake {
+    world: World,
+    scene: SceneGraph,
+    surfaces: BTreeMap<WindowId, SurfaceId>,
+    now: u64,
+}
+
+impl Engine for Fake {
+    fn world(&self) -> &World {
+        &self.world
+    }
+    fn scene(&self) -> &SceneGraph {
+        &self.scene
+    }
+    fn now_ms(&self) -> u64 {
+        self.now
+    }
+    fn window_surface(&self, window: WindowId) -> Option<SurfaceId> {
+        self.surfaces.get(&window).copied()
+    }
+    fn settle(&mut self, shell: &mut dyn Shell, _fx: &mut Effects) {
+        shell.plan(&self.world, self.now);
+        let surfaces = |w| self.surfaces.get(&w).copied();
+        let frame = Frame {
+            world: &self.world,
+            held: &BTreeSet::new(),
+            surfaces: &surfaces,
+            now_ms: self.now,
+        };
+        shell.draw(&frame, &mut self.scene);
+    }
+}
+
+/// The shell with an engine that has a world and a scene, and nothing else.
+struct Rig {
+    eng: Fake,
+    shell: ShellI3,
+    /// The shell has the pointer to itself.
+    captured: bool,
+    /// The buttons that are down, and whether the shell took the press.
+    down: BTreeMap<u32, bool>,
+    /// The fingers of a gesture that began.
+    fingers: Option<u32>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let keys = COMMANDS.iter().zip(KEYS.chars());
+        let mut config = PoiseConfig::from_sway_config(
+            &keys
+                .map(|(command, key)| format!("bindsym Mod4+{key} {command}\n"))
+                .collect::<String>(),
+        );
+        assert!(
+            config.parse_warnings.is_empty(),
+            "{:?}",
+            config.parse_warnings
+        );
+        config.appearance.border_width = 0.0;
+        let mut rig = Self {
+            eng: Fake {
+                world: World::new(),
+                scene: SceneGraph::new(),
+                surfaces: BTreeMap::new(),
+                now: 0,
+            },
+            shell: ShellI3::new(config, None, false),
+            captured: false,
+            down: BTreeMap::new(),
+            fingers: None,
+        };
+        rig.plug_in("A", SCREEN);
+        rig
+    }
+
+    fn plug_in(&mut self, name: &str, rect: Rect) {
+        let output = self.eng.world.add_output(OutputInfo {
+            name: name.into(),
+            make: String::new(),
+            model: String::new(),
+            serial: String::new(),
+            rect,
+            usable: rect,
+            scale: 1.0,
+            refresh_mhz: 60_000,
+        });
+        self.send(&Event::OutputAdded { output });
+    }
+
+    /// One event, and the frame after it.
+    fn send(&mut self, event: &Event) -> bool {
+        let mut fx = Effects::new();
+        let handled = self.shell.event(&mut self.eng, event, &mut fx);
+        self.shell.poll(&mut self.eng, &mut fx);
+        let effects: Vec<_> = fx.drain().collect();
+        for effect in &effects {
+            match effect {
+                Effect::CapturePointer => self.captured = true,
+                Effect::ReleasePointer => self.captured = false,
+                _ => {}
+            }
+        }
+        self.eng.settle(&mut self.shell, &mut fx);
+        // A window that is told to close does.
+        for effect in effects {
+            if let Effect::Close(window) = effect {
+                self.close(window);
+            }
+        }
+        handled == poise_shell::Handled::Yes
+    }
+
+    fn close(&mut self, window: WindowId) {
+        if let Some(last) = self.eng.world.close_window(window) {
+            let last = Box::new(last);
+            self.send(&Event::WindowClosed { window, last });
+        }
+    }
+
+    fn open(&mut self) -> WindowId {
+        let window = self.eng.world.open_window(WindowInfo {
+            size: (400, 300),
+            has_content: true,
+            ..WindowInfo::default()
+        });
+        let surface = self.eng.scene.surfaces.create_surface();
+        self.eng.surfaces.insert(window, surface);
+        self.send(&Event::WindowOpened { window });
+        window
+    }
+
+    /// Time goes by, until nothing moves.
+    fn rest(&mut self) {
+        for _ in 0..4 {
+            self.eng.now += 1000;
+            self.eng.world.set_now_ms(self.eng.now);
+            self.eng.scene.tick(1.0);
+            self.send(&Event::Frame {
+                output: OutputId(1),
+                time_ms: 0,
+            });
+        }
+    }
+
+    fn point(&mut self, at: Point) {
+        self.eng.world.set_pointer(at);
+        self.send(&Event::PointerMotion {
+            at,
+            hit: None,
+            time_ms: self.eng.now as u32,
+        });
+    }
+
+    fn button(&mut self, button: u32, pressed: bool, modifiers: Modifiers) {
+        // The engine sends a button that is down no second press.
+        if self.down.contains_key(&button) == pressed {
+            return;
+        }
+        self.eng.now += 1000;
+        let handled = self.send(&Event::PointerButton {
+            button,
+            pressed,
+            at: self.eng.world.seat().pointer,
+            hit: None,
+            modifiers,
+            time_ms: self.eng.now as u32,
+        });
+        if pressed {
+            self.down.insert(button, handled);
+        } else {
+            self.down.remove(&button);
+        }
+        // The client has the pointer while a button is down in it.
+        let grabbed = self.down.values().any(|shells| !shells);
+        self.eng.world.set_pointer_grabbed(grabbed);
+    }
+
+    fn key(&mut self, modifiers: Modifiers, key: &str) {
+        for pressed in [true, false] {
+            let reading = KeyReading {
+                modifiers,
+                key: key.into(),
+            };
+            self.send(&Event::Key {
+                key: KeyId::seat(36),
+                readings: KeyReadings {
+                    binding: vec![reading.clone()],
+                    text: reading,
+                },
+                pressed,
+                time_ms: 0,
+                inhibitor: Inhibitor::default(),
+                from_device: true,
+                held: false,
+            });
+        }
+    }
+
+    fn command(&mut self, command: &str) {
+        let at = COMMANDS.iter().position(|c| *c == command).expect("known");
+        let key = KEYS.chars().nth(at).expect("a key for each");
+        self.key(SUPER, &key.to_string());
+    }
+
+    fn gesture(&mut self, phase: GesturePhase) {
+        self.eng.now += 10;
+        self.send(&Event::Gesture(Gesture {
+            kind: GestureKind::Swipe,
+            phase,
+            time_ms: self.eng.now as u32,
+        }));
+    }
+
+    fn lift_fingers(&mut self, cancelled: bool) {
+        if self.fingers.take().is_some() {
+            self.gesture(GesturePhase::End { cancelled });
+        }
+    }
+
+    /// As the engine does it: it takes the pointer and the gesture back after the shell knows.
+    fn lock(&mut self, on: bool) {
+        if self.eng.world.locked() == on {
+            return;
+        }
+        self.eng.world.set_locked(on);
+        self.send(&Event::LockChanged);
+        if on {
+            assert!(!self.captured, "the pointer is given back");
+            self.down.clear();
+            self.eng.world.set_pointer_grabbed(false);
+            self.lift_fingers(true);
+        }
+    }
+
+    fn step(&mut self, step: &Step) {
+        // Behind the lock the shell gets no input.
+        let locked = self.eng.world.locked();
+        match *step {
+            Step::Open if self.eng.surfaces.len() < 8 => {
+                self.open();
+            }
+            Step::Open => {}
+            Step::Close(which) => {
+                let windows: Vec<_> = self.eng.world.windows().map(|(w, _)| w).collect();
+                if let Some(window) = windows.get(which % windows.len().max(1)) {
+                    self.close(*window);
+                }
+            }
+            Step::Lock(on) => self.lock(on),
+            Step::Screen(true) if self.eng.world.output_named("B").is_none() => {
+                self.plug_in("B", SCREEN.translate(SCREEN.w, 0.0));
+            }
+            Step::Screen(false) => {
+                if let Some(output) = self.eng.world.output_named("B")
+                    && let Some(last) = self.eng.world.remove_output(output)
+                {
+                    self.send(&Event::OutputRemoved {
+                        output,
+                        last: Box::new(last),
+                        disabled: false,
+                    });
+                }
+            }
+            Step::Screen(true) => {}
+            _ if locked => {}
+            Step::Point(x, y) => self.point(Point::new(x, y)),
+            Step::Button(button, pressed, modifiers) => {
+                let modifiers = if modifiers { SUPER } else { Modifiers::NONE };
+                self.button(button, pressed, modifiers);
+            }
+            Step::Command(at) => self.command(COMMANDS[at]),
+            Step::Escape => self.key(Modifiers::NONE, "escape"),
+            Step::Fingers(down) => {
+                self.lift_fingers(!down);
+                if down {
+                    self.fingers = Some(4);
+                    self.gesture(GesturePhase::Begin { fingers: 4 });
+                }
+            }
+            Step::Swipe(x, y) if self.fingers.is_some() => {
+                self.gesture(GesturePhase::Update {
+                    delta: Point::new(x, y),
+                    scale: 1.0,
+                    rotation: 0.0,
+                });
+            }
+            Step::Swipe(..) => {}
+            Step::Rest => self.rest(),
+        }
+    }
+
+    /// Law 9: what the pointer holds is there, and its button is down.
+    fn check_hand(&self) {
+        let owner = self.shell.owner;
+        assert_eq!(self.captured, owner.captures(), "{owner:?}");
+        match owner {
+            Owner::Free | Owner::ClientGrab => {}
+            Owner::Press { button, .. } | Owner::Seam { button, .. } => {
+                assert!(self.down.contains_key(&button), "{owner:?}");
+            }
+            Owner::Carry(carry) => {
+                assert!(carry.button.is_none_or(|b| self.down.contains_key(&b)));
+                let there = self.shell.wm.window_to_node.contains_key(&carry.window);
+                assert!(there, "{owner:?}");
+            }
+        }
+        let copy = self.shell.wm.tiled_drag().map(TiledDrag::window);
+        let carried = match owner {
+            Owner::Carry(carry) => Some(carry.window),
+            _ => None,
+        };
+        assert!(copy.is_none() || copy == carried, "{owner:?}");
+        assert!(!self.shell.holds_seam() || self.shell.wm.has_seams());
+    }
+
+    /// Law 6: the middle of a window that is drawn and that no other covers hits it.
+    fn check_hits(&mut self) {
+        let half_open = self
+            .shell
+            .stage
+            .overview()
+            .is_some_and(|o| o.progress != 1.0);
+        let carries = matches!(self.shell.owner, Owner::Carry(_));
+        if carries || half_open || self.eng.world.locked() {
+            return;
+        }
+        let hit =
+            |scene: &SceneGraph, at| poise_input::hit_test(scene, at).and_then(|h| h.window_id);
+        let places: Vec<(WindowId, Rect)> = if let Some(overview) = self.shell.stage.overview() {
+            let tiles = overview.arranged.tiles.iter();
+            tiles
+                .filter_map(|t| Some((t.target.window()?, t.rect)))
+                .collect()
+        } else if self.shell.stage.at_rest() {
+            let desktop = self.shell.current_desktop(&self.eng.world);
+            let drawn = desktop.placements().filter(|p| p.shown == Shown::Normal);
+            drawn
+                .filter_map(|p| {
+                    let space = desktop.space(p.space?)?;
+                    let rect = space.camera().rect_to_screen(p.place());
+                    // A strip goes on past its screen, but is not drawn there.
+                    let seen = space.view.is_visible() && space.clip.contains(rect.center());
+                    seen.then_some((p.window, rect))
+                })
+                .collect()
+        } else {
+            return;
+        };
+        let screens: Vec<Rect> = self.eng.world.outputs().map(|(_, o)| o.rect).collect();
+        for (window, rect) in &places {
+            let at = rect.center();
+            let covered = |(w, r): &(WindowId, Rect)| w != window && r.contains(at);
+            if places.iter().any(covered) || !screens.iter().any(|s| s.contains(at)) {
+                continue;
+            }
+            assert_eq!(hit(&self.eng.scene, at), Some(*window), "{places:?}");
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Step {
+    Open,
+    Close(usize),
+    Point(f32, f32),
+    Button(u32, bool, bool),
+    Command(usize),
+    Escape,
+    Fingers(bool),
+    Swipe(f32, f32),
+    Lock(bool),
+    Screen(bool),
+    Rest,
+}
+
+fn steps() -> impl Strategy<Value = Vec<Step>> {
+    let button = prop_oneof![4 => Just(LEFT), 2 => Just(RIGHT)];
+    let step = prop_oneof![
+        2 => Just(Step::Open),
+        1 => (0usize..8).prop_map(Step::Close),
+        // Also right on the edge between two halves.
+        6 => (0.0f32..1300.0, 0.0f32..720.0).prop_map(|(x, y)| Step::Point(x, y)),
+        2 => (100.0f32..620.0).prop_map(|y| Step::Point(640.0, y)),
+        8 => (button, any::<bool>(), any::<bool>()).prop_map(|(b, p, m)| Step::Button(b, p, m)),
+        5 => (0..COMMANDS.len()).prop_map(Step::Command),
+        3 => Just(Step::Command(0)),
+        1 => Just(Step::Escape),
+        3 => any::<bool>().prop_map(Step::Fingers),
+        5 => (-900.0f32..900.0, -40.0f32..40.0).prop_map(|(x, y)| Step::Swipe(x, y)),
+        1 => (-40.0f32..40.0, -400.0f32..400.0).prop_map(|(x, y)| Step::Swipe(x, y)),
+        1 => any::<bool>().prop_map(Step::Lock),
+        1 => any::<bool>().prop_map(Step::Screen),
+        2 => Just(Step::Rest),
+    ];
+    prop::collection::vec(step, 1..60)
+}
+
+/// Each window with its workspace and its place there.
+type Places = Vec<(WindowId, WorkspaceId, Rect)>;
+
+fn places(wm: &WmState) -> Places {
+    let place = |(w, n): (&WindowId, &poise_wm::NodeId)| {
+        (*w, wm.containers[n].workspace, wm.containers[n].rect)
+    };
+    wm.window_to_node.iter().map(place).collect()
+}
+
+/// The edge between tiles that the pointer has: the places and how much there was to undo when it
+/// was taken.
+#[derive(Default)]
+enum Resize {
+    #[default]
+    None,
+    Since(Places, usize),
+    /// Something else changed the layout meanwhile.
+    Mixed,
+}
+
+impl Resize {
+    /// Law 9: a resize that ends is one step to undo, or none when it is given back or did nothing.
+    fn check(&mut self, rig: &Rig, step: &Step) {
+        let wm = &rig.shell.wm;
+        let holds = rig.shell.holds_seam();
+        let layout_kept = match step {
+            Step::Command(at) => COMMANDS[*at] == TOGGLE,
+            Step::Open | Step::Close(_) | Step::Screen(_) => false,
+            _ => true,
+        };
+        let next = match self {
+            _ if !layout_kept => {
+                if holds {
+                    Self::Mixed
+                } else {
+                    Self::None
+                }
+            }
+            // Holding a strip still is no change.
+            Self::None if holds => Self::Since(places(wm), wm.history.undo_depth()),
+            Self::Since(before, depth) if !holds => {
+                let given_back = matches!(step, Step::Escape | Step::Lock(_));
+                let changed = *before != places(wm);
+                assert!(!(given_back && changed), "given back");
+                let steps = wm.history.undo_depth() - *depth;
+                assert!(steps == 1 || (steps == 0 && !changed), "one step to undo");
+                if changed {
+                    let mut wm = wm.clone();
+                    wm.undo();
+                    assert_eq!(*before, places(&wm), "undone");
+                }
+                Self::None
+            }
+            Self::Mixed if !holds => Self::None,
+            Self::None | Self::Since(..) | Self::Mixed => return,
+        };
+        *self = next;
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn the_hand_holds_what_is_there_and_hits_what_is_drawn(steps in steps()) {
+        let mut rig = Rig::new();
+        for _ in 0..3 {
+            rig.open();
+        }
+        rig.rest();
+        let mut resize = Resize::default();
+        for step in &steps {
+            rig.step(step);
+            rig.check_hand();
+            resize.check(&rig, step);
+            if matches!(step, Step::Rest) {
+                rig.check_hits();
+            }
+        }
+        // Everything is let go: nothing is held, and the desktop is as the WM has it.
+        rig.lock(false);
+        rig.lift_fingers(false);
+        for button in [LEFT, RIGHT] {
+            rig.button(button, false, Modifiers::NONE);
+        }
+        if !rig.shell.stage.on_desktop() {
+            rig.command(TOGGLE);
+        }
+        rig.rest();
+        rig.check_hand();
+        let owner = rig.shell.owner;
+        let menu_drag = matches!(owner, Owner::Carry(c) if c.button.is_none());
+        prop_assert!(matches!(owner, Owner::Free) || menu_drag, "{:?}", owner);
+        prop_assert!(rig.shell.stage.at_rest());
+        rig.check_hits();
+    }
+
+    /// Law 3.
+    #[test]
+    fn a_drop_does_the_same_from_the_desktop_and_the_overview(
+        commands in prop::collection::vec((4usize..18).prop_filter("no float or fullscreen",
+            |c| !matches!(COMMANDS[*c], "floating toggle" | "fullscreen toggle")), 0..8),
+        windows in 2usize..6,
+        which in any::<prop::sample::Index>(),
+        (x, y) in (0.02f32..0.98, 0.02f32..0.98),
+    ) {
+        let to = Point::new(SCREEN.w * x, SCREEN.h * y);
+        let desk = || {
+            let mut rig = Rig::new();
+            // The pointer on its way to a window would scroll a strip.
+            rig.shell.config.focus_follows_mouse = poise_config::FocusFollowsMouse::No;
+            for at in 0..windows {
+                rig.open();
+                if let Some(command) = commands.get(at) {
+                    rig.command(COMMANDS[*command]);
+                }
+            }
+            for command in commands.iter().skip(windows) {
+                rig.command(COMMANDS[*command]);
+            }
+            rig.rest();
+            rig
+        };
+        let mut plain = desk();
+        let in_sight: Vec<(WindowId, Rect)> = {
+            let desktop = plain.shell.current_desktop(&plain.eng.world);
+            let shown = desktop.placements().filter(|p| p.shown == Shown::Normal);
+            shown
+                .filter_map(|p| {
+                    let camera = desktop.space(p.space?)?.camera();
+                    Some((p.window, camera.rect_to_screen(p.place())))
+                })
+                .filter(|(_, r)| SCREEN.contains(r.center()))
+                .collect()
+        };
+        prop_assume!(!in_sight.is_empty());
+        let (window, from) = *which.get(&in_sight);
+        let start = from.center();
+        // Else it is a click, sooner in the smaller picture.
+        prop_assume!((to.x - start.x).hypot(to.y - start.y) > 40.0);
+        plain.point(start);
+        plain.button(LEFT, true, SUPER);
+        plain.point(to);
+        let target = |rig: &Rig| {
+            let landing = rig.shell.wm.tiled_drag().and_then(TiledDrag::landing);
+            landing.map(|(target, _)| *target)
+        };
+        prop_assert_eq!(plain.shell.wm.tiled_drag().map(TiledDrag::window), Some(window));
+        let on_desktop = target(&plain);
+        plain.button(LEFT, false, Modifiers::NONE);
+
+        let mut pictures = desk();
+        pictures.command(TOGGLE);
+        pictures.rest();
+        // The same point next to the same windows.
+        let overview = pictures.shell.stage.overview().expect("open");
+        let mut tiles = overview.arranged.tiles.iter();
+        let tile = tiles.find(|t| t.target.window() == Some(window)).expect("its tile").rect;
+        let camera = Camera::showing(from, tile, from.center());
+        pictures.point(camera.to_screen(start));
+        pictures.button(LEFT, true, Modifiers::NONE);
+        pictures.point(camera.to_screen(to));
+        prop_assert_eq!(pictures.shell.wm.tiled_drag().map(TiledDrag::window), Some(window));
+        let in_overview = target(&pictures);
+        pictures.button(LEFT, false, Modifiers::NONE);
+        prop_assert_eq!(on_desktop, in_overview);
+        prop_assert_eq!(places(&plain.shell.wm), places(&pictures.shell.wm));
+    }
+}
+
+/// Each reason to end each thing that the pointer can hold, as the table in [`crate::hold`] has it.
+#[test]
+fn every_hold_ends_as_the_table_says() {
+    let held = |what: &str| {
+        let mut rig = Rig::new();
+        rig.open();
+        rig.open();
+        rig.rest();
+        match what {
+            "seam" => {
+                rig.point(Point::new(640.0, 300.0));
+                rig.button(LEFT, true, Modifiers::NONE);
+                rig.point(Point::new(700.0, 300.0));
+                assert!(rig.shell.holds_seam());
+            }
+            "tile" => {
+                rig.point(Point::new(200.0, 300.0));
+                rig.button(LEFT, true, SUPER);
+                rig.point(Point::new(900.0, 300.0));
+                assert!(rig.shell.wm.tiled_drag().is_some());
+            }
+            "press" => {
+                rig.point(Point::new(200.0, 300.0));
+                rig.button(LEFT, true, SUPER);
+            }
+            _ => unreachable!(),
+        }
+        rig
+    };
+    let goes_on = |what: &str, why: Why| {
+        let mut rig = held(what);
+        let before = WmSnapshot::capture(&rig.shell.wm);
+        rig.shell.end_hold(&mut rig.eng, why, &mut Effects::new());
+        let same = before.structural_eq(&WmSnapshot::capture(&rig.shell.wm));
+        let on = match rig.shell.owner {
+            Owner::Press { on, .. } => on != crate::hold::On::Nothing,
+            owner => !owner.is_free(),
+        };
+        (on, same)
+    };
+    use Why::{Desktop, Escape, Gone, Lock, Pictures, Swipe, Up};
+    for (what, keeps, changes) in [
+        ("tile", &[Swipe, Pictures, Desktop][..], &[Up][..]),
+        ("press", &[Swipe, Desktop], &[]),
+        ("seam", &[], &[Escape, Lock]),
+    ] {
+        for why in [Up, Escape, Lock, Gone, Swipe, Pictures, Desktop] {
+            let (on, same) = goes_on(what, why);
+            assert_eq!(on, keeps.contains(&why), "{what}: {why:?}");
+            // An edge moved already: to give it back is the change.
+            assert_eq!(same, !changes.contains(&why), "{what}: {why:?}");
+        }
+    }
+}
+
+/// Only the stage, the overview and the answers over IPC know that there is an overview. The rest
+/// asks the stage whether the desktop is shown.
+#[test]
+fn only_the_stage_knows_of_the_overview() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut read = 0;
+    for file in std::fs::read_dir(src).expect("the sources") {
+        let path = file.expect("a file").path();
+        let name = path.file_name().and_then(|n| n.to_str()).expect("a name");
+        let knows = ["overview.rs", "stage.rs", "laws.rs", "sockets.rs", "lib.rs"].contains(&name);
+        if knows || path.is_dir() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("text");
+        let code = text.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
+        // The name of a field that agents read.
+        let code = code.replace("\"overview_active\"", "").to_lowercase();
+        assert!(!code.contains("overview"), "{name}");
+        read += 1;
+    }
+    assert!(read > 10);
+}

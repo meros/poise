@@ -105,8 +105,6 @@ pub struct OpenMenu {
     pub enabled: [bool; MenuCommand::ENTRIES.len()],
     /// The entry under the pointer.
     pub highlighted: Option<usize>,
-    /// The entry the button went down on; it acts if the button comes up on it too.
-    pub pressed: Option<usize>,
 }
 
 impl OpenMenu {
@@ -117,7 +115,6 @@ impl OpenMenu {
             window,
             enabled,
             highlighted: None,
-            pressed: None,
         }
     }
 

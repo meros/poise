@@ -49,8 +49,6 @@ pub(crate) struct ConfigNotice {
     /// A panel is where the keys are: a launcher that one of them opened. They wait.
     covered: bool,
     measure: Option<Arc<RendererTextMeasure>>,
-    /// The button that closed it: its release is not the client's either.
-    pressed: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -185,19 +183,11 @@ impl ShellI3 {
             && (self.config_notice.laid.as_ref()).is_some_and(|(_, l)| l.rect.contains(at))
     }
 
-    /// A button on the notice closes it. Whether the press or release was the notice's.
-    pub(crate) fn config_notice_button(&mut self, button: u32, pressed: bool, at: Point) -> bool {
-        if !pressed {
-            return self
-                .config_notice
-                .pressed
-                .take_if(|b| *b == button)
-                .is_some();
-        }
+    /// A button on the notice closes it. Whether the press was on it.
+    pub(crate) fn press_config_notice(&mut self, at: Point) -> bool {
         let hit = self.on_config_notice(at);
         if hit {
             self.close_config_notice();
-            self.config_notice.pressed = Some(button);
         }
         hit
     }
@@ -528,7 +518,7 @@ mod tests {
 
         let mut shell = start(PoiseConfig::first_run());
         assert!(shown(&mut shell, false));
-        assert!(shell.config_notice_button(0x110, true, screen.center()));
+        assert!(shell.press_config_notice(screen.center()));
         assert!(!shown(&mut shell, false));
     }
 

@@ -7,6 +7,7 @@ use poise_shell::{CursorShape, Effect, Effects, Engine};
 use poise_types::WindowId;
 
 use crate::ShellI3;
+use crate::hold::Owner;
 use crate::pointer::DOUBLE_CLICK_MS;
 
 const BTN_LEFT: u32 = 0x110;
@@ -17,27 +18,20 @@ const SLACK: f32 = 2.0;
 /// The mouse on an edge.
 #[derive(Debug, Default)]
 pub(crate) struct SeamPointer {
-    /// The button that holds one, and where it went down. No place once the edge moved.
-    hold: Option<(u32, Option<Point>)>,
     /// The last click that moved nothing, for double clicks.
     clicked: Option<(Point, u64)>,
     cursor: Option<CursorShape>,
 }
 
 impl ShellI3 {
-    /// The button that holds an edge, if one is held.
-    pub(crate) fn seam_button(&self) -> Option<u32> {
-        self.seam.hold.map(|(button, _)| button)
-    }
-
     /// Whether the tiles under `at` are what the pointer is on there: no floating window, panel or
     /// menu is above them.
     fn tiles_are_on_top(&self, eng: &dyn Engine, at: Point) -> bool {
-        if self.stage.overview().is_some()
+        if !self.stage.at_rest()
             || self.system_menu.is_some()
-            || self.carry.is_some()
-            || eng.world().seat().pointer_grabbed
-            || crate::overview::on_panel(eng.scene(), at)
+            || !self.owner.is_free()
+            || matches!(self.owner, Owner::ClientGrab)
+            || crate::mode::on_panel(eng.scene(), at)
         {
             return false;
         }
@@ -95,13 +89,19 @@ impl ShellI3 {
         if double {
             let events = self.wm.even_seams();
             self.handle_wm_events(eng, events, fx);
-            self.take_press();
             self.hover_seam(eng, at, fx);
             return true;
         }
         if self.wm.hold_seams() {
             self.seam.clicked = Some((at, now));
-            self.hold_seam(button, at, fx);
+            self.hold(
+                Owner::Seam {
+                    button,
+                    from: Some(at),
+                },
+                fx,
+            );
+            self.show_seam(fx);
         }
         true
     }
@@ -115,63 +115,63 @@ impl ShellI3 {
         fx: &mut Effects,
     ) -> bool {
         let at = eng.world().seat().pointer;
-        if self.carry.is_some() || !self.wm.hold_seams_of(window, at) {
+        if !self.wm.hold_seams_of(window, at) {
             return false;
         }
         self.seam.clicked = None;
-        self.hold_seam(button, at, fx);
+        self.hold(
+            Owner::Seam {
+                button,
+                from: Some(at),
+            },
+            fx,
+        );
+        self.show_seam(fx);
         true
     }
 
-    fn hold_seam(&mut self, button: u32, at: Point, fx: &mut Effects) {
-        self.seam.hold = Some((button, Some(at)));
-        fx.push(Effect::CapturePointer);
-        self.show_seam(fx);
-    }
-
-    /// The pointer went to `at`: the edge it holds comes along. Returns whether it holds one.
-    pub(crate) fn carry_seam(&mut self, eng: &mut dyn Engine, at: Point, fx: &mut Effects) -> bool {
-        let Some((button, from)) = self.seam.hold else {
-            return false;
-        };
+    /// The pointer went to `at`: the edge that `button` holds since `from` comes along.
+    pub(crate) fn carry_seam(
+        &mut self,
+        eng: &mut dyn Engine,
+        (button, from): (u32, Option<Point>),
+        at: Point,
+        fx: &mut Effects,
+    ) {
         if from.is_some_and(|p| (p.x - at.x).hypot(p.y - at.y) < SLACK) {
-            return true;
+            return;
         }
-        self.seam.hold = Some((button, None));
+        self.owner = Owner::Seam { button, from: None };
         self.seam.clicked = None;
         let events = self.wm.move_seams(at);
         self.handle_wm_events(eng, events, fx);
         fx.push(Effect::Redraw);
-        true
     }
 
-    /// The pointer lets the edge go where it is, as one step to undo.
-    pub(crate) fn drop_seam(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
-        if self.seam.hold.take().is_none() {
-            return;
-        }
-        let events = self.wm.drop_seams();
-        fx.push(Effect::ReleasePointer);
+    /// The pointer at `at` let the edge go: it stays where it is, as one step to undo, when that is
+    /// `done`. Else it goes back to where it was taken.
+    pub(crate) fn end_seam(
+        &mut self,
+        eng: &mut dyn Engine,
+        done: bool,
+        at: Point,
+        fx: &mut Effects,
+    ) {
+        let events = if done {
+            self.wm.drop_seams()
+        } else {
+            self.wm.cancel_seams()
+        };
         self.show_seam(fx);
         self.handle_wm_events(eng, events, fx);
-    }
-
-    /// The edge goes back to where it was taken. Returns whether one was held.
-    pub(crate) fn cancel_seam(&mut self, eng: &mut dyn Engine, fx: &mut Effects) -> bool {
-        if self.seam.hold.take().is_none() {
-            return false;
+        if done {
+            self.hover_seam(eng, at, fx);
         }
-        let events = self.wm.cancel_seams();
-        self.handle_wm_events(eng, events, fx);
-        fx.push(Effect::ReleasePointer);
-        self.leave_seam(fx);
-        true
     }
 
-    /// Something changed under the pointer: an edge that is gone or out of sight is let go.
-    pub(crate) fn check_seam(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
+    /// Something changed under the pointer: it is not on an edge that is gone or out of sight.
+    pub(crate) fn check_seam(&mut self, fx: &mut Effects) {
         if self.wm.seam_axes().is_some() && (!self.stage.at_rest() || !self.wm.has_seams()) {
-            self.drop_seam(eng, fx);
             self.leave_seam(fx);
         }
     }

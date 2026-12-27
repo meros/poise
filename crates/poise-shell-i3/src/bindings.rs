@@ -24,6 +24,7 @@ use tracing::warn;
 use xkbcommon::xkb;
 
 use crate::ShellI3;
+use crate::hold::Why;
 use crate::mode::{InputEvent, ModeOutcome};
 use crate::pointer::ShellAction;
 
@@ -306,7 +307,7 @@ impl ShellI3 {
                     text
                 }
             };
-            // It comes before the modes: the key that opens the overview closes it too.
+            // It comes before what the stage does with keys: the key that opens something closes it too.
             if let Some(tap) =
                 tap.filter(|tap| !cx.locked && cx.now_ms.saturating_sub(tap.pressed_ms) < TAP_MS)
             {
@@ -364,7 +365,7 @@ impl ShellI3 {
                         self.keymap
                             .bound_reading("default", &readings.binding, true, cx.locked)
                             .map(|(reading, _)| reading)
-                            .filter(|_| self.stage.overview().is_some())
+                            .filter(|_| !self.stage.on_desktop())
                     })
                     .unwrap_or(&readings.text)
                     .clone()
@@ -446,7 +447,6 @@ impl ShellI3 {
         let (forward, action) = match routed.outcome {
             ModeOutcome::Action(action) => (false, Some(action)),
             ModeOutcome::Consumed => (false, None),
-            ModeOutcome::Pop { commit } => (false, commit),
             ModeOutcome::ForwardToClient { .. } => (true, None),
         };
         (forward, action)
@@ -498,9 +498,6 @@ impl ShellI3 {
         const BTN_LEFT: u32 = 0x110;
         const BTN_RIGHT: u32 = 0x111;
         let modifier = &self.config.floating_modifier;
-        if self.stage.overview().is_some() {
-            return None;
-        }
         if !modifier.matches(modifiers) || !matches!(button, BTN_LEFT | BTN_RIGHT) {
             return None;
         }
@@ -558,12 +555,12 @@ impl ShellI3 {
         let escapes = |r: &KeyReading| r.key.eq_ignore_ascii_case("escape");
         if key.pressed
             && (escapes(&key.readings.text) || key.readings.binding.iter().any(escapes))
-            && (self.cancel_tile_drag(fx) || self.cancel_drag(eng, fx) || self.cancel_seam(eng, fx))
+            && self.end_hold(eng, Why::Escape, fx)
         {
             return Handled::Yes;
         }
         // Who types looks elsewhere: the mark on an edge goes until the mouse moves again.
-        if key.pressed && self.seam_button().is_none() {
+        if key.pressed && !self.holds_seam() {
             self.leave_seam(fx);
         }
         let decision = {
@@ -597,8 +594,6 @@ impl ShellI3 {
             None => fx.push(Effect::Redraw),
         }
         self.wm.active_binding_trigger = None;
-        self.check_tile_drag(fx);
-        self.check_seam(eng, fx);
         self.arm_key_repeat(eng, fx);
         Handled::from_bool(!decision.forward)
     }

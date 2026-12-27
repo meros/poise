@@ -3,10 +3,12 @@
 //!
 //! [`OverviewMode`] holds how far it is open (`progress`, 0 closed to 1 open), how that changes
 //! ([`Motion::Follow`] while fingers hold it, [`Motion::Settle`] after), and what is marked.
-//! [`OverviewMode::arrange`] turns the WM's desktop into the one the look draws: it writes one
-//! view for each space, from where the space was to its place in the grid ([`crate::grid`]), and
-//! says what is written below the pictures. `content`, `plan` and the desktop that the engine
-//! reads stay the WM's. The stage ([`crate::stage`]) calls it.
+//! [`OverviewMode::arrange`] makes the desktop that the look draws of that, the WM's desktop and the
+//! world: one view for each space, from where the space was to its place in the grid ([`grid`]), and
+//! what is written below the pictures. It changes nothing in the mode. What it returns,
+//! [`Arranged`], is what is on the screen, and what the pointer and the keys find there. `content`,
+//! `plan` and the desktop that the engine reads stay the WM's. The stage ([`crate::stage`]) calls
+//! it, and is all that the rest of the shell knows.
 //!
 //! A swipe sets `progress` from the fingers' travel. On release it opens when it would land past
 //! one half ([`Fingers::landing`]), so a short flick opens it and a slow, short drag does not.
@@ -14,17 +16,19 @@
 //!
 //! Each output has one empty place, the last: the empty workspace that it shows ([`empty_on`]), or
 //! else one that is not there yet. So the grid is the same from both. A window that the
-//! pointer carries ([`crate::carry`]) hangs above all pictures at their size, and
-//! [`OverviewMode::over`] says what it is over; the WM knows what a drop there does.
+//! pointer carries ([`crate::carry`]) hangs above all pictures, and [`Arranged::over`] says what it
+//! is over; the WM knows what a drop there does.
 //!
 //! Typing finds windows by title and app. The others fade, and only the found ones can be marked,
 //! also one behind another tab: by its title there.
+
+pub mod grid;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_config::{InputAction, Keymap};
 use poise_desktop::{
-    Desktop, Item, ItemKey, Motion, Overview, PictureLabel, SearchField, Shown, Space, SpaceId,
+    Camera, Desktop, Item, ItemKey, Motion, Overview, PictureLabel, SearchField, Shown, SpaceId,
     View,
 };
 use poise_input::{Modifiers, hit_test};
@@ -33,18 +37,16 @@ use poise_math::{Point, Rect};
 use poise_scene::SceneGraph;
 use poise_shell::World;
 use poise_types::{OutputId, WindowId};
-use poise_wm::{BoundWorkspace, Direction, Over, WindowCriteria, WmCommand, WmState, WorkspaceId};
+use poise_wm::{
+    BoundWorkspace, Direction, Over, TiledDrag, WindowCriteria, WmCommand, WmState, WorkspaceId,
+};
 
 use crate::fingers::{Ends, Fingers};
-use crate::grid::{Extent, Grid, between};
-use crate::mode::{InputEvent, ModeOutcome, PointerButton};
 use crate::stage::Place;
+use grid::{Extent, Grid, between};
 
 /// Finger travel, in logical pixels, from closed to open.
 pub const SWIPE_DISTANCE: f32 = 300.0;
-
-/// The space of the window that the pointer carries: no workspace has it.
-const HAND: SpaceId = SpaceId(u64::MAX);
 
 /// How much is left of a window that what was typed does not find, and of a whole picture with
 /// nothing that it finds.
@@ -53,7 +55,7 @@ const FADED: f32 = 0.2;
 const FIELD: (f32, f32) = (360.0, 28.0);
 const FIELD_GAP: f32 = 6.0;
 /// How far around a picture its windows' shadows are drawn: half of the gap to the next.
-const PICTURE_EDGE: f32 = crate::grid::GAP / 2.0;
+const PICTURE_EDGE: f32 = grid::GAP / 2.0;
 /// More is no search.
 const TYPED_MAX: usize = 60;
 
@@ -86,6 +88,93 @@ pub struct Tile {
     pub rect: Rect,
 }
 
+/// The picture of a workspace.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Picture {
+    pub workspace: WorkspaceId,
+    /// Where it is when the overview is open.
+    pub rect: Rect,
+    /// Where it is now: how the workspace is seen, in the coordinates that it has on its screen.
+    camera: Camera,
+    /// All that it shows, in those. A strip is wider than the screen.
+    whole: Rect,
+    screen: Rect,
+}
+
+/// The empty last place of an output.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct NewPlace {
+    pub output: OutputId,
+    pub rect: Rect,
+    /// How much smaller than a workspace it is.
+    scale: f32,
+    camera: Camera,
+    screen: Rect,
+}
+
+/// The grid as it is on the screen: what the pointer and the keys find.
+#[derive(Debug, Clone, Default)]
+pub struct Arranged {
+    /// What can be marked, in reading order.
+    pub tiles: Vec<Tile>,
+    pub(crate) pictures: Vec<Picture>,
+    pub(crate) new_places: Vec<NewPlace>,
+    /// Which place of the grid each workspace has.
+    places: BTreeMap<OutputId, Places>,
+    /// What is marked: another one when what was is gone.
+    pub(crate) marked: Option<Target>,
+    /// What the mark is drawn on. Not on a window while one is carried.
+    mark_drawn: Option<Target>,
+}
+
+impl Arranged {
+    fn tile(&self, target: Option<Target>) -> Option<&Tile> {
+        self.tiles.iter().find(|t| Some(t.target) == target)
+    }
+
+    /// What the pointer is over at `at`, for something that it carries.
+    #[must_use]
+    pub fn over(&self, at: Point) -> Over {
+        let in_picture = |p: &Picture| {
+            let point = p.camera.to_canvas(at);
+            (p.screen.contains(at) && p.whole.contains(point))
+                .then_some(Over::Workspace(p.workspace, point))
+        };
+        let in_new_place = |p: &NewPlace| {
+            (p.screen.contains(at) && p.rect.contains(p.camera.to_canvas(at)))
+                .then_some(Over::NewWorkspace(p.output))
+        };
+        (self.pictures.iter().find_map(in_picture))
+            .or_else(|| self.new_places.iter().find_map(in_new_place))
+            .unwrap_or(Over::Nothing)
+    }
+
+    /// How large a window that the pointer carries is there: as in the picture below it, or else as
+    /// in most of them on that output.
+    #[must_use]
+    pub fn scale_under(&self, drag: &TiledDrag) -> Option<f32> {
+        if let Some(Over::Workspace(ws, _)) = drag.over()
+            && let Some(p) = self.pictures.iter().find(|p| p.workspace == ws)
+        {
+            return Some(p.camera.scale);
+        }
+        let there = |p: &&NewPlace| Some(p.output) == drag.output();
+        let place = (self.new_places.iter().find(there)).or(self.new_places.first())?;
+        Some(place.scale * place.camera.scale)
+    }
+}
+
+/// What a key or a click did with the overview.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Answer {
+    /// It stays, and nobody else gets the key.
+    Taken,
+    /// It stays, and the user's binding does this.
+    Bound(InputAction),
+    /// It closes, and the user goes there. `None`: where they are.
+    Leave(Option<Target>),
+}
+
 /// The overview as a mode: how far it is open, what is marked, and the grid as last drawn.
 #[derive(Debug, Clone)]
 pub struct OverviewMode {
@@ -96,22 +185,12 @@ pub struct OverviewMode {
     held: Option<Fingers>,
     /// Under the pointer, chosen with the arrows, or what had the focus when it opened.
     pub marked: Option<Target>,
-    /// What the mark was drawn on, as last arranged.
-    mark_drawn: Option<Target>,
-    /// What can be marked, in reading order, as last arranged.
-    pub tiles: Vec<Tile>,
-    /// Where the pictures are, as last arranged.
-    pub(crate) pictures: Vec<(WorkspaceId, Rect)>,
-    /// Which place of the grid each workspace has, as last arranged.
-    places: BTreeMap<OutputId, Places>,
+    /// As it is on the screen.
+    pub arranged: Arranged,
     /// It closed, and everything is on its way back.
     closing: bool,
-    /// The empty last place of each output, and the size of the pictures there.
-    pub(crate) new_places: Vec<(OutputId, Rect, f32)>,
     /// The key and the name of the workspace that is or would be there.
     pub(crate) new_names: Vec<(OutputId, Option<String>, String)>,
-    /// The window that the pointer carries, and where that is.
-    hand: Option<(WindowId, Point)>,
     /// The keys that go to a workspace, read when it opens.
     keys: Option<Vec<(BoundWorkspace, String)>>,
     /// The window that had the focus when it was last arranged: the mark goes along with it.
@@ -182,14 +261,9 @@ impl Default for OverviewMode {
             motion: Motion::Settle,
             held: None,
             marked: None,
-            mark_drawn: None,
-            tiles: Vec::new(),
-            pictures: Vec::new(),
-            places: BTreeMap::new(),
+            arranged: Arranged::default(),
             closing: false,
-            new_places: Vec::new(),
             new_names: Vec::new(),
-            hand: None,
             keys: None,
             focused: None,
             moving: None,
@@ -208,7 +282,6 @@ pub struct OverviewKey {
     motion: Motion,
     marked: Option<Target>,
     labels: u64,
-    hand: Option<(u32, u32)>,
 }
 
 /// What a release did with the overview.
@@ -285,7 +358,6 @@ impl OverviewMode {
             motion: self.motion,
             marked: self.marked,
             labels: self.label_changes,
-            hand: self.hand.map(|(_, at)| (at.x.to_bits(), at.y.to_bits())),
         }
     }
 
@@ -298,8 +370,6 @@ impl OverviewMode {
     /// Read what the pictures are called and what has the focus, before the overview is drawn.
     /// The mark goes along when the focus goes to another window.
     pub fn read(&mut self, wm: &WmState, keymap: &Keymap) {
-        let drag = wm.tiled_drag().filter(|d| d.over().is_some());
-        self.hand = drag.map(|d| (d.window(), d.drawn_at()));
         let focused = wm.focused_window();
         if let Some(window) = self.moving.take() {
             self.focused = Some(focused);
@@ -399,11 +469,12 @@ impl OverviewMode {
     ///
     /// While it closes the places stay as the user last saw them, so that it goes nearer to what
     /// was picked also when that made a workspace or removed the empty one that was left.
-    pub fn arrange(&mut self, desktop: &mut Desktop, wm: &WmState, world: &World) {
-        self.tiles.clear();
-        let before = std::mem::take(&mut self.pictures);
-        let mut places_before = std::mem::take(&mut self.places);
-        self.new_places.clear();
+    #[must_use]
+    pub fn arrange(&self, desktop: &mut Desktop, wm: &WmState, world: &World) -> Arranged {
+        let mut now = Arranged::default();
+        let before = &self.arranged;
+        // What the pointer carries is over that.
+        let under = wm.tiled_drag().and_then(TiledDrag::over);
         let t = self.progress.clamp(0.0, 1.0);
         for (&output, info) in &wm.outputs {
             let front = info.active_workspace;
@@ -413,7 +484,7 @@ impl OverviewMode {
             let rect = info.rect;
             let usable = world.output(output).map_or(rect, |o| o.usable);
             let here = wm.workspaces_on_output(output);
-            let places = (places_before.remove(&output))
+            let places = (before.places.get(&output).cloned())
                 .filter(|_| self.closing)
                 .and_then(|places| places.kept(&here))
                 .unwrap_or_else(|| Places::new(&here, empty_on(wm, output)));
@@ -431,17 +502,16 @@ impl OverviewMode {
             let last = places.count - 1;
             let mut labels = Vec::with_capacity(places.count);
             let mut outlines = Vec::new();
-            let under = (wm.tiled_drag().and_then(poise_wm::TiledDrag::over))
-                .filter(|_| self.hand.is_some());
             for (i, &ws) in places.order.iter().enumerate() {
                 if !here.contains(&ws) {
                     continue;
                 }
                 // One that comes while the others are here already comes in its place.
-                let joins = !before.is_empty() && before.iter().all(|(w, _)| *w != ws);
-                self.show_picture(desktop, wm, &grid, (ws, i, front), rect, joins);
-                self.add_tiles(desktop, wm, &grid, (ws, i), output, rect);
-                self.pictures.push((ws, grid.pictures[i]));
+                let joins = !before.pictures.is_empty()
+                    && before.pictures.iter().all(|p| p.workspace != ws);
+                let picture = self.show_picture(desktop, wm, &grid, (ws, i, front), rect, joins);
+                now.pictures.extend(picture);
+                self.add_tiles(&mut now.tiles, desktop, wm, &grid, (ws, i), output);
                 let empty = !(desktop.placements()).any(|p| {
                     p.shown == Shown::Normal && p.space.is_some_and(|s| WorkspaceId::from(s) == ws)
                 });
@@ -466,12 +536,19 @@ impl OverviewMode {
                 }
             }
             let taken = places.order.get(last).is_some_and(|ws| here.contains(ws));
-            self.places.insert(output, places);
+            now.places.insert(output, places);
             let new_place = grid.pictures[last];
-            self.new_places
-                .push((output, new_place, new_place.w / rect.w));
+            let near = grid.step_in(front).view(0.0, Motion::Settle);
+            let view = between(near, View::REST, t, self.motion);
+            now.new_places.push(NewPlace {
+                output,
+                rect: new_place,
+                scale: grid.far(last).scale,
+                camera: view.camera(rect.center()),
+                screen: rect,
+            });
             if self.found.is_none() && !taken {
-                self.tiles.push(Tile {
+                now.tiles.push(Tile {
                     target: Target::NewWorkspace(output),
                     output,
                     rect: new_place,
@@ -499,11 +576,10 @@ impl OverviewMode {
                     current: front == last,
                 });
             }
-            let near = grid.camera(front);
             desktop.overviews.push(Overview {
                 output,
                 rect,
-                view: between(near, View::REST, t, self.motion),
+                view,
                 enter_from: near,
                 labels,
                 new_place: Some(new_place),
@@ -513,7 +589,8 @@ impl OverviewMode {
                 search,
             });
         }
-        if !self.tiles.iter().any(|t| Some(t.target) == self.marked) {
+        now.marked = self.marked;
+        if now.tile(self.marked).is_none() {
             // What was marked is gone, or behind a tab: the first of the workspace in front.
             let front = |t: &&Tile| match t.target {
                 Target::NewWorkspace(_) => false,
@@ -523,31 +600,23 @@ impl OverviewMode {
                     node.and_then(|n| wm.workspace_of(n)) == wm.active_workspace_id()
                 }
             };
-            self.marked = self
-                .tiles
-                .iter()
-                .find(front)
-                .or(self.tiles.first())
-                .map(|t| t.target);
+            let instead = now.tiles.iter().find(front).or(now.tiles.first());
+            now.marked = instead.map(|t| t.target);
         }
         // While something is carried only the place where it would open a workspace is marked: the
         // look shows the others itself.
-        let marked = if self.hand.is_some() {
-            let over = wm.tiled_drag().and_then(poise_wm::TiledDrag::over);
-            (self.tiles.iter()).find(|t| match (over, t.target) {
-                (Some(Over::NewWorkspace(o)), Target::NewWorkspace(place)) => o == place,
-                _ => false,
-            })
-        } else {
-            self.marked_tile()
+        let marked = match under {
+            Some(Over::NewWorkspace(o)) => now.tile(Some(Target::NewWorkspace(o))),
+            Some(Over::Workspace(..) | Over::Nothing) => None,
+            None => now.tile(now.marked),
         };
         if let Some(tile) = marked
             && let Some(overview) = (desktop.overviews.iter_mut()).find(|o| o.output == tile.output)
         {
             overview.mark = Some(tile.rect);
-            overview.mark_stays = self.mark_drawn == Some(tile.target);
+            overview.mark_stays = before.mark_drawn == Some(tile.target);
         }
-        self.mark_drawn = marked.map(|t| t.target);
+        now.mark_drawn = marked.map(|t| t.target);
         if let Some(found) = &self.found {
             let nodes = found.iter().filter_map(|w| wm.window_to_node.get(w));
             let lit: BTreeSet<_> = nodes.filter_map(|n| wm.workspace_of(*n)).collect();
@@ -569,85 +638,7 @@ impl OverviewMode {
                 }
             }
         }
-        self.lift(desktop, wm);
-    }
-
-    /// Hang the carried window under the pointer, above all pictures and at the size it has in the
-    /// one below it: a long strip is smaller than the others.
-    fn lift(&self, desktop: &mut Desktop, wm: &WmState) {
-        let Some((window, at)) = self.hand else {
-            return;
-        };
-        let output = wm.tiled_drag().and_then(poise_wm::TiledDrag::output);
-        let place = (self.new_places.iter())
-            .find(|(o, ..)| Some(*o) == output)
-            .or(self.new_places.first());
-        let placement = desktop.items.iter_mut().find_map(|item| match item {
-            Item::Window(p) if p.window == window => Some(p),
-            _ => None,
-        });
-        let (Some(&(_, _, scale)), Some(p), Some(drag)) = (place, placement, wm.tiled_drag())
-        else {
-            return;
-        };
-        let below = match drag.over() {
-            Some(Over::Workspace(ws, _)) => (self.pictures.iter())
-                .find(|(of, _)| *of == ws)
-                .and_then(|(_, r)| Some(r.h / wm.workspace_output_rect(ws)?.h)),
-            _ => None,
-        };
-        let scale = below.unwrap_or(scale);
-        let held = drag.held(p.outer);
-        p.space = Some(HAND);
-        p.shown = Shown::Normal;
-        p.carried = Some(held);
-        p.view = Some(View {
-            offset: Point::new(at.x - held.x, at.y - held.y),
-            scale: scale * p.zoom,
-            opacity: 1.0,
-            motion: Motion::Follow,
-        });
-        let everywhere = wm.outputs.values().map(|o| o.rect).reduce(Rect::union);
-        let everywhere = everywhere.unwrap_or_default();
-        desktop.spaces.push(Space {
-            id: HAND,
-            output,
-            clip: everywhere,
-            pivot: everywhere.center(),
-            view: View::REST,
-            enter_from: None,
-            picture: None,
-        });
-    }
-
-    /// What the pointer is over at `at`, for something that it carries.
-    #[must_use]
-    pub fn over(&self, at: Point, wm: &WmState) -> Over {
-        if let Some((ws, picture)) = self.pictures.iter().find(|(_, r)| r.contains(at)) {
-            let output = wm.workspaces.get(ws).and_then(|w| w.output);
-            let Some(output) = output.and_then(|o| wm.outputs.get(&o)) else {
-                return Over::Nothing;
-            };
-            // The strip's own place, without its scroll, is where it is on the screen.
-            let scroll = wm.strip_scroll(*ws).unwrap_or(0.0);
-            let scale = output.rect.h / picture.h;
-            return Over::Workspace(
-                *ws,
-                Point::new(
-                    output.rect.x + (at.x - picture.x) * scale - scroll,
-                    output.rect.y + (at.y - picture.y) * scale,
-                ),
-            );
-        }
-        let place = self.new_places.iter().find(|(_, r, _)| r.contains(at));
-        place.map_or(Over::Nothing, |(output, ..)| Over::NewWorkspace(*output))
-    }
-
-    /// Whether it is all the way open and no finger holds it: only then the pictures are where a
-    /// drag takes them to be.
-    #[must_use]
-    pub fn is_open(&self) -> bool {
-        self.held.is_none() && self.progress >= 1.0
+        now
     }
 
     /// Mark `window`, which was let go in it, also when the focus goes elsewhere for it.
@@ -665,62 +656,60 @@ impl OverviewMode {
         (ws, i, front): (WorkspaceId, usize, usize),
         rect: Rect,
         joins: bool,
-    ) {
+    ) -> Option<Picture> {
         let t = self.progress.clamp(0.0, 1.0);
         let scroll = wm.strip_scroll(ws).unwrap_or(0.0);
-        let more = wm.strip_overflow(ws);
+        let whole = Rect::new(rect.x, rect.y, rect.w + wm.strip_overflow(ws), rect.h);
+        let mut picture = None;
         for space in &mut desktop.spaces {
             if WorkspaceId::from(space.id) != ws {
                 continue;
             }
-            // All of the strip is in the picture. The still space above it is where the output is
-            // on the strip, so what floats stays above the same windows.
-            let at = if space.id == SpaceId::from(ws) {
-                0.0
-            } else {
-                scroll
-            };
-            let shifted = |v: View| View {
-                offset: Point::new(v.offset.x + at * v.scale, v.offset.y),
-                ..v
-            };
+            let at = scroll_in_picture(space.id, ws, wm);
+            let seen = |camera: Camera| camera.scrolled(-at).view(1.0, Motion::Settle);
+            let far = seen(grid.far(i));
             let start = if space.view.is_visible() {
                 space.view
             } else {
-                shifted(grid.near(i, front))
+                seen(grid.near(i, front))
             };
-            let view = between(start, shifted(grid.far(i)), t, self.motion);
+            let view = between(start, far, t, self.motion);
             Place {
                 view,
                 clip: rect,
                 enter_from: Some(match (joins, self.closing) {
-                    (true, true) => shifted(grid.far(i)),
+                    (true, true) => far,
                     (true, false) => view,
                     (false, _) => start,
                 }),
             }
             .put(space);
             // The shadows of its windows go into the gap.
-            let edge = PICTURE_EDGE / grid.far(i).scale;
-            let whole = Rect::new(rect.x - at, rect.y, rect.w + more, rect.h);
-            space.picture = Some(whole.expand(edge));
+            let edge = PICTURE_EDGE / far.scale;
+            space.picture = Some(whole.translate(-at, 0.0).expand(edge));
+            picture = Some(Picture {
+                workspace: ws,
+                rect: grid.pictures[i],
+                camera: space.camera().scrolled(at - scroll),
+                whole: whole.translate(-scroll, 0.0),
+                screen: rect,
+            });
         }
+        picture
     }
 
     /// What of workspace `ws` can be marked, by rows from the top and then from the left.
     fn add_tiles(
-        &mut self,
+        &self,
+        tiles: &mut Vec<Tile>,
         desktop: &Desktop,
         wm: &WmState,
         grid: &Grid,
         (ws, i): (WorkspaceId, usize),
         output: OutputId,
-        rect: Rect,
     ) {
-        let picture = grid.pictures[i];
-        let scale = picture.h / rect.h;
-        let scroll = wm.strip_scroll(ws).unwrap_or(0.0);
-        let first = self.tiles.len();
+        let (picture, camera) = (grid.pictures[i], grid.far(i));
+        let first = tiles.len();
         for p in desktop.placements() {
             let Some(space) = p.space.filter(|s| WorkspaceId::from(*s) == ws) else {
                 continue;
@@ -737,33 +726,24 @@ impl OverviewMode {
             let Some(place) = place else {
                 continue;
             };
-            // What floats does not scroll with the strip.
-            let at = if space == SpaceId::from(ws) {
-                0.0
-            } else {
-                scroll
-            };
-            let drawn = Rect::new(
-                picture.x + (place.x + at - rect.x) * scale,
-                picture.y + (place.y - rect.y) * scale,
-                place.w * scale,
-                place.h * scale,
-            );
+            let drawn = camera
+                .scrolled(-scroll_in_picture(space, ws, wm))
+                .rect_to_screen(place);
             if let Some(rect) = drawn.intersection(picture)
                 && rect.w >= 1.0
                 && rect.h >= 1.0
             {
-                self.tiles.push(Tile {
+                tiles.push(Tile {
                     target: Target::Window(p.window),
                     output,
                     rect,
                 });
             }
         }
-        self.tiles[first..]
+        tiles[first..]
             .sort_by(|a, b| (a.rect.y.total_cmp(&b.rect.y)).then(a.rect.x.total_cmp(&b.rect.x)));
-        if self.tiles.len() == first && self.found.is_none() {
-            self.tiles.push(Tile {
+        if tiles.len() == first && self.found.is_none() {
+            tiles.push(Tile {
                 target: Target::Workspace(ws),
                 output,
                 rect: picture,
@@ -771,18 +751,11 @@ impl OverviewMode {
         }
     }
 
-    fn marked_tile(&self) -> Option<&Tile> {
-        let marked = self.marked?;
-        self.tiles.iter().find(|t| t.target == marked)
-    }
-
     /// Mark the next one in reading order, going round.
     fn step(&mut self, forward: bool) {
-        let n = self.tiles.len();
-        let at = self
-            .tiles
-            .iter()
-            .position(|t| Some(t.target) == self.marked);
+        let tiles = &self.arranged.tiles;
+        let n = tiles.len();
+        let at = tiles.iter().position(|t| Some(t.target) == self.marked);
         let next = match (at, forward) {
             _ if n == 0 => return,
             (Some(i), true) => (i + 1) % n,
@@ -790,13 +763,13 @@ impl OverviewMode {
             (None, true) => 0,
             (None, false) => n - 1,
         };
-        self.marked = Some(self.tiles[next].target);
+        self.marked = Some(tiles[next].target);
     }
 
     /// Mark the nearest one in the direction (`dx`, `dy`), also on another output. What is
     /// straight ahead comes before what is nearer but to the side.
     fn go(&mut self, dx: f32, dy: f32) {
-        let Some(from) = self.marked_tile().map(|t| t.rect) else {
+        let Some(from) = self.arranged.tile(self.marked).map(|t| t.rect) else {
             return self.step(true);
         };
         let far = |to: Rect| {
@@ -812,9 +785,7 @@ impl OverviewMode {
             let across = if dx == 0.0 { b.x - a.x } else { b.y - a.y };
             (ahead > 1.0).then(|| ahead + 3.0 * aside.max(0.0) + 0.1 * across.abs())
         };
-        let near = self
-            .tiles
-            .iter()
+        let near = (self.arranged.tiles.iter())
             .filter_map(|t| Some((far(t.rect)?, t.target)))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((_, target)) = near {
@@ -836,65 +807,34 @@ impl OverviewMode {
         });
         window.map(Target::Window).or_else(|| {
             // Its frame, which not every look has a window's name on.
-            let frame = self.tiles.iter().rfind(|t| t.rect.contains(pos));
+            let frame = (self.arranged.tiles.iter()).rfind(|t| t.rect.contains(pos));
             if let Some(tile) = frame {
                 return Some(tile.target);
             }
-            let inside = |(_, r): &&(WorkspaceId, Rect)| r.contains(pos);
-            let picture = self.pictures.iter().find(inside)?;
-            Some(Target::Workspace(picture.0))
+            let picture = (self.arranged.pictures.iter()).find(|p| p.rect.contains(pos))?;
+            Some(Target::Workspace(picture.workspace))
         })
     }
 
-    /// It takes every key and all of the pointer while it is up. `Pop` closes it.
-    pub fn handle_event(
-        &mut self,
-        event: &InputEvent,
-        scene: &SceneGraph,
-        keymap: &Keymap,
-        wm: &WmState,
-    ) -> ModeOutcome {
-        match event {
-            InputEvent::PointerMotion { pos } | InputEvent::PointerButton { pos, .. }
-                if on_panel(scene, *pos) =>
-            {
-                ModeOutcome::ForwardToClient {
-                    hit: hit_test(scene, *pos),
-                }
-            }
-            InputEvent::PointerMotion { pos } => {
-                let at = self.at(scene, *pos);
-                if at.is_some() && self.tiles.iter().any(|t| Some(t.target) == at) {
-                    self.marked = at;
-                }
-                ModeOutcome::Consumed
-            }
-            InputEvent::PointerButton {
-                pos,
-                button: PointerButton::Left,
-                pressed: true,
-            } => ModeOutcome::Pop {
-                commit: self.at(scene, *pos).and_then(|t| go_to_action(t, wm)),
-            },
-            InputEvent::Key {
-                modifiers,
-                key,
-                pressed: true,
-            } => self.key_pressed(*modifiers, key, keymap, wm),
-            _ => ModeOutcome::Consumed,
+    /// The pointer moved to `pos`, off the panels: what is there gets the mark.
+    pub(crate) fn hover(&mut self, scene: &SceneGraph, pos: Point) {
+        let at = self.at(scene, pos);
+        if at.is_some() && self.arranged.tile(at).is_some() {
+            self.marked = at;
         }
     }
 
-    fn key_pressed(
+    /// It takes every key while it is up.
+    pub(crate) fn key_pressed(
         &mut self,
         modifiers: Modifiers,
         key: &str,
         keymap: &Keymap,
         wm: &WmState,
-    ) -> ModeOutcome {
+    ) -> Answer {
         let bound = keymap.lookup(modifiers, key);
         if let Some(action @ InputAction::ToggleOverview) = bound {
-            return ModeOutcome::Action(action.clone());
+            return Answer::Bound(action.clone());
         }
         let shift = modifiers.shift;
         let others = Modifiers {
@@ -910,7 +850,7 @@ impl OverviewMode {
         if types && plain {
             match key.to_ascii_lowercase().as_str() {
                 "escape" if !self.typed.is_empty() => self.type_over(String::new()),
-                "escape" => return ModeOutcome::Pop { commit: None },
+                "escape" => return Answer::Leave(None),
                 "backspace" => {
                     let mut typed = self.typed.clone();
                     typed.pop();
@@ -918,10 +858,7 @@ impl OverviewMode {
                 }
                 // Nothing was found: there is nowhere to go, and the user goes on typing.
                 "return" | "kp_enter" if self.found.is_some() && self.marked.is_none() => {}
-                "return" | "kp_enter" => {
-                    let commit = self.marked.and_then(|t| go_to_action(t, wm));
-                    return ModeOutcome::Pop { commit };
-                }
+                "return" | "kp_enter" => return Answer::Leave(self.marked),
                 "left" => self.go(-1.0, 0.0),
                 "right" => self.go(1.0, 0.0),
                 "up" => self.go(0.0, -1.0),
@@ -931,13 +868,13 @@ impl OverviewMode {
                 // The keys of the machine, such as those for the volume, work as always.
                 name if name.starts_with("xf86") => {
                     if let Some(action) = bound {
-                        return ModeOutcome::Action(action.clone());
+                        return Answer::Bound(action.clone());
                     }
                 }
                 name => {
                     let typed = crate::bindings::typed_char(name);
                     // What is in the hand stays where it is seen.
-                    if let Some(c) = typed.filter(|_| self.hand.is_none())
+                    if let Some(c) = typed.filter(|_| wm.tiled_drag().is_none())
                         && !(c == ' ' && self.typed.is_empty())
                         && self.typed.chars().count() < TYPED_MAX
                     {
@@ -945,9 +882,9 @@ impl OverviewMode {
                     }
                 }
             }
-            return ModeOutcome::Consumed;
+            return Answer::Taken;
         }
-        bound.map_or(ModeOutcome::Consumed, |a| ModeOutcome::Action(a.clone()))
+        bound.map_or(Answer::Taken, |a| Answer::Bound(a.clone()))
     }
 
     /// The field now says `typed`. What that finds is looked up before it is drawn.
@@ -1082,7 +1019,8 @@ impl OverviewMode {
                 nearest.copied().or_else(|| empty_on(wm, next))
             });
         }
-        let from = self.pictures.iter().find(|(w, _)| *w == ws)?.1;
+        let pictures = &self.arranged.pictures;
+        let from = pictures.iter().find(|p| p.workspace == ws)?.rect;
         let ahead = |r: &Rect| {
             if dir.is_forward() {
                 r.y - from.y
@@ -1092,17 +1030,31 @@ impl OverviewMode {
         };
         let nearest = |on: OutputId| {
             let those = with_windows(on);
-            let there = (self.pictures.iter()).filter(|(w, r)| ahead(r) > 1.0 && those.contains(w));
+            let there =
+                (pictures.iter()).filter(|p| ahead(&p.rect) > 1.0 && those.contains(&p.workspace));
             let aside = |r: &Rect| (r.center().x - from.center().x).abs();
             let by_row = |a: &Rect, b: &Rect| {
                 (ahead(a).total_cmp(&ahead(b))).then(aside(a).total_cmp(&aside(b)))
             };
-            there.min_by(|a, b| by_row(&a.1, &b.1)).map(|(w, _)| *w)
+            there
+                .min_by(|a, b| by_row(&a.rect, &b.rect))
+                .map(|p| p.workspace)
         };
         nearest(output).or_else(|| {
             let next = next_screen()?;
             nearest(next).or_else(|| empty_on(wm, next))
         })
+    }
+}
+
+/// How far `space` of workspace `ws` is moved right in its picture: all of a strip is there. The
+/// still space above it is where the output is on the strip, so what floats stays above the same
+/// windows.
+fn scroll_in_picture(space: SpaceId, ws: WorkspaceId, wm: &WmState) -> f32 {
+    if space == SpaceId::from(ws) {
+        0.0
+    } else {
+        wm.strip_scroll(ws).unwrap_or(0.0)
     }
 }
 
@@ -1174,28 +1126,6 @@ pub fn go_to(target: Target, wm: &WmState) -> Vec<WmCommand> {
             named(wm.free_workspace_name(output)),
         ],
     }
-}
-
-fn go_to_action(target: Target, wm: &WmState) -> Option<InputAction> {
-    let mut commands = go_to(target, wm);
-    match commands.len() {
-        0 => None,
-        1 => commands.pop().map(InputAction::Wm),
-        _ => Some(InputAction::WmSequence {
-            commands,
-            raw_command: String::new(),
-        }),
-    }
-}
-
-/// Whether a panel is under `pos`: it stays above the overview and works as always. What lies on
-/// the wallpaper is part of the pictures.
-#[must_use]
-pub fn on_panel(scene: &SceneGraph, pos: Point) -> bool {
-    hit_test(scene, pos)
-        .filter(|h| h.is_layer)
-        .and_then(|h| scene.get(h.node_id))
-        .is_some_and(|n| n.z_index >= 0)
 }
 
 /// Whether `command` is for the marked window, or moves the mark.

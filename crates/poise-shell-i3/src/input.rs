@@ -27,15 +27,10 @@ impl ShellI3 {
                 actions,
             };
         }
-        let outcome = match self.stage.overview_mut() {
-            Some(overview) => match overview.handle_event(event, scene, &self.keymap, &self.wm) {
-                ModeOutcome::Pop { commit } => {
-                    self.stage.close_overview();
-                    commit.map_or(ModeOutcome::Consumed, ModeOutcome::Action)
-                }
-                outcome => outcome,
-            },
-            None => self.mode.handle_event(event, &self.wm, scene, &self.keymap),
+        let outcome = if self.stage.on_desktop() {
+            self.mode.handle_event(event, &self.wm, scene, &self.keymap)
+        } else {
+            (self.stage).handle_event(event, scene, &self.keymap, &self.wm)
         };
         Routed {
             outcome,

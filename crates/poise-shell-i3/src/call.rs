@@ -8,6 +8,7 @@ use poise_types::WindowId;
 use poise_wm::{CursorWarp, WmCommand, WmEvent};
 use tracing::info;
 
+use crate::hold::Why;
 use crate::{ShellAction, ShellI3};
 
 impl ShellI3 {
@@ -62,16 +63,11 @@ impl ShellI3 {
                 self.begin_drag(eng, *window, |_, _| Some(edges), fx);
                 return;
             }
-            Event::WindowClosed { window, .. } => self.forget_drag_of(*window, fx),
             // The lock takes the pointer, and the release with it.
             Event::LockChanged => {
-                self.cancel_tile_drag(fx);
-                self.cancel_seam(eng, fx);
+                self.stage.close();
+                self.end_hold(eng, Why::Lock, fx);
                 self.leave_seam(fx);
-                // The release would drop it there and end that fullscreen.
-                if self.wm.is_held_over_fullscreen() {
-                    self.cancel_drag(eng, fx);
-                }
             }
             _ => {}
         }
@@ -115,12 +111,7 @@ impl ShellI3 {
         let now_ms = eng.now_ms();
         for ev in &events {
             self.ai_translate(ev, now_ms);
-            // The overview's requests are the shell's. An overview that opens takes
-            // the screen from grabbing popups, as a click outside them would.
-            let was_overview = self.stage.overview().is_some();
-            if self.wm_event(ev) && !was_overview && self.stage.overview().is_some() {
-                fx.push(Effect::DismissPopups);
-            }
+            self.stage.asked(ev);
             match ev {
                 WmEvent::ConfigureRequested { window, .. } => self.request_configure(*window),
                 WmEvent::WindowCloseRequested { window } => fx.push(Effect::Close(*window)),
@@ -178,8 +169,6 @@ impl ShellI3 {
             }
         }
         self.ipc.events.extend(events);
-        self.check_tile_drag(fx);
-        self.check_seam(eng, fx);
     }
 
     /// Do the shell's actions; what is the engine's goes into `fx`.
@@ -199,13 +188,6 @@ impl ShellI3 {
                     self.focus_and_drag(eng, window, edge, fx);
                 }
                 ShellAction::Redraw => fx.push(Effect::Redraw),
-                ShellAction::DismissPopups => fx.push(Effect::DismissPopups),
-                // Only mode changes so far, which go out on the mode topic.
-                ShellAction::Notify(notice) => {
-                    let now = eng.now_ms();
-                    let topic = crate::ai::EventTopic::Mode;
-                    self.ai.push_event(now, topic, notice.kind, notice.payload);
-                }
                 ShellAction::WmList {
                     commands,
                     stop_at_list_end,
@@ -262,18 +244,27 @@ impl ShellI3 {
             InputAction::ApproveRequest | InputAction::RejectRequest => {
                 tracing::warn!("only a key binding answers an agent's request, while unlocked");
             }
-            InputAction::ToggleOverview | InputAction::ToggleClonePreview => {
-                if let Some(actions) = self.mode_action(&action) {
-                    self.run_actions(eng, actions, fx);
-                }
+            InputAction::ToggleClonePreview => {
+                self.mode.toggle_clone_preview(self.wm.focused_window());
+                self.tell_mode(eng.now_ms());
+                fx.push(Effect::Redraw);
             }
-            InputAction::Wm(_)
-            | InputAction::WmSequence { .. }
-            | InputAction::Spawn(_)
-            | InputAction::SwitchVt(_)
-            | InputAction::ReloadConfig
-            | InputAction::Quit => unreachable!("the shell's binding actions"),
+            _ => {
+                self.stage.run(&action);
+                fx.push(Effect::Redraw);
+            }
         }
+    }
+
+    /// Tell the agents how the windows are shown now.
+    pub(crate) fn tell_mode(&mut self, now_ms: u64) {
+        let payload = serde_json::json!({
+            "composition_mode": self.stage.mode_name(),
+            "overview_active": !self.stage.on_desktop(),
+            "pip_window": self.mode.clone_preview_window.map(WindowId::raw),
+        });
+        let topic = crate::ai::EventTopic::Mode;
+        self.ai.push_event(now_ms, topic, "mode.changed", payload);
     }
 
     /// The user's commands go where the stage aims them. Those of a program say what they mean.

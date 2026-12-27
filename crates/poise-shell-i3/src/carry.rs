@@ -1,54 +1,50 @@
-//! What the pointer holds: a window that it moves or resizes, from the press until the button
-//! comes up or the window is given back.
+//! How the pointer carries a window: it moves it, resizes it, or takes it somewhere else.
 //!
-//! There is one state for it, so it never holds two. A floating window really moves
-//! (`poise_wm`'s floating drag), and follows from the first motion. A tile is picked up once the
-//! pointer went [`PICK_UP`], as a small copy (`poise_wm::tiled_drag`), and lands under the
-//! pointer. Escape gives either back, and so does whatever takes the pointer or the screen from a
-//! tile.
+//! On the desktop a floating window really moves (`poise_wm`'s floating drag), and follows from the
+//! first motion. A tile is carried as a small copy (`poise_wm::tiled_drag`), and lands under the
+//! pointer. Where the workspaces are shown in other places than the WM's, a floating window is
+//! carried as a copy too, and the pointer is over a point of a workspace there
+//! ([`Stage::over`](crate::stage::Stage::over)). It goes from one form to the other as the
+//! workspaces do, so what is in the hand stays there.
 //!
-//! In the overview a press on a window is a click or the start of a drag. There a floating window
-//! is carried as a tile is, and the pointer is over a point of the workspace in the picture
-//! ([`OverviewMode::over`](crate::OverviewMode::over)).
+//! When it begins and ends is in [`crate::hold`].
 
 use poise_math::{Point, Rect};
 use poise_shell::{Effect, Effects, Engine};
 use poise_types::WindowId;
-use poise_wm::{Grab, WmCommand};
+use poise_wm::{Grab, Over, TiledDrag, WmCommand, WmEvent};
 
 use crate::ShellI3;
+use crate::hold::{Owner, Why};
 use crate::pointer::DragEdges;
 
-/// How far the pointer goes with the button down before it picks a tile up: a hand is not quite
-/// still when it clicks.
-const PICK_UP: f32 = 4.0;
-
-/// A window that the pointer holds.
+/// A window that the pointer carries.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Carry {
-    window: WindowId,
-    /// Where the press was.
-    pressed_at: Point,
-    held: Held,
+    pub window: WindowId,
+    /// What lets it go. `None`: any button.
+    pub button: Option<u32>,
+    pub how: How,
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Held {
-    /// It moves, or `edges` of it do. Any button that comes up lets it go.
+pub(crate) enum How {
+    /// It moves, or `edges` of it do.
     Floating {
         edges: Option<DragEdges>,
         start: Rect,
-        /// Set by the first motion: how the pointer holds the corner that moves with it. A press
-        /// without motion leaves the window as it is.
-        grab: Option<Grab>,
+        hand: Hand,
     },
-    /// Only `button` lets it go. It is picked up at the press once it is `carried`. In a
-    /// `picture` of the overview a floating window is held so too.
-    Tile {
-        button: u32,
-        carried: bool,
-        picture: bool,
-    },
+    /// As a small copy, which the WM has.
+    Copy,
+}
+
+/// How the pointer has the corner that moves with it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Hand {
+    /// It went down here and did not move yet: the window stays as it is.
+    At(Point),
+    Holds(Grab),
 }
 
 /// The corner of `rect` that moves with the pointer; the opposite one stays.
@@ -65,53 +61,50 @@ fn held_corner(edges: Option<DragEdges>, rect: Rect) -> Point {
 impl ShellI3 {
     /// The window being resized by a drag, which clients are told (`WindowStates::resizing`).
     pub(crate) fn resizing_window(&self) -> Option<WindowId> {
-        let carry = self.carry?;
-        matches!(carry.held, Held::Floating { edges: Some(_), .. }).then_some(carry.window)
-    }
-
-    /// Whether the pointer holds a floating window.
-    pub(crate) fn holds_floating(&self) -> bool {
-        self.carry
-            .is_some_and(|c| matches!(c.held, Held::Floating { .. }))
-    }
-
-    /// The button that holds a tile, if one is held.
-    pub(crate) fn tile_button(&self) -> Option<u32> {
-        match self.carry?.held {
-            Held::Tile { button, .. } => Some(button),
-            Held::Floating { .. } => None,
+        match self.owner {
+            Owner::Carry(Carry {
+                window,
+                how: How::Floating { edges: Some(_), .. },
+                ..
+            }) => Some(window),
+            _ => None,
         }
     }
 
-    /// Start dragging `window` when it floats: it follows the pointer until the button comes
-    /// up (or, for a drag without a button, the next click).
+    /// Start dragging `window` when it floats: it follows the pointer until the button that is
+    /// down comes up (or, for a drag without a button, the next click). One without a button makes
+    /// way for the next.
     pub(crate) fn begin_drag(
         &mut self,
-        eng: &dyn Engine,
+        eng: &mut dyn Engine,
         window: WindowId,
         edges: impl FnOnce(Rect, Point) -> Option<DragEdges>,
         fx: &mut Effects,
     ) -> bool {
+        if matches!(self.owner, Owner::Carry(Carry { button: None, .. })) {
+            self.end_hold(eng, Why::Up, fx);
+        }
+        if !self.owner.is_free() {
+            return false;
+        }
         let Some(start) = self.wm.begin_floating_drag(window) else {
             return false;
         };
-        self.cancel_tile_drag(fx);
         let pressed_at = eng.world().seat().pointer;
         let edges = edges(start, pressed_at);
         if let Some(edges) = edges {
             self.wm.hold_edges(edges.into());
         }
-        self.carry = Some(Carry {
+        let carry = Carry {
             window,
-            pressed_at,
-            held: Held::Floating {
+            button: self.pressed_button(),
+            how: How::Floating {
                 edges,
                 start,
-                grab: None,
+                hand: Hand::At(pressed_at),
             },
-        });
-        fx.push(Effect::CapturePointer);
-        fx.push(Effect::Redraw);
+        };
+        self.hold(Owner::Carry(carry), fx);
         true
     }
 
@@ -128,150 +121,108 @@ impl ShellI3 {
         self.begin_drag(eng, window, |_, _| edges, fx);
     }
 
-    /// The pointer holds the window under it in the overview, until the button comes up: then it
-    /// is dropped, or without a drag it was clicked. `false` when no window there can be dragged.
-    pub(crate) fn begin_picture_drag(
+    /// The pointer went to `at` from `from`, where `button` went down on `window`: it takes that
+    /// along. A window that can't be carried stays pressed.
+    pub(crate) fn pick_up(
         &mut self,
-        eng: &dyn Engine,
-        at: Point,
-        button: u32,
-        fx: &mut Effects,
-    ) -> bool {
-        let window = (self.stage.overview())
-            .filter(|o| o.is_open() && !crate::overview::on_panel(eng.scene(), at))
-            .and_then(|o| o.at(eng.scene(), at))
-            .and_then(crate::overview::Target::window)
-            .filter(|w| self.wm.is_carriable(*w));
-        let Some(window) = window.filter(|_| self.carry.is_none()) else {
-            return false;
-        };
-        self.carry = Some(Carry {
-            window,
-            pressed_at: at,
-            held: Held::Tile {
-                button,
-                carried: false,
-                picture: true,
-            },
-        });
-        fx.push(Effect::CapturePointer);
-        fx.push(Effect::Redraw);
-        true
-    }
-
-    /// The pointer holds `window` when it is a tile, until the button comes up.
-    pub(crate) fn begin_tile_drag(
-        &mut self,
-        eng: &dyn Engine,
+        eng: &mut dyn Engine,
         window: WindowId,
-        button: u32,
+        (button, from): (u32, Point),
+        at: Point,
         fx: &mut Effects,
-    ) -> bool {
-        if self.carry.is_some() || !self.wm.is_draggable_tile(window) {
-            return false;
+    ) {
+        let picked = match self.stage.over(from, &self.wm) {
+            Some(over) => self.wm.begin_picture_drag(window, from, over),
+            None => self.wm.begin_tiled_drag(window, from),
+        };
+        if picked {
+            let carry = Carry {
+                window,
+                button: Some(button),
+                how: How::Copy,
+            };
+            self.hold(Owner::Carry(carry), fx);
+            self.carry_to(eng, carry, at, fx);
         }
-        self.carry = Some(Carry {
-            window,
-            pressed_at: eng.world().seat().pointer,
-            held: Held::Tile {
-                button,
-                carried: false,
-                picture: false,
-            },
-        });
-        fx.push(Effect::CapturePointer);
-        fx.push(Effect::Redraw);
-        true
     }
 
-    /// The pointer went to `at`: what it holds comes along. Returns whether it holds anything.
-    pub(crate) fn carry_to(&mut self, eng: &mut dyn Engine, at: Point, fx: &mut Effects) -> bool {
-        let Some(carry) = self.carry else {
-            return false;
-        };
-        match carry.held {
-            Held::Floating { edges, start, grab } => {
-                self.carry_floating(eng, carry, (edges, start, grab), at, fx);
-            }
-            Held::Tile {
-                button,
-                carried,
-                picture,
-            } => {
-                let gone = (at.x - carry.pressed_at.x).hypot(at.y - carry.pressed_at.y);
-                if !carried && gone < PICK_UP {
-                    return true;
-                }
-                let over = |p| self.stage.overview().map(|o| o.over(p, &self.wm));
-                let (from, over) = (over(carry.pressed_at), over(at));
-                if over.is_some() != picture {
-                    self.cancel_tile_drag(fx);
-                    return true;
-                }
-                if !carried {
-                    // It may have changed since the press.
-                    let held = match from {
-                        Some(from) => {
-                            (self.wm).begin_picture_drag(carry.window, carry.pressed_at, from)
-                        }
-                        None => self.wm.begin_tiled_drag(carry.window, carry.pressed_at),
-                    };
-                    if !held {
-                        self.cancel_tile_drag(fx);
-                        return true;
-                    }
-                    self.carry = Some(Carry {
-                        held: Held::Tile {
-                            button,
-                            carried: true,
-                            picture,
-                        },
-                        ..carry
-                    });
-                }
-                match over {
-                    Some(over) => self.wm.carry_picture(at, over),
-                    None => self.wm.carry_tile(at),
-                }
-                fx.push(Effect::Redraw);
-            }
+    /// Whether `carry` can go on when the workspaces are shown in other places.
+    pub(crate) fn goes_along(&self, carry: Carry) -> bool {
+        match carry.how {
+            How::Floating { edges, .. } => edges.is_none() && self.wm.is_carriable(carry.window),
+            How::Copy => true,
         }
-        true
+    }
+
+    /// The pointer is at `at` with what it carries.
+    pub(crate) fn carry_to(
+        &mut self,
+        eng: &mut dyn Engine,
+        carry: Carry,
+        at: Point,
+        fx: &mut Effects,
+    ) {
+        let copy_floats = || self.wm.floating_rect(carry.window).is_some();
+        match (carry.how, self.stage.over(at, &self.wm)) {
+            (How::Floating { edges, start, hand }, None) => {
+                self.carry_floating(eng, carry, (edges, start, hand), at, fx);
+            }
+            (How::Floating { .. }, Some(_)) if !self.goes_along(carry) => {
+                self.end_hold(eng, Why::Swipe, fx);
+            }
+            (How::Floating { .. }, Some(over)) => {
+                let events = self.wm.floating_drag_to_copy(carry.window, at, over);
+                self.owner = Owner::Carry(Carry {
+                    how: How::Copy,
+                    ..carry
+                });
+                self.handle_wm_events(eng, events, fx);
+            }
+            (How::Copy, Some(over)) => self.wm.carry_picture(at, over),
+            (How::Copy, None) if copy_floats() => {
+                if let Some((start, grab)) = self.wm.copy_to_floating_drag() {
+                    let hand = Hand::Holds(grab);
+                    self.carry_floating(eng, carry, (None, start, hand), at, fx);
+                }
+            }
+            (How::Copy, None) => self.wm.carry_tile(at),
+        }
+        fx.push(Effect::Redraw);
     }
 
     fn carry_floating(
         &mut self,
         eng: &mut dyn Engine,
         carry: Carry,
-        (edges, mut start, grab): (Option<DragEdges>, Rect, Option<Grab>),
+        (edges, mut start, hand): (Option<DragEdges>, Rect, Hand),
         at: Point,
         fx: &mut Effects,
     ) {
         // Made at the first motion, from where the press was: a press without motion leaves a
         // window that still animates alone.
-        let grab = match grab {
-            Some(grab) => grab,
-            None => {
+        let grab = match hand {
+            Hand::Holds(grab) => grab,
+            Hand::At(pressed_at) => {
                 // Grabbed where it is drawn, which is not its place yet while it still moves.
-                let shift = self.drawn_shift(eng, carry.window, carry.pressed_at);
+                let shift = self.drawn_shift(eng, carry.window, pressed_at);
                 start.x += shift.x;
                 start.y += shift.y;
-                let mut grab = self.wm.grab(carry.pressed_at, held_corner(edges, start));
+                let mut grab = self.wm.grab(pressed_at, held_corner(edges, start));
                 if shift != Point::ZERO {
                     // Between pixels while it moved, on whole ones from now on.
                     grab.scale = None;
                 }
-                self.carry = Some(Carry {
-                    held: Held::Floating {
-                        edges,
-                        start,
-                        grab: Some(grab),
-                    },
-                    ..carry
-                });
                 grab
             }
         };
+        self.owner = Owner::Carry(Carry {
+            how: How::Floating {
+                edges,
+                start,
+                hand: Hand::Holds(grab),
+            },
+            ..carry
+        });
         // From where the pointer is, not from how far it went: nothing adds up.
         let held = self.wm.held_at(at, grab);
         let next = match edges {
@@ -328,119 +279,48 @@ impl ShellI3 {
         )
     }
 
-    /// The button came up with a floating window: the pointer goes back to clients.
-    pub(crate) fn end_drag(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
-        let Some(window) = self.let_go_of_floating(fx) else {
-            return;
-        };
-        let events = self.wm.end_floating_drag(window);
-        self.handle_wm_events(eng, events, fx);
-    }
-
-    /// The button came up with a tile: it lands, and has the focus. One that stays where it was
-    /// gets the focus too, as from any other click, when it is in sight.
-    pub(crate) fn drop_tile(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
-        let Some((window, carried, picture)) = self.let_go_of_tile(fx) else {
-            return;
-        };
-        if picture {
-            if carried {
-                let events = self.wm.end_tiled_drag();
-                self.handle_wm_events(eng, events, fx);
-                if let Some(overview) = self.stage.overview_mut() {
-                    overview.mark_dropped(window, &self.wm);
+    /// The pointer lets go: what it carried is where it is, and a tile that lands has the focus.
+    /// One that stays where it was gets the focus too, as from any other click, when it is in
+    /// sight.
+    pub(crate) fn land(&mut self, eng: &mut dyn Engine, carry: Carry, fx: &mut Effects) {
+        let window = carry.window;
+        let events = match carry.how {
+            How::Floating { .. } => self.wm.end_floating_drag(window),
+            How::Copy => {
+                if let Some(Over::Workspace(ws, _)) = self.wm.tiled_drag().and_then(TiledDrag::over)
+                    && let Some(name) = self.stage.land(ws)
+                {
+                    let events = self.wm.apply(WmCommand::FocusWorkspace(name));
+                    self.handle_wm_events(eng, events, fx);
                 }
-            } else {
-                let actions = self.overview_pick(Some(crate::overview::Target::Window(window)));
-                self.run_actions(eng, actions, fx);
+                let mut events = self.wm.end_tiled_drag();
+                if self.stage.on_desktop() {
+                    events.extend(self.focus_tile(window));
+                }
+                events
             }
-            return;
+        };
+        self.handle_wm_events(eng, events, fx);
+        self.stage.dropped(window, &self.wm);
+    }
+
+    /// What the pointer carried is where it was.
+    pub(crate) fn give_back(&mut self, eng: &mut dyn Engine, carry: Carry, fx: &mut Effects) {
+        match carry.how {
+            How::Floating { .. } => {
+                let events = self.wm.cancel_floating_drag(carry.window);
+                self.handle_wm_events(eng, events, fx);
+            }
+            How::Copy => self.wm.cancel_tiled_drag(),
         }
-        let mut events = Vec::new();
-        if carried {
-            events = self.wm.end_tiled_drag();
-        }
+    }
+
+    /// A tile that was clicked gets the focus, when it is in sight.
+    pub(crate) fn focus_tile(&mut self, window: WindowId) -> Vec<WmEvent> {
         if self.wm.is_draggable_tile(window) && self.wm.is_window_visible(window) {
-            events.extend(self.wm.apply(WmCommand::FocusWindow(window)));
-        }
-        self.handle_wm_events(eng, events, fx);
-    }
-
-    /// Give up the drag of a floating window: it is where it was. Returns whether one was held.
-    pub(crate) fn cancel_drag(&mut self, eng: &mut dyn Engine, fx: &mut Effects) -> bool {
-        let Some(window) = self.let_go_of_floating(fx) else {
-            return false;
-        };
-        let events = self.wm.cancel_floating_drag(window);
-        self.handle_wm_events(eng, events, fx);
-        true
-    }
-
-    /// Give the held tile back: it is where it was. Returns whether one was held.
-    pub(crate) fn cancel_tile_drag(&mut self, fx: &mut Effects) -> bool {
-        if self.let_go_of_tile(fx).is_none() {
-            return false;
-        }
-        self.wm.cancel_tiled_drag();
-        true
-    }
-
-    fn let_go_of_floating(&mut self, fx: &mut Effects) -> Option<WindowId> {
-        let carry = self
-            .carry
-            .take_if(|c| matches!(c.held, Held::Floating { .. }))?;
-        // A drag that a part of the look started ends here too.
-        self.release_capture();
-        fx.push(Effect::ReleasePointer);
-        fx.push(Effect::Redraw);
-        Some(carry.window)
-    }
-
-    /// The tile that was held, whether it was picked up, and whether that was in the overview.
-    fn let_go_of_tile(&mut self, fx: &mut Effects) -> Option<(WindowId, bool, bool)> {
-        let Carry { window, held, .. } = self.carry?;
-        let Held::Tile {
-            carried, picture, ..
-        } = held
-        else {
-            return None;
-        };
-        self.carry = None;
-        fx.push(Effect::ReleasePointer);
-        fx.push(Effect::Redraw);
-        Some((window, carried, picture))
-    }
-
-    /// A floating window that goes away ends its drag.
-    pub(crate) fn forget_drag_of(&mut self, window: WindowId, fx: &mut Effects) {
-        if self.holds_floating() && self.carry.is_some_and(|c| c.window == window) {
-            self.carry = None;
-            fx.push(Effect::ReleasePointer);
-        }
-    }
-
-    /// End the drag of a tile when what happened leaves nothing to carry: the window went, floats
-    /// or is fullscreen now, or the overview opened or closed.
-    pub(crate) fn check_tile_drag(&mut self, fx: &mut Effects) {
-        let Some(Carry {
-            window,
-            held: Held::Tile {
-                carried, picture, ..
-            },
-            ..
-        }) = self.carry
-        else {
-            return;
-        };
-        let still = if carried {
-            self.wm.tiled_drag().is_some()
-        } else if picture {
-            self.wm.is_carriable(window)
+            self.wm.apply(WmCommand::FocusWindow(window))
         } else {
-            self.wm.is_draggable_tile(window)
-        };
-        if !still || self.stage.overview().is_some() != picture {
-            self.cancel_tile_drag(fx);
+            Vec::new()
         }
     }
 }

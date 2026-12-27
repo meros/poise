@@ -3,9 +3,8 @@
 //!
 //! 1. A swipe that something follows (`poise_follow`, or Poise's own swipes where the config has no
 //!    line: [`poise_config::PoiseConfig::swipe_follow`]) is the shell's. Its first updates decide
-//!    what it does: open or close the overview ([`crate::overview`]), switch workspace
-//!    ([`crate::swipe`]), or scroll the strip, which lets go with the fingers' speed
-//!    (`ScrollCommand::Fling`).
+//!    what it does: change how the workspaces are shown ([`crate::stage`]), or scroll the strip, which
+//!    lets go with the fingers' speed (`ScrollCommand::Fling`).
 //! 2. A `bindgesture` command that accepts the kind and the finger count takes the gesture at its
 //!    begin and fires at its end, as in sway. When something follows the same fingers the other
 //!    way, the direction decides between the two.
@@ -19,15 +18,11 @@
 use poise_config::{Axis, Follow, GestureOutcome, InputAction};
 use poise_input::GestureKind as BindKind;
 use poise_shell::{Gesture, GestureKind, GesturePhase};
-use poise_types::WindowId;
 use poise_wm::{EngineCommand, LayoutEngineKind, ScrollCommand, WmCommand};
-use serde_json::json;
 
 use crate::ShellI3;
 use crate::fingers::{Ends, Fingers};
-use crate::overview::Released;
-use crate::pointer::{Notice, ShellAction};
-use crate::swipe::WorkspaceSwipe;
+use crate::pointer::ShellAction;
 
 /// Travel, in logical pixels, after which a swipe's direction is decided.
 const DECIDE_PX: f32 = 12.0;
@@ -86,10 +81,8 @@ pub(crate) enum Claim {
         dy: f32,
         bound: bool,
     },
-    /// The overview follows it.
-    Overview,
-    /// The workspaces follow it ([`crate::swipe`]).
-    Workspace,
+    /// How the workspaces are shown follows it ([`crate::stage`]).
+    Stage,
     /// The strip scrolls with it.
     Strip(Fingers),
 }
@@ -157,23 +150,9 @@ impl ShellI3 {
                             self.decide(fingers, dx, dy, bound, t)
                         }
                     }
-                    Claim::Overview => {
-                        if let Some(o) = self.stage.overview_mut() {
-                            o.follow(delta.y, t);
-                        }
-                        (
-                            Claim::Overview,
-                            GestureRoute::taken(vec![ShellAction::Redraw]),
-                        )
-                    }
-                    Claim::Workspace => {
-                        if let Some(s) = self.stage.swipe_mut() {
-                            s.follow(delta.x, t);
-                        }
-                        (
-                            Claim::Workspace,
-                            GestureRoute::taken(vec![ShellAction::Redraw]),
-                        )
+                    Claim::Stage => {
+                        self.stage.follow((delta.x, delta.y), t);
+                        (Claim::Stage, GestureRoute::taken(vec![ShellAction::Redraw]))
                     }
                     Claim::Strip(mut fingers) => {
                         fingers.follow(-delta.x, t);
@@ -187,8 +166,7 @@ impl ShellI3 {
                 route
             }
             GesturePhase::End { cancelled } => match std::mem::take(&mut self.gesture_claim) {
-                Claim::Overview => self.overview_release(cancelled, t),
-                Claim::Workspace => self.swipe_release(cancelled, t),
+                Claim::Stage => self.release_stage(cancelled, t),
                 Claim::Strip(fingers) => {
                     let v = if cancelled { 0.0 } else { fingers.speed(t) };
                     GestureRoute::taken(vec![scroll(ScrollCommand::Fling(v))])
@@ -211,14 +189,8 @@ impl ShellI3 {
 
     fn gesture_begin(&mut self, kind: GestureKind, fingers: u32, t: u32) -> GestureRoute {
         // A gesture that never ended (the engine lost its end) ends now, cancelled.
-        match std::mem::take(&mut self.gesture_claim) {
-            Claim::Overview => {
-                self.overview_release(true, t);
-            }
-            Claim::Workspace => {
-                self.swipe_release(true, t);
-            }
-            _ => {}
+        if let Claim::Stage = std::mem::take(&mut self.gesture_claim) {
+            self.stage.release(true, t);
         }
         let outcome = self
             .gestures
@@ -251,7 +223,6 @@ impl ShellI3 {
 
     /// What follows a swipe with `fingers` along `axis` now: the first choice there is a use for.
     fn follow_now(&self, fingers: u32, axis: Axis) -> Option<Follow> {
-        let on_desktop = self.stage.overview().is_none();
         let on_strip = || {
             self.wm
                 .active_workspace_id()
@@ -259,10 +230,9 @@ impl ShellI3 {
                 .is_some_and(|ws| ws.layout_engine == LayoutEngineKind::Scrolling)
         };
         let follow = self.config.swipe_follow(fingers, axis);
-        follow.into_iter().find(|what| match what {
-            Follow::Overview => true,
-            Follow::Workspace => on_desktop,
-            Follow::Strip => on_desktop && on_strip(),
+        follow.into_iter().find(|what| {
+            let strip = || self.stage.on_desktop() && on_strip();
+            self.stage.can_follow(*what).unwrap_or_else(strip)
         })
     }
 
@@ -281,31 +251,14 @@ impl ShellI3 {
             Axis::Horizontal
         };
         let taken = match self.follow_now(fingers, axis) {
-            Some(Follow::Overview) => {
-                let was_open = self.stage.overview().is_some();
-                self.stage.hold_overview(t);
-                if let Some(o) = self.stage.overview_mut() {
-                    o.follow(dy, t);
-                }
-                let mut actions = vec![ShellAction::Redraw];
-                if !was_open {
-                    actions.push(ShellAction::DismissPopups);
-                    actions.push(ShellAction::Notify(self.overview_notice("gesture_begin")));
-                }
-                Some((Claim::Overview, actions))
-            }
-            Some(Follow::Workspace) => WorkspaceSwipe::begin(&self.wm, t).map(|mut swipe| {
-                swipe.follow(dx, t);
-                self.stage.begin_swipe(swipe);
-                let actions = vec![ShellAction::Redraw, ShellAction::DismissPopups];
-                (Claim::Workspace, actions)
-            }),
             Some(Follow::Strip) => {
                 let mut fingers = Fingers::hold(0.0, Ends::Free, t);
                 fingers.follow(-dx, t);
                 let actions = vec![scroll(ScrollCommand::By(-dx))];
                 Some((Claim::Strip(fingers), actions))
             }
+            Some(what) => (self.stage.take_fingers(what, (dx, dy), t, &self.wm))
+                .then(|| (Claim::Stage, vec![ShellAction::Redraw])),
             None => None,
         };
         match taken {
@@ -322,44 +275,13 @@ impl ShellI3 {
         }
     }
 
-    /// The fingers let go of a workspace swipe: switch, or stay, and settle either way.
-    fn swipe_release(&mut self, cancelled: bool, t: u32) -> GestureRoute {
-        let Some(swipe) = self.stage.swipe_mut() else {
-            return GestureRoute::taken(Vec::new());
-        };
-        let mut actions = Vec::new();
-        if let Some(name) = swipe.release(cancelled, t) {
-            actions.push(ShellAction::Wm(WmCommand::FocusWorkspace(name)));
-        }
+    /// The fingers let go of how the workspaces are shown: it settles, and one may be another.
+    fn release_stage(&mut self, cancelled: bool, t: u32) -> GestureRoute {
+        let to = self.stage.release(cancelled, t);
+        let mut actions: Vec<_> = (to.map(|name| ShellAction::Wm(WmCommand::FocusWorkspace(name))))
+            .into_iter()
+            .collect();
         actions.push(ShellAction::Redraw);
         GestureRoute::taken(actions)
-    }
-
-    /// The fingers let go of the overview: it settles open, or closes.
-    fn overview_release(&mut self, cancelled: bool, time_ms: u32) -> GestureRoute {
-        let released = self.stage.release_overview(cancelled, time_ms);
-        GestureRoute::taken(vec![
-            ShellAction::Redraw,
-            ShellAction::Notify(self.overview_notice(match released {
-                Some(Released::Open) => "gesture_open",
-                _ => "gesture_close",
-            })),
-        ])
-    }
-
-    fn overview_notice(&self, action: &str) -> Notice {
-        Notice::mode(json!({
-            "action": action,
-            "composition_mode": self.stage.mode_name(),
-            "overview_active": self.stage.overview().is_some(),
-            "pip_window": self.mode.clone_preview_window.map(WindowId::raw),
-        }))
-    }
-
-    /// The workspace swipe in progress, for diagnostics: how far the shown workspace is moved,
-    /// and whether the fingers still hold it.
-    #[must_use]
-    pub fn swipe_state(&self) -> Option<(f32, bool)> {
-        self.stage.swipe().map(|s| (s.shift, s.is_held()))
     }
 }
