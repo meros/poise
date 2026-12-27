@@ -571,7 +571,7 @@ mod tests {
                 self.scene.world_bounds(self.group).expect("group"),
                 self.scene.world_bounds(self.content).expect("content"),
                 thickness * scale,
-                ring.clip.expect("round").radius * scale,
+                ring.clip.map_or(0.0, |clip| clip.radius) * scale,
             )
         }
     }
@@ -710,5 +710,38 @@ mod tests {
         scene.tick_f64(1e-3);
         let next = x(scene) - start;
         assert!((next / speed - 1.0).abs() < 0.05, "{speed} and then {next}");
+    }
+
+    /// To fullscreen, turned round on the way: the ring, the corners and what is around the window
+    /// have come as far as its edge in every frame.
+    #[test]
+    fn the_ring_and_corners_go_as_far_as_the_edge() {
+        let (small, all) = (
+            Rect::new(300.0, 100.0, 400.0, 300.0),
+            Rect::new(0.0, 0.0, 1600.0, 900.0),
+        );
+        let normal = at(small, 1.0);
+        let full = Geometry {
+            parts: 0.0,
+            ..Geometry::new(all, all, 1.0, Point::ZERO, all.center())
+        };
+        let mut w = Window::new(normal);
+        for (goal, frames) in [(full, 5), (normal, 3), (full, 4), (normal, 90)] {
+            w.scene.move_frame(w.group, goal, None, 2.0, HOW);
+            for _ in 0..frames {
+                w.scene.tick_f64(1.0 / 60.0);
+                let now = w.scene.frame(w.group).expect("frame");
+                let shown = 1.0 - (now.outer[2] - 400.0) / 1200.0;
+                let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{now:?}");
+                near(now.parts, shown);
+                near(now.ring, 4.0 * shown);
+                near(now.radius, 12.0 * shown);
+                near(now.outer[0], 300.0 * shown);
+                let (_, _, ring, corner) = w.drawn();
+                assert!((f64::from(ring) - now.ring).abs() < 1e-3);
+                assert!((f64::from(corner) - now.radius).abs() < 1e-2);
+            }
+        }
+        assert_eq!(w.scene.frame(w.group), Some(normal));
     }
 }
