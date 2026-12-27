@@ -21,6 +21,8 @@ version; older versions get none, and no support is promised ([SCOPE.md](SCOPE.m
 
 - **Overview:** Each screen has one empty place, always the last. The empty workspace you come from
   is that place, so the grid looks the same as from a workspace with windows.
+- **Overview:** A translucent window, such as a terminal, is as see-through there as on its
+  workspace. It was more see-through.
 
 ## 0.10.0
 
