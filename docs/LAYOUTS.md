@@ -177,14 +177,15 @@ others and in view. It is a setting of the workspace (`Workspace::floats`) and n
 
 - **What is there stays.** Tiles go on in the layout that the workspace had, below the floating windows.
   `floating disable` makes a tile of any window.
-- **`focus <dir>`** goes by where windows are, over floating windows and tiles, and then to the next screen.
+- **`focus <dir>`** goes by where windows are, over floating windows and tiles, and then to the next
+  screen.
 - **A window that is sent away** is a tile on a workspace with tiles, and floats again when it comes back.
   One that floats because you asked (`floating enable`), a dialog and the scratchpad float everywhere.
   `WmState::floats_at` is the only place that decides this.
 - **Maximise** fills the space that the panels leave, without gaps and with the title bar. It works for
   every floating window but a dialog, by `poise_maximize`, a double click on the title bar or its
-  button. Dragged away, the window has its own size again, under the pointer. An app may maximise its own window on such a
-  workspace only: elsewhere its request changes nothing, as in sway.
+  button. Dragged away, the window has its own size again, under the pointer. An app may
+  maximise its own window on such a workspace only: elsewhere its request changes nothing, as in sway.
 - **Minimise** is not there, and apps are told so.
 
 Without a title bar too, a floating window can be moved with `floating_modifier` and the left button,
