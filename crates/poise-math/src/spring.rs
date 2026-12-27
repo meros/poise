@@ -113,6 +113,13 @@ impl SpringConfig {
         self.damping / (2.0 * k.sqrt())
     }
 
+    /// $\omega_0 = \sqrt{k}$, per second: a motion that runs out at this many times its distance per
+    /// second stops at its goal.
+    #[must_use]
+    pub fn frequency(self) -> f64 {
+        self.stiffness.max(0.0).sqrt()
+    }
+
     #[must_use]
     pub fn snappy() -> Self {
         Self::critically_damped(420.0)
