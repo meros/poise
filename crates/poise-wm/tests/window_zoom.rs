@@ -152,3 +152,35 @@ fn undo_brings_the_zoom_back() {
     desk.wm.undo().expect("a step");
     assert_eq!(desk.zoom(desk.b), 1.0);
 }
+
+/// Each step of a drag only writes the new place, and that says the same as all anew.
+#[test]
+fn a_zoomed_window_follows_the_pointer_as_large_as_it_is() {
+    let mut desk = Desk::new("poise_engine floating");
+    desk.run("resize set 400 300, move position 100 100, poise_window_zoom 50");
+    let outputs = desk.wm.outputs.keys();
+    let metrics: BTreeMap<_, _> = outputs.map(|o| (*o, LookMetrics::default())).collect();
+    let styles = BTreeMap::new();
+    let mut cache = DesktopCache::default();
+    let start = desk.wm.begin_floating_drag(desk.b).expect("floats");
+    let _ = cache.desktop(&desk.wm, &metrics, &styles);
+    for by in [10.0, 25.0] {
+        let place = start.translate(by, 0.0);
+        let _ = desk.wm.update_floating_drag(desk.b, place);
+        let desktop = cache.desktop(&desk.wm, &metrics, &styles);
+        let p = desktop.placement(desk.b).expect("shown");
+        assert_eq!(p.outer, place.scaled(2.0));
+        assert_eq!(*p, desk.placement(desk.b).clone());
+    }
+}
+
+#[test]
+fn the_scratchpad_tells_the_app_no_other_size() {
+    let mut desk = Desk::new("poise_engine floating");
+    desk.run("resize set 400 300, poise_window_zoom 50");
+    let was = desk.placement(desk.b).plan.size;
+    desk.run("move scratchpad");
+    assert_eq!(desk.placement(desk.b).plan.size, was);
+    desk.run("scratchpad show");
+    assert_eq!(desk.placement(desk.b).plan.size, was);
+}

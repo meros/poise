@@ -218,22 +218,13 @@ impl WmState {
         self.viewport(ws).map_or(0.0, |v| v.max)
     }
 
-    /// The windows of `ws` that are shown larger or smaller than their apps draw them, and how much.
-    /// Everything that has to do with that asks here. A window's own zoom goes before that of its
-    /// layout, and stays when it floats or is fullscreen.
-    pub(crate) fn zooms(&self, ws: WorkspaceId) -> BTreeMap<NodeId, f32> {
-        let mut zooms = self.layout_zooms(ws);
-        let nodes = self.workspace_nodes(ws).into_iter();
-        zooms.extend(nodes.filter_map(|id| Some((id, self.own_zoom(id)?))));
-        zooms.retain(|_, zoom| *zoom != 1.0);
-        zooms
-    }
-
     fn own_zoom(&self, id: NodeId) -> Option<f32> {
         self.containers.get(&id)?.as_leaf()?.zoom
     }
 
-    fn layout_zooms(&self, ws: WorkspaceId) -> BTreeMap<NodeId, f32> {
+    /// The windows of `ws` that their layout shows larger or smaller than their apps draw them, and
+    /// how much. A window's own zoom goes before that, and stays when it floats or is fullscreen.
+    pub(crate) fn layout_zooms(&self, ws: WorkspaceId) -> BTreeMap<NodeId, f32> {
         let tiles = self.placed_flat(ws).unwrap_or_default().tiles;
         (tiles.into_iter().filter(|t| t.zoom != 1.0))
             .filter_map(|t| Some((self.node_of(t.window)?, t.zoom)))

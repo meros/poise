@@ -194,7 +194,8 @@ impl DesktopCache {
             return false;
         };
         let outer = match step {
-            Step::Outer(outer) => outer,
+            // As in a full build: a zoomed window is laid out larger or smaller than its place.
+            Step::Outer(place) => place.scaled(1.0 / p.zoom),
             Step::View(view) => {
                 p.view = Some(view);
                 return true;

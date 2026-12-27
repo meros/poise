@@ -49,7 +49,7 @@ pub(super) fn desktop(
             .map(|&ws| (ws, Presented::of(wm, ws)))
             .collect(),
         resting: resting_focus(wm),
-        zooms: wm.workspaces.keys().flat_map(|&ws| wm.zooms(ws)).collect(),
+        zooms: wm.workspaces.keys().flat_map(|&ws| wm.layout_zooms(ws)).collect(),
         viewports,
     };
 
@@ -266,7 +266,7 @@ struct Builder<'a> {
     hidden_borders: BTreeMap<WorkspaceId, bool>,
     presented: BTreeMap<WorkspaceId, Presented>,
     resting: Vec<NodeId>,
-    /// The windows that are shown larger or smaller.
+    /// The windows that their layout shows larger or smaller.
     zooms: BTreeMap<NodeId, f32>,
     viewports: BTreeMap<WorkspaceId, Viewport>,
 }
