@@ -30,7 +30,8 @@ impl ShellI3 {
         if !self.stage.at_rest()
             || self.system_menu.is_some()
             || !self.owner.is_free()
-            || matches!(self.owner, Owner::ClientGrab)
+            // Not the owner: during a press that is the shell already.
+            || eng.world().seat().pointer_grabbed
             || crate::mode::on_panel(eng.scene(), at)
         {
             return false;
@@ -171,7 +172,9 @@ impl ShellI3 {
 
     /// Something changed under the pointer: it is not on an edge that is gone or out of sight.
     pub(crate) fn check_seam(&mut self, fx: &mut Effects) {
-        if self.wm.seam_axes().is_some() && (!self.stage.at_rest() || !self.wm.has_seams()) {
+        // One that it holds goes on while the workspaces settle.
+        let settles = !self.stage.at_rest() && !self.holds_seam();
+        if self.wm.seam_axes().is_some() && (settles || !self.wm.has_seams()) {
             self.leave_seam(fx);
         }
     }

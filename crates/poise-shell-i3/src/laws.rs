@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_config::PoiseConfig;
+use poise_config::{LookKind, PoiseConfig};
 use poise_desktop::{Camera, Shown};
 use poise_input::Modifiers;
 use poise_math::{Point, Rect};
@@ -19,6 +19,7 @@ use proptest::prelude::*;
 
 use crate::ShellI3;
 use crate::hold::{Owner, Why};
+use crate::overview::Target;
 
 const LEFT: u32 = 0x110;
 const RIGHT: u32 = 0x111;
@@ -99,10 +100,16 @@ struct Rig {
     down: BTreeMap<u32, bool>,
     /// The fingers of a gesture that began.
     fingers: Option<u32>,
+    /// An app has a menu open.
+    menu: bool,
 }
 
 impl Rig {
     fn new() -> Self {
+        Self::with(LookKind::default())
+    }
+
+    fn with(look: LookKind) -> Self {
         let keys = COMMANDS.iter().zip(KEYS.chars());
         let mut config = PoiseConfig::from_sway_config(
             &keys
@@ -115,6 +122,7 @@ impl Rig {
             config.parse_warnings
         );
         config.appearance.border_width = 0.0;
+        config.appearance.look = look;
         let mut rig = Self {
             eng: Fake {
                 world: World::new(),
@@ -122,10 +130,11 @@ impl Rig {
                 surfaces: BTreeMap::new(),
                 now: 0,
             },
-            shell: ShellI3::new(config, None, false),
+            shell: ShellI3::new(config, None, true),
             captured: false,
             down: BTreeMap::new(),
             fingers: None,
+            menu: false,
         };
         rig.plug_in("A", SCREEN);
         rig
@@ -190,14 +199,18 @@ impl Rig {
     /// Time goes by, until nothing moves.
     fn rest(&mut self) {
         for _ in 0..4 {
-            self.eng.now += 1000;
-            self.eng.world.set_now_ms(self.eng.now);
-            self.eng.scene.tick(1.0);
-            self.send(&Event::Frame {
-                output: OutputId(1),
-                time_ms: 0,
-            });
+            self.frame(1.0);
         }
+    }
+
+    fn frame(&mut self, secs: f32) {
+        self.eng.now += (secs * 1000.0) as u64;
+        self.eng.world.set_now_ms(self.eng.now);
+        self.eng.scene.tick(secs);
+        self.send(&Event::Frame {
+            output: OutputId(1),
+            time_ms: 0,
+        });
     }
 
     fn point(&mut self, at: Point) {
@@ -215,6 +228,7 @@ impl Rig {
             return;
         }
         self.eng.now += 1000;
+        let holds_seam = self.shell.holds_seam();
         let handled = self.send(&Event::PointerButton {
             button,
             pressed,
@@ -228,8 +242,16 @@ impl Rig {
         } else {
             self.down.remove(&button);
         }
-        // The client has the pointer while a button is down in it.
-        let grabbed = self.down.values().any(|shells| !shells);
+        let takes_seam = self.shell.holds_seam() && !holds_seam;
+        assert!(!(self.menu && takes_seam && modifiers == Modifiers::NONE));
+        // As the engine does it: a click outside of a menu closes it, and so does the shell.
+        self.menu &= !(pressed && handled);
+        self.see_grab();
+    }
+
+    /// The client has the pointer while a button is down in it, or it has a menu open.
+    fn see_grab(&mut self) {
+        let grabbed = self.menu || self.down.values().any(|shells| !shells);
         self.eng.world.set_pointer_grabbed(grabbed);
     }
 
@@ -285,7 +307,8 @@ impl Rig {
         if on {
             assert!(!self.captured, "the pointer is given back");
             self.down.clear();
-            self.eng.world.set_pointer_grabbed(false);
+            self.menu = false;
+            self.see_grab();
             self.lift_fingers(true);
         }
     }
@@ -343,6 +366,11 @@ impl Rig {
                 });
             }
             Step::Swipe(..) => {}
+            Step::Menu(open) => {
+                self.menu = open;
+                self.see_grab();
+            }
+            Step::Frame => self.frame(0.02),
             Step::Rest => self.rest(),
         }
     }
@@ -382,36 +410,44 @@ impl Rig {
         if carries || half_open || self.eng.world.locked() {
             return;
         }
-        let hit =
-            |scene: &SceneGraph, at| poise_input::hit_test(scene, at).and_then(|h| h.window_id);
-        let places: Vec<(WindowId, Rect)> = if let Some(overview) = self.shell.stage.overview() {
-            let tiles = overview.arranged.tiles.iter();
-            tiles
-                .filter_map(|t| Some((t.target.window()?, t.rect)))
-                .collect()
-        } else if self.shell.stage.at_rest() {
-            let desktop = self.shell.current_desktop(&self.eng.world);
-            let drawn = desktop.placements().filter(|p| p.shown == Shown::Normal);
-            drawn
-                .filter_map(|p| {
-                    let space = desktop.space(p.space?)?;
-                    let rect = space.camera().rect_to_screen(p.place());
-                    // A strip goes on past its screen, but is not drawn there.
-                    let seen = space.view.is_visible() && space.clip.contains(rect.center());
-                    seen.then_some((p.window, rect))
-                })
-                .collect()
-        } else {
-            return;
-        };
+        // Each window with the part of the screen that it can be seen in.
+        let places: Vec<(WindowId, Rect, Option<Rect>)> =
+            if let Some(overview) = self.shell.stage.overview() {
+                let tiles = overview.arranged.tiles.iter();
+                tiles
+                    .filter_map(|t| Some((t.target.window()?, t.rect, None)))
+                    .collect()
+            } else if self.shell.stage.at_rest() {
+                let desktop = self.shell.current_desktop(&self.eng.world);
+                let drawn = desktop.placements().filter(|p| p.shown == Shown::Normal);
+                drawn
+                    .filter_map(|p| {
+                        let space = desktop.space(p.space?)?;
+                        let rect = space.camera().rect_to_screen(p.place());
+                        let visible = space.view.is_visible();
+                        visible.then_some((p.window, rect, Some(space.clip)))
+                    })
+                    .collect()
+            } else {
+                return;
+            };
         let screens: Vec<Rect> = self.eng.world.outputs().map(|(_, o)| o.rect).collect();
-        for (window, rect) in &places {
+        for (window, rect, clip) in &places {
             let at = rect.center();
-            let covered = |(w, r): &(WindowId, Rect)| w != window && r.contains(at);
+            // A strip goes on past its screen, but is not drawn there.
+            if clip.is_some_and(|clip| !clip.contains(at)) {
+                continue;
+            }
+            let covered = |(w, r, _): &(WindowId, Rect, _)| w != window && r.contains(at);
             if places.iter().any(covered) || !screens.iter().any(|s| s.contains(at)) {
                 continue;
             }
-            assert_eq!(hit(&self.eng.scene, at), Some(*window), "{places:?}");
+            let hit = match self.shell.stage.overview() {
+                Some(overview) => overview.at(&self.eng.scene, at).and_then(Target::window),
+                // Also by the title that a look draws around a small one.
+                None => self.shell.window_at(&self.eng.scene, at),
+            };
+            assert_eq!(hit, Some(*window), "{places:?}");
         }
     }
 }
@@ -428,18 +464,26 @@ enum Step {
     Swipe(f32, f32),
     Lock(bool),
     Screen(bool),
+    Menu(bool),
+    /// One frame: what moves is on its way.
+    Frame,
     Rest,
 }
 
 fn steps() -> impl Strategy<Value = Vec<Step>> {
-    let button = prop_oneof![4 => Just(LEFT), 2 => Just(RIGHT)];
-    let step = prop_oneof![
+    let button = || prop_oneof![4 => Just(LEFT), 2 => Just(RIGHT)];
+    // Also right on the edge between two halves.
+    let point = || {
+        prop_oneof![
+            3 => (0.0f32..1300.0, 0.0f32..720.0).prop_map(|(x, y)| Step::Point(x, y)),
+            1 => (100.0f32..620.0).prop_map(|y| Step::Point(640.0, y)),
+        ]
+    };
+    let one = prop_oneof![
         2 => Just(Step::Open),
         1 => (0usize..8).prop_map(Step::Close),
-        // Also right on the edge between two halves.
-        6 => (0.0f32..1300.0, 0.0f32..720.0).prop_map(|(x, y)| Step::Point(x, y)),
-        2 => (100.0f32..620.0).prop_map(|y| Step::Point(640.0, y)),
-        8 => (button, any::<bool>(), any::<bool>()).prop_map(|(b, p, m)| Step::Button(b, p, m)),
+        8 => point(),
+        8 => (button(), any::<bool>(), any::<bool>()).prop_map(|(b, p, m)| Step::Button(b, p, m)),
         5 => (0..COMMANDS.len()).prop_map(Step::Command),
         3 => Just(Step::Command(0)),
         1 => Just(Step::Escape),
@@ -448,9 +492,46 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         1 => (-40.0f32..40.0, -400.0f32..400.0).prop_map(|(x, y)| Step::Swipe(x, y)),
         1 => any::<bool>().prop_map(Step::Lock),
         1 => any::<bool>().prop_map(Step::Screen),
+        1 => any::<bool>().prop_map(Step::Menu),
+        2 => Just(Step::Frame),
         2 => Just(Step::Rest),
     ];
-    prop::collection::vec(step, 1..60)
+    // What one meets seldom by single steps: a hold that begins and goes on, a swipe, and the
+    // overview on its way back.
+    let hold = (point(), button(), any::<bool>(), point())
+        .prop_map(|(from, b, m, to)| vec![from, Step::Button(b, true, m), to]);
+    // The one with the focus floats, and is taken near its middle, if that is on the screen.
+    let float = (400.0f32..1100.0, button(), point()).prop_map(|(x, b, to)| {
+        let floats = COMMANDS.iter().position(|c| *c == "floating toggle");
+        let from = Step::Point(x, 360.0);
+        vec![
+            Step::Command(floats.expect("known")),
+            from,
+            Step::Button(b, true, true),
+            to,
+        ]
+    });
+    let swipe = (-900.0f32..900.0).prop_map(|x| {
+        vec![
+            Step::Fingers(false),
+            Step::Fingers(true),
+            Step::Swipe(x, 0.0),
+        ]
+    });
+    let there_and_back = Just(vec![
+        Step::Command(0),
+        Step::Rest,
+        Step::Command(0),
+        Step::Frame,
+    ]);
+    let some = prop_oneof![
+        8 => one.prop_map(|step| vec![step]),
+        2 => hold,
+        1 => float,
+        1 => swipe,
+        1 => there_and_back,
+    ];
+    prop::collection::vec(some, 1..40).prop_map(|steps| steps.concat())
 }
 
 /// Each window with its workspace and its place there.
@@ -518,8 +599,11 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
     #[test]
-    fn the_hand_holds_what_is_there_and_hits_what_is_drawn(steps in steps()) {
-        let mut rig = Rig::new();
+    fn the_hand_holds_what_is_there_and_hits_what_is_drawn(
+        steps in steps(),
+        look in prop_oneof![3 => Just(LookKind::Edge), 1 => Just(LookKind::Retro)],
+    ) {
+        let mut rig = Rig::with(look);
         for _ in 0..3 {
             rig.open();
         }
@@ -533,6 +617,8 @@ proptest! {
                 rig.check_hits();
             }
         }
+        rig.menu = false;
+        rig.see_grab();
         // Everything is let go: nothing is held, and the desktop is as the WM has it.
         rig.lock(false);
         rig.lift_fingers(false);
@@ -700,4 +786,56 @@ fn only_the_stage_knows_of_the_overview() {
         read += 1;
     }
     assert!(read > 10);
+}
+
+/// What random input meets too seldom, each once.
+mod cases {
+    use super::*;
+
+    fn two() -> Rig {
+        let mut rig = Rig::new();
+        rig.open();
+        rig.open();
+        rig.rest();
+        rig
+    }
+
+    /// The overview closed, and everything is still on its way back: the edge that is held then
+    /// stays held.
+    #[test]
+    fn an_edge_can_be_held_while_the_workspaces_settle() {
+        let mut rig = two();
+        rig.command(TOGGLE);
+        rig.rest();
+        rig.command(TOGGLE);
+        assert!(rig.shell.stage.on_desktop() && !rig.shell.stage.at_rest());
+        let before = places(&rig.shell.wm);
+        rig.point(Point::new(200.0, 300.0));
+        rig.button(RIGHT, true, SUPER);
+        assert!(rig.shell.holds_seam());
+        rig.point(Point::new(300.0, 300.0));
+        rig.check_hand();
+        assert_ne!(before, places(&rig.shell.wm), "it goes along");
+        rig.button(RIGHT, false, SUPER);
+        rig.shell.wm.undo();
+        assert_eq!(before, places(&rig.shell.wm));
+    }
+
+    /// A menu that opens under a still pointer has it at once, also above an edge between tiles.
+    #[test]
+    fn an_edge_below_a_new_menu_is_not_taken() {
+        let mut rig = two();
+        rig.point(Point::new(640.0, 300.0));
+        assert!(rig.shell.wm.seam_axes().is_some());
+        rig.eng.world.set_pointer_grabbed(true);
+        let handled = rig.send(&Event::PointerButton {
+            button: LEFT,
+            pressed: true,
+            at: Point::new(640.0, 300.0),
+            hit: None,
+            modifiers: Modifiers::NONE,
+            time_ms: 0,
+        });
+        assert!(!handled && !rig.shell.holds_seam());
+    }
 }
