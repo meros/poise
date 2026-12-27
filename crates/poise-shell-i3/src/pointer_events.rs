@@ -24,7 +24,7 @@ impl ShellI3 {
         self.ai.record_human_input(eng.now_ms());
         self.wm.pointer = Some(at);
         let quiet = std::mem::take(&mut self.pointer_quiet);
-        if self.carry_to(eng, at, fx) {
+        if self.carry_to(eng, at, fx) || self.carry_seam(eng, at, fx) {
             return Handled::Yes;
         }
         let outcome = self.dispatch_routed(eng, InputEvent::PointerMotion { pos: at }, fx);
@@ -33,11 +33,16 @@ impl ShellI3 {
         }
         // The shell's menu and its notice take the pointer from the window below them.
         if self.pointer_over_menu(eng.scene(), at) || self.on_config_notice(at) {
+            self.leave_seam(fx);
             return Handled::Yes;
         }
         let ModeOutcome::ForwardToClient { hit } = outcome else {
+            self.leave_seam(fx);
             return Handled::Yes;
         };
+        if self.hover_seam(eng, at, fx) {
+            return Handled::Yes;
+        }
         // Focus follows the mouse for windows; an exclusive layer surface keeps the keyboard.
         if !quiet && self.config.focus_follows_mouse.is_enabled() && !eng.world().seat().layer_focus
         {
@@ -107,12 +112,18 @@ impl ShellI3 {
             }
             return Handled::Yes;
         }
+        if let Some(held) = self.seam_button() {
+            if !pressed && held == button {
+                self.drop_seam(eng, at, fx);
+            }
+            return Handled::Yes;
+        }
         if self.config_notice_button(button, pressed, at) {
             fx.push(Effect::Redraw);
             return Handled::Yes;
         }
         // Configured `floating_modifier` + Left/Right drag to move/resize floating windows, and
-        // to move tiles.
+        // tiles.
         if pressed
             && self.stage.overview().is_none()
             && let Some(is_resize) = self.floating_modifier_drag(button, modifiers)
@@ -132,6 +143,7 @@ impl ShellI3 {
                 })
             };
             if self.begin_drag(eng, win, edges, fx)
+                || (is_resize && self.hold_tile_edges(eng, win, button, fx))
                 || (!is_resize && self.begin_tile_drag(eng, win, button, fx))
             {
                 return Handled::Yes;
@@ -144,6 +156,9 @@ impl ShellI3 {
         // A drag that holds no button (Move or Size from the system menu) ends with the next
         // click: the press is eaten here and its release ends the drag above.
         if pressed && self.holds_floating() {
+            return Handled::Yes;
+        }
+        if pressed && self.press_seam(eng, button, at, fx) {
             return Handled::Yes;
         }
         // The parts the look drew (title bars, resize borders, slots, the system-menu box) and

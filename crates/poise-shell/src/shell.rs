@@ -108,7 +108,8 @@ pub enum Effect {
     },
     /// Suspend or resume the shortcuts inhibitor of the surface with keyboard focus.
     ToggleShortcutsInhibitor,
-    /// The cursor to show while the pointer is over the shell's parts (`None`: the client's).
+    /// The cursor to show while the pointer is over the shell's parts: no client has the pointer
+    /// then. `None`: it is what is under it again, and that says how it looks.
     CursorShape(Option<CursorShape>),
     /// The engine's half of a text command (IPC `RUN_COMMAND`): ticks, captures, virtual
     /// outputs and the rest that only the engine can answer, and [`ENGINE_DEBUG`] for its part
@@ -138,6 +139,10 @@ pub enum CursorShape {
     Pointer,
     Move,
     Grabbing,
+    /// The edge between two things side by side.
+    ColResize,
+    /// The edge between two things above each other.
+    RowResize,
     ResizeN,
     ResizeS,
     ResizeE,

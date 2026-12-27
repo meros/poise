@@ -158,7 +158,7 @@ impl PoiseState {
                 let due = self.now_ms() + after_ms;
                 self.shell_timers.insert(token, due);
             }
-            Effect::CursorShape(shape) => self.shell_cursor_shape = shape,
+            Effect::CursorShape(shape) => self.set_shell_cursor(shape),
             // Answered after the call, with the shell in place again: a command may send input.
             Effect::SwitchLayout { selector, step } => self.switch_layout(&selector, step),
             Effect::EngineCommand(command) => self.engine_commands.push_back(command),

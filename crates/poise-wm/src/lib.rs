@@ -17,6 +17,7 @@ pub mod layout;
 mod no_effect;
 pub mod placement;
 pub mod private;
+pub mod seams;
 pub mod session;
 pub mod snap;
 pub mod state;
@@ -70,6 +71,7 @@ pub use output::{
 };
 pub use placement::{Placement, WindowHints, initial_placement};
 pub use poise_shell::{DeviceSettings, InputDeviceInfo};
+pub use seams::{Seam, SeamAxes};
 pub use session::{SESSION_FORMAT, SessionOutput, WmSession};
 pub use snap::{Snap, SnapPreview, SnapZone};
 pub use state::{

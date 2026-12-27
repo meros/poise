@@ -130,7 +130,7 @@ their own. `animation_duration_ms 0` turns off everything that moves, whatever `
 | `smart_gaps`, `smart_borders` | As sway |
 | `hide_edge_borders` | `none`, `smart` and `smart_no_gaps` |
 | `default_border`, `default_floating_border` | `none` or `pixel <width>`, with `0` to `20`. Default `pixel 2`; floating windows as the others |
-| `floating_modifier` | As sway. Default `Mod4`; sway has none |
+| `floating_modifier` | As sway, also to resize tiles. Default `Mod4`; sway has none |
 | `floating_minimum_size`, `floating_maximum_size` | As sway |
 | `focus_follows_mouse`, `focus_wrapping` | As sway |
 | `focus_on_window_activation` | As sway. An app that asks without a click, key, touch or pen action behind it is only marked urgent: see [who comes forward](SWAY_PARITY.md#who-comes-forward-and-where-apps-open) |

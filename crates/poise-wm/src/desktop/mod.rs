@@ -14,6 +14,7 @@ use poise_types::{OutputId, WindowId};
 
 use crate::gaps::{OwnGaps, SideGaps};
 use crate::id::{NodeId, WorkspaceId};
+use crate::seams::SeamGrip;
 use crate::state::WmState;
 use crate::tiled_drag::TiledDrag;
 use crate::tree::{Container, HideEdgeBorders, SmartBorders, SmartGaps, Workspace};
@@ -142,7 +143,14 @@ impl DesktopCache {
                 since: self.builds,
             }));
             self.builds += 1;
+        } else if !changed && moved.is_none() && !first && self.inputs.seam_grip != wm.seam_grip {
+            // The pointer went along the edges it is on.
+            self.inputs.seam_grip.clone_from(&wm.seam_grip);
+            self.desktop.seams = wm.drawn_seams();
+            self.builds += 1;
+            self.moved = None;
         } else if changed || moved.is_some() || first {
+            self.inputs.seam_grip.clone_from(&wm.seam_grip);
             let mut next = build::desktop(wm, metrics, styles);
             let context = MotionContext {
                 wm,
@@ -252,6 +260,7 @@ struct Inputs {
     resize_command_seq: u64,
     split_command_seq: u64,
     held_edges: Edges,
+    seam_grip: Option<SeamGrip>,
     metrics: BTreeMap<OutputId, LookMetrics>,
     styles: BTreeMap<WindowId, StyleOverrides>,
 }
@@ -356,6 +365,9 @@ impl Inputs {
         changed |= take(&mut self.resize_command_seq, &wm.resize_command_seq);
         changed |= take(&mut self.split_command_seq, &wm.split_command_seq);
         changed |= take(&mut self.held_edges, &wm.held_edges);
+        if !WmState::only_seam_pointer_moved(self.seam_grip.as_ref(), wm.seam_grip.as_ref()) {
+            changed |= take(&mut self.seam_grip, &wm.seam_grip);
+        }
         changed |= take(&mut self.metrics, metrics);
         changed |= take(&mut self.styles, styles);
         changed
@@ -449,6 +461,14 @@ impl MotionContext<'_> {
         let Some((last, motion)) = before else {
             return Motion::Jump;
         };
+        // The edges that the pointer holds are under it in every frame.
+        let held = self.wm.seam_grip.as_ref().is_some_and(|grip| {
+            self.wm.workspace_of(node).is_some_and(|ws| grip.holds(ws))
+                && !self.wm.is_floating(node)
+        });
+        if held && last != outer {
+            return Motion::Follow;
+        }
         if self.released.is_some() && top == self.released {
             // Let go over an edge, it settles into the place it snapped to.
             return if top == self.wm.snap.snapped {
@@ -458,6 +478,10 @@ impl MotionContext<'_> {
             };
         }
         if last == outer {
+            // Let go, it is where it was held.
+            if motion == Motion::Follow && !held {
+                return Motion::Jump;
+            }
             return motion;
         }
         let by_key = self

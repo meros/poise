@@ -14,7 +14,8 @@ is reloaded.
 
 ## Three rules
 
-1. **The edge says who has the focus.** Accent colour is on one window's ring and nowhere else.
+1. **The edge says who has the focus.** Accent colour is on one window's ring, and on what
+   the pointer holds.
 2. **Lift says what is loose.** Tiles lie flat; only what floats or is carried casts a shadow.
 3. **Glass says what is not a window**: titles, previews, tags. A window never has a glass frame.
 
@@ -38,6 +39,7 @@ Sizes are logical pixels.
 | Carried, moving, scratchpad, picked in the overview | Shadow 0 22 60 at 42 % and 0 2 6 at 20 % |
 | Snap preview | Glass at the exact target, 24 % accent, a 2 px accent line |
 | Resize | A capsule on the held edge and a tag with the size; after a resize key for 600 ms |
+| Edge between tiles | Under the pointer for 80 ms: a capsule in the colour of text, 96 long, 56 where two edges meet. Held: in the accent colour, with a line on all of the edge and a tag with the share of each side |
 | Sticky | A small glass pin in the middle of the top edge |
 | Agent | A glass tag at the bottom right; when it needs the user, also a steady warning ring |
 

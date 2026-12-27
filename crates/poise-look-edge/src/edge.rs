@@ -235,6 +235,9 @@ pub(crate) struct EdgeState {
     previews: Vec<((Option<SpaceId>, PreviewKind), Panel)>,
     selection: Panel,
     resize: Panel,
+    seams: Panel,
+    /// When the pointer came to an edge between tiles whose mark does not show yet.
+    seams_since: Option<u64>,
     /// The last key resize seen, and until when its size shows.
     resize_seen: Option<u64>,
     resize_until: Option<u64>,
@@ -260,6 +263,7 @@ impl EdgeState {
     /// Whether something here still changes with time alone.
     pub(crate) fn running(&self) -> bool {
         self.resize_until.is_some()
+            || self.seams_since.is_some()
             || self.palette.is_some_and(|p| !p.done())
             || !self.changing.is_empty()
             || self
@@ -277,7 +281,7 @@ impl EdgeState {
     pub(crate) fn nodes(&self) -> impl Iterator<Item = SceneNodeId> + '_ {
         let panels = self.previews.iter().map(|(_, panel)| panel);
         panels
-            .chain([&self.selection, &self.resize])
+            .chain([&self.selection, &self.resize, &self.seams])
             .filter_map(|panel| panel.group)
             .chain(self.strips.values().flat_map(Strip::nodes))
     }
@@ -475,7 +479,8 @@ impl SceneReconciler {
         let crossing = p.lifted && moving;
         let allowed = style.shadows && p.frame.style.shadow != Some(false) && !fullscreen;
         // A window that the pointer resizes stays where it is.
-        let resized = desktop.resize.is_some_and(|r| r.held);
+        let resized =
+            desktop.resize.is_some_and(|r| r.held) || desktop.seams.is_some_and(|s| s.held);
         let carried = p.scratchpad
             || p.carried.is_some()
             || crossing

@@ -181,6 +181,28 @@ or `layout.floating_snap = false` in TOML. sway refuses the line, so keep it out
 sway reads too; `swaymsg floating_snap off` lasts until you log out, or until a reload after a
 change to a layout setting in the file.
 
+## Resizing tiles with the mouse
+
+- **On an edge.** Between two tiles the cursor changes, and a small mark shows once the pointer rests
+  there. Press the left button and drag. The area is 10 px wide, or the gap and 2 px on each side of
+  it when that is more. The edges of the screen, and what is between titles and their window, are
+  not edges to move.
+- **Where two edges meet** one drag moves both.
+- **From inside a tile:** `floating_modifier` and the right button (the left one with `inverse`) take
+  the edges nearest to the pointer, one on each axis.
+- **A double click** on an edge gives both sides the same size.
+- Escape gives an edge back. `poise_undo` takes a drag back in one step.
+
+The edge is under the pointer in every frame, with no spring, and stops where a tile would be smaller
+than 100x60. The focus stays where it is, and the clients beside the edge do not hear of the
+pointer. While a client holds the pointer (text is selected, a menu is open) there are no edges.
+
+Every layout says where its edges are (`LayoutEngine::seams`), and its `resize` moves them. In
+master-stack that is the one between the columns. In the scrolling strip an edge changes the column
+left of it, and the strip stands still until it is let go. The code is in `poise-wm/src/seams.rs` and
+`poise-shell-i3/src/seam_drag.rs`; the tests are `seams.rs` and `seam_drag.rs`. Not there: the edges
+inside a floating container that is split.
+
 ## Dragging a tile
 
 `floating_modifier` and the left button pick up a tiled window. It lands beside another, in its

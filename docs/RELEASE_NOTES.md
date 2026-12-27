@@ -129,6 +129,9 @@ Full steps are in [INSTALL.md](INSTALL.md).
   one, along its longer side. `poise_layout preselect left` picks the side of the next one. It has
   no default key. Before `ctl back` to an older build, set those workspaces to `poise_engine
   manual`, or all windows are laid out anew. [How it works](LAYOUTS.md#dwindle)
+- **Resize tiles with the mouse:** Drag the edge between two tiles, or the corner where edges meet.
+  Super and a right-drag inside a tile moves its nearest edges. A double-click makes both sides
+  equal, and Esc puts the sizes back. [How it works](LAYOUTS.md#resizing-tiles-with-the-mouse)
 
 #### Look and motion
 

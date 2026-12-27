@@ -588,3 +588,81 @@ fn the_overview_of_strips() {
         shoot("2-open");
     }
 }
+
+/// The mouse on the edges between tiles, with the same config: resting on one, holding it, and
+/// holding two where they meet.
+#[test]
+#[ignore = "draws pictures of a given config; see the module docs"]
+fn the_edges_between_tiles_under_the_mouse() {
+    let var = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name}")));
+    let dir = var("POISE_EDGE_SHOT_DIR");
+    std::fs::create_dir_all(&dir).expect("the folder for the pictures");
+    let mut config = poise_config::PoiseConfig::load_file(var("POISE_EDGE_SHOT_CONFIG"))
+        .expect("load the config");
+    config.startup_exec.clear();
+    config.startup_exec_always.clear();
+    config.xwayland = poise_config::XwaylandMode::Disable;
+    poise_render::font::configure_fonts(poise_render::font::FontSettings {
+        source: poise_render::font::FontSource::System,
+        description: config.appearance.font.clone(),
+    });
+    let comp = HeadlessCompositor::start_with_gles(1280, 800, config, true);
+    let mut clients: Vec<(WaylandTestClient, [u8; 3], [u8; 3])> = Vec::new();
+    let settle = |clients: &mut Vec<(WaylandTestClient, [u8; 3], [u8; 3])>| {
+        for _ in 0..4 {
+            for (client, paper, ink) in clients.iter_mut() {
+                client.pump(Duration::from_millis(20));
+                draw_text(client, *paper, *ink);
+            }
+            for _ in 0..30 {
+                comp.tick_ms(16.0);
+            }
+        }
+    };
+    for (title, paper, ink) in [
+        ("editor", [40, 40, 40], [168, 153, 132]),
+        ("terminal", [242, 229, 188], [80, 73, 69]),
+        ("log", [29, 32, 33], [104, 157, 106]),
+    ] {
+        let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+        client.open_toplevel(title, title);
+        clients.push((client, paper, ink));
+        settle(&mut clients);
+        if title == "terminal" {
+            comp.run_command("splitv");
+        }
+    }
+    let shoot = |clients: &mut Vec<(WaylandTestClient, [u8; 3], [u8; 3])>, name: &str| {
+        settle(clients);
+        let out = dir.join(format!("seam-{name}.png"));
+        comp.capture_png(&out);
+        eprintln!("{}", out.display());
+    };
+    let to = |x: f32, y: f32| {
+        comp.run_command(&format!("poise_motion_abs {x} {y}"));
+        comp.tick_ms(16.0);
+    };
+    let button = |on: u8| comp.run_command(&format!("poise_button 272 {on}"));
+    // Both gaps are found by where the cursor changes.
+    let on = |x: f32, y: f32| {
+        to(x, y);
+        comp.inspect("input").contains("Resize")
+    };
+    let x = (600..680).map(|x| x as f32).find(|x| on(*x, 200.0));
+    let x = x.expect("an upright edge") + 5.0;
+    let y = (360..440).map(|y| y as f32).find(|y| on(900.0, *y));
+    let y = y.expect("a level edge") + 5.0;
+    to(x, 220.0);
+    shoot(&mut clients, "1-hover");
+    button(1);
+    to(x + 90.0, 240.0);
+    shoot(&mut clients, "2-held");
+    to(x, 240.0);
+    button(0);
+    to(x, y);
+    shoot(&mut clients, "3-corner");
+    button(1);
+    to(x - 80.0, y + 70.0);
+    shoot(&mut clients, "4-corner-held");
+    button(0);
+}

@@ -111,6 +111,7 @@ pub(super) fn desktop(
     let mut desktop = Desktop {
         selection,
         resize,
+        seams: wm.drawn_seams(),
         spaces,
         items: items.into_iter().map(|(_, item)| item).collect(),
         focus: wm.focused_window().map_or(Focus::None, Focus::Window),

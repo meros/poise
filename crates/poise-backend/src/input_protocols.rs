@@ -372,6 +372,7 @@ impl PoiseState {
             "pointer": { "x": self.pointer_pos.x, "y": self.pointer_pos.y },
             "pointer_focus_surface_id": pointer_focus,
             "cursor_hidden": matches!(self.cursor_status, CursorImageStatus::Hidden),
+            "shell_cursor": self.shell_cursor_shape.map(|s| format!("{s:?}")),
             "constraint": constraint,
             "shortcuts_inhibitor": {
                 "present": inhibitor.present,

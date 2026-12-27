@@ -13,6 +13,7 @@ use super::{
 };
 use crate::command::{Direction, ResizeEdge};
 use crate::id::NodeId;
+use crate::seams::Seam;
 use crate::tree::{Container, Workspace};
 
 const MIN_RATIO: f32 = 0.2;
@@ -180,6 +181,32 @@ impl LayoutEngine for MasterStackLayout {
                 ResizeStep::Refused("The master-stack layout sets the heights of its windows")
             }
         }
+    }
+
+    /// The one between the columns; the heights are the layout's.
+    fn seams(&self, view: &EngineView<'_>) -> Vec<Seam> {
+        let masters = self.masters();
+        let rect_of = |at: usize| {
+            let id = *view.windows.get(at)?;
+            Some((id, view.containers.get(&id)?.rect))
+        };
+        let area = view.containers.get(&view.workspace.root).map(|c| c.rect);
+        let (Some((before, master)), Some((_, stack)), Some(area)) =
+            (rect_of(0), rect_of(masters), area)
+        else {
+            return Vec::new();
+        };
+        let ratio = self.master_ratio.clamp(MIN_RATIO, MAX_RATIO);
+        vec![Seam {
+            before,
+            upright: true,
+            rect: Rect::new(master.right(), area.y, stack.x - master.right(), area.h),
+            shares: [ratio, 1.0 - ratio],
+        }]
+    }
+
+    fn even_seam(&mut self, _view: &EngineView<'_>, _before: NodeId, _upright: bool) {
+        self.set_ratio(0.5);
     }
 
     fn command(

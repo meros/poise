@@ -19,7 +19,7 @@ use crate::ShellI3;
 use crate::system_menu::OpenMenu;
 
 /// Two presses on the same part within this long are a double click.
-const DOUBLE_CLICK_MS: u64 = 400;
+pub(crate) const DOUBLE_CLICK_MS: u64 = 400;
 /// How far the wheel turns over a tab bar before the next tab is active.
 const TAB_SCROLL_THRESHOLD: f64 = 10.0;
 
@@ -300,6 +300,11 @@ impl ShellI3 {
     /// The engine ended a drag on a release, so no press of the shell's is held any more.
     pub fn release_capture(&mut self) {
         self.pointer.captured = false;
+    }
+
+    /// The shell took a press, so it takes its release too.
+    pub(crate) fn take_press(&mut self) {
+        self.pointer.captured = true;
     }
 
     /// The release of a press the shell took: an entry of the menu acts when the button comes up

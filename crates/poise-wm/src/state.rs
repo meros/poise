@@ -186,6 +186,10 @@ pub struct WmState {
     pub(crate) last_resize: Option<(NodeId, Edges)>,
     /// The edges the pointer holds of `active_floating_drag`; none while it moves it.
     pub(crate) held_edges: Edges,
+    /// The edges between tiles that the pointer is on or holds ([`crate::seams`]).
+    pub(crate) seam_grip: Option<crate::seams::SeamGrip>,
+    /// What was there when the pointer took hold of them.
+    pub(crate) seam_before: Option<Box<crate::history::WmSnapshot>>,
     pub(crate) clock_ms: u64,
 }
 
@@ -269,6 +273,8 @@ impl WmState {
             last_resized_windows: BTreeSet::new(),
             last_resize: None,
             held_edges: Edges::NONE,
+            seam_grip: None,
+            seam_before: None,
             clock_ms: 0,
         }
     }

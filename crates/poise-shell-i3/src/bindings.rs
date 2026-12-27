@@ -549,9 +549,13 @@ impl ShellI3 {
         let escapes = |r: &KeyReading| r.key.eq_ignore_ascii_case("escape");
         if key.pressed
             && (escapes(&key.readings.text) || key.readings.binding.iter().any(escapes))
-            && (self.cancel_tile_drag(fx) || self.cancel_drag(eng, fx))
+            && (self.cancel_tile_drag(fx) || self.cancel_drag(eng, fx) || self.cancel_seam(eng, fx))
         {
             return Handled::Yes;
+        }
+        // Who types looks elsewhere: the mark on an edge goes until the mouse moves again.
+        if key.pressed && self.seam_button().is_none() {
+            self.leave_seam(fx);
         }
         let decision = {
             let cx = KeyContext {
@@ -585,6 +589,7 @@ impl ShellI3 {
         }
         self.wm.active_binding_trigger = None;
         self.check_tile_drag(fx);
+        self.check_seam(fx);
         self.arm_key_repeat(eng, fx);
         Handled::from_bool(!decision.forward)
     }

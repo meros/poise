@@ -42,6 +42,8 @@ pub struct Desktop {
     pub selection: Option<Selection>,
     /// The resize that runs, or the last one a key made.
     pub resize: Option<Resize>,
+    /// The edges between tiles that the pointer is on or holds.
+    pub seams: Option<Seams>,
     /// The outputs that show all their workspaces as pictures.
     pub overviews: Vec<Overview>,
 }
@@ -127,6 +129,28 @@ pub struct Resize {
     pub held: bool,
     /// Another number after each step a key makes, so that a look can tell a new one.
     pub serial: u64,
+}
+
+/// The edges between tiles that the pointer is on, or holds and moves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Seams {
+    pub space: SpaceId,
+    /// One that runs from top to bottom.
+    pub upright: Option<SeamMark>,
+    /// One that runs from side to side.
+    pub level: Option<SeamMark>,
+    /// Where the pointer is.
+    pub at: Point,
+    pub held: bool,
+}
+
+/// The gap between two tiles that share a length.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeamMark {
+    pub rect: Rect,
+    /// How much each side has of what they are parts of, from 0 to 1: left and right of it, or
+    /// above and below.
+    pub shares: [f32; 2],
 }
 
 /// One side of a rectangle.

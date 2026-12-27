@@ -28,6 +28,7 @@ pub mod overview;
 pub mod pointer;
 mod pointer_events;
 mod runtime_settings;
+mod seam_drag;
 mod session;
 mod shell_impl;
 mod sockets;
@@ -134,6 +135,8 @@ pub struct ShellI3 {
     configure_serials: BTreeMap<WindowId, u64>,
     /// The window that the pointer holds.
     carry: Option<carry::Carry>,
+    /// The mouse on an edge between tiles.
+    seam: seam_drag::SeamPointer,
     /// Where the pointer was last, for focus that follows it.
     pointer_over: pointer_events::PointerOver,
     serial_rev: u64,
@@ -193,6 +196,7 @@ impl ShellI3 {
             plan_key: None,
             configure_serials: BTreeMap::new(),
             carry: None,
+            seam: seam_drag::SeamPointer::default(),
             pointer_over: (None, None),
             serial_rev: 0,
             animate_after_restore: None,
@@ -513,7 +517,7 @@ impl ShellI3 {
             wp.states.resizing = Some(*window) == resizing;
         }
         self.plan.focused_output = self.wm.focused_output;
-        self.plan.dragging = self.carry.is_some();
+        self.plan.dragging = self.carry.is_some() || self.seam_button().is_some();
         self.plan.resize_serial = self.wm.resize_command_seq;
         let private_layers = self.wm.private_layers.merged();
         if !self.plan.private_layers.iter().eq(private_layers.clone()) {
