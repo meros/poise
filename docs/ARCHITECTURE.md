@@ -79,7 +79,9 @@ beside it: the file says what the parts share. Paths here start in `crates/`.
 | When a new layout shows | `poise-backend/src/transaction.rs` (the settle rule) |
 | A Wayland protocol | `poise-backend/src/protocols/`, or by subject in `poise-backend/src/state/` |
 | The session lock | `poise-backend/src/state/lock.rs` and `poise-backend/src/session_lock.rs` |
-| Screens, modes and scale | `poise-backend/src/outputs.rs`; the hardware: `poise-backend/src/drm/` |
+| Screens, modes and scale | `poise-backend/src/outputs.rs`; on real hardware: `poise-backend/src/drm/connectors.rs` |
+| When a real screen draws, and how the frame gets there | `poise-backend/src/drm/frames.rs`, then `poise-backend/src/drm/scanout.rs` |
+| Graphics cards, VT switches, input devices | `poise-backend/src/drm/mod.rs` says which file |
 | What is drawn, and in which order | `poise-render/src/graph/emit.rs`; what is left out: `poise-render/src/graph/culling.rs` |
 | How it is drawn | `poise-render/src/gles/` and `poise-render/src/vulkan/`; the shaders of both: `poise-render/src/shaders.rs` |
 | An answer to `swaymsg` | `poise-ipc/src/server.rs`; its JSON: `poise-ipc/src/types.rs` |

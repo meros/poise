@@ -536,7 +536,7 @@ pub fn test_mode(
     mode: Mode,
     pretend: Option<TestRefusal>,
 ) -> Result<(), String> {
-    if pretend.is_some_and(|r| !r.late && r.refuses(&super::mode_info(&mode))) {
+    if pretend.is_some_and(|r| !r.late && r.refuses(&super::connectors::mode_info(&mode))) {
         return Err("poise_test_refuse_modes".to_string());
     }
     if crtc_is_lit(surface) && surface.current_mode() == mode && surface.pending_mode() == mode {
@@ -787,7 +787,11 @@ impl KmsOutputPresenter {
         target: &mut Option<poise_math::ColorDescription>,
     ) -> Result<(), String> {
         // Read before the screen goes dark: after a black picture, the kernel's word on its link.
-        let link = super::object_property(self.surface.device_fd(), self.connector, "link-status");
+        let link = super::connectors::object_property(
+            self.surface.device_fd(),
+            self.connector,
+            "link-status",
+        );
         let link_was = match link {
             Some(0) => "good",
             Some(_) => "bad",
@@ -2095,7 +2099,7 @@ impl KmsOutputPresenter {
     /// `poise_test_refuse_modes ... late`.
     fn pretend_late_refusal(&self) -> bool {
         self.test_refusal
-            .is_some_and(|r| r.late && r.refuses(&super::mode_info(&self.mode)))
+            .is_some_and(|r| r.late && r.refuses(&super::connectors::mode_info(&self.mode)))
             && self.surface.commit_pending()
     }
 
