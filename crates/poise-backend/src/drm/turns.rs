@@ -105,9 +105,14 @@ impl Turns {
             .into_iter()
             .find_map(|(turns, other)| self.wait_for(mine, turns, other));
         self.again = until.is_some();
-        self.gives_way = self.again;
-        self.gave_way += u64::from(self.again);
-        until
+        until.map(|at| self.wait_until(at))
+    }
+
+    /// Puts the frame that could begin now off until `at`.
+    pub const fn wait_until(&mut self, at: Duration) -> Duration {
+        self.gives_way = true;
+        self.gave_way += 1;
+        at
     }
 
     /// Whether the frame that waits does so for another output.

@@ -267,13 +267,18 @@ impl DrmRuntime {
             return false;
         }
         let now = crate::desktop_compat::monotonic_now();
+        let period = health::refresh_period(mode_refresh_mhz(&p.mode));
         let mine = Mine {
             now,
-            deadline: (flip + health::refresh_period(mode_refresh_mhz(&p.mode)))
-                .saturating_sub(mode_vblank(&p.mode)),
+            deadline: (flip + period).saturating_sub(mode_vblank(&p.mode)),
         };
         let others = others.iter().map(|(turns, other)| (turns, *other));
-        let Some(until) = p.turns.give_way(mine, others) else {
+        let until = if self.test_give_way {
+            Some(p.turns.wait_until(now + period / 4))
+        } else {
+            p.turns.give_way(mine, others)
+        };
+        let Some(until) = until else {
             return false;
         };
         p.last_refresh = Some(flip);

@@ -184,6 +184,9 @@ struct DrmRuntime {
     stall_watch: Option<Option<stall_watch::StallWatch>>,
     /// A frame may let another output go first ([`turns`]); not with `POISE_URGENT_FIRST=0`.
     urgent_first: bool,
+    /// `POISE_TEST_GIVE_WAY`, only on a seat of its own: a frame lets every frame of another output
+    /// go first, whatever it costs. Without a real GPU none is late enough for that.
+    test_give_way: bool,
     /// `POISE_TEST_LIGHT_FAILURES`: so many frames fail that would light a screen after its buffers
     /// were freed, as if there were no memory for new ones.
     test_light_failures: u32,
@@ -429,6 +432,8 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         dark_release: hidden_release::HiddenRelease::default(),
         stall_watch: None,
         urgent_first: std::env::var("POISE_URGENT_FIRST").as_deref() != Ok("0"),
+        test_give_way: std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop")
+            && std::env::var_os("POISE_TEST_GIVE_WAY").is_some(),
         test_light_failures: std::env::var("LIBSEAT_BACKEND")
             .is_ok_and(|b| b == "noop")
             .then(|| {

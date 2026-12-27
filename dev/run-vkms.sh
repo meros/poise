@@ -23,6 +23,8 @@
 # Environment:
 #   POISE_BIN=<path>     use this binary (and poisectl next to it) instead of building
 #   POISE_PROFILE=debug  cargo profile to build (default debug; release is slower to build)
+#   POISE_TEST_GIVE_WAY=1  with two screens: each frame waits for one of the other screen, as on a
+#                        real GPU that is slow (drm/turns.rs), and the checks see that some did
 #   VKMS_SEAT=seat-vkms  udev seat of the vkms card
 #   VKMS_OUT=<dir>       where logs, dumps and screenshots go (default: a new temp dir)
 #   VKMS_TIMEOUT=600     hard limit in seconds for poise (also with --keep)
@@ -958,6 +960,12 @@ if [[ -n "$WAYLAND_NAME" && -x "$SWAYLOCK" ]]; then
     fi
 else
     say "skip session lock: swaylock not available"
+fi
+
+if [[ -n "${POISE_TEST_GIVE_WAY:-}" ]]; then
+    dump >"$OUT/dump.json"
+    check "frames waited for the other screen ($(jq -c "$outputs | map(.gave_way)" "$OUT/dump.json"))" \
+        "$outputs | map(.gave_way) | add > 0"
 fi
 
 kill -0 "$POISE_PID" 2>/dev/null || { FAILS=$((FAILS + 1)); say "FAIL poise died during the checks"; }
