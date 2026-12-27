@@ -21,7 +21,7 @@ base. That comes first, in small steps that change nothing on the screen.
 | Super+letter, Super+Shift+letter | The user's own bindings work as always: go to that workspace, move the marked window there |
 | Super+arrow (`focus <direction>`) | As the plain arrows: the mark goes on from the marked window |
 | Super+Shift+arrow (`move <direction>`) | The marked window goes one step, through the workspaces as they are shown |
-| Drag a window | It lands exactly where the preview shows, also on another screen |
+| Drag a window | It lands exactly where the preview shows, also on another screen. One that is in the hand when the overview opens or closes stays there |
 | The empty last place | A click goes to an empty workspace, a drop moves the window there. It is the empty one you came from, or else a new one with the lowest free number |
 
 - **Order:** as in the bar (sway's order), never the latest used, so that places stay put.
@@ -59,7 +59,9 @@ base. That comes first, in small steps that change nothing on the screen.
   the workspace. Nothing in a picture gets a click or a scroll.
 - **A drag** starts once the pointer went 4 px, so a click acts when the button comes up. The window
   keeps the size it has in its picture and is above all of them, and a floating one goes where it
-  is let go. Escape, or a drop beside the pictures, gives it back and leaves the overview open.
+  is let go. Escape, or a drop beside the pictures, gives it back and leaves the overview open. A
+  floating window that is dragged when the overview opens becomes such a picture, and is itself again
+  when it closes.
 - **After a drop** you stay where you are, as with `move container to workspace`. The mark is on the
   window, so Enter goes to it. Only a window that lands on a workspace that a screen shows gets the
   focus.
@@ -79,7 +81,8 @@ base. That comes first, in small steps that change nothing on the screen.
     from the screen that one is on. As always the other screen then shows it and it has the focus.
     The window keeps the mark.
   - When something other than a window is marked, keys that move or close a window do nothing.
-  - The same commands over IPC mean what they always mean.
+  - A command means the same however it is given: by a key, a key that is held down since before,
+    a tap, a gesture or a switch. Over IPC it means what it always means.
 - **`focus <direction>` by a key** moves only the mark, so after a move it goes on from the window
   that moved and not from where the focus is. The focus stays until Enter or a click. A held key
   does not repeat. `focus next`, `focus parent` and `focus output` still act on the focus.
@@ -190,9 +193,9 @@ Super+Tab without a jump.
 
 ### Carry: the window in the hand
 
-One state for what the pointer holds: pressed, picked up after 4 px, carried, dropped or given back.
-Today `drag` and `tile_drag` in `ShellI3` each have a part of it. The two keep what differs: a
-floating window really moves, a tile is a small copy.
+One state for what the pointer holds: pressed, picked up after 4 px, carried, dropped or given back
+([who has the pointer](ENGINE_AND_SHELL.md#who-has-the-pointer)). A floating window really moves, a
+tile is a small copy. Where the workspaces are not on the desktop, a floating window is a copy too.
 
 A carry asks the stage which workspace and which point is under the pointer, and the window manager
 what a drop there does (`tiled_drop`, unchanged: it works in the workspace's own coordinates). So a

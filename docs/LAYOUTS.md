@@ -191,7 +191,8 @@ change to a layout setting in the file.
 - **From inside a tile:** `floating_modifier` and the right button (the left one with `inverse`) take
   the edges nearest to the pointer, one on each axis.
 - **A double click** on an edge gives both sides the same size.
-- Escape gives an edge back. `poise_undo` takes a drag back in one step.
+- Escape gives an edge back. `poise_undo` takes a drag back in one step, also one that ended because
+  a swipe began or the overview opened.
 
 The edge is under the pointer in every frame, with no spring, and stops where a tile would be smaller
 than 100x60. The focus stays where it is, and the clients beside the edge do not hear of the
