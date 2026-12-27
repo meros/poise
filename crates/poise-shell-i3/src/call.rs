@@ -245,7 +245,8 @@ impl ShellI3 {
         }
     }
 
-    /// Run what a binding or a mode's key does.
+    /// Run what the user's binding does, however it was given: a key, one held down or tapped, a
+    /// gesture, a switch, a click.
     pub fn execute_input_action(
         &mut self,
         eng: &mut dyn Engine,
@@ -253,7 +254,7 @@ impl ShellI3 {
         fx: &mut Effects,
     ) {
         if let Some(actions) = Self::binding_actions(&action) {
-            self.run_actions(eng, actions, fx);
+            self.run_user_actions(eng, actions, fx);
             return;
         }
         match action {
@@ -275,6 +276,22 @@ impl ShellI3 {
         }
     }
 
+    /// The user's commands go where the stage aims them. Those of a program say what they mean.
+    fn run_user_actions(
+        &mut self,
+        eng: &mut dyn Engine,
+        mut actions: Vec<ShellAction>,
+        fx: &mut Effects,
+    ) {
+        for action in &mut actions {
+            if let ShellAction::WmList { commands, .. } = action {
+                *commands = self.stage.aim(std::mem::take(commands), &self.wm);
+            }
+        }
+        fx.push(Effect::Redraw);
+        self.run_actions(eng, actions, fx);
+    }
+
     /// A lid or tablet switch: its `bindswitch` bindings run (behind the lock only `--locked`).
     pub(crate) fn switch_event(
         &mut self,
@@ -284,7 +301,7 @@ impl ShellI3 {
         fx: &mut Effects,
     ) {
         let actions = self.switch_actions(switch.trigger(on), eng.world().locked());
-        self.run_actions(eng, actions, fx);
+        self.run_user_actions(eng, actions, fx);
     }
 
     /// Read the config again; the shell applies what changed, and the engine gets its settings.

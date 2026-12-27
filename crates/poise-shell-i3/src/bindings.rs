@@ -19,7 +19,7 @@ use poise_input::{
 };
 use poise_scene::SceneGraph;
 use poise_shell::{Effect, Effects, Engine, Handled, LockedBinding};
-use poise_wm::BindingEventInfo;
+use poise_wm::{BindingEventInfo, WmCommand};
 use tracing::warn;
 use xkbcommon::xkb;
 
@@ -227,13 +227,13 @@ fn only_key_with(keymap: &xkb::Keymap, sym: xkb::Keysym) -> Option<xkb::Keycode>
 /// Holding a key repeats window management and launch bindings, but not toggles of Poise's own
 /// overlays, VT switches, a config reload, or a workspace that goes to another output: that is one
 /// step for one press, and a key held a little long would send it past the output next to it.
-fn repeats(action: &InputAction) -> bool {
-    use poise_wm::WmCommand;
+/// `once_now` adds commands that are one step now.
+fn repeats(action: &InputAction, once_now: impl Fn(&WmCommand) -> bool) -> bool {
     let once = |command: &WmCommand| {
         matches!(
             command,
             WmCommand::ReloadConfig | WmCommand::MoveWorkspaceToOutput(_)
-        )
+        ) || once_now(command)
     };
     match action {
         InputAction::Wm(command) => !once(command),
@@ -377,7 +377,7 @@ impl ShellI3 {
         if let Some((_, binding)) = bound
             && !binding.no_repeat
             && action.as_ref() == Some(&binding.action)
-            && repeats(&binding.action)
+            && repeats(&binding.action, |c| self.stage.aims(c))
         {
             let delay = u64::try_from(self.engine.input.repeat_delay.max(50)).unwrap_or(200);
             self.keys.repeat = Some(Repeat {
@@ -635,7 +635,7 @@ impl ShellI3 {
         if pressed == binding.on_release {
             return;
         }
-        if pressed && !binding.no_repeat && repeats(&binding.action) {
+        if pressed && !binding.no_repeat && repeats(&binding.action, |_| false) {
             let delay = u64::try_from(self.engine.input.repeat_delay.max(50)).unwrap_or(200);
             self.keys.repeat = Some(Repeat {
                 key: stand_in,
@@ -687,7 +687,6 @@ pub struct KeyEvent<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poise_wm::WmCommand;
 
     fn shell(sway: &str) -> ShellI3 {
         ShellI3::new(PoiseConfig::from_sway_config(sway), None, false)

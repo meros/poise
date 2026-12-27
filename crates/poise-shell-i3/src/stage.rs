@@ -19,7 +19,7 @@ use poise_desktop::{Desktop, Space, SpaceId, View};
 use poise_math::Rect;
 use poise_shell::World;
 use poise_types::OutputId;
-use poise_wm::{WmState, WorkspaceId};
+use poise_wm::{WmCommand, WmState, WorkspaceId};
 
 use crate::overview::{OverviewKey, OverviewMode, Released};
 use crate::swipe::{SwipeKey, WorkspaceSwipe};
@@ -152,6 +152,33 @@ impl Stage {
             overview.close();
             self.leaving = Some((overview, false));
         }
+    }
+
+    /// What the user's `commands` mean as the workspaces are shown now, however the user gave them.
+    /// One that goes to a workspace ends the overview.
+    pub fn aim(&mut self, commands: Vec<WmCommand>, wm: &WmState) -> Vec<WmCommand> {
+        let Some(overview) = &mut self.overview else {
+            return commands;
+        };
+        let commands = overview.aim(commands, wm);
+        let goes = |c: &WmCommand| {
+            matches!(
+                c,
+                WmCommand::FocusWorkspace(_)
+                    | WmCommand::FocusWorkspaceNumber(_)
+                    | WmCommand::FocusWorkspaceNoBackAndForth { .. }
+            )
+        };
+        if commands.iter().any(goes) {
+            self.close_overview();
+        }
+        commands
+    }
+
+    /// Whether [`Self::aim`] makes something else of `command` now. A key held down does that once.
+    #[must_use]
+    pub fn aims(&self, command: &WmCommand) -> bool {
+        self.overview.is_some() && crate::overview::means_the_mark(command)
     }
 
     /// Whether the overview has opened or closed since the last time this was asked.
