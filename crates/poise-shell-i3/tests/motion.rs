@@ -226,3 +226,87 @@ fn a_picture_that_changes_screen_takes_nothing_along_that_flies_to_it() {
     }
     rig.rest();
 }
+
+/// What one that goes to another output pushed out of sight shows again before it was gone.
+#[test]
+fn a_workspace_that_comes_back_halfway_goes_back_from_there() {
+    let mut rig = Rig::new();
+    rig.swipe(35.0, 2);
+    rig.run("move workspace to output right");
+    rig.frames(4);
+    let before = rig.drawn();
+    let was = before[&rig.windows[0]];
+    assert!(was.x > 1012.0, "it goes away: {was:?}");
+    rig.run("workspace 3");
+    let by = moved(&before, &rig.drawn());
+    assert!(by < 0.6, "{by}");
+    rig.rest();
+    assert_eq!(rig.drawn()[&rig.windows[0]].x, 1010.0);
+}
+
+/// Without fullscreen: the overview leaves an output that has it out, and all of that output jumps
+/// back to its place. `follow.rs` of the look has fullscreen without the overview.
+const STEPS: &[&str] = &[
+    "@overview",
+    "@overview",
+    "@overview",
+    "@swipe",
+    "@swipe",
+    "@hold",
+    "@let-go",
+    "[title=%] focus",
+    "[title=%] floating toggle",
+    "[title=%] move container to workspace 1",
+    "[title=%] move container to workspace 2",
+    "[title=%] move container to workspace 3",
+    "move container to output right",
+    "move workspace to output right",
+    "move workspace to output left",
+    "focus output right",
+    "workspace 1",
+    "workspace 2",
+    "workspace 3",
+    "layout tabbed",
+    "layout toggle split",
+    "resize grow width 40 px",
+    "poise_engine scrolling",
+    "poise_engine master-stack",
+];
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(
+        std::env::var("PROPTEST_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(48)
+    ))]
+
+    /// Whatever happens between two frames moves nothing that is drawn, and all comes to rest.
+    #[test]
+    fn nothing_jumps(script in prop::collection::vec((0..STEPS.len(), 0..6_usize, 0..14_u32), 1..14)) {
+        let mut rig = Rig::new();
+        let mut log = String::new();
+        for (what, pick, frames) in script {
+            log += &format!("{} {pick} {frames}; ", STEPS[what]);
+            let before = rig.drawn();
+            match STEPS[what] {
+                "@overview" => rig.overview(),
+                "@swipe" => {
+                    rig.swipe(if pick % 2 == 0 { 35.0 } else { -35.0 }, frames + 2);
+                    // The swipe keeps to the workspaces that it began with, also when one of
+                    // them goes to another output before it has settled.
+                    rig.frames(60);
+                    continue;
+                }
+                "@hold" => rig.held = rig.windows.iter().copied().collect(),
+                "@let-go" => rig.held.clear(),
+                command => {
+                    rig.shell.wm.run_commands(&command.replace('%', &format!("^w{pick}$")));
+                }
+            }
+            rig.pass(0.0);
+            let by = moved(&before, &rig.drawn());
+            prop_assert!(by < 0.6, "a window moves by {by} at the end of: {log}");
+            rig.frames(frames);
+        }
+        rig.held.clear();
+        rig.rest();
+    }
+}

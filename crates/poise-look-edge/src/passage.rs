@@ -137,6 +137,10 @@ impl SceneReconciler {
             let Some(space) = desktop.space(*id).filter(|_| moves) else {
                 return false;
             };
+            // It shows again before it was out of sight: the same way back.
+            if p.part == Part::Sinks && shows_plainly(space) && space.view.motion == Motion::Jump {
+                p.part = Part::Rises;
+            }
             let holds = match p.part {
                 Part::Sinks => is_plain(space) && !space.view.is_visible(),
                 Part::Travels | Part::Rises => shows_plainly(space),
