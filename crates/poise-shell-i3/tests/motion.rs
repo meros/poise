@@ -244,6 +244,24 @@ fn a_workspace_that_comes_back_halfway_goes_back_from_there() {
     assert_eq!(rig.drawn()[&rig.windows[0]].x, 1010.0);
 }
 
+/// The overview leaves an output that shows something fullscreen without the focus, at once. The
+/// window that covers it, or stops to, goes there from where it is drawn.
+#[test]
+fn a_window_in_the_overview_goes_fullscreen_from_its_place() {
+    let mut rig = Rig::new();
+    rig.overview();
+    rig.rest();
+    let window = rig.windows[1];
+    for _ in 0..2 {
+        let before = rig.drawn()[&window];
+        rig.run("[title=^w1$] fullscreen toggle");
+        let now = rig.drawn()[&window];
+        assert!(before.approx_eq(now, 0.6), "{before:?} to {now:?}");
+        rig.rest();
+        assert!(!rig.drawn()[&window].approx_eq(before, 10.0));
+    }
+}
+
 /// Without fullscreen: the overview leaves an output that has it out, and all of that output jumps
 /// back to its place. `follow.rs` of the look has fullscreen without the overview.
 const STEPS: &[&str] = &[

@@ -1,7 +1,7 @@
 //! The spaces of the desktop: which are seen, which are drawn moved or scaled in a group of their
 //! own, and how high each item of them lies.
 
-use poise_desktop::{Desktop, Item, Motion, Shown, SpaceId, View};
+use poise_desktop::{Desktop, FrameKind, Item, Motion, Shown, SpaceId, View};
 use poise_math::Rect;
 use poise_scene::{NodeView, SceneGraph, SceneNodeId, SceneNodeKind, Transition};
 use poise_shell::{Edges, World};
@@ -134,7 +134,8 @@ impl SceneReconciler {
 
     /// Before the spaces change: take each window that goes to another space, or to another output
     /// with its picture, out of the one it is drawn in. It goes on from where it is on screen,
-    /// above everything, until it is in the next one ([`Self::reconcile_window`]).
+    /// above everything, until it is in the next one ([`Self::reconcile_window`]). One that becomes
+    /// fullscreen, or stops being it, too: its space may show otherwise at once.
     pub(super) fn loosen_windows(&mut self, desktop: &Desktop, scene: &mut SceneGraph) {
         for p in desktop.placements() {
             let Some(seen) = self.window_visuals.get(&p.window) else {
@@ -142,7 +143,9 @@ impl SceneReconciler {
             };
             let space = p.space.and_then(|s| desktop.space(s));
             let picture = space.is_some_and(|s| s.picture.is_some());
+            let full = p.frame.kind == FrameKind::Fullscreen;
             let moved = seen.space != p.space
+                || full != (seen.goal.parts == 0.0)
                 || picture && space.is_some_and(|s| self.journeys.crossed(s.id));
             if moved
                 && seen.last_visible
