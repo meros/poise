@@ -145,6 +145,7 @@ impl DwindleLayout {
             root.swap(&from, &to);
         } else {
             *root.at_mut(&to) = Tile::Window(first);
+            self.preselect = self.preselect.filter(|(of, _)| *of != other);
             self.open(v, &what[1..], Some(first));
         }
         Put::Done

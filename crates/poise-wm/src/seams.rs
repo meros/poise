@@ -496,6 +496,7 @@ impl WmState {
                 && was.layout_engine == now.layout_engine
             {
                 now.engine_state = was.engine_state.clone();
+                now.engine_state.let_go();
             }
             self.mark_dirty(ws);
             self.finish_changes(&mut events);

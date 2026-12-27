@@ -417,6 +417,39 @@ fn a_window_goes_beside_the_mark_that_it_is_moved_to() {
 }
 
 #[test]
+fn a_chosen_side_goes_with_the_window_that_leaves() {
+    let mut wm = desk(1);
+    run(
+        &mut wm,
+        "workspace 2; open c; mark c; workspace 1; poise_engine dwindle; open a; open b; \
+         [title=a] focus; poise_layout preselect up; swap container with mark c; \
+         workspace 2; [title=a] focus; swap container with mark c; workspace 1; [title=a] focus; \
+         open d",
+    );
+    assert_eq!(
+        rect(&wm, "a").y,
+        0.0,
+        "d opens below, as nobody chose a side"
+    );
+}
+
+#[test]
+fn undo_leaves_no_strip_in_a_hand() {
+    let mut wm = desk(1);
+    run(
+        &mut wm,
+        "poise_engine scrolling; open a; open b; open c; open d; poise_layout scroll -100",
+    );
+    let swap = poise_wm::parse_sway_commands("move left").expect("a command");
+    wm.apply_transaction("move left", swap);
+    run(&mut wm, "poise_layout scroll end");
+    assert!(wm.undo().is_some());
+    run(&mut wm, "[title=a] focus");
+    let ws = wm.active_workspace_id().expect("a workspace");
+    assert_eq!(wm.strip_scroll(ws), Some(0.0));
+}
+
+#[test]
 fn what_does_not_scroll_is_where_it_is() {
     // Two screens at the right, one above the other, and a window that floats off the first one.
     let mut wm = desk(1);

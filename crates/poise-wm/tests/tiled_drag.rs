@@ -761,7 +761,9 @@ proptest! {
         which in any::<prop::sample::Index>(),
         points in prop::collection::vec((0.0f32..2000.0, 0.0f32..500.0), 8),
     ) {
-        let desk = random_desk(&desk);
+        let mut desk = random_desk(&desk);
+        // Undo gives no strip back to a hand.
+        desk.wm.run_commands("poise_layout scroll end");
         let tiles: Vec<WindowId> = (desk.wm.window_to_node.keys().copied())
             .filter(|w| desk.wm.is_draggable_tile(*w))
             .collect();

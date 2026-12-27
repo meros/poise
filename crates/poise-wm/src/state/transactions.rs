@@ -273,6 +273,9 @@ impl WmState {
             }
         }
         self.workspaces = snapshot.workspaces;
+        for workspace in self.workspaces.values_mut() {
+            workspace.engine_state.let_go();
+        }
         // Nor does it make a window public again.
         let private: BTreeMap<WindowId, Privacy> = (self.containers.values())
             .filter_map(|c| c.as_leaf().map(|meta| (meta.window, meta.private)))
