@@ -136,6 +136,8 @@ pub struct ShellI3 {
     carry: Option<carry::Carry>,
     /// Where the pointer was last, for focus that follows it.
     pointer_over: pointer_events::PointerOver,
+    /// The place where the pointer was over that.
+    pointer_over_at: Option<poise_math::Point>,
     serial_rev: u64,
     /// After a live switch: the look animates again once the apps are back (`Event::Restored`).
     animate_after_restore: Option<bool>,
@@ -194,6 +196,7 @@ impl ShellI3 {
             configure_serials: BTreeMap::new(),
             carry: None,
             pointer_over: (None, None),
+            pointer_over_at: None,
             serial_rev: 0,
             animate_after_restore: None,
             pointer_quiet: false,

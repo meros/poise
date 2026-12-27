@@ -54,12 +54,13 @@ impl ShellI3 {
         window: Option<WindowId>,
         fx: &mut Effects,
     ) {
-        let output = eng
-            .world()
-            .outputs()
-            .find(|(_, o)| o.rect.contains(at))
-            .map(|(id, _)| id);
+        let output_at = |at| {
+            let mut outputs = eng.world().outputs();
+            outputs.find(|(_, o)| o.rect.contains(at)).map(|(id, _)| id)
+        };
+        let output = output_at(at);
         let under = (window, output);
+        let was_at = self.pointer_over_at.replace(at);
         let always = self.config.focus_follows_mouse == FocusFollowsMouse::Always;
         if self.pointer_over == under {
             if always
@@ -69,6 +70,17 @@ impl ShellI3 {
                 let events = self.wm.apply(WmCommand::FocusWindow(win));
                 self.handle_wm_events(eng, events, fx);
             }
+            return;
+        }
+        // The windows moved and not the pointer: what is under it now is also where it was. It
+        // entered nothing, as in sway, so the focus stays, for example with a workspace that
+        // went to another output.
+        let came_to_pointer = was_at.is_some_and(|was| {
+            let window = poise_input::hit_test(eng.scene(), was).and_then(|h| h.window_id);
+            (window, output_at(was)) == under
+        });
+        if came_to_pointer && !always {
+            self.pointer_over = under;
             return;
         }
         let entered_window = window.filter(|w| always || self.pointer_over.0 != Some(*w));

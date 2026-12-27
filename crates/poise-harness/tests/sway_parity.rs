@@ -135,7 +135,9 @@ const RANDOM: &[&str] = &[
     "workspace 3",
     "focus output right",
     "focus output left",
-    "move workspace to output right",
+    // By name: in a direction Poise stops at the last output.
+    "move workspace to output HEADLESS-1",
+    "move workspace to output HEADLESS-2",
     "workspace next",
     "move container to workspace 3",
     "move container to workspace 1",
