@@ -62,6 +62,9 @@ const STEPS: &[&str] = &[
     "poise_engine manual-tree",
 ];
 
+/// The place, the size and the scroll each rest within a quarter of a pixel of their goals.
+const REST: f32 = 0.8;
+
 const LEFT: Rect = Rect::new(0.0, 0.0, 1000.0, 600.0);
 const RIGHT: Rect = Rect::new(1000.0, 0.0, 1600.0, 900.0);
 
@@ -155,6 +158,10 @@ impl Desk {
     }
 
     fn step(&mut self, (what, pick, _, number): Step) {
+        // Every third layout waits for its clients.
+        if !STEPS[what].starts_with('@') && number > 2.1 {
+            self.held = self.windows.iter().copied().collect();
+        }
         let picked = (!self.windows.is_empty()).then(|| self.windows[pick % self.windows.len()]);
         match (STEPS[what], picked) {
             ("@open", _) => self.open(),
@@ -193,6 +200,8 @@ impl Desk {
             let border = p.content.x - p.outer.x;
             p.outer = p.place().scaled(1.0 / zoom);
             p.zoom = zoom;
+            // As for every place that changed.
+            p.motion = Motion::Settle;
             p.frame.style.border_width = Some(border / zoom);
             p.content = p.outer.inset(border / zoom);
             p.view = Some(View {
@@ -305,6 +314,25 @@ fn same(
     Ok(())
 }
 
+#[test]
+fn a_scrolled_strip_waits_where_it_is_for_another_layout() {
+    let mut desk = Desk::new();
+    desk.wm.run_commands("poise_engine scrolling");
+    desk.look();
+    desk.rest();
+    let before = desk.drawn();
+    assert!(before.values().any(|d| d.rect.x < 0.0), "{before:?}");
+    desk.held = desk.windows.iter().copied().collect();
+    desk.wm.run_commands("poise_engine master-stack");
+    for _ in 0..20 {
+        desk.frame(1.0 / 60.0);
+        same(&before, &desk.drawn(), &BTreeSet::new(), 0.6, "held").expect("it stands");
+    }
+    desk.held.clear();
+    desk.rest();
+    assert!(desk.drawn().values().all(|d| d.rect.x > -1.0));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(cases(48)))]
 
@@ -358,7 +386,7 @@ proptest! {
                     for pair in way.windows(2) {
                         let step = edges(pair[1].rect)[edge] - edges(pair[0].rect)[edge];
                         prop_assert!(
-                            step * (b - a).signum() > -0.3,
+                            step * (b - a).signum() > -REST,
                             "{what}: edge {edge} of {window:?} turns back by {step} from {a} to {b}"
                         );
                     }

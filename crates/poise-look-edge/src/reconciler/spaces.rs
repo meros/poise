@@ -281,18 +281,19 @@ impl SceneReconciler {
             };
             if let Some(group) = group {
                 // A strip is scrolled together with its windows, so it waits when they do.
-                let holds = self.settle.holds(Some(space.id))
-                    && part.is_none()
-                    && target.motion == Motion::Settle
-                    && passage::shows_plainly(space)
-                    && seen.is_some_and(|s| s.plain.is_some());
-                if !waits && !holds {
+                let stays = waits
+                    || self.settle.holds(Some(space.id))
+                        && part.is_none()
+                        && matches!(target.motion, Motion::Settle | Motion::SettleFast)
+                        && passage::shows_plainly(space)
+                        && seen.is_some_and(|s| s.plain.is_some());
+                if !stays {
                     scene.move_view(group, to, space.pivot, transition, now_ms);
                 }
                 // Nobody means what goes away.
                 let hits = (part == Some(Part::Sinks)).then_some(Rect::ZERO);
                 scene.set_hit_place(group, hits);
-                let back = !moved && scene.node_view_settled(group);
+                let back = !moved && !stays && scene.node_view_settled(group);
                 if !in_use || back {
                     self.drop_space_group(space.id, scene);
                 } else if part == Some(Part::Travels) {

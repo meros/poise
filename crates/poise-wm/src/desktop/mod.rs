@@ -520,7 +520,17 @@ impl MotionContext<'_> {
         };
         let scrolled =
             (x_now - x_before).abs() > 0.01 && before.is_visible() && space.view.is_visible();
-        space.view.motion = if scrolled { Motion::Settle } else { rest };
+        // A resize key scrolls the strip as fast as the edges of its windows move.
+        let node_of = |w| self.wm.window_to_node.get(w).copied();
+        let by_key = self.resized.is_some_and(|set| {
+            (set.iter().filter_map(node_of))
+                .any(|n| self.wm.workspace_of(n) == Some(WorkspaceId::from(space.id)))
+        });
+        space.view.motion = match (scrolled, by_key) {
+            (true, true) => Motion::SettleFast,
+            (true, false) => Motion::Settle,
+            _ => rest,
+        };
     }
 }
 
