@@ -1,10 +1,13 @@
 //! A workspace where windows open floating (`poise_engine floating`), and windows that are
 //! maximised.
 
-use poise_desktop::{FrameKind, FrameMetrics, Insets, LookMetrics};
+use std::collections::BTreeMap;
+
+use poise_desktop::{FrameKind, FrameMetrics, Insets, LookMetrics, PartKind};
 use poise_math::{Point, Rect};
 use poise_shell::{DecorationWish, Event, OutputInfo, Request, WindowInfo, World};
 use poise_types::Border;
+use poise_wm::desktop::DesktopCache;
 use poise_wm::{FloatReason, WindowId, WmState, WorkspaceId};
 
 const BORDER: f32 = 2.0;
@@ -450,4 +453,92 @@ fn the_way_to_a_state_does_not_matter() {
 /// Whether the order of steps makes the window a tile at some time.
 fn tiled_once(order: usize) -> bool {
     (0..4).any(|i| (order >> (2 * i)) % 4 == 0)
+}
+
+#[test]
+fn a_snapped_window_that_was_given_back_still_knows_its_own_size() {
+    let mut desk = Desk::new();
+    desk.run("poise_engine floating, floating_snap on");
+    let window = desk.app("a");
+    let own = desk.outer(window).size();
+    let mut pull = |to: Point, let_go: bool| {
+        let start = desk.wm.begin_floating_drag(window).expect("floats");
+        let grab = start.center();
+        desk.wm.pointer = Some(to);
+        let _ = (desk.wm).update_floating_drag(window, start.translate(to.x - grab.x, to.y - grab.y));
+        if let_go {
+            desk.wm.end_floating_drag(window);
+        } else {
+            desk.wm.cancel_floating_drag(window);
+        }
+        desk.outer(window).size()
+    };
+    let half = pull(Point::new(2.0, 450.0), true);
+    assert_ne!(half, own);
+    assert_eq!(pull(Point::new(700.0, 450.0), false), half);
+    assert_eq!(pull(Point::new(700.0, 450.0), true), own);
+}
+
+/// Where a window is put is where it stays, also above the screen.
+#[test]
+fn a_window_that_reaches_over_the_top_does_not_creep_down() {
+    let mut desk = Desk::new();
+    desk.run("poise_engine floating");
+    let window = desk.app("a");
+    for y in [-300, -200, -35, -20, 0, 20, 39, 40, 41, 100] {
+        desk.run(&format!("move absolute position 100 {y}"));
+        let put = desk.outer(window);
+        for _ in 0..3 {
+            desk.run("resize grow right 10 px");
+            desk.run("resize shrink right 10 px");
+            assert_eq!(desk.outer(window), put, "put at {y}");
+            let start = desk.wm.begin_floating_drag(window).expect("floats");
+            desk.wm.pointer = Some(Point::new(200.0, 200.0));
+            let _ = (desk.wm).update_floating_drag(window, start.translate(5.0, 0.0));
+            let _ = desk.wm.update_floating_drag(window, start);
+            desk.wm.end_floating_drag(window);
+            assert_eq!(desk.outer(window), put, "dragged at {y}");
+        }
+    }
+}
+
+#[test]
+fn a_maximised_window_has_no_edge_to_pull_whoever_draws_its_bar() {
+    for decoration in [DecorationWish::Server, DecorationWish::Client] {
+        let mut desk = Desk::new();
+        desk.run("poise_engine floating");
+        let window = desk.open(WindowInfo {
+            decoration,
+            ..app("a")
+        });
+        let edge = |desk: &Desk| {
+            let mut cache = DesktopCache::default();
+            let desktop = cache.desktop(&desk.wm, &BTreeMap::new(), &BTreeMap::new());
+            let p = desktop.placement(window).expect("shown");
+            p.frame.parts.contains(PartKind::Edge)
+        };
+        assert!(edge(&desk));
+        desk.run("poise_maximize");
+        assert!(!edge(&desk), "{decoration:?}");
+    }
+}
+
+/// Until the title bars, `floating_rect` was the place with its border.
+#[test]
+fn sessions_have_the_place_that_older_builds_read_and_write() {
+    let mut desk = Desk::new();
+    desk.run("poise_engine floating");
+    let window = desk.app("a");
+    let place = desk.outer(window);
+    let json = serde_json::to_value(desk.wm.session()).expect("json");
+    let node = desk.wm.window_to_node[&window].raw().to_string();
+    let written = &json["containers"][&node]["floating_rect"];
+    let old: Rect = serde_json::from_value(written.clone()).expect("a rect");
+    let shown = Rect::new(place.x, place.y + BAR, place.w, place.h - BAR);
+    assert_eq!(old, shown, "with the border, without the bar");
+    let session = serde_json::from_value(json).expect("a session");
+    desk.wm.restore_session(session).expect("restored");
+    desk.wm.set_window_decoration(window, DecorationWish::Server);
+    let _ = desk.wm.return_window(window, "a".into(), "a".into(), None);
+    assert_eq!(desk.outer(window), place);
 }

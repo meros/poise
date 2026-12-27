@@ -128,7 +128,7 @@ impl WmState {
     }
 
     /// The border and the title bar of the floating container `id` when it is not fullscreen.
-    fn floating_frame(&self, id: NodeId) -> (f32, f32) {
+    pub(crate) fn floating_frame(&self, id: NodeId) -> (f32, f32) {
         let leaf = self.containers.get(&id).filter(|c| c.floating);
         let Some((c, meta)) = leaf.and_then(|c| Some((c, c.as_leaf()?))) else {
             // The windows in a group have the borders.
@@ -144,7 +144,8 @@ impl WmState {
     /// Where the floating container `id` is when it is neither maximised nor fullscreen, with its
     /// frame. That goes around [`Container::floating_rect`], so the content stays where it is when
     /// a title bar comes or goes; where the work area leaves no room above, the window makes
-    /// room. One that the pointer holds is where it is held.
+    /// room. One that reaches out of the work area without a bar, or that the pointer holds, is
+    /// where it was put.
     #[must_use]
     pub fn floating_place(&self, id: NodeId) -> Rect {
         let Some(c) = self.containers.get(&id) else {
@@ -156,8 +157,12 @@ impl WmState {
         if bar <= 0.0 || self.active_floating_drag == Some(id) {
             return place;
         }
-        let over = self.work_area(c.workspace).y - place.y;
-        place.translate(0.0, over.clamp(0.0, bar))
+        let top = self.work_area(c.workspace).y;
+        if own.y < top {
+            // It was put there: to move it again each time that it is asked for would let it creep.
+            return place;
+        }
+        place.translate(0.0, (top - place.y).max(0.0))
     }
 
     /// Whether the floating container `id` can fill the work area: a dialog stays a dialog.

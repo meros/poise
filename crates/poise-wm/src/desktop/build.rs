@@ -291,7 +291,8 @@ impl Builder<'_> {
         let frame = self.window_frame(container, meta, style, floating);
         // Zoomed out, the window is laid out larger around the same center, and the view brings it
         // back to its place. Its border is as wide on screen as that of the others.
-        let zoom = self.zooms.get(&id).copied().unwrap_or(1.0);
+        let of_layout = || self.zooms.get(&id).copied();
+        let zoom = meta.zoom.or_else(of_layout).unwrap_or(1.0);
         let outer = container.rect.scaled(1.0 / zoom);
         let shown_scale = zoom * meta.view_scale;
         let content = metrics.content_rect(frame.kind, &frame.style, outer, zoom);
@@ -541,10 +542,13 @@ impl Builder<'_> {
         if matches!(kind, FrameKind::Floating | FrameKind::Maximised) {
             parts = parts.with(PartKind::Maximise);
         }
+        // Whoever draws its bar.
+        let top = wm.containers.get(&wm.toplevel(container.id));
+        let fills = top.is_some_and(|top| top.maximised);
         Frame {
             kind,
             label: wm.container_tab_label(container.id).0,
-            parts: if floating && !matches!(kind, FrameKind::Fullscreen | FrameKind::Maximised) {
+            parts: if floating && kind != FrameKind::Fullscreen && !fills {
                 parts.with(PartKind::Edge)
             } else {
                 parts

@@ -203,7 +203,7 @@ impl WmState {
         });
     }
 
-    /// The drag of `top` is given up: it settles back into `rect`, where it was.
+    /// The drag of `top` is given up: it settles back into `rect`, where it was with its frame.
     pub(crate) fn snap_cancel(&mut self, top: NodeId, rect: Rect) {
         self.snap.start = None;
         self.snap.preview = None;

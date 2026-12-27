@@ -429,7 +429,6 @@ impl WmState {
         self.active_floating_drag = None;
         self.floating_drag_home = None;
         self.held_edges = Edges::NONE;
-        self.snap_cancel(top, home.rect);
         let from = self.containers[&top].workspace;
         if let Some(c) = self.containers.get_mut(&top) {
             c.floating_rect = home.rect;
@@ -444,6 +443,7 @@ impl WmState {
                 self.follow_focus(focused, &mut events);
             }
         }
+        self.snap_cancel(top, self.floating_outer(top));
         self.mark_dirty(from);
         self.mark_dirty(home.workspace);
         self.finish_changes(&mut events);
