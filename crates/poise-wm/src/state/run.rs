@@ -147,7 +147,8 @@ impl WmState {
                 same_match,
                 inner,
             } => self.run_with_criteria(&criteria, same_match, *inner, events)?,
-            WmCommand::SetWorkspaceEngine(engine) => self.choose_engine(engine)?,
+            WmCommand::SetWorkspaceEngine(engine) => self.choose_engine(engine, events)?,
+            WmCommand::FloatWorkspace => self.float_workspace()?,
             WmCommand::Layout(cmd) => self.engine_command(&cmd, events)?,
             WmCommand::SetFloatingSnap(on) => {
                 self.snap.enabled = on.unwrap_or(!self.snap.enabled);
@@ -349,7 +350,11 @@ impl WmState {
     }
 
     /// `poise_engine`, for the workspace in front.
-    fn choose_engine(&mut self, engine: LayoutEngineKind) -> Result<(), CommandError> {
+    fn choose_engine(
+        &mut self,
+        engine: LayoutEngineKind,
+        events: &mut Vec<WmEvent>,
+    ) -> Result<(), CommandError> {
         let ws_id = self
             .active_workspace_id()
             .ok_or_else(|| CommandError::failed("No workspace is focused"))?;
@@ -357,8 +362,26 @@ impl WmState {
             ws.layout_engine = engine;
             // Nothing holds a strip that is not shown.
             ws.engine_state.scrolling.held = false;
+            ws.floats = false;
+        }
+        for id in self.workspaces[&ws_id].floating.clone() {
+            if !self.floats_at(id, ws_id) {
+                self.set_floating(id, false, events);
+            }
         }
         self.mark_dirty(ws_id);
+        Ok(())
+    }
+
+    /// `poise_engine floating`, for the workspace in front.
+    fn float_workspace(&mut self) -> Result<(), CommandError> {
+        let ws = self
+            .active_workspace_id()
+            .and_then(|id| self.workspaces.get_mut(&id))
+            .ok_or_else(|| CommandError::failed("No workspace is focused"))?;
+        ws.floats = true;
+        let id = ws.id;
+        self.mark_dirty(id);
         Ok(())
     }
 

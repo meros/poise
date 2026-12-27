@@ -466,6 +466,7 @@ impl WmState {
                 floating: Vec::new(),
                 layout_engine: LayoutEngineKind::ManualTree,
                 engine_state: Default::default(),
+                floats: false,
                 gaps: OwnGaps::default(),
                 title: None,
             },

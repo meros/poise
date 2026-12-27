@@ -150,6 +150,7 @@ impl WmState {
             WmCommand::SetFullscreen { enable, global } => {
                 self.fullscreen_target(target, enable, global, events)
             }
+            WmCommand::SetMaximised(on) => self.maximise_target(target, on),
             WmCommand::ToggleSticky => self.sticky_target(target, None),
             WmCommand::SetSticky(on) => self.sticky_target(target, Some(on)),
             // Sway's `cmd_urgent` acts on a window, never on a container of them.

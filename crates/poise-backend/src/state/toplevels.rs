@@ -3,14 +3,14 @@
 use poise_shell::{DecorationWish, Edges, SizeRule, WindowPlan, WindowStates};
 use poise_types::WindowId;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::{self, WmCapabilities};
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::Size as SmithaySize;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationHandler;
-use smithay::wayland::shell::xdg::{PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState};
+use smithay::wayland::shell::xdg::{PopupSurface, PositionerState, ToplevelState, ToplevelSurface, XdgShellHandler, XdgShellState};
 use smithay::{delegate_xdg_decoration, delegate_xdg_shell};
 
 use super::PoiseState;
@@ -43,33 +43,39 @@ impl PoiseState {
     ) -> Option<smithay::utils::Serial> {
         toplevel.with_pending_state(|state| {
             state.size = Some(SmithaySize::from((w, h)));
-            for (edge, on) in tiled_states(states.tiled) {
-                if on {
-                    state.states.set(edge);
-                } else {
-                    state.states.unset(edge);
-                }
-            }
-            if states.activated {
-                state.states.set(xdg_toplevel::State::Activated);
-            } else {
-                state.states.unset(xdg_toplevel::State::Activated);
-            }
-            if states.fullscreen {
-                state.states.set(xdg_toplevel::State::Fullscreen);
-            } else {
-                state.states.unset(xdg_toplevel::State::Fullscreen);
-            }
-            if states.resizing {
-                state.states.set(xdg_toplevel::State::Resizing);
-            } else {
-                state.states.unset(xdg_toplevel::State::Resizing);
-            }
+            set_layout_states(state, states);
+            set_state(state, xdg_toplevel::State::Activated, states.activated);
+            set_state(state, xdg_toplevel::State::Resizing, states.resizing);
         });
         let changed = toplevel.has_pending_changes();
         let serial = toplevel.send_configure();
         changed.then_some(serial)
     }
+}
+
+/// Turn `state` on or off. Returns whether that changed something.
+pub(super) fn set_state(state: &mut ToplevelState, which: xdg_toplevel::State, on: bool) -> bool {
+    if on {
+        state.states.set(which)
+    } else {
+        state.states.unset(which)
+    }
+}
+
+/// The states and the capabilities of a toplevel that say how it is laid out. Returns whether that
+/// changed something.
+pub(super) fn set_layout_states(state: &mut ToplevelState, states: &WindowStates) -> bool {
+    let mut changed = set_state(state, xdg_toplevel::State::Fullscreen, states.fullscreen);
+    changed |= set_state(state, xdg_toplevel::State::Maximized, states.maximised);
+    for (edge, on) in tiled_states(states.tiled) {
+        changed |= set_state(state, edge, on);
+    }
+    changed
+        | if states.can_maximise {
+            state.capabilities.set(WmCapabilities::Maximize)
+        } else {
+            state.capabilities.unset(WmCapabilities::Maximize)
+        }
 }
 
 /// The edges an `xdg_toplevel.resize` moves.
@@ -231,7 +237,8 @@ impl XdgShellHandler for PoiseState {
         });
     }
 
-    // As in sway, windows are never maximized or minimized: the answer is what they have now.
+    // The shell maximizes some windows, and as in sway none is minimized: the answer is what the
+    // window has then.
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         self.toplevel_requested(&surface, poise_shell::Request::Maximise);
     }
@@ -256,7 +263,7 @@ pub(super) fn plan_size(wp: &WindowPlan) -> (i32, i32) {
 }
 
 /// The four tiled states of xdg-shell, and whether `edges` sets each.
-pub(super) const fn tiled_states(edges: Edges) -> [(xdg_toplevel::State, bool); 4] {
+const fn tiled_states(edges: Edges) -> [(xdg_toplevel::State, bool); 4] {
     [
         (xdg_toplevel::State::TiledLeft, edges.left),
         (xdg_toplevel::State::TiledRight, edges.right),

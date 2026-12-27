@@ -39,9 +39,7 @@ impl WmState {
                 if ws == from || !self.workspaces.contains_key(&ws) {
                     return Err(gone());
                 }
-                self.detach(id);
-                self.reset_size(id);
-                self.add_tiling(ws, id);
+                self.move_to_workspace_node(id, ws);
             }
             DropTarget::Beside { container, side } => {
                 let ws = self.workspace_of(container).ok_or_else(gone)?;
@@ -94,9 +92,12 @@ impl WmState {
                     }
                     self.move_to_workspace_node(id, workspace);
                 }
-                let size = self.floating_place(id).size();
-                let at = Point::new(x as f32, y as f32);
-                self.set_floating_outer(id, Rect::from_origin_size(at, size));
+                // On another workspace it may be a tile.
+                if self.is_floating_toplevel(id) {
+                    let size = self.floating_place(id).size();
+                    let at = Point::new(x as f32, y as f32);
+                    self.set_floating_outer(id, Rect::from_origin_size(at, size));
+                }
             }
         }
         let to = self.workspace_of(id).ok_or_else(gone)?;

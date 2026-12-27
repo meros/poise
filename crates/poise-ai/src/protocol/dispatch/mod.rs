@@ -253,6 +253,7 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::LayoutDefault
         | WmCommand::LayoutToggle(_)
         | WmCommand::SetWorkspaceEngine(_)
+        | WmCommand::FloatWorkspace
         | WmCommand::Layout(_)
         | WmCommand::MoveDirection(_)
         | WmCommand::MoveDirectionBy { .. }
@@ -265,6 +266,7 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::SetSticky(_)
         | WmCommand::SetBorder { .. }
         | WmCommand::ToggleBorder
+        | WmCommand::SetMaximised(_)
         | WmCommand::SetOpacity(_)
         | WmCommand::SetWindowDim(_)
         | WmCommand::SetUrgent(_)

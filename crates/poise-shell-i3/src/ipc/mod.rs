@@ -185,8 +185,9 @@ pub fn debug_dump(host: &mut impl IpcHost, engine: Option<&str>) -> Value {
             .as_str()
             .and_then(|name| wm.find_workspace_by_name(name))
             .and_then(|id| wm.workspaces.get(&id))
-            .map(|ws| ws.layout_engine);
-        workspace["layout_engine"] = json!(layout);
+            .map(|ws| (ws.layout_engine, ws.floats));
+        workspace["layout_engine"] = json!(layout.map(|(engine, _)| engine));
+        workspace["floats"] = json!(layout.is_some_and(|(_, floats)| floats));
     }
     let mut dump = json!({
         "version": env!("CARGO_PKG_VERSION"),

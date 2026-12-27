@@ -10,7 +10,7 @@ use crate::exec::CommandResult;
 use crate::id::{NodeId, WindowId, WorkspaceId};
 use crate::layout::{LayoutEngineKind, tab_bar_metrics_ex};
 use crate::state::{WmEvent, WmState};
-use crate::tree::{ContainerKind, LayoutMode};
+use crate::tree::{Container, ContainerKind, LayoutMode};
 
 /// One clickable tab or stacked title-bar slot inside a `Tabbed` or `Stacked` container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -115,6 +115,21 @@ impl WmState {
         } else {
             Rect::new(0.0, index as f32 * row_h, width, row_h)
         })
+    }
+
+    /// `MasterStack` lays out windows without regard for the groups they are in, and has room for
+    /// titles only in what floats or is fullscreen.
+    pub(crate) fn has_titles(&self, container: &Container) -> bool {
+        self.is_floating(container.id)
+            || self.fullscreen_ancestor(container.id).is_some()
+            || (self.workspaces.get(&container.workspace))
+                .is_some_and(|ws| ws.layout_engine == LayoutEngineKind::ManualTree)
+    }
+
+    /// Whether the title of `id` is on a tab, in place of a title bar.
+    pub(crate) fn has_tab(&self, id: NodeId) -> bool {
+        let parent = self.parent(id).and_then(|p| self.containers.get(&p));
+        parent.is_some_and(|p| self.has_titles(p)) && self.deco_rect_for_node(id).is_some()
     }
 
     /// Title bar of `id` relative to its parent, if that is tabbed or stacked.

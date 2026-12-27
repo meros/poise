@@ -1,0 +1,437 @@
+//! A workspace where windows open floating (`poise_engine floating`), and windows that are
+//! maximised.
+
+use poise_desktop::{FrameKind, FrameMetrics, Insets, LookMetrics};
+use poise_math::{Point, Rect};
+use poise_shell::{DecorationWish, Event, OutputInfo, Request, WindowInfo, World};
+use poise_types::Border;
+use poise_wm::{FloatReason, WindowId, WmState, WorkspaceId};
+
+const BORDER: f32 = 2.0;
+const BAR: f32 = 30.0;
+/// What the panels leave of the first output.
+const WORK: Rect = Rect::new(0.0, 40.0, 1600.0, 860.0);
+
+struct Desk {
+    world: World,
+    wm: WmState,
+}
+
+impl Desk {
+    /// Two outputs beside each other, and a look with title bars on what floats.
+    fn new() -> Self {
+        let mut desk = Self {
+            world: World::new(),
+            wm: WmState::new(),
+        };
+        for (name, x) in [("A", 0.0), ("B", 1600.0)] {
+            let rect = Rect::new(x, 0.0, 1600.0, 900.0);
+            let mut usable = rect;
+            if name == "A" {
+                usable = WORK;
+            }
+            let id = desk.world.add_output(OutputInfo {
+                name: name.into(),
+                make: "Poise".into(),
+                model: "Virtual".into(),
+                serial: String::new(),
+                rect,
+                usable,
+                scale: 1.0,
+                refresh_mhz: 60_000,
+            });
+            for event in [
+                Event::OutputAdded { output: id },
+                Event::OutputChanged { output: id },
+            ] {
+                desk.wm.event(&desk.world, &event);
+            }
+        }
+        desk.wm.border_width = BORDER;
+        let mut look = LookMetrics::default();
+        for (kind, top) in [(FrameKind::Normal, 0.0), (FrameKind::Floating, BAR)] {
+            let inner = Insets {
+                top,
+                ..Insets::default()
+            };
+            let frame = FrameMetrics {
+                border: BORDER,
+                inner,
+            };
+            look.frames.insert(kind, frame);
+        }
+        desk.wm.take_look_metrics(&look);
+        desk.run("focus output A");
+        desk
+    }
+
+    fn run(&mut self, commands: &str) {
+        let (_, results) = self.wm.run_commands(commands);
+        assert!(results.iter().all(Result::is_ok), "{commands}: {results:?}");
+    }
+
+    /// A change that can be undone.
+    fn step(&mut self, commands: &str) {
+        let parsed = poise_wm::parse_sway_commands(commands).expect("commands");
+        self.wm.apply_transaction(commands, parsed);
+    }
+
+    fn open(&mut self, info: WindowInfo) -> WindowId {
+        let window = self.world.open_window(info);
+        self.wm.event(&self.world, &Event::WindowOpened { window });
+        window
+    }
+
+    /// An app with a window of 500 x 300 that leaves its title bar to Poise.
+    fn app(&mut self, title: &str) -> WindowId {
+        self.open(app(title))
+    }
+
+    fn floats(&self, window: WindowId) -> bool {
+        let node = self.wm.window_to_node[&window];
+        self.wm.is_floating(node)
+    }
+
+    fn outer(&self, window: WindowId) -> Rect {
+        self.wm.window_rect(window).expect("placed")
+    }
+
+    /// Where its client draws.
+    fn content(&self, window: WindowId) -> Rect {
+        let node = self.wm.window_to_node[&window];
+        let outer = self.outer(window);
+        let bar = self.wm.title_bar_height(node);
+        let r = outer.inset(self.wm.effective_border_width(node));
+        Rect::new(r.x, r.y + bar, r.w, r.h - bar)
+    }
+
+    fn workspace(&self, name: &str) -> WorkspaceId {
+        self.wm.find_workspace_by_name(name).expect("there")
+    }
+
+    fn focused(&self) -> Option<WindowId> {
+        self.wm.focused_window()
+    }
+}
+
+fn app(title: &str) -> WindowInfo {
+    WindowInfo {
+        title: title.into(),
+        app_id: title.into(),
+        decoration: DecorationWish::Server,
+        size: (500, 300),
+        ..WindowInfo::default()
+    }
+}
+
+#[test]
+fn windows_open_floating_in_their_own_size_one_beside_the_other() {
+    let mut desk = Desk::new();
+    let tile = desk.app("tile");
+    desk.run("poise_engine floating");
+    assert!(!desk.floats(tile), "what is there stays");
+    let windows: Vec<WindowId> = (0..40).map(|i| desk.app(&format!("w{i}"))).collect();
+    let mut corners = Vec::new();
+    for &window in &windows {
+        assert!(desk.floats(window));
+        let content = desk.content(window);
+        assert_eq!((content.w, content.h), (500.0, 300.0));
+        let outer = desk.outer(window);
+        assert_eq!(outer.intersection(WORK), Some(outer), "{window} is in view");
+        corners.push(outer.origin());
+    }
+    for (i, a) in corners.iter().enumerate() {
+        for b in &corners[i + 1..] {
+            assert!((a.x - b.x).abs() >= 16.0 || (a.y - b.y).abs() >= 16.0);
+        }
+    }
+    assert_eq!(desk.focused(), windows.last().copied());
+}
+
+#[test]
+fn a_window_larger_than_the_screen_fits_and_one_that_says_no_size_gets_one() {
+    let mut desk = Desk::new();
+    desk.run("poise_engine floating");
+    let large = desk.open(WindowInfo {
+        size: (5000, 5000),
+        ..app("large")
+    });
+    assert_eq!(desk.outer(large), WORK);
+    let vague = desk.open(WindowInfo {
+        size: (0, 0),
+        ..app("vague")
+    });
+    let outer = desk.outer(vague);
+    assert!(outer.w >= 400.0 && outer.h >= 400.0 && outer.intersection(WORK) == Some(outer));
+}
+
+#[test]
+fn a_dialog_is_over_its_parent() {
+    let mut desk = Desk::new();
+    desk.run("poise_engine floating");
+    let parent = desk.app("parent");
+    desk.run("move position 1000 px 100 px");
+    let dialog = desk.open(WindowInfo {
+        size: (200, 100),
+        parent: Some(parent),
+        has_parent: true,
+        ..app("dialog")
+    });
+    let (over, at) = (desk.outer(parent).center(), desk.outer(dialog).center());
+    assert!((over.x - at.x).abs() < 1.0 && (over.y - at.y).abs() < 1.0);
+    let node = desk.wm.window_to_node[&dialog];
+    assert_eq!(desk.wm.containers[&node].float_reason, FloatReason::Asked);
+}
+
+#[test]
+fn a_float_of_the_desktop_is_a_tile_elsewhere_and_a_float_again_when_it_is_back() {
+    let mut desk = Desk::new();
+    desk.run("workspace desk, poise_engine floating");
+    let free = desk.app("free");
+    let own = desk.content(free);
+    let asked = desk.app("asked");
+    desk.run("[title=asked] floating enable");
+    desk.run("[title=free] move container to workspace tiles");
+    desk.run("[title=asked] move container to workspace tiles");
+    assert!(!desk.floats(free));
+    assert!(desk.floats(asked), "it floats wherever it goes");
+    desk.run("[title=free] move container to workspace desk");
+    assert!(desk.floats(free));
+    assert_eq!(desk.content(free).size(), own.size());
+    // And a tile that comes here floats.
+    desk.run("workspace tiles");
+    let tile = desk.app("tile");
+    assert!(!desk.floats(tile));
+    desk.run("move container to workspace desk");
+    assert!(desk.floats(tile));
+}
+
+#[test]
+fn the_scratchpad_keeps_what_it_has_floating() {
+    let mut desk = Desk::new();
+    desk.run("workspace desk, poise_engine floating");
+    let free = desk.app("free");
+    desk.run("move scratchpad, workspace tiles, scratchpad show");
+    assert!(desk.floats(free));
+    assert_eq!(
+        desk.wm.window_workspace(free),
+        Some(desk.workspace("tiles"))
+    );
+}
+
+#[test]
+fn another_engine_tiles_the_windows_of_the_desktop_and_leaves_the_others() {
+    let mut desk = Desk::new();
+    desk.run("poise_engine floating");
+    let a = desk.app("a");
+    let b = desk.app("b");
+    desk.run("[title=b] floating disable; [title=b] floating enable");
+    desk.run("poise_engine manual");
+    assert!(!desk.floats(a));
+    assert!(desk.floats(b), "the user floated it");
+    let c = desk.app("c");
+    assert!(!desk.floats(c));
+}
+
+#[test]
+fn a_drag_to_another_screen_tiles_what_only_floats_for_the_desktop() {
+    let mut desk = Desk::new();
+    desk.run("poise_engine floating");
+    let window = desk.app("a");
+    let from = desk.wm.begin_floating_drag(window).expect("it floats");
+    desk.wm
+        .update_floating_drag(window, from.translate(1600.0, 0.0));
+    assert!(desk.floats(window), "while it is held");
+    desk.wm.end_floating_drag(window);
+    assert!(!desk.floats(window));
+    assert_eq!(desk.outer(window), Rect::new(1600.0, 0.0, 1600.0, 900.0));
+}
+
+#[test]
+fn undo_and_a_session_bring_the_desktop_back() {
+    let mut desk = Desk::new();
+    desk.run("poise_engine floating");
+    let a = desk.app("a");
+    let before = desk.outer(a);
+    desk.step("poise_engine dwindle");
+    assert!(!desk.floats(a));
+    // Undone or not, the app still wants a title bar.
+    desk.wm.undo().expect("a step");
+    let node = desk.wm.window_to_node[&a];
+    let meta = desk.wm.containers[&node].as_leaf().expect("a window");
+    assert_eq!(meta.decoration, DecorationWish::Server);
+    assert!(desk.floats(a));
+    assert_eq!(desk.outer(a), before);
+    desk.step("poise_maximize");
+    assert_eq!(desk.outer(a), WORK);
+    let json = serde_json::to_string(&desk.wm.session()).expect("a session");
+    let mut again = desk.wm.clone();
+    again
+        .restore_session(serde_json::from_str(&json).expect("reads"))
+        .expect("fits");
+    // The app says it again when it is back.
+    again.set_window_decoration(a, DecorationWish::Server);
+    assert_eq!(again.window_rect(a), Some(WORK));
+    again.run_commands("poise_maximize");
+    assert_eq!(again.window_rect(a), Some(before));
+    desk.wm.undo().expect("a step");
+    assert_eq!(desk.outer(a), before);
+}
+
+#[test]
+fn focus_goes_by_where_windows_are_and_then_to_the_next_screen() {
+    let mut desk = Desk::new();
+    desk.run("focus output B, poise_engine floating");
+    let far = desk.app("far");
+    desk.run("move position 900 px 100 px");
+    let near = desk.app("near");
+    desk.run("move position 100 px 300 px");
+    desk.run("focus output A");
+    let tile = desk.app("tile");
+    desk.run("poise_engine floating");
+    let left = desk.app("left");
+    desk.run("move position 0 px 100 px");
+    let right = desk.app("right");
+    desk.run("move position 1080 px 100 px");
+    desk.run("focus left");
+    assert_eq!(desk.focused(), Some(tile), "the tile is between them");
+    desk.run("focus left");
+    assert_eq!(desk.focused(), Some(left));
+    desk.run("focus left");
+    assert_eq!(desk.focused(), Some(left), "nothing is further left");
+    desk.run("focus right, focus right");
+    assert_eq!(desk.focused(), Some(right));
+    desk.run("focus right");
+    assert_eq!(desk.focused(), Some(near), "nearest to that screen");
+    desk.run("focus right");
+    assert_eq!(desk.focused(), Some(far));
+}
+
+#[test]
+fn a_maximised_window_fills_the_work_area_and_comes_back() {
+    let mut desk = Desk::new();
+    let a = desk.app("a");
+    let (_, results) = desk.wm.run_commands("poise_maximize");
+    assert!(results[0].is_err(), "a tile is not maximised");
+    desk.run("floating enable, resize set 600 px 400 px, move position 200 px 200 px");
+    let own = desk.outer(a);
+    desk.run("poise_maximize enable, poise_maximize enable");
+    assert_eq!(desk.outer(a), WORK);
+    // The panels change, and fullscreen comes and goes.
+    let output = desk.wm.focused_output.expect("one");
+    let usable = Rect::new(0.0, 0.0, 1600.0, 850.0);
+    desk.world.update_output(output, |o| o.usable = usable);
+    desk.wm.event(&desk.world, &Event::OutputChanged { output });
+    assert_eq!(desk.outer(a), usable);
+    desk.run("fullscreen");
+    assert_eq!(desk.outer(a), Rect::new(0.0, 0.0, 1600.0, 900.0));
+    desk.run("fullscreen");
+    assert_eq!(desk.outer(a), usable);
+    desk.run("poise_maximize");
+    // With the panels its place moved, and not its size.
+    assert_eq!((desk.outer(a).w, desk.outer(a).h), (own.w, own.h));
+    // To move or resize it is to have it as it is.
+    desk.run("poise_maximize, resize set 700 px 500 px, poise_maximize disable");
+    assert_eq!(
+        (desk.outer(a).w, desk.outer(a).h),
+        (700.0, 500.0),
+        "it has the new size"
+    );
+}
+
+#[test]
+fn only_a_floating_desktop_lets_an_app_maximise_itself() {
+    let mut desk = Desk::new();
+    let a = desk.app("a");
+    let ask = |desk: &mut Desk, request| {
+        let event = Event::Request { window: a, request };
+        desk.wm.event(&desk.world, &event);
+    };
+    let tiled = desk.outer(a);
+    ask(&mut desk, Request::Maximise);
+    assert_eq!(desk.outer(a), tiled);
+    desk.run("floating enable");
+    let own = desk.outer(a);
+    ask(&mut desk, Request::Maximise);
+    assert_eq!(desk.outer(a), own);
+    desk.run("poise_engine floating");
+    ask(&mut desk, Request::Maximise);
+    assert_eq!(desk.outer(a), WORK);
+    ask(&mut desk, Request::Unmaximise);
+    assert_eq!(desk.outer(a), own);
+}
+
+#[test]
+fn a_maximised_window_that_is_dragged_has_its_own_size_under_the_pointer() {
+    let mut desk = Desk::new();
+    desk.run("poise_engine floating");
+    let a = desk.app("a");
+    let own = desk.outer(a);
+    desk.run("poise_maximize");
+    let at = Point::new(1200.0, 50.0);
+    desk.wm.pointer = Some(at);
+    let from = desk.wm.begin_floating_drag(a).expect("it floats");
+    assert_eq!(from, WORK);
+    let to = Point::new(1200.0, 90.0);
+    desk.wm.pointer = Some(to);
+    desk.wm.update_floating_drag(a, from.translate(0.0, 40.0));
+    let held = desk.outer(a);
+    assert_eq!((held.w, held.h), (own.w, own.h));
+    assert!(held.contains(to), "{held:?}");
+    // Given up, it is maximised as it was.
+    desk.wm.cancel_floating_drag(a);
+    assert_eq!(desk.outer(a), WORK);
+    desk.run("poise_maximize");
+    assert_eq!(desk.outer(a), own);
+}
+
+/// The picture follows from the facts: whatever way a window goes, it has the size of its place.
+#[test]
+fn the_way_to_a_state_does_not_matter() {
+    let steps = ["floating toggle", "poise_maximize", "fullscreen", "border"];
+    let mut seen = std::collections::BTreeMap::new();
+    for order in 0..256_usize {
+        let mut desk = Desk::new();
+        desk.run("poise_engine floating");
+        let a = desk.app("a");
+        let own = desk.content(a);
+        let mut borders = [Border::Pixel, Border::None, Border::Normal].iter().cycle();
+        for i in 0..4 {
+            let step = steps[(order >> (2 * i)) % 4];
+            if step == "border" {
+                let word = borders.next().expect("endless").as_str();
+                desk.run(&format!("border {word}"));
+            } else {
+                let _ = desk.wm.run_commands(step);
+            }
+        }
+        let node = desk.wm.window_to_node[&a];
+        let c = &desk.wm.containers[&node];
+        let rule = c.as_leaf().expect("a window").border;
+        let facts = (
+            c.floating,
+            c.maximised,
+            c.fullscreen.is_fullscreen(),
+            rule.map(Border::as_str),
+        );
+        let now = (desk.outer(a), desk.wm.effective_border_width(node));
+        // A tile that floats again is where the tile was, a step in: only the way back differs.
+        if c.floating && !c.maximised && !facts.2 {
+            continue;
+        }
+        let first = *seen.entry(facts).or_insert(now);
+        assert_eq!(first, now, "{facts:?}");
+        // And back.
+        let _ = desk
+            .wm
+            .run_commands("fullscreen disable, poise_maximize disable");
+        if desk.floats(a) && !tiled_once(order) {
+            assert_eq!(desk.content(a), own, "{order:08b}");
+        }
+    }
+}
+
+/// Whether the order of steps makes the window a tile at some time.
+fn tiled_once(order: usize) -> bool {
+    (0..4).any(|i| (order >> (2 * i)) % 4 == 0)
+}

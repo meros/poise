@@ -83,9 +83,9 @@ pub use tabs::{TabBarLayout, TabSlotLayout};
 pub use tiled_drag::{Over, TiledDrag};
 pub use tiled_drop::{DropTarget, Landing};
 pub use tree::{
-    AgentAnnotation, BindingEventInfo, Container, ContainerKind, FullscreenMode, HideEdgeBorders,
-    LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta, WindowRule,
-    WindowShell, Workspace,
+    AgentAnnotation, BindingEventInfo, Container, ContainerKind, FloatReason, FullscreenMode,
+    HideEdgeBorders, LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta,
+    WindowRule, WindowShell, Workspace,
 };
 pub use wallpaper::Wallpaper;
 pub use window_effects::{MAX_BLUR_PASSES, WindowBlur, WindowShadow};

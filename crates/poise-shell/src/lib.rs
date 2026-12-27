@@ -178,6 +178,8 @@ pub struct WindowStates {
     pub tiled: Edges,
     pub fullscreen: bool,
     pub maximised: bool,
+    /// Its app may ask for that. The client is told with `xdg_toplevel.wm_capabilities`.
+    pub can_maximise: bool,
     pub minimised: bool,
     pub resizing: bool,
     /// Several windows may be: a dialog can leave its parent active. The keyboard goes to one

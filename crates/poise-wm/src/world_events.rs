@@ -3,6 +3,7 @@
 //! The backend calls [`WmState::event`] inline in the protocol handler, after `World` shows the
 //! change. Ids come from the engine; the WM only keeps them.
 
+use poise_math::Size;
 use poise_shell::{Event, OutputInfo, Request, WindowChanges, World};
 
 use crate::id::{OutputId, WindowId};
@@ -82,10 +83,29 @@ impl WmState {
         if options.started_at.is_none() {
             options.started_at.clone_from(&info.started_at);
         }
+        options.decoration = info.decoration;
+        let own = info.fixed_size().or(nonzero(info.size));
+        options.size = own.map(|(w, h)| Size::new(w as f32, h as f32));
         let mut events =
             self.open_window_with_options(window, info.title.clone(), info.app_id.clone(), options);
         events.extend(self.place_opened_window(world, window));
         events
+    }
+
+    /// Whether `window`, which has opened in this copy and has no size yet, is as large as its app
+    /// wants: on a floating desktop, unless a rule made it something else.
+    #[must_use]
+    pub fn app_chooses_size(&self, world: &World, window: WindowId) -> bool {
+        let unknown = (world.window(window))
+            .is_some_and(|w| nonzero(w.size).is_none() && w.fixed_size().is_none());
+        let id = self.window_to_node.get(&window);
+        let free = id
+            .and_then(|id| self.containers.get(id))
+            .is_some_and(|c| c.floating && !c.maximised && !c.fullscreen.is_fullscreen());
+        let floats = (self.window_workspace(window))
+            .and_then(|ws| self.workspaces.get(&ws))
+            .is_some_and(|ws| ws.floats);
+        unknown && free && floats
     }
 
     /// The second half of [`Self::window_opened`], for callers that open the window themselves:
@@ -96,7 +116,6 @@ impl WmState {
         };
         self.set_window_identifier(window, world.window_identifier(window));
         let mut events = Vec::new();
-        self.set_window_decoration(window, info.decoration);
         if info.pid.is_some() {
             self.set_window_pid(window, info.pid);
         }
@@ -114,8 +133,8 @@ impl WmState {
         let placement = initial_placement(&hints);
         events.extend(self.set_window_shell(window, hints.shell));
         let size = hints.fixed_size().map(|(w, h)| (w as f32, h as f32));
-        events.extend(self.apply_initial_placement(window, placement, size));
         events.extend(self.set_transient_for(window, info.parent));
+        events.extend(self.apply_initial_placement(window, placement, size));
         events
     }
 
@@ -143,6 +162,7 @@ impl WmState {
             self.finish_changes(&mut events);
         }
         if changes.parent {
+            events.extend(self.set_transient_for(window, info.parent));
             if info.has_parent {
                 events.extend(self.apply_initial_placement(
                     window,
@@ -150,7 +170,6 @@ impl WmState {
                     None,
                 ));
             }
-            events.extend(self.set_transient_for(window, info.parent));
         }
         // Sway floats dialogs: a modal dialog floats if it has the focus (it never takes it).
         if changes.modal && info.modal && self.focused_window() == Some(window) {
@@ -159,8 +178,8 @@ impl WmState {
         events
     }
 
-    /// As in sway, windows are never maximised or minimised; the engine answers with the state
-    /// they have. Moves and resizes with the pointer are still started by the backend
+    /// A floating window on a floating desktop is maximised when its app asks. Else, as in sway,
+    /// windows are never maximised or minimised; the engine answers with the state they have. Moves and resizes with the pointer are still started by the backend
     /// (`begin_floating_drag`) until the shell captures the pointer.
     fn window_request(&mut self, window: WindowId, request: Request) -> Vec<WmEvent> {
         match request {
@@ -177,9 +196,17 @@ impl WmState {
             }
             Request::Unfullscreen => self.set_window_fullscreen(window, false),
             Request::Focus => self.apply(crate::WmCommand::FocusWindow(window)),
-            Request::Maximise
-            | Request::Unmaximise
-            | Request::Minimise
+            Request::Maximise | Request::Unmaximise => {
+                let mut events = Vec::new();
+                if let Some(&id) = self.window_to_node.get(&window)
+                    && self.can_maximise(id)
+                {
+                    self.set_maximised(id, request == Request::Maximise);
+                    self.finish_changes(&mut events);
+                }
+                events
+            }
+            Request::Minimise
             | Request::Move
             | Request::Resize { .. }
             | Request::Activate { .. }

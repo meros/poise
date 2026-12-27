@@ -316,7 +316,7 @@ impl WmState {
                 continue;
             };
             let id = self.alloc_node_id();
-            let floats = container.floating;
+            let has_place = container.floating && !container.floating_rect.is_empty();
             container.id = id;
             container.parent = None;
             container.workspace = ws;
@@ -325,8 +325,10 @@ impl WmState {
             self.containers.insert(id, container);
             self.window_to_node.insert(window, id);
             self.reset_size(id);
-            if floats {
+            if self.floats_at(id, ws) && has_place {
                 self.add_floating(ws, id);
+            } else if self.floats_at(id, ws) {
+                self.float_on(ws, id, None);
             } else {
                 self.add_tiling(ws, id);
             }

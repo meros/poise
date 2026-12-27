@@ -698,6 +698,7 @@ impl ShellI3 {
             };
             let _ = wm.event(world, &Event::Request { window, request });
         }
+        let chooses = wm.app_chooses_size(world, window);
         // The copy is laid out with a cache of its own, as the real one will be.
         let real_wm = std::mem::replace(&mut self.wm, wm);
         let real_cache = std::mem::take(&mut self.desktop_cache);
@@ -705,7 +706,11 @@ impl ShellI3 {
         let preview = placed.map(|p| {
             let (_, _, w, h) = p.content.to_i32_rounded();
             poise_shell::OpenPreview {
-                size: (w.max(1), h.max(1)),
+                size: if chooses {
+                    (0, 0)
+                } else {
+                    (w.max(1), h.max(1))
+                },
                 states: p.plan.states,
                 output: p.plan.output,
             }

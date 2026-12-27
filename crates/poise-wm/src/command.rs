@@ -237,7 +237,10 @@ pub enum WmCommand {
     /// `layout default`: back to the split layout from before `tabbed` or `stacking`.
     LayoutDefault,
     LayoutToggle(LayoutToggle),
+    /// `poise_engine <name>`: how the tiles of the workspace are laid out. Windows open as tiles.
     SetWorkspaceEngine(LayoutEngineKind),
+    /// `poise_engine floating`: windows open floating on the workspace.
+    FloatWorkspace,
     /// `poise_layout ...`: a command for the engine of the focused workspace.
     Layout(EngineCommand),
     /// `floating_snap on|off|toggle`: snap dragged floating windows to output edges and corners.
@@ -273,6 +276,9 @@ pub enum WmCommand {
         #[serde(default)]
         global: bool,
     },
+    /// `poise_maximize [enable|disable|toggle]`: a floating window fills the space that the panels
+    /// leave. `None` toggles.
+    SetMaximised(Option<bool>),
     ToggleSticky,
     SetSticky(bool),
     /// `urgent enable|disable`: the window asks for attention, or no longer.

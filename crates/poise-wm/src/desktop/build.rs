@@ -13,7 +13,6 @@ use poise_types::{OutputId, WindowId};
 
 use crate::frames::WindowFrame;
 use crate::id::{NodeId, WorkspaceId};
-use crate::layout::LayoutEngineKind;
 use crate::state::WmState;
 use crate::tiled_drag::TiledDrag;
 use crate::tree::{Container, LayoutMode, WindowMeta, Workspace};
@@ -355,6 +354,7 @@ impl Builder<'_> {
                     tiled: if tiled { Edges::ALL } else { Edges::NONE },
                     fullscreen,
                     maximised: container.floating && container.maximised && !fullscreen,
+                    can_maximise: wm.can_maximise(id),
                     activated: wm.focused_node == Some(id),
                     ..WindowStates::default()
                 },
@@ -580,7 +580,7 @@ impl Builder<'_> {
         let wm = self.wm;
         let container = wm.containers.get(&id)?;
         let kind = group_kind(container.layout_mode())?;
-        let slots = if self.has_titles(container) {
+        let slots = if self.wm.has_titles(container) {
             self.slots(container, window_styles)
         } else {
             Vec::new()
@@ -632,18 +632,6 @@ impl Builder<'_> {
         covered_all
             && self.presented.get(&ws) == Some(&Presented::Transformed)
             && away_transform(wm, ws).is_some_and(|t| t.alpha <= 0.001)
-    }
-
-    /// `MasterStack` lays out windows without regard for the groups they are in, and has room for
-    /// titles only in what floats or is fullscreen.
-    fn has_titles(&self, container: &Container) -> bool {
-        self.wm.is_floating(container.id)
-            || self.wm.fullscreen_ancestor(container.id).is_some()
-            || self
-                .wm
-                .workspaces
-                .get(&container.workspace)
-                .is_some_and(|ws| ws.layout_engine == LayoutEngineKind::ManualTree)
     }
 
     fn slots(

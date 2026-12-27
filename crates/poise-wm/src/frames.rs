@@ -5,7 +5,7 @@
 //! same window.
 
 use poise_desktop::FrameKind;
-use poise_math::Rect;
+use poise_math::{Rect, Size};
 use poise_types::Border;
 
 use crate::id::{NodeId, WorkspaceId};
@@ -50,7 +50,7 @@ impl WmState {
             FrameKind::Bare
         } else if !meta.decoration.wants_bar()
             || (floats && rule == Some(Border::Pixel))
-            || self.deco_rect_for_node(container.id).is_some()
+            || self.has_tab(container.id)
         {
             // Its title is on the tab, if it has one.
             FrameKind::Plain
@@ -127,23 +127,45 @@ impl WmState {
             .map_or(0.0, |kind| self.look_metrics.frame(kind).inner.top)
     }
 
-    /// Where the floating container `id` is when it is neither maximised nor fullscreen, its title
-    /// bar included. The bar goes on top of [`Container::floating_rect`], so the content stays
-    /// where it is when the bar comes or goes; where the work area leaves no room above, the
-    /// window makes room. One that the pointer holds is where it is held.
+    /// The border and the title bar of the floating container `id` when it is not fullscreen.
+    fn floating_frame(&self, id: NodeId) -> (f32, f32) {
+        let leaf = self.containers.get(&id).filter(|c| c.floating);
+        let Some((c, meta)) = leaf.and_then(|c| Some((c, c.as_leaf()?))) else {
+            // The windows in a group have the borders.
+            return (0.0, 0.0);
+        };
+        let border = match self.frame_at_rest(c, meta) {
+            FrameKind::Bare => 0.0,
+            _ => self.border_thickness(id),
+        };
+        (border, self.title_bar_height(id))
+    }
+
+    /// Where the floating container `id` is when it is neither maximised nor fullscreen, with its
+    /// frame. That goes around [`Container::floating_rect`], so the content stays where it is when
+    /// a title bar comes or goes; where the work area leaves no room above, the window makes
+    /// room. One that the pointer holds is where it is held.
     #[must_use]
     pub fn floating_place(&self, id: NodeId) -> Rect {
         let Some(c) = self.containers.get(&id) else {
             return Rect::ZERO;
         };
-        let bar = self.title_bar_height(id);
-        let own = c.floating_rect;
+        let (border, bar) = self.floating_frame(id);
+        let own = c.floating_rect.expand(border);
         let place = Rect::new(own.x, own.y - bar, own.w, own.h + bar);
         if bar <= 0.0 || self.active_floating_drag == Some(id) {
             return place;
         }
         let over = self.work_area(c.workspace).y - place.y;
         place.translate(0.0, over.clamp(0.0, bar))
+    }
+
+    /// Whether the app of `id` may maximise it.
+    pub(crate) fn can_maximise(&self, id: NodeId) -> bool {
+        self.is_floating_toplevel(id)
+            && (self.workspace_of(id))
+                .and_then(|ws| self.workspaces.get(&ws))
+                .is_some_and(|ws| ws.floats)
     }
 
     /// Where the floating container `id` goes, unless it is fullscreen.
@@ -154,15 +176,26 @@ impl WmState {
         }
     }
 
-    /// Put the floating container `id` at `outer`, its title bar included. It is not maximised
-    /// from then on.
+    /// Put the floating container `id` with its frame at `outer`. It is not maximised from then
+    /// on.
     pub(crate) fn set_floating_outer(&mut self, id: NodeId, outer: Rect) {
-        let bar = self.title_bar_height(id).min(outer.h);
+        let (border, bar) = self.floating_frame(id);
         if let Some(c) = self.containers.get_mut(&id) {
-            c.floating_rect = Rect::new(outer.x, outer.y + bar, outer.w, outer.h - bar);
+            c.floating_rect = Rect::new(
+                outer.x + border,
+                outer.y + border + bar,
+                (outer.w - 2.0 * border).max(1.0),
+                (outer.h - 2.0 * border - bar).max(1.0),
+            );
             c.maximised = false;
         }
         self.mark_node_dirty(id);
+    }
+
+    /// The size of the floating container `id` with its frame, around `content`.
+    pub(crate) fn framed_size(&self, id: NodeId, content: Size) -> Size {
+        let (border, bar) = self.floating_frame(id);
+        Size::new(content.w + 2.0 * border, content.h + 2.0 * border + bar)
     }
 
     /// The part of the output that panels leave to `ws`, without any gap.

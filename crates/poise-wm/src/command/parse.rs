@@ -198,6 +198,12 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         | "client.unfocused"
         | "client.urgent") => parse_title_colors(directive, &rest, cmd),
         "fullscreen" => parse_fullscreen(&rest),
+        "poise_maximize" => match rest.as_slice() {
+            [] | ["toggle"] => Ok(WmCommand::SetMaximised(None)),
+            ["enable"] => Ok(WmCommand::SetMaximised(Some(true))),
+            ["disable"] => Ok(WmCommand::SetMaximised(Some(false))),
+            _ => Err(expected("poise_maximize [enable|disable|toggle]")),
+        },
         "workspace" => parse_workspace(&rest),
         "rename" => parse_rename(&rest, cmd),
         "move" => parse_move_command(&rest, cmd),
@@ -455,6 +461,7 @@ fn parse_workspace_engine(rest: &[&str], full: &str) -> Result<WmCommand, ParseC
         Some("scrolling" | "scroll" | "strip") => {
             Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::Scrolling))
         }
+        Some("floating" | "float") => Ok(WmCommand::FloatWorkspace),
         Some("dwindle" | "bsp") => Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::Dwindle)),
         _ => Err(ParseCommandError::Unknown(full.to_string())),
     }

@@ -450,6 +450,7 @@ impl WmState {
         if let Some(c) = self.containers.get_mut(&id) {
             c.parent = Some(parent);
             c.floating = false;
+            c.maximised = false;
         }
         self.set_subtree_workspace(id, ws);
     }
@@ -556,6 +557,7 @@ impl WmState {
             return;
         };
         self.detach(new);
+        let outer = self.floating_place(old);
         let place = self.place_of(old);
         self.put_fullscreen(old, FullscreenMode::None);
         self.detach(old);
@@ -578,10 +580,14 @@ impl WmState {
             c.height_fraction = before.height_fraction;
             c.rect = before.rect;
             c.floating = before.floating;
-            if before.floating {
-                c.floating_rect = before.floating_rect;
+            c.float_reason = before.float_reason;
+            c.scratchpad_area = before.scratchpad_area;
+        }
+        if before.floating {
+            // The frames of the two may differ.
+            self.set_floating_outer(new, outer);
+            if let Some(c) = self.containers.get_mut(&new) {
                 c.maximised = before.maximised;
-                c.scratchpad_area = before.scratchpad_area;
             }
         }
         // The place is what is fullscreen, so this wins over anything inside `new`.

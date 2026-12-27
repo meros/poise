@@ -99,12 +99,33 @@ pub struct Workspace {
     /// workspace that never left the manual tree, so its serialized form is as before.
     #[serde(default, skip_serializing_if = "EngineState::is_default")]
     pub engine_state: EngineState,
+    /// Windows open floating here (`poise_engine floating`). Tiles that are here stay tiles, laid
+    /// out by `layout_engine`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub floats: bool,
     /// What `gaps ... current` set here.
     #[serde(default, skip_serializing_if = "OwnGaps::is_empty")]
     pub gaps: OwnGaps,
     /// What the overview calls it (`poise_workspace_title`), instead of its name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+}
+
+/// Why a container floats.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FloatReason {
+    /// The user or a rule said so, or it is a dialog. It floats wherever it goes.
+    #[default]
+    Asked,
+    /// Its workspace is a floating desktop ([`Workspace::floats`]). Elsewhere it is a tile.
+    Desktop,
+}
+
+impl FloatReason {
+    fn is_asked(&self) -> bool {
+        *self == Self::Asked
+    }
 }
 
 /// Structured AI-agent metadata attached to a managed window (used by `poise-ai`
@@ -538,9 +559,12 @@ pub struct Container {
     /// This container itself floats (it is in its workspace's floating list or the scratchpad).
     /// For "floats, or is inside something that floats" use [`crate::WmState::is_floating`].
     pub floating: bool,
-    /// Where it floats, with its border and without Poise's title bar
-    /// ([`crate::WmState::floating_place`]). It stays the same while the window is maximised or
-    /// fullscreen.
+    /// Why it floats, if it does.
+    #[serde(default, skip_serializing_if = "FloatReason::is_asked")]
+    pub float_reason: FloatReason,
+    /// Where its content floats, without a border or a title bar
+    /// ([`crate::WmState::floating_place`] has them). It stays the same while the window is
+    /// maximised or fullscreen.
     pub floating_rect: Rect,
     /// It floats, and fills the space that the panels leave.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -568,6 +592,7 @@ impl Container {
             rect: Rect::ZERO,
             marks: Vec::new(),
             floating: false,
+            float_reason: FloatReason::Asked,
             floating_rect: Rect::ZERO,
             maximised: false,
             scratchpad_area: Rect::ZERO,
@@ -645,6 +670,7 @@ impl Container {
             && self.rect == other.rect
             && self.marks == other.marks
             && self.floating == other.floating
+            && self.float_reason == other.float_reason
             && self.floating_rect == other.floating_rect
             && self.maximised == other.maximised
             && self.scratchpad_area == other.scratchpad_area

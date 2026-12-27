@@ -319,7 +319,7 @@ impl PoiseState {
                 title: meta.title.clone(),
                 app_id: meta.app_id.clone(),
                 activated: focused == Some(window),
-                maximized: false,
+                maximized: plan.states.maximised,
                 minimized: false,
                 fullscreen: plan.states.fullscreen,
             };
@@ -383,6 +383,18 @@ impl WlrForeignToplevelHandler for PoiseState {
             Request::Unfullscreen
         };
         self.deliver(&Event::Request { window, request });
+    }
+
+    fn foreign_set_maximized(&mut self, key: u64, maximized: bool) {
+        let request = if maximized {
+            Request::Maximise
+        } else {
+            Request::Unmaximise
+        };
+        self.deliver(&Event::Request {
+            window: Self::compat_window(key),
+            request,
+        });
     }
 }
 
