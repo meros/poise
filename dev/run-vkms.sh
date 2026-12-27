@@ -107,15 +107,16 @@ if [[ -n "${POISE_BIN:-}" ]]; then
 else
     say "building poise + poisectl ($PROFILE)..."
     if [[ "$PROFILE" == release ]]; then
-        (cd "$ROOT" && cargo build --release --bin poise --bin poisectl --bin lock-fader --bin busy-window)
+        (cd "$ROOT" && cargo build --release --bin poise --bin poisectl --bin lock-fader --bin busy-window --bin scanout-window)
     else
-        (cd "$ROOT" && cargo build --bin poise --bin poisectl --bin lock-fader --bin busy-window)
+        (cd "$ROOT" && cargo build --bin poise --bin poisectl --bin lock-fader --bin busy-window --bin scanout-window)
     fi
     BIN="$ROOT/target/$PROFILE/poise"
     CTL="$ROOT/target/$PROFILE/poisectl"
 fi
 FADER="$(dirname "$BIN")/lock-fader"
 BUSY_WINDOW="$(dirname "$BIN")/busy-window"
+SCANOUT_WINDOW="$(dirname "$BIN")/scanout-window"
 
 # 3. A private world: runtime dir, config, state, output dir.
 OUT="${VKMS_OUT:-$(mktemp -d -t poise-vkms.XXXXXX)}"
@@ -699,6 +700,95 @@ if ((${#NAMES[@]} > 1)); then
     expect "no mode was set on the other outputs" "$others" "$(others_modesets)"
 else
     say "skip the monitor on a connected port: one output only"
+fi
+
+# Direct scanout: a window like Chrome's and mpv's, with alpha in its format and an opaque region.
+if [[ -n "$WAYLAND_NAME" && -x "$SCANOUT_WINDOW" ]]; then
+    [[ -p "$OUT/scanout.in" ]] || mkfifo "$OUT/scanout.in"
+    WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 240 "$SCANOUT_WINDOW" "$CARD" \
+        <"$OUT/scanout.in" >"$OUT/scanout.log" 2>&1 &
+    SCANOUT_PID=$!
+    exec 9>"$OUT/scanout.in"
+    # direct <what>: tell the window, let it settle, and see what a second of its frames became. How
+    # many are drawn is up to the load on this machine (software rendering).
+    direct() {
+        [[ -z "$1" ]] || echo "$1" >&9
+        sleep 2
+        dump >"$OUT/dump-before.json"
+        sleep 1.5
+        dump >"$OUT/dump.json"
+        cp "$OUT/dump.json" "$OUT/dump-scanout-${1:-start}.json"
+        jq -s "map($outputs | {
+                direct: (map(.stats.direct_scanout_frames) | add),
+                alpha: (map(.stats.scanout_refused.alpha // 0) | add),
+                kms_test: (map(.stats.scanout_refused.kms_test // 0) | add),
+                format: (map(select(.last_direct_scanout) | .primary_format) | first)
+            }) | {direct: (.[1].direct - .[0].direct), alpha: (.[1].alpha - .[0].alpha),
+                  kms_test: (.[1].kms_test - .[0].kms_test), format: .[1].format}" \
+            "$OUT/dump-before.json" "$OUT/dump.json" >"$OUT/scanout.json"
+        say "     ${1:-start}: $(jq -c . "$OUT/scanout.json")"
+    }
+    went() { # went <description> <jq expression on scanout.json>
+        jq -e "$2" "$OUT/scanout.json" >/dev/null && say "ok   $1" ||
+            { say "FAIL $1"; FAILS=$((FAILS + 1)); }
+    }
+    direct ""
+    went "a window that is opaque by its region goes straight to the screen" ".direct > 10 and .alpha == 0"
+    went "it is shown in the format without alpha" '.format == "XR24"'
+    # seen <window|grey|other>: what a screenshot has in the middle of the window's screen.
+    seen() {
+        jq -r "$outputs | map(select(.last_direct_scanout))[0].name // empty" "$OUT/dump.json" >"$OUT/scanout-output"
+        WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 20 "$GRIM" -t ppm -o "$(cat "$OUT/scanout-output")" - 2>>"$OUT/grim.log" |
+            tail -n +4 | od -An -v -tu1 -w3 | awk '$2 > 150 && $1 < 100 && $3 < 100 {n++}
+                END {print (NR == 0 ? "no picture" : n > NR / 2 ? "window" : "no window")}'
+    }
+    if [[ -x "$GRIM" ]]; then
+        direct solid
+        expect "a screenshot meanwhile has the window" window "$(seen)"
+        ipc '[app_id="scanout"] poise_private always'
+        direct ""
+        went "a private window goes straight to the screen too" ".direct > 10"
+        expect "and a screenshot does not have it" "no window" "$(seen)"
+        ipc '[app_id="scanout"] poise_private off'
+    fi
+    direct note
+    went "under a notification it is drawn" ".direct == 0"
+    direct no-note
+    went "and straight to the screen once that is gone" ".direct > 10"
+    # The pointer over it, moving all the time: the cursor has a plane of its own.
+    (for i in $(seq 1 60); do ipc seat - cursor move $((i % 2 ? 9 : -9)) 3; sleep 0.05; done) &
+    direct opaque
+    wait $!
+    went "under a moving cursor it still does" ".direct > 10"
+    if [[ -x "$SWAYLOCK" ]]; then
+        env -u LD_LIBRARY_PATH WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 60 "$SWAYLOCK" -C /dev/null -c 202020 \
+            >>"$OUT/swaylock.log" 2>&1 &
+        LOCKER=$!
+        direct opaque
+        went "under a lock it does not" ".direct == 0"
+        check "the session is locked meanwhile" ".session_locked == true"
+        kill -USR1 "$(pgrep -P "$LOCKER" | head -n1)" 2>/dev/null || true
+        wait "$LOCKER" 2>/dev/null || true
+        direct opaque
+        went "after the unlock it does" ".direct > 10"
+    fi
+    direct hole
+    went "with a hole in its region it is drawn" ".direct == 0 and .alpha > 0"
+    direct half
+    went "enlarged, it goes to the screen or is drawn after the card refused it" ".direct + .kms_test > 0"
+    direct opaque
+    went "and straight to the screen again" ".direct > 10"
+    direct window
+    went "not as a tile" ".direct == 0"
+    direct fullscreen
+    went "in fullscreen again it does" ".direct > 10"
+    check "no window drawn before its texture was uploaded (direct scanout)" \
+        "$outputs | all(.stats.missing_textures == 0)"
+    check_errors "no flip timeouts or present errors around direct scanout"
+    exec 9>&-
+    wait "$SCANOUT_PID" 2>/dev/null || true
+else
+    say "skip direct scanout: no scanout-window next to $BIN"
 fi
 
 # 6. Session lock, last because it stays locked. One output is off; then a second locker takes over

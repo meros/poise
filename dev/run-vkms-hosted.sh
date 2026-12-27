@@ -3,6 +3,7 @@
 # runs `--drm` under it and is killed (kill -9) and replaced while real clients run. The screen must
 # keep its last frame (never dark), the apps must stay, a takeover must not modeset. Prints the
 # freeze per kill. See docs/LIVE_SWITCH.md.
+# The last part does it with a window that goes straight to the screen, and shares the screen over it.
 #
 #   dev/run-vkms-hosted.sh [--kills N] [--from DIR] [-- POISE ARGS]
 #
@@ -51,11 +52,18 @@ done
 [[ -n "$CARD" ]] || { echo "run-vkms-hosted: no vkms card on $SEAT; run dev/vkms-setup.sh as root" >&2; exit 3; }
 [[ -r "$CARD" && -w "$CARD" ]] || die "$CARD is not read/writable by $(id -un)"
 say "card $CARD"
+# One run at a time, with the lock of dev/run-vkms.sh: the card has one master.
+exec 8>/tmp/poise-vkms.lock
+if ! flock -n 8; then
+    say "waiting for another run on $CARD"
+    flock -w 900 8 || die "another run still has $CARD"
+fi
 
 # 2. Binaries.
-say "building poise, poisectl, poise-host, kms-watch ($PROFILE)..."
+say "building poise, poisectl, poise-host and the test programs ($PROFILE)..."
 flags=(); [[ "$PROFILE" == release ]] && flags=(--release)
-(cd "$ROOT" && cargo build "${flags[@]}" --bin poise --bin poisectl --bin poise-host --bin kms-watch)
+(cd "$ROOT" && cargo build "${flags[@]}" --bin poise --bin poisectl --bin poise-host --bin kms-watch \
+    --bin scanout-window --bin picture-taker)
 T="$ROOT/target/$PROFILE"
 BIN="$T/poise" CTL="$T/poisectl" HOST="$T/poise-host" WATCH="$T/kms-watch"
 
@@ -375,6 +383,132 @@ else
     say "skip lock: no swaylock"
 fi
 
+# 9b. A window that goes straight to the screen: the card shows the app's own buffer when Poise is
+# killed, switched, or falls back. A host of its own, with a probation, so that a new build that
+# crashes gives way to the old one, as in a login session.
+end_from="$(now_ms)"
+kill -TERM "$HOST_PID" 2>/dev/null || true
+for _ in $(seq 1 100); do kill -0 "$HOST_PID" 2>/dev/null || break; sleep 0.1; done
+[[ -n "${LOCKER:-}" ]] && { kill -KILL "$LOCKER" 2>/dev/null || true; }
+rm -f "$SOCKET" "$ADMIN" "$IPC_SOCK" "$AI_SOCK"
+HOST="$T/poise-host"
+PROBATION=6
+setsid timeout --kill-after=10 "$LIMIT" "$HOST" --seat --allow-device "$CARD" --udev-seat "$SEAT" \
+    --probation "$PROBATION" --socket "$SOCKET" -- "$BIN" --drm --seat "$SEAT" --drm-device "$CARD" --no-libinput --no-startup \
+    --config "$CONFIG" --ipc-socket "$IPC_SOCK" --ai-socket "$AI_SOCK" "${EXTRA[@]}" \
+    >"$OUT/host-direct.log" 2>&1 </dev/null &
+HOST_PID=$!
+PIDS+=("$HOST_PID")
+POISE="$(wait_ready none)"
+mkfifo "$RUNTIME/scanout.in"
+WAYLAND_DISPLAY="$WAYLAND_NAME" timeout 300 "$T/scanout-window" "$CARD" <"$RUNTIME/scanout.in" >"$OUT/scanout.log" 2>&1 &
+APPS=($!)
+PIDS+=($!)
+exec 9>"$RUNTIME/scanout.in"
+echo solid >&9
+for _ in $(seq 1 60); do (($(windows) >= 1)) && break; sleep 0.5; done
+WINDOWS=1
+direct_frames() { dump | jq "[$outputs[].stats.direct_scanout_frames] | add"; }
+goes_direct() { # goes_direct <label>: at least 10 more frames of the window in a second, within 10 s
+    local was now
+    for _ in $(seq 1 10); do
+        was="$(direct_frames || echo 0)"
+        sleep 1
+        now="$(direct_frames || echo 0)"
+        ((now - was >= 10)) && { ok "$1: the window goes straight to the screen"; return; }
+    done
+    dump >"$OUT/dump-not-direct.json" || true
+    fail "$1: the window goes straight to the screen"
+}
+goes_direct "direct"
+echo "$end_from $(now_ms)" >>"$OUT/expected-dark.txt"
+for i in 1 2 3; do
+    sleep "$PROBATION" # a kill sooner counts as a failed start
+    t="$(now_ms)"
+    kill -9 "$POISE"
+    POISE="$(wait_ready "$POISE")"
+    echo "direct-kill-$i $t $(now_ms)" >>"$OUT/events.txt"
+    after_takeover "direct-kill-$i"
+    goes_direct "direct-kill-$i"
+done
+sleep "$PROBATION"
+for how in switch crash; do
+    old="$POISE"
+    t="$(now_ms)"
+    timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch >"$OUT/direct-$how.json" 2>&1 &
+    CTL_PID=$!
+    POISE="$(wait_ready "$old")"
+    echo "direct-$how $t $(now_ms)" >>"$OUT/events.txt"
+    if [[ "$how" == switch ]]; then
+        after_takeover "direct-$how"
+        goes_direct "direct-$how"
+        wait "$CTL_PID" || true
+        check "direct-switch: the new build stays" "jq -e '.ok == true' $OUT/direct-$how.json >/dev/null"
+        continue
+    fi
+    # The new build crashes as soon as the window is on the screen again.
+    for _ in $(seq 1 100); do (($(direct_frames || echo 0) > 0)) && break; sleep 0.05; done
+    check "direct-crash: the window was on the screen before the crash" "(($(direct_frames || echo 0) > 0))"
+    t="$(now_ms)"
+    kill -SEGV "$POISE"
+    POISE="$(wait_ready "$POISE")"
+    echo "direct-fallback $t $(now_ms)" >>"$OUT/events.txt"
+    after_takeover "direct-fallback"
+    goes_direct "direct-fallback"
+    wait "$CTL_PID" || true
+    check "direct-crash: the old build came back" "jq -e '.ok == false and .fell_back == true' $OUT/direct-$how.json >/dev/null"
+done
+sleep "$PROBATION"
+# A build that takes the config, so the host lets the old one go, and then ends before it draws.
+printf '#!/bin/sh\ncase "$*" in *--check-config*) exec "%s" "$@" ;; esac\nexit 1\n' "$BIN" >"$RUNTIME/no-start"
+chmod +x "$RUNTIME/no-start"
+old="$POISE"
+t="$(now_ms)"
+timeout 60 "$HOST" --admin-socket "$ADMIN" ctl switch -- "$RUNTIME/no-start" --config "$CONFIG" >"$OUT/direct-no-start.json" 2>&1 || true
+POISE="$(wait_ready "$old")"
+echo "direct-no-start $t $(now_ms)" >>"$OUT/events.txt"
+after_takeover "direct-no-start"
+goes_direct "direct-no-start"
+check "direct-no-start: the old build came back" "jq -e '.fell_back == true' $OUT/direct-no-start.json >/dev/null"
+
+# A live share of the screen begins and ends over it: the share has the window, or not when it is
+# private, the screen goes on meanwhile, and the window is direct again afterwards.
+SHARED="$(dump | jq -r "$outputs | map(select(.last_direct_scanout))[0].name // empty")"
+frames_of() { dump | jq --arg n "$SHARED" "$outputs[] | select(.name == \$n) | .stats.frames_presented"; }
+middle() { # middle <picture>: whether its middle pixel is the window's green
+    python3 - "$1" <<'EOF2'
+import struct, sys
+try:
+    d = open(sys.argv[1], "rb").read()
+    w, h = struct.unpack("=II", d[:8])
+    r, g, b, _ = d[8 + 4 * (h // 2 * w + w // 2):][:4]
+    print("window" if g > 150 and r < 100 and b < 100 else "covered")
+except (OSError, struct.error, ValueError) as e:
+    print("no picture:", e)
+EOF2
+}
+share() { # share <label> <what the last picture must show>
+    local before after
+    rm -f "$OUT/share.rgba"
+    before="$(frames_of)"
+    for _ in $(seq 1 20); do echo "session $OUT/share.rgba"; sleep 0.1; done |
+        timeout 60 "$T/picture-taker" "$WAYLAND_NAME" >"$OUT/$1.log" 2>&1 || true
+    after="$(frames_of)"
+    say "     $1: $(grep -c '^ok' "$OUT/$1.log" || true) of 20 pictures, $((after - before)) frames on the screen"
+    check "$1: every picture came" "(($(grep -c '^ok' "$OUT/$1.log" || true) == 20))"
+    check "$1: the screen went on meanwhile" "((after - before >= 20))"
+    check "$1: the share shows '$2'" "[[ '$(middle "$OUT/share.rgba")' == '$2' ]]"
+    goes_direct "after $1"
+}
+share share-1 window
+ipc '[app_id="scanout"] poise_private on'
+share share-private covered
+ipc '[app_id="scanout"] poise_private off'
+dump >"$OUT/dump-direct.json"
+check "no missing texture, flip timeout or present error with the direct window" \
+    "jq -e '$outputs | all(.stats.missing_textures == 0 and .stats.flip_timeouts == 0 and .stats.present_errors == 0)' $OUT/dump-direct.json >/dev/null"
+exec 9>&-
+
 # 10. What the card showed: dark moments and the freeze per event, from kms.jsonl.
 sleep 0.5
 python3 - "$OUT/kms.jsonl" "$OUT/events.txt" "$OUT/expected-dark.txt" "$OUT/inactive.txt" >"$OUT/freeze.txt" <<'EOF'
@@ -430,7 +564,8 @@ check "the CRTCs never went inactive unasked (no modeset)" "[[ ! -s $OUT/inactiv
 kill -TERM "$HOST_PID" 2>/dev/null || true
 for _ in $(seq 1 100); do kill -0 "$HOST_PID" 2>/dev/null || break; sleep 0.1; done
 check "Poise never crashed by itself, also not while it ended" \
-    "! awk '/^poise-host: started/ { n++ } n > 1' $OUT/host.log | grep -aE 'fatal signal|panicked'"
+    "! awk '/^poise-host: started/ { n++ } n > 1' $OUT/host.log | grep -aE 'fatal signal|panicked' &&
+     ! grep -a panicked $OUT/host-direct.log"
 
 say "output in $OUT"
 ((FAILS == 0)) && say "PASS" || die "$FAILS checks failed"

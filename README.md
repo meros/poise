@@ -157,6 +157,7 @@ Full roadmap: [docs/ROADMAP.md](docs/ROADMAP.md).
 | [docs/SETTINGS.md](docs/SETTINGS.md) | Every setting, command and default key |
 | [docs/SWAY_PARITY.md](docs/SWAY_PARITY.md) | What differs from sway |
 | [docs/HARDWARE.md](docs/HARDWARE.md) | Refresh rate, HDR and graphics cards |
+| [docs/DIRECT_SCANOUT.md](docs/DIRECT_SCANOUT.md) | When a fullscreen picture goes straight to the screen, and why not |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Ways out of a frozen screen and other problems |
 | [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md) | Changes in each release |
 
