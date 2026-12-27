@@ -7,8 +7,10 @@ use super::copies::srgb_to;
 use super::{Canvas, Colors, FrameContext, Sampled, clip_params, covers, quad_params};
 use crate::backend::RenderError;
 use crate::edge_fill::edge_fill_texel;
-use crate::geometry::{Outline, QuadShape, quad_local_units, texture_quad_transform};
-use crate::graph::{CursorPlanePlan, DrawOp, RenderGraph};
+use crate::geometry::{
+    Outline, QuadShape, quad_local_units, shown_size, texture_quad_transform, whole_shown,
+};
+use crate::graph::{CursorPlanePlan, DrawOp, RenderGraph, SceneSpace, snapped_src};
 use crate::vulkan::device::Image;
 use crate::vulkan::geometry::scale_clip;
 use crate::vulkan::pipelines::Program;
@@ -106,6 +108,94 @@ impl FrameContext<'_> {
         )
     }
 
+    /// Draw a window ([`DrawOp::Surface`]).
+    pub(super) fn draw_window(
+        &self,
+        rec: &mut Recorder,
+        op: &DrawOp,
+        canvas: Canvas,
+        colors: &Colors,
+    ) -> Result<(), RenderError> {
+        let DrawOp::Surface {
+            surface,
+            buffer,
+            src_rect,
+            local_rect,
+            world_transform,
+            world_bounds,
+            opacity,
+            clip,
+            rounded,
+            fill_key,
+            srgb_blend,
+            mipmapped,
+            color_description,
+            rendering_intent,
+            ..
+        } = op
+        else {
+            return Ok(());
+        };
+        let Canvas {
+            origin: (ox, oy),
+            scale,
+            ..
+        } = canvas;
+        if world_bounds.w <= 0.0 || world_bounds.h <= 0.0 || *opacity <= 0.001 {
+            return Ok(());
+        }
+        let (m, size) =
+            texture_quad_transform(*local_rect, *world_bounds, *world_transform, ox, oy, scale);
+        let clip = scale_clip(*clip, scale * quad_local_units(world_transform));
+        let Some(tex) = self.textures.get(&buffer.id) else {
+            return self.draw_missing(rec, canvas, m, size, colors, *opacity, clip);
+        };
+        let (tw, th) = (tex.image.width as f32, tex.image.height as f32);
+        let shape = rounded.map_or_else(
+            || QuadShape::whole(size, clip),
+            |rounded| QuadShape::cut(rounded, *local_rect, size),
+        );
+        let shown = whole_shown(shown_size(size, world_transform), *src_rect, (tw, th));
+        if *mipmapped
+            && fill_key.is_none()
+            && SceneSpace::is_sdr_light(color_description)
+            && (shown.0 < tw * 0.85 || shown.1 < th * 0.85)
+            && let Some(level) = self.pyramids.get(surface).and_then(|p| p.select(shown))
+        {
+            let uv = tex.source_uv(*src_rect);
+            return self.draw_linear(rec, canvas, m, size, level, uv, *opacity, shape);
+        }
+        let src = if world_transform.is_pure_2d_translation() {
+            Some(snapped_src(
+                src_rect.unwrap_or(Rect::new(0.0, 0.0, tw, th)),
+                *world_bounds,
+                scale,
+                size,
+            ))
+        } else {
+            *src_rect
+        };
+        self.draw_surface(
+            rec,
+            canvas,
+            tex,
+            &SurfaceDraw {
+                transform: m,
+                size,
+                opaque: tex.opaque || buffer.opaque,
+                src,
+                opacity: *opacity,
+                shape,
+                fill_key: *fill_key,
+                srgb_blend: *srgb_blend,
+                color: colors
+                    .space
+                    .surface_transform(color_description, *rendering_intent),
+            },
+        )
+    }
+
+    /// Draw a window that turns from one picture into another ([`DrawOp::CrossfadeSurface`]).
     pub(super) fn draw_crossfade(
         &self,
         rec: &mut Recorder,

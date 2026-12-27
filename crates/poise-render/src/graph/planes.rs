@@ -322,8 +322,8 @@ pub(crate) fn analyze_direct_scanout(
         return Err(ScanoutDemotionReason::SoftwareCursorRequired);
     }
 
-    // Ignore pure background solid rects that sit strictly underneath everything, and what the
-    // shadow or blur of a window on the next output puts under a fullscreen surface here.
+    // Ignore what lies under the topmost surface and is no surface itself: background solids, and
+    // what the shadow or blur of a window on the next output puts there.
     let last_surface = paint_list
         .iter()
         .rposition(|n| n.surface_id().is_some() && node_visible_on_output(n, output_rect));
@@ -332,10 +332,9 @@ pub(crate) fn analyze_direct_scanout(
         .enumerate()
         .filter(|(_, n)| node_visible_on_output(n, output_rect))
         .filter(|(i, n)| match n.kind {
-            SceneNodeKind::SolidRect { .. } => false,
-            SceneNodeKind::WindowShadow { .. } | SceneNodeKind::BackdropBlur { .. } => {
-                last_surface.is_none_or(|last| *i > last)
-            }
+            SceneNodeKind::SolidRect { .. }
+            | SceneNodeKind::WindowShadow { .. }
+            | SceneNodeKind::BackdropBlur { .. } => last_surface.is_some_and(|last| *i > last),
             _ => true,
         })
         .map(|(_, n)| n)
@@ -348,7 +347,7 @@ pub(crate) fn analyze_direct_scanout(
         return Err(why_not_alone(&foreground));
     }
     let candidate = foreground[0];
-    if candidate.glass.is_some() {
+    if candidate.glass.is_some() || candidate.fill_key.is_some() {
         return Err(ScanoutDemotionReason::GlassEffectActive);
     }
     if candidate.opacity < 0.999 {
@@ -372,9 +371,15 @@ pub(crate) fn analyze_direct_scanout(
     let buffer = candidate
         .buffer
         .ok_or(ScanoutDemotionReason::NoBufferAttached)?;
-    if !buffer.opaque {
+    if !candidate.opaque {
         return Err(ScanoutDemotionReason::NonOpaqueBuffer);
     }
+    // A buffer with alpha whose client promises that all of it is opaque (Chrome, mpv): the
+    // framebuffer gets the format without alpha, so nothing shows through if that is wrong.
+    let buffer = BufferHandle {
+        opaque: true,
+        ..buffer
+    };
     if !candidate
         .color_description
         .scanout_compatible_with(&caps.output_color)
