@@ -70,11 +70,36 @@ They are for a file that sway does not read: sway reports them as errors.
 | `poise_look` | `edge`, `retro` | `edge` | Which look draws the desktop: [Edge, lift, glass](LOOK_EDGE.md) or Retro, in the style of early 1990s desktops. Its old name `win31` still works. `poise --look` wins over it |
 | `poise_config_error` | `on`, `off` | `on` | Shows the errors of this file on the screen: see [When a line is wrong](#when-a-line-is-wrong). `off` is for a panel that shows them itself |
 | `poise_ai_socket` | `on`, `off` | `off` | The socket for AI agents: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md). `poise --ai-socket <path>` turns it on too |
+| `poise_keep_ready <command>` | a command | none | Starts the program ahead of time, so its window opens at once: see [Windows that open at once](#windows-that-open-at-once) |
 | `poise_private_layer <namespace>` | `on`, `off`, `auto` | `auto` | Whether that panel is kept out of screen shares: see [Private windows](#private-windows) |
 | `floating_snap` | `on`, `off` | `on` | A floating window dragged to an edge or a corner of the screen takes half or a quarter of it |
 | `settle_hold_ms` | milliseconds | `50` | How long a layout change waits for the windows to draw at their new size. A drag and a resize key never wait. `0` never waits |
 
 `poise_edge` has a [section of its own](#the-look-edge).
+
+### Windows that open at once
+
+A terminal takes some hundred milliseconds to start, and its shell takes more. With this, Poise has
+one ready:
+
+```
+poise_keep_ready alacritty
+bindsym $mod+Return exec alacritty
+```
+
+Poise starts the command two seconds after login and keeps its window out of sight: it is on no
+workspace and in no list. When `exec` runs the same command, from a key or from `swaymsg`, that window
+opens where you are. About a second later the next one starts. Press the key again before that one
+is ready, and the program starts as usual.
+
+- **The command must be the same text** in both lines, after variables are filled in.
+- **It costs the memory of one more window** for each line. Write a line twice to keep two.
+- **The program started earlier.** A shell has read its startup files and its folder then, not when
+  you press the key. When the program ends by itself, another one starts. One that ends within ten
+  seconds is not started again until a `reload`.
+- **The program must open the window itself.** One that asks a running copy to do it, such as Chrome
+  or `alacritty msg`, opens its window at login. X11 apps do not work either.
+- `poise-host ctl switch` keeps the window ready. A Poise from before this setting shows it.
 
 `output` has two additions of Poise's own, the value `adaptive_sync fullscreen` and the setting
 `sdr_brightness`: see [Output](#input-output-and-seat).
@@ -278,7 +303,7 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `poise_maximize [enable\|disable\|toggle]` | A floating window fills the space that the panels leave, and goes back to its place. Fails for a tile |
 | `poise_layout ...` | A change inside that layout: `master_count`, `master_ratio`, `stack_zoom`, `promote`, `column_width`, `scroll`, `center`, `consume`, `expel`, `toggle_split`, `swap_split`, `balance`, `preselect` |
 | `poise_window_scale <factor>\|+<d>\|-<d>\|reset` | Shows a window larger or smaller, without telling the app |
-| `poise_undo`, `poise_redo` | Takes back the last change that an AI agent made, or does it again. Fails when there is none |
+| `poise_undo`, `poise_redo` | Takes back the last step, or does it again: what an AI agent changed, a tile you dropped, or an edge you dragged. Only the layout goes back: screens, settings such as gaps, and what an app says of itself stay as they are now. Fails when there is none |
 | `poise_approve`, `poise_reject` | Says yes or no to what an AI agent asks, shown at the top of the screen. Only alone in a `bindsym` or `bindcode`, and without a default key: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md#3-say-yes-or-no) |
 | `poise_private_layer <namespace> on\|off\|auto` | As the setting, which wins where the config has it. It stays, also over a reload and a live switch |
 | `poise_config_error close` | Takes the box with the errors of the config off the screen |
@@ -400,7 +425,7 @@ output`, `set`, `bindsym`, `bindcode`, `bindswitch`, `bindgesture`, `unbindgestu
 `floating_modifier`, `floating_minimum_size`, `floating_maximum_size`, `focus_follows_mouse`,
 `focus_wrapping`, `focus_on_window_activation`, `hide_edge_borders`, `mouse_warping`, `smart_gaps`,
 `smart_borders`, `titlebar_border_thickness`, `workspace_layout`, `workspace_auto_back_and_forth`,
-`xwayland`, `settle_hold_ms`, `poise_ai_socket`, `poise_overview_gesture` and `poise_strip_gesture`.
+`xwayland`, `settle_hold_ms`, `poise_keep_ready`, `poise_ai_socket`, `poise_overview_gesture` and `poise_strip_gesture`.
 `client.placeholder` and `client.background` do nothing at all, as in sway.
 
 ## Keys without a config
@@ -463,6 +488,7 @@ workspace_swipe_fingers = 4
 strip_swipe_fingers = 3
 startup_exec = []
 startup_exec_always = []
+keep_ready = []
 xwayland = "enable"
 renderer = "auto"
 ai_socket = false

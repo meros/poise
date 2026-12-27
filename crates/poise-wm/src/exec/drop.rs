@@ -5,27 +5,25 @@ use poise_math::{Point, Rect};
 use super::CommandResult;
 use crate::command::{CommandError, Direction};
 use crate::id::{NodeId, WindowId, WorkspaceId};
+use crate::layout::{Put, Spot};
 use crate::state::{ContainerChange, WmEvent, WmState};
-use crate::tiled_drop::DropTarget;
+use crate::tiled_drop::Drop;
 use crate::tree::LayoutMode;
 
 impl WmState {
-    /// Put `window` where `target` says. On a workspace that is shown it gets the focus; the user
+    /// Put `window` where `to` says. On a workspace that is shown it gets the focus; the user
     /// stays where they are when it goes to another, as with `move container to workspace`.
     pub(super) fn drop_window(
         &mut self,
         window: WindowId,
-        target: DropTarget,
+        to: Drop,
         events: &mut Vec<WmEvent>,
     ) -> CommandResult {
         let gone = || CommandError::failed("The place to drop the window at is gone");
         let Some(&id) = self.window_to_node.get(&window) else {
             return Err(CommandError::failed("No such window"));
         };
-        let tiled = !matches!(
-            target,
-            DropTarget::NewWorkspace(_) | DropTarget::Place { .. }
-        );
+        let tiled = matches!(to, Drop::Tile { .. } | Drop::Tree { .. });
         if tiled && !self.is_draggable_tile(window) {
             return Err(CommandError::failed("Only a tiled window can be dropped"));
         }
@@ -34,46 +32,31 @@ impl WmState {
         }
         let from = self.workspace_of(id).ok_or_else(gone)?;
         let old_parent = self.parent(id);
-        match target {
-            DropTarget::Workspace(ws) => {
-                if ws == from || !self.workspaces.contains_key(&ws) {
+        match to {
+            Drop::Tile { ws, at } => {
+                if !self.workspaces.contains_key(&ws) {
                     return Err(gone());
                 }
-                self.move_to_workspace_node(id, ws);
+                if ws != from && at == Spot::New && self.floats_at(id, ws) {
+                    self.move_to_workspace_node(id, ws);
+                } else if let Put::Refused(why) = self.put_tile(id, ws, at) {
+                    return Err(CommandError::failed(why));
+                }
             }
-            DropTarget::Beside { container, side } => {
+            Drop::Tree { container, side } => {
                 let ws = self.workspace_of(container).ok_or_else(gone)?;
                 if container == id || self.is_floating(container) {
                     return Err(gone());
                 }
-                if self.is_flat(ws) {
-                    self.drop_in_flat_order(id, container, side, from, ws);
-                } else if self.is_workspace_root(container) {
-                    self.drop_beside_all(id, ws, container, side);
-                } else {
+                if self.is_workspace_root(container) {
+                    self.enter(id, ws, side.opposite(), true);
+                } else if self.is_tree_seen(ws) {
                     self.drop_beside(id, container, side);
-                }
-            }
-            DropTarget::Swap(other) => {
-                let ws = self.workspace_of(other).ok_or_else(gone)?;
-                if other == id || !self.is_window(other) || self.is_floating(other) {
+                } else {
                     return Err(gone());
                 }
-                let swap = |wm: &mut Self, ws| {
-                    wm.with_engine(ws, |engine, view| engine.swap_windows(view, id, other))
-                        .unwrap_or(false)
-                };
-                let by_engine = swap(self, from);
-                if ws != from {
-                    swap(self, ws);
-                    self.swap_places(id, other);
-                } else if !by_engine {
-                    self.swap_places(id, other);
-                }
-                self.mark_dirty(from);
-                self.mark_dirty(ws);
             }
-            DropTarget::NewWorkspace(output) => {
+            Drop::NewWorkspace(output) => {
                 if !self.outputs.contains_key(&output) || self.is_sticky(id) {
                     return Err(gone());
                 }
@@ -81,16 +64,16 @@ impl WmState {
                 let ws = self.create_workspace_on(name, output);
                 self.move_to_workspace_node(id, ws);
             }
-            DropTarget::Place { workspace, x, y } => {
-                if !self.is_floating_toplevel(id) || !self.workspaces.contains_key(&workspace) {
+            Drop::Float { ws, x, y } => {
+                if !self.is_floating_toplevel(id) || !self.workspaces.contains_key(&ws) {
                     return Err(gone());
                 }
-                if workspace != from {
+                if ws != from {
                     // It follows the user on its output, whatever workspace that shows.
-                    if self.is_sticky(id) && !self.is_workspace_shown(workspace) {
+                    if self.is_sticky(id) && !self.is_workspace_shown(ws) {
                         return Err(gone());
                     }
-                    self.move_to_workspace_node(id, workspace);
+                    self.move_to_workspace_node(id, ws);
                 }
                 // On another workspace it may be a tile.
                 if self.is_floating_toplevel(id) {
@@ -100,8 +83,16 @@ impl WmState {
                 }
             }
         }
-        let to = self.workspace_of(id).ok_or_else(gone)?;
-        self.stay_after_move(id, (from, old_parent), to, events);
+        let now = self.workspace_of(id).ok_or_else(gone)?;
+        self.stay_after_move(id, (from, old_parent), now, events);
+        if let Drop::Tile {
+            at: Spot::Instead(other),
+            ..
+        } = to
+            && now == from
+        {
+            self.traded(id, other);
+        }
         self.announce(id, ContainerChange::Move, events);
         Ok(())
     }
@@ -133,16 +124,14 @@ impl WmState {
         self.lifted = Some(id);
     }
 
-    /// To a side of everything tiled on `ws`.
-    pub(super) fn drop_beside_all(
-        &mut self,
-        id: NodeId,
-        ws: WorkspaceId,
-        root: NodeId,
-        side: Direction,
-    ) {
+    /// To a side of everything in the tree of `ws`.
+    pub(crate) fn drop_beside_all(&mut self, id: NodeId, ws: WorkspaceId, side: Direction) {
         self.detach(id);
         self.reset_size(id);
+        let Some(root) = self.root_of(ws).filter(|r| !self.children(*r).is_empty()) else {
+            self.add_tiling(ws, id);
+            return;
+        };
         let layout = self.layout_of(root).unwrap_or(LayoutMode::SplitH);
         if !(layout.is_split() && layout.is_parallel_to(side)) {
             if !layout.turns_for(self.children(root).len()) {
@@ -155,7 +144,7 @@ impl WmState {
     }
 
     /// To a side of `fixed`, which is split when the containers around it lie the other way.
-    fn drop_beside(&mut self, id: NodeId, fixed: NodeId, side: Direction) {
+    pub(crate) fn drop_beside(&mut self, id: NodeId, fixed: NodeId, side: Direction) {
         let Some(parent) = self.parent(fixed) else {
             return;
         };
@@ -173,29 +162,5 @@ impl WmState {
             }
         }
         self.add_sibling(fixed, id, side.is_forward());
-    }
-
-    /// Next to a window of a workspace whose engine places the windows.
-    fn drop_in_flat_order(
-        &mut self,
-        id: NodeId,
-        fixed: NodeId,
-        side: Direction,
-        from: WorkspaceId,
-        ws: WorkspaceId,
-    ) {
-        if from != ws {
-            self.add_sibling(fixed, id, side.is_forward());
-            self.reset_size(id);
-        }
-        let by_engine = self
-            .with_engine(ws, |engine, view| {
-                engine.place_window(view, id, fixed, side)
-            })
-            .unwrap_or(false);
-        if from == ws && !by_engine {
-            self.add_sibling(fixed, id, side.is_forward());
-        }
-        self.mark_dirty(ws);
     }
 }

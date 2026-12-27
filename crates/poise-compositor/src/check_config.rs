@@ -77,6 +77,7 @@ pub fn check(config: &PoiseConfig, path: Option<PathBuf>) -> ConfigReport {
         .startup_exec
         .iter()
         .chain(&config.startup_exec_always)
+        .chain(&config.keep_ready)
     {
         if let Some(bin) = first_word(cmd)
             && !on_path(bin)

@@ -193,6 +193,34 @@ fn super_and_the_right_button_move_the_nearest_edge_from_inside_a_tile() {
     assert!(d.has_pointer());
 }
 
+/// A swipe and the overview take the screen from under an edge in the hand: it stays where it is,
+/// as one step to undo, and the button does nothing more.
+#[test]
+fn an_edge_held_while_the_workspaces_move_stays_and_can_be_undone() {
+    let swipe = ["poise_gesture_begin swipe 4", "poise_gesture_update -40 0"];
+    for take in [&["poise_overview open"][..], &swipe[..]] {
+        let mut d = Desk::new();
+        let start = d.edge();
+        d.to(start, 300.0);
+        d.button(BTN_LEFT, true);
+        d.to(start + 150.0, 300.0);
+        for command in take {
+            d.comp.run_command(command);
+        }
+        d.to(start + 300.0, 300.0);
+        d.button(BTN_LEFT, false);
+        d.comp.run_command("poise_gesture_end cancel");
+        d.comp.run_command("poise_overview close");
+        d.settle();
+        let off = d.edge() - start;
+        assert!((off - 150.0).abs() < 1.1, "{take:?}: it moved by {off}");
+        d.comp.run_command("poise_undo");
+        d.settle();
+        assert!((d.edge() - start).abs() < 0.6, "{take:?}: undone");
+        assert_eq!(d.buttons(), 0, "{take:?}");
+    }
+}
+
 #[test]
 fn a_button_that_a_client_holds_and_a_window_above_keep_the_pointer() {
     let mut d = Desk::new();

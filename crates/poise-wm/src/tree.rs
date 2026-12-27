@@ -247,6 +247,24 @@ fn is_unit_scale(scale: &f32) -> bool {
 }
 
 impl WindowMeta {
+    /// Take over from `now` what is not the layout's: what the app says of itself, whether it
+    /// wants attention, and that it is private.
+    pub(crate) fn keep_facts(&mut self, now: &Self) {
+        *self = Self {
+            border: self.border,
+            title_format: self.title_format.take(),
+            annotation: std::mem::take(&mut self.annotation),
+            blur: self.blur,
+            shadows: self.shadows,
+            view_scale: self.view_scale,
+            border_width: self.border_width,
+            corner_radius: self.corner_radius,
+            dim_inactive: self.dim_inactive,
+            opacity: self.opacity,
+            ..now.clone()
+        };
+    }
+
     /// Sway `app_id`: only Wayland-native windows have one.
     #[must_use]
     pub fn wayland_app_id(&self) -> Option<&str> {
@@ -667,12 +685,12 @@ impl Container {
             && self.kind == other.kind
             && self.width_fraction == other.width_fraction
             && self.height_fraction == other.height_fraction
-            && self.rect == other.rect
+            && self.rect.approx_eq(other.rect, 0.05)
             && self.marks == other.marks
             && self.floating == other.floating
             && self.float_reason == other.float_reason
-            && self.floating_rect == other.floating_rect
             && self.maximised == other.maximised
+            && self.floating_rect.approx_eq(other.floating_rect, 0.05)
             && self.scratchpad_area == other.scratchpad_area
             && self.sticky == other.sticky
             && self.fullscreen == other.fullscreen

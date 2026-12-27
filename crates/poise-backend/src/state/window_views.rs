@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_math::{Mat4, Rect, Spring, SpringConfig, SpringUnit};
+use poise_math::{Mat4, Rect, SpringConfig, SpringUnit};
 use poise_scene::{
     Covers, HitTag, RoundedRect, SceneNodeId, SceneNodeKind, SurfaceId, SurfaceSet, ViewCut,
 };
@@ -399,14 +399,12 @@ impl PoiseState {
         let ms = self.engine_config.crossfade_ms.unwrap_or(0.0);
         let config =
             SpringConfig::critically_damped_in(f64::from(ms)).with_unit(SpringUnit::Normalized);
-        let mut spring = Spring::new(1.0, config);
-        spring.set_target(0.0);
         if let Some(node) = self.scene.get_mut(group) {
             node.hit = HitTag::Inert;
             node.z_index = 1;
             node.transform = transform;
-            node.anim_opacity = Some(spring);
         }
+        self.scene.fade_node(group, 0.0, config);
         let node = self.add_part(group, kind, rect, 0);
         drawn.fade = Some(DrawnFade {
             picture: fade.picture,
@@ -426,10 +424,7 @@ impl PoiseState {
             let Some(fade) = &view.fade else {
                 continue;
             };
-            let runs = self.scene.get(fade.group).is_some_and(|n| {
-                (n.anim_opacity.as_ref()).is_some_and(|spring| !spring.is_settled())
-            });
-            if runs {
+            if self.scene.node_fades(fade.group) {
                 running.insert(fade.picture);
             } else {
                 self.scene.remove_node(fade.group);

@@ -191,6 +191,19 @@ pub enum SwapTarget {
     Mark(String),
 }
 
+/// Where a container goes with `move <direction>` that is at the edge of its workspace.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Beyond {
+    /// To what the next output that way shows, and the user goes along.
+    #[default]
+    Output,
+    /// To this workspace, which is in sight, as in the overview. The user stays.
+    Workspace(crate::WorkspaceId),
+    /// Nothing is in sight there.
+    Nothing,
+}
+
 /// Atomic commands accepted by `WmState`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum WmCommand {
@@ -251,15 +264,9 @@ pub enum WmCommand {
     MoveDirectionBy {
         direction: Direction,
         px: f32,
-    },
-    /// A `move <direction>` in the overview, where every workspace is in sight: at the edge of its
-    /// workspace the container goes to `beyond`, and the user stays where they are. No text
-    /// command says this.
-    MoveShown {
-        direction: Direction,
-        px: f32,
-        /// `None`: nothing is shown further that way.
-        beyond: Option<crate::WorkspaceId>,
+        /// No text command says another one than [`Beyond::Output`].
+        #[serde(default)]
+        beyond: Beyond,
     },
     MovePosition {
         target: PositionTarget,
@@ -368,7 +375,7 @@ pub enum WmCommand {
     /// Put a dragged tile where the pointer let it go, and focus it. No text command says this.
     DropWindow {
         window: WindowId,
-        target: crate::tiled_drop::DropTarget,
+        to: crate::tiled_drop::Drop,
     },
     /// `resize grow|shrink <edge> [<amount> [or <amount>]]`; shrinking is a negative amount.
     Resize {

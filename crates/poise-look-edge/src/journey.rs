@@ -11,83 +11,20 @@
 //!
 //! The desktop is state, so it does not say that something was moved. The look sees it: what was
 //! drawn in one space, or on one output, is now in another.
+//!
+//! What flies is drawn at its place as the picture shows it now, and the rest of the way there
+//! ([`SceneGraph::move_frame`], [`SceneGraph::move_view_through`]): so it arrives, however the
+//! picture moves meanwhile.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_desktop::{Desktop, GroupId, Item, Motion, Space, SpaceId, View};
-use poise_math::Point;
-use poise_scene::{NodeView, SceneGraph, SceneNodeId};
-use poise_types::{OutputId, WindowId};
+use poise_desktop::{Desktop, GroupId, Item, Motion, SpaceId};
+use poise_math::{Point, Rect};
+use poise_scene::{SceneGraph, SceneNodeId};
+use poise_types::OutputId;
 
-use crate::cover::shift_tree;
 use crate::edge::bar_of;
 use crate::reconciler::{SceneReconciler, ungroup};
-
-/// The way of something to its place in a picture, above all of them.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Flight {
-    /// What it hangs under until it is there.
-    pub(crate) above: SceneNodeId,
-    /// How the picture shows its space, scaled around this point.
-    pub(crate) to: View,
-    pub(crate) around: Point,
-}
-
-impl Flight {
-    pub(crate) fn new(above: SceneNodeId, space: &Space) -> Self {
-        Self {
-            above,
-            to: space.view,
-            around: space.pivot,
-        }
-    }
-
-    /// How what is scaled around `pivot` is shown at its place in the picture.
-    pub(crate) fn view(&self, pivot: Point) -> NodeView {
-        let shown = |at: f32, around: f32, by: f32| around + by + (at - around) * self.to.scale;
-        NodeView {
-            offset: Point::new(
-                shown(pivot.x, self.around.x, self.to.offset.x) - pivot.x,
-                shown(pivot.y, self.around.y, self.to.offset.y) - pivot.y,
-            ),
-            scale: self.to.scale,
-            opacity: self.to.opacity,
-        }
-    }
-
-    /// Whether `node`, which flies, is at its place in the picture.
-    pub(crate) fn is_over(&self, node: SceneNodeId, scene: &SceneGraph) -> Option<bool> {
-        let (now, to) = (scene.node_view(node)?, self.view(scene.view_pivot(node)?));
-        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
-        Some(
-            scene.node_view_settled(node)
-                && near(now.offset.x, to.offset.x)
-                && near(now.offset.y, to.offset.y)
-                && (now.scale - to.scale).abs() < 1e-3,
-        )
-    }
-}
-
-/// Let what hangs under the view `node`, now around `from`, have its new place around `to` at
-/// once, drawn where it is: the view alone brings it there. Places on two screens are far apart,
-/// and a place that glided while the scale changes would go there in a wide bow.
-pub(crate) fn place_ahead(scene: &mut SceneGraph, node: SceneNodeId, from: Point, to: Point) {
-    let (Some(view), Some(pivot)) = (scene.node_view(node), scene.view_pivot(node)) else {
-        return;
-    };
-    let by = Point::new(to.x - from.x, to.y - from.y);
-    if by.x.abs() < 0.01 && by.y.abs() < 0.01 && pivot == to {
-        return;
-    }
-    let drawn = |from: f32, pivot: f32| pivot + (from - pivot) * view.scale;
-    let shift = Point::new(drawn(from.x, pivot.x) - to.x, drawn(from.y, pivot.y) - to.y);
-    let below = scene.get(node).map(|n| n.children.clone());
-    for child in below.unwrap_or_default() {
-        shift_tree(scene, child, by.x, by.y);
-    }
-    // It scales around `to` from the next `move_view` on.
-    scene.shift_view(node, shift);
-}
 
 /// The titles of a group on their way.
 #[derive(Debug, Clone, Copy)]
@@ -96,15 +33,16 @@ pub(crate) struct StripFlight {
     pub(crate) node: SceneNodeId,
     /// The windows of the group wait for their clients, and so do the titles.
     pub(crate) waits: bool,
+    /// Where they are laid out under it.
+    pub(crate) bar: Rect,
 }
 
 /// Where something was in the last pass.
 type Home = (Option<SpaceId>, Option<OutputId>);
 
-/// Where everything was in the last pass with an overview, and the titles that fly.
+/// Where the titles and pictures were in the last pass with an overview, and the titles that fly.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Journeys {
-    windows: BTreeMap<WindowId, Home>,
     groups: BTreeMap<GroupId, Home>,
     spaces: BTreeMap<SpaceId, Option<OutputId>>,
     /// Pictures that went to another output with this pass.
@@ -130,8 +68,8 @@ impl Journeys {
 }
 
 impl SceneReconciler {
-    /// Before the spaces are drawn: let what is in another picture than before leave the old one,
-    /// from where it is drawn.
+    /// Before the spaces are drawn: find the pictures that went to another output, and let the
+    /// titles that are in another picture than before leave the old one, from where they are drawn.
     pub(crate) fn step_journeys(&mut self, desktop: &Desktop, scene: &mut SceneGraph, now_ms: u64) {
         let mut journeys = std::mem::take(&mut self.journeys);
         let in_pictures = desktop.spaces.iter().any(|s| s.picture.is_some());
@@ -159,31 +97,23 @@ impl SceneReconciler {
         }
         journeys.spaces = spaces;
 
-        let mut windows = BTreeMap::new();
         let mut groups = BTreeMap::new();
-        for item in &desktop.items {
-            let now = home(item.space());
-            match item {
-                Item::Window(p) => {
-                    let moved = journeys.windows.get(&p.window).is_some_and(|w| *w != now);
-                    if moved && is_picture(p.space) {
-                        self.lift_window(p, scene, now_ms);
-                    }
-                    windows.insert(p.window, now);
-                }
-                Item::Group(g) => {
-                    let moved = journeys.groups.get(&g.id).is_some_and(|w| *w != now);
-                    if moved
-                        && is_picture(g.space)
-                        && !journeys.strips.contains_key(&g.id)
-                        && let Some(node) = self.lift_strip(g.id, scene, now_ms)
-                    {
-                        let flight = StripFlight { node, waits: false };
-                        journeys.strips.insert(g.id, flight);
-                    }
-                    groups.insert(g.id, now);
-                }
+        for g in desktop.groups() {
+            let now = home(g.space);
+            let moved = journeys.groups.get(&g.id).is_some_and(|w| *w != now);
+            if moved
+                && is_picture(g.space)
+                && !journeys.strips.contains_key(&g.id)
+                && let Some((node, bar)) = self.lift_strip(g.id, scene, now_ms)
+            {
+                let flight = StripFlight {
+                    node,
+                    waits: false,
+                    bar,
+                };
+                journeys.strips.insert(g.id, flight);
             }
+            groups.insert(g.id, now);
         }
         journeys.strips.retain(|id, flight| {
             let stays = groups.contains_key(id);
@@ -192,19 +122,13 @@ impl SceneReconciler {
             }
             stays
         });
-        journeys.windows = windows;
         journeys.groups = groups;
         self.journeys = journeys;
     }
 
     /// Before the titles are drawn: let those that fly go on together with their windows, and end
     /// the flights that are over.
-    pub(crate) fn step_strip_flights(
-        &mut self,
-        desktop: &Desktop,
-        scene: &mut SceneGraph,
-        now_ms: u64,
-    ) {
+    pub(crate) fn step_strip_flights(&mut self, desktop: &Desktop, scene: &mut SceneGraph) {
         if self.journeys.strips.is_empty() {
             return;
         }
@@ -219,20 +143,28 @@ impl SceneReconciler {
             if strip.waits {
                 continue;
             }
-            let space = g.space.and_then(|s| desktop.space(s));
-            let flight = space.map(|s| Flight::new(scene.root, s));
-            let flight = flight.filter(|f| f.is_over(strip.node, scene) == Some(false));
-            let around = scene.get(strip.node).map(|n| n.local_rect.center());
-            let (Some(flight), Some(around)) = (flight, around) else {
+            let bar = bar_of(g);
+            let picture = g.space.and_then(|s| self.space_group(s));
+            let there = scene.flies_to(strip.node) == picture
+                && strip.bar == bar
+                && scene.node_view_settled(strip.node);
+            let Some(picture) = picture.filter(|_| !there) else {
                 ungroup(scene, strip.node);
                 strips.remove(&g.id);
                 continue;
             };
-            let bar = bar_of(g);
-            let pivot = bar.center();
-            place_ahead(scene, strip.node, around, pivot);
             let how = self.spring_for(Motion::Settle);
-            scene.move_view(strip.node, flight.view(pivot), pivot, how, now_ms);
+            if strip.bar != bar {
+                let scale = scene.node_view(strip.node).map_or(1.0, |v| v.scale);
+                let (from, to) = (strip.bar.center(), bar.center());
+                let by = Point::new((from.x - to.x) * scale, (from.y - to.y) * scale);
+                // The other half of the way is that of the titles among each other.
+                let between = Point::new(to.x - from.x, to.y - from.y);
+                scene.shift_rects(strip.node, between);
+                scene.shift_view(strip.node, by, how);
+                strip.bar = bar;
+            }
+            scene.move_view_through(strip.node, picture, how);
             let z = self.height_of(index);
             if let Some(n) = scene.get_mut(strip.node)
                 && (n.z_index != z || n.local_rect != bar)

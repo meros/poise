@@ -1130,7 +1130,7 @@ fn resize_crossfade_shrink_grow_mixed_edge_fill_keyboard_and_interactive() {
         reconciler
             .resize_crossfades
             .get(&w1)
-            .is_some_and(|rc| rc.by_key),
+            .is_some_and(|rc| rc.duration_ms < 20.0),
         "incremental keyboard resize must activate the resize spring"
     );
     // The clip is there within two frames.
@@ -1295,7 +1295,7 @@ fn a_window_resized_by_the_pointer_follows_it_with_no_lag_and_no_crossfade() {
 }
 
 #[test]
-fn a_window_scaled_by_the_wm_is_drawn_through_a_view_node() {
+fn a_window_scaled_by_the_wm_is_drawn_smaller_in_its_place() {
     let mut wm = WmState::new();
     wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
     let (w1, _) = wm.open_window("video", "mpv");
@@ -1303,44 +1303,42 @@ fn a_window_scaled_by_the_wm_is_drawn_through_a_view_node() {
     let mut fx = LookRig::new(ReconcilerConfig::default());
     fx.reconcile(&wm, &mut scene, 0);
     let group = fx.look.group_node_for_window(w1).expect("group");
-    assert_eq!(scene.get(group).unwrap().parent, Some(scene.root));
+    let scale = |scene: &SceneGraph| {
+        let transform = scene.world_transform(group).expect("transform");
+        transform.approx_2d_scale().0
+    };
 
     wm.run_commands("poise_window_scale 0.5");
     let mut now = 16;
     fx.reconcile(&wm, &mut scene, now);
     scene.tick(1.0 / 60.0);
-    let first = scene.get(group).unwrap().parent.expect("a parent");
-    let first = scene.node_view(first).expect("a view");
-    assert!(first.scale > 0.9, "the scale animates from 1: {first:?}");
-    for _ in 0..240 {
-        now += 16;
-        fx.reconcile(&wm, &mut scene, now);
-        scene.tick(1.0 / 60.0);
-    }
-    let view_node = scene.get(group).unwrap().parent.expect("a parent");
-    assert_ne!(view_node, scene.root);
-    let view = scene.node_view(view_node).expect("a view");
-    assert!((view.scale - 0.5).abs() < 0.01, "{view:?}");
+    let first = scale(&scene);
+    assert!(first > 0.9 && first < 1.0, "the scale goes from 1: {first}");
+    let mut settle = |fx: &mut LookRig, wm: &WmState, scene: &mut SceneGraph| {
+        for _ in 0..240 {
+            now += 16;
+            fx.reconcile(wm, scene, now);
+            scene.tick(1.0 / 60.0);
+        }
+    };
+    settle(&mut fx, &wm, &mut scene);
+    assert!((scale(&scene) - 0.5).abs() < 0.01);
     // The surface is drawn at half size around the window's center.
     let surface = fx.look.node_for_window(w1).expect("surface");
-    let world = scene.world_transform(surface).expect("transform");
+    let drawn = scene.world_bounds(surface).expect("bounds");
     let rect = wm.window_rect(w1).expect("rect");
-    let corner = world.transform_point_2d(poise_math::Point::new(rect.x, rect.y));
     let center = rect.center();
-    assert!(
-        (corner.x - (center.x - rect.w / 4.0)).abs() < 2.0,
-        "{corner:?}"
+    let half = Rect::new(
+        center.x - rect.w / 4.0,
+        center.y - rect.h / 4.0,
+        rect.w / 2.0,
+        rect.h / 2.0,
     );
+    assert!(drawn.approx_eq(half, 2.0), "{drawn:?} is not {half:?}");
 
-    // Back to 1: it settles back and the group returns to its space.
     wm.run_commands("poise_window_scale reset");
-    for _ in 0..240 {
-        now += 16;
-        fx.reconcile(&wm, &mut scene, now);
-        scene.tick(1.0 / 60.0);
-    }
-    assert_eq!(scene.get(group).unwrap().parent, Some(scene.root));
-    assert!(scene.get(view_node).is_none());
+    settle(&mut fx, &wm, &mut scene);
+    assert!((scale(&scene) - 1.0).abs() < 1e-6);
 }
 
 /// A strip is cut to `Space.clip`, its output, by a still parent of its space group: the
@@ -2250,7 +2248,7 @@ fn moving_the_held_window_alone_draws_what_a_full_pass_draws() {
                 let mut stack = vec![nodes.group_node];
                 while let Some(id) = stack.pop() {
                     let n = scene.get(id).expect("node");
-                    all.push((n.local_rect, n.visible, n.z_index, n.anim_rect.is_some()));
+                    all.push((n.local_rect, n.visible, n.z_index, scene.rect_moves(id)));
                     stack.extend(n.children.iter().copied());
                 }
             }
@@ -2450,7 +2448,7 @@ fn a_carried_tile_is_under_the_pointer_and_goes_on_from_there() {
             let scroll = engine.is_some() && drop;
             assert!(scroll || (a.x - b.x).abs() < 1.0, "{before:?} {rest:?}");
             let nodes = fx.look.window_nodes[&w2];
-            assert!(nodes.view_node.is_none() && !nodes.carried, "at rest again");
+            assert!(!nodes.loose, "at rest again");
             assert!(!fx.look.edge.running() && !scene.has_active_animations());
             assert_eq!(fx.look.edge.preview_groups().count(), 0);
         }
@@ -2589,7 +2587,7 @@ fn the_preview_of_a_drop_is_below_the_copy_and_the_well_below_the_tiles() {
         fx.draw(&wm, &mut scene, now, 0.008);
     }
     let z = |id| scene.get(id).expect("node").z_index;
-    let copy = z(fx.look.window_nodes[&w2].view_node.expect("carried"));
+    let copy = z(fx.look.window_nodes[&w2].group_node);
     let tile = z(fx.look.window_nodes[&w1].group_node);
     let previews: Vec<_> = fx.look.edge.preview_groups().collect();
     let [well, drop] = previews[..] else {

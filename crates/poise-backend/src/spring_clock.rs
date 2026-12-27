@@ -84,6 +84,16 @@ impl SpringClock {
         dt
     }
 
+    /// How long before `now` the frame drawn last is, while something moves.
+    #[must_use]
+    pub fn since(&self, now: Duration) -> Duration {
+        if self.running && !self.loose {
+            now.saturating_sub(self.at).min(MAX_SPRING_STEP)
+        } else {
+            Duration::ZERO
+        }
+    }
+
     /// Whether a spring runs now, after a pass over the scene.
     pub const fn ran(&mut self, running: bool) {
         self.running = running;
@@ -127,6 +137,20 @@ mod tests {
     /// scene, ticked by each output's vblank, with the first tick from `post_dispatch` capped at
     /// the fastest output's frame. What the 60 Hz output shows moves on its first frame and never
     /// moves by more than one of its own frames (no frame without a step, no double step).
+    #[test]
+    fn a_cause_between_two_refreshes_has_its_own_time() {
+        let mut clock = SpringClock::default();
+        let flip = Duration::from_secs(3);
+        assert_eq!(clock.since(flip), Duration::ZERO, "from rest");
+        clock.to_refresh(flip, HZ_120);
+        clock.ran(true);
+        assert_eq!(clock.since(flip + US * 3_000), US * 3_000);
+        assert_eq!(clock.since(flip - US * 3_000), Duration::ZERO);
+        assert_eq!(clock.since(flip + Duration::from_secs(1)), MAX_SPRING_STEP);
+        clock.ran(false);
+        assert_eq!(clock.since(flip + US * 3_000), Duration::ZERO);
+    }
+
     #[test]
     fn two_outputs_at_different_rates_show_no_missing_or_double_step() {
         let fast = Duration::from_nanos(1_000_000_000_000 / 120_000);

@@ -9,7 +9,7 @@ use poise_desktop::{
 };
 use poise_input::SceneHit;
 use poise_look_edge::{ReconcilerConfig, SceneReconciler};
-use poise_math::{Corners, Point, Rect};
+use poise_math::{Point, Rect};
 use poise_scene::{SceneGraph, SceneNodeKind};
 use poise_shell::DecorationWish;
 use poise_testkit::world_of;
@@ -24,15 +24,20 @@ struct Fixture {
     wm: WmState,
     look: SceneReconciler,
     scene: SceneGraph,
+    cache: DesktopCache,
     window: WindowId,
 }
 
 impl Fixture {
     /// A tile, and a floating window over it at (300, 200), 400 by 240 with its frame.
     fn new(decoration: DecorationWish) -> Self {
+        Self::with(decoration, false)
+    }
+
+    fn with(decoration: DecorationWish, animate_layout: bool) -> Self {
         let mut look = SceneReconciler::new(ReconcilerConfig {
             corner_radius: 14.0,
-            animate_layout: false,
+            animate_layout,
             border_width: BORDER,
             ..ReconcilerConfig::default()
         });
@@ -60,24 +65,30 @@ impl Fixture {
             wm,
             look,
             scene: SceneGraph::new(),
+            cache: DesktopCache::default(),
             window,
         }
     }
 
     fn desktop(&mut self) -> Desktop {
         let metrics = self.look.output_metrics(self.wm.outputs.keys().copied());
-        let mut cache = DesktopCache::default();
-        cache.desktop(&self.wm, metrics, &BTreeMap::new()).clone()
+        self.cache
+            .desktop(&self.wm, metrics, &BTreeMap::new())
+            .clone()
     }
 
     fn draw(&mut self, desktop: &Desktop) {
+        self.draw_at(desktop, 0);
+    }
+
+    fn draw_at(&mut self, desktop: &Desktop, now_ms: u64) {
         let around = Surroundings {
             held: &BTreeSet::new(),
             layer_effects: &BTreeMap::new(),
         };
         let world = world_of(&self.wm);
         self.look
-            .reconcile(desktop, &world, &around, &mut self.scene, 0);
+            .reconcile(desktop, &world, &around, &mut self.scene, now_ms);
     }
 
     /// Show the floating window `zoom` times as large with the same place on the screen, as the
@@ -182,7 +193,7 @@ fn an_app_with_its_own_bar_has_edges_and_all_its_corners() {
     );
     let content = f.look.node_for_window(f.window).expect("drawn");
     let clip = f.scene.get(content).and_then(|n| n.clip).expect("round");
-    assert_eq!(clip.corners, Corners::All);
+    assert_eq!(clip.past, [0.0; 2]);
 }
 
 #[test]
@@ -202,8 +213,9 @@ fn bar_and_content_share_the_corners_of_the_window() {
     // Concentric with the border around them.
     assert_eq!((above.radius, below.radius), (12.0, 12.0));
     assert_eq!(
-        (above.corners, below.corners),
-        (Corners::Top, Corners::Bottom)
+        (above.past, below.past),
+        ([0.0, 24.0], [24.0, 0.0]),
+        "two pieces of one shape"
     );
     assert_eq!(bar.local_rect.bottom(), r.y, "nothing between the two");
     assert_eq!((bar.local_rect.x, bar.local_rect.w), (r.x, r.w));
@@ -267,4 +279,70 @@ fn the_bar_goes_with_its_frame_and_leaves_nothing() {
     let p = desktop.placement(f.window).expect("placed");
     assert_eq!(p.frame.kind, FrameKind::Normal);
     assert_eq!(f.part(p.outer.center().x, p.outer.y + 1.0), None);
+}
+
+/// The bar is a part of the window's place: it comes and goes on the same way as the window, with
+/// the content right below it in every frame.
+#[test]
+fn the_bar_glides_with_its_window() {
+    let mut f = Fixture::with(DecorationWish::Server, true);
+    let mut now = 0;
+    let mut settle = |f: &mut Fixture| {
+        let desktop = f.desktop();
+        let mut seen = Vec::new();
+        for _ in 0..90 {
+            f.draw_at(&desktop, now);
+            f.scene.tick_f64(0.016);
+            now += 16;
+            let group = f.look.group_node_for_window(f.window).expect("drawn");
+            let frame = f.scene.frame(group).expect("a place");
+            let content = f.look.node_for_window(f.window).expect("drawn");
+            let content = f.scene.world_bounds(content).expect("on screen");
+            let (_, high) = frame.title();
+            seen.push(high);
+            let titles = (f.scene.nodes.iter()).filter(|(_, n)| {
+                n.visible && n.hit == poise_scene::HitTag::Shell(poise_desktop::frame_tag(f.window))
+            });
+            for (id, n) in titles {
+                let part = f.scene.part_of(group, *id).expect("it follows the window");
+                if part.hold == poise_scene::Hold::Title {
+                    let bar = f.scene.world_bounds(*id).expect("on screen");
+                    assert!(
+                        (bar.bottom() - content.y).abs() < 0.01,
+                        "{bar:?} {content:?}"
+                    );
+                    assert!((bar.h - high).abs() < 0.01 && bar.x == content.x);
+                    let round = frame.radius - frame.ring > 0.1;
+                    let below = n.clip.is_some_and(|c| c.past[1] > 0.0);
+                    assert_eq!(round, below, "cut out of the shape of the window");
+                }
+            }
+        }
+        seen
+    };
+    assert!(settle(&mut f).iter().all(|h| (h - BAR).abs() < 0.01));
+    for (line, to) in [
+        ("floating disable", 0.0),
+        ("floating enable", BAR),
+        ("poise_maximize enable", BAR),
+        ("fullscreen enable", 0.0),
+        ("fullscreen disable", BAR),
+        ("border pixel", 0.0),
+        ("border normal", BAR),
+    ] {
+        let from = *settle(&mut f).last().expect("frames");
+        for result in f.wm.run_commands(line).1 {
+            result.expect(line);
+        }
+        let seen = settle(&mut f);
+        assert!((seen[89] - to).abs() < 0.01, "{line}: {seen:?}");
+        if from != to {
+            let between = |h: &&f32| **h > 1.0 && **h < BAR - 1.0;
+            assert!(seen.iter().filter(between).count() > 3, "{line}: {seen:?}");
+        }
+        assert!(
+            seen.iter().all(|h| *h > -0.01 && *h < BAR + 1.0),
+            "{line}: {seen:?}"
+        );
+    }
 }

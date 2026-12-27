@@ -111,16 +111,16 @@ macro_rules! squircle_sdf_glsl {
     () => {
         r#"
 // A negative radius leaves the top corners square, a negative n the bottom ones: the shape goes on
-// past them.
+// past them, by as much as leaves room for the round ones.
 float sd_squircle(vec2 p, vec2 size, float radius, float n) {
     if (radius < 0.0) {
         radius = -radius;
-        p.y += radius;
-        size.y += radius;
+        p.y += 2.0 * radius;
+        size.y += 2.0 * radius;
     }
     if (n < 0.0) {
         n = -n;
-        size.y += radius;
+        size.y += 2.0 * radius;
     }
     vec2 half_sz = size * 0.5;
     vec2 d = abs(p - half_sz);

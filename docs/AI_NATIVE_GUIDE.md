@@ -133,7 +133,7 @@ poisectl ai focus-guard disable
 ## 5. What an agent does
 
 Commands are the sway and Poise commands of [SETTINGS.md](SETTINGS.md), run in one step that one
-undo takes back. An agent with a token runs only those that arrange windows and workspaces, and
+undo takes back, except for settings such as gaps. An agent with a token runs only those that arrange windows and workspaces, and
 `exec` when its role may start programs. The others are refused, such as `for_window`, `exit`,
 `reload`, `output` and `gaps`. Only a token of the role `admin` without `--workspaces` runs them
 all. With `dry_run` nothing changes, and the answer says what would. The `node_id` of a window in

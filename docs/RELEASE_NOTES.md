@@ -125,6 +125,14 @@ Full steps are in [INSTALL.md](INSTALL.md).
 - **Master-stack:** `poise_layout stack_zoom toggle` shows the windows beside the master zoomed out,
   and `poise_layout promote` makes the focused window the master. Neither has a default key. X11
   apps look less sharp when zoomed out. [How it works](LAYOUTS.md#zoom-out-the-stack-and-promote)
+- **All layouts but the manual one:** `focus` and `move` go to the window that is there, so in
+  master-stack `focus left` goes from the stack to the master. `focus next` and `focus prev` go through
+  all windows and around. A step and the step back bring everything back. `move` goes for the whole
+  group after `focus parent` when its windows lie together. A layout starts with the order that the last
+  one had, and the manual tree is as you left it. [How a layout works](LAYOUTS.md#how-a-layout-works)
+- **Fixed in the layouts:** Members of a tabbed group are all shown in master-stack, dwindle, and the
+  strip; their places were empty. `move` no longer changes which window is fullscreen. A window of the
+  strip starts to float where you see it. Focus from another screen enters at the edge it comes over.
 - **Dwindle:** `poise_engine dwindle` tiles by itself: each new window takes half of the focused
   one, along its longer side. `poise_layout preselect left` picks the side of the next one. It has
   no default key. Before `ctl back` to an older build, set those workspaces to `poise_engine
@@ -152,6 +160,10 @@ Full steps are in [INSTALL.md](INSTALL.md).
 - **Workspace motion:** A switch fades one workspace out and the next one in, a little smaller below
   it, and keys go there at once. Moving a workspace between screens is one motion. Use
   `poise_edge { animation move off }` for a cut. Animations step evenly when the computer is busy.
+- **Windows move as one:** A window's place, zoom, border, corners and titles, and the scroll of its
+  workspace, wait for slow apps together and then move together. A tile goes straight to its place
+  after a resize key: it swung past it before. `stack_zoom` and `poise_window_scale` grow or shrink
+  the content in a frame that stands still. The same change looks the same at any refresh rate.
 - **Two moving screens:** When two screens move at once, a frame can wait for one of the other
   screen that is due sooner. The gain is small: in a test at the lowest graphics speed, a 120 Hz
   screen got a new picture at 63 % of its refreshes instead of 59.5 %, and a 60 Hz one at 97.8 %
@@ -175,6 +187,11 @@ Full steps are in [INSTALL.md](INSTALL.md).
   what the screen shows. Every window along them can be picked, dragged and dropped beside.
 - **Translucent windows in the overview:** They are as see-through there as on their workspace.
   Before, they were more see-through.
+- **A window in the hand stays there:** Drag a window and open or close the overview, or swipe to
+  another workspace: it stays under the pointer, and lands where you let it go. In a swipe that is
+  the workspace you see below it. [How it works](ENGINE_AND_SHELL.md#who-has-the-pointer)
+- **Commands in the overview:** A held key, a tap, a gesture and a lid switch now act on the marked
+  window, as keys do. They acted on the focused one.
 - **Gestures:** Choose what follows your fingers. [Gestures](SETTINGS.md#touchpad-gestures)
   Example: `bindgesture swipe:3:horizontal poise_follow workspace`; `unbindgesture` works too.
 
@@ -187,6 +204,9 @@ Full steps are in [INSTALL.md](INSTALL.md).
 - **A workspace you move to another screen stays there:** Holding the key a little long no longer
   brings it back, and a nudge of the mouse no longer takes the focus back to the old screen. `move
   workspace to output <direction>` stops at the last screen instead of going round as in sway.
+- **Windows that open at once:** `poise_keep_ready alacritty` starts a terminal ahead of time, and the
+  key that runs `alacritty` then shows it with its prompt, about 10 ms after the press instead of some
+  hundred. Off until you ask for it. [How it works](SETTINGS.md#windows-that-open-at-once)
 - **Fullscreen video:** A window that fills the screen, such as Chrome or mpv, can go straight to
   the screen without being drawn, which saves work. Seen on an external 4K screen only.
   [When, and why not](DIRECT_SCANOUT.md)
@@ -227,6 +247,12 @@ Full steps are in [INSTALL.md](INSTALL.md).
 - **Frozen windows:** Chrome no longer freezes at times after a change of look or window size.
 - **Slow programs:** A program that takes long to draw its picture holds back only its own window.
   Before, the whole screen waited for it, unless the program used explicit sync.
+- **Undo a resize:** `poise_undo` takes back a resize of tiles that ended because the overview opened
+  or a swipe began. It was kept, but could not be undone.
+- **A lock gives back a floating window** that you drag at that moment, as it did with a tile.
+- **`retro` system menu:** Escape, the arrows and Enter work in it.
+- **`retro` title bars:** The title bar of a floating window hides the tiles behind it from the
+  pointer: it does not resize or move them any more.
 - **Swap:** `swap container with` works between two windows of a scrolling strip. It did nothing.
 - **Video players:** `mpv` at scale 1 and `ffplay` on some scaled screens now open their window.
 - **X11 apps:** They no longer fail to start at times, and their menus no longer stay away.

@@ -6,8 +6,8 @@
 
 use poise_math::{Point, Rect};
 use poise_wm::{
-    ContainerChange, ContainerKind, LayoutMode, NodeId, WindowId, WmCommand, WmEvent, WmState,
-    WorkspaceId, parse_sway_commands,
+    ALL_LAYOUTS, ContainerChange, ContainerKind, LayoutMode, NodeId, WindowId, WmCommand, WmEvent,
+    WmState, WorkspaceId, parse_sway_commands,
 };
 use proptest::prelude::*;
 
@@ -977,9 +977,11 @@ fn the_configured_workspace_layout_goes_around_new_windows() {
 fn master_stack_keeps_one_flat_order() {
     let mut desk = Desk::build("open a; open b; open c");
     desk.run("poise_engine master-stack");
-    desk.run("move up; move up");
-    assert_eq!(desk.tree(), "H[c* a b]");
+    desk.run("move up; move left");
+    // The order is the layout's: the tree is as it was.
+    assert_eq!(desk.tree(), "H[a b c*]");
     assert!(desk.rect("c").w > desk.rect("a").w);
+    assert!(desk.rect("a").y < desk.rect("b").y);
     // Width moves the edge between master and stack; heights are the engine's.
     desk.run("resize grow width 10 px");
     desk.error("resize grow height 10 px");
@@ -1177,12 +1179,12 @@ const COMMANDS: &[&str] = &[
     "redo",
     "unplug",
     "plug",
-    "master",
-    "manual",
-    "scrolling",
+    "engine",
+    "engine",
+    "engine",
     "poise_layout column_width cycle",
     "poise_layout scroll 300",
-    "dwindle",
+    "engine",
     "poise_layout toggle_split",
     "poise_layout swap_split",
     "poise_layout balance",
@@ -1192,10 +1194,10 @@ const COMMANDS: &[&str] = &[
     "drag cancel",
 ];
 
-/// Undo of an unplug brings the output back but can leave the workspace's note of its home; a
-/// switch must not act on that note and move the workspace away.
+/// Undo after an unplug does not bring the output back, and a switch to the next Poise agrees on
+/// where everything is.
 #[test]
-fn a_switch_after_undoing_an_unplug_keeps_the_tree() {
+fn a_switch_after_an_unplug_and_an_undo_keeps_the_tree() {
     let mut desk = Desk::new(2);
     for text in ["move workspace to output right", "splith"] {
         let commands = parse_sway_commands(text).expect("valid command");
@@ -1207,7 +1209,8 @@ fn a_switch_after_undoing_an_unplug_keeps_the_tree() {
     desk.wm.remove_output(o1);
     desk.wm.apply(WmCommand::FocusOutputName("O0".into()));
     desk.wm.undo().expect("undo");
-    assert_eq!(desk.switched(&["O0", "O1"]).all(), desk.all());
+    assert!(desk.wm.find_output_by_name("O1").is_none());
+    assert_eq!(desk.switched(&["O0"]).all(), desk.all());
 }
 
 /// `PROPTEST_CASES` asks for a longer run.
@@ -1280,14 +1283,9 @@ fn replay(steps: &[(usize, usize)]) -> Result<(), TestCaseError> {
                     desk.wm.end_floating_drag(window);
                 }
             }
-            "master" | "manual" | "scrolling" | "dwindle" => {
-                let engine = match command.as_str() {
-                    "master" => poise_wm::LayoutEngineKind::MasterStack,
-                    "scrolling" => poise_wm::LayoutEngineKind::Scrolling,
-                    "dwindle" => poise_wm::LayoutEngineKind::Dwindle,
-                    _ => poise_wm::LayoutEngineKind::ManualTree,
-                };
-                desk.wm.apply(WmCommand::SetWorkspaceEngine(engine));
+            "engine" => {
+                let kind = ALL_LAYOUTS[pick % ALL_LAYOUTS.len()];
+                desk.wm.apply(WmCommand::SetWorkspaceEngine(kind));
             }
             "undo" => {
                 let before = desk.all();

@@ -10,19 +10,10 @@ pub struct Squircle {
     pub radius: f32,
     /// Superellipse exponent: `2.0` is a circular corner, `~3.0-4.0` gives a smooth $C^2$ squircle.
     pub exponent: f32,
-    /// Which corners are round.
+    /// How far the shape goes on past the top and the bottom of what is cut by it, at most by
+    /// what two corners take: then the corners there are square. For the pieces of one round shape.
     #[serde(default)]
-    pub corners: Corners,
-}
-
-/// The round corners of a [`Squircle`]: all of them, or those that a window keeps above or below
-/// a straight cut.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Corners {
-    #[default]
-    All,
-    Top,
-    Bottom,
+    pub past: [f32; 2],
 }
 
 impl Squircle {
@@ -31,14 +22,15 @@ impl Squircle {
         Self {
             radius,
             exponent,
-            corners: Corners::All,
+            past: [0.0; 2],
         }
     }
 
-    /// The same with only these corners round.
+    /// The same for a piece of a shape that goes on as far as `past` above and below it.
     #[must_use]
-    pub const fn only(self, corners: Corners) -> Self {
-        Self { corners, ..self }
+    pub fn going_on(self, past: [f32; 2]) -> Self {
+        let past = past.map(|p| p.clamp(0.0, 2.0 * self.radius.max(0.0)));
+        Self { past, ..self }
     }
 
     /// The same shape, `k` times as large.
@@ -46,19 +38,19 @@ impl Squircle {
     pub fn scaled(self, k: f32) -> Self {
         Self {
             radius: self.radius * k,
-            ..self
+            exponent: self.exponent,
+            past: self.past.map(|p| p * k),
         }
     }
 
-    /// Radius and exponent as the shaders take them: a negative radius leaves the top corners
-    /// square, a negative exponent the bottom ones.
+    /// Radius and exponent as the shaders of plain shapes take them: a negative radius leaves the
+    /// top corners square, a negative exponent the bottom ones. A shape that goes on only a
+    /// little is taken as the nearer of the two.
     #[must_use]
     pub fn signed(self) -> (f32, f32) {
-        match self.corners {
-            Corners::All => (self.radius, self.exponent),
-            Corners::Top => (self.radius, -self.exponent),
-            Corners::Bottom => (-self.radius, self.exponent),
-        }
+        let [top, bottom] = self.past.map(|p| p > self.radius * 0.3);
+        let sign = |square, v: f32| if square { -v } else { v };
+        (sign(top, self.radius), sign(bottom, self.exponent))
     }
 
     /// Standard Poise $C^2$-feel squircle with given corner radius.
@@ -67,7 +59,7 @@ impl Squircle {
         Self {
             radius,
             exponent: 3.2,
-            corners: Corners::All,
+            past: [0.0; 2],
         }
     }
 
@@ -79,13 +71,8 @@ impl Squircle {
     /// Signed distance to the shape boundary in local coordinates (`< 0` inside, `> 0` outside).
     #[must_use]
     pub fn signed_distance(self, p: Point, rect: Rect) -> f32 {
-        // Corners that stay square are those of a shape that goes on past them.
-        let more = self.radius.max(0.0);
-        let rect = match self.corners {
-            Corners::All => rect,
-            Corners::Top => Rect::new(rect.x, rect.y, rect.w, rect.h + more),
-            Corners::Bottom => Rect::new(rect.x, rect.y - more, rect.w, rect.h + more),
-        };
+        let [above, below] = self.past;
+        let rect = Rect::new(rect.x, rect.y - above, rect.w, rect.h + above + below);
         let half_w = rect.w * 0.5;
         let half_h = rect.h * 0.5;
         let center = rect.center();
@@ -111,7 +98,7 @@ impl Squircle {
 
     #[must_use]
     pub fn contains(self, p: Point, rect: Rect) -> bool {
-        (self.corners == Corners::All || rect.contains(p)) && self.signed_distance(p, rect) <= 0.0
+        (self.past == [0.0; 2] || rect.contains(p)) && self.signed_distance(p, rect) <= 0.0
     }
 }
 
@@ -122,21 +109,42 @@ mod tests {
     #[test]
     fn a_shape_can_be_round_on_one_side_only() {
         let rect = Rect::new(10.0, 10.0, 100.0, 40.0);
-        let at = |c: Corners, x: f32, y: f32| {
+        let at = |past, x: f32, y: f32| {
             Squircle::new(12.0, 2.0)
-                .only(c)
+                .going_on(past)
                 .contains(Point::new(x, y), rect)
         };
         for (corners, top, bottom) in [
-            (Corners::All, false, false),
-            (Corners::Top, false, true),
-            (Corners::Bottom, true, false),
+            ([0.0, 0.0], false, false),
+            ([0.0, 40.0], false, true),
+            ([40.0, 0.0], true, false),
         ] {
             assert_eq!(at(corners, 11.0, 11.0), top, "{corners:?}");
             assert_eq!(at(corners, 109.0, 11.0), top, "{corners:?}");
             assert_eq!(at(corners, 11.0, 49.0), bottom, "{corners:?}");
             assert_eq!(at(corners, 109.0, 49.0), bottom, "{corners:?}");
             assert!(!at(corners, 60.0, 5.0) && !at(corners, 60.0, 55.0));
+        }
+    }
+
+    /// A title that is still growing and the content below it are cut out of one shape.
+    #[test]
+    fn two_pieces_have_the_corners_of_the_whole() {
+        let whole = Rect::new(10.0, 10.0, 100.0, 60.0);
+        let shape = Squircle::new(12.0, 3.2);
+        for high in [0.0, 2.0, 7.0, 12.0, 30.0] {
+            let above = Rect::new(10.0, 10.0, 100.0, high);
+            let below = Rect::new(10.0, 10.0 + high, 100.0, 60.0 - high);
+            for (x, y) in (0..100).flat_map(|x| (0..60).map(move |y| (x, y))) {
+                let p = Point::new(10.5 + x as f32, 10.5 + y as f32);
+                let (piece, past) = if p.y < above.bottom() {
+                    (above, [0.0, below.h])
+                } else {
+                    (below, [high, 0.0])
+                };
+                let cut = shape.going_on(past).contains(p, piece);
+                assert_eq!(cut, shape.contains(p, whole), "{high}: {p:?}");
+            }
         }
     }
 

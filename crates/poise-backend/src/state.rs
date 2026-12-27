@@ -317,6 +317,8 @@ pub struct PoiseState {
     /// The pointer moved while the shell holds it, and the shell was not told yet: when the last
     /// motion was. [`Self::deliver_held_motion`] tells it.
     pub(crate) held_motion: Option<u32>,
+    /// When that motion came ([`Self::now_ms`]).
+    pub(crate) held_since_ms: u64,
     /// A pass over the scene is about to run: a shell call before it leaves the drawing to it.
     pub(crate) about_to_draw: bool,
     /// Buttons that are down, and of those the ones whose press a client got.
@@ -334,6 +336,8 @@ pub struct PoiseState {
     window_anchors: HashMap<WindowId, poise_scene::SceneNodeId>,
     pub(crate) shell_starting: bool,
     pub(crate) startup_commands: Vec<String>,
+    /// Programs that are started before their command runs.
+    pub(crate) keep_ready: crate::keep_ready::KeepReady,
     pub window_toplevels: HashMap<WindowId, ToplevelSurface>,
     /// Newly created `xdg_toplevel` surfaces waiting for their initial `wl_surface.commit`
     /// (when `title` and `app_id` have been populated) so `SemanticRuleEngine` can route them
@@ -613,6 +617,7 @@ impl PoiseState {
             deferred_switch_triggers: Vec::new(),
             shell_pointer_capture: false,
             held_motion: None,
+            held_since_ms: 0,
             about_to_draw: false,
             buttons_down: HashSet::new(),
             buttons_to_client: HashSet::new(),
@@ -623,6 +628,7 @@ impl PoiseState {
             window_anchors: HashMap::new(),
             shell_starting: false,
             startup_commands: Vec::new(),
+            keep_ready: crate::keep_ready::KeepReady::default(),
             window_toplevels: HashMap::new(),
             pending_toplevels: HashMap::new(),
             live_windows: std::collections::BTreeSet::new(),
@@ -689,6 +695,7 @@ impl PoiseState {
     /// `exec_always`), with the Sway/Wayland session env, on the first start of a session.
     pub fn run_startup_commands(&mut self) {
         self.start_shell();
+        self.start_keep_ready();
         let commands = std::mem::take(&mut self.startup_commands);
         if !self.is_first_start() {
             return;

@@ -74,6 +74,11 @@ shadow reaches. A ring fades where it is; it never flies from one window to the 
 shows in one frame. Nothing moves once a change is over, urgent rings and agents' tags included.
 Client content is never stretched ([ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#never-stretch)).
 
+While apps draw their new sizes, all of the geometry waits: the windows, their titles, borders and
+corners, and the scroll of the workspace. Then all start together, on one spring. What says where the
+focus is (the ring's colour, the dim and the shadow) never waits. A window that is zoomed keeps its
+place, border and corners on screen while its content grows or shrinks.
+
 A workspace that goes to another screen (`move workspace to output`) is one motion of three parts:
 
 - **The workspace** travels as one sheet, above everything else. Nothing else crosses the edge
@@ -180,7 +185,7 @@ before `~/.config/sway/config`, so it can have a file without them. Note that ho
 ## In the code
 
 `crates/poise-look-edge` draws it: `edge.rs` and `edge/` the rings, titles and shadows,
-`reconciler.rs` and `reconciler/` the springs and the cross-fades, `settle.rs` the settle rule,
+`reconciler.rs` and `reconciler/` where the windows go and the cross-fades, `settle.rs` the settle rule,
 `opening.rs` where the next window opens.
 `AppearanceConfig::for_look` holds the defaults.
 `crates/poise-harness/tests/edge_shot.rs` makes pictures of it from a sway config.

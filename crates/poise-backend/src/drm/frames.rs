@@ -137,14 +137,14 @@ impl DrmRuntime {
                 if self.session_active
                     && (animating || state.plan.dragging || state.look_animating())
                 {
-                    let dt = if animating {
+                    let dt = if state.motion_runs() {
                         let follows = self.refresh_to_follow(dev_id, crtc_handle, timestamp);
                         self.springs.to_refresh(follows, frame)
                     } else {
                         0.0
                     };
                     state.sync_scene(dt);
-                    self.springs.ran(state.scene.has_active_animations());
+                    self.springs.ran(state.motion_runs());
                     state.rebase_pointer();
                     self.distribute_scene_damage(state);
                     should_render = self
@@ -682,7 +682,9 @@ impl DrmRuntime {
         }
         // Not again while that frame is on its way: it still shows the springs as they were.
         if presenter.vblank_pending && !on_its_way {
-            presenter.evenness.drew(self.springs.shows());
+            // A frame that only fades moves nothing.
+            let moves = state.scene.has_active_animations();
+            (presenter.evenness).drew(self.springs.shows().filter(|_| moves));
         }
         let (last_log, unlogged) = &mut presenter.slow_frames;
         if elapsed >= SLOW_FRAME && last_log.is_some_and(|t| t.elapsed() < SLOW_FRAME_LOG_INTERVAL)

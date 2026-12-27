@@ -208,9 +208,10 @@ Because Poise is different:
   (`poise_engine floating`).
 - A floating window dragged to a screen edge snaps to half, a quarter or all of the screen
   (`floating_snap off` turns it off). Sway leaves it where it is let go.
-- `poise_engine master-stack` has no nested splits to act on: windows move in one flat order,
-  `resize width` moves the edge between the columns, and `resize height` gives an error.
-- `poise_engine dwindle` has splits of its own, so `split` and `layout` change only the tree below it.
+- The other layouts (`poise_engine`) have an order of their own, so `split` and `layout` change only the
+  tree below them. `focus` and `move` go by where the windows are, and `focus next|prev` through the
+  order. In master-stack `resize width` moves the edge between the columns, and `resize height` gives an
+  error.
 - On and off words are `enable`, `on`, `yes`, `true`, `1`, `active`, their opposites, and `toggle`.
   Anything else is an error; sway reads unknown words as `disable`.
 

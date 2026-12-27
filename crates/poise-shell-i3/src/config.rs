@@ -345,7 +345,7 @@ pub(crate) fn set_look(look: &mut ReconcilerConfig, appearance: &AppearanceConfi
         settings: appearance.edge,
         dim: appearance.dim,
     };
-    // Without a time for `move` nothing uses it but the overview and a swipe.
+    // Without a time for `move` nothing uses it but the stage.
     let spring = appearance.motion().spring;
     look.spring = spring.unwrap_or_else(|| appearance.spring_config());
     look.animate_layout = appearance.animates();

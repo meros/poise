@@ -495,7 +495,8 @@ fn hash_squircle(h: &mut Fingerprint, c: Option<Squircle>) {
             1u8.hash(h);
             hash_f32(h, sq.radius);
             hash_f32(h, sq.exponent);
-            sq.corners.hash(h);
+            hash_f32(h, sq.past[0]);
+            hash_f32(h, sq.past[1]);
         }
         None => 0u8.hash(h),
     }

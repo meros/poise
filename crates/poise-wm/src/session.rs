@@ -31,7 +31,16 @@ pub struct SessionOutput {
 }
 
 impl SessionOutput {
-    fn output_ref(&self) -> OutputRef {
+    pub(crate) fn of(output: &Output) -> Self {
+        Self {
+            id: output.id,
+            name: output.name.clone(),
+            active_workspace: output.active_workspace,
+            monitor: output.output_ref().monitor,
+        }
+    }
+
+    pub(crate) fn output_ref(&self) -> OutputRef {
         OutputRef {
             port: self.name.clone(),
             monitor: self.monitor.clone(),
@@ -78,16 +87,7 @@ impl WmState {
             next_node_id: self.next_node_id_raw(),
             next_window_id: self.next_window_id_raw(),
             next_focus_seq: self.next_focus_seq,
-            outputs: self
-                .outputs
-                .values()
-                .map(|o| SessionOutput {
-                    id: o.id,
-                    name: o.name.clone(),
-                    active_workspace: o.active_workspace,
-                    monitor: o.output_ref().monitor,
-                })
-                .collect(),
+            outputs: self.outputs.values().map(SessionOutput::of).collect(),
             workspaces: self.workspaces.clone(),
             containers: self.containers_in_reach(),
             scratchpad: self.scratchpad.clone(),
@@ -141,17 +141,8 @@ impl WmState {
         check_links(&session)?;
         let mut next = self.clone_without_history();
         next.take_session(session);
-        next.repair_fullscreen();
         let mut events = Vec::new();
-        let outputs: Vec<OutputId> = next.outputs.keys().copied().collect();
-        for output in outputs {
-            next.ensure_output_has_active_workspace(output, &mut events);
-        }
-        let workspaces: Vec<WorkspaceId> = next.workspaces.keys().copied().collect();
-        for workspace in workspaces {
-            next.mark_dirty(workspace);
-        }
-        next.finish_changes(&mut events);
+        next.finish_restored(&mut events);
         next.check_invariants()?;
 
         let history = std::mem::take(&mut self.history);
@@ -163,24 +154,20 @@ impl WmState {
         Ok(events)
     }
 
-    fn take_session(&mut self, session: WmSession) {
-        let now: BTreeMap<OutputId, OutputId> = session
-            .outputs
-            .iter()
-            .filter_map(|old| {
-                let old_ref = old.output_ref();
-                let same = self
-                    .outputs
-                    .values()
-                    .find(|o| o.output_ref().may_be(&old_ref))?;
-                Some((old.id, same.id))
-            })
-            .collect();
-        let fallback = session
-            .focused_output
-            .and_then(|o| now.get(&o).copied())
-            .or_else(|| self.outputs.keys().next().copied());
+    /// Every output shows a workspace, and every workspace is laid out again.
+    pub(crate) fn finish_restored(&mut self, events: &mut Vec<WmEvent>) {
+        let outputs: Vec<OutputId> = self.outputs.keys().copied().collect();
+        for output in outputs {
+            self.ensure_output_has_active_workspace(output, events);
+        }
+        let workspaces: Vec<WorkspaceId> = self.workspaces.keys().copied().collect();
+        for workspace in workspaces {
+            self.mark_dirty(workspace);
+        }
+        self.finish_changes(events);
+    }
 
+    fn take_session(&mut self, session: WmSession) {
         self.raise_ids(
             session.next_workspace_id,
             session.next_node_id,
@@ -212,66 +199,10 @@ impl WmState {
         self.previous_workspace_id = None;
         self.take_transforms(session.workspace_transforms);
 
-        for old in &session.outputs {
-            if let Some(output) = now.get(&old.id).and_then(|id| self.outputs.get_mut(id)) {
-                output.active_workspace = old.active_workspace;
-            } else {
-                self.output_last_active
-                    .insert(old.output_ref(), old.active_workspace);
-            }
-        }
-        let mut gone = Vec::new();
-        for (id, workspace) in &mut self.workspaces {
-            let old = workspace.output;
-            workspace.output = old.and_then(|o| now.get(&o).copied());
-            if workspace.output.is_none() {
-                workspace.output = fallback;
-                let output = session.outputs.iter().find(|o| Some(o.id) == old);
-                gone.extend(output.map(|o| (*id, o.output_ref())));
-            }
-        }
-        for (id, output) in gone {
-            self.remember_home(id, output);
-        }
-        // An output that was not there before gets the workspaces that waited for it, and shows
-        // what it showed last. One that was there moves nothing.
-        let came: Vec<(OutputId, OutputRef)> = self
-            .outputs
-            .values()
-            .filter(|o| !now.values().any(|id| *id == o.id))
-            .map(|o| (o.id, Output::output_ref(o)))
-            .collect();
-        for (output, monitor) in came {
-            self.recognise_monitor(&monitor);
-            let returning: Vec<WorkspaceId> = self
-                .workspaces
-                .keys()
-                .copied()
-                .filter(|id| self.belongs_on(*id, &monitor))
-                .collect();
-            for id in returning {
-                if let Some(workspace) = self.workspaces.get_mut(&id) {
-                    workspace.output = Some(output);
-                }
-                self.forget_reached_home(id, &monitor);
-            }
-            let shown = self.take_last_active(&monitor).filter(|w| {
-                let shown = self.workspaces.get(w);
-                shown.is_some_and(|w| w.output == Some(output))
-            });
-            if let Some(workspace) = shown
-                && let Some(output) = self.outputs.get_mut(&output)
-            {
-                output.active_workspace = workspace;
-            }
-        }
-        let workspaces = &self.workspaces;
-        self.workspace_home
-            .retain(|w, _| workspaces.contains_key(w));
-        self.output_last_active
-            .retain(|_, w| workspaces.contains_key(w));
-        self.focused_output = fallback;
+        self.focused_output = session.focused_output;
         self.focused_node = session.focused_node;
+        self.settle_on_outputs(&session.outputs, &BTreeMap::new());
+        self.repair_fullscreen();
     }
 
     /// The app of a restored window is connected again. The window keeps its place, so rules that

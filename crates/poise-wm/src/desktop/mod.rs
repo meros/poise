@@ -14,6 +14,7 @@ use poise_types::{Border, OutputId, WindowId};
 
 use crate::gaps::{OwnGaps, SideGaps};
 use crate::id::{NodeId, WorkspaceId};
+use crate::layout::Viewport;
 use crate::seams::SeamGrip;
 use crate::state::WmState;
 use crate::tiled_drag::TiledDrag;
@@ -36,8 +37,6 @@ impl From<SpaceId> for WorkspaceId {
         Self(id.raw() & !STILL)
     }
 }
-
-pub(crate) use build::viewport_of;
 
 /// The still space of `ws`, above its strip.
 pub(crate) const fn still_space(ws: WorkspaceId) -> SpaceId {
@@ -72,7 +71,7 @@ pub struct DesktopCache {
     desktop: Desktop,
     builds: u64,
     /// How far the strip of each scrolling workspace was scrolled in `desktop`.
-    viewports: BTreeMap<WorkspaceId, f32>,
+    viewports: BTreeMap<WorkspaceId, Viewport>,
     /// See [`Self::moved`].
     moved: Option<Moved>,
 }
@@ -162,11 +161,7 @@ impl DesktopCache {
                 viewports: &self.viewports,
             };
             context.set_motions(&mut next, &self.desktop);
-            self.viewports = wm
-                .workspaces
-                .values()
-                .filter_map(|ws| build::viewport_of(ws).map(|x| (ws.id, x)))
-                .collect();
+            self.viewports = build::viewports(wm);
             self.desktop = next;
             self.builds += 1;
             self.moved = None;
@@ -295,7 +290,7 @@ impl Inputs {
                 return None;
             }
             let node = wm.window_to_node.get(&now.window())?;
-            let zoom = wm.tile_zoom(*node);
+            let zoom = wm.zoom_of(*node);
             let outer = wm.containers.get(node)?.rect.scaled(1.0 / zoom);
             return Some((now.window(), Step::View(now.view(outer, zoom))));
         }
@@ -386,7 +381,7 @@ struct MotionContext<'a> {
     /// go, so it has nowhere to settle to.
     released: Option<NodeId>,
     /// How far each scrolling workspace was scrolled in the last desktop.
-    viewports: &'a BTreeMap<WorkspaceId, f32>,
+    viewports: &'a BTreeMap<WorkspaceId, Viewport>,
 }
 
 impl MotionContext<'_> {
@@ -399,8 +394,8 @@ impl MotionContext<'_> {
             .items
             .iter()
             .map(|item| match item {
-                Item::Window(p) => (item.key(), (p.outer, p.motion, p.zoom)),
-                Item::Group(g) => (item.key(), (g.outer, g.motion, 1.0)),
+                Item::Window(p) => (item.key(), (p.outer, p.motion)),
+                Item::Group(g) => (item.key(), (g.outer, g.motion)),
             })
             .collect();
         let views_before: BTreeMap<WindowId, poise_desktop::View> = last
@@ -413,8 +408,6 @@ impl MotionContext<'_> {
             .collect();
         for item in &mut next.items {
             let before = before.get(&item.key()).copied();
-            let zoom_before = before.map(|(.., zoom)| zoom);
-            let before = before.map(|(outer, motion, _)| (outer, motion));
             match item {
                 Item::Window(p) => {
                     if let Some(&node) = self.wm.window_to_node.get(&p.window) {
@@ -436,18 +429,6 @@ impl MotionContext<'_> {
                             None if before.is_some() => Motion::Settle,
                             None => Motion::Jump,
                         };
-                    }
-                    // Zoomed in or out in its place, its frame stands still on screen. The larger
-                    // rect and the smaller scale would not cancel out on their way.
-                    if let (Some(zoom), Some((outer, _))) = (zoom_before, before)
-                        && zoom != p.zoom
-                        && p.carried.is_none()
-                        && outer.scaled(zoom).approx_eq(p.place(), 0.5)
-                    {
-                        p.motion = Motion::Jump;
-                        if let Some(view) = p.view.as_mut() {
-                            view.motion = Motion::Jump;
-                        }
                     }
                 }
                 Item::Group(g) => g.motion = self.motion(g.id.into(), g.outer, before),
@@ -502,10 +483,8 @@ impl MotionContext<'_> {
         let Some(before) = last.space(space.id).map(|s| s.view) else {
             return;
         };
-        let ws = self.wm.workspaces.get(&WorkspaceId::from(space.id));
-        let viewport = ws
-            .filter(|_| !is_still(space.id))
-            .and_then(|ws| ws.engine_state.engine(ws.layout_engine).viewport());
+        let ws = (!is_still(space.id)).then(|| WorkspaceId::from(space.id));
+        let viewport = ws.and_then(|ws| self.wm.viewport(ws));
         if viewport.is_some_and(|v| v.held) {
             space.view.motion = Motion::Follow;
             return;
@@ -516,8 +495,7 @@ impl MotionContext<'_> {
         } else {
             self.viewports
                 .get(&WorkspaceId::from(space.id))
-                .copied()
-                .unwrap_or(0.0)
+                .map_or(0.0, |v| v.x)
         };
         // Judge the rest of the view as if nothing were scrolled.
         let now = build::scrolled(space.view, -x_now);
@@ -536,7 +514,17 @@ impl MotionContext<'_> {
         };
         let scrolled =
             (x_now - x_before).abs() > 0.01 && before.is_visible() && space.view.is_visible();
-        space.view.motion = if scrolled { Motion::Settle } else { rest };
+        // A resize key scrolls the strip as fast as the edges of its windows move.
+        let node_of = |w| self.wm.window_to_node.get(w).copied();
+        let by_key = self.resized.is_some_and(|set| {
+            (set.iter().filter_map(node_of))
+                .any(|n| self.wm.workspace_of(n) == Some(WorkspaceId::from(space.id)))
+        });
+        space.view.motion = match (scrolled, by_key) {
+            (true, true) => Motion::SettleFast,
+            (true, false) => Motion::Settle,
+            _ => rest,
+        };
     }
 }
 

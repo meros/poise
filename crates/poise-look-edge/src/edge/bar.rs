@@ -1,19 +1,20 @@
 //! The title bar of a floating window, and the strip around a floating window that resizes it.
 //!
-//! Everything is measured in `scale`, the length of one pixel of the screen in the window's own
-//! coordinates: a window that is shown zoomed has a bar as high as the others.
+//! The bar is a part of the window's geometry ([`Hold::Title`]): its height comes, goes and glides
+//! with the window. What is on it is measured in the pixels of the title, so a window that is
+//! shown zoomed has a bar as high as the others.
 
 use poise_desktop::{FrameKind, Part, PartKind, PartSet, Placement, ResizeEdge, frame_tag};
-use poise_math::{Corners, LinearRgba, Mat4, Point, Rect, SpringConfig};
-use poise_scene::{HitTag, SceneGraph, SceneNodeId, TextFont};
+use poise_math::{LinearRgba, Point, Rect};
+use poise_scene::{Corner, HitTag, Hold, SceneGraph, SceneNodeId, TextFont};
 use poise_shell::Edges;
 use poise_types::{TabStyle, TitleAlign, TitleClass};
 
-use super::brush::{Brush, Draw, Place};
+use super::brush::{Brush, Draw, How, Place, wider};
 use super::fade::Fade;
 use super::palette::{Palette, fill};
 use super::strips::PILL_PAD;
-use super::{PILL_RADIUS, STATE_MS, STRIP_INSET};
+use super::{PILL_RADIUS, STATE_MS, STRIP_INSET, bar_height};
 use crate::SceneReconciler;
 use crate::reconciler::remove_aux_node;
 
@@ -35,13 +36,14 @@ struct Parts {
 }
 
 impl Parts {
-    /// The parts `has` of a bar `w` wide and `h` high. The drawing and the hits both ask this.
-    fn of(has: PartSet, (w, h): (f32, f32), scale: f32) -> Self {
+    /// The parts `has` of a bar `w` wide and `h` high, in its pixels. The drawing and the hits
+    /// both ask this.
+    fn of(has: PartSet, (w, h): (f32, f32)) -> Self {
         let count =
             [PartKind::Maximise, PartKind::Close].map(|p| f32::from(u8::from(has.contains(p))));
         let count = count[0] + count[1];
         // A narrow window keeps room to be taken by.
-        let button = (BUTTON_W * scale).max(h).min(w * 0.6 / count.max(1.0));
+        let button = BUTTON_W.max(h).min(w * 0.6 / count.max(1.0));
         let mut right = w;
         let mut take = |part| {
             has.contains(part).then(|| {
@@ -58,20 +60,23 @@ impl Parts {
         }
     }
 
-    fn at(&self, p: Point) -> (Part, Rect) {
-        let on = |r: Option<Rect>| r.filter(|r| p.x >= r.x && p.x < r.right());
-        match (on(self.close), on(self.maximise)) {
-            (Some(r), _) => (Part::Close, r),
-            (_, Some(r)) => (Part::Maximise, r),
-            _ => (Part::Title, self.title),
+    fn at(&self, x: f32) -> Part {
+        let on = |r: Option<Rect>| r.is_some_and(|r| x >= r.x && x < r.right());
+        if on(self.close) {
+            Part::Close
+        } else if on(self.maximise) {
+            Part::Maximise
+        } else {
+            Part::Title
         }
     }
 }
 
-/// The edge or corner of a window `size` large that is at `p`, which is on the strip around it.
-fn edge_at(p: Point, (w, h): (f32, f32), scale: f32) -> ResizeEdge {
+/// The edge or corner of a window that is at `p`, which is on the strip around it. `px` is the
+/// length of a pixel of its title.
+fn edge_at(p: Point, (w, h): (f32, f32), px: f32) -> ResizeEdge {
     let near = |at: f32, len: f32| {
-        let zone = (GRIP_CORNER * scale).min(len / 3.0);
+        let zone = (GRIP_CORNER * px).min(len / 3.0);
         (at < zone, at > len - zone)
     };
     let ((left, right), (top, bottom)) = (near(p.x, w), near(p.y, h));
@@ -122,7 +127,9 @@ pub(super) struct Bar {
     maximise: Button,
     close: Button,
     has: PartSet,
-    scale: f32,
+    /// The height it goes to, in its pixels, and how long such a pixel is.
+    high: f32,
+    px: f32,
 }
 
 impl Bar {
@@ -148,13 +155,12 @@ impl Bar {
         scene: &SceneGraph,
         node: SceneNodeId,
         local: Point,
-    ) -> Option<(Part, Rect)> {
-        let rect = scene.get(node)?.local_rect;
-        let size = (rect.w, rect.h);
+    ) -> Option<Part> {
+        let r = scene.get(node)?.local_rect;
         if self.back == Some(node) {
-            Some(Parts::of(self.has, size, self.scale).at(local))
+            Some(Parts::of(self.has, (r.w / self.px, self.high)).at(local.x / self.px))
         } else if self.grip == Some(node) && self.has.contains(PartKind::Edge) {
-            Some((Part::Edge(edge_at(local, size, self.scale)), rect))
+            Some(Part::Edge(edge_at(local, (r.w, r.h), self.px)))
         } else {
             None
         }
@@ -177,19 +183,6 @@ impl Button {
             remove_aux_node(scene, slot);
         }
     }
-}
-
-/// Where the title bar is between `outer` and its `content`, inside of the border, which is as
-/// wide at the top as on the left. `None`: there is none.
-pub(crate) fn bar_between(outer: Rect, content: Rect) -> Option<Rect> {
-    let border = content.x - outer.x;
-    let bar = Rect::new(
-        content.x,
-        outer.y + border,
-        content.w,
-        content.y - outer.y - border,
-    );
-    (bar.h > 0.5 && bar.w > 0.0).then_some(bar)
 }
 
 /// The colours of one bar.
@@ -251,10 +244,13 @@ impl SceneReconciler {
         bar: &mut Bar,
         now_ms: u64,
     ) {
-        let spring = at.animate.then_some(at.spring);
-        let scale = at.scale;
+        let Some(frame) = scene.frame(at.group) else {
+            return;
+        };
+        let px = frame.title_pixel() as f32;
         bar.has = p.frame.parts;
-        bar.scale = scale;
+        bar.high = bar_height(&self.config);
+        bar.px = px;
         // What is covered takes no hits.
         let tag = if at.visible && p.shown != poise_desktop::Shown::Covered {
             HitTag::Shell(frame_tag(p.window))
@@ -267,85 +263,98 @@ impl SceneReconciler {
             // nothing falls through the border.
             let none = LinearRgba::new(0.0, 0.0, 0.0, 0.0);
             let reach = if bar.has.contains(PartKind::Edge) {
-                GRIP * scale
+                GRIP * px
             } else {
                 0.0
             };
-            let grip = Draw::solid(none, at.outer.expand(reach), -2).put(
+            let grip = Draw::solid(none, wider(reach), -2).put(
                 scene,
                 at.group,
                 &mut bar.grip,
                 at.visible,
-                spring,
+                How::With(Hold::Outer),
             );
             set_tag(scene, grip, tag);
         } else {
             remove_aux_node(scene, &mut bar.grip);
         }
 
-        let Some(rect) = bar_between(at.outer, at.content).filter(|_| at.parts > 0.001) else {
+        // One that goes is drawn until the content has its room.
+        let (w, drawn) = frame.title();
+        let has = bar.has.contains(PartKind::Title) || bar.back.is_some();
+        if !has || drawn < 0.01 || at.parts <= 0.001 {
             bar.remove_bar(scene);
             return;
-        };
+        }
+        let high = bar.high;
         let palette = self.palette();
         let inks = self.bar_inks(p, &palette);
-        let fresh = bar.back.is_none();
-        let moves = spring.filter(|_| !fresh);
-        let inner = (at.radius - at.border_w).max(0.0);
-        let round = (inner > 0.0).then(|| self.config.window_corner(inner).only(Corners::Top));
         let mut under = Under {
             scene,
             group: at.group,
             visible: at.visible,
             opacity: at.parts,
-            spring: moves,
         };
-        let back = Draw::solid(inks.back, rect, 1).clip(round);
-        let id = under.put(back, &mut bar.back);
+        let back = Draw::solid(inks.back, wider(0.0), 1).corner(Corner::Inner(0.0));
+        let id = under.put(back, &mut bar.back, Hold::Title);
         set_tag(under.scene, id, tag);
-        let cut = Rect::new(rect.x, rect.bottom() - scale, rect.w, scale);
+        let cut = Rect::new(0.0, -1.0, 0.0, 1.0);
         let (line, strength) = inks.line;
-        under.put(Draw::solid(line, cut, 1).opacity(strength), &mut bar.line);
+        let line = Draw::solid(line, cut, 1).opacity(strength);
+        under.put(line, &mut bar.line, Hold::TitleLine);
 
-        let parts = Parts::of(bar.has, (rect.w, rect.h), scale);
-        let place = |r: Rect| r.translate(rect.x, rect.y);
+        // What is on it keeps its size and shows as the bar gets its height.
+        under.opacity *= (drawn / high).min(1.0);
+        // From the middle of the height at the left, in the middle and at the right.
+        let from = |x: f32, r: Rect| r.translate(-x, -high * 0.5);
+        let parts = Parts::of(bar.has, (w, high));
 
         // The title stands in the middle of the window, unless the buttons are in its way.
         let weight = if p.in_focus || p.urgent { 600 } else { 400 };
         let font = TextFont::default().with_weight(weight);
-        let title = place(parts.title);
-        let pad = ((PILL_PAD + STRIP_INSET) * scale).min(title.w * 0.2);
+        let title = parts.title;
+        let pad = (PILL_PAD + STRIP_INSET).min(title.w * 0.2);
         let room = Rect::new(
             title.x + pad,
             title.y,
             (title.w - 2.0 * pad).max(0.0),
             title.h,
         );
-        let width = (brush.text_width(&p.frame.label, &font) + scale).min(room.w);
-        let x = match self.config.edge.title_align.unwrap_or(TitleAlign::Center) {
-            TitleAlign::Left => room.x,
+        let width = (brush.text_width(&p.frame.label, &font) + 1.0).min(room.w);
+        let align = self.config.edge.title_align.unwrap_or(TitleAlign::Center);
+        let (x, hold, at) = match align {
+            TitleAlign::Left => (room.x, Hold::TitleLeft, 0.0),
             TitleAlign::Center => {
-                let middle = rect.center().x - width * 0.5;
-                middle.min(room.right() - width).max(room.x).floor()
+                let x = (w - width) * 0.5;
+                let x = x.min(room.right() - width).max(room.x).floor();
+                (x, Hold::TitleMiddle, w * 0.5)
             }
-            TitleAlign::Right => room.right() - width,
+            TitleAlign::Right => (room.right() - width, Hold::TitleRight, w),
         };
-        let label = Rect::new(x, room.y, (room.right() - x).max(0.0), room.h);
-        let text = brush
-            .label(&p.frame.label, inks.text.to_linear(), weight, label, 2)
-            .naming(Some(p.window));
-        if label.w >= 8.0 * scale {
-            under.put(text, &mut bar.text);
+        let label = Rect::new(x, 0.0, (room.right() - x).max(0.0), high);
+        let words = Brush {
+            text_px: brush.text_px * px,
+            ..*brush
+        };
+        let text = (words.label(
+            &p.frame.label,
+            inks.text.to_linear(),
+            weight,
+            from(at, label),
+            2,
+        ))
+        .naming(Some(p.window));
+        if label.w >= 8.0 {
+            under.put(text, &mut bar.text, hold);
         } else {
             remove_aux_node(under.scene, &mut bar.text);
         }
 
-        let small = SignSize { scale };
         for (part, at, button) in [
             (Part::Maximise, parts.maximise, &mut bar.maximise),
             (Part::Close, parts.close, &mut bar.close),
         ] {
-            let Some(at) = at.map(place) else {
+            let Some(at) = at else {
                 button.remove(under.scene);
                 continue;
             };
@@ -361,27 +370,32 @@ impl SceneReconciler {
             } else {
                 inks.text
             };
-            let pill = at.inset(STRIP_INSET * scale);
-            let radius = (PILL_RADIUS * scale).min(pill.h * 0.5).min(pill.w * 0.5);
+            let pill = at.inset(STRIP_INSET);
+            let radius = PILL_RADIUS.min(pill.h * 0.5).min(pill.w * 0.5) * px;
             let shade = fill(
                 ink,
                 if closes { 0.18 } else { palette.tone.active } * on,
                 inks.seen,
             );
-            under.put(Draw::solid(shade, pill, 1).round(radius), &mut button.pill);
-            let ink = ink.to_linear();
-            let center = at.center();
+            let pill = Draw::solid(shade, from(w, pill), 1).round(radius);
+            under.put(pill, &mut button.pill, Hold::TitleRight);
+            let pen = Pen {
+                ink: ink.to_linear(),
+                px,
+                center: at.center(),
+                from: Point::new(w, high * 0.5),
+            };
             let signs = if closes {
-                small.cross(ink, center)
+                pen.cross()
             } else if p.frame.kind == FrameKind::Maximised {
-                small.two_squares(ink, center)
+                pen.two_squares()
             } else {
-                small.square(ink, center)
+                pen.square()
             };
             for (draw, slot) in signs.into_iter().zip(&mut button.sign) {
                 match draw {
                     Some(draw) => {
-                        under.put(draw, slot);
+                        under.put(draw, slot, Hold::TitleRight);
                     }
                     None => remove_aux_node(under.scene, slot),
                 }
@@ -396,13 +410,13 @@ struct Under<'a> {
     group: SceneNodeId,
     visible: bool,
     opacity: f32,
-    spring: Option<SpringConfig>,
 }
 
 impl Under<'_> {
-    fn put(&mut self, draw: Draw, slot: &mut Option<SceneNodeId>) -> SceneNodeId {
+    fn put(&mut self, draw: Draw, slot: &mut Option<SceneNodeId>, hold: Hold) -> SceneNodeId {
+        let (group, how) = (self.group, How::With(hold));
         draw.faded(self.opacity)
-            .put(self.scene, self.group, slot, self.visible, self.spring)
+            .put(self.scene, group, slot, self.visible, how)
     }
 }
 
@@ -414,61 +428,57 @@ fn set_tag(scene: &mut SceneGraph, id: SceneNodeId, tag: HitTag) {
     }
 }
 
-/// The signs on the buttons.
-struct SignSize {
-    scale: f32,
+/// What draws the sign on a button.
+struct Pen {
+    ink: LinearRgba,
+    /// The length of a pixel of the title: lines are as thick on any window.
+    px: f32,
+    /// The middle of the sign, on the bar.
+    center: Point,
+    /// What its places are counted from.
+    from: Point,
 }
 
-impl SignSize {
-    /// A square of `side` pixels, moved from `center`, on whole pixels.
-    fn outline(&self, ink: LinearRgba, center: Point, side: f32, by: (f32, f32)) -> Draw {
-        let s = self.scale;
-        let on = |v: f32| (v / s).round() * s;
-        let rect = Rect::new(
-            on(center.x - side * 0.5 * s + by.0 * s),
-            on(center.y - side * 0.5 * s + by.1 * s),
-            side * s,
-            side * s,
-        );
-        Draw::outline(ink, s, rect, 2).round(1.5 * s)
+type Sign = [Option<Draw>; 3];
+
+impl Pen {
+    /// The place of a square of `side`, moved from the middle, on whole pixels.
+    fn square_at(&self, side: f32, (dx, dy): (f32, f32)) -> Rect {
+        let c = self.center;
+        let (x, y) = (c.x - side * 0.5 + dx, c.y - side * 0.5 + dy);
+        Rect::new(x.round(), y.round(), side, side)
     }
 
-    fn square(&self, ink: LinearRgba, center: Point) -> [Option<Draw>; 3] {
-        [
-            Some(self.outline(ink, center, SIGN, (0.0, 0.0))),
-            None,
-            None,
-        ]
+    fn at(&self, r: Rect) -> Rect {
+        r.translate(-self.from.x, -self.from.y)
+    }
+
+    fn outline(&self, r: Rect) -> Option<Draw> {
+        Some(Draw::outline(self.ink, self.px, self.at(r), 2).round(1.5 * self.px))
+    }
+
+    fn square(&self) -> Sign {
+        [self.outline(self.square_at(SIGN, (0.0, 0.0))), None, None]
     }
 
     /// The window at its own size, before the one that filled the screen.
-    fn two_squares(&self, ink: LinearRgba, center: Point) -> [Option<Draw>; 3] {
-        let side = SIGN - 2.0;
-        let front = self.outline(ink, center, side, (-1.0, 1.0));
-        let r = front.rect();
-        let (t, by) = (self.scale, 2.0 * self.scale);
-        let top = Rect::new(r.x + by, r.y - by, r.w, t);
-        let right = Rect::new(top.right() - t, top.y, t, r.h);
-        [
-            Some(front),
-            Some(Draw::solid(ink, top, 2)),
-            Some(Draw::solid(ink, right, 2)),
-        ]
+    fn two_squares(&self) -> Sign {
+        let r = self.square_at(SIGN - 2.0, (-1.0, 1.0));
+        let top = Rect::new(r.x + 2.0, r.y - 2.0, r.w, 1.0);
+        let right = Rect::new(top.right() - 1.0, top.y, 1.0, r.h);
+        let line = |r| Some(Draw::solid(self.ink, self.at(r), 2));
+        [self.outline(r), line(top), line(right)]
     }
 
-    fn cross(&self, ink: LinearRgba, center: Point) -> [Option<Draw>; 3] {
+    fn cross(&self) -> Sign {
         // Slanted lines look thinner than straight ones.
-        let (long, thick) = (SIGN * 1.35 * self.scale, 1.3 * self.scale);
-        let rect = Rect::new(center.x - long * 0.5, center.y - thick * 0.5, long, thick);
-        let turned = |angle: f32| {
-            let turn = Mat4::translation(center.x, center.y, 0.0)
-                .mul_mat4(Mat4::rotation_z(angle))
-                .mul_mat4(Mat4::translation(-center.x, -center.y, 0.0));
-            Some(Draw::solid(ink, rect, 2).round(thick * 0.5).turned(turn))
-        };
+        let (long, thick, c) = (SIGN * 1.35, 1.3, self.center);
+        let rect = Rect::new(c.x - long * 0.5, c.y - thick * 0.5, long, thick);
+        let line = Draw::solid(self.ink, self.at(rect), 2).round(thick * 0.5 * self.px);
+        let turned = std::f32::consts::FRAC_PI_4;
         [
-            turned(std::f32::consts::FRAC_PI_4),
-            turned(-std::f32::consts::FRAC_PI_4),
+            Some(line.clone().turned(turned)),
+            Some(line.turned(-turned)),
             None,
         ]
     }
@@ -485,27 +495,31 @@ mod tests {
 
     #[test]
     fn buttons_are_wide_enough_and_leave_room_to_take_the_window_by() {
-        for (w, h, scale) in [(800.0, 32.0, 1.0), (300.0, 24.0, 1.0), (1600.0, 64.0, 2.0)] {
-            let parts = Parts::of(ALL, (w, h), scale);
+        for (w, h) in [(800.0, 32.0), (300.0, 24.0), (1600.0, 40.0)] {
+            let parts = Parts::of(ALL, (w, h));
             for button in [parts.maximise, parts.close] {
                 let button = button.expect("both buttons");
-                assert!(button.w >= BUTTON_W * scale && button.h == h);
+                assert!(button.w >= BUTTON_W && button.h == h);
             }
             assert_eq!(parts.close.map(Rect::right), Some(w));
         }
-        let narrow = Parts::of(ALL, (60.0, 32.0), 1.0);
+        let narrow = Parts::of(ALL, (60.0, 32.0));
         assert!(narrow.title.w >= 23.9);
         // Every point is one part, and the drawing has the same rects.
         for x in 0..60 {
-            let (part, rect) = narrow.at(Point::new(x as f32, 10.0));
-            assert!(rect.contains(Point::new(x as f32, 10.0)), "{part:?} at {x}");
+            let rect = match narrow.at(x as f32) {
+                Part::Close => narrow.close.expect("close"),
+                Part::Maximise => narrow.maximise.expect("maximise"),
+                _ => narrow.title,
+            };
+            assert!(rect.contains(Point::new(x as f32, 10.0)), "{rect:?} at {x}");
         }
     }
 
     #[test]
     fn a_dialog_has_no_maximise_button() {
         let has = PartSet::EMPTY.with(PartKind::Title).with(PartKind::Close);
-        let parts = Parts::of(has, (400.0, 32.0), 1.0);
+        let parts = Parts::of(has, (400.0, 32.0));
         assert_eq!(parts.maximise, None);
         assert_eq!(parts.title.w, 368.0);
     }
@@ -521,16 +535,5 @@ mod tests {
         assert_eq!(at(1.0, 150.0), ResizeEdge::Left);
         assert_eq!(at(399.0, 150.0), ResizeEdge::Right);
         assert_eq!(at(200.0, 299.0), ResizeEdge::Bottom);
-    }
-
-    #[test]
-    fn the_bar_is_what_the_frame_leaves_above_the_content() {
-        let outer = Rect::new(10.0, 10.0, 304.0, 236.0);
-        let content = Rect::new(12.0, 44.0, 300.0, 200.0);
-        assert_eq!(
-            bar_between(outer, content),
-            Some(Rect::new(12.0, 12.0, 300.0, 32.0))
-        );
-        assert_eq!(bar_between(outer, outer.inset(2.0)), None);
     }
 }

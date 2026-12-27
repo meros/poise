@@ -3,12 +3,13 @@
 use std::collections::BTreeSet;
 
 use poise_desktop::Desktop;
-use poise_math::{Mat4, Rect};
-use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
+use poise_math::Rect;
+use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId, Transition};
 use poise_types::WindowId;
 
-use super::nodes::WindowNodes;
+use super::nodes::{WindowNodes, write_part};
 use super::spaces::Z_FULLSCREEN;
+use super::window::CONTENT;
 use super::{OpenAnim, SceneReconciler, WindowVisualState};
 use crate::edge;
 
@@ -51,9 +52,7 @@ impl SceneReconciler {
             self.edge.forget(win);
             let sid = self.window_surfaces.remove(&win);
             self.window_surfaces_rev += 1;
-            if let Some(mut nodes) = self.window_nodes.remove(&win) {
-                // The close animation runs on the window group, at its layout place.
-                nodes.unwrap_view(scene);
+            if let Some(nodes) = self.window_nodes.remove(&win) {
                 // The engine keeps the picture of a window that went under an id of its own.
                 let sid = scene
                     .get(nodes.surface_node)
@@ -72,7 +71,7 @@ impl SceneReconciler {
                         )
                     });
                 if !spawned_close {
-                    nodes.remove_all(scene);
+                    scene.remove_node(nodes.group_node);
                 }
             }
         }
@@ -120,14 +119,8 @@ impl SceneReconciler {
             } else {
                 anim.scale_start + (anim.scale_end - anim.scale_start) * eased
             };
-            let transform = if anim.fade_only || (scale - 1.0).abs() <= 1e-4 {
-                Mat4::IDENTITY
-            } else {
-                Mat4::scale_around(scale, scale, anim.center_rect.center())
-            };
+            scene.pop_frame(anim.group_node, scale);
             if let Some(group) = scene.get_mut(anim.group_node) {
-                group.anim_rect = None;
-                group.transform = transform;
                 group.opacity = alpha;
             }
             idx += 1;
@@ -167,35 +160,19 @@ impl SceneReconciler {
             self.config.open_scale.clamp(0.5, 1.0)
         };
         let duration_ms = self.config.close_ms();
-        let center_rect = prev_vis.last_target_rect;
+        let center_rect = prev_vis.goal.rect();
 
-        let init_transform = if fade_only || (scale_start - 1.0).abs() <= 1e-4 {
-            Mat4::IDENTITY
-        } else {
-            Mat4::scale_around(scale_start, scale_start, center_rect.center())
-        };
+        scene.pop_frame(nodes.group_node, scale_start);
         if let Some(group) = scene.get_mut(nodes.group_node) {
-            group.anim_rect = None;
             group.z_index = group.z_index.saturating_sub(2);
             group.opacity = alpha_start;
-            group.transform = init_transform;
         }
-        for id in [
-            nodes.blur_node,
-            nodes.shadow_node,
-            nodes.border_node,
-            nodes.surface_node,
-        ] {
-            if let Some(node) = scene.get_mut(id) {
-                node.anim_rect = None;
-                if id == nodes.surface_node {
-                    node.kind = SceneNodeKind::SurfaceInstance {
-                        surface: surface_id,
-                        window: None,
-                        use_frozen_snapshot: true,
-                    };
-                }
-            }
+        if let Some(node) = scene.get_mut(nodes.surface_node) {
+            node.kind = SceneNodeKind::SurfaceInstance {
+                surface: surface_id,
+                window: None,
+                use_frozen_snapshot: true,
+            };
         }
         self.closing_windows.push(ClosingWindowAnim {
             source_window: None,
@@ -249,7 +226,7 @@ impl SceneReconciler {
             self.config.open_scale.clamp(0.5, 1.0)
         };
 
-        let center_rect = prev_vis.last_target_rect;
+        let center_rect = prev_vis.goal.rect();
         let ghost_group = scene.add_node(
             scene.root,
             SceneNodeKind::Group {
@@ -260,13 +237,10 @@ impl SceneReconciler {
         if let Some(gn) = scene.get_mut(ghost_group) {
             gn.z_index = prev_vis.last_base_z.saturating_sub(2);
             gn.opacity = alpha_start;
-            gn.clip = prev_vis.last_outer_clip;
-            gn.transform = if fade_only || (scale_start - 1.0).abs() <= 1e-4 {
-                Mat4::IDENTITY
-            } else {
-                Mat4::scale_around(scale_start, scale_start, center_rect.center())
-            };
         }
+        let corner = self.config.corner_exponent;
+        scene.move_frame(ghost_group, prev_vis.goal, None, corner, Transition::Jump);
+        scene.pop_frame(ghost_group, scale_start);
         // Its shadow and ring go with it, as they were last drawn.
         let dimmer = self.edge.dim_node(win);
         for id in [nodes.shadow_node, nodes.border_node]
@@ -276,30 +250,33 @@ impl SceneReconciler {
             let Some(n) = scene.get(id).filter(|n| n.visible) else {
                 continue;
             };
-            let rect = n.anim_rect.as_ref().map_or(n.local_rect, |s| s.target());
-            let (kind, clip) = (n.kind.clone(), n.clip);
+            let kind = n.kind.clone();
             // The dimming lies over the content, as strong as it was.
             let over = (Some(id) == dimmer).then_some((n.opacity, 2));
-            let copy = scene.add_node(ghost_group, kind, rect);
-            if let Some(n) = scene.get_mut(copy) {
-                n.clip = clip;
-                (n.opacity, n.z_index) = over.unwrap_or((opacity, 0));
-            }
+            let (opacity, z) = over.unwrap_or((opacity, 0));
+            let Some(part) = scene.part_of(nodes.group_node, id) else {
+                continue;
+            };
+            let copy = scene.add_node(ghost_group, kind.clone(), center_rect);
+            write_part(
+                scene,
+                (ghost_group, copy),
+                part,
+                true,
+                z,
+                opacity,
+                None,
+                kind,
+            );
         }
-        let ghost_surface = scene.add_node(
-            ghost_group,
-            SceneNodeKind::SurfaceInstance {
-                surface: surface_id,
-                window: None,
-                use_frozen_snapshot: true,
-            },
-            prev_vis.last_content_rect,
-        );
-        if let Some(sn) = scene.get_mut(ghost_surface) {
-            sn.z_index = 1;
-            sn.opacity = opacity;
-            sn.clip = prev_vis.last_inner_clip;
-        }
+        let kind = SceneNodeKind::SurfaceInstance {
+            surface: surface_id,
+            window: None,
+            use_frozen_snapshot: true,
+        };
+        let ghost_surface = scene.add_node(ghost_group, kind.clone(), center_rect);
+        let at = (ghost_group, ghost_surface);
+        write_part(scene, at, CONTENT, true, 1, opacity, None, kind);
         self.closing_windows.push(ClosingWindowAnim {
             source_window: Some(win),
             buffer,

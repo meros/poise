@@ -211,3 +211,77 @@ fn a_click_outside_closes_the_menu_and_maximize_makes_the_window_fullscreen() {
         "Maximize makes the i3 window fullscreen"
     );
 }
+
+/// The keys of an open menu: Down marks the first entry that can act, here Maximize, and Return
+/// chooses it. Escape closes the menu.
+#[test]
+fn the_keyboard_works_in_the_system_menu() {
+    const ESCAPE: u32 = 1;
+    const RETURN: u32 = 28;
+    const DOWN: u32 = 108;
+    let comp = retro();
+    let mut app = WaylandTestClient::connect(&comp.wayland_socket);
+    app.open_toplevel("Notes", "notes");
+    app.commit_solid_shm_buffer(0xffff_ffff);
+    comp.tick_ms(16.0);
+    let mut ptr = InputTestClient::connect(&comp.wayland_socket);
+    ptr.create_virtual_pointer();
+    let press = |key: u32| {
+        comp.run_command(&format!("poise_key {key} 1"));
+        comp.run_command(&format!("poise_key {key} 0"));
+        comp.tick_ms(16.0);
+    };
+    let fullscreen = || find(&tree(&comp), "notes").unwrap()["fullscreen_mode"].clone();
+    let (box_x, title_y) = ((BORDER + 9) as u32, (BORDER + TITLE / 2) as u32);
+
+    click(&mut ptr, box_x, title_y);
+    comp.tick_ms(16.0);
+    press(ESCAPE);
+    press(DOWN);
+    press(RETURN);
+    assert_eq!(fullscreen(), 0, "Escape closed it");
+
+    // Later than a double click, which closes the window.
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    click(&mut ptr, box_x, title_y);
+    comp.tick_ms(16.0);
+    press(DOWN);
+    press(RETURN);
+    assert_eq!(fullscreen(), 1);
+}
+
+/// The title bar of a floating window hides what is behind it: an edge between two tiles, and the
+/// tiles from Super and the left button.
+#[test]
+fn the_title_of_a_floating_window_hides_the_tiles_behind_it() {
+    let comp = retro();
+    let mut apps = Vec::new();
+    for name in ["left", "right", "above"] {
+        let mut app = WaylandTestClient::connect(&comp.wayland_socket);
+        app.open_toplevel(name, name);
+        app.commit_solid_shm_buffer(0xffff_ffff);
+        apps.push(app);
+    }
+    comp.run_command("floating enable, resize set 400 300, move absolute position 440 200");
+    comp.tick_ms(16.0);
+    let rect = |name: &str| {
+        let tree = tree(&comp);
+        let rect = &find(&tree, name).expect("open")["rect"];
+        ["x", "y", "width"].map(|k| rect[k].as_i64().expect("a number"))
+    };
+    let (left, above) = (rect("left"), rect("above"));
+    let title = i64::from(BORDER + TITLE / 2);
+    for modifier in [false, true] {
+        let y = rect("above")[1] + title;
+        comp.run_command(&format!("poise_motion_abs {} {y}", W / 2));
+        comp.tick_ms(16.0);
+        comp.run_command(&format!("poise_key 125 {}", u8::from(modifier)));
+        comp.run_command("poise_button 272 1");
+        comp.run_command("poise_key 125 0");
+        comp.run_command(&format!("poise_motion_abs {} {}", W / 2, y + 40));
+        comp.run_command("poise_button 272 0");
+        comp.tick_ms(16.0);
+    }
+    assert_eq!(rect("left"), left, "the edge stays");
+    assert_eq!(rect("above"), [above[0], above[1] + 80, above[2]]);
+}

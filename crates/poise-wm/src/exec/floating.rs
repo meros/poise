@@ -109,6 +109,13 @@ impl WmState {
             .filter(|top| self.is_floating_toplevel(*top) && !self.is_scratchpad_hidden(*top))
     }
 
+    /// Whether the pointer still holds the floating window `window`, or the one it is in.
+    #[must_use]
+    pub fn is_floating_drag_of(&self, window: crate::id::WindowId) -> bool {
+        let top = (self.window_to_node.get(&window)).map(|n| self.toplevel(*n));
+        top.is_some() && self.held_floating() == top
+    }
+
     /// The floating container that the pointer holds and that is drawn above everything until it
     /// is let go. `None` too when something in it is fullscreen: then it follows no more, and only
     /// what is fullscreen shows.
@@ -267,12 +274,12 @@ impl WmState {
                 let meta = c.as_leaf()?;
                 Some((meta.window, c.rect))
             }));
-            let spacing = crate::layout::Spacing {
+            let spacing = crate::tree_layout::Spacing {
                 inner_gap: self.set_gaps_of(ws).inner,
                 tab_bar_height: self.tab_bar_height.max(0.0),
                 hide_lone_tab: self.hide_lone_tab,
             };
-            crate::layout::layout_subtree(top, clamped, spacing, &mut self.containers);
+            crate::tree_layout::layout_subtree(top, clamped, spacing, &mut self.containers);
         }
 
         // If the floating container crossed onto another output, follow it without triggering a
@@ -506,6 +513,21 @@ impl WmState {
             || self.workspaces.get(&ws).is_some_and(|ws| ws.floats)
     }
 
+    /// `poise_engine floating` on `ws`, or its end: then what floats there for the desktop only is a
+    /// tile again.
+    pub(crate) fn set_floats(&mut self, ws: WorkspaceId, on: bool, events: &mut Vec<WmEvent>) {
+        let Some(workspace) = self.workspaces.get_mut(&ws) else {
+            return;
+        };
+        workspace.floats = on;
+        for id in workspace.floating.clone() {
+            if !self.floats_at(id, ws) {
+                self.set_floating(id, false, events);
+            }
+        }
+        self.mark_dirty(ws);
+    }
+
     /// Put `id` on the floating desktop `ws`, with its content as large as `size`, or as it was
     /// when it last floated.
     pub(crate) fn float_on(&mut self, ws: WorkspaceId, id: NodeId, size: Option<Size>) {
@@ -680,8 +702,9 @@ impl WmState {
         if on {
             let (rect, was) = (c.rect, c.floating_rect);
             let shown_tiled = !rect.is_empty() && !c.fullscreen.is_fullscreen();
+            let seen = self.seen_rect(id, self.workspace_area(ws));
             let rect = if c.is_leaf() && shown_tiled {
-                rect.inset(FLOAT_INSET)
+                seen.unwrap_or(rect).inset(FLOAT_INSET)
             } else if c.is_leaf() && !was.is_empty() {
                 self.floating_place(id)
             } else {

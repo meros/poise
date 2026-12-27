@@ -3,6 +3,7 @@
 use super::{CommandResult, Target};
 use crate::command::{CommandError, SwapTarget};
 use crate::id::NodeId;
+use crate::layout::Put;
 use crate::state::{ContainerChange, WmEvent, WmState};
 use crate::tree::{Container, WindowMeta};
 
@@ -124,13 +125,8 @@ impl WmState {
 
         let workspaces = (self.workspace_of(id), self.workspace_of(other));
         let focused = self.focused_node;
-        // An engine with an order of its own does not see the tree change.
-        let (here, there) = workspaces;
-        for ws in [here, there.filter(|_| here != there)]
-            .into_iter()
-            .flatten()
-        {
-            self.with_engine(ws, |engine, view| engine.swap_windows(view, id, other));
+        if let Put::Refused(why) = self.swap_flat(id, other) {
+            return Err(CommandError::failed(why));
         }
         self.swap_places(id, other);
         self.lifted = Some(id);

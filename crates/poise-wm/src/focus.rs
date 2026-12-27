@@ -253,7 +253,6 @@ impl WmState {
             self.mark_urgent(window, false);
         }
         if node_before != target || window_before != self.focused_window() {
-            self.engine_focus_changed();
             events.push(WmEvent::FocusChanged {
                 window: self.focused_window(),
             });
@@ -328,6 +327,10 @@ impl WmState {
 
     /// Give focus away when what has it is gone, hidden, or covered by a fullscreen container.
     pub(crate) fn refresh_focus(&mut self, events: &mut Vec<WmEvent>) {
+        // Without an output nothing has the focus until one comes.
+        let Some(ws) = self.active_workspace_id() else {
+            return;
+        };
         if let Some(global) = self.global_fullscreen() {
             let uncovered = self
                 .focused_node
@@ -337,9 +340,6 @@ impl WmState {
             }
             return;
         }
-        let Some(ws) = self.active_workspace_id() else {
-            return;
-        };
         let valid = self.focused_node.is_some_and(|n| {
             self.workspace_of(n) == Some(ws)
                 && !self.is_scratchpad_hidden(n)

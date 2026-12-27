@@ -39,6 +39,9 @@ pub struct EngineConfig {
     /// How long a window that changed size cross-fades from its old picture to the new one where
     /// the engine draws it (a view of `poise_window_view_v1`). `None`: it changes at once.
     pub crossfade_ms: Option<f32>,
+    /// Commands whose window is ready before they run: the engine starts each ahead of time and
+    /// opens that window when the shell starts the same command.
+    pub keep_ready: Vec<String>,
 }
 
 /// A key binding that works while the session is locked.

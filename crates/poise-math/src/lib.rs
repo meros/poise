@@ -6,6 +6,7 @@ pub mod color;
 pub mod color_management;
 pub mod geom;
 pub mod mat4;
+pub mod motion;
 pub mod sdf;
 pub mod spring;
 
@@ -21,8 +22,9 @@ pub use color_management::{
 };
 pub use geom::{Point, Rect, Size, whole_pixel};
 pub use mat4::{Affine2D, Mat4};
-pub use sdf::{Corners, Squircle};
+pub use motion::Motion;
+pub use sdf::Squircle;
 pub use spring::{
     DEFAULT_RUBBER_BAND_RESISTANCE, EPSILON_ANGLE, EPSILON_NORMALIZED, EPSILON_PIXELS, Spring,
-    SpringConfig, SpringRect, SpringUnit, rubber_band, rubber_band_clamp,
+    SpringConfig, SpringUnit, rubber_band, rubber_band_clamp,
 };

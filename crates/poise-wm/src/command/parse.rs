@@ -13,13 +13,15 @@ use super::words::{
     split_unquoted, strip_outer_quotes,
 };
 use super::{
-    Amount, CursorWarp, Direction, FocusLayer, LayoutChoice, LayoutToggle, OutputPowerAction,
-    ParseCommandError, PositionTarget, ResizeEdge, SplitOrientation, SwapTarget, Unit, WmCommand,
+    Amount, Beyond, CursorWarp, Direction, FocusLayer, LayoutChoice, LayoutToggle,
+    OutputPowerAction, ParseCommandError, PositionTarget, ResizeEdge, SplitOrientation, SwapTarget,
+    Unit, WmCommand,
 };
 use crate::gaps::{GapChange, parse_gap};
 use crate::glass::LayerEffectsError;
 use crate::layout::{
-    Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, ScrollCommand, WidthChange, ZoomChange,
+    ALL_LAYOUTS, Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, ScrollCommand, WidthChange,
+    ZoomChange,
 };
 use crate::tree::LayoutMode;
 use crate::workspace_transform::WorkspaceTransformTarget;
@@ -451,20 +453,13 @@ fn parse_workspace_title(rest: &[&str]) -> Result<WmCommand, ParseCommandError> 
 }
 
 fn parse_workspace_engine(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
-    match rest.first().copied() {
-        Some("manual" | "manual-tree") => {
-            Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::ManualTree))
-        }
-        Some("master-stack" | "master") => {
-            Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::MasterStack))
-        }
-        Some("scrolling" | "scroll" | "strip") => {
-            Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::Scrolling))
-        }
-        Some("floating" | "float") => Ok(WmCommand::FloatWorkspace),
-        Some("dwindle" | "bsp") => Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::Dwindle)),
-        _ => Err(ParseCommandError::Unknown(full.to_string())),
+    if matches!(rest.first(), Some(&("floating" | "float"))) {
+        return Ok(WmCommand::FloatWorkspace);
     }
+    let named = |kind: &LayoutEngineKind| rest.first().is_some_and(|w| kind.words().contains(w));
+    let kind = ALL_LAYOUTS.into_iter().find(named);
+    kind.map(WmCommand::SetWorkspaceEngine)
+        .ok_or_else(|| ParseCommandError::Unknown(full.to_string()))
 }
 
 fn parse_floating_snap(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
@@ -638,6 +633,7 @@ fn parse_move_command(rest: &[&str], full: &str) -> Result<WmCommand, ParseComma
             }) if tail.is_empty() => Ok(WmCommand::MoveDirectionBy {
                 direction,
                 px: value,
+                beyond: Beyond::Output,
             }),
             _ => Err(ParseCommandError::Invalid(
                 "Invalid distance specified".to_string(),

@@ -17,7 +17,7 @@ pub use navigation::FocusWrapping;
 
 use poise_types::{Border, Privacy, Setting};
 
-use crate::command::{CommandError, WmCommand};
+use crate::command::{Beyond, CommandError, WmCommand};
 use crate::id::{NodeId, WorkspaceId};
 use crate::state::{ContainerChange, WmEvent, WmState};
 
@@ -122,15 +122,14 @@ impl WmState {
             WmCommand::SetLayout(mode) => self.change_layout(target, |_, _| Some(mode)),
             WmCommand::LayoutDefault => self.change_layout(target, |_, previous| previous),
             WmCommand::LayoutToggle(toggle) => self.toggle_layout(target, &toggle),
-            WmCommand::MoveDirection(dir) => self.move_direction(target, dir, 10.0, events),
-            WmCommand::MoveDirectionBy { direction, px } => {
-                self.move_direction(target, direction, px, events)
+            WmCommand::MoveDirection(dir) => {
+                self.move_direction(target, dir, 10.0, Beyond::Output, events)
             }
-            WmCommand::MoveShown {
+            WmCommand::MoveDirectionBy {
                 direction,
                 px,
                 beyond,
-            } => self.move_shown(target, direction, px, beyond, events),
+            } => self.move_direction(target, direction, px, beyond, events),
             WmCommand::MovePosition {
                 target: position,
                 absolute,
@@ -241,7 +240,7 @@ impl WmState {
                 })
             }
             WmCommand::SwapContainer(with) => self.swap_with(target, &with, events),
-            WmCommand::DropWindow { window, target } => self.drop_window(window, target, events),
+            WmCommand::DropWindow { window, to } => self.drop_window(window, to, events),
             WmCommand::Resize { edge, amount, or } => self.resize(target, edge, amount, or),
             WmCommand::ResizeSet { width, height } => self.resize_set(target, width, height),
             WmCommand::Mark { mark, add, toggle } => self.mark(target, &mark, add, toggle, events),

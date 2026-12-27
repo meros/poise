@@ -2,7 +2,7 @@
 //!
 //! Targets hold their bottom row first, as GL's do, and a [`Scissor`] is in those rows.
 
-use poise_math::{Corners, Mat4, Rect, Squircle};
+use poise_math::{Mat4, Rect, Squircle};
 use poise_scene::{HeavySides, RoundedRect};
 
 use crate::graph::{DrawOp, PassKind, RenderGraph};
@@ -105,16 +105,11 @@ impl QuadShape {
     /// All of a quad of `size`, within `clip`.
     pub fn whole((w, h): (f32, f32), clip: Option<Squircle>) -> Self {
         let clip = clip.unwrap_or(Squircle::new(0.0, 2.0));
-        // A side that stays square is no edge of the shape, which goes on past it: an edge would
-        // be soft, and what is below would show between two pieces of one window.
-        let more = clip.radius.max(0.0);
-        let (y, h) = match clip.corners {
-            Corners::All => (0.0, h),
-            Corners::Top => (0.0, h + more),
-            Corners::Bottom => (-more, h + more),
-        };
+        // A side that the shape goes on past is no edge of it: an edge would be soft, and what is
+        // below would show between two pieces of one window.
+        let [above, below] = clip.past;
         Self {
-            rect: [0.0, y, w, h],
+            rect: [0.0, -above, w, h + above + below],
             radii: [clip.radius; 4],
             exponent: clip.exponent,
         }
