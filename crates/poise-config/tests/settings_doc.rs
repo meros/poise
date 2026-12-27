@@ -152,7 +152,7 @@ fn poises_own_settings_have_the_defaults_shown() {
         assert_eq!(set.config, empty, "{row}");
         seen += 1;
     }
-    assert_eq!(seen, 8);
+    assert_eq!(seen, 6);
 }
 
 /// What the page calls ignored gives a warning, and nothing else in the config changes.

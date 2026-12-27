@@ -1,5 +1,8 @@
 //! Pictures of windows that close or hide, for as long as they fade out.
 
+use std::collections::BTreeSet;
+
+use poise_desktop::Desktop;
 use poise_math::{Mat4, Rect};
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
 use poise_types::WindowId;
@@ -27,6 +30,54 @@ pub(super) struct ClosingWindowAnim {
 }
 
 impl SceneReconciler {
+    /// Remove the nodes of windows that are gone, spawning a closing animation when appropriate.
+    pub(super) fn drop_gone_windows(
+        &mut self,
+        desktop: &Desktop,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) {
+        let live_windows: BTreeSet<WindowId> = desktop.placements().map(|p| p.window).collect();
+        let stale: Vec<WindowId> = self
+            .window_nodes
+            .keys()
+            .copied()
+            .filter(|w| !live_windows.contains(w))
+            .collect();
+        for win in stale {
+            let prev_vis = self.window_visuals.remove(&win);
+            let prev_open = self.open_anims.remove(&win);
+            self.resize_crossfades.remove(&win);
+            self.edge.forget(win);
+            let sid = self.window_surfaces.remove(&win);
+            self.window_surfaces_rev += 1;
+            if let Some(mut nodes) = self.window_nodes.remove(&win) {
+                // The close animation runs on the window group, at its layout place.
+                nodes.unwrap_view(scene);
+                // The engine keeps the picture of a window that went under an id of its own.
+                let sid = scene
+                    .get(nodes.surface_node)
+                    .and_then(|n| n.kind.surface_id())
+                    .or(sid);
+                let spawned_close = self.config.close_ms() > 0.0
+                    && prev_vis.is_some_and(|v| v.last_visible && v.had_buffer)
+                    && sid.is_some_and(|s| {
+                        self.try_spawn_closing_from_nodes(
+                            scene,
+                            nodes,
+                            s,
+                            prev_vis.expect("checked"),
+                            prev_open,
+                            now_ms,
+                        )
+                    });
+                if !spawned_close {
+                    nodes.remove_all(scene);
+                }
+            }
+        }
+    }
+
     #[must_use]
     pub fn closing_animation_count(&self) -> usize {
         self.closing_windows.len()

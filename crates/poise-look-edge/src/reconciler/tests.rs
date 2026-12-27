@@ -5,7 +5,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use poise_desktop::PreviewKind;
-use poise_math::{LinearRgba, Srgba};
+use poise_math::{LinearRgba, Mat4, Point, Srgba};
 use poise_presence::Presence;
 use poise_scene::{BufferHandle, TextFont};
 use poise_types::{FontDescription, TextMeasure, TitleBars, WindowBlur};

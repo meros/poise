@@ -15,13 +15,14 @@ fn poise_has_swipes_of_its_own() {
     assert_eq!(cfg.swipe_follow(4, Vertical), [Overview]);
     assert_eq!(cfg.swipe_follow(4, Horizontal), [Workspace]);
     assert_eq!(cfg.swipe_follow(3, Horizontal), [Strip]);
-    assert_eq!(cfg.swipe_follow(3, Vertical), []);
+    assert_eq!(cfg.swipe_follow(3, Vertical), [Overview]);
     assert_eq!(cfg.swipe_follow(2, Horizontal), []);
     // The two short settings.
     let both = "poise_overview_gesture 3";
     assert_eq!(follow(both, 3, Horizontal), [Strip, Workspace]);
     assert_eq!(follow(both, 3, Vertical), [Overview]);
     assert_eq!(follow(both, 4, Vertical), []);
+    assert_eq!(follow("poise_overview_gesture 4", 3, Vertical), []);
     assert_eq!(follow("poise_overview_gesture off", 4, Horizontal), []);
     assert_eq!(follow("poise_strip_gesture off", 3, Horizontal), []);
 }
@@ -67,4 +68,19 @@ fn of_two_lines_the_later_counts() {
     let cfg = parse_sway_config(&format!("{follows}\n{command}"));
     assert_eq!(cfg.swipe_follow(3, Horizontal), []);
     assert_eq!(cfg.gesture_bindings.len(), 1);
+}
+
+/// The number of fingers for the overview was one number in TOML.
+#[test]
+fn toml_takes_one_number_of_fingers_or_more() {
+    for (src, three, four) in [
+        ("overview_swipe_fingers = 4", false, true),
+        ("overview_swipe_fingers = [3]", true, false),
+        ("overview_swipe_fingers = 0", false, false),
+        ("", true, true),
+    ] {
+        let cfg = PoiseConfig::from_toml(src).expect("valid toml");
+        assert_eq!(!cfg.swipe_follow(3, Vertical).is_empty(), three, "{src}");
+        assert_eq!(!cfg.swipe_follow(4, Vertical).is_empty(), four, "{src}");
+    }
 }
