@@ -77,9 +77,12 @@ New users can skip to "Install, and go back". If you ran a build that says 0.9.0
 - **One graphics card:** Screens connected to a second graphics card stay dark.
 - **HDR:** Off by default, because a built-in OLED screen has shown both a right picture and a black
   one, and the cause is not known. Not tested on external screens. [HDR](HARDWARE.md#hdr)
-- **Vulkan and OpenGL ES:** Vulkan is the default. OpenGL ES draws where Vulkan cannot. In most
-  scenes it needs more graphics time, and with ten pinned videos at once it can lose frames.
-  [How to choose](VULKAN.md#choose-gles)
+- **OpenGL ES is slower than Vulkan:** Vulkan is the default on a real graphics card, and OpenGL ES
+  draws where Vulkan cannot. In most scenes it needs more graphics time. It can drop many frames
+  while several apps that draw in shared memory, not on the graphics card, change their picture at
+  the same time, such as ten small videos in a panel. Seen with Intel graphics, where the driver
+  sometimes takes over 40 ms for one picture; others were not tried. Vulkan did not do this in the
+  same test. [How to choose](VULKAN.md#choose-gles)
 - **Variable refresh rate, touch, and pens:** Not tested on real screens yet, only with simulated
   ones.
 - **Screen sharing during switches:** Screen recordings and shares stop at a switch and must be
