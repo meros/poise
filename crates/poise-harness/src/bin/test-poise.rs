@@ -47,6 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--host-fd" => cfg.host = Some(take_host_fd(value()?.parse()?)?),
             "--ipc-socket" => cfg.ipc_socket = PathBuf::from(value()?),
             "--ai-socket" => cfg.ai_socket = Some(PathBuf::from(value()?)),
+            "--keep-ready" => config.keep_ready.push(value()?),
             "--exec" => cfg.exec_on_start = Some(value()?),
             "--gles" => cfg.enable_offscreen_gles = true,
             // Explicit sync on this render node.

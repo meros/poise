@@ -146,6 +146,10 @@ fn poises_own_settings_have_the_defaults_shown() {
         if !name.starts_with("poise_") && !matches!(name, "floating_snap" | "settle_hold_ms") {
             continue;
         }
+        // A list, which is empty by default.
+        if name.starts_with("poise_keep_ready") {
+            continue;
+        }
         let set = format!("{name} {}", default.trim_matches('`'));
         let set = parse_sway_config_with_base(&set, None, None);
         assert_eq!(set.warnings, [], "{row}");
