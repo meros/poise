@@ -166,6 +166,12 @@ impl Rect {
         Self::new(x0, y0, x1 - x0, y1 - y0)
     }
 
+    /// The same rectangle, `dx` further right and `dy` further down.
+    #[must_use]
+    pub fn translate(self, dx: f32, dy: f32) -> Self {
+        Self::new(self.x + dx, self.y + dy, self.w, self.h)
+    }
+
     #[must_use]
     pub fn inset(self, amount: f32) -> Self {
         let w = (self.w - 2.0 * amount).max(0.0);

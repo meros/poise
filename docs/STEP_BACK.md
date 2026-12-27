@@ -38,6 +38,13 @@ base. That comes first, in small steps that change nothing on the screen.
 - **Each picture is the windows of a workspace,** in their layout, with their gaps and shadows and
   nothing behind or around them. Titles of tabs show; the windows behind them do not. Typing finds
   them, and marks their title.
+- **A strip is shown whole.** A workspace that scrolls sideways has a picture as wide as all its
+  columns, and takes that much more of its row. All pictures have one scale, but for a strip that is
+  too long for a row at that scale: it gets a row of its own, as wide as the screen allows, and is
+  smaller. So a long strip does not make the others small. Twenty columns of half a screen are 85 px
+  high on a 1440x900 screen. What floats above a strip is over the part that the screen shows. A
+  window in the hand has the size of the picture below it. The first version cut a strip to what
+  the screen shows of it.
 - **A thin line** shows a workspace only where no window does: around the empty last place, which
   has a plus sign, and around the one that a carried window is over.
 - **Under each picture,** on a small plate so that it can be read on any wallpaper: the key that

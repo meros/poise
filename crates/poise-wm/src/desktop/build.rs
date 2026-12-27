@@ -430,7 +430,20 @@ impl Builder<'_> {
             && in_sight(landing.workspace)
         {
             let space = Some(self.still_space_of(landing.workspace));
-            let mut add = |rect, kind| out.push(Preview { space, rect, kind });
+            // Seen as a picture, a strip is whole: what counts is the place on it, not where that
+            // is on the screen once the strip has scrolled there. Past its end is no room yet.
+            let ws = wm.workspaces.get(&landing.workspace);
+            let strip = (ws.and_then(|ws| ws.engine_state.engine(ws.layout_engine).viewport()))
+                .filter(|_| drag.over().is_some());
+            let by = strip.map_or(0.0, |v| {
+                let area = wm.workspace_area(landing.workspace);
+                let last = area.right() + v.max - v.x - landing.rect.w;
+                (landing.scroll - v.x).min(last - landing.rect.x)
+            });
+            let mut add = |rect: Rect, kind| {
+                let rect = rect.translate(by, 0.0);
+                out.push(Preview { space, rect, kind });
+            };
             add(landing.rect, PreviewKind::Drop);
             if let Some(title) = landing.title {
                 add(title, PreviewKind::DropTitle);
