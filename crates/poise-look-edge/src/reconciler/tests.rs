@@ -1706,6 +1706,108 @@ fn a_held_window_keeps_the_zoom_of_its_rect() {
     }
 }
 
+/// Between two layouts, of which one shows its stack zoomed out, every window goes straight from
+/// its old place to its new one: no side of it jumps, turns back or passes its goal. Its border
+/// stays as wide on screen all the way.
+#[test]
+fn a_zoomed_stack_goes_straight_to_its_places() {
+    let mut wm = WmState::new();
+    wm.add_output("DP-1", Rect::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
+    let windows: Vec<WindowId> = (0..4)
+        .map(|i| wm.open_window(format!("w{i}"), "foot").0)
+        .collect();
+    for command in [
+        "poise_engine master-stack",
+        "poise_layout stack_zoom 50",
+        "poise_engine manual",
+    ] {
+        let (_, results) = wm.run_commands(command);
+        assert!(results.iter().all(Result::is_ok), "{command}: {results:?}");
+    }
+    let mut fx = LookRig::new(ReconcilerConfig {
+        border_width: 4.0,
+        ..ReconcilerConfig::default()
+    });
+    let mut scene = SceneGraph::new();
+    let mut now = 0;
+    let mut frame = |wm: &WmState, held: bool| -> Vec<([f32; 4], f32)> {
+        fx.held = windows.iter().copied().filter(|_| held).collect();
+        now += 8;
+        fx.draw(wm, &mut scene, now, 0.008);
+        let of = |&w: &WindowId| {
+            let nodes = fx.look.window_nodes[&w];
+            let r = scene.world_bounds(nodes.group_node).expect("drawn");
+            let scale = scene
+                .world_transform(nodes.border_node)
+                .expect("drawn")
+                .approx_2d_scale()
+                .0;
+            let SceneNodeKind::HaloOutline { thickness, .. } =
+                scene.get(nodes.border_node).expect("a border").kind
+            else {
+                panic!("not a border");
+            };
+            ([r.x, r.y, r.right(), r.bottom()], thickness * scale)
+        };
+        windows.iter().map(of).collect()
+    };
+    for _ in 0..300 {
+        frame(&wm, false);
+    }
+    for command in [
+        "poise_engine master-stack",
+        "poise_layout promote",
+        "poise_layout master_ratio 70",
+        "poise_layout stack_zoom 80",
+        "poise_engine dwindle",
+        "poise_engine master-stack",
+        "poise_engine manual",
+    ] {
+        let start = frame(&wm, false);
+        let (_, results) = wm.run_commands(command);
+        assert!(results.iter().all(Result::is_ok), "{command}: {results:?}");
+        let mut frames = vec![start];
+        for i in 0..300 {
+            frames.push(frame(&wm, i < 4));
+        }
+        let end: Vec<Rect> = (windows.iter())
+            .map(|&w| wm.window_rect(w).expect("placed"))
+            .collect();
+        for (w, goal) in end.iter().enumerate() {
+            let goal = [goal.x, goal.y, goal.right(), goal.bottom()];
+            for side in 0..4 {
+                let way = goal[side] - frames[0][w].0[side];
+                for (i, pair) in frames.windows(2).enumerate() {
+                    let (a, b) = (pair[0][w].0[side], pair[1][w].0[side]);
+                    let what = format!("{command}: window {w}, side {side}, frame {i}");
+                    let step = (b - a) * way.signum();
+                    assert!(step > -0.6, "{what}: turns back, {a} to {b} for {goal:?}");
+                    assert!(
+                        step <= way.abs() * 0.25 + 0.6,
+                        "{what}: jumps, {a} to {b} for {goal:?}"
+                    );
+                    assert!(
+                        (goal[side] - b) * way.signum() > -0.6,
+                        "{what}: passes its goal, {b} for {goal:?}"
+                    );
+                }
+                let last = frames.last().expect("drawn")[w].0[side];
+                assert!(
+                    (last - goal[side]).abs() < 0.3,
+                    "{command}: {last} {goal:?}"
+                );
+            }
+            for (i, f) in frames.iter().enumerate() {
+                let border = f[w].1;
+                assert!(
+                    (border - 4.0).abs() < 0.4,
+                    "{command}: window {w}, frame {i}: a border of {border}"
+                );
+            }
+        }
+    }
+}
+
 /// A switcher fades workspace 1 out and workspace 2 in (Posture's Meta+Tab), as
 /// `poise-harness/tests/workspace_switch_visible.rs` does: the windows of a fading space are
 /// drawn or hidden as the space's fade, a spring in the scene, crosses zero, with nothing else
