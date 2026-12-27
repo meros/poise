@@ -450,6 +450,7 @@ fn parse_workspace_engine(rest: &[&str], full: &str) -> Result<WmCommand, ParseC
         Some("scrolling" | "scroll" | "strip") => {
             Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::Scrolling))
         }
+        Some("dwindle" | "bsp") => Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::Dwindle)),
         _ => Err(ParseCommandError::Unknown(full.to_string())),
     }
 }
@@ -960,7 +961,8 @@ fn parse_workspace_transform(args: &[String]) -> Result<WmCommand, ParseCommandE
 /// `poise_layout master_count +1|-1|<n>`, `master_ratio +5|-5|<percent>`,
 /// `stack_zoom toggle|on|off|+10|-10|<percent>`, `promote`,
 /// `column_width cycle|+10|-10|<n>ppt|<n>px`, `scroll <px>|end|center`, `center`,
-/// `consume left|right`, `expel`.
+/// `consume left|right`, `expel`, `toggle_split`, `swap_split`, `balance`,
+/// `preselect left|right|up|down|off`.
 fn parse_engine_command(words: &[&str]) -> Option<EngineCommand> {
     let adjust = |word: &str| -> Option<Adjust> {
         let value: f32 = word.trim_end_matches("ppt").parse().ok()?;
@@ -1023,6 +1025,11 @@ fn parse_engine_command(words: &[&str]) -> Option<EngineCommand> {
         ("center", []) => Some(EngineCommand::Scroll(ScrollCommand::Center)),
         ("consume", [dir]) => Direction::parse(dir).map(EngineCommand::Consume),
         ("expel", []) => Some(EngineCommand::Expel),
+        ("toggle_split", []) => Some(EngineCommand::ToggleSplit),
+        ("swap_split", []) => Some(EngineCommand::SwapSplit),
+        ("balance", []) => Some(EngineCommand::Balance),
+        ("preselect", [w]) if w.eq_ignore_ascii_case("off") => Some(EngineCommand::Preselect(None)),
+        ("preselect", [dir]) => Direction::parse(dir).map(|d| EngineCommand::Preselect(Some(d))),
         _ => None,
     }
 }

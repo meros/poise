@@ -657,6 +657,16 @@ fn only_the_user_says_again_where_the_next_window_opens() {
     assert_eq!(opens(&wm, a).expect("alone again").serial, chosen);
     wm.run_commands("layout tabbed");
     assert_eq!(opens(&wm, a), None);
+    // In dwindle there is always a place; it shows when the user picks another one.
+    wm.run_commands("poise_engine dwindle");
+    assert_eq!(opens(&wm, a), None);
+    wm.run_commands("poise_layout preselect up");
+    let picked = opens(&wm, a).expect("the user picked it");
+    assert_eq!(picked.side, poise_desktop::Side::Top);
+    wm.run_commands("poise_layout preselect up");
+    assert!(opens(&wm, a).expect("again").serial > picked.serial);
+    wm.run_commands("poise_layout preselect off");
+    assert_eq!(opens(&wm, a), None);
 }
 
 /// A stack that is zoomed out fills its place on screen, border included, while its clients are
