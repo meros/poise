@@ -27,6 +27,7 @@ pub mod power;
 mod priority;
 pub mod scanout;
 mod stall;
+mod stall_watch;
 pub mod vrr;
 
 use std::cell::RefCell;
@@ -341,6 +342,8 @@ struct DrmRuntime {
     hidden_release: hidden_release::HiddenRelease,
     /// The same for what only a lit screen needs: the screens' own buffers.
     dark_release: hidden_release::HiddenRelease,
+    /// Notes what a slow frame waits for. Made with the first frame; `None` inside when it cannot.
+    stall_watch: Option<Option<stall_watch::StallWatch>>,
     /// `POISE_TEST_LIGHT_FAILURES`: so many frames fail that would light a screen after its buffers
     /// were freed, as if there were no memory for new ones.
     test_light_failures: u32,
@@ -591,6 +594,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         gpu_restore: None,
         hidden_release: hidden_release::HiddenRelease::default(),
         dark_release: hidden_release::HiddenRelease::default(),
+        stall_watch: None,
         test_light_failures: std::env::var("LIBSEAT_BACKEND")
             .is_ok_and(|b| b == "noop")
             .then(|| {
@@ -765,6 +769,21 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
     drop(hooks);
     drop(drm_rt);
     run_result
+}
+
+/// The program that drew `buffer`, for the log.
+fn client_name(state: &PoiseState, buffer: u64) -> String {
+    let program = state
+        .committed_buffers
+        .get(&buffer)
+        .and_then(|record| {
+            state.pid_of(&wayland_server::Resource::client(&*record.renderer_buffer)?)
+        })
+        .map(|pid| {
+            let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+            format!("{}[{pid}]", name.trim())
+        });
+    program.unwrap_or_else(|| "unknown".into())
 }
 
 /// Read and drop every DRM event waiting on `fd` now.
@@ -3466,6 +3485,11 @@ impl DrmRuntime {
         }
         let on_its_way = presenter.vblank_pending;
         let was_lit = presenter.power.lit();
+        let watch = self
+            .stall_watch
+            .get_or_insert_with(stall_watch::StallWatch::start);
+        let watched = watch.as_ref().map(stall_watch::StallWatch::frame);
+        let _ = poise_render::take_driver_time();
         let started = Instant::now();
         let used = stall::ThreadUse::now();
         let mut screen =
@@ -3478,6 +3502,7 @@ impl DrmRuntime {
             presenter.render_and_present(state, &mut screen)
         };
         if screen.failed() {
+            drop(watched);
             // Not the screen's fault. Vulkan fails twice at most, then GLES draws this.
             self.replace_vulkan(state, dev_id);
             self.render_single_output(state, dev_id, crtc);
@@ -3504,11 +3529,13 @@ impl DrmRuntime {
             result = presenter.render_and_present(state, &mut screen);
         }
         if screen.failed() {
+            drop(watched);
             self.replace_vulkan(state, dev_id);
             self.render_single_output(state, dev_id, crtc);
             return;
         }
         let elapsed = started.elapsed();
+        drop(watched);
         presenter.stats.record_frame_time(elapsed);
         // Not again while that frame is on its way: it still shows the springs as they were.
         if presenter.vblank_pending && !on_its_way {
@@ -3521,6 +3548,8 @@ impl DrmRuntime {
         } else if elapsed >= SLOW_FRAME {
             let steps = presenter.frame_steps;
             let used = used.since();
+            let driver = poise_render::take_driver_time();
+            let (slowest_call, slowest) = driver.slowest.unwrap_or_default();
             *last_log = Some(Instant::now());
             warn!(
                 output = %presenter.name,
@@ -3532,6 +3561,19 @@ impl DrmRuntime {
                 import_ms = steps.import.as_millis() as u64,
                 draw_ms = steps.draw.as_millis() as u64,
                 kms_ms = elapsed.saturating_sub(steps.import + steps.draw).as_millis() as u64,
+                driver_ms = driver.total.as_millis() as u64,
+                driver_calls = driver.calls,
+                slowest_call,
+                slowest_call_ms = slowest.as_millis() as u64,
+                slowest_import = %steps.slowest_import.map_or_else(String::new, |(buffer, took)| {
+                    format!("{} {} ms", client_name(state, buffer), took.as_millis())
+                }),
+                unfinished_clients = %presenter
+                    .unfinished_buffers
+                    .iter()
+                    .map(|&buffer| client_name(state, buffer))
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 bind_ms = steps
                     .draw
                     .saturating_sub(gl_total(&steps.gl) + steps.wallpaper + steps.cursor)

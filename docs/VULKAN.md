@@ -60,7 +60,20 @@ The numbers are from `docs/baselines/v0.9-wallpaper.json`, recorded on 25 Decemb
 alternating runs without a screen, with Intel Lunar Lake graphics and Mesa 26.3.2.
 **On AMD and NVIDIA Vulkan has never been tried.**
 
-**Single long frames.** The log names what a slow frame waited for. Known causes:
+**Single long frames.** Two lines in the log name what a frame of more than 0.25 s waited for:
+
+- `slow frame`: how long the frame took and in which step. With Vulkan `bind_ms` is all of the
+  drawing. `driver_ms` is the time inside the graphics driver, `slowest_call` the longest call there,
+  `slowest_import` the program whose buffer took longest to take in, and `unfinished_clients` the
+  programs that were still drawing into a buffer the frame shows (the GPU waits for those).
+- `what held a slow frame`: `waits` is where the drawing thread was, looked at every 20 ms: the
+  system call and the kernel's function it slept in (for a lock, the function that wants it).
+  `cpu_queue_ms` is how long it was ready but had no processor. After 0.6 s `others` names threads of
+  other programs that wait in the graphics driver too, or that are ready to run at low priority: one
+  of those may hold the lock. For `xe` the calls are `ioctl d:0x41` (make memory), `0x45` (map it for
+  the GPU), `0x46` and `0x47` (make and drop a queue) and `0x49` (submit).
+
+Known causes:
 
 - **A screen that lights up.** The kernel takes 0.24 to 0.47 s to set the mode. Twice it took 1.0
   and 1.5 s, both while the system was being updated; that is not explained.

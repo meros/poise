@@ -16,6 +16,7 @@ use super::pipelines::{Pipelines, Program};
 use super::shaders::{Block, FIRST_SAMPLER, FRAG_BLOCK, INPUT_ATTACHMENT, VERT_BLOCK};
 use super::vk_err;
 use crate::backend::RenderError;
+use crate::driver_time::driver_call;
 use crate::geometry::Scissor;
 
 const CHUNK_BYTES: u64 = 256 * 1024;
@@ -555,10 +556,10 @@ impl Recorder {
             .signal_semaphore_infos(&signals)];
         // SAFETY: the buffers are complete. What they use is retired, not destroyed, until the GPU
         // has finished `serial`.
-        unsafe {
+        driver_call("vkQueueSubmit2", || unsafe {
             let _queue = dev.gate.hold();
             dev.raw.queue_submit2(dev.queue, &submit, vk::Fence::null())
-        }
+        })
         .map_err(|e| vk_err("vkQueueSubmit2", e))?;
         dev.submitted.set(serial);
         self.target = None;
@@ -1198,7 +1199,10 @@ fn import_sync_file(
         .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD)
         .fd(fd);
     // SAFETY: nothing pending uses the semaphore; Vulkan owns the fd once this succeeds.
-    unsafe { functions.import_semaphore_fd(&info) }.map_err(|e| {
+    driver_call("vkImportSemaphoreFdKHR", || unsafe {
+        functions.import_semaphore_fd(&info)
+    })
+    .map_err(|e| {
         // SAFETY: a failed import leaves the fd with us.
         drop(unsafe { OwnedFd::from_raw_fd(fd) });
         vk_err("vkImportSemaphoreFdKHR", e)
@@ -1214,8 +1218,11 @@ fn export_sync_file(
         .semaphore(semaphore)
         .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
     // SAFETY: the signal was submitted. The export also resets the semaphore.
-    let fd = unsafe { sync_file_functions(dev)?.get_semaphore_fd(&info) }
-        .map_err(|e| vk_err("vkGetSemaphoreFdKHR", e))?;
+    let functions = sync_file_functions(dev)?;
+    let fd = driver_call("vkGetSemaphoreFdKHR", || unsafe {
+        functions.get_semaphore_fd(&info)
+    })
+    .map_err(|e| vk_err("vkGetSemaphoreFdKHR", e))?;
     // SAFETY: a valid fd is ours.
     Ok((fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) }))
 }

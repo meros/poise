@@ -11,6 +11,7 @@ use ash::vk;
 use super::device::{COLOR_RANGE, Device, Image, ImageKind, ImageState, Plane};
 use super::vk_err;
 use crate::backend::RenderError;
+use crate::driver_time::driver_call;
 
 /// One plane of a [`DmabufDesc`].
 #[derive(Debug, Clone, Copy)]
@@ -484,11 +485,11 @@ fn allocate(
     let kind = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
     let mut of_fd = vk::MemoryFdPropertiesKHR::default();
     // SAFETY: `fd` is an open dmabuf; a wrong one is an error.
-    unsafe {
+    driver_call("vkGetMemoryFdPropertiesKHR", || unsafe {
         external
             .memory_fd
             .get_memory_fd_properties(kind, fd.as_raw_fd(), &mut of_fd)
-    }
+    })
     .map_err(|e| vk_err("vkGetMemoryFdPropertiesKHR", e))?;
     // SAFETY: the image is alive.
     let req = unsafe { dev.raw.get_image_memory_requirements(image) };
@@ -518,7 +519,10 @@ fn allocate(
         .push_next(&mut dedicated)
         .push_next(&mut import);
     // SAFETY: the type is one both the image and the fd allow.
-    unsafe { dev.raw.allocate_memory(&info, None) }.map_err(|e| {
+    driver_call("import of a dmabuf (vkAllocateMemory)", || unsafe {
+        dev.raw.allocate_memory(&info, None)
+    })
+    .map_err(|e| {
         // SAFETY: a failed import leaves the fd with us.
         drop(unsafe { OwnedFd::from_raw_fd(owned) });
         vk_err("import of a dmabuf's memory", e)
@@ -556,13 +560,13 @@ pub(super) fn fence_before(dmabuf: BorrowedFd<'_>, usage: Use) -> Option<OwnedFd
         fd: -1,
     };
     // SAFETY: the kernel reads and writes `arg`, which has the ioctl's layout.
-    let ret = unsafe {
+    let ret = driver_call("DMA_BUF_IOCTL_EXPORT_SYNC_FILE", || unsafe {
         libc::ioctl(
             dmabuf.as_raw_fd(),
             EXPORT_SYNC_FILE as libc::Ioctl,
             &raw mut arg,
         )
-    };
+    });
     if ret == 0 && arg.fd >= 0 {
         // SAFETY: the kernel made this fd for us.
         let fence = unsafe { OwnedFd::from_raw_fd(arg.fd) };
@@ -572,7 +576,7 @@ pub(super) fn fence_before(dmabuf: BorrowedFd<'_>, usage: Use) -> Option<OwnedFd
         Use::Read => libc::POLLIN,
         Use::Write => libc::POLLOUT,
     };
-    if !wait(&dmabuf, events, CPU_WAIT) {
+    if !driver_call("poll of a dmabuf", || wait(&dmabuf, events, CPU_WAIT)) {
         tracing::warn!("a dmabuf was still in use after {CPU_WAIT:?}");
     }
     None
@@ -585,13 +589,13 @@ pub(super) fn fence_after(dmabuf: BorrowedFd<'_>, usage: Use, fence: BorrowedFd<
         fd: fence.as_raw_fd(),
     };
     // SAFETY: the kernel only reads `arg`, which has the ioctl's layout.
-    unsafe {
+    driver_call("DMA_BUF_IOCTL_IMPORT_SYNC_FILE", || unsafe {
         libc::ioctl(
             dmabuf.as_raw_fd(),
             IMPORT_SYNC_FILE as libc::Ioctl,
             &raw const arg,
         ) == 0
-    }
+    })
 }
 
 /// Whether `fd` becomes ready within `limit`.

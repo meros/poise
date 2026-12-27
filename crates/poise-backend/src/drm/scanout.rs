@@ -57,7 +57,7 @@ use crate::drm::power::OutputPower;
 use crate::drm::vrr::Vrr;
 use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
 use crate::outputs::TestRefusal;
-use crate::renderer::{CaptureRenderer, ScreenFrame, ScreenRenderer, VulkanScene};
+use crate::renderer::{ScreenFrame, ScreenRenderer, VulkanScene};
 use crate::state::PoiseState;
 use crate::xcursor::{CursorThemeCache, named_cursor_signature};
 use poise_math::SdrPlaneEncoder;
@@ -67,6 +67,8 @@ use poise_math::SdrPlaneEncoder;
 pub struct FrameSteps {
     /// Importing client buffers into GL.
     pub import: Duration,
+    /// The buffer that took longest to import, with Vulkan.
+    pub slowest_import: Option<(u64, Duration)>,
     /// Drawing into the swapchain buffer, with what the draw needs first (binding, wallpaper).
     pub draw: Duration,
     /// The part of `draw` that uploads a wallpaper picture that became ready.
@@ -435,6 +437,8 @@ pub struct KmsOutputPresenter {
     pub pending_damage: DamageTracker,
     /// Where the last drawn frame lacks small copies, which the next one makes.
     copies_wait_at: Vec<Rect>,
+    /// Buffers in the last frame that their clients were still drawing into.
+    pub(super) unfinished_buffers: Vec<u64>,
     /// The output's render graph, patched where a drag step moved a window.
     kept_graph: poise_render::KeptGraph,
     /// Wanted power state and whether the CRTC is really on.
@@ -677,6 +681,7 @@ impl KmsOutputPresenter {
             cursor_dirty: true,
             pending_damage: DamageTracker::new(),
             copies_wait_at: Vec::new(),
+            unfinished_buffers: Vec::new(),
             kept_graph: poise_render::KeptGraph::new(),
             power,
             gamma_stale: false,
@@ -1897,7 +1902,7 @@ impl KmsOutputPresenter {
         age: u8,
     ) -> Result<Option<std::os::fd::OwnedFd>, String> {
         let started = Instant::now();
-        scene.import_dmabufs(state, graph);
+        self.frame_steps.slowest_import = scene.import_and_time(state, graph);
         let sampled = collect_graph_buffers(graph, state);
         let imported = Instant::now();
         self.frame_steps.import += imported - started;
@@ -1927,6 +1932,7 @@ impl KmsOutputPresenter {
         self.frame_steps.draw += imported.elapsed();
         self.stats.missing_textures += stats.missing_textures as u64;
         self.copies_wait_at = stats.copies_wait_at;
+        self.unfinished_buffers = stats.unfinished_buffers;
 
         // The clients get their buffers back when Vulkan has read them. No fence means that it has.
         let fence = done.export();
