@@ -225,6 +225,9 @@ fn replaced_buffers_come_back(look: LookKind, animate: bool, before: &[&str], re
         let reply = comp.run_command(command);
         assert!(reply.contains("\"success\": true"), "{command}: {reply}");
     };
+    // It draws once.
+    let mut other = RawClient::connect(&comp.wayland_socket);
+    other.window("beside");
     let mut client = RawClient::connect(&comp.wayland_socket);
     let window = client.window("three-buffers");
     for command in before {
@@ -279,6 +282,21 @@ fn the_frame_held_for_a_resize_is_released_without_a_commit() {
     ] {
         let floating = ["floating enable", "resize set 300 200"];
         replaced_buffers_come_back(look, animate, &floating, "resize set 500 400");
+    }
+}
+
+#[test]
+fn the_frame_held_for_the_stack_zoom_or_a_promotion_is_released_without_a_commit() {
+    for (look, animate) in [(LookKind::Retro, true), (LookKind::Edge, false)] {
+        let stack = ["poise_engine master-stack"];
+        for change in ["poise_layout stack_zoom toggle", "poise_layout promote"] {
+            replaced_buffers_come_back(look, animate, &stack, change);
+        }
+        let zoomed = [
+            "poise_engine master-stack",
+            "poise_layout stack_zoom toggle",
+        ];
+        replaced_buffers_come_back(look, animate, &zoomed, "poise_layout promote");
     }
 }
 
