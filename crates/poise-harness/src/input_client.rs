@@ -51,6 +51,11 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
+use wayland_protocols::xdg::decoration::zv1::client::{
+    zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
+    zxdg_toplevel_decoration_v1::{Mode, ZxdgToplevelDecorationV1},
+};
+
 /// Recorded protocol state of an [`InputTestClient`].
 #[derive(Default)]
 pub struct InputClientState {
@@ -66,6 +71,7 @@ pub struct InputClientState {
     pub gestures_mgr: Option<ZwpPointerGesturesV1>,
     pub virtual_pointer_mgr: Option<ZwlrVirtualPointerManagerV1>,
     pub security_context_mgr: Option<WpSecurityContextManagerV1>,
+    pub decoration_mgr: Option<ZxdgDecorationManagerV1>,
     pub data_device_mgr: Option<wl_data_device_manager::WlDataDeviceManager>,
     /// Every global interface name the registry advertised to this client.
     pub advertised: Vec<String>,
@@ -170,6 +176,16 @@ impl InputTestClient {
     /// Map an `xdg_toplevel` with a solid buffer at the configured size.
     pub fn open_toplevel(&mut self, title: &str) {
         self.map_toplevel(title, None, |_| {});
+    }
+
+    /// Map a toplevel that leaves its title bar to Poise.
+    pub fn open_with_bar_of_poise(&mut self, title: &str) {
+        let (mgr, qh) = (self.state.decoration_mgr.clone(), self.qh());
+        self.open_with(title, |t| {
+            let mgr = mgr.expect("zxdg_decoration_manager_v1");
+            let decoration = mgr.get_toplevel_decoration(t, &qh, ());
+            decoration.set_mode(Mode::ServerSide);
+        });
     }
 
     /// Map a toplevel that asks for fullscreen (on `output`) before its first commit.
@@ -727,6 +743,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for InputClientState {
             "wp_security_context_manager_v1" => {
                 state.security_context_mgr = Some(registry.bind(name, 1, qh, ()));
             }
+            "zxdg_decoration_manager_v1" => {
+                state.decoration_mgr = Some(registry.bind(name, version.min(1), qh, ()));
+            }
             "wl_data_device_manager" => {
                 state.data_device_mgr = Some(registry.bind(name, version.min(3), qh, ()));
             }
@@ -1098,6 +1117,8 @@ impl Dispatch<ZwpKeyboardShortcutsInhibitorV1, ()> for InputClientState {
 
 delegate_noop!(InputClientState: ignore wl_compositor::WlCompositor);
 delegate_noop!(InputClientState: ignore wl_region::WlRegion);
+delegate_noop!(InputClientState: ignore ZxdgDecorationManagerV1);
+delegate_noop!(InputClientState: ignore ZxdgToplevelDecorationV1);
 delegate_noop!(InputClientState: ignore wl_data_device_manager::WlDataDeviceManager);
 delegate_noop!(InputClientState: ignore wl_data_offer::WlDataOffer);
 delegate_noop!(InputClientState: ignore wl_surface::WlSurface);

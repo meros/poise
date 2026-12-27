@@ -268,7 +268,9 @@ impl WmState {
             Some(c) => c.workspace,
             None => return events,
         };
+        let covered = self.obstructing_fullscreen(node_id);
         self.set_floating(node_id, true, &mut events);
+        self.focus_uncovered(node_id, covered, &mut events);
         let desktop = self.workspaces.get(&ws_id).is_some_and(|ws| ws.floats);
         let own = (self.containers.get(&node_id).filter(|_| desktop)).map(|c| {
             let parent = c.as_leaf().and_then(|m| m.transient_for);
@@ -420,14 +422,20 @@ impl WmState {
         {
             meta.transient_for = parent.filter(|p| *p != window);
         }
+        self.focus_uncovered(id, covered, &mut events);
+        self.finish_changes(&mut events);
+        events
+    }
+
+    /// Focus the new window `id` when something fullscreen covered it (`covered`) until it became
+    /// known as a dialog of that: a dialog is one that floats and has a parent, in either order.
+    fn focus_uncovered(&mut self, id: NodeId, covered: Option<NodeId>, events: &mut Vec<WmEvent>) {
         if covered.is_some()
             && self.obstructing_fullscreen(id).is_none()
             && self.workspace_of(id) == self.active_workspace_id()
         {
-            self.set_focus(id, &mut events);
+            self.set_focus(id, events);
         }
-        self.finish_changes(&mut events);
-        events
     }
 
     pub fn update_window_metadata(

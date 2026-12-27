@@ -328,6 +328,41 @@ mod tests {
     }
 
     #[test]
+    fn a_returned_window_has_its_bar_and_its_place_as_soon_as_its_app_is_back() {
+        let (mut wm, window, id) = wm();
+        wm.set_window_decoration(window, DecorationWish::Server);
+        run(&mut wm, "floating enable, move position 100 px 200 px");
+        let before = (kind(&wm, id), wm.window_rect(window));
+        assert_eq!(before.0, FrameKind::Floating);
+        let json = serde_json::to_string(&wm.session()).unwrap();
+        wm.restore_session(serde_json::from_str(&json).unwrap())
+            .unwrap();
+        wm.set_window_decoration(window, DecorationWish::Server);
+        let _ = wm.return_window(window, "one".into(), "app".into(), None);
+        assert_eq!((kind(&wm, id), wm.window_rect(window)), before);
+    }
+
+    #[test]
+    fn the_tabs_of_a_group_replace_the_bars() {
+        let (mut wm, window, id) = wm();
+        wm.tab_bar_height = 32.0;
+        let (other, _) = wm.open_window("two", "app");
+        let two = wm.window_to_node[&other];
+        for window in [window, other] {
+            wm.set_window_decoration(window, DecorationWish::Server);
+        }
+        assert_eq!(kind(&wm, id), FrameKind::Normal);
+        run(&mut wm, "layout tabbed");
+        for group in ["nop", "focus parent, floating enable"] {
+            run(&mut wm, group);
+            assert_eq!(kind(&wm, id), FrameKind::Plain, "{group}");
+            assert_eq!(kind(&wm, two), FrameKind::Plain, "{group}");
+        }
+        run(&mut wm, "floating disable, focus child, layout splith");
+        assert_eq!(kind(&wm, id), FrameKind::Normal, "out of the group again");
+    }
+
+    #[test]
     fn a_session_of_an_older_poise_still_says_border_none() {
         let (mut wm, _, id) = wm();
         run(&mut wm, "border none");
