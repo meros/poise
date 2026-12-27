@@ -19,9 +19,6 @@ version; older versions get none, and no support is promised ([SCOPE.md](SCOPE.m
 
 ## Not released yet
 
-- **Master-stack:** `poise_layout stack_zoom toggle` zooms out the windows beside the master, and
-  `poise_layout promote` makes the focused window the master. Neither has a default key.
-  [How it works](LAYOUTS.md#zoom-out-the-stack-and-promote)
 - **Overview:** Each screen has one empty place, always the last. The empty workspace you come from
   is that place, so the grid looks the same as from a workspace with windows.
 
@@ -125,6 +122,9 @@ Full steps are in [INSTALL.md](INSTALL.md).
 - **Launch workspace:** An app opens on the workspace where you started it, even if it starts
   slowly and you have already moved on.
 - **Gaps:** Works as in sway, with per-side, per-workspace, negative, and plus/minus/toggle gaps.
+- **Master-stack:** `poise_layout stack_zoom toggle` shows the windows beside the master zoomed out,
+  and `poise_layout promote` makes the focused window the master. Neither has a default key. X11
+  apps look less sharp when zoomed out. [How it works](LAYOUTS.md#zoom-out-the-stack-and-promote)
 
 #### Look and motion
 
@@ -187,6 +187,8 @@ Full steps are in [INSTALL.md](INSTALL.md).
 
 #### Fixed
 
+- **Frozen windows:** A window that waits for its last picture to be given back, as Chrome does, no
+  longer freezes at times after a change of look or size.
 - **Video players:** `mpv` at scale 1 and `ffplay` on some scaled screens now open their window.
 - **X11 apps:** They no longer fail to start at times, and their menus no longer stay away.
 - **Ended programs:** Programs that exit no longer stay in the process list.
