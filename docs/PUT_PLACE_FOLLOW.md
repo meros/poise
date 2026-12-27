@@ -157,6 +157,26 @@ Three facts, kept apart: what the app **asked**, what the user's **rule** says (
 - On such a workspace only, `focus <dir>` goes by geometry over floats and tiles, then to the next screen.
 - Drag, edges, snapping, raising and drops in the overview exist.
 
+## Zoom of any window
+
+A window can be zoomed in its place, in every layout, tiled, floating or fullscreen. It uses what
+the zoomed stack uses today: the frame stays, the app is told a size of place / zoom, and draws at
+the scale it is shown at. Zoomed out it shows more, zoomed in it shows less, larger.
+
+- `poise_window_zoom +10|-10|<percent>|reset`, from 25 to 300 percent, also with criteria. The
+  suggested keys are `Mod4+Ctrl+plus`, `Mod4+Ctrl+minus` and `Mod4+Ctrl+0` for the reset.
+- With the mouse: `floating_modifier` and Ctrl held, the wheel zooms the window under the pointer,
+  10 percent for each notch, and stops at 100 on its way past it. A middle click with the same keys
+  held resets it. The app gets neither. `poise_zoom_modifier <keys>|none` changes the keys.
+- The zoom belongs to the window. It goes with the window between workspaces and layouts, and undo,
+  sessions and a live switch keep it. One turn of the wheel is one undo step.
+- It takes the place of the stack's zoom for that window. `reset` gives the window back to its
+  layout: 100 percent, or the stack's zoom.
+- Border, corners and title bar keep their size on the screen. A floating window keeps its frame.
+- In the overview the wheel does not zoom.
+- `poise_window_scale` stays as it is: it makes the window itself smaller or larger, and the app
+  does not hear of it.
+
 ## 6. Laws, for every layout, on random desktops
 
 1. The layout has exactly the workspace's tiles.
