@@ -42,6 +42,7 @@ impl ShellI3 {
             ai::poll(&mut server, &mut ShellCall::new(self, eng, fx));
             self.ai_server = Some(server);
         }
+        self.check_hold(eng, fx);
         if std::mem::take(&mut self.ai_socket_stale) {
             let had_one = self.ai_server.is_some();
             self.apply_ai_socket();
@@ -82,10 +83,12 @@ impl ShellI3 {
         }
     }
 
-    /// Send the WM events queued since the last time to IPC subscribers.
+    /// Send the WM events queued since the last time to IPC subscribers. This is the one place that
+    /// tells programs and agents that the overview opened or closed, however it did.
     fn flush_ipc_events(&mut self, eng: &dyn Engine) {
         if let Some(open) = self.stage.opened_or_closed() {
             self.ipc.events.push(WmEvent::OverviewShown(open));
+            self.tell_mode(eng.now_ms());
         }
         if self.ipc.events.is_empty() {
             return;
@@ -141,19 +144,20 @@ impl ShellI3 {
             "held": overview.is_some_and(OverviewMode::is_held),
             "marked": overview.and_then(OverviewMode::marked_window).map(WindowId::raw),
             "tiles": overview.map(|o| {
-                let windows = o.tiles.iter().filter_map(|t| t.target.window());
+                let windows = o.arranged.tiles.iter().filter_map(|t| t.target.window());
                 windows.map(WindowId::raw).collect::<Vec<_>>()
             }),
             "pictures": overview.map(|o| {
-                let pictures = o.pictures.iter().filter_map(|(ws, r)| {
-                    let name = &self.wm.workspaces.get(ws)?.name;
+                let pictures = o.arranged.pictures.iter().filter_map(|p| {
+                    let (name, r) = (&self.wm.workspaces.get(&p.workspace)?.name, p.rect);
                     Some(json!({ "workspace": name, "rect": [r.x, r.y, r.w, r.h] }))
                 });
                 pictures.collect::<Vec<_>>()
             }),
             "new_places": overview.map(|o| {
-                let places = o.new_places.iter().zip(&o.new_names);
-                let places = places.map(|((_, r, _), (_, key, name))| {
+                let places = o.arranged.new_places.iter().zip(&o.new_names);
+                let places = places.map(|(p, (_, key, name))| {
+                    let r = p.rect;
                     json!({ "key": key, "name": name, "rect": [r.x, r.y, r.w, r.h] })
                 });
                 places.collect::<Vec<_>>()
@@ -171,7 +175,7 @@ impl ShellI3 {
                 .active_workspace_id()
                 .and_then(|id| self.wm.workspaces.get(&id))
                 .map(|ws| ws.name.clone()),
-            "swipe": self.swipe_state().map(|(shift, held)| json!({
+            "swipe": self.stage.swipe_state().map(|(shift, held)| json!({
                 "shift": shift,
                 "held": held,
             })),

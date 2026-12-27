@@ -36,6 +36,7 @@ mod fullscreen_motion;
 mod get_config;
 mod host_relay;
 mod idle_inhibit;
+mod input_owners;
 mod input_per_device;
 mod keep_ready;
 mod keyboard_focus;

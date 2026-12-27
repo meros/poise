@@ -1698,6 +1698,7 @@ dependencies = [
  "poise-testkit",
  "poise-types",
  "poise-wm",
+ "proptest",
  "serde",
  "serde_json",
  "swayipc-types",

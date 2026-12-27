@@ -10,7 +10,7 @@
 //! one workspace fills the output, and the others lie beyond its edges ([`Grid::near`]). A view
 //! part of the way between that and the grid is the same grid from part of the distance.
 
-use poise_desktop::{Motion, View};
+use poise_desktop::{Camera, Motion, View};
 use poise_math::{Point, Rect};
 
 /// Free around the grid, and between its pictures.
@@ -90,53 +90,24 @@ impl Grid {
         Rect::new(x, p.y, self.output.w * scale, p.h)
     }
 
-    /// How a workspace is shown at place `i`, a strip as if it were not scrolled. The view scales
-    /// around the middle of the output.
+    /// How a workspace is seen at place `i`, a strip as if it were not scrolled.
     #[must_use]
-    pub fn far(&self, i: usize) -> View {
-        let (p, middle, scale) = (self.pictures[i], self.output.center(), self.scale(i));
-        View {
-            offset: Point::new(
-                p.x + self.output.w * scale / 2.0 - middle.x,
-                p.center().y - middle.y,
-            ),
-            scale,
-            opacity: 1.0,
-            motion: Motion::Settle,
-        }
+    pub fn far(&self, i: usize) -> Camera {
+        Camera::showing(self.output, self.pictures[i], self.output.center())
     }
 
-    /// How the grid itself is shown from there: what is drawn in it at rest, such as a label,
-    /// moves with the pictures. Out of sight, as it is not part of the workspace in front.
+    /// How the grid itself is seen from so near that place `front` fills the output: what is drawn
+    /// in it at rest, such as a label, moves with the pictures.
     #[must_use]
-    pub fn camera(&self, front: usize) -> View {
-        let (p, middle) = (self.window(front), self.output.center());
-        let scale = 1.0 / self.scale(front);
-        View {
-            offset: Point::new(
-                (middle.x - p.center().x) * scale,
-                (middle.y - p.center().y) * scale,
-            ),
-            scale,
-            opacity: 0.0,
-            motion: Motion::Settle,
-        }
+    pub fn step_in(&self, front: usize) -> Camera {
+        Camera::showing(self.window(front), self.output, self.output.center())
     }
 
-    /// How a workspace at place `i` is shown when the grid is so near that place `front` fills
-    /// the output. A strip is not scrolled here either: its place is.
+    /// How a workspace at place `i` is seen from there. A strip is not scrolled here either: its
+    /// place is.
     #[must_use]
-    pub fn near(&self, i: usize, front: usize) -> View {
-        let (far, camera) = (self.far(i), self.camera(front));
-        View {
-            offset: Point::new(
-                far.offset.x * camera.scale + camera.offset.x,
-                far.offset.y * camera.scale + camera.offset.y,
-            ),
-            scale: far.scale * camera.scale,
-            opacity: 1.0,
-            motion: Motion::Settle,
-        }
+    pub fn near(&self, i: usize, front: usize) -> Camera {
+        self.far(i).then(&self.step_in(front))
     }
 }
 
@@ -223,15 +194,14 @@ mod tests {
         Grid::new(OUT, OUT, wide.iter().map(extent).collect())
     }
 
-    fn shown(view: View) -> Rect {
-        let (w, h) = (OUT.w * view.scale, OUT.h * view.scale);
-        let c = OUT.center();
-        Rect::new(
-            c.x + view.offset.x - w / 2.0,
-            c.y + view.offset.y - h / 2.0,
-            w,
-            h,
-        )
+    fn shown(camera: Camera) -> Rect {
+        camera.rect_to_screen(OUT)
+    }
+
+    /// Part of the way from `a` to `b`.
+    fn on_the_way(a: Camera, b: Camera, t: f32) -> Camera {
+        let [a, b] = [a, b].map(|c| c.view(1.0, Motion::Settle));
+        between(a, b, t, Motion::Follow).camera(OUT.center())
     }
 
     #[test]
@@ -287,14 +257,13 @@ mod tests {
     fn on_the_way_it_is_one_grid() {
         let grid = plain(OUT, 6);
         for t in [0.1, 0.5, 0.9] {
-            let at = |i| shown(between(grid.near(i, 4), grid.far(i), t, Motion::Follow));
+            let at = |i| shown(on_the_way(grid.near(i, 4), grid.far(i), t));
             let (a, b) = (at(0), at(1));
             assert!((a.w - b.w).abs() < 0.01);
             // The labels go with them.
-            let camera = between(grid.camera(4), View::REST, t, Motion::Follow);
-            let at_label = OUT.center().x
-                + camera.offset.x
-                + (grid.pictures[0].x - OUT.center().x) * camera.scale;
+            let rest = View::REST.camera(OUT.center());
+            let camera = on_the_way(grid.step_in(4), rest, t);
+            let at_label = camera.to_screen(grid.pictures[0].origin()).x;
             assert!((at_label - a.x).abs() < 0.1, "{at_label} {a:?}");
             let gap = (b.x - a.right()) / a.w;
             let rest = (grid.pictures[1].x - grid.pictures[0].right()) / grid.pictures[0].w;

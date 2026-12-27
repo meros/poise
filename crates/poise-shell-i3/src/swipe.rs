@@ -1,21 +1,19 @@
 //! Swipes that follow the fingers: between workspaces, and along a scrolling strip.
 //!
-//! A horizontal swipe with the overview's finger count moves the workspaces of the focused output
+//! A horizontal swipe moves the workspaces of the focused output
 //! sideways: the one shown follows the fingers and its neighbours come in beside it, live. Past
 //! the first or the last workspace the fingers pull against a rubber band (`poise_math`). On
-//! release it switches to the workspace it would land nearest to, as the overview does
-//! ([`Fingers::landing`]), and every space settles from the speed the fingers had.
+//! release it switches to the workspace it would land nearest to ([`Fingers::landing`]), and every space settles from the speed the fingers had.
 //!
 //! It says where the spaces of three workspaces are shown; the stage ([`crate::stage`]) shows them
 //! there. The WM switches workspace once, on release, so clients,
-//! IPC and focus see one ordinary switch.
+//! IPC and focus see one ordinary switch. What the pointer lets go meanwhile lands on the workspace
+//! that is drawn below it, and the swipe ends there ([`WorkspaceSwipe::land`]).
 
-use std::collections::BTreeMap;
-
-use poise_desktop::{Desktop, Motion, SpaceId, View};
+use poise_desktop::{Camera, Desktop, Motion, SpaceId};
 use poise_math::{Point, Rect};
 use poise_types::OutputId;
-use poise_wm::{WmState, WorkspaceId};
+use poise_wm::{Over, WmState, WorkspaceId};
 
 use crate::fingers::{Ends, Fingers};
 use crate::stage::Place;
@@ -25,9 +23,6 @@ use crate::stage::Place;
 struct Member {
     id: WorkspaceId,
     name: String,
-    /// The viewport of its strip, when its engine scrolls one: its strip space is drawn shifted
-    /// by that already.
-    scroll: Option<f32>,
 }
 
 /// A swipe between the workspaces of one output.
@@ -63,7 +58,6 @@ impl WorkspaceSwipe {
             Some(Member {
                 id,
                 name: ws.name.clone(),
-                scroll: wm.strip_scroll(id),
             })
         };
         let prev = at.checked_sub(1).and_then(|i| member(list[i]));
@@ -97,8 +91,12 @@ impl WorkspaceSwipe {
         }
     }
 
-    /// The fingers let go: the name of the workspace to switch to, if not the one shown.
+    /// The fingers let go: the name of the workspace to switch to, if not the one shown. Nothing
+    /// when it ended before.
     pub fn release(&mut self, cancelled: bool, time_ms: u32) -> Option<String> {
+        if self.settle.is_some() {
+            return None;
+        }
         let ahead = self.fingers.landing(cancelled, time_ms);
         let half = self.area.w / 2.0;
         let to = if ahead <= -half {
@@ -110,6 +108,30 @@ impl WorkspaceSwipe {
         };
         self.settle = Some((to.map_or(self.from.id, |m| m.id), false));
         to.map(|m| m.name.clone())
+    }
+
+    /// It ends at `ws`, whatever the fingers still do: the name to switch to, if that is not the
+    /// one shown.
+    pub fn land(&mut self, ws: WorkspaceId) -> Option<String> {
+        let member = self.members().find(|m| m.id == ws)?;
+        let name = (member.id != self.from.id).then(|| member.name.clone());
+        self.settle = Some((ws, false));
+        name
+    }
+
+    /// What is below the point `at` of the screen, where the fingers have the workspaces now.
+    #[must_use]
+    pub fn over(&self, at: Point, wm: &WmState) -> Over {
+        let output = wm.output_at(at);
+        if output != Some(self.output) {
+            let shown = output.and_then(|o| wm.outputs.get(&o));
+            return shown.map_or(Over::Nothing, |o| Over::Workspace(o.active_workspace, at));
+        }
+        let below = self.members().find_map(|m| {
+            let point = self.camera(m.id).to_canvas(at);
+            (self.area.contains(point)).then_some(Over::Workspace(m.id, point))
+        });
+        below.unwrap_or(Over::Nothing)
     }
 
     #[must_use]
@@ -142,50 +164,37 @@ impl WorkspaceSwipe {
         self.members().find(|m| m.id == ws)
     }
 
-    /// How far each workspace is moved right now.
-    fn shifts(&self) -> BTreeMap<WorkspaceId, f32> {
+    /// How `workspace`, one of the members, is seen now.
+    fn camera(&self, workspace: WorkspaceId) -> Camera {
         let w = self.area.w;
-        let base = match self.settle {
-            None => self.shift,
-            Some((to, _)) if Some(to) == self.next.as_ref().map(|m| m.id) => -w,
-            Some((to, _)) if Some(to) == self.prev.as_ref().map(|m| m.id) => w,
-            Some(_) => 0.0,
-        };
-        let mut out = BTreeMap::new();
-        out.insert(self.from.id, base);
-        if let Some(p) = &self.prev {
-            out.insert(p.id, base - w);
+        let is = |m: &Option<Member>, ws| m.as_ref().is_some_and(|m| m.id == ws);
+        // How far to the right of the first one it is.
+        let place = |ws| f32::from(i8::from(is(&self.next, ws)) - i8::from(is(&self.prev, ws)));
+        let shift = self.settle.map_or(self.shift, |(to, _)| -w * place(to));
+        Camera {
+            pivot: self.area.center(),
+            offset: Point::new(shift + w * place(workspace), 0.0),
+            scale: 1.0,
+            scroll: 0.0,
         }
-        if let Some(n) = &self.next {
-            out.insert(n.id, base + w);
-        }
-        out
     }
 
     /// The workspaces side by side, cut to the output: where each of their spaces is shown now.
-    pub fn arrange(&mut self, desktop: &Desktop) -> Vec<(SpaceId, Place)> {
-        let shifts = self.shifts();
+    pub fn arrange(&mut self, desktop: &Desktop, wm: &WmState) -> Vec<(SpaceId, Place)> {
         let motion = if self.settle.is_some() {
             Motion::Settle
         } else {
             Motion::Follow
         };
         let places = desktop.spaces.iter().filter_map(|space| {
-            let member = self.member_of(space.id)?;
-            let shift = shifts.get(&member.id).copied().unwrap_or(0.0);
-            // The strip space is drawn scrolled; the still space above it is not.
-            let scroll = if space.id == SpaceId::from(member.id) {
-                member.scroll.unwrap_or(0.0)
-            } else {
-                0.0
-            };
+            let ws = self.member_of(space.id)?.id;
+            // The strip scrolls. The still space above it does not.
+            let scroll = wm
+                .strip_scroll(ws)
+                .filter(|_| space.id == SpaceId::from(ws));
+            let camera = self.camera(ws).scrolled(scroll.unwrap_or(0.0));
             let place = Place {
-                view: View {
-                    offset: Point::new(shift - scroll, 0.0),
-                    scale: 1.0,
-                    opacity: 1.0,
-                    motion,
-                },
+                view: camera.view(1.0, motion),
                 clip: self.area,
                 enter_from: None,
             };
@@ -213,7 +222,6 @@ mod tests {
         let m = |id| Member {
             id: WorkspaceId(id),
             name: id.to_string(),
-            scroll: None,
         };
         WorkspaceSwipe {
             output: OutputId(1),
@@ -269,5 +277,23 @@ mod tests {
         let mut cancel = swipe(true, true);
         cancel.follow(-900.0, 10);
         assert_eq!(cancel.release(true, 20), None);
+    }
+
+    #[test]
+    fn a_window_let_go_ends_it_at_the_workspace_below() {
+        let mut s = swipe(true, true);
+        s.follow(-700.0, 10);
+        let below = |s: &WorkspaceSwipe, x| {
+            let camera = |ws| s.camera(WorkspaceId(ws)).to_canvas(Point::new(x, 10.0)).x;
+            [camera(1), camera(2), camera(3)]
+        };
+        assert_eq!(below(&s, 100.0), [1800.0, 800.0, -200.0]);
+        assert_eq!(below(&s, 500.0), [2200.0, 1200.0, 200.0]);
+        assert_eq!(s.land(WorkspaceId(3)).as_deref(), Some("3"));
+        // The fingers are still down: they change nothing any more.
+        s.follow(700.0, 20);
+        assert_eq!(s.release(false, 30), None);
+        assert_eq!(below(&s, 100.0), [2100.0, 1100.0, 100.0]);
+        assert_eq!(swipe(true, true).land(WorkspaceId(2)), None);
     }
 }

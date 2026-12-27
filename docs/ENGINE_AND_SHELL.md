@@ -279,6 +279,18 @@ How the workspaces are shown is one part of the shell, the stage
 `view` on spaces and windows before the look draws, for a swipe or for the overview
 (`overview.rs`). No client is told anything, and IPC reports the layout as it is.
 
+- **The rest of the shell does not know what is shown.** It asks the stage `on_desktop()`. When the
+  answer is no it hands over the keys, the presses, the swipes and what the pointer carries. Only the
+  stage, the overview, the looks and the answers over IPC name the overview; a test checks that.
+- **What a command of the user means** the stage says too (`aim`), in one place for a key, a key held
+  down, a tap, a gesture and a switch. A command over IPC says itself what it means.
+- **A view is a camera** (`Camera` in `poise-desktop`): `to_screen` and `to_canvas` turn the places of
+  a workspace into those of the screen and back.
+- **The overview is computed:** `arrange` makes the views, the names and the places for the pointer of
+  how far it is open, the window manager and the outputs, and changes nothing. The pointer and the
+  keys use what it made last, which is what is on the screen.
+- **When it opens or closes, programs are told in one place,** so they hear the same whatever did it.
+
 - A touchpad gesture reaches the shell at its begin. The shell takes it, gives it to the client, or
   waits: then the engine keeps the steps, and replays them to the client if the shell lets the
   gesture go.
@@ -287,14 +299,39 @@ How the workspaces are shown is one part of the shell, the stage
   knows the direction after 12 pixels, and nothing of the way is lost.
 - What follows without a line in the config is in [SETTINGS.md](SETTINGS.md#touchpad-gestures).
 - On release the speed decides where it lands: position plus 0.2 s of the speed.
-- The overview is one camera on a grid of all workspaces of an output (`grid.rs`): one view for each
+- The overview is one camera on a grid of all workspaces of an output (`overview/grid.rs`): one view for each
   workspace, and one for the names below them. A strip that scrolls is whole there, in a wider
   picture. The first view of a workspace out of sight is where
   the camera would see it from the workspace in front.
 - While the overview is up, a press, a scroll and a hover go to the shell, but for those on a panel.
-  Open menus close.
+  Open menus close when it opens, and when a swipe between workspaces begins.
 - A `workspace_transform` that comes while the overview is up shows when it has closed.
 
 Not shown in the overview: windows behind another tab, windows under a fullscreen one, the
 scratchpad, and the workspaces of an output with something fullscreen and without the focus. More in
 [STEP_BACK.md](STEP_BACK.md).
+
+### Who has the pointer
+
+The buttons of the pointer have one owner (`hold.rs`): nobody, a press, a window that is carried, an
+edge between tiles, or a client. So the pointer never holds two things. One function ends what it
+holds, whatever the reason:
+
+| The pointer has | A swipe begins | The overview opens | It closes | Lock |
+| --- | --- | --- | --- | --- |
+| A window that it carries | Goes on. Let go, it lands on the workspace that is drawn below it, and the swipe ends there | Goes on in the pictures | Goes on on the desktop | Given back |
+| An edge between tiles | The resize stays, as one step to undo | The same | – | Put back |
+| A press | Goes on | Ends | Goes on | Ends |
+| Nothing, or a client has it | – | – | – | – |
+
+- Escape gives back what is held. So does a window that closes, or stops floating, in the hand.
+- The resize of a floating window, and a floating group, stay where they are when a swipe begins or
+  the overview opens: neither can be carried in a picture.
+- After an early end the button is still down. It is a press on nothing until it comes up, so no
+  client gets half of a click.
+- A press goes to the first that wants it (`press` in `pointer_events.rs`): the notice about the
+  config, the stage, the system menu, `floating_modifier`, an edge, a part that the look drew, the
+  client. A press with modifiers and a turn of the wheel with them are decided at one point each.
+
+The touchpad has an owner of its own (`gesture::Claim`): the client, a `bindgesture`, the stage or the
+strip.

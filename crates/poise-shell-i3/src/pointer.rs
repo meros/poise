@@ -12,10 +12,12 @@ use poise_look_edge::SceneReconciler;
 use poise_look_retro::Target;
 use poise_math::Point;
 use poise_scene::SceneGraph;
+use poise_shell::Effects;
 use poise_types::{Wallpaper, WindowId};
 use poise_wm::{NodeId, WmCommand, WmEvent};
 
 use crate::ShellI3;
+use crate::hold::On;
 use crate::system_menu::OpenMenu;
 
 /// Two presses on the same part within this long are a double click.
@@ -39,11 +41,6 @@ pub enum ShellAction {
     },
     /// Draw again: something the look shows for the shell changed.
     Redraw,
-    /// Dismiss the popups that hold a grab, as for a click outside them: an overlay of the
-    /// shell took the screen.
-    DismissPopups,
-    /// Tell the AI clients about a change of the shell's.
-    Notify(Notice),
     /// Apply WM commands in order and handle what they changed together. Failures are logged;
     /// with `stop_at_list_end`, one that ends a command list stops it, as a binding's
     /// `cmd1; cmd2` does in sway.
@@ -69,24 +66,6 @@ pub enum ShellAction {
     DamageAll,
     /// Apply these input settings to the seat and the input devices.
     ApplyInput(Box<InputConfig>),
-}
-
-/// An event for the AI clients.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Notice {
-    pub kind: &'static str,
-    pub payload: serde_json::Value,
-}
-
-impl Notice {
-    /// `mode.changed`.
-    #[must_use]
-    pub fn mode(payload: serde_json::Value) -> Self {
-        Self {
-            kind: "mode.changed",
-            payload,
-        }
-    }
 }
 
 /// Which sides of a window a resize moves.
@@ -133,8 +112,6 @@ impl From<DragEdges> for poise_shell::Edges {
 /// The shell's pointer state.
 #[derive(Debug, Default)]
 pub(crate) struct PointerState {
-    /// The shell took the last press, so it takes its release too.
-    captured: bool,
     /// The last press on a part, for double clicks.
     last_part_press: Option<(ItemKey, Part, u64)>,
     /// The wheel over a tab bar, until it turns far enough.
@@ -142,30 +119,16 @@ pub(crate) struct PointerState {
 }
 
 impl ShellI3 {
-    /// A button went down or up at `pos`. `Some` when the shell took it, with what the engine
-    /// should do; `None` when it goes on to layer surfaces, the modes and the client.
-    pub fn pointer_button(
+    /// A button went down at `pos` on the desktop. `Some` when it is on the menu or a part that the
+    /// look drew, with what the engine should do; `None` when it goes on to a client.
+    pub(crate) fn pointer_button(
         &mut self,
         scene: &SceneGraph,
         pos: Point,
         button: u32,
-        pressed: bool,
         now_ms: u64,
+        fx: &mut Effects,
     ) -> Option<Vec<ShellAction>> {
-        if !pressed {
-            if !std::mem::take(&mut self.pointer.captured) {
-                return None;
-            }
-            return Some(self.release_on_menu(scene, pos));
-        }
-        if self.stage.overview().is_some() {
-            self.system_menu = None;
-            if crate::overview::on_panel(scene, pos) {
-                return None;
-            }
-            self.pointer.captured = true;
-            return Some(self.overview_press(scene, pos, button));
-        }
         let menu_hit = self
             .system_menu
             .as_ref()
@@ -173,15 +136,11 @@ impl ShellI3 {
         if let Some(menu) = &mut self.system_menu {
             match menu_hit {
                 Some(Target::MenuEntry(i)) => {
-                    menu.pressed = Some(i);
                     menu.highlighted = Some(i);
-                    self.pointer.captured = true;
+                    self.press_is_on(On::Entry(i), fx);
                     return Some(vec![ShellAction::Redraw]);
                 }
-                Some(Target::Menu) => {
-                    self.pointer.captured = true;
-                    return Some(Vec::new());
-                }
+                Some(Target::Menu) => return Some(Vec::new()),
                 _ => {}
             }
         }
@@ -201,7 +160,6 @@ impl ShellI3 {
         // A click outside an open menu closes it and does nothing else, unless it is the second
         // click on the box.
         if let Some(menu) = self.system_menu.take() {
-            self.pointer.captured = true;
             let mut actions = vec![ShellAction::Redraw];
             if let Some(at) = at
                 && at.item == ItemKey::Window(menu.window)
@@ -256,63 +214,39 @@ impl ShellI3 {
             }
             _ => Vec::new(),
         };
-        self.pointer.captured = true;
         Some(actions)
     }
 
-    /// A press while the overview is up: no client and no part of the look gets it. The left
-    /// button on a picture goes to that window or workspace; anywhere, it closes the overview. One
-    /// on a window that can be dragged does so when it comes up ([`crate::carry`]).
-    fn overview_press(&mut self, scene: &SceneGraph, pos: Point, button: u32) -> Vec<ShellAction> {
-        if button != BTN_LEFT {
-            return Vec::new();
+    /// The window that is at `pos`, by its content or by the frame that the look draws around it
+    /// ([`Look::part_at`](poise_desktop::Look::part_at)): a title bar hides what is behind it.
+    pub(crate) fn window_at(&self, scene: &SceneGraph, pos: Point) -> Option<WindowId> {
+        if crate::mode::on_panel(scene, pos) {
+            return None;
         }
-        let picked = self.stage.overview().and_then(|o| o.at(scene, pos));
-        self.overview_pick(picked)
-    }
-
-    /// Close the overview, and go to `picked`.
-    pub(crate) fn overview_pick(
-        &mut self,
-        picked: Option<crate::overview::Target>,
-    ) -> Vec<ShellAction> {
-        self.stage.close_overview();
-        let mut actions = Vec::new();
-        let commands = picked.map_or_else(Vec::new, |t| crate::overview::go_to(t, &self.wm));
-        if !commands.is_empty() {
-            actions.push(ShellAction::WmList {
-                commands,
-                stop_at_list_end: true,
+        let framed = self
+            .look
+            .part_at(scene, pos)
+            .map(|at| match (at.item, at.part) {
+                (_, Part::Slot(item)) | (item, _) => item,
             });
+        match framed {
+            Some(ItemKey::Window(window)) => Some(window),
+            Some(ItemKey::Group(group)) => {
+                let shown = self.wm.focus_inactive_window(NodeId::from(group))?;
+                Some(self.wm.containers.get(&shown)?.as_leaf()?.window)
+            }
+            None => poise_input::hit_test(scene, pos).and_then(|h| h.window_id),
         }
-        actions.push(ShellAction::Redraw);
-        actions.push(ShellAction::Notify(crate::pointer::Notice::mode(
-            serde_json::json!({
-                "action": if picked.is_some() { "overview_pick" } else { "overview_close" },
-                "composition_mode": self.stage.mode_name(),
-                "overview_active": false,
-                "picked_window": picked.and_then(crate::overview::Target::window).map(WindowId::raw),
-            }),
-        )));
-        actions
     }
 
-    /// The engine ended a drag on a release, so no press of the shell's is held any more.
-    pub fn release_capture(&mut self) {
-        self.pointer.captured = false;
-    }
-
-    /// The shell took a press, so it takes its release too.
-    pub(crate) fn take_press(&mut self) {
-        self.pointer.captured = true;
-    }
-
-    /// The release of a press the shell took: an entry of the menu acts when the button comes up
-    /// on the entry it went down on.
-    fn release_on_menu(&mut self, scene: &SceneGraph, pos: Point) -> Vec<ShellAction> {
-        let Some(pressed) = self.system_menu.as_mut().and_then(|m| m.pressed.take()) else {
-            return Vec::new();
-        };
+    /// The button that went down on the entry `pressed` of the menu came up at `pos`: the entry acts
+    /// when that is on it too.
+    pub(crate) fn release_on_menu(
+        &mut self,
+        scene: &SceneGraph,
+        pos: Point,
+        pressed: usize,
+    ) -> Vec<ShellAction> {
         let on = self.retro().and_then(|l| l.hit_at(scene, pos));
         let Some(menu) = self.system_menu.as_ref() else {
             return Vec::new();

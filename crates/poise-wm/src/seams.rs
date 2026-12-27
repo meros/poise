@@ -84,6 +84,8 @@ pub(crate) struct SeamGrip {
     at: Point,
     /// From the pointer to the middle of the edges, once it holds them.
     held: Option<Point>,
+    /// They went somewhere since.
+    moved: bool,
 }
 
 impl SeamGrip {
@@ -234,6 +236,7 @@ impl WmState {
             level: pick(false),
             at,
             held: None,
+            moved: false,
         })
     }
 
@@ -257,9 +260,8 @@ impl WmState {
         self.seam_axes()
     }
 
-    /// The pointer is on no edge any more. Returns whether it was, or held one.
+    /// The pointer, which holds no edge, is on none any more. Returns whether it was.
     pub fn leave_seams(&mut self) -> bool {
-        self.seam_before = None;
         self.seam_grip.take().is_some()
     }
 
@@ -338,6 +340,7 @@ impl WmState {
             level: pick(level, at.y < center.y),
             at,
             held: None,
+            moved: false,
         };
         if grip.upright.is_none() && grip.level.is_none() {
             return false;
@@ -391,6 +394,9 @@ impl WmState {
             }
         }
         if moved {
+            if let Some(grip) = &mut self.seam_grip {
+                grip.moved = true;
+            }
             self.mark_dirty(ws);
             self.finish_changes(&mut events);
         }
@@ -470,7 +476,9 @@ impl WmState {
         let mut events = Vec::new();
         let grip = self.seam_grip.take();
         self.settle_strip(grip.as_ref(), &mut events);
-        if let Some(before) = self.seam_before.take() {
+        // What else changed meanwhile, such as a window that closed, is no resize.
+        let before = self.seam_before.take();
+        if let Some(before) = before.filter(|_| grip.is_some_and(|g| g.moved)) {
             self.commit_seams(*before, &mut events);
         }
         events

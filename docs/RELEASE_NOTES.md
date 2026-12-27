@@ -175,6 +175,11 @@ Full steps are in [INSTALL.md](INSTALL.md).
   what the screen shows. Every window along them can be picked, dragged and dropped beside.
 - **Translucent windows in the overview:** They are as see-through there as on their workspace.
   Before, they were more see-through.
+- **A window in the hand stays there:** Drag a window and open or close the overview, or swipe to
+  another workspace: it stays under the pointer, and lands where you let it go. In a swipe that is
+  the workspace you see below it. [How it works](ENGINE_AND_SHELL.md#who-has-the-pointer)
+- **Commands in the overview:** A held key, a tap, a gesture and a lid switch now act on the marked
+  window, as keys do. They acted on the focused one.
 - **Gestures:** Choose what follows your fingers. [Gestures](SETTINGS.md#touchpad-gestures)
   Example: `bindgesture swipe:3:horizontal poise_follow workspace`; `unbindgesture` works too.
 
@@ -230,6 +235,12 @@ Full steps are in [INSTALL.md](INSTALL.md).
 - **Frozen windows:** Chrome no longer freezes at times after a change of look or window size.
 - **Slow programs:** A program that takes long to draw its picture holds back only its own window.
   Before, the whole screen waited for it, unless the program used explicit sync.
+- **Undo a resize:** `poise_undo` takes back a resize of tiles that ended because the overview opened
+  or a swipe began. It was kept, but could not be undone.
+- **A lock gives back a floating window** that you drag at that moment, as it did with a tile.
+- **`retro` system menu:** Escape, the arrows and Enter work in it.
+- **`retro` title bars:** The title bar of a floating window hides the tiles behind it from the
+  pointer: it does not resize or move them any more.
 - **Swap:** `swap container with` works between two windows of a scrolling strip. It did nothing.
 - **Video players:** `mpv` at scale 1 and `ffplay` on some scaled screens now open their window.
 - **X11 apps:** They no longer fail to start at times, and their menus no longer stay away.

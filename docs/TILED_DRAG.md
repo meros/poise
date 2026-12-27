@@ -17,7 +17,8 @@ default); in Poise that does nothing.
 | An empty workspace, also on another output | It goes there |
 | Its own place, a panel, or nothing | Nothing changes |
 
-Escape gives the window back. So do a lock and a live switch. `poise_undo` takes a drop back in one
+Escape gives the window back. So do a lock and a live switch. A swipe between workspaces and the
+overview do not: the window stays in the hand, and lands on the workspace below it. `poise_undo` takes a drop back in one
 step.
 
 ## What the user sees
@@ -63,7 +64,8 @@ step.
 | What the pointer carries | `poise-wm/src/tiled_drag.rs` |
 | What a drop does | `Drop`: `Tile` at a spot among tiles, `Tree` at a side of a container, `NewWorkspace` or `Float` |
 | The drop, one command | `WmCommand::DropWindow`, `poise-wm/src/exec/drop.rs` |
-| Button, motion, Escape, lock | `poise-shell-i3/src/carry.rs` |
+| Button, motion | `poise-shell-i3/src/carry.rs` |
+| Escape, lock, a swipe, the overview | `poise-shell-i3/src/hold.rs`, and [who has the pointer](ENGINE_AND_SHELL.md#who-has-the-pointer) |
 | The copy: its offset follows, its scale is a spring | `SceneGraph::carry_view`, `SceneReconciler::move_held_window` |
 | Well and preview | `draw_edge_previews` in `poise-look-edge/src/edge/panels.rs` |
 

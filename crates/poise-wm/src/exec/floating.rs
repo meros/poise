@@ -105,6 +105,13 @@ impl WmState {
             .filter(|top| self.is_floating_toplevel(*top) && !self.is_scratchpad_hidden(*top))
     }
 
+    /// Whether the pointer still holds the floating window `window`, or the one it is in.
+    #[must_use]
+    pub fn is_floating_drag_of(&self, window: crate::id::WindowId) -> bool {
+        let top = (self.window_to_node.get(&window)).map(|n| self.toplevel(*n));
+        top.is_some() && self.held_floating() == top
+    }
+
     /// The floating container that the pointer holds and that is drawn above everything until it
     /// is let go. `None` too when something in it is fullscreen: then it follows no more, and only
     /// what is fullscreen shows.
