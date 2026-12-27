@@ -26,7 +26,8 @@ use std::time::{Duration, Instant};
 use poise_math::{Point, Rect};
 use poise_render::gles::ImportedTexture;
 use poise_render::{
-    CursorPlanePlan, KmsCapabilities, PrimaryPlanePlan, RenderGraph, ScanoutDemotionReason,
+    CursorDescriptor, CursorPlanePlan, KmsCapabilities, PrimaryPlanePlan, RenderGraph,
+    ScanoutDemotionReason,
 };
 use poise_scene::DamageTracker;
 use poise_types::{AdaptiveSync, OutputId, OutputTransform};
@@ -114,6 +115,65 @@ struct PresentedFrame {
     _damage_clips: Option<PlaneDamageClips>,
     /// When rendering started, so a session lock can tell frames from before and after it.
     rendered: Instant,
+}
+
+/// What every way to show one frame starts from.
+struct Frame {
+    /// When its drawing started.
+    rendered: Instant,
+    output_rect: Rect,
+    damage: Vec<Rect>,
+    /// What the planes of the screen can do now.
+    caps: KmsCapabilities,
+    cursor: Option<CursorDescriptor>,
+    /// Where the pointer's own plane goes, when it is used.
+    cursor_at: Option<(i32, i32)>,
+}
+
+impl Frame {
+    /// A graph that is drawn, with no more planes than `caps` allows.
+    fn compile(
+        &self,
+        state: &PoiseState,
+        caps: KmsCapabilities,
+        why: ScanoutDemotionReason,
+    ) -> RenderGraph {
+        RenderGraph::compile_composited_fallback(
+            &state.scene,
+            self.output_rect,
+            self.damage.clone(),
+            caps,
+            self.cursor,
+            why,
+        )
+    }
+
+    /// The same with every window drawn, and the pointer still on its plane if it was.
+    fn compile_without_overlays(&self, state: &PoiseState) -> RenderGraph {
+        let caps = KmsCapabilities {
+            overlay_planes_available: 0,
+            hardware_cursor_enabled: self.cursor_at.is_some(),
+            ..self.caps.clone()
+        };
+        self.compile(state, caps, ScanoutDemotionReason::AtomicTestRejected)
+    }
+
+    /// The same with the pointer drawn too.
+    fn compile_without_planes(&self, state: &PoiseState) -> RenderGraph {
+        let caps = KmsCapabilities {
+            overlay_planes_available: 0,
+            hardware_cursor_enabled: false,
+            ..self.caps.clone()
+        };
+        self.compile(state, caps, ScanoutDemotionReason::SoftwareCursorRequired)
+    }
+}
+
+/// A frame in a buffer of the swapchain, ready to be shown.
+struct Drawn {
+    fb: KmsFramebuffer,
+    /// Signals when the GPU has finished it.
+    fence: Option<std::os::fd::OwnedFd>,
 }
 
 /// Per-CRTC atomic KMS presenter wiring `poise-render`'s `KmsScanoutPlan` to hardware planes.
@@ -684,11 +744,26 @@ impl KmsOutputPresenter {
             state.set_vrr_active(self.output_id, self.vrr.active());
         }
 
-        let (mode_w, mode_h) = self.mode.size();
-        let crtc_size =
-            Size::<i32, Physical>::from((i32::from(mode_w).max(1), i32::from(mode_h).max(1)));
-        let (fb_w, fb_h) = self.framebuffer_size();
-        let physical_size = Size::<i32, Physical>::from((fb_w as i32, fb_h as i32));
+        let (graph, frame) = self.plan_frame(state, output_rect, vrr_changed, rendered);
+        let refused = match self.show_client_buffer(state, &graph, &frame) {
+            Ok(outcome) => return Ok(outcome),
+            Err(why) => why,
+        };
+        let outcome = self.show_drawn(state, renderer, graph, &frame)?;
+        if covered && matches!(outcome, PresentOutcome::Composited { .. }) {
+            self.stats.record_scanout_refused(refused.as_str());
+        }
+        Ok(outcome)
+    }
+
+    /// What to draw and which planes may show it, with the pointer's own plane made ready.
+    fn plan_frame(
+        &mut self,
+        state: &PoiseState,
+        output_rect: Rect,
+        vrr_changed: bool,
+        rendered: Instant,
+    ) -> (RenderGraph, Frame) {
         // Rotated outputs always composite into a rotated framebuffer; the plane planner's
         // direct-scanout and cursor-plane geometry assume an unrotated CRTC.
         let untransformed = self.transform == OutputTransform::Normal;
@@ -733,196 +808,189 @@ impl KmsOutputPresenter {
             graph.kms_plan.async_flip = caps.async_flip_supported && wants_tearing && !vrr_changed;
         }
 
-        // Why the picture of something fullscreen is drawn, for the health log.
-        let mut refused = match &graph.kms_plan.primary {
+        // Prepare hardware cursor plane buffer if cursor is active on this output.
+        let cursor_at = match graph.kms_plan.cursor {
+            CursorPlanePlan::HardwarePlane { dst_x, dst_y, .. } => {
+                (self.ensure_cursor_framebuffer(state).is_ok() && self.cursor_fb.is_some())
+                    .then_some((dst_x, dst_y))
+            }
+            CursorPlanePlan::Hidden | CursorPlanePlan::SoftwareComposite { .. } => None,
+        };
+        let frame = Frame {
+            rendered,
+            output_rect,
+            damage,
+            caps,
+            cursor,
+            cursor_at,
+        };
+        (graph, frame)
+    }
+
+    /// Why the planner has the picture drawn, for the health log.
+    fn why_drawn(&self, plan: &PrimaryPlanePlan) -> ScanoutDemotionReason {
+        match plan {
             PrimaryPlanePlan::GpuComposite {
                 reason: ScanoutDemotionReason::DisabledByConfig,
-            } if !untransformed => ScanoutDemotionReason::OutputRotated,
+            } if self.transform != OutputTransform::Normal => ScanoutDemotionReason::OutputRotated,
             PrimaryPlanePlan::GpuComposite {
                 reason: ScanoutDemotionReason::DisabledByConfig,
             } if self.hdr_ramp.is_some() => ScanoutDemotionReason::RampInHdr,
             PrimaryPlanePlan::GpuComposite { reason } => *reason,
             PrimaryPlanePlan::DirectScanout { .. } => ScanoutDemotionReason::NotADmabuf,
-        };
+        }
+    }
 
-        // Prepare hardware cursor plane buffer if cursor is active on this output.
-        let mut hw_cursor_active = false;
-        let cursor_geom = match graph.kms_plan.cursor {
-            CursorPlanePlan::HardwarePlane { dst_x, dst_y, .. } => {
-                if self.ensure_cursor_framebuffer(state).is_ok() && self.cursor_fb.is_some() {
-                    hw_cursor_active = true;
-                    Some((dst_x, dst_y))
-                } else {
-                    None
-                }
-            }
-            CursorPlanePlan::Hidden | CursorPlanePlan::SoftwareComposite { .. } => None,
-        };
-
-        // ── Fast Path 1: Atomic KMS Direct Scanout (skips GLES DMA-BUF import!) ──
-        if let PrimaryPlanePlan::DirectScanout {
+    /// Direct scanout: the client's own buffer goes on the screen, without import or drawing.
+    /// `Err` says why the frame must be drawn.
+    fn show_client_buffer(
+        &mut self,
+        state: &PoiseState,
+        graph: &RenderGraph,
+        frame: &Frame,
+    ) -> Result<PresentOutcome, ScanoutDemotionReason> {
+        let PrimaryPlanePlan::DirectScanout {
             buffer,
             src_rect,
             dst_rect,
             ..
         } = &graph.kms_plan.primary
-            && let Some(rec) = state.committed_buffers.get(&buffer.id).cloned()
-            && rec.dmabuf.is_some()
-        {
-            match self.exporter.add_framebuffer(
-                self.surface.device_fd(),
-                ExportBuffer::Wayland(&rec.renderer_buffer),
-                buffer.opaque,
-            ) {
-                Ok(Some(scanout_fb)) => {
-                    let acquire_fence = rec
-                        .acquire_point
-                        .as_ref()
-                        .and_then(|pt| pt.export_sync_file().ok());
-
-                    let primary_src = Rectangle::<f64, BufferCoords>::new(
-                        (f64::from(src_rect.x), f64::from(src_rect.y)).into(),
-                        (f64::from(src_rect.w), f64::from(src_rect.h)).into(),
-                    );
-                    let primary_dst = Rectangle::<i32, Physical>::new(
-                        (dst_rect.x.round() as i32, dst_rect.y.round() as i32).into(),
-                        (
-                            dst_rect.w.round().max(1.0) as i32,
-                            dst_rect.h.round().max(1.0) as i32,
-                        )
-                            .into(),
-                    );
-                    let damage_clips = self.build_damage_clips(
-                        &graph.expanded_damage,
-                        output_rect,
-                        primary_src,
-                        primary_dst,
-                    );
-
-                    // Try async tearing page-flip (`DRM_MODE_PAGE_FLIP_ASYNC`) when requested by
-                    // `wp_tearing_control_v1` and supported by the driver; fall back to vsync.
-                    let mut used_async_flip = false;
-                    let submitted = if graph.kms_plan.async_flip
-                        && cursor_geom.is_none()
-                        && !self.last_hardware_cursor
-                        && self.last_overlay_count == 0
-                        && self.try_submit_async_flip(
-                            &scanout_fb,
-                            acquire_fence.as_ref().map(|f| f.as_fd()),
-                        ) {
-                        used_async_flip = true;
-                        true
-                    } else {
-                        self.try_submit_planes(
-                            &scanout_fb,
-                            primary_src,
-                            primary_dst,
-                            acquire_fence.as_ref().map(|f| f.as_fd()),
-                            damage_clips.as_ref(),
-                            &[],
-                            cursor_geom,
-                        )
-                    };
-
-                    if submitted {
-                        trace!(
-                            output = %self.name,
-                            buffer_id = buffer.id,
-                            hw_cursor = hw_cursor_active,
-                            async_flip = used_async_flip,
-                            "atomic KMS direct scanout submitted"
-                        );
-                        self.pending_frame = Some(PresentedFrame {
-                            fb: scanout_fb,
-                            primary_src,
-                            primary_dst,
-                            _backing: PresentedBacking::DirectScanout(rec.renderer_buffer),
-                            _overlays: Vec::new(),
-                            _damage_clips: damage_clips,
-                            rendered,
-                        });
-                        self.pending_was_direct_scanout = true;
-                        self.vblank_pending = true;
-                        self.power.committed();
-                        self.ready_fence = acquire_fence.as_ref().and_then(|f| f.try_clone().ok());
-                        self.stats
-                            .record_submit(Instant::now(), monotonic_now(), true);
-                        self.vrr.content_submitted(Instant::now());
-                        self.needs_redraw = false;
-                        self.cursor_dirty = false;
-                        self.pending_damage.clear();
-                        self.last_direct_scanout = true;
-                        self.last_hardware_cursor = hw_cursor_active;
-                        self.last_overlay_count = 0;
-                        self.last_async_flip = used_async_flip;
-                        return Ok(PresentOutcome::DirectScanout {
-                            hardware_cursor: hw_cursor_active,
-                        });
-                    }
-                    refused = ScanoutDemotionReason::AtomicTestRejected;
-                    debug!(
-                        output = %self.name,
-                        buffer_id = buffer.id,
-                        "atomic direct scanout test rejected; falling back to GLES3 composite"
-                    );
-                }
-                Ok(None) => refused = ScanoutDemotionReason::FramebufferRefused,
-                Err(err) => {
-                    refused = ScanoutDemotionReason::FramebufferRefused;
-                    debug!(
-                        output = %self.name,
-                        "direct scanout dmabuf fb export rejected ({err}); falling back to GLES3"
-                    );
-                }
+        else {
+            return Err(self.why_drawn(&graph.kms_plan.primary));
+        };
+        let Some(rec) = state
+            .committed_buffers
+            .get(&buffer.id)
+            .filter(|rec| rec.dmabuf.is_some())
+            .cloned()
+        else {
+            return Err(self.why_drawn(&graph.kms_plan.primary));
+        };
+        let fb = match self.exporter.add_framebuffer(
+            self.surface.device_fd(),
+            ExportBuffer::Wayland(&rec.renderer_buffer),
+            buffer.opaque,
+        ) {
+            Ok(Some(fb)) => fb,
+            Ok(None) => return Err(ScanoutDemotionReason::FramebufferRefused),
+            Err(err) => {
+                debug!(
+                    output = %self.name,
+                    "direct scanout dmabuf fb export rejected ({err}); falling back to GLES3"
+                );
+                return Err(ScanoutDemotionReason::FramebufferRefused);
             }
+        };
+        let acquire_fence = rec
+            .acquire_point
+            .as_ref()
+            .and_then(|pt| pt.export_sync_file().ok());
+
+        let primary_src = Rectangle::<f64, BufferCoords>::new(
+            (f64::from(src_rect.x), f64::from(src_rect.y)).into(),
+            (f64::from(src_rect.w), f64::from(src_rect.h)).into(),
+        );
+        let primary_dst = Rectangle::<i32, Physical>::new(
+            (dst_rect.x.round() as i32, dst_rect.y.round() as i32).into(),
+            (
+                dst_rect.w.round().max(1.0) as i32,
+                dst_rect.h.round().max(1.0) as i32,
+            )
+                .into(),
+        );
+        let damage_clips = self.build_damage_clips(
+            &graph.expanded_damage,
+            frame.output_rect,
+            primary_src,
+            primary_dst,
+        );
+
+        // Try async tearing page-flip (`DRM_MODE_PAGE_FLIP_ASYNC`) when requested by
+        // `wp_tearing_control_v1` and supported by the driver; fall back to vsync.
+        let async_flip = graph.kms_plan.async_flip
+            && frame.cursor_at.is_none()
+            && !self.last_hardware_cursor
+            && self.last_overlay_count == 0
+            && self.try_submit_async_flip(&fb, acquire_fence.as_ref().map(|f| f.as_fd()));
+        let submitted = async_flip
+            || self.try_submit_planes(
+                &fb,
+                primary_src,
+                primary_dst,
+                acquire_fence.as_ref().map(|f| f.as_fd()),
+                damage_clips.as_ref(),
+                &[],
+                frame.cursor_at,
+            );
+        if !submitted {
+            debug!(
+                output = %self.name,
+                buffer_id = buffer.id,
+                "atomic direct scanout test rejected; falling back to GLES3 composite"
+            );
+            return Err(ScanoutDemotionReason::AtomicTestRejected);
         }
 
-        // ── Composited Path: GLES3 Swapchain + Optional Hardware Overlays + Cursor ──
-        let fallback_caps = KmsCapabilities {
-            hardware_cursor_enabled: hw_cursor_active,
-            ..caps.clone()
-        };
-        // Whether `comp_graph` is the kept one, which goes back once drawn.
-        let mut kept =
-            !(graph.direct_scanout || (!hw_cursor_active && graph.kms_plan.uses_hardware_cursor()));
-        let mut comp_graph = if !kept {
-            RenderGraph::compile_composited_fallback(
-                &state.scene,
-                output_rect,
-                damage.clone(),
-                fallback_caps.clone(),
-                cursor,
-                ScanoutDemotionReason::AtomicTestRejected,
-            )
-        } else {
+        let hardware_cursor = frame.cursor_at.is_some();
+        trace!(
+            output = %self.name,
+            buffer_id = buffer.id,
+            hw_cursor = hardware_cursor,
+            async_flip,
+            "atomic KMS direct scanout submitted"
+        );
+        self.ready_fence = acquire_fence.as_ref().and_then(|f| f.try_clone().ok());
+        self.last_async_flip = async_flip;
+        self.frame_submitted(
+            PresentedFrame {
+                fb,
+                primary_src,
+                primary_dst,
+                _backing: PresentedBacking::DirectScanout(rec.renderer_buffer),
+                _overlays: Vec::new(),
+                _damage_clips: damage_clips,
+                rendered: frame.rendered,
+            },
+            true,
+            hardware_cursor,
+        );
+        Ok(PresentOutcome::DirectScanout { hardware_cursor })
+    }
+
+    /// Draws the frame into the screen's next buffer and shows that. Windows that the planner gave
+    /// a plane of their own (overlays) are not in it, and neither is a pointer that has one.
+    fn show_drawn(
+        &mut self,
+        state: &mut PoiseState,
+        renderer: &mut ScreenRenderer<'_>,
+        graph: RenderGraph,
+        frame: &Frame,
+    ) -> Result<PresentOutcome, String> {
+        // Whether `graph` is the kept one, which goes back once drawn.
+        let mut kept = !(graph.direct_scanout
+            || (frame.cursor_at.is_none() && graph.kms_plan.uses_hardware_cursor()));
+        let mut graph = if kept {
             graph
+        } else {
+            let caps = KmsCapabilities {
+                hardware_cursor_enabled: frame.cursor_at.is_some(),
+                ..frame.caps.clone()
+            };
+            frame.compile(state, caps, ScanoutDemotionReason::AtomicTestRejected)
         };
 
         // Export any promoted KMS overlay plane candidates up front; if any fails export (e.g.
         // SHM-only buffer), recompile without overlay offload before rendering the primary plane.
-        let mut prepared_overlays = if !comp_graph.kms_plan.overlays.is_empty() {
-            match self.prepare_overlay_planes(state, &comp_graph.kms_plan.overlays) {
-                Some(ov) => ov,
+        let mut overlays = Vec::new();
+        if !graph.kms_plan.overlays.is_empty() {
+            match self.prepare_overlay_planes(state, &graph.kms_plan.overlays) {
+                Some(prepared) => overlays = prepared,
                 None => {
-                    let no_ov_caps = KmsCapabilities {
-                        overlay_planes_available: 0,
-                        ..fallback_caps.clone()
-                    };
-                    comp_graph = RenderGraph::compile_composited_fallback(
-                        &state.scene,
-                        output_rect,
-                        damage.clone(),
-                        no_ov_caps,
-                        cursor,
-                        ScanoutDemotionReason::AtomicTestRejected,
-                    );
+                    graph = frame.compile_without_overlays(state);
                     kept = false;
-                    Vec::new()
                 }
             }
-        } else {
-            Vec::new()
-        };
+        }
 
         let Some(slot) = self
             .swapchain
@@ -932,271 +1000,144 @@ impl KmsOutputPresenter {
             self.needs_redraw = true;
             return Ok(PresentOutcome::WaitingVBlank);
         };
-        let slot_age = slot.age();
+        let age = slot.age();
+        let mut drawn = self.draw_into(state, renderer, &slot, &graph, age)?;
 
-        let mut dmabuf = slot
-            .export()
-            .map_err(|e| format!("swapchain dmabuf export failed: {e}"))?;
-
-        let render_fence = self.render_graph_into_swapchain(
-            state,
-            renderer,
-            &mut dmabuf,
-            &comp_graph,
-            physical_size,
-            slot_age,
-        )?;
-
-        let fb = self
-            .exporter
-            .add_framebuffer(
-                self.surface.device_fd(),
-                ExportBuffer::Allocator(&*slot),
-                true,
-            )
-            .map_err(|e| format!("swapchain fb export failed: {e}"))?
-            .ok_or_else(|| "swapchain fb export returned None".to_string())?;
-
-        let primary_src = Rectangle::<f64, BufferCoords>::from_size(
-            (f64::from(physical_size.w), f64::from(physical_size.h)).into(),
-        );
-        let primary_dst = Rectangle::from_size(crtc_size);
+        let (fb_w, fb_h) = self.framebuffer_size();
+        let primary_src =
+            Rectangle::<f64, BufferCoords>::from_size((f64::from(fb_w), f64::from(fb_h)).into());
+        let (mode_w, mode_h) = self.mode.size();
+        let primary_dst = Rectangle::from_size(Size::<i32, Physical>::from((
+            i32::from(mode_w).max(1),
+            i32::from(mode_h).max(1),
+        )));
         let mut damage_clips = self.build_damage_clips(
-            &comp_graph.expanded_damage,
-            output_rect,
+            &graph.expanded_damage,
+            frame.output_rect,
             primary_src,
             primary_dst,
         );
         if kept {
-            self.kept_graph.give_back(comp_graph);
+            self.kept_graph.give_back(graph);
         }
 
-        // Try atomic commit with primary + overlays + hardware cursor.
-        let (final_fb, submitted_with_hw_cursor, final_overlays) = if !prepared_overlays.is_empty()
-            && self.try_submit_planes(
-                &fb,
-                primary_src,
-                primary_dst,
-                render_fence.as_ref().map(|f| f.as_fd()),
-                damage_clips.as_ref(),
-                &prepared_overlays,
-                cursor_geom,
-            ) {
-            let pinned: Vec<PresentedOverlay> = prepared_overlays
-                .drain(..)
-                .map(|o| PresentedOverlay {
-                    _fb: o.fb,
-                    _buffer: o.buffer,
-                })
-                .collect();
-            (fb, cursor_geom.is_some(), pinned)
-        } else if !prepared_overlays.is_empty() {
-            // Overlay planes rejected by KMS atomic test: re-render with all surfaces composited
-            // into the primary plane (overlay_planes_available = 0), keeping cursor fallback safe.
-            debug!(
-                output = %self.name,
-                overlay_count = prepared_overlays.len(),
-                "KMS atomic test rejected overlay planes; falling back to GLES3 composition"
-            );
-            prepared_overlays.clear();
-            drop(fb);
-            drop(render_fence);
-            let no_ov_caps = KmsCapabilities {
-                overlay_planes_available: 0,
-                hardware_cursor_enabled: hw_cursor_active,
-                ..caps.clone()
-            };
-            let full_graph = RenderGraph::compile_composited_fallback(
-                &state.scene,
-                output_rect,
-                damage.clone(),
-                no_ov_caps,
-                cursor,
-                ScanoutDemotionReason::AtomicTestRejected,
-            );
-            let full_fence = self.render_graph_into_swapchain(
-                state,
-                renderer,
-                &mut dmabuf,
-                &full_graph,
-                physical_size,
-                0,
-            )?;
-            let full_fb = self
-                .exporter
-                .add_framebuffer(
-                    self.surface.device_fd(),
-                    ExportBuffer::Allocator(&*slot),
-                    true,
-                )
-                .map_err(|e| format!("swapchain overlay-fallback fb export failed: {e}"))?
-                .ok_or_else(|| "swapchain overlay-fallback fb export returned None".to_string())?;
-            damage_clips = None;
-            if cursor_geom.is_some()
-                && self.try_submit_planes(
-                    &full_fb,
-                    primary_src,
-                    primary_dst,
-                    full_fence.as_ref().map(|f| f.as_fd()),
-                    None,
-                    &[],
-                    cursor_geom,
-                )
-            {
-                (full_fb, true, Vec::new())
-            } else if cursor_geom.is_some() {
-                drop(full_fb);
-                drop(full_fence);
-                let sw_caps = KmsCapabilities {
-                    overlay_planes_available: 0,
-                    hardware_cursor_enabled: false,
-                    ..caps
-                };
-                let sw_graph = RenderGraph::compile_composited_fallback(
-                    &state.scene,
-                    output_rect,
-                    damage,
-                    sw_caps,
-                    cursor,
-                    ScanoutDemotionReason::SoftwareCursorRequired,
-                );
-                let sw_fence = self.render_graph_into_swapchain(
-                    state,
-                    renderer,
-                    &mut dmabuf,
-                    &sw_graph,
-                    physical_size,
-                    0,
-                )?;
-                let sw_fb = self
-                    .exporter
-                    .add_framebuffer(
-                        self.surface.device_fd(),
-                        ExportBuffer::Allocator(&*slot),
-                        true,
-                    )
-                    .map_err(|e| format!("swapchain sw-cursor fb export failed: {e}"))?
-                    .ok_or_else(|| "swapchain sw-cursor fb export returned None".to_string())?;
+        // What the kernel refuses is drawn into the frame instead: first the overlays, then the
+        // pointer. A buffer that was drawn again has changed everywhere, so it has no clips.
+        let mut cursor_at = frame.cursor_at;
+        loop {
+            if overlays.is_empty() && cursor_at.is_none() {
                 self.submit_primary_no_cursor(
-                    &sw_fb,
+                    &drawn.fb,
                     primary_src,
                     primary_dst,
-                    sw_fence.as_ref().map(|f| f.as_fd()),
-                    None,
+                    drawn.fence.as_ref().map(|f| f.as_fd()),
+                    damage_clips.as_ref(),
                 )?;
-                (sw_fb, false, Vec::new())
-            } else {
-                self.submit_primary_no_cursor(
-                    &full_fb,
-                    primary_src,
-                    primary_dst,
-                    full_fence.as_ref().map(|f| f.as_fd()),
-                    None,
-                )?;
-                (full_fb, false, Vec::new())
+                break;
             }
-        } else if cursor_geom.is_some()
-            && self.try_submit_planes(
-                &fb,
+            if self.try_submit_planes(
+                &drawn.fb,
                 primary_src,
                 primary_dst,
-                render_fence.as_ref().map(|f| f.as_fd()),
+                drawn.fence.as_ref().map(|f| f.as_fd()),
                 damage_clips.as_ref(),
-                &[],
-                cursor_geom,
-            )
-        {
-            (fb, true, Vec::new())
-        } else if cursor_geom.is_some() {
-            // Cursor plane rejected by KMS atomic test: NEVER drop the cursor silently!
-            debug!(
-                output = %self.name,
-                "cursor plane rejected by KMS; re-rendering frame with software cursor fallback"
-            );
-            drop(fb);
-            drop(render_fence);
-            let sw_caps = KmsCapabilities {
-                overlay_planes_available: 0,
-                hardware_cursor_enabled: false,
-                ..caps
+                &overlays,
+                cursor_at,
+            ) {
+                break;
+            }
+            let graph = if overlays.is_empty() {
+                debug!(
+                    output = %self.name,
+                    "cursor plane rejected by KMS; re-rendering frame with software cursor fallback"
+                );
+                cursor_at = None;
+                frame.compile_without_planes(state)
+            } else {
+                debug!(
+                    output = %self.name,
+                    overlay_count = overlays.len(),
+                    "KMS atomic test rejected overlay planes; falling back to GLES3 composition"
+                );
+                overlays.clear();
+                frame.compile_without_overlays(state)
             };
-            let sw_graph = RenderGraph::compile_composited_fallback(
-                &state.scene,
-                output_rect,
-                damage,
-                sw_caps,
-                cursor,
-                ScanoutDemotionReason::SoftwareCursorRequired,
-            );
-            let sw_fence = self.render_graph_into_swapchain(
-                state,
-                renderer,
-                &mut dmabuf,
-                &sw_graph,
-                physical_size,
-                0,
-            )?;
-            let sw_fb = self
-                .exporter
-                .add_framebuffer(
-                    self.surface.device_fd(),
-                    ExportBuffer::Allocator(&*slot),
-                    true,
-                )
-                .map_err(|e| format!("swapchain sw-cursor fb export failed: {e}"))?
-                .ok_or_else(|| "swapchain sw-cursor fb export returned None".to_string())?;
+            drop(drawn);
+            drawn = self.draw_into(state, renderer, &slot, &graph, 0)?;
             damage_clips = None;
-            self.submit_primary_no_cursor(
-                &sw_fb,
-                primary_src,
-                primary_dst,
-                sw_fence.as_ref().map(|f| f.as_fd()),
-                None,
-            )?;
-            (sw_fb, false, Vec::new())
-        } else {
-            self.submit_primary_no_cursor(
-                &fb,
-                primary_src,
-                primary_dst,
-                render_fence.as_ref().map(|f| f.as_fd()),
-                damage_clips.as_ref(),
-            )?;
-            (fb, false, Vec::new())
-        };
+        }
 
-        let overlay_count = final_overlays.len();
         self.swapchain.submitted(&slot);
-        self.pending_frame = Some(PresentedFrame {
-            fb: final_fb,
-            primary_src,
-            primary_dst,
-            _backing: PresentedBacking::Composited(slot),
-            _overlays: final_overlays,
-            _damage_clips: damage_clips,
-            rendered,
-        });
-        self.pending_was_direct_scanout = false;
+        self.ready_fence = self.last_render_fence.take();
+        self.last_async_flip = false;
+        self.frame_submitted(
+            PresentedFrame {
+                fb: drawn.fb,
+                primary_src,
+                primary_dst,
+                _backing: PresentedBacking::Composited(slot),
+                _overlays: overlays
+                    .into_iter()
+                    .map(|o| PresentedOverlay {
+                        _fb: o.fb,
+                        _buffer: o.buffer,
+                    })
+                    .collect(),
+                _damage_clips: damage_clips,
+                rendered: frame.rendered,
+            },
+            false,
+            cursor_at.is_some(),
+        );
+        self.pending_damage
+            .add_rects(std::mem::take(&mut self.copies_wait_at));
+        Ok(PresentOutcome::Composited {
+            hardware_cursor: cursor_at.is_some(),
+        })
+    }
+
+    /// Draws `graph` into `slot`, whose picture is `age` frames old (0: draw all of it).
+    fn draw_into(
+        &mut self,
+        state: &mut PoiseState,
+        renderer: &mut ScreenRenderer<'_>,
+        slot: &Slot<GbmBuffer>,
+        graph: &RenderGraph,
+        age: u8,
+    ) -> Result<Drawn, String> {
+        let mut dmabuf = slot
+            .export()
+            .map_err(|e| format!("swapchain dmabuf export failed: {e}"))?;
+        let (fb_w, fb_h) = self.framebuffer_size();
+        let size = Size::<i32, Physical>::from((fb_w as i32, fb_h as i32));
+        let fence =
+            self.render_graph_into_swapchain(state, renderer, &mut dmabuf, graph, size, age)?;
+        let fb = self
+            .exporter
+            .add_framebuffer(
+                self.surface.device_fd(),
+                ExportBuffer::Allocator(&**slot),
+                true,
+            )
+            .map_err(|e| format!("swapchain fb export failed: {e}"))?
+            .ok_or_else(|| "swapchain fb export returned None".to_string())?;
+        Ok(Drawn { fb, fence })
+    }
+
+    /// The kernel took the frame: nothing is left to draw until its refresh.
+    fn frame_submitted(&mut self, frame: PresentedFrame, direct: bool, hardware_cursor: bool) {
+        self.last_overlay_count = frame._overlays.len();
+        self.pending_frame = Some(frame);
+        self.pending_was_direct_scanout = direct;
         self.vblank_pending = true;
         self.power.committed();
-        self.ready_fence = self.last_render_fence.take();
         self.stats
-            .record_submit(Instant::now(), monotonic_now(), false);
-        if covered {
-            self.stats.record_scanout_refused(refused.as_str());
-        }
+            .record_submit(Instant::now(), monotonic_now(), direct);
         self.vrr.content_submitted(Instant::now());
         self.needs_redraw = false;
         self.cursor_dirty = false;
         self.pending_damage.clear();
-        self.pending_damage
-            .add_rects(std::mem::take(&mut self.copies_wait_at));
-        self.last_direct_scanout = false;
-        self.last_hardware_cursor = submitted_with_hw_cursor;
-        self.last_overlay_count = overlay_count;
-        self.last_async_flip = false;
-        Ok(PresentOutcome::Composited {
-            hardware_cursor: submitted_with_hw_cursor,
-        })
+        self.last_direct_scanout = direct;
+        self.last_hardware_cursor = hardware_cursor;
     }
 }
