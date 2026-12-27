@@ -2,11 +2,10 @@
 //!
 //! The GPU draws frames in the order in which it gets them. A 4K frame begun right before the
 //! refresh of a 120 Hz screen kept it busy until that screen's next frame was too late. So the
-//! frame steps aside when that saves the other one, and only when it still makes its own refresh:
-//! no screen loses a frame to another one because of this.
+//! frame steps aside when that saves the other one, and only when its own refresh looks safe.
 //!
 //! It only changes when a frame is begun, never which refresh it is for, and it draws nothing
-//! ahead. What a frame costs is learned from the frames before it.
+//! ahead. What a frame costs is estimated from the frames before it, so now and then a guess is wrong.
 
 use std::time::Duration;
 
