@@ -187,6 +187,19 @@ pub struct Space {
     /// [`Self::view`]: the windows alone. Nothing outside of this rectangle, in the space's own
     /// coordinates, is drawn.
     pub picture: Option<Rect>,
+    /// It moves side by side with other spaces of its output, as one sheet with them.
+    pub slide: Option<Slide>,
+}
+
+/// A space that is next to others, where the user goes from one to the next.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Slide {
+    /// Its part of the sheet, in the space's own coordinates. Nothing outside of it is drawn: what
+    /// a strip has beside its viewport would lie over the next space.
+    pub cut: Rect,
+    /// Where on the screen it takes hits, as if it were where it goes already. Empty for one that
+    /// leaves. `None`: where it is drawn, as while fingers hold it.
+    pub hits: Option<Rect>,
 }
 
 /// How something is shown compared with where it is.

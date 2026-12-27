@@ -45,9 +45,24 @@ fn ancestor_clips_contain(clips: &[ResolvedClip], world_point: Point) -> bool {
 
 /// Verify that `world_point` lies inside the node's resolved `clip_rect` and every ancestor
 /// `WindowGroup` squircle clip: what is clipped away is neither drawn nor hit.
-fn node_clips_contain(node: &poise_scene::ResolvedNode, world_point: Point) -> bool {
-    node.clip_rect.is_none_or(|c| c.contains(world_point))
+///
+/// `ahead`: the point is one of [`aim`], which has looked at what cuts the picture on the screen.
+fn node_clips_contain(node: &poise_scene::ResolvedNode, world_point: Point, ahead: bool) -> bool {
+    (ahead || node.clip_rect.is_none_or(|c| c.contains(world_point)))
         && ancestor_clips_contain(&node.ancestor_clips, world_point)
+}
+
+/// Where a hit at `world_point` meets `node` as it is drawn now, and whether that is another point
+/// because the node takes hits where it goes ([`SceneGraph::set_hits_ahead`]). `None`: no hits.
+fn aim(
+    scene: &SceneGraph,
+    node: &poise_scene::ResolvedNode,
+    world_point: Point,
+) -> Option<(Point, bool)> {
+    match scene.hit_ahead(node.id, world_point) {
+        Some(at) => Some((at?, true)),
+        None => Some((world_point, false)),
+    }
 }
 
 /// Single source of truth for pointer/touch hit-testing across surfaces and the shell's tagged
@@ -64,7 +79,7 @@ pub fn hit_test_scene(scene: &SceneGraph, world_point: Point) -> Option<SceneHit
         match node.hit {
             HitTag::Inert => continue,
             HitTag::Shell(tag) => {
-                if let Some(local) = node_local_point(node, world_point) {
+                if let Some(local) = node_local_point(scene, node, world_point) {
                     return Some(SceneHit::Shell {
                         node_id: node.id,
                         tag,
@@ -109,8 +124,13 @@ pub fn hit_test_scene(scene: &SceneGraph, world_point: Point) -> Option<SceneHit
 }
 
 /// `world_point` in the node's local plane, when it falls inside the node and its clips.
-fn node_local_point(node: &poise_scene::ResolvedNode, world_point: Point) -> Option<Point> {
-    if !node_clips_contain(node, world_point) {
+fn node_local_point(
+    scene: &SceneGraph,
+    node: &poise_scene::ResolvedNode,
+    world_point: Point,
+) -> Option<Point> {
+    let (world_point, ahead) = aim(scene, node, world_point)?;
+    if !node_clips_contain(node, world_point, ahead) {
         return None;
     }
     let local = node.world_transform.unproject_to_z0(world_point)?;
@@ -134,6 +154,7 @@ fn test_surface_node(
     is_clone: bool,
     is_layer: bool,
 ) -> Option<HitResult> {
+    let (world_point, ahead) = aim(scene, node, world_point)?;
     let hit_place = scene.hit_place(node.id);
     // The clips first: a rectangle or two, where the unprojection solves the node's transform.
     // Most windows under a moving pointer are out of their clip, and each motion tests them all.
@@ -141,14 +162,16 @@ fn test_surface_node(
     // point outside it is outside the node, whatever the clips say.
     if hit_place.is_none()
         && (!node.world_bounds.expand(1.0).contains(world_point)
-            || !node_clips_contain(node, world_point))
+            || !node_clips_contain(node, world_point, ahead))
     {
         return None;
     }
     let mut local = node.world_transform.unproject_to_z0(world_point)?;
     if let Some((at, place)) = hit_place {
         // On its way to `place`: it takes the hits there, not where it is drawn now.
-        if !place.contains(local) || node.clip_rect.is_some_and(|c| !c.contains(world_point)) {
+        if !place.contains(local)
+            || (!ahead && node.clip_rect.is_some_and(|c| !c.contains(world_point)))
+        {
             return None;
         }
         let drawn = scene.get(at)?.local_rect;
@@ -309,6 +332,44 @@ mod tests {
         assert_eq!(at(&scene, 700.0, 300.0), Some(under));
         scene.set_hit_place(window, None);
         assert_eq!(at(&scene, 450.0, 300.0), Some(window));
+    }
+
+    /// A workspace that slides in takes hits where it will be, only on its own screen, and one
+    /// that slides out takes none.
+    #[test]
+    fn what_slides_is_hit_where_it_goes() {
+        let mut scene = SceneGraph::new();
+        let screen = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let mut slide = |from: f32, to: f32, part, id| {
+            let kind = SceneNodeKind::Group {
+                offscreen_required: false,
+            };
+            let group = scene.add_node(scene.root, kind, screen);
+            scene.get_mut(group).unwrap().clip_rect = Some(screen);
+            let surface = scene.surfaces.create_surface();
+            let kind = SceneNodeKind::SurfaceInstance {
+                surface,
+                window: Some(WindowId(id)),
+                use_frozen_snapshot: false,
+            };
+            // Wider than the screen, as a strip is.
+            scene.add_node(group, kind, Rect::new(0.0, 0.0, 1000.0, 600.0));
+            let at = |x| poise_scene::NodeView {
+                offset: Point::new(x, 0.0),
+                ..poise_scene::NodeView::REST
+            };
+            let spring = poise_scene::Transition::Spring(poise_math::SpringConfig::snappy());
+            let jump = poise_scene::Transition::Jump;
+            scene.move_view(group, at(from), Point::ZERO, jump, 0);
+            scene.move_view(group, at(to), Point::ZERO, spring, 0);
+            scene.set_hits_ahead(group, Some(part));
+        };
+        slide(-300.0, -800.0, Rect::ZERO, 1);
+        slide(500.0, 0.0, screen, 2);
+        let hit = hit_test(&scene, Point::new(100.0, 300.0)).expect("hit");
+        assert_eq!(hit.window_id, Some(WindowId(2)));
+        assert_eq!(hit.local_pos, Point::new(100.0, 300.0));
+        assert!(hit_test(&scene, Point::new(900.0, 300.0)).is_none());
     }
 
     #[test]

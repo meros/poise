@@ -12,12 +12,13 @@
 
 use std::collections::BTreeMap;
 
-use poise_desktop::{Desktop, Motion, SpaceId, View};
-use poise_math::{Point, Rect};
+use poise_desktop::{Desktop, Motion, SpaceId};
+use poise_math::Rect;
 use poise_types::OutputId;
 use poise_wm::{LayoutEngineKind, WmState, WorkspaceId};
 
 use crate::fingers::{Ends, Fingers};
+use crate::slide::{self, WorkspaceSlide};
 use crate::stage::Place;
 
 /// A workspace that takes part in a swipe.
@@ -107,7 +108,12 @@ impl WorkspaceSwipe {
 
     /// The fingers let go: the name of the workspace to switch to, if not the one shown.
     pub fn release(&mut self, cancelled: bool, time_ms: u32) -> Option<String> {
-        let ahead = self.fingers.landing(cancelled, time_ms);
+        // Given back, it stays, also when the fingers took it on its way.
+        let ahead = if cancelled {
+            0.0
+        } else {
+            self.fingers.landing(false, time_ms)
+        };
         let half = self.area.w / 2.0;
         let to = if ahead <= -half {
             self.next.as_ref()
@@ -118,6 +124,32 @@ impl WorkspaceSwipe {
         };
         self.settle = Some((to.map_or(self.from.id, |m| m.id), false));
         to.map(|m| m.name.clone())
+    }
+
+    /// The fingers took the workspaces while the one shown was `shift` to the right of its place.
+    pub(crate) fn start_from(&mut self, shift: f32) {
+        if self.settle.is_none() {
+            self.shift = self.fingers.start_from(shift);
+        }
+    }
+
+    /// The workspace that settles in place after the release.
+    pub(crate) fn settles_to(&self) -> Option<WorkspaceId> {
+        self.settle.map(|(to, _)| to)
+    }
+
+    /// After the release, for a switch that comes before it is at rest: the same workspaces, on
+    /// their way without fingers.
+    pub(crate) fn into_slide(self) -> Option<WorkspaceSlide> {
+        let to = self.settles_to()?;
+        let places = [(Some(self.from), 0), (self.prev, -1), (self.next, 1)];
+        let sheet = places.into_iter().filter_map(|(m, at)| Some((m?.id, at)));
+        Some(WorkspaceSlide::new(
+            self.output,
+            self.area,
+            sheet.collect(),
+            to,
+        ))
     }
 
     #[must_use]
@@ -187,17 +219,18 @@ impl WorkspaceSwipe {
             } else {
                 0.0
             };
-            let place = Place {
-                view: View {
-                    offset: Point::new(shift - scroll, 0.0),
-                    scale: 1.0,
-                    opacity: 1.0,
-                    motion,
-                },
-                clip: self.area,
-                enter_from: None,
-            };
-            Some((space.id, place))
+            let hits = self.settles_to().map(|to| {
+                // Released: clicks go to what stays.
+                if to == member.id {
+                    self.area
+                } else {
+                    Rect::ZERO
+                }
+            });
+            Some((
+                space.id,
+                slide::beside(self.area, shift, scroll, motion, hits),
+            ))
         });
         let places = places.collect();
         if let Some((_, drawn)) = &mut self.settle {

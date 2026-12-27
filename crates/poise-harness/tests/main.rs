@@ -100,6 +100,7 @@ mod vulkan_window_gpu;
 mod wayland_core;
 mod window_capture;
 mod window_views;
+mod workspace_slide;
 mod workspace_switch_visible;
 mod workspace_to_output;
 mod xdg_ping;

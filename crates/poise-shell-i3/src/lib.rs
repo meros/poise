@@ -30,6 +30,7 @@ mod pointer_events;
 mod runtime_settings;
 mod session;
 mod shell_impl;
+pub mod slide;
 mod sockets;
 pub mod stage;
 pub mod swipe;
@@ -311,10 +312,19 @@ impl ShellI3 {
         if last_look.is_some() {
             self.set_animate_layout(false);
         }
+        // What the pointer holds stays under it: then a switch is a cut.
+        let may_slide = self.carry.is_none()
+            && self.edge().is_some_and(|e| e.config.moves())
+            && !world.locked();
         let edge = self.look.as_any().downcast_ref::<SceneReconciler>();
+        self.stage.note_drawn(desktop, |id| {
+            edge.and_then(|edge| edge.space_behind(id, scene))
+        });
         self.stage.end_settled(desktop, |id| {
             edge.is_none_or(|edge| edge.space_settled(id, scene))
         });
+        self.stage
+            .note_switches(desktop, builds, &self.wm, may_slide);
         let wm_builds = builds;
         let (from, last) = self.stage.last_drawn();
         let plain = self.stage.at_rest();

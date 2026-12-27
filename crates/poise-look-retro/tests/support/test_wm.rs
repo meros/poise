@@ -304,6 +304,7 @@ impl TestWm {
                 view: View::REST,
                 enter_from: None,
                 picture: None,
+                slide: None,
             }],
             items,
             focus: self.focus.map_or(Focus::None, Focus::Window),
