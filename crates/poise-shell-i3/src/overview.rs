@@ -1030,15 +1030,22 @@ impl OverviewMode {
 
     /// The workspace after `ws` in direction `dir`: left and right go through those of its screen
     /// in the order they are shown, from row to row, and up and down through the rows. Only past
-    /// the last one it is the nearest of the next screen that shows its own.
+    /// the last one it is the nearest of the next screen that shows its own. The empty place counts
+    /// only on a screen that has nothing else: with a window it goes to its place in the order.
     fn beyond(&self, ws: WorkspaceId, dir: Direction, wm: &WmState) -> Option<WorkspaceId> {
         let output = wm.workspaces.get(&ws)?.output?;
         let next_screen = || {
             wm.output_in_direction(output, dir)
                 .filter(|o| is_shown_on(*o, wm))
         };
+        let with_windows = |on: OutputId| {
+            let mut there = wm.workspaces_on_output(on);
+            let empty = empty_on(wm, on);
+            there.retain(|w| Some(*w) != empty);
+            there
+        };
         if dir.is_horizontal() {
-            let here = wm.workspaces_on_output(output);
+            let here = with_windows(output);
             let at = here.iter().position(|w| *w == ws)?;
             let beside = if dir.is_forward() {
                 here.get(at + 1)
@@ -1046,13 +1053,14 @@ impl OverviewMode {
                 at.checked_sub(1).and_then(|i| here.get(i))
             };
             return beside.copied().or_else(|| {
-                let there = wm.workspaces_on_output(next_screen()?);
+                let next = next_screen()?;
+                let there = with_windows(next);
                 let nearest = if dir.is_forward() {
                     there.first()
                 } else {
                     there.last()
                 };
-                nearest.copied()
+                nearest.copied().or_else(|| empty_on(wm, next))
             });
         }
         let from = self.pictures.iter().find(|(w, _)| *w == ws)?.1;
@@ -1064,16 +1072,18 @@ impl OverviewMode {
             }
         };
         let nearest = |on: OutputId| {
-            let there = self.pictures.iter().filter(|(w, r)| {
-                ahead(r) > 1.0 && wm.workspaces.get(w).is_some_and(|w| w.output == Some(on))
-            });
+            let those = with_windows(on);
+            let there = (self.pictures.iter()).filter(|(w, r)| ahead(r) > 1.0 && those.contains(w));
             let aside = |r: &Rect| (r.center().x - from.center().x).abs();
             let by_row = |a: &Rect, b: &Rect| {
                 (ahead(a).total_cmp(&ahead(b))).then(aside(a).total_cmp(&aside(b)))
             };
             there.min_by(|a, b| by_row(&a.1, &b.1)).map(|(w, _)| *w)
         };
-        nearest(output).or_else(|| nearest(next_screen()?))
+        nearest(output).or_else(|| {
+            let next = next_screen()?;
+            nearest(next).or_else(|| empty_on(wm, next))
+        })
     }
 }
 
