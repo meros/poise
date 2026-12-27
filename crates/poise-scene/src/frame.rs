@@ -669,4 +669,39 @@ mod tests {
         );
         assert!(!w.scene.frame_moves(w.group));
     }
+
+    /// Taken out of a flight to a picture that itself moves, it goes on as fast as it was seen to.
+    #[test]
+    fn a_window_that_leaves_its_flight_keeps_its_speed() {
+        let place = Rect::new(100.0, 50.0, 1000.0, 700.0);
+        let mut w = Window::new(at(place, 1.0));
+        let space = SceneNodeKind::Group {
+            offscreen_required: false,
+        };
+        let space = w.scene.add_node(w.scene.root, space, Rect::ZERO);
+        let view = |x: f32| crate::NodeView {
+            offset: Point::new(x, 0.0),
+            scale: 0.3,
+            opacity: 1.0,
+        };
+        let scene = &mut w.scene;
+        scene.move_view(space, view(0.0), Point::ZERO, Transition::Jump, 0);
+        scene.move_view(space, view(3000.0), Point::ZERO, HOW, 0);
+        let goal = at(Rect::new(500.0, 500.0, 800.0, 600.0), 1.0);
+        scene.move_frame(w.group, goal, Some(space), 2.0, HOW);
+        for _ in 0..5 {
+            scene.tick_f64(1.0 / 60.0);
+        }
+        let x = |scene: &SceneGraph| scene.frame(w.group).expect("frame").outer[0];
+        let start = x(scene);
+        scene.tick_f64(1e-3);
+        let speed = x(scene) - start;
+        assert!(speed > 5.0, "{speed}");
+        let start = x(scene);
+        scene.reparent_frame(w.group, scene.root);
+        assert!((x(scene) - start).abs() < 1e-6);
+        scene.tick_f64(1e-3);
+        let next = x(scene) - start;
+        assert!((next / speed - 1.0).abs() < 0.05, "{speed} and then {next}");
+    }
 }
