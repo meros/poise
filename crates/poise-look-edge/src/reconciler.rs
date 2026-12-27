@@ -14,12 +14,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use poise_desktop::{
     Desktop, GroupId, Item, ItemKey, LookMetrics, Motion, Placement, Space, SpaceId,
 };
-use poise_math::{Rect, SpringConfig, Squircle};
-use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId, Transition};
+use poise_math::{Rect, SpringConfig};
+use poise_scene::{Geometry, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId, Transition};
 use poise_shell::World;
 use poise_types::{OutputId, WindowId};
 
-use crate::cover::{Covers, DrawnPlace, Dress};
+use crate::cover::{Covers, DrawnPlace};
 use crate::edge::{self, EdgeState};
 use crate::journey::Journeys;
 use crate::overview::OverviewState;
@@ -33,7 +33,7 @@ use spaces::SpaceSeen;
 
 pub use config::ReconcilerConfig;
 pub(crate) use nodes::{
-    remove_aux_node, set_node_rect, shadow_rect, ungroup, update_node_if_changed,
+    remove_aux_node, set_node_rect, shadow_part, ungroup, update_node_if_changed, write_part,
 };
 pub use poise_desktop::Surroundings;
 pub use resize::ResizeKind;
@@ -64,23 +64,22 @@ impl OpenAnim {
 
 #[derive(Debug, Clone, Copy)]
 struct WindowVisualState {
-    last_target_rect: Rect,
-    last_content_rect: Rect,
-    /// The zoom that those rects are laid out for.
-    last_zoom: f32,
+    /// Where it goes: as the desktop said it, and as it is drawn there.
+    outer: Rect,
+    content: Rect,
+    goal: Geometry,
+    space: Option<SpaceId>,
+    /// The pointer carries it.
+    carried: bool,
     last_visible: bool,
     last_in_tabbed: bool,
     last_floating: bool,
     last_base_z: i32,
-    last_outer_clip: Option<Squircle>,
-    last_inner_clip: Option<Squircle>,
     had_buffer: bool,
     /// Waiting for the client's first buffer so open animation starts on frame 1 at target size.
     open_pending: bool,
     last_open_scale: f32,
     last_open_alpha: f32,
-    /// The frame it has where it is going.
-    dress: Dress,
     /// How much of it showed, below something fullscreen that comes.
     last_shows: f32,
     /// Not drawn only because something fullscreen covers it.
@@ -397,10 +396,7 @@ impl SceneReconciler {
             && !self.settle.is_below(window)
             && self.edge.at_rest(window)
             && self.covers.at_rest(window)
-            && self
-                .window_nodes
-                .get(&window)
-                .is_some_and(|n| n.view_node.is_none())
+            && self.window_nodes.get(&window).is_some_and(|n| !n.loose)
             && !self.open_anims.contains_key(&window)
             && !self.resize_crossfades.contains_key(&window)
             && !self
@@ -456,12 +452,11 @@ impl SceneReconciler {
             .window_visuals
             .get(&window)
             .filter(|v| v.last_visible)?;
-        let node = scene.get(self.window_nodes.get(&window)?.group_node)?;
+        let node = self.window_nodes.get(&window)?.group_node;
         Some(DrawnPlace {
-            drawn: node.local_rect,
-            goal: seen.last_target_rect,
-            dress: seen.dress,
-            settled: node.anim_rect.as_ref().is_none_or(|s| s.is_settled()),
+            drawn: scene.frame(node)?.rect(),
+            goal: seen.goal.rect(),
+            settled: !scene.frame_moves(node),
         })
     }
 
@@ -664,14 +659,9 @@ impl SceneReconciler {
         scene.set_layer_effects(around.layer_effects.clone());
         let output_rect = self.draw_background(world, scene);
 
-        self.note_crossing_places(desktop, scene);
         self.step_journeys(desktop, scene, now_ms);
+        self.loosen_windows(desktop, scene);
         self.step_passages(desktop, world, around.held, scene);
-        self.update_spaces(desktop, world, scene, now_ms);
-        self.step_covers(desktop, world, around.held, scene, now_ms);
-        self.update_heights(desktop);
-        self.look_metrics();
-        self.edge.begin(desktop, &self.config, now_ms);
 
         // Settle: the engine's held windows and the tiled windows of their spaces keep their old
         // rects; new windows wait until they are let go and have content.
@@ -696,6 +686,12 @@ impl SceneReconciler {
         for space in self.passages.waiting_travellers() {
             self.settle.hold_space(space);
         }
+
+        self.update_spaces(desktop, world, scene, now_ms);
+        self.step_covers(desktop, world, around.held, scene, now_ms);
+        self.update_heights(desktop);
+        self.look_metrics();
+        self.edge.begin(desktop, &self.config, now_ms);
 
         // Advance and prune active closing/hiding window ghost animations.
         self.step_closing_windows(scene, now_ms);
@@ -807,7 +803,7 @@ impl SceneReconciler {
             .chain(self.background_node.take())
             .collect::<Vec<_>>();
         for (_, window) in std::mem::take(&mut self.window_nodes) {
-            window.remove_all(scene);
+            scene.remove_node(window.group_node);
         }
         // Spaces last: windows are in them.
         for id in nodes

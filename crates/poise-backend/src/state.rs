@@ -317,6 +317,8 @@ pub struct PoiseState {
     /// The pointer moved while the shell holds it, and the shell was not told yet: when the last
     /// motion was. [`Self::deliver_held_motion`] tells it.
     pub(crate) held_motion: Option<u32>,
+    /// When that motion came ([`Self::now_ms`]).
+    pub(crate) held_since_ms: u64,
     /// A pass over the scene is about to run: a shell call before it leaves the drawing to it.
     pub(crate) about_to_draw: bool,
     /// Buttons that are down, and of those the ones whose press a client got.
@@ -612,6 +614,7 @@ impl PoiseState {
             deferred_switch_triggers: Vec::new(),
             shell_pointer_capture: false,
             held_motion: None,
+            held_since_ms: 0,
             about_to_draw: false,
             buttons_down: HashSet::new(),
             buttons_to_client: HashSet::new(),

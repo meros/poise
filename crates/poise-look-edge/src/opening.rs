@@ -2,7 +2,7 @@
 //! moment after the user chose it, or always (`next_window`).
 
 use poise_desktop::Side;
-use poise_math::{LinearRgba, Spring, SpringConfig};
+use poise_math::{LinearRgba, Motion, SpringConfig};
 use poise_scene::HeavySides;
 use poise_types::NextWindow;
 
@@ -13,11 +13,11 @@ const DEPTH: f32 = 4.0;
 #[derive(Debug, Clone)]
 pub(crate) struct Opening {
     /// How much wider the ring is at the left, top, right and bottom.
-    sides: [Spring; 4],
+    sides: Motion<4>,
     /// The side it heads for, until the time beside it; `u64::MAX` is for good.
     shown: Option<(Side, u64)>,
-    /// The time that `sides` are at.
-    now_ms: u64,
+    /// The time that is drawn, in seconds.
+    now: f64,
 }
 
 const fn index(side: Side) -> usize {
@@ -29,12 +29,22 @@ const fn index(side: Side) -> usize {
     }
 }
 
+fn seconds(ms: u64) -> f64 {
+    ms as f64 / 1000.0
+}
+
 impl Opening {
     fn new(now_ms: u64) -> Self {
         Self {
-            sides: [Spring::new(0.0, SpringConfig::default()); 4],
+            sides: Motion {
+                from: [0.0; 4],
+                speed: [0.0; 4],
+                since: seconds(now_ms),
+                to: [0.0; 4],
+                spring: SpringConfig::default(),
+            },
             shown: None,
-            now_ms,
+            now: seconds(now_ms),
         }
     }
 
@@ -79,19 +89,24 @@ impl Opening {
     ) {
         self.shown
             .take_if(|&mut (at, until)| !waits && (side != Some(at) || now_ms >= until));
-        let dt = now_ms.saturating_sub(self.now_ms) as f64 / 1000.0;
-        self.now_ms = now_ms;
-        for (i, s) in self.sides.iter_mut().enumerate() {
-            let heavy = self.shown.is_some_and(|(at, _)| index(at) == i);
-            let target = if heavy { f64::from(DEPTH) } else { 0.0 };
-            if let Some(spring) = spring {
-                s.step(dt);
-                s.config = spring;
-                s.set_target(target);
+        self.now = seconds(now_ms);
+        let heavy = self.shown.map(|(at, _)| index(at));
+        let to = std::array::from_fn(|i| {
+            if heavy == Some(i) {
+                f64::from(DEPTH)
             } else {
-                s.snap_to(target);
+                0.0
             }
+        });
+        match spring {
+            Some(spring) if to != self.sides.to => self.sides = self.sides.go(self.now, to, spring),
+            Some(_) => {}
+            None => (self.sides.from, self.sides.to, self.sides.speed) = (to, to, [0.0; 4]),
         }
+    }
+
+    fn rests(&self) -> bool {
+        self.sides.rests(self.now, [0.05; 4])
     }
 
     /// Whether the ring has a heavy side, or is getting one.
@@ -101,18 +116,17 @@ impl Opening {
 
     /// Whether time alone still changes it.
     pub(crate) fn changes(&self) -> bool {
-        self.shown.is_none_or(|(_, until)| until != u64::MAX)
-            || !self.sides.iter().all(Spring::is_settled)
+        self.shown.is_none_or(|(_, until)| until != u64::MAX) || !self.rests()
     }
 
     /// Nothing is left to draw.
     pub(crate) fn is_over(&self) -> bool {
-        self.shown.is_none() && self.sides.iter().all(Spring::is_settled)
+        self.shown.is_none() && self.rests()
     }
 
     pub(crate) fn heavy(&self, color: LinearRgba) -> HeavySides {
         HeavySides {
-            by: self.sides.map(|s| s.value_f32().max(0.0)),
+            by: self.sides.at(self.now).0.map(|by| by.max(0.0) as f32),
             color,
         }
     }

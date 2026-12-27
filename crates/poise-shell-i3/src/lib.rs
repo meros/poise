@@ -372,6 +372,8 @@ impl ShellI3 {
         self.wm.set_clock_ms(now_ms);
         self.refresh_look_scales(world);
         self.presence.prune(&self.wm, now_ms);
+        // What the look draws goes by the clock of the scene, as its springs do.
+        let scene_ms = scene.now_ms();
         let styles = self.presence.styles(&self.wm);
         // The desktop and the layer effects are read while the rest of the shell draws; both
         // are out for the call (moving them allocates nothing).
@@ -389,7 +391,7 @@ impl ShellI3 {
             held,
             &layer_effects,
             scene,
-            now_ms,
+            scene_ms,
         );
         self.wm.layer_effects = layer_effects;
         self.desktop_cache = cache;

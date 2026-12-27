@@ -26,5 +26,5 @@ pub use motion::Motion;
 pub use sdf::Squircle;
 pub use spring::{
     DEFAULT_RUBBER_BAND_RESISTANCE, EPSILON_ANGLE, EPSILON_NORMALIZED, EPSILON_PIXELS, Spring,
-    SpringConfig, SpringRect, SpringUnit, rubber_band, rubber_band_clamp,
+    SpringConfig, SpringUnit, rubber_band, rubber_band_clamp,
 };

@@ -99,6 +99,7 @@ impl PoiseState {
         // with the next frame.
         if self.shell_pointer_capture {
             self.held_motion = Some(time_msec);
+            self.held_since_ms = self.now_ms();
             return;
         }
 
@@ -478,7 +479,8 @@ impl PoiseState {
         self.scene.damage.mark_full();
         self.sync_dnd_icon();
         if self.shell_pointer_capture {
-            self.held_motion = Some(self.now_ms() as u32);
+            self.held_since_ms = self.now_ms();
+            self.held_motion = Some(self.held_since_ms as u32);
         }
     }
 

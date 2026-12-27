@@ -2,7 +2,7 @@
 
 use std::hash::Hash;
 
-use poise_math::{LinearRgba, Mat4, Rect, Spring, SpringRect, Squircle, Srgba};
+use poise_math::{LinearRgba, Mat4, Rect, Squircle, Srgba};
 use poise_types::{LayerEffects, TextFont, WindowBlur, WindowId};
 use serde::{Deserialize, Serialize};
 
@@ -233,8 +233,6 @@ pub struct SceneNode {
     /// When `Some`, this node is only drawn on the output covering this rectangle (used so a
     /// `workspace_transform` pushed past its output's edge does not bleed onto a neighbour).
     pub only_output: Option<Rect>,
-    pub anim_rect: Option<SpringRect>,
-    pub anim_opacity: Option<Spring>,
     /// Who a pointer hit on this node belongs to (contract 1). Not drawn, so it damages nothing.
     pub hit: HitTag,
 }

@@ -2,8 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::geom::Rect;
-
 /// Settle tolerance for pixel-space springs (0.05 logical px).
 pub const EPSILON_PIXELS: f64 = 0.05;
 /// Settle tolerance for normalized scalar springs such as scale and opacity (0.05%).
@@ -286,95 +284,6 @@ impl Spring {
     }
 }
 
-/// 4-channel analytical `f64` spring animating a `Rect`'s origin and size smoothly.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct SpringRect {
-    pub x: Spring,
-    pub y: Spring,
-    pub w: Spring,
-    pub h: Spring,
-}
-
-impl SpringRect {
-    #[must_use]
-    pub const fn new(initial: Rect, config: SpringConfig) -> Self {
-        Self {
-            x: Spring::new(initial.x as f64, config),
-            y: Spring::new(initial.y as f64, config),
-            w: Spring::new(initial.w as f64, config),
-            h: Spring::new(initial.h as f64, config),
-        }
-    }
-
-    #[must_use]
-    pub const fn current(&self) -> Rect {
-        Rect::new(
-            self.x.value as f32,
-            self.y.value as f32,
-            self.w.value as f32,
-            self.h.value as f32,
-        )
-    }
-
-    #[must_use]
-    pub const fn target(&self) -> Rect {
-        Rect::new(
-            self.x.target as f32,
-            self.y.target as f32,
-            self.w.target as f32,
-            self.h.target as f32,
-        )
-    }
-
-    pub fn set_config(&mut self, config: SpringConfig) {
-        self.x.config = config;
-        self.y.config = config;
-        self.w.config = config;
-        self.h.config = config;
-    }
-
-    pub fn set_target(&mut self, target: Rect) {
-        self.x.set_target(f64::from(target.x));
-        self.y.set_target(f64::from(target.y));
-        self.w.set_target(f64::from(target.w));
-        self.h.set_target(f64::from(target.h));
-    }
-
-    pub fn snap_to(&mut self, rect: Rect) {
-        self.x.snap_to(f64::from(rect.x));
-        self.y.snap_to(f64::from(rect.y));
-        self.w.snap_to(f64::from(rect.w));
-        self.h.snap_to(f64::from(rect.h));
-    }
-
-    #[must_use]
-    pub fn is_settled(&self) -> bool {
-        self.x.is_settled() && self.y.is_settled() && self.w.is_settled() && self.h.is_settled()
-    }
-
-    pub fn step(&mut self, dt_secs: f64) -> bool {
-        let ax = self.x.step(dt_secs);
-        let ay = self.y.step(dt_secs);
-        let aw = self.w.step(dt_secs);
-        let ah = self.h.step(dt_secs);
-        ax || ay || aw || ah
-    }
-
-    /// [`Self::step`], then come to rest at the target once every edge is within `distance` of it
-    /// and slower than `speed` per second: what is left of the motion would not be seen. Both are
-    /// logical units; callers pass a share of a physical pixel. A spring that passes its target
-    /// fast (a new target mid-flight) is not stopped there, since it is not slow.
-    pub fn step_to_rest(&mut self, dt_secs: f64, distance: f64, speed: f64) -> bool {
-        let still = self.step(dt_secs);
-        let near = |s: &Spring| (s.value - s.target).abs() <= distance && s.velocity.abs() <= speed;
-        if still && near(&self.x) && near(&self.y) && near(&self.w) && near(&self.h) {
-            self.snap_to(self.target());
-            return false;
-        }
-        still
-    }
-}
-
 /// Default rubber-band overscroll resistance factor (matches standard fluid UI scroll physics).
 pub const DEFAULT_RUBBER_BAND_RESISTANCE: f64 = 0.55;
 
@@ -415,61 +324,6 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-
-    fn frames_to_rest(rest: Option<(f64, f64)>, from: Rect, to: Rect) -> usize {
-        let mut s = SpringRect::new(from, SpringConfig::snappy());
-        s.set_target(to);
-        let dt = 1.0 / 60.0;
-        let mut frames = 0;
-        loop {
-            frames += 1;
-            let still = match rest {
-                Some((d, v)) => s.step_to_rest(dt, d, v),
-                None => s.step(dt),
-            };
-            if !still {
-                assert_eq!(s.current(), to, "rests exactly at the target");
-                return frames;
-            }
-            assert!(frames < 600, "never rests");
-        }
-    }
-
-    /// A tile that grows to fullscreen (1500 px) stops drawing once it is within a quarter pixel
-    /// and slow, about a third of its frames sooner, as the stiffness gives it.
-    #[test]
-    fn a_long_move_rests_within_a_quarter_pixel_sooner() {
-        let from = Rect::new(14.0, 14.0, 380.0, 500.0);
-        let to = Rect::new(0.0, 0.0, 1920.0, 1080.0);
-        let full = frames_to_rest(None, from, to);
-        let quarter = frames_to_rest(Some((0.25, 6.0)), from, to);
-        assert!((43..=47).contains(&full), "{full}");
-        assert!((29..=34).contains(&quarter), "{quarter}");
-    }
-
-    /// A spring that passes its target fast, as one given a new target mid-flight does, is near
-    /// it but not slow, and goes on.
-    #[test]
-    fn a_spring_passing_its_target_fast_does_not_rest() {
-        let mut s = SpringRect::new(Rect::new(0.0, 0.0, 100.0, 100.0), SpringConfig::snappy());
-        s.x.value = 0.1;
-        s.x.velocity = 800.0;
-        assert!(s.step_to_rest(1.0 / 600.0, 0.25, 6.0));
-        assert!(
-            s.x.value > 0.25,
-            "it went on past its target: {}",
-            s.x.value
-        );
-    }
-
-    /// Near the target and slow on three edges, but the fourth still far: no rest.
-    #[test]
-    fn every_edge_must_be_near_and_slow() {
-        let mut s = SpringRect::new(Rect::new(0.0, 0.0, 100.0, 100.0), SpringConfig::snappy());
-        s.set_target(Rect::new(0.1, 0.1, 100.1, 140.0));
-        assert!(s.step_to_rest(1.0 / 60.0, 0.25, 6.0));
-        assert_ne!(s.current(), s.target());
-    }
 
     #[test]
     fn critically_damped_spring_converges_without_overshoot() {

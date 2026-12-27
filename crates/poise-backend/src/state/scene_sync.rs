@@ -98,12 +98,15 @@ impl PoiseState {
     }
 
     pub fn sync_scene(&mut self, dt_secs: f32) {
+        let sampled = self.held_motion.map(|_| self.held_since_ms);
         if self.held_motion.is_some() {
             // The newest place of the pointer, for the cursor and for what it holds alike.
             self.about_to_draw = true;
             self.deliver_held_motion();
             self.about_to_draw = false;
         }
+        self.scene
+            .sampled_at(sampled.unwrap_or_else(|| self.now_ms()));
         self.with_shell(|shell, me| me.sync_scene_with(shell, dt_secs));
     }
 
@@ -113,6 +116,8 @@ impl PoiseState {
         // Places and sizes rest within a share of a pixel of the densest output.
         let densest = (self.outputs.values()).fold(1.0_f32, |m, o| m.max(o.scale.clamp(0.25, 8.0)));
         self.scene.set_rest_scale(f64::from(densest));
+        // The one clock of all that moves goes on first: the look and the springs draw one moment.
+        self.scene.begin(f64::from(dt_secs));
         let now = self.now_ms();
         // The settle phase: a transaction whose clients all answered, or whose timeout passed,
         // applies now, and the look draws its windows at their new rects in this frame.
@@ -176,7 +181,7 @@ impl PoiseState {
         self.scene.set_overrides(overrides);
 
         if dt_secs > 0.0 {
-            let _ = self.scene.tick(dt_secs);
+            let _ = self.scene.advance();
             self.sync_subsurface_rects();
             self.sync_window_views(shell);
             self.sync_popup_rects();
@@ -372,6 +377,13 @@ impl PoiseState {
         if focus != self.applied_focus && !self.is_session_locked() {
             self.refresh_keyboard_focus();
         }
+    }
+
+    /// Whether the clock of what moves runs ([`Self::sync_scene`]): something is on its way, or
+    /// waits for a time.
+    #[must_use]
+    pub fn motion_runs(&self) -> bool {
+        self.scene.has_active_animations() || self.look_animating() || self.look_settling()
     }
 
     /// Whether the look runs a timed effect (a window opening or closing, a resize
