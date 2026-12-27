@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use poise_math::Rect;
 use serde::{Deserialize, Serialize};
 
-use crate::gaps::SideGaps;
-use crate::glass::LayerEffects;
+use crate::homes::OutputRef;
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
+use crate::session::SessionOutput;
 use crate::state::{WmEvent, WmState};
-use crate::tree::{Container, LayoutMode, Output, Workspace};
+use crate::tree::{Container, WindowMeta, Workspace};
 
 /// Default maximum number of checkpoints retained in `WmHistory`.
 pub const DEFAULT_HISTORY_CAPACITY: usize = 64;
@@ -93,53 +93,38 @@ pub struct HistoryStepOutcome {
     pub events: Vec<WmEvent>,
 }
 
-/// Structural snapshot of `WmState` captured at transaction boundaries.
+/// The layout at one moment: the tree, the workspaces and the focus.
 ///
-/// Intentionally excludes `WmHistory` (preventing recursive growth).
+/// What an undo makes of it depends on this, on the outputs, settings and windows there are then,
+/// and on nothing else. So no fact that belongs to one of those is in here.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WmSnapshot {
-    pub next_output_id: u64,
-    pub next_workspace_id: u64,
-    pub next_node_id: u64,
-    pub next_window_id: u64,
-    pub next_focus_seq: u64,
-    pub outputs: BTreeMap<OutputId, Output>,
+    /// The outputs there were, and what each showed.
+    pub outputs: Vec<SessionOutput>,
     pub workspaces: BTreeMap<WorkspaceId, Workspace>,
     pub containers: BTreeMap<NodeId, Container>,
     pub window_to_node: BTreeMap<WindowId, NodeId>,
     pub scratchpad: Vec<NodeId>,
     pub focused_output: Option<OutputId>,
     pub focused_node: Option<NodeId>,
-    pub inner_gap: f32,
-    pub outer_gap: f32,
-    pub side_gaps: SideGaps,
-    pub default_layout: LayoutMode,
-    pub active_binding_mode: String,
-    pub layer_effects: BTreeMap<String, LayerEffects>,
+    /// Where each workspace belongs, which goes with where it is ([`crate::homes`]).
+    pub workspace_home: BTreeMap<WorkspaceId, Vec<OutputRef>>,
+    pub output_last_active: BTreeMap<OutputRef, WorkspaceId>,
 }
 
 impl WmSnapshot {
     #[must_use]
     pub fn capture(wm: &WmState) -> Self {
         Self {
-            next_output_id: wm.next_output_id_raw(),
-            next_workspace_id: wm.next_workspace_id_raw(),
-            next_node_id: wm.next_node_id_raw(),
-            next_window_id: wm.next_window_id_raw(),
-            next_focus_seq: wm.next_focus_seq_raw(),
-            outputs: wm.outputs.clone(),
+            outputs: wm.outputs.values().map(SessionOutput::of).collect(),
             workspaces: wm.workspaces.clone(),
             containers: wm.containers.clone(),
             window_to_node: wm.window_to_node.clone(),
             scratchpad: wm.scratchpad.clone(),
             focused_output: wm.focused_output,
             focused_node: wm.focused_node,
-            inner_gap: wm.inner_gap,
-            outer_gap: wm.outer_gap,
-            side_gaps: wm.side_gaps,
-            default_layout: wm.default_layout,
-            active_binding_mode: wm.active_binding_mode.clone(),
-            layer_effects: wm.layer_effects.clone(),
+            workspace_home: wm.workspace_home.clone(),
+            output_last_active: wm.output_last_active.clone(),
         }
     }
 
@@ -152,10 +137,21 @@ impl WmSnapshot {
             .map(|m| m.window)
     }
 
+    pub(crate) fn window(&self, window: WindowId) -> Option<&WindowMeta> {
+        let node = self.window_to_node.get(&window)?;
+        self.containers.get(node)?.as_leaf()
+    }
+
+    /// The workspace that `output` showed.
+    #[must_use]
+    pub fn shown_on(&self, output: OutputId) -> Option<WorkspaceId> {
+        let output = self.outputs.iter().find(|o| o.id == output)?;
+        Some(output.active_workspace)
+    }
+
     #[must_use]
     pub fn active_workspace_id(&self) -> Option<WorkspaceId> {
-        let oid = self.focused_output?;
-        self.outputs.get(&oid).map(|o| o.active_workspace)
+        self.shown_on(self.focused_output?)
     }
 
     #[must_use]
@@ -171,13 +167,15 @@ impl WmSnapshot {
     }
 
     /// The container directly on the workspace or in the scratchpad that `id` is in.
-    fn toplevel(&self, id: NodeId) -> NodeId {
+    pub(crate) fn toplevel(&self, id: NodeId) -> NodeId {
+        let is_root = |id: NodeId| {
+            let on = self.containers.get(&id).map(|c| c.workspace);
+            on.and_then(|ws| self.workspaces.get(&ws))
+                .is_some_and(|ws| ws.root == id)
+        };
         let mut top = id;
         while let Some(parent) = self.containers.get(&top).and_then(|c| c.parent)
-            && self
-                .containers
-                .get(&parent)
-                .is_some_and(|p| p.parent.is_some())
+            && !is_root(parent)
         {
             top = parent;
         }
@@ -212,33 +210,13 @@ impl WmSnapshot {
                 .iter()
                 .zip(other.containers.iter())
                 .all(|((k1, c1), (k2, c2))| k1 == k2 && c1.structural_eq(c2));
-        // Screen power is not part of the layout, so it makes no undo step (see `restore_snapshot`).
-        let outputs_eq = self.outputs.len() == other.outputs.len()
-            && self
-                .outputs
-                .iter()
-                .zip(other.outputs.iter())
-                .all(|((k1, o1), (k2, o2))| {
-                    k1 == k2
-                        && *o1
-                            == Output {
-                                power: o1.power,
-                                ..o2.clone()
-                            }
-                });
-        outputs_eq
+        self.outputs == other.outputs
             && self.workspaces == other.workspaces
             && containers_eq
             && self.window_to_node == other.window_to_node
             && self.scratchpad == other.scratchpad
             && self.focused_output == other.focused_output
             && self.focused_node == other.focused_node
-            && (self.inner_gap - other.inner_gap).abs() < 1e-4
-            && (self.outer_gap - other.outer_gap).abs() < 1e-4
-            && self.side_gaps == other.side_gaps
-            && self.default_layout == other.default_layout
-            && self.active_binding_mode == other.active_binding_mode
-            && self.layer_effects == other.layer_effects
     }
 
     fn workspace_name(&self, id: WorkspaceId) -> Option<String> {
@@ -337,22 +315,20 @@ impl WmSnapshot {
         let mut workspace_changes = Vec::new();
         let mut output_ids: Vec<OutputId> = self
             .outputs
-            .keys()
-            .chain(after.outputs.keys())
-            .copied()
+            .iter()
+            .chain(&after.outputs)
+            .map(|o| o.id)
             .collect();
         output_ids.sort();
         output_ids.dedup();
         for oid in output_ids {
             let before_name = self
-                .outputs
-                .get(&oid)
-                .and_then(|o| self.workspaces.get(&o.active_workspace))
+                .shown_on(oid)
+                .and_then(|ws| self.workspaces.get(&ws))
                 .map(|w| w.name.clone());
             let after_name = after
-                .outputs
-                .get(&oid)
-                .and_then(|o| after.workspaces.get(&o.active_workspace))
+                .shown_on(oid)
+                .and_then(|ws| after.workspaces.get(&ws))
                 .map(|w| w.name.clone());
             if before_name != after_name {
                 workspace_changes.push(WorkspaceChange {

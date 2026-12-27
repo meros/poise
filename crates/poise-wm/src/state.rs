@@ -279,20 +279,12 @@ impl WmState {
         }
     }
 
-    pub(crate) const fn next_output_id_raw(&self) -> u64 {
-        self.next_output_id
-    }
-
     pub(crate) const fn next_workspace_id_raw(&self) -> u64 {
         self.next_workspace_id
     }
 
     pub(crate) const fn next_node_id_raw(&self) -> u64 {
         self.next_node_id
-    }
-
-    pub(crate) const fn next_focus_seq_raw(&self) -> u64 {
-        self.next_focus_seq
     }
 
     pub(crate) const fn next_window_id_raw(&self) -> u64 {
