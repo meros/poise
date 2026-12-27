@@ -499,6 +499,11 @@ impl PoiseState {
             if !pressed && self.buttons_down.is_empty() {
                 self.shell_pointer_capture = false;
             }
+            // One that went down in a client before comes up there too. Else the client has the
+            // pointer from then on.
+            if !pressed && self.buttons_to_client.remove(&button_code) {
+                self.send_pointer_button(button_code, false, time_msec);
+            }
             return;
         }
         if pressed {
@@ -507,31 +512,12 @@ impl PoiseState {
         }
 
         if self.is_session_locked() {
-            if let Some(pointer) = self.seat.get_pointer() {
-                let serial = SERIAL_COUNTER.next_serial();
-                if pressed {
-                    self.user_acted_on(pointer.current_focus().as_ref(), serial);
-                }
-                pointer.button(
-                    self,
-                    &smithay::input::pointer::ButtonEvent {
-                        button: button_code,
-                        state: if pressed {
-                            smithay::backend::input::ButtonState::Pressed
-                        } else {
-                            smithay::backend::input::ButtonState::Released
-                        },
-                        serial,
-                        time: time_msec,
-                    },
-                );
-                pointer.frame(self);
-            }
+            self.send_pointer_button(button_code, pressed, time_msec);
             return;
         }
 
         let handled = self.deliver_pointer_button(button_code, pressed, time_msec);
-        if self.shell_pointer_capture {
+        if pressed && self.shell_pointer_capture {
             // The press started a drag.
             return;
         }
@@ -550,26 +536,34 @@ impl PoiseState {
         } else if !pressed {
             self.buttons_to_client.remove(&button_code);
         }
-        if forward && let Some(pointer) = self.seat.get_pointer() {
-            let serial = SERIAL_COUNTER.next_serial();
-            if pressed {
-                self.user_acted_on(pointer.current_focus().as_ref(), serial);
-            }
-            pointer.button(
-                self,
-                &smithay::input::pointer::ButtonEvent {
-                    button: button_code,
-                    state: if pressed {
-                        smithay::backend::input::ButtonState::Pressed
-                    } else {
-                        smithay::backend::input::ButtonState::Released
-                    },
-                    serial,
-                    time: time_msec,
-                },
-            );
-            pointer.frame(self);
+        if forward {
+            self.send_pointer_button(button_code, pressed, time_msec);
         }
+    }
+
+    /// The client that has the pointer gets this button.
+    fn send_pointer_button(&mut self, button: u32, pressed: bool, time: u32) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let serial = SERIAL_COUNTER.next_serial();
+        if pressed {
+            self.user_acted_on(pointer.current_focus().as_ref(), serial);
+        }
+        pointer.button(
+            self,
+            &smithay::input::pointer::ButtonEvent {
+                button,
+                state: if pressed {
+                    smithay::backend::input::ButtonState::Pressed
+                } else {
+                    smithay::backend::input::ButtonState::Released
+                },
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
     }
 
     pub(super) fn deliver_pointer_button(
