@@ -4,8 +4,11 @@ use std::collections::{BTreeMap, HashSet};
 
 #[cfg(any(feature = "gles", feature = "vulkan"))]
 use poise_math::whole_pixel;
-use poise_math::{LinearRgba, Rect};
-use poise_scene::{BufferHandle, HeavySides, ResolvedNode, SceneGraph, SceneNodeKind, SurfaceId};
+use poise_math::{LinearRgba, Rect, Squircle};
+use poise_scene::{
+    BufferHandle, CrossfadeParams, HeavySides, ResolvedGlass, ResolvedNode, SceneGraph,
+    SceneNodeKind, SurfaceId,
+};
 use poise_types::WindowBlur;
 
 use super::culling::{
@@ -85,11 +88,19 @@ impl Emitter<'_> {
             buffer,
             at: place,
         };
-        let id = self.copy_pass(kind);
+        let id = self.main_pass(kind);
         self.mipmap_passes.insert(surface, id);
     }
 
-    fn copy_pass(&mut self, kind: PassKind) -> PassId {
+    /// Grow the damage where node `node_idx` reads `region` as far as `radius`.
+    fn grow(&mut self, node_idx: usize, region: Rect, radius: f32) {
+        self.growths.push((node_idx, region, radius));
+        expand_damage_for_region(&mut self.expanded_damage, region, radius, self.output_rect);
+    }
+
+    /// A pass that the main pass waits for.
+    /// A pass that the main pass waits for.
+    fn main_pass(&mut self, kind: PassKind) -> PassId {
         let id = PassId(self.pass_base + self.passes.len());
         self.passes.push(RenderPass {
             id,
@@ -100,14 +111,7 @@ impl Emitter<'_> {
         id
     }
 
-    /// Grow the damage where node `node_idx` reads `region` as far as `radius`.
-    fn grow(&mut self, node_idx: usize, region: Rect, radius: f32) {
-        self.growths.push((node_idx, region, radius));
-        expand_damage_for_region(&mut self.expanded_damage, region, radius, self.output_rect);
-    }
-
     /// The passes and operations of the node at `node_idx`, which is drawn.
-    #[allow(clippy::too_many_lines)]
     pub(crate) fn emit(&mut self, node_idx: usize) {
         let paint_list = self.paint_list;
         let node = &paint_list[node_idx];
@@ -120,60 +124,17 @@ impl Emitter<'_> {
         if part_of_window(&node.kind)
             && let Some(blur) = self.xray_blur.take()
         {
-            let pass_id = PassId(self.pass_base + self.passes.len());
-            self.passes.push(RenderPass {
-                id: pass_id,
-                depends_on: Vec::new(),
-                kind: PassKind::BackdropBlur {
-                    region: self.output_rect,
-                    blur,
-                    xray: true,
-                },
+            self.main_pass(PassKind::BackdropBlur {
+                region: self.output_rect,
+                blur,
+                xray: true,
             });
-            self.main_deps.push(pass_id);
             self.ops.push(DrawOp::XrayBlur { blur });
         }
 
         // Emit Liquid Glass pass before the surface if resolved glass is active.
         if let Some(glass) = &node.glass {
-            let scaled_frost = glass.material.effective_blur_radius() * glass.effective_alpha;
-            let pass_id = PassId(self.pass_base + self.passes.len());
-            self.passes.push(RenderPass {
-                id: pass_id,
-                depends_on: Vec::new(),
-                kind: PassKind::LiquidGlass {
-                    node_id: node.id,
-                    shapes: glass.shapes.clone(),
-                    material: glass.material.clone(),
-                    effective_alpha: glass.effective_alpha,
-                    scaled_frost_radius: scaled_frost,
-                },
-            });
-            self.main_deps.push(pass_id);
-
-            // A change under or near a card changes the card as far as the material reads.
-            let reach = glass.material.backdrop_reach();
-            if reach > 0.0 {
-                for s in &glass.shapes {
-                    let world_shape = Rect::new(
-                        node.world_bounds.x + s.rect.x,
-                        node.world_bounds.y + s.rect.y,
-                        s.rect.w,
-                        s.rect.h,
-                    );
-                    self.grow(node_idx, world_shape, reach);
-                }
-            }
-
-            self.ops.push(DrawOp::LiquidGlassOverlay {
-                node_id: node.id,
-                origin: node.surface_bounds,
-                shapes: glass.shapes.clone(),
-                material: glass.material.clone(),
-                effective_alpha: glass.effective_alpha,
-                surface_buffer: node.buffer,
-                surface_src_rect: node.src_rect,
-            });
+            self.emit_glass(node_idx, node, glass);
         }
 
         match &node.kind {
@@ -258,37 +219,7 @@ impl Emitter<'_> {
                 // Backdrop Liquid Glass pass already emitted via `node.glass`.
             }
             SceneNodeKind::BackdropBlur { blur, .. } => {
-                let (real, xray) = backdrop_opacities(node);
-                if real > 0.0 {
-                    let pass_id = PassId(self.pass_base + self.passes.len());
-                    self.passes.push(RenderPass {
-                        id: pass_id,
-                        depends_on: Vec::new(),
-                        kind: PassKind::BackdropBlur {
-                            region: node.world_bounds,
-                            blur: *blur,
-                            xray: false,
-                        },
-                    });
-                    self.main_deps.push(pass_id);
-                }
-                let reach = blur.reach() / self.scale;
-                self.grow(node_idx, node.world_bounds.expand(reach), reach);
-                // The real one first: it reads the scene, which must not hold the other yet.
-                for (xray, opacity) in [(false, real), (true, xray)] {
-                    if opacity > 0.0 {
-                        self.ops.push(DrawOp::BackdropBlurOverlay {
-                            node_id: node.id,
-                            rect: node.world_bounds,
-                            local_rect: node.local_rect,
-                            world_transform: node.world_transform,
-                            blur: *blur,
-                            xray,
-                            opacity,
-                            clip: node.clip,
-                        });
-                    }
-                }
+                self.emit_backdrop_blur(node_idx, node, blur);
             }
             SceneNodeKind::WindowShadow {
                 color,
@@ -308,160 +239,12 @@ impl Emitter<'_> {
             SceneNodeKind::CrossfadeSurface {
                 surface, params, ..
             } => {
-                let new_buffer = node.buffer.unwrap_or(params.old_buffer);
-                self.unique_sources.insert(*surface, ());
-                let crossfade_op = DrawOp::CrossfadeSurface {
-                    node_id: node.id,
-                    surface: *surface,
-                    old_buffer: params.old_buffer,
-                    old_src_rect: params.old_src_rect,
-                    old_logical_size: params.old_logical_size,
-                    new_buffer,
-                    new_src_rect: node.src_rect,
-                    new_logical_size: (
-                        node.surface_bounds.w.max(1.0),
-                        node.surface_bounds.h.max(1.0),
-                    ),
-                    local_rect: node.local_rect,
-                    world_transform: node.world_transform,
-                    world_bounds: node.world_bounds,
-                    blend: params.blend,
-                    edge_fill_color: params.edge_fill_color,
-                    edge_fill_alpha: params.edge_fill_alpha,
-                    opacity: if node.needs_offscreen_clip && node.clip.is_some() {
-                        1.0
-                    } else {
-                        node.opacity
-                    },
-                    clip: if node.needs_offscreen_clip && node.clip.is_some() {
-                        None
-                    } else {
-                        node.clip
-                    },
-                    srgb_blend: true,
-                    color_description: node.color_description.clone(),
-                    rendering_intent: node.rendering_intent,
-                };
-                if node.needs_offscreen_clip
-                    && let Some(clip) = node.clip
-                {
-                    let mut group_ops = vec![crossfade_op];
-                    collect_subsurface_group_ops(
-                        self.scene,
-                        *surface,
-                        self.paint_list,
-                        node_idx,
-                        self.culled,
-                        self.overlay_node_indices,
-                        &mut self.consumed_by_group,
-                        &mut self.unique_sources,
-                        &mut group_ops,
-                    );
-                    let pass_id = PassId(self.pass_base + self.passes.len());
-                    self.passes.push(RenderPass {
-                        id: pass_id,
-                        depends_on: Vec::new(),
-                        kind: PassKind::OffscreenGroup {
-                            node_id: node.id,
-                            surface: *surface,
-                            clip,
-                            bounds: node.world_bounds,
-                            ops: group_ops,
-                        },
-                    });
-                    self.main_deps.push(pass_id);
-                    self.ops.push(DrawOp::OffscreenGroup {
-                        pass_id,
-                        bounds: node.world_bounds,
-                        local_rect: node.local_rect,
-                        world_transform: node.world_transform,
-                        clip,
-                        opacity: node.opacity,
-                    });
-                } else {
-                    self.ops.push(crossfade_op);
-                }
+                self.emit_crossfade(node_idx, node, *surface, params);
             }
             SceneNodeKind::SurfaceInstance { surface, .. }
             | SceneNodeKind::LayerSurface { surface, .. } => {
                 if let Some(buffer) = node.buffer {
-                    self.unique_sources.insert(*surface, ());
-                    let use_offscreen = node.needs_offscreen_clip && node.clip.is_some();
-                    let small = drawn_small(node, buffer);
-                    if small {
-                        self.copy(*surface, buffer, node.surface_bounds);
-                    }
-                    let surf_op = DrawOp::Surface {
-                        node_id: node.id,
-                        surface: *surface,
-                        buffer,
-                        src_rect: node.src_rect,
-                        local_rect: node.local_rect,
-                        world_transform: node.world_transform,
-                        world_bounds: node.surface_bounds,
-                        opacity: if use_offscreen { 1.0 } else { node.opacity },
-                        clip: if use_offscreen { None } else { node.clip },
-                        rounded: None,
-                        fill_key: node.fill_key,
-                        srgb_blend: matches!(node.kind, SceneNodeKind::SurfaceInstance { .. }),
-                        is_clone: false,
-                        mipmapped: small,
-                        color_description: node.color_description.clone(),
-                        rendering_intent: node.rendering_intent,
-                    };
-                    if use_offscreen && let Some(clip) = node.clip {
-                        let mut group_ops = vec![surf_op];
-                        collect_subsurface_group_ops(
-                            self.scene,
-                            *surface,
-                            self.paint_list,
-                            node_idx,
-                            self.culled,
-                            self.overlay_node_indices,
-                            &mut self.consumed_by_group,
-                            &mut self.unique_sources,
-                            &mut group_ops,
-                        );
-                        for op in &group_ops[1..] {
-                            if let DrawOp::Surface {
-                                surface,
-                                buffer,
-                                world_bounds,
-                                mipmapped: true,
-                                ..
-                            } = op
-                            {
-                                self.copy(*surface, *buffer, *world_bounds);
-                            }
-                        }
-                        // The group covers what the surface alone would: its quad, not
-                        // the node's bounds, which a buffer a pixel wider than the logical
-                        // size makes a fraction larger and which would move the clip's
-                        // anti-aliased edge out by a pixel when a subsurface appears.
-                        let pass_id = PassId(self.pass_base + self.passes.len());
-                        self.passes.push(RenderPass {
-                            id: pass_id,
-                            depends_on: Vec::new(),
-                            kind: PassKind::OffscreenGroup {
-                                node_id: node.id,
-                                surface: *surface,
-                                clip,
-                                bounds: node.surface_bounds,
-                                ops: group_ops,
-                            },
-                        });
-                        self.main_deps.push(pass_id);
-                        self.ops.push(DrawOp::OffscreenGroup {
-                            pass_id,
-                            bounds: node.surface_bounds,
-                            local_rect: node.local_rect,
-                            world_transform: node.world_transform,
-                            clip,
-                            opacity: node.opacity,
-                        });
-                    } else {
-                        self.ops.push(surf_op);
-                    }
+                    self.emit_surface(node_idx, node, *surface, buffer);
                 }
             }
             SceneNodeKind::CloneNode { source, cut, .. } => {
@@ -493,6 +276,223 @@ impl Emitter<'_> {
             }
             SceneNodeKind::Root | SceneNodeKind::Group { .. } => {}
         }
+    }
+
+    /// The glass of a layer surface, which is drawn before the surface.
+    fn emit_glass(&mut self, node_idx: usize, node: &ResolvedNode, glass: &ResolvedGlass) {
+        let scaled_frost = glass.material.effective_blur_radius() * glass.effective_alpha;
+        self.main_pass(PassKind::LiquidGlass {
+            node_id: node.id,
+            shapes: glass.shapes.clone(),
+            material: glass.material.clone(),
+            effective_alpha: glass.effective_alpha,
+            scaled_frost_radius: scaled_frost,
+        });
+
+        // A change under or near a card changes the card as far as the material reads.
+        let reach = glass.material.backdrop_reach();
+        if reach > 0.0 {
+            for s in &glass.shapes {
+                let world_shape = Rect::new(
+                    node.world_bounds.x + s.rect.x,
+                    node.world_bounds.y + s.rect.y,
+                    s.rect.w,
+                    s.rect.h,
+                );
+                self.grow(node_idx, world_shape, reach);
+            }
+        }
+
+        self.ops.push(DrawOp::LiquidGlassOverlay {
+            node_id: node.id,
+            origin: node.surface_bounds,
+            shapes: glass.shapes.clone(),
+            material: glass.material.clone(),
+            effective_alpha: glass.effective_alpha,
+            surface_buffer: node.buffer,
+            surface_src_rect: node.src_rect,
+        });
+    }
+
+    /// A blur of what is behind a window: of the scene, of the desktop alone, or both while one
+    /// turns into the other.
+    fn emit_backdrop_blur(&mut self, node_idx: usize, node: &ResolvedNode, blur: &WindowBlur) {
+        let (real, xray) = backdrop_opacities(node);
+        if real > 0.0 {
+            self.main_pass(PassKind::BackdropBlur {
+                region: node.world_bounds,
+                blur: *blur,
+                xray: false,
+            });
+        }
+        let reach = blur.reach() / self.scale;
+        self.grow(node_idx, node.world_bounds.expand(reach), reach);
+        // The real one first: it reads the scene, which must not hold the other yet.
+        for (xray, opacity) in [(false, real), (true, xray)] {
+            if opacity > 0.0 {
+                self.ops.push(DrawOp::BackdropBlurOverlay {
+                    node_id: node.id,
+                    rect: node.world_bounds,
+                    local_rect: node.local_rect,
+                    world_transform: node.world_transform,
+                    blur: *blur,
+                    xray,
+                    opacity,
+                    clip: node.clip,
+                });
+            }
+        }
+    }
+
+    /// A window that turns from one picture into another.
+    fn emit_crossfade(
+        &mut self,
+        node_idx: usize,
+        node: &ResolvedNode,
+        surface: SurfaceId,
+        params: &CrossfadeParams,
+    ) {
+        let new_buffer = node.buffer.unwrap_or(params.old_buffer);
+        self.unique_sources.insert(surface, ());
+        let crossfade_op = DrawOp::CrossfadeSurface {
+            node_id: node.id,
+            surface,
+            old_buffer: params.old_buffer,
+            old_src_rect: params.old_src_rect,
+            old_logical_size: params.old_logical_size,
+            new_buffer,
+            new_src_rect: node.src_rect,
+            new_logical_size: (
+                node.surface_bounds.w.max(1.0),
+                node.surface_bounds.h.max(1.0),
+            ),
+            local_rect: node.local_rect,
+            world_transform: node.world_transform,
+            world_bounds: node.world_bounds,
+            blend: params.blend,
+            edge_fill_color: params.edge_fill_color,
+            edge_fill_alpha: params.edge_fill_alpha,
+            opacity: if node.needs_offscreen_clip && node.clip.is_some() {
+                1.0
+            } else {
+                node.opacity
+            },
+            clip: if node.needs_offscreen_clip && node.clip.is_some() {
+                None
+            } else {
+                node.clip
+            },
+            srgb_blend: true,
+            color_description: node.color_description.clone(),
+            rendering_intent: node.rendering_intent,
+        };
+        if node.needs_offscreen_clip
+            && let Some(clip) = node.clip
+        {
+            let group_ops = self.group_ops(node_idx, surface, crossfade_op);
+            self.push_group(node, surface, clip, node.world_bounds, group_ops);
+        } else {
+            self.ops.push(crossfade_op);
+        }
+    }
+
+    /// A surface with its buffer, in a group with its subsurfaces when one clip cuts them all.
+    fn emit_surface(
+        &mut self,
+        node_idx: usize,
+        node: &ResolvedNode,
+        surface: SurfaceId,
+        buffer: BufferHandle,
+    ) {
+        self.unique_sources.insert(surface, ());
+        let use_offscreen = node.needs_offscreen_clip && node.clip.is_some();
+        let small = drawn_small(node, buffer);
+        if small {
+            self.copy(surface, buffer, node.surface_bounds);
+        }
+        let surf_op = DrawOp::Surface {
+            node_id: node.id,
+            surface,
+            buffer,
+            src_rect: node.src_rect,
+            local_rect: node.local_rect,
+            world_transform: node.world_transform,
+            world_bounds: node.surface_bounds,
+            opacity: if use_offscreen { 1.0 } else { node.opacity },
+            clip: if use_offscreen { None } else { node.clip },
+            rounded: None,
+            fill_key: node.fill_key,
+            srgb_blend: matches!(node.kind, SceneNodeKind::SurfaceInstance { .. }),
+            is_clone: false,
+            mipmapped: small,
+            color_description: node.color_description.clone(),
+            rendering_intent: node.rendering_intent,
+        };
+        if use_offscreen && let Some(clip) = node.clip {
+            let group_ops = self.group_ops(node_idx, surface, surf_op);
+            for op in &group_ops[1..] {
+                if let DrawOp::Surface {
+                    surface,
+                    buffer,
+                    world_bounds,
+                    mipmapped: true,
+                    ..
+                } = op
+                {
+                    self.copy(*surface, *buffer, *world_bounds);
+                }
+            }
+            // The group covers what the surface alone would: its quad, not
+            // the node's bounds, which a buffer a pixel wider than the logical
+            // size makes a fraction larger and which would move the clip's
+            // anti-aliased edge out by a pixel when a subsurface appears.
+            self.push_group(node, surface, clip, node.surface_bounds, group_ops);
+        } else {
+            self.ops.push(surf_op);
+        }
+    }
+
+    /// A window's surface with its subsurfaces, drawn with `op`, for a picture of their own.
+    fn group_ops(&mut self, node_idx: usize, surface: SurfaceId, op: DrawOp) -> Vec<DrawOp> {
+        let mut ops = vec![op];
+        collect_subsurface_group_ops(
+            self.scene,
+            surface,
+            self.paint_list,
+            node_idx,
+            self.culled,
+            self.overlay_node_indices,
+            &mut self.consumed_by_group,
+            &mut self.unique_sources,
+            &mut ops,
+        );
+        ops
+    }
+
+    /// Draw `ops` into a picture of their own, and that one with `clip` and the node's opacity.
+    fn push_group(
+        &mut self,
+        node: &ResolvedNode,
+        surface: SurfaceId,
+        clip: Squircle,
+        bounds: Rect,
+        ops: Vec<DrawOp>,
+    ) {
+        let pass_id = self.main_pass(PassKind::OffscreenGroup {
+            node_id: node.id,
+            surface,
+            clip,
+            bounds,
+            ops,
+        });
+        self.ops.push(DrawOp::OffscreenGroup {
+            pass_id,
+            bounds,
+            local_rect: node.local_rect,
+            world_transform: node.world_transform,
+            clip,
+            opacity: node.opacity,
+        });
     }
 }
 
