@@ -1,3 +1,5 @@
+//! Blur and glass of a layer surface: the settings of `layer_effects`, and reading them.
+
 use serde::{Deserialize, Serialize};
 
 /// Height profile of a liquid-glass bevel (matches Posture `glass.rs` / `glass.nix`).
@@ -268,6 +270,21 @@ impl LayerEffects {
             1.5 * (self.thickness + 1.5 * self.bezel + 2.0 * self.frost_radius)
         } else {
             3.0 * self.effective_blur_radius()
+        }
+    }
+
+    /// How far beyond its shape the material reads, in logical pixels: what lies further away does
+    /// not show in it. A change inside the shape can show further away, see
+    /// [`Self::backdrop_reach`]. The shader keeps refracted light inside the shape (`slab_exit`; at the rim it
+    /// starts up to 7 physical pixels outside), so only the rim's reflection counts, and the blur's
+    /// own footprint.
+    #[must_use]
+    pub fn backdrop_margin(&self) -> f32 {
+        if self.liquid_glass {
+            // At least the 7 pixels, and a small blur still reads some pixels around.
+            1.5 * self.bezel.max(5.0) + (3.0 * self.frost_radius).max(12.0)
+        } else {
+            self.backdrop_reach()
         }
     }
 

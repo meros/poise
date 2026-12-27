@@ -155,6 +155,9 @@ pub(crate) struct Covers {
     panels: BTreeMap<OutputId, Panels>,
     /// Where a window that crosses into another space was drawn on screen.
     drawn_at: Vec<(WindowId, Rect)>,
+    /// A crossing or a blur ended with this pass: its window is drawn once more, as at rest, and
+    /// so is what was drawn above or below it.
+    pub(crate) ended: bool,
 }
 
 impl Covers {
@@ -256,6 +259,7 @@ impl SceneReconciler {
         let animates = self.config.moves();
         let passed = now_ms.saturating_sub(covers.at_ms) as f32;
         covers.at_ms = now_ms;
+        covers.ended = false;
         let on_screen = |p: &Placement| {
             p.shown != Shown::Hidden
                 && p.view.is_none_or(|v| v.is_visible())
@@ -343,6 +347,7 @@ impl SceneReconciler {
             }
         }
         covers.full = full;
+        let before = covers.crossings.len();
         covers.crossings.retain(|w, _| {
             desktop.placement(*w).is_some_and(|p| {
                 on_screen(p)
@@ -351,6 +356,7 @@ impl SceneReconciler {
                         .is_some_and(|d| !d.settled || !d.drawn.approx_eq(p.outer, 0.5))
             })
         });
+        covers.ended |= covers.crossings.len() < before;
         let was_full = std::mem::take(&mut covers.full_groups);
         for g in desktop.groups() {
             if g.in_fullscreen {
@@ -466,6 +472,7 @@ impl SceneReconciler {
                     .insert(p.window, Shade::at(if full { 1.0 } else { 0.0 }));
             }
         }
+        let before = covers.blurs.len();
         covers.blurs.retain(|w, shade| {
             let Some(p) = desktop.placement(*w).filter(|p| on_screen(p)) else {
                 return false;
@@ -477,6 +484,7 @@ impl SceneReconciler {
             shade.step(to, passed);
             shade.running()
         });
+        covers.ended |= covers.blurs.len() < before;
     }
 
     /// What something fullscreen covers fades out as soon as that is on its way, and back in when

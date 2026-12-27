@@ -164,6 +164,36 @@ fn apps_hear_before_the_frame_is_drawn() {
     assert_eq!(hooks.turns, 1, "the answer came after a frame");
 }
 
+/// The shell says only of a press whether it takes the key; the engine keeps back its release.
+#[test]
+fn the_client_gets_the_release_of_the_presses_it_got() {
+    use poise_shell::{KeyId, KeyReading, KeyReadings, Modifiers};
+    let config = poise_config::sway::parse_sway_config("bindsym Mod4+q nop\n");
+    let (_tmp, _runtime, mut state) = make_test_session(config);
+    let (bound, free) = (KeyId::seat(24), KeyId::seat(25));
+    let mut key = |id: KeyId, modifiers, key: &str, pressed| {
+        let reading = KeyReading {
+            modifiers,
+            key: key.to_string(),
+        };
+        let readings = KeyReadings {
+            binding: vec![reading.clone()],
+            text: reading,
+        };
+        let forwarded = state.route_key(id, &readings, pressed);
+        state.finish_key();
+        forwarded
+    };
+    assert!(!key(bound, Modifiers::SUPER, "q", true), "a binding");
+    assert!(key(free, Modifiers::SUPER, "w", true), "no binding");
+    // Super came up first: the release reads as a plain q, and is still the binding's.
+    assert!(!key(bound, Modifiers::NONE, "q", false));
+    assert!(key(free, Modifiers::NONE, "w", false));
+    // The next press of the same key is a new one.
+    assert!(key(bound, Modifiers::NONE, "q", true));
+    assert!(key(bound, Modifiers::NONE, "q", false));
+}
+
 #[test]
 fn held_input_only_switches_the_vt() {
     use smithay::backend::input::KeyState::{Pressed, Released};
@@ -520,6 +550,36 @@ fn a_hotplug_keeps_an_output_command_that_waits_and_a_reload_drops_it() {
     state.reload_outputs();
     state.process_virtual_output_requests();
     assert_eq!(position(&state), (None, (0, 0)), "reload");
+}
+
+/// With the lid closed a reload does not light the screen that a binding turned off.
+#[test]
+fn a_reload_leaves_the_screen_of_a_closed_lid_off() {
+    use poise_shell::config::OutputConfig;
+    let (_tmp, _runtime, mut state) = make_test_runtime_and_state();
+    state.process_virtual_output_requests();
+    let entry = |enabled| {
+        let mut o = OutputConfig::named("OUT-1");
+        o.enabled = enabled;
+        std::collections::BTreeMap::from([("OUT-1".to_owned(), o)])
+    };
+    // Not by a command: Poise refuses to turn its only output off.
+    let set_after = |state: &mut PoiseState, lid_closed, set| {
+        state.output_mgmt.lid_closed = Some(lid_closed);
+        state.output_mgmt.overrides = entry(Some(set));
+        state.request_output_reload(false);
+        state.process_virtual_output_requests();
+        let set = state.output_mgmt.overrides.get("OUT-1");
+        set.and_then(|o| o.enabled)
+    };
+    assert_eq!(set_after(&mut state, true, false), Some(false));
+    assert_eq!(set_after(&mut state, false, true), None);
+    assert_eq!(set_after(&mut state, false, false), None);
+
+    // The same with a layout from a display program.
+    state.output_mgmt.arranged = entry(Some(true));
+    assert_eq!(set_after(&mut state, true, false), Some(false));
+    assert_eq!(set_after(&mut state, false, false), Some(true));
 }
 
 /// `hdr try` goes back by itself to what was set before, and only `hdr on` keeps HDR.

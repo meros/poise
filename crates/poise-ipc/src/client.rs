@@ -1,3 +1,5 @@
+//! The client's side of `SWAYSOCK`, for `poisectl` and the tests.
+
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
@@ -40,6 +42,27 @@ impl IpcClient {
     pub fn run_command(&mut self, command: &str) -> Result<String, IpcError> {
         let reply = self.send(MessageType::RunCommand, command.as_bytes())?;
         Ok(reply.payload_str()?.to_string())
+    }
+
+    /// Look inside Poise: the state that `what` names, as JSON. `dump` is the whole desktop
+    /// (`poisectl debug dump`); `overview`, `visuals`, `layers`, `glass`, `v2`, `color` and `input`
+    /// are for tests, and can change at any time.
+    pub fn inspect(&mut self, what: &str) -> Result<String, IpcError> {
+        let reply = self.send(MessageType::PoiseInspect, what.as_bytes())?;
+        let text = reply.payload_str()?;
+        // Poise 0.9 and older had commands for this. After an upgrade the Poise that runs can
+        // still be one of these.
+        let unknown = serde_json::from_str::<serde_json::Value>(text).is_ok_and(|reply| {
+            let error = reply["error"].as_str().unwrap_or_default();
+            error.starts_with("unsupported IPC message type")
+        });
+        if unknown {
+            return self.run_command(&match what {
+                "dump" => "poise_debug_dump".to_string(),
+                _ => format!("poise_inspect_{what}"),
+            });
+        }
+        Ok(text.to_string())
     }
 
     pub fn get_tree_json(&mut self) -> Result<String, IpcError> {

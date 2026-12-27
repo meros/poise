@@ -68,9 +68,11 @@ pub enum Effect {
     Quit,
     /// New engine settings (a reload): outputs, input devices, XWayland, locked bindings.
     Configure(Box<EngineConfig>),
-    /// Set the outputs up from the config again, dropping what output commands changed since
-    /// (a reload whose outputs changed).
-    ReloadOutputs,
+    /// Set the outputs up from the config again (a reload), dropping what output commands changed
+    /// since. What a display tool arranged goes too when the config's outputs `changed`.
+    ReloadOutputs {
+        changed: bool,
+    },
     /// Close the popups that hold a grab, as a click outside them would.
     DismissPopups,
     /// Apply a runtime `output` command to the outputs that `target` names (`*` for all).

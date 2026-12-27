@@ -7,6 +7,7 @@ use poise_types::{GlassSurfaceKind, LayerEffects, WindowBlur};
 use super::{Canvas, FrameContext, Limits, clip_params, missing_target, quad_params};
 use crate::backend::RenderError;
 use crate::geometry::Scissor;
+use crate::spectrum::spectral_taps;
 use crate::targets::MAX_KAWASE_LEVELS;
 use crate::vulkan::Texture;
 use crate::vulkan::device::ImageState;
@@ -213,7 +214,12 @@ impl FrameContext<'_> {
         let effects = self.effects()?;
         let wide_target = effects.frost_wide.as_ref().ok_or_else(missing_target)?;
         let reach = material.backdrop_reach() * scale + 16.0;
-        let region = limits.reached(bounds.expand(reach), reach, canvas.size);
+        let margin = material.backdrop_margin() * scale + 16.0;
+        let region = if self.blurs_all {
+            Rect::new(0.0, 0.0, out_w, out_h)
+        } else {
+            limits.reached(bounds.expand(margin), reach, canvas.size)
+        };
         let region = self.pool.fit(region);
         let out = self.pool.out();
         let sharp = effects.sharp_view(out, region);
@@ -242,6 +248,7 @@ impl FrameContext<'_> {
         self.reopen_scene(rec, limits);
 
         let (has_fill_color, fill) = parse_hex_linear_rgb(&material.fill_color);
+        let (taps, spectrum) = spectral_taps(material);
         let sample = limits.clip.unwrap_or(Rect::new(0.0, 0.0, out_w, out_h));
         let params = shaders::liquid_glass::Params {
             u_output_size: [out_w, out_h],
@@ -269,8 +276,8 @@ impl FrameContext<'_> {
             u_tail: material.tail,
             u_tail_length: material.tail_length,
             u_refraction: material.refraction,
-            u_dispersion: material.dispersion,
-            u_samples: material.samples as i32,
+            u_samples: taps as i32,
+            u_spectrum: spectrum,
             u_reflection: material.reflection,
             u_reflect_blur: material.reflect_blur,
             u_lensing: material.lensing,

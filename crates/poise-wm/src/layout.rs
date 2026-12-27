@@ -1,3 +1,6 @@
+//! What a layout is: where the tiled windows of a workspace go, and what `focus`, `move` and
+//! `resize` mean there.
+
 use std::collections::BTreeMap;
 
 use poise_math::Rect;

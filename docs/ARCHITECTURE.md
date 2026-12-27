@@ -8,6 +8,7 @@ This page says which part does what. The contracts between the parts are in
 [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md).
 
 - [The crates](#the-crates)
+- [Which file to open](#which-file-to-open)
 - [From a key to a picture](#from-a-key-to-a-picture)
 - [Window management](#window-management)
 - [The scene](#the-scene)
@@ -55,6 +56,38 @@ crates/
 The crates above `poise-desktop` know nothing of those below. `poise-math`, `poise-types`,
 `poise-scene`, `poise-wm`, `poise-input`, `poise-ipc`, `poise-config` and `poise-ai` use no Smithay,
 no Wayland and no graphics library, so they build in moments and their tests need no screen.
+
+## Which file to open
+
+The first line of every file says what it is about. A file with parts has a folder of the same name
+beside it: the file says what the parts share. Paths here start in `crates/`.
+
+| To change | Open |
+| --- | --- |
+| How a config line is read | `poise-config/src/sway/directive.rs`; a binding: `poise-config/src/sway/binding.rs` |
+| What a setting takes, and its range | `poise-types/src/setting.rs`; for input devices `poise-shell/src/input_settings.rs` |
+| What a command is called | `poise-wm/src/command/parse.rs` |
+| What a command does | `poise-wm/src/exec/`: a file for `move`, `focus`, `resize`, `layout`, `floating` and the rest |
+| Where a new window goes | `poise-wm/src/placement.rs` and `poise-wm/src/state/windows.rs` |
+| A layout | `poise-wm/src/layout/`, and [LAYOUTS.md](LAYOUTS.md) |
+| Which key does what | `poise-shell-i3/src/bindings.rs` (decides), `poise-backend/src/keys.rs` (reads and forwards) |
+| Moving a window with the pointer | `poise-shell-i3/src/carry.rs`; where a tile lands: `poise-wm/src/tiled_drop.rs` |
+| Swipes on the touchpad | `poise-shell-i3/src/gesture.rs` and `poise-shell-i3/src/swipe.rs` |
+| The overview | `poise-shell-i3/src/overview.rs` (what it does), `poise-look-edge/src/overview.rs` (how it looks) |
+| Rings, title bars, tabs, colours | `poise-look-edge/src/edge.rs` and `poise-look-edge/src/edge/` |
+| How windows move | `poise-look-edge/src/reconciler.rs`; the springs: `poise-math/src/spring.rs` |
+| When a new layout shows | `poise-backend/src/transaction.rs` (the settle rule) |
+| A Wayland protocol | `poise-backend/src/protocols/`, or by subject in `poise-backend/src/state/` |
+| The session lock | `poise-backend/src/state/lock.rs` and `poise-backend/src/session_lock.rs` |
+| Screens, modes and scale | `poise-backend/src/outputs.rs`; the hardware: `poise-backend/src/drm/` |
+| What is drawn, and in which order | `poise-render/src/graph/emit.rs`; what is left out: `poise-render/src/graph/culling.rs` |
+| How it is drawn | `poise-render/src/gles/` and `poise-render/src/vulkan/`; the shaders of both: `poise-render/src/shaders.rs` |
+| An answer to `swaymsg` | `poise-ipc/src/server.rs`; its JSON: `poise-ipc/src/types.rs` |
+| What agents can do | `poise-ai/src/protocol/dispatch/` and `poise-shell-i3/src/ai/` |
+| The live switch | `poise-host/src/host/poise.rs`, and [LIVE_SWITCH.md](LIVE_SWITCH.md) |
+| A test with a whole Poise | `poise-harness/tests/`, and [TESTING_AND_HARNESS.md](TESTING_AND_HARNESS.md) |
+
+`dev/check-files.py` fails when a page here names a file that is gone, or a file has no first line.
 
 ## From a key to a picture
 

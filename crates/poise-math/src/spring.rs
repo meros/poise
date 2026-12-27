@@ -1,3 +1,5 @@
+//! Springs: how a value gets to its goal over time, and how far a pull goes past an end.
+
 use serde::{Deserialize, Serialize};
 
 use crate::geom::Rect;

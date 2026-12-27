@@ -61,7 +61,7 @@ fn settle(comp: &HeadlessCompositor, apps: &mut [&mut RawClient]) {
         for app in &mut *apps {
             app.roundtrip();
         }
-        let _ = comp.run_command("poise_debug_dump");
+        let _ = comp.inspect("dump");
     }
 }
 

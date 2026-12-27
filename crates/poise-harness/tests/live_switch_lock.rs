@@ -319,7 +319,7 @@ fn a_lock_that_was_fading_in_comes_back_locked() {
     locker.draw();
     locker.app.roundtrip();
     // The desktop is still on screen, so nobody has been told that it is locked.
-    let dump = desk.command("poise_debug_dump");
+    let dump = desk.inspect("dump");
     assert!(dump.contains(r#""lock_fade": "in""#), "the lock is fading");
     assert_eq!(desk.status()["lock"], "pending");
     assert_eq!(locker.app.count(locker.lock, "locked"), 0);
@@ -329,7 +329,7 @@ fn a_lock_that_was_fading_in_comes_back_locked() {
     locker.app.expect(locker.lock, "locked");
     app.roundtrip();
     assert_eq!(desk.status()["lock"], "locked");
-    let dump = desk.command("poise_debug_dump");
+    let dump = desk.inspect("dump");
     assert!(
         dump.contains(r#""lock_fade": "off""#),
         "no fade after a switch"
@@ -346,7 +346,7 @@ fn a_switch_waits_for_a_lock_that_fades_in_and_not_out() {
     let (desk, _app) = start_for_fade();
     let pid = desk.poise_pid();
     let fading = |want: &str| {
-        let dump = desk.command("poise_debug_dump");
+        let dump = desk.inspect("dump");
         dump.contains(&format!(r#""lock_fade": "{want}""#))
     };
     assert!(desk.command("lock_fade on 60000").contains("true"));

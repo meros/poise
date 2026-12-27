@@ -44,7 +44,7 @@ fn is_red(frame: &RgbaFrame, x: u32, y: u32) -> bool {
 }
 
 fn drag_icon(comp: &HeadlessCompositor) -> Value {
-    let reply = comp.run_command("poise_inspect_v2");
+    let reply = comp.inspect("v2");
     let v: Value = serde_json::from_str(&reply).expect("inspect json");
     v["drag_icon"].clone()
 }

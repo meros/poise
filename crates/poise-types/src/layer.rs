@@ -1,3 +1,5 @@
+//! Layer surfaces: where a bar or a panel goes on its output, and what it leaves for windows.
+
 use poise_math::Rect;
 use serde::{Deserialize, Serialize};
 

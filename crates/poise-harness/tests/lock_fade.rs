@@ -8,7 +8,7 @@ use poise_harness::{HeadlessCompositor, RecordedPointerEvent, WaylandTestClient,
 use serde_json::Value;
 
 fn dump(comp: &HeadlessCompositor) -> Value {
-    serde_json::from_str(&comp.run_command("poise_debug_dump")).expect("debug dump json")
+    serde_json::from_str(&comp.inspect("dump")).expect("debug dump json")
 }
 
 fn phase(comp: &HeadlessCompositor) -> String {

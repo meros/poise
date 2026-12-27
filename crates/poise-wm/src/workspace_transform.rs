@@ -1,3 +1,5 @@
+//! A workspace drawn smaller, moved or see-through (`workspace_transform`), in the same layout.
+
 use serde::{Deserialize, Serialize};
 
 /// Target workspace for `workspace_transform <name|current> <scale> <alpha> [<dx> <dy>]`.

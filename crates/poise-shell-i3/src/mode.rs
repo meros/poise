@@ -1,3 +1,6 @@
+//! Keys and pointer events while the overview is not up: for a binding, for a part that the look
+//! drew, or for a client.
+
 use poise_math::{Mat4, Oklch, Point, Rect, Squircle};
 use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SurfaceId};
 use poise_wm::{NodeId, WindowId, WmCommand, WmState};

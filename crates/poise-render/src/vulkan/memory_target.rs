@@ -83,16 +83,45 @@ impl VulkanRenderBackend {
         let (width, height, _) = frame::output_size(graph);
         let memory = MemoryKey {
             capture: false,
-            format: vk::Format::R8G8B8A8_UNORM,
+            format: if graph.output_color.is_hdr() {
+                vk::Format::A2B10G10R10_UNORM_PACK32
+            } else {
+                vk::Format::R8G8B8A8_UNORM
+            },
         };
+        let res = self.res.as_mut().expect("resources live until drop");
+        res.pipelines.add_screen_format(&self.dev, memory.format)?;
         let fresh = self.ensure_memory(memory, (width, height), Read::Never)?;
         let redraw = Redraw::Damage {
             buffer_age: u8::from(!fresh),
         };
         let target = Target::Memory(memory, Read::Never);
         let look = self.screen_look();
-        let (stats, _) = self.render_frame(graph, &target, 255.0, redraw, Vec::new(), look)?;
+        let steps = if graph.output_color.is_hdr() {
+            1023.0
+        } else {
+            255.0
+        };
+        let (stats, _) = self.render_frame(graph, &target, steps, redraw, Vec::new(), look)?;
         Ok(stats)
+    }
+
+    /// Times each pass of the frames that [`Self::render_unread`] draws from now on.
+    ///
+    /// # Errors
+    /// The device has no memory for it.
+    pub fn time_passes(&mut self) -> Result<(), RenderError> {
+        let res = self.res.as_mut().expect("resources live until drop");
+        res.recorder.time_passes(&self.dev)
+    }
+
+    /// Of the last frame: what each pass was, and when it began and ended, in microseconds.
+    ///
+    /// # Errors
+    /// The device is lost.
+    pub fn pass_times(&self) -> Result<Vec<(String, f64, f64)>, RenderError> {
+        let res = self.res.as_ref().expect("resources live until drop");
+        res.recorder.pass_times(&self.dev)
     }
 
     fn render_rgba8(

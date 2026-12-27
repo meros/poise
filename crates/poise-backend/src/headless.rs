@@ -1,3 +1,5 @@
+//! Poise without a screen (`--headless`), for the tests.
+
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::Arc;

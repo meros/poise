@@ -57,7 +57,9 @@ error it ends with status 1, and `poise-host ctl switch` refuses to switch.
 A panel can show the errors itself: turn the box off with `poise_config_error off` and subscribe to
 [`poise_config`](SWAY_PARITY.md#poises-own-events) on the command socket.
 
-What a command changes stays over a live switch. A `reload` goes back to the file.
+What a command changes stays over a live switch. A `reload` goes back to the file. Only the layout of
+the screens that a display program such as kanshi made stays, unless the file has other `output` lines
+now.
 
 ## Settings that only Poise has
 
@@ -280,8 +282,8 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `poise_config_error close` | Takes the box with the errors of the config off the screen |
 | `floating_snap on\|off\|toggle` | As the setting |
 
-Other commands that start with `poise_` (`poise_debug_dump`, `poise_inspect_*`, `poise_screenshot`
-and more) are for tests. They can change at any time.
+Other commands that start with `poise_` (`poise_screenshot`, `poise_click` and more) are
+for tests. They can change at any time. To look inside Poise, use `poisectl debug dump`.
 
 ### Settings that are commands too
 

@@ -649,7 +649,7 @@ fn sway_seat_cursor_move_and_set_move_the_pointer() {
     let comp = HeadlessCompositor::start(1280, 720);
     let pointer = || -> (f64, f64) {
         let input: serde_json::Value =
-            serde_json::from_str(&comp.run_command("poise_inspect_input")).expect("inspect json");
+            serde_json::from_str(&comp.inspect("input")).expect("inspect json");
         (
             input["pointer"]["x"].as_f64().expect("x"),
             input["pointer"]["y"].as_f64().expect("y"),
