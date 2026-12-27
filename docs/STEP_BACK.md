@@ -20,19 +20,25 @@ base. That comes first, in small steps that change nothing on the screen.
 | Letters | Filter: windows that do not match fade. Escape empties the field first, then closes |
 | Super+letter, Super+Shift+letter | The user's own bindings work as always: go to that workspace, move the marked window there |
 | Drag a window | It lands exactly where the preview shows, also on another screen |
-| The empty last place | A click makes a new workspace, a drop moves the window there. It gets the lowest free number |
+| The empty last place | A click goes to an empty workspace, a drop moves the window there. It is the empty one you came from, or else a new one with the lowest free number |
 
 - **Order:** as in the bar (sway's order), never the latest used, so that places stay put.
   While it closes they stay too: it goes nearer to the place that was picked, also when the new
   workspace gets a number in the middle or the empty one that was left is gone.
+- **One empty place on each screen, always the last.** An empty workspace that the screen shows is
+  that place, whatever its number, and there is no second one beside it. So the grid is the same
+  when you come from an empty workspace as from one with windows. When the workspace you are on
+  loses its last window it becomes the empty place, and when it gets a window it goes to its place
+  in the order. The first version showed the empty workspace in the order and a new place as well:
+  two empty frames that did the same.
 - **The wallpaper stays put,** at its full size, while the overview opens, is open and closes. Only
   the windows shrink. The first version gave each workspace a small wallpaper of its own on a dim
   background; the owner tried it and wanted one wallpaper with only windows on it.
 - **Each picture is the windows of a workspace,** in their layout, with their gaps and shadows and
   nothing behind or around them. Titles of tabs show; the windows behind them do not. Typing finds
   them, and marks their title.
-- **A thin line** shows a workspace only where no window does: around one without windows, around
-  the empty last place, which has a plus sign, and around the one that a carried window is over.
+- **A thin line** shows a workspace only where no window does: around the empty last place, which
+  has a plus sign, and around the one that a carried window is over.
 - **Under each picture,** on a small plate so that it can be read on any wallpaper: the key that
   goes there, the name, and the marked window's title or the number of windows. The workspace you
   came from has a filled key.
