@@ -344,6 +344,49 @@ fn a_session_of_an_older_poise_keeps_its_layouts() {
     assert_ne!(a, b);
 }
 
+#[test]
+fn what_does_not_scroll_is_where_it_is() {
+    // Two screens at the right, one above the other, and a window that floats off the first one.
+    let mut wm = desk(1);
+    wm.add_output("up", Rect::new(1000.0, -500.0, 1000.0, 500.0), 1.0);
+    wm.add_output("low", Rect::new(1000.0, 0.0, 1000.0, 500.0), 1.0);
+    run(
+        &mut wm,
+        "focus output O0; open a; floating enable; move absolute position 100 px -300 px; \
+         move container to output right",
+    );
+    let ws = wm.window_workspace(window(&wm, "a")).expect("a workspace");
+    let output = wm.workspaces[&ws].output.expect("an output");
+    assert_eq!(wm.outputs[&output].name, "up");
+    // One that fills all screens starts to float where it is seen.
+    let mut wm = desk(1);
+    wm.add_output("up", Rect::new(1000.0, -500.0, 1000.0, 500.0), 1.0);
+    run(
+        &mut wm,
+        "focus output O0; open b; open a; focus parent; fullscreen enable global; [title=a] focus",
+    );
+    let before = rect(&wm, "a");
+    run(&mut wm, "floating enable");
+    assert_eq!(rect(&wm, "a").center(), before.center());
+}
+
+#[test]
+fn a_window_from_the_overview_joins_the_tabs_of_a_workspace() {
+    let mut wm = desk(1);
+    run(
+        &mut wm,
+        "workspace 2; layout tabbed; open a; open b; workspace 1; open c",
+    );
+    let to = wm.window_workspace(window(&wm, "a")).expect("a workspace");
+    wm.apply(WmCommand::MoveDirectionBy {
+        direction: poise_wm::Direction::Right,
+        px: 10.0,
+        beyond: poise_wm::Beyond::Workspace(to),
+    });
+    run(&mut wm, "workspace 2");
+    assert_eq!(rect(&wm, "c"), rect(&wm, "a"));
+}
+
 /// The compiler asks a new layout for its words; this asks for the rest of what a user meets.
 #[test]
 fn every_layout_has_its_words_and_its_place_in_the_docs() {
