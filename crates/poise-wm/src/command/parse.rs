@@ -17,7 +17,7 @@ use super::{
 use crate::gaps::{GapChange, parse_gap};
 use crate::glass::LayerEffectsError;
 use crate::layout::{
-    Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, ScrollCommand, WidthChange,
+    Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, ScrollCommand, WidthChange, ZoomChange,
 };
 use crate::tree::LayoutMode;
 use crate::workspace_transform::WorkspaceTransformTarget;
@@ -958,6 +958,7 @@ fn parse_workspace_transform(args: &[String]) -> Result<WmCommand, ParseCommandE
 }
 
 /// `poise_layout master_count +1|-1|<n>`, `master_ratio +5|-5|<percent>`,
+/// `stack_zoom toggle|on|off|+10|-10|<percent>`, `promote`,
 /// `column_width cycle|+10|-10|<n>ppt|<n>px`, `scroll <px>|end|center`, `center`,
 /// `consume left|right`, `expel`.
 fn parse_engine_command(words: &[&str]) -> Option<EngineCommand> {
@@ -973,6 +974,17 @@ fn parse_engine_command(words: &[&str]) -> Option<EngineCommand> {
     match (words.first()?.to_ascii_lowercase().as_str(), &words[1..]) {
         ("master_count", [n]) => adjust(n).map(EngineCommand::MasterCount),
         ("master_ratio", [n]) => adjust(n).map(EngineCommand::MasterRatio),
+        ("stack_zoom", [w]) => Some(EngineCommand::StackZoom(
+            match w.to_ascii_lowercase().as_str() {
+                "toggle" => ZoomChange::Toggle,
+                "on" => ZoomChange::On,
+                "off" => ZoomChange::Off,
+                w => {
+                    ZoomChange::To(adjust(w).filter(|a| !matches!(a, Adjust::Set(v) if *v <= 0.0))?)
+                }
+            },
+        )),
+        ("promote", []) => Some(EngineCommand::Promote),
         ("column_width", [w]) => {
             let w = w.to_ascii_lowercase();
             let change = if w == "cycle" {

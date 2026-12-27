@@ -57,7 +57,8 @@ New users can skip to "Install, and go back". If you ran a build that says 0.9.0
 - **Workspace overview:** View all workspaces as live pictures with three or four fingers up, or
   `Super+Tab` when you have no config of your own.
 - **Layouts and snapping:** Use sway's manual tree, a master-stack layout, or a scrolling strip per
-  workspace, plus window snapping.
+  workspace, plus window snapping. Master-stack can zoom out the stack, and one key makes the
+  focused window the master.
 - **Look:** A coloured focus ring, shadows, and glass tabs.
 - **Private windows:** Mark windows as private to keep them out of screen shares.
 - **AI agent socket:** An optional socket for AI agents, off by default.

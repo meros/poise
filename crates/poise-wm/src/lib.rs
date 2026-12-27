@@ -56,8 +56,8 @@ pub use layer::{
 pub use layout::{
     Adjust, Column, ColumnWidth, DEFAULT_TAB_BAR_HEIGHT, EngineCommand, EngineOutcome, EngineState,
     EngineView, FocusStep, LayoutEngine, LayoutEngineKind, ManualTreeLayout, MasterStackLayout,
-    MoveStep, ResizeStep, ScrollCommand, ScrollingLayout, Spacing, Viewport, WidthChange,
-    arrange_workspace, tab_bar_metrics_ex,
+    MoveStep, ResizeStep, ScrollCommand, ScrollingLayout, Spacing, Viewport, WidthChange, Zoom,
+    ZoomChange, arrange_workspace, tab_bar_metrics_ex,
 };
 pub use no_effect::{
     BACKGROUND_FALLBACK, BORDER_NORMAL, NoEffect, TRANSFORM_DIRECTION,

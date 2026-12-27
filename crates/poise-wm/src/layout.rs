@@ -196,6 +196,17 @@ pub enum ScrollCommand {
     Center,
 }
 
+/// How `stack_zoom` changes whether, and how far, the stack is zoomed out.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoomChange {
+    Toggle,
+    On,
+    Off,
+    /// To this many percent, and on. 100 is off.
+    To(Adjust),
+}
+
 /// A command for the engine of the focused workspace (`poise_layout ...`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -204,6 +215,10 @@ pub enum EngineCommand {
     MasterCount(Adjust),
     /// How wide the master column is, in percent.
     MasterRatio(Adjust),
+    /// The windows outside of the master column show more, smaller.
+    StackZoom(ZoomChange),
+    /// The focused window trades places with the first master.
+    Promote,
     ColumnWidth(WidthChange),
     Scroll(ScrollCommand),
     /// The focused window joins the column to its left or right.
@@ -219,6 +234,8 @@ pub struct EngineOutcome {
     pub relayout: bool,
     /// Focus this window.
     pub focus: Option<NodeId>,
+    /// The first window, which the user moves, trades places in the tree with the second.
+    pub swap: Option<(NodeId, NodeId)>,
 }
 
 impl EngineOutcome {
@@ -227,6 +244,7 @@ impl EngineOutcome {
         Self {
             relayout: true,
             focus: None,
+            swap: None,
         }
     }
 }
@@ -238,6 +256,15 @@ pub struct Viewport {
     pub x: f32,
     /// A key or a finger holds it: follow it 1:1, and settle when it is let go.
     pub held: bool,
+}
+
+/// Which tiled windows an engine shows zoomed out. Such a window fills its rect, but its client is
+/// told a size that is larger by `1 / scale`, so that it shows more of its content.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Zoom {
+    /// The first of them, in the flat order. All after it are zoomed too.
+    pub from: usize,
+    pub scale: f32,
 }
 
 /// A pluggable per-workspace layout strategy, with its own state.
@@ -328,6 +355,11 @@ pub trait LayoutEngine {
 
     /// Where the viewport is, for an engine whose strip can be wider than the output.
     fn viewport(&self) -> Option<Viewport> {
+        None
+    }
+
+    /// The windows that are shown zoomed out, for an engine that does that.
+    fn zoom(&self) -> Option<Zoom> {
         None
     }
 }

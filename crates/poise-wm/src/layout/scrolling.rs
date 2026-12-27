@@ -335,6 +335,7 @@ impl ScrollingLayout {
                     } else {
                         self.focus_target(view, c)
                     },
+                    swap: None,
                 }
             }
             ScrollCommand::Center => {
@@ -619,7 +620,10 @@ impl LayoutEngine for ScrollingLayout {
                 self.columns.insert(c + 1, expelled);
                 Ok(EngineOutcome::relayout())
             }
-            EngineCommand::MasterCount(_) | EngineCommand::MasterRatio(_) => {
+            EngineCommand::MasterCount(_)
+            | EngineCommand::MasterRatio(_)
+            | EngineCommand::StackZoom(_)
+            | EngineCommand::Promote => {
                 Err(format!("The {} layout has no master column", self.name()))
             }
         }

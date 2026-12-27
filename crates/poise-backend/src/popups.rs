@@ -139,6 +139,13 @@ impl PoiseState {
         Some((origin, visible))
     }
 
+    /// The window that `parent`, a window or a popup, belongs to.
+    fn popup_window(&self, parent: &WlSurface) -> Option<WindowId> {
+        let key = parent.id();
+        let window = self.surface_to_window.get(&key).copied();
+        window.or_else(|| self.popups.popups.get(&key)?.window)
+    }
+
     /// Unconstrain a popup against the output under its parent and store the result as the
     /// popup's pending geometry.
     fn place_popup(&self, surface: &PopupSurface, positioner: PositionerState) {
@@ -150,10 +157,23 @@ impl PoiseState {
                 let parent_geo = window_geometry_offset(&parent);
                 // Positioner coordinates are relative to the parent's window geometry.
                 let anchor_origin = Point::new(origin.x + parent_geo.x, origin.y + parent_geo.y);
+                // A window shown at another scale is drawn around its center, its popups with it.
+                let (center, scale) = self
+                    .popup_window(&parent)
+                    .and_then(|w| self.window_plan(w))
+                    .map_or((Point::ZERO, 1.0), |p| (p.frame.center(), p.shown_scale));
+                let around = |p: Point, by: f32| {
+                    Point::new(
+                        center.x + (p.x - center.x) * by,
+                        center.y + (p.y - center.y) * by,
+                    )
+                };
                 let output = self
-                    .output_at(anchor_origin)
+                    .output_at(around(anchor_origin, scale))
                     .and_then(|id| self.output_rect_for(id))
                     .unwrap_or_else(|| self.output_rect());
+                let at = around(output.origin(), 1.0 / scale);
+                let output = Rect::new(at.x, at.y, output.w / scale, output.h / scale);
                 let target = Rectangle::new(
                     (
                         (output.x - anchor_origin.x).round() as i32,

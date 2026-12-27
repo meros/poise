@@ -125,6 +125,60 @@ fn master_count_and_ratio_are_state_of_the_engine() {
 }
 
 #[test]
+fn promote_makes_the_focused_window_the_master() {
+    let (mut wm, w) = desk(4);
+    assert!(run(&mut wm, "poise_layout promote").is_err(), "manual tree");
+    run(&mut wm, "poise_engine master-stack").unwrap();
+    let before = rects(&wm, &w);
+    // Only the two trade places, and the focus stays with the window.
+    run(&mut wm, "poise_layout promote").unwrap();
+    assert_eq!(wm.focused_window(), Some(w[3]));
+    let now = rects(&wm, &w);
+    assert_eq!(now, [before[3], before[1], before[2], before[0]]);
+    // The master has nowhere to go.
+    run(&mut wm, "poise_layout promote").unwrap();
+    assert_eq!(rects(&wm, &w), now);
+    // Picked by its title from the stack, whatever has the focus.
+    run(&mut wm, "[title=w1] focus; poise_layout promote").unwrap();
+    assert_eq!(wm.window_rect(w[1]), Some(before[0]));
+    wm.check_invariants().unwrap();
+    // A floating or fullscreen window is not in the stack.
+    run(&mut wm, "[title=w2] focus; fullscreen enable").unwrap();
+    assert!(run(&mut wm, "poise_layout promote").is_err());
+    run(&mut wm, "fullscreen disable; floating enable").unwrap();
+    assert!(run(&mut wm, "poise_layout promote").is_err());
+}
+
+#[test]
+fn the_stack_zooms_out_in_its_place() {
+    let (mut wm, w) = desk(3);
+    run(&mut wm, "poise_engine master-stack").unwrap();
+    let before = rects(&wm, &w);
+    let frames = |wm: &WmState| w.iter().map(|w| wm.frame_rect(*w).unwrap()).collect();
+    assert_eq!(before, frames(&wm) as Vec<Rect>);
+    run(&mut wm, "poise_layout stack_zoom toggle").unwrap();
+    // The places stay, and what is laid out in those of the stack is twice as large.
+    assert_eq!(rects(&wm, &w), before);
+    let zoomed: Vec<Rect> = frames(&wm);
+    assert_eq!(zoomed[0], before[0]);
+    for i in 1..3 {
+        assert_eq!(zoomed[i].center(), before[i].center());
+        assert!((zoomed[i].w - 2.0 * before[i].w).abs() < 0.01);
+        assert!((zoomed[i].h - 2.0 * before[i].h).abs() < 0.01);
+    }
+    // Who is promoted is at full size, and who was the master is not.
+    run(&mut wm, "poise_layout promote").unwrap();
+    assert_eq!(wm.frame_rect(w[2]), Some(before[0]));
+    assert_eq!(wm.frame_rect(w[0]), Some(zoomed[2]));
+    // Nor is one that covers the screen, and a layout without a stack zooms nothing.
+    run(&mut wm, "[title=w1] focus; fullscreen enable").unwrap();
+    assert_eq!(wm.frame_rect(w[1]), wm.window_rect(w[1]));
+    run(&mut wm, "fullscreen disable; poise_engine manual").unwrap();
+    assert_eq!(rects(&wm, &w), frames(&wm) as Vec<Rect>);
+    assert!(run(&mut wm, "poise_layout stack_zoom toggle").is_err());
+}
+
+#[test]
 fn engine_state_is_undone_with_the_rest() {
     let (mut wm, _) = desk(3);
     run(&mut wm, "poise_engine master-stack").unwrap();
@@ -284,7 +338,8 @@ fn columns_change_width_and_take_windows_in() {
 #[test]
 fn engine_commands_parse() {
     use poise_wm::{
-        Adjust, ColumnWidth, EngineCommand, ScrollCommand, WidthChange, parse_sway_commands,
+        Adjust, ColumnWidth, EngineCommand, ScrollCommand, WidthChange, ZoomChange,
+        parse_sway_commands,
     };
     let one = |s: &str| parse_sway_commands(s).map(|mut v| v.remove(0));
     let layout = |c: EngineCommand| Ok(WmCommand::Layout(c));
@@ -296,6 +351,20 @@ fn engine_commands_parse() {
         one("poise_layout master_ratio 60"),
         layout(EngineCommand::MasterRatio(Adjust::Set(60.0)))
     );
+    for (word, change) in [
+        ("toggle", ZoomChange::Toggle),
+        ("on", ZoomChange::On),
+        ("off", ZoomChange::Off),
+        ("40", ZoomChange::To(Adjust::Set(40.0))),
+        ("-10", ZoomChange::To(Adjust::By(-10.0))),
+    ] {
+        assert_eq!(
+            one(&format!("poise_layout stack_zoom {word}")),
+            layout(EngineCommand::StackZoom(change))
+        );
+    }
+    assert!(one("poise_layout stack_zoom 0").is_err());
+    assert_eq!(one("poise_layout promote"), layout(EngineCommand::Promote));
     assert_eq!(
         one("poise_layout column_width 50ppt"),
         layout(EngineCommand::ColumnWidth(WidthChange::Set(

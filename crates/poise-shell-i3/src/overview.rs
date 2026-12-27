@@ -565,7 +565,7 @@ impl OverviewMode {
         p.carried = Some(held);
         p.view = Some(View {
             offset: Point::new(at.x - held.x, at.y - held.y),
-            scale,
+            scale: scale * p.zoom,
             opacity: 1.0,
             motion: Motion::Follow,
         });
@@ -687,7 +687,7 @@ impl OverviewMode {
                 continue;
             }
             let place = match p.shown {
-                Shown::Normal => Some(p.outer),
+                Shown::Normal => Some(p.place()),
                 // Behind another tab, what was typed finds it by its title.
                 Shown::Hidden if self.found.is_some() => title_of(desktop, wm, p.window),
                 _ => None,
