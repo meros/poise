@@ -632,6 +632,7 @@ impl LayoutEngine for ScrollingLayout {
     fn viewport(&self) -> Option<Viewport> {
         Some(Viewport {
             x: self.viewport,
+            max: self.max_viewport(),
             held: self.held,
         })
     }

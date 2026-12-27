@@ -36,7 +36,7 @@ use poise_types::{OutputId, WindowId};
 use poise_wm::{BoundWorkspace, Direction, Over, WindowCriteria, WmCommand, WmState, WorkspaceId};
 
 use crate::fingers::{Ends, Fingers};
-use crate::grid::{Grid, between};
+use crate::grid::{Extent, Grid, between};
 use crate::mode::{InputEvent, ModeOutcome, PointerButton};
 use crate::stage::Place;
 
@@ -420,7 +420,14 @@ impl OverviewMode {
             let Some(front) = places.order.iter().position(|w| *w == front) else {
                 continue;
             };
-            let grid = Grid::new(rect, usable, places.count);
+            let extent = |i| {
+                let ws = places.order.get(i).filter(|ws| here.contains(ws));
+                ws.map_or_else(Extent::default, |ws| Extent {
+                    more: wm.strip_overflow(*ws),
+                    scroll: wm.strip_scroll(*ws).unwrap_or(0.0),
+                })
+            };
+            let grid = Grid::new(rect, usable, (0..places.count).map(extent).collect());
             let last = places.count - 1;
             let mut labels = Vec::with_capacity(places.count);
             let mut outlines = Vec::new();
@@ -565,8 +572,8 @@ impl OverviewMode {
         self.lift(desktop, wm);
     }
 
-    /// Hang the carried window under the pointer, above all pictures and at the size it has in
-    /// them.
+    /// Hang the carried window under the pointer, above all pictures and at the size it has in the
+    /// one below it: a long strip is smaller than the others.
     fn lift(&self, desktop: &mut Desktop, wm: &WmState) {
         let Some((window, at)) = self.hand else {
             return;
@@ -583,6 +590,13 @@ impl OverviewMode {
         else {
             return;
         };
+        let below = match drag.over() {
+            Some(Over::Workspace(ws, _)) => (self.pictures.iter())
+                .find(|(of, _)| *of == ws)
+                .and_then(|(_, r)| Some(r.h / wm.workspace_output_rect(ws)?.h)),
+            _ => None,
+        };
+        let scale = below.unwrap_or(scale);
         let held = drag.held(p.outer);
         p.space = Some(HAND);
         p.shown = Shown::Normal;
@@ -614,11 +628,13 @@ impl OverviewMode {
             let Some(output) = output.and_then(|o| wm.outputs.get(&o)) else {
                 return Over::Nothing;
             };
-            let scale = output.rect.w / picture.w;
+            // The strip's own place, without its scroll, is where it is on the screen.
+            let scroll = wm.strip_scroll(*ws).unwrap_or(0.0);
+            let scale = output.rect.h / picture.h;
             return Over::Workspace(
                 *ws,
                 Point::new(
-                    output.rect.x + (at.x - picture.x) * scale,
+                    output.rect.x + (at.x - picture.x) * scale - scroll,
                     output.rect.y + (at.y - picture.y) * scale,
                 ),
             );
@@ -651,16 +667,21 @@ impl OverviewMode {
         joins: bool,
     ) {
         let t = self.progress.clamp(0.0, 1.0);
-        let strip = wm.strip_scroll(ws);
+        let scroll = wm.strip_scroll(ws).unwrap_or(0.0);
+        let more = wm.strip_overflow(ws);
         for space in &mut desktop.spaces {
             if WorkspaceId::from(space.id) != ws {
                 continue;
             }
-            let base = space.id == SpaceId::from(ws);
-            // The strip is drawn shifted by its scroll; the still space above it is not.
-            let scroll = strip.filter(|_| base).unwrap_or(0.0);
+            // All of the strip is in the picture. The still space above it is where the output is
+            // on the strip, so what floats stays above the same windows.
+            let at = if space.id == SpaceId::from(ws) {
+                0.0
+            } else {
+                scroll
+            };
             let shifted = |v: View| View {
-                offset: Point::new(v.offset.x - scroll * v.scale, v.offset.y),
+                offset: Point::new(v.offset.x + at * v.scale, v.offset.y),
                 ..v
             };
             let start = if space.view.is_visible() {
@@ -679,13 +700,10 @@ impl OverviewMode {
                 }),
             }
             .put(space);
-            // The shadows of its windows go into the gap; what a strip has beyond its edge is cut.
-            let more = if strip.is_some() {
-                0.0
-            } else {
-                PICTURE_EDGE / grid.far(i).scale
-            };
-            space.picture = Some(Rect::new(rect.x + scroll, rect.y, rect.w, rect.h).expand(more));
+            // The shadows of its windows go into the gap.
+            let edge = PICTURE_EDGE / grid.far(i).scale;
+            let whole = Rect::new(rect.x - at, rect.y, rect.w + more, rect.h);
+            space.picture = Some(whole.expand(edge));
         }
     }
 
@@ -700,8 +718,8 @@ impl OverviewMode {
         rect: Rect,
     ) {
         let picture = grid.pictures[i];
-        let scale = picture.w / rect.w;
-        let strip = wm.strip_scroll(ws);
+        let scale = picture.h / rect.h;
+        let scroll = wm.strip_scroll(ws).unwrap_or(0.0);
         let first = self.tiles.len();
         for p in desktop.placements() {
             let Some(space) = p.space.filter(|s| WorkspaceId::from(*s) == ws) else {
@@ -719,9 +737,14 @@ impl OverviewMode {
             let Some(place) = place else {
                 continue;
             };
-            let scroll = strip.filter(|_| space == SpaceId::from(ws)).unwrap_or(0.0);
+            // What floats does not scroll with the strip.
+            let at = if space == SpaceId::from(ws) {
+                0.0
+            } else {
+                scroll
+            };
             let drawn = Rect::new(
-                picture.x + (place.x - scroll - rect.x) * scale,
+                picture.x + (place.x + at - rect.x) * scale,
                 picture.y + (place.y - rect.y) * scale,
                 place.w * scale,
                 place.h * scale,

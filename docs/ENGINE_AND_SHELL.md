@@ -288,7 +288,8 @@ How the workspaces are shown is one part of the shell, the stage
 - What follows without a line in the config is in [SETTINGS.md](SETTINGS.md#touchpad-gestures).
 - On release the speed decides where it lands: position plus 0.2 s of the speed.
 - The overview is one camera on a grid of all workspaces of an output (`grid.rs`): one view for each
-  workspace, and one for the names below them. The first view of a workspace out of sight is where
+  workspace, and one for the names below them. A strip that scrolls is whole there, in a wider
+  picture. The first view of a workspace out of sight is where
   the camera would see it from the workspace in front.
 - While the overview is up, a press, a scroll and a hover go to the shell, but for those on a panel.
   Open menus close.

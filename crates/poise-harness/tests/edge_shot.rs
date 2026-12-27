@@ -508,3 +508,83 @@ fn the_overview_of_the_workspaces() {
     settle(&mut clients);
     shoot("5-there");
 }
+
+/// The overview with workspaces that scroll sideways, from one that is a little too wide to five long
+/// ones.
+#[test]
+#[ignore = "draws pictures of a given config; see the module docs"]
+fn the_overview_of_strips() {
+    let var = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name}")));
+    let dir = var("POISE_EDGE_SHOT_DIR");
+    std::fs::create_dir_all(&dir).expect("the folder for the pictures");
+    let papers = [
+        ([40, 40, 40], [168, 153, 132]),
+        ([242, 229, 188], [80, 73, 69]),
+        ([29, 32, 33], [104, 157, 106]),
+        ([250, 249, 246], [60, 90, 140]),
+    ];
+    let cases: [(&str, &[usize]); 4] = [
+        ("one", &[1, 3, 2]),
+        ("some", &[1, 7, 2, 4, 1]),
+        ("long", &[2, 20, 1]),
+        ("many", &[10, 8, 12, 6, 10, 1]),
+    ];
+    for (case, counts) in cases {
+        let mut config = poise_config::PoiseConfig::load_file(var("POISE_EDGE_SHOT_CONFIG"))
+            .expect("load the config");
+        config.startup_exec.clear();
+        config.startup_exec_always.clear();
+        config.xwayland = poise_config::XwaylandMode::Disable;
+        if let Ok(path) = std::env::var("POISE_EDGE_SHOT_WALLPAPER") {
+            config.wallpaper.path = Some(path.into());
+            config.wallpaper.mode = "fill".to_string();
+        }
+        poise_render::font::configure_fonts(poise_render::font::FontSettings {
+            source: poise_render::font::FontSource::System,
+            description: config.appearance.font.clone(),
+        });
+        let names = config.bound_workspaces().into_iter().map(|w| w.name);
+        let names: Vec<String> = names.take(counts.len()).collect();
+        let comp = HeadlessCompositor::start_with_gles(1440, 900, config, true);
+        let mut clients = Vec::new();
+        for (name, count) in names.iter().zip(counts) {
+            comp.run_command(&format!("workspace {name}"));
+            if *count > 2 {
+                comp.run_command("poise_engine scrolling");
+            }
+            for _ in 0..*count {
+                let (paper, ink) = papers[clients.len() % papers.len()];
+                let title = format!("window {}", clients.len() + 1);
+                let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+                client.open_toplevel(&title, &title);
+                client.pump(Duration::from_millis(5));
+                draw_text(&mut client, paper, ink);
+                clients.push((client, paper, ink));
+            }
+        }
+        comp.run_command(&format!("workspace {}", names[1]));
+        let mut settle = || {
+            for _ in 0..3 {
+                for (client, paper, ink) in &mut clients {
+                    client.pump(Duration::from_millis(5));
+                    draw_text(client, *paper, *ink);
+                }
+                for _ in 0..30 {
+                    comp.tick_ms(16.0);
+                }
+            }
+        };
+        let shoot = |name: &str| {
+            let out = dir.join(format!("strips-{case}-{name}.png"));
+            comp.capture_png(&out);
+            eprintln!("{}", out.display());
+        };
+        settle();
+        shoot("0-before");
+        comp.run_command("poise_overview open");
+        comp.tick_ms(80.0);
+        shoot("1-opens");
+        settle();
+        shoot("2-open");
+    }
+}

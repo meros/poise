@@ -254,6 +254,8 @@ impl EngineOutcome {
 pub struct Viewport {
     /// How far the content is scrolled to the left, in logical pixels.
     pub x: f32,
+    /// How far it can be scrolled: 0 when the strip fits.
+    pub max: f32,
     /// A key or a finger holds it: follow it 1:1, and settle when it is let go.
     pub held: bool,
 }
