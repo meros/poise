@@ -186,10 +186,49 @@ impl ScrollingLayout {
             }
             return pass(&mut self.columns, first.0, last.0, dir);
         }
+        if first.0 != last.0 && self.are_whole(first.0, last.0, what) {
+            // Nothing lies above or below a column.
+            return Put::Edge;
+        }
         if first.0 != last.0 || last.1 - first.1 + 1 != at.len() {
             return APART;
         }
         pass(&mut self.columns[first.0].windows, first.1, last.1, dir)
+    }
+
+    /// Whether the columns from `first` to `last` hold nothing but `what`.
+    fn are_whole(&self, first: usize, last: usize, what: &[WindowId]) -> bool {
+        let mut windows = self.columns[first..=last].iter().flat_map(|c| &c.windows);
+        windows.all(|w| what.contains(w))
+    }
+
+    /// The group `what`, which is here, and the window at `(c, row)` change places: whole columns with
+    /// a column, or what lies together in one column with a window.
+    fn trade(&mut self, what: &[WindowId], (c, row): (usize, usize)) -> Put {
+        let mut at: Vec<(usize, usize)> = what.iter().filter_map(|w| self.position(*w)).collect();
+        at.sort_unstable();
+        let (Some(&first), Some(&last)) = (at.first(), at.last()) else {
+            return NOT_HERE;
+        };
+        if at.len() != what.len() || at.contains(&(c, row)) {
+            return NOT_HERE;
+        }
+        if self.columns[c].windows.len() == 1
+            && !(first.0..=last.0).contains(&c)
+            && self.are_whole(first.0, last.0, what)
+        {
+            change_places(&mut self.columns, (first.0, last.0), c);
+        } else if first.0 != last.0 || last.1 - first.1 + 1 != at.len() {
+            return APART;
+        } else if first.0 == c {
+            change_places(&mut self.columns[c].windows, (first.1, last.1), row);
+        } else {
+            let other = self.columns[c].windows[row];
+            let block = (self.columns[first.0].windows).splice(first.1..=last.1, [other]);
+            let block: Vec<WindowId> = block.collect();
+            self.columns[c].windows.splice(row..=row, block);
+        }
+        Put::Done
     }
 
     fn scroll(&mut self, v: &View, scroll: ScrollCommand) -> Outcome {
@@ -255,6 +294,18 @@ fn pass<T>(list: &mut [T], first: usize, last: usize, dir: Direction) -> Put {
         list[first - 1..=last].rotate_left(1);
     }
     Put::Done
+}
+
+/// `list[first..=last]` and `list[other]`, which is not in it, change places.
+fn change_places<T>(list: &mut [T], (first, last): (usize, usize), other: usize) {
+    let block = last - first + 1;
+    if other > last {
+        list[first..=other].rotate_left(block);
+        list[first..=other - block].rotate_right(1);
+    } else {
+        list[other..=last].rotate_right(block);
+        list[other + block..=last].rotate_left(1);
+    }
 }
 
 impl Layout for ScrollingLayout {
@@ -338,7 +389,7 @@ impl Layout for ScrollingLayout {
                         self.columns[from].windows[from_row] = other;
                         self.columns[c].windows[row] = first;
                     }
-                    (Some(_), _) => return APART,
+                    (Some(_), _) => return self.trade(what, (c, row)),
                     (None, _) => {
                         self.columns[c].windows[row] = first;
                         self.insert(c + 1, &what[1..]);

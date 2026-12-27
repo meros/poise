@@ -345,6 +345,59 @@ fn a_session_of_an_older_poise_keeps_its_layouts() {
 }
 
 #[test]
+fn a_group_on_the_strip_has_nothing_above_or_below_its_columns() {
+    let mut wm = desk(1);
+    wm.add_output("low", Rect::new(0.0, 500.0, 1000.0, 500.0), 1.0);
+    run(
+        &mut wm,
+        "focus output O0; open a; open b; splitv; open c; focus parent; poise_engine scrolling; \
+         move down",
+    );
+    for name in ["b", "c"] {
+        assert!(
+            rect(&wm, name).y >= 500.0,
+            "{name} went to the screen below"
+        );
+    }
+}
+
+#[test]
+fn a_group_that_lies_together_changes_places_with_a_window() {
+    let group = "open a; mark a; open b; splitv; open c; focus parent";
+    for layout in ["master-stack", "scrolling"] {
+        for (between, after) in [("", "b c a"), ("; [title=a] focus; open x", "b c x a")] {
+            let mut wm = desk(1);
+            run(
+                &mut wm,
+                &format!(
+                    "{group}; mark group; poise_engine {layout}{between}; \
+                     [con_mark=group] swap container with mark a"
+                ),
+            );
+            assert_eq!(in_order(&wm), after, "{layout}");
+            run(&mut wm, "[con_mark=group] swap container with mark a");
+            let back = if between.is_empty() {
+                "a b c"
+            } else {
+                "a x b c"
+            };
+            assert_eq!(in_order(&wm), back, "{layout}");
+        }
+    }
+    // Two in one column, and a window in another one.
+    let mut wm = desk(1);
+    run(
+        &mut wm,
+        &format!(
+            "{group}; mark group; poise_engine scrolling; [title=c] focus; \
+             poise_layout consume left; [con_mark=group] swap container with mark a"
+        ),
+    );
+    assert_eq!(in_order(&wm), "b c a");
+    assert_eq!(rect(&wm, "b").x, rect(&wm, "c").x);
+}
+
+#[test]
 fn what_does_not_scroll_is_where_it_is() {
     // Two screens at the right, one above the other, and a window that floats off the first one.
     let mut wm = desk(1);
