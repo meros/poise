@@ -140,6 +140,9 @@ Full steps are in [INSTALL.md](INSTALL.md).
 - **Renamed `retro` look:** The look `win31` is now called `retro`; the old name still works.
 - **Workspace motion:** Moving a workspace between screens is one motion; use
   `poise_edge { animation move off }` for a cut. Animations step evenly when the computer is busy.
+- **Two moving screens:** The one whose refresh comes first is drawn first, so a 120 Hz screen
+  misses somewhat fewer frames beside a 60 Hz one while the graphics chip is slow.
+  [What it gains, and how to turn it off](PERFORMANCE.md#is-motion-smooth-on-a-real-screen)
 
 #### Overview and touchpad
 
