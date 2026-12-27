@@ -19,6 +19,7 @@ base. That comes first, in small steps that change nothing on the screen.
 | Arrows | Mark the next window in that direction, also on the other screen |
 | Letters | Filter: windows that do not match fade. Escape empties the field first, then closes |
 | Super+letter, Super+Shift+letter | The user's own bindings work as always: go to that workspace, move the marked window there |
+| Super+Shift+arrow (`move <direction>`) | The marked window goes one step, through the workspaces as they are shown |
 | Drag a window | It lands exactly where the preview shows, also on another screen |
 | The empty last place | A click makes a new workspace, a drop moves the window there. It gets the lowest free number |
 
@@ -48,6 +49,19 @@ base. That comes first, in small steps that change nothing on the screen.
 - **After a drop** you stay where you are, as with `move container to workspace`. The mark is on the
   window, so Enter goes to it. Only a window that lands on a workspace that a screen shows gets the
   focus.
+- **`move <direction>` by a key** goes by the pictures, since no workspace is "the one on screen"
+  here. The marked window moves in its layout first. At the edge, left and right go to the workspace
+  before or after it in the order they are shown, from row to row, and up and down to the picture
+  above or below. Only past the last one it goes to the next screen, to the workspace nearest to
+  where it came from. The window comes in at the side it came from, and keeps the mark. As
+  after a drop, you stay where you are.
+  - Not to the empty last place: that workspace gets the lowest free number, so the window could
+    jump back to the middle.
+  - Not to a screen that is left alone for its fullscreen window, where it would be out of sight.
+  - A floating window goes some pixels, as always. A held key does not repeat.
+  - `move container to workspace next` and its like count from the marked window's workspace.
+  - When something other than a window is marked, keys that move or close a window do nothing.
+  - The same commands over IPC mean what they always mean.
 - **What moves while it is open is seen to move.** A window that a key or a command sends to another
   workspace flies there, above the pictures, from where it was. So do the titles of a group with
   its windows, and a whole workspace that goes to another screen. Pictures that make room glide, and
