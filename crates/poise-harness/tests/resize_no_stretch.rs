@@ -5,7 +5,7 @@
 //! drawn for shows up at once: a scaled checkerboard turns grey or has two cells of one colour
 //! side by side. Every frame of the animation is captured and checked:
 //! - the content is 1:1: dark and light cells alternate wherever the window shows content;
-//! - the clip moves: the window's drawn width takes values between the old and the new width;
+//! - the clip moves (but after a resize key, where it is there by the second frame): the window's drawn width takes values between the old and the new width;
 //! - the content cross-fades: the client draws white cells before the change and red ones after,
 //!   and some frame blends the two.
 //!
@@ -242,9 +242,10 @@ fn assert_one_to_one(frame: &RgbaFrame, p: Area, what: &str) {
     );
 }
 
-/// The width of the run of non-background pixels through the middle of `p`, on its middle row.
+/// The width of the run of non-background pixels through the middle of `p`, on a row near its top:
+/// the mark of a resize key fills the gap halfway down.
 fn drawn_width(frame: &RgbaFrame, p: Area, bg: [u8; 4]) -> u32 {
-    let y = (p.y0 + p.y1) / 2;
+    let y = p.y0 + (p.y1 - p.y0) / 8;
     let is_bg = |x: u32| {
         frame.pixel(x, y)[..3]
             .iter()
@@ -374,8 +375,15 @@ fn a_key_resize_stays_one_to_one() {
     let after = outer(&comp, "a");
     let p = probe(before, after);
     let run = animate(&comp, &dir, "key", &mut [&mut a, &mut b], p, bg);
-    assert_clip_moves(&run, before.x1 - before.x0, after.x1 - after.x0, "key");
-    assert_cross_fades(&run, "key");
+    // A resize key does not wait for the clients (they draw `LAG_FRAMES` late), and its spring is
+    // there in about a frame.
+    let (from, to) = (run.widths[0], *run.widths.last().unwrap());
+    assert_eq!(to - from, 80, "key: {:?}", run.widths);
+    assert!(
+        run.widths[1].abs_diff(to) <= 3 && run.widths[2..].iter().all(|w| w.abs_diff(to) <= 1),
+        "key: not {to} px wide from the second frame on: {:?}",
+        run.widths
+    );
 }
 
 #[test]

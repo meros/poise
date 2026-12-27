@@ -72,7 +72,7 @@ They are for a file that sway does not read: sway reports them as errors.
 | `poise_ai_socket` | `on`, `off` | `off` | The socket for AI agents: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md). `poise --ai-socket <path>` turns it on too |
 | `poise_private_layer <namespace>` | `on`, `off`, `auto` | `auto` | Whether that panel is kept out of screen shares: see [Private windows](#private-windows) |
 | `floating_snap` | `on`, `off` | `on` | A floating window dragged to an edge or a corner of the screen takes half or a quarter of it |
-| `settle_hold_ms` | milliseconds | `50` | How long a layout change waits for the windows to draw at their new size. `0` never waits |
+| `settle_hold_ms` | milliseconds | `50` | How long a layout change waits for the windows to draw at their new size. A drag and a resize key never wait. `0` never waits |
 
 `poise_edge` has a [section of its own](#the-look-edge).
 

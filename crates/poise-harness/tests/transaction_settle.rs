@@ -1,10 +1,10 @@
 //! Tier 3: the settle rule (docs/ENGINE_AND_SHELL.md, "The settle rule"). One layout change sends
 //! configures to every window it resizes, and applies on screen at once: when the last of them has
 //! acked its configure and committed, or after the 50 ms hold (`layout.settle_hold_ms`) for a
-//! client that does not. A continuous change (a pointer drag, or a change to a window that still
+//! client that does not. A continuous change (a pointer drag, a resize key, or a change to a window that still
 //! owes an answer) applies with the next frame.
 //!
-//! Two windows tile side by side; `resize grow width` resizes both. The test reads where each
+//! Two windows tile side by side as master and stack; `master_ratio` resizes both. The test reads where each
 //! window is drawn (`inspect("overview")`) and which windows the engine holds, with a manual
 //! clock, so the timeout is the test's to pass.
 
@@ -108,8 +108,18 @@ struct Pair {
     before: ([f64; 4], [f64; 4]),
 }
 
-/// Two windows side by side, settled; then `resize grow width` on the right one, so both get a
-/// configure. Nothing has answered yet.
+/// Makes the left of two windows wider and the right one narrower, as one discrete change.
+const WIDER: &str = "poise_layout master_ratio +10";
+
+/// The two windows of the workspace become master and stack, each at the size it has.
+fn master_and_stack(comp: &HeadlessCompositor) {
+    let reply = comp.run_command("poise_engine master-stack; poise_layout master_ratio 50");
+    assert!(!reply.contains("\"success\": false"), "{reply}");
+    step(comp, 300.0);
+}
+
+/// Two windows side by side, settled; then [`WIDER`], so both get a configure. Nothing has
+/// answered yet.
 fn pair_resized() -> Pair {
     pair_resized_with(compositor())
 }
@@ -117,10 +127,11 @@ fn pair_resized() -> Pair {
 fn pair_resized_with(comp: HeadlessCompositor) -> Pair {
     let (mut a, ida) = open(&comp, "a", RED, &mut []);
     let (b, idb) = open(&comp, "b", GREEN, &mut [&mut a]);
+    master_and_stack(&comp);
     let state = inspect(&comp);
     let before = (drawn(&state, ida).unwrap(), drawn(&state, idb).unwrap());
     assert!((before.0[2] - f64::from(W / 2)).abs() < 20.0, "{state}");
-    let reply = comp.run_command("resize grow width 100 px");
+    let reply = comp.run_command(WIDER);
     assert!(!reply.contains("\"success\": false"), "{reply}");
     Pair {
         comp,
@@ -193,6 +204,28 @@ fn a_frozen_client_holds_a_key_binding_for_50_ms_at_most() {
     p.assert_held("40 ms, the left client never answers");
     step(&p.comp, 12.0);
     p.assert_applied("past the 50 ms hold");
+}
+
+#[test]
+fn a_resize_key_waits_for_no_client() {
+    let comp = compositor();
+    let (mut a, ida) = open(&comp, "a", RED, &mut []);
+    let (_b, idb) = open(&comp, "b", GREEN, &mut [&mut a]);
+    let widths = || {
+        let state = inspect(&comp);
+        assert!(held(&state).is_empty(), "nothing held: {state}");
+        [ida, idb].map(|id| drawn(&state, id).unwrap()[2])
+    };
+    // The first press, with every client at rest; none of them answers.
+    let before = widths();
+    let reply = comp.run_command("resize grow width 100 px");
+    assert!(!reply.contains("\"success\": false"), "{reply}");
+    step(&comp, 1.0);
+    let after = widths();
+    assert!(
+        (after[0] - before[0] + 100.0).abs() < 1.0 && (after[1] - before[1] - 100.0).abs() < 1.0,
+        "in the next frame: {before:?} -> {after:?}"
+    );
 }
 
 #[test]
@@ -309,12 +342,14 @@ fn a_frozen_client_never_holds_another_workspace() {
     ok("workspace 2");
     let (mut c, idc) = open(&comp, "c", RED, &mut []);
     let (mut d, idd) = open(&comp, "d", GREEN, &mut [&mut c]);
+    master_and_stack(&comp);
     ok("workspace 1");
     let (mut a, ida) = open(&comp, "a", RED, &mut []);
     let (mut b, _) = open(&comp, "b", GREEN, &mut [&mut a]);
+    master_and_stack(&comp);
 
     // Workspace 1: both resize, and the left client never answers.
-    ok("resize grow width 100 px");
+    ok(WIDER);
     answer(&mut b, GREEN);
     receive(&mut a);
     step(&comp, 16.0);
@@ -324,7 +359,7 @@ fn a_frozen_client_never_holds_another_workspace() {
     ok("workspace 2");
     let state = inspect(&comp);
     let before = (drawn(&state, idc).unwrap(), drawn(&state, idd).unwrap());
-    ok("resize grow width 100 px");
+    ok(WIDER);
     answer(&mut c, RED);
     answer(&mut d, GREEN);
     step(&comp, 16.0);
@@ -360,9 +395,9 @@ fn a_hung_client_costs_one_hold_not_one_per_action() {
     for i in 0..10 {
         let before = p.rects();
         let cmd = if i % 2 == 0 {
-            "resize grow width 20 px"
+            "poise_layout master_ratio +2"
         } else {
-            "resize shrink width 10 px"
+            "poise_layout master_ratio -1"
         };
         let reply = p.comp.run_command(cmd);
         assert!(!reply.contains("\"success\": false"), "{reply}");
@@ -384,7 +419,7 @@ fn a_client_that_recovers_is_waited_for_again() {
     answer(&mut p.b, GREEN);
     step(&p.comp, 210.0);
     // A change while it is behind does not wait for it.
-    p.comp.run_command("resize grow width 20 px");
+    p.comp.run_command("poise_layout master_ratio +2");
     answer(&mut p.b, GREEN);
     step(&p.comp, 16.0);
     assert!(held(&inspect(&p.comp)).is_empty());
@@ -392,7 +427,7 @@ fn a_client_that_recovers_is_waited_for_again() {
     answer(&mut p.a, RED);
     step(&p.comp, 16.0);
     // The next change waits for it again.
-    p.comp.run_command("resize grow width 20 px");
+    p.comp.run_command("poise_layout master_ratio +2");
     answer(&mut p.b, GREEN);
     step(&p.comp, 16.0);
     let state = inspect(&p.comp);
@@ -410,7 +445,7 @@ fn a_second_press_before_the_client_answered_shows_at_once() {
     p.assert_applied("the first press, past the hold");
     let first = p.rects();
     // The left client still owes its answer: the next press is continuous.
-    let reply = p.comp.run_command("resize grow width 100 px");
+    let reply = p.comp.run_command(WIDER);
     assert!(!reply.contains("\"success\": false"), "{reply}");
     answer(&mut p.b, GREEN);
     step(&p.comp, 1.0);

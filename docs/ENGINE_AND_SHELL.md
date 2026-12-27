@@ -152,7 +152,7 @@ for its new size, and shows the change when all have drawn it.
 
 - **A single change** (a key, a command, a window that opens or closes) waits at most 50 ms:
   `settle_hold_ms`. `0` never waits.
-- **A change that goes on** (a drag, a held key) never waits. It shows with the next frame.
+- **A drag, a resize key and a held key** never wait. They show with the next frame.
 - **A slow window** shows its old picture, cut and never stretched, until it has drawn. After 200 ms
   without an answer it is *behind*, and nobody waits for it until it has caught up. So a hung app
   costs one short wait and not one for each action.
@@ -245,7 +245,7 @@ The WM says why something moved, and the look picks the movement:
 | --- | --- | --- |
 | `Follow` | A finger or the pointer holds it | It jumps, and the scene measures its speed |
 | `Settle` | It finds its place | A spring, which starts with the speed of the last 100 ms |
-| `SettleFast` | The same, after a resize key | A faster spring |
+| `SettleFast` | The same, after a resize key | A spring that is there in about a frame |
 | `Jump` | It has nowhere to come from | No motion |
 
 Held still for 50 ms before the release, a spring starts from rest. A spring that gets a new goal

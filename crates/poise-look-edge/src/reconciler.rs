@@ -66,6 +66,8 @@ impl OpenAnim {
 struct WindowVisualState {
     last_target_rect: Rect,
     last_content_rect: Rect,
+    /// The zoom that those rects are laid out for.
+    last_zoom: f32,
     last_visible: bool,
     last_in_tabbed: bool,
     last_floating: bool,
@@ -425,16 +427,27 @@ impl SceneReconciler {
                 epsilon: self.config.spring.epsilon.max(0.25),
                 ..self.config.spring
             }),
-            Motion::SettleFast => Transition::Spring(self.snappy_spring()),
+            Motion::SettleFast => Transition::Spring(self.resize_spring()),
             Motion::Jump => Transition::Jump,
         }
     }
 
-    /// The spring of a resize key: about three times as stiff, and critically damped.
-    fn snappy_spring(&self) -> SpringConfig {
-        SpringConfig::critically_damped(
-            (self.config.spring.stiffness * 3.2).max(self.config.spring.stiffness),
-        )
+    /// The spring of a resize key: critically damped, and there in about a frame (90 % of the way
+    /// in 11 ms with the default `spring_stiffness`), so that the window keeps up with the key.
+    fn resize_spring(&self) -> SpringConfig {
+        SpringConfig::critically_damped(self.config.spring.stiffness * 320.0)
+    }
+
+    /// How a mark goes to what the user picks next: quicker than a window finds its place, slow
+    /// enough for the eye to follow it across the screen.
+    pub(crate) fn pick_spring(&self) -> Transition {
+        if self.config.moves() {
+            Transition::Spring(SpringConfig::critically_damped(
+                self.config.spring.stiffness * 3.2,
+            ))
+        } else {
+            Transition::Jump
+        }
     }
 
     /// Where `window` is drawn, if it is.

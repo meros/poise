@@ -175,7 +175,7 @@ pub struct WmState {
     /// Connected but disabled outputs (listed by `get_outputs` with `active: false`).
     pub disabled_outputs: Vec<crate::output::DisabledOutput>,
     /// Monotonic counter bumped whenever an incremental `resize grow|shrink` command runs.
-    /// Used by `SceneReconciler` to animate all affected siblings in lockstep on a snappy curve.
+    /// Used by `SceneReconciler` to animate all affected siblings in lockstep on the resize spring.
     pub resize_command_seq: u64,
     /// Counts the times the user chose, with a split command, the side that the next window opens
     /// at. A look shows it then.

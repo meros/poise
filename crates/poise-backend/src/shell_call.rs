@@ -61,6 +61,7 @@ impl PoiseState {
         self.run_effects(shell, fx);
         self.apply_plan_with(shell);
         self.transactions.set_dragging(self.plan.dragging);
+        self.transactions.see_resize(self.plan.resize_serial);
         self.transactions.finish(self.now_ms());
         // Inside a larger build (a window that maps), the pass waits until that build's
         // transaction is formed, so that no frame shows its layout unheld. Right before a pass,

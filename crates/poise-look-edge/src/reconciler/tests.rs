@@ -1116,7 +1116,7 @@ fn resize_crossfade_shrink_grow_mixed_edge_fill_keyboard_and_interactive() {
         other => panic!("expected CrossfadeSurface on mixed-sign resize, got {other:?}"),
     }
 
-    // 5. Incremental keyboard `resize grow` engages snappy spring on all affected siblings.
+    // 5. Incremental keyboard `resize grow` engages the resize spring on all affected siblings.
     let (_, res) = wm.run_commands("layout toggle split");
     assert!(res.iter().all(Result::is_ok));
     for step in 0..=60 {
@@ -1130,9 +1130,19 @@ fn resize_crossfade_shrink_grow_mixed_edge_fill_keyboard_and_interactive() {
         reconciler
             .resize_crossfades
             .get(&w1)
-            .is_some_and(|rc| rc.snappy_spring),
-        "incremental keyboard resize must activate snappy spring"
+            .is_some_and(|rc| rc.by_key),
+        "incremental keyboard resize must activate the resize spring"
     );
+    // The clip is there within two frames.
+    let node = reconciler.node_for_window(w1).unwrap();
+    for _ in 0..2 {
+        scene.tick(1.0 / 60.0);
+    }
+    let (drawn, to) = (
+        scene.get(node).unwrap().local_rect,
+        reconciler.resize_crossfades[&w1].to_rect,
+    );
+    assert!(drawn.approx_eq(to, 0.5), "{drawn:?} is not yet {to:?}");
 }
 
 /// The look rule "Never stretch": until the client draws its new size, the old snapshot
@@ -1213,8 +1223,9 @@ fn resize_crossfade_holds_the_old_snapshot_until_the_new_buffer_arrives() {
     now += 16;
     scene.tick(1.0 / 60.0);
     reconciler.reconcile(&wm, &mut scene, now);
-    now += 16;
-    scene.tick(1.0 / 60.0);
+    // The fade of a resize key is over in a few ms: look inside it.
+    now += 2;
+    scene.tick(0.002);
     reconciler.reconcile(&wm, &mut scene, now);
     assert!(blend(&scene, n1).is_some_and(|b| b > 0.0), "w1 fades in");
     assert_eq!(blend(&scene, n2), Some(0.0), "w2 still holds");
@@ -1225,8 +1236,9 @@ fn resize_crossfade_holds_the_old_snapshot_until_the_new_buffer_arrives() {
         scene.tick(1.0 / 60.0);
         reconciler.reconcile(&wm, &mut scene, now);
     }
-    now += 16;
-    scene.tick(1.0 / 60.0);
+    // The fade of a resize key is over in a few ms: look inside it.
+    now += 2;
+    scene.tick(0.002);
     reconciler.reconcile(&wm, &mut scene, now);
     assert!(
         blend(&scene, n2).is_some_and(|b| b > 0.0),
@@ -1641,6 +1653,56 @@ fn a_held_layout_applies_in_one_frame_and_damages_old_and_new_rects() {
     };
     for r in [old.0, old.1, new.0, new.1] {
         assert!(covered(r), "the apply frame damages {r:?}: {damage:?}");
+    }
+}
+
+/// A stack that is zoomed out or in stands still on screen, also while its clients have not drawn
+/// their new sizes: the old rect is not shown at the new zoom.
+#[test]
+fn a_held_window_keeps_the_zoom_of_its_rect() {
+    let mut wm = WmState::new();
+    wm.add_output("DP-1", Rect::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
+    let _ = wm.run_commands("poise_engine master-stack");
+    wm.open_window("a", "foot");
+    let (b, _) = wm.open_window("b", "foot");
+    let (mut fx, mut scene) = (LookRig::new(ReconcilerConfig::default()), SceneGraph::new());
+    let mut now = 0;
+    let mut frame = |wm: &WmState, held: &[WindowId]| {
+        fx.held = held.iter().copied().collect();
+        fx.draw(wm, &mut scene, now, 1.0 / 60.0);
+        now += 16;
+        for w in wm.window_to_node.keys().copied() {
+            let sid = fx.surface_for_window(w).expect("a surface");
+            let content = fx.content_of(wm, w);
+            let buffer = BufferHandle {
+                id: 5000 + w.raw(),
+                width: content.w as u32,
+                height: content.h as u32,
+                opaque: false,
+                generation: now,
+            };
+            if !held.contains(&w) {
+                scene.surfaces.commit_buffer(sid, Some(buffer), vec![]);
+            }
+        }
+        let node = poise_desktop::Look::anchor_node(&fx.look, b).expect("drawn");
+        scene.world_bounds(node).expect("bounds")
+    };
+    for _ in 0..90 {
+        frame(&wm, &[]);
+    }
+    let place = frame(&wm, &[]);
+    for command in ["stack_zoom 80", "stack_zoom 50", "stack_zoom off"] {
+        let (_, results) = wm.run_commands(&format!("poise_layout {command}"));
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
+        for i in 0..12 {
+            let held: &[WindowId] = if i < 4 { &[b] } else { &[] };
+            let drawn = frame(&wm, held);
+            assert!(
+                drawn.approx_eq(place, 0.5),
+                "{command}, frame {i}: {drawn:?}, not {place:?}"
+            );
+        }
     }
 }
 

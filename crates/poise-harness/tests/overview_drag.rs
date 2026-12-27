@@ -613,3 +613,55 @@ fn a_zoomed_out_tile_fills_its_place_and_goes_to_a_strip() {
     assert!((own[0] + own[2] - next[0]).abs() < 1.0, "{own:?} {next:?}");
     assert!((own[2] - next[2]).abs() < 1.0, "{own:?} {next:?}");
 }
+
+/// The place on a strip on which nothing floats, and the one that the only window of a workspace
+/// left, are drawn in their pictures and not as large as the screen, also while they fade out.
+#[test]
+fn the_preview_on_a_strip_is_drawn_in_its_picture() {
+    let mut desk = Desk::new(HeadlessCompositor::start_with_gles(
+        W as u32,
+        H as u32,
+        config(),
+        true,
+    ));
+    desk.run("poise_engine scrolling");
+    let windows = ["a", "b", "c"].map(|name| desk.open(name));
+    desk.run("workspace 2");
+    let other = desk.open("other");
+    desk.run("workspace 1");
+    desk.overview();
+    let dir = tempfile::tempdir().expect("a folder");
+    let look = |desk: &Desk, at: &[(f64, f64)]| {
+        let (frame, _) = desk.comp.capture_png(dir.path().join("frame.png"));
+        let pixel = |&(x, y): &(f64, f64)| frame.pixel(x as u32, y as u32);
+        at.iter().map(pixel).collect::<Vec<_>>()
+    };
+    let corners = [
+        (12.0, 12.0),
+        (W - 12.0, 12.0),
+        (12.0, H - 12.0),
+        (W - 12.0, H - 12.0),
+        (W - 12.0, H / 2.0),
+        (12.0, H / 2.0),
+    ];
+    let wallpaper = look(&desk, &corners);
+    for (id, x) in [(windows[0], 0.95), (other, 0.05)] {
+        let target = desk.drawn(windows[2]);
+        let low = [part(target, 0.5, 0.95)];
+        let plain = look(&desk, &low);
+        desk.carry(id, part(target, x, 0.2));
+        desk.settle();
+        let place = desk.preview().expect("a place");
+        assert!(within(place, desk.picture("1").expect("its picture")));
+        assert_ne!(look(&desk, &low), plain, "it is seen on the strip");
+        assert_eq!(look(&desk, &corners), wallpaper, "not outside");
+        desk.run(&format!("poise_key {ESCAPE} 1"));
+        desk.run(&format!("poise_key {ESCAPE} 0"));
+        desk.button(false);
+        for _ in 0..3 {
+            desk.comp.tick_ms(16.0);
+            assert_eq!(look(&desk, &corners), wallpaper, "nor as it goes away");
+        }
+        desk.settle();
+    }
+}
