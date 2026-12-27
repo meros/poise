@@ -512,6 +512,12 @@ impl PoiseState {
         }
 
         if self.is_session_locked() {
+            // It may have gone down before the lock, or come up after it.
+            if pressed {
+                self.buttons_to_client.insert(button_code);
+            } else {
+                self.buttons_to_client.remove(&button_code);
+            }
             self.send_pointer_button(button_code, pressed, time_msec);
             return;
         }
