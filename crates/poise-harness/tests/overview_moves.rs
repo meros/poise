@@ -188,23 +188,23 @@ const DOWN: u32 = 108;
 
 /// The arrow `code`, or the key that the default config has for `move` in that direction.
 fn arrow(desk: &mut Desk, code: u32, moves: bool) {
+    let held: &[u32] = if moves { &[SUPER, SHIFT] } else { &[] };
+    press(desk, code, held);
+}
+
+/// The arrow `code`, or with `held` down the letter that the default config has for it.
+fn press(desk: &mut Desk, code: u32, held: &[u32]) {
     let key = |code: u32, down: u8| desk.run(&format!("poise_key {code} {down}"));
     // H, J, K and L.
     let letter = [(LEFT, 35), (DOWN, 36), (UP, 37), (RIGHT, 38)];
     let code = letter
         .into_iter()
-        .find(|(arrow, _)| moves && *arrow == code)
+        .find(|(arrow, _)| !held.is_empty() && *arrow == code)
         .map_or(code, |(_, letter)| letter);
-    if moves {
-        key(SUPER, 1);
-        key(SHIFT, 1);
-    }
+    held.iter().for_each(|h| key(*h, 1));
     key(code, 1);
     key(code, 0);
-    if moves {
-        key(SHIFT, 0);
-        key(SUPER, 0);
-    }
+    held.iter().rev().for_each(|h| key(*h, 0));
     desk.settle();
 }
 
@@ -386,4 +386,75 @@ fn a_move_goes_past_the_empty_place() {
         seen.push(home(&desk, a));
     }
     assert_eq!(seen, ["2", "2", "7"]);
+}
+
+/// `focus <direction>` goes on from the window that a key moved, as the plain arrows do, and the
+/// focus stays where the user is.
+#[test]
+fn focus_keys_move_the_mark_from_the_marked_window() {
+    let mut desk = Desk::one_screen();
+    desk.run("workspace 2");
+    let c = desk.open("c");
+    desk.run("workspace 1");
+    let (a, b) = (desk.open("a"), desk.open("b"));
+    desk.overview();
+    arrow(&mut desk, RIGHT, true);
+    assert_eq!((home(&desk, b), marked(&desk)), ("2".into(), Some(b)));
+
+    // b came in on the left of c. The focus is on a, in "1".
+    let mut seen = Vec::new();
+    for code in [RIGHT, LEFT, LEFT] {
+        press(&mut desk, code, &[SUPER]);
+        seen.push(marked(&desk));
+        assert_eq!(desk.look()["focused"].as_u64(), Some(a));
+        assert_eq!((desk.active(), desk.workspace()), (true, "1".into()));
+    }
+    assert_eq!(seen, [c, b, a].map(Some));
+}
+
+/// `move workspace to output` takes the workspace of the marked window, and that window keeps the
+/// mark. The direction counts from the screen that it is on.
+#[test]
+fn the_marked_windows_workspace_goes_to_another_screen() {
+    let mut config = config();
+    let keys = poise_config::sway::parse_sway_config(
+        "bindsym Mod4+l move workspace to output right\nbindsym Mod4+h move workspace to output left",
+    );
+    config.custom_keybindings = keys.custom_keybindings;
+    let comp = HeadlessCompositor::start_with_two_outputs(W as u32, H as u32, config);
+    let mut desk = Desk::new(comp);
+    desk.run("workspace 2");
+    let (c, d) = (desk.open("c"), desk.open("d"));
+    desk.run("workspace 1");
+    let a = desk.open("a");
+    desk.overview();
+    arrow(&mut desk, RIGHT, false);
+    assert_eq!(marked(&desk), Some(c));
+
+    press(&mut desk, RIGHT, &[SUPER]);
+    assert!(desk.drawn(c)[0] > W && desk.drawn(d)[0] > W);
+    assert!(desk.drawn(a)[0] < W);
+    assert_eq!((desk.active(), marked(&desk)), (true, Some(c)));
+    assert_eq!(desk.workspace(), "2");
+
+    // From the other side: the focus is on that screen now, and the marked window is not.
+    for _ in 0..3 {
+        arrow(&mut desk, LEFT, false);
+    }
+    assert_eq!(marked(&desk), Some(a));
+    press(&mut desk, RIGHT, &[SUPER]);
+    assert!(desk.drawn(a)[0] > W);
+    assert_eq!((desk.workspace(), marked(&desk)), ("1".into(), Some(a)));
+    press(&mut desk, LEFT, &[SUPER]);
+    assert!(desk.drawn(a)[0] < W && desk.drawn(c)[0] > W);
+    assert_eq!(marked(&desk), Some(a));
+
+    // The empty last place is no workspace that can go.
+    for _ in 0..4 {
+        arrow(&mut desk, RIGHT, false);
+    }
+    assert_eq!(marked(&desk), None);
+    let before = desk.look()["pictures"].clone();
+    press(&mut desk, LEFT, &[SUPER]);
+    assert_eq!(desk.look()["pictures"], before);
 }
