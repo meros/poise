@@ -336,6 +336,10 @@ pub trait LayoutEngine {
         false
     }
 
+    /// The window `id` has just come from another workspace, going in direction `dir`: an engine
+    /// with its own order puts it on the side that it came in at. The tree has it there already.
+    fn enter(&mut self, _view: &EngineView<'_>, _id: NodeId, _dir: Direction) {}
+
     /// Windows `a` and `b` trade places. Only one of them may be on this workspace; the other
     /// takes its place then. Returns whether the engine has its own order and did so.
     fn swap_windows(&mut self, _view: &EngineView<'_>, _a: NodeId, _b: NodeId) -> bool {

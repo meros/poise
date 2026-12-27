@@ -23,6 +23,11 @@ version; older versions get none, and no support is promised ([SCOPE.md](SCOPE.m
   marked window, as the plain arrows do. Before, the mark jumped back to the focused window after
   you moved another one by key. `move workspace to output` by key takes the workspace of the marked
   window. [How it works](STEP_BACK.md#use)
+- **Moving windows in the overview:** A window you move by key to another screen flies straight to
+  its place. Between screens of different sizes it swung in from the side before. In a workspace it
+  comes in on the side it came from: first when you go right, last when you go left. In workspaces
+  split top to bottom, and in `scrolling` and `dwindle`, it could land at the wrong end or in the
+  middle. [How it works](STEP_BACK.md#use)
 - **Scripts with `[criteria] move workspace to output`:** Check them. This now moves the workspace of
   the window that the criteria match, and a direction counts from its screen, as in sway. Before,
   the criteria were ignored and the focused workspace moved.

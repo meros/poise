@@ -67,8 +67,9 @@ base. That comes first, in small steps that change nothing on the screen.
   here. The marked window moves in its layout first. At the edge, left and right go to the workspace
   before or after it in the order they are shown, from row to row, and up and down to the picture
   above or below. Only past the last one it goes to the next screen, to the workspace nearest to
-  where it came from. The window comes in at the side it came from, and keeps the mark. As
-  after a drop, you stay where you are.
+  where it came from. The window comes in at the side it came from, beside everything there
+  however that is laid out (from above or below, a scrolling strip opens it as a new one), and
+  keeps the mark. As after a drop, you stay where you are.
   - Not to the empty last place, unless the next screen has nothing else: with a window the
     workspace goes to its place in the order, so the window could jump back to the start.
   - Not to a screen that is left alone for its fullscreen window, where it would be out of sight.
@@ -85,7 +86,8 @@ base. That comes first, in small steps that change nothing on the screen.
 - **What moves while it is open is seen to move.** A window that a key or a command sends to another
   workspace flies there, above the pictures, from where it was. So do the titles of a group with
   its windows, and a whole workspace that goes to another screen. Pictures that make room glide, and
-  their names, lines and the mark go along. A new name fades in. All of it is on one spring, and
+  their names, lines and the mark go along. The way is straight, also between screens of other
+  sizes. A new name fades in. All of it is on one spring, and
   starts when the apps have drawn their new sizes (`crates/poise-look-edge/src/journey.rs`).
 - **The lowest free number** is one that no workspace has and that is not assigned to another
   screen. When a key of yours goes to that number, the workspace gets the name from there.

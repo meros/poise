@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use poise_desktop::{Desktop, Item, ItemKey};
+use poise_desktop::{Desktop, Group, Item, ItemKey};
 use poise_math::Rect;
 use poise_scene::{HitTag, SceneGraph, SceneNodeId, SceneNodeKind, TextFont, Transition};
 use poise_types::{LayerEffects, TabStyle, TitleAlign, TitleBars, TitleClass};
@@ -58,6 +58,12 @@ impl Strip {
     }
 }
 
+/// Where the bar of `g` is.
+pub(crate) fn bar_of(g: &Group) -> Rect {
+    let h = (g.body.y - g.outer.y - STRIP_GAP).max(1.0);
+    Rect::new(g.outer.x, g.outer.y, g.outer.w, h)
+}
+
 impl SceneReconciler {
     /// The titles of each group that shows them: a capsule of glass, and a pill for each tab.
     pub(crate) fn draw_edge_strips(
@@ -109,12 +115,7 @@ impl SceneReconciler {
                 || travels
                 || (g.space.and_then(|s| desktop.space(s))).is_some_and(|s| s.picture.is_some());
             let z = self.heights[index];
-            let bar = Rect::new(
-                g.outer.x,
-                g.outer.y,
-                g.outer.w,
-                (g.body.y - g.outer.y - STRIP_GAP).max(1.0),
-            );
+            let bar = bar_of(g);
             let fresh = !strips.contains_key(&g.id);
             let strip = strips.entry(g.id).or_default();
             strip.seen = true;
