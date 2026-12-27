@@ -17,6 +17,7 @@
 | After an edit | `just check` | Format, the [crate rules](ENGINE_AND_SHELL.md#crates), clippy. No tests: run the one you work on, `cargo nextest run --workspace <name>` |
 | Before a pull request | `just pr` | `just check`, and the tests of the crates you changed; of a crate where you changed only test files, those files. In a fresh worktree the first build takes long; pushing a draft pull request is then the faster answer |
 | On the pull request | by itself | GitHub runs `just check`'s checks and every test (`.github/workflows/checks.yml`) |
+| When `main` has moved since those checks | by itself | Fyr tests the waiting pull requests together on the newest `main`, on the owner's computer (`scripts/merge-queue.sh`), and merges them. Do not rebase or push only to catch up with `main` |
 | On `main` | by itself | GitHub Actions builds the package for x86 (on the owner's server) and ARM, tries real clients against it, and logs in, updates and crashes in virtual machines (`main.yml`) |
 | Before a release | `just gate <commit>` | Everything on a computer with a graphics card: all tests, virtual screens, the package, the VMs (needs KVM). `POISE_OLD=<an older poise>` adds a live switch from that build |
 | To release | `dev/release.sh <commit>` | Checks that the commit can be released and prints the release. `--publish` tags it. Its first lines say what comes before and after |
