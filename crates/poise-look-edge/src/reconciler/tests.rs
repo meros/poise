@@ -1644,6 +1644,56 @@ fn a_held_layout_applies_in_one_frame_and_damages_old_and_new_rects() {
     }
 }
 
+/// A stack that is zoomed out or in stands still on screen, also while its clients have not drawn
+/// their new sizes: the old rect is not shown at the new zoom.
+#[test]
+fn a_held_window_keeps_the_zoom_of_its_rect() {
+    let mut wm = WmState::new();
+    wm.add_output("DP-1", Rect::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
+    let _ = wm.run_commands("poise_engine master-stack");
+    wm.open_window("a", "foot");
+    let (b, _) = wm.open_window("b", "foot");
+    let (mut fx, mut scene) = (LookRig::new(ReconcilerConfig::default()), SceneGraph::new());
+    let mut now = 0;
+    let mut frame = |wm: &WmState, held: &[WindowId]| {
+        fx.held = held.iter().copied().collect();
+        fx.draw(wm, &mut scene, now, 1.0 / 60.0);
+        now += 16;
+        for w in wm.window_to_node.keys().copied() {
+            let sid = fx.surface_for_window(w).expect("a surface");
+            let content = fx.content_of(wm, w);
+            let buffer = BufferHandle {
+                id: 5000 + w.raw(),
+                width: content.w as u32,
+                height: content.h as u32,
+                opaque: false,
+                generation: now,
+            };
+            if !held.contains(&w) {
+                scene.surfaces.commit_buffer(sid, Some(buffer), vec![]);
+            }
+        }
+        let node = poise_desktop::Look::anchor_node(&fx.look, b).expect("drawn");
+        scene.world_bounds(node).expect("bounds")
+    };
+    for _ in 0..90 {
+        frame(&wm, &[]);
+    }
+    let place = frame(&wm, &[]);
+    for command in ["stack_zoom 80", "stack_zoom 50", "stack_zoom off"] {
+        let (_, results) = wm.run_commands(&format!("poise_layout {command}"));
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
+        for i in 0..12 {
+            let held: &[WindowId] = if i < 4 { &[b] } else { &[] };
+            let drawn = frame(&wm, held);
+            assert!(
+                drawn.approx_eq(place, 0.5),
+                "{command}, frame {i}: {drawn:?}, not {place:?}"
+            );
+        }
+    }
+}
+
 /// A switcher fades workspace 1 out and workspace 2 in (Posture's Meta+Tab), as
 /// `poise-harness/tests/workspace_switch_visible.rs` does: the windows of a fading space are
 /// drawn or hidden as the space's fade, a spring in the scene, crosses zero, with nothing else

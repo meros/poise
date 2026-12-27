@@ -28,6 +28,8 @@ struct WindowStep {
     flight: Option<Flight>,
     target_rect: Rect,
     content_rect: Rect,
+    /// What its rects are laid out for: [`Placement::zoom`], or the last one while it is held.
+    zoom: f32,
     base_z: i32,
     visible: bool,
     /// How much of it shows, below something fullscreen that comes or goes.
@@ -224,6 +226,7 @@ impl SceneReconciler {
             WindowVisualState {
                 last_target_rect: target_rect,
                 last_content_rect: content_rect,
+                last_zoom: step.zoom,
                 last_visible: visible,
                 last_in_tabbed: step.in_tabbed,
                 last_floating: step.is_floating,
@@ -292,7 +295,7 @@ impl SceneReconciler {
         // While the engine holds it, or a tiled window of its space, it keeps the rect it had.
         // One that becomes fullscreen, or stops being it, starts at once: its old content
         // goes along until the client has drawn the new one.
-        let (target_rect, content_rect) = if crossing {
+        let held = if crossing {
             self.settle.let_go(win);
             None
         } else {
@@ -302,8 +305,13 @@ impl SceneReconciler {
                 travels || !is_floating && !is_fullscreen,
                 prev_vis.map(|pv| (pv.last_target_rect, pv.last_content_rect)),
             )
-        }
-        .unwrap_or((p.outer, p.content));
+        };
+        // Its rects and its zoom only fit together: the old rect at the new zoom is a window that
+        // is too small, or too large, for its place.
+        let zoom = prev_vis
+            .filter(|_| held.is_some() && p.carried.is_none())
+            .map_or(p.zoom, |pv| pv.last_zoom);
+        let (target_rect, content_rect) = held.unwrap_or((p.outer, p.content));
         // Held by the pointer (`Follow`) or let go by it (`Jump`): each new place is drawn at
         // once, with everything of the window, for a move as for a resize.
         let placed_at_once = (matches!(p.motion, Motion::Follow | Motion::Jump)
@@ -363,6 +371,7 @@ impl SceneReconciler {
             flight,
             target_rect,
             content_rect,
+            zoom,
             base_z,
             visible,
             shows,
@@ -406,7 +415,7 @@ impl SceneReconciler {
         } = *step;
         let style = &p.frame.style;
 
-        let goal = Dress {
+        let laid_out = Dress {
             border: self.metrics.1.border_width(p.frame.kind, style),
             radius: if is_fullscreen {
                 0.0
@@ -416,6 +425,10 @@ impl SceneReconciler {
             },
             parts: if is_fullscreen { 0.0 } else { 1.0 },
         };
+        // Held at another zoom, it keeps the border and corners of that one.
+        let goal = (step.prev_vis)
+            .filter(|_| step.zoom != p.zoom)
+            .map_or(laid_out, |pv| pv.dress);
         let drawn_now = self
             .window_nodes
             .get(&win)
@@ -525,13 +538,25 @@ impl SceneReconciler {
             parent,
             flight,
             target_rect,
+            zoom,
             base_z,
+            prev_vis,
             ..
         } = *step;
+        // Held, it is shown as its old zoom shows it.
+        let shown = if zoom == p.zoom {
+            p.view
+        } else {
+            let view = p.view.unwrap_or(View::REST);
+            Some(View {
+                scale: view.scale / p.zoom * zoom,
+                ..view
+            })
+        };
         if entry.view_node.is_some_and(|n| scene.get(n).is_none()) {
             entry.view_node = None;
         }
-        let view_at_rest = p.view.is_none_or(|v| {
+        let view_at_rest = shown.is_none_or(|v| {
             v.scale == 1.0 && v.offset == poise_math::Point::ZERO && v.opacity == 1.0
         });
         if !view_at_rest && entry.view_node.is_none() {
@@ -571,9 +596,12 @@ impl SceneReconciler {
                 n.z_index = base_z;
                 n.local_rect = target_rect;
             }
-            let view = p.view.unwrap_or(View::REST);
-            let motion = if p.view.is_some() {
+            let view = shown.unwrap_or(View::REST);
+            let motion = if shown.is_some() {
                 view.motion
+            } else if prev_vis.is_some_and(|pv| pv.last_zoom != zoom) {
+                // No longer held: the zoom goes as the rect does.
+                p.motion
             } else {
                 Motion::Settle
             };
