@@ -28,7 +28,7 @@ After 0.9:
 
 | Problem | What is known |
 | --- | --- |
-| HDR was black at times on one laptop's built-in screen, and works there now | See [HARDWARE.md](HARDWARE.md#hdr). Off by default |
+| HDR was black at times on a built-in OLED screen, and works there now | See [HARDWARE.md](HARDWARE.md#hdr). Off by default |
 | A graphics reset is not repaired with the GLES renderer | Vulkan, the default, starts itself again |
 | After a crash or a switch, a screen recording has to be started again | By design: see [LIVE_SWITCH.md](LIVE_SWITCH.md) |
 

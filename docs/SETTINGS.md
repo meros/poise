@@ -274,8 +274,8 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `poise_look edge\|retro` | Changes the look at once. It stays, also over a live switch, until the config names another look and is reloaded |
 | `poise_overview [toggle\|open\|close]` | Opens or closes the overview, all workspaces as small live pictures (`overview` works too) |
 | `poise_workspace_title <workspace> <text>` | What the overview calls that workspace. Without a text: its own name again |
-| `poise_engine manual\|master-stack\|scrolling` | Layout of the focused workspace: see [LAYOUTS.md](LAYOUTS.md) |
-| `poise_layout ...` | A change inside that layout: `master_count`, `master_ratio`, `column_width`, `scroll`, `center`, `consume`, `expel` |
+| `poise_engine manual\|dwindle\|master-stack\|scrolling` | Layout of the focused workspace: see [LAYOUTS.md](LAYOUTS.md) |
+| `poise_layout ...` | A change inside that layout: `master_count`, `master_ratio`, `stack_zoom`, `promote`, `column_width`, `scroll`, `center`, `consume`, `expel`, `toggle_split`, `swap_split`, `balance`, `preselect` |
 | `poise_window_scale <factor>\|+<d>\|-<d>\|reset` | Shows a window larger or smaller, without telling the app |
 | `poise_undo`, `poise_redo` | Takes back the last change that an AI agent made, or does it again. Fails when there is none |
 | `poise_approve`, `poise_reject` | Says yes or no to what an AI agent asks, shown at the top of the screen. Only alone in a `bindsym` or `bindcode`, and without a default key: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md#3-say-yes-or-no) |

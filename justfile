@@ -60,7 +60,7 @@ check-deps:
     python3 dev/check-files.py
     python3 dev/check-bench-features.py
 
-# Compare performance with the recorded baseline, about 20 minutes with --runs 3 (docs/PERFORMANCE.md)
+# Compare performance with the recorded baseline, about 47 minutes with --runs 3 (docs/PERFORMANCE.md)
 baseline *ARGS:
     cargo bench -p poise-bench --bench baseline -- --against "$PWD/docs/baselines/v0.9.json" {{ARGS}}
 

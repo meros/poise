@@ -117,7 +117,6 @@ impl PoiseState {
         // The settle phase: a transaction whose clients all answered, or whose timeout passed,
         // applies now, and the look draws its windows at their new rects in this frame.
         let applied = self.transactions.tick(now);
-        let retained_before = shell.retained_buffers().len();
         self.settle_leaving_parts();
         self.draw_desktop(shell, now);
         self.release_leaving(shell);
@@ -131,9 +130,6 @@ impl PoiseState {
                     self.scene.surfaces.sync_snapshot_to_live(sid);
                 }
             }
-        }
-        if shell.retained_buffers().len() < retained_before {
-            self.prune_unused_textures_with(shell);
         }
         // Which bars hide follows what was drawn (a workspace switcher shows them). One plan
         // for both: each asks the desktop again.
@@ -186,6 +182,10 @@ impl PoiseState {
             self.sync_popup_rects();
             self.sync_ime_popup_rects();
         }
+        // Last, when all of the above has let go of what it held (the frame a window kept until its
+        // layout applied, a cross-fade that ended). Not left to the next commit: a client that
+        // waits for its buffer commits nothing.
+        self.prune_what_was_let_go(shell);
         let _ = self.scene.commit_damage_diff();
         crate::counters::PAINT_PATCHES.store(self.scene.paint_order_patches(), Ordering::Relaxed);
         self.refresh_idle_inhibit();

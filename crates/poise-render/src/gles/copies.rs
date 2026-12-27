@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use poise_math::{ColorDescription, ColorPrimaries, Mat4, RenderingIntent, SurfaceColorTransform};
+use poise_math::{ColorPrimaries, Mat4};
 use smithay::backend::renderer::Texture;
 use smithay::backend::renderer::gles::ffi;
 
@@ -69,11 +69,7 @@ impl GlesPipeline {
         let Ok(half) = create_fbo(gl, cur_w, cur_h, self.scene_format) else {
             return false;
         };
-        let xform = SurfaceColorTransform::new(
-            &ColorDescription::srgb(),
-            working_prim,
-            RenderingIntent::Perceptual,
-        );
+        let xform = copies::decoding(working_prim);
         let prog = if imported.is_external {
             self.tex_ext_prog.as_ref()
         } else {

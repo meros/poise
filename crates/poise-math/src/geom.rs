@@ -166,11 +166,28 @@ impl Rect {
         Self::new(x0, y0, x1 - x0, y1 - y0)
     }
 
+    /// The same rectangle, `dx` further right and `dy` further down.
+    #[must_use]
+    pub fn translate(self, dx: f32, dy: f32) -> Self {
+        Self::new(self.x + dx, self.y + dy, self.w, self.h)
+    }
+
     #[must_use]
     pub fn inset(self, amount: f32) -> Self {
         let w = (self.w - 2.0 * amount).max(0.0);
         let h = (self.h - 2.0 * amount).max(0.0);
         Self::new(self.x + amount, self.y + amount, w, h)
+    }
+
+    /// `factor` times as large, around the same center.
+    #[must_use]
+    pub fn scaled(self, factor: f32) -> Self {
+        if factor == 1.0 {
+            return self;
+        }
+        let (w, h) = (self.w * factor, self.h * factor);
+        let center = self.center();
+        Self::new(center.x - w / 2.0, center.y - h / 2.0, w, h)
     }
 
     #[must_use]

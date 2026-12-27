@@ -383,7 +383,8 @@ impl GlesPipeline {
     }
 
     /// Composite a linear premultiplied `F16` 2D FBO texture (e.g. `OffscreenGroup` or Lanczos-2
-    /// `MipmapDownscale` level) through `$C^2$` squircle clip and `mat4 u_transform`.
+    /// `MipmapDownscale` level) through `$C^2$` squircle clip and `mat4 u_transform`. With
+    /// `srgb_blend`, how a small copy was decoded, it blends as in sRGB.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_linear_fbo_tex(
         &self,
@@ -394,13 +395,18 @@ impl GlesPipeline {
         src_uv: [f32; 4],
         opacity: f32,
         shape: QuadShape,
+        srgb_blend: Option<&SurfaceColorTransform>,
         out_w: i32,
         out_h: i32,
     ) {
-        let prog = &self.tex_2d_prog;
+        let fetch = self.surface_fetch.as_ref().filter(|_| srgb_blend.is_some());
+        let prog = fetch.map_or(&self.tex_2d_prog, |f| &f.tex_2d);
         let [x, y, w, h] = shape.rect;
         let [top_left, top_right, bottom_right, bottom_left] = shape.radii;
-        let identity = Mat3::IDENTITY.to_cols_array();
+        let gamut = srgb_blend
+            .map_or(Mat3::IDENTITY, |c| c.gamut_matrix)
+            .to_cols_array();
+        let decode_scale = srgb_blend.map_or(1.0, |c| c.decode_scale);
         unsafe {
             gl.UseProgram(prog.id);
             gl.UniformMatrix4fv(
@@ -437,7 +443,7 @@ impl GlesPipeline {
             gl.Uniform4f(prog.u_src_uv, src_uv[0], src_uv[1], src_uv[2], src_uv[3]);
             gl.Uniform1i(prog.u_y_inverted, 1);
             gl.Uniform1i(prog.u_opaque, 0);
-            gl.Uniform1i(prog.u_srgb_blend, 0);
+            gl.Uniform1i(prog.u_srgb_blend, if srgb_blend.is_some() { 2 } else { 0 });
             gl.Uniform4f(prog.u_shape, x, y, w, h);
             gl.Uniform4f(
                 prog.u_corner_radii,
@@ -453,14 +459,17 @@ impl GlesPipeline {
                 TransferFunction::ExtendedLinear.shader_code() as GLint,
             );
             gl.Uniform1f(prog.u_power_exp, 2.2);
-            gl.Uniform1f(prog.u_decode_scale, 1.0);
+            gl.Uniform1f(prog.u_decode_scale, decode_scale);
             gl.Uniform1i(prog.u_undo_display_curve, 0);
-            gl.UniformMatrix3fv(prog.u_gamut_mat, 1, ffi::FALSE, identity.as_ptr());
+            gl.UniformMatrix3fv(prog.u_gamut_mat, 1, ffi::FALSE, gamut.as_ptr());
             gl.Uniform4f(prog.u_fill_key, 0.0, 0.0, 0.0, 0.0);
             gl.Uniform1f(prog.u_fill_key_tolerance, 0.0);
             gl.Uniform1f(prog.u_fill_key_ramp, 0.0);
             gl.BindVertexArray(self.vao);
-            gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
+            if let Some(barrier) = fetch.and_then(|f| f.barrier) {
+                barrier();
+            }
+            draw_quad(gl, fetch.is_some());
         }
     }
 

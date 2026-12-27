@@ -62,6 +62,8 @@ pub struct Landing {
     pub rect: Rect,
     /// Its title, where it is one of several tabs or stacked windows.
     pub title: Option<Rect>,
+    /// How far the strip there is scrolled by then, if it is one.
+    pub scroll: f32,
 }
 
 /// What the point of a drag is over.
@@ -124,7 +126,10 @@ impl WmState {
         at: Point,
     ) -> Option<DropTarget> {
         let output = self.workspaces.get(&ws)?.output?;
-        let area = self.outputs.get(&output)?.usable_area;
+        let mut area = self.outputs.get(&output)?.usable_area;
+        // A strip goes on beyond the edges of the output.
+        area.x -= self.strip_scroll(ws).unwrap_or(0.0);
+        area.w += self.strip_overflow(ws);
         if self.fullscreen_on(ws).is_some() || self.global_fullscreen().is_some() {
             return None;
         }
@@ -335,7 +340,8 @@ impl WmState {
         let container = after.containers.get(&id)?;
         let ws = after.workspaces.get(&container.workspace)?;
         let viewport = ws.engine_state.engine(ws.layout_engine).viewport();
-        let on_screen = |r: Rect| Rect::new(r.x - viewport.map_or(0.0, |v| v.x), r.y, r.w, r.h);
+        let scroll = viewport.map_or(0.0, |v| v.x);
+        let on_screen = |r: Rect| Rect::new(r.x - scroll, r.y, r.w, r.h);
         let title = container
             .parent
             .filter(|p| {
@@ -356,6 +362,7 @@ impl WmState {
             workspace: ws.id,
             rect: on_screen(container.rect),
             title,
+            scroll,
         })
     }
 }
