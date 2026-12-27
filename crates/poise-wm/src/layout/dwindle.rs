@@ -511,6 +511,14 @@ impl LayoutEngine for DwindleLayout {
         true
     }
 
+    /// It takes half of the whole place, on the side that it came in at.
+    fn enter(&mut self, view: &EngineView<'_>, id: NodeId, dir: Direction) {
+        let new = view.window_of(id).filter(|w| self.path_to(*w).is_none());
+        if let Some(window) = new {
+            self.split(&[], window, Some(dir.opposite()));
+        }
+    }
+
     fn swap_windows(&mut self, view: &EngineView<'_>, a: NodeId, b: NodeId) -> bool {
         match (view.window_of(a), view.window_of(b)) {
             (Some(a), Some(b)) => self.swap(a, b),

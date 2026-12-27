@@ -346,9 +346,7 @@ fn a_move_down_goes_to_the_row_below() {
     let below = below.expect("two rows");
     arrow(&mut desk, DOWN, true);
     assert_eq!((home(&desk, b), marked(&desk)), (below.clone(), Some(b)));
-    // It came in beside the window there: first above that one, and then back.
-    arrow(&mut desk, UP, true);
-    assert_eq!(home(&desk, b), below);
+    // It came in above the window there, so the next one up is back.
     arrow(&mut desk, UP, true);
     assert_eq!(home(&desk, b), "1");
 }
@@ -458,4 +456,129 @@ fn the_marked_windows_workspace_goes_to_another_screen() {
     let before = desk.look()["pictures"].clone();
     press(&mut desk, LEFT, &[SUPER]);
     assert_eq!(desk.look()["pictures"], before);
+}
+
+/// Screens of other sizes, with other grids on them: it goes straight there all the same, also
+/// from a hidden workspace, and does not swing past its place.
+#[test]
+fn a_window_goes_straight_to_a_screen_of_another_size() {
+    let (small, large) = ((1440, 900), (2560, 1440));
+    let comp = HeadlessCompositor::start_with_unlike_outputs(small, large, config());
+    let mut desk = Desk::new(comp);
+    let (a, b) = (desk.open("a"), desk.open("b"));
+    desk.run("focus output HEADLESS-2");
+    for name in ["5", "6", "7", "8"] {
+        desk.run(&format!("workspace {name}"));
+        desk.open(name);
+    }
+    desk.run("workspace 1");
+    desk.overview();
+    for to in ["8", "1", "5", "1"] {
+        let moves = format!("[title=^b$] move container to workspace {to}");
+        let frames = film(&mut desk, &moves, &[&|d| d.drawn(b), &|d| d.drawn(a)]);
+        let at = |frame: &Vec<Box4>| center(frame[0]);
+        let (from, end) = (at(&frames[0]), at(&frames[frames.len() - 1]));
+        let (dx, dy) = (end.0 - from.0, end.1 - from.1);
+        let way = dx.hypot(dy);
+        for (i, frame) in frames.iter().enumerate() {
+            let (x, y) = at(frame);
+            let (x, y) = (x - from.0, y - from.1);
+            let along = (x * dx + y * dy) / way;
+            let aside = (x * dy - y * dx) / way;
+            assert!(
+                aside.abs() < 3.0 && along > -3.0 && along < way * 1.05,
+                "to {to}, frame {i}: {along} of {way}, {aside} aside"
+            );
+        }
+    }
+}
+
+/// Into a workspace a window comes on the side that it comes from: going right it is the first
+/// there and going left the last. It does not matter how the workspace is laid out or which of
+/// its windows had the focus.
+#[test]
+fn a_move_comes_in_on_the_near_side() {
+    for layout in [
+        "layout splith",
+        "layout splitv",
+        // This turns the workspace itself.
+        "move up",
+        "poise_engine scrolling",
+        "poise_engine dwindle",
+        "poise_engine master-stack",
+    ] {
+        let mut desk = Desk::one_screen();
+        let mut there = Vec::new();
+        desk.run("workspace 2");
+        for name in ["c", "d"] {
+            there.push(desk.open(name));
+            desk.run(layout);
+        }
+        desk.run("workspace 1");
+        let x = desk.open("x");
+        // It does not matter which one of them had the focus.
+        for focus in ["c", "d"] {
+            for (from, code) in [("1", RIGHT), ("3", LEFT)] {
+                desk.run(&format!("[title=^{focus}$] focus"));
+                desk.run(&format!("[title=^x$] move container to workspace {from}"));
+                desk.run("[title=^x$] focus");
+                desk.overview();
+                assert_eq!(marked(&desk), Some(x), "{layout}");
+                arrow(&mut desk, code, true);
+                assert_eq!(home(&desk, x), "2", "{layout}");
+                let at = desk.drawn(x);
+                for other in &there {
+                    let other = desk.drawn(*other);
+                    let gap = if code == RIGHT {
+                        other[0] - (at[0] + at[2])
+                    } else {
+                        at[0] - (other[0] + other[2])
+                    };
+                    // The last of a master-stack is the lowest of the stack.
+                    let lowest =
+                        layout.ends_with("stack") && code == LEFT && at[1] > other[1] + 1.0;
+                    assert!(
+                        gap > -2.0 || lowest,
+                        "{layout}, {focus} had the focus, from {from}: {at:?} and {other:?}"
+                    );
+                }
+                desk.run("poise_overview close");
+                desk.settle();
+            }
+        }
+    }
+}
+
+/// The titles of tabs stay on their windows between screens of other sizes too.
+#[test]
+fn tabs_fly_with_their_titles_to_a_screen_of_another_size() {
+    let (small, large) = ((1440, 900), (2560, 1440));
+    let comp = HeadlessCompositor::start_with_unlike_outputs(small, large, config());
+    let mut desk = Desk::new(comp);
+    desk.open("a");
+    desk.run("workspace 2");
+    desk.open("left");
+    desk.run("layout tabbed");
+    let right = desk.open("right");
+    desk.run("focus output HEADLESS-2");
+    for name in ["7", "8"] {
+        desk.run(&format!("workspace {name}"));
+        desk.open(name);
+    }
+    desk.overview();
+
+    let moves = "[title=^right$] focus; focus parent; move container to workspace 7";
+    let what: [&dyn Fn(&Desk) -> Box4; 2] = [&|d| d.drawn(right), &|d| text(d, "right")];
+    let frames = film(&mut desk, moves, &what);
+    assert!(apart(frames[0][0], frames[frames.len() - 1][0]) > 500.0);
+    for (at, frame) in frames.iter().enumerate() {
+        let (window, title) = (frame[0], frame[1]);
+        let (x, y) = center(title);
+        let above = window[1] - y;
+        assert!(
+            x > window[0] + window[2] / 2.0 && x < window[0] + window[2],
+            "frame {at}: {title:?} is over the right half of {window:?}"
+        );
+        assert!(above > 0.0 && above < 40.0, "frame {at}: {above} above");
+    }
 }

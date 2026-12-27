@@ -338,25 +338,36 @@ impl WmState {
             return false;
         };
         match self.fullscreen_mode(id) {
-            FullscreenMode::None => self.enter_workspace(id, ws, dir),
+            FullscreenMode::None => {
+                let turns = matches!(beyond, Beyond::Workspace(_));
+                self.enter_workspace(id, ws, dir, turns);
+            }
             FullscreenMode::Workspace => self.move_to_workspace_node(id, ws),
             FullscreenMode::Global => return false,
         }
         true
     }
 
-    /// Move `id` to the side of `ws` that it enters from when it goes in direction `dir`.
-    fn enter_workspace(&mut self, id: NodeId, ws: WorkspaceId, dir: Direction) {
+    /// Move `id` to the side of `ws` that it enters from when it goes in direction `dir`. Where
+    /// that runs the other way sway puts it beside the window that had the focus. With `turns` it
+    /// goes to that side there too, of everything.
+    fn enter_workspace(&mut self, id: NodeId, ws: WorkspaceId, dir: Direction, turns: bool) {
         let Some(root) = self.root_of(ws) else {
             return;
         };
         self.reset_size(id);
-        if self.layout_of(root).is_some_and(|l| l.is_parallel_to(dir)) {
+        let flat = self.is_flat(ws);
+        if flat || self.layout_of(root).is_some_and(|l| l.is_parallel_to(dir)) {
             let index = if dir.is_forward() { 0 } else { usize::MAX };
             self.insert_tiling(ws, id, index);
+            if flat {
+                self.with_engine(ws, |engine, view| engine.enter(view, id, dir));
+                self.mark_dirty(ws);
+            }
             return;
         }
         match self.focus_inactive_layer(ws, false) {
+            Some(_) if turns => self.drop_beside_all(id, ws, root, dir.opposite()),
             Some(inside) => self.move_next_to(id, self.toplevel(inside), dir),
             None => {
                 self.add_tiling(ws, id);
