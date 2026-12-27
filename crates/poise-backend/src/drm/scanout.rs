@@ -736,6 +736,7 @@ impl KmsOutputPresenter {
         self.pending_frame = None;
         self.active_frame = None;
         self.draw_at = None;
+        self.turns.go();
         self.evenness.not_shown();
         self.stats.clear_pending_flip(false);
         self.pending_damage.mark_full();

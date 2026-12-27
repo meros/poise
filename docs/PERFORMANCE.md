@@ -128,6 +128,22 @@ nothing too far. A frame that is begun too late for the next refresh moves on to
 How long the frame will take is not guessed: replayed over recorded frames, the guess was wrong so
 often that motion was less even with it.
 
+**Two screens that move share one GPU,** which draws in the order it gets the frames. A 4K frame begun
+right before the refresh of a 120 Hz screen can make that one's next frame late. So a frame steps
+aside for one that is due sooner, when that saves the other and its own refresh is safe
+(`drm/turns.rs`); `gave_way` counts it for each output. Measured on the Intel Core Ultra 7 258V on
+27 December 2026, frames of 2880x1800 at 120 Hz and 3840x2160 at 60 Hz through one queue, both moving
+all the time:
+
+| GPU clock | Refreshes with a new frame, 120 Hz | 60 Hz |
+| --- | --- | --- |
+| 750 MHz (out of power) | 59.5 to 63 % | 98.5 to 97.8 % |
+| 1950 MHz | no difference: both fit | no difference |
+
+At 750 MHz the frames are more work than fits, and no order changes that. In a calculation with the
+frame times at 950 MHz the 120 Hz screen goes from 80 to 99 %. `POISE_URGENT_FIRST=0` in the
+environment of Poise draws each frame at its own refresh again.
+
 Poise asks for the lowest real-time priority for its drawing thread. That needs a limit of 1 for
 `rtprio` for the user, which NixOS sets with its sway module; the log says whether it got it.
 

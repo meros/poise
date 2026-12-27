@@ -324,6 +324,9 @@ impl DrmRuntime {
         if p.turns.go() {
             // It waited for another output, not for the pointer.
             p.last_refresh = None;
+            if !p.vblank_pending && !p.has_changes() {
+                p.evenness.nothing_to_show();
+            }
             return;
         }
         if !p.vblank_pending {
