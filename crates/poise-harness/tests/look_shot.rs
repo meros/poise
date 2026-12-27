@@ -15,7 +15,8 @@
 //! - `panel`: a bar at the top
 //! - `popup`: a popup of a new window
 //! - `lock`, `unlock`
-//! - `to <x> <y>`, `press`, `release`, `click`, `key <name>`, `wait <ms>`
+//! - `to <x> <y>`, `press`, `release`, `click`, `key <code>`, `wait <ms>`
+//! - `settle`: until nothing moves; `now`: the next picture is taken at once
 //! - `shot <name>`: a picture of the first screen; `shot2 <name>` of the second
 
 use std::path::PathBuf;
