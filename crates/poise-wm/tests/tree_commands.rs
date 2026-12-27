@@ -998,7 +998,7 @@ fn an_engine_that_was_only_looked_at_leaves_the_manual_tree_as_it_was() {
     let script = "workspace other; open x; open y; layout tabbed; workspace main; \
                   open a; open b; splitv; open c; open d; layout tabbed; \
                   open e; floating enable; open f; focus left; resize grow width 50 px";
-    for engine in ["master-stack", "scrolling"] {
+    for engine in ["master-stack", "scrolling", "dwindle"] {
         let mut desk = Desk::build(script);
         let (before, rects) = (desk.all(), rects_by_name(&desk, &names));
         let other = rects_by_name(&desk, &["x", "y"]);
@@ -1050,7 +1050,7 @@ fn daily_commands_on_an_engine_workspace_lose_no_window() {
         "workspace number 2",
         "workspace number 1",
     ];
-    for engine in ["master-stack", "scrolling"] {
+    for engine in ["master-stack", "scrolling", "dwindle"] {
         for start in 0..daily.len() {
             let mut desk = Desk::build(CROSS);
             desk.run(&format!("open d; layout tabbed; poise_engine {engine}"));
@@ -1182,6 +1182,11 @@ const COMMANDS: &[&str] = &[
     "scrolling",
     "poise_layout column_width cycle",
     "poise_layout scroll 300",
+    "dwindle",
+    "poise_layout toggle_split",
+    "poise_layout swap_split",
+    "poise_layout balance",
+    "poise_layout preselect left",
     "drag",
     "drag end",
     "drag cancel",
@@ -1275,10 +1280,11 @@ fn replay(steps: &[(usize, usize)]) -> Result<(), TestCaseError> {
                     desk.wm.end_floating_drag(window);
                 }
             }
-            "master" | "manual" | "scrolling" => {
+            "master" | "manual" | "scrolling" | "dwindle" => {
                 let engine = match command.as_str() {
                     "master" => poise_wm::LayoutEngineKind::MasterStack,
                     "scrolling" => poise_wm::LayoutEngineKind::Scrolling,
+                    "dwindle" => poise_wm::LayoutEngineKind::Dwindle,
                     _ => poise_wm::LayoutEngineKind::ManualTree,
                 };
                 desk.wm.apply(WmCommand::SetWorkspaceEngine(engine));
@@ -1509,7 +1515,7 @@ fn a_workspace_keeps_the_focus_on_a_group() {
 /// where it floated.
 #[test]
 fn a_group_tiled_on_a_strip_is_where_its_window_is() {
-    for engine in ["scrolling", "master-stack"] {
+    for engine in ["scrolling", "master-stack", "dwindle"] {
         let mut desk = Desk::build(
             "open fyr; open term; focus parent; floating enable; move position 80 60; \
              [title=term] focus; move container to workspace 3; [title=fyr] focus",

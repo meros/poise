@@ -278,18 +278,11 @@ impl ScrollingLayout {
         })
     }
 
-    fn node_of(view: &EngineView<'_>, window: WindowId) -> Option<NodeId> {
-        view.windows
-            .iter()
-            .copied()
-            .find(|n| view.window_of(*n) == Some(window))
-    }
-
     fn focus_target(&self, view: &EngineView<'_>, c: usize) -> Option<NodeId> {
         self.columns
             .get(c)
             .and_then(Column::active_window)
-            .and_then(|w| Self::node_of(view, w))
+            .and_then(|w| view.node_of(w))
     }
 
     fn scroll(&mut self, view: &EngineView<'_>, cmd: ScrollCommand) -> EngineOutcome {
@@ -335,7 +328,7 @@ impl ScrollingLayout {
                     } else {
                         self.focus_target(view, c)
                     },
-                    swap: None,
+                    ..EngineOutcome::default()
                 }
             }
             ScrollCommand::Center => {
@@ -420,11 +413,11 @@ impl LayoutEngine for ScrollingLayout {
             Direction::Up => row
                 .checked_sub(1)
                 .and_then(|r| self.columns[c].windows.get(r))
-                .and_then(|w| Self::node_of(view, *w)),
+                .and_then(|w| view.node_of(*w)),
             Direction::Down => self.columns[c]
                 .windows
                 .get(row + 1)
-                .and_then(|w| Self::node_of(view, *w)),
+                .and_then(|w| view.node_of(*w)),
         };
         target.map_or(FocusStep::Edge, FocusStep::To)
     }
@@ -620,12 +613,7 @@ impl LayoutEngine for ScrollingLayout {
                 self.columns.insert(c + 1, expelled);
                 Ok(EngineOutcome::relayout())
             }
-            EngineCommand::MasterCount(_)
-            | EngineCommand::MasterRatio(_)
-            | EngineCommand::StackZoom(_)
-            | EngineCommand::Promote => {
-                Err(format!("The {} layout has no master column", self.name()))
-            }
+            _ => Err(format!("The {} layout has no such command", self.name())),
         }
     }
 

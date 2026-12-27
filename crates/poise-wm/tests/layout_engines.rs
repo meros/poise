@@ -333,6 +333,9 @@ fn columns_change_width_and_take_windows_in() {
     run(&mut wm, "move left").unwrap();
     assert_eq!(order(&wm), [w[0], w[1], w[2]]);
     assert!(wm.window_rect(w[1]).unwrap().x < wm.window_rect(w[2]).unwrap().x);
+    // So does `swap container`.
+    run(&mut wm, "[title=w0] mark m; swap container with mark m").unwrap();
+    assert_eq!(order(&wm), [w[1], w[0], w[2]]);
 }
 
 #[test]
@@ -394,4 +397,208 @@ fn engine_commands_parse() {
     assert!(one("poise_layout column_width 0").is_err());
     assert!(one("poise_layout scroll nan").is_err());
     assert!(one("poise_layout dance").is_err());
+}
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::new(x, y, w, h)
+}
+
+/// `n` windows that opened one after the other on a workspace with the dwindle engine.
+fn dwindle(n: usize) -> (WmState, Vec<WindowId>) {
+    let (mut wm, _) = desk(0);
+    run(&mut wm, "poise_engine dwindle").unwrap();
+    let windows = (0..n)
+        .map(|i| wm.open_window(format!("w{i}"), "app").0)
+        .collect();
+    (wm, windows)
+}
+
+#[test]
+fn a_new_window_takes_half_of_the_focused_one_along_its_longer_side() {
+    // 1000x500: side by side; then 500x500 is square, 500x250 wide, and 250x250 square.
+    let (mut wm, w) = dwindle(4);
+    assert_eq!(
+        rects(&wm, &w),
+        [
+            rect(0.0, 0.0, 500.0, 500.0),
+            rect(500.0, 0.0, 250.0, 500.0),
+            rect(750.0, 0.0, 250.0, 250.0),
+            rect(750.0, 250.0, 250.0, 250.0),
+        ]
+    );
+    // It is the focused one that is split, and nobody else is told a new size.
+    run(&mut wm, "[title=w0] focus").unwrap();
+    let (new, events) = wm.open_window("new", "app");
+    let mut told = configured(&events);
+    told.sort();
+    told.dedup();
+    assert_eq!(told, [w[0], new]);
+    assert_eq!(wm.window_rect(new), Some(rect(250.0, 0.0, 250.0, 500.0)));
+    // Windows that are there when the engine starts lie as if they had opened in it.
+    let (mut late, l) = desk(4);
+    run(&mut late, "poise_engine dwindle").unwrap();
+    let (fresh, f) = dwindle(4);
+    assert_eq!(rects(&late, &l), rects(&fresh, &f));
+}
+
+#[test]
+fn a_closed_window_leaves_its_place_to_its_neighbour() {
+    let (mut wm, w) = dwindle(3);
+    run(&mut wm, "[title=w1] focus").unwrap();
+    // What is left of the right half fills it.
+    wm.close_window(w[1]);
+    assert_eq!(wm.window_rect(w[2]), Some(rect(500.0, 0.0, 500.0, 500.0)));
+    // w2 above w3 in a tall place; they turn when they get all of the wide screen.
+    let (mut wm, _) = desk(0);
+    run(&mut wm, "poise_engine dwindle").unwrap();
+    let a = wm.open_window("a", "app").0;
+    run(&mut wm, "poise_layout preselect right").unwrap();
+    let b = wm.open_window("b", "app").0;
+    run(&mut wm, "resize shrink width 20 ppt").unwrap();
+    let c = wm.open_window("c", "app").0;
+    assert_eq!(
+        rects(&wm, &[b, c]),
+        [
+            rect(700.0, 0.0, 300.0, 250.0),
+            rect(700.0, 250.0, 300.0, 250.0)
+        ]
+    );
+    wm.close_window(a);
+    assert_eq!(
+        rects(&wm, &[b, c]),
+        [rect(0.0, 0.0, 500.0, 500.0), rect(500.0, 0.0, 500.0, 500.0)]
+    );
+}
+
+#[test]
+fn a_split_never_turns_because_of_a_resize_but_with_the_screen() {
+    let (mut wm, w) = dwindle(2);
+    // The left place gets narrower than it is high, then is split: one above the other.
+    run(&mut wm, "[title=w0] focus; resize shrink width 20 ppt").unwrap();
+    let new = wm.open_window("new", "app").0;
+    assert_eq!(wm.window_rect(new), Some(rect(0.0, 250.0, 300.0, 250.0)));
+    run(&mut wm, "resize grow width 40 ppt").unwrap();
+    let grown = wm.window_rect(new).unwrap();
+    assert!(
+        grown.approx_eq(rect(0.0, 250.0, 700.0, 250.0), 0.01),
+        "{grown:?}"
+    );
+    // A portrait screen: the splits that nobody chose lie anew.
+    let output = wm.find_output_by_name("O0").expect("output");
+    wm.resize_output(output, Rect::new(0.0, 0.0, 500.0, 1000.0));
+    let r = wm.window_rect(w[1]).unwrap();
+    assert_eq!((r.x, r.w), (0.0, 500.0));
+    assert!(r.y > 0.0);
+}
+
+#[test]
+fn dwindle_focus_goes_straight_across_and_back() {
+    // w0 | w1 | (w2 / w3)
+    let (mut wm, w) = dwindle(4);
+    let mut goes = |command: &str, to: usize| {
+        run(&mut wm, command).unwrap();
+        assert_eq!(wm.focused_window(), Some(w[to]), "{command}");
+    };
+    goes("focus left", 1);
+    goes("focus left", 0);
+    goes("focus right", 1);
+    // Both lie beside w1; w3 had the focus last.
+    goes("focus right", 3);
+    goes("focus up", 2);
+    goes("focus left", 1);
+    goes("focus right", 2);
+    // 2 x 2: from the lower left to the lower right, whatever had the focus there last.
+    let (mut wm, w) = dwindle(2);
+    run(&mut wm, "poise_layout preselect down").unwrap();
+    let lower_right = wm.open_window("lr", "app").0;
+    run(&mut wm, "[title=w0] focus; poise_layout preselect down").unwrap();
+    let lower_left = wm.open_window("ll", "app").0;
+    run(&mut wm, "[title=w1] focus; [title=ll] focus; focus right").unwrap();
+    assert_eq!(wm.focused_window(), Some(lower_right));
+    run(&mut wm, "focus up; focus left").unwrap();
+    assert_eq!(wm.focused_window(), Some(w[0]));
+    assert_ne!(lower_left, w[0]);
+}
+
+#[test]
+fn dwindle_moves_by_trading_places() {
+    let (mut wm, w) = dwindle(3);
+    let before = rects(&wm, &w);
+    run(&mut wm, "move left").unwrap();
+    assert_eq!(rects(&wm, &w), [before[0], before[2], before[1]]);
+    assert_eq!(wm.focused_window(), Some(w[2]));
+    // `swap container` reaches the engine's own order too.
+    run(&mut wm, "[title=w0] mark m; swap container with mark m").unwrap();
+    assert_eq!(rects(&wm, &w), [before[1], before[2], before[0]]);
+    wm.check_invariants().unwrap();
+}
+
+#[test]
+fn dwindle_resizes_the_nearest_edge_as_far_as_there_is_room() {
+    let (mut wm, w) = dwindle(3);
+    // w1 | w2 share the right half; the edge between them moves, then the one to w0.
+    run(&mut wm, "resize grow left 100 px").unwrap();
+    assert_eq!(widths(&wm, &w), [500.0, 150.0, 350.0]);
+    run(&mut wm, "[title=w1] focus; resize grow left 100 px").unwrap();
+    assert_eq!(widths(&wm, &w), [400.0, 180.0, 420.0]);
+    run(&mut wm, "resize set width 300 px").unwrap();
+    assert_eq!(widths(&wm, &w), [400.0, 300.0, 300.0]);
+    // No window gets smaller than 100 px.
+    run(&mut wm, "resize grow width 90 ppt").unwrap();
+    assert_eq!(widths(&wm, &w), [400.0, 500.0, 100.0]);
+    assert!(run(&mut wm, "resize grow width 10 px").is_err());
+    assert!(run(&mut wm, "resize grow height 10 px").is_err());
+    run(&mut wm, "poise_layout balance").unwrap();
+    assert_eq!(widths(&wm, &w), [333.0, 333.0, 333.0]);
+}
+
+#[test]
+fn dwindle_commands_change_the_split_of_the_focused_window() {
+    let (mut wm, w) = dwindle(2);
+    run(&mut wm, "poise_layout swap_split").unwrap();
+    assert_eq!(wm.window_rect(w[1]), Some(rect(0.0, 0.0, 500.0, 500.0)));
+    run(&mut wm, "poise_layout toggle_split").unwrap();
+    assert_eq!(wm.window_rect(w[1]), Some(rect(0.0, 0.0, 1000.0, 250.0)));
+    // A side chosen for one window waits for it, and counts once.
+    run(&mut wm, "poise_layout preselect left; focus down").unwrap();
+    let other = wm.open_window("other", "app").0;
+    assert_eq!(
+        wm.window_rect(other),
+        Some(rect(500.0, 250.0, 500.0, 250.0))
+    );
+    run(&mut wm, "[title=w1] focus").unwrap();
+    let new = wm.open_window("new", "app").0;
+    assert_eq!(wm.window_rect(new), Some(rect(0.0, 0.0, 500.0, 250.0)));
+    run(&mut wm, "[title=w1] focus").unwrap();
+    let next = wm.open_window("next", "app").0;
+    assert_eq!(wm.window_rect(next).unwrap().x, 750.0);
+    // Taken back; and other engines have none of these.
+    run(
+        &mut wm,
+        "poise_layout preselect up; poise_layout preselect off",
+    )
+    .unwrap();
+    let last = wm.open_window("last", "app").0;
+    assert!(wm.window_rect(last).unwrap().x > 750.0);
+    assert!(run(&mut wm, "poise_layout promote").is_err());
+    assert!(run(&mut wm, "poise_layout preselect sideways").is_err());
+    run(&mut wm, "poise_engine scrolling").unwrap();
+    assert!(run(&mut wm, "poise_layout balance").is_err());
+}
+
+#[test]
+fn a_live_switch_carries_the_dwindle_splits() {
+    let (mut old, w) = dwindle(4);
+    run(
+        &mut old,
+        "resize grow height 10 ppt; poise_layout preselect up",
+    )
+    .unwrap();
+    let text = serde_json::to_string(&old.session()).expect("serializes");
+    let mut new = desk(0).0;
+    new.restore_session(serde_json::from_str(&text).expect("deserializes"))
+        .unwrap();
+    assert_eq!(rects(&new, &w), rects(&old, &w));
+    let state = |wm: &WmState| active_workspace(wm).engine_state.dwindle.clone();
+    assert_eq!(state(&new), state(&old));
 }
