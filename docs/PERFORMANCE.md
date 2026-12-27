@@ -16,7 +16,7 @@ missed frames and delay there are not known, nor how Poise does beside other com
 ## Run it
 
 ```sh
-just baseline --runs 3                        # about 20 minutes; compares with docs/baselines/v0.9.json
+just baseline --runs 3                        # about 47 minutes; compares with docs/baselines/v0.9.json
 just baseline --scene workspace_switch        # one kind of scene, to look at; decides nothing
 cargo bench -p poise-bench --bench baseline -- --quick    # one short run; decides nothing
 ```

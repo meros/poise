@@ -137,6 +137,8 @@ debug = 0
 
 [profile.release]
 strip = "debuginfo"
+# A small edit builds in 95 s instead of 108 s (measured 2026-12), for 1.5 GB in target/. The Nix
+# package builds without it.
 incremental = true
 lto = "thin"
 
