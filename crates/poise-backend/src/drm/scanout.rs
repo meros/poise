@@ -475,6 +475,7 @@ impl KmsOutputPresenter {
     fn went_dark(&mut self) {
         self.power.turned_off();
         self.hdr.went_dark();
+        self.evenness.not_shown();
         self.active_frame = None;
         self.pending_frame = None;
         self.last_direct_scanout = false;
@@ -484,14 +485,18 @@ impl KmsOutputPresenter {
         self.swapchain.reset_buffer_ages();
     }
 
+    /// Whether the picture on this output is to change, apart from the cursor.
+    #[must_use]
+    pub fn has_changes(&self) -> bool {
+        self.needs_redraw || self.pending_damage.is_dirty()
+    }
+
     /// Whether this output has pending primary-plane or cursor-plane work to present.
     #[must_use]
     pub fn needs_work(&self) -> bool {
         let now = Instant::now();
         self.draw_at.is_none()
-            && (self.needs_redraw
-                || self.pending_damage.is_dirty()
-                || (self.cursor_dirty && self.vrr.cursor_wait(now).is_none()))
+            && (self.has_changes() || (self.cursor_dirty && self.vrr.cursor_wait(now).is_none()))
             && self.power.may_render(now)
             && self.stats.ready(now)
     }
@@ -698,6 +703,7 @@ impl KmsOutputPresenter {
         self.pending_frame = None;
         self.active_frame = None;
         self.draw_at = None;
+        self.evenness.not_shown();
         self.stats.clear_pending_flip(false);
         self.pending_damage.mark_full();
         self.needs_redraw = true;

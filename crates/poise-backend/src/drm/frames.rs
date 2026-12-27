@@ -145,6 +145,15 @@ impl DrmRuntime {
                         .is_some_and(KmsOutputPresenter::needs_work);
                 }
 
+                if let Some(p) = self
+                    .gpus
+                    .get_mut(&dev_id)
+                    .and_then(|g| g.outputs.get_mut(&crtc_handle))
+                    .filter(|p| !p.has_changes())
+                {
+                    p.evenness.nothing_to_show();
+                }
+
                 if should_render && self.session_active {
                     self.render_single_output(state, dev_id, crtc_handle);
                     if let Some(read) = started {
