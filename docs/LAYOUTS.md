@@ -14,7 +14,8 @@ Each workspace has an engine (`Workspace::layout_engine`) and the state of every
   window (`FocusStep`, `MoveStep`, `ResizeStep`; `Tree` means "do what i3 does");
 - `focus_changed` hears which window got the focus;
 - `command` takes `poise_layout ...`;
-- `viewport` says how far a strip is scrolled.
+- `viewport` says how far a strip is scrolled;
+- `zoom` says which windows are shown zoomed out, and how large.
 
 `poisectl debug dump` names the engine of each workspace (`workspaces[].layout_engine`).
 
@@ -28,7 +29,7 @@ they were. A workspace that never left the manual tree serializes exactly as bef
 | Engine | `poise_engine` | State | Commands |
 | --- | --- | --- | --- |
 | Manual i3 tree | `manual` | the tree | all of sway's |
-| Master-stack | `master-stack` | master count, master ratio | `poise_layout master_count +1\|-1\|N`, `master_ratio +5\|-5\|P`; `resize width` moves the edge between the columns |
+| Master-stack | `master-stack` | master count, master ratio, zoom of the stack | `poise_layout master_count +1\|-1\|N`, `master_ratio +5\|-5\|P`, `stack_zoom toggle\|on\|off\|+10\|-10\|P`, `promote`; `resize width` moves the edge between the columns |
 | Scrolling strip | `scrolling` | columns (windows, width, active row), viewport, held | `poise_layout column_width cycle\|+N\|-N\|Nppt\|Npx`, `consume left\|right`, `expel`, `scroll <px>`, `scroll end`, `center`; `move` reorders columns, `resize width` changes the column |
 
 ### Trying another engine
@@ -56,6 +57,29 @@ bindsym Mod4+Ctrl+n poise_engine scrolling
 bindsym Mod4+Ctrl+t poise_engine manual
 bindsym Mod4+Ctrl+w poise_layout column_width cycle
 ```
+
+### Zoom out the stack, and promote
+
+In master-stack, `poise_layout stack_zoom toggle` shows the windows outside of the master column
+zoomed out: each keeps its place, and shows more of its content, smaller. `poise_layout promote`
+makes the focused window the master; the old master takes its place in the stack.
+
+```
+bindsym Mod4+z poise_layout stack_zoom toggle
+bindsym Mod4+Shift+z poise_layout promote
+```
+
+- The zoom starts at 50 percent. A number sets it (25 to 100, where 100 is off), `+10` and `-10`
+  change it, and `toggle` goes back to the last one. Each workspace has its own, and undo and a live
+  switch keep it.
+- The app is told a size that is larger by as much as it is shown smaller, and draws at the scale it
+  is shown at, so that text is sharp (X11 apps are not told the scale). Borders and corners are as
+  on the other windows, and clicks and menus land where they should. Sway IPC reports the place on
+  the screen.
+- A promoted window is at full size, and the old master is zoomed out. A fullscreen or a floating
+  window is never zoomed.
+- Only the two windows trade places, and the focus stays with the promoted one. On the first master
+  `promote` does nothing. It fails for a floating window, and while a window is fullscreen.
 
 ### The scrolling strip
 

@@ -86,12 +86,13 @@ impl TiledDrag {
         )
     }
 
-    /// How the window at `outer` is shown: that point is under the pointer.
-    pub(crate) fn view(&self, outer: Rect) -> View {
+    /// How the window at `outer`, which its place shows at `zoom`, is shown: that point is under the
+    /// pointer.
+    pub(crate) fn view(&self, outer: Rect, zoom: f32) -> View {
         let held = self.held(outer);
         View {
             offset: Point::new(self.drawn.x - held.x, self.drawn.y - held.y),
-            scale: CARRY_SCALE,
+            scale: CARRY_SCALE * zoom,
             opacity: 1.0,
             motion: Motion::Follow,
         }

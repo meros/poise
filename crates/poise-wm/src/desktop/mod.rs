@@ -285,8 +285,9 @@ impl Inputs {
                 return None;
             }
             let node = wm.window_to_node.get(&now.window())?;
-            let outer = wm.containers.get(node)?.rect;
-            return Some((now.window(), Step::View(now.view(outer))));
+            let zoom = wm.tile_zoom(*node);
+            let outer = wm.containers.get(node)?.rect.scaled(1.0 / zoom);
+            return Some((now.window(), Step::View(now.view(outer, zoom))));
         }
         let top = wm
             .active_floating_drag
@@ -384,8 +385,8 @@ impl MotionContext<'_> {
             .items
             .iter()
             .map(|item| match item {
-                Item::Window(p) => (item.key(), (p.outer, p.motion)),
-                Item::Group(g) => (item.key(), (g.outer, g.motion)),
+                Item::Window(p) => (item.key(), (p.outer, p.motion, p.zoom)),
+                Item::Group(g) => (item.key(), (g.outer, g.motion, 1.0)),
             })
             .collect();
         let views_before: BTreeMap<WindowId, poise_desktop::View> = last
@@ -398,6 +399,8 @@ impl MotionContext<'_> {
             .collect();
         for item in &mut next.items {
             let before = before.get(&item.key()).copied();
+            let zoom_before = before.map(|(.., zoom)| zoom);
+            let before = before.map(|(outer, motion, _)| (outer, motion));
             match item {
                 Item::Window(p) => {
                     if let Some(&node) = self.wm.window_to_node.get(&p.window) {
@@ -419,6 +422,18 @@ impl MotionContext<'_> {
                             None if before.is_some() => Motion::Settle,
                             None => Motion::Jump,
                         };
+                    }
+                    // Zoomed in or out in its place, its frame stands still on screen. The larger
+                    // rect and the smaller scale would not cancel out on their way.
+                    if let (Some(zoom), Some((outer, _))) = (zoom_before, before)
+                        && zoom != p.zoom
+                        && p.carried.is_none()
+                        && outer.scaled(zoom).approx_eq(p.place(), 0.5)
+                    {
+                        p.motion = Motion::Jump;
+                        if let Some(view) = p.view.as_mut() {
+                            view.motion = Motion::Jump;
+                        }
                     }
                 }
                 Item::Group(g) => g.motion = self.motion(g.id.into(), g.outer, before),
