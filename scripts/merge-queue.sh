@@ -180,11 +180,12 @@ tests() {
 
 # only_documents MAIN: the question of the job `changes` in checks.yml.
 only_documents() {
-    local path
+    local changed path
+    changed="$(git diff --name-only --no-renames "$1" HEAD)" || return 1
     while IFS= read -r path; do
         # A test compares docs/SETTINGS.md with the parser.
-        [[ "$path" != docs/SETTINGS.md && "$path" =~ ^(docs/.*|[^/]*\.md|LICENSE)$ ]] || return 1
-    done < <(git diff --name-only --no-renames "$1" HEAD)
+        [[ -n "$path" && "$path" != docs/SETTINGS.md && "$path" =~ ^(docs/.*|[^/]*\.md|LICENSE)$ ]] || return 1
+    done <<<"$changed"
 }
 
 limit_target() {
