@@ -861,4 +861,23 @@ mod cases {
         rig.rest();
         assert_eq!(marked(&rig), before);
     }
+
+    /// The pointer on its way over the titles of a group changes nothing in it, as in sway.
+    #[test]
+    fn the_pointer_over_a_hidden_tab_does_not_show_it() {
+        for look in [LookKind::Edge, LookKind::Retro] {
+            let mut rig = Rig::with(look);
+            rig.open();
+            rig.command("layout tabbed");
+            rig.open();
+            rig.rest();
+            let focused = rig.shell.wm.focused_window();
+            let bars = rig.shell.wm.visible_tab_bars();
+            rig.point(Point::new(640.0, 400.0));
+            for tab in &bars[0].tabs {
+                rig.point(tab.rect.center());
+                assert_eq!(rig.shell.wm.focused_window(), focused, "{look:?}");
+            }
+        }
+    }
 }
