@@ -32,6 +32,7 @@ libc = { workspace = true, optional = true }
 poise-config = { workspace = true }
 libc = { workspace = true }
 poise-presence = { workspace = true }
+poise-shell = { workspace = true }
 poise-shell-i3 = { workspace = true }
 poise-look-edge = { workspace = true }
 poise-testkit = { workspace = true }

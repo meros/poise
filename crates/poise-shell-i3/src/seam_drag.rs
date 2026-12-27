@@ -7,7 +7,7 @@ use poise_shell::{CursorShape, Effect, Effects, Engine};
 use poise_types::WindowId;
 
 use crate::ShellI3;
-use crate::pointer::DOUBLE_CLICK_MS;
+use crate::pointer::{DOUBLE_CLICK_MS, DOUBLE_CLICK_PX, window_at};
 
 const BTN_LEFT: u32 = 0x110;
 /// How far the pointer goes with the button down before an edge comes along: a hand is not quite
@@ -41,7 +41,7 @@ impl ShellI3 {
         {
             return false;
         }
-        let window = poise_input::hit_test(eng.scene(), at).and_then(|h| h.window_id);
+        let window = window_at(eng.scene(), at);
         window.is_none_or(|w| self.wm.is_draggable_tile(w) && !self.wm.is_inside_tile(w, at))
     }
 
@@ -93,7 +93,7 @@ impl ShellI3 {
         }
         let now = eng.now_ms();
         let double = self.seam.clicked.take().is_some_and(|(p, t)| {
-            now.saturating_sub(t) <= DOUBLE_CLICK_MS && (p.x - at.x).hypot(p.y - at.y) <= 4.0
+            now.saturating_sub(t) <= DOUBLE_CLICK_MS && p.distance_to(at) <= DOUBLE_CLICK_PX
         });
         if double {
             let events = self.wm.even_seams();

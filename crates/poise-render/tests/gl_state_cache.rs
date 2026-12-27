@@ -116,10 +116,7 @@ fn desk(gpu: &mut OffscreenGlesRenderer) -> Desk {
         );
         let n = scene.get_mut(node).unwrap();
         n.z_index = 10 + 3 * i as i32;
-        n.clip = Some(Squircle {
-            radius: 8.0 + 2.0 * i as f32,
-            exponent: 2.0 + 0.5 * i as f32,
-        });
+        n.clip = Some(Squircle::new(8.0 + 2.0 * i as f32, 2.0 + 0.5 * i as f32));
         windows.push(node);
     }
     let solid = scene.add_node(

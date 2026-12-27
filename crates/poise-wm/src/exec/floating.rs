@@ -558,7 +558,7 @@ impl WmState {
     pub(super) fn maximise_target(&mut self, target: Target, want: Option<bool>) -> CommandResult {
         let top = target.container.map(|id| self.toplevel(id));
         let top = top
-            .filter(|id| self.is_floating_toplevel(*id) && !self.is_scratchpad_hidden(*id))
+            .filter(|id| self.may_fill(*id) && !self.is_scratchpad_hidden(*id))
             .ok_or_else(|| CommandError::invalid("Only a floating window can be maximised"))?;
         self.set_maximised(top, want.unwrap_or(!self.containers[&top].maximised));
         Ok(())

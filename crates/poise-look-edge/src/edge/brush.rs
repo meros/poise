@@ -25,6 +25,8 @@ pub(crate) struct Place {
     pub(crate) opacity: f32,
     /// How much shows of the lines around the window.
     pub(crate) parts: f32,
+    /// The length of one pixel of the screen in the window's own coordinates.
+    pub(crate) scale: f32,
     pub(crate) animate: bool,
     pub(crate) spring: SpringConfig,
 }
@@ -37,6 +39,7 @@ pub(crate) struct Draw {
     z: i32,
     opacity: f32,
     clip: Option<Squircle>,
+    transform: Mat4,
 }
 
 impl Draw {
@@ -47,6 +50,7 @@ impl Draw {
             z,
             opacity: 1.0,
             clip: None,
+            transform: Mat4::IDENTITY,
         }
     }
 
@@ -88,6 +92,21 @@ impl Draw {
         self.clip((radius > 0.0).then(|| Squircle::new(radius, 2.0)))
     }
 
+    /// Less of it shows, by the factor `part`.
+    pub(super) const fn faded(mut self, part: f32) -> Self {
+        self.opacity *= part;
+        self
+    }
+
+    pub(super) const fn turned(mut self, transform: Mat4) -> Self {
+        self.transform = transform;
+        self
+    }
+
+    pub(super) const fn rect(&self) -> Rect {
+        self.rect
+    }
+
     pub(super) const fn clip(mut self, clip: Option<Squircle>) -> Self {
         self.clip = clip;
         self
@@ -118,7 +137,7 @@ impl Draw {
             self.opacity,
             None,
             self.clip,
-            Mat4::IDENTITY,
+            self.transform,
             self.kind,
         );
         let still = SpringConfig::snappy();

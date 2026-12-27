@@ -487,7 +487,7 @@ pub(super) fn scale_squircle(clip: Option<Squircle>, scale: f32) -> Option<Squir
     if (scale - 1.0).abs() <= 1e-4 {
         return clip;
     }
-    clip.map(|c| Squircle::new(c.radius * scale, c.exponent))
+    clip.map(|c| c.scaled(scale))
 }
 
 pub(super) fn scale_kind_geometry(kind: &SceneNodeKind, sx: f32, sy: f32) -> SceneNodeKind {

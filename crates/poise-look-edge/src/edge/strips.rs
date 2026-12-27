@@ -15,7 +15,7 @@ use crate::SceneReconciler;
 use crate::reconciler::remove_aux_node;
 
 /// Room beside the title in a pill.
-const PILL_PAD: f32 = 12.0;
+pub(super) const PILL_PAD: f32 = 12.0;
 
 const PILL_GAP: f32 = 2.0;
 

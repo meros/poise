@@ -2,7 +2,31 @@
 
 use poise_math::{Point, Rect};
 
+use poise_types::WindowId;
+
 use crate::ItemKey;
+
+/// Marks the hit tags of frames ([`frame_tag`]). The highest bit is for the tags of a look.
+const FRAME_TAG: u64 = 1 << 62;
+
+/// The hit tag (`HitTag::Shell`) of everything that a look draws of the frame of `window`: its
+/// border, its title bar and what is around them. So whose frame is at a point has one answer in
+/// every look, and nothing falls through to what is below.
+#[must_use]
+pub const fn frame_tag(window: WindowId) -> u64 {
+    debug_assert!(window.raw() < FRAME_TAG);
+    FRAME_TAG | window.raw()
+}
+
+/// The window of a [`frame_tag`]; `None` for any other tag.
+#[must_use]
+pub const fn window_of_frame(tag: u64) -> Option<WindowId> {
+    if tag >> 62 == 1 {
+        Some(WindowId(tag & !FRAME_TAG))
+    } else {
+        None
+    }
+}
 
 /// The user did something with a part of an item.
 #[derive(Debug, Clone, Copy, PartialEq)]

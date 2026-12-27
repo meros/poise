@@ -38,6 +38,7 @@ use poise_wm::{BoundWorkspace, Direction, Over, WindowCriteria, WmCommand, WmSta
 use crate::fingers::{Ends, Fingers};
 use crate::grid::{Extent, Grid, between};
 use crate::mode::{InputEvent, ModeOutcome, PointerButton};
+use crate::pointer::window_at;
 use crate::stage::Place;
 
 /// Finger travel, in logical pixels, from closed to open.
@@ -826,14 +827,16 @@ impl OverviewMode {
     /// or else the workspace whose picture it is.
     #[must_use]
     pub fn at(&self, scene: &SceneGraph, pos: Point) -> Option<Target> {
-        let hit = hit_test(scene, pos).and_then(|h| h.window_id);
-        let window = hit.or_else(|| match poise_input::hit_test_scene(scene, pos)? {
-            poise_input::SceneHit::Shell { tag, .. } => match SceneReconciler::slot_of_tag(tag)? {
-                (_, ItemKey::Window(w)) => Some(w),
-                (_, ItemKey::Group(_)) => None,
-            },
-            _ => None,
-        });
+        let window =
+            window_at(scene, pos).or_else(|| match poise_input::hit_test_scene(scene, pos)? {
+                poise_input::SceneHit::Shell { tag, .. } => {
+                    match SceneReconciler::slot_of_tag(tag)? {
+                        (_, ItemKey::Window(w)) => Some(w),
+                        (_, ItemKey::Group(_)) => None,
+                    }
+                }
+                _ => None,
+            });
         window.map(Target::Window).or_else(|| {
             // Its frame, which not every look has a window's name on.
             let frame = self.tiles.iter().rfind(|t| t.rect.contains(pos));

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use poise_desktop::{ItemKey, Part, SpaceId};
 use poise_math::{Mat4, Rect};
-use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind};
+use poise_scene::{HitTag, SceneGraph, SceneNodeId, SceneNodeKind};
 use poise_types::{OutputId, WindowId};
 
 /// What a node stands for, stable from one frame to the next.
@@ -54,6 +54,20 @@ pub(crate) struct Want {
     /// Nothing of the node or under it is drawn or hit outside this, in its own coordinates.
     pub clip_rect: Option<Rect>,
     pub tag: Option<Tag>,
+}
+
+impl Tag {
+    /// What the input layer says is here, so that nothing falls through to the window below.
+    fn hit(self) -> HitTag {
+        match self {
+            Self::Part(ItemKey::Window(w), _) | Self::Inert(ItemKey::Window(w)) => {
+                HitTag::Shell(poise_desktop::frame_tag(w))
+            }
+            Self::Client(_) | Self::Desktop(_) => HitTag::Auto,
+            // Of a group or of the menu, and of no window.
+            _ => HitTag::Shell(0),
+        }
+    }
 }
 
 impl Want {
@@ -153,6 +167,12 @@ impl Synced {
                     id
                 }
             };
+            let hit = want.tag.map_or(HitTag::Auto, Tag::hit);
+            if scene.get(id).is_some_and(|n| n.hit != hit)
+                && let Some(node) = scene.get_mut(id)
+            {
+                node.hit = hit;
+            }
             if let Some(tag) = want.tag {
                 self.tags.insert(id, tag);
             }

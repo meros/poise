@@ -9,7 +9,7 @@ use poise_wm::WmCommand;
 
 use crate::ShellI3;
 use crate::mode::{InputEvent, ModeOutcome, PointerButton};
-use crate::pointer::DragEdges;
+use crate::pointer::{DragEdges, window_at};
 
 /// Where the pointer was last, for focus that follows it.
 pub(crate) type PointerOver = (Option<WindowId>, Option<OutputId>);
@@ -34,21 +34,33 @@ impl ShellI3 {
         // The shell's menu and its notice take the pointer from the window below them.
         if self.pointer_over_menu(eng.scene(), at) || self.on_config_notice(at) {
             self.leave_seam(fx);
+            self.point_at_edge(eng, None, fx);
             return Handled::Yes;
         }
-        let ModeOutcome::ForwardToClient { hit } = outcome else {
+        let ModeOutcome::ForwardToClient { .. } = outcome else {
             self.leave_seam(fx);
+            self.point_at_edge(eng, None, fx);
             return Handled::Yes;
         };
         if self.hover_seam(eng, at, fx) {
+            self.edge_cursor_at(eng.scene(), None);
             return Handled::Yes;
         }
+        self.point_at_edge(eng, Some(at), fx);
         // Focus follows the mouse for windows; an exclusive layer surface keeps the keyboard.
         if !quiet && self.config.focus_follows_mouse.is_enabled() && !eng.world().seat().layer_focus
         {
-            self.focus_follows_pointer(eng, at, hit.and_then(|h| h.window_id), fx);
+            let window = window_at(eng.scene(), at);
+            self.focus_follows_pointer(eng, at, window, fx);
         }
         Handled::No
+    }
+
+    /// The cursor says which edge of a floating window is at `at`.
+    fn point_at_edge(&mut self, eng: &dyn Engine, at: Option<Point>, fx: &mut Effects) {
+        if let Some(shape) = self.edge_cursor_at(eng.scene(), at) {
+            fx.push(Effect::CursorShape(shape));
+        }
     }
 
     /// Focus what the pointer is over, honoring `focus_follows_mouse yes|always`.
@@ -81,7 +93,7 @@ impl ShellI3 {
         // entered nothing, as in sway, so the focus stays, for example with a workspace that
         // went to another output.
         let came_to_pointer = was_at.is_some_and(|was| {
-            let window = poise_input::hit_test(eng.scene(), was).and_then(|h| h.window_id);
+            let window = window_at(eng.scene(), was);
             (window, output_at(was)) == under
         });
         if came_to_pointer && !always {
@@ -139,7 +151,7 @@ impl ShellI3 {
         if pressed
             && self.stage.overview().is_none()
             && let Some(is_resize) = self.floating_modifier_drag(button, modifiers)
-            && let Some(win) = poise_input::hit_test(eng.scene(), at).and_then(|h| h.window_id)
+            && let Some(win) = window_at(eng.scene(), at)
         {
             let edges = |rect: Rect, pointer: Point| {
                 is_resize.then(|| {
@@ -204,7 +216,7 @@ impl ShellI3 {
 
     /// A click focuses the output it is on and brings a floating window to the front.
     fn focus_on_press(&mut self, eng: &mut dyn Engine, at: Point, fx: &mut Effects) {
-        let window = poise_input::hit_test(eng.scene(), at).and_then(|hit| hit.window_id);
+        let window = window_at(eng.scene(), at);
         let output = eng
             .world()
             .outputs()

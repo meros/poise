@@ -12,9 +12,11 @@ mod window;
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_desktop::{
-    Desktop, GroupId, Item, ItemKey, LookMetrics, Motion, Placement, Space, SpaceId,
+    Desktop, GroupId, Item, ItemKey, LookMetrics, Motion, Part, PartAt, Placement, Space, SpaceId,
+    window_of_frame,
 };
-use poise_math::{Rect, SpringConfig, Squircle};
+use poise_input::SceneHit;
+use poise_math::{Point, Rect, SpringConfig, Squircle};
 use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId, Transition};
 use poise_shell::World;
 use poise_types::{OutputId, WindowId};
@@ -128,6 +130,7 @@ pub struct SceneReconciler {
     metrics: (MetricsKey, LookMetrics),
     output_metrics: BTreeMap<OutputId, LookMetrics>,
     hovered_tab: Option<(GroupId, ItemKey)>,
+    hovered_button: Option<(WindowId, Part)>,
     /// Bumped by every change of the look's own state made from outside (hover, surfaces
     /// bound), so [`Self::reconcile_if_changed`] sees it.
     revision: u64,
@@ -184,6 +187,7 @@ impl SceneReconciler {
             metrics,
             output_metrics: BTreeMap::new(),
             hovered_tab: None,
+            hovered_button: None,
             revision: 0,
             last_inputs: None,
             settle: Settle::default(),
@@ -257,6 +261,40 @@ impl SceneReconciler {
     #[must_use]
     pub const fn hovered_tab(&self) -> Option<(GroupId, ItemKey)> {
         self.hovered_tab
+    }
+
+    /// Set the button of a title bar under the pointer. Returns whether it changed.
+    pub fn set_hovered_button(&mut self, hovered: Option<(WindowId, Part)>) -> bool {
+        if self.hovered_button == hovered {
+            return false;
+        }
+        self.hovered_button = hovered;
+        self.revision += 1;
+        true
+    }
+
+    pub(crate) const fn hovered_button(&self) -> Option<(WindowId, Part)> {
+        self.hovered_button
+    }
+
+    /// The part of a window's frame at `point`, in the scene as last drawn.
+    #[must_use]
+    pub fn part_at(&self, scene: &SceneGraph, point: Point) -> Option<PartAt> {
+        let SceneHit::Shell {
+            node_id,
+            tag,
+            local,
+        } = poise_input::hit_test_scene(scene, point)?
+        else {
+            return None;
+        };
+        let window = window_of_frame(tag)?;
+        let (part, _) = self.edge.part_at(scene, window, node_id, local)?;
+        Some(PartAt {
+            item: ItemKey::Window(window),
+            part,
+            rect: scene.world_bounds(node_id)?,
+        })
     }
 
     /// The group and the slot that a `SceneNodeKind::TabSlot` of this look stands for, from the

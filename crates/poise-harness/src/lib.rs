@@ -653,6 +653,11 @@ pub struct ClientState {
     pub pending_lock_configure: Option<(u32, u32, u32)>,
 
     pub last_configure_size: Option<(i32, i32)>,
+    /// The last configure of the toplevel had these states.
+    pub maximized: bool,
+    pub fullscreen: bool,
+    /// The last `xdg_toplevel.wm_capabilities`, as numbers of the protocol.
+    pub wm_capabilities: Vec<u32>,
     pub configure_count: usize,
     /// Whether the last `xdg_toplevel.configure` had `suspended`.
     pub suspended: bool,
@@ -678,6 +683,17 @@ pub struct ClientState {
     /// `wl_callback.done` events of frame callbacks asked for with
     /// [`WaylandTestClient::request_frame`].
     pub frames_done: usize,
+}
+
+/// What an app says about its title bar with `xdg-decoration`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppBar {
+    Server,
+    Client,
+    /// It has a decoration object and sets no mode.
+    LeavesOpen,
+    /// It makes no decoration object.
+    NeverAsks,
 }
 
 impl WaylandTestClient {
@@ -713,6 +729,13 @@ impl WaylandTestClient {
     }
 
     pub fn open_toplevel(&mut self, title: &str, app_id: &str) {
+        self.open_toplevel_asking(title, app_id, AppBar::NeverAsks);
+        self.commit_solid_shm_buffer(0xFF33_66AA);
+    }
+
+    /// Open a toplevel of an app that says before its first commit what it wants of its title
+    /// bar. It waits for the first configure and draws nothing yet.
+    pub fn open_toplevel_asking(&mut self, title: &str, app_id: &str, asks: AppBar) {
         let qh = self.queue.handle();
         let comp = self.state.compositor.as_ref().expect("wl_compositor");
         let wm_base = self.state.wm_base.as_ref().expect("xdg_wm_base");
@@ -721,6 +744,17 @@ impl WaylandTestClient {
         let toplevel = xdg_surf.get_toplevel(&qh, ());
         toplevel.set_title(title.to_string());
         toplevel.set_app_id(app_id.to_string());
+        if asks != AppBar::NeverAsks {
+            let mgr = self.state.decoration_mgr.as_ref();
+            let mgr = mgr.expect("zxdg_decoration_manager_v1");
+            let dec = mgr.get_toplevel_decoration(&toplevel, &qh, ());
+            match asks {
+                AppBar::Server => dec.set_mode(zxdg_toplevel_decoration_v1::Mode::ServerSide),
+                AppBar::Client => dec.set_mode(zxdg_toplevel_decoration_v1::Mode::ClientSide),
+                AppBar::LeavesOpen | AppBar::NeverAsks => {}
+            }
+            self.state.decoration = Some(dec);
+        }
         surface.commit();
 
         self.state.surface = Some(surface);
@@ -728,7 +762,6 @@ impl WaylandTestClient {
         self.state.toplevel = Some(toplevel);
 
         self.wait_for_configure();
-        self.commit_solid_shm_buffer(0xFF33_66AA);
     }
 
     pub fn open_layer_surface(&mut self, namespace: &str) {
@@ -1608,10 +1641,20 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for ClientState {
                     state.suspended = suspended;
                     state.log.push((Instant::now(), Told::Suspended(suspended)));
                 }
+                let has = |wanted: xdg_toplevel::State| {
+                    let wanted = (wanted as u32).to_ne_bytes();
+                    states.chunks_exact(4).any(|s| s == wanted)
+                };
+                state.maximized = has(xdg_toplevel::State::Maximized);
+                state.fullscreen = has(xdg_toplevel::State::Fullscreen);
                 if width > 0 && height > 0 {
                     state.last_configure_size = Some((width, height));
                     state.log.push((Instant::now(), Told::Size(width, height)));
                 }
+            }
+            xdg_toplevel::Event::WmCapabilities { capabilities } => {
+                let known = |c: &[u8]| u32::from_ne_bytes([c[0], c[1], c[2], c[3]]);
+                state.wm_capabilities = capabilities.chunks_exact(4).map(known).collect();
             }
             xdg_toplevel::Event::Close => {
                 state.close_requested = true;

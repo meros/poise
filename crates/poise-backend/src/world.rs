@@ -27,7 +27,8 @@ struct ClientSays {
     initial_configure_sent: bool,
     min_size: (i32, i32),
     max_size: (i32, i32),
-    size: (i32, i32),
+    /// Of its window geometry, when it sets one.
+    size: Option<(i32, i32)>,
 }
 
 fn client_says(surface: &WlSurface) -> ClientSays {
@@ -47,7 +48,7 @@ fn client_says(surface: &WlSurface) -> ClientSays {
             initial_configure_sent,
             min_size: (current.min_size.w, current.min_size.h),
             max_size: (current.max_size.w, current.max_size.h),
-            size: current.geometry.map_or((0, 0), |g| (g.size.w, g.size.h)),
+            size: current.geometry.map(|g| (g.size.w, g.size.h)),
         }
     })
 }
@@ -101,6 +102,13 @@ impl PoiseState {
         self.world.set_locked(self.session_lock.is_locked());
     }
 
+    /// The size of what a client has drawn, which is that of its window when it sets no geometry.
+    fn drawn_size(&self, sid: SurfaceId) -> Option<(i32, i32)> {
+        let surface = self.scene.surfaces.get(sid)?;
+        let drawn = surface.content_bounds(surface.live_buffer?);
+        Some((drawn.w.round() as i32, drawn.h.round() as i32))
+    }
+
     /// What `World` will know of a toplevel when it maps. The decoration wish is read, not taken,
     /// when `take` is false.
     fn toplevel_info(
@@ -120,12 +128,7 @@ impl PoiseState {
         let x11 = self.is_xwayland_surface(surface).then(|| X11Properties {
             class: app_id.clone(),
         });
-        let has_content = self
-            .scene
-            .surfaces
-            .get(sid)
-            .and_then(|s| s.live_buffer)
-            .is_some();
+        let drawn = self.drawn_size(sid);
         let decoration = if take {
             self.toplevel_policy.take_decoration_wish(&surface.id())
         } else {
@@ -144,8 +147,8 @@ impl PoiseState {
             max_size: says.max_size,
             decoration,
             urgent: false,
-            size: says.size,
-            has_content,
+            size: says.size.or(drawn).unwrap_or_default(),
+            has_content: drawn.is_some(),
             started_at,
         }
     }
@@ -272,12 +275,7 @@ impl PoiseState {
             says.title.as_deref(),
             says.app_id.as_deref(),
         );
-        let has_content = self
-            .scene
-            .surfaces
-            .get(sid)
-            .and_then(|s| s.live_buffer)
-            .is_some();
+        let drawn = self.drawn_size(sid);
         let changes = self.world.commit_window(
             window_id,
             WindowCommit {
@@ -285,8 +283,8 @@ impl PoiseState {
                 app_id: says.app_id,
                 min_size: says.min_size,
                 max_size: says.max_size,
-                size: says.size,
-                has_content,
+                size: says.size.or(drawn).unwrap_or_default(),
+                has_content: drawn.is_some(),
             },
         );
         if changes.any() {

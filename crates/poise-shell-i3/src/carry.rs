@@ -247,6 +247,11 @@ impl ShellI3 {
         at: Point,
         fx: &mut Effects,
     ) {
+        // A hand is not quite still when it clicks, and here that would undo the maximising.
+        let far = at.distance_to(carry.pressed_at) >= PICK_UP;
+        if !far && grab.is_none() && self.wm.is_filling(carry.window) {
+            return;
+        }
         // Made at the first motion, from where the press was: a press without motion leaves a
         // window that still animates alone.
         let grab = match grab {

@@ -1580,6 +1580,7 @@ name = "poise-look-edge"
 version = "0.10.0"
 dependencies = [
  "poise-desktop",
+ "poise-input",
  "poise-math",
  "poise-presence",
  "poise-scene",
@@ -1635,6 +1636,7 @@ dependencies = [
  "poise-math",
  "poise-presence",
  "poise-scene",
+ "poise-shell",
  "poise-shell-i3",
  "poise-testkit",
  "poise-types",

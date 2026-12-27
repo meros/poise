@@ -4,7 +4,7 @@
 //! all read; [`WindowPaint`] is the frame around it.
 
 use poise_desktop::{Desktop, FrameKind, Motion, Placement, Shown, Surroundings, View};
-use poise_math::{Mat4, Point, Rect, SpringConfig, Squircle};
+use poise_math::{Corners, Mat4, Point, Rect, SpringConfig, Squircle};
 use poise_scene::{
     CrossfadeParams, NodeView, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId, Transition,
 };
@@ -15,7 +15,7 @@ use super::nodes::{WindowNodes, set_node_rect, shadow_rect, update_node_if_chang
 use super::resize::{ResizeCrossfadeAnim, ResizeKind};
 use super::{OpenAnim, SceneReconciler, WindowVisualState};
 use crate::cover::{self, Dress};
-use crate::edge::{EdgeFrame, Place};
+use crate::edge::{EdgeFrame, Place, bar_between};
 use crate::journey::{Flight, place_ahead};
 
 /// What is true of a window in this frame.
@@ -68,6 +68,8 @@ struct WindowPaint {
     ring_clip: Option<Squircle>,
     /// On the small copy the ring keeps its width on screen: it grows outwards.
     ring_out: f32,
+    /// The length of one pixel of the screen in the window's own coordinates.
+    scale: f32,
     opacity: f32,
     has_blur: bool,
     has_shadow: bool,
@@ -250,10 +252,11 @@ impl SceneReconciler {
             radius: paint.outer_clip.map_or(0.0, |c| c.radius),
             opacity: paint.opacity,
             parts: paint.dress.parts,
+            scale: paint.scale,
             animate: animate_rect,
             spring: active_spring,
         };
-        self.draw_edge_window(scene, p, &paint.frame, &place, around.layer_effects);
+        self.draw_edge_window(scene, p, &paint.frame, &place, around.layer_effects, now_ms);
         self.window_nodes.insert(win, entry);
     }
 
@@ -433,17 +436,15 @@ impl SceneReconciler {
             .get(&win)
             .and_then(|n| scene.get(n.group_node))
             .map_or(target_rect, |n| n.local_rect);
+        let by = self.zoom_left(p, step, scene);
         let dress = match self.covers.crossing(win) {
             Some(c) => c.dress(goal, drawn_now),
             // On its way to another zoom, its border and corners keep their size on screen.
-            None => {
-                let by = self.zoom_left(p, step, scene);
-                Dress {
-                    border: goal.border * by,
-                    radius: goal.radius * by,
-                    ..goal
-                }
-            }
+            None => Dress {
+                border: goal.border * by,
+                radius: goal.radius * by,
+                ..goal
+            },
         };
         let border_w = dress.border;
         let corner_radius = dress.radius;
@@ -454,7 +455,14 @@ impl SceneReconciler {
         };
         let inner_radius = (corner_radius - border_w).max(0.0);
         let inner_clip = if inner_radius > 0.01 {
-            Some(self.config.window_corner(inner_radius))
+            // The title bar has the upper corners.
+            let barred = bar_between(target_rect, step.content_rect).is_some();
+            let corners = if barred {
+                Corners::Bottom
+            } else {
+                Corners::All
+            };
+            Some(self.config.window_corner(inner_radius).only(corners))
         } else {
             None
         };
@@ -514,6 +522,7 @@ impl SceneReconciler {
             inner_clip,
             ring_clip,
             ring_out,
+            scale: by / step.zoom,
             // The blur stays whole: what shows through the window is still blurred.
             opacity: style.opacity.unwrap_or(1.0),
             has_blur: blur.is_active(),

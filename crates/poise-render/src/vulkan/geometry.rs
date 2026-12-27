@@ -15,5 +15,5 @@ pub(super) fn parse_hex_linear_rgb(spec: &str) -> (bool, [f32; 3]) {
 }
 
 pub(super) fn scale_clip(clip: Option<Squircle>, k: f32) -> Option<Squircle> {
-    clip.map(|c| Squircle::new(c.radius * k, c.exponent))
+    clip.map(|c| c.scaled(k))
 }

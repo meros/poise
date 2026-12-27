@@ -8,7 +8,7 @@ use poise_desktop::FrameKind;
 use poise_math::{Rect, Size};
 use poise_types::Border;
 
-use crate::id::{NodeId, WorkspaceId};
+use crate::id::{NodeId, WindowId, WorkspaceId};
 use crate::state::WmState;
 use crate::tree::{Container, HideEdgeBorders, SmartBorders, WindowMeta};
 
@@ -160,9 +160,30 @@ impl WmState {
         place.translate(0.0, over.clamp(0.0, bar))
     }
 
+    /// Whether the floating container `id` can fill the work area: a dialog stays a dialog.
+    pub(crate) fn may_fill(&self, id: NodeId) -> bool {
+        let leaf = self.containers.get(&id).and_then(Container::as_leaf);
+        self.is_floating_toplevel(id) && leaf.is_none_or(|meta| meta.transient_for.is_none())
+    }
+
+    /// Whether `window` can fill the work area, or does.
+    #[must_use]
+    pub fn can_fill(&self, window: WindowId) -> bool {
+        let node = self.window_to_node.get(&window);
+        node.is_some_and(|id| self.may_fill(self.toplevel(*id)))
+    }
+
+    /// Whether `window` fills the work area.
+    #[must_use]
+    pub fn is_filling(&self, window: WindowId) -> bool {
+        let node = self.window_to_node.get(&window);
+        let top = node.and_then(|id| self.containers.get(&self.toplevel(*id)));
+        top.is_some_and(|c| c.floating && c.maximised)
+    }
+
     /// Whether the app of `id` may maximise it.
     pub(crate) fn can_maximise(&self, id: NodeId) -> bool {
-        self.is_floating_toplevel(id)
+        self.may_fill(id)
             && (self.workspace_of(id))
                 .and_then(|ws| self.workspaces.get(&ws))
                 .is_some_and(|ws| ws.floats)

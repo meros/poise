@@ -409,7 +409,7 @@ impl GlesPipeline {
             self.bind_scene(gl, pool_key, active_scissor);
             dst
         };
-        let (radius, exp) = clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent));
+        let (radius, exp) = clip.map_or((0.0, 2.0), Squircle::signed);
         let p = &self.backdrop_blur_prog;
         unsafe {
             gl.UseProgram(p.id);

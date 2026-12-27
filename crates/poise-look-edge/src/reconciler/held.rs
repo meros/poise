@@ -107,10 +107,11 @@ impl SceneReconciler {
             radius: seen.last_outer_clip.map_or(0.0, |c| c.radius),
             opacity: style.opacity.unwrap_or(1.0),
             parts: seen.dress.parts,
+            scale: 1.0 / p.zoom,
             animate: false,
             spring: self.config.spring,
         };
-        self.draw_edge_window(scene, p, &frame, &place, around.layer_effects);
+        self.draw_edge_window(scene, p, &frame, &place, around.layer_effects, now_ms);
         self.window_visuals.insert(
             window,
             WindowVisualState {

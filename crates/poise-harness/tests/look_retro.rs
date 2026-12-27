@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use poise_config::{LookKind, PoiseConfig};
 use poise_harness::input_client::InputTestClient;
-use poise_harness::{HeadlessCompositor, WaylandTestClient};
+use poise_harness::{AppBar, HeadlessCompositor, WaylandTestClient};
 
 const W: u32 = 1280;
 const H: u32 = 720;
@@ -22,6 +22,12 @@ fn retro() -> HeadlessCompositor {
     config.appearance.look = LookKind::Retro;
     config.xwayland = poise_config::XwaylandMode::Disable;
     HeadlessCompositor::start_with_config(W, H, config)
+}
+
+/// An app that leaves its title bar to the compositor.
+fn open(app: &mut WaylandTestClient, title: &str, app_id: &str) {
+    app.open_toplevel_asking(title, app_id, AppBar::Server);
+    app.commit_solid_shm_buffer(0xFF33_66AA);
 }
 
 fn find<'a>(node: &'a serde_json::Value, app_id: &str) -> Option<&'a serde_json::Value> {
@@ -50,7 +56,7 @@ fn click(ptr: &mut InputTestClient, x: u32, y: u32) {
 fn a_lone_window_is_told_the_size_inside_the_31_frame() {
     let comp = retro();
     let mut app = WaylandTestClient::connect(&comp.wayland_socket);
-    app.open_toplevel("Notes", "notes");
+    open(&mut app, "Notes", "notes");
     let size = app.wait_for_size((W as i32 - 2 * BORDER, H as i32 - 2 * BORDER - TITLE));
     assert_eq!(size, (W as i32 - 2 * BORDER, H as i32 - 2 * BORDER - TITLE));
 }
@@ -59,10 +65,10 @@ fn a_lone_window_is_told_the_size_inside_the_31_frame() {
 fn a_title_click_focuses_and_a_double_click_on_the_box_closes() {
     let comp = retro();
     let mut left = WaylandTestClient::connect(&comp.wayland_socket);
-    left.open_toplevel("Editor", "editor");
+    open(&mut left, "Editor", "editor");
     left.commit_solid_shm_buffer(0xffff_ffff);
     let mut right = WaylandTestClient::connect(&comp.wayland_socket);
-    right.open_toplevel("Cards", "cards");
+    open(&mut right, "Cards", "cards");
     right.commit_solid_shm_buffer(0xffff_ffff);
     comp.tick_ms(16.0);
     assert_eq!(find(&tree(&comp), "cards").unwrap()["focused"], true);
@@ -104,10 +110,10 @@ fn the_compositor_draws_31_title_bars() {
     config.xwayland = poise_config::XwaylandMode::Disable;
     let comp = HeadlessCompositor::start_with_gles(W, H, config, true);
     let mut left = WaylandTestClient::connect(&comp.wayland_socket);
-    left.open_toplevel("Editor - letter", "editor");
+    open(&mut left, "Editor - letter", "editor");
     left.commit_solid_shm_buffer(0xffff_ffff);
     let mut right = WaylandTestClient::connect(&comp.wayland_socket);
-    right.open_toplevel("Cards", "cards");
+    open(&mut right, "Cards", "cards");
     right.commit_solid_shm_buffer(0xffff_ffff);
     // The left window answers the configure that makes room for the right one: the layout
     // applies then (the settle rule).
@@ -138,10 +144,10 @@ fn menu_entry_y(index: u32) -> u32 {
 fn a_click_on_the_box_opens_the_system_menu_and_its_entries_act() {
     let comp = retro();
     let mut left = WaylandTestClient::connect(&comp.wayland_socket);
-    left.open_toplevel("Editor", "editor");
+    open(&mut left, "Editor", "editor");
     left.commit_solid_shm_buffer(0xffff_ffff);
     let mut right = WaylandTestClient::connect(&comp.wayland_socket);
-    right.open_toplevel("Cards", "cards");
+    open(&mut right, "Cards", "cards");
     right.commit_solid_shm_buffer(0xffff_ffff);
     comp.tick_ms(16.0);
 
@@ -175,7 +181,7 @@ fn a_click_on_the_box_opens_the_system_menu_and_its_entries_act() {
 fn a_click_outside_closes_the_menu_and_maximize_makes_the_window_fullscreen() {
     let comp = retro();
     let mut app = WaylandTestClient::connect(&comp.wayland_socket);
-    app.open_toplevel("Notes", "notes");
+    open(&mut app, "Notes", "notes");
     app.commit_solid_shm_buffer(0xffff_ffff);
     comp.tick_ms(16.0);
 

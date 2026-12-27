@@ -677,12 +677,11 @@ impl ShellI3 {
         self.wm.event(world, event)
     }
 
-    /// Where a toplevel that has not mapped yet would go: `window`, already in the copy `world`,
-    /// is opened into the copy `wm` as [`Event::WindowOpened`] would open it, and made fullscreen if it asked before its first commit. Nothing of the shell
-    /// changes; the engine reads the rect and the states off `wm` for the initial configure.
-    /// The first configure of a window that has not mapped (`Shell::preview_open`): worked
-    /// out on a copy of the WM. Until it maps, the windows already there keep their place,
-    /// their size and the focus (as in sway, only a mapped toplevel is in the layout).
+    /// The first configure of a window that has not mapped (`Shell::preview_open`): `window` is
+    /// opened into a copy of the WM as [`Event::WindowOpened`] would open it, and made fullscreen
+    /// if it asked before its first commit. The size is (0, 0) when the app chooses it. Nothing of
+    /// the shell changes: until it maps, the windows already there keep their place, their size and
+    /// the focus (as in sway, only a mapped toplevel is in the layout).
     pub(crate) fn open_preview(
         &mut self,
         world: &World,
