@@ -5,7 +5,8 @@ Smithay gives it the protocols, KMS, libinput and libseat. The window tree, the 
 renderer's frame and the look are Poise's own.
 
 This page says which part does what. The contracts between the parts are in
-[ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md).
+[ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md), and the principles behind layouts, input and motion in
+[PUT_PLACE_FOLLOW.md](PUT_PLACE_FOLLOW.md).
 
 - [The crates](#the-crates)
 - [Which file to open](#which-file-to-open)
