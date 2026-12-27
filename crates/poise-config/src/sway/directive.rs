@@ -111,7 +111,8 @@ impl ParseCtx {
             "poise_overview_gesture" => {
                 let fingers = value.and_then(parse_finger_count);
                 self.set(d, fingers, "expected 2..5 or off", |c, n| {
-                    c.overview_swipe_fingers = n;
+                    c.overview_swipe_fingers = (n > 0).then_some(n).into_iter().collect();
+                    c.workspace_swipe_fingers = n;
                 });
             }
             "poise_strip_gesture" => {

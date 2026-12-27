@@ -45,7 +45,7 @@ use self::state_cache::{CachedGl, GlStateCache};
 use crate::backend::{ActiveRendererKind, FrameStats, RenderError};
 use crate::graph::RenderGraph;
 use crate::wallpaper::WallpaperSource;
-use frame::lap_time;
+use frame::{GlesFrame, lap_time};
 use pipeline::GlesPipeline;
 
 pub use self::pool::target_allocations;
@@ -571,24 +571,26 @@ impl GlesRenderBackend {
         };
         stats.cpu.start = start;
 
+        let gles_frame = GlesFrame {
+            graph,
+            textures,
+            software_cursor_texture,
+            clear_color,
+            size: (out_w, out_h),
+            scale,
+            flip_y_on_present,
+            buffer_age,
+            is_10bit_target,
+        };
         let mut render_res: Result<(), RenderError> = Ok(());
         frame
             .with_context(|gl| {
                 let cache = self.gl_cache.clone();
                 render_res = self.execute_in_gl(
                     &CachedGl::new(gl, &cache),
-                    out_w,
-                    out_h,
-                    scale,
-                    flip_y_on_present,
-                    clear_color,
-                    graph,
-                    textures,
-                    software_cursor_texture,
+                    &gles_frame,
                     &mut stats,
                     readback_out,
-                    buffer_age,
-                    is_10bit_target,
                 );
             })
             .map_err(|e| RenderError::Backend(format!("gles with_context failed: {e}")))?;
