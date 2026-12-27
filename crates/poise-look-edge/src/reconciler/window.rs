@@ -270,6 +270,8 @@ impl SceneReconciler {
         let travels = self.passages.travels(p.space);
         let parent = p
             .space
+            // What is sticky stays with the user: it does not come and go with a workspace.
+            .filter(|s| !(p.sticky && self.passages.fades(*s)))
             .and_then(|s| self.space_groups.get(&s).copied())
             .unwrap_or(scene.root);
         // Let go over a picture, or moved from another one, it flies there above all of them,

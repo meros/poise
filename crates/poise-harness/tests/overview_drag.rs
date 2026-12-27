@@ -446,6 +446,7 @@ fn strip(columns: usize) -> (Desk, Vec<u64>, u64) {
     desk.run("workspace 2");
     let other = desk.open("other");
     desk.run("workspace 1");
+    desk.settle();
     (desk, windows, other)
 }
 

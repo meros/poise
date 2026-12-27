@@ -208,8 +208,8 @@ moves, swaps, resizes, windows that open or close, fullscreen, and a new scale.
 
 Scaling is wanted, and allowed, in seven places: `poise_window_scale`, a master-stack's stack that
 is zoomed out, the overview, windows that
-open and close, `workspace_transform`, a window in a panel, and a workspace that another one covers
-or uncovers when it goes to another screen. The look `retro` jumps and never animates.
+open and close, `workspace_transform`, a window in a panel, and a workspace that another one takes the
+place of or makes room for, by a switch or a move to another screen. The look `retro` jumps and never animates.
 
 The code is in the look's cross-fade and the renderer's cross-fade shaders. `never_stretch` and
 `resize_no_stretch` check every frame.

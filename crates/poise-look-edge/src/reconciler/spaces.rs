@@ -35,6 +35,9 @@ pub(super) struct SpaceSeen {
     /// On screen, or about to be.
     pub(super) visible: bool,
     pub(super) output: Option<OutputId>,
+    /// How far its strip was scrolled, when it showed whole and in its place: not in an overview,
+    /// a switcher or beside another one in a swipe.
+    pub(super) plain: Option<poise_math::Point>,
 }
 
 impl SceneReconciler {
@@ -42,6 +45,23 @@ impl SceneReconciler {
     #[must_use]
     pub fn space_group(&self, space: SpaceId) -> Option<SceneNodeId> {
         self.space_groups.get(&space).copied()
+    }
+
+    /// The spaces that showed whole and in their place in the last pass and do not show on that
+    /// output any more, with the output.
+    pub(crate) fn gone_from_view<'a>(
+        &'a self,
+        desktop: &'a Desktop,
+    ) -> impl Iterator<Item = (SpaceId, OutputId)> + 'a {
+        self.spaces_seen.iter().filter_map(|(&id, seen)| {
+            let output = seen.output.filter(|_| seen.visible)?;
+            let at = seen.plain?;
+            let gone = desktop.space(id).is_none_or(|s| {
+                // One that a swipe had moved aside is out of sight already.
+                s.output != Some(output) || (!s.view.is_visible() && s.view.offset == at)
+            });
+            gone.then_some((id, output))
+        })
     }
 
     /// Whether `space` has stopped moving, wherever it is drawn.
@@ -343,6 +363,7 @@ impl SceneReconciler {
                 SpaceSeen {
                     visible: space.view.is_visible(),
                     output: space.output,
+                    plain: passage::shows_plainly(space).then_some(space.view.offset),
                 },
             );
         }

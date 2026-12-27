@@ -64,7 +64,7 @@ pub fn hit_test_scene(scene: &SceneGraph, world_point: Point) -> Option<SceneHit
         match node.hit {
             HitTag::Inert => continue,
             HitTag::Shell(tag) => {
-                if let Some(local) = node_local_point(node, world_point) {
+                if let Some(local) = node_local_point(scene, node, world_point) {
                     return Some(SceneHit::Shell {
                         node_id: node.id,
                         tag,
@@ -109,7 +109,16 @@ pub fn hit_test_scene(scene: &SceneGraph, world_point: Point) -> Option<SceneHit
 }
 
 /// `world_point` in the node's local plane, when it falls inside the node and its clips.
-fn node_local_point(node: &poise_scene::ResolvedNode, world_point: Point) -> Option<Point> {
+fn node_local_point(
+    scene: &SceneGraph,
+    node: &poise_scene::ResolvedNode,
+    world_point: Point,
+) -> Option<Point> {
+    // Below something that takes no hits, the shell's own nodes take none either.
+    let takes_none = |(_, place): (_, poise_math::Rect)| place == poise_math::Rect::ZERO;
+    if scene.hit_place(node.id).is_some_and(takes_none) {
+        return None;
+    }
     if !node_clips_contain(node, world_point) {
         return None;
     }
@@ -268,6 +277,9 @@ mod tests {
             hit_test_scene(&scene, p),
             Some(SceneHit::Shell { tag: 9, .. })
         ));
+        scene.set_hit_place(scene.root, Some(Rect::ZERO));
+        assert_eq!(hit_test_scene(&scene, p), None, "it leaves");
+        scene.set_hit_place(scene.root, None);
         scene.get_mut(window).unwrap().hit = HitTag::Inert;
         assert_eq!(hit_test_scene(&scene, p), None);
     }

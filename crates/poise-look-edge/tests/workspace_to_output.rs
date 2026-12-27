@@ -1,6 +1,6 @@
 //! A workspace that goes to another output, as the look draws it frame by frame
 //! (`src/passage.rs`): it travels whole, what it covers sinks, what it leaves rises, and all three
-//! are one motion.
+//! are one motion. And a switch of workspace on one output, which is the same without the traveller.
 
 use std::collections::BTreeSet;
 
@@ -285,26 +285,137 @@ fn a_strip_travels_with_what_cuts_it() {
     assert!(RIGHT.intersection(last) == Some(last), "{last:?}");
 }
 
+/// Both stay around the middle of their screen: neither comes from a side.
 #[test]
-fn a_plain_switch_stays_a_cut_also_while_a_workspace_is_on_its_way() {
+fn a_switch_fades_one_out_and_the_other_in() {
     let (mut desk, [under, moved, covered]) = Desk::new(None);
+    let home = desk.drawn(moved[0]).unwrap().rect;
+    let (mut out, mut into) = (1.0, 0.0);
     desk.run("workspace 1");
-    desk.frame();
-    assert_eq!(desk.drawn(under[0]).unwrap().opacity, 1.0);
-    assert!(desk.drawn(moved[0]).is_none());
-    assert!(!desk.scene.has_active_animations());
-    // Another workspace on the target's screen while things move there: also a cut.
+    let mut film = Vec::new();
+    for i in 0..60 {
+        desk.frame();
+        let (up, down) = (desk.drawn(under[0]), desk.drawn(moved[0]));
+        let (up_now, down_now) = (
+            up.map_or(0.0, |d| d.opacity),
+            down.map_or(0.0, |d| d.opacity),
+        );
+        assert!(
+            up_now >= into && up_now - into < 0.25,
+            "frame {i}: {film:?}"
+        );
+        assert!(
+            down_now <= out && out - down_now < 0.25,
+            "frame {i}: {film:?}"
+        );
+        // As much as the one is there, the other is not.
+        assert!(
+            (up_now + down_now - 1.0).abs() < 0.02,
+            "frame {i}: {film:?}"
+        );
+        if let Some(up) = up {
+            assert!((up.rect.center().x - LEFT.center().x).abs() < 1.0, "{up:?}");
+            assert!(up.rect.w >= LEFT.w * 0.9, "{up:?}");
+        }
+        if let Some(down) = down {
+            assert!(home.expand(1.0).contains(down.rect.center()), "{down:?}");
+            assert!(
+                down.rect.w <= home.w && down.rect.w > home.w * 0.93,
+                "{down:?}"
+            );
+        }
+        assert_eq!(
+            desk.drawn(covered[0]).unwrap().opacity,
+            1.0,
+            "another screen"
+        );
+        (into, out) = (up_now, down_now);
+        film.push((into, out));
+    }
+    assert!((into, out) == (1.0, 0.0), "{film:?}");
+    assert!(
+        (film[2].0 > 0.05) && film[14].0 > 0.9,
+        "at once, and quick: {film:?}"
+    );
+    desk.rest();
+    let spaces = desk.wm.workspaces.keys();
+    let mut groups = spaces.filter_map(|ws| desk.fx.space_group((*ws).into()));
+    assert!(groups.next().is_none(), "at rest nothing is left of it");
+}
+
+#[test]
+fn a_switch_on_the_way_goes_on_from_there() {
+    let (mut desk, [under, moved, _]) = Desk::new(None);
+    desk.run("workspace 4");
+    let third = desk.open(&["t"]);
+    desk.rest();
+    let see = |desk: &Desk| {
+        [under[0], moved[0], third[0]].map(|w| desk.drawn(w).map_or(0.0, |d| d.opacity))
+    };
+    let mut last = see(&desk);
+    assert_eq!(last, [0.0, 0.0, 1.0]);
+    for (to, frames) in [("1", 5), ("2", 4), ("1", 5), ("4", 3), ("2", 90)] {
+        desk.run(&format!("workspace {to}"));
+        for i in 0..frames {
+            desk.frame();
+            let now = see(&desk);
+            for (was, is) in last.iter().zip(now) {
+                assert!((was - is).abs() < 0.25, "to {to}, {i}: {last:?} to {now:?}");
+            }
+            last = now;
+        }
+    }
+    assert_eq!(last, [0.0, 1.0, 0.0]);
+}
+
+#[test]
+fn to_and_from_an_empty_workspace() {
+    let (mut desk, [_, moved, _]) = Desk::new(None);
+    for (to, range) in [("9", 0.1..0.95), ("2", 0.05..0.9)] {
+        desk.run(&format!("workspace {to}"));
+        for _ in 0..4 {
+            desk.frame();
+        }
+        let midway = desk.drawn(moved[0]).unwrap().opacity;
+        assert!(range.contains(&midway), "to {to}: {midway}");
+        desk.rest();
+    }
+    assert_eq!(desk.drawn(moved[0]).unwrap().opacity, 1.0);
+}
+
+#[test]
+fn what_is_sticky_stands_still_in_a_switch() {
+    let (mut desk, _) = Desk::new(None);
+    let pip = desk.open(&["pip"])[0];
+    desk.run("floating enable, sticky enable");
+    desk.rest();
+    let before = desk.drawn(pip).map(|d| (d.rect, d.opacity));
+    desk.run("workspace 1");
+    for i in 0..60 {
+        desk.frame();
+        let now = desk.drawn(pip).map(|d| (d.rect, d.opacity));
+        assert_eq!(now, before, "frame {i}");
+    }
+}
+
+/// The new workspace, or the old one, goes to another place while things move there.
+#[test]
+fn a_switch_while_a_workspace_arrives() {
+    let (mut desk, [under, moved, covered]) = Desk::new(None);
     desk.run("move workspace to output R");
     for _ in 0..4 {
         desk.frame();
     }
-    assert!(desk.drawn(covered[0]).unwrap().opacity < 1.0);
+    let before = desk.drawn(covered[0]).unwrap().opacity;
+    assert!(before < 1.0);
     desk.run("workspace 3");
     desk.frame();
-    assert_eq!(desk.drawn(covered[0]).unwrap().opacity, 1.0);
-    assert!(desk.drawn(under[0]).is_none());
+    let now = desk.drawn(covered[0]).unwrap().opacity;
+    assert!((now - before).abs() < 0.25, "{before} {now}");
     desk.rest();
-    assert_eq!(desk.drawn(moved[0]).unwrap().opacity, 1.0);
+    assert_eq!(desk.drawn(covered[0]).unwrap().opacity, 1.0);
+    assert!(desk.drawn(moved[0]).is_none());
+    assert_eq!(desk.drawn(under[0]).unwrap().opacity, 1.0);
 }
 
 #[test]
@@ -316,6 +427,17 @@ fn without_motion_it_is_a_cut() {
     assert_eq!(desk.drawn(under[0]).unwrap().opacity, 1.0);
     assert!(desk.drawn(covered[0]).is_none());
     assert!(desk.drawn(moved[0]).unwrap().rect.x >= RIGHT.x);
+    assert!(!desk.scene.has_active_animations());
+}
+
+#[test]
+fn a_switch_without_motion_is_a_cut() {
+    let (mut desk, [under, moved, _]) = Desk::new(None);
+    desk.fx.look.config.animate_layout = false;
+    desk.run("workspace 1");
+    desk.frame();
+    assert_eq!(desk.drawn(under[0]).unwrap().opacity, 1.0);
+    assert!(desk.drawn(moved[0]).is_none());
     assert!(!desk.scene.has_active_animations());
 }
 
