@@ -3,8 +3,8 @@
 //! pointer already keeps it.
 
 use poise_config::{PoiseConfig, XwaylandMode};
+use poise_harness::HeadlessCompositor;
 use poise_harness::input_client::InputTestClient;
-use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use serde_json::Value;
 
 const BTN_LEFT: u32 = 0x110;
