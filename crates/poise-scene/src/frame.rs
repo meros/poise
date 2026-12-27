@@ -74,6 +74,12 @@ impl Geometry {
         Rect::new(x, y, w, h)
     }
 
+    /// Whether it has a ring that can be seen.
+    #[must_use]
+    pub fn has_ring(&self) -> bool {
+        self.ring > 0.01
+    }
+
     fn values(&self) -> [f64; N] {
         let ([x, y, w, h], [l, t, r, b]) = (self.outer, self.inset);
         let g = self;

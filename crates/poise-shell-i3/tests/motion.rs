@@ -319,6 +319,17 @@ fn a_window_that_shows_on_its_way_to_fullscreen_gets_there_whole() {
     }
 }
 
+/// A border that goes takes the rims of its window along, also when something else comes between.
+#[test]
+fn a_border_that_goes_leaves_nothing() {
+    let mut rig = Rig::new();
+    for border in ["none", "normal"] {
+        rig.run(&format!("[title=^w3$] border {border}"));
+        rig.run("resize grow width 40 px");
+        is_whole(&mut rig).expect("whole");
+    }
+}
+
 /// Without fullscreen: the overview leaves an output that has it out, and all of that output jumps
 /// back to its place. `follow.rs` of the look has fullscreen without the overview.
 const STEPS: &[&str] = &[
@@ -387,11 +398,15 @@ proptest! {
 
     /// What is at rest is drawn as if it had never been anywhere else.
     #[test]
-    fn rest_is_the_whole_picture(script in prop::collection::vec((0..STEPS.len() + 8, 0..6_usize, 0..12_u32), 1..8)) {
+    fn rest_is_the_whole_picture(script in prop::collection::vec((0..STEPS.len() + 12, 0..6_usize, 0..12_u32), 1..8)) {
         let mut rig = Rig::new();
         let mut log = String::new();
         for (what, pick, frames) in script {
-            let what = STEPS.get(what).copied().unwrap_or("[title=%] fullscreen toggle");
+            let what = match STEPS.get(what) {
+                Some(what) => what,
+                None if what % 3 == 0 => "[title=%] border toggle",
+                None => "[title=%] fullscreen toggle",
+            };
             log += &format!("{what} {pick} {frames}; ");
             match what {
                 "@overview" => rig.overview(),

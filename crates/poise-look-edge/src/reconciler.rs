@@ -84,6 +84,8 @@ struct WindowVisualState {
     last_shows: f32,
     /// How much was drawn of what is around it ([`Geometry::parts`]).
     last_parts: f32,
+    /// It had a ring, or the rest of one.
+    last_framed: bool,
     /// Not drawn only because something fullscreen covers it.
     under_cover: bool,
 }
@@ -393,8 +395,11 @@ impl SceneReconciler {
     /// time, and it is not waiting to be revealed or to take its normal height. Its springs run in
     /// the scene on their own.
     fn at_rest(&self, window: WindowId) -> bool {
-        // What is around it is painted by the look, as much as shows on its way to fullscreen.
-        let whole = |seen: &WindowVisualState| seen.last_parts == seen.goal.parts as f32;
+        // What is around it is painted by the look, as much as shows on its way to fullscreen, and
+        // its lines as long as it has a ring.
+        let whole = |seen: &WindowVisualState| {
+            seen.last_parts == seen.goal.parts as f32 && seen.last_framed == seen.goal.has_ring()
+        };
         self.window_visuals.get(&window).is_some_and(whole)
             && !self.settle.is_opening(window)
             && !self.settle.is_below(window)
