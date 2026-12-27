@@ -6,6 +6,7 @@ use poise_types::FillKey;
 use super::copies::srgb_to;
 use super::{Canvas, Colors, FrameContext, Sampled, clip_params, covers, quad_params};
 use crate::backend::RenderError;
+use crate::copies;
 use crate::edge_fill::edge_fill_texel;
 use crate::geometry::{
     Outline, QuadShape, quad_local_units, shown_size, texture_quad_transform, whole_shown,
@@ -163,7 +164,10 @@ impl FrameContext<'_> {
             && let Some(level) = self.pyramids.get(surface).and_then(|p| p.select(shown))
         {
             let uv = tex.source_uv(*src_rect);
-            return self.draw_linear(rec, canvas, m, size, level, uv, *opacity, shape);
+            let opaque = tex.opaque || buffer.opaque;
+            let decoding = copies::blends_in_srgb(*srgb_blend, color_description, opaque, *opacity)
+                .then(|| copies::decoding(&colors.space.primaries));
+            return self.draw_linear(rec, canvas, m, size, level, uv, *opacity, shape, decoding);
         }
         let src = if world_transform.is_pure_2d_translation() {
             Some(snapped_src(
@@ -332,7 +336,8 @@ impl FrameContext<'_> {
     }
 
     /// Draws a linear premultiplied target (a group, a thumbnail) through a clip. Its rows run
-    /// bottom first, hence `u_y_inverted`.
+    /// bottom first, hence `u_y_inverted`. With `srgb_blend`, how a thumbnail was decoded, it
+    /// blends as in sRGB.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_linear(
         &self,
@@ -344,25 +349,33 @@ impl FrameContext<'_> {
         src_uv: [f32; 4],
         opacity: f32,
         shape: QuadShape,
+        srgb_blend: Option<SurfaceColorTransform>,
     ) -> Result<(), RenderError> {
+        let program = if srgb_blend.is_some() {
+            Program::SurfaceFetch
+        } else {
+            Program::Surface
+        };
         self.draw(
             rec,
-            Program::Surface,
+            program,
             &quad_params(&transform, size, canvas.size_f32()),
             &shaders::surface::Params {
                 u_src_uv: src_uv,
                 u_y_inverted: 1,
                 u_opaque: 0,
-                u_srgb_blend: 0,
+                u_srgb_blend: if srgb_blend.is_some() { 2 } else { 0 },
                 u_shape: shape.rect,
                 u_corner_radii: shape.radii,
                 u_squircle_exp: shape.exponent,
                 u_opacity: opacity,
                 u_src_tf: TransferFunction::ExtendedLinear.shader_code() as i32,
                 u_power_exp: 2.2,
-                u_decode_scale: 1.0,
+                u_decode_scale: srgb_blend.map_or(1.0, |c| c.decode_scale),
                 u_undo_display_curve: 0,
-                u_gamut_mat: Mat3::IDENTITY.to_cols_array(),
+                u_gamut_mat: srgb_blend
+                    .map_or(Mat3::IDENTITY, |c| c.gamut_matrix)
+                    .to_cols_array(),
                 u_fill_key: [0.0; 4],
                 u_fill_key_tolerance: 0.0,
                 u_fill_key_ramp: 0.0,

@@ -657,4 +657,70 @@ fn only_the_user_says_again_where_the_next_window_opens() {
     assert_eq!(opens(&wm, a).expect("alone again").serial, chosen);
     wm.run_commands("layout tabbed");
     assert_eq!(opens(&wm, a), None);
+    // In dwindle there is always a place; it shows when the user picks another one.
+    wm.run_commands("poise_engine dwindle");
+    assert_eq!(opens(&wm, a), None);
+    wm.run_commands("poise_layout preselect up");
+    let picked = opens(&wm, a).expect("the user picked it");
+    assert_eq!(picked.side, poise_desktop::Side::Top);
+    wm.run_commands("poise_layout preselect up");
+    assert!(opens(&wm, a).expect("again").serial > picked.serial);
+    wm.run_commands("poise_layout preselect off");
+    assert_eq!(opens(&wm, a), None);
+}
+
+/// A stack that is zoomed out fills its place on screen, border included, while its clients are
+/// told a larger size.
+#[test]
+fn a_zoomed_out_tile_fills_its_place() {
+    let mut wm = wm();
+    let (a, _) = wm.open_window("a", "foot");
+    let (b, _) = wm.open_window("b", "foot");
+    wm.run_commands("poise_engine master-stack");
+    let mut cache = DesktopCache::default();
+    let (m, styles) = (metrics(&wm), BTreeMap::new());
+    let before = cache.desktop(&wm, &m, &styles).clone();
+    wm.run_commands("poise_layout stack_zoom 50");
+    let now = cache.desktop(&wm, &m, &styles).clone();
+    let of = |d: &poise_desktop::Desktop, w| d.placement(w).expect("placed").clone();
+    assert_eq!(of(&now, a).view, None);
+    let (old, new) = (of(&before, b), of(&now, b));
+    assert_eq!(new.place(), old.outer);
+    // Its frame stands still.
+    assert_eq!(new.motion, Motion::Jump);
+    assert_eq!(new.view.map(|v| v.motion), Some(Motion::Jump));
+    assert_eq!(wm.window_rect(b), Some(old.outer));
+    assert_eq!(new.view.map(|v| v.scale), Some(0.5));
+    assert_eq!(new.plan.shown_scale, 0.5);
+    assert_eq!(new.frame.style.border_width, Some(4.0));
+    let shown = Rect::new(
+        new.outer.center().x + (new.content.x - new.outer.center().x) * 0.5,
+        new.outer.center().y + (new.content.y - new.outer.center().y) * 0.5,
+        new.content.w * 0.5,
+        new.content.h * 0.5,
+    );
+    assert!(shown.approx_eq(old.content, 0.01), "{shown:?} {old:?}");
+    // A scale of its own comes on top.
+    wm.run_commands("[title=b] poise_window_scale 0.5");
+    let own = of(cache.desktop(&wm, &m, &styles), b);
+    assert_eq!(own.view.map(|v| v.scale), Some(0.25));
+    assert_eq!(own.outer, new.outer);
+    wm.run_commands("[title=b] poise_window_scale reset");
+    cache.desktop(&wm, &m, &styles);
+    // Carried by the pointer it keeps its size, and each step is what a full build gives (the
+    // cache checks that itself).
+    assert!(wm.begin_tiled_drag(b, old.outer.center()));
+    let held = of(cache.desktop(&wm, &m, &styles), b);
+    assert_eq!(held.plan.size, new.plan.size);
+    let mut at = old.outer.center();
+    for _ in 0..3 {
+        at.x -= 40.0;
+        wm.carry_tile(at);
+        let step = of(cache.desktop(&wm, &m, &styles), b);
+        assert_eq!(step.view.map(|v| v.scale), held.view.map(|v| v.scale));
+    }
+    wm.cancel_tiled_drag();
+    wm.run_commands("poise_layout stack_zoom off");
+    let back = of(cache.desktop(&wm, &m, &styles), b);
+    assert_eq!((back.outer, back.plan.size), (old.outer, old.plan.size));
 }

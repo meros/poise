@@ -126,6 +126,11 @@ impl WmState {
             WmCommand::MoveDirectionBy { direction, px } => {
                 self.move_direction(target, direction, px, events)
             }
+            WmCommand::MoveShown {
+                direction,
+                px,
+                beyond,
+            } => self.move_shown(target, direction, px, beyond, events),
             WmCommand::MovePosition {
                 target: position,
                 absolute,
@@ -262,7 +267,12 @@ impl WmState {
         events.push(WmEvent::ContainerChanged { node, change });
     }
 
-    fn announce_window(&self, node: NodeId, change: ContainerChange, events: &mut Vec<WmEvent>) {
+    pub(crate) fn announce_window(
+        &self,
+        node: NodeId,
+        change: ContainerChange,
+        events: &mut Vec<WmEvent>,
+    ) {
         if self.is_window(node) {
             self.announce(node, change, events);
         }

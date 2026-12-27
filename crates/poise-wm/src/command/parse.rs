@@ -17,7 +17,7 @@ use super::{
 use crate::gaps::{GapChange, parse_gap};
 use crate::glass::LayerEffectsError;
 use crate::layout::{
-    Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, ScrollCommand, WidthChange,
+    Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, ScrollCommand, WidthChange, ZoomChange,
 };
 use crate::tree::LayoutMode;
 use crate::workspace_transform::WorkspaceTransformTarget;
@@ -450,6 +450,7 @@ fn parse_workspace_engine(rest: &[&str], full: &str) -> Result<WmCommand, ParseC
         Some("scrolling" | "scroll" | "strip") => {
             Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::Scrolling))
         }
+        Some("dwindle" | "bsp") => Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::Dwindle)),
         _ => Err(ParseCommandError::Unknown(full.to_string())),
     }
 }
@@ -958,8 +959,10 @@ fn parse_workspace_transform(args: &[String]) -> Result<WmCommand, ParseCommandE
 }
 
 /// `poise_layout master_count +1|-1|<n>`, `master_ratio +5|-5|<percent>`,
+/// `stack_zoom toggle|on|off|+10|-10|<percent>`, `promote`,
 /// `column_width cycle|+10|-10|<n>ppt|<n>px`, `scroll <px>|end|center`, `center`,
-/// `consume left|right`, `expel`.
+/// `consume left|right`, `expel`, `toggle_split`, `swap_split`, `balance`,
+/// `preselect left|right|up|down|off`.
 fn parse_engine_command(words: &[&str]) -> Option<EngineCommand> {
     let adjust = |word: &str| -> Option<Adjust> {
         let value: f32 = word.trim_end_matches("ppt").parse().ok()?;
@@ -973,6 +976,17 @@ fn parse_engine_command(words: &[&str]) -> Option<EngineCommand> {
     match (words.first()?.to_ascii_lowercase().as_str(), &words[1..]) {
         ("master_count", [n]) => adjust(n).map(EngineCommand::MasterCount),
         ("master_ratio", [n]) => adjust(n).map(EngineCommand::MasterRatio),
+        ("stack_zoom", [w]) => Some(EngineCommand::StackZoom(
+            match w.to_ascii_lowercase().as_str() {
+                "toggle" => ZoomChange::Toggle,
+                "on" => ZoomChange::On,
+                "off" => ZoomChange::Off,
+                w => {
+                    ZoomChange::To(adjust(w).filter(|a| !matches!(a, Adjust::Set(v) if *v <= 0.0))?)
+                }
+            },
+        )),
+        ("promote", []) => Some(EngineCommand::Promote),
         ("column_width", [w]) => {
             let w = w.to_ascii_lowercase();
             let change = if w == "cycle" {
@@ -1011,6 +1025,11 @@ fn parse_engine_command(words: &[&str]) -> Option<EngineCommand> {
         ("center", []) => Some(EngineCommand::Scroll(ScrollCommand::Center)),
         ("consume", [dir]) => Direction::parse(dir).map(EngineCommand::Consume),
         ("expel", []) => Some(EngineCommand::Expel),
+        ("toggle_split", []) => Some(EngineCommand::ToggleSplit),
+        ("swap_split", []) => Some(EngineCommand::SwapSplit),
+        ("balance", []) => Some(EngineCommand::Balance),
+        ("preselect", [w]) if w.eq_ignore_ascii_case("off") => Some(EngineCommand::Preselect(None)),
+        ("preselect", [dir]) => Direction::parse(dir).map(|d| EngineCommand::Preselect(Some(d))),
         _ => None,
     }
 }

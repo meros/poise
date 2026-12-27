@@ -179,18 +179,42 @@ impl Stage {
 
     /// The window drawn alone, all of it from one buffer.
     fn plain(&mut self, gpu: &mut Gpu, id: u64, px: [u8; 4]) -> RgbaFrame {
-        let size = (self.clip_size.0 as u32, self.clip_size.1 as u32);
+        let kind = SceneNodeKind::SurfaceInstance {
+            surface: self.surface,
+            window: None,
+            use_frozen_snapshot: false,
+        };
+        self.alone(gpu, id, px, 1, kind)
+    }
+
+    /// [`Self::plain`], drawn from the small copy of a buffer four times as wide and high.
+    fn copied(&mut self, gpu: &mut Gpu, id: u64, px: [u8; 4]) -> RgbaFrame {
+        let kind = SceneNodeKind::CloneNode {
+            source: self.surface,
+            window: None,
+            prefer_mipmapped: true,
+            cut: None,
+        };
+        self.alone(gpu, id, px, 4, kind)
+    }
+
+    fn alone(
+        &mut self,
+        gpu: &mut Gpu,
+        id: u64,
+        px: [u8; 4],
+        times: u32,
+        kind: SceneNodeKind,
+    ) -> RgbaFrame {
+        let (w, h) = self.clip_size;
+        let size = (w as u32 * times, h as u32 * times);
         gpu.import(id, size, &flat(px, size));
         self.scene.surfaces.commit_buffer(
             self.surface,
             Some(buffer(id, size, px[3] == 255)),
             vec![],
         );
-        self.scene.get_mut(self.window).unwrap().kind = SceneNodeKind::SurfaceInstance {
-            surface: self.surface,
-            window: None,
-            use_frozen_snapshot: false,
-        };
+        self.scene.get_mut(self.window).unwrap().kind = kind;
         gpu.render(&self.scene, &self.output)
     }
 
@@ -380,4 +404,46 @@ fn a_fade_of_linear_light_is_invisible_on_an_hdr_output() {
 #[test]
 fn a_fade_of_linear_light_is_invisible_in_a_faded_window_on_an_hdr_output() {
     check_linear_light(&ColorDescription::hdr10_bt2020_pq(1000.0, 203.0), 0.7);
+}
+
+/// In the overview a window is drawn from a small copy of its picture. It is as see-through there
+/// as on its workspace.
+#[test]
+fn a_window_drawn_from_its_small_copy_is_as_see_through() {
+    const FULL: u64 = 100;
+    const LARGE: u64 = 200;
+    let hdr10 = ColorDescription::hdr10_bt2020_pq(1000.0, 203.0);
+    let mut failures = Vec::new();
+    for (path, gpu) in &mut Gpu::all() {
+        gpu.import(BACKDROP, (OUT.w as u32, OUT.h as u32), &backdrop());
+        let mut id = 0;
+        for output in [ColorDescription::srgb(), hdr10.clone()] {
+            for (colour, px, _) in SAME {
+                for opacity in [1.0, 0.6] {
+                    id += 1;
+                    let mut stage =
+                        Stage::new((200.0, 150.0), opacity, false).with_colors(None, &output);
+                    let want = stage.plain(gpu, FULL + id, px);
+                    let got = stage.copied(gpu, LARGE + id, px);
+                    let graph = RenderGraph::compile(&stage.scene, OUT, vec![OUT]);
+                    assert_eq!(poise_render::copies::wanted(&graph).len(), 1);
+                    let off = (0..got.height)
+                        .flat_map(|y| (0..got.width).map(move |x| (x, y)))
+                        .map(|(x, y)| {
+                            let (g, w) = (got.pixel(x, y), want.pixel(x, y));
+                            (0..4).map(|i| g[i].abs_diff(w[i])).max().unwrap()
+                        })
+                        .max()
+                        .unwrap();
+                    if off > TOLERANCE {
+                        failures.push(format!(
+                            "{path}, {colour}, opacity {opacity}, HDR {}: off by {off}",
+                            output.is_hdr()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

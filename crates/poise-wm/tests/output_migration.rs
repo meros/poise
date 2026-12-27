@@ -141,6 +141,25 @@ fn moving_visible_workspace_away_gives_source_output_a_workspace() {
     wm.check_invariants().unwrap();
 }
 
+/// As sway: criteria select the workspace of what they match, and a direction counts from there.
+#[test]
+fn criteria_say_which_workspace_goes_to_the_output() {
+    let (mut wm, edp, dp) = laptop_plus_external();
+    wm.apply(WmCommand::FocusOutput(dp));
+    let (window, _) = wm.open_window("mail", "mail");
+    let id = wm.window_to_node[&window].raw();
+    let ws = wm.outputs[&dp].active_workspace;
+    wm.apply(WmCommand::FocusOutput(edp));
+    wm.open_window("term", "foot");
+    let front = wm.outputs[&edp].active_workspace;
+    let (_, results) = wm.run_commands(&format!("[con_id={id}] move workspace to output left"));
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    assert_eq!(wm.workspaces[&ws].output, Some(edp));
+    assert_eq!(wm.outputs[&edp].active_workspace, ws);
+    assert_eq!(wm.workspaces[&front].output, Some(edp));
+    wm.check_invariants().unwrap();
+}
+
 #[test]
 fn removing_every_output_then_replugging_adopts_orphans() {
     let (mut wm, edp, dp) = laptop_plus_external();

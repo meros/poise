@@ -5,10 +5,13 @@
 #   dev/release.sh COMMIT             check, and print the release as it will read. Changes nothing
 #   dev/release.sh --publish COMMIT   the same checks, then the tag and the release. Public at once
 #
-# The version is the one in the commit's Cargo.toml, and the tag is v<version>. It is refused unless
+# The version is the one in the commit's Cargo.toml, and the tag is v<version>. The text is that
+# version's section in main's newest notes, so that a limit found after the commit reaches the release
+# without another commit to test. It says so when the file in the tag reads differently.
+# It is refused unless
 # - the commit is on main at GitHub,
 # - the workflows Checks and Main passed on exactly this commit,
-# - the notes have a section `## <version>`,
+# - main's notes have a section `## <version>`,
 # - the tag does not exist, or is on this commit from a try that stopped halfway.
 #
 # Before a release, by hand (nothing here can see it):
@@ -47,6 +50,9 @@ notes() {
         -e "s,\]\(\.\./,](https://github.com/$2/blob/v$1/,g"
 }
 
+# The same from the notes in commit $1, for version $2 of repository $3. Empty without the file.
+notes_at() { { git show "$1:docs/RELEASE_NOTES.md" 2>/dev/null || true; } | notes "$2" "$3"; }
+
 # How workflow $1 ended on the commit, from the list in $runs.
 passed() {
     local id status conclusion url
@@ -73,7 +79,7 @@ main() {
     [[ $# == 1 && "$1" != -* ]] || refuse "usage: dev/release.sh [--publish] COMMIT"
     cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-    local sha repo version tag name runs text on
+    local sha repo version tag name runs text tagged on
     git fetch --quiet origin main
     sha="$(git rev-parse --verify --quiet "$1^{commit}")" || refuse "no commit $1"
     repo="$(git remote get-url origin | sed -E 's,^.*github\.com[:/],,; s,\.git$,,')"
@@ -87,8 +93,19 @@ main() {
         --json databaseId,workflowName,event,headBranch,status,conclusion,createdAt,url)"
     passed Checks
     passed Main
-    text="$({ git show "$sha:docs/RELEASE_NOTES.md" 2>/dev/null || true; } | notes "$version" "$repo")"
-    [[ -n "${text//[[:space:]]/}" ]] || problem "docs/RELEASE_NOTES.md has no section '## $version'"
+    text="$(notes_at origin/main "$version" "$repo")"
+    tagged="$(notes_at "$sha" "$version" "$repo")"
+    if [[ -z "${text//[[:space:]]/}" ]]; then
+        problem "docs/RELEASE_NOTES.md on main has no section '## $version'"
+    else
+        echo "release: the text is docs/RELEASE_NOTES.md on main, $(git rev-parse --short=12 origin/main)" >&2
+        if [[ "$text" == "$tagged" ]]; then
+            echo "release: the file in the tag, ${sha:0:12}, says the same" >&2
+        else
+            echo "release: the file in the tag, ${sha:0:12}, DIFFERS (- in the tag, + in the release):" >&2
+            diff <(printf '%s\n' "$tagged") <(printf '%s\n' "$text") | sed -nE 's/^</-/p; s/^>/+/p' >&2 || true
+        fi
+    fi
     on="$(git ls-remote origin "refs/tags/$tag" | cut -f1)"
     [[ -z "$on" || "$on" == "$sha" ]] || problem "$tag exists, on ${on:0:12}. A tag never moves: take the next version"
     if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then problem "the release $tag exists"; fi

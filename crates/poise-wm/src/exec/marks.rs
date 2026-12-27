@@ -124,6 +124,14 @@ impl WmState {
 
         let workspaces = (self.workspace_of(id), self.workspace_of(other));
         let focused = self.focused_node;
+        // An engine with an order of its own does not see the tree change.
+        let (here, there) = workspaces;
+        for ws in [here, there.filter(|_| here != there)]
+            .into_iter()
+            .flatten()
+        {
+            self.with_engine(ws, |engine, view| engine.swap_windows(view, id, other));
+        }
         self.swap_places(id, other);
         self.lifted = Some(id);
         // Focus stays on the workspace it was on: the other container is in its place now.
