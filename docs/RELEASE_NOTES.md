@@ -17,6 +17,14 @@ each release says which pair was tested together. Tags never move. The `main` br
 and passes the same automatic checks, but has been used for less time. Fixes go into the next
 version; older versions get none, and no support is promised ([SCOPE.md](SCOPE.md)).
 
+## Not released yet
+
+- **Dwindle:** `poise_engine dwindle` tiles by itself, as in Hyprland: each new window takes half of
+  the focused one, along its longer side. `poise_layout preselect left` picks the side of the next
+  one. It has no default key. Before `ctl back` to an older build, set those workspaces to
+  `poise_engine manual`, or all windows are laid out anew. [How it works](LAYOUTS.md#dwindle)
+- **Swap:** `swap container with` works between two windows of a scrolling strip. It did nothing.
+
 ## 0.10.0
 
 This is the first tagged release of Poise, a tiling Wayland compositor for Linux written in Rust
@@ -56,8 +64,8 @@ New users can skip to "Install, and go back". If you ran a build that says 0.9.0
   one comes back by itself. `poise-host ctl back` returns to the old one when you want.
 - **Workspace overview:** View all workspaces as live pictures with three or four fingers up, or
   `Super+Tab` when you have no config of your own.
-- **Layouts and snapping:** Use sway's manual tree, a dwindle layout as in Hyprland, a
-  master-stack layout, or a scrolling strip per workspace, plus window snapping.
+- **Layouts and snapping:** Use sway's manual tree, a master-stack layout, or a scrolling strip per
+  workspace, plus window snapping.
 - **Look:** A coloured focus ring, shadows, and glass tabs.
 - **Private windows:** Mark windows as private to keep them out of screen shares.
 - **AI agent socket:** An optional socket for AI agents, off by default.
@@ -120,11 +128,6 @@ Full steps are in [INSTALL.md](INSTALL.md).
 - **Launch workspace:** An app opens on the workspace where you started it, even if it starts
   slowly and you have already moved on.
 - **Gaps:** Works as in sway, with per-side, per-workspace, negative, and plus/minus/toggle gaps.
-- **Dwindle:** `poise_engine dwindle` tiles by itself: each new window takes half of the focused one,
-  along its longer side. `poise_layout preselect left` picks the side of the next one. It has no
-  default key. Before `ctl back` to an older build, set those workspaces to `poise_engine manual`,
-  or all windows are laid out anew. [How it works](LAYOUTS.md#dwindle)
-- **Swap:** `swap container with` works between two windows of a scrolling strip. It did nothing.
 - **Master-stack:** `poise_layout stack_zoom toggle` shows the windows beside the master zoomed out,
   and `poise_layout promote` makes the focused window the master. Neither has a default key. X11
   apps look less sharp when zoomed out. [How it works](LAYOUTS.md#zoom-out-the-stack-and-promote)
