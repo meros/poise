@@ -276,8 +276,7 @@ keeps its speed. The WM and the look never handle a speed themselves: `SceneGrap
 
 How the workspaces are shown is one part of the shell, the stage
 (`crates/poise-shell-i3/src/stage.rs`). It starts from the window manager's desktop and changes
-`view` on spaces and windows before the look draws, for a swipe, for a switch without one
-(`slide.rs`, the same movement: [LOOK_EDGE.md](LOOK_EDGE.md#motion)) or for the overview
+`view` on spaces and windows before the look draws, for a swipe or for the overview
 (`overview.rs`). No client is told anything, and IPC reports the layout as it is.
 
 - A touchpad gesture reaches the shell at its begin. The shell takes it, gives it to the client, or

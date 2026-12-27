@@ -3,10 +3,9 @@
 //!
 //! The WM's desktop says where every space is by itself: at rest, or where `workspace_transform`
 //! put it. The stage starts from that and shows the spaces in another arrangement: side by side
-//! while a swipe moves them ([`crate::swipe`]) or after a switch without one ([`crate::slide`]),
-//! or as the overview ([`crate::overview`]). What it gives the look is a copy of the desktop.
-//! `content`, `plan` and the desktop that the engine reads stay the WM's, so no app is told
-//! anything.
+//! while a swipe moves them ([`crate::swipe`]), or as the overview ([`crate::overview`]). What it
+//! gives the look is a copy of the desktop. `content`, `plan` and the desktop that the engine
+//! reads stay the WM's, so no app is told anything.
 //!
 //! One place decides how a space is shown at any time. While the overview is up that is the
 //! stage: it keeps the places the spaces had when it opened, and a `workspace_transform` that
@@ -16,14 +15,13 @@
 use std::collections::BTreeMap;
 
 use poise_config::Keymap;
-use poise_desktop::{Desktop, Slide, Space, SpaceId, View};
+use poise_desktop::{Desktop, Space, SpaceId, View};
 use poise_math::Rect;
 use poise_shell::World;
 use poise_types::OutputId;
 use poise_wm::{WmState, WorkspaceId};
 
 use crate::overview::{OverviewKey, OverviewMode, Released};
-use crate::slide::{self, Showed, WorkspaceSlide};
 use crate::swipe::{SwipeKey, WorkspaceSwipe};
 
 /// What the stage shows besides the WM's desktop. When it changes, the look draws again.
@@ -51,7 +49,6 @@ pub struct Place {
     pub view: View,
     pub clip: Rect,
     pub enter_from: Option<View>,
-    pub slide: Option<Slide>,
 }
 
 impl Place {
@@ -60,7 +57,6 @@ impl Place {
             view: space.view,
             clip: space.clip,
             enter_from: space.enter_from,
-            slide: space.slide,
         }
     }
 
@@ -68,7 +64,6 @@ impl Place {
         space.view = self.view;
         space.clip = self.clip;
         space.enter_from = self.enter_from;
-        space.slide = self.slide;
     }
 }
 
@@ -83,16 +78,6 @@ pub struct Stage {
     told_open: bool,
     /// A swipe between workspaces, held or settling.
     swipe: Option<WorkspaceSwipe>,
-    /// The outputs that go from one workspace to another without fingers.
-    slides: Vec<WorkspaceSlide>,
-    /// What each output showed at the last look, which was at this build of the WM's desktop.
-    showed: (Option<u64>, BTreeMap<OutputId, Showed>),
-    /// Where each workspace was then.
-    homes: BTreeMap<WorkspaceId, OutputId>,
-    /// How far to the right of their goal the workspaces of an output are drawn.
-    behind: BTreeMap<OutputId, f32>,
-    /// The swipe began while the workspaces were moving, and has not been drawn yet.
-    catches: bool,
     begun: u64,
     start: Option<Start>,
     /// The WM's build and the arrangement that were drawn last.
@@ -105,11 +90,8 @@ pub struct Stage {
 impl Stage {
     /// The WM's desktop is shown as it is.
     #[must_use]
-    pub fn at_rest(&self) -> bool {
-        self.overview.is_none()
-            && self.leaving.is_none()
-            && self.swipe.is_none()
-            && self.slides.is_empty()
+    pub const fn at_rest(&self) -> bool {
+        self.overview.is_none() && self.leaving.is_none() && self.swipe.is_none()
     }
 
     /// `overview` or `normal`, for IPC and the agents.
@@ -180,8 +162,8 @@ impl Stage {
 
     /// Something still finds its place, and the look has to be asked when it is there.
     #[must_use]
-    pub fn is_settling(&self) -> bool {
-        self.swipe.is_some() || self.leaving.is_some() || !self.slides.is_empty()
+    pub const fn is_settling(&self) -> bool {
+        self.swipe.is_some() || self.leaving.is_some()
     }
 
     /// Fingers take the overview: from closed, or where it is.
@@ -212,134 +194,7 @@ impl Stage {
 
     pub fn begin_swipe(&mut self, swipe: WorkspaceSwipe) {
         self.begun += 1;
-        let moving = self
-            .swipe
-            .as_ref()
-            .is_some_and(|s| s.output == swipe.output);
-        let slides = self.slides.len();
-        self.slides.retain(|s| s.output != swipe.output);
-        self.catches = moving || self.slides.len() < slides;
         self.swipe = Some(swipe);
-    }
-
-    /// Note how far from their goal the workspaces that move were drawn last, which `behind` says.
-    pub fn note_drawn(&mut self, desktop: &Desktop, behind: impl Fn(SpaceId) -> Option<f32>) {
-        self.behind.clear();
-        for slide in &self.slides {
-            let by = slide.spaces(desktop).find_map(&behind);
-            self.behind.insert(slide.output, by.unwrap_or(0.0));
-        }
-        if let Some(swipe) = &mut self.swipe {
-            let by = swipe.spaces(desktop).find_map(&behind).unwrap_or(0.0);
-            if std::mem::take(&mut self.catches) {
-                // The fingers have them where they are, not where they were going.
-                swipe.start_from(by);
-                self.begun += 1;
-            }
-            self.behind.insert(swipe.output, by);
-        }
-    }
-
-    /// Let the workspaces slide on each output that shows another one than at the last look, when
-    /// `may` says so: nothing else moves them, and the look animates.
-    pub fn note_switches(&mut self, desktop: &Desktop, builds: u64, wm: &WmState, may: bool) {
-        let overview = self.overview.is_some() || self.leaving.is_some();
-        if (!may || overview) && !self.slides.is_empty() {
-            self.slides.clear();
-            self.begun += 1;
-        }
-        if self.showed.0 == Some(builds) {
-            return;
-        }
-        self.showed.0 = Some(builds);
-        let homes = || {
-            wm.workspaces
-                .values()
-                .filter_map(|w| Some((w.id, w.output?)))
-        };
-        let now = || (wm.outputs.keys()).filter_map(|&o| Some((o, Showed::of(wm, o)?)));
-        // Most builds switch nothing, as each step of a drag, and then this allocates nothing.
-        if self.showed.1.iter().map(|(&o, &s)| (o, s)).eq(now()) {
-            if !self.homes.iter().map(|(&w, &o)| (w, o)).eq(homes()) {
-                self.homes = homes().collect();
-            }
-            return;
-        }
-        let last = std::mem::replace(&mut self.showed.1, now().collect());
-        for (&output, last) in &last {
-            let Some(&now) = self.showed.1.get(&output) else {
-                self.slides.retain(|s| s.output != output);
-                continue;
-            };
-            if now.workspace() == last.workspace() && now.area() == last.area() {
-                continue;
-            }
-            self.begun += 1;
-            let slide = self.take_sheet(output, last);
-            if may
-                && !overview
-                && now.area() == last.area()
-                && self.is_plain_switch(desktop, wm, output, last, &now)
-                && let Some(mut slide) = slide
-            {
-                let behind = self.behind.get(&output).copied().unwrap_or(0.0);
-                slide.go(now.workspace(), now.is_right_of(last), behind);
-                self.slides.push(slide);
-            }
-        }
-        self.homes = homes().collect();
-    }
-
-    /// The sheet that moves on `output`, or one at rest with what it showed. `None`: a swipe has it.
-    fn take_sheet(&mut self, output: OutputId, last: &Showed) -> Option<WorkspaceSlide> {
-        if let Some(at) = self.slides.iter().position(|s| s.output == output) {
-            return Some(self.slides.swap_remove(at));
-        }
-        if let Some(swipe) = self.swipe.take_if(|s| s.output == output) {
-            let to = self.showed.1.get(&output).map(Showed::workspace);
-            // Held, or this is the switch of its own release.
-            if swipe.is_held() || swipe.settles_to() == to {
-                self.swipe = Some(swipe);
-                return None;
-            }
-            return swipe.into_slide();
-        }
-        let sheet = vec![(last.workspace(), 0)];
-        Some(WorkspaceSlide::new(
-            output,
-            last.area(),
-            sheet,
-            last.workspace(),
-        ))
-    }
-
-    /// Whether `output` went from one of its workspaces to another one of its own, and both are
-    /// shown as they are.
-    fn is_plain_switch(
-        &self,
-        desktop: &Desktop,
-        wm: &WmState,
-        output: OutputId,
-        from: &Showed,
-        to: &Showed,
-    ) -> bool {
-        let (from, to) = (from.workspace(), to.workspace());
-        let left = (wm.workspaces.get(&from)).is_some_and(|w| w.output != Some(output));
-        let came = self.homes.get(&to).is_some_and(|home| *home != output);
-        let moved = |ws| {
-            let transform = wm.workspace_transforms.get(&ws);
-            transform.is_some_and(|t| t.active || t.staged.is_some())
-        };
-        let plain = |s: &Space| {
-            let ws = WorkspaceId::from(s.id);
-            if ws == to {
-                s.view.scale == 1.0 && s.view.opacity == 1.0
-            } else {
-                // Something that covers all outputs shows from any workspace.
-                ws != from || !s.view.is_visible()
-            }
-        };
-        !left && !came && !moved(from) && !moved(to) && desktop.spaces.iter().all(plain)
     }
 
     /// A swipe whose release has been drawn, and an overview that closed, end once the look has
@@ -352,10 +207,6 @@ impl Stage {
         {
             self.swipe = None;
         }
-        let moving = self.slides.len();
-        self.slides
-            .retain(|s| !(s.is_drawn() && s.spaces(desktop).all(&settled)));
-        self.begun += u64::from(self.slides.len() < moving);
         if self.leaving.as_ref().is_some_and(|(_, drawn)| *drawn)
             && desktop.spaces.iter().all(|s| settled(s.id))
         {
@@ -417,20 +268,12 @@ impl Stage {
         if self.overview.is_some() || self.leaving.is_some() {
             self.keep_start(wm);
         }
-        let mut places = Vec::new();
         if let Some(swipe) = &mut self.swipe {
-            places.extend(swipe.arrange(&self.desktop));
-        }
-        for slide in &mut self.slides {
-            places.extend(slide.arrange(&self.desktop, wm));
-        }
-        for (id, place) in places {
-            if let Some(space) = self.desktop.spaces.iter_mut().find(|s| s.id == id) {
-                place.put(space);
+            for (id, place) in swipe.arrange(&self.desktop) {
+                if let Some(space) = self.desktop.spaces.iter_mut().find(|s| s.id == id) {
+                    place.put(space);
+                }
             }
-        }
-        if self.swipe.is_some() || !self.slides.is_empty() {
-            slide::keep_sticky(&mut self.desktop);
         }
         if let Some(overview) = &mut self.overview {
             overview.arrange(&mut self.desktop, wm, world);

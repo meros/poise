@@ -8,7 +8,7 @@ mod resolve;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use poise_math::{Mat4, Point, Rect, SpringConfig, SpringRect};
+use poise_math::{Mat4, Rect, SpringConfig, SpringRect};
 use poise_types::{LayerEffects, WindowId};
 
 use crate::damage::{DamageTracker, NodeDamageState};
@@ -47,9 +47,6 @@ pub struct SceneGraph {
     pub(crate) motion: crate::motion::Motions,
     /// Where nodes take hits that are drawn elsewhere ([`Self::set_hit_place`]).
     hit_places: BTreeMap<SceneNodeId, Rect>,
-    /// What takes hits where its view goes, and the part of the screen it has them in
-    /// ([`Self::set_hits_ahead`]).
-    hits_ahead: BTreeMap<SceneNodeId, Rect>,
     /// Calls of `tick_f64`: a spring that settles without moving a node changes no generation.
     ticks: u64,
     /// `(generation, ticks, any node spring running)` from the last full look
@@ -108,7 +105,6 @@ impl Clone for SceneGraph {
             last_damage_key: self.last_damage_key,
             motion: self.motion.clone(),
             hit_places: self.hit_places.clone(),
-            hits_ahead: self.hits_ahead.clone(),
             ticks: self.ticks,
             springs_running: Mutex::new(None),
             rest_scale: self.rest_scale,
@@ -372,7 +368,6 @@ impl SceneGraph {
             last_damage_key: None,
             motion: crate::motion::Motions::default(),
             hit_places: BTreeMap::new(),
-            hits_ahead: BTreeMap::new(),
             ticks: 0,
             springs_running: Mutex::new(None),
             rest_scale: 1.0,
@@ -487,7 +482,6 @@ impl SceneGraph {
         let removed_world_aabb = self.world_bounds(id);
         self.motion.forget(id);
         self.hit_places.remove(&id);
-        self.hits_ahead.remove(&id);
         if let Some(node) = self.nodes.remove(&id) {
             self.bump_generation();
             self.structure_changed();
@@ -561,39 +555,6 @@ impl SceneGraph {
             }
         }
         self.bump_generation();
-    }
-
-    /// Let node `id`, which is shown by a view, and what is below it take hits as if the view were
-    /// where it goes, and only within `part` of the screen: a workspace that slides in has its
-    /// input at once. An empty `part` takes no hits, `None` those where it is drawn.
-    pub fn set_hits_ahead(&mut self, id: SceneNodeId, part: Option<Rect>) {
-        if self.hits_ahead.get(&id).copied() == part {
-            return;
-        }
-        match part {
-            Some(part) if self.nodes.contains_key(&id) => {
-                self.hits_ahead.insert(id, part);
-            }
-            _ => {
-                self.hits_ahead.remove(&id);
-            }
-        }
-        self.bump_generation();
-    }
-
-    /// Where a hit at `at` meets node `id` as it is drawn now, when it or a node above it takes
-    /// hits where it goes. `Some(None)`: it takes none there.
-    #[must_use]
-    pub fn hit_ahead(&self, id: SceneNodeId, at: Point) -> Option<Option<Point>> {
-        if self.hits_ahead.is_empty() {
-            return None;
-        }
-        let up = |id: &SceneNodeId| self.nodes.get(id).and_then(|n| n.parent);
-        let (above, part) = std::iter::successors(Some(id), up)
-            .take(64)
-            .find_map(|id| Some((id, *self.hits_ahead.get(&id)?)))?;
-        let behind = self.view_behind(above).unwrap_or(Point::ZERO);
-        Some((part.contains(at)).then(|| Point::new(at.x + behind.x, at.y + behind.y)))
     }
 
     /// The place set for `id` or the nearest node above it that has one, with that node.

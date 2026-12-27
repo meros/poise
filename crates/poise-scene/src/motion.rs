@@ -269,31 +269,6 @@ impl SceneGraph {
         self.show_view(id, transform, opacity);
     }
 
-    /// How far the view of `id` is moved from where it goes.
-    #[must_use]
-    pub fn view_behind(&self, id: SceneNodeId) -> Option<Point> {
-        let [x, y, ..] = &self.motion.views.get(&id)?.springs;
-        let behind = |s: &Spring| (s.value - s.target) as f32;
-        Some(Point::new(behind(x), behind(y)))
-    }
-
-    /// Show `id` as `other` is shown now, moved by `by`, and as fast: given the same transition
-    /// from here on, the two move as one.
-    pub fn join_view(&mut self, id: SceneNodeId, other: SceneNodeId, by: Point, pivot: Point) {
-        let Some(mut motion) = self.motion.views.get(&other).cloned() else {
-            return;
-        };
-        for (spring, by) in motion.springs.iter_mut().zip([by.x, by.y]) {
-            spring.value += f64::from(by);
-            spring.target += f64::from(by);
-        }
-        motion.pivot = pivot;
-        motion.held = None;
-        let (transform, opacity) = (motion.transform(), motion.view().opacity);
-        self.motion.views.insert(id, motion);
-        self.show_view(id, transform, opacity);
-    }
-
     /// Put `id`, which is shown by a view, under `parent`, drawn as it is now: from there it goes
     /// on to the view it is given next.
     pub fn reparent_view(&mut self, id: SceneNodeId, parent: SceneNodeId) {

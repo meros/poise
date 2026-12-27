@@ -47,18 +47,6 @@ impl Fingers {
         }
     }
 
-    /// The value was at `start` when they took it. Returns where it is now.
-    pub fn start_from(&mut self, start: f32) -> f32 {
-        self.start = start;
-        let at = self.at();
-        // The step to there is none of theirs.
-        let by = at - self.samples.back().map_or(at, |s| s.1);
-        for sample in &mut self.samples {
-            sample.1 += by;
-        }
-        at
-    }
-
     /// They went `by` further. Returns where the value is.
     pub fn follow(&mut self, by: f32, time_ms: u32) -> f32 {
         self.travel += by;

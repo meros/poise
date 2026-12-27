@@ -52,13 +52,6 @@ impl SceneReconciler {
             .is_none_or(|&group| scene.node_view_settled(group))
     }
 
-    /// How far to the right of where it goes `space` is drawn, while it is drawn moved.
-    #[must_use]
-    pub fn space_behind(&self, space: SpaceId, scene: &SceneGraph) -> Option<f32> {
-        let group = self.space_groups.get(&space)?;
-        scene.view_behind(*group).map(|behind| behind.x)
-    }
-
     /// Whether `space` is drawn where it is, neither moved nor on the way back. A space that is
     /// only clipped (a strip whose viewport is at its start) is at rest.
     #[must_use]
@@ -193,41 +186,6 @@ impl SceneReconciler {
         }
     }
 
-    /// The spaces that slide and were on screen in the last pass.
-    fn sheets(&self, desktop: &Desktop) -> Vec<Space> {
-        let was_shown = |s: &&Space| self.last_shown_on(s.id) == s.output;
-        let sliding = desktop.spaces.iter().filter(|s| s.slide.is_some());
-        sliding.filter(was_shown).cloned().collect()
-    }
-
-    /// Let `space`, new in `group`, come in as a part of the sheet that slides on its output:
-    /// beside the spaces of `sheets` where they are now, and as fast as they are.
-    fn join_sheet(
-        &self,
-        sheets: &[Space],
-        space: &Space,
-        group: SceneNodeId,
-        scene: &mut SceneGraph,
-        now_ms: u64,
-    ) {
-        let on_output = || sheets.iter().filter(|s| s.output == space.output);
-        // They are as far apart now as where they go.
-        let apart = |s: &Space| {
-            let (to, other) = (space.view.offset, s.view.offset);
-            poise_math::Point::new(to.x - other.x, to.y - other.y)
-        };
-        let moving = on_output().find_map(|s| Some((s, *self.space_groups.get(&s.id)?)));
-        if let Some((s, other)) = moving {
-            scene.join_view(group, other, apart(s), space.pivot);
-        } else if let Some(s) = on_output().next() {
-            let from = NodeView {
-                offset: apart(s),
-                ..NodeView::REST
-            };
-            scene.move_view(group, from, space.pivot, Transition::Jump, now_ms);
-        }
-    }
-
     /// Give a group node to each space that shows moved, scaled or faded, and move it with
     /// `move_view`. A space that is back at rest gives its windows back to the root.
     pub(super) fn update_spaces(
@@ -248,7 +206,6 @@ impl SceneReconciler {
         for id in gone {
             self.drop_space_group(id, scene);
         }
-        let sheets = self.sheets(desktop);
         self.spaces_seen
             .retain(|id, _| desktop.space(*id).is_some());
 
@@ -271,8 +228,7 @@ impl SceneReconciler {
             let moved = target.is_visible() && !(at_place && target.opacity == 1.0)
                 || below_other
                 || clipped
-                || space.picture.is_some()
-                || space.slide.is_some();
+                || space.picture.is_some();
             let has_items = desktop.items.iter().any(|i| i.space() == Some(space.id));
             let seen = self.spaces_seen.get(&space.id).copied();
             let to = NodeView {
@@ -326,9 +282,6 @@ impl SceneReconciler {
                         opacity: start.opacity,
                     };
                     scene.move_view(group, from, space.pivot, Transition::Jump, now_ms);
-                    if space.slide.is_some() && !seen.is_some_and(|s| s.visible) {
-                        self.join_sheet(&sheets, space, group, scene, now_ms);
-                    }
                     self.space_groups.insert(space.id, group);
                     Some(group)
                 }
@@ -346,7 +299,6 @@ impl SceneReconciler {
                 // Nobody means what goes away.
                 let hits = (part == Some(Part::Sinks)).then_some(Rect::ZERO);
                 scene.set_hit_place(group, hits);
-                scene.set_hits_ahead(group, space.slide.and_then(|s| s.hits));
                 let back = !moved && scene.node_view_settled(group);
                 if !has_items || back {
                     self.drop_space_group(space.id, scene);
@@ -375,7 +327,7 @@ impl SceneReconciler {
                         n.local_rect = clip_to;
                     }
                     // Unlike the clip above it, this one moves with the picture.
-                    let part = space.picture.or(space.slide.map(|s| s.cut));
+                    let part = space.picture;
                     if let Some(n) = scene.get_mut(group)
                         && n.clip_rect != part
                     {

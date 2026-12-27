@@ -81,24 +81,8 @@ A workspace that goes to another screen (`move workspace to output`) is one moti
 All three start in one frame, once the apps have drawn their new sizes (or `settle_hold_ms` has
 passed), and run on the spring of `animation move`. The wallpaper and the panels stand still, and a
 screen with nothing below shows its wallpaper. Clicks go to where the workspace arrives. Called back
-midway, it turns round from where it is. The code is in `crates/poise-look-edge/src/passage.rs`.
-
-A switch of workspace on one screen is the movement of the swipe, also without fingers: by a key, a
-command, a click in a panel, or an app that comes to the front. The two workspaces go sideways as
-one sheet, on the spring of `animation move`.
-
-- **Which way:** a workspace later in sway's order comes from the right, an earlier one from the
-  left. From 1 to 7 is one step, straight to 7, and takes no longer than from 1 to 2.
-- **What stands still:** the wallpaper, the panels and sticky windows.
-- **Nothing waits for it:** keys go to the new workspace at once. Clicks, and a focus that follows
-  the mouse, mean the window that arrives under the pointer, never the one that leaves.
-- **Another switch on the way** keeps the sheet and its speed. Back is a turn, and a further one
-  joins at the end. Fingers can take it from where it is.
-- **It stays a cut** without animations, while the pointer holds a window, and while the screen is
-  locked. The overview and `workspace_transform` move the workspaces in their own way.
-
-`poise_edge { animation move off }` makes it a cut, for windows as well. The code is in
-`crates/poise-shell-i3/src/slide.rs`.
+midway, it turns round from where it is. A switch of workspace on one screen stays a cut. The code
+is in `crates/poise-look-edge/src/passage.rs`.
 
 Where the next window opens shows when the user chooses the side (`split`, `layout toggle split`),
 also when it is the side it was already, and not again until then: while the user works, it is

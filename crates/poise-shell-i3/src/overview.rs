@@ -617,7 +617,6 @@ impl OverviewMode {
             view: View::REST,
             enter_from: None,
             picture: None,
-            slide: None,
         });
     }
 
@@ -699,7 +698,6 @@ impl OverviewMode {
                     (true, false) => view,
                     (false, _) => start,
                 }),
-                slide: None,
             }
             .put(space);
             // The shadows of its windows go into the gap.

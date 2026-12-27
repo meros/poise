@@ -138,9 +138,8 @@ Full steps are in [INSTALL.md](INSTALL.md).
 - **The `edge` look and dimming:** `default_dim_inactive 0.15` darkens unfocused windows. Settings
   unique to `edge` live in `poise_edge { ... }`. [The look edge](SETTINGS.md#the-look-edge)
 - **Renamed `retro` look:** The look `win31` is now called `retro`; the old name still works.
-- **Workspace motion:** Switching workspace slides sideways as a swipe does, with or without
-  fingers, and keys go to the new one at once. Moving a workspace between screens is one motion. Use
-  `poise_edge { animation move off }` for a cut. [How it moves](LOOK_EDGE.md#motion). Animations step evenly when the computer is busy.
+- **Workspace motion:** Moving a workspace between screens is one motion; use
+  `poise_edge { animation move off }` for a cut. Animations step evenly when the computer is busy.
 - **Two moving screens:** When two screens move at once, a frame can wait for one of the other
   screen that is due sooner. The gain is small: in a test at the lowest graphics speed, a 120 Hz
   screen got a new picture at 63 % of its refreshes instead of 59.5 %, and a 60 Hz one at 97.8 %

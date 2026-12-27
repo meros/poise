@@ -229,7 +229,6 @@ fn space(wm: &WmState, ws: &Workspace, strip: bool) -> Space {
         view,
         enter_from,
         picture: None,
-        slide: None,
     }
 }
 
