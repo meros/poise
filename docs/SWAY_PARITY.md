@@ -154,6 +154,9 @@ Sway does something that looks like a mistake:
   it in sway. In Poise it stays, as always.
 - `scratchpad show` for a window that was the last one on a hidden workspace of another output makes that
   output show the empty workspace in sway. In Poise the output stays as it is.
+- `move workspace to output <direction>` past the last output goes on from the other end in sway, so
+  with two outputs the same move again brings the workspace back. A key that is held a little long does
+  that. Poise stops at the last output and says that there is none in that direction.
 - Commands that cannot do anything (`resize set` at the limit, for example) sometimes report success
   in sway. Poise reports why not.
 - A container that goes to another output by itself does not count as a workspace switch in sway, so

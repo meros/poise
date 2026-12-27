@@ -294,7 +294,9 @@ impl WmState {
         Ok(())
     }
 
-    /// `move workspace to output <name|direction|current>`.
+    /// `move workspace to output <name|direction|current>`. In a direction it stops at the last
+    /// output, where sway goes on from the other end: with two outputs the same move again, from
+    /// a key that is held a little long, would bring the workspace back.
     pub(crate) fn move_workspace_to_output(
         &mut self,
         selected: Option<NodeId>,
@@ -309,7 +311,12 @@ impl WmState {
         // A direction counts from where the workspace is.
         let src = self.workspaces.get(&ws_id).and_then(|ws| ws.output);
         let dst = match src {
-            Some(src) => self.output_by_name_or_direction(target, src, None),
+            Some(src) => match self.find_output_by_name(target) {
+                None if let Some(dir) = Direction::parse(target) => {
+                    self.output_in_direction(src, dir)
+                }
+                _ => self.output_by_name_or_direction(target, src, None),
+            },
             None => self.resolve_output_target(target),
         }
         .ok_or_else(|| {

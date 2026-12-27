@@ -272,9 +272,54 @@ fn super_ctrl_arrows_move_the_workspace_between_outputs() {
     assert_eq!(s.workspace_of("traveller"), "1:t1a");
     s.press(&[SUPER, CTRL, LEFT]);
     assert_eq!(s.workspaces(), ["*1:t1a@HEADLESS-1", "17:w3@DP-1"]);
-    // Nothing is further left, so it goes on from the other end, as in sway.
+    // Nothing is further left: it stays. In sway it goes on from the other end.
     s.press(&[SUPER, CTRL, LEFT]);
-    assert_eq!(s.workspaces(), ["*1:t1a@DP-1", "33:wp@HEADLESS-1"]);
+    assert_eq!(s.workspaces(), ["*1:t1a@HEADLESS-1", "17:w3@DP-1"]);
+}
+
+/// A key that is held a little long runs its binding again, and a script that it starts can send
+/// the same move twice. The workspace stays where the first one brought it.
+#[test]
+fn the_same_move_again_does_not_bring_a_workspace_back() {
+    let s = Session::start("");
+    s.ok("workspace number 1:t1a");
+    let _win = s.window("traveller");
+    s.ok("poise_add_virtual_output DP-1 1920 1080");
+    wait("second output", || s.comp.get_outputs().len() == 2);
+    let there = ["*1:t1a@DP-1", "33:wp@HEADLESS-1"];
+    s.ok("move workspace to output right");
+    assert_eq!(s.workspaces(), there);
+    for _ in 0..3 {
+        s.error("move workspace to output right");
+        assert_eq!(s.workspaces(), there);
+    }
+}
+
+/// The pointer stays on the screen that the workspace left, and another window comes up below it.
+/// The mouse did not go to that window, so a nudge does not take the focus back.
+#[test]
+fn a_nudge_of_the_mouse_does_not_take_the_focus_from_a_moved_workspace() {
+    let s = Session::start("focus_follows_mouse yes");
+    s.ok("workspace number 17:w3");
+    let _stays = s.window("stays");
+    s.ok("workspace number 1:t1a");
+    let _win = s.window("traveller");
+    s.ok("poise_add_virtual_output DP-1 1920 1080");
+    wait("second output", || s.comp.get_outputs().len() == 2);
+    s.ok("poise_motion_abs 640 360");
+    assert_eq!(s.focused(), "1:t1a");
+
+    s.ok("move workspace to output right");
+    s.comp.tick_ms(3000.0);
+    for _ in 0..3 {
+        s.ok("poise_motion_rel 1 0");
+        assert_eq!(s.focused(), "1:t1a");
+    }
+    // The mouse goes to the other screen and comes back: now it does enter that window.
+    s.ok("poise_motion_abs 1900 360");
+    assert_eq!(s.focused(), "1:t1a");
+    s.ok("poise_motion_abs 640 360");
+    assert_eq!(s.focused(), "17:w3");
 }
 
 #[test]

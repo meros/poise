@@ -175,6 +175,9 @@ Full steps are in [INSTALL.md](INSTALL.md).
   rest. Apps on a screen that is off do not draw. [How](SWAY_PARITY.md#windows-that-nobody-sees)
 - **Docks and display modes:** Workspaces follow their monitor when a dock changes its connector
   name. A mode the graphics card refuses no longer leaves the screen dark.
+- **A workspace you move to another screen stays there:** Holding the key a little long no longer
+  brings it back, and a nudge of the mouse no longer takes the focus back to the old screen. `move
+  workspace to output <direction>` stops at the last screen instead of going round as in sway.
 - **Fullscreen video:** A window that fills the screen, such as Chrome or mpv, can go straight to
   the screen without being drawn, which saves work. Seen on an external 4K screen only.
   [When, and why not](DIRECT_SCANOUT.md)

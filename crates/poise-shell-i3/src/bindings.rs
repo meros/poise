@@ -225,11 +225,20 @@ fn only_key_with(keymap: &xkb::Keymap, sym: xkb::Keysym) -> Option<xkb::Keycode>
 }
 
 /// Holding a key repeats window management and launch bindings, but not toggles of Poise's own
-/// overlays, VT switches or a config reload.
+/// overlays, VT switches, a config reload, or a workspace that goes to another output: that is one
+/// step for one press, and a key held a little long would send it past the output next to it.
 fn repeats(action: &InputAction) -> bool {
+    use poise_wm::WmCommand;
+    let once = |command: &WmCommand| {
+        matches!(
+            command,
+            WmCommand::ReloadConfig | WmCommand::MoveWorkspaceToOutput(_)
+        )
+    };
     match action {
-        InputAction::Wm(poise_wm::WmCommand::ReloadConfig) => false,
-        InputAction::Wm(_) | InputAction::WmSequence { .. } | InputAction::Spawn(_) => true,
+        InputAction::Wm(command) => !once(command),
+        InputAction::WmSequence { commands, .. } => !commands.iter().any(once),
+        InputAction::Spawn(_) => true,
         _ => false,
     }
 }
@@ -811,6 +820,21 @@ mod tests {
         // Locking stops a binding that does not run while locked.
         assert_eq!(shell.tick_key_repeat(true, 1_500), None);
         assert_eq!(shell.next_key_repeat_deadline(false, 1_500), None);
+    }
+
+    #[test]
+    fn a_held_key_sends_a_workspace_to_another_output_once() {
+        for command in [
+            "move workspace to output right",
+            "move workspace to output right; focus child",
+        ] {
+            let mut shell = shell(&format!("bindsym Mod4+h {command}\n"));
+            let engine = Engine::new();
+            let cx = engine.cx(InhibitorState::default(), 1_000);
+            let down = shell.route_key(KEY, &readings(Modifiers::SUPER, "h"), true, &cx);
+            assert!(down.action.is_some(), "{command}");
+            assert_eq!(shell.next_key_repeat_deadline(false, 1_100), None);
+        }
     }
 
     #[test]
