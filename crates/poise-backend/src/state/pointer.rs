@@ -247,6 +247,42 @@ impl PoiseState {
         self.point_pointer_at_scene();
     }
 
+    /// The pointer is over a part of the shell that looks like `shape`: no client has it. `None`:
+    /// it goes back to what is under it.
+    pub(crate) fn set_shell_cursor(&mut self, shape: Option<poise_shell::CursorShape>) {
+        use poise_shell::CursorShape as Shape;
+        use smithay::input::pointer::CursorIcon;
+        self.shell_cursor_shape = shape;
+        let icon = match shape {
+            None | Some(Shape::Default) => CursorIcon::Default,
+            Some(Shape::Pointer) => CursorIcon::Pointer,
+            Some(Shape::Move) => CursorIcon::Move,
+            Some(Shape::Grabbing) => CursorIcon::Grabbing,
+            Some(Shape::ColResize) => CursorIcon::ColResize,
+            Some(Shape::RowResize) => CursorIcon::RowResize,
+            Some(Shape::ResizeN) => CursorIcon::NResize,
+            Some(Shape::ResizeS) => CursorIcon::SResize,
+            Some(Shape::ResizeE) => CursorIcon::EResize,
+            Some(Shape::ResizeW) => CursorIcon::WResize,
+            Some(Shape::ResizeNe) => CursorIcon::NeResize,
+            Some(Shape::ResizeNw) => CursorIcon::NwResize,
+            Some(Shape::ResizeSe) => CursorIcon::SeResize,
+            Some(Shape::ResizeSw) => CursorIcon::SwResize,
+        };
+        if shape.is_some()
+            && let Some(pointer) = self.seat.get_pointer()
+            && !pointer.is_grabbed()
+            && pointer.current_focus().is_some()
+        {
+            self.forget_pointer_target();
+            self.send_pointer_focus(&pointer, None);
+        }
+        self.set_cursor_image(CursorImageStatus::Named(icon));
+        if shape.is_none() {
+            self.refocus_pointer();
+        }
+    }
+
     /// No surface has the pointer now.
     pub(super) fn forget_pointer_target(&mut self) {
         self.pointer_rebase.target = None;
@@ -271,6 +307,7 @@ impl PoiseState {
             || self.input_held
             || self.screen_input.pointer_away
             || self.shell_pointer_capture
+            || self.shell_cursor_shape.is_some()
             || pointer.is_grabbed()
             || self.shell_drawn().overlay
             || self.active_pointer_constraint().is_some())

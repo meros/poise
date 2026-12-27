@@ -78,6 +78,7 @@ mod resize_translucent;
 mod runtime_lifecycle;
 mod screencopy;
 mod sdr_targets;
+mod seam_drag;
 mod selection_after_focus_loss;
 mod session_lock;
 mod shell_float;

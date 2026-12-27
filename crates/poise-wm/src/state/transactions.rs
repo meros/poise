@@ -204,6 +204,8 @@ impl WmState {
             last_resized_windows: self.last_resized_windows.clone(),
             last_resize: self.last_resize,
             held_edges: self.held_edges,
+            seam_grip: None,
+            seam_before: None,
             clock_ms: self.clock_ms,
         }
     }

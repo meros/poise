@@ -20,6 +20,7 @@ use super::{
 };
 use crate::command::{Direction, ResizeEdge, SplitOrientation};
 use crate::id::{NodeId, WindowId};
+use crate::seams::Seam;
 use crate::tree::{Container, Workspace};
 
 /// `resize` makes no window smaller than this, as in the manual tree.
@@ -191,6 +192,39 @@ impl Tile {
                 for (half, area) in halves.iter().zip(split.halves(area, gap)) {
                     half.places(area, gap, out);
                 }
+            }
+        }
+    }
+
+    /// The gaps of the splits below here: each with the window whose right or lower edge moves it,
+    /// whether it is upright, and the ratio.
+    fn seams(&self, area: Rect, gap: f32, out: &mut Vec<(WindowId, bool, Rect, f32)>) {
+        let Self::Split(split, halves) = self else {
+            return;
+        };
+        let [first, second] = split.halves(area, gap);
+        let upright = split.orientation == SplitOrientation::Horizontal;
+        let rect = if upright {
+            Rect::new(first.right(), area.y, second.x - first.right(), area.h)
+        } else {
+            Rect::new(area.x, first.bottom(), area.w, second.y - first.bottom())
+        };
+        out.push((
+            halves[0].last_along(split.orientation),
+            upright,
+            rect,
+            split.ratio,
+        ));
+        halves[0].seams(first, gap, out);
+        halves[1].seams(second, gap, out);
+    }
+
+    /// A window below here that is in no first half of a split along `orientation`.
+    fn last_along(&self, orientation: SplitOrientation) -> WindowId {
+        match self {
+            Self::Window(window) => *window,
+            Self::Split(split, halves) => {
+                halves[usize::from(split.orientation == orientation)].last_along(orientation)
             }
         }
     }
@@ -605,6 +639,52 @@ impl LayoutEngine for DwindleLayout {
         }
         split.ratio = ratio;
         ResizeStep::Done
+    }
+
+    fn seams(&self, view: &EngineView<'_>) -> Vec<Seam> {
+        let mut found = Vec::new();
+        if let Some(root) = &self.root {
+            root.seams(self.area, self.gap, &mut found);
+        }
+        let seam = |(window, upright, rect, ratio): (WindowId, bool, Rect, f32)| {
+            Some(Seam {
+                before: view.node_of(window)?,
+                upright,
+                rect,
+                shares: [ratio, 1.0 - ratio],
+            })
+        };
+        found.into_iter().filter_map(seam).collect()
+    }
+
+    fn even_seam(&mut self, view: &EngineView<'_>, before: NodeId, upright: bool) {
+        let seam = self
+            .seams(view)
+            .into_iter()
+            .find(|s| s.before == before && s.upright == upright);
+        let Some(seam) = seam else { return };
+        let (edge, length, whole) = if upright {
+            (ResizeEdge::Right, self.area.w, seam.rect.w)
+        } else {
+            (ResizeEdge::Down, self.area.h, seam.rect.h)
+        };
+        // `resize` keeps every window at its least size.
+        let path = view.window_of(before).and_then(|w| self.path_to(w));
+        let Some(path) = path else { return };
+        let half = |d: &usize| {
+            path[*d] == 0
+                && self.root.as_ref().is_some_and(|root| {
+                    matches!(root.at(&path[..*d]), Tile::Split(s, _)
+                        if (s.orientation == SplitOrientation::Horizontal) == upright)
+                })
+        };
+        let Some(depth) = (0..path.len()).rev().find(half) else {
+            return;
+        };
+        let place = self.rect_at(&path[..depth]);
+        let shared = usable(if upright { place.w } else { place.h }, whole);
+        let ppt = (0.5 - seam.shares[0]) * shared / length.max(1.0) * 100.0;
+        self.resize(view, before, edge, ppt);
     }
 
     fn focus_changed(&mut self, view: &EngineView<'_>, focused: NodeId) {

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::{Direction, ResizeEdge};
 use crate::id::{NodeId, WindowId};
+use crate::seams::Seam;
 use crate::tree::{Container, ContainerKind, LayoutMode, Workspace};
 
 mod dwindle;
@@ -366,6 +367,21 @@ pub trait LayoutEngine {
         _ppt: f32,
     ) -> ResizeStep {
         ResizeStep::Tree
+    }
+
+    /// The edges between tiles that [`Self::resize`] moves: by the right or the lower edge of
+    /// [`Seam::before`].
+    fn seams(&self, _view: &EngineView<'_>) -> Vec<Seam> {
+        Vec::new()
+    }
+
+    /// Give both sides of the edge after `before` the same length.
+    fn even_seam(&mut self, _view: &EngineView<'_>, _before: NodeId, _upright: bool) {}
+
+    /// The pointer holds an edge: the viewport stays where it is until it lets go. Returns whether
+    /// that is new.
+    fn pin_viewport(&mut self, _pinned: bool) -> bool {
+        false
     }
 
     /// The tiled window `focused` got the focus.

@@ -22,6 +22,7 @@ use super::{
 };
 use crate::command::{Direction, ResizeEdge};
 use crate::id::{NodeId, WindowId};
+use crate::seams::Seam;
 use crate::tree::{Container, Workspace};
 
 /// No column gets narrower than this many pixels.
@@ -144,6 +145,9 @@ pub struct ScrollingLayout {
     /// Where the fingers have the viewport while held, before the rubber band at the ends.
     #[serde(skip)]
     pub drag: Option<f32>,
+    /// The pointer holds the edge of a column: the strip does not scroll.
+    #[serde(skip)]
+    pub pinned: bool,
 }
 
 /// How far ahead a fling looks at its speed, in seconds: where friction at a rate
@@ -394,7 +398,9 @@ impl LayoutEngine for ScrollingLayout {
                 y += h + self.gap;
             }
         }
-        if self.held {
+        if self.pinned {
+            // Until the pointer lets go.
+        } else if self.held {
             self.clamp_viewport();
         } else if let Some(c) = self.focused_column() {
             self.show_column(c);
@@ -551,6 +557,39 @@ impl LayoutEngine for ScrollingLayout {
         }
     }
 
+    /// The one right of each column but the last. It changes the column left of it alone, and the
+    /// others move along.
+    fn seams(&self, view: &EngineView<'_>) -> Vec<Seam> {
+        let share = |c: usize| self.column_span(c).1 / self.area.w.max(1.0);
+        (1..self.columns.len())
+            .filter_map(|next| {
+                let window = *self.columns[next - 1].windows.first()?;
+                let (x, w) = self.column_span(next - 1);
+                Some(Seam {
+                    before: view.node_of(window)?,
+                    upright: true,
+                    rect: Rect::new(self.area.x + x + w, self.area.y, self.gap, self.area.h),
+                    shares: [share(next - 1), share(next)],
+                })
+            })
+            .collect()
+    }
+
+    fn even_seam(&mut self, view: &EngineView<'_>, before: NodeId, _upright: bool) {
+        let at = view.window_of(before).and_then(|w| self.position(w));
+        let Some((c, _)) = at.filter(|(c, _)| c + 1 < self.columns.len()) else {
+            return;
+        };
+        let half = (self.column_span(c).1 + self.column_span(c + 1).1) * 0.5;
+        let width = ColumnWidth::Proportion(half / self.area.w.max(1.0));
+        self.change_width(c, |_| width);
+        self.change_width(c + 1, |_| width);
+    }
+
+    fn pin_viewport(&mut self, pinned: bool) -> bool {
+        std::mem::replace(&mut self.pinned, pinned) != pinned
+    }
+
     fn focus_changed(&mut self, view: &EngineView<'_>, focused: NodeId) {
         let Some(window) = view.window_of(focused) else {
             return;
@@ -561,7 +600,7 @@ impl LayoutEngine for ScrollingLayout {
         self.focus = Some(window);
         if let Some((c, row)) = self.position(window) {
             self.columns[c].active = row;
-            if !self.held {
+            if !self.held && !self.pinned {
                 self.show_column(c);
             }
         }

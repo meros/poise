@@ -3,13 +3,15 @@
 
 use std::collections::BTreeMap;
 
-use poise_desktop::{Desktop, Item, Motion, Preview, PreviewKind, Resize, Selection};
-use poise_math::{LinearRgba, Rect, SpringConfig, Srgba};
+use poise_desktop::{
+    Desktop, Item, Motion, Preview, PreviewKind, Resize, SeamMark, Seams, Selection,
+};
+use poise_math::{LinearRgba, Point, Rect, SpringConfig, Srgba};
 use poise_scene::{NodeView, SceneGraph, SceneNodeId, Transition};
 use poise_types::LayerEffects;
 
-use super::brush::{Draw, Pane, TagNodes};
-use super::palette::{fill, paint};
+use super::brush::{Draw, Pane, TagNodes, remove_tag};
+use super::palette::{fill, outside_line, paint};
 use super::{BLACK, GROUP, PILL_RADIUS};
 use crate::SceneReconciler;
 use crate::reconciler::remove_aux_node;
@@ -23,12 +25,16 @@ const Z_WELL: i32 = 9;
 /// How long the size shows after the last press of a resize key.
 const RESIZE_TAG_MS: u64 = 600;
 
+/// How long the pointer is on an edge between tiles before its mark shows: one that only crosses
+/// it leaves nothing behind.
+const REST_MS: u64 = 80;
+
 /// Something drawn beside the windows that fades in and out: a group node, and what is in it.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Panel {
     pub(super) group: Option<SceneNodeId>,
     pane: Pane,
-    solids: [Option<SceneNodeId>; 4],
+    solids: [Option<SceneNodeId>; 6],
     tag: TagNodes,
 }
 
@@ -121,7 +127,8 @@ impl SceneReconciler {
     ) {
         self.draw_edge_previews(desktop, glass, scene, now_ms);
         self.draw_edge_selection(desktop, desktop.selection, scene, now_ms);
-        self.draw_edge_resize(desktop, glass, bounds, scene, now_ms);
+        self.draw_edge_resize(desktop, glass, &bounds, scene, now_ms);
+        self.draw_edge_seams(desktop, glass, bounds, scene, now_ms);
     }
 
     /// Where something would land: a pane of glass in the ring's colour. And the place that a
@@ -334,6 +341,160 @@ impl SceneReconciler {
         }
         self.edge.resize = panel;
     }
+
+    /// The edges between tiles that the pointer is on: a quiet capsule where the pointer is. Held,
+    /// it has the accent colour, a line shows all of the edge, and a tag what each side gets.
+    fn draw_edge_seams(
+        &mut self,
+        desktop: &Desktop,
+        glass: &BTreeMap<String, LayerEffects>,
+        bounds: impl Fn(Rect) -> Rect,
+        scene: &mut SceneGraph,
+        now_ms: u64,
+    ) {
+        let mut panel = std::mem::take(&mut self.edge.seams);
+        let fade = self.panel_fade();
+        let on = desktop
+            .seams
+            .filter(|s| self.space_visible(desktop, Some(s.space), scene));
+        let rests = on.filter(|s| {
+            let since = *self.edge.seams_since.get_or_insert(now_ms);
+            s.held || panel.group.is_some() || now_ms.saturating_sub(since) >= REST_MS
+        });
+        if on.is_none() || rests.is_some() {
+            self.edge.seams_since = None;
+        }
+        let Some(seams) = rests else {
+            panel.hide(scene, fade, now_ms);
+            self.edge.seams = panel;
+            return;
+        };
+        let palette = self.palette();
+        let brush = self.brush(glass);
+        let parent = self.space_parent(Some(seams.space), scene);
+        let z = self.top_of(desktop, Some(seams.space)) + 4;
+        let capsules = seam_capsules(&seams);
+        let around = capsules.into_iter().flatten().next().unwrap_or(Rect::ZERO);
+        let group = panel.show(scene, parent, around, z, fade, now_ms);
+        let color = if seams.held {
+            palette.ring
+        } else {
+            brush.tone.ink.to_linear()
+        };
+        let marks = [(seams.upright, true), (seams.level, false)];
+        for (index, ((mark, upright), capsule)) in marks.into_iter().zip(capsules).enumerate() {
+            let slots = &mut panel.solids[index * 3..index * 3 + 3];
+            let (Some(mark), Some(capsule)) = (mark, capsule) else {
+                slots.iter_mut().for_each(|s| remove_aux_node(scene, s));
+                continue;
+            };
+            let whole = seam_line(&mark, upright);
+            Draw::solid(palette.ring, whole, 0)
+                .round(1.0)
+                .opacity(0.5)
+                .put(scene, group, &mut slots[0], seams.held, None);
+            Draw::line(outside_line(color), capsule.expand(1.0), 1)
+                .round(4.0)
+                .put(scene, group, &mut slots[1], true, None);
+            Draw::solid(color, capsule, 2)
+                .round(3.0)
+                .put(scene, group, &mut slots[2], true, None);
+        }
+        let shares = |mark: Option<SeamMark>| {
+            mark.map(|m| {
+                let [a, b] = m.shares.map(|s| s * 100.0);
+                format!("{a:.0} % | {b:.0} %")
+            })
+        };
+        let (first, more) = match (shares(seams.upright), shares(seams.level)) {
+            (Some(across), Some(down)) => (across, down),
+            (one, other) => (one.or(other).unwrap_or_default(), String::new()),
+        };
+        let width = brush.tag_width(false, &first, &more);
+        let place = seam_tag_place(&seams, width, bounds(around));
+        if seams.held {
+            brush.tag(
+                scene,
+                group,
+                &mut panel.tag,
+                place,
+                (None, &first, &more),
+                3,
+                true,
+                None,
+            );
+        } else {
+            remove_tag(scene, &mut panel.tag);
+        }
+        self.edge.seams = panel;
+    }
+}
+
+/// The capsules on the upright edge and on the level one: at the pointer, in the gap and one pixel
+/// on both sides of it. Where two meet they are shorter, so that they look like a corner.
+pub(super) fn seam_capsules(seams: &Seams) -> [Option<Rect>; 2] {
+    let both = seams.upright.is_some() && seams.level.is_some();
+    let long: f32 = if both { 56.0 } else { 96.0 };
+    let along = |at: f32, from: f32, length: f32| {
+        let long = long.min(length);
+        let start = (at - long * 0.5).min(from + length - long).max(from);
+        (start, long)
+    };
+    let upright = seams.upright.map(|mark| {
+        let r = mark.rect;
+        let thick = (r.w + 2.0).max(6.0);
+        let (y, h) = along(seams.at.y, r.y, r.h);
+        Rect::new(r.center().x - thick * 0.5, y, thick, h)
+    });
+    let level = seams.level.map(|mark| {
+        let r = mark.rect;
+        let thick = (r.h + 2.0).max(6.0);
+        let (x, w) = along(seams.at.x, r.x, r.w);
+        Rect::new(x, r.center().y - thick * 0.5, w, thick)
+    });
+    [upright, level]
+}
+
+/// The thin line on all of an edge.
+fn seam_line(mark: &SeamMark, upright: bool) -> Rect {
+    let (r, c) = (mark.rect, mark.rect.center());
+    if upright {
+        Rect::new(c.x - 1.0, r.y + 10.0, 2.0, (r.h - 20.0).max(0.0))
+    } else {
+        Rect::new(r.x + 10.0, c.y - 1.0, (r.w - 20.0).max(0.0), 2.0)
+    }
+}
+
+/// Where the tag with the shares goes: beside the pointer, off the edges, inside `bounds`.
+pub(super) fn seam_tag_place(seams: &Seams, width: f32, bounds: Rect) -> Rect {
+    const H: f32 = 28.0;
+    const AWAY: f32 = 17.0;
+    let Point { x, y } = seams.at;
+    let right = seams.upright.map(|m| m.rect);
+    let below = seams.level.map(|m| m.rect);
+    let x = right.map_or(x - width * 0.5, |r| {
+        let after = r.right() + AWAY;
+        if after + width <= bounds.right() - 4.0 {
+            after
+        } else {
+            r.x - AWAY - width
+        }
+    });
+    let y = below.map_or(y - H * 0.5, |r| {
+        let after = r.bottom() + AWAY;
+        if after + H <= bounds.bottom() - 4.0 {
+            after
+        } else {
+            r.y - AWAY - H
+        }
+    });
+    let inside = |v: f32, from: f32, to: f32| v.min(to).max(from);
+    Rect::new(
+        inside(x, bounds.x + 4.0, bounds.right() - width - 4.0).round(),
+        inside(y, bounds.y + 4.0, bounds.bottom() - H - 4.0).round(),
+        width,
+        H,
+    )
 }
 
 /// Where the tag with the size goes: beside the held edge, on the side with room in `bounds`.

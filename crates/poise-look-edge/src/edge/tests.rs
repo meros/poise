@@ -251,3 +251,40 @@ fn tags_speak_in_sentences() {
     assert_eq!(sentence("needs_approval"), "Needs approval");
     assert_eq!(sentence(""), "");
 }
+
+#[test]
+fn the_capsules_are_at_the_pointer_and_stay_on_their_edges() {
+    use crate::edge::panels::{seam_capsules, seam_tag_place};
+    use poise_desktop::{SeamMark, Seams};
+    use poise_math::Point;
+    let mark = |rect| {
+        Some(SeamMark {
+            rect,
+            shares: [0.6, 0.4],
+        })
+    };
+    let mut on = Seams {
+        space: poise_desktop::SpaceId(1),
+        upright: mark(Rect::new(640.0, 0.0, 4.0, 800.0)),
+        level: None,
+        at: Point::new(641.0, 300.0),
+        held: true,
+    };
+    let [upright, level] = seam_capsules(&on);
+    assert_eq!(upright, Some(Rect::new(639.0, 252.0, 6.0, 96.0)));
+    assert_eq!(level, None);
+    // Near its end it stays on the edge.
+    on.at.y = 790.0;
+    assert_eq!(seam_capsules(&on)[0].expect("one").bottom(), 800.0);
+    // The tag is beside the edge, on the other side when there is no room.
+    let screen = Rect::new(0.0, 0.0, 1280.0, 800.0);
+    assert_eq!(seam_tag_place(&on, 120.0, screen).x, 661.0);
+    let narrow = Rect::new(0.0, 0.0, 700.0, 800.0);
+    assert_eq!(seam_tag_place(&on, 120.0, narrow).right(), 623.0);
+    // Where two meet they are shorter.
+    on.level = mark(Rect::new(644.0, 400.0, 600.0, 4.0));
+    on.at.y = 402.0;
+    let [upright, level] = seam_capsules(&on);
+    assert_eq!(upright.expect("one").h, 56.0);
+    assert_eq!(level, Some(Rect::new(644.0, 399.0, 56.0, 6.0)));
+}

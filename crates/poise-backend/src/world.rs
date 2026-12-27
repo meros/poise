@@ -91,6 +91,8 @@ impl PoiseState {
         self.world.set_focused_output(self.focused_output());
         self.world
             .set_layer_focus(self.focused_layer_surface.is_some());
+        let grabbed = self.seat.get_pointer().is_some_and(|p| p.is_grabbed());
+        self.world.set_pointer_grabbed(grabbed);
     }
 
     pub(crate) fn sync_world_lock(&mut self) {
