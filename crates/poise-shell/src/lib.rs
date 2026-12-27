@@ -70,6 +70,9 @@ pub struct Plan {
     /// A pointer drags a window (moves or resizes it): the changes it makes are continuous, and
     /// the engine applies them with the next frame instead of holding them for slow clients.
     pub dragging: bool,
+    /// Another number after each step of a resize key or command. Such a step is continuous too:
+    /// it shows with the next frame, whatever the clients take to draw.
+    pub resize_serial: u64,
 }
 
 impl Plan {
@@ -88,6 +91,7 @@ impl Plan {
             focused_output,
             outputs_off,
             dragging,
+            resize_serial,
         } = self;
         *focus == other.focus
             && *hidden_panels == other.hidden_panels
@@ -97,6 +101,7 @@ impl Plan {
             && *focused_output == other.focused_output
             && *outputs_off == other.outputs_off
             && *dragging == other.dragging
+            && *resize_serial == other.resize_serial
             && windows.len() == other.windows.len()
             && windows.iter().zip(&other.windows).all(|((a, p), (b, q))| {
                 a == b

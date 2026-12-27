@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use poise_desktop::{Desktop, Motion, Overview, PictureLabel, SearchField, SpaceId, View};
+use poise_desktop::{Desktop, Overview, PictureLabel, SearchField, SpaceId, View};
 use poise_math::{Point, Rect, SpringConfig};
 use poise_scene::{NodeView, SceneGraph, SceneNodeId, Transition};
 use poise_types::{OutputId, TextFont};
@@ -195,12 +195,12 @@ impl SceneReconciler {
             _ => !overview.mark_stays,
         };
         drawn.mark_to = Some((mark, picked));
-        let motion = if picked {
-            Motion::SettleFast
+        let how = if picked {
+            self.pick_spring()
         } else {
-            overview.view.motion
+            self.spring_for(overview.view.motion)
         };
-        let spring = match self.spring_for(motion) {
+        let spring = match how {
             // It glides from one to the next, but does not come from nowhere.
             Transition::Spring(spring) if marked_before => Some(spring),
             _ => None,

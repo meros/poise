@@ -190,8 +190,8 @@ place, among tabs, or on an empty workspace: see [TILED_DRAG.md](TILED_DRAG.md).
 
 A layout change from a key binding or a command waits until every window it resizes has drawn at its
 new size, so the screen never shows the change half done, but at most 50 ms: past that, a slow
-window shows its old frame clipped, never stretched, until it catches up. Drags and held keys never
-wait. `settle_hold_ms <ms>` in a sway config, or `layout.settle_hold_ms = 50` in TOML; `0` shows
+window shows its old frame clipped, never stretched, until it catches up. Drags, resize keys and held
+keys never wait. `settle_hold_ms <ms>` in a sway config, or `layout.settle_hold_ms = 50` in TOML; `0` shows
 every change at once. The whole rule: [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#the-settle-rule).
 
 ## Scaled windows

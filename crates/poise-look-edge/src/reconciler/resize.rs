@@ -56,8 +56,8 @@ pub(super) struct ResizeCrossfadeAnim {
     pub(super) duration_ms: f32,
     pub(super) snapshot: ResizeSnapshot,
     /// `true` when driven by incremental keyboard `resize grow|shrink` (`Alt+Super+Arrows`),
-    /// running all affected siblings in lockstep on a snappy ~0.35× spring.
-    pub(super) snappy_spring: bool,
+    /// running all affected siblings in lockstep on the resize key's spring.
+    pub(super) by_key: bool,
     /// When the content starts to cross-fade: the client's buffer at the new size arrived, or
     /// the settle timeout passed. Until then the old snapshot shows, clipped.
     pub(super) fade_from_ms: Option<u64>,

@@ -1116,7 +1116,7 @@ fn resize_crossfade_shrink_grow_mixed_edge_fill_keyboard_and_interactive() {
         other => panic!("expected CrossfadeSurface on mixed-sign resize, got {other:?}"),
     }
 
-    // 5. Incremental keyboard `resize grow` engages snappy spring on all affected siblings.
+    // 5. Incremental keyboard `resize grow` engages the resize spring on all affected siblings.
     let (_, res) = wm.run_commands("layout toggle split");
     assert!(res.iter().all(Result::is_ok));
     for step in 0..=60 {
@@ -1130,9 +1130,19 @@ fn resize_crossfade_shrink_grow_mixed_edge_fill_keyboard_and_interactive() {
         reconciler
             .resize_crossfades
             .get(&w1)
-            .is_some_and(|rc| rc.snappy_spring),
-        "incremental keyboard resize must activate snappy spring"
+            .is_some_and(|rc| rc.by_key),
+        "incremental keyboard resize must activate the resize spring"
     );
+    // The clip is there within two frames.
+    let node = reconciler.node_for_window(w1).unwrap();
+    for _ in 0..2 {
+        scene.tick(1.0 / 60.0);
+    }
+    let (drawn, to) = (
+        scene.get(node).unwrap().local_rect,
+        reconciler.resize_crossfades[&w1].to_rect,
+    );
+    assert!(drawn.approx_eq(to, 0.5), "{drawn:?} is not yet {to:?}");
 }
 
 /// The look rule "Never stretch": until the client draws its new size, the old snapshot
@@ -1213,8 +1223,9 @@ fn resize_crossfade_holds_the_old_snapshot_until_the_new_buffer_arrives() {
     now += 16;
     scene.tick(1.0 / 60.0);
     reconciler.reconcile(&wm, &mut scene, now);
-    now += 16;
-    scene.tick(1.0 / 60.0);
+    // The fade of a resize key is over in a few ms: look inside it.
+    now += 2;
+    scene.tick(0.002);
     reconciler.reconcile(&wm, &mut scene, now);
     assert!(blend(&scene, n1).is_some_and(|b| b > 0.0), "w1 fades in");
     assert_eq!(blend(&scene, n2), Some(0.0), "w2 still holds");
@@ -1225,8 +1236,9 @@ fn resize_crossfade_holds_the_old_snapshot_until_the_new_buffer_arrives() {
         scene.tick(1.0 / 60.0);
         reconciler.reconcile(&wm, &mut scene, now);
     }
-    now += 16;
-    scene.tick(1.0 / 60.0);
+    // The fade of a resize key is over in a few ms: look inside it.
+    now += 2;
+    scene.tick(0.002);
     reconciler.reconcile(&wm, &mut scene, now);
     assert!(
         blend(&scene, n2).is_some_and(|b| b > 0.0),
