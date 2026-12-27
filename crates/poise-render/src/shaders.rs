@@ -479,6 +479,8 @@ uniform "#,
 uniform vec4 u_src_uv;        // (u0, v0, u_span, v_span)
 uniform int u_y_inverted;
 uniform int u_opaque;
+// 1: a translucent sRGB client blends as in sRGB. 2: so does its small copy (`copies.rs`), which
+// is already working-space light; `u_gamut_mat` and `u_decode_scale` are those it was made with.
 uniform int u_srgb_blend;
 uniform vec4 u_shape;         // (x, y, w, h) of the shape it is cut by, in pixels of the quad
 uniform vec4 u_corner_radii;  // top left, top right, bottom right, bottom left
@@ -578,11 +580,14 @@ void main() {
 
     float a = (u_opaque != 0) ? 1.0 : clamp(s.a, 0.0, 1.0);
     float eff_a = clamp(a * u_opacity, 0.0, 1.0);
+    bool copy_in_srgb = u_srgb_blend == 2 && eff_a < 0.999;
 
     // ExtendedLinear (`u_src_tf == 6`, also used for linear F16 offscreen groups and mipmaps):
     // preserve premultiplied HDR linear channels directly without divide-by-alpha precision loss.
-    if (u_src_tf == 6) {
-        vec3 lin_premul = to_scene_premul(vec4(u_gamut_mat * (s.rgb * u_decode_scale), a)).rgb;
+    if (u_src_tf == 6 && !copy_in_srgb) {
+        vec3 lin_premul = (u_srgb_blend == 2)
+            ? s.rgb
+            : to_scene_premul(vec4(u_gamut_mat * (s.rgb * u_decode_scale), a)).rgb;
         float k = u_opacity * mask;
         emit(vec4(lin_premul * k, a * k));
         return;
@@ -590,11 +595,13 @@ void main() {
 
     // Wayland buffers are premultiplied in their electrical transfer space; unpremultiply before EOTF.
     vec3 straight = (a > 0.001) ? (s.rgb / a) : vec3(0.0);
-    if (u_src_tf == 0) {
+    if (copy_in_srgb) {
+        straight = srgb_encode((inverse(u_gamut_mat) * straight) / u_decode_scale);
+    } else if (u_src_tf == 0) {
         straight = clamp(straight, 0.0, 1.0);
     }
 
-    if (u_srgb_blend != 0 && u_src_tf == 0 && eff_a < 0.999) {
+    if (copy_in_srgb || (u_srgb_blend != 0 && u_src_tf == 0 && eff_a < 0.999)) {
         // Clients pick their alpha (a menu fading in, a translucent terminal) for compositors
         // that blend in sRGB. `u_opacity` folds into `eff_a`; the geometric AA (`mask`) stays
         // linear.

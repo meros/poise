@@ -11,6 +11,7 @@ use smithay::backend::renderer::gles::ffi::types::GLuint;
 use super::Scissor;
 use crate::OutputPoolKey;
 use crate::backend::FrameStats;
+use crate::copies;
 use crate::edge_fill::edge_fill_texel;
 use crate::geometry::{
     Outline, QuadShape, quad_local_units, quad_transform, shown_size, texture_quad_transform,
@@ -316,6 +317,7 @@ impl GlesPipeline {
                     [0.0, 0.0, 1.0, 1.0],
                     *opacity,
                     QuadShape::whole(qsize, phys_clip),
+                    None,
                     out_w,
                     out_h,
                 );
@@ -560,8 +562,21 @@ impl GlesPipeline {
                 && let Some(lvl) = pyramid.select_level(shown.0, shown.1)
             {
                 let uv = tex.source_uv(*src_rect);
+                let opaque = tex.opaque || buffer.opaque;
+                let decoding =
+                    copies::blends_in_srgb(*srgb_blend, color_description, opaque, *opacity)
+                        .then(|| copies::decoding(&self.space.primaries));
                 self.draw_linear_fbo_tex(
-                    gl, xform, qsize, lvl.tex, uv, *opacity, shape, out_w, out_h,
+                    gl,
+                    xform,
+                    qsize,
+                    lvl.tex,
+                    uv,
+                    *opacity,
+                    shape,
+                    decoding.as_ref(),
+                    out_w,
+                    out_h,
                 );
                 return;
             }
