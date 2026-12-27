@@ -60,7 +60,8 @@ pub struct Overview {
     /// The view to start from when the overview was not drawn last time.
     pub enter_from: View,
     pub labels: Vec<PictureLabel>,
-    /// The last place, for a workspace that is not there yet: nothing but its edge and a plus.
+    /// The last place, the only one for an empty workspace, whether that is there already or not:
+    /// nothing but its edge and a plus.
     pub new_place: Option<Rect>,
     /// Pictures that need a line around them to be seen: those without a window, and the one that
     /// something is carried over.
