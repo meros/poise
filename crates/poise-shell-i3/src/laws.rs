@@ -838,4 +838,27 @@ mod cases {
         });
         assert!(!handled && !rig.shell.holds_seam());
     }
+
+    /// `move left` does nothing while the mark is on the empty place, and the mark stays there.
+    #[test]
+    fn a_move_without_a_marked_window_leaves_the_mark() {
+        let mut rig = two();
+        rig.command(TOGGLE);
+        rig.rest();
+        let marked = |rig: &Rig| rig.shell.stage.overview().expect("open").marked;
+        let place = rig
+            .shell
+            .stage
+            .overview()
+            .expect("open")
+            .arranged
+            .new_places[0]
+            .rect;
+        rig.point(place.center());
+        assert!(matches!(marked(&rig), Some(Target::NewWorkspace(_))));
+        let before = marked(&rig);
+        rig.command("move left");
+        rig.rest();
+        assert_eq!(marked(&rig), before);
+    }
 }
