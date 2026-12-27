@@ -1570,6 +1570,7 @@ dependencies = [
  "serde",
  "serde_json",
  "swayipc-types",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

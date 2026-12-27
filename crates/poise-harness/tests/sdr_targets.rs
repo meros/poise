@@ -12,7 +12,7 @@ const H: u64 = 800;
 
 fn renderer_memory(comp: &HeadlessCompositor) -> serde_json::Value {
     let dump: serde_json::Value =
-        serde_json::from_str(&comp.run_command("poise_debug_dump")).expect("debug dump json");
+        serde_json::from_str(&comp.inspect("dump")).expect("debug dump json");
     dump["backend"]["gpu_memory"]["renderer"].clone()
 }
 

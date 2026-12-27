@@ -89,8 +89,7 @@ impl Desk {
 
     /// Each window as drawn now, in the order they opened: `[x, y, w, h]`.
     fn drawn(&self) -> Vec<[f64; 4]> {
-        let v: Value =
-            serde_json::from_str(&self.comp.run_command("poise_inspect_overview")).expect("json");
+        let v: Value = serde_json::from_str(&self.comp.inspect("overview")).expect("json");
         let mut windows: Vec<_> = v["windows"].as_array().expect("windows").iter().collect();
         windows.sort_by_key(|w| w["id"].as_u64());
         let rect = |w: &Value| [0, 1, 2, 3].map(|i| w["drawn"][i].as_f64().expect("a number"));
@@ -515,7 +514,7 @@ fn a_live_switch_gives_the_tile_back() {
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(desk.windows(), before);
     // Drawn there at full size too: nothing stays a copy.
-    let v: Value = serde_json::from_str(&desk.command("poise_inspect_overview")).expect("json");
+    let v: Value = serde_json::from_str(&desk.inspect("overview")).expect("json");
     for shown in v["windows"].as_array().expect("windows") {
         let width = shown["drawn"][2].as_f64().expect("a number");
         assert!(

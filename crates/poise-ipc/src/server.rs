@@ -1,3 +1,5 @@
+//! The answers to sway's IPC messages, and the events for subscribers. It knows no socket.
+
 use poise_types::ConfigReport;
 use poise_wm::{NodeId, WindowId, WmEvent, WmState, WorkspaceId};
 use serde_json::{Value, json};
@@ -225,6 +227,18 @@ impl IpcRouter {
                 })?;
                 Ok(IpcCommandOutcome {
                     reply: IpcMessage::new(MessageType::GetBarConfig, data),
+                    wm_events: Vec::new(),
+                    subscribed_events: Vec::new(),
+                })
+            }
+            MessageType::PoiseInspect => {
+                // What the shell and the engine know, they have answered before this.
+                let data = serde_json::to_vec(&json!({
+                    "success": false,
+                    "error": format!("nothing inside Poise is called '{}'", msg.payload_str()?)
+                }))?;
+                Ok(IpcCommandOutcome {
+                    reply: IpcMessage::new(MessageType::PoiseInspect, data),
                     wm_events: Vec::new(),
                     subscribed_events: Vec::new(),
                 })

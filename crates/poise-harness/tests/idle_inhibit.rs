@@ -24,8 +24,7 @@ use wayland_protocols::wp::idle_inhibit::zv1::client::{
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 fn idle(comp: &HeadlessCompositor) -> Value {
-    let dump: Value =
-        serde_json::from_str(&comp.run_command("poise_debug_dump")).expect("debug dump json");
+    let dump: Value = serde_json::from_str(&comp.inspect("dump")).expect("debug dump json");
     dump["idle_inhibit"].clone()
 }
 

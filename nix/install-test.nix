@@ -70,7 +70,7 @@ pkgs.testers.nixosTest {
         raise Exception(f"not {what}: {seen}")
 
     def launcher_has_keys():
-        _, reply = machine.execute(poise("poisectl -r poise_inspect_layers"))
+        _, reply = machine.execute(poise("poisectl -r debug layers"))
         try:
             return json.loads(reply)["keyboard_focus_layer"] is not None, reply
         except (ValueError, KeyError, TypeError):
@@ -143,7 +143,8 @@ pkgs.testers.nixosTest {
 
     with subtest("a report for a bug is one file"):
         report = machine.succeed(poise("poisectl report 2> /dev/null")).strip()
-        machine.succeed(f"tar -tzf {report} | grep -q desktop.json")
+        # Not `grep -q`: it stops at the first match, and tar then fails to write the rest.
+        machine.succeed(f"tar -tzf {report} | grep desktop.json")
 
     with subtest("an update of the system reaches the running session, and the terminal stays"):
         terminal = machine.succeed("pgrep -u alice -x foot").strip()

@@ -1,3 +1,5 @@
+//! Earlier states of the window manager, for undo, and what changed between two of them.
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use poise_math::Rect;

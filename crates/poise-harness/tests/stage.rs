@@ -9,7 +9,7 @@ use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use serde_json::Value;
 
 fn inspect(comp: &HeadlessCompositor) -> Value {
-    serde_json::from_str(&comp.run_command("poise_inspect_overview")).expect("overview json")
+    serde_json::from_str(&comp.inspect("overview")).expect("overview json")
 }
 
 fn open(comp: &HeadlessCompositor, name: &str) -> (WaylandTestClient, u64) {

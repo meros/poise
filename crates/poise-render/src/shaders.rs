@@ -1181,8 +1181,8 @@ uniform float u_contact_angle;      // droplet: the edge's angle to the backdrop
 uniform float u_tail;               // droplet: weight of the gentle part
 uniform float u_tail_length;        // droplet: its length, in slab thicknesses
 uniform float u_refraction;         // index at the sodium D line
-uniform float u_dispersion;         // Cauchy B
 uniform int u_samples;              // spectral taps, 1..16
+uniform vec4 u_spectrum[16];        // of each tap: its share of the colour, 1 / index of refraction
 uniform float u_reflection;         // weight on the Fresnel term, 1 is physical
 uniform float u_reflect_blur;       // 0 sharp reflection .. 1 fully blurred
 uniform float u_lensing;            // thin-lens light concentration
@@ -1435,27 +1435,6 @@ float smooth_field(vec2 p, vec4 rect, vec4 radii) {
     return (inversesqrt(a.x + a.y + a.z + a.w) - 1.0) * e;
 }
 
-float gauss_seg(float x, float mu, float s1, float s2) {
-    float t = (x - mu) * ((x < mu) ? (1.0 / s1) : (1.0 / s2));
-    return exp(-0.5 * t * t);
-}
-
-vec3 spectral_weight(float nm) {
-    vec3 c = vec3(
-        gauss_seg(nm, 442.0, 22.4, 34.0) * 0.362
-            + gauss_seg(nm, 599.8, 37.9, 31.0) * 1.056
-            + gauss_seg(nm, 501.1, 20.4, 26.2) * -0.065,
-        gauss_seg(nm, 568.8, 46.9, 40.5) * 0.821
-            + gauss_seg(nm, 530.9, 16.3, 31.1) * 0.286,
-        gauss_seg(nm, 437.0, 11.8, 36.0) * 1.217
-            + gauss_seg(nm, 459.0, 26.0, 13.8) * 0.681
-    );
-    return max(vec3(dot(c, vec3(3.2406, -1.5372, -0.4986)),
-                    dot(c, vec3(-0.9689, 1.8758, 0.0415)),
-                    dot(c, vec3(0.0557, -0.2040, 1.0570))),
-               vec3(0.0));
-}
-
 void main() {
     vec2 p = vec2(gl_FragCoord.x, u_output_size.y - gl_FragCoord.y);
     vec4 s_rect;
@@ -1579,21 +1558,12 @@ void main() {
     if (grad == vec2(0.0) && d_in > 5.0 * LIP_W) {
         trans = backdrop_linear_at(p, depth_blur);
     } else {
-        int k = int(clamp(float(u_samples), 1.0, float(MAX_SPECTRAL)));
-        vec3 acc = vec3(0.0);
-        vec3 wsum = vec3(0.0);
+        trans = vec3(0.0);
         for (int i = 0; i < MAX_SPECTRAL; i++) {
-            if (i >= k) { break; }
-            float f = (k == 1) ? 0.5 : float(i) / float(k - 1);
-            float nm = mix(400.0, 700.0, f);
-            float lu = nm * 0.001;
-            float ior = max(u_refraction + u_dispersion * (1.0 / (lu * lu) - 1.0 / (0.5893 * 0.5893)), 1.0001);
-            vec3 r = refract(INCIDENT, n, 1.0 / ior);
-            vec3 w = k == 1 ? vec3(1.0) : spectral_weight(nm);
-            acc += w * backdrop_linear_at(slab_exit(ps, r.xy * (h0 / -r.z), s_rect, s_radii), depth_blur);
-            wsum += w;
+            if (i >= u_samples) { break; }
+            vec3 r = refract(INCIDENT, n, u_spectrum[i].a);
+            trans += u_spectrum[i].rgb * backdrop_linear_at(slab_exit(ps, r.xy * (h0 / -r.z), s_rect, s_radii), depth_blur);
         }
-        trans = acc / max(wsum, vec3(0.0001));
     }
 
     trans *= clamp(1.0 - u_lensing * lap * 6.0, 0.45, 2.2);

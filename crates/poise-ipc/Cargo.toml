@@ -19,3 +19,4 @@ thiserror = { workspace = true }
 [dev-dependencies]
 poise-wm = { workspace = true, features = ["test-support"] }
 swayipc-types = { workspace = true }
+tempfile = { workspace = true }

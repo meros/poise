@@ -67,7 +67,7 @@ pub fn backdrop_need(
                 DrawOp::BackdropBlurOverlay { xray: true, .. } => return Some((out_w, out_h)),
                 DrawOp::BackdropBlurOverlay { blur, .. } => blur.reach() + 16.0,
                 DrawOp::LiquidGlassOverlay { material, .. } => {
-                    material.backdrop_reach() * scale + 16.0
+                    material.backdrop_margin() * scale + 16.0
                 }
                 _ => continue,
             };

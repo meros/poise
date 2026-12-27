@@ -1,4 +1,4 @@
-//! `poise_inspect_visuals`: what the edge look draws for agent status, provenance and the modes.
+//! `PoiseInspect` of `visuals`: what the edge look draws for agent status, provenance and the modes.
 
 use std::collections::HashSet;
 
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::ShellI3;
 
 impl ShellI3 {
-    /// The reply to `poise_inspect_visuals`, from the scene as the look last drew it.
+    /// The reply to `PoiseInspect` of `visuals`, from the scene as the look last drew it.
     #[must_use]
     pub fn inspect_visuals(
         &self,

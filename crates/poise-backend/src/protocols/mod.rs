@@ -1,3 +1,5 @@
+//! The Wayland protocols that Smithay does not have, one file for each.
+
 pub mod alpha_modifier;
 pub mod color_management;
 pub mod effect_shape;

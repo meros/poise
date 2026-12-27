@@ -228,7 +228,9 @@ impl ShellI3 {
                     info!("quit keybind pressed");
                     fx.push(Effect::Quit);
                 }
-                ShellAction::ReloadOutputs => fx.push(Effect::ReloadOutputs),
+                ShellAction::ReloadOutputs { changed } => {
+                    fx.push(Effect::ReloadOutputs { changed });
+                }
                 ShellAction::SetWallpaper(wallpaper) => {
                     self.background_set = None;
                     fx.push(Effect::Wallpaper(wallpaper));

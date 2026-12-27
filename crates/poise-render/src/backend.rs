@@ -1,3 +1,5 @@
+//! What a renderer does for Poise, which one is chosen, and the numbers it gives for a frame.
+
 use poise_math::{ColorDescription, Rect};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

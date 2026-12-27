@@ -46,8 +46,7 @@ impl Drag {
             comp.run_command("poise_add_virtual_output TEST-2 1920 1080");
             comp.run_command("output HEADLESS-1 scale 2 pos 0 0");
             comp.run_command(&format!("output TEST-2 scale 1.5 pos {W} 0"));
-            let v2: Value =
-                serde_json::from_str(&comp.run_command("poise_inspect_v2")).expect("json");
+            let v2: Value = serde_json::from_str(&comp.inspect("v2")).expect("json");
             assert!(
                 v2["outputs"].as_array().expect("outputs").iter().any(|o| {
                     o["scale"] == 1.5 && o["logical_rect"]["x"].as_f64() == Some(f64::from(W))
@@ -101,15 +100,13 @@ impl Drag {
 
     /// The window's content as drawn in the frame now: `[x, y, w, h]`, logical.
     fn drawn(&self) -> [f64; 4] {
-        let v: Value =
-            serde_json::from_str(&self.comp.run_command("poise_inspect_overview")).expect("json");
+        let v: Value = serde_json::from_str(&self.comp.inspect("overview")).expect("json");
         let r = &v["windows"][0]["drawn"];
         [0, 1, 2, 3].map(|i| r[i].as_f64().expect("a number"))
     }
 
     fn pointer(&self) -> [f64; 2] {
-        let v: Value =
-            serde_json::from_str(&self.comp.run_command("poise_inspect_input")).expect("json");
+        let v: Value = serde_json::from_str(&self.comp.inspect("input")).expect("json");
         ["x", "y"].map(|k| v["pointer"][k].as_f64().expect("a number"))
     }
 
@@ -387,8 +384,7 @@ fn a_floating_group_moves_as_one() {
     second.roundtrip();
     d.settle();
     let all = |d: &Drag| -> Vec<[f64; 4]> {
-        let v: Value =
-            serde_json::from_str(&d.comp.run_command("poise_inspect_overview")).expect("json");
+        let v: Value = serde_json::from_str(&d.comp.inspect("overview")).expect("json");
         let windows = v["windows"].as_array().expect("windows");
         windows
             .iter()

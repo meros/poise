@@ -249,12 +249,12 @@ impl Compositor {
     }
 
     fn dump(&self) -> Value {
-        self.reply("poise_debug_dump")
+        self.inspect("dump")
     }
 
-    fn reply(&self, command: &str) -> Value {
+    fn inspect(&self, what: &str) -> Value {
         let mut ipc = IpcClient::connect(self.dir.path().join("sway.sock")).expect("SWAYSOCK");
-        let reply = ipc.run_command(command).expect(command);
+        let reply = ipc.inspect(what).expect(what);
         serde_json::from_str(&reply).expect("json")
     }
 
@@ -765,7 +765,7 @@ impl Scene<'_> {
         let scale = if quick { 1 } else { 2 };
         self.input.binding(KEY_O);
         settle(self.app);
-        let state = self.comp.reply("poise_inspect_overview");
+        let state = self.comp.inspect("overview");
         let first = state["tiles"][0].as_u64().expect("a window in a picture");
         let windows = state["windows"].as_array().expect("windows");
         let window = windows.iter().find(|w| w["id"].as_u64() == Some(first));
@@ -779,7 +779,7 @@ impl Scene<'_> {
             input.motion(x, y);
         });
         self.input.sync();
-        let previews = &self.comp.reply("poise_inspect_overview")["previews"];
+        let previews = &self.comp.inspect("overview")["previews"];
         let previews = previews.as_array().expect("previews");
         assert!(!previews.is_empty(), "the tile was not carried");
         self.comp.command(&format!("poise_key {KEY_ESC} 1"));
