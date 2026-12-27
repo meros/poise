@@ -38,6 +38,7 @@ mod idle_inhibit;
 mod input_per_device;
 mod keyboard_focus;
 mod keyboard_leds;
+mod late_client;
 mod layer_closed;
 mod layer_popup;
 mod light_dark;

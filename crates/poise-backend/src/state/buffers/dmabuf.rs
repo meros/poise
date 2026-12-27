@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use calloop::generic::Generic;
-use calloop::{Interest, Mode as CalloopMode, PostAction};
+use calloop::{EventSource, Interest, Mode as CalloopMode, PostAction};
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::allocator::{Buffer, Format as DrmFormat, Fourcc, Modifier};
@@ -17,9 +17,12 @@ use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::sync::{Fence, SyncPoint};
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::wayland::compositor::{CompositorHandler, add_blocker, with_states};
+use smithay::wayland::compositor::{
+    Blocker, BufferAssignment, CompositorHandler, SurfaceAttributes, add_blocker, with_states,
+};
 use smithay::wayland::dmabuf::{
-    DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
+    DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState,
+    ImportNotifier, get_dmabuf,
 };
 use smithay::wayland::drm_syncobj::{
     DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState, supports_syncobj_eventfd,
@@ -156,30 +159,56 @@ impl PoiseState {
         true
     }
 
-    /// Hold back a commit until the client's GPU work on its buffer is done
-    /// (`linux-drm-syncobj-v1` acquire point). Nothing else waits for it: sampled too early, the
-    /// buffer is still empty, and the window stays blank until the client commits again.
-    pub(in crate::state) fn wait_for_acquire_point(&mut self, surface: &WlSurface) {
-        let acquire_point = with_states(surface, |states| {
-            states
+    /// Hold back a commit until the client's GPU work on its buffer is done: until its acquire point
+    /// (`linux-drm-syncobj-v1`), or for a client without one until the fence in the dmabuf itself.
+    ///
+    /// Nothing else waits for an acquire point: sampled too early, the buffer is still empty, and
+    /// the window stays blank until the client commits again. The fence in a dmabuf the kernel does
+    /// wait for, but with all of our frame: one client that takes a second for a picture would stop
+    /// the whole screen for that second. Held back, its window shows the last picture meanwhile.
+    pub(in crate::state) fn wait_for_client_drawing(&mut self, surface: &WlSurface) {
+        let (acquire_point, dmabuf) = with_states(surface, |states| {
+            let acquire_point = states
                 .cached_state
                 .get::<DrmSyncobjCachedState>()
                 .pending()
                 .acquire_point
-                .clone()
+                .clone();
+            let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+            let dmabuf = match &attributes.pending().buffer {
+                Some(BufferAssignment::NewBuffer(buffer)) if acquire_point.is_none() => {
+                    get_dmabuf(buffer).ok().cloned()
+                }
+                _ => None,
+            };
+            (acquire_point, dmabuf)
         });
-        let Some(acquire_point) = acquire_point.filter(|p| !Fence::is_signaled(p)) else {
-            return;
-        };
-        let Some(client) = surface.client() else {
-            return;
-        };
-        let (blocker, source) = match acquire_point.generate_blocker() {
-            Ok(pair) => pair,
-            Err(err) => {
-                warn!("cannot wait for a client's acquire point: {err}");
+        if let Some(point) = acquire_point {
+            if Fence::is_signaled(&point) {
                 return;
             }
+            match point.generate_blocker() {
+                Ok((blocker, source)) => self.hold_commit(surface, blocker, source),
+                Err(err) => warn!("cannot wait for a client's acquire point: {err}"),
+            }
+        } else if let Some(dmabuf) = dmabuf
+            && let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ)
+        {
+            self.hold_commit(surface, blocker, source);
+        }
+    }
+
+    /// The surface's next commit waits for `blocker`, which `source` releases.
+    fn hold_commit<S>(
+        &mut self,
+        surface: &WlSurface,
+        blocker: impl Blocker + Send + 'static,
+        source: S,
+    ) where
+        S: EventSource<Event = (), Ret = std::io::Result<()>> + 'static,
+    {
+        let Some(client) = surface.client() else {
+            return;
         };
         let inserted = self.loop_handle.insert_source(source, move |(), _, state| {
             let dh = state.display_handle.clone();
@@ -193,7 +222,7 @@ impl PoiseState {
                 debug!(surface = ?surface.id(), "commit waits for the client's GPU work");
                 add_blocker(surface, blocker);
             }
-            Err(err) => warn!("cannot watch a client's acquire point: {err}"),
+            Err(err) => warn!("cannot watch a client's GPU work: {err}"),
         }
     }
 
