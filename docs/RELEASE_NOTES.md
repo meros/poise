@@ -9,6 +9,9 @@
   launcher. An app that asks by itself is marked urgent. Links in Alacritty need a small script now:
   see [who comes forward](SWAY_PARITY.md#who-comes-forward-and-where-apps-open).
 - **An app opens on the workspace where you started it,** also when it is slow and you have gone on.
+- **Three fingers up open the overview too,** as four do. If another program, such as
+  libinput-gestures, uses that swipe, take its line away: both would act. To keep three fingers for
+  the app: `unbindgesture swipe:3:vertical`.
 - **You choose what follows your fingers:** `bindgesture swipe:3:horizontal poise_follow workspace`,
   and the same for the overview and for a workspace that scrolls. A `bindgesture` line now leaves the
   other direction of the same fingers alone, and `unbindgesture` works. [How](SETTINGS.md#touchpad-gestures).
