@@ -6,6 +6,7 @@ use super::{CommandResult, Target};
 use crate::command::{Amount, CommandError, Direction, PositionTarget, Unit};
 use crate::id::{NodeId, OutputId, WorkspaceId};
 use crate::layout::MoveStep;
+use crate::placed::kept_in;
 use crate::state::{ContainerChange, WmEvent, WmState};
 use crate::tree::{FullscreenMode, LayoutMode};
 
@@ -34,7 +35,7 @@ impl WmState {
             return self.nudge_floating(id, dir, px, events);
         }
         let old_parent = self.parent(id);
-        if self.move_tiled(id, target.workspace, dir, Beyond::Output) {
+        if self.move_tiled(id, dir, Beyond::Output) {
             if let Some(parent) = old_parent {
                 self.reap_empty(parent);
             }
@@ -62,7 +63,7 @@ impl WmState {
         let old_parent = self.parent(id);
         let beyond = Beyond::Workspace(beyond.filter(|ws| *ws != from));
         let moved = (self.has_whole_side(id, from, dir) && self.move_beyond(id, dir, beyond))
-            || self.move_tiled(id, from, dir, beyond);
+            || self.move_tiled(id, dir, beyond);
         if moved && let Some(to) = self.workspace_of(id) {
             self.stay_after_move(id, (from, old_parent), to, events);
             self.announce_window(id, ContainerChange::Move, events);
@@ -118,9 +119,9 @@ impl WmState {
         Ok(())
     }
 
-    /// One step in the layout of `ws`, or out of it at its edge. Returns whether anything moved.
-    fn move_tiled(&mut self, id: NodeId, ws: WorkspaceId, dir: Direction, beyond: Beyond) -> bool {
-        if self.is_flat(ws) && !self.is_floating(id) {
+    /// One step in its layout, or out of it at its edge. Returns whether anything moved.
+    fn move_tiled(&mut self, id: NodeId, dir: Direction, beyond: Beyond) -> bool {
+        if self.lies_flat(id) {
             self.move_in_flat_order(id, dir, beyond)
         } else {
             self.move_in_tree(id, dir, beyond)
@@ -173,6 +174,14 @@ impl WmState {
         self.workspaces
             .get(&ws)
             .is_some_and(|w| w.layout_engine.is_automatic())
+    }
+
+    /// Whether the engine of its workspace places `id`: it does not float, and nothing it is in is
+    /// fullscreen. In there the tree says what lies beside what.
+    pub(crate) fn lies_flat(&self, id: NodeId) -> bool {
+        !self.is_floating(id)
+            && self.fullscreen_ancestor(id).is_none()
+            && self.workspace_of(id).is_some_and(|ws| self.is_flat(ws))
     }
 
     fn move_in_flat_order(&mut self, id: NodeId, dir: Direction, beyond: Beyond) -> bool {
@@ -473,10 +482,10 @@ impl WmState {
         events: &mut Vec<WmEvent>,
     ) -> CommandResult {
         self.check_movable(target)?;
-        let reference = target
-            .container
-            .and_then(|id| self.containers.get(&id))
-            .map(|c| c.rect.origin());
+        // A column off screen counts from the edge of the screen that it is beyond.
+        let screen = self.workspace_output_rect(target.workspace);
+        let reference = (target.container.and_then(|id| self.screen_rect(id)))
+            .map(|r| screen.map_or(r.origin(), |s| kept_in(r, s).origin()));
         let output = self
             .workspaces
             .get(&target.workspace)

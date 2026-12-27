@@ -561,8 +561,9 @@ impl WmState {
         if on {
             let (rect, was) = (c.rect, c.floating_rect);
             let shown_tiled = !rect.is_empty() && !c.fullscreen.is_fullscreen();
+            let on_screen = self.screen_rect(id).unwrap_or(rect).inset(FLOAT_INSET);
             let rect = if c.is_leaf() && shown_tiled {
-                rect.inset(FLOAT_INSET)
+                crate::placed::kept_in(on_screen, self.workspace_area(ws))
             } else if c.is_leaf() && !was.is_empty() {
                 was
             } else {

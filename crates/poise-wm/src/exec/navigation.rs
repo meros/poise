@@ -180,7 +180,9 @@ impl WmState {
             return Some(self.focus_inactive(fullscreen));
         }
         let root = self.root_of(ws)?;
-        let entry = if self.layout_of(root)?.is_parallel_to(dir) {
+        let entry = if self.is_flat(ws) {
+            self.nearest_edge(ws, dir)
+        } else if self.layout_of(root)?.is_parallel_to(dir) {
             let children = self.children(root);
             if dir.is_forward() {
                 children.first()
@@ -194,26 +196,42 @@ impl WmState {
         Some(entry.map_or(root, |id| self.focus_inactive_window(id).unwrap_or(id)))
     }
 
+    /// The tile of `ws` that is seen nearest to the edge that focus going in direction `dir` comes
+    /// in at. Of several, the one that had the focus last.
+    fn nearest_edge(&self, ws: WorkspaceId, dir: Direction) -> Option<NodeId> {
+        let area = self.workspace_area(ws);
+        let from_edge = |id: &NodeId| {
+            let seen = self.screen_rect(*id)?.intersection(area)?;
+            Some(match dir {
+                Direction::Right => seen.x - area.x,
+                Direction::Left => area.right() - seen.right(),
+                Direction::Down => seen.y - area.y,
+                Direction::Up => area.bottom() - seen.bottom(),
+            })
+        };
+        let tiles = self.engine_windows(ws).into_iter();
+        let tiles: Vec<(NodeId, f32)> = tiles.filter_map(|n| Some((n, from_edge(&n)?))).collect();
+        let nearest = tiles.iter().map(|t| t.1).fold(f32::MAX, f32::min);
+        let there: Vec<NodeId> = (tiles.iter().filter(|t| t.1 < nearest + 1.0))
+            .map(|t| t.0)
+            .collect();
+        self.focus_order(&there).first().copied()
+    }
+
     /// Sway `node_get_in_direction_tiling`.
     fn tiled_neighbour(&self, id: NodeId, dir: Direction, descend: bool) -> Option<NodeId> {
         let ws = self.workspace_of(id)?;
         let into = |id: NodeId| self.focus_inactive_window(id).unwrap_or(id);
         let mut wrap_to = None;
-        let step = if self.is_floating(id) || !self.is_flat(ws) {
+        let step = if !self.lies_flat(id) {
             FocusStep::Tree
         } else {
             self.ask_engine(ws, |engine, view| engine.focus(view, id, dir))
                 .unwrap_or(FocusStep::Tree)
         };
         if step != FocusStep::Tree {
-            match self.fullscreen_mode(id) {
-                FullscreenMode::None => {
-                    if let FocusStep::To(next) = step {
-                        return Some(next);
-                    }
-                }
-                FullscreenMode::Workspace => {}
-                FullscreenMode::Global => return None,
+            if let FocusStep::To(next) = step {
+                return Some(next);
             }
         } else {
             let mut current = Some(id);

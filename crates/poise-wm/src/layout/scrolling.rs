@@ -265,9 +265,14 @@ impl ScrollingLayout {
         if self.focus.is_some_and(|w| self.position(w).is_none()) {
             self.focus = None;
         }
+        // Of several that came at once, each goes right of the one before it.
+        let mut beside = self.focused_column();
         for &window in present {
             if self.position(window).is_none() {
-                self.insert(window);
+                let at = beside.map_or(self.columns.len(), |c| c + 1);
+                self.columns
+                    .insert(at, Column::new(window, self.default_width));
+                beside = Some(at);
             }
         }
     }
