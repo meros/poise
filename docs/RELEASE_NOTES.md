@@ -17,6 +17,12 @@ each release says which pair was tested together. Tags never move. The `main` br
 and passes the same automatic checks, but has been used for less time. Fixes go into the next
 version; older versions get none, and no support is promised ([SCOPE.md](SCOPE.md)).
 
+## Not released yet
+
+- **Master-stack:** `poise_layout stack_zoom toggle` zooms out the windows beside the master, and
+  `poise_layout promote` makes the focused window the master. Neither has a default key.
+  [How it works](LAYOUTS.md#zoom-out-the-stack-and-promote)
+
 ## 0.10.0
 
 This is the first tagged release of Poise, a tiling Wayland compositor for Linux written in Rust
@@ -57,8 +63,7 @@ New users can skip to "Install, and go back". If you ran a build that says 0.9.0
 - **Workspace overview:** View all workspaces as live pictures with three or four fingers up, or
   `Super+Tab` when you have no config of your own.
 - **Layouts and snapping:** Use sway's manual tree, a master-stack layout, or a scrolling strip per
-  workspace, plus window snapping. Master-stack can zoom out the stack, and one key makes the
-  focused window the master.
+  workspace, plus window snapping.
 - **Look:** A coloured focus ring, shadows, and glass tabs.
 - **Private windows:** Mark windows as private to keep them out of screen shares.
 - **AI agent socket:** An optional socket for AI agents, off by default.
