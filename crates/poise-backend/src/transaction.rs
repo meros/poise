@@ -11,7 +11,7 @@
 //! longer than that to show. A continuous one is due at once: the scene pass that follows it
 //! applies it, so it shows with the next frame its window's output draws (on two outputs, the
 //! first to draw), and a drag never adds latency. Continuous are a pointer drag
-//! ([`Transactions::set_dragging`]) and a change to a window that still owes an answer or is in a
+//! ([`Transactions::set_dragging`]), a step of a resize key ([`Transactions::see_resize`]), and a change to a window that still owes an answer or is in a
 //! transaction in flight (a held key, or presses faster than the client). A member that has not
 //! answered by then is drawn as when nothing waited: its old frame clipped, never stretched, and
 //! crossfaded 1:1 when its new frame comes.
@@ -101,6 +101,9 @@ struct Answer {
 pub struct Transactions {
     hold_ms: u64,
     dragging: bool,
+    /// The serial of the last resize step seen, and whether the open build has a new one.
+    resize_serial: Option<u64>,
+    resize_step: bool,
     depth: u32,
     build: Members,
     /// In flight, with no window in common (`members` and `next` together).
@@ -127,6 +130,8 @@ impl Transactions {
         Self {
             hold_ms,
             dragging: false,
+            resize_serial: None,
+            resize_step: false,
             depth: 0,
             build: Members::new(),
             flight: Vec::new(),
@@ -145,6 +150,13 @@ impl Transactions {
     /// Whether a pointer drags a window: the builds it makes are continuous.
     pub fn set_dragging(&mut self, dragging: bool) {
         self.dragging = dragging;
+    }
+
+    /// The shell's count of resize steps (`Plan::resize_serial`). A new one makes the open build
+    /// continuous, and only that build.
+    pub fn see_resize(&mut self, serial: u64) {
+        let last = self.resize_serial.replace(serial);
+        self.resize_step |= last.is_some_and(|last| last != serial);
     }
 
     /// A plan build starts. Builds nest: only the outermost [`Self::finish`] forms a transaction.
@@ -180,13 +192,18 @@ impl Transactions {
     pub fn finish(&mut self, now_ms: u64) {
         debug_assert!(self.depth > 0, "finish without begin");
         self.depth = self.depth.saturating_sub(1);
-        if self.depth > 0 || self.build.is_empty() {
+        if self.depth > 0 {
+            return;
+        }
+        let resize_step = std::mem::take(&mut self.resize_step);
+        if self.build.is_empty() {
             return;
         }
         let mut build = std::mem::take(&mut self.build);
         self.mark_behind(now_ms);
-        // Continuous: a drag, or a change to a window that has not answered the last one yet.
+        // Continuous: a drag, a resize step, or a change to a window that has not answered the last one yet.
         let continuous = self.dragging
+            || resize_step
             || build.iter().any(|(w, need)| {
                 need.is_some()
                     && (self.owed.contains_key(w) || self.flight.iter().any(|t| t.touches(w)))
@@ -472,6 +489,24 @@ mod tests {
         assert_eq!(t.tick(1_020), vec![A, B]);
         assert!(!t.is_settling());
         assert!(t.held().is_empty());
+    }
+
+    #[test]
+    fn a_resize_step_is_due_at_once_and_the_next_change_waits_again() {
+        let mut t = Transactions::default();
+        t.see_resize(1);
+        t.begin();
+        t.send(A, s(10));
+        t.see_resize(2);
+        t.finish(1_000);
+        assert_eq!(t.tick(1_000), vec![A]);
+        assert!(!answer(&mut t, A, 10));
+        t.begin();
+        t.send(A, s(11));
+        t.see_resize(2);
+        t.finish(1_100);
+        assert!(t.tick(1_100).is_empty(), "another change waits for A");
+        assert_eq!(t.tick(1_100 + HOLD_MS), vec![A]);
     }
 
     #[test]

@@ -232,7 +232,7 @@ pub enum Motion {
     Follow,
     /// Finds its place.
     Settle,
-    /// The same, after a key that is pressed many times in a row, such as a resize key.
+    /// The same, after a resize key: there in about a frame.
     SettleFast,
     /// No motion.
     #[default]

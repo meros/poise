@@ -104,7 +104,7 @@ impl SceneReconciler {
 
     /// How the preview of a drop goes to another target.
     fn preview_spring(&self) -> Option<SpringConfig> {
-        match self.spring_for(Motion::SettleFast) {
+        match self.pick_spring() {
             Transition::Spring(spring) => Some(spring),
             _ => None,
         }

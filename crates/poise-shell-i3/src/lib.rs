@@ -514,6 +514,7 @@ impl ShellI3 {
         }
         self.plan.focused_output = self.wm.focused_output;
         self.plan.dragging = self.carry.is_some();
+        self.plan.resize_serial = self.wm.resize_command_seq;
         let private_layers = self.wm.private_layers.merged();
         if !self.plan.private_layers.iter().eq(private_layers.clone()) {
             self.plan.private_layers = private_layers.map(|(n, on)| (n.clone(), *on)).collect();

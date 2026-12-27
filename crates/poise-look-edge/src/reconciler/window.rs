@@ -152,14 +152,11 @@ impl SceneReconciler {
         let opened = self.step_opening(p, &step, entry, is_new_window, scene, now_ms);
         self.step_resize(&step, entry, scene, now_ms);
 
-        // Pick spring speed: snappy 0.35× spring in lockstep for keyboard `resize grow|shrink`.
+        // Pick spring speed: the resize key's, in lockstep, for keyboard `resize grow|shrink`.
         let active_spring = if step.resized_by_key
-            || self
-                .resize_crossfades
-                .get(&win)
-                .is_some_and(|rc| rc.snappy_spring)
+            || self.resize_crossfades.get(&win).is_some_and(|rc| rc.by_key)
         {
-            self.snappy_spring()
+            self.resize_spring()
         } else {
             self.config.spring
         };
@@ -807,7 +804,8 @@ impl SceneReconciler {
                     let moving = self.config.edge.settings.animation.moving;
                     let ms = moving.map_or(self.config.animation_duration_ms, |t| t.0);
                     let duration_ms = if resized_by_key {
-                        (ms * 0.35).max(50.0)
+                        // As long as the spring takes.
+                        (ms * 0.035).max(5.0)
                     } else {
                         ms.max(80.0)
                     };
@@ -819,7 +817,7 @@ impl SceneReconciler {
                             started_ms: now_ms,
                             duration_ms,
                             snapshot,
-                            snappy_spring: resized_by_key,
+                            by_key: resized_by_key,
                             fade_from_ms: None,
                             from_blend: if turned.is_some() { from_blend } else { 0.0 },
                             turned,
