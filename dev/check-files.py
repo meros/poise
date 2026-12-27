@@ -3,6 +3,7 @@
 
 1. A page in docs/ names no source file or folder that is gone.
 2. Every source file starts with a line that says what it is about.
+3. In poise-backend nothing outside src/drm/ uses what is in it, but lib.rs, which offers its start.
 
 Pages in docs/history/ tell how it was, so they may name what is gone.
 
@@ -15,6 +16,9 @@ from pathlib import Path
 
 # `crates/a/src/b.rs`, `a/src/b/`, `b.rs:12`: a source file, or a folder under src/ or tests/.
 NAMED = re.compile(r"`([\w./-]+\.rs|[\w./-]*(?:src|tests)/[\w./-]*/|[\w-]+/(?:src|tests)/)(?::\d+)?`")
+
+DRM = "crates/poise-backend/src/drm/"
+USES_DRM = re.compile(r"\bcrate::(?:drm\b|\{[^}]*\bdrm\b)")
 
 
 def named_in(text):
@@ -46,6 +50,10 @@ def check(root):
         relative = Path(path)
         if "src" in relative.parts and not is_test(relative) and not source.read_text().startswith("//!"):
             errors.append(f"{path}: the first line does not say what the file is about (`//! ...`)")
+        if path.startswith("crates/poise-backend/src/") and not path.startswith(DRM):
+            for number, line in enumerate(source.read_text().splitlines(), 1):
+                if USES_DRM.search(line.split("//")[0]):
+                    errors.append(f"{path}:{number}: only drm/ itself uses `crate::drm`")
     return errors
 
 

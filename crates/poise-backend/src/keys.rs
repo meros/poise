@@ -6,11 +6,13 @@
 //! with the modifiers it used up removed. So on a Swedish keyboard both `Mod4+Shift+2` and
 //! `Mod4+quotedbl` are the same press, with no table of shifted keys.
 
+pub mod emergency;
+
 use std::collections::{HashMap, HashSet};
 
 use poise_input::{KeyReading, Modifiers, keycode_key};
 use poise_shell::{Effects, Event, Handled, Inhibitor, KeyId, KeyReadings, KeySource};
-use crate::drm::health::EmergencyChord;
+use emergency::EmergencyChord;
 use serde_json::json;
 use smithay::backend::input::{KeyState, Keycode};
 use smithay::input::keyboard::{FilterResult, Keysym, xkb};
