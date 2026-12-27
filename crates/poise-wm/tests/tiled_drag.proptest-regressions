@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 8504cbc4f39f45ac06c5a42d42139dedb827e013f91e009815c9b50ea4e40384 # shrinks to desk = ([None, Some(9), Some(3), None, Some(0), Some(9), None, None], 1, 0.0), which = Index(13835058055282163712), points = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (968.8972, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]
+cc 83bdd9b2a8e4e02392e6a4f2360d87aaffe6ef137293bdd043a85658389b1e30 # shrinks to desk = ([None, None, None, None, None, None, None, Some(0), Some(8), Some(8), Some(13)], 2, 0.0), which = Index(0), points = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]
