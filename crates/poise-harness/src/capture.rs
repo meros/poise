@@ -50,7 +50,9 @@ pub struct CaptureEvents {
 #[derive(Default)]
 pub struct CaptureState {
     pub shm: Option<wl_shm::WlShm>,
+    /// The one that is captured: the first, unless a test puts another one of `outputs` here.
     pub output: Option<wl_output::WlOutput>,
+    pub outputs: Vec<wl_output::WlOutput>,
     pub wlr_mgr: Option<ZwlrScreencopyManagerV1>,
     pub output_source_mgr: Option<ExtOutputImageCaptureSourceManagerV1>,
     pub toplevel_source_mgr: Option<ExtForeignToplevelImageCaptureSourceManagerV1>,
@@ -400,8 +402,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for CaptureState {
         {
             match interface.as_str() {
                 "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
-                "wl_output" if state.output.is_none() => {
-                    state.output = Some(registry.bind(name, version.min(4), qh, ()));
+                "wl_output" => {
+                    let output: wl_output::WlOutput = registry.bind(name, version.min(4), qh, ());
+                    state.output.get_or_insert_with(|| output.clone());
+                    state.outputs.push(output);
                 }
                 "zwlr_screencopy_manager_v1" => {
                     state.wlr_mgr = Some(registry.bind(name, version.min(3), qh, ()));

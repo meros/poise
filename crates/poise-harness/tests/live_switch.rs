@@ -325,7 +325,7 @@ fn a_switch_to_the_31_look_and_back_keeps_the_desktop() {
         let frame = desk.picture().expect("a picture");
         (0..frame.width).any(|x| {
             let p = frame.pixel(x, 6);
-            p[2] > 100 && p[0] < 30 && p[1] < 30
+            p[2] > 100 && p[0] < 40 && p[1] < 60
         })
     }
     let desk = HostedDesk::start_with(&["--probation", "0"], &["--gles"]);

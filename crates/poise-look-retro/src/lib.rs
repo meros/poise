@@ -17,21 +17,26 @@ use std::collections::{BTreeMap, HashMap};
 mod draw;
 mod hold;
 mod look;
+mod menu;
+mod overview;
+mod paint;
 mod sync;
 mod theme;
+mod window;
 
 use poise_desktop::{
     Desktop, FrameKind, FrameMetrics, GroupInsets, GroupKind, Hit, Insets, ItemKey, LookMetrics,
     Part, PartPointer,
 };
+use poise_input::SceneHit;
 use poise_math::{Point, Rect, Size};
 use poise_scene::{SceneGraph, SurfaceId};
 use poise_types::{OutputId, WindowId};
 
-pub use theme::{Rgb, Theme};
+pub use theme::{Align, Rgb, Theme};
 
 use sync::{Synced, Tag};
-use theme::size;
+use theme::Sizes;
 
 /// An output as the look needs it. The caller hands these over.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -87,13 +92,12 @@ pub enum Target {
     },
     /// Decoration of an item that means nothing to its WM, such as the border of a tile.
     Decoration(ItemKey),
-    /// What the client draws, or where it will.
+    /// What the client draws.
     Client(WindowId),
     /// An entry of the system menu, by its index.
     MenuEntry(usize),
     /// The system menu, but no entry of it.
     Menu,
-    Desktop(OutputId),
 }
 
 impl Target {
@@ -180,35 +184,30 @@ impl RetroLook {
     /// What layout must know about this look on an output of `scale`.
     #[must_use]
     pub fn metrics(&self, scale: f32) -> LookMetrics {
-        let px = |n: f32| snap_len(n, scale);
-        let line = unit(scale);
+        let size = Sizes::new(self.theme.font_size, scale);
+        let logical = |px: i32| px as f32 / scale.max(0.01);
         let title = Insets {
-            top: px(size::CAPTION) + line,
+            top: logical(size.caption + size.line),
             ..Insets::default()
         };
-        let mut metrics = LookMetrics::default();
-        let framed = FrameMetrics {
-            border: px(size::BORDER),
+        let frame = |border: i32| FrameMetrics {
+            border: logical(border),
             inner: title,
         };
-        metrics.frames.insert(FrameKind::Normal, framed);
-        metrics.frames.insert(FrameKind::Dialog, framed);
-        metrics.frames.insert(
-            FrameKind::Maximised,
-            FrameMetrics {
-                border: 0.0,
-                inner: title,
-            },
-        );
-        let slots = GroupInsets {
-            insets: Insets::default(),
-            per_slot: px(size::SLOT),
-        };
-        metrics.groups.insert(GroupKind::Tabs, slots);
-        metrics.groups.insert(GroupKind::Stack, slots);
-        metrics.minimised = Size::new(px(size::ICON_W), px(size::ICON_H));
-        // Room for the system-menu box, two buttons and a little of the title.
-        metrics.min_content = Size::new(px(4.0 * size::CAPTION + 8.0), 0.0);
+        let mut metrics = LookMetrics::default();
+        metrics.frames.insert(FrameKind::Normal, frame(size.border));
+        metrics.frames.insert(FrameKind::Dialog, frame(size.border));
+        metrics.frames.insert(FrameKind::Maximised, frame(0));
+        for kind in [GroupKind::Tabs, GroupKind::Stack] {
+            let slots = GroupInsets {
+                insets: Insets::default(),
+                per_slot: logical(size.slot),
+            };
+            metrics.groups.insert(kind, slots);
+        }
+        metrics.minimised = Size::new(logical(size.icon.0), logical(size.icon.1));
+        // Room for the box of the menu, two buttons and a little of the title.
+        metrics.min_content = Size::new(logical(5 * size.caption), 0.0);
         metrics
     }
 
@@ -218,16 +217,24 @@ impl RetroLook {
         if self.widths.borrow().len() > 4096 {
             self.widths.borrow_mut().clear();
         }
-        let measure = |text: &str, size: f32| {
+        let measure = |text: &str, font: &poise_scene::TextFont, size: f32| {
             let key = (text.to_string(), size.to_bits());
             if let Some(w) = self.widths.borrow().get(&key) {
                 return *w;
             }
-            let w = (self.measure)(text, &self.theme.font, size);
+            let w = (self.measure)(text, font, size);
             self.widths.borrow_mut().insert(key, w);
             w
         };
-        let wants = draw::wants(&self.theme, &measure, input, |scale| self.metrics(scale));
+        let has_picture = |s: SurfaceId| {
+            let surface = scene.surfaces.get(s);
+            surface.is_some_and(|s| s.live_buffer.is_some())
+        };
+        let tools = paint::Tools {
+            theme: &self.theme,
+            measure: &measure,
+        };
+        let wants = draw::wants(tools, input, &has_picture);
         self.synced.apply(scene, wants);
         self.synced.writes
     }
@@ -240,26 +247,22 @@ impl RetroLook {
     /// What is under `point`, in logical pixels of the whole layout, on the scene as last drawn.
     #[must_use]
     pub fn hit_at(&self, scene: &SceneGraph, point: Point) -> Option<Target> {
-        let order = scene.collect_paint_order();
-        // What the scene shows of a node: its bounds cut to the clip of its space.
-        let shown = |n: &poise_scene::ResolvedNode| match n.clip_rect {
-            Some(c) => c.intersection(n.world_bounds),
-            None => Some(n.world_bounds),
+        // The engine's own answer, so that it and the look never differ.
+        let node = match poise_input::hit_test_scene(scene, point)? {
+            SceneHit::Surface(hit) => return hit.window_id.map(Target::Client),
+            SceneHit::Shell { node_id, .. } => node_id,
         };
-        let tag = order.iter().rev().find_map(|node| {
-            if !shown(node).is_some_and(|b| b.contains(point)) {
-                return None;
-            }
-            self.synced.tag(node.id)
-        })?;
-        // A part is drawn in several pieces; its rect is all of them, as far as they are shown.
+        let tag = self.synced.tag(node)?;
+        // A part can be several pieces; its rect is all of them, as far as they are shown.
         let drawn = || {
-            order
-                .iter()
-                .filter(|n| self.synced.tag(n.id) == Some(tag))
-                .filter_map(shown)
-                .reduce(union)
-                .unwrap_or(Rect::ZERO)
+            let order = scene.collect_paint_order();
+            let same = order.iter().filter(|n| self.synced.tag(n.id) == Some(tag));
+            same.filter_map(|n| match n.clip_rect {
+                Some(clip) => clip.intersection(n.world_bounds),
+                None => Some(n.world_bounds),
+            })
+            .reduce(union)
+            .unwrap_or(Rect::ZERO)
         };
         Some(match tag {
             Tag::Part(item, part) => Target::Part {
@@ -268,8 +271,6 @@ impl RetroLook {
                 rect: drawn(),
             },
             Tag::Inert(item) => Target::Decoration(item),
-            Tag::Client(window) => Target::Client(window),
-            Tag::Desktop(output) => Target::Desktop(output),
             Tag::MenuEntry(i) => Target::MenuEntry(usize::from(i)),
             Tag::Menu => Target::Menu,
         })
@@ -285,16 +286,4 @@ fn union(a: Rect, b: Rect) -> Rect {
         a.right().max(b.right()) - x0,
         a.bottom().max(b.bottom()) - y0,
     )
-}
-
-/// One line: a whole number of physical pixels, at least one.
-pub(crate) fn unit(scale: f32) -> f32 {
-    let scale = scale.max(0.01);
-    scale.round().max(1.0) / scale
-}
-
-/// `n` logical pixels, rounded to whole physical pixels.
-pub(crate) fn snap_len(n: f32, scale: f32) -> f32 {
-    let scale = scale.max(0.01);
-    (n * scale).round() / scale
 }

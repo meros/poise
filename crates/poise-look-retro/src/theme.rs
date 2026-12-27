@@ -1,6 +1,7 @@
-//! Colours and sizes of the look, greys and a dark blue.
+//! Colours, fonts and sizes of the look: greys, a dark blue, and amber for what wants attention.
 
 use poise_math::{LinearRgba, Srgba};
+use poise_scene::{FontFamily, TextFont};
 
 /// An sRGB colour, 8 bits a channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,77 +14,104 @@ impl Rgb {
     }
 }
 
+/// Where a title stands in its bar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    #[default]
+    Centre,
+    Right,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
+    /// Without a wallpaper.
     pub desktop: Rgb,
     /// Lines around frames, buttons and menus.
     pub line: Rgb,
-    /// Resize borders, buttons and the system-menu box.
+    /// Frames, buttons, and titles without the focus.
     pub face: Rgb,
     pub highlight: Rgb,
     pub shadow: Rgb,
-    pub active_caption: Rgb,
-    pub active_caption_text: Rgb,
-    pub inactive_caption: Rgb,
-    pub inactive_caption_text: Rgb,
-    /// What shows where a client has not drawn yet.
-    pub window: Rgb,
-    pub menu: Rgb,
-    pub menu_text: Rgb,
-    pub menu_disabled_text: Rgb,
-    pub menu_highlight: Rgb,
-    pub menu_highlight_text: Rgb,
-    /// Text under a minimised window that is not active, on the desktop.
-    pub icon_text: Rgb,
-    /// Logical pixels.
+    /// Text on `face` and in a menu.
+    pub ink: Rgb,
+    /// What has the focus, and the text on it.
+    pub active: Rgb,
+    pub active_text: Rgb,
+    /// What wants attention. Its text is `ink`.
+    pub urgent: Rgb,
+    /// Menus and fields to type in.
+    pub paper: Rgb,
+    /// How much a window without the focus is darkened, 0 to 1, unless its own style says so.
+    pub dim_inactive: f32,
+    pub title_align: Align,
+    /// Logical pixels. One weight for every title, so that none moves when the focus does.
     pub font_size: f32,
-    /// Titles, labels and menus. The sans-serif at bold weight, drawn on whole pixels with hard edges.
-    pub font: poise_scene::TextFont,
+    pub font: TextFont,
 }
 
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            desktop: Rgb(0xc0, 0xc0, 0xc0),
+            desktop: Rgb(0x2f, 0x4f, 0x4f),
             line: Rgb(0, 0, 0),
-            face: Rgb(0xc0, 0xc0, 0xc0),
+            face: Rgb(0xc4, 0xc2, 0xbc),
             highlight: Rgb(0xff, 0xff, 0xff),
-            shadow: Rgb(0x80, 0x80, 0x80),
-            active_caption: Rgb(0, 0, 0x80),
-            active_caption_text: Rgb(0xff, 0xff, 0xff),
-            inactive_caption: Rgb(0xff, 0xff, 0xff),
-            inactive_caption_text: Rgb(0, 0, 0),
-            window: Rgb(0xff, 0xff, 0xff),
-            menu: Rgb(0xff, 0xff, 0xff),
-            menu_text: Rgb(0, 0, 0),
-            menu_disabled_text: Rgb(0x80, 0x80, 0x80),
-            menu_highlight: Rgb(0, 0, 0x80),
-            menu_highlight_text: Rgb(0xff, 0xff, 0xff),
-            icon_text: Rgb(0, 0, 0),
-            font_size: 12.0,
-            font: poise_scene::TextFont {
-                family: poise_scene::FontFamily::SansSerif,
+            shadow: Rgb(0x82, 0x80, 0x7a),
+            ink: Rgb(0, 0, 0),
+            active: Rgb(0x1c, 0x30, 0x7e),
+            active_text: Rgb(0xff, 0xff, 0xff),
+            urgent: Rgb(0xff, 0xb0, 0x00),
+            paper: Rgb(0xff, 0xff, 0xff),
+            dim_inactive: 0.0,
+            title_align: Align::Centre,
+            font_size: 13.0,
+            font: TextFont {
+                family: FontFamily::SansSerif,
                 weight: Some(700),
-                render: poise_scene::TextRender::Pixel,
+                ..TextFont::default()
             },
         }
     }
 }
 
-/// Sizes at scale 1, in logical pixels. [`crate::RetroLook::metrics`] rounds them to whole
-/// physical pixels for each scale.
-pub(crate) mod size {
-    /// The resize border: a line, two pixels of face, a line.
-    pub const BORDER: f32 = 4.0;
-    /// Title bar and its buttons, without the line below it.
-    pub const CAPTION: f32 = 18.0;
-    /// Height of a tab or stack title.
-    pub const SLOT: f32 = 19.0;
-    /// A minimised window: its icon and its label.
-    pub const ICON_W: f32 = 72.0;
-    pub const ICON_H: f32 = 52.0;
-    pub const ICON: f32 = 32.0;
-    pub const MENU_ENTRY: f32 = 18.0;
-    pub const MENU_SEPARATOR: f32 = 8.0;
-    pub const MENU_MIN_W: f32 = 140.0;
+/// The sizes of the look in whole pixels of a screen. Layout and drawing both take them from
+/// here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Sizes {
+    /// One line.
+    pub line: i32,
+    /// The frame: a line, light, face, dark, a line.
+    pub border: i32,
+    /// A title bar, without the line below it. Its boxes are as wide as it is high.
+    pub caption: i32,
+    /// A tab or the title of a window in a stack.
+    pub slot: i32,
+    /// A row of a menu, a label and a tag.
+    pub row: i32,
+    pub separator: i32,
+    /// A minimised window, with its label, and the picture in it.
+    pub icon: (i32, i32),
+    pub picture: i32,
+}
+
+impl Sizes {
+    /// At `scale` pixels to a logical one.
+    pub fn new(font_size: f32, scale: f32) -> Self {
+        let scale = scale.max(0.01);
+        let px = |n: f32| (n * scale).round() as i32;
+        let line = px(1.0).max(1);
+        // Room for the line of text, and a little around it.
+        let caption = px(20.0_f32.max((font_size * 1.25).ceil() + 3.0));
+        Self {
+            line,
+            border: px(5.0).max(5 * line),
+            caption,
+            slot: caption + line,
+            row: caption,
+            separator: px(8.0),
+            icon: (px(80.0), px(36.0) + caption),
+            picture: px(32.0),
+        }
+    }
 }

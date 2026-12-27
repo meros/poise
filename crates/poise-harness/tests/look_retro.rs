@@ -11,8 +11,11 @@ use poise_harness::{AppBar, HeadlessCompositor, WaylandTestClient};
 const W: u32 = 1280;
 const H: u32 = 720;
 /// Of the retro look at scale 1: the resize border, and the title bar with its line.
-const BORDER: i32 = 4;
-const TITLE: i32 = 19;
+const BORDER: i32 = 5;
+const TITLE: i32 = 21;
+/// A row of the menu, and the line between two groups of them.
+const ROW: i32 = 20;
+const SEPARATOR: i32 = 8;
 
 fn retro() -> HeadlessCompositor {
     let mut config = PoiseConfig::default();
@@ -99,7 +102,7 @@ fn a_title_click_focuses_and_a_double_click_on_the_box_closes() {
     assert!(!right.state.close_requested);
 }
 
-/// Drawn by the real compositor: the focused tile has a blue title bar, the other a white one.
+/// Drawn by the real compositor: the focused tile has a blue title bar, the other a grey one.
 #[test]
 fn the_compositor_draws_31_title_bars() {
     let mut config = PoiseConfig::default();
@@ -125,19 +128,24 @@ fn the_compositor_draws_31_title_bars() {
     let focused = frame.pixel(W * 3 / 4 + 100, y);
     let other = frame.pixel(W / 4 + 100, y);
     assert!(
-        focused[2] > 100 && focused[0] < 30 && focused[1] < 30,
+        focused[2] > 100 && focused[0] < 40 && focused[1] < 60,
         "focused title {focused:?}"
     );
-    assert!(other[..3].iter().all(|c| *c > 230), "other title {other:?}");
+    assert!(
+        other[..3].iter().all(|c| (180..200).contains(c)),
+        "other title {other:?}"
+    );
 }
 
-/// The system menu is the shell's. Of the retro look at scale 1, it opens below the
-/// box at the content's top, one line inside its frame, with 18 px entries and an 8 px
-/// separator: Restore, Move, Size, Minimize, Maximize, a separator, Close.
-fn menu_entry_y(index: u32) -> u32 {
-    let top = (BORDER + TITLE + 1) as u32;
-    let separator_above = if index >= 6 { 8 - 18 } else { 0 };
-    (top as i32 + index as i32 * 18 + separator_above + 9) as u32
+/// The middle of an entry of the menu, which opens at the top of the content, inside a line:
+/// Restore, Move, Size, Minimize, Maximize, a separator, Close.
+fn menu_entry_y(index: i32) -> u32 {
+    let above = if index >= 6 {
+        (index - 1) * ROW + SEPARATOR
+    } else {
+        index * ROW
+    };
+    (BORDER + TITLE + 1 + above + ROW / 2) as u32
 }
 
 #[test]

@@ -138,6 +138,8 @@ impl Emitter<'_> {
         }
 
         match &node.kind {
+            // One that is only there to be pressed.
+            SceneNodeKind::SolidRect { color } if color.a <= 0.0 => {}
             SceneNodeKind::SolidRect { color } => {
                 self.ops.push(DrawOp::SolidRect {
                     rect: node.world_bounds,

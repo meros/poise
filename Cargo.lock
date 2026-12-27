@@ -1596,6 +1596,7 @@ name = "poise-look-retro"
 version = "0.10.0"
 dependencies = [
  "poise-desktop",
+ "poise-input",
  "poise-math",
  "poise-render",
  "poise-scene",

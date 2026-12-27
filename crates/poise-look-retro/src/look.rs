@@ -15,9 +15,9 @@ impl Look for RetroLook {
     fn notice_style(&self) -> NoticeStyle {
         let theme = &self.theme;
         NoticeStyle {
-            paper: theme.menu.linear(),
-            ink: theme.menu_text.linear(),
-            soft: theme.menu_text.linear(),
+            paper: theme.paper.linear(),
+            ink: theme.ink.linear(),
+            soft: theme.ink.linear(),
             accent: theme.line.linear(),
             radius: 0.0,
             font: theme.font.clone(),
