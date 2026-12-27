@@ -8,7 +8,7 @@ use poise_math::{Point, Rect};
 use poise_wm::{ALL_LAYOUTS, LayoutEngineKind, OutputId, WindowId, WmCommand, WmSnapshot, WmState};
 use proptest::prelude::*;
 
-const COMMANDS: [&str; 32] = [
+const COMMANDS: [&str; 37] = [
     "splitv",
     "splith",
     "layout tabbed",
@@ -41,6 +41,11 @@ const COMMANDS: [&str; 32] = [
     "poise_layout preselect up",
     "poise_layout promote",
     "poise_engine",
+    "focus parent",
+    "mark m",
+    "swap container with mark m",
+    "move container to mark m",
+    "poise_layout consume right",
 ];
 
 #[derive(Debug, Clone)]

@@ -39,6 +39,15 @@ impl WmState {
         })
     }
 
+    /// [`Self::screen_rect`], where a column of a strip that is out of sight counts as at the edge of
+    /// `within` that it is beyond. What does not scroll is where it is.
+    pub(crate) fn seen_rect(&self, id: NodeId, within: Rect) -> Option<Rect> {
+        let rect = self.screen_rect(id)?;
+        let scrolls = matches!(self.placed(id)?, At::Canvas(_))
+            && self.strip_scroll(self.workspace_of(id)?).is_some();
+        Some(if scrolls { kept_in(rect, within) } else { rect })
+    }
+
     /// `rect` of the plane of `ws`, on the screen.
     #[must_use]
     pub fn to_screen(&self, ws: WorkspaceId, rect: Rect) -> Rect {
@@ -53,7 +62,7 @@ impl WmState {
 }
 
 /// `rect` moved as little as it takes to lie in `within`, at its start when it is too large.
-pub(crate) fn kept_in(rect: Rect, within: Rect) -> Rect {
+fn kept_in(rect: Rect, within: Rect) -> Rect {
     let keep = |at: f32, length: f32, start: f32, end: f32| at.min(end - length).max(start);
     Rect::new(
         keep(rect.x, rect.w, within.x, within.right()),

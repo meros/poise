@@ -344,6 +344,154 @@ fn a_session_of_an_older_poise_keeps_its_layouts() {
     assert_ne!(a, b);
 }
 
+#[test]
+fn a_group_on_the_strip_has_nothing_above_or_below_its_columns() {
+    let mut wm = desk(1);
+    wm.add_output("low", Rect::new(0.0, 500.0, 1000.0, 500.0), 1.0);
+    run(
+        &mut wm,
+        "focus output O0; open a; open b; splitv; open c; focus parent; poise_engine scrolling; \
+         move down",
+    );
+    for name in ["b", "c"] {
+        assert!(
+            rect(&wm, name).y >= 500.0,
+            "{name} went to the screen below"
+        );
+    }
+}
+
+#[test]
+fn a_group_that_lies_together_changes_places_with_a_window() {
+    let group = "open a; mark a; open b; splitv; open c; focus parent";
+    for layout in ["master-stack", "scrolling"] {
+        for (between, after) in [("", "b c a"), ("; [title=a] focus; open x", "b c x a")] {
+            let mut wm = desk(1);
+            run(
+                &mut wm,
+                &format!(
+                    "{group}; mark group; poise_engine {layout}{between}; \
+                     [con_mark=group] swap container with mark a"
+                ),
+            );
+            assert_eq!(in_order(&wm), after, "{layout}");
+            run(&mut wm, "[con_mark=group] swap container with mark a");
+            let back = if between.is_empty() {
+                "a b c"
+            } else {
+                "a x b c"
+            };
+            assert_eq!(in_order(&wm), back, "{layout}");
+        }
+    }
+    // Two in one column, and a window in another one.
+    let mut wm = desk(1);
+    run(
+        &mut wm,
+        &format!(
+            "{group}; mark group; poise_engine scrolling; [title=c] focus; \
+             poise_layout consume left; [con_mark=group] swap container with mark a"
+        ),
+    );
+    assert_eq!(in_order(&wm), "b c a");
+    assert_eq!(rect(&wm, "b").x, rect(&wm, "c").x);
+}
+
+#[test]
+fn a_window_goes_beside_the_mark_that_it_is_moved_to() {
+    for layout in FLAT {
+        let mut wm = desk(1);
+        run(
+            &mut wm,
+            &format!(
+                "poise_engine {layout}; open a; mark a; open b; open c; move container to mark a"
+            ),
+        );
+        assert_eq!(in_order(&wm), "a c b", "{layout}");
+        run(
+            &mut wm,
+            "[title=b] focus; workspace 2; open d; move container to mark a; workspace 1",
+        );
+        assert_eq!(in_order(&wm), "a d c b", "{layout}");
+    }
+}
+
+#[test]
+fn a_chosen_side_goes_with_the_window_that_leaves() {
+    let mut wm = desk(1);
+    run(
+        &mut wm,
+        "workspace 2; open c; mark c; workspace 1; poise_engine dwindle; open a; open b; \
+         [title=a] focus; poise_layout preselect up; swap container with mark c; \
+         workspace 2; [title=a] focus; swap container with mark c; workspace 1; [title=a] focus; \
+         open d",
+    );
+    assert_eq!(
+        rect(&wm, "a").y,
+        0.0,
+        "d opens below, as nobody chose a side"
+    );
+}
+
+#[test]
+fn undo_leaves_no_strip_in_a_hand() {
+    let mut wm = desk(1);
+    run(
+        &mut wm,
+        "poise_engine scrolling; open a; open b; open c; open d; poise_layout scroll -100",
+    );
+    let swap = poise_wm::parse_sway_commands("move left").expect("a command");
+    wm.apply_transaction("move left", swap);
+    run(&mut wm, "poise_layout scroll end");
+    assert!(wm.undo().is_some());
+    run(&mut wm, "[title=a] focus");
+    let ws = wm.active_workspace_id().expect("a workspace");
+    assert_eq!(wm.strip_scroll(ws), Some(0.0));
+}
+
+#[test]
+fn what_does_not_scroll_is_where_it_is() {
+    // Two screens at the right, one above the other, and a window that floats off the first one.
+    let mut wm = desk(1);
+    wm.add_output("up", Rect::new(1000.0, -500.0, 1000.0, 500.0), 1.0);
+    wm.add_output("low", Rect::new(1000.0, 0.0, 1000.0, 500.0), 1.0);
+    run(
+        &mut wm,
+        "focus output O0; open a; floating enable; move absolute position 100 px -300 px; \
+         move container to output right",
+    );
+    let ws = wm.window_workspace(window(&wm, "a")).expect("a workspace");
+    let output = wm.workspaces[&ws].output.expect("an output");
+    assert_eq!(wm.outputs[&output].name, "up");
+    // One that fills all screens starts to float where it is seen.
+    let mut wm = desk(1);
+    wm.add_output("up", Rect::new(1000.0, -500.0, 1000.0, 500.0), 1.0);
+    run(
+        &mut wm,
+        "focus output O0; open b; open a; focus parent; fullscreen enable global; [title=a] focus",
+    );
+    let before = rect(&wm, "a");
+    run(&mut wm, "floating enable");
+    assert_eq!(rect(&wm, "a").center(), before.center());
+}
+
+#[test]
+fn a_window_from_the_overview_joins_the_tabs_of_a_workspace() {
+    let mut wm = desk(1);
+    run(
+        &mut wm,
+        "workspace 2; layout tabbed; open a; open b; workspace 1; open c",
+    );
+    let to = wm.window_workspace(window(&wm, "a")).expect("a workspace");
+    wm.apply(WmCommand::MoveDirectionBy {
+        direction: poise_wm::Direction::Right,
+        px: 10.0,
+        beyond: poise_wm::Beyond::Workspace(to),
+    });
+    run(&mut wm, "workspace 2");
+    assert_eq!(rect(&wm, "c"), rect(&wm, "a"));
+}
+
 /// The compiler asks a new layout for its words; this asks for the rest of what a user meets.
 #[test]
 fn every_layout_has_its_words_and_its_place_in_the_docs() {

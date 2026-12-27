@@ -6,7 +6,6 @@ use super::{CommandResult, Target};
 use crate::command::{Amount, Beyond, CommandError, Direction, PositionTarget, Unit};
 use crate::id::{NodeId, OutputId, WorkspaceId};
 use crate::layout::Put;
-use crate::placed::kept_in;
 use crate::state::{ContainerChange, WmEvent, WmState};
 use crate::tree::{FullscreenMode, LayoutMode};
 
@@ -290,7 +289,10 @@ impl WmState {
         };
         match self.fullscreen_mode(id) {
             FullscreenMode::None => {
-                self.enter(id, ws, dir, beyond != Beyond::Output);
+                // To the end of what lies along `dir` already, tabs too.
+                let along = (self.root_of(ws).and_then(|root| self.layout_of(root)))
+                    .is_some_and(|l| l.is_parallel_to(dir));
+                self.enter(id, ws, dir, beyond != Beyond::Output && !along);
             }
             FullscreenMode::Workspace => self.move_to_workspace_node(id, ws),
             FullscreenMode::Global => return false,
@@ -418,8 +420,9 @@ impl WmState {
         self.check_movable(target)?;
         // A column off screen counts from the edge of the screen that it is beyond.
         let screen = self.workspace_output_rect(target.workspace);
-        let reference = (target.container.and_then(|id| self.screen_rect(id)))
-            .map(|r| screen.map_or(r.origin(), |s| kept_in(r, s).origin()));
+        let reference = (target.container)
+            .and_then(|id| self.seen_rect(id, screen?))
+            .map(|r| r.origin());
         let output = self
             .workspaces
             .get(&target.workspace)
@@ -444,7 +447,11 @@ impl WmState {
         let destination = self
             .container_with_mark(mark)
             .ok_or_else(|| CommandError::Failed(format!("Mark '{mark}' not found")))?;
-        self.move_to_node(target, destination, events)
+        self.move_to_node(target, destination, events)?;
+        if let Some(id) = target.container {
+            self.follow_to(id, destination);
+        }
+        Ok(())
     }
 
     /// Sway `cmd_move_container`, after the destination is known. `destination` is a container

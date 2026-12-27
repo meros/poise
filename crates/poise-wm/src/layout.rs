@@ -287,6 +287,12 @@ impl EngineState {
         *self == Self::default()
     }
 
+    /// This is an earlier state: the finger or key that held a strip then does not hold it now.
+    pub(crate) fn let_go(&mut self) {
+        self.scrolling.held = false;
+        self.scrolling.drag = None;
+    }
+
     /// `None`: the manual tree, which has no state here.
     #[must_use]
     pub fn flat(&self, kind: LayoutEngineKind) -> Option<&dyn Layout> {
