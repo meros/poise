@@ -126,6 +126,11 @@ impl WmState {
             WmCommand::MoveDirectionBy { direction, px } => {
                 self.move_direction(target, direction, px, events)
             }
+            WmCommand::MoveShown {
+                direction,
+                px,
+                beyond,
+            } => self.move_shown(target, direction, px, beyond, events),
             WmCommand::MovePosition {
                 target: position,
                 absolute,

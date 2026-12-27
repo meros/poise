@@ -178,3 +178,191 @@ fn a_flight_can_change_its_mind() {
         assert!(y > inside[1] && y < inside[1] + inside[3]);
     }
 }
+
+const SUPER: u32 = 125;
+const SHIFT: u32 = 42;
+const UP: u32 = 103;
+const LEFT: u32 = 105;
+const RIGHT: u32 = 106;
+const DOWN: u32 = 108;
+
+/// The arrow `code`, or the key that the default config has for `move` in that direction.
+fn arrow(desk: &mut Desk, code: u32, moves: bool) {
+    let key = |code: u32, down: u8| desk.run(&format!("poise_key {code} {down}"));
+    // H, J, K and L.
+    let letter = [(LEFT, 35), (DOWN, 36), (UP, 37), (RIGHT, 38)];
+    let code = letter
+        .into_iter()
+        .find(|(arrow, _)| moves && *arrow == code)
+        .map_or(code, |(_, letter)| letter);
+    if moves {
+        key(SUPER, 1);
+        key(SHIFT, 1);
+    }
+    key(code, 1);
+    key(code, 0);
+    if moves {
+        key(SHIFT, 0);
+        key(SUPER, 0);
+    }
+    desk.settle();
+}
+
+/// The workspace in whose picture `id` is.
+fn home(desk: &Desk, id: u64) -> String {
+    let (x, y) = center(desk.drawn(id));
+    let inside = |name: &String| {
+        let p = desk.picture(name).expect("its picture");
+        x > p[0] && x < p[0] + p[2] && y > p[1] && y < p[1] + p[3]
+    };
+    let found = desk.workspaces().into_iter().find(inside);
+    found.unwrap_or_else(|| panic!("{id} is in a picture: {}", desk.look()))
+}
+
+fn marked(desk: &Desk) -> Option<u64> {
+    desk.look()["marked"].as_u64()
+}
+
+fn two_screens() -> Desk {
+    Desk::new(HeadlessCompositor::start_with_two_outputs(
+        W as u32,
+        H as u32,
+        config(),
+    ))
+}
+
+/// `move right` goes on from workspace to workspace as they are shown, to the next screen only
+/// after the last, and `move left` the same way back. The user stays where they are.
+#[test]
+fn a_move_goes_through_the_workspaces_and_then_to_the_next_screen() {
+    let mut desk = two_screens();
+    for name in ["2", "3"] {
+        desk.run(&format!("workspace {name}"));
+        desk.open(name);
+    }
+    desk.run("workspace 1");
+    let (a, b) = (desk.open("a"), desk.open("b"));
+    // The other screen shows its last one: that is not where a move gets to first.
+    desk.run("focus output HEADLESS-2");
+    for name in ["7", "8"] {
+        desk.run(&format!("workspace {name}"));
+        desk.open(name);
+    }
+    desk.run("workspace 1");
+    desk.overview();
+    assert_eq!(marked(&desk), Some(b));
+
+    // First past its neighbour, and only then out of the workspace.
+    arrow(&mut desk, LEFT, true);
+    assert_eq!(home(&desk, b), "1");
+    assert!(desk.drawn(b)[0] < desk.drawn(a)[0]);
+    arrow(&mut desk, RIGHT, true);
+    assert_eq!(home(&desk, b), "1");
+
+    // In "2" and "3" it comes in from the left, and has to pass the window there.
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        arrow(&mut desk, RIGHT, true);
+        seen.push(home(&desk, b));
+        assert_eq!((marked(&desk), desk.active()), (Some(b), true));
+    }
+    assert_eq!(seen, ["2", "2", "3", "3", "7", "7"]);
+    assert_eq!(desk.workspace(), "1");
+    assert_eq!(desk.look()["focused"].as_u64(), Some(a));
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        arrow(&mut desk, LEFT, true);
+        seen.push(home(&desk, b));
+    }
+    assert_eq!(seen, ["7", "3", "3", "2", "2", "1"]);
+}
+
+/// The end of the last screen is the end, and a window that lands where a screen shows it has
+/// the focus.
+#[test]
+fn a_move_ends_at_the_last_workspace_of_the_last_screen() {
+    let mut desk = two_screens();
+    let a = desk.open("a");
+    desk.run("focus output HEADLESS-2");
+    desk.run("workspace 7");
+    desk.run("focus output HEADLESS-1");
+    desk.overview();
+    arrow(&mut desk, RIGHT, true);
+    assert_eq!((home(&desk, a), desk.workspace()), ("7".into(), "7".into()));
+    assert_eq!(desk.look()["focused"].as_u64(), Some(a));
+    let before = desk.workspaces();
+    arrow(&mut desk, RIGHT, true);
+    assert_eq!((home(&desk, a), desk.workspaces()), ("7".into(), before));
+}
+
+/// It is the marked window that moves, not the one with the focus, and with no window marked
+/// nothing does.
+#[test]
+fn the_marked_window_moves() {
+    let mut desk = Desk::one_screen();
+    desk.run("workspace 2");
+    let c = desk.open("c");
+    desk.run("workspace 3");
+    desk.open("d");
+    desk.run("workspace 1");
+    let a = desk.open("a");
+    desk.overview();
+    arrow(&mut desk, RIGHT, false);
+    assert_eq!(marked(&desk), Some(c));
+    arrow(&mut desk, RIGHT, true);
+    assert_eq!((home(&desk, c), marked(&desk)), ("3".into(), Some(c)));
+    assert_eq!((home(&desk, a), desk.workspace()), ("1".into(), "1".into()));
+    assert_eq!(desk.look()["focused"].as_u64(), Some(a));
+
+    // To the empty last place.
+    for _ in 0..4 {
+        arrow(&mut desk, RIGHT, false);
+        arrow(&mut desk, DOWN, false);
+    }
+    assert_eq!(marked(&desk), None);
+    let before = desk.look()["pictures"].clone();
+    arrow(&mut desk, LEFT, true);
+    assert_eq!((home(&desk, a), home(&desk, c)), ("1".into(), "3".into()));
+    assert_eq!(desk.look()["pictures"], before);
+}
+
+/// `move down` goes to the picture below, and `move up` back.
+#[test]
+fn a_move_down_goes_to_the_row_below() {
+    let mut desk = Desk::one_screen();
+    for name in ["2", "3", "4", "5", "6"] {
+        desk.run(&format!("workspace {name}"));
+        desk.open(name);
+    }
+    desk.run("workspace 1");
+    let (_, b) = (desk.open("a"), desk.open("b"));
+    desk.run("layout splitv");
+    desk.overview();
+    let first = desk.picture("1").expect("its picture");
+    let below = (desk.workspaces().into_iter()).find(|name| {
+        let p = desk.picture(name).expect("its picture");
+        (p[0] - first[0]).abs() < 1.0 && p[1] > first[1] + 1.0
+    });
+    let below = below.expect("two rows");
+    arrow(&mut desk, DOWN, true);
+    assert_eq!((home(&desk, b), marked(&desk)), (below.clone(), Some(b)));
+    // It came in beside the window there: first above that one, and then back.
+    arrow(&mut desk, UP, true);
+    assert_eq!(home(&desk, b), below);
+    arrow(&mut desk, UP, true);
+    assert_eq!(home(&desk, b), "1");
+}
+
+/// A screen with a film on it has no overview: nothing goes behind the film.
+#[test]
+fn a_move_leaves_a_screen_with_a_film_alone() {
+    let mut desk = two_screens();
+    let a = desk.open("a");
+    desk.run("focus output HEADLESS-2");
+    desk.open("film");
+    desk.run("fullscreen enable");
+    desk.run("focus output HEADLESS-1");
+    desk.overview();
+    arrow(&mut desk, RIGHT, true);
+    assert_eq!(home(&desk, a), "1");
+}

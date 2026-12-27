@@ -33,7 +33,7 @@ use poise_math::{Point, Rect};
 use poise_scene::SceneGraph;
 use poise_shell::World;
 use poise_types::{OutputId, WindowId};
-use poise_wm::{BoundWorkspace, Over, WindowCriteria, WmCommand, WmState, WorkspaceId};
+use poise_wm::{BoundWorkspace, Direction, Over, WindowCriteria, WmCommand, WmState, WorkspaceId};
 
 use crate::fingers::{Ends, Fingers};
 use crate::grid::{Grid, between};
@@ -116,6 +116,8 @@ pub struct OverviewMode {
     keys: Option<Vec<(BoundWorkspace, String)>>,
     /// The window that had the focus when it was last arranged: the mark goes along with it.
     focused: Option<Option<WindowId>>,
+    /// A key moves this one: it keeps the mark, also when the focus stays behind.
+    moving: Option<WindowId>,
     /// What stands below the pictures, and how many times that has changed.
     pub(crate) labels: Vec<Words>,
     label_changes: u64,
@@ -190,6 +192,7 @@ impl Default for OverviewMode {
             hand: None,
             keys: None,
             focused: None,
+            moving: None,
             labels: Vec::new(),
             label_changes: 0,
             typed: String::new(),
@@ -298,7 +301,10 @@ impl OverviewMode {
         let drag = wm.tiled_drag().filter(|d| d.over().is_some());
         self.hand = drag.map(|d| (d.window(), d.drawn_at()));
         let focused = wm.focused_window();
-        if self.focused != Some(focused) {
+        if let Some(window) = self.moving.take() {
+            self.focused = Some(focused);
+            self.marked = Some(Target::Window(window));
+        } else if self.focused != Some(focused) {
             self.focused = Some(focused);
             self.marked = match (focused, wm.active_workspace_id()) {
                 (Some(window), _) => Some(Target::Window(window)),
@@ -389,7 +395,7 @@ impl OverviewMode {
 
     /// Show the workspaces of every output as pictures: `desktop` has each space where it is
     /// without the overview, and gets it where the overview has it now. An output with something
-    /// fullscreen and without the focus is left alone.
+    /// fullscreen and without the focus is left alone ([`is_shown_on`]).
     ///
     /// While it closes the places stay as the user last saw them, so that it goes nearer to what
     /// was picked also when that made a workspace or removed the empty one that was left.
@@ -401,7 +407,7 @@ impl OverviewMode {
         let t = self.progress.clamp(0.0, 1.0);
         for (&output, info) in &wm.outputs {
             let front = info.active_workspace;
-            if wm.focused_output != Some(output) && wm.is_output_covered(output) {
+            if !is_shown_on(output, wm) {
                 continue;
             }
             let rect = info.rect;
@@ -922,6 +928,9 @@ impl OverviewMode {
             return ModeOutcome::Consumed;
         };
         let action = self.aimed(action, wm);
+        if moves_as_shown(&action) {
+            self.moving = self.marked_window().or(wm.focused_window());
+        }
         if goes_to_a_workspace(&action) {
             ModeOutcome::Pop {
                 commit: Some(action),
@@ -939,31 +948,42 @@ impl OverviewMode {
         }
     }
 
-    /// The user's binding `action`, with what moves or closes a window aimed at the marked one.
-    /// The others work on what has the focus, as always.
+    /// The user's binding `action`, with what moves or closes a window aimed at the marked one,
+    /// and with nothing to do when something else than a window is marked. What moves it goes from
+    /// where that window is, as the workspaces are shown. The others work on what has the focus,
+    /// as always.
     fn aimed(&self, action: &InputAction, wm: &WmState) -> InputAction {
-        let node = self
-            .marked_window()
+        // Until it is first drawn nothing is marked, and the focus says what is meant.
+        let drawn = self.marked.is_some() || self.found.is_some();
+        let window = if drawn {
+            self.marked_window()
+        } else {
+            wm.focused_window()
+        };
+        let node = window
             .filter(|w| wm.focused_window() != Some(*w))
             .and_then(|w| wm.window_to_node.get(&w));
-        let Some(node) = node else {
-            return action.clone();
-        };
-        let aim = |command: &WmCommand| match command {
-            WmCommand::MoveToWorkspace(_)
+        let from = window.and_then(|w| wm.workspace_of(*wm.window_to_node.get(&w)?));
+        let aim = |command: &WmCommand| match self.as_shown(command, from, wm) {
+            command @ (WmCommand::MoveToWorkspace(_)
             | WmCommand::MoveToWorkspaceNumber(_)
             | WmCommand::MoveToOutput(_)
             | WmCommand::MoveToMark(_)
             | WmCommand::MoveToScratchpad
-            | WmCommand::KillFocused => WmCommand::WithCriteria {
-                criteria: Box::new(WindowCriteria {
-                    con_id: Some(node.raw()),
-                    ..WindowCriteria::default()
-                }),
-                same_match: false,
-                inner: Box::new(command.clone()),
+            | WmCommand::MoveShown { .. }
+            | WmCommand::KillFocused) => match node {
+                Some(node) => WmCommand::WithCriteria {
+                    criteria: Box::new(WindowCriteria {
+                        con_id: Some(node.raw()),
+                        ..WindowCriteria::default()
+                    }),
+                    same_match: false,
+                    inner: Box::new(command),
+                },
+                None if drawn && window.is_none() => WmCommand::Nop(None),
+                None => command,
             },
-            other => other.clone(),
+            other => other,
         };
         match action {
             InputAction::Wm(command) => InputAction::Wm(aim(command)),
@@ -977,6 +997,90 @@ impl OverviewMode {
             other => other.clone(),
         }
     }
+
+    /// `command` for a window on `from`, when it says where to go from what a screen shows: here
+    /// every workspace is in sight, so it goes by the pictures.
+    fn as_shown(&self, command: &WmCommand, from: Option<WorkspaceId>, wm: &WmState) -> WmCommand {
+        let step = |direction, px| WmCommand::MoveShown {
+            direction,
+            px,
+            beyond: from.and_then(|ws| self.beyond(ws, direction, wm)),
+        };
+        match command {
+            WmCommand::MoveDirection(direction) => step(*direction, 10.0),
+            WmCommand::MoveDirectionBy { direction, px } => step(*direction, *px),
+            WmCommand::MoveToWorkspace(name) => {
+                let (by, across) = match name.as_str() {
+                    "next" => (1, true),
+                    "prev" => (-1, true),
+                    "next_on_output" => (1, false),
+                    "prev_on_output" => (-1, false),
+                    _ => return command.clone(),
+                };
+                let to = from.and_then(|ws| wm.neighbour_workspace(ws, by, across));
+                let to = to.and_then(|ws| wm.workspaces.get(&ws));
+                to.map_or_else(
+                    || command.clone(),
+                    |ws| WmCommand::MoveToWorkspace(ws.name.clone()),
+                )
+            }
+            _ => command.clone(),
+        }
+    }
+
+    /// The workspace after `ws` in direction `dir`: left and right go through those of its screen
+    /// in the order they are shown, from row to row, and up and down through the rows. Only past
+    /// the last one it is the nearest of the next screen that shows its own.
+    fn beyond(&self, ws: WorkspaceId, dir: Direction, wm: &WmState) -> Option<WorkspaceId> {
+        let output = wm.workspaces.get(&ws)?.output?;
+        let next_screen = || {
+            wm.output_in_direction(output, dir)
+                .filter(|o| is_shown_on(*o, wm))
+        };
+        if dir.is_horizontal() {
+            let here = wm.workspaces_on_output(output);
+            let at = here.iter().position(|w| *w == ws)?;
+            let beside = if dir.is_forward() {
+                here.get(at + 1)
+            } else {
+                at.checked_sub(1).and_then(|i| here.get(i))
+            };
+            return beside.copied().or_else(|| {
+                let there = wm.workspaces_on_output(next_screen()?);
+                let nearest = if dir.is_forward() {
+                    there.first()
+                } else {
+                    there.last()
+                };
+                nearest.copied()
+            });
+        }
+        let from = self.pictures.iter().find(|(w, _)| *w == ws)?.1;
+        let ahead = |r: &Rect| {
+            if dir.is_forward() {
+                r.y - from.y
+            } else {
+                from.y - r.y
+            }
+        };
+        let nearest = |on: OutputId| {
+            let there = self.pictures.iter().filter(|(w, r)| {
+                ahead(r) > 1.0 && wm.workspaces.get(w).is_some_and(|w| w.output == Some(on))
+            });
+            let aside = |r: &Rect| (r.center().x - from.center().x).abs();
+            let by_row = |a: &Rect, b: &Rect| {
+                (ahead(a).total_cmp(&ahead(b))).then(aside(a).total_cmp(&aside(b)))
+            };
+            there.min_by(|a, b| by_row(&a.1, &b.1)).map(|(w, _)| *w)
+        };
+        nearest(output).or_else(|| nearest(next_screen()?))
+    }
+}
+
+/// Whether the overview is on `output`: one with something fullscreen and without the focus is
+/// left alone.
+fn is_shown_on(output: OutputId, wm: &WmState) -> bool {
+    wm.focused_output == Some(output) || !wm.is_output_covered(output)
 }
 
 /// The empty workspace that `output` shows. One that is not shown goes away with its last window.
@@ -1063,6 +1167,18 @@ pub fn on_panel(scene: &SceneGraph, pos: Point) -> bool {
         .filter(|h| h.is_layer)
         .and_then(|h| scene.get(h.node_id))
         .is_some_and(|n| n.z_index >= 0)
+}
+
+fn moves_as_shown(action: &InputAction) -> bool {
+    let moves = |c: &WmCommand| match c {
+        WmCommand::WithCriteria { inner, .. } => matches!(**inner, WmCommand::MoveShown { .. }),
+        other => matches!(other, WmCommand::MoveShown { .. }),
+    };
+    match action {
+        InputAction::Wm(command) => moves(command),
+        InputAction::WmSequence { commands, .. } => commands.iter().any(moves),
+        _ => false,
+    }
 }
 
 fn goes_to_a_workspace(action: &InputAction) -> bool {

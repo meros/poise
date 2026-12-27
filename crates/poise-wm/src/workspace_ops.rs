@@ -196,10 +196,10 @@ impl WmState {
         }
         let relative = match name {
             "current" => self.active_workspace_id(),
-            "next" => self.neighbour_workspace(1, true),
-            "prev" => self.neighbour_workspace(-1, true),
-            "next_on_output" => self.neighbour_workspace(1, false),
-            "prev_on_output" => self.neighbour_workspace(-1, false),
+            "next" => self.beside_active(1, true),
+            "prev" => self.beside_active(-1, true),
+            "next_on_output" => self.beside_active(1, false),
+            "prev_on_output" => self.beside_active(-1, false),
             "back_and_forth" => {
                 let Some(previous) = self.previous_workspace.clone() else {
                     return Err(CommandError::invalid("There is no previous workspace"));
@@ -224,9 +224,19 @@ impl WmState {
         list.into_iter().map(|(_, id)| id).collect()
     }
 
-    /// One step from the active workspace, going round at the ends. Across outputs, numbered
+    fn beside_active(&self, step: isize, across_outputs: bool) -> Option<WorkspaceId> {
+        self.neighbour_workspace(self.active_workspace_id()?, step, across_outputs)
+    }
+
+    /// One step from the workspace `from`, going round at the ends. Across outputs, numbered
     /// workspaces come first, by number, and then the others, as in sway.
-    fn neighbour_workspace(&self, step: isize, across_outputs: bool) -> Option<WorkspaceId> {
+    #[must_use]
+    pub fn neighbour_workspace(
+        &self,
+        from: WorkspaceId,
+        step: isize,
+        across_outputs: bool,
+    ) -> Option<WorkspaceId> {
         let list = if across_outputs {
             let mut all: Vec<WorkspaceId> = self
                 .outputs
@@ -239,10 +249,9 @@ impl WmState {
             });
             all
         } else {
-            self.workspaces_on_output(self.focused_output?)
+            self.workspaces_on_output(self.workspaces.get(&from)?.output?)
         };
-        let active = self.active_workspace_id()?;
-        let at = list.iter().position(|w| *w == active)?;
+        let at = list.iter().position(|w| *w == from)?;
         let len = isize::try_from(list.len()).ok()?;
         let next = (isize::try_from(at).ok()? + step).rem_euclid(len);
         list.get(usize::try_from(next).ok()?).copied()
@@ -340,7 +349,8 @@ impl WmState {
     }
 
     /// The closest output that lies entirely beyond the `dir` edge of `from`.
-    pub(crate) fn output_in_direction(&self, from: OutputId, dir: Direction) -> Option<OutputId> {
+    #[must_use]
+    pub fn output_in_direction(&self, from: OutputId, dir: Direction) -> Option<OutputId> {
         let center = self.outputs.get(&from)?.rect.center();
         let found = self.outputs_beyond(from, center, dir);
         found

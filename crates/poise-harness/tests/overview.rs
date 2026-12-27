@@ -949,6 +949,34 @@ fn the_users_own_keys_work_in_it() {
     assert_eq!((active(&comp), workspace(&s).as_str()), (false, "2"), "{s}");
 }
 
+/// `next` is the one after the marked window's workspace, not after the one in front.
+#[test]
+fn next_counts_from_the_marked_window() {
+    let comp = start(bound(
+        "bindsym $mod+t move container to workspace next_on_output",
+    ));
+    let (mut a, ida) = open(&comp, "a", 0xFF80_2020);
+    run(&comp, "workspace number 2");
+    let (mut b, idb) = open(&comp, "b", 0xFF20_8020);
+    run(&comp, "workspace number 3");
+    let (mut c, _) = open(&comp, "c", 0xFF20_2080);
+    run(&comp, "workspace number 1");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    run(&comp, "poise_overview open");
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    press(&comp, RIGHT);
+    assert_eq!(inspect(&comp)["marked"].as_u64(), Some(idb));
+    key(&comp, SUPER, true);
+    type_in(&comp, "t");
+    key(&comp, SUPER, false);
+    settle(&comp, &mut [&mut a, &mut b, &mut c]);
+    let s = inspect(&comp);
+    let names: Vec<_> = pictures(&s).into_iter().map(|p| p.0).collect();
+    assert_eq!(names, ["1", "3"], "{s}");
+    let three = pictures(&s)[1].1;
+    assert!(inside(drawn(&s, idb), three) && !inside(drawn(&s, ida), three));
+}
+
 /// Type lower-case letters and spaces.
 fn type_in(comp: &HeadlessCompositor, text: &str) {
     const ROWS: [(u32, &str); 3] = [(16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm")];
