@@ -1,0 +1,433 @@
+//! Laws 8 and 10 of `docs/PUT_PLACE_FOLLOW.md` on random desktops: what is drawn never jumps,
+//! goes straight to its goal from rest, and is a function of what was told and when, whatever
+//! the frames were.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use poise_desktop::{Desktop, Item, Motion, View};
+use poise_look_edge::{ReconcilerConfig, Surroundings};
+use poise_math::Rect;
+use poise_scene::{BufferHandle, SceneGraph, SceneNodeId};
+use poise_testkit::{LookRig, world_of};
+use poise_types::WindowId;
+use poise_wm::WmState;
+use proptest::prelude::*;
+
+/// Sway commands, and what is no command: `@...`. `%` is a window that the test picks, that many
+/// times out of all steps as it is here.
+const STEPS: &[&str] = &[
+    "@open",
+    "@close",
+    "@hold",
+    "@hold",
+    "@let-go",
+    "@let-go",
+    "@zoom",
+    "@zoom",
+    "@zoom",
+    "[title=%] focus",
+    "[title=%] focus",
+    "[title=%] floating toggle",
+    "[title=%] fullscreen toggle",
+    "[title=%] move container to workspace 1",
+    "[title=%] move container to workspace 2",
+    "[title=%] move container to workspace 3",
+    "move left",
+    "move right",
+    "move up",
+    "move down",
+    "move container to output right",
+    "move workspace to output right",
+    "focus output right",
+    "workspace 1",
+    "workspace 2",
+    "workspace 3",
+    "layout tabbed",
+    "layout stacking",
+    "layout toggle split",
+    "splitv",
+    "resize grow width 40 px",
+    "resize shrink height 30 px",
+    "move scratchpad",
+    "scratchpad show",
+    "poise_layout stack_zoom toggle",
+    "poise_layout stack_zoom -10",
+    "workspace_transform current 0.5 1 120 0",
+    "workspace_transform current 1 1",
+    "workspace_transform 2 0.4 0.8 -300 0",
+    "workspace_transform 2 1 1",
+    "poise_engine master-stack",
+    "poise_engine dwindle",
+    "poise_engine scrolling",
+    "poise_engine manual-tree",
+];
+
+const LEFT: Rect = Rect::new(0.0, 0.0, 1000.0, 600.0);
+const RIGHT: Rect = Rect::new(1000.0, 0.0, 1600.0, 900.0);
+
+/// Something that happens: what, to which window, how many 60ths of a second after what came
+/// before, and a number for what needs one.
+type Step = (usize, usize, u32, f32);
+
+fn steps(n: usize) -> impl Strategy<Value = Vec<Step>> {
+    prop::collection::vec((0..STEPS.len(), 0..8_usize, 0..30_u32, 0.25..3.0_f32), 1..n)
+}
+
+/// `PROPTEST_CASES` asks for a longer run.
+fn cases(usual: u32) -> u32 {
+    let wanted = std::env::var("PROPTEST_CASES").ok();
+    wanted.and_then(|n| n.parse().ok()).unwrap_or(usual)
+}
+
+struct Desk {
+    wm: WmState,
+    fx: LookRig,
+    scene: SceneGraph,
+    held: BTreeSet<WindowId>,
+    zooms: BTreeMap<WindowId, f32>,
+    windows: Vec<WindowId>,
+    names: BTreeMap<WindowId, String>,
+    opened: u64,
+    /// What the look was told last.
+    desktop: Desktop,
+}
+
+/// Where a window is drawn on screen, and how large its content.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Drawn {
+    rect: Rect,
+    scale: f32,
+    parent: SceneNodeId,
+}
+
+impl Desk {
+    fn new() -> Self {
+        let mut wm = WmState::new();
+        wm.add_output("L", LEFT, 1.0);
+        wm.add_output("R", RIGHT, 1.0);
+        let mut desk = Self {
+            wm,
+            fx: LookRig::new(ReconcilerConfig::default()),
+            scene: SceneGraph::new(),
+            held: BTreeSet::new(),
+            zooms: BTreeMap::new(),
+            windows: Vec::new(),
+            names: BTreeMap::new(),
+            opened: 0,
+            desktop: Desktop::default(),
+        };
+        desk.wm.run_commands("focus output R; workspace 3");
+        desk.open();
+        desk.open();
+        desk.wm.run_commands("focus output L; workspace 1");
+        for _ in 0..4 {
+            desk.open();
+        }
+        desk.rest();
+        desk
+    }
+
+    fn open(&mut self) {
+        let name = format!("w{}", self.opened);
+        let window = self.wm.open_window(&name, "app").0;
+        self.opened += 1;
+        self.names.insert(window, name);
+        self.windows.push(window);
+        self.look();
+        self.commit(window);
+        self.look();
+    }
+
+    /// The client of `window` draws.
+    fn commit(&mut self, window: WindowId) {
+        let Some(surface) = self.fx.surface_for_window(window) else {
+            return;
+        };
+        let size = self.wm.window_rect(window).unwrap_or(LEFT);
+        let buffer = BufferHandle {
+            id: self.opened * 100 + window.raw(),
+            width: size.w as u32,
+            height: size.h as u32,
+            opaque: true,
+            generation: 1,
+        };
+        (self.scene.surfaces).commit_buffer(surface, Some(buffer), vec![]);
+    }
+
+    fn step(&mut self, (what, pick, _, number): Step) {
+        let picked = (!self.windows.is_empty()).then(|| self.windows[pick % self.windows.len()]);
+        match (STEPS[what], picked) {
+            ("@open", _) => self.open(),
+            ("@close", Some(window)) => {
+                self.windows.retain(|w| *w != window);
+                self.zooms.remove(&window);
+                self.held.remove(&window);
+                self.wm.close_window(window);
+            }
+            ("@hold", _) => self.held = self.windows.iter().copied().collect(),
+            ("@let-go", _) => self.held.clear(),
+            ("@zoom", Some(window)) => {
+                self.zooms.insert(window, number);
+            }
+            (command, Some(window)) => {
+                let command = command.replace('%', &format!("^{}$", self.names[&window]));
+                self.wm.run_commands(&command);
+            }
+            _ => {}
+        }
+        self.look();
+    }
+
+    /// One pass of the look, with windows zoomed in their places.
+    fn look(&mut self) {
+        let styles = self.fx.presence.styles(&self.wm);
+        let outputs = self.wm.outputs.keys().copied();
+        let metrics = self.fx.look.output_metrics(outputs);
+        let desktop = self.fx.cache.desktop(&self.wm, metrics, &styles);
+        self.desktop.clone_from(desktop);
+        for item in &mut self.desktop.items {
+            let Item::Window(p) = item else { continue };
+            let Some(&zoom) = self.zooms.get(&p.window) else {
+                continue;
+            };
+            let border = p.content.x - p.outer.x;
+            p.outer = p.place().scaled(1.0 / zoom);
+            p.zoom = zoom;
+            p.frame.style.border_width = Some(border / zoom);
+            p.content = p.outer.inset(border / zoom);
+            p.view = Some(View {
+                scale: zoom,
+                ..View::REST
+            });
+        }
+        let around = Surroundings {
+            held: &self.held,
+            layer_effects: &self.wm.layer_effects,
+        };
+        let (world, now) = (world_of(&self.wm), self.scene.now_ms());
+        (self.fx.look).reconcile(&self.desktop, &world, &around, &mut self.scene, now);
+    }
+
+    /// A frame of the backend, `secs` after the last one.
+    fn frame(&mut self, secs: f64) {
+        self.scene.begin(secs);
+        self.look();
+        self.scene.advance();
+        self.scene.commit_damage_diff();
+    }
+
+    fn rest(&mut self) {
+        for _ in 0..400 {
+            self.frame(1.0 / 60.0);
+            if !self.scene.has_active_animations() && !self.fx.has_running_effects() {
+                return;
+            }
+        }
+        panic!("it never comes to rest");
+    }
+
+    /// The windows that show, where they are drawn.
+    fn drawn(&self) -> BTreeMap<WindowId, Drawn> {
+        let mut drawn = BTreeMap::new();
+        for &window in &self.windows {
+            let Some(group) = self.fx.group_node_for_window(window) else {
+                continue;
+            };
+            let node = self.scene.get(group).expect("a node");
+            let parent = node.parent.expect("a parent");
+            let seen = self.scene.world_bounds(group).is_some() && self.shows(group);
+            let (Some(frame), true) = (self.scene.frame(group), seen) else {
+                continue;
+            };
+            let above = self.scene.world_transform(parent).expect("a transform");
+            drawn.insert(
+                window,
+                Drawn {
+                    rect: above.transform_rect_aabb(frame.rect()),
+                    scale: above.approx_2d_scale().0 * frame.scale as f32,
+                    parent,
+                },
+            );
+        }
+        drawn
+    }
+
+    fn shows(&self, node: SceneNodeId) -> bool {
+        let mut at = Some(node);
+        while let Some(node) = at.and_then(|id| self.scene.get(id)) {
+            if !node.visible || node.opacity <= 0.0 {
+                return false;
+            }
+            at = node.parent;
+        }
+        true
+    }
+
+    /// Windows whose place changes at once: that is what they were told.
+    fn jumps(&self, before: &Desktop) -> BTreeSet<WindowId> {
+        let at_once = |m: Motion| matches!(m, Motion::Jump | Motion::Follow);
+        let windows = self.desktop.placements().filter(|p| {
+            let was = before.placement(p.window);
+            let moved = was.is_none_or(|b| b.outer != p.outer);
+            let space = p.space.and_then(|s| self.desktop.space(s));
+            let space_was = p.space.and_then(|s| before.space(s));
+            let scrolled = match (space, space_was) {
+                (Some(now), Some(was)) => now.view != was.view && at_once(now.view.motion),
+                _ => false,
+            };
+            moved && at_once(p.motion) || scrolled
+        });
+        windows.map(|p| p.window).collect()
+    }
+}
+
+fn edges(r: Rect) -> [f32; 4] {
+    [r.x, r.y, r.right(), r.bottom()]
+}
+
+/// What was drawn in `before` is where it was, except `told`.
+fn same(
+    before: &BTreeMap<WindowId, Drawn>,
+    after: &BTreeMap<WindowId, Drawn>,
+    told: &BTreeSet<WindowId>,
+    within: f32,
+    what: &str,
+) -> Result<(), TestCaseError> {
+    for (window, a) in before {
+        let Some(b) = after.get(window).filter(|_| !told.contains(window)) else {
+            continue;
+        };
+        prop_assert!(
+            a.rect.approx_eq(b.rect, within) && (a.scale - b.scale).abs() < 0.01,
+            "{what}: {window:?} jumps from {a:?} to {b:?}"
+        );
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(cases(48)))]
+
+    /// No pass of the look moves anything: only time does, and the user's hand.
+    #[test]
+    fn nothing_jumps(script in steps(14)) {
+        let mut desk = Desk::new();
+        for step in script {
+            let (before, was) = (desk.drawn(), desk.desktop.clone());
+            desk.step(step);
+            let told = desk.jumps(&was);
+            same(&before, &desk.drawn(), &told, 0.6, STEPS[step.0])?;
+            for _ in 0..step.2 {
+                desk.scene.tick_f64(1.0 / 60.0);
+                let before = desk.drawn();
+                desk.look();
+                same(&before, &desk.drawn(), &BTreeSet::new(), 0.6, "a frame")?;
+            }
+        }
+        desk.held.clear();
+        desk.look();
+        desk.rest();
+    }
+
+    /// From rest, every edge of a window that stays under its node goes straight to its goal.
+    #[test]
+    fn every_edge_goes_straight_from_rest(script in steps(6)) {
+        let mut desk = Desk::new();
+        for step in script {
+            let what = STEPS[step.0];
+            desk.held.clear();
+            desk.look();
+            desk.rest();
+            desk.step(step);
+            let mut path = vec![desk.drawn()];
+            for _ in 0..70 {
+                desk.frame(1.0 / 60.0);
+                path.push(desk.drawn());
+            }
+            let (first, last) = (&path[0], &path[path.len() - 1]);
+            for (window, from) in first {
+                let Some(to) = last.get(window) else { continue };
+                let way: Vec<Drawn> = path.iter().filter_map(|p| p.get(window).copied()).collect();
+                let own = way.iter().all(|d| d.parent == from.parent) && way.len() == path.len();
+                let still = (to.scale / from.scale - 1.0).abs() < 1e-3;
+                if !own || !still {
+                    continue;
+                }
+                for edge in 0..4 {
+                    let (a, b) = (edges(from.rect)[edge], edges(to.rect)[edge]);
+                    for pair in way.windows(2) {
+                        let step = edges(pair[1].rect)[edge] - edges(pair[0].rect)[edge];
+                        prop_assert!(
+                            step * (b - a).signum() > -0.3,
+                            "{what}: edge {edge} of {window:?} turns back by {step} from {a} to {b}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same script twice is the same scene, node by node.
+    #[test]
+    fn a_script_twice_is_one_picture(script in steps(12)) {
+        let (mut a, mut b) = (Desk::new(), Desk::new());
+        for step in script {
+            for desk in [&mut a, &mut b] {
+                desk.step(step);
+                for _ in 0..step.2 {
+                    desk.frame(1.0 / 60.0);
+                }
+            }
+            prop_assert_eq!(
+                format!("{:?}", a.scene.collect_paint_order()),
+                format!("{:?}", b.scene.collect_paint_order())
+            );
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(cases(16)))]
+
+    /// The same at the same times is drawn at the same places by 60, 120 and 240 Hz and by uneven
+    /// frames, while none of them takes over 50 ms.
+    #[test]
+    fn frames_do_not_matter(
+        script in steps(10),
+        uneven in prop::collection::vec(0.05..1.0_f64, 4..9),
+    ) {
+        let slices = |n: usize| vec![1.0 / n as f64; n];
+        let all: f64 = uneven.iter().sum();
+        let uneven: Vec<f64> = uneven.iter().map(|u| u / all).collect();
+        // One 20th of a second in so many frames.
+        let ways = [slices(3), slices(6), slices(12), uneven, slices(1)];
+        let mut told: Vec<Vec<BTreeMap<WindowId, Drawn>>> = Vec::new();
+        for way in ways {
+            let mut desk = Desk::new();
+            let mut seen = Vec::new();
+            for step in &script {
+                // It happens between two frames, and the next one shows it on its way.
+                let mut waits = Some(f64::from(step.3) / 3.0 * 0.05);
+                for _ in 0..=step.2 / 6 {
+                    let mut now = 0.0;
+                    for part in &way {
+                        let secs = part * 0.05;
+                        if let Some(at) = waits.take_if(|at| *at <= now + secs + 1e-9) {
+                            desk.scene.begins_after(at - now);
+                            desk.step(*step);
+                        }
+                        desk.frame(secs);
+                        now += secs;
+                    }
+                    seen.push(desk.drawn());
+                }
+            }
+            told.push(seen);
+        }
+        for way in &told[1..] {
+            for (a, b) in told[0].iter().zip(way) {
+                same(a, b, &BTreeSet::new(), 1.0, "other frames")?;
+            }
+        }
+    }
+}
