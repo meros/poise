@@ -22,6 +22,8 @@ version; older versions get none, and no support is promised ([SCOPE.md](SCOPE.m
 - **Master-stack:** `poise_layout stack_zoom toggle` zooms out the windows beside the master, and
   `poise_layout promote` makes the focused window the master. Neither has a default key.
   [How it works](LAYOUTS.md#zoom-out-the-stack-and-promote)
+- **Overview:** Each screen has one empty place, always the last. The empty workspace you come from
+  is that place, so the grid looks the same as from a workspace with windows.
 
 ## 0.10.0
 
