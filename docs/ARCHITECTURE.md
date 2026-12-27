@@ -69,7 +69,8 @@ beside it: the file says what the parts share. Paths here start in `crates/`.
 | What a command is called | `poise-wm/src/command/parse.rs` |
 | What a command does | `poise-wm/src/exec/`: a file for `move`, `focus`, `resize`, `layout`, `floating` and the rest |
 | Where a new window goes | `poise-wm/src/placement.rs` and `poise-wm/src/state/windows.rs` |
-| A layout | `poise-wm/src/layout/`, and [LAYOUTS.md](LAYOUTS.md) |
+| A layout | `poise-wm/src/layout/`, and [LAYOUTS.md](LAYOUTS.md); sway's tree: `poise-wm/src/tree_layout.rs` |
+| What a command asks of a layout, tree or not | `poise-wm/src/arrangement.rs`; what moves tiles: `poise-wm/src/arrangement/change.rs` |
 | Which key does what | `poise-shell-i3/src/bindings.rs` (decides), `poise-backend/src/keys.rs` (reads and forwards) |
 | Moving a window with the pointer | `poise-shell-i3/src/carry.rs`; where a tile lands: `poise-wm/src/tiled_drop.rs` |
 | Swipes on the touchpad | `poise-shell-i3/src/gesture.rs` and `poise-shell-i3/src/swipe.rs` |
@@ -108,7 +109,7 @@ beside it: the file says what the parts share. Paths here start in `crates/`.
 
 `poise-wm` holds sway's model: outputs, workspaces, a tree of split, tabbed and stacked containers,
 floating windows, the scratchpad, marks, rules and focus history. It is compared with a real sway in
-tests: see [SWAY_PARITY.md](SWAY_PARITY.md). Each workspace may use another layout engine: see
+tests: see [SWAY_PARITY.md](SWAY_PARITY.md). Each workspace may use another layout: see
 [LAYOUTS.md](LAYOUTS.md). `src/desktop/` turns the state into the `Desktop` that the look draws.
 
 ## The scene

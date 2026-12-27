@@ -125,6 +125,14 @@ Full steps are in [INSTALL.md](INSTALL.md).
 - **Master-stack:** `poise_layout stack_zoom toggle` shows the windows beside the master zoomed out,
   and `poise_layout promote` makes the focused window the master. Neither has a default key. X11
   apps look less sharp when zoomed out. [How it works](LAYOUTS.md#zoom-out-the-stack-and-promote)
+- **All layouts but the manual one:** `focus` and `move` go to the window that is there, so in
+  master-stack `focus left` goes from the stack to the master. `focus next` and `focus prev` go through
+  all windows and around. A step and the step back bring everything back. `move` goes for the whole
+  group after `focus parent` when its windows lie together. A layout starts with the order that the last
+  one had, and the manual tree is as you left it. [How a layout works](LAYOUTS.md#how-a-layout-works)
+- **Fixed in the layouts:** Members of a tabbed group are all shown in master-stack, dwindle, and the
+  strip; their places were empty. `move` no longer changes which window is fullscreen. A window of the
+  strip starts to float where you see it. Focus from another screen enters at the edge it comes over.
 - **Dwindle:** `poise_engine dwindle` tiles by itself: each new window takes half of the focused
   one, along its longer side. `poise_layout preselect left` picks the side of the next one. It has
   no default key. Before `ctl back` to an older build, set those workspaces to `poise_engine
