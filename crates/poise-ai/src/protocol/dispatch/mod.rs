@@ -256,7 +256,6 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::Layout(_)
         | WmCommand::MoveDirection(_)
         | WmCommand::MoveDirectionBy { .. }
-        | WmCommand::MoveShown { .. }
         | WmCommand::MovePosition { .. }
         | WmCommand::ToggleFloating
         | WmCommand::SetFloating(_)

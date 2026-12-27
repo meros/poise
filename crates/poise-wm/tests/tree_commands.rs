@@ -6,8 +6,8 @@
 
 use poise_math::{Point, Rect};
 use poise_wm::{
-    ContainerChange, ContainerKind, LayoutMode, NodeId, WindowId, WmCommand, WmEvent, WmState,
-    WorkspaceId, parse_sway_commands,
+    ALL_LAYOUTS, ContainerChange, ContainerKind, LayoutMode, NodeId, WindowId, WmCommand, WmEvent,
+    WmState, WorkspaceId, parse_sway_commands,
 };
 use proptest::prelude::*;
 
@@ -977,9 +977,11 @@ fn the_configured_workspace_layout_goes_around_new_windows() {
 fn master_stack_keeps_one_flat_order() {
     let mut desk = Desk::build("open a; open b; open c");
     desk.run("poise_engine master-stack");
-    desk.run("move up; move up");
-    assert_eq!(desk.tree(), "H[c* a b]");
+    desk.run("move up; move left");
+    // The order is the layout's: the tree is as it was.
+    assert_eq!(desk.tree(), "H[a b c*]");
     assert!(desk.rect("c").w > desk.rect("a").w);
+    assert!(desk.rect("a").y < desk.rect("b").y);
     // Width moves the edge between master and stack; heights are the engine's.
     desk.run("resize grow width 10 px");
     desk.error("resize grow height 10 px");
@@ -1177,12 +1179,12 @@ const COMMANDS: &[&str] = &[
     "redo",
     "unplug",
     "plug",
-    "master",
-    "manual",
-    "scrolling",
+    "engine",
+    "engine",
+    "engine",
     "poise_layout column_width cycle",
     "poise_layout scroll 300",
-    "dwindle",
+    "engine",
     "poise_layout toggle_split",
     "poise_layout swap_split",
     "poise_layout balance",
@@ -1280,14 +1282,9 @@ fn replay(steps: &[(usize, usize)]) -> Result<(), TestCaseError> {
                     desk.wm.end_floating_drag(window);
                 }
             }
-            "master" | "manual" | "scrolling" | "dwindle" => {
-                let engine = match command.as_str() {
-                    "master" => poise_wm::LayoutEngineKind::MasterStack,
-                    "scrolling" => poise_wm::LayoutEngineKind::Scrolling,
-                    "dwindle" => poise_wm::LayoutEngineKind::Dwindle,
-                    _ => poise_wm::LayoutEngineKind::ManualTree,
-                };
-                desk.wm.apply(WmCommand::SetWorkspaceEngine(engine));
+            "engine" => {
+                let kind = ALL_LAYOUTS[pick % ALL_LAYOUTS.len()];
+                desk.wm.apply(WmCommand::SetWorkspaceEngine(kind));
             }
             "undo" => {
                 let before = desk.all();

@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use poise_desktop::{Desktop, Motion, SpaceId, View};
 use poise_math::{Point, Rect};
 use poise_types::OutputId;
-use poise_wm::{LayoutEngineKind, WmState, WorkspaceId};
+use poise_wm::{WmState, WorkspaceId};
 
 use crate::fingers::{Ends, Fingers};
 use crate::stage::Place;
@@ -60,18 +60,10 @@ impl WorkspaceSwipe {
         let at = list.iter().position(|w| *w == from)?;
         let member = |id: WorkspaceId| {
             let ws = wm.workspaces.get(&id)?;
-            let scroll = (ws.layout_engine == LayoutEngineKind::Scrolling)
-                .then(|| {
-                    ws.engine_state
-                        .engine(ws.layout_engine)
-                        .viewport()
-                        .map(|v| v.x)
-                })
-                .flatten();
             Some(Member {
                 id,
                 name: ws.name.clone(),
-                scroll,
+                scroll: wm.strip_scroll(id),
             })
         };
         let prev = at.checked_sub(1).and_then(|i| member(list[i]));

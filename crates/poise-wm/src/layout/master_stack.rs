@@ -1,20 +1,17 @@
 //! Master-stack: the first windows in one column on the left, the rest stacked on the right
-//! (dwm, xmonad). Its state is how many windows the master column holds, how wide it is, and how far
-//! the stack is zoomed out.
-
-use std::collections::BTreeMap;
+//! (dwm, xmonad). Its state is the order of the windows, how many of them the master column holds,
+//! how wide that is, and how far the stack is zoomed out.
 
 use poise_math::Rect;
 use serde::{Deserialize, Serialize};
 
+use super::questions::neighbour;
 use super::{
-    EngineCommand, EngineOutcome, EngineView, FocusStep, LayoutEngine, MoveStep, ResizeStep,
-    Spacing, Zoom, ZoomChange, collect_leaves,
+    APART, Edge, EngineCommand, Layout, LayoutEngineKind, NO_ROOM, NOT_HERE, Outcome, Placed, Put,
+    Spot, TilePlace, View, ZoomChange, unknown_word,
 };
 use crate::command::{Direction, ResizeEdge};
-use crate::id::NodeId;
-use crate::seams::Seam;
-use crate::tree::{Container, Workspace};
+use crate::id::WindowId;
 
 const MIN_RATIO: f32 = 0.2;
 const MAX_RATIO: f32 = 0.8;
@@ -22,7 +19,7 @@ const MAX_RATIO: f32 = 0.8;
 const MIN_ZOOM: f32 = 0.25;
 
 /// Master column on the left, stack column on the right.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MasterStackLayout {
     /// The part of the width that the master column gets.
@@ -33,6 +30,9 @@ pub struct MasterStackLayout {
     pub stack_zoomed: bool,
     /// How large the stack's windows are shown while it is, below 1. Kept while it is not.
     pub stack_zoom: f32,
+    /// The masters, then the stack from top to bottom. An older Poise took it from the tree.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<WindowId>,
 }
 
 impl Default for MasterStackLayout {
@@ -42,6 +42,7 @@ impl Default for MasterStackLayout {
             master_count: 1,
             stack_zoomed: false,
             stack_zoom: 0.5,
+            order: Vec::new(),
         }
     }
 }
@@ -60,13 +61,58 @@ impl MasterStackLayout {
         self.master_count.max(1) as usize
     }
 
+    fn has_stack(&self) -> bool {
+        self.order.len() > self.masters()
+    }
+
+    fn position(&self, window: WindowId) -> Option<usize> {
+        self.order.iter().position(|w| *w == window)
+    }
+
+    /// How large the windows of the stack are shown.
+    fn stack_scale(&self) -> f32 {
+        if self.stack_zoomed {
+            self.stack_zoom.clamp(MIN_ZOOM, 1.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// The block `what` and `other` change places. Windows that are not here take the place of
+    /// `other`, which leaves.
+    fn trade(&mut self, what: &[WindowId], other: WindowId) -> Put {
+        if self.position(other).is_none() {
+            return NOT_HERE;
+        }
+        let at = what.first().and_then(|w| self.position(*w));
+        if at.is_some_and(|at| self.order.get(at..at + what.len()) != Some(what)) {
+            return APART;
+        }
+        let first = what.first().copied();
+        let old = std::mem::take(&mut self.order);
+        for window in old {
+            if window == other {
+                self.order.extend(what);
+            } else if Some(window) == first {
+                self.order.push(other);
+            } else if !what.contains(&window) {
+                self.order.push(window);
+            }
+        }
+        Put::Done
+    }
+
+    fn insert(&mut self, at: usize, what: &[WindowId]) {
+        self.order.splice(at..at, what.iter().copied());
+    }
+
     fn change_zoom(&mut self, change: ZoomChange) {
         match change {
             ZoomChange::Toggle => self.stack_zoomed = !self.stack_zoomed,
             ZoomChange::On => self.stack_zoomed = true,
             ZoomChange::Off => self.stack_zoomed = false,
             ZoomChange::To(adjust) => {
-                let shown = self.zoom().map_or(1.0, |z| z.scale);
+                let shown = self.stack_scale();
                 let zoom = adjust.apply(shown * 100.0) / 100.0;
                 self.stack_zoomed = zoom < 0.995;
                 if self.stack_zoomed {
@@ -95,27 +141,13 @@ fn column(area: Rect, x: f32, w: f32, n: usize, gap: f32) -> Vec<Rect> {
         .collect()
 }
 
-impl LayoutEngine for MasterStackLayout {
-    fn name(&self) -> &'static str {
-        "master-stack"
-    }
-
-    fn arrange(
-        &mut self,
-        workspace: &Workspace,
-        area: Rect,
-        spacing: Spacing,
-        containers: &mut BTreeMap<NodeId, Container>,
-    ) {
-        let gap = spacing.inner_gap;
-        if let Some(root) = containers.get_mut(&workspace.root) {
-            root.rect = area;
-        }
-        let mut leaves = Vec::new();
-        collect_leaves(workspace.root, containers, &mut leaves);
-        let masters = self.masters().min(leaves.len());
-        let stack = leaves.len() - masters;
-        // One master keeps the exact height of the area, as before there could be more.
+impl Layout for MasterStackLayout {
+    fn place(&self, v: &View) -> Placed {
+        let (area, gap) = (v.area, v.gap);
+        let masters = self.masters().min(self.order.len());
+        let stack = self.order.len() - masters;
+        let ratio = self.master_ratio.clamp(MIN_RATIO, MAX_RATIO);
+        // One master keeps the exact height of the area.
         let master_column = |w: f32| {
             if masters == 1 {
                 vec![Rect::new(area.x, area.y, w, area.h)]
@@ -123,98 +155,137 @@ impl LayoutEngine for MasterStackLayout {
                 column(area, area.x, w, masters, gap)
             }
         };
+        let mut edges = Vec::new();
         let rects = if stack == 0 {
             master_column(area.w)
         } else {
             let usable_w = (area.w - gap).max(0.0);
-            let master_w = usable_w * self.master_ratio.clamp(MIN_RATIO, MAX_RATIO);
+            let master_w = usable_w * ratio;
             let stack_x = area.x + master_w + gap;
             let stack_w = (usable_w - master_w).max(0.0);
+            // The one between the columns; the heights are the layout's.
+            edges.push(Edge {
+                before: self.order[0],
+                upright: true,
+                rect: Rect::new(area.x + master_w, area.y, gap, area.h),
+                shares: [ratio, 1.0 - ratio],
+            });
             let mut rects = master_column(master_w);
             rects.extend(column(area, stack_x, stack_w, stack, gap));
             rects
         };
-        for (leaf, rect) in leaves.iter().zip(rects) {
-            if let Some(c) = containers.get_mut(leaf) {
-                c.rect = rect;
+        let tiles = self.order.iter().zip(rects).enumerate();
+        Placed {
+            tiles: tiles
+                .map(|(i, (window, rect))| TilePlace {
+                    window: *window,
+                    rect,
+                    zoom: if i < masters { 1.0 } else { self.stack_scale() },
+                })
+                .collect(),
+            scroll: None,
+            edges,
+            // The windows of a column lie below each other, nothing else.
+            sides: &[Direction::Up, Direction::Down],
+            opens: None,
+        }
+    }
+
+    fn order(&self) -> Vec<WindowId> {
+        self.order.clone()
+    }
+
+    fn put(&mut self, v: &View, what: &[WindowId], to: Spot) -> Put {
+        let was = self.order.clone();
+        let others = |order: &[WindowId]| -> Vec<WindowId> {
+            order
+                .iter()
+                .copied()
+                .filter(|w| !what.contains(w))
+                .collect()
+        };
+        let put = match to {
+            Spot::New => {
+                self.order = others(&was);
+                let beside = v.last_used(self.order.iter().copied());
+                let at = beside.and_then(|w| self.position(w));
+                self.insert(at.map_or(self.order.len(), |at| at + 1), what);
+                Put::Done
+            }
+            Spot::Beside(next_to, side) => {
+                self.order = others(&was);
+                match self.position(next_to) {
+                    Some(at) => {
+                        self.insert(at + usize::from(side.is_forward()), what);
+                        Put::Done
+                    }
+                    None => NOT_HERE,
+                }
+            }
+            Spot::Entering(dir) => {
+                self.order = others(&was);
+                let at = if dir.is_forward() {
+                    0
+                } else {
+                    self.order.len()
+                };
+                self.insert(at, what);
+                Put::Done
+            }
+            Spot::Instead(other) => self.trade(what, other),
+            Spot::Toward(dir) => match neighbour(&self.place(v), v, what, dir) {
+                Some(other) => self.trade(what, other),
+                None => Put::Edge,
+            },
+        };
+        match put {
+            Put::Done if self.order == was => Put::Same,
+            Put::Done => Put::Done,
+            other => {
+                self.order = was;
+                other
             }
         }
     }
 
-    fn focus(&self, view: &EngineView<'_>, from: NodeId, dir: Direction) -> FocusStep {
-        view.flat_neighbour(from, dir.is_forward())
-            .map_or(FocusStep::Edge, FocusStep::To)
-    }
-
-    fn move_window(&mut self, view: &EngineView<'_>, id: NodeId, dir: Direction) -> MoveStep {
-        view.flat_neighbour(id, dir.is_forward())
-            .map_or(MoveStep::Edge, MoveStep::Swap)
+    fn remove(&mut self, _v: &View, gone: &[WindowId]) {
+        self.order.retain(|w| !gone.contains(w));
     }
 
     /// The width of a master window is the master column's; that of a stack window is the rest.
-    fn resize(
-        &mut self,
-        view: &EngineView<'_>,
-        id: NodeId,
-        edge: ResizeEdge,
-        ppt: f32,
-    ) -> ResizeStep {
-        let Some(at) = view.windows.iter().position(|n| *n == id) else {
-            return ResizeStep::Refused("The window is not tiled here");
+    fn resize(&mut self, v: &View, id: WindowId, edge: ResizeEdge, px: f32) -> Put {
+        let Some(at) = self.position(id) else {
+            return NOT_HERE;
         };
-        let masters = self.masters().min(view.windows.len());
-        if view.windows.len() <= masters {
-            return ResizeStep::Refused("All windows are in the master column");
+        if !self.has_stack() {
+            return Put::Refused("All windows are in the master column");
         }
         match edge {
             ResizeEdge::Width | ResizeEdge::Left | ResizeEdge::Right => {
-                let sign = if at < masters { 1.0 } else { -1.0 };
+                let sign = if at < self.masters() { 1.0 } else { -1.0 };
                 let before = self.master_ratio;
-                self.set_ratio(before + sign * ppt / 100.0);
+                self.set_ratio(before + sign * px / (v.area.w - v.gap).max(1.0));
                 if (self.master_ratio - before).abs() < f32::EPSILON {
-                    ResizeStep::Refused("Cannot resize any further")
+                    NO_ROOM
                 } else {
-                    ResizeStep::Done
+                    Put::Done
                 }
             }
             ResizeEdge::Height | ResizeEdge::Up | ResizeEdge::Down => {
-                ResizeStep::Refused("The master-stack layout sets the heights of its windows")
+                Put::Refused("The master-stack layout sets the heights of its windows")
             }
         }
     }
 
-    /// The one between the columns; the heights are the layout's.
-    fn seams(&self, view: &EngineView<'_>) -> Vec<Seam> {
-        let masters = self.masters();
-        let rect_of = |at: usize| {
-            let id = *view.windows.get(at)?;
-            Some((id, view.containers.get(&id)?.rect))
-        };
-        let area = view.containers.get(&view.workspace.root).map(|c| c.rect);
-        let (Some((before, master)), Some((_, stack)), Some(area)) =
-            (rect_of(0), rect_of(masters), area)
-        else {
-            return Vec::new();
-        };
-        let ratio = self.master_ratio.clamp(MIN_RATIO, MAX_RATIO);
-        vec![Seam {
-            before,
-            upright: true,
-            rect: Rect::new(master.right(), area.y, stack.x - master.right(), area.h),
-            shares: [ratio, 1.0 - ratio],
-        }]
-    }
-
-    fn even_seam(&mut self, _view: &EngineView<'_>, _before: NodeId, _upright: bool) {
+    fn even(&mut self, _v: &View, _id: WindowId, _edge: ResizeEdge) -> Put {
         self.set_ratio(0.5);
+        Put::Done
     }
 
-    fn command(
-        &mut self,
-        view: &EngineView<'_>,
-        cmd: &EngineCommand,
-    ) -> Result<EngineOutcome, String> {
-        match *cmd {
+    fn settle(&mut self, _v: &View) {}
+
+    fn say(&mut self, v: &View, word: &EngineCommand) -> Result<Outcome, String> {
+        match *word {
             EngineCommand::MasterCount(adjust) => {
                 let now = self.master_count.max(1) as f32;
                 self.master_count = adjust.apply(now).round().clamp(1.0, 64.0) as u32;
@@ -224,23 +295,20 @@ impl LayoutEngine for MasterStackLayout {
             }
             EngineCommand::StackZoom(change) => self.change_zoom(change),
             EngineCommand::Promote => {
-                let focused = view.focused.ok_or("The focused window is not tiled here")?;
-                let master = view.windows[0];
-                return Ok(EngineOutcome {
-                    swap: (focused != master).then_some((focused, master)),
-                    ..EngineOutcome::default()
+                let focused = v.focused()?;
+                let master = self.order.first().copied().filter(|m| *m != focused);
+                let Some(master) = master else {
+                    return Ok(Outcome::default());
+                };
+                self.trade(&[focused], master);
+                return Ok(Outcome {
+                    traded: Some(master),
+                    ..Outcome::RELAYOUT
                 });
             }
-            _ => return Err(format!("The {} layout has no such command", self.name())),
+            _ => return Err(unknown_word(LayoutEngineKind::MasterStack)),
         }
-        Ok(EngineOutcome::relayout())
-    }
-
-    fn zoom(&self) -> Option<Zoom> {
-        self.stack_zoomed.then(|| Zoom {
-            from: self.masters(),
-            scale: self.stack_zoom.clamp(MIN_ZOOM, 1.0),
-        })
+        Ok(Outcome::RELAYOUT)
     }
 }
 
@@ -269,18 +337,18 @@ mod tests {
     #[test]
     fn a_zoom_is_kept_while_it_is_off() {
         let mut m = MasterStackLayout::default();
-        assert_eq!(m.zoom(), None);
+        assert_eq!(m.stack_scale(), 1.0);
         let mut shown = |change| {
             m.change_zoom(change);
-            m.zoom().map(|z| (z.scale * 100.0).round())
+            (m.stack_scale() * 100.0).round()
         };
-        assert_eq!(shown(ZoomChange::Toggle), Some(50.0));
-        assert_eq!(shown(ZoomChange::To(Adjust::By(10.0))), Some(60.0));
-        assert_eq!(shown(ZoomChange::Toggle), None);
-        assert_eq!(shown(ZoomChange::On), Some(60.0));
-        assert_eq!(shown(ZoomChange::To(Adjust::By(40.0))), None);
-        assert_eq!(shown(ZoomChange::To(Adjust::By(-10.0))), Some(90.0));
-        assert_eq!(shown(ZoomChange::To(Adjust::Set(1.0))), Some(25.0));
-        assert_eq!(shown(ZoomChange::Off), None);
+        assert_eq!(shown(ZoomChange::Toggle), 50.0);
+        assert_eq!(shown(ZoomChange::To(Adjust::By(10.0))), 60.0);
+        assert_eq!(shown(ZoomChange::Toggle), 100.0);
+        assert_eq!(shown(ZoomChange::On), 60.0);
+        assert_eq!(shown(ZoomChange::To(Adjust::By(40.0))), 100.0);
+        assert_eq!(shown(ZoomChange::To(Adjust::By(-10.0))), 90.0);
+        assert_eq!(shown(ZoomChange::To(Adjust::Set(1.0))), 25.0);
+        assert_eq!(shown(ZoomChange::Off), 100.0);
     }
 }

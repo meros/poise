@@ -20,7 +20,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use poise_math::Rect;
 
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
-use crate::layout::LayoutEngineKind;
 use crate::state::WmState;
 use crate::tree::{Container, ContainerKind, FullscreenMode, LayoutMode};
 
@@ -242,21 +241,6 @@ impl WmState {
             .values()
             .find(|c| c.fullscreen == FullscreenMode::Global)
             .map(|c| c.id)
-    }
-
-    /// How far the layout engine of `ws` has scrolled its strip, if it has one: its space is drawn
-    /// shifted left by that.
-    #[must_use]
-    pub fn strip_scroll(&self, ws: WorkspaceId) -> Option<f32> {
-        crate::desktop::viewport_of(self.workspaces.get(&ws)?)
-    }
-
-    /// How much wider than the output the strip of `ws` is: how far it can scroll. 0 without one.
-    #[must_use]
-    pub fn strip_overflow(&self, ws: WorkspaceId) -> f32 {
-        let viewport = (self.workspaces.get(&ws))
-            .and_then(|ws| ws.engine_state.engine(ws.layout_engine).viewport());
-        viewport.map_or(0.0, |v| v.max)
     }
 
     /// Something fullscreen covers `output`: on its visible workspace, or on all outputs.
@@ -834,6 +818,7 @@ impl WmState {
                 return Err(format!("workspace {ws_id} root is fullscreen"));
             }
             self.audit_subtree(ws.root, None, *ws_id, &mut reachable)?;
+            self.audit_order(*ws_id)?;
             for &f in &ws.floating {
                 self.audit_floating(f, *ws_id, &mut reachable)?;
             }
@@ -969,7 +954,7 @@ impl WmState {
         for &child in children {
             self.audit_subtree(child, Some(id), ws, reachable)?;
         }
-        self.audit_split_geometry(id, *layout, children, ws)
+        self.audit_split_geometry(id, *layout, children)
     }
 
     fn audit_split_geometry(
@@ -977,15 +962,14 @@ impl WmState {
         id: NodeId,
         layout: LayoutMode,
         children: &[NodeId],
-        ws: WorkspaceId,
     ) -> Result<(), String> {
-        let manual = self
-            .workspaces
-            .get(&ws)
-            .is_some_and(|w| w.layout_engine == LayoutEngineKind::ManualTree);
         // Hidden containers are laid out when they are shown.
         let hidden = self.is_scratchpad_hidden(id);
-        if hidden || !manual || !layout.is_split() || self.containers[&id].rect.is_empty() {
+        if hidden
+            || !self.has_titles(id)
+            || !layout.is_split()
+            || self.containers[&id].rect.is_empty()
+        {
             return Ok(());
         }
         let parts: Vec<&Container> = children

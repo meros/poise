@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::command::CommandError;
 use crate::exec::CommandResult;
 use crate::id::{NodeId, WindowId, WorkspaceId};
-use crate::layout::{LayoutEngineKind, tab_bar_metrics_ex};
 use crate::state::{WmEvent, WmState};
 use crate::tree::{ContainerKind, LayoutMode};
+use crate::tree_layout::tab_bar_metrics_ex;
 
 /// One clickable tab or stacked title-bar slot inside a `Tabbed` or `Stacked` container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -169,7 +169,7 @@ impl WmState {
             }
             return;
         }
-        if ws.layout_engine == LayoutEngineKind::ManualTree {
+        if self.is_tree_seen(ws.id) {
             self.collect_tab_bars(ws.root, out);
         }
         for &id in &ws.floating {

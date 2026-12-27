@@ -1,0 +1,309 @@
+//! What holds for every layout, on random desks of two screens with a layout each: the laws of
+//! docs/PUT_PLACE_FOLLOW.md. A new layout is in here through `ALL_LAYOUTS`. The law about the preview
+//! of a drop is in `tiled_drag.rs`.
+
+use std::collections::BTreeMap;
+
+use poise_math::{Point, Rect};
+use poise_wm::{ALL_LAYOUTS, LayoutEngineKind, OutputId, WindowId, WmCommand, WmSnapshot, WmState};
+use proptest::prelude::*;
+
+const COMMANDS: [&str; 32] = [
+    "splitv",
+    "splith",
+    "layout tabbed",
+    "layout stacking",
+    "layout toggle split",
+    "focus left",
+    "focus right",
+    "focus up",
+    "focus down",
+    "focus next",
+    "focus parent",
+    "focus output O0",
+    "focus output O1",
+    "move left",
+    "move right",
+    "move up",
+    "move down",
+    "move container to workspace 3",
+    "floating toggle",
+    "fullscreen toggle",
+    "resize grow width 80 px",
+    "resize shrink height 5 ppt",
+    "poise_layout master_count +1",
+    "poise_layout stack_zoom 50",
+    "poise_layout column_width cycle",
+    "poise_layout scroll 300",
+    "poise_layout consume left",
+    "poise_layout expel",
+    "poise_layout toggle_split",
+    "poise_layout preselect up",
+    "poise_layout promote",
+    "poise_engine",
+];
+
+#[derive(Debug, Clone)]
+struct Desk {
+    /// `None` opens a window.
+    steps: Vec<Option<usize>>,
+    layouts: [LayoutEngineKind; 2],
+    gap: f32,
+}
+
+fn desks(layouts: &'static [LayoutEngineKind]) -> impl Strategy<Value = Desk> {
+    let step = prop_oneof![
+        2 => Just(None),
+        3 => (0..COMMANDS.len()).prop_map(Some),
+    ];
+    let layout = || prop::sample::select(layouts);
+    let gap = prop_oneof![Just(0.0f32), Just(10.0)];
+    (prop::collection::vec(step, 2..30), layout(), layout(), gap).prop_map(
+        |(steps, first, second, gap)| Desk {
+            steps,
+            layouts: [first, second],
+            gap,
+        },
+    )
+}
+
+impl Desk {
+    fn build(&self) -> WmState {
+        let mut wm = WmState::new();
+        for (i, layout) in self.layouts.into_iter().enumerate() {
+            let rect = Rect::new(1000.0 * i as f32, 0.0, 1000.0, 500.0);
+            wm.add_output(format!("O{i}"), rect, 1.0);
+            wm.run_commands(&format!("focus output O{i}"));
+            wm.apply(WmCommand::SetWorkspaceEngine(layout));
+        }
+        wm.set_gaps(self.gap, 0.0);
+        for (i, step) in self.steps.iter().enumerate() {
+            match step.map(|at| COMMANDS[at]) {
+                None => {
+                    wm.open_window(format!("w{i}"), "app");
+                }
+                Some("poise_engine") => {
+                    let next = self.layouts[i % 2];
+                    wm.apply(WmCommand::SetWorkspaceEngine(next));
+                }
+                // Some have nothing to do, which is an error of theirs.
+                Some(command) => {
+                    wm.run_commands(command);
+                }
+            }
+            wm.check_invariants().expect("a sound tree");
+        }
+        // The strip is let go, as when the keys are.
+        wm.run_commands("poise_layout scroll end");
+        wm
+    }
+}
+
+/// The windows tiled on the workspace that `window` is on, with their places in its layout.
+fn tiles(wm: &WmState, output: OutputId) -> BTreeMap<WindowId, Rect> {
+    let ws = wm.outputs[&output].active_workspace;
+    (wm.containers.values())
+        .filter(|c| c.workspace == ws && !wm.is_floating(c.id))
+        .filter_map(|c| Some((c.as_leaf()?.window, c.rect)))
+        .collect()
+}
+
+fn layout_on(wm: &WmState, output: OutputId) -> LayoutEngineKind {
+    wm.workspaces[&wm.outputs[&output].active_workspace].layout_engine
+}
+
+fn output(wm: &WmState, name: &str) -> OutputId {
+    wm.find_output_by_name(name).expect("an output")
+}
+
+/// The focused window when it is a tile and nothing is fullscreen.
+fn focused_tile(wm: &WmState) -> Option<WindowId> {
+    let covered = wm.containers.values().any(|c| c.fullscreen.is_fullscreen());
+    let window = wm.focused_window().filter(|_| !covered)?;
+    (!wm.is_floating(wm.window_to_node[&window])).then_some(window)
+}
+
+/// `PROPTEST_CASES` asks for a longer run.
+fn cases() -> u32 {
+    let wanted = std::env::var("PROPTEST_CASES").ok();
+    wanted.and_then(|n| n.parse().ok()).unwrap_or(256)
+}
+
+const FLAT: &[LayoutEngineKind] = ALL_LAYOUTS.split_at(1).1;
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+    /// Law 1: the layout has exactly the tiles of its workspace (`check_invariants` compares them).
+    /// Each is shown in a place of its own, and together they fill the area.
+    #[test]
+    fn every_tile_has_a_place_and_is_shown_there(desk in desks(&ALL_LAYOUTS)) {
+        let wm = desk.build();
+        for output in wm.outputs.keys().copied() {
+            let ws = wm.outputs[&output].active_workspace;
+            let tiles = tiles(&wm, output);
+            let covered = |w: &WindowId| wm.fullscreen_ancestor(wm.window_to_node[w]).is_some();
+            if tiles.is_empty() || tiles.keys().any(covered) {
+                continue;
+            }
+            let hidden = wm.containers.values().any(|c| {
+                c.fullscreen.is_fullscreen() && c.workspace == ws
+            });
+            let shown = |w: &WindowId| wm.is_window_visible_on_workspace(*w);
+            let flat = layout_on(&wm, output) != LayoutEngineKind::ManualTree;
+            if flat && !hidden {
+                prop_assert!(tiles.keys().all(shown), "{tiles:?}");
+            }
+            let seen: Vec<Rect> = tiles.iter().filter(|(w, _)| flat || shown(w)).map(|t| *t.1).collect();
+            for (i, a) in seen.iter().enumerate() {
+                // Dwindle halves until nothing is left.
+                prop_assert!(!a.is_empty() || seen.len() > 8, "{tiles:?}");
+                for b in &seen[i + 1..] {
+                    let both = a.intersection(*b).unwrap_or(Rect::ZERO);
+                    prop_assert!(both.w.min(both.h) < 0.5, "{a:?} and {b:?}");
+                }
+            }
+            if flat && desk.gap == 0.0 && wm.strip_scroll(ws).is_none() {
+                let sum: f32 = seen.iter().map(|r| r.w * r.h).sum();
+                prop_assert!((sum - 500_000.0).abs() < 50.0, "{sum}: {tiles:?}");
+            }
+        }
+    }
+
+    /// The same state gives the same places: laying out once more changes nothing.
+    #[test]
+    fn places_follow_from_the_state(desk in desks(&ALL_LAYOUTS)) {
+        let mut wm = desk.build();
+        let before = WmSnapshot::capture(&wm);
+        wm.set_gaps(desk.gap, 0.0);
+        prop_assert!(before.structural_eq(&WmSnapshot::capture(&wm)));
+    }
+
+    /// Law 4: past the edge of its screen a window is nearest to the edge of the next one, and the focus
+    /// back and forth finds it again.
+    #[test]
+    fn a_window_moved_over_an_edge_is_found_there(desk in desks(&ALL_LAYOUTS)) {
+        let mut wm = desk.build();
+        let Some(window) = focused_tile(&wm) else { return Ok(()) };
+        let from = wm.focused_output.expect("an output");
+        let (way, back) = if from == output(&wm, "O0") {
+            ("right", "left")
+        } else {
+            ("left", "right")
+        };
+        for _ in 0..40 {
+            wm.run_commands(&format!("move {way}"));
+            if wm.focused_output != Some(from) {
+                break;
+            }
+        }
+        prop_assert_eq!(wm.focused_window(), Some(window));
+        let there = wm.focused_output.expect("an output");
+        prop_assert_ne!(there, from, "it came to the edge");
+        // Sway's tree puts it beside the window that had the focus where it runs the other way.
+        if layout_on(&wm, there) != LayoutEngineKind::ManualTree {
+            let area = wm.workspace_area(wm.outputs[&there].active_workspace);
+            let away = |w: &WindowId| {
+                let seen = wm.screen_rect(wm.window_to_node[w]).expect("placed");
+                if way == "right" { seen.x - area.x } else { area.right() - seen.right() }
+            };
+            let nearest = tiles(&wm, there).keys().map(away).fold(f32::MAX, f32::min);
+            prop_assert!(away(&window) < nearest + 1.0 && away(&window) > -1.0);
+        }
+        let goes_to = |wm: &mut WmState, dir: &str, to: OutputId| {
+            for _ in 0..80 {
+                wm.run_commands(&format!("focus {dir}"));
+                if wm.focused_output == Some(to) {
+                    return true;
+                }
+            }
+            false
+        };
+        prop_assert!(goes_to(&mut wm, back, from));
+        prop_assert!(goes_to(&mut wm, way, there));
+        prop_assert_eq!(wm.focused_window(), Some(window));
+    }
+
+    /// Law 5: in a flat layout a step and the step back bring everything back, where no edge was met.
+    #[test]
+    fn a_step_and_the_step_back(desk in desks(FLAT), way in 0usize..4) {
+        let mut wm = desk.build();
+        let Some(window) = focused_tile(&wm) else { return Ok(()) };
+        let here = wm.focused_output.expect("an output");
+        let before = tiles(&wm, here);
+        let (there, back) = [("left", "right"), ("right", "left"), ("up", "down"), ("down", "up")][way];
+        wm.run_commands(&format!("move {there}"));
+        if wm.focused_output != Some(here) || tiles(&wm, here) == before {
+            return Ok(());
+        }
+        wm.run_commands(&format!("move {back}"));
+        prop_assert_eq!(wm.focused_window(), Some(window));
+        prop_assert_eq!(tiles(&wm, here), before);
+    }
+
+    /// Law 7, the command: undo brings the layouts back as they were.
+    #[test]
+    fn undo_brings_every_layout_back(desk in desks(&ALL_LAYOUTS), command in 0..COMMANDS.len()) {
+        let mut wm = desk.build();
+        let before = WmSnapshot::capture(&wm);
+        let command = COMMANDS[command];
+        let command = if command == "poise_engine" { "poise_engine dwindle" } else { command };
+        let commands = poise_wm::parse_sway_commands(command).expect("a command");
+        let done = wm.apply_transaction(command, commands);
+        if done.checkpoint_id.is_none() {
+            return Ok(());
+        }
+        prop_assert!(wm.undo().is_some());
+        prop_assert!(before.structural_eq(&WmSnapshot::capture(&wm)), "{command}");
+    }
+
+    /// Law 7, the hand: what it gives back is as it was, and what it did is one step to undo.
+    #[test]
+    fn an_edge_given_back_is_where_it_was(
+        desk in desks(&ALL_LAYOUTS),
+        at in (0.0f32..2000.0, 0.0f32..500.0),
+        by in (-300.0f32..300.0, -200.0f32..200.0),
+    ) {
+        let mut wm = desk.build();
+        let before = WmSnapshot::capture(&wm);
+        let at = Point::new(at.0, at.1);
+        let Some(window) = wm.window_to_node.keys().copied().find(|w| {
+            let id = wm.window_to_node[w];
+            wm.screen_rect(id).is_some_and(|r| r.contains(at)) && wm.is_window_visible(*w)
+        }) else { return Ok(()) };
+        for keep in [false, true] {
+            if !wm.hold_seams_of(window, at) {
+                return Ok(());
+            }
+            wm.move_seams(at.offset(by.0, by.1));
+            wm.move_seams(at.offset(by.0 * 0.5, by.1 * 0.5));
+            wm.check_invariants().expect("a sound tree");
+            if keep {
+                let depth = wm.history.undo_depth();
+                wm.drop_seams();
+                if wm.history.undo_depth() > depth {
+                    wm.undo();
+                }
+            } else {
+                wm.cancel_seams();
+            }
+            prop_assert!(before.structural_eq(&WmSnapshot::capture(&wm)), "keep: {keep}");
+        }
+    }
+
+    /// `focus next` meets every tile of a flat layout once.
+    #[test]
+    fn focus_next_meets_every_tile(desk in desks(FLAT)) {
+        let mut wm = desk.build();
+        let Some(window) = focused_tile(&wm) else { return Ok(()) };
+        let all = tiles(&wm, wm.focused_output.expect("an output"));
+        let mut met = Vec::new();
+        for _ in 0..all.len() {
+            wm.run_commands("focus next");
+            met.extend(wm.focused_window());
+        }
+        prop_assert_eq!(met.last(), Some(&window));
+        met.sort_unstable();
+        prop_assert!(met.iter().eq(all.keys()), "{met:?} of {all:?}");
+    }
+}

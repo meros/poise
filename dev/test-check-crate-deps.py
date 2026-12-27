@@ -55,6 +55,30 @@ class CheckCrateDeps(unittest.TestCase):
         self.assertEqual(errors({name: [] for name in planned}), [])
         self.assertIn("which side", errors({"poise-new": []})[0])
 
+    def test_a_layout_knows_its_windows_and_nothing_around_them(self):
+        fine = """
+            use std::fmt;
+            use poise_math::{Point, Rect};
+            use super::{Layout, Put};
+            use crate::command::{Direction, ResizeEdge};
+            // crate::state::WmState is not for here.
+            #[cfg(test)]
+            mod tests { use crate::state::WmState; }
+        """
+        self.assertEqual(deps.layout_errors({"layout/grid/mod.rs": fine, "layout/grid/cell.rs": fine}), [])
+        for bad in (
+            "use crate::state::WmState;",
+            "use crate::command::{Direction, WmCommand};",
+            "use crate::{id::NodeId, layout::Put};",
+            "fn f() { crate::tree::squash() }",
+            "use super::super::state::WmState;",
+            "use poise_desktop::Side;",
+            "use rand::random;",
+        ):
+            self.assertEqual(len(deps.layout_errors({"layout/grid.rs": bad})), 1, bad)
+        self.assertEqual(len(deps.layout_errors({"layout.rs": "use super::state::WmState;"})), 1)
+        self.assertEqual(deps.layout_errors({"layout/grid/cell.rs": "use super::super::Edge;"}), [])
+
 
 if __name__ == "__main__":
     unittest.main()

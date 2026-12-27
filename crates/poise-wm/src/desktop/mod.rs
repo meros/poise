@@ -14,6 +14,7 @@ use poise_types::{OutputId, WindowId};
 
 use crate::gaps::{OwnGaps, SideGaps};
 use crate::id::{NodeId, WorkspaceId};
+use crate::layout::Viewport;
 use crate::seams::SeamGrip;
 use crate::state::WmState;
 use crate::tiled_drag::TiledDrag;
@@ -36,8 +37,6 @@ impl From<SpaceId> for WorkspaceId {
         Self(id.raw() & !STILL)
     }
 }
-
-pub(crate) use build::viewport_of;
 
 /// The still space of `ws`, above its strip.
 pub(crate) const fn still_space(ws: WorkspaceId) -> SpaceId {
@@ -72,7 +71,7 @@ pub struct DesktopCache {
     desktop: Desktop,
     builds: u64,
     /// How far the strip of each scrolling workspace was scrolled in `desktop`.
-    viewports: BTreeMap<WorkspaceId, f32>,
+    viewports: BTreeMap<WorkspaceId, Viewport>,
     /// See [`Self::moved`].
     moved: Option<Moved>,
 }
@@ -162,11 +161,7 @@ impl DesktopCache {
                 viewports: &self.viewports,
             };
             context.set_motions(&mut next, &self.desktop);
-            self.viewports = wm
-                .workspaces
-                .values()
-                .filter_map(|ws| build::viewport_of(ws).map(|x| (ws.id, x)))
-                .collect();
+            self.viewports = build::viewports(wm);
             self.desktop = next;
             self.builds += 1;
             self.moved = None;
@@ -294,7 +289,7 @@ impl Inputs {
                 return None;
             }
             let node = wm.window_to_node.get(&now.window())?;
-            let zoom = wm.tile_zoom(*node);
+            let zoom = wm.zoom_of(*node);
             let outer = wm.containers.get(node)?.rect.scaled(1.0 / zoom);
             return Some((now.window(), Step::View(now.view(outer, zoom))));
         }
@@ -384,7 +379,7 @@ struct MotionContext<'a> {
     /// go, so it has nowhere to settle to.
     released: Option<NodeId>,
     /// How far each scrolling workspace was scrolled in the last desktop.
-    viewports: &'a BTreeMap<WorkspaceId, f32>,
+    viewports: &'a BTreeMap<WorkspaceId, Viewport>,
 }
 
 impl MotionContext<'_> {
@@ -500,10 +495,8 @@ impl MotionContext<'_> {
         let Some(before) = last.space(space.id).map(|s| s.view) else {
             return;
         };
-        let ws = self.wm.workspaces.get(&WorkspaceId::from(space.id));
-        let viewport = ws
-            .filter(|_| !is_still(space.id))
-            .and_then(|ws| ws.engine_state.engine(ws.layout_engine).viewport());
+        let ws = (!is_still(space.id)).then(|| WorkspaceId::from(space.id));
+        let viewport = ws.and_then(|ws| self.wm.viewport(ws));
         if viewport.is_some_and(|v| v.held) {
             space.view.motion = Motion::Follow;
             return;
@@ -514,8 +507,7 @@ impl MotionContext<'_> {
         } else {
             self.viewports
                 .get(&WorkspaceId::from(space.id))
-                .copied()
-                .unwrap_or(0.0)
+                .map_or(0.0, |v| v.x)
         };
         // Judge the rest of the view as if nothing were scrolled.
         let now = build::scrolled(space.view, -x_now);

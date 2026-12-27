@@ -4,15 +4,19 @@
 1. An engine crate does not depend on a crate below the line.
 2. A WM crate and a look crate do not reach each other, also not through other crates.
 
+And one line inside a crate: the layouts in poise-wm/src/layout/ see their windows, an area and a gap,
+and nothing of the WM around them (docs/LAYOUTS.md). Their tests may.
+
 Dev-dependencies do not count; optional, build and target dependencies do. Known violations are in
 crate-deps-allowlist.txt, and an entry there that is no longer needed is an error too.
 
-Usage: check-crate-deps.py [--metadata FILE] [--allowlist FILE]
+Usage: check-crate-deps.py [--metadata FILE] [--allowlist FILE] [--wm DIR]
 Without --metadata it runs `cargo metadata --no-deps --offline`.
 """
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -47,6 +51,15 @@ OTHER = {
     "poise-testkit",
 }
 KNOWN = ENGINE | WM | LOOK | OTHER
+
+# What a layout may name, but for the other parts of its folder.
+LAYOUT_USES = {
+    "crate::command::Direction",
+    "crate::command::ResizeEdge",
+    "crate::command::SplitOrientation",
+    "crate::id::WindowId",
+}
+LAYOUT_CRATES = {"std", "core", "poise_math", "serde"}
 
 HERE = Path(__file__).resolve().parent
 
@@ -121,10 +134,55 @@ def check(metadata, allowlist_text, allowlist_name="allowlist"):
     return errors, len(found)
 
 
+def paths_in(code):
+    """Every path that starts at a crate, with `{a, b::c}` written out."""
+    found = []
+    for match in re.finditer(r"(?<![\w:])(crate|super|[a-z]\w*)((?:::\w+)*)(::\{)?", code):
+        path = match[1] + match[2]
+        if not match[3]:
+            if match[2]:
+                found.append(path)
+            continue
+        depth, end = 1, match.end()
+        while depth and end < len(code):
+            depth += {"{": 1, "}": -1}.get(code[end], 0)
+            end += 1
+        inner = re.split(r",(?![^{]*\})", code[match.end() : end - 1])
+        found += [f"{path}::{item.strip()}" for item in inner if item.strip()]
+    return found
+
+
+def layout_errors(files):
+    """files: name below src/ -> its text. What the layouts name that they should not know."""
+    errors = []
+    for name, text in sorted(files.items()):
+        code = re.split(r"#\[cfg\(test\)\]\s*mod ", text)[0]
+        code = re.sub(r"//.*", "", code)
+        # How far up `super` stays in the folder.
+        depth = len(Path(name).with_suffix("").parts) - Path(name).name.count("mod.rs")
+        crates = {p.split("::")[0] for p in re.findall(r"\buse ([\w:]+)", code)}
+        for path in paths_in(code):
+            root = path.split("::")[0]
+            if root == "crate":
+                bad = path not in LAYOUT_USES and not path.startswith("crate::layout::")
+            elif root == "super":
+                bad = path.split("::").count("super") >= depth
+            else:
+                bad = root.startswith("poise_") and root not in LAYOUT_CRATES
+            if bad:
+                errors.append(f"{name}: a layout must not know `{path}`")
+        for root in sorted(crates - LAYOUT_CRATES - {"crate", "super", "self"}):
+            own = f"mod {root};" in code
+            if not own and not root.startswith("poise_"):
+                errors.append(f"{name}: a layout must not use the crate `{root}`")
+    return errors
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--metadata", type=Path, help="saved `cargo metadata` output")
     parser.add_argument("--allowlist", type=Path, default=HERE / "crate-deps-allowlist.txt")
+    parser.add_argument("--wm", type=Path, default=HERE.parent / "crates/poise-wm/src")
     args = parser.parse_args()
     if args.metadata:
         raw = args.metadata.read_text()
@@ -132,6 +190,8 @@ def main():
         command = ["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1"]
         raw = subprocess.run(command, cwd=HERE.parent, check=True, stdout=subprocess.PIPE, text=True).stdout
     errors, count = check(json.loads(raw), args.allowlist.read_text(), args.allowlist.name)
+    layouts = [args.wm / "layout.rs", *(args.wm / "layout").rglob("*.rs")]
+    errors += layout_errors({str(p.relative_to(args.wm)): p.read_text() for p in layouts})
     for error in errors:
         print(f"error: {error}", file=sys.stderr)
     if errors:
