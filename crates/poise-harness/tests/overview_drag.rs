@@ -278,6 +278,21 @@ fn the_empty_place_makes_a_workspace() {
     assert_eq!(desk.workspace(), "4");
 }
 
+/// From an empty workspace the empty place is that one: a drop goes there, and makes no other.
+#[test]
+fn a_drop_on_the_empty_workspace_one_is_on_goes_there() {
+    let mut desk = Desk::one_screen();
+    let (a, _) = (desk.open("a"), desk.open("b"));
+    desk.run("workspace 7");
+    desk.overview();
+    assert_eq!(desk.look()["new_places"][0]["name"], "7");
+    desk.carry(a, center(desk.new_place(0)));
+    desk.button(false);
+    desk.settle();
+    assert_eq!(desk.workspaces(), ["1", "7"]);
+    same(desk.drawn(a), desk.picture("7").expect("its picture"));
+}
+
 #[test]
 fn escape_and_a_drop_on_nothing_give_it_back() {
     let mut desk = Desk::one_screen();

@@ -267,7 +267,12 @@ impl WmState {
         events.push(WmEvent::ContainerChanged { node, change });
     }
 
-    fn announce_window(&self, node: NodeId, change: ContainerChange, events: &mut Vec<WmEvent>) {
+    pub(crate) fn announce_window(
+        &self,
+        node: NodeId,
+        change: ContainerChange,
+        events: &mut Vec<WmEvent>,
+    ) {
         if self.is_window(node) {
             self.announce(node, change, events);
         }

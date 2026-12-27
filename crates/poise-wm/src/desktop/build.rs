@@ -45,6 +45,12 @@ pub(super) fn desktop(
             .map(|&ws| (ws, Presented::of(wm, ws)))
             .collect(),
         resting: resting_focus(wm),
+        zooms: wm
+            .workspaces
+            .keys()
+            .filter_map(|&ws| wm.zoomed_tiles(ws))
+            .flat_map(|(tiles, scale)| tiles.into_iter().map(move |id| (id, scale)))
+            .collect(),
     };
 
     let windows: Vec<(NodeId, Placement)> = wm
@@ -274,6 +280,8 @@ struct Builder<'a> {
     hidden_borders: BTreeMap<WorkspaceId, bool>,
     presented: BTreeMap<WorkspaceId, Presented>,
     resting: Vec<NodeId>,
+    /// The tiles that their engine shows zoomed out.
+    zooms: BTreeMap<NodeId, f32>,
 }
 
 impl Builder<'_> {
@@ -293,8 +301,18 @@ impl Builder<'_> {
             .and_then(|o| self.metrics.get(&o))
             .unwrap_or(&self.no_metrics);
 
-        let frame = self.window_frame(container, meta, style, floating);
-        let outer = container.rect;
+        let mut frame = self.window_frame(container, meta, style, floating);
+        // Zoomed out, the window is laid out larger around the same center, and the view brings it
+        // back to its place. Its border is as wide on screen as that of the others.
+        let zoom = self.zooms.get(&id).copied().unwrap_or(1.0);
+        let outer = container.rect.scaled(1.0 / zoom);
+        if zoom != 1.0 {
+            let border = metrics.border_width(frame.kind, &frame.style);
+            if border > 0.0 {
+                frame.style.border_width = Some(border / zoom);
+            }
+        }
+        let shown_scale = zoom * meta.view_scale;
         let content = metrics.content_rect(frame.kind, &frame.style, outer);
         let (_, _, w, h) = content.to_i32_rounded();
         let tiled = !fullscreen && !floating;
@@ -327,12 +345,13 @@ impl Builder<'_> {
             in_fullscreen: wm.fullscreen_ancestor(id).is_some(),
             // Around the center of `outer`. The look draws it so; nothing else changes.
             view: match carried {
-                Some(drag) => Some(drag.view(outer)),
-                None => (meta.view_scale != 1.0).then_some(View {
-                    scale: meta.view_scale,
+                Some(drag) => Some(drag.view(outer, zoom)),
+                None => (shown_scale != 1.0).then_some(View {
+                    scale: shown_scale,
                     ..View::REST
                 }),
             },
+            zoom,
             carried: carried.map(|drag| drag.held(outer)),
             motion: Motion::Jump,
             in_focus,
@@ -360,7 +379,7 @@ impl Builder<'_> {
                 live: false,
                 serial: 0,
                 frame: outer,
-                shown_scale: meta.view_scale,
+                shown_scale,
                 private: wm.privacy_of(meta.window),
             },
             frame,

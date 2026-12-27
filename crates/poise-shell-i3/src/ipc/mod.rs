@@ -22,6 +22,7 @@ use poise_desktop::{Desktop, Look};
 use poise_ipc::{
     DrawnFrame, EventType, IpcMessage, IpcRect, IpcRouter, IpcSessionInfo, MessageType,
 };
+use poise_math::Rect;
 use poise_wm::{WmEvent, WmState};
 use serde_json::{Value, json};
 use tracing::{debug, warn};
@@ -84,11 +85,19 @@ pub fn drawn_frames(look: &dyn Look, desktop: &Desktop) -> DrawnFrames {
         .placements()
         .map(|p| {
             let metrics = look.metrics_of(p.plan.output);
-            let border = metrics.border_width(p.frame.kind, &p.frame.style).round() as i32;
-            let (_, _, width, height) = p.content.to_i32_rounded();
+            // Of the place in the layout, also for a window that is shown zoomed out in it.
+            let border = metrics.border_width(p.frame.kind, &p.frame.style) * p.zoom;
+            let border = border.round() as i32;
+            let content = Rect::new(
+                (p.content.x - p.outer.x) * p.zoom,
+                (p.content.y - p.outer.y) * p.zoom,
+                p.content.w * p.zoom,
+                p.content.h * p.zoom,
+            );
+            let (x, y, width, height) = content.to_i32_rounded();
             let window_rect = IpcRect {
-                x: (p.content.x - p.outer.x).round() as i32,
-                y: (p.content.y - p.outer.y).round() as i32,
+                x,
+                y,
                 width: width.max(0),
                 height: height.max(0),
             };

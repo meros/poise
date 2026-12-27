@@ -12,7 +12,8 @@
 //! one half ([`Fingers::landing`]), so a short flick opens it and a slow, short drag does not.
 //! The settle that follows starts at the speed of the fingers.
 //!
-//! The last place of each output is empty: a workspace that is not there yet. A window that the
+//! Each output has one empty place, the last: the empty workspace that it shows ([`empty_on`]), or
+//! else one that is not there yet. So the grid is the same from both. A window that the
 //! pointer carries ([`crate::carry`]) hangs above all pictures at their size, and
 //! [`OverviewMode::over`] says what it is over; the WM knows what a drop there does.
 //!
@@ -62,7 +63,7 @@ pub enum Target {
     Window(WindowId),
     /// A workspace with nothing on it.
     Workspace(WorkspaceId),
-    /// The empty last place of an output.
+    /// The empty last place of an output that shows no empty workspace.
     NewWorkspace(OutputId),
 }
 
@@ -107,7 +108,7 @@ pub struct OverviewMode {
     closing: bool,
     /// The empty last place of each output, and the size of the pictures there.
     pub(crate) new_places: Vec<(OutputId, Rect, f32)>,
-    /// The key and the name of the workspace that would be there.
+    /// The key and the name of the workspace that is or would be there.
     pub(crate) new_names: Vec<(OutputId, Option<String>, String)>,
     /// The window that the pointer carries, and where that is.
     hand: Option<(WindowId, Point)>,
@@ -128,24 +129,33 @@ pub struct OverviewMode {
 /// The places of the grid of one output.
 #[derive(Debug, Clone)]
 struct Places {
-    /// The workspaces by place. While the overview closes, one that is gone keeps its place, and
-    /// one that is new may have the last.
+    /// The workspaces by place: those with windows as in the bar, and in the last place the empty
+    /// one, if there is one. While the overview closes, one that is gone keeps its place, and one
+    /// that is new gets the last.
     order: Vec<WorkspaceId>,
     /// How many places there are, with the empty last one.
     count: usize,
 }
 
 impl Places {
-    fn new(order: Vec<WorkspaceId>) -> Self {
+    /// The places for the workspaces `here`, of which `empty` is the empty one.
+    fn new(here: &[WorkspaceId], empty: Option<WorkspaceId>) -> Self {
+        let mut order = here.to_vec();
+        order.retain(|ws| Some(*ws) != empty);
         let count = order.len() + 1;
+        order.extend(empty);
         Self { order, count }
     }
 
     /// The same places for `now`, the workspaces there are now: a new one takes the empty last
-    /// place. `None` when there is no room for all.
+    /// place, also from an empty one that is gone. `None` when there is no room for all.
     fn kept(mut self, now: &[WorkspaceId]) -> Option<Self> {
         for ws in now {
             if !self.order.contains(ws) {
+                let full = self.order.len() == self.count;
+                if full && self.order.last().is_some_and(|last| !now.contains(last)) {
+                    self.order.pop();
+                }
                 self.order.push(*ws);
             }
         }
@@ -333,6 +343,10 @@ impl OverviewMode {
             .collect();
         let new_names: Vec<_> = (wm.outputs.keys())
             .map(|&output| {
+                let there = empty_on(wm, output);
+                if let Some(words) = labels.iter().find(|w| Some(w.workspace) == there) {
+                    return (output, words.key.clone(), words.name.clone());
+                }
                 let name = wm.free_workspace_name(output);
                 let num = poise_wm::parse_workspace_num(&name);
                 let key = key_of(keys, &name, num);
@@ -402,7 +416,7 @@ impl OverviewMode {
             let places = (places_before.remove(&output))
                 .filter(|_| self.closing)
                 .and_then(|places| places.kept(&here))
-                .unwrap_or_else(|| Places::new(here.clone()));
+                .unwrap_or_else(|| Places::new(&here, empty_on(wm, output)));
             let Some(front) = places.order.iter().position(|w| *w == front) else {
                 continue;
             };
@@ -425,8 +439,11 @@ impl OverviewMode {
                     p.shown == Shown::Normal && p.space.is_some_and(|s| WorkspaceId::from(s) == ws)
                 });
                 let over = matches!(under, Some(Over::Workspace(over, _)) if over == ws);
-                // The last place has its own line.
-                if (empty || over) && i != last {
+                // The last place has its own line and label.
+                if i == last {
+                    continue;
+                }
+                if empty || over {
                     outlines.push((ws.into(), grid.pictures[i]));
                 }
                 if let Some(words) = self.labels.iter().find(|w| w.workspace == ws) {
@@ -441,11 +458,12 @@ impl OverviewMode {
                     });
                 }
             }
+            let taken = places.order.get(last).is_some_and(|ws| here.contains(ws));
             self.places.insert(output, places);
             let new_place = grid.pictures[last];
             self.new_places
                 .push((output, new_place, new_place.w / rect.w));
-            if self.found.is_none() {
+            if self.found.is_none() && !taken {
                 self.tiles.push(Tile {
                     target: Target::NewWorkspace(output),
                     output,
@@ -471,7 +489,7 @@ impl OverviewMode {
                     name: name.clone(),
                     note: String::new(),
                     note_names: None,
-                    current: false,
+                    current: front == last,
                 });
             }
             let near = grid.camera(front);
@@ -571,7 +589,7 @@ impl OverviewMode {
         p.carried = Some(held);
         p.view = Some(View {
             offset: Point::new(at.x - held.x, at.y - held.y),
-            scale,
+            scale: scale * p.zoom,
             opacity: 1.0,
             motion: Motion::Follow,
         });
@@ -693,7 +711,7 @@ impl OverviewMode {
                 continue;
             }
             let place = match p.shown {
-                Shown::Normal => Some(p.outer),
+                Shown::Normal => Some(p.place()),
                 // Behind another tab, what was typed finds it by its title.
                 Shown::Hidden if self.found.is_some() => title_of(desktop, wm, p.window),
                 _ => None,
@@ -1063,6 +1081,12 @@ impl OverviewMode {
 /// left alone.
 fn is_shown_on(output: OutputId, wm: &WmState) -> bool {
     wm.focused_output == Some(output) || !wm.is_output_covered(output)
+}
+
+/// The empty workspace that `output` shows. One that is not shown goes away with its last window.
+fn empty_on(wm: &WmState, output: OutputId) -> Option<WorkspaceId> {
+    let shown = wm.outputs.get(&output)?.active_workspace;
+    (wm.window_count_on(shown) == 0).then_some(shown)
 }
 
 /// Whether each of `words`, in lower case, is in the title or the app of `window`.

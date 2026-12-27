@@ -411,7 +411,8 @@ impl SceneReconciler {
             radius: if is_fullscreen {
                 0.0
             } else {
-                style.corner_radius.unwrap_or(self.config.corner_radius)
+                // As round on screen as the others when it is zoomed out.
+                style.corner_radius.unwrap_or(self.config.corner_radius) / p.zoom
             },
             parts: if is_fullscreen { 0.0 } else { 1.0 },
         };
@@ -450,7 +451,7 @@ impl SceneReconciler {
         let frame = self.edge_frame(p, desktop, goal.border, moving, visible, now_ms);
         // On the small copy the ring keeps its width on screen: it grows outwards.
         let ring_out = match (p.carried, p.view) {
-            (Some(_), Some(view)) => border_w * (1.0 / view.scale.max(0.1) - 1.0),
+            (Some(_), Some(view)) => border_w * (p.zoom / view.scale.max(0.1) - 1.0),
             _ => 0.0,
         };
         let ring_clip = outer_clip.map(|_| self.config.window_corner(corner_radius + ring_out));
