@@ -66,6 +66,8 @@ pub(super) struct GpuDevice {
     /// Every connected connector (lit or not).
     pub(super) connectors: HashMap<connector::Handle, ConnectorMeta>,
     pub(super) notifier_token: RegistrationToken,
+    /// The finish fence of the last frame it got, of any output.
+    pub(super) last_drawn: Option<std::os::fd::OwnedFd>,
 }
 
 impl GpuDevice {
@@ -330,6 +332,7 @@ impl DrmRuntime {
             renderer,
             gles_backend,
             vulkan: None,
+            last_drawn: None,
             wallpaper_waker,
             renderer_formats,
             outputs: HashMap::new(),

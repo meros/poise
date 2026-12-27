@@ -14,6 +14,7 @@ use super::connectors::mode_info;
 use super::{DARK_FRAME_INTERVAL, DrmRuntime, health, scanout, stall, stall_watch};
 use crate::drm::output::{mode_refresh_mhz, mode_vblank};
 use crate::drm::scanout::KmsOutputPresenter;
+use crate::drm::turns::{Mine, Other};
 use crate::nested::flush_pending_shm_uploads_gles;
 use crate::protocols::screencopy::record_damage;
 use crate::renderer::ScreenRenderer;
@@ -122,6 +123,14 @@ impl DrmRuntime {
                     // Drawn by `post_dispatch` when it is due, with where the pointer is then.
                     return;
                 }
+                if (should_render || animating || state.look_animating())
+                    && self.session_active
+                    && !state.plan.dragging
+                    && !state.is_session_locked()
+                    && self.give_way(dev_id, crtc_handle, kernel_flip)
+                {
+                    return;
+                }
                 let started = held.then(crate::desktop_compat::monotonic_now);
                 // The look's own effects too: what a pass between two refreshes made of them is
                 // older than this frame.
@@ -160,6 +169,7 @@ impl DrmRuntime {
                         self.drew_held(dev_id, crtc_handle, read);
                     }
                 }
+                self.end_waits(dev_id);
             }
             DrmEvent::Error(err) => {
                 self.drm_errors += 1;
@@ -219,8 +229,73 @@ impl DrmRuntime {
         if left.is_zero() {
             return false;
         }
+        p.turns.go();
         p.draw_at = Some(Instant::now() + left);
         true
+    }
+
+    /// After a refresh at `flip`: put the next frame of this output off, so that another one's
+    /// on the same GPU goes first ([`super::turns`]). `false` when it is drawn at once.
+    fn give_way(
+        &mut self,
+        dev_id: libc::dev_t,
+        crtc: crtc::Handle,
+        flip: Option<Duration>,
+    ) -> bool {
+        let (Some(flip), Some(gpu), true) = (flip, self.gpus.get_mut(&dev_id), self.urgent_first)
+        else {
+            return false;
+        };
+        let others: Vec<_> = gpu
+            .outputs
+            .iter()
+            .filter(|(c, p)| **c != crtc && p.vblank_pending && !p.vrr.active())
+            .filter_map(|(_, p)| {
+                let other = Other {
+                    commit: p.stats.submitted_at()?,
+                    drawing: p.drawing(),
+                    period: health::refresh_period(mode_refresh_mhz(&p.mode)),
+                    blank: mode_vblank(&p.mode),
+                };
+                Some((p.turns.clone(), other))
+            })
+            .collect();
+        let Some(p) = gpu.outputs.get_mut(&crtc) else {
+            return false;
+        };
+        if others.is_empty() || p.vrr.active() || p.vblank_pending {
+            return false;
+        }
+        let now = crate::desktop_compat::monotonic_now();
+        let period = health::refresh_period(mode_refresh_mhz(&p.mode));
+        let mine = Mine {
+            now,
+            deadline: (flip + period).saturating_sub(mode_vblank(&p.mode)),
+        };
+        let others = others.iter().map(|(turns, other)| (turns, *other));
+        let until = if self.test_give_way {
+            Some(p.turns.wait_until(now + period / 4))
+        } else {
+            p.turns.give_way(mine, others)
+        };
+        let Some(until) = until else {
+            return false;
+        };
+        p.last_refresh = Some(flip);
+        p.draw_at = Some(Instant::now() + until.saturating_sub(now));
+        true
+    }
+
+    /// An output had its turn: the frames that waited for it are due.
+    fn end_waits(&mut self, dev_id: libc::dev_t) {
+        let Some(gpu) = self.gpus.get_mut(&dev_id) else {
+            return;
+        };
+        for p in gpu.outputs.values_mut() {
+            if p.draw_at.is_some() && p.turns.gives_way() {
+                p.draw_at = Some(Instant::now());
+            }
+        }
     }
 
     /// The outputs whose put-off frame is due now. They may draw from here on.
@@ -248,10 +323,20 @@ impl DrmRuntime {
             .gpus
             .get_mut(&dev_id)
             .and_then(|gpu| gpu.outputs.get_mut(&crtc))
-            .filter(|p| p.vblank_pending)
         else {
             return;
         };
+        if p.turns.go() {
+            // It waited for another output, not for the pointer.
+            p.last_refresh = None;
+            if !p.vblank_pending && !p.has_changes() {
+                p.evenness.nothing_to_show();
+            }
+            return;
+        }
+        if !p.vblank_pending {
+            return;
+        }
         let period = health::refresh_period(mode_refresh_mhz(&p.mode));
         let took = crate::desktop_compat::monotonic_now().saturating_sub(read);
         p.late_draw.drew(took);
@@ -591,6 +676,10 @@ impl DrmRuntime {
         let elapsed = started.elapsed();
         drop(watched);
         presenter.stats.record_frame_time(elapsed);
+        if matches!(result, Ok(scanout::PresentOutcome::Composited { .. })) {
+            presenter.drawn_after(&mut gpu.last_drawn);
+            presenter.turns.drew(elapsed);
+        }
         // Not again while that frame is on its way: it still shows the springs as they were.
         if presenter.vblank_pending && !on_its_way {
             presenter.evenness.drew(self.springs.shows());

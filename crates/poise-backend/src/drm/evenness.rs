@@ -73,6 +73,12 @@ impl Evenness {
     /// The frame came on the screen.
     pub fn flipped(&mut self, frame: Shown) {
         let Shown { flip, period, .. } = frame;
+        if frame.commit.is_some_and(|commit| commit > flip) {
+            // The kernel's virtual driver tells the time of the last refresh before the screen was
+            // dark, for the first one after it.
+            self.not_shown();
+            return;
+        }
         let now = self.drawn.take().map(|springs| (springs, flip));
         if let (Some(((run, springs), _)), Some(((run_before, springs_before), flip_before))) =
             (now, self.shown)
@@ -168,6 +174,19 @@ mod tests {
         e.drew(Some((1, MS * 25_008)));
         e.flipped(shown(25_008, None));
         assert_eq!(e.totals, Totals::default());
+    }
+
+    #[test]
+    fn a_refresh_from_before_its_frame_is_no_time() {
+        let mut e = Evenness::default();
+        e.drew(Some((1, MS * 8)));
+        e.flipped(shown(100, Some((25_000, 25_002))));
+        e.drew(Some((1, MS * 16)));
+        e.flipped(shown(25_016, Some((25_009, 25_010))));
+        assert_eq!(e.totals, Totals::default());
+        e.drew(Some((1, MS * 24)));
+        e.flipped(shown(25_024, Some((25_017, 25_018))));
+        assert_eq!((e.totals.frames, e.totals.skipped), (1, 0));
     }
 
     #[test]
