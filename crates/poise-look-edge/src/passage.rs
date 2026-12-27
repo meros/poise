@@ -1,6 +1,7 @@
-//! A workspace goes to another output while it shows (`move workspace to output`).
+//! A workspace takes the place of another one: it goes to another output while it shows
+//! (`move workspace to output`), or the user switches to it.
 //!
-//! It is one motion of three parts, and only what the user moved crosses from screen to screen:
+//! A move to another output is one motion of three parts, and only what the user moved crosses from screen to screen:
 //!
 //! - The workspace itself **travels**, as one sheet above everything else.
 //! - What the output it goes to showed until now **sinks**: it stays on its screen, steps back a
@@ -12,8 +13,13 @@
 //! sizes, and run on the same spring. Until then the screens stay as they were. The wallpaper and
 //! the panels stand still. An output that has nothing below shows its wallpaper.
 //!
-//! The desktop is state, so it does not say that a workspace was moved. The look sees it: a space
-//! that showed on one output shows on another one.
+//! A switch is the same without the part that travels: what showed sinks, and what shows now rises
+//! in its place. Neither has a side that it comes from or goes to, so no workspace is to the left
+//! or right of another one. Only fingers move them sideways, and what a swipe has brought in is
+//! there already.
+//!
+//! The desktop is state, so it does not say that a workspace was moved or switched to. The look
+//! sees it: a space that showed on one output shows on another one, or does not show any more.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -64,6 +70,11 @@ impl Passages {
         space.is_some_and(|s| self.part(s) == Some(Part::Sinks))
     }
 
+    /// Whether `space` comes or goes on its own output.
+    pub(crate) fn fades(&self, space: SpaceId) -> bool {
+        matches!(self.part(space), Some(Part::Sinks | Part::Rises))
+    }
+
     /// Whether `space` is drawn as it was until all parts may start.
     pub(crate) fn waits(&self, space: SpaceId) -> bool {
         self.spaces.get(&space).is_some_and(|p| !p.runs)
@@ -105,7 +116,7 @@ fn is_plain(space: &Space) -> bool {
     space.picture.is_none() && space.view.scale == 1.0
 }
 
-fn shows_plainly(space: &Space) -> bool {
+pub(crate) fn shows_plainly(space: &Space) -> bool {
     is_plain(space) && space.view.opacity == 1.0
 }
 
@@ -135,6 +146,7 @@ impl SceneReconciler {
         passages.ended = passages.spaces.len() < before;
         if moves {
             self.find_passages(desktop, world, &mut passages);
+            self.find_switches(desktop, world, &mut passages);
         }
         let waits = !held.is_empty()
             && passages.waiting_travellers().any(|id| {
@@ -184,6 +196,33 @@ impl SceneReconciler {
             {
                 add(space.id, Part::Rises);
             }
+        }
+    }
+
+    /// What the user switched from sinks, and what they switched to rises. Nothing has to wait:
+    /// both have their size.
+    fn find_switches(&self, desktop: &Desktop, world: &World, passages: &mut Passages) {
+        let left: Vec<_> = self
+            .gone_from_view(desktop)
+            .filter(|(_, output)| world.output(*output).is_some())
+            .collect();
+        if left.is_empty() {
+            return;
+        }
+        for space in desktop.spaces.iter().filter(|s| is_plain(s)) {
+            let on = |output| space.output == Some(output);
+            let part = if left.iter().any(|&(id, o)| id == space.id && on(o)) {
+                Part::Sinks
+            } else if self.last_shown_on(space.id).is_none()
+                && shows_plainly(space)
+                && left.iter().any(|&(_, o)| on(o))
+            {
+                Part::Rises
+            } else {
+                continue;
+            };
+            let passage = Passage { part, runs: true };
+            passages.spaces.entry(space.id).or_insert(passage);
         }
     }
 

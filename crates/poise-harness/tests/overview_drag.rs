@@ -446,6 +446,10 @@ fn strip(columns: usize) -> (Desk, Vec<u64>, u64) {
     desk.run("workspace 2");
     let other = desk.open("other");
     desk.run("workspace 1");
+    // The switch comes to rest. Not longer: after 3 s out of sight a window is told so.
+    for _ in 0..6 {
+        desk.comp.tick_ms(100.0);
+    }
     (desk, windows, other)
 }
 

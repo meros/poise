@@ -335,15 +335,17 @@ fn a_ring_out_of_sight_does_not_fade() {
     r.run("workspace number 1");
     r.pass(1500);
     assert_eq!(r.ring(b), 1.0);
-    // Away from it, the ring of `b` has nothing to show: no frames for it.
+    // Away from it, once the workspace has gone, the ring of `b` has nothing to show: no frames
+    // for it.
     r.run("workspace number 2");
+    r.pass(1500);
     assert!(r.still(), "nothing fades that nobody sees");
     // Back: it fades in as before, and comes to rest.
     r.run("workspace number 1");
     r.pass(64);
     let ring = r.ring(b);
     assert!(ring > 0.0 && ring < 1.0, "fades in: {ring}");
-    r.pass(200);
+    r.pass(1500);
     assert_eq!(r.ring(b), 1.0);
     assert!(r.still());
 }

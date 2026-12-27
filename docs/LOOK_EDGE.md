@@ -83,8 +83,22 @@ A workspace that goes to another screen (`move workspace to output`) is one moti
 All three start in one frame, once the apps have drawn their new sizes (or `settle_hold_ms` has
 passed), and run on the spring of `animation move`. The wallpaper and the panels stand still, and a
 screen with nothing below shows its wallpaper. Clicks go to where the workspace arrives. Called back
-midway, it turns round from where it is. A switch of workspace on one screen stays a cut. The code
-is in `crates/poise-look-edge/src/passage.rs`.
+midway, it turns round from where it is.
+
+A switch of workspace on one screen is the same without the part that travels. What showed steps
+back to 94 % and fades out, and what shows now comes up from there in its place. No workspace is to
+the left or right of another one, so nothing comes from a side.
+
+- Both start in one frame, on the spring of `animation move`. Another switch on the way goes on from
+  where they are.
+- The wallpaper, the panels and sticky windows stand still.
+- Keys go to the new workspace at once, and what leaves takes no clicks. With
+  `focus_follows_mouse` the pointer cannot take the user back.
+- Fingers do move the workspaces sideways, and that ends as it began. The overview and
+  `workspace_transform` have their own way too.
+
+`poise_edge { animation move off }` makes both a cut. The code is in
+`crates/poise-look-edge/src/passage.rs`.
 
 Where the next window opens shows when the user chooses the side (`split`, `layout toggle split`),
 also when it is the side it was already, and not again until then: while the user works, it is
