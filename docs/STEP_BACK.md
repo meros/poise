@@ -177,7 +177,8 @@ It gives three things:
 
 An arrangement is a function of the outputs and the list of workspaces, without state, so it can be
 tested alone. Going from any arrangement to any other is one rule. So the overview can open from the
-middle of Super+Tab or of a swipe, and nothing has to know both.
+middle of a swipe, and nothing has to know both. The switcher and the overview stay apart: while
+one is up, the other does not open.
 
 **`workspace_transform` stays in the window manager.** This document first said that its state should
 move to the stage. But a switch to a workspace clears it in the middle of a command list, as in

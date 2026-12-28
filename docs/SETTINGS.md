@@ -334,6 +334,7 @@ bindsym $mod+Shift+Tab poise_workspace_switcher prev
 - **Escape** goes nowhere, and so does letting go where you started.
 - **A click** beside the middle steps that way. In the middle it goes there.
 - While it is up, all other keys are its own, except those for the volume and the like (`XF86...`).
+- The switcher and the overview never mix: while one is up, the other does not open.
 - It shows the focused screen. Below the middle are the workspace's key, its name and its apps.
 - Without a modifier, as from a gesture or `swaymsg`, `next` is a tap.
 
