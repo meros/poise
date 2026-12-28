@@ -593,7 +593,7 @@ impl SceneReconciler {
         }
     }
 
-    /// A size change never stretches (docs/ENGINE_AND_SHELL.md, "Never stretch"): the clip moves
+    /// A size change never stretches (docs/internals/ENGINE_AND_SHELL.md, "Never stretch"): the clip moves
     /// from the old rect to the new one, and the content cross-fades from a snapshot of the old
     /// buffer to the new buffer, each drawn 1:1 at its own size. The fade starts when the client's
     /// new buffer arrives, or when the settle timeout passes for a client that is slow to draw.

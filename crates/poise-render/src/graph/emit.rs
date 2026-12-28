@@ -598,7 +598,7 @@ pub(crate) fn snap_span(start: f32, len: f32, scale: f32) -> (f32, f32) {
 /// A window narrower than its buffer is cropped to a fractional width while its clip moves; a
 /// crop of 689.6 texels drawn into the 690 pixels of the snapped quad would be stretched by a
 /// hair, which smears a 1 px pattern across the window. Growing the crop with the quad keeps
-/// every texel on its own pixel (docs/ENGINE_AND_SHELL.md, "Never stretch").
+/// every texel on its own pixel (docs/internals/ENGINE_AND_SHELL.md, "Never stretch").
 #[must_use]
 pub fn snapped_src(src: Rect, world: Rect, scale: f32, snapped: (f32, f32)) -> Rect {
     let (lw, lh) = (world.w * scale, world.h * scale);

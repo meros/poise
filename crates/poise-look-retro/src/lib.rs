@@ -1,5 +1,5 @@
 //! A retro look, in the style of early 1990s desktops: the second look on contract 2, and the proof that the contract between a
-//! WM and a look is not shaped after SwayFX. See `docs/ENGINE_AND_SHELL.md`.
+//! WM and a look is not shaped after SwayFX. See `docs/internals/ENGINE_AND_SHELL.md`.
 //!
 //! It reads a [`Desktop`] and nothing of any WM. Nothing moves: [`Motion`](poise_desktop::Motion)
 //! is ignored and every change jumps. Everything is drawn in whole pixels of the screen.

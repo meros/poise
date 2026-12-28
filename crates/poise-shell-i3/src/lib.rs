@@ -1,5 +1,5 @@
 //! The i3 shell: Poise's window manager and its looks, on the engine's contract 1
-//! (see `docs/ENGINE_AND_SHELL.md`).
+//! (see `docs/internals/ENGINE_AND_SHELL.md`).
 //!
 //! [`ShellI3`] owns the WM. [`ShellI3::event`] is where the engine's events reach it. This is the
 //! one place that names a look. Beside them: the config and what a reload changes ([`config`]), key

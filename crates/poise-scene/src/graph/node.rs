@@ -28,7 +28,7 @@ pub enum SceneNodeKind {
     /// Single-pass overlap-only resize crossfade between a retained pre-resize snapshot and the
     /// live surface (SwayFX PR #48 + PR #54). Both frames render at 1:1 logical pixels, each at
     /// its own size, clipped to `local_rect` as it moves; neither is ever scaled (the look rule
-    /// "Never stretch" in docs/ENGINE_AND_SHELL.md). The overlap blends linearly without
+    /// "Never stretch" in docs/internals/ENGINE_AND_SHELL.md). The overlap blends linearly without
     /// double-darkening, and `edge_fill_color` covers what neither frame covers.
     CrossfadeSurface {
         surface: SurfaceId,
@@ -244,7 +244,7 @@ impl SceneNode {
     }
 }
 
-/// Who a pointer hit on a scene node belongs to (contract 1, `docs/ENGINE_AND_SHELL.md`).
+/// Who a pointer hit on a scene node belongs to (contract 1, `docs/internals/ENGINE_AND_SHELL.md`).
 /// The engine hit-tests the scene as last drawn and gives the shell the tag; a client gets the
 /// event only for client content.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]

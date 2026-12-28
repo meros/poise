@@ -1,4 +1,4 @@
-//! Contract 2, between a window manager and a look. See `docs/ENGINE_AND_SHELL.md`.
+//! Contract 2, between a window manager and a look. See `docs/internals/ENGINE_AND_SHELL.md`.
 //!
 //! A [`Desktop`] says which windows exist where, how they are grouped and what their frames say.
 //! It is state only, never "what just happened": a look compares it with what it drew last. It is

@@ -1,4 +1,4 @@
-//! The overview ("Step back", docs/STEP_BACK.md): every workspace of an output, live, as a
+//! The overview ("Step back", docs/OVERVIEW.md): every workspace of an output, live, as a
 //! picture in a grid on that output. No window is told.
 //!
 //! [`OverviewMode`] holds how far it is open (`progress`, 0 closed to 1 open), how that changes

@@ -1,5 +1,5 @@
 //! Starts a whole Poise without a screen, on sockets of its own, and drives it with real Wayland
-//! clients, keys, pointer and IPC. How to write a test: `docs/TESTING_AND_HARNESS.md`.
+//! clients, keys, pointer and IPC. How to write a test: `docs/internals/TESTING.md`.
 
 use std::io::Write;
 use std::os::fd::AsFd;

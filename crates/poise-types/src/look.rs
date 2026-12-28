@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The look that draws the desktop (`docs/ENGINE_AND_SHELL.md`, contract 2).
+/// The look that draws the desktop (`docs/internals/ENGINE_AND_SHELL.md`, contract 2).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", try_from = "String")]
 pub enum LookKind {

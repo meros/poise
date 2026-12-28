@@ -1,14 +1,12 @@
 # Where the pictures and the font come from
 
-Everything here and in the tests is covered by the [MIT licence](../../LICENSE) of this repository,
-except the font.
+Everything here is covered by the [MIT licence](../../LICENSE) of this repository, except the font.
 
 | File | Source |
 | --- | --- |
-| `edge.png` | A screenshot of Poise, made for this repository on 24 December 2026. The terminals show Poise's own source code; the calculator is GNOME Calculator. The wallpaper is drawn by a script: a gradient and three hills |
-| `overview.png` | Drawn by a test, `the_overview_of_the_workspaces` in `crates/poise-harness/tests/edge_shot.rs`, on 25 December 2026. The windows are the test's own. The wallpaper is drawn by a script: a gradient and three hills |
-| `crates/*/tests/goldens/*.png` | Drawn by Poise's own tests |
+| `overview.webp`, `crash.webp`, `layout-*.webp`, `look-retro.webp`, `sway-config.webp` | Recorded from Poise. The website, video, chat and clock are demo apps with invented content. The bar is Posture's, or Waybar in `sway-config.webp`. The wallpaper was made for the demo |
+| `edge.png` | A screenshot of Poise. The terminals show its source code; the calculator is GNOME Calculator. A script draws the wallpaper |
+| `crates/*/tests/goldens/*.png` | Drawn by Poise's tests |
 | `crates/poise-render/assets/fonts/Inter-*` | [Inter](https://rsms.me/inter/) by The Inter Project Authors, SIL Open Font License 1.1: [Inter-LICENSE](../../crates/poise-render/assets/fonts/Inter-LICENSE) |
 
-There are no wallpapers in this repository. The look `retro` is drawn by code, with Inter, and holds
-no artwork or font of another system.
+The look `retro` is drawn by code, with Inter, and holds no artwork or font of another system.

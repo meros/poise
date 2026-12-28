@@ -1,4 +1,4 @@
-//! Contract 1, between the engine and a shell. See `docs/ENGINE_AND_SHELL.md`.
+//! Contract 1, between the engine and a shell. See `docs/internals/ENGINE_AND_SHELL.md`.
 //!
 //! [`World`] is what the engine knows, [`Event`] what it tells the shell, [`Plan`] what the
 //! shell wants clients and the keyboard to be told, [`Effect`] what else it asks of the engine,

@@ -15,7 +15,7 @@ cover Poise's own names.
 by name ([PANELS.md](PANELS.md)) and never compares versions. You can update the two separately;
 each release says which pair was tested together. Tags never move. The `main` branch is newer
 and passes the same automatic checks, but has been used for less time. Fixes go into the next
-version; older versions get none, and no support is promised ([SCOPE.md](SCOPE.md)).
+version; older versions get none, and no support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## 0.10.0
 
@@ -83,11 +83,11 @@ New users can skip to "Install, and go back". If you ran a build that says 0.9.0
   while several apps that draw in shared memory, not on the graphics card, change their picture at
   the same time, such as ten small videos in a panel. Seen with Intel graphics, where the driver
   sometimes takes over 40 ms for one picture; others were not tried. Vulkan did not do this in the
-  same test. [How to choose](VULKAN.md#choose-gles)
+  same test. [How to choose](HARDWARE.md#choose-the-renderer)
 - **Short freezes:** At times the picture stands still for 1 to 5 seconds while Poise waits for the
   graphics driver. Seen a few times with Intel graphics, mostly while the computer was busy. The
   cause is not known yet. The log says what a frame of 250 ms or more waited for, so a report with
-  those lines helps. [What the lines mean](VULKAN.md)
+  those lines helps. [What the lines mean](internals/RENDERING.md)
 - **Variable refresh rate, touch, and pens:** Not tested on real screens yet, only with simulated
   ones.
 - **Screen sharing during switches:** Screen recordings and shares stop at a switch and must be
@@ -132,7 +132,7 @@ Full steps are in [INSTALL.md](INSTALL.md).
   master-stack `focus left` goes from the stack to the master. `focus next` and `focus prev` go through
   all windows and around. A step and the step back bring everything back. `move` goes for the whole
   group after `focus parent` when its windows lie together. A layout starts with the order that the last
-  one had, and the manual tree is as you left it. [How a layout works](LAYOUTS.md#how-a-layout-works)
+  one had, and the manual tree is as you left it. [How a layout works](internals/LAYOUT_ENGINE.md)
 - **Fixed in the layouts:** Members of a tabbed group are all shown in master-stack, dwindle, and the
   strip; their places were empty. `move` no longer changes which window is fullscreen. A window of the
   strip starts to float where you see it. Focus from another screen enters at the edge it comes over.
@@ -183,18 +183,18 @@ Full steps are in [INSTALL.md](INSTALL.md).
   screen that is due sooner. The gain is small: in a test at the lowest graphics speed, a 120 Hz
   screen got a new picture at 63 % of its refreshes instead of 59.5 %, and a 60 Hz one at 97.8 %
   instead of 98.5 %. At full speed nothing changes. `POISE_URGENT_FIRST=0` turns it off.
-  [What it gains](PERFORMANCE.md#is-motion-smooth-on-a-real-screen)
+  [What it gains](internals/PERFORMANCE.md#is-motion-smooth-on-a-real-screen)
 
 #### Overview and touchpad
 
 - **Live overview:** View all workspaces as live pictures, drag windows between them, or type to
-  find a window. [Overview](STEP_BACK.md#use)
+  find a window. [Overview](OVERVIEW.md)
 - **One empty place in the overview:** Each screen has one, always the last. The empty workspace you
   come from is that place, so the grid looks the same as from a workspace with windows.
 - **Moving windows by key in the overview:** Your keys for `move left|right|up|down` take the marked
   window through the workspaces in the order they are shown, and to the next screen only after the
   last one. You stay where you are. The window flies straight there, and comes in on the side it
-  came from: first when you go right, last when you go left. [How it works](STEP_BACK.md#use)
+  came from: first when you go right, last when you go left. [How it works](OVERVIEW.md)
 - **Focus keys in the overview:** Your keys for `focus left|right|up|down` move the mark from the
   marked window, as the plain arrows do. `move workspace to output` by key takes the workspace of
   the marked window.
@@ -204,7 +204,7 @@ Full steps are in [INSTALL.md](INSTALL.md).
   Before, they were more see-through.
 - **A window in the hand stays there:** Drag a window and open or close the overview, or swipe to
   another workspace: it stays under the pointer, and lands where you let it go. In a swipe that is
-  the workspace you see below it. [How it works](ENGINE_AND_SHELL.md#who-has-the-pointer)
+  the workspace you see below it. [How it works](internals/ENGINE_AND_SHELL.md#who-has-the-pointer)
 - **Commands in the overview:** A held key, a tap, a gesture and a lid switch now act on the marked
   window, as keys do. They acted on the focused one.
 - **Gestures:** Choose what follows your fingers. [Gestures](SETTINGS.md#touchpad-gestures)
@@ -224,7 +224,7 @@ Full steps are in [INSTALL.md](INSTALL.md).
   hundred. Off until you ask for it. [How it works](SETTINGS.md#windows-that-open-at-once)
 - **Fullscreen video:** A window that fills the screen, such as Chrome or mpv, can go straight to
   the screen without being drawn, which saves work. Seen on an external 4K screen only.
-  [When, and why not](DIRECT_SCANOUT.md)
+  [When, and why not](internals/RENDERING.md)
 - **HDR test command:** `output <name> hdr try` turns HDR on for 15 seconds, then turns it back off
   unless you keep it.
 

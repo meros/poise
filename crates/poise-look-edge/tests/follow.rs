@@ -1,4 +1,4 @@
-//! Laws 8 and 10 of `docs/PUT_PLACE_FOLLOW.md` on random desktops: what is drawn never jumps,
+//! Laws 8 and 10 of `docs/internals/LAYOUT_ENGINE.md` on random desktops: what is drawn never jumps,
 //! goes straight to its goal from rest, and is a function of what was told and when, whatever
 //! the frames were.
 
