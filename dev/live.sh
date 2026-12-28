@@ -3,6 +3,9 @@
 #
 #   dev/live.sh COMMIT      at most a minute when all has passed
 #   dev/live.sh --ask COMMIT   only say whether it may be installed. Changes nothing
+#   dev/live.sh --stage COMMIT   all the slow work: the checks and the package. Installs nothing
+#
+# Exit 0: done. 1: this commit failed, do not try it again. 2: refused, a later try may work.
 #
 # It installs a commit that has passed, and no other:
 # - on GitHub, the workflows Checks and Main, for exactly this commit;
@@ -18,14 +21,21 @@ say() { echo "live: $*"; }
 refuse() { echo "live: $*" >&2; exit 2; }
 
 main() {
-    local ask=0
-    if [[ "${1:-}" == --ask ]]; then ask=1; shift; fi
-    [[ $# == 1 && "$1" != -* ]] || refuse "usage: dev/live.sh [--ask] COMMIT"
+    local mode=install
+    case "${1:-}" in
+        --ask) mode=ask; shift ;;
+        --stage) mode=stage; shift ;;
+    esac
+    [[ $# == 1 && "$1" != -* ]] || refuse "usage: dev/live.sh [--ask|--stage] COMMIT"
 
     local here common checkout sha
     here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     common="$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)"
     checkout="$(dirname "$common")"
+    if [[ $mode != ask ]]; then
+        exec 8>"$common/poise-live.lock"
+        flock -n 8 || refuse "another dev/live.sh is running"
+    fi
     git -C "$checkout" fetch --quiet origin main
     sha="$(git -C "$checkout" rev-parse --verify --quiet "$1^{commit}")" || refuse "no commit $1"
     git -C "$checkout" merge-base --is-ancestor "$sha" origin/main || refuse "${sha:0:12} is not on main at GitHub"
@@ -36,7 +46,7 @@ main() {
     store="$(nix eval --raw "git+file://$checkout?rev=$sha#poise.outPath")"
 
     passed_on_github "$checkout" "$sha"
-    if [[ $ask == 1 ]]; then
+    if [[ $mode == ask ]]; then
         [[ -e "$common/poise-passed-here/$sha" ]] || refuse "dev/gate.sh --here has not passed on ${sha:0:12}"
         say "${sha:0:12} may be installed"
         return
@@ -54,12 +64,16 @@ main() {
             say "the checks for this computer"
             POISE_OLD="$installed/bin/poise" "$here/dev/gate.sh" --here "$sha"
         fi
-        fetch "$store"
+        fetch "$store" "$checkout" "$sha"
+    fi
+    if [[ $mode == stage ]]; then
+        say "${sha:0:12} is ready: $store"
+        return
     fi
     git -C "$checkout" merge --quiet --ff-only "$sha"
     nix profile upgrade poise
     [[ "$(readlink -f "$HOME/.nix-profile/bin/poise")" == "$store/bin/poise" ]] \
-        || refuse "the profile has $(readlink -f "$HOME/.nix-profile/bin/poise"), not $store"
+        || { echo "live: FAIL: the profile has $(readlink -f "$HOME/.nix-profile/bin/poise"), not $store" >&2; exit 1; }
     say "installed $store"
     switch "$store"
 }
@@ -76,16 +90,19 @@ passed_on_github() {
     say "GitHub passed ${2:0:12}"
 }
 
+# Package $1 of commit $3 into the store. The link keeps it from garbage collection until the next.
 fetch() {
     local from="${POISE_LIVE_FROM-ssh://meros-server}"
-    nix path-info "$1" >/dev/null 2>&1 && return
     # Unsigned, but over ssh from the owner's own server.
-    if [[ -n "$from" ]] && NIX_SSHOPTS="-o BatchMode=yes -o ConnectTimeout=5" \
+    if nix path-info "$1" >/dev/null 2>&1; then
+        say "the package is here"
+    elif [[ -n "$from" ]] && NIX_SSHOPTS="-o BatchMode=yes -o ConnectTimeout=5" \
         timeout 120 nix copy --no-check-sigs --substitute-on-destination --from "$from" "$1"; then
         say "the package came from $from"
     else
         say "the package is built here"
     fi
+    nix build --out-link "$common/poise-live" "git+file://$2?rev=$3#poise"
 }
 
 # Until the session runs $1. An older host refuses while the screen is locked: then after the unlock.
