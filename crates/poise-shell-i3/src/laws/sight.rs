@@ -386,6 +386,34 @@ fn what_changed_out_of_sight_does_not_move_when_it_shows() {
     }
 }
 
+/// A workspace that fingers hold becomes a strip, which is scrolled a little for its last column:
+/// that is no step of the fingers, and the picture glides there.
+#[test]
+fn a_workspace_that_becomes_a_strip_under_the_fingers_does_not_jump() {
+    for x in [53.4, -300.0] {
+        let mut rig = four();
+        rig.at_once("open", |r| {
+            r.open();
+        });
+        rig.swipe(x, 0.0);
+        rig.does("poise_engine scrolling");
+        rig.frames(60);
+        // A wide one goes to its column at the other end.
+        for command in ["focus left", "focus right"] {
+            rig.does(command);
+            rig.frames(3);
+        }
+        for _ in 0..4 {
+            rig.at_once("open", |r| {
+                r.open();
+            });
+            rig.frames(5);
+        }
+        rig.at_once("let go", |r| r.lift_fingers(true));
+        rig.frames(60);
+    }
+}
+
 /// One that went to another screen while nobody saw it comes in there, not from where it was.
 #[test]
 fn a_workspace_that_changed_its_screen_out_of_sight_comes_in_there() {

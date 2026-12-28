@@ -401,6 +401,7 @@ window on its screen. When another arrangement shows the workspaces, or a hidden
 | Half faded or half on the screen when something interrupts | Kept: it is seen |
 | Seen when its arrangement is given up, and hidden by the window manager | It fades out where it is |
 | Seen when fingers take it | It goes along with them, and the rest of its way runs out meanwhile (`Transition::Take`) |
+| Moved by its layout while fingers hold it: a strip that scrolls, a grid with another place | It glides, and goes along with the fingers all the time |
 | On another screen, or a screen of another size, than when it was seen last | None: the start is computed from the screen it is on now |
 | Hidden, with a [pin](../PINS.md) or a capture of it | None. These draw the windows themselves and do not ask where the workspace is |
 
