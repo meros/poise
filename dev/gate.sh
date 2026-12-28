@@ -6,6 +6,10 @@
 #
 #   dev/gate.sh COMMIT              all of it
 #   dev/gate.sh --baseline COMMIT   then also `just baseline --runs 3` (about 20 minutes)
+#   dev/gate.sh --here COMMIT       only what GitHub cannot run: the tests that touch the graphics
+#                                   card, and the switch from POISE_OLD, which it needs. A few minutes.
+#                                   All else has to pass on GitHub: dev/live.sh, which installs a
+#                                   commit, asks for both. It may start before GitHub has ended
 #
 # Why one place: cargo reuses what it built only under the same path, and sccache's key for Rust
 # holds the working directory and CARGO_MANIFEST_DIR, so two worktrees never share Poise's own
@@ -24,9 +28,13 @@ set -euo pipefail
 refuse() { echo "gate: $*" >&2; exit 2; }
 
 main() {
-    local baseline=0
-    if [[ "${1:-}" == --baseline ]]; then baseline=1; shift; fi
-    [[ $# == 1 && "$1" != -* ]] || refuse "usage: dev/gate.sh [--baseline] COMMIT"
+    local baseline=0 only_here=0
+    case "${1:-}" in
+        --baseline) baseline=1; shift ;;
+        --here) only_here=1; shift ;;
+    esac
+    [[ $# == 1 && "$1" != -* ]] || refuse "usage: dev/gate.sh [--baseline|--here] COMMIT"
+    [[ $only_here == 0 || -x "${POISE_OLD:-}" ]] || refuse "--here needs POISE_OLD, the poise that is installed"
 
     local here common sha
     here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -64,6 +72,11 @@ main() {
     # Two at a time: they draw 4K pictures.
     [[ -z "$ignored" ]] || IGNORED_GPU_TESTS=("${TESTS[@]}" -E "test(/^($ignored)::/)"
         --run-ignored only --test-threads 2)
+
+    if [[ $only_here == 1 ]]; then
+        here "$common"
+        return
+    fi
 
     # Its own package since poise-bench; older commits have it in poise-harness.
     local bench_dir
@@ -108,6 +121,27 @@ main() {
     echo "gate: PASS $sha $store"
 }
 
+# The part of the gate that needs this computer. Leaves a note for dev/live.sh when it passes.
+here() {
+    local common="$1" gpu ok=1
+    # Each file that opens the card or can skip itself without one, more rather than fewer.
+    gpu="$(modules_with '/dev/dri\|render_node\|on_the_gpu\|skipping: no ')"
+    [[ -n "$gpu" ]] || { echo "gate: FAIL: found no test of the graphics card" >&2; exit 1; }
+    step build-debug debug_builds || { echo "gate: FAIL: the build failed" >&2; exit 1; }
+    # Beside the tests: it draws in software, on the virtual card.
+    local hosted
+    step run-vkms-hosted env POISE_PROFILE=debug dev/run-vkms-hosted.sh \
+        --from "$(dirname "$(dirname "$POISE_OLD")")" & hosted=$!
+    step gpu-tests all_tests -E "test(/^($gpu)::/)" || ok=0
+    if [[ ${#IGNORED_GPU_TESTS[@]} -gt 0 ]]; then step gpu-ignored-tests ignored_gpu_tests || ok=0; fi
+    step old-switch "${TESTS[@]}" -E 'test(/^live_switch_old_build::/)' --run-ignored all || ok=0
+    wait "$hosted" || ok=0
+    [[ $ok == 1 ]] || { echo "gate: FAIL $SHA here" >&2; exit 1; }
+    mkdir -p "$common/poise-passed-here"
+    readlink -f "$POISE_OLD" >"$common/poise-passed-here/$SHA"
+    echo "gate: PASS $SHA here; the rest is GitHub's"
+}
+
 # The address of a run of .github/workflows/main.yml that passed on this commit, if there is one.
 passed_on_github() {
     command -v gh >/dev/null || return 0
@@ -140,7 +174,7 @@ debug_builds() {
 }
 
 all_tests() {
-    POISE_REQUIRE_XWAYLAND=1 in_shell "${TESTS[@]}" --no-fail-fast --success-output final 2>&1 \
+    POISE_REQUIRE_XWAYLAND=1 in_shell "${TESTS[@]}" "$@" --no-fail-fast --success-output final 2>&1 \
         | tee "$LOGS/tests-output.log" || return
     # The tests of the graphics card pass when they find none. In a gate that is a failure.
     if grep -E 'skipping: no |render-node half of this test did not run' "$LOGS/tests-output.log"; then

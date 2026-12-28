@@ -1,5 +1,7 @@
-# The slow checks, on what has landed: the package, and whole sessions in virtual machines.
-# Run it by hand on a branch that changes nix/, dist/ or the flake.
+# The slow checks, on what has landed: the package, whole sessions in virtual machines, and the real
+# screen code on virtual screens. All beside each other, so the slowest one is the wait: dev/live.sh
+# installs a commit once this passed. Run it by hand on a branch that changes nix/, dist/, drm/ or the
+# flake.
 name: Main
 
 on:
@@ -17,37 +19,151 @@ concurrency:
 
 jobs:
   package:
-    name: Package and session (x86)
-    # The owner's own server (NixOS: it has Nix, KVM and a store that stays warm). One job at a time.
-    # Pull requests never use it: checks.yml stays on GitHub's runners, and the repository asks for
-    # approval before any outside contributor's workflow runs.
+    name: Package (x86)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      checks: ${{ steps.checks.outputs.checks }}
+      rest: ${{ steps.checks.outputs.rest }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      # What rarely changes: our satellite, and the release build of the dependencies.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: kept
+        with:
+          path: ~/kept
+          key: package-${{ hashFiles('flake.nix', 'flake.lock', 'nix/patches/**', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.cargo/config.toml') }}
+      - name: Package
+        run: |
+          scripts/ci-store.sh load ~/kept/store
+          nix build --no-link --print-build-logs .#poise
+      # Each check that starts a virtual machine has a computer of its own. All others are in `rest`,
+      # so that a new one is never left out.
+      - id: checks
+        name: Which checks the flake has
+        run: |
+          nix eval --json .#checks.x86_64-linux --apply builtins.attrNames >all
+          vms='["install", "login-session", "login-fallback", "host-upgrade"]'
+          jq -e --argjson vms "$vms" '$vms - . == []' all
+          echo "checks=$(jq -c --argjson vms "$vms" '$vms + ["rest"]' <<<null)" >>"$GITHUB_OUTPUT"
+          echo "rest=$(jq -r --argjson vms "$vms" '. - $vms | map(".#checks.x86_64-linux." + .) | join(" ")' all)" \
+            >>"$GITHUB_OUTPUT"
+      # Only what was built here: the rest is on cache.nixos.org.
+      - name: Pack it for the jobs below
+        run: nix build --no-link --print-out-paths .#poise | xargs scripts/ci-store.sh save ~/package/store
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: ~/package
+          retention-days: 1
+          compression-level: 0
+      - if: github.ref == 'refs/heads/main' && steps.kept.outputs.cache-hit != 'true'
+        run: |
+          nix build --no-link --print-out-paths .#xwayland-satellite .#release-dependencies \
+            | xargs scripts/ci-store.sh save ~/kept/store
+      - if: github.ref == 'refs/heads/main' && steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/kept
+          key: ${{ steps.kept.outputs.cache-primary-key }}
+
+  checks:
+    name: "Check: ${{ matrix.check }}"
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.package.outputs.checks) }}
+    steps:
+      - *checkout
+      - *nix
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: ~/package
+      - name: Run
+        env:
+          CHECK: ${{ matrix.check }}
+          REST: ${{ needs.package.outputs.rest }}
+        run: |
+          [[ "$CHECK" == rest ]] || REST=".#checks.x86_64-linux.$CHECK"
+          read -ra what <<<"$REST"
+          scripts/ci-store.sh load ~/package/store
+          nix build --no-link --print-build-logs --keep-going "${what[@]}"
+
+  screens:
+    name: "Virtual screens: ${{ matrix.script }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        script: [run-vkms, run-vkms-hdr, run-vkms-hosted]
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - *checkout
+      - *nix
+      # As in checks.yml, which keeps both.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/satellite
+          key: satellite-${{ hashFiles('flake.nix', 'flake.lock', 'nix/patches/**') }}
+      - name: Get the tools
+        run: |
+          scripts/ci-store.sh load ~/satellite/store
+          nix develop .#ci -c true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: tests-${{ hashFiles('flake.nix', 'flake.lock', '.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            tests-${{ hashFiles('flake.nix', 'flake.lock', '.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            tests-${{ hashFiles('flake.nix', 'flake.lock', '.cargo/config.toml') }}-
+      - run: scripts/ci-sources.sh load
+      - run: dev/vkms-vm.sh "$SCRIPT" "$RUNNER_TEMP/screens"
+        env:
+          SCRIPT: ${{ matrix.script }}
+      - name: Logs and pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.script }}
+          path: ${{ runner.temp }}/screens
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The same package on the owner's own server (NixOS, a store that stays warm), where dev/live.sh
+  # takes it from: what runs on the owner's computer was built on the owner's computers.
+  # Pull requests never use it: checks.yml stays on GitHub's runners, and the repository asks for
+  # approval before any outside contributor's workflow runs.
+  home:
+    name: Package at home
     if: github.repository == 'meros/poise'
     runs-on: [self-hosted, meros-server]
     # Posture's runner is on the same server, and only one of the two works at a time. The wait counts.
     timeout-minutes: 180
-    env:
-      # It has 8 GB of memory and other services: one build at a time, on half of its threads.
-      LIMITS: --max-jobs 1 --cores 4
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Package
-        run: nix build --no-link --print-build-logs $LIMITS .#poise
-      - name: Real clients against it
-        run: nix build --no-link --print-build-logs $LIMITS .#checks.x86_64-linux.desktop-compat-smoke
-      # All of the flake's checks, so that a new one is never left out: dev/gate.sh skips them for a
-      # commit that passed here.
-      - name: Login and upgrade in virtual machines, and the rest of the flake
-        run: nix flake check --print-build-logs --keep-going $LIMITS
+      - *checkout
+      # It has 8 GB of memory and other services: one build at a time, on half of its threads.
+      - run: nix build --no-link --print-build-logs --max-jobs 1 --cores 4 .#poise
 
   package-arm:
     name: Package (ARM)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - *checkout
+      - *nix
       - run: nix build --no-link --print-build-logs .#poise
