@@ -1,4 +1,4 @@
-//! The live overview, driven by touchpad swipes (docs/ENGINE_AND_SHELL.md, "The overview and
+//! The live overview, driven by touchpad swipes (docs/internals/ENGINE_AND_SHELL.md, "The overview and
 //! swipes").
 //!
 //! The clock is the test's (`poise_tick`), so the fingers' speed is exact: updates sent without a

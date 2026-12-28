@@ -1,5 +1,5 @@
 //! The WM's side of contract 2: the [`Desktop`] that a look draws and that the engine's plan is
-//! derived from. See `docs/ENGINE_AND_SHELL.md`.
+//! derived from. See `docs/internals/ENGINE_AND_SHELL.md`.
 
 mod build;
 

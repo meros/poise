@@ -1,5 +1,5 @@
 //! What holds for every layout, on random desks of two screens with a layout each: the laws of
-//! docs/PUT_PLACE_FOLLOW.md. A new layout is in here through `ALL_LAYOUTS`. The law about the preview
+//! docs/internals/LAYOUT_ENGINE.md. A new layout is in here through `ALL_LAYOUTS`. The law about the preview
 //! of a drop is in `tiled_drag.rs`.
 
 use std::collections::BTreeMap;

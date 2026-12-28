@@ -1,7 +1,7 @@
 //! How agents show on windows: the border and badge of a status as
 //! [`StyleOverrides`] for the desktop, and what agents did to windows lately, for
 //! `poisectl debug visuals`. The shell owns this; the look only sees borders and badges,
-//! never the word "agent". See `docs/ENGINE_AND_SHELL.md`.
+//! never the word "agent". See `docs/internals/ENGINE_AND_SHELL.md`.
 
 mod status;
 

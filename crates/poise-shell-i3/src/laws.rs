@@ -1,4 +1,4 @@
-//! The laws of docs/PUT_PLACE_FOLLOW.md that are about input, on random input: the hand holds
+//! The laws of docs/internals/LAYOUT_ENGINE.md that are about input, on random input: the hand holds
 //! nothing that is gone (9), a window is hit where it is drawn (6), and a drop does the same from
 //! the desktop and the overview (3).
 

@@ -25,6 +25,15 @@ const RING: Part = Part {
     ..Part::new(Hold::Ring, Corner::Ring(0.0))
 };
 
+/// When a window that changes place is hidden: nobody sees it go from the one to the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unseen {
+    /// It was behind a tab, and shows in its new place.
+    Before,
+    /// It shows in its old place, and will be behind a tab.
+    After,
+}
+
 /// What is true of a window in this frame.
 #[derive(Clone, Copy)]
 struct WindowStep {
@@ -48,6 +57,9 @@ struct WindowStep {
     /// Its space stays on screen: the window itself went, by a tab or the scratchpad.
     space_stays: bool,
     in_tabbed: bool,
+    hidden: bool,
+    /// It appears in its new place, or disappears in its old one: it does not go there.
+    unseen: Option<Unseen>,
     is_fullscreen: bool,
     is_floating: bool,
     has_buffer: bool,
@@ -176,6 +188,7 @@ impl SceneReconciler {
                 space: p.space,
                 carried: p.carried.is_some(),
                 last_visible: visible,
+                last_hidden: step.hidden,
                 last_in_tabbed: step.in_tabbed,
                 last_floating: step.is_floating,
                 last_base_z: step.base_z,
@@ -251,6 +264,24 @@ impl SceneReconciler {
         }
     }
 
+    /// Whether `p` has another place than it was drawn with last, and is behind a tab in one of the
+    /// two. Another tab of a group has the place of the one before, and just shows.
+    pub(super) fn changes_place_unseen(&self, p: &Placement) -> Option<Unseen> {
+        let seen = self.window_visuals.get(&p.window)?;
+        let hidden = p.shown == Shown::Hidden;
+        let stays = p.space.is_some() && p.space == seen.space && p.carried.is_none();
+        // To and from fullscreen is a motion of its own.
+        let full = p.frame.kind == FrameKind::Fullscreen || seen.goal.parts == 0.0;
+        if !stays || full || hidden == seen.last_hidden || p.outer.approx_eq(seen.outer, 0.5) {
+            return None;
+        }
+        Some(if hidden {
+            Unseen::After
+        } else {
+            Unseen::Before
+        })
+    }
+
     /// Where the window goes in this frame, and which of its motions run.
     fn window_step(
         &mut self,
@@ -288,6 +319,19 @@ impl SceneReconciler {
             let tiled = travels || !is_floating && !is_fullscreen;
             (self.settle).hold(win, p.space, tiled, prev_vis.is_some())
         };
+        // While the old layout stays on screen it is in it or not as it was.
+        let unseen_place = self.changes_place_unseen(p);
+        let waits = prev_vis.filter(|_| held && unseen_place.is_some());
+        let visible = match unseen_place {
+            Some(Unseen::Before) if held => false,
+            Some(Unseen::After) if held => {
+                prev_vis.is_some_and(|pv| pv.last_visible)
+                    && self.space_visible(desktop, p.space, scene)
+            }
+            _ => visible,
+        };
+        let in_tabbed = waits.map_or(in_tabbed, |pv| pv.last_in_tabbed);
+        let hidden = waits.map_or(p.shown == Shown::Hidden, |pv| pv.last_hidden);
         let (outer, content) = prev_vis
             .filter(|_| held)
             .map_or((p.outer, p.content), |pv| (pv.outer, pv.content));
@@ -323,7 +367,7 @@ impl SceneReconciler {
         let placed_at_once = placed_anew
             && (matches!(p.motion, Motion::Follow | Motion::Jump) || p.carried.is_some());
         // What nobody sees below something fullscreen is in its place when it shows again.
-        let shows = self.window_shows(p);
+        let shows = waits.map_or_else(|| self.window_shows(p), |pv| pv.last_shows);
         let under_cover = matches!(p.shown, Shown::Covered | Shown::Normal) && shows <= 0.0;
         let unseen = under_cover || prev_vis.is_some_and(|pv| pv.under_cover);
         let animate_node = self.config.animate_layout && !placed_at_once && !unseen;
@@ -358,13 +402,18 @@ impl SceneReconciler {
             && !is_floating
             && !is_fullscreen
             && self.covers_shown_tiled(win, parent, goal.rect(), scene);
+        // What still shows of the old layout is as high as it was in it.
+        let height = waits.map_or(height, |pv| pv.last_base_z);
         let base_z = self.settle.height_below(win, covered).unwrap_or(height);
         let use_frozen = around.held.contains(&win);
-        let rect_size_changed = prev_vis.is_some_and(|pv| {
-            (pv.content.w - content.w).abs() > 0.5 || (pv.content.h - content.h).abs() > 0.5
-        });
+        // One that appears has no old picture to go on from.
+        let appears = unseen_place == Some(Unseen::Before);
+        let rect_size_changed = !appears
+            && prev_vis.is_some_and(|pv| {
+                (pv.content.w - content.w).abs() > 0.5 || (pv.content.h - content.h).abs() > 0.5
+            });
         let resized_by_key = p.motion == Motion::SettleFast && placed_anew;
-        let how = if !glides {
+        let how = if !glides || appears {
             Transition::Jump
         } else if resized_by_key {
             // A key does not hurry a window that still has a way to go for something else.
@@ -389,6 +438,8 @@ impl SceneReconciler {
             under_cover,
             space_stays,
             in_tabbed,
+            hidden,
+            unseen: unseen_place,
             is_fullscreen,
             is_floating,
             has_buffer,
@@ -484,6 +535,7 @@ impl SceneReconciler {
     /// - New windows wait until their first buffer commits (correct size from frame 1).
     /// - Tabbed/stacked windows fade in/out at full size without scaling.
     /// - Tiled/floating windows scale + fade smoothly.
+    /// - So does one between a place of its own and one behind a tab, where it shows.
     fn step_opening(
         &mut self,
         p: &Placement,
@@ -505,6 +557,7 @@ impl SceneReconciler {
             animate_node,
             opens,
             rect_size_changed,
+            unseen,
             prev_vis,
             ..
         } = *step;
@@ -539,8 +592,8 @@ impl SceneReconciler {
         } else if let Some(pv) = prev_vis {
             // Show / Hide on an already-mapped window (tab switch or scratchpad toggle).
             if !pv.last_visible && visible && opens && has_buffer && !is_fullscreen {
-                // Another tab shows in one frame.
-                if is_floating {
+                // Another tab shows in one frame, where the one before was.
+                if is_floating || unseen == Some(Unseen::Before) {
                     self.open_anims.insert(win, open_anim);
                 }
             } else if pv.last_visible
@@ -551,7 +604,7 @@ impl SceneReconciler {
                 && pv.had_buffer
                 && !is_fullscreen
                 && p.shown != Shown::Covered
-                && pv.last_floating
+                && (pv.last_floating || unseen == Some(Unseen::After))
             {
                 let prev_open = self.open_anims.remove(&win);
                 self.try_spawn_hiding_ghost(
@@ -593,7 +646,7 @@ impl SceneReconciler {
         }
     }
 
-    /// A size change never stretches (docs/ENGINE_AND_SHELL.md, "Never stretch"): the clip moves
+    /// A size change never stretches (docs/internals/ENGINE_AND_SHELL.md, "Never stretch"): the clip moves
     /// from the old rect to the new one, and the content cross-fades from a snapshot of the old
     /// buffer to the new buffer, each drawn 1:1 at its own size. The fade starts when the client's
     /// new buffer arrives, or when the settle timeout passes for a client that is slow to draw.

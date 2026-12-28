@@ -1,7 +1,7 @@
 //! What goes from one picture of the overview to another flies there, above all pictures.
 //!
 //! In the overview a window can go to another workspace, and a workspace to another screen, while
-//! both places are on screen (docs/STEP_BACK.md). A picture cuts what is in it and moves it along,
+//! both places are on screen (docs/OVERVIEW.md). A picture cuts what is in it and moves it along,
 //! so a window that changed its picture at once would be seen to jump. Instead it leaves the old
 //! picture where it is drawn, flies as one piece on the spring that the pictures move on, and is
 //! in the new one once it is there. The titles of a group fly along with its windows.

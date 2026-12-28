@@ -18,7 +18,7 @@ use poise_desktop::{
 use poise_input::SceneHit;
 use poise_math::{Point, Rect, SpringConfig};
 use poise_scene::{Geometry, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId, Transition};
-use poise_shell::World;
+use poise_shell::{Edges, World};
 use poise_types::{OutputId, WindowId};
 
 use crate::cover::{Covers, DrawnPlace};
@@ -32,6 +32,7 @@ use ghosts::ClosingWindowAnim;
 use nodes::WindowNodes;
 use resize::ResizeCrossfadeAnim;
 use spaces::SpaceSeen;
+use window::Unseen;
 
 pub use config::ReconcilerConfig;
 pub(crate) use nodes::{
@@ -74,6 +75,8 @@ struct WindowVisualState {
     /// The pointer carries it.
     carried: bool,
     last_visible: bool,
+    /// It was behind another tab, or in the scratchpad.
+    last_hidden: bool,
     last_in_tabbed: bool,
     last_floating: bool,
     last_base_z: i32,
@@ -735,6 +738,14 @@ impl SceneReconciler {
             && !self.settle.is_settling()
             && !self.passages.ended
             && !self.covers.ended;
+
+        // What comes out from behind a tab to a place of its own is uncovered as a new window is.
+        for p in desktop.placements() {
+            let tiled = p.plan.states.tiled != Edges::NONE && !p.plan.states.fullscreen;
+            if tiled && self.changes_place_unseen(p) == Some(Unseen::Before) {
+                self.settle.put_below(p.window);
+            }
+        }
 
         // New windows come last, so they see where the others are drawn this frame.
         let mut order = std::mem::take(&mut self.window_order);
