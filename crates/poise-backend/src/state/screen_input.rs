@@ -578,6 +578,7 @@ impl PoiseState {
     /// - `poise_test_screen_device add|remove touch|pen <vendor:product:name> [builtin]`
     /// - `poise_test_device add|remove <sway's type> <vendor:product:name>`
     /// - `poise_test_device_key <vendor:product:name> <evdev code> <0|1>`
+    /// - `poise_test_device_button <vendor:product:name> <evdev code> <0|1>`
     /// - `poise_test_device_scroll <vendor:product:name> <pixels>`: by a touchpad's fingers
     /// - `poise_test_touch <device> down|motion <slot> <x> <y>`, `up|cancel <slot>`, `frame`
     /// - `poise_test_pen <device> <pen|eraser|mouse> in|move|down|up|out <x> <y> [<pressure>
@@ -591,6 +592,9 @@ impl PoiseState {
             "poise_test_screen_device" => Some(self.test_screen_device(&words[1..]).is_some()),
             "poise_test_device" => Some(self.test_device(&words[1..]).is_some()),
             "poise_test_device_key" => Some(self.test_device_key(&words[1..], time).is_some()),
+            "poise_test_device_button" => {
+                Some(self.test_device_button(&words[1..], time).is_some())
+            }
             "poise_test_device_scroll" => {
                 Some(self.test_device_scroll(&words[1..], time).is_some())
             }
@@ -636,6 +640,15 @@ impl PoiseState {
             KeyState::Released
         };
         self.forward_key((code + 8).into(), state, time);
+        Some(())
+    }
+
+    fn test_device_button(&mut self, words: &[&str], time: u32) -> Option<()> {
+        let [identifier, button, down] = words else {
+            return None;
+        };
+        self.input_devices.named(identifier)?;
+        self.physical_button(button.parse().ok()?, *down == "1", time);
         Some(())
     }
 

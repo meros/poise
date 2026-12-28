@@ -44,6 +44,8 @@ pub(crate) struct KeyRouter {
     virtual_keyboards: HashMap<ObjectId, VirtualKeyboard>,
     /// The key on its way comes from [`PoiseState::command_key`].
     from_command: bool,
+    /// The button that goes to the shell now is one of a real mouse.
+    pub(crate) on_mouse: bool,
     /// The source number the next virtual keyboard gets; the seat keyboard is `KeyId::SEAT`.
     last_source: KeySource,
     /// Keys that are down.
@@ -220,8 +222,16 @@ impl PoiseState {
             .map_or(PhysicalKey::Done, PhysicalKey::SwitchVt)
     }
 
-    /// A button event from a real mouse. A press while input is held is dropped with its release.
+    /// A button event from a real mouse.
     pub fn physical_button(&mut self, button: u32, pressed: bool, time_msec: u32) {
+        self.keys.on_mouse = true;
+        self.command_button(button, pressed, time_msec);
+        self.keys.on_mouse = false;
+    }
+
+    /// As [`Self::physical_button`] for a client's command (`poise_button`), and the shell hears
+    /// that nobody pressed it. A press while input is held is dropped with its release.
+    pub(crate) fn command_button(&mut self, button: u32, pressed: bool, time_msec: u32) {
         let seen = if pressed {
             self.keys.buttons.insert(button, !self.input_held);
             !self.input_held

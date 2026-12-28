@@ -264,6 +264,7 @@ impl Rig {
             hit: None,
             modifiers,
             time_ms: self.eng.now as u32,
+            from_device: true,
         });
         if pressed {
             self.down.insert(button, handled);
@@ -961,6 +962,7 @@ mod cases {
             hit: None,
             modifiers: Modifiers::NONE,
             time_ms: 0,
+            from_device: true,
         });
         assert!(!handled && !rig.shell.holds_seam());
     }

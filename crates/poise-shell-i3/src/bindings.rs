@@ -563,7 +563,10 @@ impl ShellI3 {
         {
             return Handled::Yes;
         }
-        if self.switcher_key(eng, key, fx) || self.app_shortcut_pressed(key, fx) {
+        if self.shortcut_question_key(key, eng.now_ms(), fx)
+            || self.switcher_key(eng, key, fx)
+            || self.app_shortcut_pressed(key, fx)
+        {
             return Handled::Yes;
         }
         // Who types looks elsewhere: the mark on an edge goes until the mouse moves again.

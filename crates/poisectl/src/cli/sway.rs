@@ -81,6 +81,9 @@ pub fn run_sway_ipc(raw_args: Vec<String>) {
         (MessageType::RunCommand, ["debug", what]) => {
             (MessageType::PoiseInspect, (*what).to_string(), false)
         }
+        (MessageType::RunCommand, ["shortcuts"]) => {
+            (MessageType::PoiseInspect, "shortcuts".to_string(), false)
+        }
         (MessageType::RunCommand, ["ping"]) => (MessageType::GetVersion, String::new(), true),
         (ty, _) => (ty, payload_parts.join(" "), false),
     };

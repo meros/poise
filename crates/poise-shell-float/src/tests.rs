@@ -109,6 +109,7 @@ impl Rig {
             hit,
             modifiers: Modifiers::NONE,
             time_ms: 0,
+            from_device: true,
         })
     }
 

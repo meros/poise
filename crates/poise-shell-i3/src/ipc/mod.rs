@@ -143,6 +143,8 @@ pub trait IpcHost {
     fn inspect_visuals(&mut self) -> Value;
     /// `PoiseInspect` of `overview`: the overview, the drawn windows and the swipe.
     fn inspect_overview(&mut self) -> Value;
+    /// `PoiseInspect` of `shortcuts`: what apps may hear without focus.
+    fn inspect_shortcuts(&mut self) -> Value;
     /// Act on WM events that a request caused (the engine's `process_wm_events`), which queues
     /// them for subscribers too.
     fn process_wm_events(&mut self, events: Vec<WmEvent>);
@@ -254,6 +256,7 @@ const ENGINE_INSPECT: &str = "poise_inspect_";
 fn inspect(host: &mut impl IpcHost, what: &str) -> Own {
     match what {
         "visuals" => Own::Reply(host.inspect_visuals().to_string()),
+        "shortcuts" => Own::Reply(host.inspect_shortcuts().to_string()),
         "overview" => Own::Reply(host.inspect_overview().to_string()),
         "dump" => {
             host.ask_engine(poise_shell::ENGINE_DEBUG);

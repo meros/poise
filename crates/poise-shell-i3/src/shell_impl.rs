@@ -45,6 +45,7 @@ impl Shell for ShellI3 {
     fn draw(&mut self, frame: &Frame<'_>, scene: &mut SceneGraph) -> bool {
         self.update_approval_prompt(frame.world.locked());
         self.update_config_notice(frame.world.locked());
+        self.update_shortcut_question(frame.world.locked());
         self.make_room_for_panels(scene);
         let drew = self.draw_desktop(frame.world, frame.held, scene, frame.now_ms);
         self.draw_pins(frame.world, scene) | drew
@@ -64,6 +65,7 @@ impl Shell for ShellI3 {
             Vec::new()
         };
         nodes.extend(self.config_notice_nodes());
+        nodes.extend(self.shortcut_question_nodes());
         nodes.extend(self.approval_prompt_nodes());
         nodes
     }
@@ -175,8 +177,15 @@ impl ShellI3 {
                 pressed,
                 at,
                 modifiers,
+                from_device,
                 ..
-            } => self.pointer_button_event(eng, *button, *pressed, *at, *modifiers, fx),
+            } => {
+                let real = *from_device && *button == 0x110;
+                if *pressed && self.press_shortcut_question(*at, real, eng.now_ms(), fx) {
+                    return Handled::Yes;
+                }
+                self.pointer_button_event(eng, *button, *pressed, *at, *modifiers, fx)
+            }
             Event::PointerAxis {
                 axis,
                 at,
@@ -236,6 +245,7 @@ impl ShellI3 {
             }
             Event::Presented { .. } => {
                 self.approval_prompt_presented(eng.now_ms());
+                self.shortcut_question_presented(eng.now_ms());
                 Handled::No
             }
             Event::ShortcutsAsked {
@@ -253,6 +263,7 @@ impl ShellI3 {
             Event::LockChanged => {
                 self.app_shortcuts.release_all(fx);
                 self.hide_approval_prompt();
+                self.hide_shortcut_question();
                 self.world_event(eng, ev, fx);
                 Handled::No
             }

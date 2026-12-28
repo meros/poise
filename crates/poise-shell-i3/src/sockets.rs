@@ -242,6 +242,10 @@ impl IpcHost for ShellCall<'_> {
         self.shell.inspect_overview(self.eng)
     }
 
+    fn inspect_shortcuts(&mut self) -> Value {
+        self.shell.inspect_shortcuts(self.eng.now_ms())
+    }
+
     fn process_wm_events(&mut self, events: Vec<WmEvent>) {
         self.shell.handle_wm_events(self.eng, events, self.fx);
         self.settle();

@@ -133,6 +133,7 @@ impl WmState {
                 events.push(WmEvent::SettingsChanged);
             }
             WmCommand::NoEffect(why) => return Err(CommandError::Failed(why)),
+            WmCommand::ForgetShortcuts(app) => events.push(WmEvent::ShortcutsForgotten { app }),
             WmCommand::CloseConfigError => events.push(WmEvent::ConfigErrorClosed),
             WmCommand::ReloadConfig => self.ask_reload(events)?,
             WmCommand::Exit => events.push(WmEvent::ExitRequested),

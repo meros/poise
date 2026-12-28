@@ -161,7 +161,7 @@ poise_style key.current "fill #689d6a; text #ffffff"
 | Part | What it is |
 | --- | --- |
 | `*` | All of these but `key` and `button` |
-| `card` | `card.pin` ([pins](PINS.md)), `card.notice` (errors of the config), `card.welcome` (the first keys), `card.request` (what an agent asks) |
+| `card` | `card.pin` ([pins](PINS.md)), `card.notice` (errors of the config), `card.welcome` (the first keys), `card.request` (what an agent or an app asks) |
 | `label` | `label.overview` and `label.switcher` (below a workspace), `label.search` (the search field) |
 | `tag` | `tag.resize` (the size of a window), `tag.share` (the shares beside an edge), `tag.agent` |
 | `title` | The titles of tabs and title bars. Only `text`, `text_soft`, `danger`, `material` and `fill` count |
@@ -369,6 +369,7 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `poise_approve`, `poise_reject` | Says yes or no to what an AI agent asks, shown at the top of the screen. Only alone in a `bindsym` or `bindcode`, and without a default key: see [AI_AGENTS.md](AI_AGENTS.md#approve-or-reject) |
 | `poise_private_layer <namespace> on\|off\|auto` | As the setting, which wins where the config has it. It stays, also over a reload and a live switch |
 | `poise_config_error close` | Takes the box with the errors of the config off the screen |
+| `poise_forget_shortcuts <app>\|all` | Takes back the shortcuts you allowed to an app, or to all. `poisectl shortcuts` lists them |
 | `floating_snap on\|off\|toggle` | As the setting |
 
 Other commands that start with `poise_`, such as `poise_screenshot` and `poise_click`, are for tests
