@@ -281,8 +281,8 @@ shell that it goes into, and the engine draws, paces and covers them like those 
 
 ## Shortcuts of apps
 
-An app can have keys that work while another window has the focus, such as push-to-talk. A portal asks
-for them with `poise_global_shortcuts_v1`
+An app can have keys that work while another window has the focus, such as push-to-talk. `poise-portal`
+asks for them with `poise_global_shortcuts_v1`
 ([`poise-global-shortcuts-v1.xml`](../../crates/poise-backend/protocols/poise-global-shortcuts-v1.xml)).
 The engine only translates; the shell decides (`Event::ShortcutsAsked`, `Effect::TellShortcuts`).
 

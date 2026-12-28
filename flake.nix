@@ -119,7 +119,7 @@
             commonArgs
             // {
               doCheck = false;
-              cargoExtraArgs = "--locked --bin poise --bin poisectl --bin poise-host";
+              cargoExtraArgs = "--locked --bin poise --bin poisectl --bin poise-host --bin poise-portal";
               cargoCheckExtraArgs = "";
               cargoBuildExtraArgs = "";
             }
@@ -129,7 +129,7 @@
             // {
               cargoArtifacts = releaseCargoArtifacts;
               doCheck = false;
-              cargoExtraArgs = "--bin poise --bin poisectl --bin poise-host";
+              cargoExtraArgs = "--bin poise --bin poisectl --bin poise-host --bin poise-portal";
             }
           );
           # Reads the vendored crates and builds nothing.
@@ -227,6 +227,8 @@
                 clippy
                 rustfmt
                 cargo-nextest
+                # The tests of poise-portal have a bus of their own.
+                dbus
                 just
                 python3
                 wayland-protocols

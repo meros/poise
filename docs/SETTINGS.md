@@ -369,7 +369,7 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `poise_approve`, `poise_reject` | Says yes or no to what an AI agent asks, shown at the top of the screen. Only alone in a `bindsym` or `bindcode`, and without a default key: see [AI_AGENTS.md](AI_AGENTS.md#approve-or-reject) |
 | `poise_private_layer <namespace> on\|off\|auto` | As the setting, which wins where the config has it. It stays, also over a reload and a live switch |
 | `poise_config_error close` | Takes the box with the errors of the config off the screen |
-| `poise_forget_shortcuts <app>\|all` | Takes back the shortcuts you allowed to an app, or to all. `poisectl shortcuts` lists them |
+| `poise_forget_shortcuts <app>\|all` | Takes back the shortcuts you allowed to an app, or to all. `poisectl shortcuts` lists them: see [GLOBAL_SHORTCUTS.md](GLOBAL_SHORTCUTS.md) |
 | `floating_snap on\|off\|toggle` | As the setting |
 
 Other commands that start with `poise_`, such as `poise_screenshot` and `poise_click`, are for tests

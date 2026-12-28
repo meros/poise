@@ -1,0 +1,23 @@
+[package]
+name = "poise-portal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Global shortcuts for apps under Poise, over D-Bus (xdg-desktop-portal)"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-channel = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+wayland-client = { workspace = true }
+wayland-scanner = { workspace = true }
+zbus = { workspace = true }
+
+[dev-dependencies]
+poise-harness = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }

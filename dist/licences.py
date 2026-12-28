@@ -4,7 +4,7 @@
   dist/licences.py > THIRD_PARTY_LICENCES.txt     in the checkout, after `cargo fetch`
 
 Reads what cargo resolved (or the output of `cargo metadata` in the file named as argument). Takes
-the crates that end up in the three programs: no build scripts, macros or test helpers.
+the crates that end up in the programs: no build scripts, macros or test helpers.
 """
 
 import json
@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-PROGRAMS = {"poise-compositor", "poisectl", "poise-host"}
+PROGRAMS = {"poise-compositor", "poisectl", "poise-host", "poise-portal"}
 NAMES = ("license", "licence", "copying", "notice", "copyright", "unlicense")
 
 
