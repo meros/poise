@@ -137,6 +137,7 @@ const ENDS: &[(&str, &[&str])] = &[
     ("zwlr_foreign_toplevel_manager_v1", &["finished"]),
     ("ext_foreign_toplevel_list_v1", &["finished"]),
     ("zwlr_output_manager_v1", &["finished"]),
+    ("poise_global_shortcuts_session_v1", &["closed"]),
 ];
 
 const ONCE_EVENTS: &[(&str, &[&str])] = &[
@@ -195,6 +196,13 @@ const PAIRS: &[PairRule] = {
         pair("zwp_locked_pointer_v1", "locked", "unlocked", &[]),
         pair("zwp_confined_pointer_v1", "confined", "unconfined", &[]),
         pair("ext_idle_notification_v1", "idled", "resumed", &[]),
+        // A microphone that opens while a key is down must not stay open.
+        pair(
+            "poise_global_shortcut_v1",
+            "pressed",
+            "released",
+            &[Same(0)],
+        ),
         pair(
             "zwp_keyboard_shortcuts_inhibitor_v1",
             "active",

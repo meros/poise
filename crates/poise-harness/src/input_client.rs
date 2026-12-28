@@ -1527,6 +1527,8 @@ mod tests {
         "ext_session_lock_manager_v1",
         // Other clients' windows and the clipboard without focus.
         "poise_window_view_manager_v1",
+        // Keys without focus. Sandboxed apps go through the portal, which says who they are.
+        "poise_global_shortcuts_manager_v1",
         "ext_foreign_toplevel_list_v1",
         "zwlr_foreign_toplevel_manager_v1",
         "zwlr_data_control_manager_v1",

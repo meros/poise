@@ -11,7 +11,7 @@ use poise_types::{OutputId, WindowId};
 
 use crate::input::{Axis, HitTarget, KeyId, KeyReadings, Modifiers, Switch};
 use crate::input_settings::InputDeviceInfo;
-use crate::{Edges, OutputInfo, WindowChanges, WindowInfo};
+use crate::{AskedShortcut, Edges, OutputInfo, ShortcutSession, WindowChanges, WindowInfo};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -175,6 +175,18 @@ pub enum Event {
     /// The engine's reply to the oldest [`crate::Effect::EngineCommand`] not yet answered:
     /// `None` when the command is not the engine's.
     EngineReply(Option<String>),
+    /// An app asks for shortcuts that work without focus. `app` is its app id, as the portal knows
+    /// it; it can be empty. `Handled::Yes`: the shell answers now or later, with
+    /// [`crate::Effect::TellShortcuts`]. After a live switch every app asks again.
+    ShortcutsAsked {
+        session: ShortcutSession,
+        app: String,
+        shortcuts: Vec<AskedShortcut>,
+    },
+    /// The app gave these shortcuts back, or went away.
+    ShortcutsGone {
+        session: ShortcutSession,
+    },
 }
 
 /// What [`Event::InputChanged`] tells, as sway's `input` event.

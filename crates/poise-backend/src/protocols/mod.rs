@@ -6,6 +6,7 @@ pub mod effect_shape;
 pub mod foreign_toplevel_list;
 pub mod foreign_toplevel_management;
 pub mod gamma_control;
+pub mod global_shortcuts;
 pub mod layer_shell;
 pub mod output_management;
 pub mod screencopy;

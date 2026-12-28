@@ -105,7 +105,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     cfg.shell = if float_shell {
         poise_shell_float::FloatShell::factory(config.engine_config(), config.terminal.clone())
     } else {
-        poise_shell_i3::ShellI3::factory(config, None)
+        let state = std::env::var_os("XDG_STATE_HOME").map(|_| poise_backend::safety::state_dir());
+        poise_shell_i3::ShellI3::factory_with_look(None, config, None, state)
     };
     // The host sees the end of this Poise when its control socket closes.
     let host = cfg.host.clone();

@@ -83,20 +83,23 @@ impl ShellI3 {
     /// Makes an i3 shell from `config` in each Poise process.
     #[must_use]
     pub fn factory(config: PoiseConfig, config_path: Option<PathBuf>) -> poise_shell::ShellFactory {
-        Self::factory_with_look(None, config, config_path)
+        Self::factory_with_look(None, config, config_path, None)
     }
 
-    /// [`Self::factory`] with the look of `--look`, which wins over the file.
+    /// [`Self::factory`] with the look of `--look`, which wins over the file, and the folder where
+    /// it remembers what the user allows.
     #[must_use]
     pub fn factory_with_look(
         look: Option<LookKind>,
         mut config: PoiseConfig,
         config_path: Option<PathBuf>,
+        state_dir: Option<PathBuf>,
     ) -> poise_shell::ShellFactory {
         config.appearance.look = look.unwrap_or(config.appearance.look);
         poise_shell::ShellFactory::new(move |args| {
             let animate = config.appearance.animates();
-            let mut shell = Self::new(config.clone(), config_path.clone(), animate);
+            let mut shell = Self::new(config.clone(), config_path.clone(), animate)
+                .keeping_state_in(state_dir.clone());
             shell.look_asked = look;
             shell.ai_socket_asked = args.ai_socket_asked;
             shell.set_sockets(args.ipc_socket.clone(), args.ai_socket.clone());
@@ -195,6 +198,7 @@ impl ShellI3 {
         self.ai_socket_stale = true;
 
         let mut events = self.apply_settings(had_own_gaps, fx);
+        self.shortcuts_after_reload(fx);
         events.extend(self.wm.apply(WmCommand::SetBindingMode("default".into())));
         self.handle_wm_events(eng, events, fx);
         // Also when the file is the same: a command may have changed an output since.

@@ -165,15 +165,7 @@ impl ShellI3 {
     /// The first key bound to `action`, as one writes it: `Super+Shift+y`.
     pub(crate) fn key_of(&self, action: &InputAction) -> Option<String> {
         let binding = self.keymap.bindings.iter().find(|b| b.action == *action)?;
-        let m = binding.modifiers;
-        let held = [
-            (m.super_key, "Super+"),
-            (m.ctrl, "Ctrl+"),
-            (m.alt, "Alt+"),
-            (m.shift, "Shift+"),
-            (m.mod5, "AltGr+"),
-        ];
-        let held: String = held.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
+        let held = crate::app_shortcuts::held(binding.modifiers);
         Some(visible(&format!("{held}{}", binding.key)))
     }
 

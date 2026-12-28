@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="poise_global_shortcuts_v1">
+  <copyright>
+    Copyright © 2026 Alexander Schrab
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <description summary="shortcuts of apps that work without focus">
+    The bridge between poise-portal, which speaks the GlobalShortcuts portal
+    with apps, and the compositor, which has the keys. An app names what it
+    wants to hear of and which keys it would like. The compositor asks the
+    user, gives out the keys, and tells when they go down and up.
+
+    The protocol is for a portal alone. It is not advertised to sandboxed
+    clients: they go through the portal, which says truthfully who they are.
+
+    The objects describe what the app wants, and the events what is so now.
+    Any event may come again with news, also one that was already sent: after
+    the compositor was replaced, every object is made again there and answered
+    again. A client compares with what it heard last.
+
+    Warning! The protocol described in this file is currently in the testing
+    phase. Backward compatible changes may be added together with the
+    corresponding interface version bump. Backward incompatible changes can
+    only be done by creating a new major version of the extension.
+  </description>
+
+  <interface name="poise_global_shortcuts_manager_v1" version="1">
+    <description summary="register shortcuts for apps"/>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the manager">
+        Existing sessions are not affected.
+      </description>
+    </request>
+
+    <request name="create_session">
+      <description summary="start a list of shortcuts for an app">
+        The app is named by its app id, as the portal knows it. What the user
+        allowed is remembered under that name. Without a name the session is
+        closed when it is bound.
+      </description>
+      <arg name="id" type="new_id" interface="poise_global_shortcuts_session_v1"/>
+      <arg name="app_id" type="string"/>
+    </request>
+  </interface>
+
+  <interface name="poise_global_shortcuts_session_v1" version="1">
+    <description summary="the shortcuts of one app">
+      Shortcuts are added first, and then asked for all at once with bind.
+    </description>
+
+    <enum name="error">
+      <entry name="already_bound" value="0" summary="a request that has to come before bind, or a second bind"/>
+      <entry name="duplicate_name" value="1" summary="two shortcuts with the same name"/>
+      <entry name="too_many" value="2" summary="more than 64 shortcuts"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="give the shortcuts back">
+        No event follows. What the user allowed stays remembered. A question
+        that waits for an answer goes away.
+      </description>
+    </request>
+
+    <request name="add_shortcut">
+      <description summary="add a shortcut to the list">
+        The name tells the app's shortcuts apart and stays the same between
+        sessions. The description is for the user. The trigger has the keys that
+        the app would like, as the freedesktop shortcuts specification writes
+        them (CTRL+SHIFT+a), or is empty.
+      </description>
+      <arg name="id" type="new_id" interface="poise_global_shortcut_v1"/>
+      <arg name="name" type="string"/>
+      <arg name="description" type="string"/>
+      <arg name="trigger" type="string"/>
+    </request>
+
+    <request name="bind">
+      <description summary="ask for the shortcuts">
+        The compositor may ask the user first, which can take any time. It
+        answers with allowed or closed.
+      </description>
+    </request>
+
+    <event name="allowed">
+      <description summary="the user allows the shortcuts">
+        Each shortcut has got its keys event before this one. A shortcut can be
+        allowed and still have no keys.
+      </description>
+    </event>
+
+    <event name="closed">
+      <description summary="the session is over">
+        The user said no or took back what was allowed, or the compositor cannot
+        ask. No further event comes for the session or its shortcuts, except
+        that a shortcut that is pressed is released first. The client should
+        destroy the objects.
+      </description>
+    </event>
+  </interface>
+
+  <interface name="poise_global_shortcut_v1" version="1">
+    <description summary="one shortcut"/>
+
+    <enum name="state">
+      <entry name="active" value="0" summary="the shortcut works"/>
+      <entry name="no_keys" value="1" summary="the app named no keys, or none that can be used"/>
+      <entry name="taken" value="2" summary="the user's config or another app has these keys"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the object">
+        The shortcut stays in the list of its session, and nobody hears of it.
+        Destroy the session to give the keys back.
+      </description>
+    </request>
+
+    <event name="keys">
+      <description summary="the keys of the shortcut">
+        Sent before allowed, and again when it changes, as after a reload of the
+        config. The text is for people ("Ctrl+Shift+A"), and is empty when the
+        app named no usable keys.
+      </description>
+      <arg name="text" type="string"/>
+      <arg name="state" type="uint" enum="state"/>
+    </event>
+
+    <event name="pressed">
+      <description summary="the keys went down">
+        Never sent while the session is locked.
+      </description>
+      <arg name="time" type="uint" summary="timestamp with millisecond granularity"/>
+    </event>
+
+    <event name="released">
+      <description summary="the keys came up">
+        Always follows pressed, also when the session is locked or the
+        compositor goes away while the keys are down.
+      </description>
+      <arg name="time" type="uint" summary="timestamp with millisecond granularity"/>
+    </event>
+  </interface>
+</protocol>

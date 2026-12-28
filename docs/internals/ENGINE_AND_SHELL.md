@@ -15,6 +15,7 @@ for the map.
 - [Motion and velocity](#motion-and-velocity)
 - [What is on the screen plays at full speed](#what-is-on-the-screen-plays-at-full-speed)
 - [Windows in a panel](#windows-in-a-panel)
+- [Shortcuts of apps](#shortcuts-of-apps)
 - [Who decides what](#who-decides-what)
 - [Who has the pointer](#who-has-the-pointer)
 - [The overview and swipes](#the-overview-and-swipes)
@@ -274,6 +275,28 @@ Inside, this is the clone node that the overview uses (`CloneNode`), placed by a
 The shell uses the same for cards of its own. `Shell::window_views` lists views, each with the node of the
 shell that it goes into, and the engine draws, paces and covers them like those of a panel.
 [Pins](../PINS.md) are made this way.
+
+## Shortcuts of apps
+
+An app can have keys that work while another window has the focus, such as push-to-talk. A portal asks
+for them with `poise_global_shortcuts_v1`
+([`poise-global-shortcuts-v1.xml`](../../crates/poise-backend/protocols/poise-global-shortcuts-v1.xml)).
+The engine only translates; the shell decides (`Event::ShortcutsAsked`, `Effect::TellShortcuts`).
+
+- **The config comes first.** A key that it binds is never an app's, in any mode. The app is told that the
+  key is taken, and gets it when a reload frees it. Of two apps, the one that asked first has the key.
+- **Only a real keyboard counts,** not a virtual one and not a command. While the session is locked or away,
+  or a window has the shortcuts for itself (a remote desktop), no app hears a key.
+- **A press is always followed by a release,** also when the session locks, the config takes the key, or Poise
+  dies. In the last case `poise-host` sends it.
+- **Some keys need Ctrl, Alt or Super:** all but the function keys, the media keys and a few like Pause. Otherwise
+  an app could take a key that one writes with.
+- **What was allowed** is in `global-shortcuts.json` in Poise's state folder, by app id and with the words and
+  keys that the app gave. Anything else is refused.
+
+The protocol describes what an app wants, and any of its events may come again. So the ledger of
+[`poise-host`](LIVE_SWITCH.md) needs no knowledge of it: the next Poise gets the same requests, finds
+them allowed, and answers.
 
 ## Who decides what
 

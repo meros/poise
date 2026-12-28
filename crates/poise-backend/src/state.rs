@@ -53,6 +53,7 @@ use crate::protocols::alpha_modifier::AlphaModifierGlobalState;
 use crate::protocols::color_management::ColorManagementState;
 use crate::protocols::effect_shape::EffectShapeGlobalState;
 use crate::protocols::foreign_toplevel_list::ForeignToplevelList;
+use crate::protocols::global_shortcuts::GlobalShortcuts;
 use crate::protocols::layer_shell::LayerShellGlobalState;
 use crate::protocols::screencopy::ScreencopyState;
 use crate::protocols::window_view::WindowViewGlobalState;
@@ -211,6 +212,7 @@ pub struct PoiseState {
     _window_view_state: WindowViewGlobalState,
     /// Windows that the scene draws inside the surfaces of clients.
     pub(crate) window_views: window_views::WindowViews,
+    pub(crate) global_shortcuts: GlobalShortcuts,
     pub color_management_state: ColorManagementState,
     pub input_protocols: InputProtocolState,
     pub(crate) input_devices: crate::input_devices::InputDevices,
@@ -490,6 +492,7 @@ impl PoiseState {
         let effect_shape_state = EffectShapeGlobalState::new::<Self>(&display_handle);
         let alpha_modifier_state = AlphaModifierGlobalState::new::<Self>(&display_handle);
         let window_view_state = WindowViewGlobalState::new(&display_handle);
+        let global_shortcuts = GlobalShortcuts::new(&display_handle);
         let color_management_state = ColorManagementState::new::<Self>(&display_handle);
         let input_protocols = InputProtocolState::new(&display_handle, &config.input);
         let desktop_compat = DesktopCompatState::new(&display_handle, &primary_selection_state);
@@ -565,6 +568,7 @@ impl PoiseState {
             alpha_modifier_state,
             _window_view_state: window_view_state,
             window_views: window_views::WindowViews::default(),
+            global_shortcuts,
             color_management_state,
             input_protocols,
             input_devices,
