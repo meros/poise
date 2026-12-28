@@ -378,6 +378,26 @@
                 touch $out
               '';
 
+          # Which commit the owner's computer installs by itself, and when.
+          auto-live =
+            pkgs.runCommand "poise-auto-live"
+              {
+                nativeBuildInputs = with pkgs; [
+                  git
+                  jq
+                  python3
+                  shellcheck
+                  util-linux
+                ];
+              }
+              ''
+                cp ${./dev/auto-live.sh} auto-live.sh
+                cp ${./dev/test-auto-live.py} test-auto-live.py
+                shellcheck auto-live.sh
+                python3 test-auto-live.py
+                touch $out
+              '';
+
           # Resolves the dependencies' features, so it needs the vendored crates, but builds nothing.
           bench-features = craneLib.mkCargoDerivation (
             {
