@@ -89,6 +89,10 @@ poisectl output eDP-1 hdr on     # within that time: keep it
 In HDR, Poise dims the picture itself, since the panel can ignore its backlight setting. How bright
 ordinary white is follows [`sdr_brightness`](SETTINGS.md#input-output-and-seat).
 
+After a sleep, the screen shows an SDR picture for about a second and then goes dark for a moment
+while HDR comes on. On the laptop where HDR was tried (eDP 1.5, Intel, `xe`), the screen stayed black
+when HDR came first. Poise's log then has `the computer slept; setting up the screen again`.
+
 ### If the picture is black
 
 - After `hdr try`, wait: it ends by itself.

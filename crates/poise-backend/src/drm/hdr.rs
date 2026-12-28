@@ -281,9 +281,23 @@ impl PretendHdr {
 
 /// How long a VT switch may take to pause the session before HDR comes back.
 const LEAVE_LIMIT: Duration = Duration::from_secs(2);
+/// How long a screen shows an SDR picture after a sleep before HDR comes on. After a console switch,
+/// which brings the picture back, it has shown one for 2 to 3 s; less than this was never tried.
+const SDR_AFTER_SLEEP: Duration = Duration::from_secs(1);
 /// Failed frames in a row that take an output that has shown HDR back to SDR. One can be a
 /// passing link problem after a resume.
 const MAX_FAILURES: u32 = 2;
+
+/// The way back to HDR after a sleep: a laptop's built-in OLED (eDP 1.5, `xe`, kernel 7.3.9) stayed
+/// black when its first picture after a sleep was HDR, though every commit and flip went well.
+/// HDR came back with a console switch, which lights the screen in SDR first. So does this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SdrFirst {
+    /// No SDR picture has shown since the sleep.
+    Waiting,
+    /// One shows, and HDR may come on then.
+    Until(Instant),
+}
 
 /// HDR on one connector: what is asked for, what the kernel has, and whether a frame has shown.
 ///
@@ -307,6 +321,7 @@ pub struct ConnectorHdrState {
     failures: u32,
     refused: Option<String>,
     left_at: Option<Instant>,
+    sdr_first: Option<SdrFirst>,
     /// Something above changed since the presenter last looked.
     dirty: bool,
 }
@@ -373,7 +388,7 @@ impl ConnectorHdrState {
     pub fn target(&self) -> Option<ColorDescription> {
         let leaving = self.left_at.is_some_and(|t| t.elapsed() < LEAVE_LIMIT);
         let wanted = self.setting.unwrap_or(HDR_BY_DEFAULT);
-        if !wanted || self.refused.is_some() || leaving {
+        if !wanted || self.refused.is_some() || leaving || self.sdr_first.is_some() {
             return None;
         }
         self.display.map(|d| d.description(self.sdr_white_nits))
@@ -537,6 +552,7 @@ impl ConnectorHdrState {
     /// The session is back (VT switch, resume): somebody else may have changed the connector.
     pub fn session_back<D: ControlDevice>(&mut self, dev: &D, conn: connector::Handle) {
         self.left_at = None;
+        self.sdr_first = None;
         if self.pretend.is_none() {
             self.applied = self.read_connector(dev, conn);
         }
@@ -544,9 +560,70 @@ impl ConnectorHdrState {
         self.dirty = true;
     }
 
+    /// The computer slept. A screen that is to show HDR, and every dark one, is set anew, whatever
+    /// the kernel says that its connector has. A lit SDR screen goes dark only when its connector is
+    /// not as it was. Returns whether HDR comes back later, after an SDR picture.
+    pub fn after_sleep<D: ControlDevice>(
+        &mut self,
+        dev: &D,
+        conn: connector::Handle,
+        lit: bool,
+    ) -> bool {
+        if self.forget_after_sleep(lit) && self.pretend.is_none() {
+            self.applied = self.read_connector(dev, conn);
+        }
+        self.sdr_first.is_some()
+    }
+
+    /// Returns whether the kernel is to be asked what the connector has.
+    fn forget_after_sleep(&mut self, lit: bool) -> bool {
+        self.sdr_first = None;
+        if self.target().is_some() {
+            self.sdr_first = Some(SdrFirst::Waiting);
+        }
+        let ask = lit && self.sdr_first.is_none();
+        if !ask {
+            self.applied = None;
+        }
+        self.shown = false;
+        self.dirty = true;
+        ask
+    }
+
+    /// Whether an SDR picture shows after a sleep, before HDR.
+    #[must_use]
+    pub const fn sdr_first_shows(&self) -> bool {
+        matches!(self.sdr_first, Some(SdrFirst::Until(_)))
+    }
+
+    /// Whether the SDR picture after a sleep has shown for long enough: the next frame turns HDR on.
+    #[must_use]
+    pub fn sdr_first_is_over(&mut self, now: Instant) -> bool {
+        let over = matches!(self.sdr_first, Some(SdrFirst::Until(at)) if now >= at);
+        if over {
+            self.sdr_first = None;
+            self.dirty = true;
+        }
+        over
+    }
+
+    /// When the loop must wake up to ask [`Self::sdr_first_is_over`].
+    #[must_use]
+    pub fn sdr_first_ends_in(&self, now: Instant) -> Option<Duration> {
+        match self.sdr_first {
+            Some(SdrFirst::Until(at)) => Some(at.saturating_duration_since(now)),
+            _ => None,
+        }
+    }
+
     /// Hand the screen over as SDR before a VT switch: the console, a greeter or another
     /// compositor would draw sRGB onto a screen that reads PQ.
     pub fn leave<D: ControlDevice>(&mut self, dev: &D, conn: connector::Handle) {
+        if self.sdr_first.take().is_some() {
+            // SDR already, and it stays so until the console has the screen.
+            self.left_at = Some(Instant::now());
+            return;
+        }
         if !self.on() {
             return;
         }
@@ -563,7 +640,10 @@ impl ConnectorHdrState {
     }
 
     /// A frame is on the screen. Returns `true` for the first one after HDR was turned on.
-    pub const fn frame_shown(&mut self) -> bool {
+    pub fn frame_shown(&mut self) -> bool {
+        if self.sdr_first == Some(SdrFirst::Waiting) && self.applied == Some(None) {
+            self.sdr_first = Some(SdrFirst::Until(Instant::now() + SDR_AFTER_SLEEP));
+        }
         let first = self.on() && !self.ever_shown;
         self.shown = true;
         self.ever_shown = true;
@@ -606,6 +686,7 @@ impl ConnectorHdrState {
             "on": self.on(),
             "setting": self.setting,
             "refused": self.refused,
+            "sdr_first": self.sdr_first.is_some(),
             "sdr_white_nits": self.sdr_white_nits,
             "peak_nits": self.display.map(|d| d.peak_nits),
             "pretend": self.pretend.map(|p| format!("{p:?}")),
@@ -721,6 +802,98 @@ mod tests {
         hdr.went_dark();
         assert!(!hdr.frame_failed());
         assert!(hdr.frame_failed());
+    }
+
+    /// The bug: HDR was on before the sleep, the kernel still has it on the connector, and lighting
+    /// the screen with nothing set anew left it black.
+    #[test]
+    fn after_a_sleep_the_screen_shows_sdr_before_hdr_comes_on_again() {
+        let mut hdr = state(PretendHdr::Accept);
+        turn_on(&mut hdr);
+        assert!(hdr.frame_shown());
+        let _ = hdr.take_dirty();
+        hdr.went_dark();
+
+        assert!(!hdr.forget_after_sleep(false));
+        assert!(hdr.take_dirty() && hdr.target().is_none());
+        assert!(hdr.must_switch(None), "set anew");
+        let now = Instant::now();
+        assert!(
+            !hdr.sdr_first_is_over(now + SDR_AFTER_SLEEP * 9),
+            "still dark"
+        );
+        assert_eq!(
+            hdr.sdr_first_ends_in(now),
+            None,
+            "a dark screen needs no timer"
+        );
+
+        hdr.applied = Some(None);
+        assert!(!hdr.frame_shown());
+        assert!(!hdr.sdr_first_is_over(now) && hdr.target().is_none());
+        assert!(hdr.sdr_first_ends_in(now).is_some());
+        assert!(!hdr.frame_shown(), "more frames do not make it longer");
+        let end = Instant::now() + SDR_AFTER_SLEEP;
+        assert!(hdr.sdr_first_is_over(end) && hdr.take_dirty());
+        assert_eq!(hdr.sdr_first_ends_in(end), None);
+        turn_on(&mut hdr);
+        assert!(hdr.on());
+    }
+
+    #[test]
+    fn a_frame_from_before_the_sleep_does_not_count_as_the_sdr_picture() {
+        let mut hdr = state(PretendHdr::Accept);
+        turn_on(&mut hdr);
+        assert!(!hdr.forget_after_sleep(true), "lit or not, HDR is set anew");
+        let _ = hdr.frame_shown();
+        assert_eq!(hdr.sdr_first_ends_in(Instant::now()), None);
+    }
+
+    #[test]
+    fn a_second_sleep_or_hdr_off_during_the_sdr_picture() {
+        let mut hdr = state(PretendHdr::Accept);
+        let sdr_shows = |hdr: &mut ConnectorHdrState| {
+            hdr.forget_after_sleep(false);
+            hdr.applied = Some(None);
+            let _ = hdr.frame_shown();
+            assert!(hdr.sdr_first_ends_in(Instant::now()).is_some());
+        };
+        sdr_shows(&mut hdr);
+        hdr.forget_after_sleep(true);
+        assert_eq!(hdr.sdr_first, Some(SdrFirst::Waiting), "from the start");
+        assert!(hdr.must_switch(None));
+
+        sdr_shows(&mut hdr);
+        hdr.set_setting(Some(false));
+        assert!(!hdr.must_switch(hdr.target().as_ref()));
+        assert!(hdr.sdr_first_is_over(Instant::now() + SDR_AFTER_SLEEP));
+        assert!(hdr.target().is_none(), "HDR does not come back");
+    }
+
+    #[test]
+    fn a_screen_in_sdr_is_set_anew_after_a_sleep_and_nothing_more() {
+        for setting in [None, Some(false)] {
+            let mut sdr = state(PretendHdr::Accept);
+            sdr.set_setting(setting);
+            let _ = sdr.take_dirty();
+            assert!(sdr.forget_after_sleep(true));
+            assert!(!sdr.must_switch(None), "a lit screen does not blink");
+            assert!(!sdr.forget_after_sleep(false));
+            assert!(sdr.take_dirty() && sdr.must_switch(None));
+            sdr.applied = Some(None);
+            let _ = sdr.frame_shown();
+            assert_eq!(sdr.sdr_first_ends_in(Instant::now()), None);
+        }
+    }
+
+    #[test]
+    fn power_off_and_on_without_a_sleep_switches_nothing() {
+        let mut hdr = state(PretendHdr::Accept);
+        turn_on(&mut hdr);
+        let _ = (hdr.frame_shown(), hdr.take_dirty());
+        hdr.went_dark();
+        assert!(!hdr.is_dirty());
+        assert!(!hdr.must_switch(hdr.target().as_ref()));
     }
 
     #[test]

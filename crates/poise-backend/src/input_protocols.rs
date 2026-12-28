@@ -197,7 +197,8 @@ impl PoiseState {
 
     /// `poise_motion_rel <dx> <dy>`, `poise_motion_abs <x> <y>`, `poise_key <evdev> <0|1>`,
     /// `poise_release_keys` (what a VT switch does to held keys),
-    /// `poise_test_session pause|resume` (a VT switch away and back; DRM on a `noop` seat only),
+    /// `poise_test_session pause|resume|sleep` (a VT switch away and back, or what follows a sleep;
+    /// DRM on a `noop` seat only),
     /// `poise_gesture swipe|pinch|hold <fingers> <dx> <dy> [scale] [rotation]`,
     /// `poise_inspect_input`.
     pub fn handle_input_ipc_command(&mut self, cmd: &str) -> Option<String> {
@@ -249,11 +250,12 @@ impl PoiseState {
                 Some(ok())
             }
             "poise_test_session" => {
-                self.test_session_switch = match tokens.next()? {
-                    "pause" => Some(false),
-                    "resume" => Some(true),
+                match tokens.next()? {
+                    "pause" => self.test_session_switch = Some(false),
+                    "resume" => self.test_session_switch = Some(true),
+                    "sleep" => self.test_sleep = true,
                     _ => return None,
-                };
+                }
                 Some(ok())
             }
             "poise_release_keys" => {

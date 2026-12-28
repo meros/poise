@@ -237,6 +237,8 @@ pub struct PoiseState {
     /// `poise_test_session pause|resume` asked the backend to act as on a VT switch. Only the
     /// DRM backend on a `noop` seat does.
     pub test_session_switch: Option<bool>,
+    /// `poise_test_session sleep`: act as after a sleep, on the same seats.
+    pub test_sleep: bool,
     pub pending_output_power: Vec<(OutputId, bool)>,
     /// Outputs that should be on, but whose last commit was refused.
     pub(crate) failed_to_light: HashSet<OutputId>,
@@ -584,6 +586,7 @@ impl PoiseState {
             pending_vt_switch: None,
             input_held: false,
             test_session_switch: None,
+            test_sleep: false,
             pending_output_power: Vec::new(),
             failed_to_light: HashSet::new(),
             pending_pointer_warps: Vec::new(),

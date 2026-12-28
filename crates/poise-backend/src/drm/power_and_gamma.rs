@@ -11,6 +11,33 @@ use crate::drm::gpu_restore::GpuMemory;
 use crate::state::PoiseState;
 
 impl DrmRuntime {
+    /// After a sleep, set up every screen again. Called before [`Self::apply_output_power`]: the lid
+    /// or a key may light a screen in the same turn of the loop.
+    pub(super) fn notice_sleep(&mut self, state: &mut PoiseState) {
+        let pretended = std::mem::take(&mut state.test_sleep) && self.test_session_switches;
+        let slept = self
+            .sleep_watch
+            .slept()
+            .or(pretended.then_some(std::time::Duration::ZERO));
+        // Away on another console, the return does more than this.
+        if let Some(slept) = slept.filter(|_| self.session_active) {
+            for p in self.presenters_mut() {
+                let sdr_first = p.after_sleep();
+                info!(
+                    output = %p.name,
+                    slept_ms = slept.as_millis() as u64,
+                    lit = p.power.lit(),
+                    sdr_first,
+                    "the computer slept; setting up the screen again"
+                );
+            }
+        }
+        let now = Instant::now();
+        for p in self.presenters_mut() {
+            p.needs_redraw |= p.hdr.sdr_first_is_over(now);
+        }
+    }
+
     /// Take over `output <name> power on|off` requests and disable the CRTCs that are due.
     pub(super) fn apply_output_power(&mut self, state: &mut PoiseState) {
         if state.pending_output_power.iter().any(|(_, on)| *on)
