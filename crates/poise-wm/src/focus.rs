@@ -404,9 +404,10 @@ impl WmState {
         }
     }
 
-    /// End fullscreen of whatever hides `id`, so that it can be focused.
+    /// End fullscreen of whatever hides `id`, so that it can be focused: what covers all outputs,
+    /// and then what covers the workspace.
     pub(crate) fn uncover(&mut self, id: NodeId, events: &mut Vec<WmEvent>) {
-        if let Some(cover) = self.obstructing_fullscreen(id) {
+        while let Some(cover) = self.obstructing_fullscreen(id) {
             self.set_fullscreen(cover, FullscreenMode::None, events);
         }
     }

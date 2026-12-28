@@ -810,7 +810,12 @@ impl WmState {
             return;
         }
         if mode.is_fullscreen() {
-            let covering = [self.global_fullscreen(), self.fullscreen_on(ws)];
+            // As in sway, what covers the workspace stays so below a part of it that covers all
+            // outputs, and shows again after that.
+            let below = self
+                .fullscreen_on(ws)
+                .filter(|o| mode != FullscreenMode::Global || !self.has_ancestor(id, *o));
+            let covering = [self.global_fullscreen(), below];
             for other in covering.into_iter().flatten().filter(|o| *o != id) {
                 self.end_fullscreen(other, events);
             }

@@ -21,6 +21,8 @@ version; older versions get none, and no support is promised ([../CONTRIBUTING.m
 
 - **Pins:** `poise_pin` keeps a workspace, or a part of a window, in sight as a small live picture.
   Click it to go there, drag it to move it. See [PINS.md](PINS.md).
+- **Fullscreen on all screens:** A window made fullscreen on all screens inside a fullscreen container
+  leaves that container fullscreen, as in sway: it covers its workspace again afterwards.
 - **Push-to-talk and other shortcuts of apps:** An app can have keys that work while you use another one.
   Poise asks you first. See [GLOBAL_SHORTCUTS.md](GLOBAL_SHORTCUTS.md).
 - **Tabs to tiles and back:** A window that was behind a tab now fades in on its tile, and fades out
