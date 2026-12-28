@@ -323,6 +323,8 @@ pub enum WmCommand {
     ForWindow(Box<WindowRule>),
     /// `hide_lone_tab toggle`; `on` and `off` are a [`Self::Set`].
     ToggleHideLoneTab,
+    /// `poise_reduced_motion reset`: as the config says again. `on` and `off` are a [`Self::Set`].
+    ResetReducedMotion,
     /// `poise_style <selector> "<property> <value>; ..."`.
     StylePart {
         selector: String,

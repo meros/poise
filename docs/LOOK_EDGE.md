@@ -148,7 +148,8 @@ Animations show where a window went. Nothing moves while the desktop is at rest.
   you choose another. It goes when the focus or layout changes.
 
 `poise_edge { animation move off }` makes a change of place or workspace a cut, and
-`animation_duration_ms 0` turns off all motion.
+`animation_duration_ms 0` turns off all motion, as does
+[`poise_reduced_motion on`](SETTINGS.md#reduced-motion), which keeps the times you set.
 
 The look is the crate `crates/poise-look-edge`.
 [internals/ENGINE_AND_SHELL.md](internals/ENGINE_AND_SHELL.md) explains how looks work.

@@ -79,6 +79,12 @@ impl Overrides {
         self.settings.push(setting);
     }
 
+    /// `poise_reduced_motion reset`.
+    pub(crate) fn reset_reduced_motion(&mut self) {
+        self.settings
+            .retain(|s| !matches!(s, Setting::ReducedMotion(_)));
+    }
+
     pub(crate) fn set_title_colors(&mut self, class: TitleClass, colors: TitleColors) {
         self.title_colors.retain(|(set, _)| *set != class);
         self.title_colors.push((class, colors));

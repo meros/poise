@@ -37,6 +37,9 @@ version; older versions get none, and no support is promised ([../CONTRIBUTING.m
 - **Style of Poise's own parts:** `poise_style`, or `[appearance.parts]`, sets the colours, corners, font
   and glass of pins, notices, tags and the labels of the overview and the switcher. A panel can send it.
   See [the parts beside the windows](SETTINGS.md#the-parts-beside-the-windows).
+- **Reduced motion:** `poise_reduced_motion on` puts everything in its place at once, and `off` gives
+  your own animations back. What your fingers or the pointer hold still follows them. A panel can send
+  it. See [Reduced motion](SETTINGS.md#reduced-motion).
 - **For panels:** Tags have the glass `tab-strip`, as titles do. Before, they took over the glass of a
   surface named `posture-bar`.
 - **Workspaces come in from the right place:** In the overview and the workspace switcher, a workspace

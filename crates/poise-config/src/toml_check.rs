@@ -10,7 +10,7 @@ use toml::{Table, Value};
 use crate::{ConfigWarning, PoiseConfig};
 
 /// Keys of `[appearance]` and its tables, and the settings with the same values.
-const APPEARANCE: [(&[&str], &str); 24] = [
+const APPEARANCE: [(&[&str], &str); 25] = [
     (&["border_width"], "default_border pixel"),
     (&["floating_border_width"], "default_floating_border pixel"),
     (&["corner_radius"], "corner_radius"),
@@ -18,6 +18,7 @@ const APPEARANCE: [(&[&str], &str); 24] = [
     (&["corner_exponent"], "poise_edge corner_shape"),
     (&["open_scale"], "poise_edge open_scale"),
     (&["animation_duration_ms"], "animation_duration_ms"),
+    (&["reduced_motion"], "poise_reduced_motion"),
     (&["blur", "enabled"], "blur"),
     (&["blur", "xray"], "blur_xray"),
     (&["blur", "passes"], "blur_passes"),

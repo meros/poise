@@ -81,6 +81,7 @@ Keep these out of a file that sway reads too, as sway reports them as errors.
 | `floating_snap` | `on`, `off` | `on` | A floating window dragged to an edge or a corner of the screen takes half or a quarter of it |
 | `poise_pin_size` | `small`, `medium`, `large` | `medium` | How large a [pin](PINS.md) may be |
 | `poise_pin_corner` | `top_left`, `top_right`, `bottom_left`, `bottom_right` | `bottom_right` | The corner for pins that you did not move |
+| `poise_reduced_motion` | `on`, `off` | `off` | Nothing moves or fades, whatever the times say: see [Reduced motion](#reduced-motion) |
 | `settle_hold_ms` | milliseconds | `50` | How long a layout change waits for the windows to draw at their new size. A drag and a resize key never wait. `0` never waits |
 
 `poise_edge` is described [below](#the-look-edge). Poise also adds the value
@@ -142,6 +143,20 @@ poise_edge {
 
 `animation_duration_ms` sets `open`, and `close` at two thirds of it, when they have no line of
 their own. `animation_duration_ms 0` turns off everything that moves, whatever `animation` says.
+
+## Reduced motion
+
+`poise_reduced_motion on` puts everything in its place at once: windows that open, close and move,
+workspaces, the overview, the workspace switcher, title bars, pins, rings and colours. Your own times
+stay as they are and count again with `off`.
+
+- **What you hold still follows you:** a swipe, a drag and a resize. When you let go, it is at its end
+  at once and does not glide there.
+- **As a command** it works at once, for a key or a [panel](PANELS.md#reduced_motion).
+  `poise_reduced_motion reset` takes back what commands set, so that the config counts again.
+- **Apps** have a setting of their own, such as GNOME's `enable-animations`. Poise neither reads nor
+  changes it.
+- In TOML it is `reduced_motion` under `[appearance]`.
 
 ## The parts beside the windows
 
@@ -406,6 +421,7 @@ These take the same values as the setting, work at once and last until a `reload
 - `shadow_blur_radius`, `shadow_offset`, `shadow_color`, `shadow_inactive_color`
 - `default_dim_inactive`, `dim_inactive_colors.unfocused`, `dim_inactive_colors.urgent`
 - `poise_pin_size`, `poise_pin_corner`
+- `poise_reduced_motion`, which also takes `reset`
 
 A new default for borders, blur, shadows or dimming does not reach a window that has its own.
 
@@ -622,6 +638,7 @@ hide_lone_tab = false
 spring_stiffness = 420.0
 animate_layout = true
 animation_duration_ms = 250.0
+reduced_motion = false
 open_scale = 0.92
 focused_border = { l = 0.74, c = 0.14, h = 235.0, alpha = 1.0 }    # Oklch
 

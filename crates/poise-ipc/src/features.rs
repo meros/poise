@@ -6,11 +6,12 @@
 use std::sync::OnceLock;
 
 /// Every name, in the order of the page.
-pub const FEATURES: [&str; 10] = [
+pub const FEATURES: [&str; 11] = [
     "layer_effects",
     "liquid_glass",
     "tab_strip",
     "part_styles",
+    "reduced_motion",
     "lock_fade",
     "private_windows",
     "config_event",
