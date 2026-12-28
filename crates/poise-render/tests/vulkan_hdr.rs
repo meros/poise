@@ -590,7 +590,7 @@ fn direct_scanout_demotes_on_color_space_mismatch_and_promotes_on_hdr10_match() 
 }
 
 #[test]
-fn lavapipe_vulkan_crossfade_surface_overlap_and_edge_fill() {
+fn lavapipe_vulkan_crossfade_surface_overlap_and_repeated_edges() {
     use poise_scene::CrossfadeParams;
 
     let width = 200u32;
@@ -644,8 +644,6 @@ fn lavapipe_vulkan_crossfade_surface_overlap_and_edge_fill() {
                 old_src_rect: None,
                 old_logical_size: (100.0, 100.0),
                 blend: 0.5,
-                edge_fill_color: Some(LinearRgba::new(0.0, 0.8, 0.0, 1.0)),
-                edge_fill_alpha: 1.0,
             }),
         },
         Rect::new(10.0, 10.0, 180.0, 100.0),
@@ -663,12 +661,10 @@ fn lavapipe_vulkan_crossfade_surface_overlap_and_edge_fill() {
         "overlap should blend red and blue in linear light: {overlap:?}"
     );
 
-    // Unpainted grow strip past both old (100) and new (140) -> local x=160 -> world x=170, y=60: green edge fill.
-    let grow_fill = frame.pixel(170, 60);
-    assert!(
-        grow_fill[1] > 180 && grow_fill[0] < 20 && grow_fill[2] < 20,
-        "grow overhang should show dominant green edge fill: {grow_fill:?}"
-    );
+    // Past both old (100) and new (140), local x=160 -> world x=170: the last pixels of both go
+    // on, and are mixed as they are where both cover.
+    let past = frame.pixel(170, 60);
+    assert_eq!(past, overlap, "the frames repeat their last pixels");
 }
 
 /// Unrounded rects get exact box-filter coverage on Vulkan as on GLES: sharp on whole pixels, the

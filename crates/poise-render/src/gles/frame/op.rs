@@ -12,10 +12,9 @@ use super::Scissor;
 use crate::OutputPoolKey;
 use crate::backend::FrameStats;
 use crate::copies;
-use crate::edge_fill::edge_fill_texel;
 use crate::geometry::{
-    Outline, QuadShape, quad_local_units, quad_transform, shown_size, texture_quad_transform,
-    whole_shown,
+    Outline, QuadShape, picture_size, quad_local_units, quad_transform, shown_size,
+    texture_quad_transform, whole_shown,
 };
 use crate::gles::ImportedTexture;
 use crate::gles::pipeline::GlesPipeline;
@@ -428,8 +427,6 @@ impl GlesPipeline {
             world_transform,
             world_bounds,
             blend,
-            edge_fill_color,
-            edge_fill_alpha,
             opacity,
             clip,
             srgb_blend,
@@ -451,15 +448,10 @@ impl GlesPipeline {
         let color_xform = self
             .space
             .surface_transform(color_description, *rendering_intent);
-        let edge_fill = edge_fill_texel(
-            edge_fill_color
-                .or_else(|| self.edge_color_cache.get(&old_buffer.id).copied())
-                .unwrap_or(NO_PICTURE),
-        );
         // A frame whose texture is gone stands in for itself on both sides: still 1:1,
         // never stretched over the clip.
-        let old_size = (old_logical_size.0 * on.scale, old_logical_size.1 * on.scale);
-        let new_size = (new_logical_size.0 * on.scale, new_logical_size.1 * on.scale);
+        let old_size = picture_size(*old_logical_size, world_transform, on.scale);
+        let new_size = picture_size(*new_logical_size, world_transform, on.scale);
         let pair = match (tex_old, tex_new) {
             (Some(o), Some(n)) => Some((
                 (o, o.opaque || old_buffer.opaque, *old_src_rect, old_size),
@@ -491,8 +483,6 @@ impl GlesPipeline {
                     new.2,
                     new.3,
                     blend,
-                    edge_fill,
-                    *edge_fill_alpha,
                     *opacity,
                     phys_clip,
                     *srgb_blend,

@@ -1,6 +1,5 @@
 //! The pixels of a client's buffer, read on the CPU.
 
-use poise_math::LinearRgba;
 use poise_render::RgbaFrame;
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::utils::{Buffer as RendererBuffer, RendererSurfaceStateUserData};
@@ -80,23 +79,6 @@ pub(crate) fn decode_shm_buffer_rgba(buffer: &WlBuffer) -> Option<RgbaFrame> {
         out = RgbaFrame::from_rgba(w, h, rgba).ok();
     });
     out
-}
-
-/// The edge colour of a `wl_shm` frame, read in place.
-pub(super) fn sample_shm_edge_color(
-    slice: &[u8],
-    stride: usize,
-    width: u32,
-    height: u32,
-    swap_rb: bool,
-    opaque: bool,
-) -> Option<LinearRgba> {
-    poise_scene::dominant_edge_color(width, height, |x, y| {
-        let i = y * stride + x * 4;
-        let [r, g, b, a] = [slice[i], slice[i + 1], slice[i + 2], slice[i + 3]];
-        let a = if opaque { 255 } else { a };
-        if swap_rb { [b, g, r, a] } else { [r, g, b, a] }
-    })
 }
 
 #[must_use]

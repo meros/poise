@@ -163,6 +163,8 @@ Full steps are in [INSTALL.md](INSTALL.md).
 - **Resize tiles with the mouse:** Drag the edge between two tiles, or the corner where edges meet.
   Super and a right-drag inside a tile moves its nearest edges. A double-click makes both sides
   equal, and Esc puts the sizes back. [How it works](LAYOUTS.md#resizing-tiles-with-the-mouse)
+- **No holes while you resize:** A window whose app is slower than your hand repeats its last row and
+  column of pixels until the app has drawn the new size. The wallpaper no longer shows through there.
 
 #### Look and motion
 

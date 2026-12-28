@@ -101,6 +101,12 @@ impl Client {
         for y in 0..bh {
             rgba.extend_from_slice(&rows[(y / cell) % 2]);
         }
+        // The last pixels, which repeat where the picture does not reach, are no cells.
+        for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
+            if i % bw == bw - 1 || i / bw == bh - 1 {
+                px.copy_from_slice(&[0, 0, 255, 255]);
+            }
+        }
         self.client.stage_viewport_destination((w, h));
         self.client
             .commit_rgba_shm_buffer(bw as u32, bh as u32, &rgba);

@@ -76,6 +76,7 @@ mod pointer_rebase;
 mod popup_arrival;
 mod popup_position;
 mod private_windows;
+mod resize_lag;
 mod resize_no_stretch;
 mod resize_translucent;
 mod runtime_lifecycle;

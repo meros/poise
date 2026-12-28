@@ -118,8 +118,9 @@ made 3203 of them in a run of the benchmark (`tiled_resize_40hz`, 40 windows), m
 of windows that change size at each step, and cost about 0.5 ms for each frame.
 
 After 0.9 the renderer keeps small memory it is done with (up to 1 MB each, 16 MB in all) for the
-next allocation of its type, and samples the edge colours of a frame in kept images with one wait
-for the GPU instead of one for each window. **Confirmed:** 300 kernel objects in that run instead
+next allocation of its type. It also sampled the edge colours of a frame with one wait for the GPU
+instead of one for each window; now it samples none, since a picture repeats its last pixels in the
+shader. **Confirmed**, before that last step: 300 kernel objects in that run instead
 of 3203. **Not confirmed:** the CPU time. The runs were made while the laptop was in use, with
 spreads of 20 to 58 %, and none was made on a quiet machine. Memory at rest
 is as before (the renderer's own count the same, the kernel's within 2 %). While windows are

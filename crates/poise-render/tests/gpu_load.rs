@@ -116,8 +116,6 @@ fn graph(size: (u32, u32), front: BufferHandle, old: Option<BufferHandle>) -> Re
                 old_src_rect: None,
                 old_logical_size: (old_buffer.width as f32, old_buffer.height as f32),
                 blend: 0.5,
-                edge_fill_color: None,
-                edge_fill_alpha: 1.0,
             }),
         },
         None => SceneNodeKind::SurfaceInstance {

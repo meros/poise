@@ -103,8 +103,8 @@ pub enum DrawOp {
         rendering_intent: RenderingIntent,
     },
     /// Single-pass overlap-only resize crossfade (SwayFX PR #48 + PR #54) blending `old_buffer`
-    /// and `new_buffer` at native 1:1 pixels (or scaled for mixed-sign resizes), with optional
-    /// dominant edge-color fill covering the newly exposed unpainted grow strip.
+    /// and `new_buffer` at native 1:1 pixels, each repeating its last pixels where it does not
+    /// reach. With one buffer as both, a window whose client lags behind its size.
     CrossfadeSurface {
         node_id: SceneNodeId,
         surface: SurfaceId,
@@ -118,8 +118,6 @@ pub enum DrawOp {
         world_transform: Mat4,
         world_bounds: Rect,
         blend: f32,
-        edge_fill_color: Option<LinearRgba>,
-        edge_fill_alpha: f32,
         opacity: f32,
         clip: Option<Squircle>,
         srgb_blend: bool,

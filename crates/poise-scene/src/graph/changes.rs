@@ -294,13 +294,6 @@ fn hash_kind(h: &mut Fingerprint, kind: &SceneNodeKind) {
             hash_f32(h, params.old_logical_size.0);
             hash_f32(h, params.old_logical_size.1);
             hash_f32(h, params.blend);
-            if let Some(c) = params.edge_fill_color {
-                1u8.hash(h);
-                hash_linear_rgba(h, c);
-            } else {
-                0u8.hash(h);
-            }
-            hash_f32(h, params.edge_fill_alpha);
         }
         SceneNodeKind::LayerSurface { surface, namespace } => {
             surface.hash(h);

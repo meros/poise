@@ -704,6 +704,7 @@ uniform vec4 u_old_src_uv;
 uniform int u_old_y_inverted;
 uniform int u_old_opaque;
 uniform vec2 u_old_size_px;
+uniform vec2 u_old_texels; // The size of the whole buffer
 
 uniform "#,
             $new_sampler,
@@ -712,10 +713,9 @@ uniform vec4 u_new_src_uv;
 uniform int u_new_y_inverted;
 uniform int u_new_opaque;
 uniform vec2 u_new_size_px;
+uniform vec2 u_new_texels;
 
 uniform float u_blend;
-uniform vec4 u_edge_fill_color; // As a texel of the client's buffer: encoded, premultiplied
-uniform float u_edge_fill_alpha;
 
 uniform int u_srgb_blend;
 uniform vec2 u_rect_size;
@@ -761,7 +761,7 @@ bool encoded_mode() {
             squircle_sdf_glsl!(),
             r#"
 // Decode a premultiplied texel into `(premul_working_linear_rgb, coverage)`. The only way in for
-// the old frame, the new one and the edge fill, so equal colours stay equal whichever covers.
+// the old frame and the new one, so equal colours stay equal whichever covers.
 vec4 decode_sample(vec4 s, int is_opaque) {
     float a = (is_opaque != 0) ? 1.0 : clamp(s.a, 0.0, 1.0);
     if (u_src_tf == 6) {
@@ -799,8 +799,16 @@ vec4 over_encoded(vec4 src, vec4 dst) {
 }
 #endif
 
+// Where in `src` of a texture of `texels` a point of the frame lies. Beyond the frame it is the
+// middle of its last row or column, which so repeats: what lies past it in the buffer (a client's
+// own shadow) never shows.
+vec2 frame_uv(vec2 norm_uv, vec4 src, vec2 texels) {
+    vec2 inset = min(0.5 / max(texels, vec2(1.0)), src.zw * 0.5);
+    return clamp(src.xy + norm_uv * src.zw, src.xy + inset, src.xy + src.zw - inset);
+}
+
 vec4 sample_old_at(vec2 norm_uv) {
-    vec2 uv = u_old_src_uv.xy + clamp(norm_uv, vec2(0.0), vec2(1.0)) * u_old_src_uv.zw;
+    vec2 uv = frame_uv(norm_uv, u_old_src_uv, u_old_texels);
     if (u_old_y_inverted != 0) {
         uv.y = 1.0 - uv.y;
     }
@@ -808,7 +816,7 @@ vec4 sample_old_at(vec2 norm_uv) {
 }
 
 vec4 sample_new_at(vec2 norm_uv) {
-    vec2 uv = u_new_src_uv.xy + clamp(norm_uv, vec2(0.0), vec2(1.0)) * u_new_src_uv.zw;
+    vec2 uv = frame_uv(norm_uv, u_new_src_uv, u_new_texels);
     if (u_new_y_inverted != 0) {
         uv.y = 1.0 - uv.y;
     }
@@ -826,21 +834,11 @@ void main() {
         }
     }
 
-    // Never stretch: each frame is drawn 1:1 at its own size from the clip's top-left corner.
-    // Where both cover, the old one fades into the new; where only one does, it fades to or from
-    // the old content's edge colour, which also fills what neither covers.
-    vec2 old_sz = max(u_old_size_px, vec2(1.0));
-    vec2 new_sz = max(u_new_size_px, vec2(1.0));
-    bool in_old = v_local_px.x <= old_sz.x && v_local_px.y <= old_sz.y;
-    bool in_new = v_local_px.x <= new_sz.x && v_local_px.y <= new_sz.y;
+    // Never stretch: each frame is drawn 1:1 at its own size from the clip's top-left corner, and
+    // repeats its last pixels, alpha and all, where it does not reach.
     float b = clamp(u_blend, 0.0, 1.0);
-    vec4 fill_c = decode_sample(u_edge_fill_color * u_edge_fill_alpha, 0);
-
-    if (!in_old && !in_new && fill_c.a <= 0.001) {
-        discard;
-    }
-    vec4 from = in_old ? sample_old_at(v_local_px / old_sz) : fill_c;
-    vec4 to = in_new ? sample_new_at(v_local_px / new_sz) : fill_c;
+    vec4 from = sample_old_at(v_local_px / max(u_old_size_px, vec2(1.0)));
+    vec4 to = sample_new_at(v_local_px / max(u_new_size_px, vec2(1.0)));
 
 #if defined(POISE_FETCH)
     vec4 dst = frag_color;

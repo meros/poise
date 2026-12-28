@@ -7,9 +7,9 @@ use super::copies::srgb_to;
 use super::{Canvas, Colors, FrameContext, Sampled, clip_params, covers, quad_params};
 use crate::backend::RenderError;
 use crate::copies;
-use crate::edge_fill::edge_fill_texel;
 use crate::geometry::{
-    Outline, QuadShape, quad_local_units, shown_size, texture_quad_transform, whole_shown,
+    Outline, QuadShape, picture_size, quad_local_units, shown_size, texture_quad_transform,
+    whole_shown,
 };
 use crate::graph::{CursorPlanePlan, DrawOp, RenderGraph, SceneSpace, snapped_src};
 use crate::vulkan::device::Image;
@@ -218,8 +218,6 @@ impl FrameContext<'_> {
             world_transform,
             world_bounds,
             blend,
-            edge_fill_color,
-            edge_fill_alpha,
             opacity,
             clip,
             srgb_blend,
@@ -248,7 +246,7 @@ impl FrameContext<'_> {
                 texture,
                 opaque: texture.opaque || buffer.opaque,
                 src,
-                size: (size.0 * scale, size.1 * scale),
+                size: picture_size(size, world_transform, scale),
             })
         };
         let old = side(old_buffer, *old_src_rect, *old_logical_size);
@@ -263,18 +261,13 @@ impl FrameContext<'_> {
                 return self.draw_missing(rec, canvas, m, size, colors, *opacity, clip);
             }
         };
-        let edge = edge_fill_color
-            .or_else(|| self.edge_colors.get(&old_buffer.id).copied())
-            .unwrap_or(MISSING);
         let color = colors
             .space
             .surface_transform(color_description, *rendering_intent);
         let (radius, exponent) = clip_params(clip);
         let (old_image, old_inverted) = old.texture.rgb();
         let (new_image, new_inverted) = new.texture.rgb();
-        let program = if *srgb_blend
-            && (!old.opaque || !new.opaque || *opacity < 0.999 || *edge_fill_alpha > 0.001)
-        {
+        let program = if *srgb_blend && (!old.opaque || !new.opaque || *opacity < 0.999) {
             Program::CrossfadeFetch
         } else {
             Program::Crossfade
@@ -288,13 +281,13 @@ impl FrameContext<'_> {
                 u_old_y_inverted: old_inverted,
                 u_old_opaque: i32::from(old.opaque),
                 u_old_size_px: [old.size.0.max(1.0), old.size.1.max(1.0)],
+                u_old_texels: old.texture.texels(),
                 u_new_src_uv: new.texture.source_uv(new.src),
                 u_new_y_inverted: new_inverted,
                 u_new_opaque: i32::from(new.opaque),
                 u_new_size_px: [new.size.0.max(1.0), new.size.1.max(1.0)],
+                u_new_texels: new.texture.texels(),
                 u_blend: blend.clamp(0.0, 1.0),
-                u_edge_fill_color: edge_fill_texel(edge),
-                u_edge_fill_alpha: edge_fill_alpha.clamp(0.0, 1.0),
                 u_srgb_blend: i32::from(*srgb_blend),
                 u_rect_size: [size.0, size.1],
                 u_corner_radius: radius,
