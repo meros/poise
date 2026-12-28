@@ -330,6 +330,27 @@ fn a_border_that_goes_leaves_nothing() {
     }
 }
 
+/// In an overview that turns back and forth, tabs become a split again and one of its windows
+/// goes to another workspace.
+#[test]
+fn a_window_leaves_former_tabs_in_the_overview_from_where_it_is() {
+    let mut rig = Rig::new();
+    rig.overview();
+    rig.pass(0.0);
+    rig.run("layout tabbed");
+    for _ in 0..3 {
+        rig.overview();
+        rig.pass(0.0);
+    }
+    rig.run("layout toggle split");
+    rig.frames(1);
+    let before = rig.drawn();
+    rig.run("[title=^w2$] move container to workspace 2");
+    let now = rig.drawn();
+    let by = moved(&before, &now);
+    assert!(by < 0.6, "{by}: {before:?} to {now:?}");
+}
+
 /// Without fullscreen: the overview leaves an output that has it out, and all of that output jumps
 /// back to its place. `follow.rs` of the look has fullscreen without the overview.
 const STEPS: &[&str] = &[
