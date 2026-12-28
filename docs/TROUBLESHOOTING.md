@@ -22,6 +22,10 @@ and how to report one.
 | You cannot log in to Poise | On a console: `touch ~/.config/poise/no-host`, then log in again. Poise then runs without `poise-host` |
 | None of this helps | Choose another session in the login screen |
 
+Poise itself reads both key combinations, so they work only while it still answers. If neither does and
+`poise-host` has not helped after 20 seconds, log in from another computer with ssh and run
+`pkill -TERM poise-host`, or hold the power button.
+
 If `~/.config/poise` does not exist, create it first with `mkdir -p ~/.config/poise`.
 
 Don't run `pkill poise`: asking Poise to stop ends the session. To try out a crash, take `poise_pid`
@@ -53,11 +57,11 @@ For more detail, set `POISE_LOG` before Poise starts, for example `POISE_LOG=deb
 ## Common problems
 
 **A setting does nothing.** Mistakes show in a box at the top of the screen, with the file and line.
-A sway setting that has no effect in Poise is only logged; `poise --check-config` lists them all.
+A sway setting that has no effect in Poise is only logged; `poise --check-config` names each kind.
 [SETTINGS.md](SETTINGS.md) says what each setting does.
 
-**Poise starts with the wrong keys or no wallpaper.** It could not read the config and used its
-defaults. The box at the top of the screen says why. Fix the file, then run `poisectl reload`.
+**Poise starts with the wrong keys or no wallpaper.** It could not read the config file and used
+its defaults. The box at the top of the screen says why. Fix the file, then run `poisectl reload`.
 
 **A screen stays dark.** Poise drives one graphics card, and the log names the screens it leaves
 out. Otherwise, look for the screen in `poisectl debug dump`.
@@ -91,6 +95,7 @@ This collects logs, crash reports and facts about the computer in one file, and 
 Nothing is sent anywhere. The file holds window titles and app names, so look through it before you
 give it to anybody; `ABOUT.txt` inside says what is where.
 
-Add what you did, what you saw, on which screen, and when. [CONTRIBUTING.md](../CONTRIBUTING.md)
-says where bugs and contributions go. For a security problem, such as a way past the lock screen,
+Add what you did, what you saw, on which screen, and when. There is no issue
+tracker: a problem reaches the project with a pull request, also a draft that only describes or tests
+it ([CONTRIBUTING.md](../CONTRIBUTING.md)). For a security problem, such as a way past the lock screen,
 follow [SECURITY.md](../SECURITY.md) and do not post it in public.

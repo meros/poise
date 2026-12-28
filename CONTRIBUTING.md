@@ -19,7 +19,8 @@ just check           # format, crate rules, clippy
 just pr              # the same, and the tests of the crates you changed
 ```
 
-GitHub runs every test on the pull request. [Testing](docs/internals/TESTING.md) covers the test
+GitHub runs all Rust tests on a pull request that changes code. The package and the tests in virtual
+machines run after the merge. [Testing](docs/internals/TESTING.md) covers the test
 levels, running without a screen, and what only a real screen can show.
 
 - Find your way with [Which file to open](docs/internals/ARCHITECTURE.md#which-file-to-open).
@@ -33,5 +34,6 @@ levels, running without a screen, and what only a real screen can show.
 
 `poisectl report` collects logs, crash reports and system facts in one file on your computer. It holds
 window titles and app names, so read it before you share any of it.
-[Troubleshooting](docs/TROUBLESHOOTING.md) may already have the answer. Security problems go through
+[Troubleshooting](docs/TROUBLESHOOTING.md) may already have the answer. To tell the project about a
+problem, open a draft pull request, with a fix, a failing test or only a description. Security problems go through
 [SECURITY.md](SECURITY.md).

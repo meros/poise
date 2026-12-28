@@ -46,7 +46,8 @@ poise-host --admin-socket $XDG_RUNTIME_DIR/wayland-1.host ctl switch
 `poise-host ctl switch -- <poise> <arguments>`. A later `ctl switch` without a command, and a
 restart after a crash, use the same arguments again.
 
-**To log in without the host,** run `touch ~/.config/poise/no-host`. A crash then ends the session,
+**To log in without the host,** run
+`mkdir -p ~/.config/poise && touch ~/.config/poise/no-host`. A crash then ends the session,
 as it does in sway.
 
 A switch does not replace `poise-host` itself, `poise-session` or the login screen. Those change at
@@ -86,7 +87,7 @@ keeps what you changed with commands since the config was last read:
 | --- | --- |
 | `output`: `bg`, `mode`, `scale`, `position`, `transform`, `adaptive_sync`, `sdr_brightness`, `hdr off`, `enable`, `disable`, `power` | Yes, also when a program such as kanshi set them |
 | `output ... hdr on` | Over a switch. After a crash or a fallback HDR starts off, even if the config turns it on |
-| `poise_look`, `client.*`, `gaps`, `floating_snap`, `hide_lone_tab`, `poise_pin_size`, `poise_pin_corner`, `for_window`, `layer_effects` | Yes |
+| Other settings, such as `input`, `gaps`, `corner_radius`, `poise_look`, `client.*`, `for_window` and `layer_effects` | Yes |
 | `blur`, `shadows`, `poise_window_scale`, `poise_window_zoom`, `border`, `title_format`, marks | Yes, with the window |
 
 A `reload` goes back to the config, with [a few exceptions](SETTINGS.md#what-a-reload-keeps).
@@ -105,7 +106,7 @@ A new build has to prove itself. If it does not, the old one takes over again wi
 | Poise crashes later | The same build starts again at once. If a start fails within 10 seconds, the next attempts wait 200 ms, 1 s and 2 s |
 | Four starts in a row fail | The build before starts, if there is one. Otherwise the session ends at the login screen |
 | Poise does not answer for 20 seconds | It is stopped and started again |
-| The config is broken when Poise starts again | Poise uses its defaults. `reload` reads the file again |
+| The config has mistakes when Poise starts again | Poise leaves out the wrong lines, and uses its defaults only if it cannot read the file at all. `reload` reads it again |
 | One app cannot be moved within 15 seconds | That app is disconnected. The others stay |
 | `poise-host` does not start at login, crashes in the first minute, or no Poise runs under it | `poise-session` starts Poise without it |
 | `poise-host` crashes later | The session ends at the login screen |

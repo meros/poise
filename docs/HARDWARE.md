@@ -17,13 +17,14 @@ testing, and how to change the mode, refresh rate, HDR or renderer.
 | Hardware | Support |
 | --- | --- |
 | Intel graphics, `xe` driver | The reference platform |
+| Older Intel graphics, `i915` driver | Unverified |
 | AMD and NVIDIA graphics | Unverified |
 | x86_64 | Supported |
 | aarch64 | Unverified. It builds from the same code |
 | Several graphics cards | One is used. Screens on the others stay dark, with a line in the log |
-| Variable refresh rate | On for fullscreen windows by default. Unverified on physical screens |
+| Variable refresh rate | On for fullscreen windows by default. Unverified on real screens |
 | HDR | Opt-in, for screens and drivers that offer HDR10 |
-| Touchscreens and pens | Verified with simulated devices only |
+| Touchscreens and pens | Supported. Unverified with real devices |
 
 *Unverified* means that nothing rules it out, but nobody checks it as part of the project. Expect to
 find problems first.

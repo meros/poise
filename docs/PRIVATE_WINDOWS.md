@@ -5,7 +5,7 @@ chats, notes and password managers.
 
 ```
 for_window [app_id="org.keepassxc.KeePassXC"] poise_private on
-bindsym $mod+Shift+p poise_private toggle
+bindsym $mod+Shift+o poise_private toggle
 ```
 
 `poise_private on|always|off|toggle` works in a rule, on a key, or from a terminal with

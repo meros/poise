@@ -53,19 +53,20 @@ remembers its own arrangement, so you can try one and go back to the splits you 
 </table>
 
 A workspace can also be a [floating desktop](docs/LAYOUTS.md#floating-desktop) with title bars. In all
-of them you can drag tiles, resize them by their edges, and
+of them you can drag tiles, resize them with the mouse, and
 [zoom a single window](docs/LAYOUTS.md#zoom-any-window) without changing its place.
 
-## Your sway config, as it is
+## Start with your sway config
 
 Poise reads `~/.config/sway/config` if it has no config of its own, and answers on `SWAYSOCK`, so
 `swaymsg`, Waybar and most scripts work unchanged. Here it runs a plain sway config with Waybar:
 
 ![Poise with square borders, sway's tab titles and Waybar at the top](docs/assets/sway-config.webp)
 
-`poise --check-config` lists every line that is wrong or has no effect. A command that Poise cannot
-carry out fails and says why, so a script never mistakes it for success. [Sway compatibility](docs/SWAY_PARITY.md)
-lists the differences.
+Not every line counts. Poise ignores some settings, such as `mouse_warping` and bindings for mouse
+buttons, and has a few defaults of its own. `poise --check-config` names your mistakes and what has no
+effect. A command that Poise cannot carry out fails and says why, so a script can tell.
+[Sway compatibility](docs/SWAY_PARITY.md) lists the differences.
 
 ## Also in the box
 
@@ -113,7 +114,7 @@ the graphics card supports it and OpenGL ES elsewhere, from one set of shaders. 
 | The established i3-compatible compositor, with the widest use and the fewest surprises | [sway](https://github.com/swaywm/sway) |
 | Sway with blur, shadows and rounded corners, and little else changed | [SwayFX](https://github.com/WillPower3309/swayfx) |
 | Scrolling columns as the one model, thought through to the end | [niri](https://github.com/niri-wm/niri) |
-| Your own animations and effects, with a config language of its own | [Hyprland](https://github.com/hyprwm/Hyprland) |
+| Your own animations and effects, plugins, and a config you program | [Hyprland](https://github.com/hyprwm/Hyprland) |
 | Your sway setup, with live updates, an overview and a choice of layouts | Poise |
 
 Poise is a compositor, not a desktop. You bring the bar, launcher and lock screen, and the ones you use
@@ -141,7 +142,7 @@ Try it in a window first. Neither command touches your session:
 
 ```sh
 poise --check-config
-poise --nested --exec alacritty
+poise --nested --exec foot      # or any terminal you have
 ```
 
 [Install](docs/INSTALL.md) has the full steps, screen sharing and the way back.
@@ -154,8 +155,8 @@ screen as a way back.
 
 Know these limits before you start:
 
-- NixOS with Intel graphics is the reference platform. AMD and NVIDIA are
-  [unverified](docs/HARDWARE.md#support).
+- NixOS with recent Intel graphics (the `xe` driver) is the reference platform. Older Intel graphics, AMD
+  and NVIDIA are [unverified](docs/HARDWARE.md#support).
 - One graphics card drives all screens.
 - HDR is opt-in, and there are no colour profiles, screen magnifier or screen reader support.
 - Nix compiles Poise on your computer, as there is no binary cache.

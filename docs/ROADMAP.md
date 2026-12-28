@@ -10,7 +10,6 @@ a list means nothing. Work in progress is in the
 - A screen magnifier. [Zooming one window](LAYOUTS.md#zoom-any-window) exists, zooming the screen does
   not.
 - Screen reader support.
-- An on-screen keyboard.
 
 **Colour**
 - Colour profiles (ICC).
@@ -25,7 +24,9 @@ a list means nothing. Work in progress is in the
 **Compatibility**
 - The Wayland protocols `ext-workspace`, `xdg-foreign`, `fifo`, `commit-timing` and
   `ext-background-effect`, and popups that follow a window as it moves.
-- The remaining differences in sway's IPC, listed in [Sway compatibility](SWAY_PARITY.md).
+- What sway has and Poise lacks: some [settings](SETTINGS.md#read-but-without-effect), such as bindings for
+  mouse buttons, and some [replies over IPC](SWAY_PARITY.md).
+- A wallpaper for each screen.
 - A `poise_` prefix on every command that is Poise's own.
 
 **Installation**
@@ -39,6 +40,7 @@ a list means nothing. Work in progress is in the
 - **More config formats.** There is sway's syntax, and TOML.
 - **An X11 session.** X11 apps run through xwayland-satellite.
 - **swaybar.** Poise ignores `bar` blocks. Waybar and other bars work.
-- **Different behaviour for what sway already defines.** A sway config means here what it means there,
-  apart from a short list of [deliberate differences](SWAY_PARITY.md#deliberate-differences).
+- **Different behaviour for what sway already defines.** What Poise takes from a sway config
+  means what it means in sway, apart from a list of
+  [deliberate differences](SWAY_PARITY.md#deliberate-differences).
 - **Installers and packages for other distributions.** You are welcome to maintain one.

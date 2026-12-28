@@ -48,7 +48,7 @@ Add Poise to your system's flake and turn it on:
 }
 ```
 
-Run `nixos-rebuild switch`, and Poise appears as a session in the login screen.
+Run `sudo nixos-rebuild switch --flake .` from that folder, and Poise appears as a session in the login screen.
 
 The module also sets up screen sharing, polkit and the password check for `swaylock`, and installs a
 terminal, a launcher, a screen lock and tools for screenshots, the clipboard and brightness. Set
@@ -71,26 +71,25 @@ git clone https://github.com/meros/poise && cd poise && nix profile add .
 
 You then set up the [login screen](#log-in) and [screen sharing](#screen-sharing) by hand.
 
-### Stay on a release
+### Stay on one version
 
-`github:meros/poise` follows `main`. To stay on one version, add a tag from the [list of
-releases](https://github.com/meros/poise/releases):
+`github:meros/poise` follows `main`. To stay on one version, add a release's tag or a commit:
 
 ```nix
-inputs.poise.url = "github:meros/poise/<tag>";
+inputs.poise.url = "github:meros/poise/<tag or commit>";
 ```
 
-With a Nix profile, use `nix profile add github:meros/poise/<tag>`.
+With a Nix profile, use `nix profile add github:meros/poise/<tag or commit>`.
 
-A tag never moves, so `nix flake update` and `nix profile upgrade` leave it alone. To move to
-another release:
+Neither ever moves, so `nix flake update` and `nix profile upgrade` leave them alone. To move to another
+version:
 
 1. Read "What you must do" in the [release notes](RELEASE_NOTES.md).
-2. Write the new tag in your flake and rebuild. With a profile, run `nix profile remove poise` and
-   add the new tag.
+2. Write the new tag or commit in your flake and rebuild. With a profile, run `nix profile remove poise` and
+   add the new one.
 3. [Switch](#update) to the new build.
 
-Posture has its own tags. The release notes say which versions of the two belong together.
+The release notes say which version of Posture goes with each release.
 
 ### What you get
 
@@ -104,8 +103,8 @@ terminal are up to you.
 Neither of these touches your session:
 
 ```sh
-poise --check-config              # reads your config and names what has no effect in Poise
-poise --nested --exec alacritty   # runs Poise in a window
+poise --check-config         # reads your config and names what has no effect in Poise
+poise --nested --exec foot   # runs Poise in a window, with any terminal you have
 ```
 
 Without a config of its own, Poise reads `~/.config/sway/config`. In a window it skips that file's
@@ -134,7 +133,7 @@ exec systemd-cat -t poise-session poise-session
 ```
 
 Keep your old session in the login screen as a way back. If Poise does not come up, press
-Ctrl+Alt+F2, log in on that console and see [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+Ctrl+Alt+F2, log in on that console and see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#ways-out).
 
 At login, Poise passes its environment to the systemd user session, starts `poise-session.target`
 and runs the `exec` lines of your config. With a sway config you see your own desktop. Without a
@@ -160,7 +159,7 @@ First build the new version. On NixOS, from the folder of your system's flake:
 
 ```sh
 nix flake update poise
-nixos-rebuild switch
+sudo nixos-rebuild switch --flake .
 ```
 
 With a Nix profile (in a checkout, `git pull` first):
@@ -190,6 +189,6 @@ out a second Poise, or an update that waits for `ctl switch`.
 | To get | Do |
 | --- | --- |
 | The previous build, in this session | `poise-host ctl back` |
-| The previous build, from the next login | `nixos-rebuild switch --rollback`, or `nix profile rollback` |
+| The previous build, from the next login | `sudo nixos-rebuild switch --rollback`, or `nix profile rollback` |
 | A login without `poise-host` | `mkdir -p ~/.config/poise && touch ~/.config/poise/no-host` |
 | No Poise at all | Choose another session, then remove the module or run `nix profile remove poise` |

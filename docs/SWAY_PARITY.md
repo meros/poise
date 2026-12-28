@@ -116,6 +116,17 @@ Poise offers to bars and launchers.
 Poise differs from sway where sway seems to do something by mistake, or where Poise's own features
 need it.
 
+### Defaults
+
+These apply until your config sets them:
+
+| Setting | Poise | sway |
+| --- | --- | --- |
+| `repeat_delay`, `repeat_rate` | 200, 40 | 600, 25 |
+| Touchpads | Natural scrolling, `flat` acceleration at 0.2, scroll factor 0.35 | libinput's defaults |
+| `gaps inner` | 4 | 0 |
+| `floating_modifier` | `Mod4` | none |
+
 ### Moving
 
 - After a move, sway removes a redundant pair of nested splits and puts their children back in
@@ -319,7 +330,8 @@ far they are covered by testing.
 its type and for `*`. `tool_mode` does nothing.
 
 Not supported: the buttons, rings and strips of drawing tablets, drag and drop between apps by
-finger or pen, touch gestures for the desktop itself, and an on-screen keyboard.
+finger or pen, and touch gestures for the desktop itself. An
+on-screen keyboard is a program of its own, and Poise has the protocols for one.
 
 After a touchscreen is unplugged, apps see touch as available until the next live switch or login,
 because GTK 4 can crash when it goes away.
