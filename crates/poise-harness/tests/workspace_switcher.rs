@@ -241,7 +241,7 @@ fn every_key_is_its_own_while_it_is_up() {
 fn p_pins_the_picked_workspace_and_its_pin_does_not_flash() {
     let desk = Desk::new(3);
     let pins = || desk.look()["pins"].clone();
-    let drawn = || pins()["drawn"].as_array().expect("a list").len();
+    let drawn = || pins().as_array().expect("a list").len();
     desk.key(SUPER, true);
     desk.press(TAB);
     desk.press(P);

@@ -403,10 +403,12 @@ fn the_workspace_switcher() {
     }
     settle(&mut clients);
     shoot("1-one-back");
-    comp.run_command("poise_key 25 1; poise_key 25 0");
+    comp.run_command("poise_key 25 1");
+    comp.run_command("poise_key 25 0");
     settle(&mut clients);
     shoot("1-one-back-pinned");
-    comp.run_command("poise_key 25 1; poise_key 25 0");
+    comp.run_command("poise_key 25 1");
+    comp.run_command("poise_key 25 0");
     comp.run_command("poise_workspace_switcher next");
     settle(&mut clients);
     shoot("2-two-back");
