@@ -67,21 +67,73 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env: &env
+      # Fail instead of skipping when satellite or Xwayland is missing.
+      POISE_REQUIRE_XWAYLAND: "1"
+      # Slower than a laptop: more time before a wait counts as a hang.
+      POISE_TEST_TIMEOUT_SCALE: "2"
+      # Tests run beside each other, so each draws on the one thread it has.
+      LP_NUM_THREADS: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - name: Get the tools
-        run: nix develop .#ci -c true
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - &nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      # Everything in the shell comes from cache.nixos.org but our patched satellite, which takes two
+      # minutes to compile.
+      - &satellite
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: satellite
         with:
-          cmd-format: nix develop .#ci -c {0}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          path: ~/satellite
+          key: satellite-${{ hashFiles('flake.nix', 'flake.lock', 'nix/patches/**') }}
+      - &tools
+        name: Get the tools
+        run: |
+          scripts/ci-store.sh load ~/satellite/store
+          nix develop .#ci -c true
+      # What main built. A pull request takes Poise's own crates from it where they are the same. Main
+      # takes the dependencies only: without `load` the checkout makes all of Poise's sources new, so
+      # each commit there has one build of them that owes nothing to another.
+      - &built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &paths |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: &key ${{ github.job }}-${{ hashFiles('flake.nix', 'flake.lock', '.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ github.job }}-${{ hashFiles('flake.nix', 'flake.lock', '.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            ${{ github.job }}-${{ hashFiles('flake.nix', 'flake.lock', '.cargo/config.toml') }}-
+      - &load
+        if: github.event_name == 'pull_request'
+        run: scripts/ci-sources.sh load
       - run: nix develop .#ci -c cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Note what it was built from
+        if: github.ref == 'refs/heads/main'
+        run: scripts/ci-sources.sh save
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *paths
+          key: *key
+      - if: github.ref == 'refs/heads/main' && steps.satellite.outputs.cache-hit != 'true'
+        run: |
+          nix build --no-link --print-out-paths .#xwayland-satellite \
+            | xargs scripts/ci-store.sh save ~/satellite/store
+      - if: github.ref == 'refs/heads/main' && steps.satellite.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/satellite
+          key: ${{ steps.satellite.outputs.cache-primary-key }}
 
   tests:
-    name: Tests ${{ matrix.part }}/3
+    name: Tests ${{ matrix.part }}/6
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
@@ -89,31 +141,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
-    env:
-      # Fail instead of skipping when satellite or Xwayland is missing.
-      POISE_REQUIRE_XWAYLAND: "1"
-      # Slower than a laptop: more time before a wait counts as a hang.
-      POISE_TEST_TIMEOUT_SCALE: "2"
-      # Tests run beside each other, so each draws on the one thread it has.
-      LP_NUM_THREADS: "0"
+        part: [1, 2, 3, 4, 5, 6]
+    env: *env
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - name: Get the tools
-        run: nix develop .#ci -c true
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cmd-format: nix develop .#ci -c {0}
-          shared-key: tests
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - *checkout
+      - *nix
+      - *satellite
+      - *tools
+      - *built
+      - *load
       - name: Build
         run: nix develop .#ci -c cargo nextest run --locked --workspace --no-run
+      # Before the tests: a pull request that waits for this can start sooner.
+      - if: github.ref == 'refs/heads/main' && matrix.part == 1
+        run: scripts/ci-sources.sh save
+      - if: github.ref == 'refs/heads/main' && matrix.part == 1
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *paths
+          key: *key
       - name: The processor (software drawing rounds differently on each kind)
         run: grep -m1 'model name' /proc/cpuinfo
       - name: Run
         run: >-
           nix develop .#ci -c cargo nextest run --locked --workspace --no-fail-fast
-          --partition slice:${{ matrix.part }}/3
+          --partition slice:${{ matrix.part }}/6
