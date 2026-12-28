@@ -284,6 +284,31 @@ fn a_place_smaller_than_the_gap_keeps_its_windows() {
     assert_eq!(in_order(&wm), before);
 }
 
+/// Dwindle halves until no width is left, and then several windows are at one place. Each step still
+/// goes on from there, to the edge and over it, and the focus does too.
+#[test]
+fn windows_without_a_width_are_passed_one_by_one() {
+    let mut wm = desk(2);
+    wm.set_gaps(10.0, 0.0);
+    run(&mut wm, "poise_engine dwindle");
+    for i in 0..14 {
+        run(&mut wm, &format!("open w{i}"));
+    }
+    run(&mut wm, "poise_layout toggle_split");
+    let first = wm.focused_output;
+    assert_eq!(rect(&wm, "w12"), rect(&wm, "w13"));
+    assert_eq!(rect(&wm, "w13").w, 0.0);
+
+    run(&mut wm, "focus left");
+    assert_ne!(focused(&wm), "w13");
+    run(&mut wm, "focus right; focus right; focus right");
+    assert_ne!(wm.focused_output, first, "the focus came to the edge");
+
+    run(&mut wm, "[title=\"^w13$\"] focus; move right");
+    assert_ne!(wm.focused_output, first, "the window was at the edge");
+    assert_eq!(focused(&wm), "w13");
+}
+
 #[test]
 fn a_group_goes_as_one_or_not_at_all() {
     let group = "open a; open b; splitv; open c; focus parent";
