@@ -52,6 +52,8 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("poise-vkms.service")
     machine.wait_for_unit("multi-user.target")
     status, _ = machine.execute("su - alice -c 'bash /out/run.sh' >&2", timeout=1500)
+    # A pipe or a socket cannot be copied.
+    machine.succeed("find /tmp/files -type p,s -delete")
     machine.copy_from_machine("/tmp/files", "")
     assert status == 0, f"it ended with {status}"
   '';
