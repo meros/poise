@@ -50,8 +50,19 @@ pub(crate) fn neighbour(
     if own.is_empty() {
         return None;
     }
+    // Of two tiles with next to no size at one place, each begins beyond the other whichever way one
+    // goes. There the order says which comes first, or the two would trade places forever.
+    let at = |t: &TilePlace| placed.tiles.iter().position(|p| p.window == t.window);
+    let comes_next = |t: &TilePlace| {
+        if dir.is_forward() {
+            at(t) > own.last().and_then(|o| at(o))
+        } else {
+            at(t) < own.first().and_then(|o| at(o))
+        }
+    };
     let there = (others.iter())
         .filter(|t| along(edge, t.rect, dir) > SLACK)
+        .filter(|t| beyond(edge, t.rect, dir.opposite()) <= -SLACK || comes_next(t))
         .map(|t| (t.window, beyond(edge, t.rect, dir)))
         .filter(|(_, away)| *away > -SLACK);
     nearest(v, there)
