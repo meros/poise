@@ -255,7 +255,7 @@ impl SceneReconciler {
                 let font = TextFont::default().with_weight(weight);
                 let dot_w = if dot.is_some() { 14.0 } else { 0.0 };
                 let pad = pad.min(rect.w * 0.25);
-                let text_w = brush.text_width(&slot.label, &font) + 1.0;
+                let text_w = brush.text_width(&slot.label, &font, brush.text_px) + 1.0;
                 let free = (rect.w - 2.0 * pad - dot_w - text_w).max(0.0);
                 let before = match align.unwrap_or(TitleAlign::Center) {
                     TitleAlign::Left => 0.0,

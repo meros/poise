@@ -143,6 +143,50 @@ poise_edge {
 `animation_duration_ms` sets `open`, and `close` at two thirds of it, when they have no line of
 their own. `animation_duration_ms 0` turns off everything that moves, whatever `animation` says.
 
+## The parts beside the windows
+
+`poise_style` sets how the look [`edge`](LOOK_EDGE.md) draws what is not a window. Write one line for a
+part, or a block. It also works as a command, and `poise_style reset` takes back what commands set. In
+TOML, `[appearance.parts]` has one line for each part: `"card.pin" = "radius 24; shadow off"`.
+
+```
+poise_style card {
+    fill #32302f
+    radius 24
+    padding 12
+}
+poise_style key.current "fill #689d6a; text #ffffff"
+```
+
+| Part | What it is |
+| --- | --- |
+| `*` | All of these but `key` and `button` |
+| `card` | `card.pin` ([pins](PINS.md)), `card.notice` (errors of the config), `card.welcome` (the first keys), `card.request` (what an agent asks) |
+| `label` | `label.overview` and `label.switcher` (below a workspace), `label.search` (the search field) |
+| `tag` | `tag.resize` (the size of a window), `tag.share` (the shares beside an edge), `tag.agent` |
+| `title` | The titles of tabs and title bars. Only `text`, `text_soft`, `danger`, `material` and `fill` count |
+| `key`, `key.current` | The key in a label, and that of the workspace you came from |
+| `button`, `button.hover` | A button on a pin, and the one below the pointer |
+
+The closest name wins: `card.pin` over `card` over `*`. A `key` and a `button` have the colours and the
+font of what they stand on, until you set their own.
+
+| Property | Values | What it does |
+| --- | --- | --- |
+| `text`, `text_soft` | A colour | Text that matters, and other text. Without `text_soft` it is `text` at 80 % |
+| `fill` | A colour | The surface, or the tint of its glass. With a `fill` alone, text that would be hard to read on it turns black or white |
+| `line` | A colour and a width from `0` to `8`, or `none` | The line on the edge |
+| `danger`, `warning` | A colour | What is wrong, and what waits for an answer |
+| `radius` | `0` to `999` | The corners. What stands inside is rounded around the same middle |
+| `padding` | `0` to `64` | Between the edge and what is inside. A label has room for `8` |
+| `shadow` | `on`, `off` | The shadow of a pin |
+| `material` | A name, or `none` | The glass that `layer_effects` sets for that name. `none`: the `fill` alone |
+| `font` | The name of a family | Without it, the font of titles |
+| `font_size` | `6` to `64` | In pixels |
+| `font_weight` | One or two numbers from `100` to `900` | Of other text, and of names and titles |
+
+Colours are `#rrggbb` or `#rrggbbaa`.
+
 ## Sway's settings
 
 "As sway" means that Poise reads the same values and does the same.

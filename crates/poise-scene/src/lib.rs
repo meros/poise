@@ -19,6 +19,7 @@ pub mod frame;
 pub mod graph;
 pub mod lock;
 pub mod motion;
+mod part_surface;
 pub mod surface;
 
 pub use cover::Covers;
@@ -30,6 +31,7 @@ pub use graph::{
 };
 pub use lock::{SESSION_LOCK_NAMESPACE, session_lock_fade_overrides, session_lock_overrides};
 pub use motion::{NodeView, Transition, VelocityTracker};
+pub use part_surface::{PartNode, part_fill_on, part_line, part_surface};
 pub use poise_types::{FontFamily, TextFont, TextMeasure, TextRender};
 pub use surface::{
     BufferHandle, BufferPlacement, EffectShape, EffectShapeDecodeError, InputRegion, InputRegionOp,

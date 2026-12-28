@@ -12,20 +12,21 @@ use std::sync::Arc;
 
 use poise_config::PoiseConfig;
 use poise_config::first_run::{TERMINAL_KEY, keys_to_show};
-use poise_desktop::NoticeStyle;
-use poise_math::{Mat4, Point, Rect, Squircle};
+use poise_math::{Mat4, Point, Rect};
 use poise_render::font::RendererTextMeasure;
 use poise_scene::{
-    SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SurfaceSource, TextFont, TextMeasure,
+    PartNode, SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SurfaceSource, TextFont,
+    TextMeasure, part_line, part_surface,
 };
-use poise_types::{ConfigProblem, ConfigReport, InForce, LayerPlane, OutputId};
+use poise_types::{
+    ConfigProblem, ConfigReport, InForce, LayerPlane, OutputId, PartStyle, StyledPart,
+};
 use poise_wm::WmEvent;
 
 use crate::ShellI3;
 
 /// The box is no wider than this.
 const WIDTH: f32 = 620.0;
-const PAD: f32 = 14.0;
 /// Space between the box and the edges of the screen, and between it and an agent's request.
 const MARGIN: f32 = 8.0;
 /// Space above each error.
@@ -56,7 +57,7 @@ struct Key {
     welcome: bool,
     output: OutputId,
     area: Rect,
-    style: NoticeStyle,
+    style: PartStyle,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -152,7 +153,11 @@ impl ShellI3 {
             welcome,
             output: output.id,
             area,
-            style: self.look.notice_style(),
+            style: self.look.style(if welcome {
+                StyledPart::Welcome
+            } else {
+                StyledPart::Notice
+            }),
         };
         if (self.config_notice.laid.as_ref()).is_some_and(|(k, _)| *k == key) {
             return;
@@ -199,46 +204,48 @@ impl ShellI3 {
             return Vec::new();
         };
         let style = &key.style;
-        // The accent is for what is wrong.
-        let strong = if key.welcome { style.ink } else { style.accent };
+        let strong = if key.welcome {
+            style.text
+        } else {
+            style.danger
+        };
+        let rect = laid.rect;
+        let glass = style.glass(&self.wm.layer_effects, rect.w.min(rect.h));
         let mut parts = vec![
-            (SceneNodeKind::SolidRect { color: style.paper }, laid.rect),
-            (
-                SceneNodeKind::HaloOutline {
-                    color: if key.welcome { style.soft } else { strong },
-                    thickness: 1.0,
-                    rim_highlight: 0.0,
-                    heavy: None,
-                },
-                laid.rect,
-            ),
+            (part_surface(style, glass, rect), rect),
+            (part_line(style, rect), rect),
         ];
         parts.extend(laid.texts.iter().map(|t| {
+            let color = match t.role {
+                Role::Title => strong,
+                Role::Body => style.text,
+                Role::Soft => style.text_soft,
+            };
             let kind = SceneNodeKind::TextLabel {
                 text: t.text.clone(),
-                color: match t.role {
-                    Role::Title => strong,
-                    Role::Body => style.ink,
-                    Role::Soft => style.soft,
-                },
+                color: color.to_linear(),
                 font_size: style.font_size,
                 font: font_of(style, t.role),
                 names: None,
             };
-            (kind, t.rect)
-        }));
-        let nodes = (0_i32..).zip(parts).map(|(i, (kind, local_rect))| {
-            let boxed = !matches!(kind, SceneNodeKind::TextLabel { .. });
-            SceneOverride::InjectNode {
-                id: SceneNodeId(NODE - u64::from(i.unsigned_abs())),
+            let text = PartNode {
                 kind,
+                opacity: 1.0,
+                clip: None,
+            };
+            (text, t.rect)
+        }));
+        let nodes = (0_i32..)
+            .zip(parts)
+            .map(|(i, (node, local_rect))| SceneOverride::InjectNode {
+                id: SceneNodeId(NODE - u64::from(i.unsigned_abs())),
+                kind: node.kind,
                 local_rect,
                 transform: Mat4::IDENTITY,
-                opacity: 1.0,
-                clip: (boxed && style.radius > 0.0).then(|| Squircle::new(style.radius, 2.0)),
+                opacity: node.opacity,
+                clip: node.clip,
                 z_index: Z + i,
-            }
-        });
+            });
         nodes.collect()
     }
 }
@@ -262,21 +269,22 @@ fn panel_at(scene: &SceneGraph, rect: Rect) -> bool {
     })
 }
 
-fn font_of(style: &NoticeStyle, role: Role) -> TextFont {
+fn font_of(style: &PartStyle, role: Role) -> TextFont {
     match role {
-        Role::Title => style.font.clone().with_weight(700),
-        Role::Body | Role::Soft => style.font.clone(),
+        Role::Title => style.strong_font(),
+        Role::Body | Role::Soft => style.plain_font(),
     }
 }
 
 fn lay_out(report: &ConfigReport, key: &Key, measure: &dyn TextMeasure) -> Laid {
     let Key { area, style, .. } = key;
+    let pad = style.padding;
     let width = WIDTH.min(area.w - 2.0 * MARGIN).max(1.0);
-    let row = (measure.line_height(&style.font, style.font_size) + 4.0).round();
-    let room = (width - 2.0 * PAD).max(1.0);
+    let row = (measure.line_height(&style.plain_font(), style.font_size) + 4.0).round();
+    let room = (width - 2.0 * pad).max(1.0);
     let x = (area.x + (area.w - width) / 2.0).round();
     let top = (area.y + MARGIN).round();
-    let mut y = top + PAD;
+    let mut y = top + pad;
     let mut texts = Vec::new();
     let mut put = |y: &mut f32, role: Role, text: String, x: f32, room: f32| {
         texts.push(Text {
@@ -296,7 +304,7 @@ fn lay_out(report: &ConfigReport, key: &Key, measure: &dyn TextMeasure) -> Laid 
         &mut above,
         Role::Soft,
         cross.to_string(),
-        x + width - PAD - 10.0,
+        x + width - pad - 10.0,
         10.0,
     );
     let count = report.errors.len();
@@ -304,18 +312,18 @@ fn lay_out(report: &ConfigReport, key: &Key, measure: &dyn TextMeasure) -> Laid 
         1 => "The config has an error".to_string(),
         n => format!("The config has {n} errors"),
     };
-    put(&mut y, Role::Title, title, x + PAD, room - 20.0);
+    put(&mut y, Role::Title, title, x + pad, room - 20.0);
     for line in wrap(in_force(report.in_force), 2, |t| fits(t, Role::Soft, room)) {
-        put(&mut y, Role::Soft, line, x + PAD, room);
+        put(&mut y, Role::Soft, line, x + pad, room);
     }
     let shown = if count > ERRORS { ERRORS - 1 } else { count };
     for error in &report.errors[..shown] {
         y += GAP;
         for line in wrap(&place(error), 1, |t| fits(t, Role::Soft, room)) {
-            put(&mut y, Role::Soft, line, x + PAD, room);
+            put(&mut y, Role::Soft, line, x + pad, room);
         }
         for line in wrap(&says(error), LINES, |t| fits(t, Role::Body, room)) {
-            put(&mut y, Role::Body, line, x + PAD, room);
+            put(&mut y, Role::Body, line, x + pad, room);
         }
     }
     if count > shown {
@@ -324,10 +332,10 @@ fn lay_out(report: &ConfigReport, key: &Key, measure: &dyn TextMeasure) -> Laid 
             "{} more: poise --check-config names them all",
             count - shown
         );
-        put(&mut y, Role::Soft, more, x + PAD, room);
+        put(&mut y, Role::Soft, more, x + pad, room);
     }
     Laid {
-        rect: Rect::new(x, top, width, y + PAD - top),
+        rect: Rect::new(x, top, width, y + pad - top),
         texts,
     }
 }
@@ -335,7 +343,8 @@ fn lay_out(report: &ConfigReport, key: &Key, measure: &dyn TextMeasure) -> Laid 
 /// The keys and what they do, in the middle of the screen.
 fn lay_out_welcome(keys: &[(&str, String)], key: &Key, measure: &dyn TextMeasure) -> Laid {
     let Key { area, style, .. } = key;
-    let row = (measure.line_height(&style.font, style.font_size) + 4.0).round();
+    let pad = style.padding;
+    let row = (measure.line_height(&style.plain_font(), style.font_size) + 4.0).round();
     let width_of = |text: &str, role: Role| {
         (measure.text_width(text, &font_of(style, role), style.font_size) + 1.0).ceil()
     };
@@ -350,20 +359,20 @@ fn lay_out_welcome(keys: &[(&str, String)], key: &Key, measure: &dyn TextMeasure
         "This goes away with the first window, or with a click.",
     ]);
     let names = keys.iter().map(|(name, _)| width_of(name, Role::Body));
-    let names = names.fold(0.0, f32::max) + 2.0 * PAD;
+    let names = names.fold(0.0, f32::max) + 2.0 * pad;
     let does = keys.iter().map(|(_, does)| width_of(does, Role::Soft));
     let below = after.iter().map(|text| width_of(text, Role::Soft));
     let inner = below.fold(names + does.fold(0.0, f32::max), f32::max);
     let gaps = 2.0 * GAP;
     let rows: f32 = (0..=keys.len() + after.len()).map(|_| row).sum();
-    let size = (inner + 4.0 * PAD, rows + gaps + 4.0 * PAD);
+    let size = (inner + 4.0 * pad, rows + gaps + 4.0 * pad);
     let rect = Rect::new(
         (area.x + (area.w - size.0) / 2.0).round(),
         (area.y + (area.h - size.1) / 2.0).round(),
         size.0,
         size.1,
     );
-    let (x, mut y) = (rect.x + 2.0 * PAD, rect.y + 2.0 * PAD);
+    let (x, mut y) = (rect.x + 2.0 * pad, rect.y + 2.0 * pad);
     let mut texts = Vec::new();
     let mut put = |text: &str, role: Role, x: f32, y: f32, w: f32| {
         texts.push(Text {

@@ -3,26 +3,54 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 
-use poise_desktop::{Desktop, Look, LookMetrics, NoticeStyle, Panels, PartAt, Surroundings};
-use poise_math::Point;
+use poise_desktop::{Desktop, Look, LookMetrics, Panels, PartAt, Surroundings};
+use poise_math::{Point, Srgba};
 use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
 use poise_shell::World;
-use poise_types::{OutputId, WindowId};
+use poise_types::{Material, OutputId, PartStyle, StyledPart, WindowId};
 
+use crate::theme::Rgb;
 use crate::{Input, OutputInfo, RetroLook, Target};
 
 impl Look for RetroLook {
-    fn notice_style(&self) -> NoticeStyle {
+    /// The look's own: a panel's style (`poise_style`) would make another look of it.
+    fn style(&self, part: StyledPart) -> PartStyle {
         let theme = &self.theme;
-        NoticeStyle {
-            paper: theme.paper.linear(),
-            ink: theme.ink.linear(),
-            soft: theme.ink.linear(),
-            accent: theme.line.linear(),
-            asks: theme.urgent.linear(),
+        let srgb = |c: Rgb| Srgba::from_u8(c.0, c.1, c.2, 255);
+        let (ink, paper) = (srgb(theme.ink), srgb(theme.paper));
+        let share = |a: f32| Srgba { a, ..ink };
+        let is_button = matches!(part, StyledPart::PinButton { .. });
+        PartStyle {
+            text: ink,
+            text_soft: ink,
+            fill: match part {
+                StyledPart::PinButton { hover } => share(if hover { 0.09 } else { 0.03 }),
+                _ => paper,
+            },
+            tinted: false,
+            line: match part {
+                StyledPart::Request => srgb(theme.urgent),
+                StyledPart::Welcome => ink,
+                _ => srgb(theme.line),
+            },
+            line_width: match part {
+                StyledPart::Request => 2.0,
+                _ if is_button => 0.0,
+                _ => 1.0,
+            },
+            danger: srgb(theme.line),
+            warning: srgb(theme.urgent),
             radius: 0.0,
+            padding: match part {
+                StyledPart::Pin | StyledPart::PinButton { .. } => 8.0,
+                _ => 14.0,
+            },
+            shadow: false,
+            material: Material::Plain,
             font: theme.font.clone(),
             font_size: theme.font_size,
+            weight: theme.font.weight,
+            strong: 700,
         }
     }
 

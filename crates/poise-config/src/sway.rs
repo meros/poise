@@ -85,6 +85,11 @@ enum BlockKind {
         namespace: String,
         effects: String,
     },
+    /// `poise_style <part> { ... }`: together too.
+    PartStyle {
+        selector: String,
+        items: String,
+    },
     /// `poise_edge { ... }`.
     Edge,
     /// How many blocks are open in it.
@@ -263,6 +268,10 @@ impl ParseCtx {
                 effects: String::new(),
             },
             Some("poise_edge") => BlockKind::Edge,
+            Some("poise_style") => BlockKind::PartStyle {
+                selector: selector(),
+                items: String::new(),
+            },
             Some("bar") => {
                 let message = "not supported by Poise, ignored: start a bar with `exec`";
                 self.warn(at, "bar", message);
@@ -297,6 +306,9 @@ impl ParseCtx {
             if let BlockKind::LayerEffects { namespace, effects } = &mut block.kind {
                 self.apply_layer_effects(std::mem::take(namespace), effects, block.at);
             }
+            if let BlockKind::PartStyle { selector, items } = &block.kind {
+                self.apply_part_style(selector, items, block.at);
+            }
             return false;
         }
         match &mut block.kind {
@@ -304,7 +316,8 @@ impl ParseCtx {
             BlockKind::Input(selector) => self.apply_input(selector, &split_tokens(line), at),
             BlockKind::Output(selector) => self.apply_output(selector, &split_tokens(line), at),
             BlockKind::Seat => self.apply_seat(&split_tokens(line), at),
-            BlockKind::LayerEffects { effects, .. } => {
+            BlockKind::LayerEffects { effects, .. }
+            | BlockKind::PartStyle { items: effects, .. } => {
                 effects.push_str(line);
                 if !line.ends_with(';') {
                     effects.push(';');
@@ -435,6 +448,21 @@ impl ParseCtx {
         if let Err(err) = entry.apply_directives(directives) {
             let message = format!("{err}; none of these effects are applied");
             self.wrong(at, directive, message);
+        }
+    }
+
+    fn apply_part_style(&mut self, selector: &str, items: &str, at: At<'_>) {
+        let directive = format!("poise_style {selector}");
+        match self.cfg.appearance.parts.apply(selector, items) {
+            Ok(None) => {}
+            Ok(Some(unknown)) => {
+                let message = format!("`{unknown}` is not known, skipped");
+                self.wrong(at, directive, message);
+            }
+            Err(err) => {
+                let message = format!("{err}; nothing of this style is applied");
+                self.wrong(at, directive, message);
+            }
         }
     }
 

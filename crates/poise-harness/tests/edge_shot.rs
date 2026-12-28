@@ -191,7 +191,7 @@ fn a_tile_dragged_with_the_mouse() {
 }
 
 /// Lines like those of a text, at the size the client was last asked for.
-fn draw_text(client: &mut WaylandTestClient, paper: [u8; 3], ink: [u8; 3]) {
+pub(crate) fn draw_text(client: &mut WaylandTestClient, paper: [u8; 3], ink: [u8; 3]) {
     let (w, h) = client.state.last_configure_size.unwrap_or((600, 400));
     let (w, h) = (w.max(1) as usize, h.max(1) as usize);
     let mut rgba = Vec::with_capacity(w * h * 4);

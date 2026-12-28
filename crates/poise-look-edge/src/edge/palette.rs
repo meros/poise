@@ -1,10 +1,11 @@
 //! The colours of the look, in light and in dark.
 
 use poise_math::{LinearRgba, Srgba};
-use poise_types::TitleClass;
+use poise_types::{StyledPart, TitleClass};
 
 use super::BLACK;
 use super::fade::{Mix, lerp};
+use super::styles::Styles;
 use crate::reconciler::ReconcilerConfig;
 
 pub(super) const WHITE: Srgba = hex(0xff_ffff);
@@ -59,12 +60,49 @@ pub(super) struct Tone {
     pub(super) glass_rim: Line,
     pub(super) hairline: Line,
     /// The faint line on the inside of a window's edge.
-    rim: Line,
+    pub(super) rim: Line,
     /// The pill below the pointer, and that of the active tab.
     pub(super) hover: f32,
     pub(super) active: f32,
     /// How light the dot of an agent's tag is.
     pub(super) dot: f32,
+    /// How much of the ink is in the line around a card, in a button on it, and in one below the
+    /// pointer.
+    pub(super) card_line: f32,
+    pub(super) button: f32,
+    pub(super) pressed: f32,
+}
+
+impl Tone {
+    /// The light or the dark one, as the config says or as its colours tell.
+    pub(super) fn of(config: &ReconcilerConfig) -> Self {
+        match (config.edge.settings.tone, &config.titles) {
+            (poise_types::Tone::Light, _) => LIGHT,
+            (poise_types::Tone::Dark, _) | (_, None) => DARK,
+            // Borders of windows without focus are near the background: they tell which it is.
+            (poise_types::Tone::Auto, Some(titles)) => {
+                if titles.unfocused.child_border.to_linear().to_oklab().l > 0.6 {
+                    LIGHT
+                } else {
+                    DARK
+                }
+            }
+        }
+    }
+
+    /// With the colours that `poise_style title` sets.
+    fn for_titles(self, config: &ReconcilerConfig) -> Self {
+        if config.parts.is_empty() {
+            return self;
+        }
+        let title = Styles::of(None, StyledPart::Title, config);
+        Self {
+            ink: title.text,
+            ink_soft: title.text_soft,
+            danger: title.danger,
+            ..self
+        }
+    }
 }
 
 impl Mix for Tone {
@@ -93,6 +131,9 @@ impl Mix for Tone {
             hover: lerp(a.hover, b.hover, t),
             active: lerp(a.active, b.active, t),
             dot: lerp(a.dot, b.dot, t),
+            card_line: lerp(a.card_line, b.card_line, t),
+            button: lerp(a.button, b.button, t),
+            pressed: lerp(a.pressed, b.pressed, t),
         }
     }
 }
@@ -111,6 +152,9 @@ pub(super) const LIGHT: Tone = Tone {
     hover: 0.06,
     active: 0.11,
     dot: 0.50,
+    card_line: 0.10,
+    button: 0.03,
+    pressed: 0.09,
 };
 
 pub(super) const DARK: Tone = Tone {
@@ -127,6 +171,9 @@ pub(super) const DARK: Tone = Tone {
     hover: 0.06,
     active: 0.13,
     dot: 0.72,
+    card_line: 0.35,
+    button: 0.17,
+    pressed: 0.33,
 };
 
 /// Every colour of a frame, from the `client.*` colours of the config. Converting them costs more
@@ -165,26 +212,19 @@ impl Mix for Palette {
 
 impl Palette {
     pub(super) fn of(config: &ReconcilerConfig) -> Self {
-        let set = match config.edge.settings.tone {
-            poise_types::Tone::Auto => None,
-            poise_types::Tone::Light => Some(LIGHT),
-            poise_types::Tone::Dark => Some(DARK),
-        };
+        let tone = Tone::of(config).for_titles(config);
         let Some(titles) = &config.titles else {
             let ring = config.focused_border.to_linear_rgba();
-            let tone = set.unwrap_or(DARK);
             let (quiet, urgent) = (tone.ink_soft.to_linear(), tone.danger_dot.to_linear());
             return Self::new(ring, quiet, urgent, ring, tone);
         };
-        // Borders of windows without focus are near the background: they tell which it is.
-        let light = titles.unfocused.child_border.to_linear().to_oklab().l > 0.6;
         let border = |class| titles.colors(class).child_border.to_linear();
         Self::new(
             border(TitleClass::Focused),
             border(TitleClass::FocusedInactive),
             border(TitleClass::Urgent),
             titles.focused.indicator.to_linear(),
-            set.unwrap_or(if light { LIGHT } else { DARK }),
+            tone,
         )
     }
 
@@ -251,29 +291,7 @@ pub(super) fn luminance(c: LinearRgba) -> f32 {
     0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
 }
 
-/// A see-through fill of `color` that looks, over `backdrop`, as `alpha` does when it is blended
-/// in sRGB. Fills are blended in linear light, where the same number is far stronger or weaker.
-pub(super) fn fill(color: Srgba, alpha: f32, backdrop: Srgba) -> LinearRgba {
-    let mixed = Srgba::new(
-        lerp(backdrop.r, color.r, alpha),
-        lerp(backdrop.g, color.g, alpha),
-        lerp(backdrop.b, color.b, alpha),
-        1.0,
-    );
-    let (from, to) = (
-        luminance(backdrop.to_linear()),
-        luminance(color.to_linear()),
-    );
-    let a = if (to - from).abs() < 1e-3 {
-        alpha
-    } else {
-        ((luminance(mixed.to_linear()) - from) / (to - from)).clamp(0.0, 1.0)
-    };
-    LinearRgba {
-        a,
-        ..color.to_linear()
-    }
-}
+pub(super) use poise_math::fill_over as fill;
 
 /// The line just outside a ring, in the tone the ring is not: it keeps the ring visible on every
 /// wallpaper. Light below the luminance where black and white contrast equally.

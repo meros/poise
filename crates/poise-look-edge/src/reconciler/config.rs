@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use poise_desktop::{FrameKind, FrameMetrics, GroupInsets, GroupKind, Insets, LookMetrics};
 use poise_math::{LinearRgba, Oklch, SpringConfig, Squircle};
-use poise_types::{FontDescription, MotionTime, TextMeasure, TitleBars, WindowBlur};
+use poise_types::{FontDescription, MotionTime, PartStyles, TextMeasure, TitleBars, WindowBlur};
 
 use crate::edge::{self, EdgeStyle};
 
@@ -44,6 +44,8 @@ pub struct ReconcilerConfig {
     pub text_measure: Option<Arc<dyn TextMeasure>>,
     /// What the config says about titles and shadows ([`crate::edge`]).
     pub edge: EdgeStyle,
+    /// `poise_style`.
+    pub parts: PartStyles,
 }
 
 /// Every field counts, so that a change of the config always draws anew; the measure counts by
@@ -66,6 +68,7 @@ impl PartialEq for ReconcilerConfig {
             font,
             text_measure,
             edge,
+            parts,
         } = self;
         let same_measure = match (text_measure, &other.text_measure) {
             (None, None) => true,
@@ -87,6 +90,7 @@ impl PartialEq for ReconcilerConfig {
             && *titles == other.titles
             && *font == other.font
             && *edge == other.edge
+            && *parts == other.parts
     }
 }
 
@@ -108,6 +112,7 @@ impl Default for ReconcilerConfig {
             font: None,
             text_measure: None,
             edge: EdgeStyle::default(),
+            parts: PartStyles::default(),
         }
     }
 }

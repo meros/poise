@@ -9,6 +9,7 @@ pub mod id;
 pub mod layer;
 pub mod look;
 pub mod output;
+pub mod part_style;
 pub mod pointer;
 pub mod privacy;
 pub mod setting;
@@ -32,6 +33,7 @@ pub use output::{
     AdaptiveSync, DisabledOutput, OutputDirective, OutputModeInfo, OutputTransform,
     parse_output_directive, parse_output_directives, split_output_directives,
 };
+pub use part_style::{Material, PartStyle, PartStyles, StylePatch, StyledPart};
 pub use pointer::HideCursor;
 pub use privacy::Privacy;
 pub use setting::{

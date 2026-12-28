@@ -27,6 +27,7 @@ impl PoiseConfig {
             input,
             look,
             title_colors,
+            parts,
             window_rules,
             private_layers: _,
             layer_effects,
@@ -52,6 +53,7 @@ impl PoiseConfig {
         for (class, colors) in title_colors {
             *out.appearance.titles_mut().colors_mut(*class) = *colors;
         }
+        out.appearance.parts.extend(parts);
         for rule in window_rules {
             if !out.window_rules.contains(rule) {
                 out.window_rules.push(rule.clone());

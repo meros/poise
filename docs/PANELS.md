@@ -101,6 +101,30 @@ of your surfaces, so that they can match your bar. It counts once it has `liquid
 `blur enable`. It needs no colour of its own: with a `fill_key` and no `fill_color`, the key is the
 colour. The look `retro` has no glass and does not use it.
 
+### `part_styles`
+
+`poise_style <part> "<property> <value>; ..."` sets how what Poise draws beside the windows looks:
+pins, notices, the labels of the overview, tags. [SETTINGS.md](SETTINGS.md#the-parts-beside-the-windows)
+lists the parts and the properties. Poise keeps deciding what a part says, where it stands and how it
+moves.
+
+- **Style the classes** (`card`, `label`, `tag`, `key`, `button`, `title`) and name single parts only
+  where they differ. A part that a later Poise adds then has your style too.
+- **Glass** comes from `layer_effects`: `material <name>` takes what you set for that name, which can
+  be the namespace of a surface of your own. When you change that glass, the part follows.
+- Each command adds to what the part has. `poise_style reset` takes back what commands set, so send
+  `reset` and all your styles in one message: nothing in between is drawn.
+- A part or a property that Poise does not know is skipped, with a `warning` in the reply. A value
+  that does not fit makes the whole command fail.
+- Colours fade in 500 ms, together with those of `client.*`. As those, send the styles again after a
+  `reload`.
+- The look `retro` has a style of its own and does not use yours.
+
+```
+poise_style reset; poise_style card "fill #32302f; radius 24; padding 12; material my-panel";
+poise_style label "radius 16; font Ubuntu Sans; font_size 13; font_weight 400 600"
+```
+
 ### `lock_fade`
 
 `lock_fade on [<ms>]` lets the next lock screen fade in over the desktop. Send it right before you

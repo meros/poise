@@ -4,18 +4,18 @@ use std::any::Any;
 use std::collections::BTreeMap;
 
 use poise_desktop::{
-    Desktop, GroupId, ItemKey, Look, LookMetrics, NoticeStyle, Panels, Part, PartAt, Surroundings,
+    Desktop, GroupId, ItemKey, Look, LookMetrics, Panels, Part, PartAt, Surroundings,
 };
 use poise_math::Point;
 use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
 use poise_shell::World;
-use poise_types::{OutputId, WindowId};
+use poise_types::{OutputId, PartStyle, StyledPart, WindowId};
 
 use crate::SceneReconciler;
 
 impl Look for SceneReconciler {
-    fn notice_style(&self) -> NoticeStyle {
-        Self::notice_style(self)
+    fn style(&self, part: StyledPart) -> PartStyle {
+        Self::style(self, part)
     }
 
     fn output_metrics(

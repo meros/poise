@@ -791,7 +791,7 @@ impl SceneReconciler {
                 .find(|o| o.contains(center))
                 .unwrap_or(output_rect)
         };
-        self.draw_overviews(desktop, scene, now_ms);
+        self.draw_overviews(desktop, glass, scene, now_ms);
         self.draw_edge_panels(desktop, glass, bounds, scene, now_ms);
         self.place_panels(world, scene);
     }

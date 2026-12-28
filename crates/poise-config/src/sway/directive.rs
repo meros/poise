@@ -234,6 +234,16 @@ impl ParseCtx {
                     self.wrong(d.at, d.name, expected);
                 }
             }
+            "poise_style" => {
+                if let [selector, items @ ..] = d.args
+                    && !items.is_empty()
+                {
+                    self.apply_part_style(selector, &items.join(" "), d.at);
+                } else {
+                    let expected = "expected `poise_style <part> <property> <value>`";
+                    self.wrong(d.at, d.name, expected);
+                }
+            }
             "poise_private_layer" => {
                 let layer = parse_private_layer(&d.words());
                 let message = "expected <namespace> on|off|auto, ignored";

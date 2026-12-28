@@ -10,7 +10,7 @@ pub mod motion;
 pub mod sdf;
 pub mod spring;
 
-pub use color::{LinearRgba, Oklab, Oklch, Srgba};
+pub use color::{LinearRgba, Oklab, Oklch, Srgba, fill_over};
 pub use color_management::{
     CEA861_CHROMATICITY_SCALE, Chromaticity, ColorDescription, ColorPrimaries, ContentLightLevel,
     LuminanceRange, MasteringDisplayMetadata, Mat3, NamedPrimaries, OutputColorTransform,

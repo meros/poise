@@ -1,7 +1,7 @@
 //! Running commands: which containers they are for, and what is tidied up after them.
 
 use poise_shell::input_settings::{InputChange, LayoutStep};
-use poise_types::Setting;
+use poise_types::{PartStyles, Setting};
 
 use super::WmState;
 use super::event::{ContainerChange, WmEvent};
@@ -118,6 +118,18 @@ impl WmState {
             }
             WmCommand::SetTitleColors { class, colors } => {
                 self.overrides.set_title_colors(class, colors);
+                events.push(WmEvent::SettingsChanged);
+            }
+            WmCommand::StylePart { selector, items } => {
+                let parts = &mut self.overrides.parts;
+                // A name that nobody has is a warning in the reply ([`crate::no_effect`]).
+                parts.apply(&selector, &items).map_err(|err| {
+                    CommandError::invalid(format!("poise_style {selector}: {err}"))
+                })?;
+                events.push(WmEvent::SettingsChanged);
+            }
+            WmCommand::ResetPartStyles => {
+                self.overrides.parts = PartStyles::default();
                 events.push(WmEvent::SettingsChanged);
             }
             WmCommand::NoEffect(why) => return Err(CommandError::Failed(why)),

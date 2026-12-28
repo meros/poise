@@ -202,6 +202,33 @@ fn linear_to_srgb_channel(c: f32) -> f32 {
     }
 }
 
+/// A see-through fill of `color` that looks, over `backdrop`, as `alpha` does when it is blended
+/// in sRGB. Fills are blended in linear light, where the same number is far stronger or weaker.
+#[must_use]
+pub fn fill_over(color: Srgba, alpha: f32, backdrop: Srgba) -> LinearRgba {
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let luminance = |c: Srgba| {
+        let c = c.to_linear();
+        0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+    };
+    let mixed = Srgba::new(
+        mix(backdrop.r, color.r, alpha),
+        mix(backdrop.g, color.g, alpha),
+        mix(backdrop.b, color.b, alpha),
+        1.0,
+    );
+    let (from, to) = (luminance(backdrop), luminance(color));
+    let a = if (to - from).abs() < 1e-3 {
+        alpha
+    } else {
+        ((luminance(mixed) - from) / (to - from)).clamp(0.0, 1.0)
+    };
+    LinearRgba {
+        a,
+        ..color.to_linear()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -323,6 +323,13 @@ pub enum WmCommand {
     ForWindow(Box<WindowRule>),
     /// `hide_lone_tab toggle`; `on` and `off` are a [`Self::Set`].
     ToggleHideLoneTab,
+    /// `poise_style <selector> "<property> <value>; ..."`.
+    StylePart {
+        selector: String,
+        items: String,
+    },
+    /// `poise_style reset`: what commands styled looks as in the config again.
+    ResetPartStyles,
     /// `client.<class> <border> <background> <text> [<indicator> [<child_border>]]`: these colours
     /// from now on.
     SetTitleColors {

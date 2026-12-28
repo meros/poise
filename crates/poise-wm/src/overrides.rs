@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 
 use poise_shell::DeviceSettings;
 use poise_shell::config::or_default;
-use poise_types::{HideCursor, LayerEffects, LookKind, Setting, TitleClass, TitleColors};
+use poise_types::{
+    HideCursor, LayerEffects, LookKind, PartStyles, Setting, TitleClass, TitleColors,
+};
 use serde::{Deserialize, Serialize, Serializer};
 use tracing::warn;
 
@@ -53,6 +55,12 @@ pub struct Overrides {
     /// `client.<class>`.
     #[serde(deserialize_with = "or_default")]
     pub title_colors: Vec<(TitleClass, TitleColors)>,
+    /// `poise_style`.
+    #[serde(
+        deserialize_with = "or_default",
+        skip_serializing_if = "PartStyles::is_empty"
+    )]
+    pub parts: PartStyles,
     /// `for_window`, after the rules of the config.
     #[serde(deserialize_with = "or_default")]
     pub window_rules: Vec<WindowRule>,

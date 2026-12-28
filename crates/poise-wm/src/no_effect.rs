@@ -6,6 +6,8 @@
 
 use crate::command::{parse_criteria_prefix, split_shell_tokens, split_unquoted};
 use crate::glass::{LayerEffects, LayerEffectsError};
+use poise_types::PartStyles;
+
 use crate::output::{is_unsupported_output_setting, split_output_directives};
 
 /// One thing that is read and has no effect. Say it once per `what`, not per line.
@@ -66,6 +68,12 @@ pub(crate) const X11_CRITERIA: NoEffect = NoEffect {
 const UNKNOWN_EFFECT: NoEffect = NoEffect {
     what: "layer_effects",
     instead: "an effect in the command is not known, so none of them is used",
+};
+
+/// `poise_style` with a part or a property that is not known: a panel may be newer than Poise.
+pub const UNKNOWN_STYLE: NoEffect = NoEffect {
+    what: "poise_style",
+    instead: "a part or a property in the command is not known, so it is skipped",
 };
 
 const PART_OF_OUTPUT: NoEffect = NoEffect {
@@ -227,6 +235,10 @@ pub(crate) fn part_of(segment: &str) -> Option<NoEffect> {
                 Err(LayerEffectsError::Unknown(_)) => Some(UNKNOWN_EFFECT),
                 _ => layer_effects_without_effect(&effects).first().copied(),
             }
+        }
+        ("poise_style", [selector, items @ ..]) if !items.is_empty() => {
+            let read = PartStyles::default().apply(selector, &items.join(" "));
+            matches!(read, Ok(Some(_))).then_some(UNKNOWN_STYLE)
         }
         _ => None,
     }
