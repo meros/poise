@@ -534,6 +534,7 @@ impl OverviewMode {
                         note_names: words.note_names,
                         current: i == front,
                         centered: false,
+                        pinned: false,
                     });
                 }
             }
@@ -577,6 +578,7 @@ impl OverviewMode {
                     note_names: None,
                     current: front == last,
                     centered: false,
+                    pinned: false,
                 });
             }
             desktop.overviews.push(Overview {

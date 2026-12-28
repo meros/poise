@@ -181,6 +181,7 @@ impl ShellI3 {
                 json!({
                     "row": s.row().iter().map(name).collect::<Vec<_>>(),
                     "picked": name(&s.picked()),
+                    "pinned": self.wm.is_workspace_pinned(s.picked()),
                 })
             }),
             "swipe": self.stage.swipe_state().map(|(shift, held)| json!({

@@ -388,6 +388,8 @@ impl ShellI3 {
                 && let Some(key) = pin.as_ref().map(|p| p.key)
             {
                 match change {
+                    // The switcher shows the sign of it, and the user may go there next.
+                    PinEvent::Pinned if self.stage.shows_row() => {}
                     PinEvent::Pinned => {
                         self.pins.fresh.insert(key, now_ms + INTRODUCE_MS);
                         self.wait_for_pins(now_ms, fx);

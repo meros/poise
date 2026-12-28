@@ -341,6 +341,7 @@ bindsym $mod+Shift+Tab poise_workspace_switcher prev
 - **Hold the modifier and press again** to go further back, at most eight. `prev` goes the other
   way. Nothing switches until you let go of the modifier; then you are there. It works with any
   modifier.
+- **`p`** [pins](PINS.md) the workspace in the middle, or unpins it. The sign of a pin says that it is.
 - **Escape** goes nowhere, and so does letting go where you started.
 - **A click** beside the middle steps that way. In the middle it goes there.
 - While it is up, it takes all other keys, except those for the volume and the like (`XF86...`).

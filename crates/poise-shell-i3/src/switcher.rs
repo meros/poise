@@ -19,7 +19,7 @@ use poise_desktop::{Camera, Desktop, Motion, Overview, PictureLabel, SpaceId, Vi
 use poise_math::{Point, Rect};
 use poise_shell::{Effect, Effects, Engine, KeyId, KeyReading, KeySource, Modifiers};
 use poise_types::OutputId;
-use poise_wm::{BoundWorkspace, WmCommand, WmState, WorkspaceId};
+use poise_wm::{BoundWorkspace, PinChange, PinCommand, WmCommand, WmState, WorkspaceId};
 
 use crate::ShellI3;
 use crate::bindings::KeyEvent;
@@ -82,6 +82,7 @@ struct Caption {
     key: Option<String>,
     name: String,
     apps: String,
+    pinned: bool,
 }
 
 /// What the look draws anew for.
@@ -191,6 +192,16 @@ impl Switcher {
         })
     }
 
+    /// What pins the picked workspace, or unpins it.
+    #[must_use]
+    pub fn pin(&self, wm: &WmState) -> Option<WmCommand> {
+        let name = wm.workspaces.get(&self.picked())?.name.clone();
+        Some(WmCommand::Pin(PinCommand::Workspace {
+            name: Some(name),
+            change: PinChange::Toggle,
+        }))
+    }
+
     #[must_use]
     pub fn click(&self, at: Point, wm: &WmState) -> Click {
         let Some((screen, middle)) = self.places(wm) else {
@@ -233,6 +244,7 @@ impl Switcher {
         let caption = Caption {
             name: name_of(ws.title.as_deref(), &ws.name, ws.num, key.as_deref()),
             apps: names_of(apps),
+            pinned: wm.is_workspace_pinned(ws.id),
             key,
         };
         if caption != self.caption {
@@ -312,6 +324,7 @@ impl Switcher {
                 note_names: None,
                 current: self.picked == 0,
                 centered: true,
+                pinned: caption.pinned,
             }],
             new_place: None,
             outlines: Vec::new(),
@@ -417,6 +430,11 @@ impl ShellI3 {
         fx.push(Effect::Redraw);
         if is("escape") {
             self.stage.end_switcher(false, &self.wm);
+            return true;
+        }
+        if is("p") {
+            let commands = self.stage.pin_picked(&self.wm);
+            self.go(eng, commands, fx);
             return true;
         }
         let mode = &self.wm.active_binding_mode;

@@ -108,6 +108,8 @@ pub struct PictureLabel {
     pub current: bool,
     /// It stands in the middle of `rect`, and not at its left edge.
     pub centered: bool,
+    /// The sign of a pin stands after the words.
+    pub pinned: bool,
 }
 
 /// A selected container.

@@ -709,14 +709,7 @@ impl SceneReconciler {
             let pin = Rect::new(-12.0, -8.0, 24.0, 16.0);
             let how = with(Hold::TopMiddle);
             brush.pane(scene, at.group, &mut w.pin, pin, 8.0, 4, true, how);
-            let (x, y) = (pin.x + 7.0, pin.y + 3.0);
-            // Head, neck, plate and needle, 10 px in all.
-            let parts = [
-                Rect::new(x + 2.5, y, 5.0, 1.2),
-                Rect::new(x + 3.3, y + 1.0, 3.4, 3.6),
-                Rect::new(x + 1.8, y + 4.6, 6.4, 1.4),
-                Rect::new(x + 4.5, y + 6.0, 1.0, 4.0),
-            ];
+            let parts = pin_sign(pin.x + 7.0, pin.y + 3.0);
             for (rect, slot) in parts.into_iter().zip(&mut w.pin_parts) {
                 Draw::solid(tone.ink.to_linear(), rect, 5)
                     .round(0.5)
@@ -794,6 +787,16 @@ impl SceneReconciler {
             .max()
             .unwrap_or(10)
     }
+}
+
+/// The sign of a pin with its corner at (`x`, `y`): head, neck, plate and needle, 10 px in all.
+pub(crate) fn pin_sign(x: f32, y: f32) -> [Rect; 4] {
+    [
+        Rect::new(x + 2.5, y, 5.0, 1.2),
+        Rect::new(x + 3.3, y + 1.0, 3.4, 3.6),
+        Rect::new(x + 1.8, y + 4.6, 6.4, 1.4),
+        Rect::new(x + 4.5, y + 6.0, 1.0, 4.0),
+    ]
 }
 
 #[cfg(test)]

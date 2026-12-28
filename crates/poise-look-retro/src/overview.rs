@@ -6,6 +6,7 @@ use poise_math::Point;
 use crate::OutputInfo;
 use crate::paint::{Canvas, Grid, Px, Tools, px};
 use crate::sync::{Owner, Want};
+use crate::window::PIN;
 
 /// The pieces do not move along with the pictures: they come and go where they belong.
 pub(crate) fn draw(out: &mut Vec<Want>, tools: Tools<'_>, output: &OutputInfo, o: &Overview) {
@@ -75,7 +76,8 @@ fn draw_label(c: &mut Canvas<'_>, label: &PictureLabel) {
             0 => 0,
             width => width + 2 * pad,
         });
-        let whole = key.unwrap_or(0) + words.iter().sum::<i32>();
+        let sign = if label.pinned { high } else { 0 };
+        let whole = key.unwrap_or(0) + words.iter().sum::<i32>() + sign;
         rest = row.middle(whole.min(row.w), high);
     }
     if let Some(key) = &label.key {
@@ -91,6 +93,7 @@ fn draw_label(c: &mut Canvas<'_>, label: &PictureLabel) {
         c.text(cap.middle(width, high), key, None, ink);
         rest.take_left(pad);
     }
+    let sign = label.pinned.then(|| rest.take_right(high.min(rest.w)));
     for (text, names) in [(&label.name, None), (&label.note, label.note_names)] {
         let whole = c.text_width(text, high);
         let width = whole.min(rest.w - 2 * pad);
@@ -103,6 +106,12 @@ fn draw_label(c: &mut Canvas<'_>, label: &PictureLabel) {
         plate = plate.middle(width, high);
         let ink = c.t.ink;
         c.text(plate, text, names, ink);
+    }
+    if let Some(sign) = sign {
+        // Right after the words, also when they are short.
+        let at = px(rest.x, sign.y, sign.w, sign.h);
+        c.fill(at, c.t.face);
+        c.stamp(at, PIN, c.t.ink);
     }
 }
 
