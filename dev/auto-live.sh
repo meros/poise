@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# Move the owner's computer to the newest tested commit of main, without a press. A systemd user
+# timer runs this every few minutes; docs/internals/TESTING.md says how to stop it.
+#
+#   dev/auto-live.sh                  one look: install what is new, or say why not
+#   dev/auto-live.sh --again COMMIT   forget that COMMIT failed or was installed
+#
+# dev/live.sh decides whether a commit may be installed, and installs it. This decides when:
+# - The tests and the package first (`live.sh --stage`), which change nothing and may run while the
+#   screen is locked. Not on battery.
+# - The install and the switch only while the screen is unlocked and not shared: a switch ends screen
+#   sharing.
+# - Each commit is installed once. After a failed switch the profile goes back too, and the commit is
+#   left alone until main moves. So is one that you left with `poise-host ctl back`.
+#
+# It does nothing while ~/.config/poise/no-auto-live or no-host exists, while the session runs a
+# trial build (`ctl switch -- ...`), or when the installed Poise is not a commit of main.
+#
+# Environment, for its test: POISE_AUTO_LIVE_WAIT and POISE_AUTO_LIVE_POLL, in seconds.
+set -euo pipefail
+
+say() { echo "auto-live: $*"; }
+# Nothing to do now. The timer looks again.
+rest() { say "$*"; exit 0; }
+
+main() {
+    local here common
+    here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    common="$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)"
+    CHECKOUT="$(dirname "$common")"
+    PROFILE="$HOME/.nix-profile"
+    CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/poise"
+    # One file for each commit: `live`, `failed: why`, `1 attempt` or `again`.
+    STATE="${XDG_STATE_HOME:-$HOME/.local/state}/poise/auto-live"
+    mkdir -p "$STATE"
+
+    if [[ "${1:-}" == --again && $# == 2 ]]; then
+        local again
+        again="$(git -C "$CHECKOUT" rev-parse --verify "$2^{commit}")"
+        echo again >"$STATE/$again"
+        return
+    fi
+    [[ $# == 0 ]] || { echo "usage: dev/auto-live.sh [--again COMMIT]" >&2; exit 2; }
+
+    exec 9>"$STATE/lock"
+    flock -n 9 || rest "another one is at work"
+
+    local why
+    why="$(paused)" && rest "$why"
+
+    local installed sha
+    installed="$(installed_commit)"
+    [[ -n "$installed" ]] || rest "the profile's Poise does not come from $CHECKOUT"
+    git -C "$CHECKOUT" fetch --quiet origin main || rest "GitHub does not answer"
+    git -C "$CHECKOUT" merge-base --is-ancestor "$installed" origin/main \
+        || rest "the installed ${installed:0:12} is not on main"
+    [[ "$(git -C "$CHECKOUT" rev-parse origin/main)" != "$installed" ]] || rest "up to date"
+
+    sha="$(newest_passed "$installed")" || rest "GitHub does not answer"
+    [[ -n "$sha" ]] || rest "no newer commit has passed on GitHub"
+    case "$(record "$sha")" in
+        live) rest "${sha:0:12} was installed before; waiting for main to move" ;;
+        failed*) rest "${sha:0:12} $(record "$sha"); waiting for main to move" ;;
+    esac
+
+    if [[ ! -e "$common/poise-passed-here/$sha" ]] && ! systemd-ac-power; then
+        rest "on battery: the tests of ${sha:0:12} wait"
+    fi
+    local code=0
+    say "preparing ${sha:0:12}"
+    "$here/dev/live.sh" --stage "$sha" 9>&- || code=$?
+    [[ $code != 2 ]] || rest "${sha:0:12} cannot be prepared now"
+    [[ $code == 0 ]] || { attempt_failed "$sha" "its tests on this computer did not pass"; exit 1; }
+
+    wait_for_calm
+    [[ "$(installed_commit)" == "$installed" ]] || rest "somebody else installed a Poise meanwhile"
+
+    local generation
+    generation="$(profile_generation)"
+    "$here/dev/live.sh" "$sha" 9>&- || code=$?
+    if [[ $code == 0 ]]; then
+        echo live >"$STATE/$sha"
+        say "${sha:0:12} is live"
+        tell low "Poise was updated" "$(git -C "$CHECKOUT" log -1 --format=%s "$sha")"
+    elif [[ "$(profile_generation)" == "$generation" ]]; then
+        [[ $code != 2 ]] || rest "${sha:0:12} cannot be installed now"
+        attempt_failed "$sha" "it could not be installed"
+        exit 1
+    else
+        failed "$sha" "the session did not move to it"
+        # The host has gone back to the build before. The next login must not start this one either.
+        [[ "$(installed_commit)" != "$sha" ]] || nix profile rollback --to "$generation"
+        exit 1
+    fi
+}
+
+record() { cat "$STATE/$1" 2>/dev/null || true; }
+
+# Says why nothing may be installed at all, or fails.
+paused() {
+    local file status
+    for file in no-auto-live no-host; do
+        [[ ! -e "$CONFIG/$file" ]] || { echo "paused by $CONFIG/$file"; return; }
+    done
+    status="$(host_status)" || { echo "no session under poise-host"; return; }
+    [[ "$(jq -r '.given[0]' <<<"$status")" == "$PROFILE/bin/poise" ]] \
+        || { echo "the session runs a trial build"; return; }
+    return 1
+}
+
+# The state of the running session's host, as JSON.
+host_status() {
+    local socket
+    for socket in "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/wayland-*.host; do
+        [[ -S "$socket" ]] || continue
+        timeout 5 "$PROFILE/bin/poise-host" --admin-socket "$socket" ctl status 2>/dev/null && return
+    done
+    return 1
+}
+
+installed_commit() {
+    nix profile list --json | jq -r --arg from "git+file://$CHECKOUT" \
+        '.elements.poise | select(.originalUrl == $from) | .url | capture("[?&]rev=(?<rev>[0-9a-f]{40})").rev'
+}
+
+# profile-12-link: 12.
+profile_generation() {
+    local link
+    link="$(readlink "$(readlink "$PROFILE")")"
+    link="${link%-link}"
+    echo "${link##*-}"
+}
+
+# The newest commit of main after $1 for which the newest run of both workflows passed. live.sh asks
+# again; this only spares it the commits that cannot be installed.
+newest_passed() {
+    local runs passed sha
+    runs="$(cd "$CHECKOUT" && gh run list --branch main --limit 100 \
+        --json headSha,workflowName,event,status,conclusion,createdAt)" || return
+    passed="$(jq -r '[.[] | select(.event != "pull_request")] | group_by(.headSha)[]
+        | select([("Checks", "Main") as $name | map(select(.workflowName == $name)) | sort_by(.createdAt)
+            | last | . != null and .status == "completed" and .conclusion == "success"] | all)
+        | .[0].headSha' <<<"$runs")" || return
+    while read -r sha; do
+        if grep -qx "$sha" <<<"$passed"; then echo "$sha"; return; fi
+    done < <(git -C "$CHECKOUT" rev-list --first-parent "$1..origin/main")
+}
+
+# Whether a switch disturbs nobody now. What cannot be read counts as no.
+calm() {
+    host_status | jq -e '.locked == false and (.lock // "unlocked") == "unlocked"
+        and .ready and (.switching | not) and .seat.active' >/dev/null || return
+    # Screen sharing, and recorders that use the portal: a video stream that runs.
+    pw-dump 2>/dev/null | jq -e 'any(.[]; .type == "PipeWire:Interface:Node" and .info.state == "running"
+        and ((.info.props["media.class"] // "") | contains("Video"))) | not' >/dev/null || return
+    # Records without PipeWire.
+    ! pgrep -x -u "$(id -u)" wf-recorder >/dev/null
+}
+
+# Until it was calm twice in a row, so not in the second of the unlock itself. Gives up after a
+# while, so that a night behind the lock screen still prepares the commits that come.
+wait_for_calm() {
+    local poll="${POISE_AUTO_LIVE_POLL:-2}" until=$((SECONDS + ${POISE_AUTO_LIVE_WAIT:-1200})) said=0 why
+    while true; do
+        if calm && sleep "$poll" && calm; then break; fi
+        [[ $said == 1 ]] || say "ready; waiting until the screen is unlocked and not shared"
+        said=1
+        ((SECONDS < until)) || rest "still locked or shared"
+        sleep "$poll"
+    done
+    # It may have been a while.
+    why="$(paused)" && rest "$why"
+    return 0
+}
+
+# The network can be the reason, or a computer under load: one more attempt.
+attempt_failed() {
+    if [[ "$(record "$1")" == "1 attempt" ]]; then failed "$1" "$2, twice"; return; fi
+    echo "1 attempt" >"$STATE/$1"
+    say "${1:0:12}: $2; one more attempt"
+}
+
+failed() {
+    echo "failed: $2" >"$STATE/$1"
+    say "${1:0:12} failed: $2"
+    tell critical "Poise was not updated" \
+        "${1:0:12}: $2. You keep the build you have until main moves. Log: journalctl --user -u poise-auto-live"
+}
+
+tell() { notify-send --app-name Poise --urgency "$1" "$2" "$3" 9>&- || true; }
+
+# In a function, so that bash has read all of it before live.sh moves the checkout.
+main "$@"
+exit

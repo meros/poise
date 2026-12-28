@@ -56,12 +56,13 @@ pr BASE="origin/main": check
     # libraries, and builds them again.
     {{nextest}} --workspace --no-tests pass -E "$tests"
 
-# Dependency direction between the workspace crates (docs/internals/ENGINE_AND_SHELL.md), the files the docs name, and the bench's features
+# Dependency direction between the workspace crates (docs/internals/ENGINE_AND_SHELL.md), the files the docs name, the bench's features, and the updates of the owner's computer
 check-deps:
     python3 dev/test-check-crate-deps.py
     python3 dev/check-crate-deps.py
     python3 dev/check-files.py
     python3 dev/check-bench-features.py
+    python3 dev/test-auto-live.py
 
 # Compare performance with the recorded baseline, about 47 minutes with --runs 3 (docs/internals/PERFORMANCE.md)
 baseline *ARGS:

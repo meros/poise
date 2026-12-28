@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""dev/auto-live.sh: which commit it installs, when, and that it tries none for ever.
+
+Git is real. GitHub, Nix, the host, PipeWire and dev/live.sh are stand-ins that read files.
+"""
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent / "auto-live.sh"
+BASH = shutil.which("bash")
+
+STUBS = {
+    "gh": 'cat "$T/runs"',
+    "systemd-ac-power": '[ ! -e "$T/battery" ]',
+    "pw-dump": 'cat "$T/video"',
+    "pgrep": "exit 1",
+    "notify-send": 'echo "$*" >>"$T/told"',
+    "nix": """
+case "$*" in
+  "profile list --json") cat "$T/profile-$(cat "$T/generation")" ;;
+  "profile rollback --to "*) echo "$4" >"$T/generation"; ln -sfn "profile-$4-link" "$T/profile" ;;
+  *) exit 9 ;;
+esac""",
+}
+
+# Stages and installs with the exit codes in the files `stage` and `install`.
+LIVE = f"""#!{BASH}
+echo "$*" >>"$T/calls"
+if [ "$1" = --stage ]; then exit "$(cat "$T/stage")"; fi
+code="$(cat "$T/install")"
+if [ "$code" = 0 ] || [ -e "$T/fails-after-install" ]; then
+  sed -E "s/rev=[0-9a-f]+/rev=$1/" "$T/profile-1" >"$T/profile-2"
+  echo 2 >"$T/generation"; ln -sfn profile-2-link "$T/profile"
+fi
+exit "$code"
+"""
+
+
+class AutoLive(unittest.TestCase):
+    def setUp(self):
+        # A short path: it holds a socket.
+        folder = tempfile.TemporaryDirectory(prefix="al-")
+        self.addCleanup(folder.cleanup)
+        self.t = t = Path(folder.name)
+        self.repo = t / "repo"
+        self.env = {
+            "PATH": f"{t}/bin:{os.environ['PATH']}",
+            "T": str(t),
+            "HOME": f"{t}/home",
+            "XDG_RUNTIME_DIR": f"{t}/run",
+            "POISE_AUTO_LIVE_WAIT": "0",
+            "POISE_AUTO_LIVE_POLL": "0.05",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            **{f"GIT_{who}_{what}": "t@t" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")},
+        }
+        for name in ("bin", "home/.config/poise", "run", "store/bin"):
+            (t / name).mkdir(parents=True)
+        for name, body in STUBS.items():
+            self.program(t / "bin" / name, f"#!{BASH}\n{body}\n")
+        self.program(t / "store/bin/poise-host", f'#!{BASH}\ncat "$T/status"\n')
+        (t / "profile-1-link").symlink_to("store")
+        (t / "profile-2-link").symlink_to("store")
+        (t / "profile").symlink_to("profile-1-link")
+        (t / "home/.nix-profile").symlink_to(t / "profile")
+        host = socket.socket(socket.AF_UNIX)
+        self.addCleanup(host.close)
+        host.bind(f"{t}/run/wayland-1.host")
+
+        self.git("init", "-q", "-b", "main", str(self.repo), cwd=t)
+        (self.repo / "dev").mkdir()
+        shutil.copy(SCRIPT, self.repo / "dev/auto-live.sh")
+        self.program(self.repo / "dev/live.sh", LIVE)
+        self.git("add", ".")
+        self.old = self.commit("installed")
+        self.git("clone", "-q", "--bare", str(self.repo), f"{t}/origin", cwd=t)
+        self.git("remote", "add", "origin", f"{t}/origin")
+        self.new = self.commit("new")
+        self.push()
+
+        self.write("generation", "1")
+        self.write("stage", "0")
+        self.write("install", "0")
+        self.write("profile-1", json.dumps({"elements": {"poise": {
+            "originalUrl": f"git+file://{self.repo}",
+            "url": f"git+file://{self.repo}?ref=refs/heads/main&rev={self.old}",
+        }}}))
+        self.status()
+        self.video("suspended")
+        self.runs({self.old: "success", self.new: "success"})
+
+    def program(self, path, text):
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def write(self, name, text):
+        # In one step: a script may read it at this moment.
+        (self.t / "tmp").write_text(text)
+        (self.t / "tmp").rename(self.t / name)
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.repo, env=self.env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def commit(self, subject):
+        self.git("commit", "-q", "--allow-empty", "-m", subject)
+        return self.git("rev-parse", "HEAD")
+
+    def push(self):
+        self.git("push", "-q", "origin", "main")
+
+    def status(self, **changes):
+        self.write("status", json.dumps({
+            "locked": False, "lock": "unlocked", "ready": True, "switching": False,
+            "seat": {"active": True}, "given": [f"{self.t}/home/.nix-profile/bin/poise", "--drm"],
+        } | changes))
+
+    def video(self, state):
+        self.write("video", json.dumps([{"type": "PipeWire:Interface:Node", "info": {
+            "state": state, "props": {"media.class": "Video/Source"}}}]))
+
+    def runs(self, main, checks="success"):
+        self.write("runs", json.dumps([
+            {"headSha": sha, "workflowName": name, "event": "push", "status": "completed",
+             "conclusion": conclusion, "createdAt": "2026-01-01T00:00:00Z"}
+            for sha, result in main.items() for name, conclusion in (("Checks", checks), ("Main", result))
+        ]))
+
+    def start(self, *args):
+        return subprocess.Popen([BASH, str(self.repo / "dev/auto-live.sh"), *args], env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def look(self, *args):
+        """Run it once. Its output, and what it called live.sh with."""
+        self.write("calls", "")
+        output = self.start(*args).communicate(timeout=30)[0]
+        return output, self.calls()
+
+    def calls(self):
+        return (self.t / "calls").read_text().splitlines()
+
+    def told(self):
+        path = self.t / "told"
+        return path.read_text() if path.exists() else ""
+
+    def both(self, sha):
+        return [f"--stage {sha}", sha]
+
+    def test_installs_a_new_commit_once(self):
+        output, calls = self.look()
+        self.assertEqual(calls, self.both(self.new), output)
+        self.assertIn("was updated", self.told())
+        self.assertIn("up to date", self.look()[0])
+
+    def test_takes_the_newest_that_passed(self):
+        newer = self.commit("newer")
+        self.push()
+        self.write("stage", "2")
+        for result in ("failure", "cancelled", ""):
+            self.runs({self.new: "success", newer: result})
+            self.assertEqual(self.look()[1], [f"--stage {self.new}"])
+        self.runs({self.new: "success", newer: "success"})
+        self.assertEqual(self.look()[1], [f"--stage {newer}"])
+
+    def test_nothing_without_both_workflows(self):
+        for runs in ({self.new: "failure"}, {self.old: "success"}, {}):
+            self.runs(runs)
+            output, calls = self.look()
+            self.assertEqual(calls, [])
+            self.assertIn("no newer commit has passed", output)
+        self.runs({self.new: "success"}, checks="failure")
+        self.assertIn("no newer commit has passed", self.look()[0])
+
+    def test_locked_prepares_but_does_not_install(self):
+        for lock in ({"locked": True, "lock": "locked"}, {"locked": True, "lock": "pending"},
+                     {"locked": None}, {"seat": {"active": False}}, {"switching": True}):
+            self.status(**lock)
+            output, calls = self.look()
+            self.assertEqual(calls, [f"--stage {self.new}"], f"{lock}: {output}")
+
+    def test_installs_at_the_unlock(self):
+        self.status(locked=True, lock="locked")
+        self.env["POISE_AUTO_LIVE_WAIT"] = "20"
+        self.write("calls", "")
+        run = self.start()
+        for line in run.stdout:
+            if "waiting until" in line:
+                break
+        time.sleep(0.5)
+        self.assertEqual(self.calls(), [f"--stage {self.new}"])
+        self.status()
+        output = run.communicate(timeout=20)[0]
+        self.assertEqual(self.calls(), self.both(self.new), output)
+
+    def test_waits_while_the_screen_is_shared(self):
+        self.video("running")
+        self.assertEqual(self.look()[1], [f"--stage {self.new}"])
+        self.write("video", "")
+        self.assertEqual(self.look()[1], [f"--stage {self.new}"], "PipeWire gave no answer")
+
+    def test_a_failed_switch_goes_back_and_waits_for_main(self):
+        self.write("install", "1")
+        self.write("fails-after-install", "")
+        self.assertEqual(self.look()[1], self.both(self.new))
+        self.assertEqual((self.t / "generation").read_text().strip(), "1")
+        self.assertIn("was not updated", self.told())
+        output, calls = self.look()
+        self.assertEqual(calls, [])
+        self.assertIn("waiting for main to move", output)
+
+        newer = self.commit("the fix")
+        self.push()
+        self.runs({self.new: "success", newer: "success"})
+        self.write("install", "0")
+        self.assertEqual(self.look()[1], self.both(newer))
+
+    def test_failed_tests_get_one_more_attempt(self):
+        self.write("stage", "1")
+        self.assertEqual(self.look()[1], [f"--stage {self.new}"])
+        self.assertEqual(self.told(), "")
+        self.assertEqual(self.look()[1], [f"--stage {self.new}"])
+        self.assertIn("was not updated", self.told())
+        self.assertEqual(self.look()[1], [])
+        self.write("stage", "0")
+        self.look("--again", self.new)
+        self.assertEqual(self.look()[1], self.both(self.new))
+
+    def test_a_refusal_is_no_failure(self):
+        self.write("install", "2")
+        for _ in range(3):
+            self.assertEqual(self.look()[1], self.both(self.new))
+        self.assertEqual(self.told(), "")
+
+    def test_a_rollback_by_hand_stays(self):
+        self.look()
+        subprocess.run(["nix", "profile", "rollback", "--to", "1"], env=self.env, check=True)
+        output, calls = self.look()
+        self.assertEqual(calls, [])
+        self.assertIn("was installed before", output)
+
+    def test_pauses(self):
+        for name in ("no-auto-live", "no-host"):
+            path = self.t / "home/.config/poise" / name
+            path.touch()
+            self.assertIn("paused by", self.look()[0], name)
+            path.unlink()
+        self.status(given=["/home/x/poise/target/release/poise"])
+        self.assertIn("trial build", self.look()[0])
+        (self.t / "run/wayland-1.host").unlink()
+        self.assertIn("no session", self.look()[0])
+
+    def test_leaves_a_build_that_is_not_on_main(self):
+        self.git("checkout", "-q", "-b", "trial")
+        trial = self.commit("trial")
+        self.write("profile-1", (self.t / "profile-1").read_text().replace(self.old, trial))
+        self.assertIn("not on main", self.look()[0])
+
+    def test_battery_waits_with_the_tests_only(self):
+        self.write("battery", "")
+        self.assertIn("on battery", self.look()[0])
+        passed = self.repo / ".git/poise-passed-here"
+        passed.mkdir()
+        (passed / self.new).touch()
+        self.assertEqual(self.look()[1], self.both(self.new))
+
+
+def load_tests(loader, tests, _pattern):
+    """All of them as one test that runs four at a time: they mostly wait for small programs."""
+    if len(sys.argv) > 1:
+        return tests
+    names = loader.getTestCaseNames(AutoLive)
+
+    def run(name):
+        result = unittest.TestResult()
+        AutoLive(name).run(result)
+        return name, [text for _, text in result.failures + result.errors]
+
+    def every_test():
+        with ThreadPoolExecutor(4) as pool:
+            failed = [(name, texts) for name, texts in pool.map(run, names) if texts]
+        print(f"{len(names)} tests, {len(failed)} failed")
+        assert names and not failed, "\n".join(f"{name}:\n{''.join(texts)}" for name, texts in failed)
+
+    return unittest.TestSuite([unittest.FunctionTestCase(every_test)])
+
+
+if __name__ == "__main__":
+    unittest.main()
