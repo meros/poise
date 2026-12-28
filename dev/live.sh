@@ -70,6 +70,11 @@ main() {
         say "${sha:0:12} is ready: $store"
         return
     fi
+    # Before anything changes: a night behind the lock screen must not leave a new Poise in the
+    # profile and the old one in the session.
+    local socket
+    socket="$(host_socket)"
+    [[ -z "$socket" ]] || wait_for_unlock "$socket"
     git -C "$checkout" merge --quiet --ff-only "$sha"
     nix profile upgrade poise
     [[ "$(readlink -f "$HOME/.nix-profile/bin/poise")" == "$store/bin/poise" ]] \
@@ -78,7 +83,7 @@ main() {
     # The bus starts poise-portal by its path in the store, which it read when the session began.
     busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig \
         >/dev/null || say "the session bus did not read its services again: the next login does"
-    switch "$store"
+    switch "$store" "$socket"
 }
 
 # Each workflow's newest run for the commit on main. A pull request can come from anybody.
@@ -108,26 +113,45 @@ fetch() {
     nix build --out-link "$common/poise-live" "git+file://$2?rev=$3#poise"
 }
 
-# Until the session runs $1. An older host refuses while the screen is locked: then after the unlock.
-switch() {
-    local want="$1" socket="" s host="$HOME/.nix-profile/bin/poise-host" reply deadline=$((SECONDS + 3000))
+HOST="$HOME/.nix-profile/bin/poise-host"
+
+# The socket of the running session's host. Nothing when there is none.
+host_socket() {
+    local s
     for s in "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/wayland-*.host; do
-        [[ -S "$s" ]] && "$host" --admin-socket "$s" ctl status >/dev/null 2>&1 && socket="$s"
+        if [[ -S "$s" ]] && "$HOST" --admin-socket "$s" ctl status >/dev/null 2>&1; then
+            echo "$s"
+            return
+        fi
     done
+}
+
+locked() { [[ "$("$HOST" --admin-socket "$1" ctl status | jq -r .locked)" == true ]]; }
+
+# A Run card ends after an hour, so this gives up before that.
+wait_for_unlock() {
+    local until=$((SECONDS + ${POISE_LIVE_WAIT:-3000})) said=0
+    while locked "$1"; do
+        [[ $said == 1 ]] || say "the screen is locked; it goes on after the unlock"
+        said=1
+        [[ $SECONDS -lt $until ]] || refuse "still locked, and the session is as it was: run this again"
+        sleep 2
+    done
+}
+
+# Move the session under the host at $2 to $1.
+switch() {
+    local want="$1" socket="$2" reply pid
     if [[ -z "$socket" ]]; then
         say "no session under poise-host: the next login has it"
         return
     fi
-    while ! reply="$("$host" --admin-socket "$socket" ctl switch 2>&1)"; do
-        [[ "$("$host" --admin-socket "$socket" ctl status | jq -r .locked)" == true && $SECONDS -lt $deadline ]] \
-            || { echo "live: FAIL: not switched: $reply" >&2; exit 1; }
-        say "the screen is locked; it switches after the unlock"
-        while [[ "$("$host" --admin-socket "$socket" ctl status | jq -r .locked)" == true && $SECONDS -lt $deadline ]]; do
-            sleep 2
-        done
+    # Locked again since: an older host refuses then.
+    while ! reply="$("$HOST" --admin-socket "$socket" ctl switch 2>&1)"; do
+        locked "$socket" || { echo "live: FAIL: not switched: $reply" >&2; exit 1; }
+        wait_for_unlock "$socket"
     done
-    local pid
-    pid="$("$host" --admin-socket "$socket" ctl status | jq -r .poise_pid)"
+    pid="$("$HOST" --admin-socket "$socket" ctl status | jq -r .poise_pid)"
     [[ "$(readlink -f "/proc/$pid/exe")" == "$want"/* ]] || { echo "live: FAIL: the session runs $(readlink -f "/proc/$pid/exe")" >&2; exit 1; }
     say "LIVE: the session runs $want"
 }
