@@ -675,6 +675,7 @@ pub fn translate_wm_event(
         | WmEvent::ReloadRefused
         | WmEvent::ConfigRead(_)
         | WmEvent::SettingsChanged
+        | WmEvent::WindowMenuRequested(_)
         | WmEvent::ExitRequested
         | WmEvent::CursorWarpRequested(_)
         | WmEvent::InputRequested { .. }

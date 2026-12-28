@@ -239,6 +239,10 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         name @ ("poise_approve" | "poise_reject") => {
             Err(ParseCommandError::KeyOnly(name.to_string()))
         }
+        "poise_window_menu" => match rest.as_slice() {
+            [] => Ok(WmCommand::WindowMenu),
+            _ => Err(expected("poise_window_menu")),
+        },
         "poise_undo" => Ok(WmCommand::Undo),
         "poise_redo" => Ok(WmCommand::Redo),
         "poise_engine" => parse_workspace_engine(&rest, cmd),

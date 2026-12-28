@@ -5,8 +5,9 @@
 Hold `floating_modifier` (Super by default) and press the left button on a tiled window. Move the
 mouse, and the window comes along as a small copy. A preview shows exactly where it lands. Let go.
 
-The modifier is always needed. sway also drags a tile by its title bar without it (`tiling_drag`, on by
-default); in Poise that does nothing.
+A title needs no modifier: drag a tab, or the title bar that a tile has in the look `retro`. The press
+gives the window the focus, and it comes along when the pointer is 4 px further. So it is in sway with
+`tiling_drag`.
 
 | Pointer over | What a drop does |
 | --- | --- |

@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use poise_ai::ApprovalRequest;
 use poise_config::InputAction;
-use poise_math::{LinearRgba, Mat4, Oklch, Rect, Squircle};
-use poise_presence::AgentStatus;
-use poise_scene::{SceneNodeId, SceneNodeKind, SceneOverride, TextFont, TextMeasure};
+use poise_desktop::NoticeStyle;
+use poise_math::{LinearRgba, Mat4, Rect, Squircle};
+use poise_scene::{SceneNodeId, SceneNodeKind, SceneOverride, TextMeasure};
 use poise_shell::{Effect, Effects, Engine};
 use poise_wm::{NodeId, OutputId, WindowId, WmState};
 use tracing::info;
@@ -23,7 +23,6 @@ use crate::call::ShellCall;
 /// How long a request must have been on the screen before a key answers it.
 pub const READ_MS: u64 = 500;
 
-const FONT_PX: f32 = 13.0;
 /// Space around the line in its box, and between its parts.
 const PAD: f32 = 14.0;
 /// Space between the box and the edges of the screen.
@@ -40,6 +39,7 @@ pub struct ApprovalPrompt {
     output: OutputId,
     /// The box, in the global logical space.
     rect: Rect,
+    style: NoticeStyle,
     line: String,
     /// The window that the line names or whose text it has.
     names: Option<WindowId>,
@@ -98,9 +98,10 @@ impl ShellI3 {
             .measure
             .get_or_insert_with(|| Arc::new(poise_render::font::RendererTextMeasure::new()))
             .clone();
+        let style = self.look.notice_style();
         let width = |text: &str| {
             measure
-                .text_width(text, &TextFont::default(), FONT_PX)
+                .text_width(text, &style.font, style.font_size)
                 .ceil()
         };
 
@@ -140,7 +141,7 @@ impl ShellI3 {
         let names = window_of(&request);
         let line_width = width(&shown);
         let w = (line_width + width(&hint) + 3.0 * PAD).min(output.rect.w - 2.0 * MARGIN);
-        let h = (measure.line_height(&TextFont::default(), FONT_PX) + 12.0).max(28.0);
+        let h = (measure.line_height(&style.font, style.font_size) + 12.0).max(28.0);
         let area = output.usable_area;
         Some(ApprovalPrompt {
             id: request.id,
@@ -151,6 +152,7 @@ impl ShellI3 {
                 w,
                 h,
             ),
+            style,
             line: shown,
             names,
             hint,
@@ -161,7 +163,7 @@ impl ShellI3 {
     }
 
     /// The first key bound to `action`, as one writes it: `Super+Shift+y`.
-    fn key_of(&self, action: &InputAction) -> Option<String> {
+    pub(crate) fn key_of(&self, action: &InputAction) -> Option<String> {
         let binding = self.keymap.bindings.iter().find(|b| b.action == *action)?;
         let m = binding.modifiers;
         let held = [
@@ -188,26 +190,21 @@ impl ShellI3 {
         let Some(prompt) = &self.ai.prompts.shown else {
             return Vec::new();
         };
-        let amber = Oklch::new(0.80, 0.16, AgentStatus::NeedsApproval.hue(), 1.0);
+        let style = &prompt.style;
         let label = |text: &str, color: LinearRgba| SceneNodeKind::TextLabel {
             text: text.to_string(),
             color,
-            font_size: FONT_PX,
-            font: TextFont::default(),
+            font_size: style.font_size,
+            font: style.font.clone(),
             names: None,
         };
         let r = prompt.rect;
         let hint_x = r.x + PAD + prompt.line_width + PAD;
         let parts = [
-            (
-                SceneNodeKind::SolidRect {
-                    color: Oklch::new(0.18, 0.02, 270.0, 1.0).to_linear_rgba(),
-                },
-                r,
-            ),
+            (SceneNodeKind::SolidRect { color: style.paper }, r),
             (
                 SceneNodeKind::HaloOutline {
-                    color: amber.to_linear_rgba(),
+                    color: style.asks,
                     thickness: 2.0,
                     rim_highlight: 0.0,
                     heavy: None,
@@ -215,15 +212,11 @@ impl ShellI3 {
                 r,
             ),
             (
-                label(
-                    &prompt.line,
-                    Oklch::new(0.97, 0.0, 0.0, 1.0).to_linear_rgba(),
-                )
-                .naming(prompt.names),
+                label(&prompt.line, style.ink).naming(prompt.names),
                 Rect::new(r.x + PAD, r.y, prompt.line_width, r.h),
             ),
             (
-                label(&prompt.hint, amber.to_linear_rgba()),
+                label(&prompt.hint, style.soft),
                 Rect::new(hint_x, r.y, (r.x + r.w - PAD - hint_x).max(0.0), r.h),
             ),
         ];
@@ -236,7 +229,7 @@ impl ShellI3 {
                 local_rect,
                 transform: Mat4::IDENTITY,
                 opacity: 1.0,
-                clip: boxed.then(|| Squircle::new(8.0, 2.0)),
+                clip: (boxed && style.radius > 0.0).then(|| Squircle::new(style.radius, 2.0)),
                 z_index: Z + i,
             });
         }

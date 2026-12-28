@@ -6,8 +6,9 @@ use std::path::PathBuf;
 
 use poise_config::{AppearanceConfig, ConfigWarning, Keymap, LookKind, PoiseConfig, config_report};
 use poise_look_edge::{EdgeStyle, ReconcilerConfig};
+use poise_look_retro::{Align, Theme};
 use poise_shell::{Effect, Effects, Engine};
-use poise_types::InForce;
+use poise_types::{FontDescription, InForce, TitleAlign};
 use poise_wm::{WmCommand, WmEvent, WmState};
 use tracing::{info, warn};
 
@@ -43,7 +44,7 @@ impl ShellI3 {
         if look.look != before.appearance.look {
             self.replace_look(&look);
         } else if look != before.appearance {
-            self.dress_edge(&look);
+            self.dress_look(&look);
         }
         if look != before.appearance {
             fx.push(Effect::DamageAll);
@@ -320,6 +321,32 @@ pub(crate) fn set_look(look: &mut ReconcilerConfig, appearance: &AppearanceConfi
     look.blur = appearance.blur;
     look.animation_duration_ms = appearance.animation_duration_ms;
     look.open_scale = appearance.open_scale;
+}
+
+/// The colours and sizes of the retro look. It has its own border and its titles in the middle,
+/// unless the config says otherwise.
+pub(crate) fn retro_theme(appearance: &AppearanceConfig) -> Theme {
+    let explicit = appearance.explicit;
+    let plain = Theme::default();
+    let align = (appearance.titles)
+        .filter(|_| explicit.title_align)
+        .map(|t| match t.align {
+            TitleAlign::Left => Align::Left,
+            TitleAlign::Center => Align::Centre,
+            TitleAlign::Right => Align::Right,
+        });
+    let font_size = appearance.font.as_ref().and_then(FontDescription::size_px);
+    Theme {
+        border: if explicit.border_width {
+            appearance.border_width
+        } else {
+            plain.border
+        },
+        title_align: align.unwrap_or(plain.title_align),
+        font_size: font_size.unwrap_or(plain.font_size),
+        dim_inactive: appearance.dim.amount,
+        ..plain
+    }
 }
 
 /// The text `GET_CONFIG` answers with: the config file Poise loaded, verbatim, as sway answers with

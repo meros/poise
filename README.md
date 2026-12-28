@@ -37,11 +37,11 @@ sharing, and log out. This is an early version (0.10): see [Limitations](#limita
   scrolling strip can be chosen per workspace ([docs/LAYOUTS.md](docs/LAYOUTS.md)). A workspace
   can also be a floating desktop, with title bars and maximise. A dragged floating window snaps to halves
   and quarters. Drag a tiled window with `floating_modifier` and
-  the left button, with a preview of where it lands.
+  the left button, or a tab by itself, with a preview of where it lands.
 - **Look.** "Edge" is the default look ([docs/LOOK_EDGE.md](docs/LOOK_EDGE.md)): a coloured ring
   shows the focus, a shadow shows what floats and tabs are drawn on glass. SwayFX settings for
-  corners, blur, shadows and dimming work. A second look, retro, is in the style of early 1990s
-  desktops.
+  corners, blur, shadows and dimming work. A second look,
+  [retro](docs/LOOK_RETRO.md), is in the style of early 1990s desktops.
 - **Private windows.** A rule (`for_window [app_id="..."] poise_private on`) keeps a window out of
   screen sharing ([docs/PRIVATE_WINDOWS.md](docs/PRIVATE_WINDOWS.md)); others see a grey area. It
   helps when you forget a window on a shared screen, and it does not stop hostile programs on your

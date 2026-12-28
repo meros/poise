@@ -99,6 +99,15 @@ impl WmState {
                 self.overrides.look = Some(look);
                 events.push(WmEvent::SettingsChanged);
             }
+            WmCommand::WindowMenu => {
+                let window = match selected {
+                    Some(id) => (self.containers.get(&id)).and_then(|c| Some(c.as_leaf()?.window)),
+                    None => self.focused_window(),
+                };
+                let window =
+                    window.ok_or_else(|| CommandError::failed("No window has the focus"))?;
+                events.push(WmEvent::WindowMenuRequested(window));
+            }
             // With criteria or in a rule it is about the window.
             WmCommand::Set(setting)
                 if !(selected.is_some() && matches!(*setting, Setting::CornerRadius(_))) =>

@@ -1,0 +1,125 @@
+//! What stands around the pictures of an overview: names, lines, the mark, the search field.
+
+use poise_desktop::{Overview, PictureLabel, SearchField};
+use poise_math::Point;
+
+use crate::OutputInfo;
+use crate::paint::{Canvas, Grid, Px, Tools, px};
+use crate::sync::{Owner, Want};
+
+/// The pieces do not move along with the pictures: they come and go where they belong.
+pub(crate) fn draw(out: &mut Vec<Want>, tools: Tools<'_>, output: &OutputInfo, o: &Overview) {
+    if !o.view.is_visible() {
+        return;
+    }
+    let grid = Grid::new(Point::new(output.rect.x, output.rect.y), output.scale);
+    let node = out.len();
+    let (mut c, _) = Canvas::new(
+        out,
+        tools,
+        grid,
+        Owner::Overview(output.id),
+        None,
+        output.rect,
+    );
+    let line = c.size.line;
+    for label in &o.labels {
+        draw_label(&mut c, label);
+    }
+    // Around what has no window: white in black, seen on every wallpaper.
+    let places = o.outlines.iter().map(|(_, r)| *r).chain(o.new_place);
+    for place in places {
+        let r = c.on(place);
+        c.outline(r.inset(-line));
+        c.ring(r, line, [c.t.highlight; 4]);
+    }
+    if let Some(place) = o.new_place {
+        plus(&mut c, place);
+    }
+    if let Some(search) = &o.search {
+        field(&mut c, search);
+    }
+    if let Some(mark) = o.mark {
+        let r = c.on(mark).inset(-5 * line);
+        c.ring(r, line, [c.t.line; 4]);
+        c.ring(r.inset(line), line, [c.t.highlight; 4]);
+        c.ring(r.inset(2 * line), 3 * line, [c.t.active; 4]);
+    }
+    out[node].opacity = o.view.opacity.clamp(0.0, 1.0);
+}
+
+fn plus(c: &mut Canvas<'_>, place: poise_math::Rect) {
+    let line = c.size.line;
+    let r = c.on(place);
+    let arm = (9 * line).min(r.h / 4);
+    let (across, up) = (
+        r.middle(2 * arm + line, line),
+        r.middle(line, 2 * arm + line),
+    );
+    for (grow, color) in [(line, c.t.line), (0, c.t.highlight)] {
+        c.fill(across.inset(-grow), color);
+        c.fill(up.inset(-grow), color);
+    }
+}
+
+/// The key and the name of a workspace, on plates, as they stand on the wallpaper.
+fn draw_label(c: &mut Canvas<'_>, label: &PictureLabel) {
+    let line = c.size.line;
+    let high = c.size.row;
+    let pad = 4 * line;
+    let row = c.on(label.rect);
+    let mut rest = row.middle(row.w, high);
+    if let Some(key) = &label.key {
+        let (fill, ink) = if label.current {
+            (c.t.active, c.t.active_text)
+        } else {
+            (c.t.face, c.t.ink)
+        };
+        let width = c.text_width(key, high);
+        let cap = rest.take_left((width + 2 * pad).max(high));
+        let inside = c.outline(cap);
+        c.fill(inside, fill);
+        c.text(cap.middle(width, high), key, None, ink);
+        rest.take_left(pad);
+    }
+    for (text, names) in [(&label.name, None), (&label.note, label.note_names)] {
+        let whole = c.text_width(text, high);
+        let width = whole.min(rest.w - 2 * pad);
+        // Cut to less than this it says nothing. A short one, such as `1`, is whole.
+        if whole == 0 || width < whole.min(high / 2) {
+            continue;
+        }
+        let mut plate = rest.take_left(width + 2 * pad);
+        c.fill(plate, c.t.face);
+        plate = plate.middle(width, high);
+        let ink = c.t.ink;
+        c.text(plate, text, names, ink);
+    }
+}
+
+/// White in a line, and a bar after what was typed.
+fn field(c: &mut Canvas<'_>, search: &SearchField) {
+    let line = c.size.line;
+    let high = c.size.row;
+    let r = c.on(search.rect);
+    let inside = c.outline(r);
+    c.fill(inside, c.t.paper);
+    let mut rest: Px = r.middle(r.w, high);
+    rest.take_left(8 * line);
+    rest.take_right(8 * line);
+    let note = c.text_width(&search.note, high);
+    let at = rest.take_right(note.min(rest.w));
+    c.text(at, &search.note, None, c.t.shadow);
+    rest.take_right(8 * line);
+    let typed = rest.take_left(c.text_width(&search.text, high).min(rest.w - 2 * line));
+    c.text(typed, &search.text, None, c.t.ink);
+    c.fill(
+        px(
+            typed.right() + line,
+            typed.y + 2 * line,
+            line,
+            high - 4 * line,
+        ),
+        c.t.ink,
+    );
+}

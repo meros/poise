@@ -49,7 +49,7 @@ impl WmState {
         if rule == Some(Border::None) {
             FrameKind::Bare
         } else if !meta.decoration.wants_bar()
-            || (floats && rule == Some(Border::Pixel))
+            || rule == Some(Border::Pixel)
             || self.has_tab(container.id)
         {
             // Its title is on the tab, if it has one.
@@ -288,7 +288,7 @@ mod tests {
                 run(&mut wm, rule);
                 let expect = |tile: bool| match () {
                     () if bare => FrameKind::Bare,
-                    () if own_bar || (pixel && !tile) => FrameKind::Plain,
+                    () if own_bar || pixel => FrameKind::Plain,
                     () if tile => FrameKind::Normal,
                     () => FrameKind::Floating,
                 };

@@ -32,7 +32,6 @@ use poise_desktop::{
     View,
 };
 use poise_input::Modifiers;
-use poise_look_edge::SceneReconciler;
 use poise_math::{Point, Rect};
 use poise_scene::SceneGraph;
 use poise_shell::World;
@@ -802,7 +801,7 @@ impl OverviewMode {
         let window = window_drawn_at(scene, pos).or_else(|| {
             match poise_input::hit_test_scene(scene, pos)? {
                 poise_input::SceneHit::Shell { tag, .. } => {
-                    match SceneReconciler::slot_of_tag(tag)? {
+                    match poise_desktop::slot_of_tag(tag)? {
                         (_, ItemKey::Window(w)) => Some(w),
                         (_, ItemKey::Group(_)) => None,
                     }

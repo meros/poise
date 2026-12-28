@@ -5,7 +5,7 @@ The default look.
 ![A terminal, a calculator and the look edge](assets/edge.png)
 
 `poise_look retro` in a sway config, `[appearance] look = "retro"` in TOML, or `poise --look retro`
-chooses the other one: Retro, in the style of early 1990s desktops, with grey frames, a title bar
+chooses the other one: [Retro](LOOK_RETRO.md), in the style of early 1990s desktops, with grey frames, a title bar
 and a system menu on every window. Until 0.9.0 it was called `win31`, and that name still works.
 
 `poise_look` is also a command (`swaymsg poise_look retro`, a key binding): the other look draws

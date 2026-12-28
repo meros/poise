@@ -15,10 +15,11 @@ impl Look for RetroLook {
     fn notice_style(&self) -> NoticeStyle {
         let theme = &self.theme;
         NoticeStyle {
-            paper: theme.menu.linear(),
-            ink: theme.menu_text.linear(),
-            soft: theme.menu_text.linear(),
+            paper: theme.paper.linear(),
+            ink: theme.ink.linear(),
+            soft: theme.ink.linear(),
             accent: theme.line.linear(),
+            asks: theme.urgent.linear(),
             radius: 0.0,
             font: theme.font.clone(),
             font_size: theme.font_size,
@@ -102,7 +103,7 @@ impl Look for RetroLook {
 
     fn part_at(&self, scene: &SceneGraph, point: Point) -> Option<PartAt> {
         match self.hit_at(scene, point)? {
-            Target::Part { item, part, rect } => Some(PartAt { item, part, rect }),
+            Target::Part { item, part } => Some(PartAt { item, part }),
             _ => None,
         }
     }

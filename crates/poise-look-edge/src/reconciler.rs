@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use poise_desktop::{
     Desktop, GroupId, Item, ItemKey, LookMetrics, Motion, Part, PartAt, Placement, Space, SpaceId,
-    window_of_frame,
+    slot_of_tag, window_of_frame,
 };
 use poise_input::SceneHit;
 use poise_math::{Point, Rect, SpringConfig};
@@ -91,9 +91,6 @@ struct WindowVisualState {
     /// Not drawn only because something fullscreen covers it.
     under_cover: bool,
 }
-
-/// Marks the hit tags of tab slots ([`SceneReconciler::tab_tag`]).
-const TAB_TAG: u64 = 1 << 63;
 
 /// Draws a [`Desktop`] into `poise-scene`: frames, rings, shadows, blur, titles, agent tags,
 /// and how all of them move.
@@ -280,7 +277,7 @@ impl SceneReconciler {
         self.hovered_button
     }
 
-    /// The part of a window's frame at `point`, in the scene as last drawn.
+    /// The part of a window's frame, or the title of a group, at `point` in the scene as last drawn.
     #[must_use]
     pub fn part_at(&self, scene: &SceneGraph, point: Point) -> Option<PartAt> {
         let SceneHit::Shell {
@@ -291,12 +288,17 @@ impl SceneReconciler {
         else {
             return None;
         };
+        if let Some((group, slot)) = slot_of_tag(tag) {
+            return Some(PartAt {
+                item: ItemKey::Group(group),
+                part: Part::Slot(slot),
+            });
+        }
         let window = window_of_frame(tag)?;
         let part = self.edge.part_at(scene, window, node_id, local)?;
         Some(PartAt {
             item: ItemKey::Window(window),
             part,
-            rect: scene.world_bounds(node_id)?,
         })
     }
 
@@ -311,33 +313,6 @@ impl SceneReconciler {
             ItemKey::Group(GroupId(child))
         };
         (GroupId(container), item)
-    }
-
-    /// The hit tag of a tab slot (contract 1, `HitTag::Shell`): the engine hands it to the shell,
-    /// which turns it back with [`Self::slot_of_tag`]. Bit 63 marks a tab slot of this look,
-    /// bit 62 a window, bits 31 to 61 the group and bits 0 to 30 the window or inner group. Ids
-    /// are counters that never come near 2^31 in one session.
-    #[must_use]
-    pub const fn tab_tag(group: GroupId, item: ItemKey) -> u64 {
-        const MASK: u64 = (1 << 31) - 1;
-        let (leaf, child) = match item {
-            ItemKey::Window(w) => (1, w.raw()),
-            ItemKey::Group(g) => (0, g.raw()),
-        };
-        debug_assert!(group.raw() <= MASK && child <= MASK);
-        TAB_TAG | (leaf << 62) | ((group.raw() & MASK) << 31) | (child & MASK)
-    }
-
-    /// The group and the slot a [`Self::tab_tag`] stands for; `None` for any other tag.
-    #[must_use]
-    pub const fn slot_of_tag(tag: u64) -> Option<(GroupId, ItemKey)> {
-        const MASK: u64 = (1 << 31) - 1;
-        if tag & TAB_TAG == 0 {
-            return None;
-        }
-        let child = tag & MASK;
-        let group = (tag >> 31) & MASK;
-        Some(Self::slot_of(group, child, tag & (1 << 62) != 0))
     }
 
     pub fn bind_surface(&mut self, window: WindowId, surface: SurfaceId) {

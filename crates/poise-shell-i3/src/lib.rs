@@ -42,7 +42,7 @@ pub mod system_menu;
 pub use bindings::{KeyContext, KeyDecision, KeyId, KeyReadings, KeySource, resolve_keymap};
 pub use gesture::GestureRoute;
 pub use input::Routed;
-pub use mode::{InputEvent, ModeOutcome, NormalMode, PointerButton, tab_child_node};
+pub use mode::{InputEvent, ModeOutcome, NormalMode, PointerButton};
 pub use overview::OverviewMode;
 pub use pointer::{DragEdges, ShellAction};
 pub use system_menu::{MenuCommand, OpenMenu};
@@ -537,7 +537,7 @@ impl ShellI3 {
         {
             self.system_menu = None;
         }
-        let menu = self.system_menu.as_ref().map(OpenMenu::drawn);
+        let menu = (self.system_menu.as_ref()).map(|menu| menu.drawn(|a| self.key_of(a)));
         if let Some(retro) = self.look.as_any_mut().downcast_mut::<RetroLook>() {
             retro.menu = menu;
         }
@@ -549,13 +549,17 @@ impl ShellI3 {
         self.look.as_any().downcast_ref()
     }
 
-    /// Give the edge look, when it draws, its settings.
-    pub(crate) fn dress_edge(&mut self, appearance: &AppearanceConfig) {
+    /// Give the look its settings.
+    pub(crate) fn dress_look(&mut self, appearance: &AppearanceConfig) {
         let restoring = self.animate_after_restore.is_some();
         if let Some(edge) = self.edge_mut() {
             config::set_look(&mut edge.config, appearance);
             edge.config.animate_layout &= !restoring;
             let metrics = edge.config.metrics();
+            self.wm.take_look_metrics(&metrics);
+        } else if let Some(retro) = self.look.as_any_mut().downcast_mut::<RetroLook>() {
+            retro.set_theme(config::retro_theme(appearance));
+            let metrics = retro.metrics_of(None).clone();
             self.wm.take_look_metrics(&metrics);
         }
         if let Some(after) = &mut self.animate_after_restore {
@@ -658,7 +662,7 @@ fn make_look(appearance: &AppearanceConfig, animate_layout: bool) -> Box<dyn Loo
         }
         // The retro look jumps: a new window is drawn as soon as it has a buffer, nothing settles.
         LookKind::Retro => {
-            let mut look = RetroLook::default()
+            let mut look = RetroLook::new(config::retro_theme(appearance))
                 .with_measure(Box::new(poise_render::font::measure_text_width_in));
             // The shell has a system menu for every window that closes.
             look.shell_menu = true;

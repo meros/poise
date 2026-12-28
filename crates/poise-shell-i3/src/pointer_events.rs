@@ -190,7 +190,11 @@ impl ShellI3 {
         // The parts the look drew (title bars, resize borders, slots, the system-menu box) and
         // the system menu.
         let now = eng.now_ms();
+        let on_menu = self.system_menu.is_some();
         if let Some(actions) = self.pointer_button(eng.scene(), at, button, now, fx) {
+            if !on_menu {
+                self.focus_on_press(eng, at, fx);
+            }
             self.run_actions(eng, actions, fx);
             return true;
         }

@@ -4,7 +4,7 @@
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_math::{LinearRgba, Point, Rect};
+use poise_math::{LinearRgba, Point};
 use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
 use poise_shell::World;
 use poise_types::{LayerEffects, OutputId, TextFont, WindowId};
@@ -24,12 +24,11 @@ pub struct Surroundings<'a> {
     pub layer_effects: &'a BTreeMap<String, LayerEffects>,
 }
 
-/// A part of an item under a point, and where it was drawn.
+/// A part of an item under a point.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PartAt {
     pub item: ItemKey,
     pub part: Part,
-    pub rect: Rect,
 }
 
 /// How a look wants the panels (`bottom` and `top` layers) of an output drawn while something
@@ -53,6 +52,8 @@ pub struct NoticeStyle {
     pub soft: LinearRgba,
     /// The title and the line around the box, for something that is wrong.
     pub accent: LinearRgba,
+    /// The line around the box, for something that waits for an answer.
+    pub asks: LinearRgba,
     pub radius: f32,
     pub font: TextFont,
     pub font_size: f32,
@@ -164,9 +165,8 @@ pub trait Look: Any {
         Vec::new()
     }
 
-    /// The part under `point` on the scene as last drawn, of what is on top there. The tab slots
-    /// of the edge look are not told: the input layer finds them. Whose frame it is, also where
-    /// the frame has no part, is in the tag there ([`crate::frame_tag`]).
+    /// The part under `point` on the scene as last drawn, of what is on top there. Whose frame it
+    /// is, also where the frame has no part, is in the tag there ([`crate::frame_tag`]).
     fn part_at(&self, _scene: &SceneGraph, _point: Point) -> Option<PartAt> {
         None
     }

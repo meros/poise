@@ -59,6 +59,7 @@ mod logout;
 mod look_choice;
 mod look_inside;
 mod look_retro;
+mod look_shot;
 mod loop_rules;
 mod moved_on_top;
 mod never_stretch;

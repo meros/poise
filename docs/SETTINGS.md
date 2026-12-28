@@ -72,7 +72,7 @@ They are for a file that sway does not read: sway reports them as errors.
 
 | Setting | Values | Default | What it does |
 | --- | --- | --- | --- |
-| `poise_look` | `edge`, `retro` | `edge` | Which look draws the desktop: [Edge, lift, glass](LOOK_EDGE.md) or Retro, in the style of early 1990s desktops. Its old name `win31` still works. `poise --look` wins over it |
+| `poise_look` | `edge`, `retro` | `edge` | Which look draws the desktop: [Edge, lift, glass](LOOK_EDGE.md) or [Retro](LOOK_RETRO.md), in the style of early 1990s desktops. Its old name `win31` still works. `poise --look` wins over it |
 | `poise_config_error` | `on`, `off` | `on` | Shows the errors of this file on the screen: see [When a line is wrong](#when-a-line-is-wrong). `off` is for a panel that shows them itself |
 | `poise_ai_socket` | `on`, `off` | `off` | The socket for AI agents: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md). `poise --ai-socket <path>` turns it on too |
 | `poise_keep_ready <command>` | a command | none | Starts the program ahead of time, so its window opens at once: see [Windows that open at once](#windows-that-open-at-once) |
@@ -159,7 +159,7 @@ their own. `animation_duration_ms 0` turns off everything that moves, whatever `
 | `gaps` | As sway: `inner`, `outer`, `horizontal`, `vertical`, `top`, `right`, `bottom`, `left`, up to `500`. All but `inner` may be negative, to take back the inner gap at the edges. Default `gaps inner 4` and `gaps outer 0` |
 | `smart_gaps`, `smart_borders` | As sway |
 | `hide_edge_borders` | `none`, `smart` and `smart_no_gaps` |
-| `default_border`, `default_floating_border` | `none`, `normal <width>` or `pixel <width>`, with `0` to `20`. Default `normal 2`; floating windows as the others. For floating windows, `default_floating_border normal` leaves the title bar to Poise when the app does, and `pixel` gives them a border only. Tiles have no title bar in the look `edge` |
+| `default_border`, `default_floating_border` | `none`, `normal <width>` or `pixel <width>`, with `0` to `20`. Default `normal 2`; floating windows as the others. For floating windows, `default_floating_border normal` leaves the title bar to Poise when the app does, and `pixel` gives them a border only. Tiles have no title bar in the look `edge`. The look `retro` has a frame of 5 pixels until you set a width |
 | `floating_modifier` | As sway, also to resize tiles. Default `Mod4`; sway has none |
 | `poise_zoom_modifier` | Of Poise. Modifiers such as `Mod4+Ctrl`, or `none`. Default those of `floating_modifier` and Ctrl. While they are held, the wheel [zooms the window](LAYOUTS.md#zoom-any-window) below the pointer, and a middle click takes that back |
 | `floating_minimum_size`, `floating_maximum_size` | As sway |
@@ -303,6 +303,7 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | Command | What it does |
 | --- | --- |
 | `poise_look edge\|retro` | Changes the look at once. It stays, also over a live switch, until the config names another look and is reloaded |
+| `poise_window_menu` | Opens the menu of the focused window, or closes it. In the look [Retro](LOOK_RETRO.md) only; Edge has no menu, and nothing happens |
 | `poise_overview [toggle\|open\|close]` | Opens or closes the overview, all workspaces as small live pictures (`overview` works too) |
 | `poise_workspace_title <workspace> <text>` | What the overview calls that workspace. Without a text: its own name again |
 | `poise_engine manual\|dwindle\|master-stack\|scrolling\|floating` | Layout of the focused workspace; with `floating`, windows open floating there: see [LAYOUTS.md](LAYOUTS.md) |
@@ -339,7 +340,7 @@ For the focused window, the one that criteria name (`swaymsg '[app_id="mpv"] opa
 
 | Command | What it does |
 | --- | --- |
-| `border none\|pixel [<n>]` | No border, or one of `0` to `20` pixels. Without a number, the width of `default_border` |
+| `border none\|normal [<n>]\|pixel [<n>]` | No border, or one of `0` to `20` pixels. `normal` has a title bar where the look has one, `pixel` never. Without a number, the width of `default_border` |
 | `opacity [set\|plus\|minus] <n>` | How much of the window shows, `0` to `1`. What is behind it is blurred when blur is on |
 | `dim_inactive <n>` | As `default_dim_inactive`, for this window |
 | `blur on\|off\|toggle`, `shadows on\|off\|toggle` | Blur behind it, and a shadow under it, a tiled one too |

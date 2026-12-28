@@ -46,13 +46,13 @@ everything follows the first rule yet: a few of Poise's own names lack the prefi
 | `layout default\|splith\|splitv\|tabbed\|stacking` | As sway; `default` returns to the last split layout. |
 | `layout toggle [split\|all]`, `layout toggle <list>` | As sway. |
 | Title bars of `tabbed` and `stacking` containers | As sway, also on floating and fullscreen containers: a click focuses what had focus last in that tab, the wheel goes through the tabs (round at the ends), and a middle click closes a window. `deco_rect` has their place. |
-| `floating_modifier` and the left button on a tile | To a side of a tile, in its place, or among tabs, as sway, with a preview of where it lands ([TILED_DRAG.md](TILED_DRAG.md)). Without the modifier a title bar does not drag its tile: sway's `tiling_drag` is not there. |
+| `floating_modifier` and the left button on a tile | To a side of a tile, in its place, or among tabs, as sway, with a preview of where it lands ([TILED_DRAG.md](TILED_DRAG.md)). A tab, and the title bar of a tile in the look `retro`, need no modifier, as with sway's `tiling_drag`, which itself is not read. |
 | `swap container with id\|con_id\|mark <arg>` | As sway: place, size, floating and fullscreen state change hands; focus stays on the same container. |
 | `resize grow\|shrink <edge or axis> [<n> [px\|ppt] [or <n> ppt]]` | As sway: changes the nearest container that has a neighbour on that side. |
 | `resize set [width] <n> [px\|ppt] [[height] <n> [px\|ppt]]` | As sway. |
 | `floating`, `sticky`, `fullscreen [enable\|disable\|toggle] [global]` | As sway, also for containers with children, and for whole workspaces (see below). |
 | `mark [--add\|--replace] [--toggle] <m>`, `unmark [<m>]` | As sway. |
-| `border none\|normal [<n>]\|pixel [<n>]\|toggle` | As sway, `0` to `20`, for floating windows: `normal` has a title bar and `pixel` none. A tile has a title bar in the look `retro` only, and `normal` and `pixel` are the same there. An app that wants its own title bar keeps it and gets none from Poise; `csd` is read as `normal`. |
+| `border none\|normal [<n>]\|pixel [<n>]\|toggle` | As sway, `0` to `20`: `normal` has a title bar and `pixel` none. In the look `edge` a tile has none either way. An app that wants its own title bar keeps it and gets none from Poise; `csd` is read as `normal`. |
 | `gaps <kind> all\|current set\|plus\|minus\|toggle <n>`, `workspace <name> gaps <kind> <n>` | As sway, with `inner`, `outer`, `horizontal`, `vertical`, `top`, `right`, `bottom` and `left`. `workspace <name> gaps` works at once too; in sway only for a workspace that is made later. More than `500` is refused. |
 | `opacity [set\|plus\|minus] <n>` | As sway, with window, border and shadow together. A result below `0` or above `1` is refused. |
 | `kill` | As sway: asks every window of the container to close. |

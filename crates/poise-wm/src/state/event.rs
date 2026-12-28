@@ -88,6 +88,8 @@ pub enum WmEvent {
     /// A command changed [`WmState::overrides`](crate::WmState::overrides): the shell lets it take
     /// effect.
     SettingsChanged,
+    /// `poise_window_menu`: the menu of this window, in a look that has one.
+    WindowMenuRequested(WindowId),
     /// `exit` was run: the compositor should shut down cleanly.
     ExitRequested,
     /// `seat <name> cursor move|set`: the backend moves the pointer as if by input.

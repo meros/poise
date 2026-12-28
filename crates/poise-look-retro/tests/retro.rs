@@ -11,9 +11,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use mirror::Mirror;
-use poise_desktop::{
-    Desktop, Item, ItemKey, Modifiers, Part, PartPointer, PointerAction, ResizeEdge, Shown,
-};
+use poise_desktop::{Desktop, Item, ItemKey, Part, ResizeEdge, Shown};
 use poise_look_retro::{OutputInfo, RetroLook, Target};
 use poise_math::{Point, Rect};
 use poise_render::{DrawOp, PassKind, RenderGraph, RgbaFrame};
@@ -22,7 +20,7 @@ use poise_types::{OutputId, WindowId};
 use poise_wm::desktop::DesktopCache;
 use poise_wm::{OpenWindowOptions, WmState};
 
-use support::test_wm::{State, TestWm};
+use support::test_wm::{PointerAction, State, TestWm};
 
 const W: u32 = 640;
 const H: u32 = 360;
@@ -164,22 +162,17 @@ fn outputs(id: OutputId) -> Vec<OutputInfo> {
 
 fn part_at(look: &RetroLook, scene: &SceneGraph, x: f32, y: f32) -> Option<(ItemKey, Part)> {
     match look.hit_at(scene, Point::new(x, y)) {
-        Some(Target::Part { item, part, .. }) => Some((item, part)),
+        Some(Target::Part { item, part }) => Some((item, part)),
         _ => None,
     }
 }
 
-fn pointer(action: PointerAction) -> PartPointer {
-    PartPointer {
-        action,
-        button: 0x110,
-        modifiers: Modifiers::default(),
-        position: Point::ZERO,
-        rect: Rect::ZERO,
-    }
-}
+/// Sizes of the look at scale 1: the frame, the title bar without its line, a row of the menu.
+const BORDER: f32 = 5.0;
+const CAPTION: f32 = 20.0;
+const SEPARATOR: f32 = 8.0;
 
-/// Positions inside each part of a framed, floating window, from the metrics of the look.
+/// Positions inside each part of a framed, floating window.
 struct FramePoints {
     menu: Point,
     title: Point,
@@ -187,18 +180,17 @@ struct FramePoints {
     maximise: Point,
     client: Point,
     edges: Vec<(ResizeEdge, Point)>,
-    notch: Point,
 }
 
 fn frame_points(outer: Rect, content: Rect) -> FramePoints {
-    let caption_y = content.y - 19.0 + 9.0;
+    let caption_y = content.y - CAPTION - 1.0 + CAPTION / 2.0;
     let (x, y, w, h) = (outer.x, outer.y, outer.w, outer.h);
-    let k = 22.0;
+    let k = BORDER + CAPTION;
     FramePoints {
-        menu: Point::new(content.x + 9.0, caption_y),
+        menu: Point::new(content.x + CAPTION / 2.0, caption_y),
         title: Point::new(content.center().x, caption_y),
-        minimise: Point::new(content.right() - 18.0 - 1.0 - 9.0, caption_y),
-        maximise: Point::new(content.right() - 9.0, caption_y),
+        minimise: Point::new(content.right() - CAPTION * 1.5 - 1.0, caption_y),
+        maximise: Point::new(content.right() - CAPTION / 2.0, caption_y),
         client: content.center(),
         edges: vec![
             (ResizeEdge::TopLeft, Point::new(x + 1.0, y + 1.0)),
@@ -219,7 +211,6 @@ fn frame_points(outer: Rect, content: Rect) -> FramePoints {
                 Point::new(x + w - 2.0, y + h - k + 2.0),
             ),
         ],
-        notch: Point::new(x + k - 1.0, y + 2.0),
     }
 }
 
@@ -240,15 +231,15 @@ fn golden_floating_with_icons_and_system_menu() {
     let mut look = look();
     let (mut wm, clock, _calc, notes, _files) = floating_desktop();
     wm.open_menu(notes);
-    wm.highlighted = Some(3);
+    wm.highlighted = Some(2);
     let metrics = look.metrics(1.0);
     let desktop = wm.desktop(&metrics);
     let mut engine = Engine::new();
     let outs = outputs(wm.output);
     engine.draw(&mut look, &desktop, &outs, wm.system_menu().as_ref());
     let (frame, texts) = engine.render();
-    // Two titles, two icon labels, and the menu's seven entries and two shortcuts.
-    assert_eq!(texts, 2 + 2 + 7 + 2);
+    // Two titles, two icon labels, and the menu's six entries and two shortcuts.
+    assert_eq!(texts, 2 + 2 + 6 + 2);
     frame
         .assert_matches_golden(golden_path("retro_floating"), CHANNEL_TOL, MAX_DIFF_RATIO)
         .expect("floating golden");
@@ -256,32 +247,26 @@ fn golden_floating_with_icons_and_system_menu() {
     let clock_p = desktop.placement(clock).unwrap();
     let notes_p = desktop.placement(notes).unwrap();
     let at = |p: Point| frame.pixel(p.x as u32, p.y as u32);
-    let near = |a: [u8; 4], b: [u8; 3]| (0..3).all(|i| a[i].abs_diff(b[i]) <= 8);
-    let navy = [0, 0, 0x80];
-    let white = [255, 255, 255];
-    // Activated is blue, the other white; from `plan.states.activated`.
-    let notes_pts = frame_points(notes_p.outer, notes_p.content);
-    let clock_pts = frame_points(clock_p.outer, clock_p.content);
-    assert!(near(
-        at(Point::new(notes_pts.title.x + 120.0, notes_pts.title.y)),
-        navy
-    ));
-    assert!(near(
-        at(Point::new(
-            clock_pts.title.x - 60.0,
-            clock_pts.title.y - 7.0
-        )),
-        white
-    ));
-    // The notch is a line through the border; next to it is the grey face. Axis-aligned rects are
-    // drawn with exact coverage, so a one-pixel line on whole pixels is black.
-    assert!(
-        at(notes_pts.notch)[..3].iter().all(|c| *c <= 8),
-        "{:?}",
-        at(notes_pts.notch)
-    );
-    let face = at(Point::new(notes_pts.notch.x - 2.0, notes_pts.notch.y));
-    assert!(near(face, [0xc0, 0xc0, 0xc0]));
+    let near = |a: [u8; 4], b: [u8; 3]| (0..3).all(|i| a[i].abs_diff(b[i]) <= 3);
+    let (blue, grey) = ([0x1c, 0x30, 0x7e], [0xc4, 0xc2, 0xbc]);
+    // The bar of the focused window is blue and pressed in: dark above, light below. The other is
+    // grey and raised.
+    for (p, fill, light) in [(notes_p, blue, false), (clock_p, grey, true)] {
+        let pts = frame_points(p.outer, p.content);
+        let x = p.content.x + CAPTION + 6.0;
+        assert!(near(at(Point::new(x, pts.title.y)), fill));
+        let above = at(Point::new(x, p.content.y - CAPTION - 1.0))[0];
+        let below = at(Point::new(x, p.content.y - 2.0))[0];
+        assert_eq!(above > below, light, "{above} above {below}");
+        // Out from the client: a line, the inner bevel, the face, the outer one, a line.
+        let y = p.content.bottom() - 4.0;
+        let across: Vec<_> = (1..=5)
+            .map(|i| at(Point::new(p.content.x - i as f32, y))[0])
+            .collect();
+        assert!(across[0] <= 3 && across[4] <= 3, "{across:?}");
+        // The outer bevel is light on the left, the inner one dark.
+        assert!(across[3] >= 250 && across[1] < 0x90, "{across:?}");
+    }
 }
 
 #[test]
@@ -304,7 +289,7 @@ fn golden_maximised() {
 #[test]
 fn every_part_of_the_test_wm_maps_back_to_its_hit() {
     let mut look = look();
-    let (mut wm, clock, calc, notes, files) = floating_desktop();
+    let (wm, clock, calc, notes, files) = floating_desktop();
     let metrics = look.metrics(1.0);
     let mut engine = Engine::new();
     let outs = outputs(wm.output);
@@ -320,7 +305,6 @@ fn every_part_of_the_test_wm_maps_back_to_its_hit() {
         (pts.title, Part::Title),
         (pts.minimise, Part::Minimise),
         (pts.maximise, Part::Maximise),
-        (pts.notch, Part::Edge(ResizeEdge::TopLeft)),
     ] {
         assert_eq!(
             part_at(&look, scene, point.x, point.y),
@@ -358,16 +342,7 @@ fn every_part_of_the_test_wm_maps_back_to_its_hit() {
             Some((ItemKey::Window(w), Part::Icon))
         );
     }
-    assert_eq!(
-        look.hit_at(scene, Point::new(620.0, 10.0)),
-        Some(Target::Desktop(wm.output))
-    );
-
-    // The hit carries where the part was drawn.
-    let target = look.hit_at(scene, pts.maximise).unwrap();
-    let hit = target.hit(pointer(PointerAction::Release)).unwrap();
-    assert_eq!(hit.pointer.rect.w, 18.0);
-    let _ = &mut wm;
+    assert_eq!(look.hit_at(scene, Point::new(620.0, 10.0)), None, "nothing");
 }
 
 /// Pressing parts through the look drives the test WM: the minimised and maximised paths.
@@ -383,11 +358,10 @@ fn the_test_wm_minimises_restores_maximises_and_closes_through_hits() {
         |wm: &mut TestWm, look: &RetroLook, scene: &SceneGraph, at: Point, action| match look
             .hit_at(scene, at)
         {
-            Some(target) => {
-                let hit = target.hit(pointer(action)).expect("a part");
-                wm.hit(hit.item, hit.part, action);
+            Some(Target::Part { item, part }) => {
+                wm.hit(item, part, action);
             }
-            None => panic!("nothing at {at:?}"),
+            other => panic!("{other:?} at {at:?}"),
         };
     let redraw = |wm: &TestWm, look: &mut RetroLook, engine: &mut Engine| {
         let desktop = wm.desktop(&metrics);
@@ -408,20 +382,21 @@ fn the_test_wm_minimises_restores_maximises_and_closes_through_hits() {
     );
     assert_eq!(wm.menu, Some(notes));
     redraw(&wm, &mut look, &mut engine);
-    let first = Point::new(p.outer.x + 30.0, p.content.y + 1.0 + 9.0);
+    let row = |n: f32| p.content.y + 1.0 + (n + 0.5) * CAPTION;
+    let first = Point::new(p.outer.x + 30.0, row(0.0));
     assert_eq!(
         look.hit_at(&engine.scene, first),
         Some(Target::MenuEntry(0))
     );
-    // Restore, Move, Size, Minimize, Maximize, separator, Close.
-    let close = Point::new(p.outer.x + 30.0, p.content.y + 1.0 + 5.0 * 18.0 + 8.0 + 9.0);
+    // Move, Size, Minimize, Maximize, separator, Close.
+    let close = Point::new(p.outer.x + 30.0, row(4.0) + SEPARATOR);
     assert_eq!(
         look.hit_at(&engine.scene, close),
-        Some(Target::MenuEntry(6))
+        Some(Target::MenuEntry(5))
     );
-    let separator = Point::new(p.outer.x + 30.0, p.content.y + 1.0 + 5.0 * 18.0 + 4.0);
+    let separator = Point::new(p.outer.x + 30.0, row(3.5) + SEPARATOR * 0.5);
     assert_eq!(look.hit_at(&engine.scene, separator), Some(Target::Menu));
-    let minimise = Point::new(p.outer.x + 30.0, p.content.y + 1.0 + 3.0 * 18.0 + 9.0);
+    let minimise = Point::new(p.outer.x + 30.0, row(2.0));
     let Some(Target::MenuEntry(i)) = look.hit_at(&engine.scene, minimise) else {
         panic!("no entry");
     };
@@ -459,7 +434,7 @@ fn the_test_wm_minimises_restores_maximises_and_closes_through_hits() {
         part_at(&look, &engine.scene, 2.0, 2.0),
         Some((ItemKey::Window(notes), Part::Menu))
     );
-    let restore = Point::new(OUTPUT.w - 9.0, 9.0);
+    let restore = Point::new(OUTPUT.w - CAPTION / 2.0, CAPTION / 2.0);
     assert_eq!(
         part_at(&look, &engine.scene, restore.x, restore.y),
         Some((ItemKey::Window(notes), Part::Maximise))
@@ -542,64 +517,57 @@ fn space_offset_and_clip_are_honoured() {
     desktop.spaces[0].view.offset = Point::ZERO;
     desktop.spaces[0].clip = Rect::new(0.0, 0.0, 500.0, 360.0);
     engine.draw(&mut look, &desktop, &outs, None);
-    assert_eq!(
-        look.hit_at(&engine.scene, pts.maximise),
-        Some(Target::Desktop(wm.output))
-    );
+    assert_eq!(look.hit_at(&engine.scene, pts.maximise), None);
     assert_eq!(
         part_at(&look, &engine.scene, c.outer.x + 1.0, c.outer.y + 60.0),
         Some((ItemKey::Window(clock), Part::Edge(ResizeEdge::Left)))
     );
 }
 
-/// `Desktop.previews` (M3a): an outline with no fill, black outside and white inside, above the
-/// items of its space. It takes no clicks.
+/// Where a drag goes: white between two black lines and no fill, above the windows. The place that
+/// a window left: a thin one below them. Neither takes a click.
 #[test]
 fn previews_are_outlines_that_take_no_clicks() {
+    use poise_desktop::{Preview, PreviewKind};
+
     let mut look = look();
     let (wm, clock, ..) = floating_desktop();
     let mut desktop = wm.desktop(&look.metrics(1.0));
     let c = desktop.placement(clock).unwrap().clone();
-    // Where the clock would snap: across its content, so the inside shows what is under it.
     let r = Rect::new(c.content.x + 10.0, c.content.y + 10.0, 120.0, 80.0);
-    desktop.previews.push(poise_desktop::Preview {
-        space: desktop.spaces.first().map(|s| s.id),
-        rect: r,
-        kind: poise_desktop::PreviewKind::Snap,
-    });
     let mut engine = Engine::new();
-    engine.draw(&mut look, &desktop, &outputs(wm.output), None);
-    let (frame, _) = engine.render();
-    let at = |x: f32, y: f32| frame.pixel(x as u32, y as u32);
-    let mid_y = r.y + r.h / 2.0;
+    let mid = r.y + 40.0;
+    let mut across = |desktop: &Desktop| -> Vec<u8> {
+        engine.draw(&mut look, desktop, &outputs(wm.output), None);
+        // A press on the outline reaches the clock under it.
+        assert_eq!(
+            look.hit_at(&engine.scene, Point::new(r.x + 0.5, mid)),
+            Some(Target::Client(clock))
+        );
+        let (frame, _) = engine.render();
+        (0..6)
+            .map(|x| frame.pixel(r.x as u32 + x, mid as u32)[0])
+            .collect()
+    };
+    let bare = across(&desktop);
+    let mut with = |kind| {
+        desktop.previews = vec![Preview {
+            space: desktop.spaces.first().map(|s| s.id),
+            rect: r,
+            kind,
+        }];
+        across(&desktop)
+    };
+    for kind in [PreviewKind::Snap, PreviewKind::Drop] {
+        assert_eq!(with(kind)[..4], [0, 255, 255, 0], "{kind:?}");
+        assert_eq!(with(kind)[4..], bare[4..], "{kind:?} has no fill");
+    }
+    let title = with(PreviewKind::DropTitle);
     assert!(
-        at(r.x, mid_y)[..3].iter().all(|v| *v <= 8),
-        "outer line {:?}",
-        at(r.x, mid_y)
+        title[0] == 0 && title[1..].iter().all(|v| v.abs_diff(0x1c) <= 1),
+        "{title:?}"
     );
-    assert!(
-        at(r.x + 1.0, mid_y)[..3].iter().all(|v| *v >= 240),
-        "inner line {:?}",
-        at(r.x + 1.0, mid_y)
-    );
-    assert!(at(r.right() - 1.0, mid_y)[..3].iter().all(|v| *v <= 8));
-    assert!(at(r.x + 30.0, r.y)[..3].iter().all(|v| *v <= 8));
-    // No fill: inside, the clock's page shows (white, with its lines of "text" further in).
-    assert!(at(r.x + 4.0, r.y + 4.0)[..3].iter().all(|v| *v >= 240));
-    // A press on the outline reaches the clock under it.
-    assert_eq!(
-        look.hit_at(&engine.scene, Point::new(r.x + 0.5, mid_y)),
-        Some(Target::Client(clock))
-    );
-    // Gone when the desktop has none.
-    desktop.previews.clear();
-    engine.draw(&mut look, &desktop, &outputs(wm.output), None);
-    let (frame, _) = engine.render();
-    assert!(
-        frame.pixel(r.x as u32, mid_y as u32)[..3]
-            .iter()
-            .all(|v| *v >= 240)
-    );
+    assert_eq!(with(PreviewKind::Well), bare, "it is below the window");
 }
 
 /// The overview: the wallpaper as at rest, every name on a plate, also one as short as `1`, and a
@@ -665,7 +633,7 @@ fn the_overview_is_on_the_wallpaper() {
         assert!(across.iter().any(|at| at[..] == color), "{across:?}");
     }
     // The field with what was typed: white, in a black line.
-    near(320, 20, [255; 3]);
+    near(205, 20, [255; 3]);
     near(200, 20, [0; 3]);
     assert_eq!(texts, 3, "the name, what was typed and what that finds");
 }
@@ -746,23 +714,10 @@ fn every_part_of_the_i3_desktop_maps_back_to_its_hit() {
                 return;
             }
             let got = look.hit_at(scene, at);
-            let same = match (got, target) {
-                (
-                    Some(Target::Part { item, part, .. }),
-                    Target::Part {
-                        item: i, part: p, ..
-                    },
-                ) => item == i && part == p,
-                (got, want) => got == Some(want),
-            };
-            assert!(same, "{what} at {at:?}: got {got:?}, want {target:?}");
+            assert_eq!(got, Some(target), "{what} at {at:?}");
             *checked.entry(what).or_default() += 1;
         };
-        let part = |item: ItemKey, part: Part| Target::Part {
-            item,
-            part,
-            rect: Rect::ZERO,
-        };
+        let part = |item: ItemKey, part: Part| Target::Part { item, part };
         match item {
             Item::Window(p) => {
                 let key = ItemKey::Window(p.window);
