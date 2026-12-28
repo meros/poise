@@ -10,6 +10,7 @@ use poise_wm::{CursorWarp, WmCommand, WmEvent};
 use tracing::info;
 
 use crate::hold::Why;
+use crate::stage::Arrangement;
 use crate::{ShellAction, ShellI3};
 
 impl ShellI3 {
@@ -124,6 +125,7 @@ impl ShellI3 {
                     self.ai.on_window_closed(*window);
                 }
                 WmEvent::ReloadRequested | WmEvent::ReloadRefused => reload = true,
+                WmEvent::SwitcherStepped { back } => self.step_switcher(eng, *back, fx),
                 WmEvent::ConfigErrorClosed => self.close_config_notice(),
                 WmEvent::WindowMenuRequested(window) => {
                     let actions = if self.system_menu.take().is_some_and(|m| m.window == *window) {
@@ -267,7 +269,7 @@ impl ShellI3 {
     pub(crate) fn tell_mode(&mut self, now_ms: u64) {
         let payload = serde_json::json!({
             "composition_mode": self.stage.mode_name(),
-            "overview_active": !self.stage.on_desktop(),
+            "overview_active": self.stage.arrangement() == Arrangement::Pictures,
             "pip_window": self.mode.clone_preview_window.map(WindowId::raw),
         });
         let topic = crate::ai::EventTopic::Mode;

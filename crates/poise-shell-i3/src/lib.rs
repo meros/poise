@@ -37,6 +37,7 @@ mod shell_impl;
 mod sockets;
 pub mod stage;
 pub mod swipe;
+pub mod switcher;
 pub mod system_menu;
 
 pub use bindings::{KeyContext, KeyDecision, KeyId, KeyReadings, KeySource, resolve_keymap};
@@ -104,6 +105,8 @@ pub struct ShellI3 {
     /// The key and switch bindings, with every key under the name presses are read as.
     pub keymap: Keymap,
     keys: bindings::KeyRouter,
+    /// The keyboard whose binding runs now.
+    binding_from: Option<poise_shell::KeySource>,
     /// `bindgesture` matching for the gesture in progress.
     gestures: poise_input::GestureTracker,
     /// Who took the gesture in progress.
@@ -181,6 +184,7 @@ impl ShellI3 {
             config,
             config_path,
             keys: bindings::KeyRouter::default(),
+            binding_from: None,
             gestures: poise_input::GestureTracker::new(),
             gesture_claim: gesture::Claim::None,
             stage: stage::Stage::default(),

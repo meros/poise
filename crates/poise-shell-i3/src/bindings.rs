@@ -226,14 +226,16 @@ fn only_key_with(keymap: &xkb::Keymap, sym: xkb::Keysym) -> Option<xkb::Keycode>
 }
 
 /// Holding a key repeats window management and launch bindings, but not toggles of Poise's own
-/// overlays, VT switches, a config reload, or a workspace that goes to another output: that is one
+/// overlays, a step of the switcher, VT switches, a config reload, or a workspace that goes to another output: that is one
 /// step for one press, and a key held a little long would send it past the output next to it.
 /// `once_now` adds commands that are one step now.
 fn repeats(action: &InputAction, once_now: impl Fn(&WmCommand) -> bool) -> bool {
     let once = |command: &WmCommand| {
         matches!(
             command,
-            WmCommand::ReloadConfig | WmCommand::MoveWorkspaceToOutput(_)
+            WmCommand::ReloadConfig
+                | WmCommand::MoveWorkspaceToOutput(_)
+                | WmCommand::StepSwitcher { .. }
         ) || once_now(command)
     };
     match action {
@@ -559,6 +561,9 @@ impl ShellI3 {
         {
             return Handled::Yes;
         }
+        if self.switcher_key(eng, key, fx) {
+            return Handled::Yes;
+        }
         // Who types looks elsewhere: the mark on an edge goes until the mouse moves again.
         if key.pressed && !self.holds_seam() {
             self.leave_seam(fx);
@@ -590,12 +595,25 @@ impl ShellI3 {
             Some(InputAction::RejectRequest) if key.from_device => {
                 self.answer_approval_prompt(eng, false, fx);
             }
-            Some(action) => self.execute_input_action(eng, action, fx),
+            Some(action) => self.run_binding(eng, key.id.source, action, fx),
             None => fx.push(Effect::Redraw),
         }
         self.wm.active_binding_trigger = None;
         self.arm_key_repeat(eng, fx);
         Handled::from_bool(!decision.forward)
+    }
+
+    /// Run `action`, which is bound to a key of the keyboard `source`.
+    pub(crate) fn run_binding(
+        &mut self,
+        eng: &mut dyn Engine,
+        source: KeySource,
+        action: InputAction,
+        fx: &mut Effects,
+    ) {
+        self.binding_from = Some(source);
+        self.execute_input_action(eng, action, fx);
+        self.binding_from = None;
     }
 
     /// A binding of `EngineConfig::locked_bindings` behind the lock (contract 1): the engine

@@ -230,6 +230,7 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::SetBindingMode(_)
         | WmCommand::ToggleOverview
         | WmCommand::ShowOverview(_)
+        | WmCommand::StepSwitcher { .. }
         | WmCommand::SetWorkspaceTitle { .. }
         | WmCommand::ReloadConfig
         | WmCommand::LayerEffects { .. }

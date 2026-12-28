@@ -26,7 +26,12 @@ impl Shell for ShellI3 {
     }
 
     fn event(&mut self, eng: &mut dyn Engine, ev: &Event, fx: &mut Effects) -> Handled {
+        // The keyboard is gone, or nobody sees the screen: this is no release of the user's.
+        if let Event::Key { held: true, .. } = ev {
+            self.stage.end_switcher(false, &self.wm);
+        }
         let handled = self.take_event(eng, ev, fx);
+        self.check_switcher(eng, fx);
         self.check_hold(eng, fx);
         handled
     }
@@ -98,6 +103,7 @@ impl Shell for ShellI3 {
 
     fn poll(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
         self.poll_sockets(eng, fx);
+        self.check_switcher(eng, fx);
     }
 
     fn snapshot(&self) -> Vec<u8> {

@@ -121,6 +121,9 @@ Full steps are in [INSTALL.md](INSTALL.md).
   notification, the launcher. Others are marked urgent.
 - **Launch workspace:** An app opens on the workspace where you started it, even if it starts
   slowly and you have already moved on.
+- **Workspace switcher:** `bindsym $mod+Tab poise_workspace_switcher next` shows your workspaces in a
+  row, the last used first. A tap goes back one, and nothing switches until you let go of the
+  modifier. It has no default key. [How it works](SETTINGS.md#the-workspace-switcher)
 - **Gaps:** Works as in sway, with per-side, per-workspace, negative, and plus/minus/toggle gaps.
 - **Master-stack:** `poise_layout stack_zoom toggle` shows the windows beside the master zoomed out,
   and `poise_layout promote` makes the focused window the master. Neither has a default key. X11

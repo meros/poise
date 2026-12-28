@@ -125,14 +125,14 @@ The same tap closes the overview: it is looked at before the overview gets its k
 | --- | --- | --- |
 | Overview | Poise | On the stage |
 | Swipe between workspaces | Poise | On the stage |
-| `workspace_transform` (Super+Tab) | Poise shows, Posture decides | Stays in the window manager; the stage starts from it |
+| `workspace_transform` | Poise shows, a panel decides | Stays in the window manager; the stage starts from it |
 | A tile dragged with the mouse | Poise | One carry |
 | A floating window dragged, and snap | Poise | One carry |
 | A strip that scrolls | Poise | Uses the fingers; its place stays with the layout |
 | `poise_window_scale` | Poise | As it is: a setting of one window, kept with the window |
 | `poise_window_zoom` | Poise | The same: on the desktop only, with the wheel or a key |
 | Picture in picture | Poise | As it is |
-| Super+Tab: which workspaces, in what order | Posture | As it is |
+| Super+Tab, the workspace switcher | Poise, since December 2026 | On the stage |
 | Pins, the bar's peek, window search | Posture | Share one crate for live pictures |
 | Screenshot of a window | Posture | As it is |
 
@@ -164,7 +164,8 @@ each, with the same numbers.
 The only place in the shell that writes `Space.view`. It holds, for each output:
 
 - an **arrangement**: a `View` for each space. *Rest*; *given* (what `workspace_transform` says),
-  both from the window manager; *side by side* (the swipe); *all* (the overview).
+  both from the window manager; *side by side* (the swipe); *the row* (the switcher); *all* (the
+  overview).
 - **how far** it is from one arrangement to another, held by fingers or settling.
 
 It gives three things:

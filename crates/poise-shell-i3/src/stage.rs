@@ -30,6 +30,7 @@ use poise_wm::{Over, TiledDrag, WmCommand, WmEvent, WmState, WorkspaceId};
 use crate::mode::{InputEvent, ModeOutcome, on_panel};
 use crate::overview::{Answer, OverviewKey, OverviewMode, Released, Target};
 use crate::swipe::{SwipeKey, WorkspaceSwipe};
+use crate::switcher::{Click, Held, Switcher, SwitcherKey};
 
 /// The space of a window that the pointer carries over other places than the WM's: no workspace has
 /// it.
@@ -46,6 +47,8 @@ pub enum Arrangement {
     Swipe,
     /// As pictures.
     Pictures,
+    /// In the row of the switcher.
+    Row,
 }
 
 /// Whose a press is while [`Stage::on_desktop`] says no.
@@ -67,6 +70,7 @@ pub struct StageKey {
     swipe: Option<SwipeKey>,
     overview: Option<OverviewKey>,
     leaving: Option<OverviewKey>,
+    switcher: Option<SwitcherKey>,
     /// Where what the pointer carries is.
     hand: Option<(u32, u32)>,
 }
@@ -115,6 +119,10 @@ pub struct Stage {
     told_open: bool,
     /// A swipe between workspaces, held or settling.
     swipe: Option<WorkspaceSwipe>,
+    /// The row of workspaces used last ([`crate::switcher`]).
+    switcher: Option<Switcher>,
+    /// The one that ended last, until everything is in its place, and whether that has been drawn.
+    row_leaves: Option<(Switcher, bool)>,
     begun: u64,
     start: Option<Start>,
     /// The WM's build and the arrangement that were drawn last.
@@ -128,19 +136,31 @@ impl Stage {
     /// The WM's desktop is shown as it is.
     #[must_use]
     pub const fn at_rest(&self) -> bool {
-        self.overview.is_none() && self.leaving.is_none() && self.swipe.is_none()
+        self.overview.is_none()
+            && self.leaving.is_none()
+            && self.swipe.is_none()
+            && self.switcher.is_none()
+            && self.row_leaves.is_none()
     }
 
     /// Whether keys and the pointer mean what they do on the desktop. Else they are the stage's.
     #[must_use]
     pub const fn on_desktop(&self) -> bool {
-        self.overview.is_none()
+        self.overview.is_none() && self.switcher.is_none()
+    }
+
+    /// The switcher is up.
+    #[must_use]
+    pub const fn shows_row(&self) -> bool {
+        self.switcher.is_some()
     }
 
     #[must_use]
     pub fn arrangement(&self) -> Arrangement {
         if self.overview.is_some() {
             Arrangement::Pictures
+        } else if self.switcher.is_some() {
+            Arrangement::Row
         } else if self.held_swipe().is_some() {
             Arrangement::Swipe
         } else {
@@ -152,11 +172,13 @@ impl Stage {
         self.swipe.as_ref().filter(|s| s.is_held())
     }
 
-    /// `overview` or `normal`, for IPC and the agents.
+    /// `overview`, `switcher` or `normal`, for IPC and the agents.
     #[must_use]
     pub const fn mode_name(&self) -> &'static str {
         if self.overview.is_some() {
             "overview"
+        } else if self.switcher.is_some() {
+            "switcher"
         } else {
             "normal"
         }
@@ -180,6 +202,12 @@ impl Stage {
     #[must_use]
     pub const fn overview(&self) -> Option<&OverviewMode> {
         self.overview.as_ref()
+    }
+
+    /// The switcher, for IPC to show.
+    #[must_use]
+    pub const fn switcher(&self) -> Option<&Switcher> {
+        self.switcher.as_ref()
     }
 
     /// The workspace swipe in progress, for diagnostics: how far the shown workspace is moved,
@@ -216,6 +244,9 @@ impl Stage {
 
     fn open_overview(&mut self, overview: OverviewMode) {
         self.begun += 1;
+        // Everything goes from where the row has it to its picture.
+        self.switcher = None;
+        self.row_leaves = None;
         if self.leaving.take().is_none() {
             self.start = None;
         }
@@ -227,6 +258,47 @@ impl Stage {
         if let Some(mut overview) = self.overview.take() {
             overview.close();
             self.leaving = Some((overview, false));
+        }
+        self.end_row(false);
+    }
+
+    /// Step the switcher, or open it. A step back opens nothing. What else moves the workspaces
+    /// ends for it, wherever it has them. `false` when nothing changed.
+    pub fn step_switcher(&mut self, back: bool, held: Held, wm: &WmState) -> bool {
+        if let Some(switcher) = &mut self.switcher {
+            switcher.step(back);
+            return true;
+        }
+        let Some(switcher) = (!back).then(|| Switcher::open(wm, held)).flatten() else {
+            return false;
+        };
+        self.begun += 1;
+        (self.overview, self.leaving, self.start) = (None, None, None);
+        (self.swipe, self.row_leaves) = (None, None);
+        self.switcher = Some(switcher);
+        true
+    }
+
+    /// End the switcher when `wm` leaves it nothing to do. What the user holds for it, while it is
+    /// up.
+    pub fn keep_switcher_up(&mut self, wm: &WmState) -> Option<Held> {
+        if !self.switcher.as_mut()?.keep_up(wm) {
+            self.end_row(false);
+        }
+        self.switcher.as_ref().map(Switcher::held)
+    }
+
+    /// The switcher ends, and what goes to the picked workspace when the user goes there.
+    pub fn end_switcher(&mut self, go: bool, wm: &WmState) -> Vec<WmCommand> {
+        let target = self.switcher.as_ref().and_then(|s| s.target(wm));
+        self.end_row(go);
+        target.filter(|_| go).into_iter().collect()
+    }
+
+    fn end_row(&mut self, go: bool) {
+        if let Some(mut switcher) = self.switcher.take() {
+            switcher.end(go);
+            self.row_leaves = Some((switcher, false));
         }
     }
 
@@ -282,6 +354,19 @@ impl Stage {
     /// A button went down while this is not the desktop. The left one on a window waits for what
     /// the pointer does. Anywhere else it closes this, and goes to the workspace there.
     pub fn press(&mut self, scene: &SceneGraph, at: Point, button: u32, wm: &WmState) -> Pressed {
+        if let Some(switcher) = &mut self.switcher {
+            // It has the whole screen, also above the panels.
+            let click = (button == BTN_LEFT).then(|| switcher.click(at, wm));
+            return Pressed::Taken(match click {
+                Some(Click::Step { back }) => {
+                    switcher.step(back);
+                    Vec::new()
+                }
+                Some(Click::Go) => self.end_switcher(true, wm),
+                Some(Click::Away) => self.end_switcher(false, wm),
+                None => Vec::new(),
+            });
+        }
         if on_panel(scene, at) {
             return Pressed::Panel;
         }
@@ -357,14 +442,15 @@ impl Stage {
     /// Something still finds its place, and the look has to be asked when it is there.
     #[must_use]
     pub const fn is_settling(&self) -> bool {
-        self.swipe.is_some() || self.leaving.is_some()
+        self.swipe.is_some() || self.leaving.is_some() || self.row_leaves.is_some()
     }
 
-    /// Whether `what` can follow a swipe now. `None`: that is not the stage's to say.
+    /// Whether `what` can follow a swipe now. `None`: that is not the stage's to say. Nothing does
+    /// while the keys have the workspaces in the switcher.
     #[must_use]
     pub const fn can_follow(&self, what: Follow) -> Option<bool> {
         match what {
-            Follow::Overview => Some(true),
+            Follow::Overview => Some(self.switcher.is_none()),
             Follow::Workspace => Some(self.on_desktop()),
             Follow::Strip => None,
         }
@@ -435,6 +521,11 @@ impl Stage {
             self.leaving = None;
             self.start = None;
         }
+        if (self.row_leaves.as_ref())
+            .is_some_and(|(row, drawn)| *drawn && row.spaces(desktop).all(&settled))
+        {
+            self.row_leaves = None;
+        }
     }
 
     fn key(&self, wm: &WmState) -> Option<StageKey> {
@@ -445,6 +536,9 @@ impl Stage {
             swipe: self.swipe.as_ref().map(WorkspaceSwipe::key),
             overview: self.overview.as_ref().map(OverviewMode::key),
             leaving: self.leaving.as_ref().map(|(o, _)| o.key()),
+            switcher: (self.switcher.as_ref())
+                .or(self.row_leaves.as_ref().map(|(row, _)| row))
+                .map(Switcher::key),
             hand: hand.map(|at| (at.x.to_bits(), at.y.to_bits())),
         })
     }
@@ -470,6 +564,9 @@ impl Stage {
     ) -> (&'a Desktop, u64) {
         if let Some(overview) = &mut self.overview {
             overview.read(wm, keymap);
+        }
+        if let Some(switcher) = &mut self.switcher {
+            switcher.read(wm, keymap);
         }
         let fresh = self.drawn != Some((builds, self.key(wm)));
         if fresh {
@@ -499,6 +596,12 @@ impl Stage {
                     place.put(space);
                 }
             }
+        }
+        if let Some(switcher) = &self.switcher {
+            switcher.arrange(&mut self.desktop, wm);
+        } else if let Some((row, drawn)) = &mut self.row_leaves {
+            *drawn = true;
+            row.arrange(&mut self.desktop, wm);
         }
         let overview = match (&mut self.overview, &mut self.leaving) {
             (Some(overview), _) => Some(overview),

@@ -179,6 +179,15 @@ impl WmState {
         out
     }
 
+    /// The windows on `ws`: the tiled ones in tree order, then the floating ones.
+    #[must_use]
+    pub fn windows_on(&self, ws: WorkspaceId) -> Vec<WindowId> {
+        let nodes = self.workspace_nodes(ws).into_iter();
+        nodes
+            .filter_map(|n| Some(self.containers.get(&n)?.as_leaf()?.window))
+            .collect()
+    }
+
     pub(crate) fn is_workspace_empty(&self, ws: WorkspaceId) -> bool {
         self.workspaces
             .get(&ws)

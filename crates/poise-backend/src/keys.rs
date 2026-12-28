@@ -69,6 +69,14 @@ struct VirtualKeyboard {
     source: KeySource,
 }
 
+impl KeyRouter {
+    /// The modifiers that each virtual keyboard holds.
+    pub(crate) fn virtual_modifiers(&self) -> impl Iterator<Item = (KeySource, Modifiers)> + '_ {
+        let keyboards = self.virtual_keyboards.values();
+        keyboards.map(|kbd| (kbd.source, kbd.modifiers))
+    }
+}
+
 /// The lowercase name that a config can use for `sym`. `None` for uppercase letters: a config
 /// always means the lowercase one, so `Mod4+a` must not match a translated `A`.
 fn bindable_name(sym: Keysym) -> Option<String> {
@@ -518,6 +526,7 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for PoiseStat
                 mods_locked,
                 group,
             } => {
+                let mut changed = false;
                 if let Some(kbd) = state.keys.virtual_keyboards.get_mut(&id) {
                     kbd.state.update_mask(
                         *mods_depressed,
@@ -533,13 +542,17 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for PoiseStat
                             xkb::STATE_MODS_DEPRESSED | xkb::STATE_MODS_LATCHED,
                         )
                     };
-                    kbd.modifiers = Modifiers {
+                    let now = Modifiers {
                         super_key: held(xkb::MOD_NAME_LOGO),
                         alt: held(xkb::MOD_NAME_ALT),
                         ctrl: held(xkb::MOD_NAME_CTRL),
                         shift: held(xkb::MOD_NAME_SHIFT),
                         mod5: held(xkb::MOD_NAME_ISO_LEVEL3_SHIFT),
                     };
+                    changed = std::mem::replace(&mut kbd.modifiers, now) != now;
+                }
+                if changed && !state.is_session_locked() {
+                    state.deliver(&Event::ModifiersChanged);
                 }
             }
             zwp_virtual_keyboard_v1::Request::Key {
@@ -598,6 +611,10 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for PoiseStat
             for key in gone {
                 state.release_key_held(key);
                 state.keys.intercepted.remove(&key);
+            }
+            state.world.set_modifiers(kbd.source, Modifiers::NONE);
+            if kbd.modifiers != Modifiers::NONE && !state.is_session_locked() {
+                state.deliver(&Event::ModifiersChanged);
             }
         }
         <VirtualKeyboardManagerState as Dispatch<_, _, Self>>::destroyed(

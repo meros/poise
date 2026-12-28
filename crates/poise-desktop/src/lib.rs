@@ -106,6 +106,8 @@ pub struct PictureLabel {
     pub note_names: Option<WindowId>,
     /// The user is there without the overview.
     pub current: bool,
+    /// It stands in the middle of `rect`, and not at its left edge.
+    pub centered: bool,
 }
 
 /// A selected container.

@@ -351,7 +351,9 @@ impl EdgeState {
         self.drawn = Some(palette.draw(now_ms));
         let mut shown = 0;
         let mut chosen = self.opening_seen.unwrap_or(0);
-        self.choosing = desktop.overviews.iter().any(|o| o.view.opacity > 0.5);
+        // The row of the switcher has nothing to choose but whole workspaces.
+        let chooses = |o: &poise_desktop::Overview| o.new_place.is_some() && o.view.opacity > 0.5;
+        self.choosing = desktop.overviews.iter().any(chooses);
         for item in &desktop.items {
             let Item::Window(p) = item else { continue };
             if let Some(opens) = p.opens_at {
