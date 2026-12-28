@@ -180,7 +180,8 @@ The [roadmap](docs/ROADMAP.md) covers the gaps, and what Poise will not become.
 ## Contributing
 
 `nix develop` gives you everything to build and test, and `just` lists the commands.
-[CONTRIBUTING.md](CONTRIBUTING.md) has the rest. There is no issue tracker: problems and
-fixes come in as pull requests. Report security problems [privately](SECURITY.md). Much of the code is written with AI.
+[CONTRIBUTING.md](CONTRIBUTING.md) has the rest. Report problems as
+[issues](https://github.com/meros/poise/issues), and security problems [privately](SECURITY.md).
+Much of the code is written with AI.
 
 MIT licensed: see [LICENSE](LICENSE). [Sources](docs/assets/SOURCES.md) of the pictures and the font.

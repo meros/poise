@@ -1,7 +1,7 @@
 # Contributing to Poise
 
-Pull requests are the way to reach the project; there is no issue tracker. Replies are not guaranteed,
-so for anything large, open a small draft first. Forks are always fine. Check the
+[Issues](https://github.com/meros/poise/issues) and pull requests are welcome. Replies are not
+guaranteed, so for anything large, open an issue or a small draft first. Forks are always fine. Check the
 [roadmap](docs/ROADMAP.md#out-of-scope) for what is out of scope.
 
 ## Build and try it
@@ -34,6 +34,6 @@ levels, running without a screen, and what only a real screen can show.
 
 `poisectl report` collects logs, crash reports and system facts in one file on your computer. It holds
 window titles and app names, so read it before you share any of it.
-[Troubleshooting](docs/TROUBLESHOOTING.md) may already have the answer. To tell the project about a
-problem, open a draft pull request, with a fix, a failing test or only a description. Security problems go through
+[Troubleshooting](docs/TROUBLESHOOTING.md) may already have the answer. If not,
+[open an issue](https://github.com/meros/poise/issues/new) with what you did, what you saw, and your graphics card. Security problems go through
 [SECURITY.md](SECURITY.md).

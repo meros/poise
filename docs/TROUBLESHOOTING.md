@@ -95,7 +95,6 @@ This collects logs, crash reports and facts about the computer in one file, and 
 Nothing is sent anywhere. The file holds window titles and app names, so look through it before you
 give it to anybody; `ABOUT.txt` inside says what is where.
 
-Add what you did, what you saw, on which screen, and when. There is no issue
-tracker: a problem reaches the project with a pull request, also a draft that only describes or tests
-it ([CONTRIBUTING.md](../CONTRIBUTING.md)). For a security problem, such as a way past the lock screen,
+Add what you did, what you saw, on which screen, and when. Then
+[open an issue](https://github.com/meros/poise/issues/new). For a security problem, such as a way past the lock screen,
 follow [SECURITY.md](../SECURITY.md) and do not post it in public.
