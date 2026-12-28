@@ -672,6 +672,7 @@ pub fn translate_wm_event(
         | WmEvent::SpawnRequested(_)
         | WmEvent::ReloadRequested
         | WmEvent::ConfigErrorClosed
+        | WmEvent::ShortcutsForgotten { .. }
         | WmEvent::ReloadRefused
         | WmEvent::ConfigRead(_)
         | WmEvent::SettingsChanged

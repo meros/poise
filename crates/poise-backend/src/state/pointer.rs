@@ -586,6 +586,7 @@ impl PoiseState {
             hit: self.hit_target(at),
             modifiers: self.current_modifiers,
             time_ms,
+            from_device: self.keys.on_mouse,
         };
         self.call_shell(|shell, me, fx| shell.event(me, &event, fx))
     }

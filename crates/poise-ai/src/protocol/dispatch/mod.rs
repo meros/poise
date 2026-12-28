@@ -214,6 +214,7 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::Nop(_)
         | WmCommand::NoEffect(_)
         | WmCommand::CloseConfigError
+        | WmCommand::ForgetShortcuts(_)
         | WmCommand::SetFullscreen { global: true, .. }
         | WmCommand::HideCursor(_)
         | WmCommand::ToggleFloatingSnap

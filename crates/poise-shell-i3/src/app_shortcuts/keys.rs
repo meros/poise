@@ -26,6 +26,16 @@ impl Keys {
         if !parts.into_iter().all(|part| modifiers.add_named(part)) {
             return None;
         }
+        Self::with(modifiers, name)
+    }
+
+    /// The keys of a press, if an app may have them.
+    pub fn pressed(readings: &[KeyReading]) -> Option<Self> {
+        let mut usable = readings.iter().map(|r| Self::with(r.modifiers, &r.key));
+        usable.find_map(|keys| keys)
+    }
+
+    fn with(modifiers: Modifiers, name: &str) -> Option<Self> {
         let sym = xkb::keysym_from_name(name, xkb::KEYSYM_CASE_INSENSITIVE);
         if sym == xkb::Keysym::NoSymbol || sym.is_modifier_key() {
             return None;
@@ -37,6 +47,20 @@ impl Keys {
         let free = function_key || key.starts_with("xf86") || ALONE.contains(&key.as_str());
         let chord = modifiers.ctrl || modifiers.alt || modifiers.super_key;
         (free || chord).then_some(Self { modifiers, key })
+    }
+
+    /// What [`Self::parse`] reads as these keys.
+    pub fn trigger(&self) -> String {
+        let m = self.modifiers;
+        let held = [
+            (m.super_key, "LOGO+"),
+            (m.ctrl, "CTRL+"),
+            (m.alt, "ALT+"),
+            (m.shift, "SHIFT+"),
+            (m.mod5, "MOD5+"),
+        ];
+        let held: String = held.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
+        format!("{held}{}", self.key)
     }
 
     pub fn matches(&self, reading: &KeyReading) -> bool {
@@ -59,6 +83,11 @@ impl Keys {
         };
         format!("{}{key}", held(self.modifiers))
     }
+}
+
+/// Whether the key called `name` only changes others.
+pub(crate) fn is_modifier(name: &str) -> bool {
+    xkb::keysym_from_name(name, xkb::KEYSYM_CASE_INSENSITIVE).is_modifier_key()
 }
 
 /// `Ctrl+Shift+` for those that are held.
@@ -133,6 +162,31 @@ mod tests {
         assert_eq!(text("CTRL+plus").as_deref(), Some("Ctrl++"));
         assert_eq!(text("F9").as_deref(), Some("F9"));
         assert_eq!(text("XF86AudioPlay").as_deref(), Some("XF86AudioPlay"));
+    }
+
+    #[test]
+    fn a_press_reads_as_what_is_remembered() {
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::NONE
+        };
+        let ctrl_shift = Modifiers {
+            shift: true,
+            ..ctrl
+        };
+        let reading = |modifiers, key: &str| KeyReading {
+            modifiers,
+            key: key.to_owned(),
+        };
+        let pressed = [
+            reading(ctrl_shift, "code:38"),
+            reading(ctrl_shift, "a"),
+            reading(ctrl, "a"),
+        ];
+        let keys = Keys::pressed(&pressed).expect("keys");
+        assert_eq!(keys.text(), "Ctrl+Shift+A");
+        assert_eq!(Keys::parse(&keys.trigger()), Some(keys));
+        assert_eq!(Keys::pressed(&[reading(Modifiers::NONE, "a")]), None);
     }
 
     #[test]

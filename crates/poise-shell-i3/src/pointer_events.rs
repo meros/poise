@@ -43,7 +43,9 @@ impl ShellI3 {
             fx.push(Effect::Redraw);
         }
         // The shell's menu and its notice take the pointer from the window below them.
-        let on_notice = self.pointer_over_menu(eng.scene(), at) || self.on_config_notice(at);
+        let on_notice = self.pointer_over_menu(eng.scene(), at)
+            || self.on_config_notice(at)
+            || self.on_shortcut_question(at);
         // Also a pin, and it is left before what is below says how the cursor looks.
         if self.hover_pin(eng.scene(), at, fx) || on_notice {
             self.leave_seam(fx);
@@ -338,6 +340,7 @@ impl ShellI3 {
         self.ai.record_human_input(eng.now_ms());
         self.no_tap();
         if self.on_config_notice(at)
+            || self.on_shortcut_question(at)
             || self.pointer_over_menu(eng.scene(), at)
             || self.is_on_pin(eng.scene(), at)
         {

@@ -606,7 +606,7 @@ pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
                     state.forward_pointer_motion(Point::new(x, y), event.time_msec());
                 }
                 SmithayInput::PointerButton { event } => {
-                    state.forward_pointer_button(
+                    state.physical_button(
                         event.button_code(),
                         event.state() == smithay::backend::input::ButtonState::Pressed,
                         event.time_msec(),

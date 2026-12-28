@@ -126,6 +126,7 @@ impl ShellI3 {
                 }
                 WmEvent::ReloadRequested | WmEvent::ReloadRefused => reload = true,
                 WmEvent::SwitcherStepped { back } => self.step_switcher(eng, *back, fx),
+                WmEvent::ShortcutsForgotten { app } => self.forget_shortcuts(app.as_deref(), fx),
                 WmEvent::ConfigErrorClosed => self.close_config_notice(),
                 WmEvent::WindowMenuRequested(window) => {
                     let actions = if self.system_menu.take().is_some_and(|m| m.window == *window) {

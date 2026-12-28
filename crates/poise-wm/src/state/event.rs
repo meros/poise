@@ -90,6 +90,10 @@ pub enum WmEvent {
     ReloadRequested,
     /// The user has read what is wrong with the config.
     ConfigErrorClosed,
+    /// The user takes back the shortcuts of an app, or of all.
+    ShortcutsForgotten {
+        app: Option<String>,
+    },
     /// `reload` of a config with errors: the shell tells what is wrong, and nothing changes.
     ReloadRefused,
     /// The shell read the config, at start or for a reload (it adds this one itself).

@@ -292,7 +292,9 @@ The engine only translates; the shell decides (`Event::ShortcutsAsked`, `Effect:
 - **Some keys need Ctrl, Alt or Super:** all but the function keys, the media keys and a few like Pause. Otherwise
   an app could take a key that one writes with.
 - **What was allowed** is in `global-shortcuts.json` in Poise's state folder, by app id and with the words and
-  keys that the app gave. Anything else is refused.
+  keys that the app gave. For anything else the user is asked, in a box that Poise draws. As for
+  `poise_approve`, only a real keyboard or mouse answers, and only after the box was on the screen for a
+  moment. The user can choose other keys there. `poise_forget_shortcuts` takes it back.
 
 The protocol describes what an app wants, and any of its events may come again. So the ledger of
 [`poise-host`](LIVE_SWITCH.md) needs no knowledge of it: the next Poise gets the same requests, finds

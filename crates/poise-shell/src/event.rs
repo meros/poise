@@ -89,7 +89,7 @@ pub enum Event {
         time_ms: u32,
     },
     /// A button (evdev code) went down or up. `Handled::Yes` on the press keeps the press and its
-    /// release from clients.
+    /// release from clients. `from_device`: of a real mouse, not of a client or a command.
     PointerButton {
         button: u32,
         pressed: bool,
@@ -97,6 +97,7 @@ pub enum Event {
         hit: Option<HitTarget>,
         modifiers: Modifiers,
         time_ms: u32,
+        from_device: bool,
     },
     /// A scroll. `Handled::Yes` keeps it from the client.
     PointerAxis {

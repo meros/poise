@@ -269,6 +269,11 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             Some(setting) => Ok(WmCommand::Set(Box::new(setting?))),
             None => Err(ParseCommandError::Unknown(cmd.to_string())),
         },
+        "poise_forget_shortcuts" => match rest.as_slice() {
+            ["all"] => Ok(WmCommand::ForgetShortcuts(None)),
+            [app] => Ok(WmCommand::ForgetShortcuts(Some((*app).to_owned()))),
+            _ => Err(expected("poise_forget_shortcuts <app>|all")),
+        },
         "poise_config_error" => match rest.as_slice() {
             ["close"] => Ok(WmCommand::CloseConfigError),
             ["on" | "off"] => Err(ParseCommandError::Unsupported(config_only(head))),

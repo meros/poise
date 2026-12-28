@@ -237,7 +237,7 @@ impl PoiseState {
                 Some(ok())
             }
             "poise_button" if nums.len() == 2 => {
-                self.physical_button(nums[0] as u32, nums[1] != 0.0, t);
+                self.command_button(nums[0] as u32, nums[1] != 0.0, t);
                 Some(ok())
             }
             "poise_hold_input" if nums.len() == 1 => {

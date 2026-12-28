@@ -469,6 +469,9 @@ pub enum WmCommand {
     NoEffect(String),
     /// Take the message about the config off the screen (`poise_config_error close`).
     CloseConfigError,
+    /// The user takes the shortcuts back that an app has without focus (`poise_forget_shortcuts
+    /// <app>|all`). `None`: those of all apps.
+    ForgetShortcuts(Option<String>),
     /// `nop <payload>` (used by Posture keybind hooks such as `nop posture toggle`).
     Nop(Option<String>),
     /// Undo the most recent transactional layout checkpoint (`poise_undo`).
