@@ -115,7 +115,7 @@ pub fn run(explicit: Option<&Path>) -> i32 {
     }
     println!(
         "keybindings: {}  outputs: {}  window rules: {}  startup commands: {}",
-        config.custom_keybindings.len(),
+        config.custom_keybindings.len() + config.mouse_bindings.len(),
         config.outputs.len(),
         config.window_rules.len(),
         config.startup_exec.len() + config.startup_exec_always.len()

@@ -19,8 +19,8 @@ In short:
 
 - **Works:** the window tree, criteria, marks, modes, the scratchpad, `for_window`, `assign`, outputs, input
   devices, and the IPC that Waybar and most scripts use.
-- **Ignored:** a list of [settings](SETTINGS.md#read-but-without-effect), such as `bar` blocks,
-  `mouse_warping` and bindings for mouse buttons.
+- **Ignored:** a list of [settings](SETTINGS.md#read-but-without-effect), such as `bar` blocks
+  and `mouse_warping`.
 - **Differs:** a few [defaults and corner cases](#deliberate-differences).
 
 To see what your own config uses that Poise does not have, run `poise --check-config`.
@@ -149,6 +149,21 @@ These apply until your config sets them:
   `workspace back_and_forth` returns to where it came from. In sway it can stay where it is.
 - A tiled window that starts to float keeps its place and shrinks a little. Sway uses the size that
   the app first asked for.
+
+### Mouse buttons
+
+These are about `bindsym` and `bindcode` for mouse buttons:
+
+- With `--release`, the app and Poise see nothing of the press either. In sway they do, so the press
+  on a title bar also starts a drag, and then the command does not run.
+- The wheel runs the command once for each click of it. Sway runs it for each event, so a touchpad
+  runs it many times. In Poise a touchpad counts as far as a click of the wheel goes. A
+  `scroll_factor` counts too: with `0.5` it takes two clicks.
+- The left button on a button in a title bar presses that button. Sway draws none.
+- In the overview and the workspace switcher the mouse has its own meaning, and no binding runs.
+- A finger or a pen that stands in for the mouse runs bindings too, as [it does for
+  apps](#touchscreens-and-pens).
+- `binding` events name the buttons as the config does. Sway says `button3` for the middle one.
 
 ### Failures
 

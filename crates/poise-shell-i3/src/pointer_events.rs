@@ -15,7 +15,7 @@ use crate::pointer::{BTN_MIDDLE, DragEdges};
 use crate::stage::Pressed;
 
 /// How far a click of the wheel scrolls, for a device that only tells how far.
-const WHEEL_CLICK: f64 = 15.0;
+pub(crate) const WHEEL_CLICK: f64 = 15.0;
 
 /// Where the pointer was last, for focus that follows it.
 pub(crate) type PointerOver = (Option<WindowId>, Option<OutputId>);
@@ -147,13 +147,16 @@ impl ShellI3 {
         self.ai.record_human_input(eng.now_ms());
         self.no_tap();
         if !pressed {
-            if self.button_up(eng, button, fx) {
+            let ended = self.button_up(eng, button, fx);
+            self.release_bound(eng, button, at, modifiers, fx);
+            if ended {
                 return Handled::Yes;
             }
             // It hits the scene as it is now.
             self.settle_scene(eng, fx);
             return Handled::No;
         }
+        self.mouse_down(button);
         // Another button changes nothing while something is held.
         if !self.owner.is_free() {
             return Handled::Yes;
@@ -189,7 +192,8 @@ impl ShellI3 {
             return true;
         }
         if self.system_menu.is_none()
-            && (self.press_with_modifiers(eng, button, at, modifiers, fx)
+            && (self.press_bound(eng, button, at, modifiers, fx)
+                || self.press_with_modifiers(eng, button, at, modifiers, fx)
                 || self.press_seam(eng, button, at, fx))
         {
             return true;
@@ -350,7 +354,10 @@ impl ShellI3 {
         if !self.stage.on_desktop() {
             return Handled::from_bool(!on_panel(eng.scene(), at));
         }
-        if self.owner.is_free() && self.wheel_with_modifiers(eng, axis, at, modifiers, fx) {
+        if self.owner.is_free()
+            && (self.wheel_bound(eng, axis, at, modifiers, fx)
+                || self.wheel_with_modifiers(eng, axis, at, modifiers, fx))
+        {
             return Handled::Yes;
         }
         // The wheel over a tab bar cycles its tabs without scrolling the client.

@@ -17,6 +17,68 @@ pub type GestureBinding = poise_input::GestureBinding<InputAction>;
 /// What the gesture tracker made of a gesture, with the i3 shell's actions.
 pub type GestureOutcome = poise_input::GestureOutcome<InputAction>;
 
+/// A `bindsym` or `bindcode` to a mouse button, or to one direction of the wheel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MouseBinding {
+    pub mode: String,
+    pub modifiers: Modifiers,
+    /// The evdev code of the button, or one of [`SCROLL_UP`] and the three after it.
+    pub button: u32,
+    pub on_release: bool,
+    pub on: MouseRegion,
+    pub raw_command: String,
+    pub action: InputAction,
+}
+
+/// Where on a window a mouse binding works. An empty workspace counts as all three at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MouseRegion {
+    pub title: bool,
+    pub border: bool,
+    pub contents: bool,
+}
+
+/// The wheel has no evdev codes for its directions. These are after the last one, as in sway.
+pub const SCROLL_UP: u32 = 0x300;
+pub const SCROLL_DOWN: u32 = 0x301;
+pub const SCROLL_LEFT: u32 = 0x302;
+pub const SCROLL_RIGHT: u32 = 0x303;
+
+/// The names of the buttons. The first nine are X11's numbers.
+const MOUSE_BUTTONS: [(&str, u32); 17] = [
+    ("button1", 0x110),
+    ("button2", 0x112),
+    ("button3", 0x111),
+    ("button4", SCROLL_UP),
+    ("button5", SCROLL_DOWN),
+    ("button6", SCROLL_LEFT),
+    ("button7", SCROLL_RIGHT),
+    ("button8", 0x113),
+    ("button9", 0x114),
+    ("btn_left", 0x110),
+    ("btn_right", 0x111),
+    ("btn_middle", 0x112),
+    ("btn_side", 0x113),
+    ("btn_extra", 0x114),
+    ("btn_forward", 0x115),
+    ("btn_back", 0x116),
+    ("btn_task", 0x117),
+];
+
+/// The button with this name, in lower case.
+#[must_use]
+pub fn mouse_button(name: &str) -> Option<u32> {
+    let found = MOUSE_BUTTONS.iter().find(|(n, _)| *n == name);
+    found.map(|(_, button)| *button)
+}
+
+/// The name of a button: X11's number if it has one.
+#[must_use]
+pub fn mouse_button_name(button: u32) -> Option<&'static str> {
+    let found = MOUSE_BUTTONS.iter().find(|(_, b)| *b == button);
+    found.map(|(name, _)| *name)
+}
+
 /// High-level action triggered by a keybinding or switch binding.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum InputAction {

@@ -248,8 +248,25 @@ fn repeats(action: &InputAction, once_now: impl Fn(&WmCommand) -> bool) -> bool 
 
 /// The IPC `binding` event of a press that a binding took.
 fn binding_trigger(reading: &KeyReading) -> BindingEventInfo {
-    let m = reading.modifiers;
-    let mask = [
+    let mask = state_mask(reading.modifiers);
+    let (input_code, symbol) = match reading.key.strip_prefix("code:") {
+        Some(code) => (code.parse::<u32>().unwrap_or(0), None),
+        None => (0, Some(reading.key.clone())),
+    };
+    BindingEventInfo::keyboard(mask, input_code, symbol)
+}
+
+/// The same for a mouse button with this name.
+pub(crate) fn mouse_trigger(modifiers: Modifiers, name: Option<String>) -> BindingEventInfo {
+    BindingEventInfo {
+        input_type: "mouse".to_string(),
+        ..BindingEventInfo::keyboard(state_mask(modifiers), 0, name)
+    }
+}
+
+/// The names of the modifiers in `m`, as sway's IPC has them.
+fn state_mask(m: Modifiers) -> Vec<String> {
+    [
         (m.shift, "Shift"),
         (m.ctrl, "Ctrl"),
         (m.alt, "Mod1"),
@@ -259,12 +276,7 @@ fn binding_trigger(reading: &KeyReading) -> BindingEventInfo {
     .into_iter()
     .filter(|(held, _)| *held)
     .map(|(_, name)| name.to_string())
-    .collect();
-    let (input_code, symbol) = match reading.key.strip_prefix("code:") {
-        Some(code) => (code.parse::<u32>().unwrap_or(0), None),
-        None => (0, Some(reading.key.clone())),
-    };
-    BindingEventInfo::keyboard(mask, input_code, symbol)
+    .collect()
 }
 
 impl ShellI3 {

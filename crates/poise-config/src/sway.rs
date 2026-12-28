@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::bindings::{Keybinding, SwitchBinding};
-use binding::{binding_without_effect, is_binding, parse_bindswitch, parse_bindsym};
+use binding::{Bound, binding_without_effect, is_binding, parse_bindswitch, parse_bindsym};
 use directive::Directive;
 use gesture::{GestureLines, command_of};
 use include::{expand_glob, has_glob_meta, resolve_include_pattern};
@@ -349,13 +349,19 @@ impl ParseCtx {
     }
 
     /// `bindsym`, `bindcode`, `bindswitch`, `bindgesture` or `unbindgesture`. In a mode there are
-    /// only keys.
+    /// only keys and mouse buttons.
     fn apply_binding(&mut self, line: &str, mode: &str, at: At<'_>) {
         let head = line.split_whitespace().next().unwrap_or(line);
         let result = match head {
-            "bindsym" | "bindcode" => parse_bindsym(line, mode).map(|b| {
-                self.check_binding(at, line, &b.raw_command);
-                self.custom_bindings.push(b);
+            "bindsym" | "bindcode" => parse_bindsym(line, mode).map(|bound| match bound {
+                Bound::Key(b) => {
+                    self.check_binding(at, line, &b.raw_command);
+                    self.custom_bindings.push(b);
+                }
+                Bound::Mouse(b) => {
+                    self.check_binding(at, line, &b.raw_command);
+                    self.cfg.mouse_bindings.push(b);
+                }
             }),
             "bindswitch" if mode == "default" => parse_bindswitch(line).map(|(b, commands)| {
                 self.check_commands(at, commands);
