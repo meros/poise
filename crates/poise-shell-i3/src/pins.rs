@@ -825,6 +825,8 @@ impl PinBoard {
         }
         card.output = output;
         let host = card.picture;
+        // Square in the look that has no round corner anywhere.
+        let round = card.face.style.radius.min(4.0);
         self.views
             .extend((0..).zip(tiles).map(|(id, tile)| ShellView {
                 host,
@@ -832,7 +834,7 @@ impl PinBoard {
                 window: tile.window,
                 source: tile.source,
                 to: tile.to,
-                radii: [4.0; 4],
+                radii: [round; 4],
             }));
         changed
     }
