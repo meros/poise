@@ -113,6 +113,20 @@ impl Covers {
         self.crossings.contains_key(&window)
     }
 
+    /// The windows that have `arrived` are neither on their way to fullscreen nor back any more.
+    pub(crate) fn end_crossings(&mut self, arrived: impl Fn(WindowId) -> bool) {
+        self.crossings.retain(|&w, _| !arrived(w));
+    }
+
+    /// Whether nothing is left at `now_ms` of `window`, which faded out below something fullscreen.
+    pub(crate) fn has_faded(&self, window: WindowId, now_ms: u64) -> bool {
+        let shade = self.shades.get(&ItemKey::Window(window)).copied();
+        shade.filter(|s| s.to <= 0.0).is_some_and(|mut shade| {
+            shade.step(0.0, now_ms);
+            shade.opacity <= 0.0
+        })
+    }
+
     /// Whether a pass that only moves the clock has nothing to draw on `window`.
     pub(crate) fn at_rest(&self, window: WindowId) -> bool {
         !self.is_crossing(window) && !self.blurs.contains_key(&window)

@@ -38,6 +38,12 @@ pub(super) struct SpaceSeen {
     pub(super) plain: Option<poise_math::Point>,
 }
 
+/// Whether anything shows of a space that is not meant to: it still fades out in its `group`.
+fn is_drawn(group: Option<&SceneNodeId>, scene: &SceneGraph) -> bool {
+    let view = group.and_then(|&g| scene.node_view(g));
+    view.is_some_and(|v| v.opacity > 0.001)
+}
+
 impl SceneReconciler {
     /// The group node that the windows of `space` are in while it shows moved.
     #[must_use]
@@ -60,6 +66,32 @@ impl SceneReconciler {
             });
             gone.then_some((id, output))
         })
+    }
+
+    /// What has faded out since the last frame was not seen any more when the news came, and what
+    /// has come to rest was there, however long ago that frame was.
+    pub(super) fn catch_up(&mut self, scene: &SceneGraph, now_ms: u64) {
+        for (&window, seen) in &mut self.window_visuals {
+            if !seen.last_visible {
+                continue;
+            }
+            let space = seen.space.filter(|s| {
+                let seen = self.spaces_seen.get(s);
+                seen.is_some_and(|s| !s.visible)
+            });
+            if space.is_some_and(|s| !is_drawn(self.space_groups.get(&s), scene)) {
+                seen.last_visible = false;
+            }
+            if self.covers.has_faded(window, now_ms) {
+                (seen.last_visible, seen.under_cover) = (false, true);
+            }
+        }
+        let nodes = &self.window_nodes;
+        let arrived = |w| {
+            let node = nodes.get(&w);
+            node.is_none_or(|n| !scene.frame_moves(n.group_node))
+        };
+        self.covers.end_crossings(arrived);
     }
 
     /// Whether `space` has stopped moving, wherever it is drawn.
@@ -96,12 +128,7 @@ impl SceneReconciler {
         let Some(space) = desktop.space(id) else {
             return false;
         };
-        let fading = self
-            .space_groups
-            .get(&id)
-            .and_then(|&g| scene.node_view(g))
-            .is_some_and(|v| v.opacity > 0.001);
-        space.view.is_visible() || fading
+        space.view.is_visible() || is_drawn(self.space_groups.get(&id), scene)
     }
 
     /// Whether a shown tiled window other than `window`, under `parent`, is still drawn over
@@ -145,7 +172,7 @@ impl SceneReconciler {
             let picture = space.is_some_and(|s| s.picture.is_some());
             let full = p.frame.kind == FrameKind::Fullscreen;
             let moved = seen.space != p.space
-                || full != (seen.goal.parts == 0.0)
+                || full != seen.told_full
                 || picture && space.is_some_and(|s| self.journeys.crossed(s.id));
             if moved
                 && seen.last_visible

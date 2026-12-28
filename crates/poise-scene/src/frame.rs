@@ -7,7 +7,7 @@
 //! divided by the scale of that moment. So a window that is zoomed while its place stands still
 //! keeps its edge, ring and corners on screen in every frame, and its content is never stretched.
 
-use poise_math::{Mat4, Point, Rect, SpringConfig, Squircle};
+use poise_math::{Mat4, Motion, Point, Rect, SpringConfig, Squircle};
 
 use crate::graph::{SceneGraph, SceneNodeId, SceneNodeKind};
 use crate::motion::{Camera, Moving, Seen, Transition};
@@ -319,6 +319,16 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
+    /// How near its goal each value comes to rest, where a place does within `px`.
+    fn near(&self, px: f64) -> [f64; N] {
+        let mut near = [px; N];
+        let [_, _, w, h, scale, ..] = self.shape.goal;
+        near[4] = px * scale / w.max(h).max(1.0);
+        near[N - 2] = near[4];
+        near[N - 1] = 2e-3;
+        near
+    }
+
     fn part(&self, g: &Geometry, part: Part) -> PartShape {
         let edges = g.edges(part.hold);
         let px = if part.hold.is_title() {
@@ -499,17 +509,24 @@ impl SceneGraph {
         self.motion.frames.get(&id)?.through.map(|(node, _)| node)
     }
 
+    /// The motion of the window in group `id`, unless it was over when what is set now was caused:
+    /// maybe no frame has shown it in its place yet.
+    fn frame_motion(&self, id: SceneNodeId) -> Option<Motion<N>> {
+        let frame = self.motion.frames.get(&id)?;
+        let (start, near) = (self.motion.start, frame.near(self.near()));
+        frame.shape.left.filter(|left| !left.rests(start, near))
+    }
+
     /// Whether the window in group `id` is on its way.
     #[must_use]
     pub fn frame_moves(&self, id: SceneNodeId) -> bool {
-        (self.motion.frames.get(&id)).is_some_and(|f| f.shape.left.is_some())
+        self.frame_motion(id).is_some()
     }
 
     /// The spring that the window in group `id` is on its way on.
     #[must_use]
     pub fn frame_spring(&self, id: SceneNodeId) -> Option<SpringConfig> {
-        let left = self.motion.frames.get(&id)?.shape.left?;
-        Some(left.spring)
+        Some(self.frame_motion(id)?.spring)
     }
 
     pub(crate) fn advance_frames(&mut self, t: f64, px: f64) {
@@ -518,12 +535,7 @@ impl SceneGraph {
             if frame.shape.left.is_none() && frame.through.is_none() {
                 continue;
             }
-            let mut near = [px; N];
-            let [_, _, w, h, scale, ..] = frame.shape.goal;
-            near[4] = px * scale / w.max(h).max(1.0);
-            near[N - 2] = near[4];
-            near[N - 1] = 2e-3;
-            frame.shape.runs(t, near);
+            frame.shape.runs(t, frame.near(px));
             moved.push(id);
         }
         for id in moved {
