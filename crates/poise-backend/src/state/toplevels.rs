@@ -28,7 +28,7 @@ impl PoiseState {
         };
         self.configure_serials.insert(window, wp.serial);
         if let Some(serial) = Self::configure_toplevel(toplevel, plan_size(wp), &wp.states) {
-            self.transactions.send(window, serial);
+            self.transactions.send_size(window, serial);
         }
     }
 

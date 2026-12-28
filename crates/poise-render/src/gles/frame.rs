@@ -133,7 +133,6 @@ impl GlesRenderBackend {
 
         let space = (primaries, pipe.space.display_curve && needs_float);
         let damage = pipe.scene_damage(frame, &output, space);
-        pipe.cache_edge_colors(gl, graph, &output);
         // Count pass/op stats once per frame (independent of scissor slice count).
         let mut counted = false;
         for mut slice in pipe.slices(gl, graph, &output, &damage, now, stats)? {
@@ -312,38 +311,6 @@ impl GlesPipeline {
             rects,
             full,
             cursor,
-        }
-    }
-
-    /// Pre-sample DMA-BUF dominant edge colors (32x32 scratch FBO) before entering scissor loops.
-    fn cache_edge_colors(&mut self, gl: &CachedGl<'_>, graph: &RenderGraph, on: &Canvas<'_>) {
-        for pass in &graph.passes {
-            let PassKind::MainComposite { ops } = &pass.kind else {
-                continue;
-            };
-            for op in ops {
-                if let DrawOp::CrossfadeSurface {
-                    old_buffer,
-                    old_src_rect,
-                    edge_fill_color: None,
-                    edge_fill_alpha,
-                    ..
-                } = op
-                    && *edge_fill_alpha > 0.001
-                    && let Some(tex_old) = on.textures.get(&old_buffer.id)
-                {
-                    self.ensure_edge_color_cached(
-                        gl,
-                        on.pool_key,
-                        old_buffer.id,
-                        tex_old,
-                        *old_src_rect,
-                        tex_old.opaque || old_buffer.opaque,
-                        on.size.0,
-                        on.size.1,
-                    );
-                }
-            }
         }
     }
 

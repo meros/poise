@@ -5,7 +5,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use poise_desktop::PreviewKind;
-use poise_math::{LinearRgba, Mat4, Point, Srgba};
+use poise_math::{Mat4, Point, Srgba};
 use poise_presence::Presence;
 use poise_scene::{BufferHandle, TextFont};
 use poise_types::{FontDescription, TextMeasure, TitleBars, WindowBlur};
@@ -975,7 +975,7 @@ fn tiled_open_waits_for_buffer_and_scales_while_tabbed_fades_only() {
 }
 
 #[test]
-fn resize_crossfade_shrink_grow_mixed_edge_fill_keyboard_and_interactive() {
+fn resize_crossfade_shrink_grow_mixed_keyboard_and_interactive() {
     let mut wm = WmState::new();
     let out_rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
     wm.add_output("DP-1", out_rect, 1.0);
@@ -999,8 +999,6 @@ fn resize_crossfade_shrink_grow_mixed_edge_fill_keyboard_and_interactive() {
         generation: 1,
     };
     scene.surfaces.commit_buffer(sid1, Some(buf_full), vec![]);
-    let edge_dark = LinearRgba::new(0.01, 0.012, 0.016, 1.0);
-    scene.surfaces.set_edge_color(sid1, Some(edge_dark));
     // Settle open animation.
     reconciler.reconcile(&wm, &mut scene, 10);
     reconciler.reconcile(&wm, &mut scene, 400);
@@ -1039,7 +1037,7 @@ fn resize_crossfade_shrink_grow_mixed_edge_fill_keyboard_and_interactive() {
         SceneNodeKind::SurfaceInstance { .. }
     ));
 
-    // 2. Pure Grow (close w2 -> w1 grows 640 -> 1280): the old content's edge colour fills
+    // 2. Pure Grow (close w2 -> w1 grows 640 -> 1280): the old content's last pixels fill
     //    what the old snapshot leaves uncovered, and the new frame fades in over it.
     wm.close_window(w2);
     reconciler.reconcile(&wm, &mut scene, 1500);
@@ -1047,8 +1045,6 @@ fn resize_crossfade_shrink_grow_mixed_edge_fill_keyboard_and_interactive() {
     match &scene.get(n1_id).unwrap().kind {
         SceneNodeKind::CrossfadeSurface { params, .. } => {
             assert_eq!(params.old_buffer, buf_half);
-            assert_eq!(params.edge_fill_color, Some(edge_dark));
-            assert!((params.edge_fill_alpha - 1.0).abs() < 1e-4);
         }
         other => panic!("expected CrossfadeSurface on grow, got {other:?}"),
     }
@@ -1083,7 +1079,7 @@ fn resize_crossfade_shrink_grow_mixed_edge_fill_keyboard_and_interactive() {
     }
 
     // 3. Mixed-sign resize (`layout toggle split`: 640x720 -> 1280x360): cross-fades too, each
-    //    frame 1:1 (nothing scales), the edge colour filling what neither covers.
+    //    frame 1:1 (nothing scales), the last pixels filling what neither covers.
     let (_w3, _) = wm.open_window("side", "foot");
     for step in 0..=60 {
         scene.tick(1.0 / 60.0);
@@ -1093,9 +1089,7 @@ fn resize_crossfade_shrink_grow_mixed_edge_fill_keyboard_and_interactive() {
     assert!(res.iter().all(Result::is_ok));
     reconciler.reconcile(&wm, &mut scene, 3600);
     match &scene.get(n1_id).unwrap().kind {
-        SceneNodeKind::CrossfadeSurface { params, .. } => {
-            assert!((params.edge_fill_alpha - 1.0).abs() < 1e-4);
-        }
+        SceneNodeKind::CrossfadeSurface { .. } => {}
         other => panic!("expected CrossfadeSurface on mixed-sign resize, got {other:?}"),
     }
 

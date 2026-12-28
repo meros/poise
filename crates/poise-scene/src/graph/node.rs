@@ -29,7 +29,7 @@ pub enum SceneNodeKind {
     /// live surface (SwayFX PR #48 + PR #54). Both frames render at 1:1 logical pixels, each at
     /// its own size, clipped to `local_rect` as it moves; neither is ever scaled (the look rule
     /// "Never stretch" in docs/ENGINE_AND_SHELL.md). The overlap blends linearly without
-    /// double-darkening, and `edge_fill_color` covers what neither frame covers.
+    /// double-darkening, and where a frame does not reach, its last pixels repeat, alpha and all.
     CrossfadeSurface {
         surface: SurfaceId,
         window: Option<WindowId>,
@@ -160,8 +160,6 @@ pub struct CrossfadeParams {
     pub old_src_rect: Option<Rect>,
     pub old_logical_size: (f32, f32),
     pub blend: f32,
-    pub edge_fill_color: Option<LinearRgba>,
-    pub edge_fill_alpha: f32,
 }
 
 /// Where an outline is wider than on its other sides: its inner edge is pulled in there, and round

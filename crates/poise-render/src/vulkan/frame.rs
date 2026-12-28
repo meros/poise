@@ -75,7 +75,6 @@ pub(super) struct FrameContext<'a> {
     pub cursor: Option<&'a Texture>,
     pub pool: &'a OutputPool,
     pub pyramids: &'a HashMap<SurfaceId, Pyramid>,
-    pub edge_colors: &'a HashMap<u64, LinearRgba>,
     pub atlas: &'a Image,
     /// The graph's gamma-control ramp.
     pub ramp: Option<&'a Image>,

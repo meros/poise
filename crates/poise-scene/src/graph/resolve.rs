@@ -7,7 +7,7 @@ use poise_math::{ColorDescription, Mat4, Rect, RenderingIntent, Squircle};
 use poise_types::{FillKey, LayerEffects, WindowId};
 
 use super::SceneGraph;
-use super::node::{HeavySides, HitTag, SceneNode, SceneNodeId, SceneNodeKind};
+use super::node::{CrossfadeParams, HeavySides, HitTag, SceneNode, SceneNodeId, SceneNodeKind};
 use crate::surface::{
     BufferHandle, EffectShape, InputRegion, SurfaceEffectShapeState, SurfaceId, SurfaceSource,
 };
@@ -244,7 +244,9 @@ impl SceneGraph {
         let (sx, sy) = world_transform.approx_2d_scale();
         let world_scale = sx.min(sy).max(1e-4);
         let world_clip = scale_squircle(node.clip, world_scale);
-        let world_kind = scale_kind_geometry(&node.kind, sx, sy);
+        let world_kind = self
+            .repeats_edges(node, &resolved)
+            .unwrap_or_else(|| scale_kind_geometry(&node.kind, sx, sy));
         Some(ResolvedNode {
             id: node.id,
             kind: world_kind,
@@ -277,6 +279,35 @@ impl SceneGraph {
             only_output,
             color_description: resolved.color_description,
             rendering_intent: resolved.rendering_intent,
+        })
+    }
+
+    /// A window whose client has not drawn the size it was asked for, and whose picture is too
+    /// small for its place, is drawn as a cross-fade from that picture to itself: at its own size,
+    /// with its last pixels repeated over the rest.
+    fn repeats_edges(&self, node: &SceneNode, drawn: &ResolvedMedia) -> Option<SceneNodeKind> {
+        let SceneNodeKind::SurfaceInstance {
+            surface,
+            window: Some(window),
+            ..
+        } = node.kind
+        else {
+            return None;
+        };
+        let (place, picture) = (node.local_rect, drawn.draw_rect);
+        let short = picture.w < place.w - 0.5 || picture.h < place.h - 0.5;
+        if !short || picture.is_empty() || !self.surfaces.get(surface)?.lags {
+            return None;
+        }
+        Some(SceneNodeKind::CrossfadeSurface {
+            surface,
+            window: Some(window),
+            params: Box::new(CrossfadeParams {
+                old_buffer: drawn.buffer?,
+                old_src_rect: drawn.src_rect,
+                old_logical_size: (picture.w, picture.h),
+                blend: 1.0,
+            }),
         })
     }
 

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use poise_math::{ColorDescription, LinearRgba, Point, Rect, RenderingIntent, Srgba};
+use poise_math::{ColorDescription, Point, Rect, RenderingIntent};
 use serde::{Deserialize, Serialize};
 
 /// Stable compositor-internal identifier for a Wayland `wl_surface` (or virtual source).
@@ -183,87 +183,8 @@ pub struct ResizeSnapshot {
     pub src_rect: Option<Rect>,
     /// Logical `(width, height)` of the captured content at native 1:1 pixels.
     pub logical_size: (f32, f32),
-    /// Dominant linear-light color sampled from a thin strip inside the right & bottom edges of
-    /// the pre-resize frame, used to fill newly exposed unpainted overhang during grow animations.
-    pub edge_color: Option<LinearRgba>,
     /// Surface commit count when this snapshot was captured (tracks post-resize frame commits).
     pub commit_count: u64,
-}
-
-/// The most common colour in a thin strip just inside the right and bottom edges of a frame, so
-/// that text and icons at the border are outvoted (SwayFX PR #54, `swayfx-resize-fill.patch`).
-///
-/// `pixel(x, y)` gives a pixel as clients send it: sRGB-encoded RGBA, premultiplied. The result is
-/// linear with straight alpha. A clear edge gives a clear colour. `None` for a frame too small to
-/// have a strip.
-#[must_use]
-pub fn dominant_edge_color(
-    width: u32,
-    height: u32,
-    pixel: impl Fn(usize, usize) -> [u8; 4],
-) -> Option<LinearRgba> {
-    let (w, h) = (width as usize, height as usize);
-    if w < 4 || h < 4 {
-        return None;
-    }
-    // Inset by up to 2 px so that borders and their anti-aliasing have no vote.
-    let inset = 2usize.min(w / 4).min(h / 4);
-    let strip = 6usize;
-    // At most about 1200 samples, bucketed by 5 bits a channel: one sort of a flat list, not a
-    // tree node per colour (a BTreeMap was 2.6 % of an open frame at 40 windows).
-    let mut samples: Vec<(u32, [u8; 4])> = Vec::with_capacity(1280);
-    let mut sample = |x: usize, y: usize| {
-        let px = pixel(x, y);
-        let key = px.iter().fold(0, |k, &c| (k << 5) | u32::from(c >> 3));
-        samples.push((key, px));
-    };
-    let y_step = (h / 48).max(1);
-    let x_step = (w / 48).max(1);
-    let rx_end = w - inset;
-    let rx_start = rx_end.saturating_sub(strip).max(inset);
-    for y in (inset..h - inset).step_by(y_step) {
-        for x in rx_start..rx_end {
-            sample(x, y);
-        }
-    }
-    let by_end = h - inset;
-    let by_start = by_end.saturating_sub(strip).max(inset);
-    for y in by_start..by_end {
-        for x in (inset..w - inset).step_by(x_step) {
-            sample(x, y);
-        }
-    }
-
-    // The fullest bucket; of equally full ones the one with the highest key.
-    samples.sort_unstable_by_key(|&(key, _)| key);
-    let best = samples
-        .chunk_by(|a, b| a.0 == b.0)
-        .max_by_key(|run| run.len())?;
-    let sum = best.iter().fold([0u32; 4], |mut sum, (_, px)| {
-        for (s, &c) in sum.iter_mut().zip(px) {
-            *s += u32::from(c);
-        }
-        sum
-    });
-    if sum[3] == 0 {
-        return Some(LinearRgba::new(0.0, 0.0, 0.0, 0.0));
-    }
-    let straight = |c: u32| (c as f32 / sum[3] as f32).min(1.0);
-    let alpha = sum[3] as f32 / (best.len() as f32 * 255.0);
-    Some(Srgba::new(straight(sum[0]), straight(sum[1]), straight(sum[2]), alpha).to_linear())
-}
-
-/// [`dominant_edge_color`] of a tightly packed RGBA8 buffer.
-#[must_use]
-pub fn sample_dominant_edge_color(rgba: &[u8], width: u32, height: u32) -> Option<LinearRgba> {
-    let w = width as usize;
-    if rgba.len() < w * height as usize * 4 {
-        return None;
-    }
-    dominant_edge_color(width, height, |x, y| {
-        let i = (y * w + x) * 4;
-        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
-    })
 }
 
 /// How a commit places its buffer on its surface: without it a buffer says nothing about the size
@@ -415,8 +336,10 @@ pub struct SurfaceSource {
     pub frozen_placement: Option<BufferPlacement>,
     /// Pre-resize snapshot retained across an active resize crossfade animation.
     pub resize_snapshot: Option<ResizeSnapshot>,
-    /// Dominant edge color of the latest committed frame (when sampled from CPU pixels).
-    pub edge_color: Option<LinearRgba>,
+    /// The client was asked for another size and has not drawn it yet: where its picture is
+    /// smaller than its place, its last pixels repeat. A client that keeps a smaller size of its
+    /// own does not lag.
+    pub lags: bool,
     /// Monotonic counter incremented on every non-empty buffer commit.
     pub commit_count: u64,
     pub subsurfaces: Vec<SurfaceId>,
@@ -456,7 +379,7 @@ impl SurfaceSource {
             snapshot_pinned: false,
             frozen_placement: None,
             resize_snapshot: None,
-            edge_color: None,
+            lags: false,
             commit_count: 0,
             subsurfaces: Vec::new(),
             pending_damage: Vec::new(),
@@ -749,14 +672,13 @@ impl SurfaceStore {
         }
     }
 
-    /// Record the dominant edge color of the latest committed frame (for grow overhang fill).
-    pub fn set_edge_color(&mut self, id: SurfaceId, color: Option<LinearRgba>) {
-        let entry = self
-            .sources
-            .entry(id)
-            .or_insert_with(|| SurfaceSource::new(id));
-        if entry.edge_color != color {
-            entry.edge_color = color;
+    /// Say whether the client still has to draw `id` at a size it was asked for
+    /// ([`SurfaceSource::lags`]).
+    pub fn set_lags(&mut self, id: SurfaceId, lags: bool) {
+        if let Some(entry) = self.sources.get_mut(&id)
+            && entry.lags != lags
+        {
+            entry.lags = lags;
             self.bump(id);
         }
     }
@@ -780,14 +702,6 @@ impl SurfaceStore {
             buffer: buf,
             src_rect,
             logical_size: (content.w.max(1.0), content.h.max(1.0)),
-            // Voted over the whole buffer. Where the window is only a part of it (a client with its
-            // own shadow), the renderer samples that part instead.
-            edge_color: entry.edge_color.filter(|_| {
-                src_rect.is_none_or(|r| {
-                    let whole = Rect::new(0.0, 0.0, buf.width as f32, buf.height as f32);
-                    r.approx_eq(whole, 0.5)
-                })
-            }),
             commit_count,
         };
         entry.resize_snapshot = Some(snap);
@@ -1259,62 +1173,5 @@ mod tests {
         src.opaque_region.pop();
         src.alpha_multiplier = 0.9;
         assert!(src.is_translucent());
-    }
-
-    #[test]
-    fn dominant_edge_color_outvotes_text_and_icons_near_border() {
-        let (w, h) = (120u32, 80u32);
-        let mut rgba = vec![0u8; (w * h * 4) as usize];
-        // Fill with Spotify-like dark background #14181e.
-        for px in rgba.chunks_exact_mut(4) {
-            px.copy_from_slice(&[0x14, 0x18, 0x1e, 0xff]);
-        }
-        // Scatter bright white "scrollbar / icon" pixels along a small portion of the right & bottom edges.
-        for y in 10..20 {
-            for x in (w - 6)..(w - 2) {
-                let idx = ((y * w + x) * 4) as usize;
-                rgba[idx..idx + 4].copy_from_slice(&[250, 250, 250, 255]);
-            }
-        }
-        let sampled = sample_dominant_edge_color(&rgba, w, h).expect("sampled color");
-        let srgb = sampled.to_srgba();
-        assert!((srgb.r * 255.0 - 20.0).abs() < 4.0, "r={}", srgb.r * 255.0);
-        assert!((srgb.g * 255.0 - 24.0).abs() < 4.0, "g={}", srgb.g * 255.0);
-        assert!((srgb.b * 255.0 - 30.0).abs() < 4.0, "b={}", srgb.b * 255.0);
-    }
-
-    #[test]
-    fn the_edge_color_of_a_premultiplied_buffer_has_straight_alpha() {
-        let edge = |px: [u8; 4]| {
-            let c = sample_dominant_edge_color(&px.repeat(40 * 30), 40, 30).expect("sampled");
-            let c = c.to_srgba();
-            [c.r, c.g, c.b, c.a].map(|v| (v * 255.0).round() as u8)
-        };
-        assert_eq!(edge([0, 0, 0, 204]), [0, 0, 0, 204]);
-        // Half of a full blue is a full blue at half alpha.
-        assert_eq!(edge([0, 64, 128, 128]), [0, 128, 255, 128]);
-        assert_eq!(edge([0, 0, 0, 0]), [0, 0, 0, 0]);
-    }
-
-    #[test]
-    fn a_window_that_is_part_of_its_buffer_leaves_the_edge_color_to_the_renderer() {
-        let mut store = SurfaceStore::new();
-        let id = store.create_surface();
-        let buffer = BufferHandle {
-            id: 1,
-            width: 100,
-            height: 80,
-            opaque: false,
-            generation: 1,
-        };
-        store.commit_buffer(id, Some(buffer), vec![]);
-        let shadow = Some(LinearRgba::new(0.0, 0.0, 0.0, 0.1));
-        store.set_edge_color(id, shadow);
-        let edge = |s: &mut SurfaceStore| s.capture_resize_snapshot(id).unwrap().edge_color;
-        assert_eq!(edge(&mut store), shadow);
-        store.set_window_geometry(id, Some(Rect::new(0.0, 0.0, 100.0, 80.0)));
-        assert_eq!(edge(&mut store), shadow);
-        store.set_window_geometry(id, Some(Rect::new(10.0, 10.0, 80.0, 60.0)));
-        assert_eq!(edge(&mut store), None);
     }
 }

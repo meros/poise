@@ -5,12 +5,11 @@
 //!
 //! Checked on every path that draws it: GLES with framebuffer fetch, GLES without, and Vulkan.
 
-use poise_math::{ColorDescription, LinearRgba, Rect, RenderingIntent, Squircle};
+use poise_math::{ColorDescription, Rect, RenderingIntent, Squircle};
 use poise_render::gles::OffscreenGlesRenderer;
 use poise_render::{RenderGraph, RgbaFrame, VulkanDevicePreference, VulkanRenderBackend};
 use poise_scene::{
     BufferHandle, CrossfadeParams, SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId,
-    sample_dominant_edge_color,
 };
 use poise_types::WindowBlur;
 
@@ -218,7 +217,7 @@ impl Stage {
         gpu.render(&self.scene, &self.output)
     }
 
-    fn fade(&mut self, gpu: &mut Gpu, f: &Fade, edge: Option<LinearRgba>, blend: f32) -> RgbaFrame {
+    fn fade(&mut self, gpu: &mut Gpu, f: &Fade, blend: f32) -> RgbaFrame {
         let new = buffer(NEW, f.new.1, f.new.0[3] == 255);
         self.scene
             .surfaces
@@ -231,8 +230,6 @@ impl Stage {
                 old_src_rect: None,
                 old_logical_size: (f.old.1.0 as f32, f.old.1.1 as f32),
                 blend,
-                edge_fill_color: edge,
-                edge_fill_alpha: 1.0,
             }),
         };
         gpu.render(&self.scene, &self.output)
@@ -305,7 +302,6 @@ fn check_colors(
         let mut old_id = FIRST_OLD;
         for (colours, old, new) in pairs {
             for (shape, old_size, new_size, clip) in SHAPES {
-                // A renderer keeps the edge colour it sampled of a buffer: each old one is new.
                 old_id += 1;
                 let f = Fade {
                     old_id,
@@ -315,20 +311,15 @@ fn check_colors(
                 let mut stage = Stage::new(clip, opacity, blur).with_colors(window, output);
                 let was = stage.plain(gpu, PLAIN_OLD, *old);
                 let will = stage.plain(gpu, PLAIN_NEW, *new);
-                let old_pixels = flat(*old, old_size);
-                gpu.import(old_id, old_size, &old_pixels);
+                gpu.import(old_id, old_size, &flat(*old, old_size));
                 gpu.import(NEW, new_size, &flat(*new, new_size));
-                // Given by the compositor (`wl_shm`), or sampled by the renderer (dmabuf).
-                let known = sample_dominant_edge_color(&old_pixels, old_size.0, old_size.1);
-                for (edge, name) in [(known, "known"), (None, "sampled")] {
-                    for blend in BLENDS {
-                        let got = stage.fade(gpu, &f, edge, blend);
-                        for (area, d, at, g, want) in beyond(&f, &got, &was, &will) {
-                            failures.push(format!(
-                                "{path}, {colours}, {shape}, {name} edge, blend {blend}: \
-                                 {area}: off by {d} at {at:?}: {g:?}, alone {want:?}"
-                            ));
-                        }
+                for blend in BLENDS {
+                    let got = stage.fade(gpu, &f, blend);
+                    for (area, d, at, g, want) in beyond(&f, &got, &was, &will) {
+                        failures.push(format!(
+                            "{path}, {colours}, {shape}, blend {blend}: \
+                             {area}: off by {d} at {at:?}: {g:?}, alone {want:?}"
+                        ));
                     }
                 }
             }
@@ -446,4 +437,76 @@ fn a_window_drawn_from_its_small_copy_is_as_see_through() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Where a picture does not reach, its last column and row go on, each pixel with its own colour
+/// and alpha. What the buffer has past the part that is the window (a shadow) never shows.
+#[test]
+fn a_picture_repeats_its_last_pixels() {
+    const CONTENT: (u32, u32) = (100, 80);
+    const MARGIN: u32 = 10;
+    let of = |x: u32, y: u32| match (x == CONTENT.0 - 1, y == CONTENT.1 - 1) {
+        (true, true) => PALE_30,
+        (true, false) if y < 40 => BLUE_50,
+        (true, false) => BLACK_80,
+        (false, true) if x < 50 => SLATE,
+        (false, true) => BLUE_50,
+        (false, false) => [200, 200, 200, 255],
+    };
+    // The same window whole, drawn by its client with those pixels repeated.
+    let place = (180, 140);
+    let whole: Vec<u8> = (0..place.1)
+        .flat_map(|y| (0..place.0).map(move |x| (x, y)))
+        .flat_map(|(x, y)| of(x.min(CONTENT.0 - 1), y.min(CONTENT.1 - 1)))
+        .collect();
+    let size = (CONTENT.0 + 2 * MARGIN, CONTENT.1 + 2 * MARGIN);
+    let with_shadow: Vec<u8> = (0..size.1)
+        .flat_map(|y| (0..size.0).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            let (cx, cy) = (x.wrapping_sub(MARGIN), y.wrapping_sub(MARGIN));
+            if cx < CONTENT.0 && cy < CONTENT.1 {
+                of(cx, cy)
+            } else {
+                [255, 0, 0, 255]
+            }
+        })
+        .collect();
+    let window = |stage: &Stage| SceneNodeKind::SurfaceInstance {
+        surface: stage.surface,
+        window: Some(poise_types::WindowId(1)),
+        use_frozen_snapshot: false,
+    };
+    for (path, gpu) in &mut Gpu::all() {
+        gpu.import(BACKDROP, (OUT.w as u32, OUT.h as u32), &backdrop());
+        gpu.import(PLAIN_NEW, place, &whole);
+        gpu.import(NEW, size, &with_shadow);
+        let mut stage = Stage::new((place.0 as f32, place.1 as f32), 1.0, false);
+        let kind = window(&stage);
+        stage.scene.get_mut(stage.window).unwrap().kind = kind;
+        let surfaces = &mut stage.scene.surfaces;
+        surfaces.commit_buffer(stage.surface, Some(buffer(PLAIN_NEW, place, false)), vec![]);
+        let want = gpu.render(&stage.scene, &stage.output);
+
+        let surfaces = &mut stage.scene.surfaces;
+        surfaces.commit_buffer(stage.surface, Some(buffer(NEW, size, false)), vec![]);
+        let geometry = Rect::new(
+            MARGIN as f32,
+            MARGIN as f32,
+            CONTENT.0 as f32,
+            CONTENT.1 as f32,
+        );
+        surfaces.set_window_geometry(stage.surface, Some(geometry));
+        let own_size = gpu.render(&stage.scene, &stage.output);
+        stage.scene.surfaces.set_lags(stage.surface, true);
+        let got = gpu.render(&stage.scene, &stage.output);
+        for y in 0..got.height {
+            for x in 0..got.width {
+                let (g, w) = (got.pixel(x, y), want.pixel(x, y));
+                let off = (0..4).map(|i| g[i].abs_diff(w[i])).max().unwrap();
+                assert!(off <= TOLERANCE, "{path} at ({x}, {y}): {g:?}, not {w:?}");
+            }
+        }
+        // A client that wants to be smaller than its place is left as it is.
+        assert_ne!(own_size.pixel(170, 60), want.pixel(170, 60), "{path}");
+    }
 }
