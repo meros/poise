@@ -21,6 +21,8 @@ version; older versions get none, and no support is promised ([SCOPE.md](SCOPE.m
 
 - **Pins:** `poise_pin` keeps a workspace, or a part of a window, in sight as a small live picture.
   Click it to go there, drag it to move it. See [PINS.md](PINS.md).
+- **Tabs to tiles and back:** A window that was behind a tab now fades in on its tile, and fades out
+  there on the way back, instead of flying between the two.
 
 ## 0.10.0
 
