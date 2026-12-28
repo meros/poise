@@ -167,6 +167,8 @@ These apply until your config sets them:
   the focus comes back later by `focus output`. So does a window that is moved to an empty workspace
   with the focus. Sway can leave it on the workspace or on a split, so that what you type goes
   nowhere. A workspace that got the focus by `focus parent` keeps it in both.
+- `focus output` goes to the workspace that the output shows. In sway it goes to a hidden one when a
+  window there was made fullscreen from elsewhere, as with `[con_mark=m] fullscreen`.
 - When the last window leaves a container that is fullscreen on all outputs, the focus stays. In
   sway it can go along.
 - While something is fullscreen on all outputs, the focus stays there. In sway `focus output`, and
@@ -201,6 +203,8 @@ These apply until your config sets them:
   as in sway, so that container covers its workspace again afterwards. Any other fullscreen
   container on that workspace ends. In sway it stays, and then hides the window with the focus.
 - A hidden scratchpad container cannot be made fullscreen.
+- `resize` of something fullscreen changes its tile, which you see when fullscreen ends. Sway often
+  takes the size of the screen for that of the tile, and the tile gets another size than you asked for.
 - Dialogs of any window in a fullscreen container show above it, not only those of a fullscreen
   window. `popup_during_fullscreen smart` is the only mode.
 - A floating window dragged over another output's fullscreen window shows above it and changes

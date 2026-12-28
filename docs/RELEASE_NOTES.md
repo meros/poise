@@ -23,6 +23,10 @@ version; older versions get none, and no support is promised ([../CONTRIBUTING.m
   Click it to go there, drag it to move it. See [PINS.md](PINS.md).
 - **Fullscreen on all screens:** A window made fullscreen on all screens inside a fullscreen container
   leaves that container fullscreen, as in sway: it covers its workspace again afterwards.
+- **Small differences from sway, gone:** `resize set` works on a fullscreen window and sets its tile.
+  A window that `swap` brings out of the scratchpad gets the focus, not the split it comes into. With
+  a whole workspace focused, a new window opens beside the window that you used last, and
+  `move workspace to output` to the output where it is already focuses that window.
 - **Push-to-talk and other shortcuts of apps:** An app can have keys that work while you use another one.
   Poise asks you first. See [GLOBAL_SHORTCUTS.md](GLOBAL_SHORTCUTS.md).
 - **Tabs to tiles and back:** A window that was behind a tab now fades in on its tile, and fades out

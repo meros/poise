@@ -340,6 +340,8 @@ impl WmState {
         // It belongs there now, before the outputs that it waits for.
         self.prefer_home(ws_id, dst);
         if src == Some(dst) {
+            // As after a real move, and as in sway, its last window gets the focus.
+            self.focus_workspace_by_id(ws_id, events);
             return Ok(());
         }
         let mut name = String::new();

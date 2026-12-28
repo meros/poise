@@ -96,6 +96,18 @@ impl WmState {
             Arrangement::Flat(layout, view) => Some(layout.place(&view)),
         }
     }
+
+    /// The place that `id` has in the flat layout of its workspace, also while it is fullscreen.
+    /// `None`: there is no such layout, or `id` is not in it.
+    pub(crate) fn flat_rect(&self, id: NodeId) -> Option<Rect> {
+        let windows = self.windows_under(id);
+        let placed = self.placed_flat(self.workspace_of(id)?)?;
+        let tiles = placed.tiles.iter();
+        tiles
+            .filter(|t| windows.contains(&t.window))
+            .map(|t| t.rect)
+            .reduce(Rect::union)
+    }
 }
 
 /// Laying out.

@@ -148,15 +148,20 @@ impl WmState {
         }
 
         let workspaces = (self.workspace_of(id), self.workspace_of(other));
+        let hidden = (
+            self.is_scratchpad_hidden(id),
+            self.is_scratchpad_hidden(other),
+        );
         let focused = self.focused_node;
         if let Put::Refused(why) = self.swap_flat(id, other) {
             return Err(CommandError::failed(why));
         }
         self.swap_places(id, other);
         self.lifted = Some(id);
-        // Focus stays on the workspace it was on: the other container is in its place now.
+        // Focus stays on the workspace it was on, and in sight: the other container is in its place
+        // now.
         if let Some(focused) = focused
-            && workspaces.0 != workspaces.1
+            && (workspaces.0 != workspaces.1 || hidden.0 != hidden.1)
         {
             let within = |top: NodeId| focused == top || self.has_ancestor(focused, top);
             let came = if within(id) {

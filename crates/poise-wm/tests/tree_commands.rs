@@ -219,6 +219,15 @@ fn windows_open_next_to_the_focused_one() {
     // Inside a floating split, it joins that.
     gives("open a; floating enable; splitv; open b", "H[] ~ V[a b*]");
     gives("open a; open b; focus parent; open c", "H[a b c*]");
+    // As in sway: also with the whole workspace focused, beside what had the focus last there.
+    gives(
+        "open a; open b; focus left; focus parent; open c",
+        "H[a c* b]",
+    );
+    gives(
+        "open a; layout splitv; focus parent; focus parent; move container to workspace 1; open b",
+        "H[H[V[a] b*]]",
+    );
 }
 
 #[test]
@@ -446,6 +455,9 @@ fn a_workspace_that_moves_focuses_its_last_window() {
     let mut desk = Desk::new(2);
     desk.run("open a; focus parent; move workspace to output right");
     assert_eq!(desk.tree(), "H[a*]");
+    // Also when it is there already.
+    desk.run("focus parent; move workspace to output O1");
+    assert_eq!(desk.tree(), "H[a*]");
 }
 
 #[test]
@@ -625,6 +637,22 @@ fn swap_exchanges_places_and_focus() {
     );
 }
 
+/// What comes out of the scratchpad gets the focus, and not the split that it comes into, where
+/// what is typed goes nowhere.
+#[test]
+fn a_swap_with_a_hidden_window_focuses_what_came() {
+    for swap in [
+        "swap container with mark b",
+        "[con_mark=b] swap container with mark a",
+    ] {
+        let mut desk =
+            Desk::build("open a; mark a; layout toggle split; open b; mark b; move scratchpad");
+        assert_eq!(desk.tree(), "H[V[a*]]");
+        desk.run(swap);
+        assert_eq!(desk.tree(), "H[V[b*]]", "{swap}");
+    }
+}
+
 #[test]
 fn resize_takes_from_the_neighbours_in_the_right_split() {
     let mut desk = Desk::build(CROSS);
@@ -651,6 +679,29 @@ fn resize_takes_from_the_neighbours_in_the_right_split() {
     // Sizes survive a layout change and a new neighbour gets an average share.
     desk.run("focus left; resize set width 800 px; open d");
     assert_eq!(desk.width("d"), 333);
+}
+
+/// `resize set` is about the tile, not about the screen that its window covers meanwhile.
+#[test]
+fn resize_set_of_something_fullscreen_sets_its_tile() {
+    for mode in ["fullscreen toggle", "fullscreen toggle global"] {
+        let mut desk = Desk::build(&format!("open a; open b; {mode}"));
+        desk.run(&format!("resize set width 30 ppt; {mode}"));
+        assert_eq!((desk.width("a"), desk.width("b")), (700, 300), "{mode}");
+        // Of the split around it, and of a window in that.
+        for inside in ["", "focus child;"] {
+            let mut desk = Desk::build(&format!("{CROSS}; focus parent; {mode}; {inside}"));
+            desk.run("resize set width 30 ppt; [title=b] fullscreen disable; [title=a] focus");
+            assert_eq!((desk.width("a"), desk.width("c")), (700, 300), "{mode}");
+        }
+        // Where the windows have an order of their own.
+        let master = "poise_engine master-stack; open a; open b; focus left";
+        let mut there = Desk::build(&format!("{master}; {mode}"));
+        there.run(&format!("resize set width 30 ppt; {mode}"));
+        let plain = Desk::build(&format!("{master}; resize set width 30 ppt"));
+        assert_eq!(there.width("a"), plain.width("a"), "{mode}");
+        assert_eq!(there.width("a"), 300, "{mode}");
+    }
 }
 
 #[test]
