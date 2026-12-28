@@ -146,6 +146,36 @@ the box that Poise shows itself.
 - `input <...> xkb_switch_layout next|prev|<number>` changes the keyboard layout.
 - `get_inputs` says what is in force, and an `input` event comes when that changes.
 
+### `pins`
+
+Poise draws [pins](PINS.md): small live pictures of a workspace or of a part of a window. Your panel
+does not draw them, and can have a mark, a list or a key for them.
+
+- `poise_pin ...` makes them, takes them away and tucks them: [the commands](PINS.md#commands).
+- `poise_pin_size` and `poise_pin_corner` are [settings](PINS.md#settings) that work as commands. As
+  your colours, send them again after a `reload`.
+- Subscribe to `poise_pins`. The first event comes right after, with `first` `true`, and then one for
+  every change:
+
+```json
+{ "change": "pinned", "first": false, "tucked": false,
+  "pin": { "key": 3, "workspace": "2", "label": "Mail", "fixed": false, "region": null },
+  "pins": [ ... ] }
+```
+
+| Field | What it is |
+| --- | --- |
+| `change` | `pinned`, `unpinned`, `gone` (its workspace or window went), `moved`, `tucked`, `untucked`, or `update` (a name or a workspace changed) |
+| `pin` | The pin that it is about, or `null` when it is about all |
+| `pins` | All pins, the oldest first |
+| `key` | Names the pin in commands. It stays over a live switch |
+| `workspace` | The name of the workspace that it shows, or that its window is on |
+| `fixed` | You moved it by hand, so it does not follow the focus |
+| `region` | For a part of a window: `con_id`, `app_id` and `crop`, the four fractions |
+
+While your panel shows other workspaces with [`workspace_transform`](#workspace_transform), pins
+hide by themselves.
+
 ### `workspace_switcher`
 
 `poise_workspace_switcher next|prev` is Poise's own [workspace

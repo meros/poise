@@ -236,6 +236,43 @@ fn every_key_is_its_own_while_it_is_up() {
     assert_eq!(desk.shown(), "1");
 }
 
+/// `p` pins the picked workspace. No pin shows while the row is up, or on the way to where it goes.
+#[test]
+fn p_pins_the_picked_workspace_and_its_pin_does_not_flash() {
+    let desk = Desk::new(3);
+    let pins = || desk.look()["pins"].clone();
+    let drawn = || pins()["drawn"].as_array().expect("a list").len();
+    desk.key(SUPER, true);
+    desk.press(TAB);
+    desk.press(P);
+    desk.comp.tick_ms(16.0);
+    assert_eq!(desk.look()["switcher"]["pinned"], true, "{}", desk.look());
+    assert!(desk.is_up());
+    assert_eq!(drawn(), 0);
+    desk.key(SUPER, false);
+    assert_eq!(desk.shown(), "2");
+    for _ in 0..60 {
+        desk.comp.tick_ms(16.0);
+        assert_eq!(drawn(), 0, "the user is there");
+    }
+    // Seen from another workspace it is in its corner.
+    desk.key(SUPER, true);
+    desk.press(TAB);
+    desk.key(SUPER, false);
+    desk.rest();
+    assert_eq!((desk.shown().as_str(), drawn()), ("3", 1));
+    // And a second `p` takes it away.
+    desk.key(SUPER, true);
+    desk.press(TAB);
+    desk.press(P);
+    desk.comp.tick_ms(16.0);
+    assert_eq!(desk.look()["switcher"]["pinned"], false);
+    desk.press(ESCAPE);
+    desk.key(SUPER, false);
+    desk.rest();
+    assert_eq!((desk.shown().as_str(), drawn()), ("3", 0));
+}
+
 #[test]
 fn clicks_step_beside_the_middle_and_go_in_it() {
     let desk = Desk::new(4);

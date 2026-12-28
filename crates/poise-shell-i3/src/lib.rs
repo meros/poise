@@ -26,6 +26,7 @@ pub mod ipc;
 mod laws;
 pub mod mode;
 pub mod overview;
+mod pins;
 pub mod pointer;
 mod pointer_events;
 mod runtime_settings;
@@ -100,6 +101,8 @@ pub struct ShellI3 {
     pub config_path: Option<PathBuf>,
     config_report: poise_types::ConfigReport,
     config_notice: config_notice::ConfigNotice,
+    /// The pins on the screen.
+    pins: pins::PinBoard,
     /// What `GET_CONFIG` answers: the loaded file's text ([`config::config_text`]).
     pub config_raw: String,
     /// The key and switch bindings, with every key under the name presses are read as.
@@ -164,6 +167,7 @@ impl ShellI3 {
                 config.first_run.is_some(),
             ),
             config_report,
+            pins: pins::PinBoard::default(),
             look: make_look(&config.appearance, animate_layout),
             last_look: None,
             presence: Presence::default(),

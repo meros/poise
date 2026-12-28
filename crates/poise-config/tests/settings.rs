@@ -264,6 +264,20 @@ const CASES: &[Case] = &[
         "must be off, or 1 to 5000 ms",
         "150",
     ),
+    (
+        "poise_pin_size",
+        &["small", "medium", "large"],
+        &["huge", "400"],
+        "must be small, medium or large",
+        "medium",
+    ),
+    (
+        "poise_pin_corner",
+        &["top_left", "top_right", "bottom_left", "bottom_right"],
+        &["middle", "top left"],
+        "must be top_left, top_right, bottom_left or bottom_right",
+        "bottom_right",
+    ),
 ];
 
 fn now(config: &PoiseConfig, name: &str) -> String {

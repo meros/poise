@@ -1,8 +1,9 @@
-//! Views of windows inside a client's surface (`poise_window_view_v1`): the client says where on
-//! its surface a window shows, and the scene draws the window's own buffers there. No copy is made
-//! for it, and neither the client nor the window does anything for a new picture.
+//! Views of windows inside a client's surface (`poise_window_view_v1`) or in something the shell
+//! draws ([`Shell::window_views`]): the client or the shell says where a window shows, and the scene
+//! draws the window's own buffers there. No copy is made for it, and neither the client nor the
+//! window does anything for a new picture.
 //!
-//! Each view is a group under the node of its surface, so it moves, fades and leaves with that. The
+//! Each view is a group under the node of its surface or of the shell, so it moves, fades and leaves with that. The
 //! group has the coordinates of the window's content, and in it is a clone of the window's main
 //! surface and one of each subsurface, cut by the view.
 
@@ -12,7 +13,7 @@ use poise_math::{Mat4, Rect, SpringConfig, SpringUnit};
 use poise_scene::{
     Covers, HitTag, RoundedRect, SceneNodeId, SceneNodeKind, SurfaceId, SurfaceSet, ViewCut,
 };
-use poise_shell::Shell;
+use poise_shell::{Shell, ShellView, World};
 use poise_types::{OutputId, WindowId};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -25,12 +26,55 @@ use crate::protocols::window_view::ViewRequest;
 pub(crate) struct WindowViews {
     /// What each surface asked for with its last commit, from the bottom up.
     asked: BTreeMap<SurfaceId, Vec<ViewRequest>>,
-    /// What is drawn on each surface, in the same order.
-    drawn: BTreeMap<SurfaceId, Vec<DrawnView>>,
+    /// What is drawn on each, in the same order.
+    drawn: BTreeMap<On, Vec<DrawnView>>,
     /// The windows that `drawn` shows.
     shown: BTreeSet<WindowId>,
     /// Windows that changed size, whose old picture fades out in their views.
     fades: BTreeMap<WindowId, Fade>,
+}
+
+/// What views are drawn on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum On {
+    Surface(SurfaceId),
+    /// A node of the shell.
+    Shell(SceneNodeId),
+}
+
+/// One view, whoever wants it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Wanted {
+    id: u64,
+    window: WindowId,
+    to: Rect,
+    from: Option<Rect>,
+    radii: [f32; 4],
+}
+
+impl Wanted {
+    /// `None` without a place, or when the window is gone.
+    fn of(view: &ViewRequest, world: &World) -> Option<Self> {
+        Some(Self {
+            id: view.id,
+            window: world.window_by_identifier(&view.window)?,
+            to: view.destination?,
+            from: view.source,
+            radii: view.radii,
+        })
+    }
+}
+
+impl From<&ShellView> for Wanted {
+    fn from(view: &ShellView) -> Self {
+        Self {
+            id: view.id,
+            window: view.window,
+            to: view.to,
+            from: view.source,
+            radii: view.radii,
+        }
+    }
 }
 
 /// The picture of a window before it changed size.
@@ -60,7 +104,7 @@ struct DrawnFade {
     node: SceneNodeId,
 }
 
-/// Where the views of a surface go.
+/// Where the views of a surface, or of a node of the shell, go.
 struct Host {
     node: SceneNodeId,
     /// The surface in the coordinates of its node.
@@ -84,10 +128,10 @@ impl Placement {
     ///
     /// The window is scaled evenly to cover the destination: a window that is about to follow a new
     /// shape is cut, and not stretched.
-    fn new(view: &ViewRequest, content: (f32, f32), host: Rect) -> Option<Self> {
-        let to = view.destination?;
+    fn new(view: &Wanted, content: (f32, f32), host: Rect) -> Option<Self> {
+        let to = view.to;
         let from = view
-            .source
+            .from
             .unwrap_or_else(|| Rect::new(0.0, 0.0, content.0, content.1));
         if from.is_empty() || to.is_empty() {
             return None;
@@ -180,23 +224,52 @@ impl PoiseState {
     /// Put the views where their surfaces, their windows and their clients have them now. Compared
     /// first: views that stay as they are cost no change of the scene.
     pub(super) fn sync_window_views(&mut self, shell: &dyn Shell) {
-        if self.window_views.asked.is_empty() && self.window_views.drawn.is_empty() {
+        let of_shell = shell.window_views();
+        let views = &self.window_views;
+        if views.asked.is_empty() && views.drawn.is_empty() && of_shell.is_empty() {
             return;
         }
         let mut views = std::mem::take(&mut self.window_views);
-        let hosts: Vec<SurfaceId> = views.drawn.keys().copied().collect();
-        for sid in hosts {
-            if !views.asked.contains_key(&sid) {
-                self.remove_views(views.drawn.remove(&sid).unwrap_or_default());
+        // The views on one node of the shell follow each other in its list.
+        let by_node = of_shell.chunk_by(|a, b| a.host == b.host);
+        let shell_nodes: BTreeSet<SceneNodeId> = of_shell.iter().map(|v| v.host).collect();
+        let hosts: Vec<On> = views.drawn.keys().copied().collect();
+        for on in hosts {
+            let asked = match on {
+                On::Surface(sid) => views.asked.contains_key(&sid),
+                On::Shell(node) => shell_nodes.contains(&node),
+            };
+            if !asked {
+                self.remove_views(views.drawn.remove(&on).unwrap_or_default());
             }
         }
         for (&sid, asked) in &views.asked {
-            let drawn = views.drawn.entry(sid).or_default();
+            let drawn = views.drawn.entry(On::Surface(sid)).or_default();
             let Some(host) = self.view_host(sid) else {
                 self.remove_views(std::mem::take(drawn));
                 continue;
             };
-            self.sync_views_of(&host, asked, drawn, &views.fades);
+            let world = &self.world;
+            let wanted: Vec<Wanted> = (asked.iter())
+                .filter_map(|v| Wanted::of(v, world))
+                .collect();
+            self.sync_views_of(&host, &wanted, drawn, &views.fades);
+        }
+        for asked in by_node {
+            let node = asked[0].host;
+            let drawn = views.drawn.entry(On::Shell(node)).or_default();
+            let Some(rect) = self.scene.get(node).map(|n| n.local_rect) else {
+                self.remove_views(std::mem::take(drawn));
+                continue;
+            };
+            let host = Host {
+                node,
+                rect,
+                z_index: 0,
+                alpha: 1.0,
+            };
+            let wanted: Vec<Wanted> = asked.iter().map(Wanted::from).collect();
+            self.sync_views_of(&host, &wanted, drawn, &views.fades);
         }
         views.drawn.retain(|_, drawn| !drawn.is_empty());
         views.shown = views.views().map(|v| v.window).collect();
@@ -240,15 +313,13 @@ impl PoiseState {
     fn sync_views_of(
         &mut self,
         host: &Host,
-        asked: &[ViewRequest],
+        asked: &[Wanted],
         drawn: &mut Vec<DrawnView>,
         fades: &BTreeMap<WindowId, Fade>,
     ) {
         let mut at = 0;
         for view in asked {
-            let Some(window) = self.world.window_by_identifier(&view.window) else {
-                continue;
-            };
+            let window = view.window;
             let surfaces = self.window_surfaces(window);
             let Some(&(_, content)) = surfaces.first() else {
                 continue;
@@ -360,7 +431,7 @@ impl PoiseState {
 
     /// Lay the old picture of a window that changed size over the new one, at a size of its own:
     /// neither is stretched to the shape of the other.
-    fn place_fade(&mut self, host: &Host, view: &ViewRequest, fade: &Fade, drawn: &mut DrawnView) {
+    fn place_fade(&mut self, host: &Host, view: &Wanted, fade: &Fade, drawn: &mut DrawnView) {
         let old = self.scene.surfaces.get(fade.picture).and_then(|s| {
             let (buffer, placement) = s.shown(false)?;
             Some(placement.content_bounds(buffer))
@@ -569,12 +640,12 @@ impl PoiseState {
 mod tests {
     use super::*;
 
-    fn view(to: Rect, from: Option<Rect>) -> ViewRequest {
-        ViewRequest {
+    fn view(to: Rect, from: Option<Rect>) -> Wanted {
+        Wanted {
             id: 1,
-            window: "w".into(),
-            destination: Some(to),
-            source: from,
+            window: WindowId(1),
+            to,
+            from,
             radii: [8.0, 0.0, 0.0, 8.0],
         }
     }

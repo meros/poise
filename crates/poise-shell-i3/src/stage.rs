@@ -301,6 +301,13 @@ impl Stage {
         target.filter(|_| go).into_iter().collect()
     }
 
+    /// What pins the workspace that the switcher has in the middle, or unpins it.
+    #[must_use]
+    pub fn pin_picked(&self, wm: &WmState) -> Vec<WmCommand> {
+        let pin = self.switcher.as_ref().and_then(|s| s.pin(wm));
+        pin.into_iter().collect()
+    }
+
     fn end_row(&mut self, go: bool) {
         if let Some(mut switcher) = self.switcher.take() {
             switcher.end(go);

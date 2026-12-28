@@ -56,6 +56,9 @@ pub(crate) fn take_bad_values(src: &str, file: &mut Table) -> Vec<ConfigWarning>
             checks.push((owned(&["appearance", "edge", &key]), setting));
         }
     }
+    for key in ["size", "corner"] {
+        checks.push((owned(&["pins", key]), format!("poise_pin_{key}")));
+    }
     checks.push((owned(&["layout", "inner_gap"]), "gaps inner".to_string()));
     checks.push((owned(&["layout", "outer_gap"]), "gaps outer".to_string()));
     for side in keys(file, &["layout", "side_gaps"]) {

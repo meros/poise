@@ -32,7 +32,7 @@ const TOGGLE: &str = "poise_overview";
 const STEP: &str = "poise_workspace_switcher next";
 
 /// What the user can say with keys, each on one of [`KEYS`].
-const COMMANDS: [&str; 28] = [
+const COMMANDS: [&str; 31] = [
     TOGGLE,
     "workspace 1",
     "workspace 2",
@@ -61,8 +61,11 @@ const COMMANDS: [&str; 28] = [
     "focus mode_toggle",
     STEP,
     "poise_workspace_switcher prev",
+    "poise_pin",
+    "poise_pin region 0.0 0.0 0.5 0.5",
+    "poise_pin tuck",
 ];
-const KEYS: &str = "abcdefghijklmnopqrstuvwxyz01";
+const KEYS: &str = "abcdefghijklmnopqrstuvwxyz12345";
 /// More than the strip around a floating window that resizes it.
 const STRIP: f32 = 8.0;
 
@@ -432,6 +435,10 @@ impl Rig {
                 let there = self.shell.wm.window_to_node.contains_key(&carry.window);
                 assert!(there, "{owner:?}");
             }
+            Owner::Pin { key, button } => {
+                assert!(self.down.contains_key(&button), "{owner:?}");
+                assert!(self.shell.has_pin_card(key), "{owner:?}");
+            }
         }
         let copy = self.shell.wm.tiled_drag().map(TiledDrag::window);
         let carried = match owner {
@@ -490,6 +497,7 @@ impl Rig {
                 clip.is_none_or(|clip| clip.contains(at))
                     && !places.iter().any(|p| covers(p, at))
                     && screens.iter().any(|s| s.contains(at))
+                    && !self.shell.is_on_pin(&self.eng.scene, at)
             };
             if free(at) {
                 let hit = match self.shell.stage.overview() {

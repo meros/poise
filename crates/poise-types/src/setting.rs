@@ -81,6 +81,55 @@ words! {
     }
 }
 
+words! {
+    /// The corner of the screen that pins stack from.
+    PinCorner {
+        #[serde(rename = "top_left")]
+        TopLeft = "top_left",
+        #[serde(rename = "top_right")]
+        TopRight = "top_right",
+        #[serde(rename = "bottom_left")]
+        BottomLeft = "bottom_left",
+        #[default]
+        #[serde(rename = "bottom_right")]
+        BottomRight = "bottom_right",
+    }
+}
+
+impl PinCorner {
+    #[must_use]
+    pub const fn is_left(self) -> bool {
+        matches!(self, Self::TopLeft | Self::BottomLeft)
+    }
+
+    #[must_use]
+    pub const fn is_top(self) -> bool {
+        matches!(self, Self::TopLeft | Self::TopRight)
+    }
+}
+
+words! {
+    /// The largest picture of a pin.
+    PinSize {
+        Small = "small",
+        #[default]
+        Medium = "medium",
+        Large = "large",
+    }
+}
+
+impl PinSize {
+    /// Width and height in logical pixels.
+    #[must_use]
+    pub const fn limits(self) -> [f32; 2] {
+        match self {
+            Self::Small => [320.0, 200.0],
+            Self::Medium => [400.0, 250.0],
+            Self::Large => [520.0, 325.0],
+        }
+    }
+}
+
 /// A value in a TOML config: a number, or a word.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
@@ -365,6 +414,8 @@ pub enum Setting {
     Tabs(TabStyle),
     OpenScale(f32),
     Animation(MotionKind, MotionTime),
+    PinSize(PinSize),
+    PinCorner(PinCorner),
 }
 
 /// `word` as a number from `min` to `max`.
@@ -389,7 +440,7 @@ const BORDER: &str = "must be `none`, or `normal` or `pixel` with 0 to 20";
 
 impl Setting {
     /// The first word of every setting.
-    pub const NAMES: [&str; 27] = [
+    pub const NAMES: [&str; 29] = [
         "default_border",
         "default_floating_border",
         "floating_snap",
@@ -417,6 +468,8 @@ impl Setting {
         "titlebar_padding",
         "animation_duration_ms",
         "poise_edge",
+        "poise_pin_size",
+        "poise_pin_corner",
     ];
     /// What comes after `poise_edge`.
     pub const EDGE_KEYS: [&str; 9] = [
@@ -583,6 +636,12 @@ impl Setting {
                 )
             }
             "animation_duration_ms" => from_to(0.0, 5000.0, Self::AnimationDuration),
+            "poise_pin_size" => PinSize::parse(only)
+                .map(Self::PinSize)
+                .ok_or("must be small, medium or large".to_string()),
+            "poise_pin_corner" => PinCorner::parse(only)
+                .map(Self::PinCorner)
+                .ok_or("must be top_left, top_right, bottom_left or bottom_right".to_string()),
             _ => return None,
         })
     }
@@ -629,6 +688,8 @@ impl Setting {
             Self::Animation(MotionKind::Close, _) => "poise_edge animation close",
             Self::Animation(MotionKind::Move, _) => "poise_edge animation move",
             Self::Animation(MotionKind::Ring, _) => "poise_edge animation ring",
+            Self::PinSize(_) => "poise_pin_size",
+            Self::PinCorner(_) => "poise_pin_corner",
         }
     }
 
@@ -677,6 +738,8 @@ impl Setting {
             Self::ShadowsUnder(under) => under.as_str().to_string(),
             Self::Tabs(tabs) => tabs.as_str().to_string(),
             Self::Animation(_, time) => time.to_string(),
+            Self::PinSize(size) => size.as_str().to_string(),
+            Self::PinCorner(corner) => corner.as_str().to_string(),
         }
     }
 }

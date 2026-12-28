@@ -6,7 +6,8 @@ use std::any::Any;
 use poise_math::Rect;
 use poise_scene::{SceneGraph, SceneNodeId, SceneOverride};
 use poise_shell::{
-    Drawn, Effect, Effects, Engine, EngineConfig, Event, Frame, Handled, Plan, Shell, World,
+    Drawn, Effect, Effects, Engine, EngineConfig, Event, Frame, Handled, Plan, Shell, ShellView,
+    World,
 };
 use poise_types::WindowId;
 
@@ -45,7 +46,8 @@ impl Shell for ShellI3 {
         self.update_approval_prompt(frame.world.locked());
         self.update_config_notice(frame.world.locked());
         self.make_room_for_panels(scene);
-        self.draw_desktop(frame.world, frame.held, scene, frame.now_ms)
+        let drew = self.draw_desktop(frame.world, frame.held, scene, frame.now_ms);
+        self.draw_pins(frame.world, scene) | drew
     }
 
     fn overrides(&self, frame: &Frame<'_>) -> Vec<SceneOverride> {
@@ -66,11 +68,17 @@ impl Shell for ShellI3 {
         nodes
     }
 
+    fn window_views(&self) -> &[ShellView] {
+        self.pins.views()
+    }
+
     fn drawn(&self, _scene: &SceneGraph, _now_ms: u64) -> Drawn {
         Drawn {
             settling: self.look.is_settling(),
             // The stage draws until the look has the spaces at rest.
-            animating: self.look.has_running_effects() || self.stage.is_settling(),
+            animating: self.look.has_running_effects()
+                || self.stage.is_settling()
+                || self.pins.is_leaving(),
             overlay: !self.stage.on_desktop(),
         }
     }
@@ -155,6 +163,10 @@ impl ShellI3 {
             }
             Event::Timer(crate::bindings::KEY_REPEAT_TIMER) => {
                 self.key_repeat_due(eng, fx);
+                Handled::No
+            }
+            Event::Timer(crate::pins::PIN_TIMER) => {
+                self.pin_timer_due(eng.now_ms(), fx);
                 Handled::No
             }
             Event::PointerMotion { at, .. } => self.pointer_motion_event(eng, *at, fx),

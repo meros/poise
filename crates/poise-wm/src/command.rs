@@ -448,6 +448,8 @@ pub enum WmCommand {
         workspace: String,
         title: Option<String>,
     },
+    /// `poise_pin ...`: small live pictures that stay in sight.
+    Pin(crate::pins::PinCommand),
     ReloadConfig,
     /// `exit`: end the session (what `swaymsg exit` and logout menus send).
     Exit,

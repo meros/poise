@@ -163,6 +163,7 @@ impl ShellI3 {
                 places.collect::<Vec<_>>()
             }),
             "previews": self.stage.previews(),
+            "pins": self.pins.inspect(),
             "labels": overview.map(|o| {
                 let labels = o.labels.iter().map(|l| json!([l.key, l.name, l.note]));
                 labels.collect::<Vec<_>>()
@@ -180,6 +181,7 @@ impl ShellI3 {
                 json!({
                     "row": s.row().iter().map(name).collect::<Vec<_>>(),
                     "picked": name(&s.picked()),
+                    "pinned": self.wm.is_workspace_pinned(s.picked()),
                 })
             }),
             "swipe": self.stage.swipe_state().map(|(shift, held)| json!({

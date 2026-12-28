@@ -175,6 +175,7 @@ impl ShellI3 {
                 _ => {}
             }
         }
+        self.hear_of_pins(&events, now_ms, fx);
         self.ipc.events.extend(events);
         if settings_changed {
             self.settings_changed(eng, fx);

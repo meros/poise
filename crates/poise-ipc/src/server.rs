@@ -1,7 +1,7 @@
 //! The answers to sway's IPC messages, and the events for subscribers. It knows no socket.
 
 use poise_types::ConfigReport;
-use poise_wm::{NodeId, WindowId, WmEvent, WmState, WorkspaceId};
+use poise_wm::{NodeId, PinEvent, PinInfo, WindowId, WmEvent, WmState, WorkspaceId};
 use serde_json::{Value, json};
 
 use crate::protocol::{EventType, IpcError, IpcMessage, MessageType};
@@ -303,6 +303,13 @@ impl IpcRouter {
         IpcMessage::event(EventType::PoiseConfig, payload)
     }
 
+    /// The pins there are, for a client that subscribes to `poise_pins`.
+    #[must_use]
+    pub fn first_pins_event(wm: &WmState) -> IpcMessage {
+        let payload = pins_payload(wm, PinEvent::Update, None, true);
+        IpcMessage::event(EventType::PoisePins, payload.to_string().into_bytes())
+    }
+
     /// Sway's first `tick` event, which a client gets when it subscribes to them: what it does
     /// from then on is seen by the client.
     #[must_use]
@@ -424,6 +431,10 @@ fn encode_event(
             EventType::PoiseOverview,
             json!({ "change": if *open { "open" } else { "close" } }),
         ),
+        WmEvent::PinsChanged { change, pin } => (
+            EventType::PoisePins,
+            pins_payload(wm, *change, pin.as_deref(), false),
+        ),
         WmEvent::ConfigRead(report) => (EventType::PoiseConfig, config_payload(report, false)),
         WmEvent::InputChanged { change, device } => (
             EventType::Input,
@@ -483,6 +494,17 @@ fn encode_event(
     };
     let payload = payload.to_string().into_bytes();
     Some((event_type, IpcMessage::event(event_type, payload)))
+}
+
+/// The `poise_pins` event: what happened, and all pins as they are now.
+fn pins_payload(wm: &WmState, change: PinEvent, pin: Option<&PinInfo>, first: bool) -> Value {
+    json!({
+        "change": change.as_str(),
+        "first": first,
+        "pin": pin,
+        "pins": wm.pin_infos(),
+        "tucked": wm.pins.tucked(),
+    })
 }
 
 /// The `poise_config` event. `first`: nothing was read just now, the client only subscribed.

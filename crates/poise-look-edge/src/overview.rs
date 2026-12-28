@@ -8,7 +8,7 @@ use poise_math::{Point, Rect, SpringConfig};
 use poise_scene::{NodeView, SceneGraph, SceneNodeId, Transition};
 use poise_types::{OutputId, TextFont};
 
-use crate::edge::{Draw, GROUP};
+use crate::edge::{Draw, GROUP, pin_sign};
 use crate::reconciler::SceneReconciler;
 
 /// Labels and the mark: over the pictures, below what is not in one.
@@ -20,6 +20,8 @@ const MARK_GAP: f32 = 2.0;
 const KEY: f32 = 24.0;
 const KEY_RADIUS: f32 = 6.0;
 const KEY_GAP: f32 = 10.0;
+/// The sign of a pin.
+const PIN: f32 = 10.0;
 /// The edge of the empty last place, and the arms of the plus in it, from its middle.
 const PLACE_LINE: f32 = 1.5;
 const PLUS: f32 = 10.0;
@@ -41,6 +43,7 @@ struct LabelNodes {
     key_text: Option<SceneNodeId>,
     name: Option<SceneNodeId>,
     note: Option<SceneNodeId>,
+    pin: [Option<SceneNodeId>; 4],
 }
 
 /// One output's overview as drawn.
@@ -164,6 +167,7 @@ impl SceneReconciler {
                     key_text: None,
                     name: None,
                     note: None,
+                    pin: [None; 4],
                 }
             });
             if nodes.row != row {
@@ -323,7 +327,8 @@ impl SceneReconciler {
             let widths = (key
                 .map(|k| key_width(self.label_width(k, &bold)))
                 .into_iter())
-            .chain(words.map(|(text, font)| self.label_width(text, font) + 1.0));
+            .chain(words.map(|(text, font)| self.label_width(text, font) + 1.0))
+            .chain(label.pinned.then_some(PIN));
             let whole = widths.map(|w| w + KEY_GAP).sum::<f32>() - KEY_GAP + 4.0 * PILL_PAD;
             x += ((row.w - whole) * 0.5).max(0.0).round();
         }
@@ -357,7 +362,8 @@ impl SceneReconciler {
                 }
             }
         }
-        let room = (row.right() - 2.0 * PILL_PAD - x).max(0.0);
+        let sign = if label.pinned { PIN + KEY_GAP } else { 0.0 };
+        let room = (row.right() - 2.0 * PILL_PAD - sign - x).max(0.0);
         let parts = [
             (&label.name, None, ink, &bold, &mut nodes.name),
             (
@@ -383,8 +389,14 @@ impl SceneReconciler {
                 left = (left - width - KEY_GAP).max(0.0);
             }
         }
+        for (rect, slot) in (pin_sign(x, y + (KEY - PIN) * 0.5).into_iter()).zip(&mut nodes.pin) {
+            Draw::solid(ink, rect, 1)
+                .round(0.5)
+                .put(scene, parent, slot, label.pinned, None);
+        }
+        x += sign;
         // `x` is a gap past the last of them.
-        let named = !label.name.is_empty() || !label.note.is_empty();
+        let named = !label.name.is_empty() || !label.note.is_empty() || label.pinned;
         let end = x - KEY_GAP + if named { 2.0 * PILL_PAD } else { PILL_PAD };
         let pill = Rect::new(
             left_edge,
