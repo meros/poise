@@ -22,7 +22,15 @@ case "$1" in
         ;;
     load)
         [[ -f "$file" ]] || { echo "nothing kept: it is built"; exit 0; }
-        xargs --no-run-if-empty nix-store --realise <"$file.needs" >/dev/null
+        # A cache that does not answer for a moment looks like one without the path, and Nix
+        # remembers that for an hour: so ask again, and do not believe a remembered no.
+        for wait in 10 30 60 0; do
+            xargs --no-run-if-empty nix-store --realise --option narinfo-cache-negative-ttl 0 \
+                <"$file.needs" >/dev/null && break
+            [[ $wait != 0 ]] || { echo "ci-store: the cache does not have what $file needs" >&2; exit 1; }
+            echo "ci-store: once more in $wait s"
+            sleep "$wait"
+        done
         zstd -q -d -c "$file" | nix-store --import | wc -l
         ;;
 esac
