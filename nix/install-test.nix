@@ -110,6 +110,8 @@ pkgs.testers.nixosTest {
 
     with subtest("the desktop portal has global shortcuts"):
         machine.wait_until_succeeds(user("busctl --user introspect org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop | grep org.freedesktop.portal.GlobalShortcuts"), timeout=LONG)
+        # xdg-desktop-portal says so even when poise-portal does not run, so ask that one too.
+        machine.wait_until_succeeds(user("busctl --user introspect org.freedesktop.impl.portal.desktop.poise /org/freedesktop/portal/desktop | grep org.freedesktop.impl.portal.GlobalShortcuts"), timeout=LONG)
 
     with subtest("a key opens the launcher"):
         machine.send_key("meta_l-d")

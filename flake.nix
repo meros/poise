@@ -151,7 +151,10 @@
               {
                 pname = "poise";
                 inherit version;
-                nativeBuildInputs = [ pkgs.makeWrapper ];
+                nativeBuildInputs = [
+                  pkgs.makeWrapper
+                  pkgs.patchelf
+                ];
                 passthru.providedSessions = [ "poise" ];
                 meta = {
                   description = "Tiling Wayland compositor that reads sway's config";
@@ -173,6 +176,9 @@
                 # manager's unit path for any Nix profile.
                 mkdir -p $out/share/systemd
                 ln -s ../../lib/systemd/user $out/share/systemd/user
+
+                # Built together with Poise, it loads libwayland while it runs, as Poise does.
+                patchelf --add-rpath "${pkgs.lib.makeLibraryPath [ pkgs.wayland ]}" $out/libexec/poise-portal
 
                 # The wrapper changes Poise's own GL environment; dev/mark-gl-env.sh first records
                 # the original values so apps that Poise launches get them back
