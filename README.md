@@ -41,10 +41,16 @@ survive, such as a running screen share.
 Sway's manual tree is the default. Any workspace can use another layout instead, and each layout
 remembers its own arrangement, so you can try one and go back to the splits you had.
 
-| | |
-| --- | --- |
-| ![Manual tree](docs/assets/layout-tree.webp)<br>**Manual tree**: you choose every split, as in sway | ![Master-stack](docs/assets/layout-master-stack.webp)<br>**Master-stack**: one main window, the rest beside it |
-| ![Dwindle](docs/assets/layout-dwindle.webp)<br>**Dwindle**: each window splits the last along its longer side | ![Scrolling](docs/assets/layout-scrolling.webp)<br>**Scrolling**: columns on a strip wider than the screen |
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/layout-tree.webp" alt="Three columns, the last one split in two"><br><b>Manual tree</b>: you choose every split, as in sway</td>
+<td width="50%"><img src="docs/assets/layout-master-stack.webp" alt="A large editor with three smaller windows stacked to its right"><br><b>Master-stack</b>: one main window, the rest beside it</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/assets/layout-dwindle.webp" alt="An editor in the left half, a browser in the top right quarter, and two windows sharing the last quarter"><br><b>Dwindle</b>: a new window takes half of the focused one</td>
+<td width="50%"><img src="docs/assets/layout-scrolling.webp" alt="Two wide columns, the left one partly off the screen"><br><b>Scrolling</b>: columns on a strip wider than the screen</td>
+</tr>
+</table>
 
 A workspace can also be a [floating desktop](docs/LAYOUTS.md#floating-desktop) with title bars. In all
 of them you can drag tiles, resize them by their edges, and
