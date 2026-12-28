@@ -246,6 +246,8 @@ pub struct KmsOutputPresenter {
     pub power: OutputPower,
     /// The gamma ramp changed while the CRTC was off; write it once it is on.
     pub gamma_stale: bool,
+    /// Since the computer woke up, until HDR is back.
+    awake_since: Option<Instant>,
     /// When this output's clients last got their frame callbacks (vblank or idle tick).
     pub frame_done_at: Instant,
     /// The fence of the frame in flight (render finish, or a direct-scanout client's acquire
@@ -454,6 +456,7 @@ impl KmsOutputPresenter {
             kept_graph: poise_render::KeptGraph::new(),
             power,
             gamma_stale: false,
+            awake_since: None,
             frame_done_at: Instant::now(),
             ready_fence: None,
             last_render_fence: None,
@@ -588,8 +591,19 @@ impl KmsOutputPresenter {
         }
         let was_direct = self.pending_was_direct_scanout;
         self.vblank_pending = false;
+        let sdr_showed = self.hdr.sdr_first_shows();
         if self.hdr.frame_shown() {
-            tracing::info!(output = %self.name, "first HDR frame on the screen");
+            tracing::info!(
+                output = %self.name,
+                since_wake_ms = self.awake_since.take().map(|t| t.elapsed().as_millis() as u64),
+                "first HDR frame on the screen"
+            );
+        } else if !sdr_showed && self.hdr.sdr_first_shows() {
+            tracing::info!(
+                output = %self.name,
+                since_wake_ms = self.awake_since.map(|t| t.elapsed().as_millis() as u64),
+                "SDR picture on the screen after the sleep; HDR follows"
+            );
         }
         if let Some(flip) = kernel_flip {
             let period = refresh_period(mode_refresh_mhz(&self.mode));
@@ -722,6 +736,18 @@ impl KmsOutputPresenter {
         self.pending_damage.mark_full();
         self.needs_redraw = true;
         self.cursor_dirty = true;
+    }
+
+    /// The computer slept: the next frame sets up the connector ([`ConnectorHdrState::after_sleep`]).
+    /// Returns whether HDR comes back only after an SDR picture.
+    pub fn after_sleep(&mut self) -> bool {
+        self.pending_damage.mark_full();
+        self.needs_redraw = true;
+        let sdr_first =
+            self.hdr
+                .after_sleep(self.surface.device_fd(), self.connector, self.power.lit());
+        self.awake_since = sdr_first.then(Instant::now);
+        sdr_first
     }
 
     /// Reset internal KMS state after VT switch reactivation (`SessionEvent::ActivateSession`).

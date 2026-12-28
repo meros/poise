@@ -110,6 +110,58 @@ sleep 0.5
 ipc poise_test_session resume
 wait_for "HDR after a VT switch" "$on"
 draws "it draws after a VT switch"
+# After a sleep: an SDR picture first, then HDR, one switch for each.
+switches() { grep -c 'connector switched' "$OUT/$CASE/poise.log" || true; }
+switched() { # switched <description> <count since $BEFORE>
+    local n=$(($(switches) - BEFORE))
+    if ((n == $2)); then say "ok   $CASE: $1"; else say "FAIL $CASE: $1: $n switches, not $2"; FAILS=$((FAILS + 1)); fi
+}
+back="$on and all(.[]; .hdr.sdr_first | not)"
+first="$sdr and all(.[]; .hdr.sdr_first and .lit)"
+SCREENS="$(outputs | jq length)"
+for lit in dark lit; do
+    BEFORE="$(switches)"
+    [[ "$lit" == lit ]] || { ipc 'output * power off'; wait_for "dark" 'all(.[]; .lit | not)'; }
+    ipc poise_test_session sleep
+    [[ "$lit" == lit ]] || ipc 'output * power on'
+    wait_for "an SDR picture first after a sleep ($lit)" "$first"
+    wait_for "then HDR ($lit)" "$back"
+    switched "SDR and HDR once each ($lit)" $((2 * SCREENS))
+    draws "it draws after a sleep ($lit)"
+done
+ipc poise_test_session sleep
+wait_for "SDR after a sleep" "$first"
+ipc poise_test_session sleep
+wait_for "HDR after a second sleep meanwhile" "$back"
+ipc poise_test_session sleep
+wait_for "SDR after a sleep" "$first"
+ipc 'output * power off'
+sleep 1.5
+ipc 'output * power on'
+wait_for "HDR after power off and on meanwhile" "$back"
+ipc poise_test_session sleep
+wait_for "SDR after a sleep" "$first"
+ipc poise_test_session pause
+sleep 0.5
+ipc poise_test_session resume
+wait_for "HDR after a VT switch meanwhile" "$back"
+ipc poise_test_session sleep
+wait_for "SDR after a sleep" "$first"
+ipc 'output * hdr off'
+sleep 1.5
+wait_for "'hdr off' meanwhile holds" "$sdr"
+BEFORE="$(switches)"
+ipc poise_test_session sleep
+draws "it draws in SDR after a sleep"
+switched "a lit SDR screen does not blink" 0
+ipc 'output * hdr on'
+wait_for "'hdr on' after that" "$back"
+BEFORE="$(switches)"
+ipc 'output * power off'
+sleep 0.5
+ipc 'output * power on'
+wait_for "power off and on without a sleep" "$back and all(.[]; .lit)"
+switched "nothing is switched without a sleep" 0
 for v in 40 300; do
     ipc "output * sdr_brightness $v"
     wait_for "SDR white at $v cd/m²" "$on and all(.[]; .hdr.sdr_white_nits == $v)"

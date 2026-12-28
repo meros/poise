@@ -9,6 +9,7 @@
 //! - [`input`]: keyboards, pointers, touch and pens
 //! - [`power_and_gamma`]: screens off and on, and colour ramps
 //! - [`away`]: a VT switch or sleep, and the GPU memory that is freed meanwhile
+//! - [`sleep`]: notices that the computer slept
 //! - [`takeover`]: the screens of the last Poise under `poise-host`
 
 mod away;
@@ -33,6 +34,7 @@ pub mod power;
 mod power_and_gamma;
 mod priority;
 pub mod scanout;
+mod sleep;
 mod stall;
 mod stall_watch;
 mod takeover;
@@ -203,6 +205,7 @@ struct DrmRuntime {
     /// `LIBSEAT_BACKEND=noop`: nobody else can take the seat, so the IPC test command
     /// `poise_test_session` may pause and resume the session.
     test_session_switches: bool,
+    sleep_watch: sleep::SleepWatch,
     /// By port: monitors that only seem to be there (`poise_test_monitor`).
     test_monitors: HashMap<String, TestMonitor>,
     /// Not the first Poise under `poise-host`: the screens show the last one's frames, and are
@@ -453,6 +456,7 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
         // The host refuses itself when its seat is a real one.
         test_session_switches: hosted
             || std::env::var("LIBSEAT_BACKEND").is_ok_and(|b| b == "noop"),
+        sleep_watch: sleep::SleepWatch::new(),
         test_monitors: HashMap::new(),
         takeover,
     }));
@@ -502,6 +506,8 @@ pub fn run_drm(cfg: DrmConfig) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     })?;
+
+    sleep::wake_after_sleep(&loop_handle);
 
     // Discover & initialize initial GPUs (preferring primary boot GPU first).
     for (dev_id, path) in &initial_devices {
@@ -704,6 +710,7 @@ impl DrmRuntime {
         if let Some(active) = state.test_session_switch.take() {
             self.test_session_switch(state, active);
         }
+        self.notice_sleep(state);
         if !self.session_active {
             self.try_confirm_lock(state);
             return;
@@ -875,6 +882,7 @@ impl DrmRuntime {
                 .chain(p.power.next_retry(now))
                 .chain(p.stats.busy_retry_in(now))
                 .chain(p.cursor_due_in(now))
+                .chain(p.hdr.sdr_first_ends_in(now))
                 .chain(p.draw_at.map(|at| at.saturating_duration_since(now)))
                 .chain(tick)
                 .min();

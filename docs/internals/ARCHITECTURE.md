@@ -208,7 +208,9 @@ primaries come from the EDID.
   the dimming to the panel.
 - **Switching** happens only while the CRTC is dark and after a test commit, so no frame is shown with
   the wrong encoding. A refusal at the test, the switch or the first frame returns the output to SDR
-  until the `hdr` setting changes. Poise turns HDR off before its own VT switch. After a crash the
+  until the `hdr` setting changes. Poise turns HDR off before its own VT switch. After a sleep
+  (`drm/sleep.rs`: `CLOCK_BOOTTIME` ran ahead of `CLOCK_MONOTONIC`) it lights the screen in SDR for a
+  second and then switches, because one panel stayed black when HDR came first. After a crash the
   connector stays in PQ until the next compositor sets it.
 
 Which hardware this works on is in [HARDWARE.md](../HARDWARE.md). `dev/run-vkms-hdr.sh` tests the
