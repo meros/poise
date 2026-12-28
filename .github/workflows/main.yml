@@ -32,12 +32,18 @@ jobs:
           persist-credentials: false
       - &nix
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - &names
+        name: What the caches are called
+        id: names
+        run: scripts/ci-names.sh | tee -a "$GITHUB_OUTPUT"
       # What rarely changes: our satellite, and the release build of the dependencies.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: kept
         with:
           path: ~/kept
-          key: package-${{ hashFiles('flake.nix', 'flake.lock', 'nix/patches/**', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.cargo/config.toml') }}
+          key: package-${{ steps.names.outputs.satellite }}-${{ steps.names.outputs.dependencies }}
+          # Still has the satellite when only a dependency changed.
+          restore-keys: package-${{ steps.names.outputs.satellite }}-
       - name: Package
         run: |
           scripts/ci-store.sh load ~/kept/store
@@ -111,11 +117,12 @@ jobs:
     steps:
       - *checkout
       - *nix
+      - *names
       # As in checks.yml, which keeps both.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/satellite
-          key: satellite-${{ hashFiles('flake.nix', 'flake.lock', 'nix/patches/**') }}
+          key: satellite-${{ steps.names.outputs.satellite }}
       - name: Get the tools
         run: |
           scripts/ci-store.sh load ~/satellite/store
@@ -127,10 +134,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: tests-${{ hashFiles('flake.nix', 'flake.lock', '.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          key: tests-${{ steps.names.outputs.shell }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
-            tests-${{ hashFiles('flake.nix', 'flake.lock', '.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}-
-            tests-${{ hashFiles('flake.nix', 'flake.lock', '.cargo/config.toml') }}-
+            tests-${{ steps.names.outputs.shell }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            tests-${{ steps.names.outputs.shell }}-${{ hashFiles('.cargo/config.toml') }}-
       - run: scripts/ci-sources.sh load
       - run: dev/vkms-vm.sh "$SCRIPT" "$RUNNER_TEMP/screens"
         env:

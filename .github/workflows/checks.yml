@@ -82,6 +82,10 @@ jobs:
           persist-credentials: false
       - &nix
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - &names
+        name: What the caches are called
+        id: names
+        run: scripts/ci-names.sh | tee -a "$GITHUB_OUTPUT"
       # Everything in the shell comes from cache.nixos.org but our patched satellite, which takes two
       # minutes to compile.
       - &satellite
@@ -89,7 +93,7 @@ jobs:
         id: satellite
         with:
           path: ~/satellite
-          key: satellite-${{ hashFiles('flake.nix', 'flake.lock', 'nix/patches/**') }}
+          key: satellite-${{ steps.names.outputs.satellite }}
       - &tools
         name: Get the tools
         run: |
@@ -106,10 +110,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: &key ${{ github.job }}-${{ hashFiles('flake.nix', 'flake.lock', '.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          key: &key ${{ github.job }}-${{ steps.names.outputs.shell }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
-            ${{ github.job }}-${{ hashFiles('flake.nix', 'flake.lock', '.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}-
-            ${{ github.job }}-${{ hashFiles('flake.nix', 'flake.lock', '.cargo/config.toml') }}-
+            ${{ github.job }}-${{ steps.names.outputs.shell }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            ${{ github.job }}-${{ steps.names.outputs.shell }}-${{ hashFiles('.cargo/config.toml') }}-
       - &load
         if: github.event_name == 'pull_request'
         run: scripts/ci-sources.sh load
@@ -146,6 +150,7 @@ jobs:
     steps:
       - *checkout
       - *nix
+      - *names
       - *satellite
       - *tools
       - *built
