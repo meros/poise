@@ -87,8 +87,8 @@ fn case(dice: &mut Dice, look: &RetroLook) -> Case {
         if dice.one_in(4) && p.frame.kind == FrameKind::Normal {
             p.frame.style.border_width = Some(dice.roll(7) as f32);
         }
-        if dice.one_in(6) && p.frame.kind == FrameKind::Normal {
-            p.frame.kind = FrameKind::Bare;
+        if dice.one_in(3) && p.frame.kind == FrameKind::Normal {
+            p.frame.kind = [FrameKind::Bare, FrameKind::Plain][dice.roll(2) as usize];
         }
         if dice.one_in(4) {
             p.view = Some(View {
@@ -97,8 +97,12 @@ fn case(dice: &mut Dice, look: &RetroLook) -> Case {
                 opacity: 1.0,
                 motion: Motion::Jump,
             });
+            // Of what it is scaled by, some or all can be the zoom of its place.
+            if dice.one_in(2) {
+                p.zoom = p.view.map_or(1.0, |v| v.scale) * [1.0, 1.25][dice.roll(2) as usize];
+            }
         }
-        p.content = metrics.content_rect(p.frame.kind, &p.frame.style, p.outer);
+        p.content = metrics.content_rect(p.frame.kind, &p.frame.style, p.outer, p.zoom);
     }
     if dice.one_in(3) {
         desktop.spaces[0].view.offset = Point::new(dice.between(-300.0, 300.0), 0.0);
@@ -194,7 +198,7 @@ fn expected(case: &Case, look: &RetroLook, at: (i32, i32)) -> Option<Target> {
         if within(p.content) {
             return Some(Target::Client(p.window));
         }
-        return in_frame(p, look, scale * view.scale, at, (&x, &y))
+        return in_frame(p, look, scale * view.scale / p.zoom, at, (&x, &y))
             .map_or_else(|| Some(Target::Decoration(key)), part);
     }
     None
@@ -213,7 +217,7 @@ fn in_frame(
     let border = left - x(p.outer.x);
     let line = (scale.round() as i32).max(1);
     let title = y(p.content.y) - top - border;
-    let titled = p.frame.kind != FrameKind::Bare && title > 0;
+    let titled = !matches!(p.frame.kind, FrameKind::Bare | FrameKind::Plain) && title > 0;
     if titled
         && (left..right).contains(&at.0)
         && (top + border..y(p.content.y)).contains(&at.1)

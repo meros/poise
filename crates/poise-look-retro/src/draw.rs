@@ -128,25 +128,26 @@ fn draw_item(
     has_picture: &dyn Fn(SurfaceId) -> bool,
 ) -> Mat4 {
     let key = item.key();
-    let (view, pivot, outer) = match item {
+    let (view, zoom, pivot, outer) = match item {
         Item::Window(p) => (
             p.view.unwrap_or(View::REST),
+            p.zoom,
             p.carried.unwrap_or(p.outer.center()),
             p.outer,
         ),
-        Item::Group(g) => (View::REST, Point::ZERO, g.outer),
+        Item::Group(g) => (View::REST, 1.0, Point::ZERO, g.outer),
     };
-    let zoom = view.scale;
+    let scale = view.scale;
     let by = Point::new(
-        view.offset.x + pivot.x * (1.0 - zoom),
-        view.offset.y + pivot.y * (1.0 - zoom),
+        view.offset.x + pivot.x * (1.0 - scale),
+        view.offset.y + pivot.y * (1.0 - scale),
     );
-    let grid = grid.under(zoom, by);
+    let grid = grid.under(scale, zoom, by);
     let kind = SceneNodeKind::Group {
         offscreen_required: false,
     };
     let mut node = Want::new(Key::Item(key), Some(Key::Space(space.id)), kind, outer);
-    node.transform = place(zoom, by);
+    node.transform = place(scale, by);
     node.opacity = view.opacity.clamp(0.0, 1.0);
     let at = node.transform;
     out.push(node);

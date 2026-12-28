@@ -64,13 +64,12 @@ pub(crate) struct Want {
 }
 
 impl Tag {
-    /// What the input layer says is here, so that nothing falls through to the window below.
+    /// What the engine is told: whose frame it is. So nothing falls through to the window below.
     fn hit(self) -> HitTag {
         match self {
             Self::Part(ItemKey::Window(w), _) | Self::Inert(ItemKey::Window(w)) => {
                 HitTag::Shell(poise_desktop::frame_tag(w))
             }
-            Self::Client(_) | Self::Desktop(_) => HitTag::Auto,
             // Of a group or of the menu, and of no window.
             _ => HitTag::Shell(0),
         }
@@ -130,8 +129,8 @@ impl Synced {
                 *z += 1;
                 *z
             });
-            // The engine asks only whether a node is the shell's. What it means is in `tags`.
-            let hit = want.tag.map_or(HitTag::Auto, |_| HitTag::Shell(0));
+            // The engine asks only whose frame it is. What it means is in `tags`.
+            let hit = want.tag.map_or(HitTag::Auto, Tag::hit);
             let key = want.key;
             seen.insert(key);
             let id = match self.held.get_mut(&key) {
@@ -179,12 +178,6 @@ impl Synced {
                     id
                 }
             };
-            let hit = want.tag.map_or(HitTag::Auto, Tag::hit);
-            if scene.get(id).is_some_and(|n| n.hit != hit)
-                && let Some(node) = scene.get_mut(id)
-            {
-                node.hit = hit;
-            }
             if let Some(tag) = want.tag {
                 self.tags.insert(id, tag);
             }

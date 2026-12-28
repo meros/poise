@@ -105,6 +105,8 @@ pub(crate) const fn strips(r: Px, thick: Sides<i32>) -> Sides<Px> {
 pub(crate) struct Grid {
     /// Pixels to a logical pixel of whoever is drawn here.
     pub scale: f32,
+    /// Pixels to a logical pixel of the frames and the text drawn here.
+    sizes: f32,
     shift: Point,
 }
 
@@ -114,14 +116,17 @@ impl Grid {
         let scale = scale.max(0.01);
         Self {
             scale,
+            sizes: scale,
             shift: Point::new(-origin.x * scale, -origin.y * scale),
         }
     }
 
-    /// The same pixels for what is scaled by `zoom` and then moved by `by`.
-    pub fn under(self, zoom: f32, by: Point) -> Self {
+    /// The same pixels for what is scaled by `view` and then moved by `by`. `zoom` is the part of
+    /// `view` that the layout made: frames and text keep their size through it.
+    pub fn under(self, view: f32, zoom: f32, by: Point) -> Self {
         Self {
-            scale: (self.scale * zoom).max(0.01),
+            scale: (self.scale * view).max(0.01),
+            sizes: (self.sizes * view / zoom.max(0.01)).max(0.01),
             shift: Point::new(
                 self.shift.x + by.x * self.scale,
                 self.shift.y + by.y * self.scale,
@@ -208,7 +213,7 @@ impl<'a> Canvas<'a> {
         out.push(node);
         let canvas = Self {
             t: tools.theme,
-            size: Sizes::new(tools.theme.font_size, grid.scale),
+            size: Sizes::new(tools.theme.font_size, grid.sizes),
             out,
             measure: tools.measure,
             owner,
@@ -280,7 +285,7 @@ impl<'a> Canvas<'a> {
 
     /// The size text gets in a row `high` pixels high, unless nobody could read it.
     fn text_size(&self, high: i32) -> Option<i32> {
-        let wanted = (self.t.font_size * self.grid.scale).round() as i32;
+        let wanted = (self.t.font_size * self.grid.sizes).round() as i32;
         let size = wanted.min(high - 4 * self.size.line);
         (size >= SMALLEST_TEXT).then_some(size)
     }

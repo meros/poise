@@ -96,7 +96,10 @@ const HOURGLASS: &[&str] = &[
 pub(crate) fn frame(c: &mut Canvas<'_>, r: Px, p: &Placement, shell_menu: bool, blank: bool) {
     let content = c.on(p.content);
     let state = State::of(p);
-    let titled = !matches!(p.frame.kind, FrameKind::Bare | FrameKind::Fullscreen);
+    let titled = !matches!(
+        p.frame.kind,
+        FrameKind::Plain | FrameKind::Bare | FrameKind::Fullscreen
+    );
     // The bar is what is left above the client once the border is as thick there as elsewhere.
     let band = (content.x - r.x).max(0);
     let above = (content.y - r.y).max(0);
