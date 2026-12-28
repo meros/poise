@@ -10,10 +10,10 @@ use poise_desktop::{
 use poise_input::SceneHit;
 use poise_look_edge::{ReconcilerConfig, SceneReconciler};
 use poise_math::{Point, Rect};
-use poise_scene::{SceneGraph, SceneNodeKind};
+use poise_scene::{Hold, SceneGraph, SceneNodeId, SceneNodeKind};
 use poise_shell::DecorationWish;
 use poise_testkit::world_of;
-use poise_types::WindowId;
+use poise_types::{TitleAlign, TitleBars, WindowId};
 use poise_wm::desktop::DesktopCache;
 use poise_wm::{OpenWindowOptions, WmState};
 
@@ -35,11 +35,20 @@ impl Fixture {
     }
 
     fn with(decoration: DecorationWish, animate_layout: bool) -> Self {
+        Self::of(
+            decoration,
+            ReconcilerConfig {
+                animate_layout,
+                ..ReconcilerConfig::default()
+            },
+        )
+    }
+
+    fn of(decoration: DecorationWish, config: ReconcilerConfig) -> Self {
         let mut look = SceneReconciler::new(ReconcilerConfig {
             corner_radius: 14.0,
-            animate_layout,
             border_width: BORDER,
-            ..ReconcilerConfig::default()
+            ..config
         });
         let mut wm = WmState::new();
         wm.add_output("O", Rect::new(0.0, 0.0, 1200.0, 800.0), 1.0);
@@ -357,5 +366,227 @@ fn the_bar_glides_with_its_window() {
             seen.iter().all(|h| *h > -0.01 && *h < BAR + 1.0),
             "{line}: {seen:?}"
         );
+    }
+}
+
+/// What is on a bar, as drawn: how far the middle of each piece is from the bar's lower edge and
+/// from the edge of the window that it goes by, its size, and how much of it shows.
+#[derive(Debug, Clone, PartialEq)]
+struct Piece {
+    hold: Hold,
+    text: bool,
+    up: f32,
+    along: f32,
+    size: (f32, f32),
+    opacity: f32,
+}
+
+impl Piece {
+    fn near(&self, other: &Self) -> bool {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.02;
+        self.hold == other.hold
+            && self.text == other.text
+            && near(self.up, other.up)
+            && near(self.along, other.along)
+            && near(self.size.0, other.size.0)
+            && near(self.size.1, other.size.1)
+    }
+}
+
+impl Fixture {
+    fn run(&mut self, line: &str) {
+        for result in self.wm.run_commands(line).1 {
+            result.expect(line);
+        }
+    }
+
+    /// The pieces on the bar of the window, and that nothing of them is drawn outside of the bar.
+    fn pieces(&self) -> Vec<Piece> {
+        let group = self.look.group_node_for_window(self.window).expect("drawn");
+        let frame = self.scene.frame(group).expect("a place");
+        let content = self.look.node_for_window(self.window).expect("drawn");
+        let content = self.scene.world_bounds(content).expect("on screen");
+        let px = (frame.title_pixel() * frame.scale) as f32;
+        let bar = Rect::new(
+            content.x,
+            content.y - frame.title().1 * px,
+            content.w,
+            frame.title().1 * px,
+        );
+        let holds = [Hold::TitleLeft, Hold::TitleMiddle, Hold::TitleRight];
+        let mut pieces: Vec<(SceneNodeId, Piece)> = Vec::new();
+        for n in self.scene.collect_paint_order().iter() {
+            let part = self.scene.part_of(group, n.id);
+            let Some(hold) = part.map(|p| p.hold).filter(|h| holds.contains(h)) else {
+                continue;
+            };
+            let r = n.world_bounds;
+            let shown = n.clip_rect.map_or(Some(r), |c| c.intersection(r));
+            if let Some(shown) = shown {
+                assert!(
+                    shown.y > bar.y - 0.01 && shown.bottom() < bar.bottom() + 0.01,
+                    "{shown:?} is outside of the bar {bar:?}"
+                );
+            }
+            let text = matches!(n.kind, SceneNodeKind::TextLabel { .. });
+            // The box of the title goes on to the buttons.
+            let (from, x, w) = match hold {
+                Hold::TitleLeft => (bar.x, r.x, 0.0),
+                Hold::TitleMiddle => (bar.center().x, r.x, 0.0),
+                _ if text => (bar.right(), r.x, 0.0),
+                _ => (bar.right(), r.center().x, r.w),
+            };
+            let piece = Piece {
+                hold,
+                text,
+                up: (bar.bottom() - r.center().y) / px,
+                along: (x - from) / px,
+                size: (w / px, r.h / px),
+                opacity: n.opacity,
+            };
+            pieces.push((n.id, piece));
+        }
+        pieces.sort_by_key(|(id, _)| *id);
+        pieces.into_iter().map(|(_, piece)| piece).collect()
+    }
+
+    fn high(&self) -> f32 {
+        let group = self.look.group_node_for_window(self.window).expect("drawn");
+        self.scene.frame(group).expect("a place").title().1
+    }
+
+    /// How much shows of what is around the window.
+    fn around(&self) -> f64 {
+        let group = self.look.group_node_for_window(self.window).expect("drawn");
+        self.scene.frame(group).expect("a place").parts
+    }
+}
+
+/// The title and the buttons are one strip with the bar. It slides out from under the upper edge
+/// of the window and back behind it: every piece stays as far from the lower edge of the bar and
+/// from its side, is as large and as strong as at rest, and what is above the bar is cut off.
+#[test]
+fn what_is_on_the_bar_slides_with_its_lower_edge() {
+    for align in [TitleAlign::Left, TitleAlign::Center, TitleAlign::Right] {
+        let mut config = ReconcilerConfig::default();
+        config.edge.title_align = Some(align);
+        let mut f = Fixture::of(DecorationWish::Server, config);
+        let mut now = 0;
+        let mut go = |f: &mut Fixture, frames: usize, rest: &[Piece], what: &str| {
+            let mut between = 0;
+            for _ in 0..frames {
+                f.frame(now);
+                now += 16;
+                let high = f.high();
+                let pieces = f.pieces();
+                // Out of fullscreen, nothing around the window shows yet in the first frame.
+                if rest.is_empty() || high < 0.02 || f.around() < 0.1 {
+                    continue;
+                }
+                between += usize::from(high > 1.0 && high < BAR - 1.0);
+                assert_eq!(pieces.len(), rest.len(), "{align:?} {what}: at {high}");
+                for (piece, rest) in pieces.iter().zip(rest) {
+                    assert!(
+                        piece.near(rest),
+                        "{align:?} {what}: at {high}, {piece:?} and at rest {rest:?}"
+                    );
+                    // What goes to fullscreen fades with all that is around the window.
+                    if !what.contains("fullscreen") {
+                        assert_eq!(piece.opacity, rest.opacity, "{align:?} {what}: {piece:?}");
+                    }
+                }
+            }
+            between
+        };
+        go(&mut f, 90, &[], "at first");
+        let rest = f.pieces();
+        // A title, and two buttons: two pills, one square and two lines.
+        assert_eq!(rest.len(), 6, "{rest:?}");
+        for line in [
+            "border pixel",
+            "border normal",
+            "border none",
+            "border normal 2",
+            "floating disable",
+            "floating enable",
+            "fullscreen enable",
+            "fullscreen disable",
+            // Into a group, where its title is on a tab, and out of it.
+            "floating disable, layout tabbed",
+            "floating enable",
+        ] {
+            f.run(line);
+            assert!(go(&mut f, 90, &rest, line) > 3, "{align:?} {line}");
+        }
+        // Turned round on the way, more than once.
+        for (line, frames) in [
+            ("border pixel", 5),
+            ("border normal", 3),
+            ("border pixel", 6),
+            ("floating disable", 2),
+            ("border normal", 4),
+            ("floating enable", 90),
+        ] {
+            f.run(line);
+            go(&mut f, frames, &rest, line);
+        }
+        assert_eq!(f.high(), BAR);
+        let end = f.pieces();
+        assert!(end.iter().zip(&rest).all(|(a, b)| a.near(b)), "{end:?}");
+
+        // A maximised one has another sign on its button, also on its way out of there.
+        f.run("poise_maximize enable");
+        go(&mut f, 90, &[], "maximise");
+        let full = f.pieces();
+        assert_eq!(full.len(), 8, "{full:?}");
+        f.run("fullscreen enable");
+        assert!(go(&mut f, 90, &full, "maximised to fullscreen") > 3);
+    }
+}
+
+/// A button that the pointer was on when its bar goes stays in its place too, and its pill: on any
+/// window, on a dialog, which has no button to maximise, and on a bar as high as sway makes it.
+#[test]
+fn a_lit_button_goes_with_the_bar() {
+    for (dialog, padded) in [(false, false), (true, false), (false, true)] {
+        let mut config = ReconcilerConfig::default();
+        if padded {
+            config.titles = Some(TitleBars {
+                padding_v: 11.0,
+                ..TitleBars::default()
+            });
+            config.edge.title_padding = true;
+        }
+        let mut f = Fixture::of(DecorationWish::Server, config);
+        if dialog {
+            let desktop = f.desktop();
+            let below = desktop
+                .placements()
+                .map(|p| p.window)
+                .find(|w| *w != f.window);
+            f.wm.set_transient_for(f.window, below);
+        }
+        f.look.set_hovered_button(Some((f.window, Part::Close)));
+        let mut now = 0;
+        for _ in 0..90 {
+            f.frame(now);
+            now += 16;
+        }
+        let (lit, whole) = (f.pieces(), f.high());
+        assert_eq!(lit.len(), if dialog { 4 } else { 6 }, "{lit:?}");
+        assert_eq!(padded, whole != BAR, "{whole}");
+        f.run("floating disable");
+        let mut frames = 0;
+        for _ in 0..6 {
+            f.frame(now);
+            now += 16;
+            let pieces = f.pieces();
+            assert_eq!(pieces.len(), lit.len(), "at {}", f.high());
+            for (piece, lit) in pieces.iter().zip(&lit) {
+                assert!(piece.near(lit), "{piece:?} {lit:?}");
+            }
+            frames += usize::from(f.high() < whole - 1.0);
+        }
+        assert!(frames > 2);
     }
 }

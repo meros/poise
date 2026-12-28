@@ -31,6 +31,8 @@ version; older versions get none, and no support is promised ([../CONTRIBUTING.m
 - **Workspaces come in from the right place:** In the overview and the workspace switcher, a workspace
   that was out of sight no longer starts from where it was last. What you see never jumps when you
   interrupt a motion with a key or with your fingers.
+- **Title bars:** When the bar of a floating window comes or goes, its title and buttons slide with
+  it as one strip, cut off at the window's upper edge. They no longer fade, shift or vanish early.
 
 ## 0.10.0
 

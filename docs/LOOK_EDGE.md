@@ -70,7 +70,8 @@ fills the screen or goes back. In a group the tabs are the titles, and in fullsc
 Press the bar to focus, raise and move the window, and double click it to maximise. `border pixel`
 takes the bar away, `border none` the ring as well, and `border normal` brings both back.
 `default_floating_border` does the same for all floating windows. The bar keeps its height when the
-window is zoomed.
+window is zoomed. When it comes or goes, the title and the buttons are one strip with it, which
+slides out from under the upper edge of the window and back behind it.
 
 ## What the config changes
 

@@ -135,7 +135,6 @@ impl Geometry {
         let inner = [outer[0] + l, outer[1] + t, outer[2] - r, outer[3] - b];
         // The title is between them.
         let top = (outer[1] + ring - out).min(inner[1]);
-        let middle = (top + inner[1]) * 0.5;
         match hold {
             Hold::Outer => outer,
             Hold::Ring => around(out),
@@ -143,9 +142,9 @@ impl Geometry {
             Hold::Inside => [inner[0], top, inner[2], inner[3]],
             Hold::Title => [inner[0], top, inner[2], inner[1]],
             Hold::TitleLine => [inner[0], inner[1], inner[2], inner[1]],
-            Hold::TitleLeft => [inner[0], middle, inner[0], middle],
-            Hold::TitleMiddle => [mx, middle, mx, middle],
-            Hold::TitleRight => [inner[2], middle, inner[2], middle],
+            Hold::TitleLeft => [inner[0], inner[1], inner[0], inner[1]],
+            Hold::TitleMiddle => [mx, inner[1], mx, inner[1]],
+            Hold::TitleRight => [inner[2], inner[1], inner[2], inner[1]],
             Hold::TopMiddle => [mx, outer[1], mx, outer[1]],
             Hold::BottomRight => [outer[2], outer[3], outer[2], outer[3]],
         }
@@ -229,7 +228,8 @@ pub enum Hold {
     Title,
     /// Where the title and the content meet, a line.
     TitleLine,
-    /// The middle of the height of the title at its left, in its middle and at its right, points.
+    /// The lower edge of the title at its left, in its middle and at its right, points: what is on
+    /// the title goes by it, and slides with that edge while the title gets its height.
     TitleLeft,
     TitleMiddle,
     TitleRight,
@@ -595,6 +595,10 @@ impl SceneGraph {
             return;
         }
         if let Some(n) = self.get_mut(id) {
+            // The cut that was equal to it stays so.
+            if n.clip_rect == Some(n.local_rect) {
+                n.clip_rect = Some(shape.rect);
+            }
             n.local_rect = shape.rect;
             if shaped {
                 n.clip = shape.clip;
@@ -872,6 +876,20 @@ mod tests {
             assert_eq!(g.title(), (396.0, 32.0));
             assert_eq!(g.past(Hold::Inner), [32.0 / zoom, 0.0]);
             assert_eq!(g.past(Hold::Outer), [0.0; 2]);
+
+            // What goes by its lower edge is as far from that on screen, also while it is lower.
+            let low = Geometry {
+                inset: [2.0, 12.0, 2.0, 2.0],
+                ..g
+            };
+            for g in [g, low] {
+                let edges = g.edges(Hold::TitleRight);
+                let end = [outer.right() - 2.0, outer.y + g.inset[1] as f32];
+                for (i, middle) in [outer.center().x, outer.center().y].into_iter().enumerate() {
+                    let drawn = middle + (edges[i] as f32 - middle) * zoom;
+                    assert!((drawn - end[i]).abs() < 1e-3, "{zoom}: {edges:?}");
+                }
+            }
         }
     }
 }
