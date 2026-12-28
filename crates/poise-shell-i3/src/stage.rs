@@ -233,19 +233,19 @@ impl Stage {
         }
     }
 
-    /// Settling open, or closing, when it is not so already.
+    /// Settling open, or closing, when it is not so already. While the switcher is up this does
+    /// nothing: one of the two has the screen until it ends.
     fn set_overview(&mut self, open: bool) {
         if !open {
-            self.close();
-        } else if self.overview.is_none() {
+            self.close_overview();
+        } else if self.on_desktop() {
             self.open_overview(OverviewMode::default());
         }
     }
 
     fn open_overview(&mut self, overview: OverviewMode) {
         self.begun += 1;
-        // Everything goes from where the row has it to its picture.
-        self.switcher = None;
+        // A row that ended is on its way back. Everything goes on from where it is drawn.
         self.row_leaves = None;
         if self.leaving.take().is_none() {
             self.start = None;
@@ -255,25 +255,31 @@ impl Stage {
 
     /// Back to the desktop.
     pub fn close(&mut self) {
+        self.close_overview();
+        self.end_row(false);
+    }
+
+    fn close_overview(&mut self) {
         if let Some(mut overview) = self.overview.take() {
             overview.close();
             self.leaving = Some((overview, false));
         }
-        self.end_row(false);
     }
 
-    /// Step the switcher, or open it. A step back opens nothing. What else moves the workspaces
-    /// ends for it, wherever it has them. `false` when nothing changed.
+    /// Step the switcher, or open it. A step back opens nothing, and neither does any step while
+    /// the overview is up, or held by fingers. A swipe ends for it, wherever it has the
+    /// workspaces. `false` when nothing changed.
     pub fn step_switcher(&mut self, back: bool, held: Held, wm: &WmState) -> bool {
         if let Some(switcher) = &mut self.switcher {
             switcher.step(back);
             return true;
         }
-        let Some(switcher) = (!back).then(|| Switcher::open(wm, held)).flatten() else {
+        let opens = !back && self.overview.is_none();
+        let Some(switcher) = opens.then(|| Switcher::open(wm, held)).flatten() else {
             return false;
         };
         self.begun += 1;
-        (self.overview, self.leaving, self.start) = (None, None, None);
+        (self.leaving, self.start) = (None, None);
         (self.swipe, self.row_leaves) = (None, None);
         self.switcher = Some(switcher);
         true
