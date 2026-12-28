@@ -96,6 +96,11 @@ impl PoiseState {
         let grabbed = self.seat.get_pointer().is_some_and(|p| p.is_grabbed())
             || self.active_pointer_constraint().is_some();
         self.world.set_pointer_grabbed(grabbed);
+        self.world
+            .set_modifiers(poise_shell::KeyId::SEAT, self.current_modifiers);
+        for (source, held) in self.keys.virtual_modifiers() {
+            self.world.set_modifiers(source, held);
+        }
     }
 
     pub(crate) fn sync_world_lock(&mut self) {

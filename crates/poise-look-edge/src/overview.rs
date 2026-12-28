@@ -313,11 +313,25 @@ impl SceneReconciler {
         let row = label.rect;
         let regular = TextFont::default().with_weight(500);
         let bold = TextFont::default().with_weight(600);
+        let key_width = |text: f32| (text + 12.0).max(KEY);
         let mut x = row.x + PILL_PAD;
+        if label.centered {
+            // As wide as it gets below, with a gap between two parts.
+            let key = label.key.as_ref();
+            let words = [(&label.name, &bold), (&label.note, &regular)];
+            let words = words.into_iter().filter(|(text, _)| !text.is_empty());
+            let widths = (key
+                .map(|k| key_width(self.label_width(k, &bold)))
+                .into_iter())
+            .chain(words.map(|(text, font)| self.label_width(text, font) + 1.0));
+            let whole = widths.map(|w| w + KEY_GAP).sum::<f32>() - KEY_GAP + 4.0 * PILL_PAD;
+            x += ((row.w - whole) * 0.5).max(0.0).round();
+        }
+        let left_edge = x - PILL_PAD;
         let y = row.y + (row.h - KEY) * 0.5;
         if let Some(key) = &label.key {
             let text = self.label_width(key, &bold);
-            let cap = Rect::new(x, y, (text + 12.0).max(KEY), KEY);
+            let cap = Rect::new(x, y, key_width(text), KEY);
             let (fill, on) = if label.current {
                 (1.0, paper)
             } else {
@@ -372,7 +386,12 @@ impl SceneReconciler {
         // `x` is a gap past the last of them.
         let named = !label.name.is_empty() || !label.note.is_empty();
         let end = x - KEY_GAP + if named { 2.0 * PILL_PAD } else { PILL_PAD };
-        let pill = Rect::new(row.x, y - PILL_PAD, end - row.x, KEY + 2.0 * PILL_PAD);
+        let pill = Rect::new(
+            left_edge,
+            y - PILL_PAD,
+            end - left_edge,
+            KEY + 2.0 * PILL_PAD,
+        );
         Draw::solid(paper, pill, -1)
             .round(KEY_RADIUS + PILL_PAD)
             .opacity(PILL)

@@ -176,6 +176,13 @@ impl ShellI3 {
                 .active_workspace_id()
                 .and_then(|id| self.wm.workspaces.get(&id))
                 .map(|ws| ws.name.clone()),
+            "switcher": self.stage.switcher().map(|s| {
+                let name = |id| self.wm.workspaces.get(id).map(|ws| &ws.name);
+                json!({
+                    "row": s.row().iter().map(name).collect::<Vec<_>>(),
+                    "picked": name(&s.picked()),
+                })
+            }),
             "swipe": self.stage.swipe_state().map(|(shift, held)| json!({
                 "shift": shift,
                 "held": held,

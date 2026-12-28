@@ -337,6 +337,87 @@ fn where_the_next_window_opens() {
     film("open-c", 700);
 }
 
+/// The workspace switcher with the same config: on its way in, after one step and two, and at the
+/// start again.
+#[test]
+#[ignore = "draws pictures of a given config; see the module docs"]
+fn the_workspace_switcher() {
+    let var = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name}")));
+    let dir = var("POISE_EDGE_SHOT_DIR");
+    std::fs::create_dir_all(&dir).expect("the folder for the pictures");
+    let mut config = poise_config::PoiseConfig::load_file(var("POISE_EDGE_SHOT_CONFIG"))
+        .expect("load the config");
+    config.startup_exec.clear();
+    config.startup_exec_always.clear();
+    config.xwayland = poise_config::XwaylandMode::Disable;
+    if let Ok(path) = std::env::var("POISE_EDGE_SHOT_WALLPAPER") {
+        config.wallpaper.path = Some(path.into());
+        config.wallpaper.mode = "fill".to_string();
+    }
+    poise_render::font::configure_fonts(poise_render::font::FontSettings {
+        source: poise_render::font::FontSource::System,
+        description: config.appearance.font.clone(),
+    });
+    let names = config.bound_workspaces().into_iter().map(|w| w.name);
+    let names: Vec<String> = names.take(3).collect();
+    let comp = HeadlessCompositor::start_with_gles(1440, 900, config, true);
+    let mut clients: Vec<(WaylandTestClient, [u8; 3], [u8; 3])> = Vec::new();
+    let settle = |clients: &mut Vec<(WaylandTestClient, [u8; 3], [u8; 3])>| {
+        for (client, paper, ink) in clients.iter_mut() {
+            client.pump(Duration::from_millis(20));
+            draw_text(client, *paper, *ink);
+        }
+        for _ in 0..60 {
+            comp.tick_ms(16.0);
+        }
+    };
+    let shoot = |name: &str| {
+        let out = dir.join(format!("switcher-{name}.png"));
+        comp.capture_png(&out);
+        eprintln!("{}", out.display());
+    };
+    let windows = [
+        (0, "Alacritty", [40, 40, 40], [168, 153, 132]),
+        (0, "google-chrome", [242, 229, 188], [80, 73, 69]),
+        (1, "org.gnome.Evince", [250, 249, 246], [60, 90, 140]),
+        (2, "Alacritty", [29, 32, 33], [104, 157, 106]),
+        (2, "code", [40, 40, 40], [168, 153, 132]),
+    ];
+    for (workspace, app, paper, ink) in windows {
+        comp.run_command(&format!("workspace {}", names[workspace]));
+        let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+        client.open_toplevel(app, app);
+        clients.push((client, paper, ink));
+        settle(&mut clients);
+    }
+    comp.run_command(&format!(
+        "poise_workspace_title \"{}\" Taxes 2026",
+        names[1]
+    ));
+    settle(&mut clients);
+    comp.run_command("poise_key 125 1");
+    comp.run_command("poise_workspace_switcher next");
+    for (i, ms) in [48, 64].into_iter().enumerate() {
+        comp.tick_ms(ms as f32);
+        shoot(&format!("0-opens-{i}"));
+    }
+    settle(&mut clients);
+    shoot("1-one-back");
+    comp.run_command("poise_workspace_switcher next");
+    settle(&mut clients);
+    shoot("2-two-back");
+    comp.run_command("poise_workspace_switcher prev; poise_workspace_switcher prev");
+    settle(&mut clients);
+    shoot("3-start");
+    comp.run_command("poise_workspace_switcher next");
+    settle(&mut clients);
+    comp.run_command("poise_key 125 0");
+    comp.tick_ms(64.0);
+    shoot("4-goes");
+    settle(&mut clients);
+    shoot("5-there");
+}
+
 /// The overview of the workspaces (docs/STEP_BACK.md) with the same config: open, on the way, a
 /// mark on another workspace, a window that is carried to another one and to the empty last
 /// place, and one of them on its way there.

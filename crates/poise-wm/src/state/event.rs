@@ -72,6 +72,10 @@ pub enum WmEvent {
     SpawnRequested(String),
     /// `poise_overview` was run: open or close it, or the other of what it is.
     OverviewRequested(Option<bool>),
+    /// `poise_workspace_switcher` was run.
+    SwitcherStepped {
+        back: bool,
+    },
     /// The overview opened or closed, by whatever way.
     OverviewShown(bool),
     /// `poise_workspace_title` gave the workspace another title.

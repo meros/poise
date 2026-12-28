@@ -597,6 +597,7 @@ fn the_overview_is_on_the_wallpaper() {
             note: String::new(),
             note_names: None,
             current: true,
+            centered: false,
         }],
         new_place: None,
         outlines: vec![(space, Rect::new(160.0, 90.0, 320.0, 180.0))],

@@ -176,6 +176,12 @@ does not draw them, and can have a mark, a list or a key for them.
 While your panel shows other workspaces with [`workspace_transform`](#workspace_transform), pins
 hide by themselves.
 
+### `workspace_switcher`
+
+`poise_workspace_switcher next|prev` is Poise's own [workspace
+switcher](SETTINGS.md#the-workspace-switcher). Bind it to a key with a modifier. There is no event:
+a panel has nothing to do for it.
+
 ## What is a Wayland protocol
 
 It has no name in the list, since the registry already says whether it is there. Look for the global.

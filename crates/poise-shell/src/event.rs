@@ -73,6 +73,9 @@ pub enum Event {
         /// the client never gets the key, and only a VT switch should run.
         held: bool,
     },
+    /// A client's virtual keyboard says that other modifiers are down, which it does without a key
+    /// ([`crate::World::modifiers`]). Never sent while the session is locked.
+    ModifiersChanged,
     /// The pointer moved. `hit` is what is under it in the scene as last drawn.
     ///
     /// While the shell holds the pointer (`Effect::CapturePointer`) this comes once a frame at

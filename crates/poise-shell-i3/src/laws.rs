@@ -813,7 +813,8 @@ fn every_hold_ends_as_the_table_says() {
 }
 
 /// Only the stage, the overview and the answers over IPC know that there is an overview. The rest
-/// asks the stage whether the desktop is shown.
+/// asks the stage whether the desktop is shown. The switcher is a part of the stage too: its words
+/// are drawn as those below a picture.
 #[test]
 fn only_the_stage_knows_of_the_overview() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -821,7 +822,15 @@ fn only_the_stage_knows_of_the_overview() {
     for file in std::fs::read_dir(src).expect("the sources") {
         let path = file.expect("a file").path();
         let name = path.file_name().and_then(|n| n.to_str()).expect("a name");
-        let knows = ["overview.rs", "stage.rs", "laws.rs", "sockets.rs", "lib.rs"].contains(&name);
+        let knows = [
+            "overview.rs",
+            "switcher.rs",
+            "stage.rs",
+            "laws.rs",
+            "sockets.rs",
+            "lib.rs",
+        ]
+        .contains(&name);
         if knows || path.is_dir() {
             continue;
         }

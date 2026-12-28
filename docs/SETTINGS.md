@@ -308,7 +308,8 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `poise_window_menu` | Opens the menu of the focused window, or closes it. In the look [Retro](LOOK_RETRO.md) only; Edge has no menu, and nothing happens |
 | `poise_overview [toggle\|open\|close]` | Opens or closes the overview, all workspaces as small live pictures (`overview` works too) |
 | `poise_pin ...` | Keeps a workspace or a part of a window in sight as a small live picture: see [PINS.md](PINS.md#commands) |
-| `poise_workspace_title <workspace> <text>` | What the overview calls that workspace. Without a text: its own name again |
+| `poise_workspace_switcher next\|prev` | Shows the workspaces of the screen in a row, the last used first, for as long as you hold the modifier: see [the switcher](#the-workspace-switcher) |
+| `poise_workspace_title <workspace> <text>` | What the overview and the switcher call that workspace. Without a text: its own name again |
 | `poise_engine manual\|dwindle\|master-stack\|scrolling\|floating` | Layout of the focused workspace; with `floating`, windows open floating there: see [LAYOUTS.md](LAYOUTS.md) |
 | `poise_maximize [enable\|disable\|toggle]` | A floating window fills the space that the panels leave, and goes back to its place. Fails for a tile |
 | `poise_layout ...` | A change inside that layout: `master_count`, `master_ratio`, `stack_zoom`, `promote`, `column_width`, `scroll`, `center`, `consume`, `expel`, `toggle_split`, `swap_split`, `balance`, `preselect` |
@@ -322,6 +323,22 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 
 Other commands that start with `poise_` (`poise_screenshot`, `poise_click` and more) are
 for tests. They can change at any time. To look inside Poise, use `poisectl debug dump`.
+
+### The workspace switcher
+
+```
+bindsym $mod+Tab poise_workspace_switcher next
+bindsym $mod+Shift+Tab poise_workspace_switcher prev
+```
+
+- **A tap goes back** to the workspace you used before this one. Another tap returns.
+- **Hold the modifier and press again** to go further back, at most eight. `prev` goes the other way.
+  Nothing switches until you let go of the modifier; then you are there. It works with any modifier.
+- **Escape** goes nowhere, and so does letting go where you started.
+- **A click** beside the middle steps that way. In the middle it goes there.
+- While it is up, all other keys are its own, except those for the volume and the like (`XF86...`).
+- It shows the focused screen. Below the middle are the workspace's key, its name and its apps.
+- Without a modifier, as from a gesture or `swaymsg`, `next` is a tap.
 
 ### Settings that are commands too
 

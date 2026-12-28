@@ -301,8 +301,9 @@ straight to its goal from rest, and frames do not matter.
 
 How the workspaces are shown is one part of the shell, the stage
 (`crates/poise-shell-i3/src/stage.rs`). It starts from the window manager's desktop and changes
-`view` on spaces and windows before the look draws, for a swipe or for the overview
-(`overview.rs`). No client is told anything, and IPC reports the layout as it is.
+`view` on spaces and windows before the look draws, for a swipe, for the workspace switcher
+(`switcher.rs`) or for the overview (`overview.rs`). No client is told anything, and IPC reports the
+layout as it is.
 
 - **The rest of the shell does not know what is shown.** It asks the stage `on_desktop()`. When the
   answer is no it hands over the keys, the presses, the swipes and what the pointer carries. Only the
@@ -331,6 +332,12 @@ How the workspaces are shown is one part of the shell, the stage
 - While the overview is up, a press, a scroll and a hover go to the shell, but for those on a panel.
   Open menus close when it opens, and when a swipe between workspaces begins.
 - A `workspace_transform` that comes while the overview is up shows when it has closed.
+- **The switcher waits for no release.** It remembers which modifiers were down on which keyboard
+  when it opened. After every event the shell compares that with what is down now
+  (`World::modifiers`), and goes to the picked workspace when they are no longer all held. The
+  engine tells the shell also when a virtual keyboard changes its modifiers without a key
+  (`Event::ModifiersChanged`). So no lost release can leave it up. A lock, a live switch, held-back
+  input, or another workspace or screen shown by something else ends it without a switch.
 
 Not shown in the overview: windows behind another tab, windows under a fullscreen one, the
 scratchpad, and the workspaces of an output with something fullscreen and without the focus. More in
@@ -349,7 +356,8 @@ holds, whatever the reason:
 | A press | Goes on | Ends | Goes on | Ends |
 | Nothing, or a client has it | – | – | – | – |
 
-- Escape gives back what is held. So does a window that closes, or stops floating, in the hand.
+- Escape gives back what is held. So does the switcher when it opens, and a window that closes, or
+  stops floating, in the hand.
 - The resize of a floating window, and a floating group, stay where they are when a swipe begins or
   the overview opens: neither can be carried in a picture.
 - After an early end the button is still down. It is a press on nothing until it comes up, so no

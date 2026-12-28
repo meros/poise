@@ -437,6 +437,11 @@ pub enum WmCommand {
     ToggleOverview,
     /// `poise_overview open|close`.
     ShowOverview(bool),
+    /// `poise_workspace_switcher next|prev`: show the row of the workspaces used last, or go on to
+    /// the one used before (`back` false), or to the one used after.
+    StepSwitcher {
+        back: bool,
+    },
     /// `poise_workspace_title <workspace> <text>`: what the overview calls it. `None` (no text)
     /// goes back to its name.
     SetWorkspaceTitle {

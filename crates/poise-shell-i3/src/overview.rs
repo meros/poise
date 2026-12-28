@@ -533,6 +533,7 @@ impl OverviewMode {
                         note: words.note.clone(),
                         note_names: words.note_names,
                         current: i == front,
+                        centered: false,
                     });
                 }
             }
@@ -575,6 +576,7 @@ impl OverviewMode {
                     note: String::new(),
                     note_names: None,
                     current: front == last,
+                    centered: false,
                 });
             }
             desktop.overviews.push(Overview {
@@ -1160,7 +1162,7 @@ const fn moves(command: &WmCommand) -> bool {
 }
 
 /// The keys that go to a workspace, as the user has bound them, with the text on the key.
-fn workspace_keys(keymap: &Keymap) -> Vec<(BoundWorkspace, String)> {
+pub(crate) fn workspace_keys(keymap: &Keymap) -> Vec<(BoundWorkspace, String)> {
     let bindings = keymap.bindings.iter().filter(|b| b.mode == "default");
     bindings
         .filter_map(|b| {
@@ -1180,7 +1182,11 @@ fn key_text(key: &str) -> Option<String> {
     }
 }
 
-fn key_of(keys: &[(BoundWorkspace, String)], name: &str, num: Option<i32>) -> Option<String> {
+pub(crate) fn key_of(
+    keys: &[(BoundWorkspace, String)],
+    name: &str,
+    num: Option<i32>,
+) -> Option<String> {
     let goes = |b: &BoundWorkspace| {
         b.name == name
             || (b.by_number && num.is_some() && poise_wm::parse_workspace_num(&b.name) == num)
@@ -1190,7 +1196,12 @@ fn key_of(keys: &[(BoundWorkspace, String)], name: &str, num: Option<i32>) -> Op
 
 /// What the workspace is called below its picture: the title it was given, or its name without
 /// the number, or the number when the key does not say it already.
-fn name_of(title: Option<&str>, name: &str, num: Option<i32>, key: Option<&str>) -> String {
+pub(crate) fn name_of(
+    title: Option<&str>,
+    name: &str,
+    num: Option<i32>,
+    key: Option<&str>,
+) -> String {
     let label = poise_wm::workspace_label(title, name, num);
     let is_num = title.is_none() && num.is_some_and(|num| num.to_string() == label);
     if is_num && key == Some(label.as_str()) {
