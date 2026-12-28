@@ -6,6 +6,7 @@ mod ghosts;
 mod held;
 mod nodes;
 mod resize;
+mod sight;
 mod spaces;
 mod window;
 
@@ -38,6 +39,8 @@ pub use config::ReconcilerConfig;
 pub(crate) use nodes::{
     remove_aux_node, set_node_rect, shadow_part, ungroup, update_node_if_changed, write_part,
 };
+pub(crate) use sight::{is_seen, node_view};
+
 pub use poise_desktop::Surroundings;
 pub use resize::ResizeKind;
 
@@ -120,6 +123,12 @@ pub struct SceneReconciler {
     /// which the group cannot do itself because its view transform would move the cut too.
     space_clips: BTreeMap<SpaceId, SceneNodeId>,
     spaces_seen: BTreeMap<SpaceId, SpaceSeen>,
+    /// The arrangement drawn last ([`Desktop::arrangement`]).
+    arrangement: u64,
+    /// Spaces that go back to where the WM has them after the arrangement that moved them.
+    returning: BTreeSet<SpaceId>,
+    /// Spaces that came into sight with this pass: what is in them is in its place.
+    entered: BTreeSet<SpaceId>,
     /// Height of each item of the desktop drawn last, in its order. Kept to reuse the memory.
     pub(crate) heights: Vec<i32>,
     /// What is on and around the windows: rings, titles, tags, previews.
@@ -183,6 +192,9 @@ impl SceneReconciler {
             space_groups: BTreeMap::new(),
             space_clips: BTreeMap::new(),
             spaces_seen: BTreeMap::new(),
+            arrangement: 0,
+            returning: BTreeSet::new(),
+            entered: BTreeSet::new(),
             heights: Vec::new(),
             edge: EdgeState::default(),
             covers: Covers::default(),
@@ -369,6 +381,12 @@ impl SceneReconciler {
         seen.output
     }
 
+    /// Whether the last pass had `space`, shown or not, and drew at all.
+    pub(crate) fn is_known(&self, space: SpaceId) -> bool {
+        let seen = self.spaces_seen.get(&space);
+        seen.is_some_and(|s| s.output.is_some())
+    }
+
     /// Whether a timed effect of the look still runs: an open, close or resize animation. The
     /// loop keeps drawing while it does; a settling window is [`Self::is_settling`].
     /// Springs of nodes and views are the scene's (`SceneGraph::has_active_animations`).
@@ -445,7 +463,7 @@ impl SceneReconciler {
             return Transition::Jump;
         }
         match motion {
-            Motion::Follow => Transition::Follow,
+            Motion::Follow => Transition::Take,
             Motion::Settle => Transition::Spring(SpringConfig {
                 epsilon: self.config.spring.epsilon.max(0.25),
                 ..self.config.spring
@@ -794,6 +812,7 @@ impl SceneReconciler {
         self.draw_overviews(desktop, glass, scene, now_ms);
         self.draw_edge_panels(desktop, glass, bounds, scene, now_ms);
         self.place_panels(world, scene);
+        self.arrangement = desktop.arrangement;
     }
 
     /// The background and the root cover the output where the user is. Returns its rect.
@@ -867,6 +886,7 @@ impl SceneReconciler {
         self.resize_crossfades.clear();
         self.covers = Covers::default();
         self.passages = Passages::default();
+        self.returning.clear();
         for seen in self.spaces_seen.values_mut() {
             // Where they go while another look draws is no move.
             seen.output = None;

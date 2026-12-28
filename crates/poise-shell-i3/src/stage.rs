@@ -11,6 +11,10 @@
 //! when the answer is no it hands over the keys, presses, swipes and what the pointer carries. What
 //! a user's command means at any time is [`Stage::aim`].
 //!
+//! Only one arrangement shows the spaces at any time, and one that begins ends the others, also
+//! those that still settle ([`Stage::begin`]). Each has a number ([`Desktop::arrangement`]), which
+//! tells the look that what it left beside the screen has no place any more.
+//!
 //! One place decides how a space is shown at any time. While the overview is up that is the
 //! stage: it keeps the places the spaces had when it opened. Only another
 //! workspace on an output, or another output, makes it start from the WM's places again.
@@ -142,6 +146,12 @@ impl Stage {
             && self.row_leaves.is_none()
     }
 
+    /// The desktop that was drawn last, unless that was the WM's as it is.
+    #[cfg(test)]
+    pub(crate) fn drawn_desktop(&self) -> Option<&Desktop> {
+        (!self.at_rest()).then_some(&self.desktop)
+    }
+
     /// Whether keys and the pointer mean what they do on the desktop. Else they are the stage's.
     #[must_use]
     pub const fn on_desktop(&self) -> bool {
@@ -242,14 +252,26 @@ impl Stage {
         }
     }
 
-    fn open_overview(&mut self, overview: OverviewMode) {
+    /// Another arrangement begins, and has the workspaces alone. What is seen goes on from where it
+    /// is drawn. What is not has no place until this one gives it one.
+    fn begin(&mut self) {
         self.begun += 1;
-        // A row that ended is on its way back. Everything goes on from where it is drawn.
-        self.row_leaves = None;
+        (self.leaving, self.start) = (None, None);
+        (self.swipe, self.row_leaves) = (None, None);
+    }
+
+    fn open_overview(&mut self, overview: OverviewMode) {
+        // One that is still closing is the same grid, and opens again.
         if self.leaving.take().is_none() {
-            self.start = None;
+            self.begin();
         }
         self.overview = Some(overview);
+    }
+
+    /// A swipe or a row that goes to one workspace ends when `wm` shows another one meanwhile.
+    fn give_up_what_wm_left(&mut self, wm: &WmState) {
+        self.swipe.take_if(|swipe| !swipe.goes_with(wm));
+        self.row_leaves.take_if(|(row, _)| !row.has_landed(wm));
     }
 
     /// Back to the desktop.
@@ -277,9 +299,7 @@ impl Stage {
         let Some(switcher) = opens.then(|| Switcher::open(wm, held)).flatten() else {
             return false;
         };
-        self.begun += 1;
-        (self.leaving, self.start) = (None, None);
-        (self.swipe, self.row_leaves) = (None, None);
+        self.begin();
         self.switcher = Some(switcher);
         true
     }
@@ -486,7 +506,7 @@ impl Stage {
                 let Some(swipe) = WorkspaceSwipe::begin(wm, t) else {
                     return false;
                 };
-                self.begun += 1;
+                self.begin();
                 self.swipe = Some(swipe);
             }
             Follow::Strip => return false,
@@ -574,6 +594,7 @@ impl Stage {
         world: &World,
         keymap: &Keymap,
     ) -> (&'a Desktop, u64) {
+        self.give_up_what_wm_left(wm);
         if let Some(overview) = &mut self.overview {
             overview.read(wm, keymap);
         }
@@ -590,6 +611,7 @@ impl Stage {
         }
         if fresh {
             self.desktop.clone_from(desktop);
+            self.desktop.arrangement = self.begun;
             self.arrange(wm, world);
             // What was marked may be gone.
             self.drawn = Some((builds, self.key(wm)));

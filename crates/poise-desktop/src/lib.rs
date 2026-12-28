@@ -50,6 +50,10 @@ pub struct Desktop {
     pub seams: Option<Seams>,
     /// The outputs that show all their workspaces as pictures.
     pub overviews: Vec<Overview>,
+    /// Which arrangement shows the spaces: `0` for that of the WM, else one opening of an
+    /// overview, a switcher or a swipe. Within one, a space beside the screen has its place there.
+    /// In the next one it has none, and comes in from [`Space::enter_from`].
+    pub arrangement: u64,
 }
 
 /// An output seen from further away: each of its workspaces is a picture ([`Space::picture`]) in
@@ -212,8 +216,8 @@ pub struct Space {
     /// The point that `view.scale` scales around.
     pub pivot: Point,
     pub view: View,
-    /// Where a space that was out of sight comes in from. Start here when it is drawn now and was
-    /// not drawn last time.
+    /// Where a space that was out of sight comes in from. Start here when it is drawn now, and
+    /// nothing of it was seen last time or another [`Desktop::arrangement`] showed it.
     pub enter_from: Option<View>,
     /// The space is shown as a picture of its output, moved and scaled as a whole by
     /// [`Self::view`]: the windows alone. Nothing outside of this rectangle, in the space's own

@@ -150,7 +150,7 @@ impl SceneReconciler {
         passages.ended = passages.spaces.len() < before;
         if moves {
             self.find_passages(desktop, world, &mut passages);
-            self.find_switches(desktop, world, &mut passages);
+            self.find_switches(desktop, world, scene, &mut passages);
         }
         let waits = !held.is_empty()
             && passages.waiting_travellers().any(|id| {
@@ -205,21 +205,33 @@ impl SceneReconciler {
 
     /// What the user switched from sinks, and what they switched to rises. Nothing has to wait:
     /// both have their size.
-    fn find_switches(&self, desktop: &Desktop, world: &World, passages: &mut Passages) {
+    ///
+    /// When an arrangement was given up for another workspace than it went to, there is no space
+    /// that showed in its place, but what shows now rises as well.
+    fn find_switches(
+        &self,
+        desktop: &Desktop,
+        world: &World,
+        scene: &SceneGraph,
+        passages: &mut Passages,
+    ) {
         let left: Vec<_> = self
             .gone_from_view(desktop)
             .filter(|(_, output)| world.output(*output).is_some())
             .collect();
-        if left.is_empty() {
+        let given_up = self.is_rearranged(desktop) && desktop.arrangement == 0;
+        if left.is_empty() && !given_up {
             return;
         }
         for space in desktop.spaces.iter().filter(|s| is_plain(s)) {
             let on = |output| space.output == Some(output);
             let part = if left.iter().any(|&(id, o)| id == space.id && on(o)) {
                 Part::Sinks
-            } else if self.last_shown_on(space.id).is_none()
-                && shows_plainly(space)
-                && left.iter().any(|&(_, o)| on(o))
+            } else if shows_plainly(space)
+                && (self.last_shown_on(space.id).is_none()
+                    || self.is_rearranged(desktop)
+                        && !self.is_in_sight(desktop, world, space, scene))
+                && (left.iter().any(|&(_, o)| on(o)) || given_up && self.is_known(space.id))
             {
                 Part::Rises
             } else {

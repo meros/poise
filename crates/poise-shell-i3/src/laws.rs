@@ -21,6 +21,8 @@ use crate::ShellI3;
 use crate::hold::{Owner, Why};
 use crate::overview::Target;
 
+mod sight;
+
 const LEFT: u32 = 0x110;
 const RIGHT: u32 = 0x111;
 const SCREEN: Rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
@@ -32,7 +34,7 @@ const TOGGLE: &str = "poise_overview";
 const STEP: &str = "poise_workspace_switcher next";
 
 /// What the user can say with keys, each on one of [`KEYS`].
-const COMMANDS: [&str; 31] = [
+const COMMANDS: [&str; 33] = [
     TOGGLE,
     "workspace 1",
     "workspace 2",
@@ -64,8 +66,10 @@ const COMMANDS: [&str; 31] = [
     "poise_pin",
     "poise_pin region 0.0 0.0 0.5 0.5",
     "poise_pin tuck",
+    "workspace 3",
+    "workspace 4",
 ];
-const KEYS: &str = "abcdefghijklmnopqrstuvwxyz01234";
+const KEYS: &str = "abcdefghijklmnopqrstuvwxyz0123456";
 /// More than the strip around a floating window that resizes it.
 const STRIP: f32 = 8.0;
 

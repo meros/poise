@@ -374,7 +374,10 @@ impl SceneReconciler {
         let animate_node = self.config.animate_layout && !placed_at_once && !unseen;
         // Its picture grows and fades, and its place glides: each has a time of its own.
         let opens = animate_node && self.config.open_ms() > 0.0;
-        let glides = animate_node && self.config.moves();
+        // On a space that comes into sight everything is in its place.
+        let glides = animate_node
+            && self.config.moves()
+            && (nodes.is_some() || p.sticky || !p.space.is_some_and(|s| self.entered.contains(&s)));
         let surface_id = match self.window_surfaces.get(&win) {
             Some(&sid) => sid,
             None => {

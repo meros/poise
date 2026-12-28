@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use poise_desktop::{Desktop, Overview, PictureLabel, SearchField, SpaceId, View};
+use poise_desktop::{Desktop, Motion, Overview, PictureLabel, SearchField, SpaceId};
 use poise_math::{Point, Rect, SpringConfig, Srgba};
 use poise_scene::{
     NodeView, SceneGraph, SceneNodeId, Transition, part_fill_on, part_line, part_surface,
@@ -11,7 +11,7 @@ use poise_scene::{
 use poise_types::{LayerEffects, OutputId, StyledPart};
 
 use crate::edge::{Draw, GROUP, pin_sign};
-use crate::reconciler::SceneReconciler;
+use crate::reconciler::{SceneReconciler, is_seen, node_view};
 
 /// Labels and the mark: over the pictures, below what is not in one.
 const Z_LABELS: i32 = -10;
@@ -65,20 +65,15 @@ struct Drawn {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct OverviewState {
     outputs: BTreeMap<OutputId, Drawn>,
+    /// What belongs to an arrangement that was given up, and fades where it is.
+    fading: Vec<SceneNodeId>,
 }
 
 impl OverviewState {
     /// The nodes that are in no group of a space.
     pub(crate) fn nodes(&self) -> impl Iterator<Item = SceneNodeId> + '_ {
-        self.outputs.values().map(|d| d.front)
-    }
-}
-
-fn node_view(view: View) -> NodeView {
-    NodeView {
-        offset: view.offset,
-        scale: view.scale,
-        opacity: view.opacity,
+        let fading = self.fading.iter().copied();
+        self.outputs.values().map(|d| d.front).chain(fading)
     }
 }
 
@@ -92,10 +87,32 @@ impl SceneReconciler {
         now_ms: u64,
     ) {
         let mut state = std::mem::take(&mut self.overview);
+        state.fading.retain(|id| {
+            let goes_on = !scene.node_view_settled(*id);
+            if !goes_on {
+                scene.remove_node(*id);
+            }
+            goes_on
+        });
+        let rearranged = self.is_rearranged(desktop);
         state.outputs.retain(|output, drawn| {
-            let stays = desktop.overviews.iter().any(|o| o.output == *output);
+            // The words of a row are not those of a grid, and do not go to their places.
+            let shown = desktop.overviews.iter().any(|o| o.output == *output);
+            let stays = shown && !rearranged;
             if !stays {
-                scene.remove_node(drawn.front);
+                let how = self.spring_for(Motion::Settle);
+                let seen = scene.node_view(drawn.front).filter(|v| is_seen(*v));
+                if let (Some(view), true) = (seen, how != Transition::Jump) {
+                    let to = NodeView {
+                        opacity: 0.0,
+                        ..view
+                    };
+                    let pivot = scene.view_pivot(drawn.front).unwrap_or_default();
+                    scene.move_view(drawn.front, to, pivot, how, now_ms);
+                    state.fading.push(drawn.front);
+                } else {
+                    scene.remove_node(drawn.front);
+                }
             }
             stays
         });

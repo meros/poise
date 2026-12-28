@@ -138,6 +138,8 @@ Animations show where a window went. Nothing moves while the desktop is at rest.
 - **Another workspace** comes forward in its place, from 94 % of its size, while the old one steps
   back and fades. Nothing slides in from a side, because workspaces are not left or right of each
   other. Only a swipe moves them sideways, with your fingers. Keys go to the new workspace at once.
+- **The overview and the workspace switcher** bring in what was out of sight from its place in the grid
+  or the row, whatever showed it before. What you still see goes on from where it is.
 - **A workspace that moves to another screen** travels there as one sheet, above everything else.
   What the target showed steps back below it, and what the source shows next comes forward.
 - **The mark for the next window** appears when you choose a side with `split` or
