@@ -62,15 +62,6 @@ impl EngineConfig {
         merged_output_config(&self.outputs, name, identifier)
     }
 
-    /// Effective wallpaper for an output: its own, then `output *`'s, then the global one.
-    #[must_use]
-    pub fn wallpaper_for_output(&self, name: &str, identifier: &str) -> Option<Wallpaper> {
-        self.output_config_for(name, identifier)
-            .and_then(|o| o.wallpaper)
-            .and_then(|w| w.wallpaper())
-            .or_else(|| self.wallpaper.wallpaper())
-    }
-
     /// The entry for `name` in `outputs`, created on first use.
     pub fn output_entry_mut(&mut self, name: &str) -> &mut OutputConfig {
         if let Some(idx) = self.outputs.iter().position(|o| o.name == name) {

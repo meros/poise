@@ -3,6 +3,7 @@
 
 use poise_config::{FocusOnWindowActivation, InputAction};
 use poise_math::Point;
+use poise_shell::input_settings::InputChange;
 use poise_shell::{Effect, Effects, Engine, Event, PointerWarp, Request};
 use poise_types::WindowId;
 use poise_wm::{CursorWarp, WmCommand, WmEvent};
@@ -110,7 +111,7 @@ impl ShellI3 {
         // The plan, the scene or IPC may show it.
         fx.push(Effect::Redraw);
         let now_ms = eng.now_ms();
-        let mut settings_changed = false;
+        let (mut settings_changed, mut reload) = (false, false);
         for ev in &events {
             self.ai_translate(ev, now_ms);
             self.stage.asked(ev);
@@ -122,7 +123,7 @@ impl ShellI3 {
                     self.forget_window(*window);
                     self.ai.on_window_closed(*window);
                 }
-                WmEvent::ReloadRequested | WmEvent::ReloadRefused => self.reload(eng, fx),
+                WmEvent::ReloadRequested | WmEvent::ReloadRefused => reload = true,
                 WmEvent::ConfigErrorClosed => self.close_config_notice(),
                 WmEvent::ExitRequested => {
                     info!("exit command received");
@@ -143,6 +144,12 @@ impl ShellI3 {
                     }));
                 }
                 WmEvent::InputRequested { selector, change } => {
+                    // It counts the layouts that the line set before it.
+                    if matches!(**change, InputChange::SwitchLayout(_))
+                        && std::mem::take(&mut settings_changed)
+                    {
+                        self.settings_changed(eng, fx);
+                    }
                     settings_changed |= self.change_input(eng, selector, change, fx);
                 }
                 // Once for all of them: they are in the WM already.
@@ -156,11 +163,20 @@ impl ShellI3 {
                 _ => {}
             }
         }
-        if settings_changed {
-            let events = self.apply_settings(false, fx);
-            self.handle_wm_events(eng, events, fx);
-        }
         self.ipc.events.extend(events);
+        if settings_changed {
+            self.settings_changed(eng, fx);
+        }
+        // Last, as in sway: nothing of the line outlives it.
+        if reload {
+            self.reload(eng, fx);
+        }
+    }
+
+    /// What commands set over the config changed.
+    pub(crate) fn settings_changed(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
+        let events = self.apply_settings(false, fx);
+        self.handle_wm_events(eng, events, fx);
     }
 
     /// Do the shell's actions; what is the engine's goes into `fx`.

@@ -311,6 +311,24 @@ impl WmState {
         self.relayout_all()
     }
 
+    /// All settings that a layout is made with, to tell whether a change of them moves anything.
+    #[must_use]
+    pub fn layout_settings(&self) -> impl PartialEq + use<> {
+        let gaps = (self.inner_gap, self.outer_gap, self.side_gaps);
+        let borders = (
+            (self.border_width, self.smart_borders),
+            (self.floating_border_width, self.floating_border),
+            self.hide_edge_borders,
+        );
+        (
+            (gaps, self.workspace_gaps.clone(), self.smart_gaps),
+            borders,
+            (self.tab_bar_height, self.hide_lone_tab),
+            self.look_metrics.clone(),
+            (self.floating_min_size, self.floating_max_size),
+        )
+    }
+
     /// Lay every workspace out again, after a setting changed.
     pub fn relayout_all(&mut self) -> Vec<WmEvent> {
         let mut events = Vec::new();

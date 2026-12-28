@@ -32,8 +32,11 @@ pub struct Overrides {
     /// `gaps top` and the like: all sides, as they are together.
     #[serde(deserialize_with = "or_default")]
     pub side_gaps: Option<SideGaps>,
-    /// `workspace <name> gaps`.
-    #[serde(deserialize_with = "or_default")]
+    /// `workspace <name> gaps`. Builds up to 0.10.0 drop the config's for any that they read.
+    #[serde(
+        deserialize_with = "or_default",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub workspace_gaps: BTreeMap<String, OwnGaps>,
     /// One of each name, as the lines that set them.
     #[serde(deserialize_with = "those_that_read")]

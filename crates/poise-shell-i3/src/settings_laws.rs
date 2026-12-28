@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use poise_config::{LookKind, PoiseConfig};
 use poise_shell::{Effect, Effects};
 use poise_types::Setting;
-use poise_wm::{OwnGaps, WmState};
+use poise_wm::{OwnGaps, WmEvent, WmState};
 use proptest::prelude::*;
 use proptest::sample::subsequence;
 
@@ -103,7 +103,12 @@ impl Desk {
         let mut shell = ShellI3::new(config, path, animate);
         let screen = poise_math::Rect::new(0.0, 0.0, 1000.0, 600.0);
         shell.wm.add_output("A", screen, 1.0);
+        // A lone tab, for its bar, and a window that floats, for its border.
         shell.wm.open_window("one", "app");
+        shell.wm.run_commands("layout tabbed");
+        shell.wm.open_window("two", "app");
+        shell.wm.run_commands("floating enable");
+        let _ = shell.wm.relayout_all();
         Self {
             shell,
             eng: Fake::new(),
@@ -160,6 +165,17 @@ impl Desk {
         format!("{config:#?}\n{:#?}\n{edge:#?}\n{mode}", shell.engine)
     }
 
+    /// Every window is where these settings put it.
+    fn laid_out(&self, after: &str) {
+        let mut again = self.shell.wm.clone();
+        let _ = again.relayout_all();
+        let places = |wm: &WmState| {
+            let places = wm.containers.values().map(|c| c.rect);
+            places.collect::<Vec<_>>()
+        };
+        assert_eq!(places(&self.shell.wm), places(&again), "after {after}");
+    }
+
     /// The WM has what the settings that count give, and nothing else in any of its fields.
     fn wm_agrees(&self) {
         let shell = &self.shell;
@@ -209,15 +225,22 @@ proptest! {
         for command in commands {
             desk.run(command).map_err(TestCaseError::fail)?;
             desk.wm_agrees();
+            desk.laid_out(command);
             let fresh = Desk::new(desk.shell.config.clone(), None);
             let look = |desk: &Desk| format!("{:#?}", desk.shell.edge().map(|e| &e.config));
             assert_same(&look(&desk), &look(&fresh), command);
         }
     }
 
-    /// But for the look and the private layers, which docs/SETTINGS.md names.
+    /// But for the look and the private layers, which docs/SETTINGS.md names. Wherever it is in a
+    /// line, and with commands of their own before it.
     #[test]
-    fn a_reload_is_a_fresh_start(commands in any_commands(), change in any::<bool>()) {
+    fn a_reload_is_a_fresh_start(
+        commands in any_commands(),
+        line in any_commands(),
+        at in any::<prop::sample::Index>(),
+        change in any::<bool>(),
+    ) {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), FILE).unwrap();
         let load = || PoiseConfig::load_file(file.path()).unwrap();
@@ -228,7 +251,19 @@ proptest! {
         if change {
             std::fs::write(file.path(), "gaps inner 1\nfloating_snap off\nbindsym y nop\n").unwrap();
         }
-        desk.reload();
+        let command = |c: &&str| c.split(" = ").next().unwrap_or(c).to_owned();
+        let line = line.iter().filter(|c| !c.starts_with("poise_look"));
+        let mut line: Vec<String> = line.map(command).collect();
+        line.insert(at.index(line.len() + 1), "reload".into());
+        let line = line.join("; ");
+        desk.shell.ipc.events.clear();
+        desk.run(&line).map_err(TestCaseError::fail)?;
+        desk.laid_out(&line);
+        let told = desk.shell.ipc.events.iter().rev().find_map(|e| match e {
+            WmEvent::BindingModeChanged { mode } => Some(mode.as_str()),
+            _ => None,
+        });
+        prop_assert!(told.is_none_or(|mode| mode == "default"), "{told:?} after {line}");
         let mut fresh = Desk::new(load(), Some(file.path().to_owned()));
         assert_same(&desk.facts(), &fresh.facts(), "the settings");
         desk.wm_agrees();
@@ -380,11 +415,22 @@ fn a_reload_of_a_wrong_file_changes_nothing() {
 /// `reload` is done after the line that it is in, as in sway: nothing of the line outlives it.
 #[test]
 fn a_reload_comes_after_its_line() {
-    for line in ["reload; corner_radius 5", "corner_radius 5; reload"] {
-        let mut desk = Desk::of(FILE);
-        desk.run(line).unwrap();
-        let radius = desk.shell.config.appearance.corner_radius;
-        assert_eq!(radius, 12.0, "{line}");
+    for command in [
+        "corner_radius 5",
+        "gaps inner all set 30",
+        "hide_lone_tab on",
+    ] {
+        for line in [
+            format!("reload; {command}"),
+            format!("{command}; reload"),
+            format!("reload; input * xkb_layout de; {command}"),
+        ] {
+            let mut desk = Desk::of(FILE);
+            let before = desk.facts();
+            desk.run(&line).unwrap();
+            assert_same(&desk.facts(), &before, &line);
+            desk.laid_out(&line);
+        }
     }
 }
 
@@ -435,26 +481,80 @@ fn a_command_with_a_wrong_value_fails() {
     assert!(said.ends_with("keeping 5"), "{said}");
 }
 
-/// Colours alone lay nothing out: agents would hear of a layout that did not change.
+/// Colours alone lay nothing out, also the first ones: agents would hear of a layout that did not
+/// change.
 #[test]
 fn colours_move_nothing() {
+    for file in [FILE, ""] {
+        let mut desk = Desk::of(file);
+        let before = desk.shell.wm.layout_rev;
+        desk.run("client.focused #00ff00 #00ff00 #000000; seat * hide_cursor 500")
+            .unwrap();
+        assert_eq!(desk.shell.wm.layout_rev, before, "{file}");
+        let titles = desk.shell.edge().unwrap().config.titles.unwrap();
+        assert_eq!(titles.focused.child_border.g, 1.0);
+    }
+}
+
+/// A command that the WM lays out for itself is not laid out again by the shell.
+#[test]
+fn a_command_lays_out_once() {
+    for command in [
+        "gaps inner all set 30",
+        "hide_lone_tab on",
+        "floating_snap off",
+    ] {
+        let mut desk = Desk::of(FILE);
+        let mut alone = desk.shell.wm.clone();
+        alone.run_commands(command);
+        desk.run(command).unwrap();
+        assert_eq!(desk.shell.wm.layout_rev, alone.layout_rev, "{command}");
+    }
+}
+
+/// The next layout is one of those that the line set.
+#[test]
+fn a_switch_of_layout_comes_after_the_layouts() {
     let mut desk = Desk::of(FILE);
-    let before = desk.shell.wm.layout_rev;
-    desk.run("client.focused #00ff00 #00ff00 #000000; seat * hide_cursor 500")
+    desk.fx.drain().for_each(drop);
+    desk.run("input * xkb_layout \"us,se\"; input * xkb_switch_layout next")
         .unwrap();
-    assert_eq!(desk.shell.wm.layout_rev, before);
-    let titles = desk.shell.edge().unwrap().config.titles.unwrap();
-    assert_eq!(titles.focused.child_border.g, 1.0);
+    let effects: Vec<_> = desk.fx.drain().collect();
+    let first = |is: fn(&Effect) -> bool| effects.iter().position(is).unwrap();
+    let layouts = first(|e| matches!(e, Effect::Configure(c) if c.input.xkb_layout == "us,se"));
+    assert!(layouts < first(|e| matches!(e, Effect::SwitchLayout { .. })));
+}
+
+/// An older build takes any `workspace_gaps`, also none, for all that there are.
+#[test]
+fn gaps_that_no_command_named_are_not_handed_over() {
+    let mut desk = Desk::of(FILE);
+    let handed = |desk: &Desk| {
+        let session = desk.shell.session_snapshot();
+        let session: serde_json::Value = serde_json::from_slice(&session).unwrap();
+        !session["wm_settings"]["workspace_gaps"].is_null()
+    };
+    assert!(!handed(&desk));
+    desk.run("workspace 2 gaps outer -4").unwrap();
+    assert!(handed(&desk));
 }
 
 /// `--look` wins over the file, also when that is read again.
 #[test]
 fn the_look_of_the_command_line_outlives_a_reload() {
-    let mut desk = Desk::of("poise_look retro\n");
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let path = file.path().to_owned();
+    std::fs::write(&path, "poise_look edge\n").unwrap();
+    let mut config = PoiseConfig::load_file(&path).unwrap();
+    config.appearance.look = LookKind::Retro;
+    let mut desk = Desk::new(config, Some(path));
     desk.shell.look_asked = Some(LookKind::Retro);
-    desk.shell.file.appearance.look = LookKind::Edge;
-    desk.reload();
-    assert_eq!(desk.shell.config.appearance.look, LookKind::Retro);
+    for text in ["poise_look edge\n", "corner_radius 5\npoise_look edge\n"] {
+        std::fs::write(file.path(), text).unwrap();
+        desk.reload();
+        assert_eq!(desk.shell.config.appearance.look, LookKind::Retro);
+        assert!(desk.shell.edge().is_none());
+    }
 }
 
 /// The look must not wake while a live switch holds it.

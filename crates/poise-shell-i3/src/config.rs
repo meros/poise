@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use poise_config::{AppearanceConfig, ConfigWarning, Keymap, LookKind, PoiseConfig, config_report};
 use poise_look_edge::{EdgeStyle, ReconcilerConfig};
 use poise_shell::{Effect, Effects, Engine};
-use poise_types::{InForce, TitleBars};
+use poise_types::InForce;
 use poise_wm::{WmCommand, WmEvent, WmState};
 use tracing::{info, warn};
 
@@ -30,10 +30,11 @@ impl ShellI3 {
     /// Let the settings of the file, with what commands set over them, take effect: the one way,
     /// for a command, a reload and a live switch. All follows from [`Self::file`] and
     /// [`WmState::overrides`]; what came before only says what need not be done again. The
-    /// windows are laid out again when a setting may move them, or with `lay_out`.
+    /// windows are laid out again when a setting moves them, or with `lay_out`.
     pub(crate) fn apply_settings(&mut self, lay_out: bool, fx: &mut Effects) -> Vec<WmEvent> {
         let next = self.file.with(&self.wm.overrides);
         let before = std::mem::replace(&mut self.config, next);
+        let laid_out_with = self.wm.layout_settings();
         let mut events = give_wm(&mut self.wm, &self.config, &self.keymap);
         let look = self.config.appearance.clone();
         if look.font != before.appearance.font {
@@ -44,16 +45,13 @@ impl ShellI3 {
         } else if look != before.appearance {
             self.dress_edge(&look);
         }
+        if look != before.appearance {
+            fx.push(Effect::DamageAll);
+        }
         self.refresh_engine_config();
         fx.push(Effect::Configure(Box::new(self.engine.clone())));
         fx.push(Effect::Wallpaper(self.engine.wallpaper.wallpaper()));
-        let moves = !same_but_for_colours(&before.appearance, &look)
-            || before.layout != self.config.layout
-            || before.workspace_gaps != self.config.workspace_gaps;
-        if moves {
-            fx.push(Effect::DamageAll);
-        }
-        if moves || lay_out {
+        if lay_out || self.wm.layout_settings() != laid_out_with {
             events.extend(self.wm.relayout_all());
         }
         events
@@ -274,28 +272,13 @@ pub(crate) fn give_wm(wm: &mut WmState, config: &PoiseConfig, keymap: &Keymap) -
     wm.binding_modes = modes_of(keymap);
     wm.layer_effects.clone_from(&config.layer_effects);
     wm.config_private_layers.clone_from(&config.private_layers);
-    wm.set_window_assigns(config.window_assigns.clone());
+    wm.set_window_assigns(&config.window_assigns);
     if wm.window_rules == config.window_rules {
         return Vec::new();
     }
     // A rule that was there before does not run again on the windows it ran on.
     wm.set_window_rules(config.window_rules.clone());
     wm.apply_private_rules()
-}
-
-/// Whether two appearances differ at most in the `client.*` colours, which move nothing.
-fn same_but_for_colours(a: &AppearanceConfig, b: &AppearanceConfig) -> bool {
-    let mut a = a.clone();
-    a.focused_border = b.focused_border;
-    if let (Some(a), Some(b)) = (&mut a.titles, &b.titles) {
-        *a = TitleBars {
-            align: a.align,
-            padding_h: a.padding_h,
-            padding_v: a.padding_v,
-            ..*b
-        };
-    }
-    a == *b
 }
 
 /// The binding modes that have bindings, in the order of the config.

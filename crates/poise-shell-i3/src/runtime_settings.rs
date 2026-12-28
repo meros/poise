@@ -78,8 +78,7 @@ impl ShellI3 {
             .map(OutputRef::port)
             .collect();
         self.wm.output_powered_off.extend(unplugged);
-        let events = self.apply_settings(false, fx);
-        self.handle_wm_events(eng, events, fx);
+        self.settings_changed(eng, fx);
     }
 
     /// `input <selector> ...`. Whether it changed a setting.

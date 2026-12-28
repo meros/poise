@@ -94,7 +94,8 @@ edited config counts after a switch.
 
 A `reload` takes all of these back to the config, as it does without a switch, but for
 [what stays](SETTINGS.md#when-a-line-is-wrong). A switch back to 0.10.0 or older loses
-`floating_snap` and `hide_lone_tab` of a command.
+`floating_snap` and `hide_lone_tab` of a command. After a `workspace <name> gaps` command it has the
+gaps of such commands only, and those of its config again after a `reload`.
 
 ## A bad new build, and a crash
 
