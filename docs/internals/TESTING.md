@@ -14,8 +14,9 @@ own session. `nix develop` has everything these need, and `just` lists the short
 | When a change may cost something | `just baseline` | [The benchmark](PERFORMANCE.md) |
 | Before a release | `just gate <commit>` | Everything, on a computer with a graphics card and KVM |
 
-CI runs the checks of `just check` and every test on each pull request (`.github/workflows/checks.yml`). On
-`main` it builds the package for x86 and ARM, tries real clients against it, and logs in and upgrades in
+CI runs the checks of `just check` and every test on each pull request (`.github/workflows/checks.yml`). It
+compiles only what differs from `main` there (`scripts/ci-sources.sh`), and all of Poise on `main`. On `main` it
+also builds the package for x86 and ARM, tries real clients against it, and logs in and upgrades in
 virtual machines (`.github/workflows/main.yml`).
 
 GitHub's runners have no graphics card, so tests that need one skip themselves there. `just gate` fails when one

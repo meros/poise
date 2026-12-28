@@ -39,8 +39,9 @@
         ];
 
       # XWayland: satellite is started lazily by Poise and launches Xwayland itself.
-      xwaylandDepsFor = pkgs: [
-        (pkgs.xwayland-satellite.overrideAttrs (old: {
+      satelliteFor =
+        pkgs:
+        pkgs.xwayland-satellite.overrideAttrs (old: {
           # Three faults in satellite 0.8.3. Drop each patch when a release has its fix.
           # - drain: it can go to sleep on an X11 event that it has already read, and then a new window
           #   does not appear until something else happens.
@@ -57,7 +58,10 @@
             ./nix/patches/xwayland-satellite-pair-either-order.patch
             ./nix/patches/xwayland-satellite-noreset.patch
           ];
-        }))
+        });
+
+      xwaylandDepsFor = pkgs: [
+        (satelliteFor pkgs)
         pkgs.xwayland
       ];
 
@@ -187,6 +191,8 @@
         {
           default = poisePkg;
           poise = poisePkg;
+          # By itself, so that .github/workflows/checks.yml can keep it.
+          xwayland-satellite = satelliteFor pkgs;
         }
       );
 
