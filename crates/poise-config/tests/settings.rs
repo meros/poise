@@ -38,6 +38,20 @@ const CASES: &[Case] = &[
         "normal 2",
     ),
     (
+        "floating_snap",
+        SWITCH,
+        NO_SWITCH,
+        "must be on or off",
+        "on",
+    ),
+    (
+        "hide_lone_tab",
+        SWITCH,
+        NO_SWITCH,
+        "must be on or off",
+        "off",
+    ),
+    (
         "corner_radius",
         &["0", "16", "99"],
         &["-1", "99.5", "200", "round", "nan", "1 2"],
@@ -253,7 +267,7 @@ const CASES: &[Case] = &[
 ];
 
 fn now(config: &PoiseConfig, name: &str) -> String {
-    let mut all = config.appearance.settings_now(LookKind::Edge);
+    let mut all = config.settings_now();
     all.remove(name).unwrap_or_else(|| panic!("no {name}"))
 }
 
@@ -395,15 +409,12 @@ ring = 50
     assert_eq!(toml.layout.outer_gap, sway.config.layout.outer_gap);
     assert_eq!(toml.layout.side_gaps, sway.config.layout.side_gaps);
     assert_eq!(toml.workspace_gaps, sway.config.workspace_gaps);
+    assert_eq!(toml.settings_now(), sway.config.settings_now());
     let (toml, sway) = (toml.appearance, sway.config.appearance);
     assert_eq!(toml.edge, sway.edge);
     assert_eq!(toml.floating_border, Some(Border::Pixel));
     assert_eq!(toml.floating_border, sway.floating_border);
     assert_eq!(toml.dim, sway.dim);
-    assert_eq!(
-        toml.settings_now(LookKind::Edge),
-        sway.settings_now(LookKind::Edge)
-    );
 }
 
 /// The TOML keys from before `[appearance.edge]` still say what they said; the new ones win.

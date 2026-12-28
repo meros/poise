@@ -256,9 +256,8 @@ pub enum WmCommand {
     FloatWorkspace,
     /// `poise_layout ...`: a command for the engine of the focused workspace.
     Layout(EngineCommand),
-    /// `floating_snap on|off|toggle`: snap dragged floating windows to output edges and corners.
-    /// `None` toggles.
-    SetFloatingSnap(Option<bool>),
+    /// `floating_snap toggle`; `on` and `off` are a [`Self::Set`].
+    ToggleFloatingSnap,
     MoveDirection(Direction),
     /// `move <direction> <px>`: the distance only matters for floating containers.
     MoveDirectionBy {
@@ -323,8 +322,8 @@ pub enum WmCommand {
     SetWindowZoom(Option<Adjust>),
     /// Register a `for_window [criteria] <command>` rule at runtime.
     ForWindow(Box<WindowRule>),
-    /// Toggle or set `hide_lone_tab` (`hide_lone_tab on|off|enable|disable|toggle`).
-    SetHideLoneTab(Option<bool>),
+    /// `hide_lone_tab toggle`; `on` and `off` are a [`Self::Set`].
+    ToggleHideLoneTab,
     /// `client.<class> <border> <background> <text> [<indicator> [<child_border>]]`: these colours
     /// from now on.
     SetTitleColors {
@@ -390,10 +389,6 @@ pub enum WmCommand {
     ResizeSet {
         width: Option<Amount>,
         height: Option<Amount>,
-    },
-    SetGaps {
-        inner: Option<f32>,
-        outer: Option<f32>,
     },
     /// `gaps <kind> all|current set|plus|minus|toggle <n>`.
     ChangeGaps {

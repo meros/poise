@@ -17,11 +17,6 @@ pub enum WmEvent {
         output: OutputId,
         power: bool,
     },
-    BackgroundChanged {
-        target: String,
-        path: String,
-        mode: String,
-    },
     /// Runtime `output <target> enable|disable|mode|...` request for the backend reconciler.
     OutputConfigRequested {
         target: String,
@@ -90,16 +85,13 @@ pub enum WmEvent {
     ReloadRefused,
     /// The shell read the config, at start or for a reload (it adds this one itself).
     ConfigRead(Box<poise_types::ConfigReport>),
-    LookRequested(poise_types::LookKind),
-    /// A setting of how windows look, as a command: it holds until the config is read again.
-    SettingRequested(Box<poise_types::Setting>),
-    /// `client.<class>` was run.
-    TitleColorsRequested(poise_types::TitleClass, poise_types::TitleColors),
+    /// A command changed [`WmState::overrides`](crate::WmState::overrides): the shell lets it take
+    /// effect.
+    SettingsChanged,
     /// `exit` was run: the compositor should shut down cleanly.
     ExitRequested,
     /// `seat <name> cursor move|set`: the backend moves the pointer as if by input.
     CursorWarpRequested(CursorWarp),
-    HideCursorRequested(poise_types::HideCursor),
     /// `input <selector> ...` was run.
     InputRequested {
         selector: String,

@@ -63,11 +63,22 @@ const KEYS: &str = "abcdefghijklmnopqrstuvwxyz";
 /// More than the strip around a floating window that resizes it.
 const STRIP: f32 = 8.0;
 
-struct Fake {
+pub(crate) struct Fake {
     world: World,
     scene: SceneGraph,
     surfaces: BTreeMap<WindowId, SurfaceId>,
     now: u64,
+}
+
+impl Fake {
+    pub(crate) fn new() -> Self {
+        Self {
+            world: World::new(),
+            scene: SceneGraph::new(),
+            surfaces: BTreeMap::new(),
+            now: 0,
+        }
+    }
 }
 
 impl Engine for Fake {
@@ -130,12 +141,7 @@ impl Rig {
         config.appearance.border_width = 0.0;
         config.appearance.look = look;
         let mut rig = Self {
-            eng: Fake {
-                world: World::new(),
-                scene: SceneGraph::new(),
-                surfaces: BTreeMap::new(),
-                now: 0,
-            },
+            eng: Fake::new(),
             shell: ShellI3::new(config, None, true),
             captured: false,
             down: BTreeMap::new(),
@@ -680,7 +686,10 @@ proptest! {
         let desk = || {
             let mut rig = Rig::new();
             // The pointer on its way to a window would scroll a strip.
-            rig.shell.config.focus_follows_mouse = poise_config::FocusFollowsMouse::No;
+            // Also after a reload.
+            for config in [&mut rig.shell.file, &mut rig.shell.config] {
+                config.focus_follows_mouse = poise_config::FocusFollowsMouse::No;
+            }
             for at in 0..windows {
                 rig.open();
                 if let Some(command) = commands.get(at) {

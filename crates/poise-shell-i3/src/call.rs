@@ -110,6 +110,7 @@ impl ShellI3 {
         // The plan, the scene or IPC may show it.
         fx.push(Effect::Redraw);
         let now_ms = eng.now_ms();
+        let mut settings_changed = false;
         for ev in &events {
             self.ai_translate(ev, now_ms);
             self.stage.asked(ev);
@@ -123,18 +124,6 @@ impl ShellI3 {
                 }
                 WmEvent::ReloadRequested | WmEvent::ReloadRefused => self.reload(eng, fx),
                 WmEvent::ConfigErrorClosed => self.close_config_notice(),
-                WmEvent::LookRequested(look) => {
-                    let events = self.change_look(*look);
-                    self.handle_wm_events(eng, events, fx);
-                }
-                WmEvent::SettingRequested(setting) => {
-                    let events = self.change_settings(vec![(**setting).clone()]);
-                    self.handle_wm_events(eng, events, fx);
-                    fx.push(Effect::DamageAll);
-                }
-                WmEvent::TitleColorsRequested(class, colors) => {
-                    self.set_title_colors(*class, *colors);
-                }
                 WmEvent::ExitRequested => {
                     info!("exit command received");
                     fx.push(Effect::Quit);
@@ -153,13 +142,11 @@ impl ShellI3 {
                         CursorWarp::Absolute { x, y } => PointerWarp::Absolute(Point::new(x, y)),
                     }));
                 }
-                WmEvent::HideCursorRequested(set) => self.set_hide_cursor(*set, fx),
                 WmEvent::InputRequested { selector, change } => {
-                    self.change_input(eng, selector, change, fx);
+                    settings_changed |= self.change_input(eng, selector, change, fx);
                 }
-                WmEvent::BackgroundChanged { path, mode, .. } => {
-                    self.set_background(path, mode, fx);
-                }
+                // Once for all of them: they are in the WM already.
+                WmEvent::SettingsChanged => settings_changed = true,
                 WmEvent::OutputConfigRequested { target, directives } => {
                     fx.push(Effect::OutputDirectives {
                         target: target.clone(),
@@ -168,6 +155,10 @@ impl ShellI3 {
                 }
                 _ => {}
             }
+        }
+        if settings_changed {
+            let events = self.apply_settings(false, fx);
+            self.handle_wm_events(eng, events, fx);
         }
         self.ipc.events.extend(events);
     }
@@ -206,7 +197,6 @@ impl ShellI3 {
                     }
                     self.handle_wm_events(eng, all_events, fx);
                 }
-                ShellAction::WmEvents(events) => self.handle_wm_events(eng, events, fx),
                 ShellAction::Spawn(cmd) => fx.push(Effect::Spawn(cmd)),
                 ShellAction::SwitchVt(vt) => fx.push(Effect::SwitchVt(vt)),
                 ShellAction::ReloadConfig => self.reload(eng, fx),
@@ -214,16 +204,6 @@ impl ShellI3 {
                     info!("quit keybind pressed");
                     fx.push(Effect::Quit);
                 }
-                ShellAction::ReloadOutputs { changed } => {
-                    fx.push(Effect::ReloadOutputs { changed });
-                }
-                ShellAction::SetWallpaper(wallpaper) => {
-                    self.background_set = None;
-                    fx.push(Effect::Wallpaper(wallpaper));
-                }
-                ShellAction::DamageAll => fx.push(Effect::DamageAll),
-                // The engine settings that went out with the reload carry the input config.
-                ShellAction::ApplyInput(_) => {}
             }
         }
     }
@@ -294,21 +274,6 @@ impl ShellI3 {
     ) {
         let actions = self.switch_actions(switch.trigger(on), eng.world().locked());
         self.run_user_actions(eng, actions, fx);
-    }
-
-    /// Read the config again; the shell applies what changed, and the engine gets its settings.
-    pub fn reload(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
-        // What the look reads of the config is compared, but a reload is rare: draw anew.
-        self.look.invalidate();
-        let primary = self
-            .wm
-            .focused_output
-            .or_else(|| eng.world().outputs().next().map(|(id, _)| id));
-        let actions = self.reload_config(primary);
-        if !self.config_report().failed() {
-            fx.push(Effect::Configure(Box::new(self.engine.clone())));
-        }
-        self.run_actions(eng, actions, fx);
     }
 }
 

@@ -122,7 +122,12 @@ pub struct WmState {
     pub active_binding_mode: String,
     /// Per-layer-shell-namespace glass & blur material state (Posture `layer_effects`).
     pub layer_effects: BTreeMap<String, LayerEffects>,
-    pub private_layers: crate::private::PrivateLayers,
+    /// The `poise_private_layer` lines of the config. They win over commands
+    /// ([`Self::private_layers`]).
+    pub config_private_layers: BTreeMap<String, bool>,
+    /// What commands set over the config. What the WM computes with itself is in its fields too,
+    /// at once: the next command of a line may say `plus` or `toggle`.
+    pub overrides: crate::Overrides,
     /// Per-workspace compositor-side presentation transforms (`workspace_transform` command).
     pub workspace_transforms: BTreeMap<WorkspaceId, WorkspaceTransform>,
     next_transform_revision: u64,
@@ -248,7 +253,8 @@ impl WmState {
             default_layout: LayoutMode::SplitH,
             active_binding_mode: "default".to_string(),
             layer_effects: BTreeMap::new(),
-            private_layers: crate::private::PrivateLayers::default(),
+            config_private_layers: BTreeMap::new(),
+            overrides: crate::Overrides::default(),
             workspace_transforms: BTreeMap::new(),
             next_transform_revision: 1,
             window_rules: Vec::new(),

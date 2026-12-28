@@ -303,7 +303,11 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         info!("shell: float");
         poise_shell_float::FloatShell::factory(config.engine_config(), config.terminal.clone())
     } else {
-        poise_shell_i3::ShellI3::factory(config.clone(), loaded_config_path.clone())
+        poise_shell_i3::ShellI3::factory_with_look(
+            look_override,
+            config.clone(),
+            loaded_config_path.clone(),
+        )
     };
 
     match resolved_mode {

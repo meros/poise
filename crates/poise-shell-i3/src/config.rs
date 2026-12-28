@@ -1,51 +1,68 @@
-//! The config, as the shell keeps it: what it sets in the WM and the look at start
-//! and on a reload, and what it hands the engine (input settings, outputs, wallpaper, commands
-//! to start) as [`ShellAction`]s.
+//! The config, as the shell keeps it: what it sets in the WM and the look, at start and whenever
+//! a setting changes, and what it hands the engine (input settings, outputs, wallpaper, commands
+//! to start).
 
 use std::path::PathBuf;
 
-use poise_config::{AppearanceConfig, ConfigWarning, LookKind, PoiseConfig, config_report};
+use poise_config::{AppearanceConfig, ConfigWarning, Keymap, LookKind, PoiseConfig, config_report};
 use poise_look_edge::{EdgeStyle, ReconcilerConfig};
-use poise_types::{HideCursor, InForce, OutputId, TitleBars, TitleClass, TitleColors};
-use poise_wm::WmState;
+use poise_shell::{Effect, Effects, Engine};
+use poise_types::{InForce, TitleBars};
+use poise_wm::{WmCommand, WmEvent, WmState};
 use tracing::{info, warn};
 
 use crate::ShellI3;
 use crate::bindings::resolve_keymap;
-use crate::pointer::ShellAction;
 
 impl ShellI3 {
-    /// Set up the WM from the config, at start.
-    pub fn configure_wm(&self, wm: &mut WmState) {
-        let config = &self.config;
-        set_layout(wm, config);
-        wm.focus_wrapping = config.focus_wrapping;
-        set_appearance(wm, &config.appearance, config.appearance.look);
-        wm.set_window_rules(config.window_rules.clone());
-        wm.set_window_assigns(config.window_assigns.clone());
-        wm.workspace_outputs = config.workspace_outputs.clone();
-        wm.workspace_bindings = config.bound_workspaces();
-        wm.binding_modes = self.binding_modes();
-        let (path, first_run) = (self.config_path.clone(), config.first_run.is_some());
-        wm.config_check = poise_wm::ConfigCheck((path.is_some() || first_run).then(|| {
+    /// What `reload` asks before it says that it worked.
+    pub(crate) fn config_check(&self) -> poise_wm::ConfigCheck {
+        let (path, first_run) = (self.config_path.clone(), self.file.first_run.is_some());
+        poise_wm::ConfigCheck((path.is_some() || first_run).then(|| {
             let check = move || match path.clone().or_else(|| PoiseConfig::find_auto(None)) {
                 Some(path) => crate::config_notice::check_config(&path),
                 None => Ok(()),
             };
             std::sync::Arc::new(check) as _
-        }));
-        wm.private_layers.config.clone_from(&config.private_layers);
-        for (ns, fx) in &config.layer_effects {
-            wm.layer_effects.insert(ns.clone(), fx.clone());
+        }))
+    }
+
+    /// Let the settings of the file, with what commands set over them, take effect: the one way,
+    /// for a command, a reload and a live switch. All follows from [`Self::file`] and
+    /// [`WmState::overrides`]; what came before only says what need not be done again. The
+    /// windows are laid out again when a setting may move them, or with `lay_out`.
+    pub(crate) fn apply_settings(&mut self, lay_out: bool, fx: &mut Effects) -> Vec<WmEvent> {
+        let next = self.file.with(&self.wm.overrides);
+        let before = std::mem::replace(&mut self.config, next);
+        let mut events = give_wm(&mut self.wm, &self.config, &self.keymap);
+        let look = self.config.appearance.clone();
+        if look.font != before.appearance.font {
+            poise_render::font::update_font_description(look.font.clone());
         }
+        if look.look != before.appearance.look {
+            self.replace_look(&look);
+        } else if look != before.appearance {
+            self.dress_edge(&look);
+        }
+        self.refresh_engine_config();
+        fx.push(Effect::Configure(Box::new(self.engine.clone())));
+        fx.push(Effect::Wallpaper(self.engine.wallpaper.wallpaper()));
+        let moves = !same_but_for_colours(&before.appearance, &look)
+            || before.layout != self.config.layout
+            || before.workspace_gaps != self.config.workspace_gaps;
+        if moves {
+            fx.push(Effect::DamageAll);
+        }
+        if moves || lay_out {
+            events.extend(self.wm.relayout_all());
+        }
+        events
     }
 
     /// Build [`ShellI3::engine_config`] again from the config and the resolved keymap.
     pub(crate) fn refresh_engine_config(&mut self) {
         let locked = crate::bindings::locked_bindings(&self.keymap);
         let mut engine = self.config.engine_config();
-        engine.input.hide_cursor = engine.input.hide_cursor.with(self.hide_cursor_set);
-        engine.input.commands.clone_from(&self.input_set);
         engine.input.settle();
         engine.locked_bindings = locked.iter().map(|(b, _)| b.clone()).collect();
         let ipc = self.ipc.socket_path.to_string_lossy().into_owned();
@@ -67,9 +84,21 @@ impl ShellI3 {
     /// Makes an i3 shell from `config` in each Poise process.
     #[must_use]
     pub fn factory(config: PoiseConfig, config_path: Option<PathBuf>) -> poise_shell::ShellFactory {
+        Self::factory_with_look(None, config, config_path)
+    }
+
+    /// [`Self::factory`] with the look of `--look`, which wins over the file.
+    #[must_use]
+    pub fn factory_with_look(
+        look: Option<LookKind>,
+        mut config: PoiseConfig,
+        config_path: Option<PathBuf>,
+    ) -> poise_shell::ShellFactory {
+        config.appearance.look = look.unwrap_or(config.appearance.look);
         poise_shell::ShellFactory::new(move |args| {
             let animate = config.appearance.animates();
             let mut shell = Self::new(config.clone(), config_path.clone(), animate);
+            shell.look_asked = look;
             shell.ai_socket_asked = args.ai_socket_asked;
             shell.set_sockets(args.ipc_socket.clone(), args.ai_socket.clone());
             Box::new(shell)
@@ -131,17 +160,6 @@ impl ShellI3 {
         self.apply_ai_socket();
     }
 
-    /// The binding modes that have bindings, in the order of the config.
-    pub(crate) fn binding_modes(&self) -> Vec<String> {
-        let mut modes: Vec<String> = Vec::new();
-        for binding in &self.keymap.bindings {
-            if !modes.contains(&binding.mode) {
-                modes.push(binding.mode.clone());
-            }
-        }
-        modes
-    }
-
     /// The config's `exec` and `exec_always` commands, for the first start of a session.
     #[must_use]
     pub fn startup_commands(&self) -> Vec<String> {
@@ -153,128 +171,62 @@ impl ShellI3 {
             .collect()
     }
 
-    /// Read the config file again and apply only the sections that changed; with an error in the
-    /// file nothing changes, and [`Self::config_report`] has it. `primary_output`
-    /// is the output whose wallpaper counts when no output has focus. Without a config file
-    /// only the outputs are matched again. Who started without one may have written it since.
-    pub fn reload_config(&mut self, primary_output: Option<OutputId>) -> Vec<ShellAction> {
-        if self.config_path.is_none() && self.config.first_run.is_some() {
+    /// Read the config again and start from it, as sway does: what commands set goes, but for what
+    /// [`poise_wm::Overrides::forget`] keeps, and the binding mode is `default`. With an error in
+    /// the file nothing changes, and [`Self::config_report`] has it. Without a file it is the
+    /// config that Poise started with; who started without one may have written it since.
+    pub fn reload(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
+        // What the look reads of the config is compared, but a reload is rare: draw anew.
+        self.look.invalidate();
+        if self.config_path.is_none() && self.file.first_run.is_some() {
             self.config_path = PoiseConfig::find_auto(None);
         }
-        let Some(path) = self.config_path.clone() else {
-            return vec![ShellAction::ReloadOutputs { changed: true }];
+        let mut next = match self.config_path.clone().map(|path| self.read_config(&path)) {
+            None => self.file.clone(),
+            Some(Some(next)) => next,
+            Some(None) => return fx.push(Effect::Redraw),
         };
-        let next = match PoiseConfig::load_without_errors(&path) {
-            Ok(next) => next,
-            Err(problems) => {
-                warn!(path = %path.display(), "the config has errors, so nothing changed");
-                log_problems(&problems);
-                let report = config_report(Some(&path), InForce::Before, &problems);
-                self.config_was_read(report);
-                return vec![ShellAction::Redraw];
-            }
-        };
-        info!(path = %path.display(), "reloaded config");
-        log_problems(&next.parse_warnings);
-        self.config_was_read(next.report(Some(&path)));
-        let diff = self.config.diff(&next);
-        // The config's own settings, also when it did not change; as sway, which starts anew.
-        self.title_colors_set.clear();
-        let restyle = !std::mem::take(&mut self.settings_set).is_empty() || diff.appearance_changed;
-        let respace = gaps_differ(&self.wm, &self.config) || diff.layout_changed;
-        if let Some(edge) = self.edge_mut() {
-            edge.config.titles = next.appearance.for_look(LookKind::Edge).titles;
-        }
-        let mut actions = Vec::new();
-
-        if diff.layout_changed {
-            set_layout(&mut self.wm, &next);
-        } else if respace {
-            set_gaps(&mut self.wm, &next);
-        }
-        self.wm.forget_own_gaps();
-        if diff.behavior_changed {
-            self.wm.focus_wrapping = next.focus_wrapping;
-        }
-        if restyle {
-            poise_render::font::update_font_description(next.appearance.font.clone());
-            // `--look` and `poise_look` as a command hold until the file names another look.
-            let look = if next.appearance.look == self.config.appearance.look {
-                self.running_look()
-            } else {
-                next.appearance.look
-            };
-            let hide_lone_tab = self.wm.hide_lone_tab;
-            set_appearance(&mut self.wm, &next.appearance, look);
-            if !diff.appearance_changed {
-                self.wm.hide_lone_tab = hide_lone_tab;
-            }
-            if look != self.running_look() {
-                self.replace_look(&next.appearance, look);
-            }
-            self.dress_edge(&next.appearance);
-            actions.push(ShellAction::DamageAll);
-        }
-        if diff.window_rules_changed {
-            // Preserves `applied_window_rules` for unchanged rules so `for_window`
-            // (e.g. `floating toggle`) never re-fires on reload.
-            self.wm.set_window_rules(next.window_rules.clone());
-            self.wm.set_window_assigns(next.window_assigns.clone());
-            // It changes nothing that an event tells of.
-            let _ = self.wm.apply_private_rules();
-        }
-        if diff.private_layers_changed {
-            self.wm.private_layers.config = next.private_layers.clone();
-        }
-        if diff.workspace_outputs_changed {
-            self.wm.workspace_outputs = next.workspace_outputs.clone();
-        }
-        if diff.keymap_changed {
-            self.wm.workspace_bindings = next.bound_workspaces();
-            self.keymap = resolve_keymap(&next);
-            self.wm.binding_modes = self.binding_modes();
-        }
-        if diff.layer_effects_changed {
-            // Replace the entire map so deleted `layer_effects` namespaces are removed.
-            // World-space diffing in `sync_scene` damages only affected glass nodes.
-            self.wm.layer_effects = next.layer_effects.clone();
-        }
-        if diff.wallpaper_changed || diff.outputs_changed {
-            let wallpaper = self
-                .wm
-                .focused_output
-                .or(primary_output)
-                .and_then(|oid| self.wm.outputs.get(&oid))
-                .and_then(|o| {
-                    let id = format!("{} {} {}", o.make, o.model, o.serial);
-                    next.wallpaper_for_output(&o.name, id.trim())
-                })
-                .or_else(|| next.wallpaper.wallpaper());
-            actions.push(ShellAction::SetWallpaper(wallpaper));
-        }
-
-        self.config_raw = config_text(&next, Some(path.as_path()));
-        let exec_always = next.startup_exec_always.clone();
-        self.config = next;
-        self.hide_cursor_set = HideCursor::default();
-        self.input_set.clear();
-        self.refresh_engine_config();
+        next.appearance.look = self.look_asked.unwrap_or(next.appearance.look);
+        let same_look = next.appearance.look == self.file.appearance.look;
+        self.wm.overrides.forget(same_look);
+        let last = std::mem::replace(&mut self.file, next);
+        self.keymap = resolve_keymap(&self.file);
+        let had_own_gaps = self.wm.forget_own_gaps();
         // Not here: an agent's own request may have asked for the reload.
         self.ai_socket_stale = true;
 
-        if diff.input_changed {
-            actions.push(ShellAction::ApplyInput(Box::new(self.config.input.clone())));
-        }
-        if respace || restyle {
-            let events = self.wm.relayout_all();
-            actions.push(ShellAction::WmEvents(events));
-        }
+        let mut events = self.apply_settings(had_own_gaps, fx);
+        events.extend(self.wm.apply(WmCommand::SetBindingMode("default".into())));
+        self.handle_wm_events(eng, events, fx);
         // Also when the file is the same: a command may have changed an output since.
-        actions.push(ShellAction::ReloadOutputs {
-            changed: diff.outputs_changed || diff.workspace_outputs_changed,
+        fx.push(Effect::ReloadOutputs {
+            changed: self.config_path.is_none()
+                || last.outputs != self.file.outputs
+                || last.workspace_outputs != self.file.workspace_outputs,
         });
-        actions.extend(exec_always.into_iter().map(ShellAction::Spawn));
-        actions
+        if self.config_path.is_some() {
+            let again = self.file.startup_exec_always.iter().cloned();
+            again.for_each(|command| fx.push(Effect::Spawn(command)));
+        }
+    }
+
+    /// The config in the file at `path`, and what is wrong with it told. `None`: it has errors.
+    fn read_config(&mut self, path: &std::path::Path) -> Option<PoiseConfig> {
+        match PoiseConfig::load_without_errors(path) {
+            Ok(next) => {
+                info!(path = %path.display(), "reloaded config");
+                log_problems(&next.parse_warnings);
+                self.config_was_read(next.report(Some(path)));
+                self.config_raw = config_text(&next, Some(path));
+                Some(next)
+            }
+            Err(problems) => {
+                warn!(path = %path.display(), "the config has errors, so nothing changed");
+                log_problems(&problems);
+                self.config_was_read(config_report(Some(path), InForce::Before, &problems));
+                None
+            }
+        }
     }
 }
 
@@ -289,36 +241,24 @@ pub fn log_problems(problems: &[ConfigWarning]) {
     }
 }
 
-fn set_layout(wm: &mut WmState, config: &PoiseConfig) {
-    wm.default_layout = config.layout.default_layout;
-    set_gaps(wm, config);
-    wm.smart_gaps = config.layout.smart_gaps;
-    wm.workspace_auto_back_and_forth = config.layout.workspace_auto_back_and_forth;
-    wm.floating_min_size = config.layout.floating_minimum_size;
-    wm.floating_max_size = config.layout.floating_maximum_size;
-    wm.snap.enabled = config.layout.floating_snap;
-}
-
-/// The gaps that the config gives.
-fn set_gaps(wm: &mut WmState, config: &PoiseConfig) {
-    wm.inner_gap = config.layout.inner_gap;
-    wm.outer_gap = config.layout.outer_gap;
-    wm.side_gaps = config.layout.side_gaps;
+/// Give the WM all that it reads of `config`, at start and after each change. Same settings change
+/// nothing. What it returns is from rules that make open windows private.
+pub(crate) fn give_wm(wm: &mut WmState, config: &PoiseConfig, keymap: &Keymap) -> Vec<WmEvent> {
+    let layout = &config.layout;
+    wm.default_layout = layout.default_layout;
+    wm.inner_gap = layout.inner_gap;
+    wm.outer_gap = layout.outer_gap;
+    wm.side_gaps = layout.side_gaps;
     wm.workspace_gaps.clone_from(&config.workspace_gaps);
-}
+    wm.smart_gaps = layout.smart_gaps;
+    wm.workspace_auto_back_and_forth = layout.workspace_auto_back_and_forth;
+    wm.floating_min_size = layout.floating_minimum_size;
+    wm.floating_max_size = layout.floating_maximum_size;
+    wm.snap.enable(layout.floating_snap);
+    wm.focus_wrapping = config.focus_wrapping;
 
-/// Whether a command changed gaps since the config was read.
-fn gaps_differ(wm: &WmState, config: &PoiseConfig) -> bool {
-    wm.inner_gap != config.layout.inner_gap
-        || wm.outer_gap != config.layout.outer_gap
-        || wm.side_gaps != config.layout.side_gaps
-        || wm.workspace_gaps != config.workspace_gaps
-        || wm.workspaces.values().any(|w| !w.gaps.is_empty())
-}
-
-pub(crate) fn set_appearance(wm: &mut WmState, appearance: &AppearanceConfig, look: LookKind) {
-    wm.settings_now = std::sync::Arc::new(appearance.settings_now(look));
-    let appearance = appearance.for_look(look);
+    wm.settings_now = std::sync::Arc::new(config.settings_now());
+    let appearance = config.appearance.for_look(config.appearance.look);
     wm.border_width = appearance.border_width;
     wm.floating_border_width = appearance.floating_border_width;
     wm.floating_border = appearance.floating_border;
@@ -328,6 +268,45 @@ pub(crate) fn set_appearance(wm: &mut WmState, appearance: &AppearanceConfig, lo
     wm.default_blur_enabled = appearance.blur.enabled;
     wm.default_shadows_enabled = appearance.shadow.enabled;
     wm.smart_corner_radius = appearance.smart_corner_radius;
+
+    wm.workspace_outputs.clone_from(&config.workspace_outputs);
+    wm.workspace_bindings = config.bound_workspaces();
+    wm.binding_modes = modes_of(keymap);
+    wm.layer_effects.clone_from(&config.layer_effects);
+    wm.config_private_layers.clone_from(&config.private_layers);
+    wm.set_window_assigns(config.window_assigns.clone());
+    if wm.window_rules == config.window_rules {
+        return Vec::new();
+    }
+    // A rule that was there before does not run again on the windows it ran on.
+    wm.set_window_rules(config.window_rules.clone());
+    wm.apply_private_rules()
+}
+
+/// Whether two appearances differ at most in the `client.*` colours, which move nothing.
+fn same_but_for_colours(a: &AppearanceConfig, b: &AppearanceConfig) -> bool {
+    let mut a = a.clone();
+    a.focused_border = b.focused_border;
+    if let (Some(a), Some(b)) = (&mut a.titles, &b.titles) {
+        *a = TitleBars {
+            align: a.align,
+            padding_h: a.padding_h,
+            padding_v: a.padding_v,
+            ..*b
+        };
+    }
+    a == *b
+}
+
+/// The binding modes that have bindings, in the order of the config.
+fn modes_of(keymap: &Keymap) -> Vec<String> {
+    let mut modes: Vec<String> = Vec::new();
+    for binding in &keymap.bindings {
+        if !modes.contains(&binding.mode) {
+            modes.push(binding.mode.clone());
+        }
+    }
+    modes
 }
 
 /// Give the edge look its settings, at start and at every reload.
@@ -358,23 +337,6 @@ pub(crate) fn set_look(look: &mut ReconcilerConfig, appearance: &AppearanceConfi
     look.blur = appearance.blur;
     look.animation_duration_ms = appearance.animation_duration_ms;
     look.open_scale = appearance.open_scale;
-}
-
-/// Draw with `colors` for `class`, whatever the config says.
-pub(crate) fn set_title_colors(
-    look: &mut ReconcilerConfig,
-    class: TitleClass,
-    colors: TitleColors,
-) {
-    let ring = look.focused_border.to_linear_rgba().to_srgba();
-    let titles = look.titles.get_or_insert_with(|| {
-        // The other classes stay as the look has them without a sway config.
-        let mut titles = TitleBars::default();
-        titles.focused.child_border = ring;
-        titles.focused.indicator = ring;
-        titles
-    });
-    *titles.colors_mut(class) = colors;
 }
 
 /// The text `GET_CONFIG` answers with: the config file Poise loaded, verbatim, as sway answers with

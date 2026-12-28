@@ -1,8 +1,6 @@
 //! `poise_private` and `poise_private_layer`: what is kept out of shared pictures of the screen
 //! (docs/PRIVATE_WINDOWS.md). The engine does the keeping out.
 
-use std::collections::BTreeMap;
-
 use poise_types::{Privacy, WindowId};
 
 use crate::command::parse_command_list;
@@ -10,29 +8,20 @@ use crate::id::NodeId;
 use crate::state::WmState;
 use crate::{WmCommand, WmEvent};
 
-/// `poise_private_layer`, by namespace: `true` for `on`, `false` for `off`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PrivateLayers {
-    /// From the config. It wins, so that no panel undoes what the user wrote there.
-    pub config: BTreeMap<String, bool>,
-    /// From commands. A `reload` keeps them: the panel that sent them does not send them again.
-    pub commands: BTreeMap<String, bool>,
-}
-
-impl PrivateLayers {
-    /// What counts, in the order of the names.
-    pub fn merged(&self) -> impl Iterator<Item = (&String, &bool)> + Clone {
-        let config = self.config.iter();
-        let commands = self.commands.iter();
+impl WmState {
+    /// `poise_private_layer`, by namespace and in the order of the names: `true` for `on`, `false`
+    /// for `off`.
+    pub fn private_layers(&self) -> impl Iterator<Item = (&String, &bool)> + Clone {
+        let config = &self.config_private_layers;
+        let commands = self.overrides.private_layers.iter();
         let mut both: Vec<_> = config
-            .chain(commands.filter(|(name, _)| !self.config.contains_key(*name)))
+            .iter()
+            .chain(commands.filter(|(name, _)| !config.contains_key(*name)))
             .collect();
         both.sort_unstable();
         both.into_iter()
     }
-}
 
-impl WmState {
     /// Which pictures `window` is kept out of: its own `poise_private`, or that of a window it is a
     /// dialog of.
     #[must_use]

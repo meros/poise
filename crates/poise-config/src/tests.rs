@@ -44,7 +44,7 @@ fn the_edge_look_has_defaults_that_the_config_wins_over() {
 }
 
 #[test]
-fn parses_validates_and_diffs_config() {
+fn parses_and_validates_config() {
     let base = PoiseConfig::default();
     let next = PoiseConfig::from_toml(
         r#"
@@ -61,10 +61,9 @@ fn parses_validates_and_diffs_config() {
     )
     .expect("valid toml");
 
-    let diff = base.diff(&next);
-    assert!(diff.layout_changed);
-    assert!(diff.appearance_changed);
-    assert!(diff.keymap_changed);
+    assert_ne!(base.layout, next.layout);
+    assert_ne!(base.appearance, next.appearance);
+    assert_ne!(base.terminal, next.terminal);
 
     let with_outputs = PoiseConfig::from_toml(
         r#"
@@ -80,7 +79,7 @@ fn parses_validates_and_diffs_config() {
             "#,
     )
     .expect("valid output config");
-    assert!(base.diff(&with_outputs).outputs_changed);
+    assert_ne!(base.outputs, with_outputs.outputs);
     let edp = with_outputs.output_config("eDP-1").expect("eDP-1");
     assert!((edp.scale.unwrap() - 1.5).abs() < 1e-6);
     assert_eq!(edp.mode.unwrap().refresh_mhz, Some(120_000));

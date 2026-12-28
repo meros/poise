@@ -186,10 +186,8 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         "poise_private_layer" => parse_private_layer(&rest)
             .map(|(namespace, private)| WmCommand::SetPrivateLayer { namespace, private })
             .ok_or_else(|| expected("poise_private_layer <namespace> on|off|auto")),
-        "hide_lone_tab" => Ok(WmCommand::SetHideLoneTab(parse_toggle(
-            &rest,
-            "hide_lone_tab on|off|enable|disable|toggle",
-        )?)),
+        "floating_snap" if rest == ["toggle"] => Ok(WmCommand::ToggleFloatingSnap),
+        "hide_lone_tab" if rest == ["toggle"] => Ok(WmCommand::ToggleHideLoneTab),
         "poise_look" => match rest.as_slice() {
             [name] => LookKind::parse(name).map(WmCommand::SetLook),
             _ => None,
@@ -244,7 +242,6 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         "poise_undo" => Ok(WmCommand::Undo),
         "poise_redo" => Ok(WmCommand::Redo),
         "poise_engine" => parse_workspace_engine(&rest, cmd),
-        "floating_snap" => parse_floating_snap(&rest, cmd),
         "poise_window_zoom" => parse_window_zoom(&rest, cmd),
         "poise_window_scale" => parse_window_scale(&rest, cmd),
         "poise_layout" => parse_engine_command(&rest)
@@ -461,17 +458,6 @@ fn parse_workspace_engine(rest: &[&str], full: &str) -> Result<WmCommand, ParseC
     let kind = ALL_LAYOUTS.into_iter().find(named);
     kind.map(WmCommand::SetWorkspaceEngine)
         .ok_or_else(|| ParseCommandError::Unknown(full.to_string()))
-}
-
-fn parse_floating_snap(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
-    match rest.first().map(|w| w.to_ascii_lowercase()).as_deref() {
-        Some("on" | "yes" | "enable" | "true" | "1") => Ok(WmCommand::SetFloatingSnap(Some(true))),
-        Some("off" | "no" | "disable" | "false" | "0") => {
-            Ok(WmCommand::SetFloatingSnap(Some(false)))
-        }
-        Some("toggle") => Ok(WmCommand::SetFloatingSnap(None)),
-        _ => Err(ParseCommandError::Unknown(full.to_string())),
-    }
 }
 
 fn parse_window_zoom(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {

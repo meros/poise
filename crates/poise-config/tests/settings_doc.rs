@@ -59,10 +59,7 @@ fn the_settings_of_edge_have_the_defaults_shown() {
     let now = |src: &str| {
         let parsed = parse_sway_config_with_base(src, None, None);
         assert_eq!(parsed.warnings, [], "{src}");
-        parsed
-            .config
-            .appearance
-            .settings_now(poise_config::LookKind::Edge)
+        parsed.config.settings_now()
     };
     let table = DOC.split_once("| In `poise_edge` |").expect("the table").1;
     let rows = table.lines().skip(2).take_while(|l| l.starts_with("| `"));

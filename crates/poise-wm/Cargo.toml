@@ -16,6 +16,7 @@ poise-types = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+tracing = { workspace = true }
 
 [features]
 # Lets tests open windows without an engine: the WM takes the next id itself.

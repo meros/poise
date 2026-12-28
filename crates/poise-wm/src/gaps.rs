@@ -174,6 +174,16 @@ impl OwnGaps {
         }
         self.sides.set(kind, value);
     }
+
+    /// These, and `below` for what they do not say.
+    #[must_use]
+    pub fn over(&self, below: &Self) -> Self {
+        let (a, b) = (self.sides.get(), below.sides.get());
+        Self {
+            inner: self.inner.or(below.inner),
+            sides: SideGaps::of(std::array::from_fn(|i| a[i].or(b[i]))),
+        }
+    }
 }
 
 /// Outer gaps by side; `None` is what `gaps outer` says.
@@ -362,6 +372,7 @@ impl WmState {
             )));
         }
         if !current {
+            let outer_before = self.outer_gap;
             self.inner_gap = next_shared.inner;
             let [first, rest @ ..] = next_shared.outer;
             if rest.iter().all(|side| *side == first) {
@@ -369,6 +380,16 @@ impl WmState {
             }
             let base = Gaps::even(self.inner_gap, self.outer_gap);
             self.side_gaps = next_shared.own(&base).sides;
+            // Only what the command is about: the rest stays the config's.
+            if kind == GapKind::Inner {
+                self.overrides.inner_gap = Some(self.inner_gap);
+            } else {
+                if kind == GapKind::Outer || self.outer_gap != outer_before {
+                    self.overrides.outer_gap = Some(self.outer_gap);
+                }
+                self.overrides.side_gaps = Some(self.side_gaps);
+            }
+            events.push(WmEvent::SettingsChanged);
         }
         for (id, gaps) in next {
             let own = gaps.own(&self.named_gaps(id, next_shared));
@@ -388,8 +409,11 @@ impl WmState {
         value: f32,
         events: &mut Vec<WmEvent>,
     ) {
-        let named = self.workspace_gaps.entry(name.to_string()).or_default();
-        named.set(kind, Some(value));
+        for named in [&mut self.workspace_gaps, &mut self.overrides.workspace_gaps] {
+            let named = named.entry(name.to_string()).or_default();
+            named.set(kind, Some(value));
+        }
+        events.push(WmEvent::SettingsChanged);
         let id = self.workspaces.values().find(|w| w.name == name);
         if let Some(id) = id.map(|w| w.id) {
             if let Some(workspace) = self.workspaces.get_mut(&id) {
@@ -399,11 +423,11 @@ impl WmState {
         }
     }
 
-    /// Take back what `gaps ... current` set, for a config that is read again.
-    pub fn forget_own_gaps(&mut self) {
-        for workspace in self.workspaces.values_mut() {
-            workspace.gaps = OwnGaps::default();
-        }
+    /// Take back what `gaps ... current` set, for a config that is read again. Whether there was
+    /// anything.
+    pub fn forget_own_gaps(&mut self) -> bool {
+        let gaps = self.workspaces.values_mut().map(|w| &mut w.gaps);
+        gaps.fold(false, |any, gaps| any | !std::mem::take(gaps).is_empty())
     }
 }
 

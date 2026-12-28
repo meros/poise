@@ -192,7 +192,7 @@ impl IpcHost for ShellCall<'_> {
         self.shell.wm.input_devices = self.eng.input_devices();
         SessionFacts {
             mode_name: self.shell.stage.mode_name().to_string(),
-            binding_modes: self.shell.binding_modes(),
+            binding_modes: self.shell.wm.binding_modes.clone(),
             config_text: self.shell.config_raw.clone(),
             config_path: (self.shell.config_path.as_ref())
                 .map(|path| path.to_string_lossy().into_owned())
@@ -206,7 +206,7 @@ impl IpcHost for ShellCall<'_> {
 
     fn set_at_runtime(&mut self) -> serde_json::Value {
         let settings = self.shell.runtime_settings();
-        let look = settings.look.map(poise_types::LookKind::as_str);
+        let look = settings.overrides.look.map(poise_types::LookKind::as_str);
         let mut value = serde_json::to_value(settings).unwrap_or_default();
         value["look"] = json!(look);
         value

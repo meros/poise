@@ -31,6 +31,8 @@ mod pointer_events;
 mod runtime_settings;
 mod seam_drag;
 mod session;
+#[cfg(test)]
+mod settings_laws;
 mod shell_impl;
 mod sockets;
 pub mod stage;
@@ -54,7 +56,7 @@ use poise_look_edge::{ReconcilerConfig, SceneReconciler};
 use poise_look_retro::RetroLook;
 use poise_scene::SceneGraph;
 use poise_shell::{Event, PanelsUnder, World};
-use poise_types::{HideCursor, LayerEffects, OutputId, Setting, TitleClass, TitleColors};
+use poise_types::{LayerEffects, OutputId};
 use poise_wm::{LayoutDiff, WindowId, WmCommand, WmEvent, WmState};
 
 pub use poise_presence as presence;
@@ -86,24 +88,17 @@ pub struct ShellI3 {
     pub system_menu: Option<OpenMenu>,
     /// Sway IPC: `SWAYSOCK` and the events not yet sent to subscribers.
     pub ipc: ipc::ShellIpc,
-    /// The config as last read. The engine still reads its own settings here (outputs, input
-    /// devices, XWayland) until it has a config type of its own.
+    /// The config as last read, with the look of `--look`.
+    pub(crate) file: PoiseConfig,
+    /// `--look`: it wins over the file.
+    look_asked: Option<LookKind>,
+    /// The settings that count: [`Self::file`] with what commands set over it
+    /// ([`Self::apply_settings`]).
     pub config: PoiseConfig,
     /// The file the config came from; `None` for a built-in or test config.
     pub config_path: Option<PathBuf>,
     config_report: poise_types::ConfigReport,
     config_notice: config_notice::ConfigNotice,
-    /// The source and mode of the last `output ... bg` command, until a reload brings another
-    /// wallpaper.
-    pub(crate) background_set: Option<(String, String)>,
-    /// The colours that `client.*` commands set, until a reload.
-    pub(crate) title_colors_set: Vec<(TitleClass, TitleColors)>,
-    /// The settings that commands changed, one of each name, until a reload.
-    pub(crate) settings_set: Vec<Setting>,
-    /// `seat <name> hide_cursor` as a command, over what the config says.
-    pub(crate) hide_cursor_set: HideCursor,
-    /// What `input` commands set since the config was read.
-    pub(crate) input_set: Vec<(String, poise_config::DeviceSettings)>,
     /// What `GET_CONFIG` answers: the loaded file's text ([`config::config_text`]).
     pub config_raw: String,
     /// The key and switch bindings, with every key under the name presses are read as.
@@ -166,7 +161,7 @@ impl ShellI3 {
                 config.first_run.is_some(),
             ),
             config_report,
-            look: make_look(&config.appearance, config.appearance.look, animate_layout),
+            look: make_look(&config.appearance, animate_layout),
             last_look: None,
             presence: Presence::default(),
             ai: ai::AiRuntimeBridge::new(),
@@ -181,13 +176,10 @@ impl ShellI3 {
             ipc: ipc::ShellIpc::default(),
             keymap: resolve_keymap(&config),
             config_raw: config::config_text(&config, config_path.as_deref()),
+            file: config.clone(),
+            look_asked: None,
             config,
             config_path,
-            background_set: None,
-            title_colors_set: Vec::new(),
-            settings_set: Vec::new(),
-            hide_cursor_set: HideCursor::default(),
-            input_set: Vec::new(),
             keys: bindings::KeyRouter::default(),
             gestures: poise_input::GestureTracker::new(),
             gesture_claim: gesture::Claim::None,
@@ -211,10 +203,9 @@ impl ShellI3 {
             world_next_window_id: 0,
         };
         shell.refresh_engine_config();
-        let mut wm = WmState::new();
-        shell.configure_wm(&mut wm);
-        wm.seat_name = "seat0".to_string();
-        shell.wm = wm;
+        config::give_wm(&mut shell.wm, &shell.config, &shell.keymap);
+        shell.wm.config_check = shell.config_check();
+        shell.wm.seat_name = "seat0".to_string();
         // Layout takes the height of titles from the look.
         shell.look.output_metrics(&BTreeMap::new());
         let metrics = shell.look.metrics_of(None);
@@ -500,7 +491,7 @@ impl ShellI3 {
         self.plan.focused_output = self.wm.focused_output;
         self.plan.dragging = self.owner.captures();
         self.plan.resize_serial = self.wm.resize_command_seq;
-        let private_layers = self.wm.private_layers.merged();
+        let private_layers = self.wm.private_layers();
         if !self.plan.private_layers.iter().eq(private_layers.clone()) {
             self.plan.private_layers = private_layers.map(|(n, on)| (n.clone(), *on)).collect();
         }
@@ -558,89 +549,30 @@ impl ShellI3 {
         self.look.as_any().downcast_ref()
     }
 
-    /// `poise_look` as a command: draw with `kind` until the config names another look.
-    pub(crate) fn change_look(&mut self, kind: LookKind) -> Vec<WmEvent> {
-        if kind == self.running_look() {
-            return Vec::new();
-        }
-        let appearance = self.appearance_now();
-        self.style_wm(&appearance, kind);
-        self.replace_look(&appearance, kind);
-        self.wm.relayout_all()
-    }
-
-    /// The appearance of the config with what commands changed in it.
-    fn appearance_now(&self) -> AppearanceConfig {
-        let mut appearance = self.config.appearance.clone();
-        for setting in &self.settings_set {
-            appearance.set(setting);
-        }
-        appearance
-    }
-
-    /// Give the WM its part of `appearance`, but for `hide_lone_tab`, which has a command.
-    fn style_wm(&mut self, appearance: &AppearanceConfig, kind: LookKind) {
-        let hide_lone_tab = self.wm.hide_lone_tab;
-        config::set_appearance(&mut self.wm, appearance, kind);
-        self.wm.hide_lone_tab = hide_lone_tab;
-    }
-
-    /// Give the edge look, when it draws, its settings and the `client.*` colours of commands.
+    /// Give the edge look, when it draws, its settings.
     pub(crate) fn dress_edge(&mut self, appearance: &AppearanceConfig) {
         let restoring = self.animate_after_restore.is_some();
-        let titles = std::mem::take(&mut self.title_colors_set);
         if let Some(edge) = self.edge_mut() {
             config::set_look(&mut edge.config, appearance);
             edge.config.animate_layout &= !restoring;
-            for (class, colors) in &titles {
-                config::set_title_colors(&mut edge.config, *class, *colors);
-            }
             let metrics = edge.config.metrics();
             self.wm.take_look_metrics(&metrics);
         }
-        self.title_colors_set = titles;
         if let Some(after) = &mut self.animate_after_restore {
             *after = appearance.animates();
         }
     }
 
-    /// Settings as commands: they hold until a reload.
-    pub(crate) fn change_settings(&mut self, settings: Vec<Setting>) -> Vec<WmEvent> {
-        if settings.is_empty() {
-            return Vec::new();
-        }
-        let font = settings.iter().any(|s| matches!(s, Setting::Font(_)));
-        for setting in settings {
-            self.settings_set.retain(|s| s.name() != setting.name());
-            self.settings_set.push(setting);
-        }
-        let appearance = self.appearance_now();
-        if font {
-            poise_render::font::update_font_description(appearance.font.clone());
-        }
-        self.style_wm(&appearance, self.running_look());
-        self.dress_edge(&appearance);
-        self.wm.relayout_all()
-    }
-
-    /// Let `kind` draw from the next frame on. It takes over the surfaces; what the
-    /// last look drew goes when it has drawn ([`Self::draw_if_changed`]). Lays nothing out.
-    pub(crate) fn replace_look(&mut self, appearance: &AppearanceConfig, kind: LookKind) {
-        tracing::info!(look = kind.as_str(), "another look");
+    /// Let the look of `appearance` draw from the next frame on. It takes over the surfaces; what
+    /// the last look drew goes when it has drawn ([`Self::draw_if_changed`]). Lays nothing out.
+    pub(crate) fn replace_look(&mut self, appearance: &AppearanceConfig) {
+        tracing::info!(look = appearance.look.as_str(), "another look");
         let animate = appearance.animates();
         if let Some(after) = &mut self.animate_after_restore {
             *after = animate;
         }
-        let mut look = make_look(
-            appearance,
-            kind,
-            animate && self.animate_after_restore.is_none(),
-        );
-        if let Some(edge) = look.as_any_mut().downcast_mut::<SceneReconciler>() {
-            for (class, colors) in &self.title_colors_set {
-                config::set_title_colors(&mut edge.config, *class, *colors);
-            }
-        }
+        let animate = animate && self.animate_after_restore.is_none();
+        let mut look = make_look(appearance, animate);
         for &window in self.wm.window_to_node.keys() {
             if let Some(surface) = self.look.surface_for_window(window) {
                 look.bind_surface(window, surface);
@@ -654,23 +586,6 @@ impl ShellI3 {
         let last = std::mem::replace(&mut self.look, look);
         // Two changes before a frame: only the first look drew anything.
         self.last_look.get_or_insert(last);
-    }
-
-    /// `client.<class>` as a command: these colours until a reload.
-    pub(crate) fn set_title_colors(&mut self, class: TitleClass, colors: TitleColors) {
-        self.title_colors_set.retain(|(set, _)| *set != class);
-        self.title_colors_set.push((class, colors));
-        if let Some(edge) = self.edge_mut() {
-            config::set_title_colors(&mut edge.config, class, colors);
-        }
-    }
-
-    /// The look that draws, whatever the config says by now.
-    pub(crate) fn running_look(&self) -> LookKind {
-        match self.edge() {
-            Some(_) => LookKind::Edge,
-            None => LookKind::Retro,
-        }
     }
 
     pub fn edge_mut(&mut self) -> Option<&mut SceneReconciler> {
@@ -726,8 +641,8 @@ impl ShellI3 {
 }
 
 /// The look the config asks for. The only place that names a look.
-fn make_look(appearance: &AppearanceConfig, kind: LookKind, animate_layout: bool) -> Box<dyn Look> {
-    match kind {
+fn make_look(appearance: &AppearanceConfig, animate_layout: bool) -> Box<dyn Look> {
+    match appearance.look {
         LookKind::Edge => {
             let mut fx = ReconcilerConfig {
                 settle_timeout_ms: poise_look_edge::settle::SETTLE_TIMEOUT_MS,

@@ -5,7 +5,6 @@
 //! Hits use the scene as last drawn, which is what the user saw. The shell decides and returns
 //! [`ShellAction`]s; the engine runs them, because it still owns the WM and drags until step 8.
 
-use poise_config::InputConfig;
 use poise_desktop::{ItemKey, Part, ResizeEdge, window_of_frame};
 use poise_input::SceneHit;
 use poise_look_edge::SceneReconciler;
@@ -13,8 +12,8 @@ use poise_look_retro::Target;
 use poise_math::Point;
 use poise_scene::SceneGraph;
 use poise_shell::{CursorShape, Effects};
-use poise_types::{Wallpaper, WindowId};
-use poise_wm::{NodeId, WmCommand, WmEvent};
+use poise_types::WindowId;
+use poise_wm::{NodeId, WmCommand};
 
 use crate::ShellI3;
 use crate::hold::On;
@@ -50,24 +49,14 @@ pub enum ShellAction {
         commands: Vec<WmCommand>,
         stop_at_list_end: bool,
     },
-    /// Handle what the shell changed in the WM itself.
-    WmEvents(Vec<WmEvent>),
     /// Start a command with the session's environment.
     Spawn(String),
     /// Switch to another VT.
     SwitchVt(i32),
-    /// Read the config again (the engine calls [`ShellI3::reload_config`](crate::ShellI3::reload_config)).
+    /// Read the config again ([`ShellI3::reload`](crate::ShellI3::reload)).
     ReloadConfig,
     /// End the session.
     Quit,
-    /// Match outputs against the output directives again; `changed`: the config has others now.
-    ReloadOutputs { changed: bool },
-    /// Fill outputs with this wallpaper.
-    SetWallpaper(Option<Wallpaper>),
-    /// The look's settings changed: draw every output whole.
-    DamageAll,
-    /// Apply these input settings to the seat and the input devices.
-    ApplyInput(Box<InputConfig>),
 }
 
 /// Which sides of a window a resize moves.

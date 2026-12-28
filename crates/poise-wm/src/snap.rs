@@ -117,6 +117,16 @@ pub struct Snap {
     unsnap: Option<Unsnap>,
 }
 
+impl Snap {
+    /// `floating_snap`.
+    pub fn enable(&mut self, on: bool) {
+        self.enabled = on;
+        if !on {
+            self.preview = None;
+        }
+    }
+}
+
 impl WmState {
     pub(crate) fn snap_begin(&mut self, rect: Rect) {
         let containers = &self.containers;
