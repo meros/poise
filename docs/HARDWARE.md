@@ -1,35 +1,59 @@
 # Hardware
 
-Poise is tested with an Intel Lunar Lake processor (`xe` driver), a 2880x1800 120 Hz screen and an
-external 4K screen. Everything else is untested. This page says what Poise needs from the hardware
-and what its limits are.
+What Poise needs from graphics cards, screens and input devices, which hardware is covered by
+testing, and how to change the mode, refresh rate, HDR or renderer.
 
-## Graphics
+- [Support](#support)
+- [Screens, modes and docks](#screens-modes-and-docks)
+- [Variable refresh rate](#variable-refresh-rate)
+- [HDR](#hdr)
+- [Choose the renderer](#choose-the-renderer)
+- [Fullscreen without drawing](#fullscreen-without-drawing)
+- [Input devices](#input-devices)
+- [See what your computer has](#see-what-your-computer-has)
 
-- **One card.** Poise drives the screens of the first graphics card. Connectors on another one are
-  left out, with a line in the log.
-- **Vulkan** draws by default, and has run on Intel Lunar Lake with Mesa 26.3.2 only. AMD and NVIDIA
-  have never been tried. How to choose OpenGL ES: [VULKAN.md](VULKAN.md#choose-gles).
-- **A graphics reset.** Poise starts Vulkan again, and goes to GLES when that fails twice within a
-  minute. With `--renderer gles` the renderer is not repaired: Poise has to start again.
-- **A lost page flip** is noticed after 500 ms, and the screen starts again.
-- **Direct scanout.** A fullscreen window that covers the screen and is opaque goes straight to the
-  screen, without being drawn. It has been seen on an external 4K screen only. When it happens and
-  how to see why not: [DIRECT_SCANOUT.md](DIRECT_SCANOUT.md).
+## Support
 
-## Screens
+| Hardware | Support |
+| --- | --- |
+| Intel graphics, `xe` driver | The reference platform |
+| Older Intel graphics, `i915` driver | Unverified |
+| AMD and NVIDIA graphics | Unverified |
+| x86_64 | Supported |
+| aarch64 | Unverified. It builds from the same code |
+| Several graphics cards | One is used. Screens on the others stay dark, with a line in the log |
+| Variable refresh rate | On for fullscreen windows by default. Unverified on real screens |
+| HDR | Opt-in, for screens and drivers that offer HDR10 |
+| Touchscreens and pens | Supported. Unverified with real devices |
 
-- **Mode.** Poise takes the mode that the screen prefers, which can be the slower one. For 120 Hz:
-  `output eDP-1 mode 2880x1800@120Hz`. `swaymsg -t get_outputs` lists the modes.
-- **Scale.** Without a setting it follows from the size and the resolution. `output eDP-1 scale 1.5`
-  sets it.
-  A mode that the graphics card refuses does not leave the screen dark: Poise takes the same size
-  with a lower refresh rate, then smaller sizes. The log says what was refused and what was chosen,
-  and the next plug event tries the better mode again. The other screens are not touched.
-- **Docks and hubs.** A screen behind one can come back under another connector name. Its workspaces
-  and settings by `"<make> <model> <serial>"` follow the screen. Two equal screens that give no
-  serial number are told apart by their connectors. Another screen on a connector that stayed
-  connected, also one swapped during sleep, is read again when the kernel reports the change.
+*Unverified* means that nothing rules it out, but nobody checks it as part of the project. Expect to
+find problems first.
+
+Poise needs a driver with OpenGL ES 3. It draws with Vulkan 1.3 where the card can do everything
+Poise asks for, and with OpenGL ES elsewhere.
+
+## Screens, modes and docks
+
+**Mode.** Poise uses the mode that the screen prefers, which is not always the fastest one.
+`swaymsg -t get_outputs` lists the modes, and the config picks one:
+
+```
+output eDP-1 mode 2880x1800@120Hz
+```
+
+If the graphics card refuses a mode, the screen does not stay dark. Poise tries the same size at a
+lower refresh rate, then smaller sizes, and leaves the other screens alone. The log names the
+refused mode and the chosen one. The next time something is plugged in, Poise tries the better mode
+again.
+
+**Scale.** Poise works out a scale from the size and resolution of the screen.
+`output eDP-1 scale 1.5` sets it yourself.
+
+**Docks and hubs.** A screen behind a dock can come back under another connector name. Its
+workspaces, and settings given by `"<make> <model> <serial>"`, follow the screen. Two identical
+screens without serial numbers are told apart by their connectors. If a screen is swapped while the
+connector stays connected, for example during sleep, Poise reads the new one when the kernel reports
+the change.
 
 ## Variable refresh rate
 
@@ -37,72 +61,122 @@ and what its limits are.
 
 | Value | When the refresh rate varies |
 | --- | --- |
-| `fullscreen` | Only while something fullscreen covers the screen. The default, where the screen supports it |
+| `fullscreen` | While something fullscreen covers the screen. The default where the screen supports it |
 | `on` | Always, as in sway |
 | `off` | Never |
 
-It has not been looked at on a real screen yet. Why not always: on a quiet desktop the screen falls
-to its lowest rate between frames, which makes some OLED screens flicker, and Intel's driver turns
-off panel self refresh meanwhile.
+It is not always on by default because a quiet desktop lets the screen fall to its lowest rate. That
+makes some OLED screens flicker, and Intel's driver turns off panel self refresh meanwhile.
 
-- A fullscreen window that stands still, such as a terminal, has it on too. If that flickers, use
-  `off`.
-- `get_outputs` says `adaptive_sync_status: enabled` only while the rate really varies.
-- When the kernel refuses it, the screen goes on at its fixed rate.
+- Any fullscreen window counts, even a terminal that stands still. If that flickers, use `off`.
+- `get_outputs` reports `adaptive_sync_status: enabled` only while the rate really varies.
+- If the kernel refuses, the screen goes on at its fixed rate.
 - Intel's `xe` driver does not offer it behind a DisplayPort MST dock.
 
 ## HDR
 
-`output <name> hdr on` turns HDR10 on, where the screen and the driver say they can. It is **off by
-default**. On the one screen it was tried on, a laptop's built-in OLED (eDP 1.5, Intel), it shows a
-right picture, but it was black there in earlier trials and nobody knows why.
-
-**Try it first:** `poisectl output eDP-1 hdr try` turns HDR on for 15 seconds, and then the screen goes
-back by itself to what it had. `poisectl output eDP-1 hdr on` within that time keeps it, until you log
-out or reload the config.
-
-**To get the picture back** when HDR is on to stay, from another screen: `poisectl output eDP-1 hdr
-off`. Without one, press Ctrl+Alt+F3: Poise turns HDR off before the console shows. There, before you
-go back:
+`output <name> hdr on` turns on HDR10 where the screen and driver offer it. It is **off by
+default**, because some built-in OLED panels can go black with it. Try it before you keep it:
 
 ```sh
-poisectl -s "$(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock | head -1)" output eDP-1 hdr off
+poisectl output eDP-1 hdr try    # on for 15 seconds, then back by itself
+poisectl output eDP-1 hdr on     # within that time: keep it
 ```
 
-Take `hdr on` out of the config too. After a crash HDR always starts off.
+`hdr on` as a command lasts until you log out or reload the config. To keep it for good, put
+`output eDP-1 hdr on` in the config. After a crash, HDR always starts off.
 
-What is known, from kernel 7.3.9 and its `xe` driver, on 26 December 2026:
+In HDR, Poise dims the picture itself, since the panel can ignore its backlight setting. How bright
+ordinary white is follows [`sdr_brightness`](SETTINGS.md#input-output-and-seat).
 
-- Windows looked right in Poise with HDR on, three times out of three. The same screen showed HDR10
-  under plain sway and in all six steps of `dev/hdr-panel-probe.c`, which goes from what sway sends to
-  what Poise sends: 120 Hz, the metadata values, three commits instead of one, the gamma ramp.
-- Poise was black there on 23 December, and plain sway once on the 26th, minutes before it worked. In
-  that black run the screen's sink status (DPCD register `0x205`) read `05` while HDR was on. It read `01` in every run
-  with a picture. That is one case, not a proof.
-- It is not panel self refresh or frame buffer compression: both were off in the black run. Nor is it
-  the 10-bit picture: `crates/poise-render/tests/hdr_gpu_readback.rs` reads it back from the real
-  card, with GLES and with Vulkan.
-- The screen ignores its backlight setting in HDR, so Poise dims the picture itself.
-- The screen's own Intel HDR registers (`0x344`, `0x354`) do not matter: it shows HDR without them.
-- Others see black too: a laptop with an Intel GPU and a Samsung OLED [goes black in
-  GNOME](https://discussion.fedoraproject.org/t/black-screen-when-turning-on-hdr-in-gnome/160877) and
-  works in Windows.
+### If the picture is black
 
-If it is black again, turn HDR off and on once and note whether that helps. Poise's log has a line
-`connector switched` for each time, and `link_was` there is the kernel's state of the screen's link
-until then: `good` or `bad`. `dev/hdr-control-run.sh` shows HDR on the same screen with plain sway,
-or with the probe, and saves the registers and the kernel's log for each.
+- After `hdr try`, wait: it ends by itself.
+- With another screen at hand, run `poisectl output eDP-1 hdr off`.
+- Otherwise, press Ctrl+Alt+F3. Poise turns HDR off before the console shows. Log in there and turn
+  it off for the session before you go back:
 
-## Input
+  ```sh
+  poisectl -s "$(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock | head -1)" output eDP-1 hdr off
+  ```
 
-Keyboards, mice, touchpads and lid switches work, through libinput. Settings count for one
-device, for a kind of device or for all: see [SETTINGS.md](SETTINGS.md#input-output-and-seat).
+- Take `hdr on` out of the config.
 
-Touchscreens and pens work: several fingers, and a pen's pressure, tilt, side buttons and eraser.
-This is tested with simulated devices only, not on real screens. The buttons and rings of drawing
-tablets do nothing. See [SWAY_PARITY.md](SWAY_PARITY.md#touchscreens-and-pens).
+The cause is not known. If you [report](TROUBLESHOOTING.md#report-a-problem) it, say whether turning
+HDR off and on once more helped. Poise's log has a `connector switched` line for each change, where
+`link_was` is the kernel's view of the link to the screen until then, `good` or `bad`.
 
-## What does my computer have?
+## Choose the renderer
+
+Poise can draw with Vulkan or with OpenGL ES (GLES). Both draw the same picture from the same shader
+sources. By default Poise uses Vulkan on a real graphics card that can do all it needs, and GLES
+elsewhere: with software Vulkan, for example, or with a card passed on by a virtual machine.
+
+If something is drawn wrong, or the screen stays black after login, choose GLES with a file:
+
+```sh
+mkdir -p ~/.config/poise && touch ~/.config/poise/no-vulkan    # GLES
+rm ~/.config/poise/no-vulkan                                   # Vulkan again
+```
+
+What is in the file does not matter. Poise looks for it at every start, so it counts from the next
+login, or at once with `poise-host ctl switch`, which keeps your apps open. If the picture is black,
+make the file on a text console (Ctrl+Alt+F2).
+
+`renderer = "vulkan"` in `config.toml` and `poise --renderer` win over the file. Don't create a
+`config.toml` only to set the renderer: Poise would then read it **instead of** your sway config.
+
+### Automatic fallback
+
+Poise goes to GLES by itself when Vulkan fails:
+
+| What happened | GLES draws |
+| --- | --- |
+| Vulkan cannot start | From that start |
+| Vulkan fails while drawing. Poise restarts it once; a second failure within a minute counts | Until Poise ends |
+| A start with Vulkan drew no picture, or Poise ended unexpectedly twice within 10 minutes | Until the computer restarts or Poise is upgraded |
+| A start with Vulkan froze the whole computer | For the whole next boot |
+| `poise-host` gave up at login, after 30 seconds without a picture or several crashes | For that login, without `poise-host` |
+
+Poise keeps a note of failed starts in `~/.local/state/poise/vulkan-<seat>.json`, for example
+`vulkan-seat0.json`. Delete it to have the next start try Vulkan again.
+
+`poisectl debug dump` shows which renderer draws, under `backend.renderer`: `asked_for`, `active`,
+`device`, and `why_not` when GLES draws in place of Vulkan.
+
+A graphics reset is repaired by that restart of Vulkan. With `--renderer gles` it is not repaired,
+and Poise has to be started again.
+
+## Fullscreen without drawing
+
+A fullscreen window can go straight from the app to the screen, without a copy by the graphics card.
+Poise does this by itself when the window is alone on the screen, opaque, exactly as large as the
+screen and in its colours. The pointer may be over it.
+
+`poisectl debug dump` counts such frames for each screen as `direct_scanout_frames`.
+`scanout_refused` counts the fullscreen frames that Poise drew instead, by reason:
+
+| Reason | Meaning |
+| --- | --- |
+| `alpha` | The window can be see-through and does not say that it is opaque |
+| `subsurfaces` | The window has several surfaces, such as a video under its controls |
+| `layer_surface`, `other_surfaces` | Something is over it: a notification, a volume display, an animation |
+| `color` | Its colours are not the screen's. Always so for an ordinary window in HDR |
+| `kms_test`, `framebuffer` | The card does not take the format, the size or the bandwidth |
+| `shm` | The app draws in shared memory instead of on the graphics card |
+
+[internals/RENDERING.md](internals/RENDERING.md) has the details.
+
+## Input devices
+
+Keyboards, mice, touchpads and lid switches work through libinput. Settings can be for one device,
+for one kind of device or for all: see [SETTINGS.md](SETTINGS.md#input-output-and-seat).
+
+Touchscreens work with several fingers, and pens with pressure, tilt, side buttons and eraser. The
+buttons and rings of drawing tablets do nothing.
+[SWAY_PARITY.md](SWAY_PARITY.md#touchscreens-and-pens) has the full list.
+
+## See what your computer has
 
 ```sh
 poisectl debug dump                            # what Poise found and uses

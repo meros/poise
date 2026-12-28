@@ -1,4 +1,4 @@
-//! Tier 3: a tile dragged with the mouse (docs/TILED_DRAG.md), with real clients: the copy is
+//! Tier 3: a tile dragged with the mouse (docs/internals/LAYOUT_ENGINE.md), with real clients: the copy is
 //! under the pointer in every frame, no client hears of the drag before the drop, and whatever
 //! ends it early leaves everything as it was.
 

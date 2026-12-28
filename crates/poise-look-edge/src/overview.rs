@@ -1,4 +1,4 @@
-//! The overview as the edge look draws it (docs/STEP_BACK.md): the wallpaper in each picture, one
+//! The overview as the edge look draws it (docs/OVERVIEW.md): the wallpaper in each picture, one
 //! plain surface behind all of them, and on it the labels and the mark.
 
 use std::collections::BTreeMap;

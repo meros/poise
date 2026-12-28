@@ -184,7 +184,7 @@ fn close(a: [f64; 4], b: [f64; 4]) -> bool {
     a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.6)
 }
 
-/// The table of docs/PUT_PLACE_FOLLOW.md, section 4.
+/// The table of docs/internals/LAYOUT_ENGINE.md, section 4.
 #[test]
 fn every_app_has_one_bar_at_most_and_its_size_back() {
     for asks in [

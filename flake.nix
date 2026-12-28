@@ -270,7 +270,7 @@
           programs.poise.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.poise;
         };
 
-      # A vkms card on its own seat for dev/run-vkms.sh (see docs/TESTING_AND_HARNESS.md).
+      # A vkms card on its own seat for dev/run-vkms.sh (see docs/internals/TESTING.md).
       nixosModules.vkms = ./nix/vkms.nix;
 
       # The package, sessions in VMs, and what compiles nothing. Clippy and the tests are not here:

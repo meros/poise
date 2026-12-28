@@ -1,98 +1,68 @@
 # Layouts
 
-Layout is WM policy. It lives in `poise-wm` and reaches the look only as a `Desktop` (see
-[ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md)).
+Each workspace has a layout that decides where its windows go. This page helps you choose one, and
+covers what works in all of them: floating windows, snapping, moving and resizing with the mouse,
+and zooming a window.
 
-## How a layout works
+| Layout | Choose it if you want | Turn it on |
+| --- | --- | --- |
+| [Manual](#manual) | Sway's tree of splits, tabs and stacks, under your control. The default | `poise_engine manual` |
+| [Dwindle](#dwindle) | New windows to split the focused one by themselves, as in Hyprland and bspwm | `poise_engine dwindle` |
+| [Master-stack](#master-stack) | One main window, with the others in a column beside it, as in dwm and xmonad | `poise_engine master-stack` |
+| [Scrolling](#scrolling) | Columns on a strip wider than the screen, where opening a window resizes no other, as in niri and PaperWM | `poise_engine scrolling` |
+| [Floating desktop](#floating-desktop) | Windows that open floating, with title bars | `poise_engine floating` |
 
-Each workspace has a layout (`Workspace::layout_engine`): sway's manual tree, or a *flat* one, which has
-an order of its own. A flat layout is plain state and the eight methods of the trait `Layout`
-(`crates/poise-wm/src/layout.rs`). None has a default, so a new layout has to say each thing:
+- [Change the layout](#change-the-layout)
+- [Floating windows](#floating-windows)
+- [Dragging a tile](#dragging-a-tile)
+- [Resizing tiles with the mouse](#resizing-tiles-with-the-mouse)
+- [Zoom any window](#zoom-any-window)
+- [Scale a window](#scale-a-window)
 
-| Method | Answers |
-| --- | --- |
-| `place` | Where everything is: a rect and a zoom for each window, how far a strip is scrolled, the edges that can be dragged, the sides to drop at, and where the next window opens |
-| `order` | The windows, first to last |
-| `put` | Puts windows at a `Spot`: `New`, `Beside` or `Instead` of another, `Entering` from a side, one step `Toward` a side. Says `Done`, `Same`, `Edge`, or `Refused` with the reason |
-| `remove` | These went |
-| `resize`, `even` | Moves an edge by pixels, or gives both sides the same length |
-| `settle` | The focus, the area or the gap may be new: a strip shows the focused column, dwindle turns with the screen |
-| `say` | Its own words, `poise_layout ...` |
+## Change the layout
 
-It sees a `View`: its windows and how recently each had the focus, the area, the gap, and whether the
-pointer holds an edge. It knows no screen, no container and no animation, and
-`dev/check-crate-deps.py` checks that. So the same state gives the same places, whatever led to it.
-
-What follows from the places is worked out once for all flat layouts (`layout/questions.rs`):
-
-- `focus <dir>` goes to the nearest window across that edge; of several, to the one used last. Past the
-  edge it goes to the next screen, to the window seen nearest to that side.
-- `focus next|prev` goes through the order, and around at its end unless `focus_wrapping` is `no`.
-- `move <dir>` trades places with the window that `focus` would go to. That one is then the last used
-  before the moved one, so the step back finds it again.
-- A dragged tile goes beside or in the place of the tile under the pointer. The preview does it to a
-  copy.
-
-Everything else asks `crates/poise-wm/src/arrangement.rs`, the only place that knows whether a workspace
-has the tree or a flat layout. Above all layouts it keeps these rules:
-
-- **The tree says which windows there are,** and in which groups. They stay leaves of it, so IPC, marks,
-  criteria, kill and focus history work the same. The flat layout has their order, and the two are
-  compared in tests and debug builds.
-- **A group** (`focus parent`) goes as one where its windows lie together. Else the command fails and says so.
-- **Tabs.** A flat layout gives each member of a group its own place, so all of them are shown.
-- **Fullscreen.** In a fullscreen container the keys go by the tree in it, and nothing is reordered below it.
-- **Floating windows** are in no layout.
-
-The state is plain data on the workspace (`Workspace::engine_state`). Undo and the live switch carry it
-with no extra code, and each layout keeps its own: switching to another one and back finds sizes as they
-were. Windows that opened meanwhile come in the order that the last layout had them in, so a new layout
-starts with the order you saw. A workspace that never left the manual tree serializes exactly as before.
-`poisectl debug dump` names the layout of each workspace (`workspaces[].layout_engine`).
-
-**To add a layout:** a file or folder in `layout/`, a kind with its words and a state field in
-`layout.rs`, its own `poise_layout` words in `layout/words.rs` and `command/parse.rs`, and a row here. The
-compiler or a test asks for each, and `ALL_LAYOUTS` puts it into every random test
-(`crates/poise-wm/tests/layout_laws.rs`).
-
-| Layout | `poise_engine` | State | Commands |
-| --- | --- | --- | --- |
-| Manual i3 tree | `manual` | the tree | all of sway's |
-| Dwindle | `dwindle` | a binary tree of splits (orientation, ratio), the side chosen for the next window | `poise_layout preselect left\|right\|up\|down\|off`, `toggle_split`, `swap_split`, `balance`; `move` trades places, `resize` moves the nearest edge |
-| Master-stack | `master-stack` | the order, master count, master ratio, zoom of the stack | `poise_layout master_count +1\|-1\|N`, `master_ratio +5\|-5\|P`, `stack_zoom toggle\|on\|off\|+10\|-10\|P`, `promote`; `resize width` moves the edge between the columns |
-| Scrolling strip | `scrolling` | columns (windows, width), viewport | `poise_layout column_width cycle\|+N\|-N\|Nppt\|Npx`, `consume left\|right`, `expel`, `scroll <px>`, `scroll end`, `center`; `move` reorders columns, `resize width` changes the column |
-
-### Trying another layout
-
-`manual` is the default for every workspace, and a layout is chosen for the focused workspace only.
-There is no default binding. From a terminal:
+`poise_engine` changes the focused workspace only. Try it from a terminal:
 
 ```sh
-swaymsg poise_engine dwindle        # or master-stack, or scrolling
-swaymsg poise_engine manual         # back to the i3 tree
+swaymsg poise_engine dwindle
+swaymsg poise_engine manual     # back
 ```
 
-A look at another layout changes nothing: back on `manual`, the splits, tabs, sizes and floating
-windows are as they were. `move` in a flat layout changes only the order there. A window that opened or
-closed meanwhile did so in the tree too, and `layout tabbed` and the other tree commands change the
-tree below the layout, so they show when you go back (`crates/poise-wm/tests/tree_commands.rs`).
+You can switch back at any time. Each layout keeps its own sizes, so back on `manual` your
+splits, tabs and floating windows are as you left them, apart from windows that opened or closed
+meanwhile. A layout you use for the first time starts with the order you saw.
 
-sway does not check the command of a `bindsym` until the key is pressed (`sway -C`, 1.12-based
-SwayFX 0.6.2), so these lines can stand in a config that sway reads too:
+There are no default keys. Sway checks a binding's command only when the key is pressed, so these
+lines can stand in a config that sway reads too:
 
 ```
 bindsym Mod4+Ctrl+d poise_engine dwindle
 bindsym Mod4+Ctrl+m poise_engine master-stack
 bindsym Mod4+Ctrl+n poise_engine scrolling
 bindsym Mod4+Ctrl+t poise_engine manual
-bindsym Mod4+Ctrl+w poise_layout column_width cycle
 ```
 
-### Dwindle
+`focus`, `move` and `resize` work in every layout. In all but the manual one:
+
+- `focus <direction>` goes to the nearest window on that side, and past the edge to the next screen.
+  Among several it picks the one you used last. `focus next|prev` goes through the order.
+- `move <direction>` trades places with that window.
+- `split` and `layout tabbed` change the tree underneath, so you see the result when you go back to
+  `manual`. All members of a tab group are shown side by side meanwhile.
+- A group chosen with `focus parent` moves as one if its windows lie together. Otherwise the command
+  fails and says so.
+
+`poise_layout` holds the commands that only one layout understands.
+
+## Manual
+
+The default, and the same as in sway: you split, tab and stack containers yourself.
+[SWAY_PARITY.md](SWAY_PARITY.md#commands) lists the commands.
+
+## Dwindle
 
 A new window takes half of the focused one, along its longer side: to the right in a wide place,
-below in a tall one. You never have to say `split` first, and only the window that is split changes
-size. Hyprland's default layout and bspwm work this way.
+below in a tall one. You never have to split first, and only the window that is split changes size.
 
 ```
 bindsym Mod4+Ctrl+Left poise_layout preselect left
@@ -101,191 +71,158 @@ bindsym Mod4+t poise_layout toggle_split
 bindsym Mod4+b poise_layout balance
 ```
 
-- **The next window.** `preselect <side>` chooses where the next window opens beside the focused one,
-  once. The look marks that side, as after a `split` in the manual tree. `off` takes it back.
-- **The split.** `toggle_split` turns the split of the focused window between side by side and above
-  each other, `swap_split` swaps its halves, and `balance` gives every window the same area.
-- **Closing.** What was beside a closed window takes its place. Splits in there turn if that place is
-  now wide instead of tall, or the other way round. So does everything when the screen turns.
-- **Splits that stay.** A split that you chose (`preselect`, `toggle_split`, a dropped tile) never
-  turns, and resizing turns none. In Hyprland a resize can, unless `preserve_split` is on.
-- **Drag a tile.** Dropped on the edge of another window it splits that one, on the centre the two
-  trade places ([TILED_DRAG.md](TILED_DRAG.md)).
-- **Going back to an old build.** A Poise without this layout does not know the word. After
-  `poise-host ctl back` to one, the apps stay but every workspace is laid out anew, so first put
-  each dwindle workspace on `poise_engine manual`.
+| `poise_layout` | What it does |
+| --- | --- |
+| `preselect left\|right\|up\|down\|off` | Chooses the side where the next window opens, once. The look marks that side |
+| `toggle_split` | Turns the focused window's split between side by side and one above the other |
+| `swap_split` | Swaps the two halves |
+| `balance` | Gives every window the same area |
 
-Where it comes from, and what was left out:
+When a window closes, its neighbour takes the place. Splits inside turn if that place is now wide
+instead of tall, or the other way round, and so does everything when the screen is rotated. A split
+that you chose yourself, with `preselect`, `toggle_split` or a dropped tile, never turns. Resizing
+turns none.
 
-| Mechanism | Found in | Here |
-| --- | --- | --- |
-| Split the focused window | Hyprland dwindle, bspwm `longest_side` | `dwindle` |
-| The new window goes where the pointer is | Hyprland `force_split 0`, `smart_split` | Left out: the same key would give different results. `preselect` says it instead |
-| Splits follow the shape of their place at every change | Hyprland without `preserve_split` | Only when a neighbour closes or the screen turns |
-| Always spiral, or always turn | bspwm `spiral`, `alternate` | Left out: they ignore the shape of the place |
-| A master column | dwm, xmonad, rivertile, Hyprland master | `master-stack` |
-| A strip that scrolls | niri, PaperWM | `scrolling` |
+New windows do not follow the pointer, as they can in Hyprland: the same key should give the same
+result every time. `preselect` is the way to choose another side.
+
+## Master-stack
+
+The master window has the left column, and the others, the stack, share the right one.
+
+| `poise_layout` | What it does |
+| --- | --- |
+| `promote` | Makes the focused window the master. The old master takes its place in the stack |
+| `master_ratio +5\|-5\|<percent>` | The width of the master column. `resize width` moves the same edge |
+| `master_count +1\|-1\|<n>` | How many windows are in the master column |
+| `stack_zoom toggle\|on\|off\|+10\|-10\|<percent>` | Shows the stack zoomed out |
 
 ### Zoom out the stack, and promote
 
-In master-stack, `poise_layout stack_zoom toggle` shows the windows outside of the master column
-zoomed out: each keeps its place, and shows more of its content, smaller. `poise_layout promote`
-makes the focused window the master; the old master takes its place in the stack.
+With `stack_zoom`, windows in the stack keep their places but show more of their content, smaller.
+You can follow several of them at a glance and promote the one you want to work in:
 
 ```
 bindsym Mod4+z poise_layout stack_zoom toggle
 bindsym Mod4+Shift+z poise_layout promote
 ```
 
-- The zoom starts at 50 percent. A number sets it (25 to 100, where 100 is off), `+10` and `-10`
-  change it, and `toggle` goes back to the last one. Each workspace has its own, and undo and a live
-  switch keep it.
-- The app is told a size that is larger by as much as it is shown smaller, and draws at the scale it
-  is shown at, so that text is sharp (X11 apps are not told the scale). Borders and corners are as
-  on the other windows, and clicks and menus land where they should. Sway IPC reports the place on
-  the screen.
-- A promoted window is at full size, and the old master is zoomed out. A fullscreen or a floating
-  window is never zoomed.
-- Only the two windows trade places, and the focus stays with the promoted one. On the first master
-  `promote` does nothing. It fails for a floating window, and while a window is fullscreen.
+The zoom starts at 50 percent and goes from 25 to 100, where 100 is off. `toggle` returns to the
+last value. Each workspace has its own. A promoted window is at full size, and fullscreen or
+floating windows are never zoomed. Text stays sharp for the same reason as when you [zoom any
+window](#zoom-any-window).
 
-### The scrolling strip
+## Scrolling
 
-Columns lie side by side on a strip that may be much wider than the output, as in niri and PaperWM.
-A window keeps its own size: a new window becomes a column right of the focused one, and nobody else
-is resized. A column is a part of the output's width (`1/3`, `1/2`, `2/3` by `cycle`) or a fixed
-number of pixels.
+Columns lie side by side on a strip that can be much wider than the screen. A new window opens as a
+column to the right of the focused one, and no other window changes size. The strip scrolls as
+little as it takes to keep the focused column in view.
 
-A column that is alone fills the output. When a second one opens it goes to its own width (half, for
-a new column), and when it is alone again it fills again. A width set by hand (`column_width`,
-`resize`) is kept, alone or not; `cycle`, `+N` and `-N` start from the width that is shown.
+| `poise_layout` | What it does |
+| --- | --- |
+| `column_width cycle` | Goes through a third, half and two thirds of the screen |
+| `column_width +<n>\|-<n>\|<n>ppt\|<n>px` | Changes the width, or sets it in percent or pixels. `resize width` works too |
+| `consume left\|right` | Moves the focused window into the column on that side |
+| `expel` | Moves the focused window out of a shared column into its own, to the right |
+| `center` | Puts the focused column in the middle |
+| `scroll <px>`, `scroll end` | Holds the strip at another place, and lets it go again. It settles on the nearest column |
 
-- Container rects are in strip coordinates. Scrolling changes no rect and sends no configure. A
-  window that only moves along when a column opens next to it gets no configure either: a configure
-  carries a size, not a place.
-- The viewport reaches the look as `Space.view.offset` of the workspace, and the space is clipped to
-  its output (`Space.clip`). `poise-look-edge` cuts it with `clip_rect` on a still parent of the
-  space group, since a clip on the group itself would move with the viewport; nothing of a column
-  off screen is drawn or hit on a neighbouring output. Columns off screen stay in `Desktop.items`
-  with their real rects, and stay live, so the engine works out output enter and frame callbacks
-  from where a window is drawn.
-- Floating and fullscreen windows of a strip workspace are in a second, still space on the same
-  output, which moves with the workspace but not with the viewport.
-- The column that had the focus last is kept in view, scrolling as little as it takes. A key that holds
-  the strip holds it only while its workspace is in front.
-- `scroll <px>` holds the viewport: `Space.view.motion` is `Follow`. `scroll end` lets go: the strip
-  settles on the nearest column with `Settle`, and that column gets the focus if the focused one
-  scrolled out of view. Bind them with `bindsym` and `bindsym --release`.
-- Sway IPC reports layout rects, not screen positions. That differs from niri on purpose.
+A column that is alone fills the screen, and takes its own width when a second one opens. A width
+that you set yourself is kept, alone or not.
 
-### Swipes that follow the fingers
+On the touchpad, three fingers sideways scroll the strip. It follows your fingers, and a flick
+carries on to a column further away. [SETTINGS.md](SETTINGS.md#touchpad-gestures) shows how to
+change the gesture. Floating and fullscreen windows do not scroll along.
 
-More in [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#the-overview-and-swipes):
-
-1. The backend hands touchpad gestures to the shell as begin, update (dx, dy) and end (or cancel),
-   `poise_shell::Gesture`, and the shell routes them (`ShellI3::gesture`). The config
-   [chooses](SETTINGS.md#touchpad-gestures) what follows which fingers.
-2. On a strip workspace, a horizontal three-finger swipe sends
-   `ScrollCommand::By(-dx)` per update; the strip follows 1:1, with a rubber band past its ends.
-3. Its release sends `ScrollCommand::Fling(speed)` (`poise_layout scroll end <px/s>`): a flick goes
-   to the column that `viewport + speed / 5.5` points at, instead of the nearest one.
-4. The scene measures what moves with `Follow` and starts the next spring at that speed.
-5. A horizontal four-finger swipe moves between workspaces the same way, following the fingers.
+Sway IPC reports where a window is on the strip, not on the screen.
 
 ## Floating desktop
 
+On a floating desktop, windows open floating, in the size their app asks for, a step beside each
+other. Any other `poise_engine` command ends it.
+
 ```sh
-swaymsg poise_engine floating       # any other word of poise_engine ends it
-swaymsg poise_maximize              # and again to go back
+swaymsg poise_engine floating
 ```
 
-On such a workspace windows open floating, each in the size that its app asks for, a step beside the
-others and in view. It is a setting of the workspace (`Workspace::floats`) and not a layout of its own:
+- Tiles that are already there stay tiled, below the floating windows. `floating disable` makes a
+  tile of any window.
+- `focus <direction>` goes by where the windows are, floating or tiled.
+- A window that you send to a workspace with tiles becomes a tile there, and floats again when it
+  comes back. Dialogs, scratchpad windows and those you floated with `floating enable` float
+  everywhere.
+- Apps may maximise their own window on such a workspace. Elsewhere that request changes nothing, as
+  in sway.
 
-- **What is there stays.** Tiles go on in the layout that the workspace had, below the floating windows.
-  `floating disable` makes a tile of any window.
-- **`focus <dir>`** goes by where windows are, over floating windows and tiles, and then to the next
-  screen.
-- **A window that is sent away** is a tile on a workspace with tiles, and floats again when it comes back.
-  One that floats because you asked (`floating enable`), a dialog and the scratchpad float everywhere.
-  `WmState::floats_at` is the only place that decides this.
-- **Maximise** fills the space that the panels leave, without gaps and with the title bar. It works for
-  every floating window but a dialog, by `poise_maximize`, a double click on the title bar or its
-  button. Dragged away, the window has its own size again, under the pointer. An app may
-  maximise its own window on such a workspace only: elsewhere its request changes nothing, as in sway.
-- **Minimise** is not there, and apps are told so.
+## Floating windows
 
-Without a title bar too, a floating window can be moved with `floating_modifier` and the left button,
-resized by its edges or with the right button, and closed with `kill`.
+These work on every workspace:
 
-The size of a floating window is that of its content (`Container::floating_rect`). The border and the
-title bar go around it (`crates/poise-wm/src/frames.rs`), so the content keeps its size and place when a
-title bar comes or goes. At the top of the screen the window moves down to make room.
+| To | Do |
+| --- | --- |
+| Move | Drag the title bar, or hold `floating_modifier` and drag with the left button |
+| Resize | Drag an edge, or hold `floating_modifier` and drag with the right button |
+| Maximise | Double click the title bar, click its button, or run `poise_maximize`. The same again goes back |
+| Close | Click the button in the title bar, or run `kill` |
 
-Set the workspace back before `ctl back` to an older build: that one does not know the setting, and
-new windows open as tiles there.
+A maximised window fills the space that the panels leave, without gaps. Drag it away and it has its
+old size again, under the pointer. Dialogs cannot be maximised, and there is no minimise.
 
-## Snap-to-edge
+A size that you set is that of the window's content. The border and title bar go around it.
 
-A floating window dragged with the pointer to an output edge snaps to that half on release, to a
-quarter at a corner (within 15% of the output from it), and to the whole usable area at the top.
-Edges shared with another output have no zone. Gaps are kept. Dragged away again, the window gets
-back the size it had, under the pointer. Only moves snap.
+### Snapping
 
-While a drag would snap, `Desktop.previews` holds a `Preview { kind: Snap }` with the target rect.
-The look draws it. Released over a zone, the window settles into place.
+Drag a floating window to an edge of the screen, and it takes that half when you let go. A corner
+gives a quarter, and the top edge the whole space between the panels. A preview shows the place
+first. Drag the window away again to get its old size back.
 
-On by default (i3 and sway have no snapping). It touches only floating windows that are dragged with
-the pointer. Turn it off with `floating_snap off` (also `on` and `toggle`; sway config and command),
-or `layout.floating_snap = false` in TOML. sway refuses the line, so keep it out of a config that
-sway reads too; `swaymsg floating_snap off` lasts until a `reload` or until you log out.
-
-## Resizing tiles with the mouse
-
-- **On an edge.** Between two tiles the cursor changes, and a small mark shows once the pointer rests
-  there. Press the left button and drag. The area is 10 px wide, or the gap and 2 px on each side of
-  it when that is more. The edges of the screen, and what is between titles and their window, are
-  not edges to move.
-- **Where two edges meet** one drag moves both.
-- **From inside a tile:** `floating_modifier` and the right button (the left one with `inverse`) take
-  the edges nearest to the pointer, one on each axis.
-- **A double click** on an edge gives both sides the same size.
-- Escape gives an edge back. `poise_undo` takes a drag back in one step, also one that ended because
-  a swipe began or the overview opened.
-
-The edge is under the pointer in every frame, with no spring, and stops where a tile would be smaller
-than 100x60. The focus stays where it is, and the clients beside the edge do not hear of the
-pointer. While a client holds the pointer (text is selected, a menu is open) there are no edges.
-
-Every layout says where its edges are (`Placed::edges`), and its `resize` moves them. In
-master-stack that is the one between the columns. In the scrolling strip an edge changes the column
-left of it, and the strip stands still until it is let go. The code is in `poise-wm/src/seams.rs` and
-`poise-shell-i3/src/seam_drag.rs`; the tests are `seams.rs` and `seam_drag.rs`. Not there: the edges
-inside a floating container that is split.
+An edge shared with another screen does not snap, so windows can cross it. `floating_snap off` turns
+snapping off, in the config or as a command. Sway does not know that line and refuses it, so keep it
+out of a config that sway reads too.
 
 ## Dragging a tile
 
-`floating_modifier` and the left button pick up a tiled window. It lands beside another, in its
-place, among tabs, or on an empty workspace: see [TILED_DRAG.md](TILED_DRAG.md).
+Hold `floating_modifier` (Super by default) and press the left button on a tile. The window comes
+along as a small live copy, and a preview shows exactly where it lands. The other tiles stand still
+until you let go.
 
-## Settle hold
+| Drop it on | Result |
+| --- | --- |
+| The outer 30 percent of a tile, on any side | The window goes to that side |
+| The centre of a tile | The two trade places, as in sway |
+| A title in a group of tabs or a stack | It joins the group, next to that title |
+| The outermost 30 pixels of a split | It goes beside the whole split |
+| An empty workspace, also on another screen | It goes there |
+| Its own place, a panel, or nothing | Nothing changes |
 
-A layout change from a key binding or a command waits until every window it resizes has drawn at its
-new size, so the screen never shows the change half done, but at most 50 ms: past that, a slow
-window shows its old frame clipped, never stretched, until it catches up. Drags, resize keys and held
-keys never wait. `settle_hold_ms <ms>` in a sway config, or `layout.settle_hold_ms = 50` in TOML; `0` shows
-every change at once. The whole rule: [ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#the-settle-rule).
+A tab needs no modifier, nor does the title bar that a tile has in the look `retro`: drag it. Escape
+gives the window back, and `poise_undo` takes back a drop. You can swipe to another workspace or
+open the [overview](OVERVIEW.md) while you hold the window, and drop it there.
+
+Dropping a window on the title of a plain tile does not make tabs of the two.
+
+## Resizing tiles with the mouse
+
+- **On an edge between tiles,** the cursor changes. Press the left button and drag. Where two edges
+  meet, one drag moves both.
+- **From inside a tile,** hold `floating_modifier` and drag with the right button. This takes the
+  nearest edge on each axis. With `floating_modifier <keys> inverse` it is the left button.
+- **Double click** an edge to give both sides the same size.
+
+Escape gives an edge back, and `poise_undo` takes back a whole drag. A tile never gets smaller than
+100x60. While an app holds the pointer, as when you select text, edges do not react. The edges
+inside a floating container that is split cannot be dragged.
+
+In master-stack you can drag the edge between the two columns. In the scrolling layout, an edge
+changes the column to its left.
 
 ## Zoom any window
 
-A window can be zoomed in its place, in every layout, also when it floats or is fullscreen. The
-frame stays where it is, and the app gets more room and is drawn smaller, or less room and is drawn
-larger. It draws at the scale it is shown at, so text is sharp (X11 apps are not told the scale).
+Zooming out gives an app more room and draws it smaller. Zooming in gives it less room and draws it
+larger. The window keeps its place either way. Hold `floating_modifier` and Ctrl (Super+Ctrl by
+default) and turn the wheel over the window. A middle click with the same keys resets it.
 
-Hold the keys of `floating_modifier` and Ctrl (`Mod4+Ctrl` if you changed nothing) and turn the
-wheel: the window below the pointer zooms by 10 percent for each click. A middle click with the same
-keys takes the zoom back. [`poise_zoom_modifier`](SETTINGS.md) changes the keys or turns this off.
-There are no keys for it until you bind them:
+There are no keyboard shortcuts until you bind them:
 
 ```
 bindsym Mod4+Ctrl+plus poise_window_zoom +10
@@ -293,26 +230,32 @@ bindsym Mod4+Ctrl+minus poise_window_zoom -10
 bindsym Mod4+Ctrl+0 poise_window_zoom reset
 ```
 
-- From 25 to 300 percent. A number sets it, and a step that would pass 100 stops there.
-- The zoom belongs to the window: it goes with it to other workspaces and layouts, and undo and a
-  live switch keep it. It works with criteria: `for_window [app_id="foot"] poise_window_zoom 120`.
-- It goes before the zoom of the [stack](#zoom-out-the-stack-and-promote). `reset` gives the window
-  back to its layout.
-- Borders, corners and title bars keep their size on the screen. IPC reports the place on it.
-- In the overview the wheel does not zoom.
+- The zoom goes from 25 to 300 percent. A step that would pass 100 stops there.
+- It works in every layout, and on floating and fullscreen windows. Not in the overview.
+- It belongs to the window and goes with it to other workspaces and layouts. A rule can set it:
+  `for_window [app_id="foot"] poise_window_zoom 120`.
+- It wins over the zoom of the [stack](#zoom-out-the-stack-and-promote).
+- The app draws at the scale it is shown at, so text is sharp. X11 apps are not told the scale and
+  can look soft.
+- Borders and title bars keep their size.
 
-`poise_window_scale` is another thing: the window itself is shown smaller or larger than its place,
-and its app does not get another size.
+[`poise_zoom_modifier`](SETTINGS.md#sways-settings) changes the keys or turns the wheel off.
 
-## Scaled windows
+## Scale a window
 
-`poise_window_scale <factor>|+<d>|-<d>|reset` shows a window smaller or larger than its place in the
-layout, between 0.1 and 4. The content stays live. The app keeps its size and draws once more, at
-the scale it is shown at, so that it is sharp (at most twice the scale of the screen; X11 apps,
-which share one scale, are not told). Clicks still reach the right place. It works with criteria
-too: `[app_id="mpv"] poise_window_scale 0.4`.
+`poise_window_scale <factor>|+<d>|-<d>|reset` shows the window itself smaller or larger than its
+place in the layout, from 0.1 to 4 times. The app is not given another size:
+`[app_id="mpv"] poise_window_scale 0.4`.
 
-The scale belongs to the window (`WindowMeta::view_scale`): undo and a live switch keep it, and
-there is no setting for it. IPC reports the place in the layout. A scaled window never goes straight
-to the screen as a fullscreen one can. It reaches the look as `Placement.view`, which the
-[overview](ENGINE_AND_SHELL.md#the-overview-and-swipes) uses too.
+Clicks reach the right place. Undo and a [live switch](LIVE_SWITCH.md) keep the scale. IPC reports
+the place in the layout.
+
+## When the layout changes
+
+After a key or a command, Poise waits up to 50 ms for the windows to draw at their new sizes, then
+moves everything together. You never see a change half done. A window that needs longer shows its
+old picture, cut and never stretched, until it catches up. Drags, resize keys and held keys do not
+wait. `settle_hold_ms` sets the time.
+
+[internals/LAYOUT_ENGINE.md](internals/LAYOUT_ENGINE.md) explains how layouts work inside, and how
+to add one.

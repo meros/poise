@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Check that somebody new finds the right file (docs/ARCHITECTURE.md, Which file to open).
+"""Check that somebody new finds the right file (docs/internals/ARCHITECTURE.md, Which file to open).
 
 1. A page in docs/ names no source file or folder that is gone.
 2. Every source file starts with a line that says what it is about.
 3. In poise-backend nothing outside src/drm/ uses what is in it, but lib.rs, which offers its start.
-
-Pages in docs/history/ tell how it was, so they may name what is gone.
 
 Usage: check-files.py [ROOT]
 """
@@ -42,10 +40,10 @@ def check(root):
     sources = sorted((root / "crates").glob("*/**/*.rs"))
     paths = [p.relative_to(root).as_posix() for p in sources]
     folders = [f"{p.relative_to(root).as_posix()}/" for p in (root / "crates").rglob("*/") if p.is_dir()]
-    for page in sorted((root / "docs").glob("*.md")):
+    for page in sorted((root / "docs").rglob("*.md")):
         for number, name in named_in(page.read_text()):
             if gone(name, folders if name.endswith("/") else paths):
-                errors.append(f"docs/{page.name}:{number}: `{name}` does not exist")
+                errors.append(f"{page.relative_to(root)}:{number}: `{name}` does not exist")
     for source, path in zip(sources, paths):
         relative = Path(path)
         if "src" in relative.parts and not is_test(relative) and not source.read_text().startswith("//!"):

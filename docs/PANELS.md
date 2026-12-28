@@ -1,15 +1,15 @@
 # Interfaces for panels
 
-For somebody who writes a bar, a launcher, a lock screen or another part of a desktop. Poise speaks
-[sway's IPC](SWAY_PARITY.md) and the usual Wayland protocols, so a panel for sway runs as it is. This
-page is about what Poise has beyond that, and how a panel finds out whether it is there.
+For people who write a bar, a launcher, a lock screen or another part of a desktop. Poise speaks
+[sway's IPC](SWAY_PARITY.md) and the usual Wayland protocols, so a panel made for sway runs as it
+is. This page covers what Poise offers beyond that, and how a panel finds out whether it is there.
 
-[Posture](https://github.com/meros/posture) uses all of it. Nothing here is only for Posture.
+[Posture](https://github.com/meros/posture) uses these interfaces, and any other panel can too.
 
 - [Ask what is there](#ask-what-is-there)
 - [When to ask again](#when-to-ask-again)
 - [The features](#the-features)
-- [What is a Wayland protocol](#what-is-a-wayland-protocol)
+- [Wayland protocols](#wayland-protocols)
 - [What Poise does not have](#what-poise-does-not-have)
 
 ## Ask what is there
@@ -18,47 +18,47 @@ The answer to `GET_VERSION` has a list of names, `poise_features`:
 
 ```
 $ swaymsg -r -t get_version
-{ "human_readable": "poise 0.10.0", "variant": "poise", ...,
+{ "human_readable": "poise <version>", "variant": "poise", ...,
   "poise_features": ["layer_effects", "liquid_glass", "tab_strip", ...] }
 ```
 
 - **A name in the list is a promise:** what [the features](#the-features) say about it holds.
-- **No name, no promise.** An answer without `poise_features`, as from sway or an older Poise,
-  promises nothing. That does not say that a command fails: SwayFX has some of them too.
-- **Do not compare versions,** and do not try a command to see whether it fails. `layer_effects` with
-  an effect that nobody has succeeds, as in SwayFX.
-- **A name never changes its meaning.** Something new gets a new name, also a new parameter of a
-  command that is already here. So skip names you do not know.
+- **Without a name there is no promise.** Sway's answer has no `poise_features` at all. The command
+  may exist all the same, as SwayFX has some of them.
+- **Ask for the name, not the version,** and do not try a command to see whether it fails.
+  `layer_effects` with an unknown effect succeeds, as in SwayFX.
+- **A name never changes its meaning.** Every addition gets another name, even a parameter for a
+  command that exists. Skip names you do not know.
 
 ## When to ask again
 
-Poise can be replaced while your panel runs, by a newer or an older build: see
-[LIVE_SWITCH.md](LIVE_SWITCH.md). Your connection to `SWAYSOCK` stays open, and so do your windows,
-so nothing else tells you.
+Poise can be replaced by a newer or older build while your panel runs: see
+[LIVE_SWITCH.md](LIVE_SWITCH.md). Your windows and your connection to `SWAYSOCK` stay open, so
+nothing else tells you.
 
-Subscribe to `workspace`. The event with `"change": "reload"` comes after every switch, after a crash
-that Poise came back from, and after a `reload` of the config. Each time:
+Subscribe to `workspace`. The event with `"change": "reload"` comes after every switch, after a
+crash that Poise came back from, and after a `reload` of the config. Each time:
 
-1. Send `GET_VERSION` again, on the same connection. The answer is that of the build that runs now.
-2. Send your `layer_effects` and your colours (`client.focused` and the like) again. They stay over a
-   switch, and a `reload` can take them away. Sending them twice changes nothing.
+1. Send `GET_VERSION` again on the same connection. The build that runs now answers.
+2. Send your `layer_effects` and your colours (`client.focused` and the like) again. They stay over
+   a switch, but a `reload` can take them away. Sending them twice changes nothing.
 
-If your connection closes instead, a request was lost while Poise was replaced: connect to `SWAYSOCK`
-again and ask.
+If your connection closes instead, a request was lost while Poise was replaced. Connect to
+`SWAYSOCK` again and ask.
 
 ## The features
 
-Commands go over IPC, as with `swaymsg`. Quote a namespace with spaces.
+Send commands over IPC, as `swaymsg` does. Quote a namespace that has spaces.
 
 ### `layer_effects`
 
 `layer_effects "<namespace>" "<effect> <value>; <effect> <value>"` sets how your layer surfaces with
 that namespace look.
 
-- Each command adds to what the namespace has. What it does not name stays.
-- A command with one effect that nobody has changes nothing and succeeds, with a `warning` in the
-  reply. One with a value that does not fit changes nothing and fails.
-- A config can have the same as a block. The command counts over it, until a `reload`.
+- Each command adds to what the namespace has. Effects that you do not name stay as they are.
+- An unknown effect makes the whole command do nothing. It succeeds, with a `warning` in the reply.
+- A value that does not fit makes the whole command fail.
+- A config can hold the same as a block. The command wins over it until a `reload`.
 
 | Effect | Value | Example |
 | --- | --- | --- |
@@ -69,8 +69,8 @@ that namespace look.
 
 ### `liquid_glass`
 
-These effects of `layer_effects`, with the meaning they have in SwayFX with liquid glass. Numbers
-have no unit unless the table says so. `enable`, `on`, `true` and `1` are the same.
+These effects of `layer_effects` draw glass, with the meaning they have in SwayFX with liquid glass.
+Numbers have no unit unless the table gives one. `enable`, `on`, `true` and `1` are the same.
 
 | Effect | Value | Example |
 | --- | --- | --- |
@@ -91,26 +91,26 @@ have no unit unless the table says so. `enable`, `on`, `true` and `1` are the sa
 | `liquid_glass_fill_key` | `#rrggbb`, a colour that you paint only to say where glass is. Poise takes it out again. `none` turns it off | `#32302f` |
 | `liquid_glass_fill_key_alpha`, `liquid_glass_fill_key_tolerance`, `liquid_glass_fill_key_ramp` | The alpha you paint it with, how far off still counts, and over how much alpha it fades out | `0.02` |
 
-The namespace `session-lock` is the lock screen: `layer_effects "session-lock" "..."` is the glass
+The namespace `session-lock` is the lock screen: `layer_effects "session-lock" "..."` sets the glass
 behind the surfaces of a program that locks with `ext-session-lock-v1`.
 
 ### `tab_strip`
 
-`layer_effects "tab-strip" "..."` is the material of the titles of tabs, as if they were a surface of
-yours. It counts once it has `liquid_glass enable` or `blur enable`. A colour of its own is not
-needed: with a `fill_key` and no `fill_color` the key is the colour. The look `retro` has no glass
-and does not use it.
+`layer_effects "tab-strip" "..."` sets the material behind the titles of tabs, as if they were one
+of your surfaces, so that they can match your bar. It counts once it has `liquid_glass enable` or
+`blur enable`. It needs no colour of its own: with a `fill_key` and no `fill_color`, the key is the
+colour. The look `retro` has no glass and does not use it.
 
 ### `lock_fade`
 
 `lock_fade on [<ms>]` lets the next lock screen fade in over the desktop. Send it right before you
-lock with `ext-session-lock-v1`; it is good for 5 seconds. Then raise the alpha of your lock surfaces
-from 0 to 1 with `wp_alpha_modifier_v1`, and lower it before you unlock.
+lock with `ext-session-lock-v1`; it is good for 5 seconds. Then raise the alpha of your lock
+surfaces from 0 to 1 with `wp_alpha_modifier_v1`, and lower it before you unlock.
 
-- `<ms>` is the longest a fade may take, up to 60000. Without it, or with 0, it is 1000. After it, or
-  if your first picture is late, Poise cuts to the lock.
+- `<ms>` is the longest a fade may take, up to 60000. Without it, or with 0, it is 1000. After that
+  time, or if your first picture is late, Poise cuts to the lock.
 - Only the picture fades: input, pictures of the screen and IPC are locked from the start.
-- `lock_fade off` takes it back. Without the command the lock comes with a cut.
+- `lock_fade off` takes it back. Without the command, the lock comes with a cut.
 
 ### `private_windows`
 
@@ -123,9 +123,9 @@ A window can be kept out of screen shares: see [PRIVATE_WINDOWS.md](PRIVATE_WIND
 
 ### `config_event`
 
-Subscribe to `poise_config` to hear what is wrong with the config. The fields are in
-[SWAY_PARITY.md](SWAY_PARITY.md#poises-own-events). `poise_config_error off` in the config turns off
-the box that Poise shows itself.
+Subscribe to `poise_config` to hear what is wrong with the config.
+[SWAY_PARITY.md](SWAY_PARITY.md#poises-own-events) lists the fields. If you show the errors
+yourself, `poise_config_error off` in the config turns off Poise's own box.
 
 ### `input_commands`
 
@@ -167,26 +167,27 @@ does not draw them, and can have a mark, a list or a key for them.
 switcher](SETTINGS.md#the-workspace-switcher). Bind it to a key with a modifier. There is no event:
 a panel has nothing to do for it.
 
-## What is a Wayland protocol
+## Wayland protocols
 
-It has no name in the list, since the registry already says whether it is there. Look for the global.
+These have no name in the list, since the registry already says whether they are there. Look for the
+global.
 
 | Global | What for |
 | --- | --- |
 | `wlrfx_background_effect_shape_manager_v1` | The exact shape of the glass in your surface: [the protocol](../crates/poise-backend/protocols/wlrfx-background-effect-shape-v1.xml) |
-| `poise_window_view_manager_v1` | Show a window live in your panel, drawn by Poise: see [Windows in a panel](ENGINE_AND_SHELL.md#windows-in-a-panel). Programs in a sandbox do not get it |
 | `wp_alpha_modifier_v1` | Fade a surface without drawing it again |
-| `poise_window_view_manager_v1` | Show a window live in your surface: you say where, and Poise draws it. [How it works](ENGINE_AND_SHELL.md#windows-in-a-panel), [the protocol](../crates/poise-backend/protocols/poise-window-view-v1.xml) |
+| `poise_window_view_manager_v1` | Show a window live in your surface: you say where, and Poise draws it. [The protocol](../crates/poise-backend/protocols/poise-window-view-v1.xml), and [how it works](internals/ENGINE_AND_SHELL.md) |
 
-A program from a sandbox does not see the last one. If Poise is replaced by a build without it, your
-panel stays connected and its views show nothing. The registry says when the manager goes and when it
-comes back. Then make the views again: the old ones stay empty, and a window can have a new identifier.
+Programs from a sandbox do not see `poise_window_view_manager_v1`.
+
+If Poise is replaced by a build without it, your panel stays connected and its views show nothing.
+The registry says when the manager goes and when it comes back. Then make the views again: the old
+ones stay empty, and a window can have another identifier.
 
 ## What Poise does not have
 
-These are commands of a patched SwayFX. They are not in Poise, and their names stay out of the list
-until they are:
+These commands of a patched SwayFX are not in Poise, and `poise_features` does not name them:
 
 - `layer_effects "<namespace>" "motion slide ..."`: Poise does not slide your panels. Move them
   yourself.
-- `handoff open ...`: a new window does not grow out of a place in your launcher.
+- `handoff open ...`: a window that opens does not grow out of a place in your launcher.

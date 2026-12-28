@@ -1,5 +1,5 @@
 //! Who has the pointer, the touchpad and the keys, and what happens to what they hold when
-//! something else begins: a swipe, the overview, a lock (docs/PUT_PLACE_FOLLOW.md, section 2).
+//! something else begins: a swipe, the overview, a lock (docs/internals/LAYOUT_ENGINE.md, section 2).
 
 use poise_config::PoiseConfig;
 use poise_harness::HeadlessCompositor;

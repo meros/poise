@@ -46,7 +46,7 @@ notes() {
         END { flush() }
     ' | sed -E \
         -e 's,\]\(#,](RELEASE_NOTES.md#,g' \
-        -e "s,\]\(([A-Za-z_-]+\.md),](https://github.com/$2/blob/v$1/docs/\1,g" \
+        -e "s,\]\(([A-Za-z_/-]+\.md),](https://github.com/$2/blob/v$1/docs/\1,g" \
         -e "s,\]\(\.\./,](https://github.com/$2/blob/v$1/,g"
 }
 

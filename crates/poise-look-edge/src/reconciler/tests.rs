@@ -2017,6 +2017,139 @@ fn another_tab_shows_in_one_frame() {
     assert_eq!(scene.get(group).unwrap().opacity, 1.0);
 }
 
+/// Two tabs that have opened, `w2` in front. Returns the time after.
+fn two_tabs(
+    wm: &mut WmState,
+    scene: &mut SceneGraph,
+    reconciler: &mut LookRig,
+) -> (WindowId, WindowId, u64) {
+    wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
+    let (w1, _) = wm.open_window("one", "app");
+    run(wm, "layout tabbed");
+    reconciler.reconcile(wm, scene, 0);
+    commit(scene, reconciler, w1, 1, 1280);
+    let t = run_frames(scene, reconciler, wm, (w1, w1), 16, 60);
+    let (w2, _) = wm.open_window("two", "app");
+    reconciler.reconcile(wm, scene, t);
+    commit(scene, reconciler, w2, 2, 1280);
+    let t = run_frames(scene, reconciler, wm, (w1, w2), t + 16, 60);
+    (w1, w2, t)
+}
+
+fn run(wm: &mut WmState, command: &str) {
+    let (_, res) = wm.run_commands(command);
+    assert!(res.iter().all(Result::is_ok), "{command}: {res:?}");
+}
+
+/// The frame of `w` as it is drawn, without the scale it opens with.
+fn frame_of(scene: &SceneGraph, reconciler: &LookRig, w: WindowId) -> Rect {
+    let group = reconciler.window_nodes[&w].group_node;
+    scene.frame(group).unwrap().rect()
+}
+
+/// A window behind a tab that gets a tile fades in there. The one that showed glides to its own.
+#[test]
+fn a_hidden_tab_appears_in_its_tile() {
+    for held in [false, true] {
+        let mut wm = WmState::new();
+        let mut scene = SceneGraph::new();
+        let mut reconciler = settle_rig();
+        let (w1, w2, mut t) = two_tabs(&mut wm, &mut scene, &mut reconciler);
+        let tab = frame_of(&scene, &reconciler, w2);
+
+        run(&mut wm, "layout splith");
+        if held {
+            // The clients have not drawn their tiles: the old layout stays whole.
+            reconciler.held = BTreeSet::from([w1, w2]);
+            for _ in 0..3 {
+                reconciler.reconcile(&wm, &mut scene, t);
+                assert!(!group_of(&scene, &reconciler, w1).0, "still behind the tab");
+                assert!(group_of(&scene, &reconciler, w2).0);
+                assert_eq!(frame_of(&scene, &reconciler, w2), tab);
+                scene.tick(1.0 / 60.0);
+                t += 16;
+            }
+            reconciler.held.clear();
+        }
+        let tile = wm.window_rect(w1).unwrap();
+        let group = reconciler.window_nodes[&w1].group_node;
+        let (mut faded, mut last) = (false, 0.0);
+        for frame in 0..60 {
+            reconciler.reconcile(&wm, &mut scene, t);
+            assert!(group_of(&scene, &reconciler, w1).0);
+            assert!(
+                frame_of(&scene, &reconciler, w1).approx_eq(tile, 0.5),
+                "it never moves"
+            );
+            assert!(!reconciler.resize_crossfades.contains_key(&w1));
+            let opacity = scene.get(group).unwrap().opacity;
+            assert!(opacity >= last, "held {held}, frame {frame}");
+            faded |= opacity > 0.05 && opacity < 0.95;
+            last = opacity;
+            let other = frame_of(&scene, &reconciler, w2);
+            if frame == 2 {
+                let goal = wm.window_rect(w2).unwrap();
+                assert!(!other.approx_eq(goal, 1.0) && !other.approx_eq(tab, 1.0));
+            }
+            let over = other.intersection(tile).is_some_and(|i| i.w > 1.0);
+            let z = |w| scene.get(reconciler.window_nodes[&w].group_node).unwrap();
+            assert!(!over || z(w1).z_index < z(w2).z_index, "frame {frame}");
+            scene.tick(1.0 / 60.0);
+            t += 16;
+        }
+        assert!(faded && last == 1.0, "held {held}");
+        assert!(!reconciler.settle.has_below());
+    }
+}
+
+/// The way back: it fades out in its tile, and only the one in front glides.
+#[test]
+fn a_tile_that_goes_behind_a_tab_disappears_where_it_is() {
+    for held in [false, true] {
+        let mut wm = WmState::new();
+        let mut scene = SceneGraph::new();
+        let mut reconciler = settle_rig();
+        let (w1, w2, t) = two_tabs(&mut wm, &mut scene, &mut reconciler);
+        run(&mut wm, "layout splith");
+        let mut t = run_frames(&mut scene, &mut reconciler, &wm, (w1, w1), t, 90);
+        let tile = frame_of(&scene, &reconciler, w1);
+        let other = frame_of(&scene, &reconciler, w2);
+
+        run(&mut wm, "layout tabbed");
+        if held {
+            reconciler.held = BTreeSet::from([w1, w2]);
+            for _ in 0..3 {
+                reconciler.reconcile(&wm, &mut scene, t);
+                assert!(group_of(&scene, &reconciler, w1).0, "the old layout stays");
+                assert_eq!(frame_of(&scene, &reconciler, w1), tile);
+                let group = reconciler.window_nodes[&w1].group_node;
+                assert_eq!(scene.get(group).unwrap().opacity, 1.0);
+                assert_eq!(frame_of(&scene, &reconciler, w2), other);
+                assert!(reconciler.closing_windows.is_empty());
+                scene.tick(1.0 / 60.0);
+                t += 16;
+            }
+            reconciler.held.clear();
+        }
+        reconciler.reconcile(&wm, &mut scene, t);
+        assert!(!group_of(&scene, &reconciler, w1).0);
+        scene.tick(1.0 / 60.0);
+        reconciler.reconcile(&wm, &mut scene, t + 60);
+        let [ghost] = &reconciler.closing_windows[..] else {
+            panic!("held {held}: one picture fades out");
+        };
+        assert_eq!(ghost.source_window, Some(w1));
+        assert_eq!(scene.frame(ghost.group_node).unwrap().rect(), tile);
+        let drawn = scene.get(ghost.group_node).unwrap();
+        assert!(drawn.opacity > 0.05 && drawn.opacity < 0.95);
+        let front = scene.get(reconciler.window_nodes[&w2].group_node).unwrap();
+        assert!(drawn.z_index < front.z_index);
+        assert!(scene.frame_moves(reconciler.window_nodes[&w2].group_node));
+        reconciler.reconcile(&wm, &mut scene, t + 1000);
+        assert!(reconciler.closing_windows.is_empty());
+    }
+}
+
 #[test]
 fn a_new_window_that_never_commits_applies_the_layout_after_the_timeout() {
     let mut wm = WmState::new();

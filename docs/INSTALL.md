@@ -1,8 +1,10 @@
 # Install Poise
 
+How to install Poise with Nix, try it in a window, log in to it, update it, and get back to what you
+had before.
+
 - [What you need](#what-you-need)
 - [Install](#install)
-- [Stay on a release](#stay-on-a-release)
 - [Try it first](#try-it-first)
 - [Log in](#log-in)
 - [Screen sharing](#screen-sharing)
@@ -11,24 +13,24 @@
 
 ## What you need
 
-- Linux on x86_64 or aarch64, with [Nix](https://nixos.org) and flakes turned on. aarch64 builds
-  from the same code, but has not been tested yet.
-- Linux 6.8 or newer to keep the picture still during a crash or a switch. With an older kernel the
-  apps survive too, but the screens go dark for a moment.
-- A graphics driver with OpenGL ES 3. Poise is tested with Intel graphics (`xe`); others have not been
-  tested yet.
+- Linux on x86_64 or aarch64, with [Nix](https://nixos.org) and flakes turned on.
+- A graphics driver with OpenGL ES 3. [HARDWARE.md](HARDWARE.md#support) says which graphics cards
+  and platforms are covered by testing.
 - systemd and logind, or seatd.
+- Linux 6.8 or newer, if you want the picture to stay up during a crash or a [live
+  switch](LIVE_SWITCH.md). On an older kernel the apps survive too, but the screens go dark for a
+  moment.
 
 On NixOS, Poise uses the system's graphics driver. On other distributions it uses the one that Nix
-brings, which has not been tested yet.
+provides.
 
 ## Install
 
-There is no binary cache: Nix builds Poise on your computer.
+There is no binary cache, so Nix builds Poise on your computer.
 
 ### NixOS
 
-Add Poise to the flake of your system, and turn it on:
+Add Poise to your system's flake and turn it on:
 
 ```nix
 {
@@ -46,10 +48,14 @@ Add Poise to the flake of your system, and turn it on:
 }
 ```
 
-After `nixos-rebuild switch`, Poise is a session in the login screen. The module also sets up screen
-sharing, polkit and the password check of `swaylock`. It installs a terminal, a launcher, a screen
-lock and the tools for screenshots, the clipboard and brightness; to choose them yourself, set
-`programs.poise.extraPackages`.
+Run `sudo nixos-rebuild switch --flake .` from that folder, and Poise appears as a session in the login screen.
+
+The module also sets up screen sharing, polkit and the password check for `swaylock`, and installs a
+terminal, a launcher, a screen lock and tools for screenshots, the clipboard and brightness. Set
+`programs.poise.extraPackages` to choose those programs yourself.
+
+There is no Home Manager module, and none is needed: Poise reads the sway config that Home Manager
+writes.
 
 ### Any Linux with Nix
 
@@ -57,47 +63,59 @@ lock and the tools for screenshots, the clipboard and brightness; to choose them
 nix profile add github:meros/poise
 ```
 
-From a checkout it is `git clone https://github.com/meros/poise && cd poise && nix profile add .`
+Or from a checkout:
 
-### Stay on a release
-
-`github:meros/poise` is the newest `main`. A tag from the [list of
-releases](https://github.com/meros/poise/releases) keeps you on that version:
-
-```nix
-inputs.poise.url = "github:meros/poise/<tag>";
+```sh
+git clone https://github.com/meros/poise && cd poise && nix profile add .
 ```
 
-In a Nix profile, `nix profile add github:meros/poise/<tag>`. A tag never moves, so `nix flake update`
-and `nix profile upgrade` change nothing then. To update, read "What you must do" in the [release
-notes](RELEASE_NOTES.md). Then write the new tag in the flake and rebuild, or `nix profile remove poise`
-and add the new one, and [switch](#update). Posture has tags of its own; the notes say which two were
-tested together.
+You then set up the [login screen](#log-in) and [screen sharing](#screen-sharing) by hand.
+
+### Stay on one version
+
+`github:meros/poise` follows `main`. To stay on one version, add a release's tag or a commit:
+
+```nix
+inputs.poise.url = "github:meros/poise/<tag or commit>";
+```
+
+With a Nix profile, use `nix profile add github:meros/poise/<tag or commit>`.
+
+Neither ever moves, so `nix flake update` and `nix profile upgrade` leave them alone. To move to another
+version:
+
+1. Read "What you must do" in the [release notes](RELEASE_NOTES.md).
+2. Write the new tag or commit in your flake and rebuild. With a profile, run `nix profile remove poise` and
+   add the new one.
+3. [Switch](#update) to the new build.
+
+The release notes say which version of Posture goes with each release.
 
 ### What you get
 
-`poise`, `poisectl` (its command line tool), `poise-host` and `poise-session` (what the login screen
-starts), and the X11 support. Panels, launchers, lock screens and terminals are your own choice, as
-with sway. There is no Home Manager module: Poise reads the sway config that Home Manager writes.
+The package contains `poise`, its command line tool `poisectl`, the X11 support, and two programs
+that the login session uses: `poise-session`, which the login screen starts, and `poise-host`, which
+keeps your apps open while Poise is replaced. As with sway, the panel, launcher, lock screen and
+terminal are up to you.
 
 ## Try it first
 
-Nothing here touches your session:
+Neither of these touches your session:
 
 ```sh
-poise --check-config              # reads your config and says what Poise does not support
-poise --nested --exec alacritty   # Poise in a window
+poise --check-config         # reads your config and names what has no effect in Poise
+poise --nested --exec foot   # runs Poise in a window, with any terminal you have
 ```
 
-Without a config of its own, Poise reads `~/.config/sway/config`. In a window it does not run that
-file's `exec` lines at the start; a reload runs `exec_always`. Your running compositor takes its own
-key bindings first, so a binding that both have may never reach the window.
+Without a config of its own, Poise reads `~/.config/sway/config`. In a window it skips that file's
+`exec` lines at the start, but a reload runs `exec_always`. The compositor you are in sees keys
+first, so a binding that both have may never reach the window.
 
 ## Log in
 
-**A login screen that reads session files** (GDM, SDDM, tuigreet with `--sessions`) shows Poise once
-it finds `share/wayland-sessions/poise.desktop` from the package. On NixOS the module does this. For
-a NixOS without a login screen:
+**A login screen that lists sessions** (GDM, SDDM, tuigreet with `--sessions`) shows Poise once it
+finds the package's `share/wayland-sessions/poise.desktop`. The NixOS module takes care of that. On
+a NixOS without a login screen, add one:
 
 ```nix
 services.greetd = {
@@ -107,58 +125,70 @@ services.greetd = {
 };
 ```
 
-**A login screen that starts one command** (greetd without a list) should start `poise-session`.
-With a log in the journal:
+**A login screen that runs one command** (greetd without a list) should run `poise-session`. To get
+its log in the journal:
 
 ```sh
 exec systemd-cat -t poise-session poise-session
 ```
 
-At the login Poise runs your config's `exec` lines, gives the systemd user session its environment
-and starts `poise-session.target`. Log out with `exit` (Super+Shift+E without a config).
+Keep your old session in the login screen as a way back. If Poise does not come up, press
+Ctrl+Alt+F2, log in on that console and see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#ways-out).
 
-**The first screen.** With a sway config you see your own desktop. Without any config the desktop is
-empty, with a note that names the keys: Super+Return for a terminal, Super+D to start a program,
-Super+Ctrl+L to lock. They start what is installed. [SETTINGS.md](SETTINGS.md#keys-without-a-config)
-has all of them, and how to make a config of your own.
+At login, Poise passes its environment to the systemd user session, starts `poise-session.target`
+and runs the `exec` lines of your config. With a sway config you see your own desktop. Without a
+config the desktop is empty, and a note names the first keys: Super+Return for a terminal, Super+D
+for a launcher and Super+Ctrl+L to lock. They start whichever program is installed.
+[SETTINGS.md](SETTINGS.md#keys-without-a-config) lists the rest and shows how to turn them into a
+config of your own.
 
-**Take a way back with you.** Keep the old session in the login screen. If Poise does not come up,
-press Ctrl+Alt+F2, log in there and see [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+Log out with the `exit` command, which is Super+Shift+E without a config.
 
 ## Screen sharing
 
-On NixOS the module sets it up. A share asks with `fuzzel` which screen or window to show; for another
-program, set `xdg.portal.wlr.settings.screencast.chooser_cmd`, with its full path.
+On NixOS the module sets it up. When an app wants to share, `fuzzel` asks which screen or window to
+show. To use another program, set `xdg.portal.wlr.settings.screencast.chooser_cmd` to its full path.
 
-Elsewhere, install `xdg-desktop-portal`, `xdg-desktop-portal-wlr` for the screen and
-`xdg-desktop-portal-gtk` for the rest. `share/xdg-desktop-portal/poise-portals.conf` in the package
-says which of them does what.
+On other distributions, install `xdg-desktop-portal`, `xdg-desktop-portal-wlr` for the screen and
+`xdg-desktop-portal-gtk` for everything else, then follow
+[SCREEN_CAPTURE.md](SCREEN_CAPTURE.md#screen-sharing).
 
 ## Update
 
-On NixOS, `nix flake update poise` in your system's flake and then `nixos-rebuild switch`. In a Nix
-profile, `nix profile upgrade poise` (in a checkout, `git pull` first). Then, in the running session:
+First build the new version. On NixOS, from the folder of your system's flake:
+
+```sh
+nix flake update poise
+sudo nixos-rebuild switch --flake .
+```
+
+With a Nix profile (in a checkout, `git pull` first):
+
+```sh
+nix profile upgrade poise
+```
+
+Then move the running session to it:
 
 ```sh
 poise-host ctl switch
 ```
 
-Your apps stay open. `ctl switch` answers after about ten seconds, when the new build has shown that
-it runs. If it does not, the old one comes back without help. A login works too: the next one starts
-the new build. `poise-host` itself is only replaced at a login. More in
-[LIVE_SWITCH.md](LIVE_SWITCH.md).
+Your apps stay open. The command answers after about ten seconds, once the new build has proved that
+it runs; if it fails, the old build comes back by itself. [LIVE_SWITCH.md](LIVE_SWITCH.md) explains
+how. Logging out and in works too, and is the only way to replace `poise-host` itself.
 
-**Have one Poise, not two.** With one in a Nix profile and one from the NixOS module, a login starts
-the one that your shell finds first, which is usually the profile's. Then a `nixos-rebuild` seems to
-change nothing. `type -a poise` shows what there is, and `nix profile remove poise` leaves the
-module's; log in again after that. `poisectl report` says it too, and also when an update still waits
-for `ctl switch`.
+**Have one Poise, not two.** If Poise is installed both in a Nix profile and through the NixOS
+module, login starts the one that your shell finds first. That is usually the profile's, so
+`nixos-rebuild` seems to change nothing. `type -a poise` lists what is there. Run
+`nix profile remove poise` to keep the module's, then log in again. `poisectl report` also points
+out a second Poise, or an update that waits for `ctl switch`.
 
 ## Go back
 
-| To | Do |
+| To get | Do |
 | --- | --- |
-| The build before, now | `poise-host ctl back` |
-| The build before, from the next login | `nixos-rebuild switch --rollback`, or `nix profile rollback` |
-| A login without `poise-host` | `touch ~/.config/poise/no-host` |
-| No Poise | Choose another session, then take the module out, or `nix profile remove poise` |
+| The previous build, in this session | `poise-host ctl back` |
+| The previous build, from the next login | `sudo nixos-rebuild switch --rollback`, or `nix profile rollback` |
+| A login without `poise-host` | `mkdir -p ~/.config/poise && touch ~/.config/poise/no-host` |
+| No Poise at all | Choose another session, then remove the module or run `nix profile remove poise` |

@@ -1,4 +1,4 @@
-//! The settle rule in the retro look (docs/ENGINE_AND_SHELL.md, "The settle rule"). The engine holds
+//! The settle rule in the retro look (docs/internals/ENGINE_AND_SHELL.md, "The settle rule"). The engine holds
 //! a layout change until its clients have answered; meanwhile the windows it holds, and the tiled
 //! windows of their spaces, stay where they were last drawn, and a new window it holds is not
 //! drawn. When it lets them go they all jump to their new places in one frame: the retro look does

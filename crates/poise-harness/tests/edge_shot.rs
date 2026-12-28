@@ -83,7 +83,7 @@ fn the_edge_look_of_a_sway_config() {
     shoot(&mut clients, "9-scratchpad");
 }
 
-/// The tile drag (docs/TILED_DRAG.md) with the same config: a drop at an edge, one in the
+/// The tile drag (docs/internals/LAYOUT_ENGINE.md) with the same config: a drop at an edge, one in the
 /// centre and one on tabs, each with the pointer still down and after it was let go.
 #[test]
 #[ignore = "draws pictures of a given config; see the module docs"]
@@ -424,7 +424,7 @@ fn the_workspace_switcher() {
     shoot("5-there");
 }
 
-/// The overview of the workspaces (docs/STEP_BACK.md) with the same config: open, on the way, a
+/// The overview of the workspaces (docs/OVERVIEW.md) with the same config: open, on the way, a
 /// mark on another workspace, a window that is carried to another one and to the empty last
 /// place, and one of them on its way there.
 #[test]
