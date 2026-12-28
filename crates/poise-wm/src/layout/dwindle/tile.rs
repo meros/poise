@@ -26,6 +26,8 @@ impl Split {
     pub fn halves(&self, area: Rect, gap: f32) -> [Rect; 2] {
         let across = self.orientation == SplitOrientation::Horizontal;
         let length = if across { area.w } else { area.h };
+        // A place smaller than the gap is all gap: the second half does not go past its end.
+        let gap = gap.min(length);
         let first = usable(length, gap) * self.ratio;
         let second = (length - first - gap).max(0.0);
         if across {

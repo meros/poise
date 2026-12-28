@@ -258,6 +258,32 @@ fn a_move_and_the_way_back_trade_with_the_same_window() {
     assert_eq!(focused(&wm), "a");
 }
 
+/// Dwindle halves until a place is smaller than the gap. What is in it then stays in it, and does not
+/// come nearer to the windows beside it than the one that the move changed places with.
+#[test]
+fn a_place_smaller_than_the_gap_keeps_its_windows() {
+    let mut wm = desk(1);
+    wm.set_gaps(10.0, 0.0);
+    run(&mut wm, "poise_engine dwindle; open a; open b; focus left");
+    for i in 0..11 {
+        run(&mut wm, &format!("open w{i}"));
+    }
+    for i in 0..11 {
+        let place = rect(&wm, &format!("w{i}"));
+        assert!(
+            place.right() <= 495.0 && place.bottom() <= 490.0,
+            "w{i}: {place:?}"
+        );
+    }
+
+    run(&mut wm, "[title=\"^w0$\"] focus");
+    let before = in_order(&wm);
+    run(&mut wm, "move right");
+    assert_ne!(in_order(&wm), before);
+    run(&mut wm, "move left");
+    assert_eq!(in_order(&wm), before);
+}
+
 #[test]
 fn a_group_goes_as_one_or_not_at_all() {
     let group = "open a; open b; splitv; open c; focus parent";
