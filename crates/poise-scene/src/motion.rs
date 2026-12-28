@@ -37,6 +37,9 @@ pub enum Transition {
     Jump,
     /// There at once, held by a finger or the pointer. The scene measures the velocity.
     Follow,
+    /// The same for something that may still be on its way: it goes along with the finger at once,
+    /// and the rest of that way runs out meanwhile, so that it does not jump into the hand.
+    Take,
     /// On a spring. It starts with the velocity of what was followed until now, or else with
     /// that of the spring that runs already.
     Spring(SpringConfig),
@@ -213,12 +216,12 @@ impl<const N: usize> Moving<N> {
     pub(crate) fn aim(&mut self, goal: [f64; N], how: Transition, when: When) -> bool {
         let same = (0..N).all(|i| (goal[i] - self.goal[i]).abs() < 1e-9);
         match how {
-            Transition::Jump | Transition::Follow => {
+            Transition::Jump | Transition::Follow | Transition::Take => {
                 let changed = !same || self.left.is_some();
                 self.goal = goal;
-                self.left = None;
-                let held = self.held.take().filter(|_| how == Transition::Follow);
-                if how == Transition::Follow {
+                self.left.take_if(|_| how != Transition::Take);
+                let held = self.held.take().filter(|_| how != Transition::Jump);
+                if how != Transition::Jump {
                     let held = self.held.insert(held.unwrap_or_default());
                     held.record(when.sample_ms, goal);
                 }
@@ -734,7 +737,7 @@ impl SceneGraph {
     }
 
     /// Whether fingers or the pointer had the view of `id` when it was told last
-    /// ([`Transition::Follow`]).
+    /// ([`Transition::Follow`], [`Transition::Take`]).
     #[must_use]
     pub fn view_held(&self, id: SceneNodeId) -> bool {
         (self.motion.views.get(&id)).is_some_and(|v| v.values.held.is_some())
@@ -891,6 +894,27 @@ mod tests {
     }
 
     /// Another pivot says the same view in other numbers: nothing is seen to jump.
+    /// Fingers that take what is still on its way have it where it is, and it goes along with them.
+    #[test]
+    fn what_is_taken_on_its_way_does_not_jump() {
+        let (mut scene, id) = scene();
+        let pivot = Point::ZERO;
+        scene.move_view(id, view_at(0.0, 1.0), pivot, Transition::Jump, 0);
+        let spring = Transition::Spring(SPRING);
+        scene.move_view(id, view_at(100.0, 1.0), pivot, spring, 0);
+        scene.tick(0.03);
+        let x = |scene: &SceneGraph| scene.node_view(id).expect("a view").offset.x;
+        let before = x(&scene);
+        assert!(before > 5.0 && before < 95.0);
+        scene.move_view(id, view_at(110.0, 1.0), pivot, Transition::Take, 30);
+        assert!((x(&scene) - before - 10.0).abs() < 0.01);
+        for _ in 0..60 {
+            scene.tick(0.02);
+        }
+        assert!((x(&scene) - 110.0).abs() < 0.3);
+        assert!(scene.view_held(id));
+    }
+
     #[test]
     fn a_view_keeps_its_place_when_its_pivot_changes() {
         let (mut scene, id) = scene();

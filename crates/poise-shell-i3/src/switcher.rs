@@ -182,6 +182,13 @@ impl Switcher {
         self.changes += 1;
     }
 
+    /// Whether `wm` shows the workspace that it ended on.
+    #[must_use]
+    pub fn has_landed(&self, wm: &WmState) -> bool {
+        let shown = wm.outputs.get(&self.output).map(|o| o.active_workspace);
+        shown == Some(self.picked())
+    }
+
     /// What goes to the picked workspace. Nothing when that is where the user is.
     #[must_use]
     pub fn target(&self, wm: &WmState) -> Option<WmCommand> {

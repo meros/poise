@@ -115,6 +115,7 @@ pub(super) fn desktop(
         focus: wm.focused_window().map_or(Focus::None, Focus::Window),
         previews,
         overviews: Vec::new(),
+        arrangement: 0,
     };
     // Live is what is drawn.
     let live: Vec<bool> = desktop

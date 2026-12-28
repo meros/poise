@@ -212,6 +212,9 @@ The window manager says why something moved, and the look picks the movement:
 | `SettleFast` | The same, after a resize key | A spring that arrives in about a frame |
 | `Jump` | It has nowhere to come from | No motion |
 
+A finger that takes something still on its way does not make it jump: it goes along with the finger, and
+the rest of that way runs out meanwhile.
+
 The speed counts by when the samples came, not by when frames were drawn. If the finger rested for 50 ms
 before the release, the spring starts from rest. Neither the window manager nor the look handles a speed
 itself; the scene does.
@@ -372,6 +375,40 @@ is.
 - **A view is a camera** (`Camera` in `poise-desktop/src/camera.rs`). `to_screen` and `to_canvas` convert
   between a workspace and the screen, and nothing else does.
 - **Programs hear that the overview opened or closed from one place,** whatever caused it.
+
+- **One arrangement at a time.** An overview, a switcher or a swipe that begins ends the others, also
+  one that still settles (`Stage::begin`). A swipe or a switcher that settles ends too when something
+  else switches the workspace meanwhile.
+
+### A workspace out of sight has no place
+
+A workspace has a place on the screen only while something of it is seen: more than 2 % opaque, with a
+window on its screen. When another arrangement shows the workspaces, or a hidden workspace shows:
+
+- **What is seen goes on** from where it is drawn, and as fast.
+- **What is not seen starts anew,** where the arrangement has it come in (`Space::enter_from`). In the
+  overview that is its place in the grid seen from near, in the switcher one place along the row, and in
+  a swipe beside the screen. In a plain switch it is a little below its place. Its windows are in their
+  places at once.
+
+`Desktop::arrangement` numbers the arrangements. The look applies the rule in one place, `enter` in
+`poise-look-edge/src/reconciler/sight.rs`. The look `retro` remembers nothing, so there it always holds.
+
+| A workspace | Its place on the screen |
+| --- | --- |
+| Beside the screen, or not faded in yet, in an arrangement that is still up | Kept. The row, the grid and a swipe are each larger than the screen and move as a whole |
+| Of an overview that closes and is opened again | Kept: it is the same grid |
+| Half faded or half on the screen when something interrupts | Kept: it is seen |
+| Seen when its arrangement is given up, and hidden by the window manager | It fades out where it is |
+| Seen when fingers take it | It goes along with them, and the rest of its way runs out meanwhile (`Transition::Take`) |
+| On another screen, or a screen of another size, than when it was seen last | None: the start is computed from the screen it is on now |
+| Hidden, with a [pin](../PINS.md) or a capture of it | None. These draw the windows themselves and do not ask where the workspace is |
+
+What is inside a workspace is its content and is kept while it is hidden: how far a strip is scrolled,
+the places of floating windows, the zoom of a stack and what is fullscreen. The window manager has all
+of that, also through a live switch, which starts without any place on the screen.
+
+`poise-shell-i3/src/laws/sight.rs` checks this frame by frame, also on random input.
 
 ### The overview
 

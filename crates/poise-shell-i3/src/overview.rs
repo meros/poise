@@ -116,6 +116,8 @@ pub(crate) struct NewPlace {
 /// The grid as it is on the screen: what the pointer and the keys find.
 #[derive(Debug, Clone, Default)]
 pub struct Arranged {
+    /// Each grid as it was laid out, and the place that it opens from.
+    grids: BTreeMap<OutputId, (Grid, usize)>,
     /// What can be marked, in reading order.
     pub tiles: Vec<Tile>,
     pub(crate) pictures: Vec<Picture>,
@@ -500,6 +502,14 @@ impl OverviewMode {
                 })
             };
             let grid = Grid::new(rect, usable, (0..places.count).map(extent).collect());
+            // Another grid under the fingers is no step of theirs: the pictures glide there.
+            let grid_stays =
+                (before.grids.get(&output)).is_none_or(|g| *g == (grid.clone(), front));
+            let motion = match self.motion {
+                Motion::Follow if !grid_stays => Motion::Settle,
+                motion => motion,
+            };
+            now.grids.insert(output, (grid.clone(), front));
             let last = places.count - 1;
             let mut labels = Vec::with_capacity(places.count);
             let mut outlines = Vec::new();
@@ -510,7 +520,8 @@ impl OverviewMode {
                 // One that comes while the others are here already comes in its place.
                 let joins = !before.pictures.is_empty()
                     && before.pictures.iter().all(|p| p.workspace != ws);
-                let picture = self.show_picture(desktop, wm, &grid, (ws, i, front), rect, joins);
+                let picture =
+                    self.show_picture(desktop, wm, &grid, (ws, i, front), (rect, motion), joins);
                 now.pictures.extend(picture);
                 self.add_tiles(&mut now.tiles, desktop, wm, &grid, (ws, i), output);
                 let empty = !(desktop.placements()).any(|p| {
@@ -542,7 +553,7 @@ impl OverviewMode {
             now.places.insert(output, places);
             let new_place = grid.pictures[last];
             let near = grid.step_in(front).view(0.0, Motion::Settle);
-            let view = between(near, View::REST, t, self.motion);
+            let view = between(near, View::REST, t, motion);
             now.new_places.push(NewPlace {
                 output,
                 rect: new_place,
@@ -659,7 +670,7 @@ impl OverviewMode {
         wm: &WmState,
         grid: &Grid,
         (ws, i, front): (WorkspaceId, usize, usize),
-        rect: Rect,
+        (rect, motion): (Rect, Motion),
         joins: bool,
     ) -> Option<Picture> {
         let t = self.progress.clamp(0.0, 1.0);
@@ -678,7 +689,7 @@ impl OverviewMode {
             } else {
                 seen(grid.near(i, front))
             };
-            let view = between(start, far, t, self.motion);
+            let view = between(start, far, t, motion);
             Place {
                 view,
                 clip: rect,

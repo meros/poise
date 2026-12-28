@@ -153,6 +153,13 @@ impl WorkspaceSwipe {
             .map(|s| s.id)
     }
 
+    /// Whether `wm` shows the workspace that it is on, or settles on.
+    #[must_use]
+    pub fn goes_with(&self, wm: &WmState) -> bool {
+        let shown = wm.outputs.get(&self.output).map(|o| o.active_workspace);
+        shown == Some(self.settle.map_or(self.from.id, |(to, _)| to))
+    }
+
     fn members(&self) -> impl Iterator<Item = &Member> {
         std::iter::once(&self.from)
             .chain(self.prev.as_ref())
@@ -166,11 +173,16 @@ impl WorkspaceSwipe {
 
     /// How `workspace`, one of the members, is seen now.
     fn camera(&self, workspace: WorkspaceId) -> Camera {
+        self.camera_at(workspace, self.shift)
+    }
+
+    /// The same when the fingers moved them by `shift`.
+    fn camera_at(&self, workspace: WorkspaceId, shift: f32) -> Camera {
         let w = self.area.w;
         let is = |m: &Option<Member>, ws| m.as_ref().is_some_and(|m| m.id == ws);
         // How far to the right of the first one it is.
         let place = |ws| f32::from(i8::from(is(&self.next, ws)) - i8::from(is(&self.prev, ws)));
-        let shift = self.settle.map_or(self.shift, |(to, _)| -w * place(to));
+        let shift = self.settle.map_or(shift, |(to, _)| -w * place(to));
         Camera {
             pivot: self.area.center(),
             offset: Point::new(shift + w * place(workspace), 0.0),
@@ -192,11 +204,15 @@ impl WorkspaceSwipe {
             let scroll = wm
                 .strip_scroll(ws)
                 .filter(|_| space.id == SpaceId::from(ws));
-            let camera = self.camera(ws).scrolled(scroll.unwrap_or(0.0));
+            let seen = |camera: Camera| {
+                let camera = camera.scrolled(scroll.unwrap_or(0.0));
+                camera.view(1.0, motion)
+            };
             let place = Place {
-                view: camera.view(1.0, motion),
+                view: seen(self.camera(ws)),
                 clip: self.area,
-                enter_from: None,
+                // The neighbours lie beside the screen.
+                enter_from: Some(seen(self.camera_at(ws, 0.0))),
             };
             Some((space.id, place))
         });

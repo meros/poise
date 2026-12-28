@@ -28,6 +28,9 @@ version; older versions get none, and no support is promised ([../CONTRIBUTING.m
   See [the parts beside the windows](SETTINGS.md#the-parts-beside-the-windows).
 - **For panels:** Tags have the glass `tab-strip`, as titles do. Before, they took over the glass of a
   surface named `posture-bar`.
+- **Workspaces come in from the right place:** In the overview and the workspace switcher, a workspace
+  that was out of sight no longer starts from where it was last. What you see never jumps when you
+  interrupt a motion with a key or with your fingers.
 
 ## 0.10.0
 

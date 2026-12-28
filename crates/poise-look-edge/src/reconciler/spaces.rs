@@ -3,11 +3,12 @@
 
 use poise_desktop::{Desktop, FrameKind, Item, Motion, Shown, SpaceId, View};
 use poise_math::Rect;
-use poise_scene::{NodeView, SceneGraph, SceneNodeId, SceneNodeKind, Transition};
+use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, Transition};
 use poise_shell::{Edges, World};
 use poise_types::{OutputId, WindowId};
 
 use super::nodes::ungroup;
+use super::sight;
 use super::{SceneReconciler, WindowVisualState};
 use crate::passage::{self, Part};
 
@@ -36,6 +37,8 @@ pub(super) struct SpaceSeen {
     /// How far its strip was scrolled, when it showed whole and in its place: not in an overview,
     /// a switcher or beside another one in a swipe.
     pub(super) plain: Option<poise_math::Point>,
+    /// Where it was told to go.
+    pub(super) to: View,
 }
 
 /// Whether anything shows of a space that is not meant to: it still fades out in its `group`.
@@ -214,6 +217,7 @@ impl SceneReconciler {
         scene: &mut SceneGraph,
         now_ms: u64,
     ) {
+        self.entered.clear();
         let all_outputs = world.outputs().map(|(_, o)| o.rect).reduce(Rect::union);
         // Spaces that are gone.
         let gone: Vec<SpaceId> = self
@@ -235,7 +239,9 @@ impl SceneReconciler {
             let target = match part {
                 Some(Part::Sinks) => passage::below(space),
                 Some(Part::Rises | Part::Travels) => passage::whole(space),
-                None => space.view,
+                None => {
+                    (self.fades_where_it_is(desktop, world, space, scene)).unwrap_or(space.view)
+                }
             };
             // What sinks or rises stays on its own output.
             let clip_to = (space.output.filter(|_| below_other))
@@ -253,11 +259,7 @@ impl SceneReconciler {
             let in_use = space.picture.is_some()
                 || desktop.items.iter().any(|i| i.space() == Some(space.id));
             let seen = self.spaces_seen.get(&space.id).copied();
-            let to = NodeView {
-                offset: target.offset,
-                scale: target.scale,
-                opacity: target.opacity,
-            };
+            let to = sight::node_view(target);
             let transition = if self.journeys.crossed(space.id) {
                 Transition::Jump
             } else {
@@ -268,7 +270,8 @@ impl SceneReconciler {
                     self.spring_for(target.motion)
                 }
             };
-            let group = match self.space_groups.get(&space.id).copied() {
+            let before = self.space_groups.get(&space.id).copied();
+            let group = match before {
                 Some(group) => Some(group),
                 None if in_use && moved => {
                     let clip = scene.add_node(
@@ -289,32 +292,16 @@ impl SceneReconciler {
                         },
                         clip_to,
                     );
-                    // From where it was last drawn: at rest, or out of sight at the place it
-                    // comes in from.
-                    let start = if part == Some(Part::Sinks) {
-                        passage::whole(space)
-                    } else if part == Some(Part::Rises) {
-                        passage::below(space)
-                    } else if seen.is_some_and(|s| s.visible) {
-                        View::REST
-                    } else {
-                        space.enter_from.unwrap_or(View {
-                            opacity: 0.0,
-                            ..target
-                        })
-                    };
-                    let from = NodeView {
-                        offset: start.offset,
-                        scale: start.scale,
-                        opacity: start.opacity,
-                    };
-                    scene.move_view(group, from, space.pivot, Transition::Jump, now_ms);
                     self.space_groups.insert(space.id, group);
                     Some(group)
                 }
                 None => None,
             };
             if let Some(group) = group {
+                let new = before.is_none();
+                let on = (desktop, world);
+                let transition =
+                    self.enter(on, (space, target), (group, new), transition, scene, now_ms);
                 // A strip is scrolled together with its windows, so it waits when they do. What
                 // fingers let go of does not: it goes back from where they had it.
                 let stays = waits
@@ -328,7 +315,7 @@ impl SceneReconciler {
                     scene.move_view(group, to, space.pivot, transition, now_ms);
                 }
                 // Nobody means what goes away.
-                let hits = (part == Some(Part::Sinks)).then_some(Rect::ZERO);
+                let hits = (!target.is_visible()).then_some(Rect::ZERO);
                 scene.set_hit_place(group, hits);
                 let back = !moved && !stays && scene.node_view_settled(group);
                 if !in_use || back {
@@ -372,6 +359,7 @@ impl SceneReconciler {
                     visible: space.view.is_visible(),
                     output: space.output,
                     plain: passage::shows_plainly(space).then_some(space.view.offset),
+                    to: target,
                 },
             );
         }
