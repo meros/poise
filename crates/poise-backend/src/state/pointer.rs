@@ -149,7 +149,7 @@ impl PoiseState {
                 }
                 // Virtual focus origin `pointer_pos - hit.local_pos` so Smithay delivers the
                 // exact inverse-transformed `hit.local_pos` to Wayland clients under scaling,
-                // rotation, 3D perspective, `workspace_transform`, and interactive clones.
+                // rotation, 3D perspective and interactive clones.
                 let origin_x = f64::from(self.pointer_pos.x) - f64::from(h.local_pos.x);
                 let origin_y = f64::from(self.pointer_pos.y) - f64::from(h.local_pos.y);
                 Some((

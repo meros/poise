@@ -235,7 +235,6 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::Pin(_)
         | WmCommand::ReloadConfig
         | WmCommand::LayerEffects { .. }
-        | WmCommand::WorkspaceTransform { .. }
         | WmCommand::Undo
         | WmCommand::Redo => (&[ArrangeWindows], Reach::Session),
         WmCommand::Focus

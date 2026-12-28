@@ -229,7 +229,7 @@ pub struct SceneNode {
     pub z_index: i32,
     pub visible: bool,
     /// When `Some`, this node is only drawn on the output covering this rectangle (used so a
-    /// `workspace_transform` pushed past its output's edge does not bleed onto a neighbour).
+    /// workspace moved past its output's edge does not bleed onto a neighbour).
     pub only_output: Option<Rect>,
     /// Who a pointer hit on this node belongs to (contract 1). Not drawn, so it damages nothing.
     pub hit: HitTag,

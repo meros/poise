@@ -138,15 +138,6 @@ impl WmState {
                 namespace,
                 directives,
             } => self.change_layer_effects(namespace, &directives, events)?,
-            WmCommand::WorkspaceTransform {
-                target,
-                scale,
-                alpha,
-                dx,
-                dy,
-            } => {
-                self.apply_workspace_transform(&target, scale, alpha, dx, dy, events)?;
-            }
             WmCommand::ForWindow(mut rule) => {
                 // As sway: a rule that is there already is not there twice.
                 if !self.window_rules.contains(&rule) {

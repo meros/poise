@@ -18,7 +18,6 @@ use crate::placed::At;
 use crate::state::WmState;
 use crate::tiled_drag::TiledDrag;
 use crate::tree::{Container, LayoutMode, WindowMeta, Workspace};
-use crate::workspace_transform::WorkspaceTransform;
 
 pub(super) fn desktop(
     wm: &WmState,
@@ -42,11 +41,6 @@ pub(super) fn desktop(
             .workspaces
             .keys()
             .map(|&ws| (ws, wm.hides_lone_border(ws)))
-            .collect(),
-        presented: wm
-            .workspaces
-            .keys()
-            .map(|&ws| (ws, Presented::of(wm, ws)))
             .collect(),
         resting: resting_focus(wm),
         zooms: wm
@@ -136,40 +130,6 @@ pub(super) fn desktop(
     desktop
 }
 
-/// How `workspace_transform` shows a workspace now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Presented {
-    Plainly,
-    Transformed,
-    /// Transformed, while another workspace is the active one of the output.
-    Peeking,
-}
-
-impl Presented {
-    fn of(wm: &WmState, ws: WorkspaceId) -> Self {
-        if away_transform(wm, ws).is_none() {
-            return Self::Plainly;
-        }
-        if wm.is_workspace_shown(ws) {
-            return Self::Transformed;
-        }
-        let visible = away_transform(wm, ws).is_some_and(|t| t.alpha > 0.001);
-        if visible {
-            Self::Peeking
-        } else {
-            Self::Plainly
-        }
-    }
-}
-
-/// The transform of `ws`, if it moves the workspace away from where it is at rest.
-fn away_transform(wm: &WmState, ws: WorkspaceId) -> Option<&WorkspaceTransform> {
-    wm.workspace_transforms
-        .get(&ws)
-        .filter(|t| t.active && !t.is_identity_target())
-        .filter(|_| wm.workspace_output_rect(ws).is_some())
-}
-
 /// The space of `ws`, or with `strip` false the still space above the strip of a workspace that
 /// scrolls one.
 fn space(wm: &WmState, ws: &Workspace, viewport: Option<&Viewport>, strip: bool) -> Space {
@@ -177,47 +137,20 @@ fn space(wm: &WmState, ws: &Workspace, viewport: Option<&Viewport>, strip: bool)
     let full = wm
         .workspace_output_rect(ws.id)
         .unwrap_or_else(|| wm.workspace_area(ws.id));
-    let view_at = |(scale, dx, dy): (f32, f32, f32), alpha: f32| View {
-        offset: Point::new(dx, dy),
-        scale: scale.max(0.01),
-        opacity: alpha.clamp(0.0, 1.0),
-        motion: Motion::Jump,
-    };
-    let away = away_transform(wm, ws.id);
     // A container that covers all outputs shows whatever workspace it is on.
     let covers_all = wm
         .global_fullscreen()
         .is_some_and(|id| wm.workspace_of(id) == Some(ws.id));
-    let at_rest = || {
-        if wm.is_workspace_shown(ws.id) || covers_all {
-            return View::REST;
-        }
-        // Out of sight, at the place it will come from.
-        let target = away.map(|t| (t.scale, t.dx, t.dy));
-        let staged = wm.workspace_transforms.get(&ws.id).and_then(|t| t.staged);
-        target
-            .or(staged)
-            .map_or(View::HIDDEN, |place| view_at(place, 0.0))
+    let view = if wm.is_workspace_shown(ws.id) || covers_all {
+        View::REST
+    } else {
+        View::HIDDEN
     };
-    let presented = Presented::of(wm, ws.id);
-    let view = match (away, presented) {
-        (Some(t), Presented::Transformed | Presented::Peeking) => {
-            view_at((t.scale, t.dx, t.dy), t.alpha)
-        }
-        _ => at_rest(),
-    };
-    let enter_from = away
-        .filter(|_| presented == Presented::Peeking)
-        .and_then(|t| t.entry_origin)
-        .map(|place| view_at(place, 0.0));
     // An engine with a strip wider than the output scrolls the whole space: windows keep their
     // rects, and what is off to the side is not drawn on the next output.
     let viewport = viewport.filter(|_| strip);
-    let (view, enter_from) = match viewport {
-        Some(v) => (scrolled(view, v.x), enter_from.map(|e| scrolled(e, v.x))),
-        None => (view, enter_from),
-    };
-    let clip = if away.is_some() || output.is_none() || viewport.is_some() {
+    let view = viewport.map_or(view, |v| scrolled(view, v.x));
+    let clip = if output.is_none() || viewport.is_some() {
         full
     } else {
         wm.total_output_bounds().unwrap_or(full)
@@ -232,7 +165,7 @@ fn space(wm: &WmState, ws: &Workspace, viewport: Option<&Viewport>, strip: bool)
         clip,
         pivot: full.center(),
         view,
-        enter_from,
+        enter_from: None,
         picture: None,
     }
 }
@@ -268,7 +201,6 @@ struct Builder<'a> {
     metrics: &'a BTreeMap<OutputId, LookMetrics>,
     no_metrics: LookMetrics,
     hidden_borders: BTreeMap<WorkspaceId, bool>,
-    presented: BTreeMap<WorkspaceId, Presented>,
     resting: Vec<NodeId>,
     /// The windows that their layout shows larger or smaller.
     zooms: BTreeMap<NodeId, f32>,
@@ -605,11 +537,7 @@ impl Builder<'_> {
                 outer.w,
                 (outer.h - titles).max(0.0),
             ),
-            shown: if self.titles_faded(container) {
-                Shown::Hidden
-            } else {
-                self.shown(id)
-            },
+            shown: self.shown(id),
             in_fullscreen: wm.fullscreen_ancestor(id).is_some(),
             motion: Motion::Jump,
             frame: Frame {
@@ -625,21 +553,6 @@ impl Builder<'_> {
             kind,
             slots,
         })
-    }
-
-    /// A container that covers all outputs is drawn at rest whatever its workspace's transform
-    /// says, but the look fades its titles with that transform. So they are not drawn while the
-    /// transform fades out a workspace that is shown. One that is not shown is plainly hidden,
-    /// and the look draws its titles as they are.
-    fn titles_faded(&self, container: &Container) -> bool {
-        let wm = self.wm;
-        let ws = container.workspace;
-        let covered_all = wm
-            .global_fullscreen()
-            .is_some_and(|id| wm.workspace_of(id) == Some(ws));
-        covered_all
-            && self.presented.get(&ws) == Some(&Presented::Transformed)
-            && away_transform(wm, ws).is_some_and(|t| t.alpha <= 0.001)
     }
 
     fn slots(
@@ -691,21 +604,16 @@ impl Builder<'_> {
 
     /// The space of `container`'s workspace. A dialog of a container that covers all outputs is
     /// drawn above it even from a workspace that is not shown, so then it is in that container's
-    /// space. It still moves with a transform of its own workspace.
+    /// space.
     fn space_of(&self, container: &Container) -> Option<poise_desktop::SpaceId> {
         let wm = self.wm;
         if wm.is_scratchpad_hidden(container.id) {
             return None;
         }
         let ws = container.workspace;
-        let plainly_away = !wm.is_workspace_shown(ws)
-            && self
-                .presented
-                .get(&ws)
-                .is_none_or(|p| *p == Presented::Plainly);
         let covering = wm
             .global_fullscreen()
-            .filter(|_| plainly_away && wm.is_above_fullscreen(container.id))
+            .filter(|_| !wm.is_workspace_shown(ws) && wm.is_above_fullscreen(container.id))
             .and_then(|global| wm.workspace_of(global));
         let ws = covering.unwrap_or(container.workspace);
         // Floating and fullscreen windows stay where they are on the output while a strip under
@@ -754,7 +662,7 @@ impl Builder<'_> {
         }
     }
 
-    /// Layer of a window, low to high: peeking workspaces, tiles, what floats, fullscreen, and
+    /// Layer of a window, low to high: tiles, what floats, fullscreen, and
     /// dialogs of what is fullscreen, and what the pointer carries. These are the heights that the
     /// reconciler draws at.
     fn height(&self, id: NodeId) -> i32 {
@@ -764,10 +672,6 @@ impl Builder<'_> {
         if carried.is_some() && window() == carried {
             return 1000;
         }
-        let presented = wm
-            .workspace_of(id)
-            .and_then(|ws| self.presented.get(&ws).copied())
-            .unwrap_or(Presented::Plainly);
         let fullscreen = wm.fullscreen_ancestor(id).is_some();
         let floating = self.floating_index(id);
         let step = |band: usize, most: usize| {
@@ -775,19 +679,18 @@ impl Builder<'_> {
                 (index * (band / len.max(1)).clamp(1, most)).min(band) as i32
             })
         };
-        match presented {
-            Presented::Peeking if fullscreen || floating.is_none() => -80,
-            Presented::Peeking => -70 + step(55, 5),
-            // Among the other workspaces of a switcher, and below the bar.
-            Presented::Transformed if fullscreen => 10,
-            _ if fullscreen => 500,
+        if fullscreen {
+            500
+        } else if floating.is_none() {
             // What the user moved last is above the other tiles and their titles.
-            _ if floating.is_none() && wm.is_lifted(id) => 30,
-            _ if floating.is_none() => 10,
+            if wm.is_lifted(id) { 30 } else { 10 }
+        } else if wm.is_held_floating(id) {
             // Above what is fullscreen on any output it passes, and the dialogs of that.
-            _ if wm.is_held_floating(id) => 700,
-            _ if wm.is_above_fullscreen(id) => 510 + step(140, 10),
-            _ => 100 + step(140, 10),
+            700
+        } else if wm.is_above_fullscreen(id) {
+            510 + step(140, 10)
+        } else {
+            100 + step(140, 10)
         }
     }
 
@@ -805,7 +708,7 @@ impl Builder<'_> {
 /// floating containers share a band, below the next one.
 const fn titles_height(group: i32) -> i32 {
     match group {
-        100..500 | -70..-10 => group + 4,
+        100..500 => group + 4,
         _ => group + 8,
     }
 }

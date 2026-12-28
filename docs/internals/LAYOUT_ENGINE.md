@@ -33,7 +33,7 @@ the overview therefore adds an input and another view, and needs no second copy 
 Where a window is follows from the state alone:
 
 1. The **layout** gives each window a rectangle in the workspace's own coordinates.
-2. A **camera** maps the workspace to the screen. A swipe, `workspace_transform` and the overview are other
+2. A **camera** maps the workspace to the screen. A swipe, the switcher and the overview are other
    cameras over the same workspace.
 3. The **hand** overrides both: a window that the pointer carries is where the pointer has it.
 

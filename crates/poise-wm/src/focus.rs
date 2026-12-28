@@ -281,10 +281,6 @@ impl WmState {
             return;
         };
         let last = std::mem::replace(&mut out.active_workspace, ws);
-        // Also when it was shown already: `workspace N` asks to see it.
-        if let Some(t) = self.workspace_transforms.get_mut(&ws) {
-            t.on_shown();
-        }
         if last == ws {
             return;
         }

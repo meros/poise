@@ -116,9 +116,6 @@ pub enum WmEvent {
     LayerEffectsUpdated {
         namespace: String,
     },
-    WorkspaceTransformUpdated {
-        workspace: WorkspaceId,
-    },
     WindowAnnotated {
         window: WindowId,
     },

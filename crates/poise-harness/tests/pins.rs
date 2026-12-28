@@ -369,11 +369,6 @@ fn pins_make_room_for_the_overview_and_for_a_panels_switcher() {
     }
     assert_eq!(workspace(&comp), "1");
     assert_eq!(rects(&comp).len(), 1);
-    run(&comp, "workspace_transform 2 0.5 1 0 0");
-    assert_eq!(rects(&comp).len(), 0);
-    run(&comp, "workspace_transform 2 1 0 0 0");
-    comp.tick_ms(500.0);
-    assert_eq!(rects(&comp).len(), 1);
 }
 
 #[test]

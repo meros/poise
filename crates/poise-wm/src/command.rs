@@ -17,7 +17,6 @@ use crate::gaps::{GapChange, GapKind};
 use crate::id::{NodeId, OutputId, WindowId};
 use crate::layout::{Adjust, EngineCommand, LayoutEngineKind};
 use crate::tree::{AgentAnnotation, LayoutMode, WindowRule};
-use crate::workspace_transform::WorkspaceTransformTarget;
 
 pub use elsewhere::is_word_of_sway_only;
 pub(crate) use parse::parse_commands_with_text;
@@ -458,15 +457,6 @@ pub enum WmCommand {
     LayerEffects {
         namespace: String,
         directives: String,
-    },
-    /// SwayFX / Posture workspace presentation transform:
-    /// `workspace_transform <name|current> <scale> <alpha> [<dx> <dy>]`.
-    WorkspaceTransform {
-        target: WorkspaceTransformTarget,
-        scale: f32,
-        alpha: f32,
-        dx: f32,
-        dy: f32,
     },
     /// What Poise reads for the sake of sway's configs and does not do, and why. It fails.
     NoEffect(String),

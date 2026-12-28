@@ -2,11 +2,12 @@
 //! into style overrides, and lets the look draw it, as `poise-shell-i3` does. Only dev-dependencies
 //! use this crate.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
 
-use poise_desktop::{GroupId, ItemKey};
+use poise_desktop::{Desktop, GroupId, ItemKey, Motion, SpaceId, View};
 use poise_look_edge::{ReconcilerConfig, SceneReconciler, Surroundings};
+use poise_math::{Point, Rect};
 use poise_presence::{Presence, ProvenanceKind};
 use poise_scene::SceneGraph;
 use poise_shell::{OutputInfo, World};
@@ -21,6 +22,7 @@ pub struct LookRig {
     pub look: SceneReconciler,
     pub cache: DesktopCache,
     pub presence: Presence,
+    pub moved: Moved,
 }
 
 impl LookRig {
@@ -30,6 +32,7 @@ impl LookRig {
             look: SceneReconciler::new(config),
             cache: DesktopCache::default(),
             presence: Presence::default(),
+            moved: Moved::default(),
         }
     }
 
@@ -37,7 +40,7 @@ impl LookRig {
     pub fn reconcile(&mut self, wm: &WmState, scene: &mut SceneGraph, now_ms: u64) {
         let styles = self.presence.styles(wm);
         let metrics = self.look.output_metrics(wm.outputs.keys().copied());
-        let desktop = self.cache.desktop(wm, metrics, &styles);
+        let desktop = &self.moved.shown(self.cache.desktop(wm, metrics, &styles));
         let world = world_of(wm);
         let held = BTreeSet::new();
         let around = Surroundings {
@@ -50,6 +53,45 @@ impl LookRig {
     /// Start a provenance pulse on `window`, as the backend does after an agent acted on it.
     pub fn trigger_provenance_pulse(&mut self, window: WindowId, kind: ProvenanceKind, now: u64) {
         self.presence.trigger(window, kind, now);
+    }
+}
+
+/// Workspaces that show smaller, moved or see-through, as the shell's stage shows them in its
+/// overview and its switcher.
+#[derive(Debug, Clone, Default)]
+pub struct Moved(BTreeMap<SpaceId, (Rect, View, View)>);
+
+impl Moved {
+    /// Show the workspace `name` at `scale` and `opacity`, `dx` to the side. It comes in from
+    /// `from` to the side.
+    ///
+    /// # Panics
+    /// Without such a workspace on an output.
+    pub fn show(&mut self, wm: &WmState, name: &str, scale: f32, opacity: f32, dx: f32, from: f32) {
+        let view = |opacity, dx| View {
+            offset: Point::new(dx, 0.0),
+            scale,
+            opacity,
+            motion: Motion::Settle,
+        };
+        let id = wm.find_workspace_by_name(name).expect("workspace");
+        let output = wm.workspaces[&id].output.expect("on an output");
+        let on = (wm.outputs[&output].rect, view(opacity, dx), view(0.0, from));
+        self.0.insert(id.into(), on);
+    }
+
+    /// `desktop` with them.
+    #[must_use]
+    pub fn shown(&self, desktop: &Desktop) -> Desktop {
+        let mut desktop = desktop.clone();
+        for space in &mut desktop.spaces {
+            if let Some(&(clip, view, from)) = self.0.get(&space.id) {
+                space.clip = clip;
+                space.view = view;
+                space.enter_from = Some(from);
+            }
+        }
+        desktop
     }
 }
 

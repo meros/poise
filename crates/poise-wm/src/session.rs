@@ -14,7 +14,6 @@ use crate::homes::OutputRef;
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::state::{WmEvent, WmState};
 use crate::tree::{Container, ContainerKind, Output, Workspace};
-use crate::workspace_transform::WorkspaceTransform;
 
 /// Raise this when an older Poise could misread a session of this one. Poise ignores sessions with
 /// another number and lays the windows out as if they were new.
@@ -73,9 +72,6 @@ pub struct WmSession {
     pub homes: Option<BTreeMap<WorkspaceId, Vec<OutputRef>>>,
     #[serde(default)]
     pub last_active: Option<Vec<(OutputRef, WorkspaceId)>>,
-    /// The client that set them (`workspace_transform`) lives on and may take them back later.
-    #[serde(default)]
-    pub workspace_transforms: BTreeMap<WorkspaceId, WorkspaceTransform>,
     #[serde(default)]
     pub pins: crate::pins::Pins,
 }
@@ -113,12 +109,6 @@ impl WmState {
                     .map(|(output, id)| (output.clone(), *id))
                     .collect(),
             ),
-            workspace_transforms: self
-                .workspace_transforms
-                .iter()
-                .filter(|(_, t)| t.active || t.staged.is_some())
-                .map(|(id, t)| (*id, *t))
-                .collect(),
             pins: self.pins.clone(),
         }
     }
@@ -213,7 +203,6 @@ impl WmState {
         };
         self.previous_workspace = session.previous_workspace;
         self.previous_workspace_id = None;
-        self.take_transforms(session.workspace_transforms);
         self.pins = session.pins;
 
         self.focused_output = session.focused_output;

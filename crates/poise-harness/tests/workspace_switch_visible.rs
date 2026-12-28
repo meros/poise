@@ -1,10 +1,6 @@
-//! Tier 3: a workspace that posture's Meta+Tab switcher left faded out is drawn again when a
-//! binding or IPC switches to it, on the owner's desk (a panel at scale 2, a monitor at 1.25),
-//! also with a lock and an unlock in between.
-//!
-//! The switcher ends by fading out every workspace it did not pick (`workspace_transform <ws>
-//! 0.8 0 <dx> 0`), the one it came from included, while that one is still shown. Poise kept that
-//! transform, so a later `workspace 1` showed the workspace at opacity 0: no window was drawn.
+//! Tier 3: the workspace that the switcher left is drawn again when a binding or IPC switches to
+//! it, on the owner's desk (a panel at scale 2, a monitor at 1.25), also with a lock and an unlock
+//! in between.
 
 use std::time::Duration;
 
@@ -64,12 +60,12 @@ fn is(px: [u8; 4], argb: u32) -> bool {
 }
 
 #[test]
-fn a_workspace_the_switcher_faded_out_is_drawn_when_switched_to() {
+fn a_workspace_the_switcher_left_is_drawn_when_switched_to() {
     switch_back(false);
 }
 
 #[test]
-fn a_workspace_the_switcher_faded_out_is_drawn_when_switched_to_after_an_unlock() {
+fn a_workspace_the_switcher_left_is_drawn_when_switched_to_after_an_unlock() {
     switch_back(true);
 }
 
@@ -85,12 +81,11 @@ fn switch_back(with_lock: bool) {
     let px = middle(&comp, &dir, "start.png");
     assert!(is(px, RED), "workspace 1 at the start: {px:?}");
 
-    // posture-jump on the panel: open the row, Tab to workspace 5, release Super.
+    // Super+Tab to workspace 5, and let go of Super.
     for cmd in [
-        r#"workspace_transform "5" 0.8 0 1061 0"#,
-        r#"workspace_transform "1" 0.8 1 0 0; workspace_transform "5" 0.8 0.85 1061 0"#,
-        r#"workspace_transform "1" 0.8 0.85 -1061 0; workspace_transform "5" 0.8 1 0 0"#,
-        r#"workspace_transform "1" 0.8 0 -1061 0; workspace 5; workspace_transform "5" 1 1 0 0"#,
+        "poise_key 125 1",
+        "poise_workspace_switcher next",
+        "poise_key 125 0",
     ] {
         run(&comp, cmd);
         for _ in 0..30 {

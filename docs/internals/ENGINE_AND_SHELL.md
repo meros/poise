@@ -194,7 +194,7 @@ after 200 ms.
 
 Even scaling is allowed where it is the point: `poise_window_scale`, `poise_window_zoom`, a zoomed-out
 stack, the overview and the switcher, a tile in the hand, windows that open and close,
-`workspace_transform`, a window in a panel, and a workspace that another one replaces.
+a window in a panel, and a workspace that another one replaces.
 
 The code is in the look's cross-fade (`poise-look-edge/src/reconciler/resize.rs`) and the renderers'
 cross-fade shaders. The harness tests `never_stretch` and `resize_no_stretch` check every frame, and
@@ -348,9 +348,6 @@ is.
   over IPC is not aimed, so scripts behave the same at any time.
 - **A view is a camera** (`Camera` in `poise-desktop/src/camera.rs`). `to_screen` and `to_canvas` convert
   between a workspace and the screen, and nothing else does.
-- **`workspace_transform` belongs to the window manager,** because a workspace switch clears it in the
-  middle of a command list, and it decides which windows are live. The stage starts from wherever it put the
-  workspaces. One that arrives while the overview is open shows when the overview has closed.
 - **Programs hear that the overview opened or closed from one place,** whatever caused it.
 
 ### The overview

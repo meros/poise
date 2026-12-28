@@ -59,7 +59,7 @@ the next login.
 | --- | --- |
 | Wayland and X11 apps, panels, launchers | Stay open |
 | Workspaces, window tree, floating windows, focus, marks, scratchpad | Stay |
-| Layouts with their columns and ratios, `workspace_transform` | Stay |
+| Layouts with their columns and ratios | Stay |
 | Clipboard | Stays |
 | Keyboard layout, Caps Lock, Num Lock, binding mode | Stay |
 | A locked screen | Stays locked, with the lock screen connected. No window shows at any moment |

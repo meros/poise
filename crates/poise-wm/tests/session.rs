@@ -156,7 +156,6 @@ fn what_was_set_on_windows_and_workspaces_returns() {
     for line in [
         "[title=one] blur disable, shadows disable, poise_window_scale 0.5",
         "poise_engine master-stack",
-        "workspace_transform current 0.8 0.5 -100 0",
     ] {
         run(&mut old, line);
     }
@@ -171,16 +170,6 @@ fn what_was_set_on_windows_and_workspaces_returns() {
         new.workspaces[&ws].layout_engine,
         LayoutEngineKind::MasterStack
     );
-
-    // The transform is where it was going, and the next command still counts as a new one.
-    let transform = new.workspace_transforms[&ws];
-    assert!(transform.active);
-    assert_eq!(
-        (transform.scale, transform.alpha, transform.dx),
-        (0.8, 0.5, -100.0)
-    );
-    run(&mut new, "workspace_transform current 1 1 0 0");
-    assert!(new.workspace_transforms[&ws].revision > transform.revision);
 }
 
 /// Before 0.9 an agent could have workspaces of its own, without an output and with a size of

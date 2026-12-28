@@ -1716,6 +1716,7 @@ version = "0.10.0"
 dependencies = [
  "poise-desktop",
  "poise-look-edge",
+ "poise-math",
  "poise-presence",
  "poise-scene",
  "poise-shell",

@@ -163,7 +163,7 @@ fn a_covered_window_is_not_told() {
 }
 
 #[test]
-fn the_overview_and_a_peek_show_the_windows_of_other_workspaces() {
+fn the_overview_and_the_switcher_show_the_windows_of_other_workspaces() {
     let comp = desk();
     let mut app = open(&comp, "app");
     run(&comp, "workspace 2");
@@ -180,10 +180,11 @@ fn the_overview_and_a_peek_show_the_windows_of_other_workspaces() {
     pass(&comp, &mut app, 3_100.0);
     assert!(app.state.suspended, "after the overview");
 
-    // The rows of Super+Tab.
-    run(&comp, r#"workspace_transform "1" 0.8 0.85 -900 0"#);
+    // The row of Super+Tab.
+    run(&comp, "poise_key 125 1");
+    run(&comp, "poise_workspace_switcher next");
     pass(&comp, &mut app, 500.0);
-    assert!(!app.state.suspended, "in a peek");
+    assert!(!app.state.suspended, "in the switcher");
 }
 
 /// A suspended app may not draw. It has to at a new size, or it would come into sight at its old

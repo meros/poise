@@ -423,13 +423,7 @@ impl ShellI3 {
     fn pins_have_room(&self) -> bool {
         // Closed, the pictures are still on their way back to their places.
         let settles = !self.stage.at_rest() && self.stage.swipe_state().is_none();
-        if self.stage.arrangement() == Arrangement::Pictures || !self.stage.on_desktop() || settles
-        {
-            return false;
-        }
-        // A panel's workspace switcher shows other workspaces (`workspace_transform`).
-        !(self.wm.workspace_transforms.iter())
-            .any(|(ws, t)| t.active && t.alpha > 0.001 && !self.wm.is_workspace_shown(*ws))
+        self.stage.arrangement() != Arrangement::Pictures && self.stage.on_desktop() && !settles
     }
 
     /// The screen that `pin` is on now. `None`: it is not to be seen.

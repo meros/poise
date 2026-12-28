@@ -1,8 +1,8 @@
 //! The stage: how the workspaces are shown. It is the only place in the shell that writes
 //! `Space.view`.
 //!
-//! The WM's desktop says where every space is by itself: at rest, or where `workspace_transform`
-//! put it. The stage starts from that and shows the spaces in another arrangement: side by side
+//! The WM's desktop says where every space is by itself: at rest, or out of sight.
+//! The stage starts from that and shows the spaces in another arrangement: side by side
 //! while a swipe moves them ([`crate::swipe`]), or as the overview ([`crate::overview`]). What it
 //! gives the look is a copy of the desktop. `content`, `plan` and the desktop that the engine
 //! reads stay the WM's, so no app is told anything.
@@ -12,8 +12,7 @@
 //! a user's command means at any time is [`Stage::aim`].
 //!
 //! One place decides how a space is shown at any time. While the overview is up that is the
-//! stage: it keeps the places the spaces had when it opened, and a `workspace_transform` that
-//! comes meanwhile is kept by the WM and shows when the overview has closed. Only another
+//! stage: it keeps the places the spaces had when it opened. Only another
 //! workspace on an output, or another output, makes it start from the WM's places again.
 
 use std::collections::BTreeMap;

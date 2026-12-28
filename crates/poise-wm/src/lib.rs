@@ -32,7 +32,6 @@ pub mod tree;
 mod tree_layout;
 mod tree_ops;
 pub mod workspace_ops;
-pub mod workspace_transform;
 mod world_events;
 
 // These types live in `poise-types`; the old paths keep working.
@@ -100,4 +99,3 @@ pub use tree_layout::{DEFAULT_TAB_BAR_HEIGHT, Spacing, tab_bar_metrics_ex};
 pub use wallpaper::Wallpaper;
 pub use window_effects::{MAX_BLUR_PASSES, WindowBlur, WindowShadow};
 pub use workspace_ops::{BoundWorkspace, WorkspaceAssignment};
-pub use workspace_transform::{WorkspaceTransform, WorkspaceTransformTarget};

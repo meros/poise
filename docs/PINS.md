@@ -58,8 +58,7 @@ Both also work as commands. In TOML they are `size` and `corner` under `[pins]`.
 
 - **On the lock screen.** No pin is drawn, and pinned windows get no frames for it.
 - **Over a fullscreen window,** which covers them as it covers a bar.
-- **In the [overview](OVERVIEW.md) and the workspace switcher,** or while a panel shows other workspaces
-  with `workspace_transform`.
+- **In the [overview](OVERVIEW.md) and the workspace switcher.**
 - **In a picture of a single window** that has a pin over it.
 
 A share of the whole screen includes your pins. A [private window](PRIVATE_WINDOWS.md) is covered in them

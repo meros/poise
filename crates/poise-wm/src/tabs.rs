@@ -150,8 +150,7 @@ impl WmState {
         out
     }
 
-    /// The title bars belonging to workspace `ws_id` (used both for active workspaces and for
-    /// peeking workspaces rendered via `workspace_transform`).
+    /// The title bars belonging to workspace `ws_id`.
     #[must_use]
     pub fn tab_bars_for_workspace(&self, ws_id: WorkspaceId) -> Vec<TabBarLayout> {
         let mut out = Vec::new();
