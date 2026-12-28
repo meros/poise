@@ -119,7 +119,7 @@ impl PoiseState {
 
     /// The pointer-focused surface, its visible world-space bounding rectangle, and its virtual
     /// focus origin (`pointer_pos - hit.local_pos`) so Smithay computes exact surface-local
-    /// coordinates even under scaling, rotation, perspective, `workspace_transform`, and clones.
+    /// coordinates even under scaling, rotation, perspective and clones.
     fn pointer_focus_geometry(&self) -> Option<(WlSurface, Rect, Point)> {
         let focus = self.seat.get_pointer()?.current_focus()?;
         let hit = poise_input::hit_test(&self.scene, self.pointer_pos)?;

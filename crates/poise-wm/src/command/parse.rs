@@ -24,7 +24,6 @@ use crate::layout::{
     ZoomChange,
 };
 use crate::tree::LayoutMode;
-use crate::workspace_transform::WorkspaceTransformTarget;
 
 /// Parse a list of commands as sway and i3 write them.
 ///
@@ -220,7 +219,6 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         )),
         "swap" => parse_swap_command(&rest),
         "layer_effects" => parse_layer_effects(&rest),
-        "workspace_transform" => parse_workspace_transform(&tokens[1..]),
         "poise_overview" | "overview" => match rest.as_slice() {
             [] | ["toggle"] => Ok(WmCommand::ToggleOverview),
             ["open"] => Ok(WmCommand::ShowOverview(true)),
@@ -932,62 +930,6 @@ fn parse_output_command(rest: &[&str], full: &str) -> Result<WmCommand, ParseCom
         }
         _ => Err(ParseCommandError::Unknown(full.to_string())),
     }
-}
-
-fn parse_workspace_transform(args: &[String]) -> Result<WmCommand, ParseCommandError> {
-    if args.len() < 3 {
-        return Err(ParseCommandError::MissingArg("workspace_transform"));
-    }
-    if args.len() != 3 && args.len() != 5 {
-        return Err(ParseCommandError::Invalid(
-            "workspace_transform <name|current> <scale> <alpha> [<dx> <dy>]".to_string(),
-        ));
-    }
-    let target = if args[0] == "current" {
-        WorkspaceTransformTarget::Current
-    } else {
-        WorkspaceTransformTarget::Name(args[0].clone())
-    };
-    let scale: f32 = args[1]
-        .parse()
-        .ok()
-        .filter(|v: &f32| v.is_finite() && *v > 0.0 && *v <= 4.0)
-        .ok_or_else(|| {
-            ParseCommandError::Invalid(format!("workspace_transform: bad scale '{}'", args[1]))
-        })?;
-    let alpha: f32 = args[2]
-        .parse()
-        .ok()
-        .filter(|v: &f32| v.is_finite() && (0.0..=1.0).contains(v))
-        .ok_or_else(|| {
-            ParseCommandError::Invalid(format!("workspace_transform: bad alpha '{}'", args[2]))
-        })?;
-    let (dx, dy) = if args.len() == 5 {
-        let dx: f32 = args[3]
-            .parse()
-            .ok()
-            .filter(|v: &f32| v.is_finite() && (-100_000.0..=100_000.0).contains(v))
-            .ok_or_else(|| {
-                ParseCommandError::Invalid(format!("workspace_transform: bad dx '{}'", args[3]))
-            })?;
-        let dy: f32 = args[4]
-            .parse()
-            .ok()
-            .filter(|v: &f32| v.is_finite() && (-100_000.0..=100_000.0).contains(v))
-            .ok_or_else(|| {
-                ParseCommandError::Invalid(format!("workspace_transform: bad dy '{}'", args[4]))
-            })?;
-        (dx, dy)
-    } else {
-        (0.0, 0.0)
-    };
-    Ok(WmCommand::WorkspaceTransform {
-        target,
-        scale,
-        alpha,
-        dx,
-        dy,
-    })
 }
 
 /// `poise_layout master_count +1|-1|<n>`, `master_ratio +5|-5|<percent>`,

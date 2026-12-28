@@ -400,7 +400,7 @@ show what is in a chat, unless you have `poise_private_layer <namespace> on` for
 | `workspace <name> gaps <kind> <n>` | As the setting |
 | `output` | `power on\|off\|toggle`, `bg`, and the settings above |
 | `seat` | Only `cursor move\|set` and `hide_cursor`, which holds until a reload, also over a live switch |
-| `hide_lone_tab`, `layer_effects`, `workspace_transform` | As the SwayFX fork |
+| `hide_lone_tab`, `layer_effects` | As the SwayFX fork |
 | `lock_fade on\|off [<ms>]` | Only with `swaymsg`: a lock program sends it just before it locks, so that the lock screen fades in |
 | `client.focused`, `client.focused_inactive`, `client.unfocused`, `client.urgent` | As the setting, and the same colours count. They fade in, and stay until the next `reload`: see [LOOK_EDGE.md](LOOK_EDGE.md#light-and-dark) |
 

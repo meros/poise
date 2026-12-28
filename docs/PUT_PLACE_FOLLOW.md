@@ -18,7 +18,7 @@ window wears changes with its role. The same data and time give the same picture
 A pure function of the state, in three steps:
 
 1. **Layout:** a rectangle for each window, in the workspace's own coordinates.
-2. **Camera:** one value per workspace plane, `{ scale, offset, scroll }`. A swipe, `workspace_transform` and the overview are
+2. **Camera:** one value per workspace plane, `{ scale, offset, scroll }`. A swipe, the switcher and the overview are
    other cameras over the same workspace. `to_screen` and `to_canvas` are the only conversions.
 3. **Hand:** a window that is carried has the hand's place instead.
 

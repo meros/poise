@@ -60,7 +60,7 @@ Nothing stops, and `ctl` says why:
 | --- | --- |
 | Wayland and X11 apps, panels, launchers | Stay open |
 | Workspaces, window tree, floating windows, focus, marks, scratchpad | Stay |
-| Layout engine and its columns or ratios, `workspace_transform` | Stay |
+| Layout engine and its columns or ratios | Stay |
 | Clipboard | Stays |
 | `swaymsg` and other clients of `SWAYSOCK` | Stay connected. They hear that workspaces, outputs and mode changed. A panel can [ask again what this build can do](PANELS.md#when-to-ask-again) |
 | Session services, such as the bar and the idle manager | Not restarted |

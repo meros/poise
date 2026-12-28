@@ -212,9 +212,6 @@ impl WmState {
         if let Some(out) = self.outputs.get_mut(&output_id) {
             out.active_workspace = ws_id;
         }
-        if let Some(t) = self.workspace_transforms.get_mut(&ws_id) {
-            t.on_shown();
-        }
         self.relayout_workspace(ws_id, events);
     }
 

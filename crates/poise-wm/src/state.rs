@@ -28,7 +28,6 @@ use crate::tree::{
 use crate::tree_layout::{DEFAULT_TAB_BAR_HEIGHT, Spacing, layout_subtree};
 use crate::tree_ops::PendingChanges;
 use crate::workspace_ops::{BoundWorkspace, WorkspaceAssignment};
-use crate::workspace_transform::{WorkspaceTransform, WorkspaceTransformTarget};
 use poise_types::Border;
 
 pub use event::{
@@ -128,11 +127,8 @@ pub struct WmState {
     /// What commands set over the config. What the WM computes with itself is in its fields too,
     /// at once: the next command of a line may say `plus` or `toggle`.
     pub overrides: crate::Overrides,
-    /// Per-workspace compositor-side presentation transforms (`workspace_transform` command).
-    pub workspace_transforms: BTreeMap<WorkspaceId, WorkspaceTransform>,
     /// `poise_pin`.
     pub pins: crate::pins::Pins,
-    next_transform_revision: u64,
     /// `for_window [...]` rules applied on window open & metadata updates.
     pub window_rules: Vec<WindowRule>,
     /// Indices of `window_rules` already executed for each window (Sway `for_window` executes
@@ -257,9 +253,7 @@ impl WmState {
             layer_effects: BTreeMap::new(),
             config_private_layers: BTreeMap::new(),
             overrides: crate::Overrides::default(),
-            workspace_transforms: BTreeMap::new(),
             pins: Default::default(),
-            next_transform_revision: 1,
             window_rules: Vec::new(),
             applied_window_rules: BTreeMap::new(),
             window_assigns: Vec::new(),
@@ -505,38 +499,6 @@ impl WmState {
             .map(|w| w.id)
     }
 
-    pub(crate) fn apply_workspace_transform(
-        &mut self,
-        target: &WorkspaceTransformTarget,
-        scale: f32,
-        alpha: f32,
-        dx: f32,
-        dy: f32,
-        events: &mut Vec<WmEvent>,
-    ) -> Result<(), CommandError> {
-        let ws_id = match target {
-            WorkspaceTransformTarget::Current => self.active_workspace_id().ok_or_else(|| {
-                CommandError::Failed("workspace_transform: no workspace 'current'".to_string())
-            })?,
-            WorkspaceTransformTarget::Name(name) => {
-                self.find_workspace_by_name(name).ok_or_else(|| {
-                    CommandError::Failed(format!("workspace_transform: no workspace '{name}'"))
-                })?
-            }
-        };
-        if self.workspace_output_rect(ws_id).is_none() {
-            return Ok(());
-        }
-        let shown = self.is_workspace_shown(ws_id);
-        let rev = self.next_transform_revision;
-        self.next_transform_revision = self.next_transform_revision.wrapping_add(1).max(1);
-        let entry = self.workspace_transforms.entry(ws_id).or_default();
-        if entry.apply(shown, scale, alpha, dx, dy, rev) {
-            events.push(WmEvent::WorkspaceTransformUpdated { workspace: ws_id });
-        }
-        Ok(())
-    }
-
     /// Active workspace on the currently focused output (creating one if needed).
     #[must_use]
     pub fn active_workspace_id(&self) -> Option<WorkspaceId> {
@@ -630,19 +592,6 @@ impl WmState {
         self.next_workspace_id = self.next_workspace_id.max(workspace);
         self.next_node_id = self.next_node_id.max(node);
         self.next_window_id = self.next_window_id.max(window);
-    }
-
-    /// The workspace transforms of the last Poise. They are where they were going: nothing enters.
-    pub(crate) fn take_transforms(&mut self, from: BTreeMap<WorkspaceId, WorkspaceTransform>) {
-        self.workspace_transforms = from;
-        self.workspace_transforms
-            .retain(|id, _| self.workspaces.contains_key(id));
-        for transform in self.workspace_transforms.values_mut() {
-            transform.entry_origin = None;
-            self.next_transform_revision = self
-                .next_transform_revision
-                .max(transform.revision.wrapping_add(1));
-        }
     }
 
     /// The rectangle of the floating container that `window` is in.
@@ -780,13 +729,6 @@ impl WmState {
 
     fn activate_workspace_by_id(&mut self, ws_id: WorkspaceId, events: &mut Vec<WmEvent>) {
         self.focus_workspace_by_id(ws_id, events);
-        // Focus that stays where it is does not show the workspace again, and `workspace N` asks
-        // to see it.
-        if self.is_workspace_shown(ws_id)
-            && let Some(t) = self.workspace_transforms.get_mut(&ws_id)
-        {
-            t.on_shown();
-        }
     }
 
     #[must_use]

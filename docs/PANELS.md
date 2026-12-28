@@ -101,18 +101,6 @@ yours. It counts once it has `liquid_glass enable` or `blur enable`. A colour of
 needed: with a `fill_key` and no `fill_color` the key is the colour. The look `retro` has no glass
 and does not use it.
 
-### `workspace_transform`
-
-`workspace_transform <name|current> <scale> <alpha> [<dx> <dy>]` draws a workspace smaller, fainter
-or moved, for instance while your launcher is open. `1 1 0 0` puts it back.
-
-- `scale` is above 0 up to 4, around the middle of the screen; `alpha` is 0 to 1; `dx` and `dy` are
-  pixels.
-- Poise animates the way there. The windows keep their size and place for everybody else.
-- An `alpha` above 0 shows a hidden workspace over the one that is there. At 0 it is hidden again.
-- Who switches to a workspace sees it, also when you had faded it out.
-- It stays over a live switch. Put it back yourself, also when your program ends early.
-
 ### `lock_fade`
 
 `lock_fade on [<ms>]` lets the next lock screen fade in over the desktop. Send it right before you
@@ -172,9 +160,6 @@ does not draw them, and can have a mark, a list or a key for them.
 | `workspace` | The name of the workspace that it shows, or that its window is on |
 | `fixed` | You moved it by hand, so it does not follow the focus |
 | `region` | For a part of a window: `con_id`, `app_id` and `crop`, the four fractions |
-
-While your panel shows other workspaces with [`workspace_transform`](#workspace_transform), pins
-hide by themselves.
 
 ### `workspace_switcher`
 

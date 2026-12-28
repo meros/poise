@@ -101,7 +101,7 @@ the left or right of another one, so nothing comes from a side.
 - Keys go to the new workspace at once, and what leaves takes no clicks. With
   `focus_follows_mouse` the pointer cannot take the user back.
 - Fingers do move the workspaces sideways, and that ends as it began. The overview and
-  `workspace_transform` have their own way too.
+  the workspace switcher have their own way too.
 
 `poise_edge { animation move off }` makes both a cut. The code is in
 `crates/poise-look-edge/src/passage.rs`.

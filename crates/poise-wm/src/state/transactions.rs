@@ -177,9 +177,7 @@ impl WmState {
             layer_effects: self.layer_effects.clone(),
             config_private_layers: self.config_private_layers.clone(),
             overrides: self.overrides.clone(),
-            workspace_transforms: self.workspace_transforms.clone(),
             pins: self.pins.clone(),
-            next_transform_revision: self.next_transform_revision,
             window_rules: self.window_rules.clone(),
             applied_window_rules: self.applied_window_rules.clone(),
             window_assigns: self.window_assigns.clone(),
@@ -269,8 +267,6 @@ impl WmState {
         self.focused_node = snapshot.focused_node;
         self.workspace_home = snapshot.workspace_home;
         self.output_last_active = snapshot.output_last_active;
-        self.workspace_transforms
-            .retain(|ws, _| self.workspaces.contains_key(ws));
         // Settings, which a reload takes back.
         for (id, workspace) in &mut self.workspaces {
             workspace.gaps = now.workspaces.get(id).map(|ws| ws.gaps).unwrap_or_default();

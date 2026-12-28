@@ -73,8 +73,7 @@ to `poise_pins` for what there is.
   its app. All else of a pin is on your screen, so it is in a share of the screen.
 - **A picture of one window** never has a pin in it that is over the window.
 - **A fullscreen window** covers them, as it covers a bar.
-- **The overview, the [switcher](SETTINGS.md#the-workspace-switcher), and a panel that shows other
-  workspaces** (`workspace_transform`): pins make room until the desktop is back.
+- **The overview and the [switcher](SETTINGS.md#the-workspace-switcher)**: pins make room until the desktop is back.
 
 They stay over a live switch and after a crash.
 

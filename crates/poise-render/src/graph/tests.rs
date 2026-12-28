@@ -127,7 +127,7 @@ fn clip_rect_emits_clip_ops_and_gates_direct_scanout() {
 }
 
 #[test]
-fn workspace_transform_clips_to_own_output_on_multi_output() {
+fn a_moved_workspace_is_clipped_to_its_own_output() {
     let mut wm = WmState::new();
     let out1 = Rect::new(0.0, 0.0, 1280.0, 720.0);
     let out2 = Rect::new(1280.0, 0.0, 1280.0, 720.0);
@@ -173,8 +173,7 @@ fn workspace_transform_clips_to_own_output_on_multi_output() {
     );
 
     // Push workspace 1 right by +1061px so its world_bounds overlap out2 (1280..2560).
-    let (_, res) = wm.run_commands(r#"workspace_transform "1" 0.8 0.85 1061 0"#);
-    assert!(res.iter().all(Result::is_ok), "transform ws 1");
+    reconciler.moved.show(&wm, "1", 0.8, 0.85, 1061.0, 0.0);
     reconciler.reconcile(&wm, &mut scene, 16);
 
     let g1 = RenderGraph::compile(&scene, out1, vec![out1]);

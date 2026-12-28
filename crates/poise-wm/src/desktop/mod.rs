@@ -19,7 +19,6 @@ use crate::seams::SeamGrip;
 use crate::state::WmState;
 use crate::tiled_drag::TiledDrag;
 use crate::tree::{Container, HideEdgeBorders, SmartBorders, SmartGaps, Workspace};
-use crate::workspace_transform::WorkspaceTransform;
 
 /// Set in the [`SpaceId`] of the still space of a workspace whose engine scrolls a strip: the
 /// floating and fullscreen windows of the workspace, which do not move with the strip.
@@ -247,7 +246,6 @@ struct Inputs {
     workspace_gaps: BTreeMap<String, OwnGaps>,
     containers: BTreeMap<NodeId, Container>,
     scratchpad: Vec<NodeId>,
-    transforms: BTreeMap<WorkspaceId, WorkspaceTransform>,
     settings: Settings,
     active_floating_drag: Option<NodeId>,
     tiled_drag: Option<TiledDrag>,
@@ -354,7 +352,6 @@ impl Inputs {
         changed |= take(&mut self.workspace_gaps, &wm.workspace_gaps);
         changed |= take(&mut self.containers, &wm.containers);
         changed |= take(&mut self.scratchpad, &wm.scratchpad);
-        changed |= take(&mut self.transforms, &wm.workspace_transforms);
         changed |= take(&mut self.settings, &settings);
         changed |= take(&mut self.active_floating_drag, &wm.active_floating_drag);
         changed |= take(&mut self.tiled_drag, &wm.tiled_drag);
@@ -479,8 +476,8 @@ impl MotionContext<'_> {
         }
     }
 
-    /// Switching workspaces has no motion. Only what `workspace_transform` does has, and the
-    /// scrolling of a strip: it follows a key or a finger 1:1 and settles when let go.
+    /// Switching workspaces has no motion. The scrolling of a strip has: it follows a key or a
+    /// finger 1:1 and settles when let go.
     fn move_space(&self, space: &mut Space, last: &Desktop) {
         let Some(before) = last.space(space.id).map(|s| s.view) else {
             return;
@@ -502,17 +499,10 @@ impl MotionContext<'_> {
         // Judge the rest of the view as if nothing were scrolled.
         let now = build::scrolled(space.view, -x_now);
         let before_unscrolled = build::scrolled(before, -x_before);
-        let moved = |v: &poise_desktop::View| v.scale != 1.0 || v.offset != poise_math::Point::ZERO;
-        // At rest or plainly out of sight, with nothing in between.
-        let plain = |v: &poise_desktop::View| !moved(v) && (v.opacity == 1.0 || v.opacity == 0.0);
         let rest = if before_unscrolled.same_place(&now) {
             before.motion
-        } else if (plain(&before_unscrolled) && plain(&now))
-            || (!before.is_visible() && !space.view.is_visible())
-        {
-            Motion::Jump
         } else {
-            Motion::Settle
+            Motion::Jump
         };
         let scrolled =
             (x_now - x_before).abs() > 0.01 && before.is_visible() && space.view.is_visible();

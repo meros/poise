@@ -23,6 +23,7 @@ struct LookRig {
     presence: Presence,
     /// The windows the engine's transactions hold.
     held: BTreeSet<WindowId>,
+    moved: poise_testkit::Moved,
 }
 
 impl LookRig {
@@ -32,13 +33,14 @@ impl LookRig {
             cache: DesktopCache::default(),
             presence: Presence::default(),
             held: BTreeSet::new(),
+            moved: poise_testkit::Moved::default(),
         }
     }
 
     fn reconcile(&mut self, wm: &WmState, scene: &mut SceneGraph, now_ms: u64) {
         let styles = self.presence.styles(wm);
         let metrics = self.look.output_metrics(wm.outputs.keys().copied());
-        let desktop = self.cache.desktop(wm, metrics, &styles);
+        let desktop = &self.moved.shown(self.cache.desktop(wm, metrics, &styles));
         let world = poise_testkit::world_of(wm);
         let around = Surroundings {
             held: &self.held,
@@ -433,7 +435,7 @@ fn only_the_desktop_is_behind_a_window() {
 }
 
 #[test]
-fn workspace_transform_switcher_row_peeking_and_staged_entry() {
+fn a_workspace_beside_another_comes_in_from_where_it_is_told() {
     let mut wm = WmState::new();
     let out_rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
     wm.add_output("eDP-1", out_rect, 1.0);
@@ -461,28 +463,9 @@ fn workspace_transform_switcher_row_peeking_and_staged_entry() {
             .visible
     );
 
-    // Exact posture-jump sequence: stage ws 2 off right edge, recede ws 1 left, pull ws 2
-    // center.
-    let (_, res) = wm.run_commands(r#"workspace_transform "2" 0.8 0 1061 0"#);
-    assert!(res.iter().all(Result::is_ok), "stage ws 2");
-    reconciler.reconcile(&wm, &mut scene, 16);
-    // Staged hidden workspace must remain invisible.
-    assert!(
-        !scene
-            .get(reconciler.node_for_window(w2).unwrap())
-            .unwrap()
-            .visible
-    );
-
-    let (_, res) = wm.run_commands(
-        r#"workspace_transform "1" 0.8 0.85 -1061 0; workspace_transform "2" 0.8 1 0 0"#,
-    );
-    assert!(res.iter().all(Result::is_ok), "open switcher row");
-    // Duplicate commands (as Posture sends) must not clobber staged entry.
-    let (_, res) = wm.run_commands(
-        r#"workspace_transform "1" 0.8 0.85 -1061 0; workspace_transform "2" 0.8 1 0 0"#,
-    );
-    assert!(res.iter().all(Result::is_ok), "duplicate row commands");
+    // The row opens: ws 1 goes to the left, ws 2 comes in from off the right edge.
+    reconciler.moved.show(&wm, "1", 0.8, 0.85, -1061.0, 0.0);
+    reconciler.moved.show(&wm, "2", 0.8, 1.0, 0.0, 1061.0);
 
     // Mid-flight: ws 2 enters from dx=+1061 (positive x) and fades in smoothly via its
     // WindowGroup Mat4. Space motion runs on the scene's springs, which start a frame after the
@@ -496,10 +479,10 @@ fn workspace_transform_switcher_row_peeking_and_staged_entry() {
     let mid_w2 = paint_mid
         .iter()
         .find(|n| n.id == mid_w2_id)
-        .expect("peeking ws 2 must be visible mid-flight");
+        .expect("ws 2 must be visible mid-flight");
     assert!(
         mid_w2.world_bounds.x > 200.0,
-        "ws 2 should enter from staged dx=+1061, got x={}",
+        "ws 2 should enter from dx=+1061, got x={}",
         mid_w2.world_bounds.x
     );
     assert!(
@@ -527,13 +510,6 @@ fn workspace_transform_switcher_row_peeking_and_staged_entry() {
         .expect("w2 visible");
     assert!((settled_w1.opacity - 0.85).abs() < 0.01);
     assert!((settled_w2.opacity - 1.0).abs() < 0.01);
-    // The active workspace's space group renders above the peeking one's.
-    let space_z = |w: WindowId| {
-        let ws = wm.containers[&wm.window_to_node[&w]].workspace;
-        let group = reconciler.space_group(ws.into()).expect("moved space");
-        scene.get(group).unwrap().z_index
-    };
-    assert!(space_z(w1) > space_z(w2));
     // w2 is centered at 80% of 1280x720 (inset by 2px border scaled by 0.8 via Mat4).
     let expected_w2_w = (1280.0 - 4.0) * 0.8;
     assert!(
@@ -549,10 +525,10 @@ fn workspace_transform_switcher_row_peeking_and_staged_entry() {
     );
 
     // Commit to ws 2: fade out ws 1, restore ws 2 to identity.
-    let (_, res) = wm.run_commands(
-        r#"workspace 2; workspace_transform "1" 0.8 0 -1061 0; workspace_transform "2" 1 1 0 0"#,
-    );
+    let (_, res) = wm.run_commands("workspace 2");
     assert!(res.iter().all(Result::is_ok), "commit ws 2");
+    reconciler.moved.show(&wm, "1", 0.8, 0.0, -1061.0, 0.0);
+    reconciler.moved.show(&wm, "2", 1.0, 1.0, 0.0, 0.0);
     for step in 80..180 {
         scene.tick(1.0 / 60.0);
         reconciler.reconcile(&wm, &mut scene, step * 16);
@@ -576,75 +552,8 @@ fn workspace_transform_switcher_row_peeking_and_staged_entry() {
     );
 }
 
-/// Posture's switcher leaves every workspace it did not pick at alpha 0, the one it came
-/// from included, while that one is still shown. A plain `workspace 1` later (a binding, not
-/// the switcher) must show that workspace's windows, as sway does.
 #[test]
-fn a_workspace_left_at_alpha_0_by_the_switcher_shows_again_when_switched_to() {
-    let mut wm = WmState::new();
-    wm.add_output("eDP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
-    let (w1, _) = wm.open_window("term-1", "Alacritty");
-    let _ = wm.run_commands("workspace 2");
-    let (w2, _) = wm.open_window("spotify", "Spotify");
-    let _ = wm.run_commands("workspace 1");
-
-    let mut scene = SceneGraph::new();
-    let mut reconciler = LookRig::new(ReconcilerConfig {
-        animate_layout: true,
-        ..ReconcilerConfig::default()
-    });
-    let mut now = 0;
-    let mut settle = |wm: &WmState, scene: &mut SceneGraph, reconciler: &mut LookRig| {
-        for _ in 0..120 {
-            now += 16;
-            scene.tick(1.0 / 60.0);
-            reconciler.reconcile(wm, scene, now);
-        }
-    };
-    settle(&wm, &mut scene, &mut reconciler);
-
-    // Open: stage ws 2 off the right edge, then lay out the row.
-    let cmds = [
-        r#"workspace_transform "2" 0.8 0 1061 0"#,
-        r#"workspace_transform "1" 0.8 1 0 0; workspace_transform "2" 0.8 0.85 1061 0"#,
-        // Tab: ws 2 in the middle.
-        r#"workspace_transform "1" 0.8 0.85 -1061 0; workspace_transform "2" 0.8 1 0 0"#,
-        // Commit, in Posture's order: the ones not picked fade out first, then the switch,
-        // then the picked one grows.
-        r#"workspace_transform "1" 0.8 0 -1061 0; workspace 2; workspace_transform "2" 1 1 0 0"#,
-    ];
-    for cmd in cmds {
-        let (_, res) = wm.run_commands(cmd);
-        assert!(res.iter().all(Result::is_ok), "{cmd}");
-        settle(&wm, &mut scene, &mut reconciler);
-    }
-    let drawn = |scene: &SceneGraph, reconciler: &LookRig, w: WindowId| {
-        let id = reconciler.node_for_window(w).unwrap();
-        scene
-            .collect_paint_order()
-            .iter()
-            .find(|n| n.id == id)
-            .map(|n| n.opacity)
-    };
-    assert_eq!(drawn(&scene, &reconciler, w1), None, "ws 1 is away");
-    assert!(drawn(&scene, &reconciler, w2).is_some_and(|o| o > 0.99));
-
-    // A plain switch back, and on again.
-    for (cmd, shown, away) in [("workspace 1", w1, w2), ("workspace 2", w2, w1)] {
-        let (_, res) = wm.run_commands(cmd);
-        assert!(res.iter().all(Result::is_ok), "{cmd}");
-        settle(&wm, &mut scene, &mut reconciler);
-        let opacity = drawn(&scene, &reconciler, shown);
-        assert!(
-            opacity.is_some_and(|o| o > 0.99),
-            "after `{cmd}` its window must be drawn opaque, got {opacity:?}"
-        );
-        assert_eq!(drawn(&scene, &reconciler, away), None, "after `{cmd}`");
-    }
-}
-
-#[test]
-fn workspace_transform_fullscreen_drops_below_top_and_restores() {
+fn a_moved_fullscreen_workspace_drops_below_top_and_comes_back() {
     let mut wm = WmState::new();
     let out_rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
     wm.add_output("eDP-1", out_rect, 1.0);
@@ -666,8 +575,7 @@ fn workspace_transform_fullscreen_drops_below_top_and_restores() {
         "untransformed fullscreen WindowGroup stays at fullscreen z"
     );
 
-    let (_, res) = wm.run_commands(r#"workspace_transform "1" 0.8 0.85 -1061 0"#);
-    assert!(res.iter().all(Result::is_ok), "transform fullscreen ws");
+    reconciler.moved.show(&wm, "1", 0.8, 0.85, -1061.0, 0.0);
     reconciler.reconcile(&wm, &mut scene, 16);
     let g_tx = scene
         .get(reconciler.group_node_for_window(fs_win).unwrap())
@@ -690,8 +598,7 @@ fn workspace_transform_fullscreen_drops_below_top_and_restores() {
     assert!((r_tx.world_bounds.w - 1280.0 * 0.8).abs() < 1.0);
     assert!((r_tx.opacity - 0.85).abs() < 0.01);
 
-    let (_, res) = wm.run_commands(r#"workspace_transform "1" 1 1 0 0"#);
-    assert!(res.iter().all(Result::is_ok), "restore fullscreen ws");
+    reconciler.moved.show(&wm, "1", 1.0, 1.0, 0.0, 0.0);
     reconciler.reconcile(&wm, &mut scene, 32);
     assert!(
         reconciler.space_group(space).is_none(),
@@ -1844,14 +1751,7 @@ fn a_switcher_fade_draws_every_frame_as_a_full_pass_does() {
         frame(&wm, now, &mut next_buffer, step == 2);
         now += 16;
     }
-    for cmd in [
-        r#"workspace_transform "2" 0.8 0 1061 0"#,
-        r#"workspace_transform "1" 0.8 1 0 0; workspace_transform "2" 0.8 0.85 1061 0"#,
-        r#"workspace_transform "1" 0.8 0.85 -1061 0; workspace_transform "2" 0.8 1 0 0"#,
-        r#"workspace_transform "1" 0.8 0 -1061 0; workspace 2; workspace_transform "2" 1 1 0 0"#,
-        "workspace 1",
-        "workspace 2",
-    ] {
+    for cmd in ["workspace 1", "workspace 2"] {
         let _ = wm.run_commands(cmd);
         for _ in 0..90 {
             frame(&wm, now, &mut next_buffer, false);

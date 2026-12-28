@@ -181,13 +181,10 @@ impl WmState {
     }
 
     /// The workspace whose tiles are on the screen at `at`, and that point in its layout. `None`
-    /// where something fullscreen covers it, or it is shown elsewhere than it lies.
+    /// where something fullscreen covers it.
     fn tiles_at(&self, at: Point) -> Option<(WorkspaceId, Point)> {
         let ws = self.outputs.get(&self.output_at(at)?)?.active_workspace;
-        if self.fullscreen_on(ws).is_some()
-            || self.global_fullscreen().is_some()
-            || self.workspace_transforms.contains_key(&ws)
-        {
+        if self.fullscreen_on(ws).is_some() || self.global_fullscreen().is_some() {
             return None;
         }
         Some((ws, self.to_canvas(ws, at)))

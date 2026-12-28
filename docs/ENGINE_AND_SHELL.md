@@ -211,9 +211,9 @@ moves, swaps, resizes, windows that open or close, fullscreen, and a new scale.
 - A see-through window shows the same colour in every frame of the fade, and the blurred wallpaper
   behind it, or the blurred windows while others move beneath it.
 
-Scaling is wanted, and allowed, in eight places: `poise_window_scale`, `poise_window_zoom`,
+Scaling is wanted, and allowed, in these places: `poise_window_scale`, `poise_window_zoom`,
 a master-stack's stack that is zoomed out, the overview, windows that
-open and close, `workspace_transform`, a window in a panel, and a workspace that another one takes the
+open and close, the workspace switcher, a window in a panel, and a workspace that another one takes the
 place of or makes room for, by a switch or a move to another screen. The look `retro` jumps and never animates.
 
 The code is in the look's cross-fade and the renderer's cross-fade shaders. `never_stretch` and
@@ -335,7 +335,6 @@ layout as it is.
   the camera would see it from the workspace in front.
 - While the overview is up, a press, a scroll and a hover go to the shell, but for those on a panel.
   Open menus close when it opens, and when a swipe between workspaces begins.
-- A `workspace_transform` that comes while the overview is up shows when it has closed.
 - **The switcher waits for no release.** It remembers which modifiers were down on which keyboard
   when it opened. After every event the shell compares that with what is down now
   (`World::modifiers`), and goes to the picked workspace when they are no longer all held. The

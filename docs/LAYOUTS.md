@@ -170,7 +170,7 @@ a new column), and when it is alone again it fills again. A width set by hand (`
   with their real rects, and stay live, so the engine works out output enter and frame callbacks
   from where a window is drawn.
 - Floating and fullscreen windows of a strip workspace are in a second, still space on the same
-  output, which carries the workspace transform but not the viewport.
+  output, which moves with the workspace but not with the viewport.
 - The column that had the focus last is kept in view, scrolling as little as it takes. A key that holds
   the strip holds it only while its workspace is in front.
 - `scroll <px>` holds the viewport: `Space.view.motion` is `Follow`. `scroll end` lets go: the strip
