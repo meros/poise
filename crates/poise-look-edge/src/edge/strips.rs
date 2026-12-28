@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use poise_desktop::{Desktop, Group, Item, ItemKey};
+use poise_desktop::{Desktop, Group, Item, ItemKey, slot_tag};
 use poise_math::Rect;
 use poise_scene::{HitTag, SceneGraph, SceneNodeId, SceneNodeKind, TextFont, Transition};
 use poise_types::{LayerEffects, TabStyle, TitleAlign, TitleBars, TitleClass};
@@ -229,7 +229,7 @@ impl SceneReconciler {
                 } else {
                     remove_aux_node(scene, &mut pill.edge);
                 }
-                let tag = HitTag::Shell(Self::tab_tag(g.id, slot.item));
+                let tag = HitTag::Shell(slot_tag(g.id, slot.item));
                 if scene.get(id).is_some_and(|n| n.hit != tag)
                     && let Some(n) = scene.get_mut(id)
                 {

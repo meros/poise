@@ -219,6 +219,7 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::ToggleFloatingSnap
         | WmCommand::ToggleHideLoneTab
         | WmCommand::SetLook(_)
+        | WmCommand::WindowMenu
         | WmCommand::SetTitleColors { .. }
         | WmCommand::Set(_)
         | WmCommand::ChangeGaps { .. }

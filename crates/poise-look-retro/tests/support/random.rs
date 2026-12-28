@@ -185,13 +185,7 @@ fn expected(case: &Case, look: &RetroLook, at: (i32, i32)) -> Option<Target> {
             continue;
         }
         let key = ItemKey::Window(p.window);
-        let part = |part| {
-            Some(Target::Part {
-                item: key,
-                part,
-                rect: Rect::ZERO,
-            })
-        };
+        let part = |part| Some(Target::Part { item: key, part });
         if p.shown == poise_desktop::Shown::Minimised {
             return part(Part::Icon);
         }
@@ -270,18 +264,6 @@ fn in_frame(
     ))
 }
 
-fn same(got: Option<Target>, want: Option<Target>) -> bool {
-    match (got, want) {
-        (
-            Some(Target::Part { item, part, .. }),
-            Some(Target::Part {
-                item: i, part: p, ..
-            }),
-        ) => (item, part) == (i, p),
-        (got, want) => got == want,
-    }
-}
-
 #[test]
 fn every_piece_is_on_whole_pixels_and_every_point_hits_what_stands_there() {
     for seed in 0..400 {
@@ -318,10 +300,7 @@ fn every_piece_is_on_whole_pixels_and_every_point_hits_what_stands_there() {
                 rect.y + (at.1 as f32 + 0.5) / scale,
             );
             let (got, want) = (look.hit_at(&stage.scene, point), expected(&case, &look, at));
-            assert!(
-                same(got, want),
-                "seed {seed}, scale {scale}, pixel {at:?}: got {got:?}, want {want:?}"
-            );
+            assert_eq!(got, want, "seed {seed}, scale {scale}, pixel {at:?}");
             // No gap: a pixel of a window shows something of it, not the desktop behind it.
             let over = nodes.iter().rev().find(|n| {
                 let unseen = matches!(n.kind, SceneNodeKind::SolidRect { color } if color.a == 0.0);

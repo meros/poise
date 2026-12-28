@@ -685,9 +685,9 @@ impl Setting {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Border {
-    /// A border, and a title bar on a floating window whose app leaves that to Poise.
+    /// A border, and a title bar where the look has one and the app leaves that to Poise.
     Normal,
-    /// A border, and no title bar on a floating window.
+    /// A border, and no title bar.
     Pixel,
     None,
 }

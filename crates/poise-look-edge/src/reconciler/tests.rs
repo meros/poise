@@ -15,23 +15,6 @@ use poise_wm::{AgentAnnotation, SplitOrientation, WmCommand, WmState};
 use super::*;
 use crate::EdgeStyle;
 
-/// A tab slot's hit tag turns back into its group and slot, and no other tag does.
-#[test]
-fn tab_tags_round_trip() {
-    for (group, item) in [
-        (GroupId(7), ItemKey::Window(WindowId(42))),
-        (GroupId(1), ItemKey::Group(GroupId(3))),
-        (
-            GroupId((1 << 31) - 1),
-            ItemKey::Window(WindowId((1 << 31) - 1)),
-        ),
-    ] {
-        let tag = SceneReconciler::tab_tag(group, item);
-        assert_eq!(SceneReconciler::slot_of_tag(tag), Some((group, item)));
-    }
-    assert_eq!(SceneReconciler::slot_of_tag(5), None, "not a tab slot");
-}
-
 /// What the backend keeps beside the look (a copy of `poise_testkit::LookRig`, which unit tests
 /// cannot use: it links its own copy of this crate).
 struct LookRig {

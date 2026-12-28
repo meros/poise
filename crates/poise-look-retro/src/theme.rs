@@ -45,6 +45,8 @@ pub struct Theme {
     /// How much a window without the focus is darkened, 0 to 1, unless its own style says so.
     pub dim_inactive: f32,
     pub title_align: Align,
+    /// The width of a frame in logical pixels.
+    pub border: f32,
     /// Logical pixels. One weight for every title, so that none moves when the focus does.
     pub font_size: f32,
     pub font: TextFont,
@@ -65,6 +67,7 @@ impl Default for Theme {
             paper: Rgb(0xff, 0xff, 0xff),
             dim_inactive: 0.0,
             title_align: Align::Centre,
+            border: 5.0,
             font_size: 13.0,
             font: TextFont {
                 family: FontFamily::SansSerif,
@@ -81,7 +84,7 @@ impl Default for Theme {
 pub(crate) struct Sizes {
     /// One line.
     pub line: i32,
-    /// The frame: a line, light, face, dark, a line.
+    /// The frame: a line, light, face, dark, a line, or less when it is thinner.
     pub border: i32,
     /// A title bar, without the line below it. Its boxes are as wide as it is high.
     pub caption: i32,
@@ -97,7 +100,8 @@ pub(crate) struct Sizes {
 
 impl Sizes {
     /// At `scale` pixels to a logical one.
-    pub fn new(font_size: f32, scale: f32) -> Self {
+    pub fn new(theme: &Theme, scale: f32) -> Self {
+        let font_size = theme.font_size;
         let scale = scale.max(0.01);
         let px = |n: f32| (n * scale).round() as i32;
         let line = px(1.0).max(1);
@@ -105,7 +109,8 @@ impl Sizes {
         let caption = px(20.0_f32.max((font_size * 1.25).ceil() + 3.0));
         Self {
             line,
-            border: px(5.0).max(5 * line),
+            // A line stays one when the scale is below 1.
+            border: px(theme.border.max(0.0)).max(theme.border.min(5.0) as i32 * line),
             caption,
             slot: caption + line,
             row: caption,

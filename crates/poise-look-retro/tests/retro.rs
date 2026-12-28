@@ -11,9 +11,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use mirror::Mirror;
-use poise_desktop::{
-    Desktop, Item, ItemKey, Modifiers, Part, PartPointer, PointerAction, ResizeEdge, Shown,
-};
+use poise_desktop::{Desktop, Item, ItemKey, Part, ResizeEdge, Shown};
 use poise_look_retro::{OutputInfo, RetroLook, Target};
 use poise_math::{Point, Rect};
 use poise_render::{DrawOp, PassKind, RenderGraph, RgbaFrame};
@@ -22,7 +20,7 @@ use poise_types::{OutputId, WindowId};
 use poise_wm::desktop::DesktopCache;
 use poise_wm::{OpenWindowOptions, WmState};
 
-use support::test_wm::{State, TestWm};
+use support::test_wm::{PointerAction, State, TestWm};
 
 const W: u32 = 640;
 const H: u32 = 360;
@@ -164,18 +162,8 @@ fn outputs(id: OutputId) -> Vec<OutputInfo> {
 
 fn part_at(look: &RetroLook, scene: &SceneGraph, x: f32, y: f32) -> Option<(ItemKey, Part)> {
     match look.hit_at(scene, Point::new(x, y)) {
-        Some(Target::Part { item, part, .. }) => Some((item, part)),
+        Some(Target::Part { item, part }) => Some((item, part)),
         _ => None,
-    }
-}
-
-fn pointer(action: PointerAction) -> PartPointer {
-    PartPointer {
-        action,
-        button: 0x110,
-        modifiers: Modifiers::default(),
-        position: Point::ZERO,
-        rect: Rect::ZERO,
     }
 }
 
@@ -243,15 +231,15 @@ fn golden_floating_with_icons_and_system_menu() {
     let mut look = look();
     let (mut wm, clock, _calc, notes, _files) = floating_desktop();
     wm.open_menu(notes);
-    wm.highlighted = Some(3);
+    wm.highlighted = Some(2);
     let metrics = look.metrics(1.0);
     let desktop = wm.desktop(&metrics);
     let mut engine = Engine::new();
     let outs = outputs(wm.output);
     engine.draw(&mut look, &desktop, &outs, wm.system_menu().as_ref());
     let (frame, texts) = engine.render();
-    // Two titles, two icon labels, and the menu's seven entries and two shortcuts.
-    assert_eq!(texts, 2 + 2 + 7 + 2);
+    // Two titles, two icon labels, and the menu's six entries and two shortcuts.
+    assert_eq!(texts, 2 + 2 + 6 + 2);
     frame
         .assert_matches_golden(golden_path("retro_floating"), CHANNEL_TOL, MAX_DIFF_RATIO)
         .expect("floating golden");
@@ -301,7 +289,7 @@ fn golden_maximised() {
 #[test]
 fn every_part_of_the_test_wm_maps_back_to_its_hit() {
     let mut look = look();
-    let (mut wm, clock, calc, notes, files) = floating_desktop();
+    let (wm, clock, calc, notes, files) = floating_desktop();
     let metrics = look.metrics(1.0);
     let mut engine = Engine::new();
     let outs = outputs(wm.output);
@@ -355,12 +343,6 @@ fn every_part_of_the_test_wm_maps_back_to_its_hit() {
         );
     }
     assert_eq!(look.hit_at(scene, Point::new(620.0, 10.0)), None, "nothing");
-
-    // The hit carries where the part was drawn.
-    let target = look.hit_at(scene, pts.maximise).unwrap();
-    let hit = target.hit(pointer(PointerAction::Release)).unwrap();
-    assert_eq!(hit.pointer.rect.w, CAPTION);
-    let _ = &mut wm;
 }
 
 /// Pressing parts through the look drives the test WM: the minimised and maximised paths.
@@ -376,11 +358,10 @@ fn the_test_wm_minimises_restores_maximises_and_closes_through_hits() {
         |wm: &mut TestWm, look: &RetroLook, scene: &SceneGraph, at: Point, action| match look
             .hit_at(scene, at)
         {
-            Some(target) => {
-                let hit = target.hit(pointer(action)).expect("a part");
-                wm.hit(hit.item, hit.part, action);
+            Some(Target::Part { item, part }) => {
+                wm.hit(item, part, action);
             }
-            None => panic!("nothing at {at:?}"),
+            other => panic!("{other:?} at {at:?}"),
         };
     let redraw = |wm: &TestWm, look: &mut RetroLook, engine: &mut Engine| {
         let desktop = wm.desktop(&metrics);
@@ -407,15 +388,15 @@ fn the_test_wm_minimises_restores_maximises_and_closes_through_hits() {
         look.hit_at(&engine.scene, first),
         Some(Target::MenuEntry(0))
     );
-    // Restore, Move, Size, Minimize, Maximize, separator, Close.
-    let close = Point::new(p.outer.x + 30.0, row(5.0) + SEPARATOR);
+    // Move, Size, Minimize, Maximize, separator, Close.
+    let close = Point::new(p.outer.x + 30.0, row(4.0) + SEPARATOR);
     assert_eq!(
         look.hit_at(&engine.scene, close),
-        Some(Target::MenuEntry(6))
+        Some(Target::MenuEntry(5))
     );
-    let separator = Point::new(p.outer.x + 30.0, row(4.5) + SEPARATOR * 0.5);
+    let separator = Point::new(p.outer.x + 30.0, row(3.5) + SEPARATOR * 0.5);
     assert_eq!(look.hit_at(&engine.scene, separator), Some(Target::Menu));
-    let minimise = Point::new(p.outer.x + 30.0, row(3.0));
+    let minimise = Point::new(p.outer.x + 30.0, row(2.0));
     let Some(Target::MenuEntry(i)) = look.hit_at(&engine.scene, minimise) else {
         panic!("no entry");
     };
@@ -733,23 +714,10 @@ fn every_part_of_the_i3_desktop_maps_back_to_its_hit() {
                 return;
             }
             let got = look.hit_at(scene, at);
-            let same = match (got, target) {
-                (
-                    Some(Target::Part { item, part, .. }),
-                    Target::Part {
-                        item: i, part: p, ..
-                    },
-                ) => item == i && part == p,
-                (got, want) => got == Some(want),
-            };
-            assert!(same, "{what} at {at:?}: got {got:?}, want {target:?}");
+            assert_eq!(got, Some(target), "{what} at {at:?}");
             *checked.entry(what).or_default() += 1;
         };
-        let part = |item: ItemKey, part: Part| Target::Part {
-            item,
-            part,
-            rect: Rect::ZERO,
-        };
+        let part = |item: ItemKey, part: Part| Target::Part { item, part };
         match item {
             Item::Window(p) => {
                 let key = ItemKey::Window(p.window);

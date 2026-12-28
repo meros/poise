@@ -125,6 +125,16 @@ impl ShellI3 {
                 }
                 WmEvent::ReloadRequested | WmEvent::ReloadRefused => reload = true,
                 WmEvent::ConfigErrorClosed => self.close_config_notice(),
+                WmEvent::WindowMenuRequested(window) => {
+                    let actions = if self.system_menu.take().is_some_and(|m| m.window == *window) {
+                        Vec::new()
+                    } else if self.stage.on_desktop() && self.wm.is_window_visible(*window) {
+                        self.open_menu(*window)
+                    } else {
+                        Vec::new()
+                    };
+                    self.run_actions(eng, actions, fx);
+                }
                 WmEvent::ExitRequested => {
                     info!("exit command received");
                     fx.push(Effect::Quit);

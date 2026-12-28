@@ -1,12 +1,10 @@
 //! What a decoration means. The look draws it, the WM acts on it.
 
-use poise_math::{Point, Rect};
-
 use poise_types::WindowId;
 
-use crate::ItemKey;
+use crate::{GroupId, ItemKey};
 
-/// Marks the hit tags of frames ([`frame_tag`]). The highest bit is for the tags of a look.
+/// Marks the hit tags of frames ([`frame_tag`]). The highest bit marks a slot ([`slot_tag`]).
 const FRAME_TAG: u64 = 1 << 62;
 
 /// The hit tag (`HitTag::Shell`) of everything that a look draws of the frame of `window`: its
@@ -28,12 +26,36 @@ pub const fn window_of_frame(tag: u64) -> Option<WindowId> {
     }
 }
 
-/// The user did something with a part of an item.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Hit {
-    pub item: ItemKey,
-    pub part: Part,
-    pub pointer: PartPointer,
+const SLOT_TAG: u64 = 1 << 63;
+
+/// The hit tag of the title of `item` in `group`. Bit 62 says that `item` is a window, bits 31 to
+/// 61 are the group and bits 0 to 30 the window or the inner group. Ids are counters that never come
+/// near 2^31 in one session.
+#[must_use]
+pub const fn slot_tag(group: GroupId, item: ItemKey) -> u64 {
+    const MASK: u64 = (1 << 31) - 1;
+    let (leaf, child) = match item {
+        ItemKey::Window(w) => (1, w.raw()),
+        ItemKey::Group(g) => (0, g.raw()),
+    };
+    debug_assert!(group.raw() <= MASK && child <= MASK);
+    SLOT_TAG | (leaf << 62) | ((group.raw() & MASK) << 31) | (child & MASK)
+}
+
+/// The group and the slot of a [`slot_tag`]; `None` for any other tag.
+#[must_use]
+pub const fn slot_of_tag(tag: u64) -> Option<(GroupId, ItemKey)> {
+    const MASK: u64 = (1 << 31) - 1;
+    if tag & SLOT_TAG == 0 {
+        return None;
+    }
+    let child = tag & MASK;
+    let item = if tag & (1 << 62) != 0 {
+        ItemKey::Window(WindowId(child))
+    } else {
+        ItemKey::Group(GroupId(child))
+    };
+    Some((GroupId((tag >> 31) & MASK), item))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -109,29 +131,23 @@ impl PartSet {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PartPointer {
-    pub action: PointerAction,
-    /// Linux button code, such as `BTN_LEFT`.
-    pub button: u32,
-    pub modifiers: Modifiers,
-    pub position: Point,
-    /// Where the part was drawn.
-    pub rect: Rect,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PointerAction {
-    Press,
-    Drag,
-    Release,
-    DoubleClick,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Modifiers {
-    pub shift: bool,
-    pub ctrl: bool,
-    pub alt: bool,
-    pub logo: bool,
+    /// A slot's tag turns back into its group and slot, and no other tag does.
+    #[test]
+    fn slot_tags_round_trip() {
+        const MOST: u64 = (1 << 31) - 1;
+        for (group, item) in [
+            (GroupId(7), ItemKey::Window(WindowId(42))),
+            (GroupId(1), ItemKey::Group(GroupId(3))),
+            (GroupId(MOST), ItemKey::Window(WindowId(MOST))),
+        ] {
+            let tag = slot_tag(group, item);
+            assert_eq!(slot_of_tag(tag), Some((group, item)));
+            assert_eq!(window_of_frame(tag), None);
+        }
+        assert_eq!(slot_of_tag(frame_tag(WindowId(5))), None);
+    }
 }

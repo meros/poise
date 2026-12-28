@@ -3,21 +3,10 @@
 
 use poise_math::{Mat4, Oklch, Point, Rect, Squircle};
 use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SceneOverride, SurfaceId};
-use poise_wm::{NodeId, WindowId, WmCommand, WmState};
+use poise_wm::{WindowId, WmCommand, WmState};
 
 use poise_config::{InputAction, Keymap};
-use poise_desktop::ItemKey;
 use poise_input::{HitResult, Modifiers, SceneHit, hit_test, hit_test_scene};
-use poise_look_edge::SceneReconciler;
-
-/// The WM node that a tab slot stands for: a window by its id, an inner group by its node.
-#[must_use]
-pub fn tab_child_node(item: ItemKey, wm: &WmState) -> Option<NodeId> {
-    match item {
-        ItemKey::Window(w) => wm.window_to_node.get(&w).copied(),
-        ItemKey::Group(g) => Some(NodeId(g.raw())),
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PointerButton {
@@ -118,37 +107,15 @@ impl NormalMode {
             },
             InputEvent::PointerButton {
                 pos,
-                button,
+                button: _,
                 pressed,
             } => match hit_test_scene(scene, *pos) {
                 Some(SceneHit::Shell { tag, .. }) => {
-                    if let Some(window) = poise_desktop::window_of_frame(tag) {
-                        // The frame of a window, where it has no part of its own.
-                        return if *pressed {
+                    // A part that the look drew is the shell's before it comes here
+                    // (`ShellI3::pointer_button`). This is the rest of a frame.
+                    match poise_desktop::window_of_frame(tag) {
+                        Some(window) if *pressed => {
                             ModeOutcome::Action(InputAction::Wm(WmCommand::FocusWindow(window)))
-                        } else {
-                            ModeOutcome::Consumed
-                        };
-                    }
-                    // A part the shell tagged: never a client's. Tab slots act here.
-                    let Some((group, item)) = SceneReconciler::slot_of_tag(tag) else {
-                        return ModeOutcome::Consumed;
-                    };
-                    if !*pressed {
-                        return ModeOutcome::Consumed;
-                    }
-                    match (button, item) {
-                        (PointerButton::Left, _) => match tab_child_node(item, wm) {
-                            Some(child) => {
-                                ModeOutcome::Action(InputAction::Wm(WmCommand::ActivateTab {
-                                    container: NodeId(group.raw()),
-                                    child,
-                                }))
-                            }
-                            None => ModeOutcome::Consumed,
-                        },
-                        (PointerButton::Middle, ItemKey::Window(win)) => {
-                            ModeOutcome::Action(InputAction::Wm(WmCommand::CloseWindow(win)))
                         }
                         _ => ModeOutcome::Consumed,
                     }
@@ -208,84 +175,5 @@ impl NormalMode {
         }
 
         overrides
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use poise_look_edge::ReconcilerConfig;
-    use poise_testkit::LookRig;
-
-    use super::*;
-
-    #[test]
-    fn normal_mode_tab_clicks_activate_middle_click_closes_and_release_is_consumed() {
-        let mut wm = WmState::new();
-        wm.add_output("DP-1", Rect::new(0.0, 0.0, 1280.0, 720.0), 1.0);
-        let (w1, _) = wm.open_window("Editor", "nvim");
-        let (_w2, _) = wm.open_window("Terminal", "foot");
-        wm.apply(WmCommand::SetLayout(poise_wm::LayoutMode::Tabbed));
-
-        let mut scene = SceneGraph::new();
-        let mut reconciler = LookRig::new(ReconcilerConfig {
-            animate_layout: false,
-            ..ReconcilerConfig::default()
-        });
-        reconciler.reconcile(&wm, &mut scene, 0);
-
-        let bars = wm.visible_tab_bars();
-        let tab0 = &bars[0].tabs[0];
-        let click_pos = tab0.rect.center();
-
-        let mut stack = NormalMode::new();
-        let keymap = poise_config::default_keymap("foot");
-
-        // Left press on tab 0 dispatches ActivateTab.
-        let left = stack.handle_event(
-            &InputEvent::PointerButton {
-                pos: click_pos,
-                button: PointerButton::Left,
-                pressed: true,
-            },
-            &wm,
-            &scene,
-            &keymap,
-        );
-        assert_eq!(
-            left,
-            ModeOutcome::Action(InputAction::Wm(WmCommand::ActivateTab {
-                container: tab0.container_id,
-                child: tab0.child_id,
-            }))
-        );
-
-        // Middle press on leaf tab 0 dispatches CloseWindow(w1).
-        let middle = stack.handle_event(
-            &InputEvent::PointerButton {
-                pos: click_pos,
-                button: PointerButton::Middle,
-                pressed: true,
-            },
-            &wm,
-            &scene,
-            &keymap,
-        );
-        assert_eq!(
-            middle,
-            ModeOutcome::Action(InputAction::Wm(WmCommand::CloseWindow(w1)))
-        );
-
-        // Button release on tab bar is consumed rather than leaked to a client.
-        let release = stack.handle_event(
-            &InputEvent::PointerButton {
-                pos: click_pos,
-                button: PointerButton::Left,
-                pressed: false,
-            },
-            &wm,
-            &scene,
-            &keymap,
-        );
-        assert_eq!(release, ModeOutcome::Consumed);
     }
 }

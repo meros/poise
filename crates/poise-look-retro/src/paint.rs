@@ -213,7 +213,7 @@ impl<'a> Canvas<'a> {
         out.push(node);
         let canvas = Self {
             t: tools.theme,
-            size: Sizes::new(tools.theme.font_size, grid.sizes),
+            size: Sizes::new(tools.theme, grid.sizes),
             out,
             measure: tools.measure,
             owner,

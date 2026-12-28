@@ -7,7 +7,6 @@
 
 use poise_desktop::{ItemKey, Part, ResizeEdge, window_of_frame};
 use poise_input::SceneHit;
-use poise_look_edge::SceneReconciler;
 use poise_look_retro::Target;
 use poise_math::Point;
 use poise_scene::SceneGraph;
@@ -27,6 +26,7 @@ pub(crate) const DOUBLE_CLICK_PX: f32 = 4.0;
 const TAB_SCROLL_THRESHOLD: f64 = 10.0;
 
 const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
 pub(crate) const BTN_MIDDLE: u32 = 0x112;
 
 /// What the engine does for the shell after an input event or a mode change.
@@ -228,15 +228,20 @@ impl ShellI3 {
             (ItemKey::Window(win), Part::Menu) if left && double => {
                 vec![ShellAction::Wm(WmCommand::CloseWindow(win))]
             }
-            (ItemKey::Window(win), Part::Menu) if left => {
-                self.system_menu = Some(OpenMenu::new(&self.wm, win));
-                vec![
-                    ShellAction::Wm(WmCommand::FocusWindow(win)),
-                    ShellAction::Redraw,
-                ]
+            (ItemKey::Window(win), Part::Menu) if left => self.open_menu(win),
+            (ItemKey::Window(win), Part::Menu | Part::Title)
+            | (_, Part::Slot(ItemKey::Window(win)))
+                if button == BTN_RIGHT =>
+            {
+                self.open_menu(win)
             }
             (ItemKey::Window(win), Part::Title) if left && double && self.wm.can_fill(win) => {
                 maximise(win)
+            }
+            // A tile: it has the focus at once, and goes with the pointer from here.
+            (ItemKey::Window(win), Part::Title) if left && self.wm.is_draggable_tile(win) => {
+                self.press_is_on(On::Window(win), fx);
+                vec![ShellAction::Wm(WmCommand::FocusWindow(win))]
             }
             (ItemKey::Window(win), Part::Title) if left => {
                 vec![ShellAction::FocusAndDrag {
@@ -261,6 +266,11 @@ impl ShellI3 {
                         vec![ShellAction::Wm(WmCommand::CloseWindow(w))]
                     }
                     (Some(child), _) if left => {
+                        if let ItemKey::Window(win) = slot
+                            && self.wm.is_draggable_tile(win)
+                        {
+                            self.press_is_on(On::Window(win), fx);
+                        }
                         vec![ShellAction::Wm(WmCommand::ActivateTab { container, child })]
                     }
                     _ => Vec::new(),
@@ -269,6 +279,19 @@ impl ShellI3 {
             _ => Vec::new(),
         };
         Some(actions)
+    }
+
+    /// The menu of `window`, when the look draws one. It closes when the window loses the focus, so
+    /// that gets it.
+    pub(crate) fn open_menu(&mut self, window: WindowId) -> Vec<ShellAction> {
+        if self.retro().is_none() {
+            return Vec::new();
+        }
+        self.system_menu = Some(OpenMenu::new(&self.wm, window));
+        vec![
+            ShellAction::Wm(WmCommand::FocusWindow(window)),
+            ShellAction::Redraw,
+        ]
     }
 
     /// The window that is at `pos`, by its content or by the frame that the look draws around it
@@ -330,7 +353,7 @@ impl ShellI3 {
             (Some(Target::MenuEntry(i)), Some(command)) if i == pressed => {
                 let window = menu.window;
                 self.system_menu = None;
-                let mut actions = command.actions(window);
+                let mut actions = command.actions(&self.wm, window);
                 actions.push(ShellAction::Redraw);
                 actions
             }
@@ -343,18 +366,18 @@ impl ShellI3 {
     ///
     /// While it is over an open menu, clients get no motion: see [`Self::pointer_over_menu`].
     pub fn pointer_motion(&mut self, scene: &SceneGraph, pos: Point) -> bool {
-        let hovered_tab = match poise_input::hit_test_scene(scene, pos) {
-            Some(SceneHit::Shell { tag, .. }) => SceneReconciler::slot_of_tag(tag),
+        let part = (self.stage.on_desktop())
+            .then(|| self.look.part_at(scene, pos))
+            .flatten();
+        let hovered_tab = part.and_then(|on| match (on.item, on.part) {
+            (ItemKey::Group(group), Part::Slot(slot)) => Some((group, slot)),
             _ => None,
-        };
+        });
         let mut changed = false;
         if self.look.set_hovered_tab(hovered_tab) {
             self.pointer.tab_scroll = 0.0;
             changed = true;
         }
-        let part = (self.stage.on_desktop())
-            .then(|| self.look.part_at(scene, pos))
-            .flatten();
         let button = part.and_then(|on| match (on.item, on.part) {
             (ItemKey::Window(w), Part::Close | Part::Maximise) => Some((w, on.part)),
             _ => None,
@@ -414,10 +437,10 @@ impl ShellI3 {
         pos: Point,
         axis: (f64, f64),
     ) -> Option<Vec<ShellAction>> {
-        let Some(SceneHit::Shell { tag, .. }) = poise_input::hit_test_scene(scene, pos) else {
+        let on = self.look.part_at(scene, pos)?;
+        let (ItemKey::Group(group), Part::Slot(_)) = (on.item, on.part) else {
             return None;
         };
-        let (group, _) = SceneReconciler::slot_of_tag(tag)?;
         let (hx, vy) = axis;
         let primary = if vy.abs() >= hx.abs() { vy } else { hx };
         if primary.abs() > 0.0 {

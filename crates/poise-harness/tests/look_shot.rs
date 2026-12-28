@@ -132,7 +132,7 @@ fn a_script_of_pictures() {
             "open" => {
                 let (title, app) = rest.split_once(" | ").unwrap_or((rest, rest));
                 let mut client = WaylandTestClient::connect(&desk.comp.wayland_socket);
-                client.open_toplevel(title, app);
+                client.open_toplevel_asking(title, app, poise_harness::AppBar::Server);
                 desk.apps.push(client);
                 desk.settle();
             }

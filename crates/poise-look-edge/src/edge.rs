@@ -420,6 +420,7 @@ impl SceneReconciler {
             ink,
             soft,
             accent: self.palette().tone.danger.to_linear(),
+            asks: self.palette().tone.warn.to_linear(),
             radius: 10.0,
             font: TextFont::default(),
             font_size: text_px(&self.config),

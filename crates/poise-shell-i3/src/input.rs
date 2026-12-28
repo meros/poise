@@ -5,7 +5,6 @@ use poise_scene::SceneGraph;
 use crate::ShellI3;
 use crate::mode::{InputEvent, ModeOutcome};
 use crate::pointer::ShellAction;
-use crate::system_menu::MenuCommand;
 
 /// What the shell made of one input event.
 #[derive(Debug)]
@@ -39,7 +38,7 @@ impl ShellI3 {
     }
 
     /// The keyboard of an open system menu: Escape closes it, Up and Down move the highlight
-    /// over the entries that can act, Return chooses one. Other keys go on, so bindings work.
+    /// over the entries, Return chooses one. Other keys go on, so bindings work.
     fn menu_key(&mut self, key: &str, pressed: bool) -> Option<Vec<ShellAction>> {
         let menu = self.system_menu.as_mut()?;
         if !matches!(key, "escape" | "up" | "down" | "return" | "kp_enter") {
@@ -48,7 +47,7 @@ impl ShellI3 {
         if !pressed {
             return Some(Vec::new());
         }
-        let usable: Vec<usize> = (0..MenuCommand::ENTRIES.len())
+        let usable: Vec<usize> = (0..menu.entries.len())
             .filter(|&i| menu.command(i).is_some())
             .collect();
         let at = menu
@@ -72,7 +71,7 @@ impl ShellI3 {
                 let window = menu.window;
                 let command = menu.highlighted.and_then(|h| menu.command(h));
                 self.system_menu = None;
-                let mut actions = command.map_or_else(Vec::new, |c| c.actions(window));
+                let mut actions = command.map_or_else(Vec::new, |c| c.actions(&self.wm, window));
                 actions.push(ShellAction::Redraw);
                 return Some(actions);
             }

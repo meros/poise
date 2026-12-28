@@ -19,8 +19,7 @@ pub use frame::{
     Badge, Frame, FrameKind, FrameMetrics, GroupInsets, Insets, LookMetrics, StyleOverrides,
 };
 pub use hit::{
-    Hit, Modifiers, Part, PartKind, PartPointer, PartSet, PointerAction, ResizeEdge, frame_tag,
-    window_of_frame,
+    Part, PartKind, PartSet, ResizeEdge, frame_tag, slot_of_tag, slot_tag, window_of_frame,
 };
 pub use look::{Look, NoticeStyle, Panels, PartAt, Surroundings};
 

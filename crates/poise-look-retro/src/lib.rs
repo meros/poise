@@ -1,15 +1,12 @@
 //! A retro look, in the style of early 1990s desktops: the second look on contract 2, and the proof that the contract between a
 //! WM and a look is not shaped after SwayFX. See `docs/ENGINE_AND_SHELL.md`.
 //!
-//! It reads a [`Desktop`] and nothing of any WM: grey bevelled frames with resize borders and
-//! corner notches, a blue title bar while the window is activated, a system-menu box, minimise and
-//! maximise buttons only where [`Frame::parts`](poise_desktop::Frame) has them, maximised windows
-//! without side borders, minimised windows as labelled icons, and tabs and stacks as rows of
-//! buttons. Nothing moves: [`Motion`](poise_desktop::Motion) is ignored and every change jumps.
-//! Edges are snapped to whole physical pixels of the output that a space is on.
+//! It reads a [`Desktop`] and nothing of any WM. Nothing moves: [`Motion`](poise_desktop::Motion)
+//! is ignored and every change jumps. Everything is drawn in whole pixels of the screen.
+//! `docs/LOOK_RETRO.md` says how it looks and how it is made.
 //!
-//! Every piece that means something carries a tag, and [`RetroLook::hit_at`] turns a position on
-//! the last drawn scene back into the [`Hit`] that the WM acts on.
+//! Every piece that means something carries a tag, and [`RetroLook::hit_at`] says which one is at
+//! a point of the scene as last drawn.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -25,8 +22,7 @@ mod theme;
 mod window;
 
 use poise_desktop::{
-    Desktop, FrameKind, FrameMetrics, GroupInsets, GroupKind, Hit, Insets, ItemKey, LookMetrics,
-    Part, PartPointer,
+    Desktop, FrameKind, FrameMetrics, GroupInsets, GroupKind, Insets, ItemKey, LookMetrics, Part,
 };
 use poise_input::SceneHit;
 use poise_math::{Point, Rect, Size};
@@ -64,7 +60,6 @@ pub enum MenuEntry {
     Command {
         label: String,
         shortcut: Option<String>,
-        enabled: bool,
     },
     Separator,
 }
@@ -84,12 +79,8 @@ pub struct Input<'a> {
 /// What is under a position of the last drawn scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Target {
-    /// A part that the WM acts on, and where it was drawn.
-    Part {
-        item: ItemKey,
-        part: Part,
-        rect: Rect,
-    },
+    /// A part that the WM acts on.
+    Part { item: ItemKey, part: Part },
     /// Decoration of an item that means nothing to its WM, such as the border of a tile.
     Decoration(ItemKey),
     /// What the client draws.
@@ -98,21 +89,6 @@ pub enum Target {
     MenuEntry(usize),
     /// The system menu, but no entry of it.
     Menu,
-}
-
-impl Target {
-    /// The hit for the WM, with `pointer.rect` set to where the part was drawn.
-    #[must_use]
-    pub fn hit(&self, pointer: PartPointer) -> Option<Hit> {
-        match *self {
-            Self::Part { item, part, rect } => Some(Hit {
-                item,
-                part,
-                pointer: PartPointer { rect, ..pointer },
-            }),
-            _ => None,
-        }
-    }
 }
 
 /// Measures the width of a line of text in logical pixels, in a font at a size in logical
@@ -153,6 +129,15 @@ impl std::fmt::Debug for RetroLook {
 }
 
 impl RetroLook {
+    /// Draws with `theme` from now on. The layout has to ask for the metrics again.
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+        self.widths.borrow_mut().clear();
+        self.base = self.metrics(1.0);
+        self.scales.clear();
+        self.by_output.clear();
+    }
+
     /// Without a way to measure text, titles are centred on a guess of their width.
     #[must_use]
     pub fn new(theme: Theme) -> Self {
@@ -184,7 +169,7 @@ impl RetroLook {
     /// What layout must know about this look on an output of `scale`.
     #[must_use]
     pub fn metrics(&self, scale: f32) -> LookMetrics {
-        let size = Sizes::new(self.theme.font_size, scale);
+        let size = Sizes::new(&self.theme, scale);
         let logical = |px: i32| px as f32 / scale.max(0.01);
         let title = Insets {
             top: logical(size.caption + size.line),
@@ -252,38 +237,11 @@ impl RetroLook {
             SceneHit::Surface(hit) => return hit.window_id.map(Target::Client),
             SceneHit::Shell { node_id, .. } => node_id,
         };
-        let tag = self.synced.tag(node)?;
-        // A part can be several pieces; its rect is all of them, as far as they are shown.
-        let drawn = || {
-            let order = scene.collect_paint_order();
-            let same = order.iter().filter(|n| self.synced.tag(n.id) == Some(tag));
-            same.filter_map(|n| match n.clip_rect {
-                Some(clip) => clip.intersection(n.world_bounds),
-                None => Some(n.world_bounds),
-            })
-            .reduce(union)
-            .unwrap_or(Rect::ZERO)
-        };
-        Some(match tag {
-            Tag::Part(item, part) => Target::Part {
-                item,
-                part,
-                rect: drawn(),
-            },
+        Some(match self.synced.tag(node)? {
+            Tag::Part(item, part) => Target::Part { item, part },
             Tag::Inert(item) => Target::Decoration(item),
             Tag::MenuEntry(i) => Target::MenuEntry(usize::from(i)),
             Tag::Menu => Target::Menu,
         })
     }
-}
-
-fn union(a: Rect, b: Rect) -> Rect {
-    let x0 = a.x.min(b.x);
-    let y0 = a.y.min(b.y);
-    Rect::new(
-        x0,
-        y0,
-        a.right().max(b.right()) - x0,
-        a.bottom().max(b.bottom()) - y0,
-    )
 }

@@ -3,12 +3,19 @@
 
 use poise_desktop::{
     Desktop, Frame, FrameKind, Item, ItemKey, LookMetrics, Motion, Part, PartKind, PartSet,
-    Placement, PointerAction, Shown, Space, SpaceId, StyleOverrides, View,
+    Placement, Shown, Space, SpaceId, StyleOverrides, View,
 };
 use poise_look_retro::{MenuEntry, SystemMenu};
 use poise_math::{Rect, Size};
 use poise_shell::{Decoration, Edges, Focus, SizeRule, WindowPlan, WindowStates};
 use poise_types::{OutputId, WindowId};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerAction {
+    Press,
+    Release,
+    DoubleClick,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -171,31 +178,41 @@ impl TestWm {
         }
     }
 
+    /// The commands that can act on a window in `state`.
+    fn commands(state: State) -> Vec<Option<Command>> {
+        let can = |c: &Option<Command>| match c {
+            Some(Command::Restore) => state != State::Normal,
+            Some(Command::Move) => state != State::Maximised,
+            Some(Command::Size) => state == State::Normal,
+            Some(Command::Minimise) => state != State::Minimised,
+            Some(Command::Maximise) => state != State::Maximised,
+            _ => true,
+        };
+        MENU.into_iter().filter(can).collect()
+    }
+
     pub fn system_menu(&self) -> Option<SystemMenu> {
         let id = self.menu?;
-        let state = self.state(id)?;
-        let entries = MENU
-            .iter()
-            .map(|c| match c {
-                None => MenuEntry::Separator,
-                Some(c) => {
-                    let (label, shortcut, enabled) = match c {
-                        Command::Restore => ("Restore", None, state != State::Normal),
-                        Command::Move => ("Move", None, state != State::Maximised),
-                        Command::Size => ("Size", None, state == State::Normal),
-                        Command::Minimise => ("Minimize", None, state != State::Minimised),
-                        Command::Maximise => ("Maximize", None, state != State::Maximised),
-                        Command::Close => ("Close", Some("Alt+F4"), true),
-                        Command::SwitchTo => ("Switch To...", Some("Ctrl+Esc"), true),
-                    };
-                    MenuEntry::Command {
-                        label: label.to_string(),
-                        shortcut: shortcut.map(str::to_string),
-                        enabled,
-                    }
-                }
-            })
-            .collect();
+        let entry = |c: Option<Command>| {
+            let Some(c) = c else {
+                return MenuEntry::Separator;
+            };
+            let (label, shortcut) = match c {
+                Command::Restore => ("Restore", None),
+                Command::Move => ("Move", None),
+                Command::Size => ("Size", None),
+                Command::Minimise => ("Minimize", None),
+                Command::Maximise => ("Maximize", None),
+                Command::Close => ("Close", Some("Alt+F4")),
+                Command::SwitchTo => ("Switch To...", Some("Ctrl+Esc")),
+            };
+            MenuEntry::Command {
+                label: label.to_string(),
+                shortcut: shortcut.map(str::to_string),
+            }
+        };
+        let commands = Self::commands(self.state(id)?);
+        let entries = commands.into_iter().map(entry).collect();
         Some(SystemMenu {
             window: id,
             entries,
@@ -208,7 +225,8 @@ impl TestWm {
         let Some(id) = self.menu.take() else {
             return;
         };
-        match MENU.get(index).copied().flatten() {
+        let commands = self.state(id).map(Self::commands).unwrap_or_default();
+        match commands.get(index).copied().flatten() {
             Some(Command::Restore) => self.restore(id),
             Some(Command::Minimise) => self.minimise(id),
             Some(Command::Maximise) => self.toggle_maximise(id),

@@ -31,9 +31,7 @@ pub(crate) fn draw(
     let (mut labels, mut shortcuts, mut high) = (0, 0, 2 * line);
     for entry in &menu.entries {
         match entry {
-            MenuEntry::Command {
-                label, shortcut, ..
-            } => {
+            MenuEntry::Command { label, shortcut } => {
                 labels = labels.max(c.text_width(label, row));
                 let shortcut = shortcut.as_deref().unwrap_or_default();
                 shortcuts = shortcuts.max(c.text_width(shortcut, row));
@@ -65,12 +63,7 @@ pub(crate) fn draw(
     let inside = c.outline(r);
     let mut y = inside.y;
     for (index, entry) in menu.entries.iter().enumerate() {
-        let MenuEntry::Command {
-            label,
-            shortcut,
-            enabled,
-        } = entry
-        else {
+        let MenuEntry::Command { label, shortcut } = entry else {
             let at = px(inside.x, y, inside.w, c.size.separator);
             c.fill(at, c.t.paper);
             let [dark, light] = [at.middle(at.w, 2 * line), at.middle(at.w, 0)];
@@ -80,11 +73,11 @@ pub(crate) fn draw(
             continue;
         };
         let at = px(inside.x, y, inside.w, row);
-        let lit = *enabled && menu.highlighted == Some(index);
-        let (fill, ink) = match (lit, enabled) {
-            (true, _) => (c.t.active, c.t.active_text),
-            (false, true) => (c.t.paper, c.t.ink),
-            (false, false) => (c.t.paper, c.t.shadow),
+        let lit = menu.highlighted == Some(index);
+        let (fill, ink) = if lit {
+            (c.t.active, c.t.active_text)
+        } else {
+            (c.t.paper, c.t.ink)
         };
         let index = u16::try_from(index).unwrap_or(u16::MAX);
         c.part(at, fill, Tag::MenuEntry(index));

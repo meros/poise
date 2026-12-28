@@ -97,7 +97,8 @@ spaces that can move. A shell that does not fit skips it.
   work, and what rules, users and the shell set for one window: width, blur, shadow, badge.
 - **`LookMetrics`** (`src/look.rs`): what layout must know about a look: how wide borders are and
   how high titles, for each output.
-- **`Hit`** (`src/hit.rs`): the pointer on a part of a frame. The look finds it, the WM acts on it.
+- **`Part`** (`src/hit.rs`): a button, an edge or a title that can be pressed. `Look::part_at` says which
+  one is at a point, also for tabs. The shell asks nobody else.
 - **`trait Look`** (`src/look.rs`): `output_metrics`, `draw`, and `clear` for when another look
   takes over.
 

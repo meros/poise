@@ -335,6 +335,8 @@ pub enum WmCommand {
     Set(Box<Setting>),
     /// `poise_look edge|retro`: draw the desktop with another look from now on.
     SetLook(LookKind),
+    /// `poise_window_menu`: open the menu of the window with the focus, or close it.
+    WindowMenu,
     FocusWorkspace(String),
     FocusWorkspaceNumber(String),
     /// `workspace --no-auto-back-and-forth [number] <name>`.

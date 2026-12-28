@@ -70,7 +70,10 @@ impl Tag {
             Self::Part(ItemKey::Window(w), _) | Self::Inert(ItemKey::Window(w)) => {
                 HitTag::Shell(poise_desktop::frame_tag(w))
             }
-            // Of a group or of the menu, and of no window.
+            Self::Part(ItemKey::Group(g), Part::Slot(slot)) => {
+                HitTag::Shell(poise_desktop::slot_tag(g, slot))
+            }
+            // Of the menu, and of no window.
             _ => HitTag::Shell(0),
         }
     }
