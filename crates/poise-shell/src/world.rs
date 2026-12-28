@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use poise_math::{Point, Rect};
 use poise_types::{DisabledOutput, OutputId, OutputModeInfo, OutputTransform, WindowId};
 
-use crate::DecorationWish;
+use crate::{DecorationWish, KeySource, Modifiers};
 
 /// The engine's description of everything a shell may read.
 #[derive(Debug, Clone, Default)]
@@ -23,6 +23,8 @@ pub struct World {
     disabled_outputs: Vec<DisabledOutput>,
     devices: Vec<InputDevice>,
     seat: Seat,
+    /// Of the keyboards that hold any.
+    modifiers: BTreeMap<KeySource, Modifiers>,
     now_ms: u64,
     /// See [`World::window_identifier`].
     window_token: String,
@@ -225,6 +227,13 @@ impl World {
     #[must_use]
     pub const fn seat(&self) -> &Seat {
         &self.seat
+    }
+
+    /// The modifiers that are down on the keyboard `source` ([`crate::KeyId::SEAT`]: all the real
+    /// ones together). During [`crate::Event::Key`] they count the key that went down or up.
+    #[must_use]
+    pub fn modifiers(&self, source: KeySource) -> Modifiers {
+        self.modifiers.get(&source).copied().unwrap_or_default()
     }
 
     #[must_use]
@@ -460,6 +469,14 @@ impl World {
 
     pub fn set_pointer(&mut self, at: Point) {
         self.seat.pointer = at;
+    }
+
+    pub fn set_modifiers(&mut self, source: KeySource, held: Modifiers) {
+        if held == Modifiers::NONE {
+            self.modifiers.remove(&source);
+        } else {
+            self.modifiers.insert(source, held);
+        }
     }
 
     pub fn set_layer_focus(&mut self, on: bool) {

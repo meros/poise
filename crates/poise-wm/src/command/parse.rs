@@ -229,6 +229,13 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
                 "Expected 'poise_overview [toggle|open|close]'".to_string(),
             )),
         },
+        "poise_workspace_switcher" => match rest.as_slice() {
+            ["next"] => Ok(WmCommand::StepSwitcher { back: false }),
+            ["prev"] => Ok(WmCommand::StepSwitcher { back: true }),
+            _ => Err(ParseCommandError::Invalid(
+                "Expected 'poise_workspace_switcher next|prev'".to_string(),
+            )),
+        },
         "poise_workspace_title" => parse_workspace_title(&rest),
         name @ ("poise_command_palette"
         | "command_palette"

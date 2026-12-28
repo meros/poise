@@ -107,6 +107,7 @@ mod window_capture;
 mod window_views;
 mod workspace_switch;
 mod workspace_switch_visible;
+mod workspace_switcher;
 mod workspace_to_output;
 mod xdg_ping;
 mod xwayland;

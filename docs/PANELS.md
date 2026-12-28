@@ -146,6 +146,12 @@ the box that Poise shows itself.
 - `input <...> xkb_switch_layout next|prev|<number>` changes the keyboard layout.
 - `get_inputs` says what is in force, and an `input` event comes when that changes.
 
+### `workspace_switcher`
+
+`poise_workspace_switcher next|prev` is Poise's own [workspace
+switcher](SETTINGS.md#the-workspace-switcher). Bind it to a key with a modifier. There is no event:
+a panel has nothing to do for it.
+
 ## What is a Wayland protocol
 
 It has no name in the list, since the registry already says whether it is there. Look for the global.

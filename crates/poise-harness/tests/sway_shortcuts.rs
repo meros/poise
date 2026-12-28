@@ -535,8 +535,23 @@ delegate_noop!(Globals: ignore wl_seat::WlSeat);
 delegate_noop!(Globals: ZwpVirtualKeyboardManagerV1);
 delegate_noop!(Globals: ZwpVirtualKeyboardV1);
 
+/// The Swedish keymap, as text.
+pub fn keymap() -> String {
+    xkb::Keymap::new_from_names(
+        &xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
+        "",
+        "",
+        "se",
+        "",
+        None,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    )
+    .expect("keymap")
+    .get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1)
+}
+
 /// Types on a virtual keyboard like `wtype -M logo <key>` does.
-fn type_virtually(socket: &Path, keymap: &str, modifiers: u32, keys: &[u32]) {
+pub fn type_virtually(socket: &Path, keymap: &str, modifiers: u32, keys: &[u32]) {
     let stream = std::os::unix::net::UnixStream::connect(socket).expect("connect");
     let conn = Connection::from_socket(stream).expect("connection");
     let mut queue = conn.new_event_queue::<Globals>();
@@ -570,17 +585,7 @@ fn virtual_keyboards_trigger_bindings() {
     let mut win = s.window("typed-into");
     win.bind_keyboard();
     win.wait_until(|c| c.keyboard_focused);
-    let keymap = xkb::Keymap::new_from_names(
-        &xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
-        "",
-        "",
-        "se",
-        "",
-        None,
-        xkb::KEYMAP_COMPILE_NO_FLAGS,
-    )
-    .expect("keymap")
-    .get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
+    let keymap = keymap();
 
     type_virtually(&s.comp.wayland_socket, &keymap, LOGO, &[K1, X]);
     s.wait_log("switch 1:t1a");

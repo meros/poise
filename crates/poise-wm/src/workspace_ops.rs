@@ -224,6 +224,21 @@ impl WmState {
         list.into_iter().map(|(_, id)| id).collect()
     }
 
+    /// The workspaces of `output`, the one it shows first and then the most recently used, as in
+    /// `focus` of the output in `get_tree`.
+    #[must_use]
+    pub fn recent_workspaces(&self, output: OutputId) -> Vec<WorkspaceId> {
+        let shown = self.outputs.get(&output).map(|o| o.active_workspace);
+        let last_used = |ws: &WorkspaceId| {
+            let root = self.workspaces.get(ws).map(|w| w.root);
+            root.and_then(|r| self.containers.get(&r))
+                .map_or(0, |c| c.focus_seq)
+        };
+        let mut list = self.workspaces_on_output(output);
+        list.sort_by_key(|ws| (Some(*ws) != shown, std::cmp::Reverse(last_used(ws))));
+        list
+    }
+
     fn beside_active(&self, step: isize, across_outputs: bool) -> Option<WorkspaceId> {
         self.neighbour_workspace(self.active_workspace_id()?, step, across_outputs)
     }

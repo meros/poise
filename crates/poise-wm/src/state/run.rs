@@ -92,6 +92,7 @@ impl WmState {
             WmCommand::Exec(command) => events.push(WmEvent::SpawnRequested(command)),
             WmCommand::ToggleOverview => events.push(WmEvent::OverviewRequested(None)),
             WmCommand::ShowOverview(open) => events.push(WmEvent::OverviewRequested(Some(open))),
+            WmCommand::StepSwitcher { back } => events.push(WmEvent::SwitcherStepped { back }),
             WmCommand::SetWorkspaceTitle { workspace, title } => {
                 self.title_workspace(&workspace, title, events)?
             }

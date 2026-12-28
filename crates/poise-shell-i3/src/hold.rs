@@ -8,6 +8,8 @@
 //! | a press | goes on | ends | goes on | ends |
 //! | nothing, or a client has it | – | – | – | – |
 //!
+//! The switcher ends it as Escape does: a window that is carried goes back.
+//!
 //! What can't go on so, such as the resize of a floating window, is let go where it is. A button
 //! that is still down after an early end is a press on nothing until it comes up.
 //!
@@ -312,6 +314,9 @@ impl ShellI3 {
         let why = match (was, now) {
             _ if was == now => None,
             (_, Arrangement::Pictures) => Some(Why::Pictures),
+            // The switcher takes the pointer, and is no place to drop anything.
+            (_, Arrangement::Row) => Some(Why::Escape),
+            (Arrangement::Row, Arrangement::Swipe | Arrangement::Desktop) => None,
             (_, Arrangement::Swipe) => Some(Why::Swipe),
             (Arrangement::Pictures, Arrangement::Desktop) => Some(Why::Desktop),
             (Arrangement::Swipe | Arrangement::Desktop, Arrangement::Desktop) => None,

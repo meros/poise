@@ -69,6 +69,15 @@ fn draw_label(c: &mut Canvas<'_>, label: &PictureLabel) {
     let pad = 4 * line;
     let row = c.on(label.rect);
     let mut rest = row.middle(row.w, high);
+    if label.centered {
+        let key = (label.key.as_ref()).map(|k| (c.text_width(k, high) + 2 * pad).max(high) + pad);
+        let words = [&label.name, &label.note].map(|text| match c.text_width(text, high) {
+            0 => 0,
+            width => width + 2 * pad,
+        });
+        let whole = key.unwrap_or(0) + words.iter().sum::<i32>();
+        rest = row.middle(whole.min(row.w), high);
+    }
     if let Some(key) = &label.key {
         let (fill, ink) = if label.current {
             (c.t.active, c.t.active_text)
