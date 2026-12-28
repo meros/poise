@@ -15,12 +15,12 @@ mod fade;
 mod palette;
 mod panels;
 mod strips;
+mod styles;
 
 use std::collections::BTreeMap;
 
 use poise_desktop::{
-    Badge, Desktop, FrameKind, GroupId, Item, Motion, NoticeStyle, Part, Placement, PreviewKind,
-    SpaceId,
+    Badge, Desktop, FrameKind, GroupId, Item, Motion, Part, Placement, PreviewKind, SpaceId,
 };
 use poise_math::{LinearRgba, Point, Rect, Srgba};
 use poise_scene::{
@@ -29,7 +29,8 @@ use poise_scene::{
 };
 use poise_shell::Edges;
 use poise_types::{
-    EdgeSettings, LayerEffects, ShadowsUnder, TitleAlign, WindowDim, WindowId, WindowShadow,
+    EdgeSettings, LayerEffects, PartStyle, ShadowsUnder, StyledPart, TitleAlign, WindowDim,
+    WindowId, WindowShadow,
 };
 
 use crate::SceneReconciler;
@@ -42,6 +43,7 @@ use palette::{Paint, Palette, Ring, Tone, hex, outside_line};
 use panels::{Panel, dimming};
 use strips::Strip;
 pub(crate) use strips::bar_of;
+use styles::Styles;
 
 pub(crate) use brush::{Draw, Place};
 pub(crate) use fade::{arriving, leaving};
@@ -269,6 +271,8 @@ pub(crate) struct EdgeState {
     palette: Option<Fade<Palette>>,
     /// The colours of this pass.
     drawn: Option<Palette>,
+    /// The styles of what is beside the windows.
+    styles: Option<Styles>,
     /// How many palettes there have been.
     palettes: u32,
     /// The palette fades in this pass, or ends in it: everything has to be drawn.
@@ -281,6 +285,7 @@ impl EdgeState {
         self.resize_until.is_some()
             || self.seams_since.is_some()
             || self.palette.is_some_and(|p| !p.done())
+            || self.styles.as_ref().is_some_and(Styles::fades)
             || !self.changing.is_empty()
             || self
                 .strips
@@ -347,7 +352,10 @@ impl EdgeState {
         } else if !config.animate_layout {
             palette.head(wanted, false, now_ms);
         }
-        self.recoloring = !palette.done();
+        let restyled = self.styles.as_ref().is_some_and(Styles::fades);
+        Styles::begin(&mut self.styles, config, now_ms);
+        let fades = self.styles.as_ref().is_some_and(Styles::fades);
+        self.recoloring = !palette.done() || restyled || fades;
         self.drawn = Some(palette.draw(now_ms));
         let mut shown = 0;
         let mut chosen = self.opening_seen.unwrap_or(0);
@@ -408,36 +416,20 @@ impl SceneReconciler {
         self.palette().ring
     }
 
-    /// Text that matters, other text, and text on a fill of the first, on that surface.
-    pub(crate) fn label_colors(&self) -> (LinearRgba, LinearRgba, LinearRgba) {
-        let tone = self.palette().tone;
-        let [ink, soft, paper] = [tone.ink, tone.ink_soft, tone.glass].map(Srgba::to_linear);
-        (ink, soft, paper)
+    /// How `part` looks now.
+    pub(crate) fn style(&self, part: StyledPart) -> PartStyle {
+        Styles::of(self.edge.styles.as_ref(), part, &self.config)
     }
 
-    pub(crate) fn notice_style(&self) -> NoticeStyle {
-        let (ink, soft, paper) = self.label_colors();
-        NoticeStyle {
-            paper,
-            ink,
-            soft,
-            accent: self.palette().tone.danger.to_linear(),
-            asks: self.palette().tone.warn.to_linear(),
-            radius: 10.0,
-            font: TextFont::default(),
-            font_size: text_px(&self.config),
-        }
+    pub(crate) fn label_width(&self, text: &str, font: &TextFont, size: f32) -> f32 {
+        self.brush(&BTreeMap::new()).text_width(text, font, size)
     }
 
-    pub(crate) fn label_width(&self, text: &str, font: &TextFont) -> f32 {
-        self.brush(&BTreeMap::new()).text_width(text, font)
-    }
-
-    pub(crate) fn words(&self, text: &str, color: LinearRgba, font: &TextFont, rect: Rect) -> Draw {
+    pub(crate) fn words(text: &str, color: Srgba, font: &TextFont, size: f32, rect: Rect) -> Draw {
         let kind = SceneNodeKind::TextLabel {
             text: text.to_string(),
-            color,
-            font_size: text_px(&self.config),
+            color: color.to_linear(),
+            font_size: size,
             font: font.clone(),
             names: None,
         };
@@ -459,6 +451,7 @@ impl SceneReconciler {
         Brush {
             glass,
             tone: self.palette().tone,
+            title: self.style(StyledPart::Title),
             measure: self.config.text_measure.as_deref(),
             text_px: text_px(&self.config),
         }
@@ -724,17 +717,24 @@ impl SceneReconciler {
 
         // What an agent does here, in the corner where text rarely is.
         let badge = p.frame.style.badge.as_ref().filter(|_| framed);
+        let agent = self.style(StyledPart::AgentTag);
         let tag = badge.and_then(|badge| {
             let text = sentence(&badge.text);
-            let width = brush.tag_width(true, &text, "");
+            let width = brush.tag_width(&agent, true, &text, "");
             let fits = width + 28.0 <= at.content.w && at.content.h >= 70.0;
             fits.then_some((badge, text, width))
         });
         if let Some((badge, text, width)) = tag {
             let rect = Rect::new(-14.0 - width, -14.0 - 28.0, width, 28.0);
             let how = with(Hold::BottomRight);
+            let tone = Tone {
+                warn: agent.warning,
+                ..tone
+            };
             let words = (Some(badge_dot(badge, &tone)), text.as_str(), "");
-            brush.tag(scene, at.group, &mut w.tag, rect, words, 4, true, how);
+            brush.tag(
+                scene, at.group, &mut w.tag, &agent, rect, words, 4, true, how,
+            );
         } else {
             remove_tag(scene, &mut w.tag);
         }

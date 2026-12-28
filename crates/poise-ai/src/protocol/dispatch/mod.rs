@@ -221,6 +221,8 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::SetLook(_)
         | WmCommand::WindowMenu
         | WmCommand::SetTitleColors { .. }
+        | WmCommand::StylePart { .. }
+        | WmCommand::ResetPartStyles
         | WmCommand::Set(_)
         | WmCommand::ChangeGaps { .. }
         | WmCommand::NameGaps { .. }

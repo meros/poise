@@ -48,9 +48,11 @@ Sizes are logical pixels. The colours of `client.*` are named as in sway.
 | Sticky | A small glass pin in the middle of the top edge |
 | AI agent | A glass tag at the bottom right. When it needs you, also a steady warning ring |
 
-The glass of titles is the material that `layer_effects "tab-strip"` sets, else that of
-`"posture-bar"` or `"swaypplet-bar"`, so that titles match the bar. Without any of them it is a
-built-in one.
+The glass of titles is the material that `poise_style title "material <name>"` names, else that of
+`layer_effects "tab-strip"`, so that titles can match your bar. Without them it is a built-in one.
+
+Pins, notices, labels and tags take their colours, shape and font from
+[`poise_style`](SETTINGS.md#the-parts-beside-the-windows).
 
 ## Title bars
 

@@ -4,9 +4,11 @@
 use std::collections::BTreeMap;
 
 use poise_desktop::{Desktop, Overview, PictureLabel, SearchField, SpaceId, View};
-use poise_math::{Point, Rect, SpringConfig};
-use poise_scene::{NodeView, SceneGraph, SceneNodeId, Transition};
-use poise_types::{OutputId, TextFont};
+use poise_math::{Point, Rect, SpringConfig, Srgba};
+use poise_scene::{
+    NodeView, SceneGraph, SceneNodeId, Transition, part_fill_on, part_line, part_surface,
+};
+use poise_types::{LayerEffects, OutputId, StyledPart};
 
 use crate::edge::{Draw, GROUP, pin_sign};
 use crate::reconciler::SceneReconciler;
@@ -18,7 +20,6 @@ const MARK: f32 = 3.0;
 const MARK_GAP: f32 = 2.0;
 /// The key in a label.
 const KEY: f32 = 24.0;
-const KEY_RADIUS: f32 = 6.0;
 const KEY_GAP: f32 = 10.0;
 /// The sign of a pin.
 const PIN: f32 = 10.0;
@@ -26,9 +27,6 @@ const PIN: f32 = 10.0;
 const PLACE_LINE: f32 = 1.5;
 const PLUS: f32 = 10.0;
 const PLACE_INK: f32 = 0.6;
-/// What a label and the search field stand on, so that they are read on any wallpaper.
-const PILL: f32 = 0.85;
-const PILL_PAD: f32 = 4.0;
 /// The bar after what was typed.
 const CARET: f32 = 1.5;
 
@@ -38,6 +36,7 @@ struct LabelNodes {
     group: SceneNodeId,
     row: Rect,
     pill: Option<SceneNodeId>,
+    line: Option<SceneNodeId>,
     key: Option<SceneNodeId>,
     key_line: Option<SceneNodeId>,
     key_text: Option<SceneNodeId>,
@@ -88,6 +87,7 @@ impl SceneReconciler {
     pub(crate) fn draw_overviews(
         &mut self,
         desktop: &Desktop,
+        glass: &BTreeMap<String, LayerEffects>,
         scene: &mut SceneGraph,
         now_ms: u64,
     ) {
@@ -100,7 +100,7 @@ impl SceneReconciler {
             stays
         });
         for overview in &desktop.overviews {
-            self.draw_overview(&mut state, overview, scene, now_ms);
+            self.draw_overview(&mut state, overview, glass, scene, now_ms);
         }
         self.overview = state;
     }
@@ -109,6 +109,7 @@ impl SceneReconciler {
         &self,
         state: &mut OverviewState,
         overview: &Overview,
+        glass: &BTreeMap<String, LayerEffects>,
         scene: &mut SceneGraph,
         now_ms: u64,
     ) {
@@ -162,6 +163,7 @@ impl SceneReconciler {
                     group,
                     row,
                     pill: None,
+                    line: None,
                     key: None,
                     key_line: None,
                     key_text: None,
@@ -180,7 +182,7 @@ impl SceneReconciler {
                 nodes.row = row;
             }
             scene.move_view(nodes.group, NodeView::REST, row.center(), how, now_ms);
-            self.draw_label(label, nodes, scene);
+            self.draw_label(label, nodes, glass, scene);
         }
 
         let glide = match how {
@@ -189,7 +191,7 @@ impl SceneReconciler {
         };
         self.draw_outlines(overview, drawn, glide, scene);
 
-        self.draw_search(overview.search.as_ref(), drawn, scene);
+        self.draw_search(overview.search.as_ref(), drawn, glass, scene);
 
         let mark = overview.mark.unwrap_or(rect).expand(MARK_GAP + MARK);
         let marked_before = (drawn.mark.and_then(|id| scene.get(id))).is_some_and(|n| n.visible);
@@ -230,7 +232,9 @@ impl SceneReconciler {
         glide: Option<SpringConfig>,
         scene: &mut SceneGraph,
     ) {
-        let (ink, _, paper) = self.label_colors();
+        let label = self.style(StyledPart::OverviewLabel);
+        let solid = |c: Srgba| Srgba { a: 1.0, ..c }.to_linear();
+        let (ink, paper) = (solid(label.text), solid(label.fill));
         let radius = self.config.corner_radius * 0.5;
         let around = |rect: Rect| {
             [(paper, 1.0), (ink, 0.0)].map(|(color, more)| {
@@ -275,34 +279,40 @@ impl SceneReconciler {
     }
 
     /// What was typed, with a bar after it, and to the right how much that finds.
-    fn draw_search(&self, search: Option<&SearchField>, drawn: &mut Drawn, scene: &mut SceneGraph) {
+    fn draw_search(
+        &self,
+        search: Option<&SearchField>,
+        drawn: &mut Drawn,
+        glass: &BTreeMap<String, LayerEffects>,
+        scene: &mut SceneGraph,
+    ) {
         let Some(SearchField { rect, text, note }) = search else {
             for id in drawn.search.iter_mut().filter_map(Option::take) {
                 scene.remove_node(id);
             }
             return;
         };
-        let (ink, soft, paper) = self.label_colors();
-        let regular = TextFont::default().with_weight(500);
-        let bold = TextFont::default().with_weight(600);
+        let style = self.style(StyledPart::Search);
+        let (regular, bold, size) = (style.plain_font(), style.strong_font(), style.font_size);
+        // The text stands in the middle, clear of round ends.
+        let pad = style.padding.min(rect.w * 0.25);
         let y = rect.y + (rect.h - KEY) * 0.5;
-        let right = self.label_width(note, &regular) + 1.0;
-        let room = (rect.w - 3.0 * KEY_GAP - right).max(1.0);
-        let left = (self.label_width(text, &bold) + 1.0).min(room);
-        let x = rect.x + KEY_GAP;
+        let right = self.label_width(note, &regular, size) + 1.0;
+        let room = (rect.w - 2.0 * pad - KEY_GAP - right).max(1.0);
+        let left = (self.label_width(text, &bold, size) + 1.0).min(room);
+        let x = rect.x + pad;
+        let pane = style.glass(glass, rect.h.min(rect.w));
+        let note_at = Rect::new(rect.right() - pad - right, y, right, KEY);
         let pieces = [
-            Draw::solid(paper, *rect, 0).round(KEY_RADIUS).opacity(PILL),
-            Draw::outline(ink, 1.0, *rect, 1)
-                .round(KEY_RADIUS)
-                .opacity(0.45),
-            self.words(text, ink, &bold, Rect::new(x, y, left, KEY)),
-            Draw::solid(ink, Rect::new(x + left, y + 4.0, CARET, KEY - 8.0), 2),
-            self.words(
-                note,
-                soft,
-                &regular,
-                Rect::new(rect.right() - KEY_GAP - right, y, right, KEY),
+            Draw::part(part_surface(&style, pane, *rect), *rect, 0),
+            Draw::part(part_line(&style, *rect), *rect, 1),
+            Self::words(text, style.text, &bold, size, Rect::new(x, y, left, KEY)),
+            Draw::solid(
+                style.text.to_linear(),
+                Rect::new(x + left, y + 4.0, CARET, KEY - 8.0),
+                2,
             ),
+            Self::words(note, style.text_soft, &regular, size, note_at),
         ];
         for (piece, slot) in pieces.into_iter().zip(&mut drawn.search) {
             piece.put(scene, drawn.front, slot, true, None);
@@ -311,51 +321,75 @@ impl SceneReconciler {
 
     /// The key, the name, and to the right the title or the number of windows. The name has the
     /// room it needs, and the rest is the note's.
-    fn draw_label(&self, label: &PictureLabel, nodes: &mut LabelNodes, scene: &mut SceneGraph) {
+    fn draw_label(
+        &self,
+        label: &PictureLabel,
+        nodes: &mut LabelNodes,
+        glass: &BTreeMap<String, LayerEffects>,
+        scene: &mut SceneGraph,
+    ) {
         let parent = nodes.group;
-        let (ink, soft, paper) = self.label_colors();
+        let current = label.current;
+        let (style, key_style) = if label.centered {
+            (
+                self.style(StyledPart::SwitcherLabel),
+                self.style(StyledPart::SwitcherKey { current }),
+            )
+        } else {
+            (
+                self.style(StyledPart::OverviewLabel),
+                self.style(StyledPart::OverviewKey { current }),
+            )
+        };
         let row = label.rect;
-        let regular = TextFont::default().with_weight(500);
-        let bold = TextFont::default().with_weight(600);
+        // The row is as high as it is, whatever the style says.
+        let pad = style.padding.min(((row.h - KEY) * 0.5).max(0.0));
+        let (regular, bold, size) = (style.plain_font(), style.strong_font(), style.font_size);
+        let key_font = key_style.strong_font();
+        let key_text = |key: &str| self.label_width(key, &key_font, key_style.font_size);
         let key_width = |text: f32| (text + 12.0).max(KEY);
-        let mut x = row.x + PILL_PAD;
+        let mut x = row.x + pad;
         if label.centered {
             // As wide as it gets below, with a gap between two parts.
             let key = label.key.as_ref();
             let words = [(&label.name, &bold), (&label.note, &regular)];
             let words = words.into_iter().filter(|(text, _)| !text.is_empty());
-            let widths = (key
-                .map(|k| key_width(self.label_width(k, &bold)))
-                .into_iter())
-            .chain(words.map(|(text, font)| self.label_width(text, font) + 1.0))
-            .chain(label.pinned.then_some(PIN));
-            let whole = widths.map(|w| w + KEY_GAP).sum::<f32>() - KEY_GAP + 4.0 * PILL_PAD;
+            let widths = (key.map(|k| key_width(key_text(k))).into_iter())
+                .chain(words.map(|(text, font)| self.label_width(text, font, size) + 1.0))
+                .chain(label.pinned.then_some(PIN));
+            let whole = widths.map(|w| w + KEY_GAP).sum::<f32>() - KEY_GAP + 4.0 * pad;
             x += ((row.w - whole) * 0.5).max(0.0).round();
         }
-        let left_edge = x - PILL_PAD;
+        let left_edge = x - pad;
         let y = row.y + (row.h - KEY) * 0.5;
         if let Some(key) = &label.key {
-            let text = self.label_width(key, &bold);
+            let text = key_text(key);
             let cap = Rect::new(x, y, key_width(text), KEY);
-            let (fill, on) = if label.current {
-                (1.0, paper)
-            } else {
-                (0.0, ink)
-            };
-            Draw::solid(ink, cap, 0)
-                .round(KEY_RADIUS)
-                .opacity(fill)
-                .put(scene, parent, &mut nodes.key, true, None);
-            Draw::outline(ink, 1.0, cap, 1)
-                .round(KEY_RADIUS)
-                .opacity(0.45)
-                .put(scene, parent, &mut nodes.key_line, true, None);
+            Draw::part(part_fill_on(&key_style, style.fill, cap), cap, 0).put(
+                scene,
+                parent,
+                &mut nodes.key,
+                true,
+                None,
+            );
+            Draw::part(part_line(&key_style, cap), cap, 1).put(
+                scene,
+                parent,
+                &mut nodes.key_line,
+                true,
+                None,
+            );
             let at = Rect::new(cap.x + (cap.w - text) * 0.5, y, text + 1.0, KEY);
-            self.words(key, on, &bold, at)
-                .put(scene, parent, &mut nodes.key_text, true, None);
+            Self::words(key, key_style.text, &key_font, key_style.font_size, at).put(
+                scene,
+                parent,
+                &mut nodes.key_text,
+                true,
+                None,
+            );
             x = cap.right() + KEY_GAP;
         } else {
-            x += PILL_PAD;
+            x += pad;
             for slot in [&mut nodes.key, &mut nodes.key_line, &mut nodes.key_text] {
                 if let Some(id) = slot.take() {
                     scene.remove_node(id);
@@ -363,25 +397,25 @@ impl SceneReconciler {
             }
         }
         let sign = if label.pinned { PIN + KEY_GAP } else { 0.0 };
-        let room = (row.right() - 2.0 * PILL_PAD - sign - x).max(0.0);
+        let room = (row.right() - 2.0 * pad - sign - x).max(0.0);
         let parts = [
-            (&label.name, None, ink, &bold, &mut nodes.name),
+            (&label.name, None, style.text, &bold, &mut nodes.name),
             (
                 &label.note,
                 label.note_names,
-                soft,
+                style.text_soft,
                 &regular,
                 &mut nodes.note,
             ),
         ];
         let mut left = room;
         for (text, names, color, font, slot) in parts {
-            let whole = self.label_width(text, font) + 1.0;
+            let whole = self.label_width(text, font, size) + 1.0;
             let width = whole.min(left);
             // Cut to less than this it says nothing. A short one, such as `1`, is whole.
             let shown = !text.is_empty() && width >= whole.min(12.0);
             let at = Rect::new(x, y, width.max(1.0), KEY);
-            self.words(text, color, font, at)
+            Self::words(text, color, font, size, at)
                 .naming(names)
                 .put(scene, parent, slot, shown, None);
             if shown {
@@ -390,23 +424,33 @@ impl SceneReconciler {
             }
         }
         for (rect, slot) in (pin_sign(x, y + (KEY - PIN) * 0.5).into_iter()).zip(&mut nodes.pin) {
-            Draw::solid(ink, rect, 1)
-                .round(0.5)
-                .put(scene, parent, slot, label.pinned, None);
+            Draw::solid(style.text.to_linear(), rect, 1).round(0.5).put(
+                scene,
+                parent,
+                slot,
+                label.pinned,
+                None,
+            );
         }
         x += sign;
         // `x` is a gap past the last of them.
         let named = !label.name.is_empty() || !label.note.is_empty() || label.pinned;
-        let end = x - KEY_GAP + if named { 2.0 * PILL_PAD } else { PILL_PAD };
-        let pill = Rect::new(
-            left_edge,
-            y - PILL_PAD,
-            end - left_edge,
-            KEY + 2.0 * PILL_PAD,
+        let end = x - KEY_GAP + if named { 2.0 * pad } else { pad };
+        let pill = Rect::new(left_edge, y - pad, end - left_edge, KEY + 2.0 * pad);
+        let pane = style.glass(glass, pill.h.min(pill.w));
+        Draw::part(part_surface(&style, pane, pill), pill, -1).put(
+            scene,
+            parent,
+            &mut nodes.pill,
+            true,
+            None,
         );
-        Draw::solid(paper, pill, -1)
-            .round(KEY_RADIUS + PILL_PAD)
-            .opacity(PILL)
-            .put(scene, parent, &mut nodes.pill, true, None);
+        Draw::part(part_line(&style, pill), pill, -1).put(
+            scene,
+            parent,
+            &mut nodes.line,
+            true,
+            None,
+        );
     }
 }

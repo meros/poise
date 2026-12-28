@@ -319,6 +319,7 @@ pub(crate) fn set_look(look: &mut ReconcilerConfig, appearance: &AppearanceConfi
     look.border_width = appearance.border_width;
     look.titles = appearance.titles;
     look.font = appearance.font;
+    look.parts = appearance.parts;
     look.corner_radius = appearance.corner_radius;
     look.corner_exponent = appearance.corner_exponent;
     look.focused_border = appearance.focused_border;

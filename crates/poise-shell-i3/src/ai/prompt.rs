@@ -9,10 +9,12 @@ use std::sync::Arc;
 
 use poise_ai::ApprovalRequest;
 use poise_config::InputAction;
-use poise_desktop::NoticeStyle;
-use poise_math::{LinearRgba, Mat4, Rect, Squircle};
-use poise_scene::{SceneNodeId, SceneNodeKind, SceneOverride, TextMeasure};
+use poise_math::{Mat4, Rect, Srgba};
+use poise_scene::{
+    PartNode, SceneNodeId, SceneNodeKind, SceneOverride, TextMeasure, part_line, part_surface,
+};
 use poise_shell::{Effect, Effects, Engine};
+use poise_types::{PartStyle, StyledPart};
 use poise_wm::{NodeId, OutputId, WindowId, WmState};
 use tracing::info;
 
@@ -24,7 +26,6 @@ use crate::call::ShellCall;
 pub const READ_MS: u64 = 500;
 
 /// Space around the line in its box, and between its parts.
-const PAD: f32 = 14.0;
 /// Space between the box and the edges of the screen.
 const MARGIN: f32 = 8.0;
 /// Above all else; the lock screen is not drawn together with it.
@@ -39,7 +40,7 @@ pub struct ApprovalPrompt {
     output: OutputId,
     /// The box, in the global logical space.
     rect: Rect,
-    style: NoticeStyle,
+    style: PartStyle,
     line: String,
     /// The window that the line names or whose text it has.
     names: Option<WindowId>,
@@ -98,12 +99,9 @@ impl ShellI3 {
             .measure
             .get_or_insert_with(|| Arc::new(poise_render::font::RendererTextMeasure::new()))
             .clone();
-        let style = self.look.notice_style();
-        let width = |text: &str| {
-            measure
-                .text_width(text, &style.font, style.font_size)
-                .ceil()
-        };
+        let style = self.look.style(StyledPart::Request);
+        let (pad, font) = (style.padding, style.plain_font());
+        let width = |text: &str| measure.text_width(text, &font, style.font_size).ceil();
 
         let line = visible(&format!(
             "{} asks: {}",
@@ -123,7 +121,7 @@ impl ShellI3 {
             format!("{approve}: yes, {reject}: no{more}")
         };
 
-        let room = output.rect.w - 2.0 * MARGIN - 3.0 * PAD;
+        let room = output.rect.w - 2.0 * MARGIN - 3.0 * pad;
         let mut hint = hint(approve);
         let mut shown = line.clone();
         let whole = width(&shown) + width(&hint) <= room;
@@ -140,8 +138,8 @@ impl ShellI3 {
         }
         let names = window_of(&request);
         let line_width = width(&shown);
-        let w = (line_width + width(&hint) + 3.0 * PAD).min(output.rect.w - 2.0 * MARGIN);
-        let h = (measure.line_height(&style.font, style.font_size) + 12.0).max(28.0);
+        let w = (line_width + width(&hint) + 3.0 * pad).min(output.rect.w - 2.0 * MARGIN);
+        let h = (measure.line_height(&font, style.font_size) + 12.0).max(28.0);
         let area = output.usable_area;
         Some(ApprovalPrompt {
             id: request.id,
@@ -183,45 +181,43 @@ impl ShellI3 {
             return Vec::new();
         };
         let style = &prompt.style;
-        let label = |text: &str, color: LinearRgba| SceneNodeKind::TextLabel {
-            text: text.to_string(),
-            color,
-            font_size: style.font_size,
-            font: style.font.clone(),
-            names: None,
+        let pad = style.padding;
+        let label = |text: &str, color: Srgba, names| PartNode {
+            kind: SceneNodeKind::TextLabel {
+                text: text.to_string(),
+                color: color.to_linear(),
+                font_size: style.font_size,
+                font: style.plain_font(),
+                names: None,
+            }
+            .naming(names),
+            opacity: 1.0,
+            clip: None,
         };
         let r = prompt.rect;
-        let hint_x = r.x + PAD + prompt.line_width + PAD;
+        let hint_x = r.x + pad + prompt.line_width + pad;
+        let glass = style.glass(&self.wm.layer_effects, r.w.min(r.h));
         let parts = [
-            (SceneNodeKind::SolidRect { color: style.paper }, r),
+            (part_surface(style, glass, r), r),
+            (part_line(style, r), r),
             (
-                SceneNodeKind::HaloOutline {
-                    color: style.asks,
-                    thickness: 2.0,
-                    rim_highlight: 0.0,
-                    heavy: None,
-                },
-                r,
+                label(&prompt.line, style.text, prompt.names),
+                Rect::new(r.x + pad, r.y, prompt.line_width, r.h),
             ),
             (
-                label(&prompt.line, style.ink).naming(prompt.names),
-                Rect::new(r.x + PAD, r.y, prompt.line_width, r.h),
-            ),
-            (
-                label(&prompt.hint, style.soft),
-                Rect::new(hint_x, r.y, (r.x + r.w - PAD - hint_x).max(0.0), r.h),
+                label(&prompt.hint, style.text_soft, None),
+                Rect::new(hint_x, r.y, (r.x + r.w - pad - hint_x).max(0.0), r.h),
             ),
         ];
         let mut nodes = Vec::with_capacity(parts.len());
-        for (i, (kind, local_rect)) in (0_i32..).zip(parts) {
-            let boxed = !matches!(kind, SceneNodeKind::TextLabel { .. });
+        for (i, (node, local_rect)) in (0_i32..).zip(parts) {
             nodes.push(SceneOverride::InjectNode {
                 id: SceneNodeId(NODE - u64::from(i.unsigned_abs())),
-                kind,
+                kind: node.kind,
                 local_rect,
                 transform: Mat4::IDENTITY,
-                opacity: 1.0,
-                clip: (boxed && style.radius > 0.0).then(|| Squircle::new(style.radius, 2.0)),
+                opacity: node.opacity,
+                clip: node.clip,
                 z_index: Z + i,
             });
         }

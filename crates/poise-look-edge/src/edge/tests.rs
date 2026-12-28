@@ -3,34 +3,27 @@
 use poise_desktop::Resize;
 
 use super::*;
-use crate::edge::brush::{bar_glass, glass_of};
+use crate::edge::brush::{glass_of, own_glass};
 use crate::edge::fade::{ACCELERATE, DECELERATE, STANDARD, curve};
 use crate::edge::palette::{DARK, LIGHT, WHITE, fill, luminance};
 use crate::edge::panels::{seams, tag_place};
 
 #[test]
-fn titles_take_the_glass_of_the_bar_under_either_name() {
+fn titles_take_the_glass_of_the_tab_strip() {
     // Each glass is told by its frost.
     let frost = |names: &[(&str, f32)]| {
         let config = names.iter().map(|&(name, frost)| {
             let glass = LayerEffects {
                 frost,
-                ..bar_glass()
+                ..own_glass()
             };
             (name.to_string(), glass)
         });
         glass_of(&config.collect(), &DARK, 32.0).frost
     };
-    let (strip, new, old) = (
-        ("tab-strip", 0.1),
-        ("posture-bar", 0.2),
-        ("swaypplet-bar", 0.3),
-    );
-    assert_eq!(frost(&[new]), 0.2);
-    assert_eq!(frost(&[old]), 0.3);
-    assert_eq!(frost(&[old, new]), 0.2);
-    assert_eq!(frost(&[old, new, strip]), 0.1);
-    assert_eq!(frost(&[]), bar_glass().frost);
+    assert_eq!(frost(&[("tab-strip", 0.1), ("dock", 0.2)]), 0.1);
+    assert_eq!(frost(&[("dock", 0.2)]), own_glass().frost);
+    assert_eq!(frost(&[]), own_glass().frost);
 }
 
 #[test]

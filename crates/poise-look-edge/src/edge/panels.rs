@@ -8,7 +8,7 @@ use poise_desktop::{
 };
 use poise_math::{LinearRgba, Point, Rect, SpringConfig, Srgba};
 use poise_scene::{NodeView, SceneGraph, SceneNodeId, Transition};
-use poise_types::LayerEffects;
+use poise_types::{LayerEffects, StyledPart};
 
 use super::brush::{Draw, Pane, TagNodes, remove_tag};
 use super::palette::{fill, outside_line, paint};
@@ -324,12 +324,14 @@ impl SceneReconciler {
             let share = resize
                 .share
                 .map_or_else(String::new, |s| format!("{:.0} %", s * 100.0));
-            let width = brush.tag_width(false, &size, &share);
+            let style = self.style(StyledPart::ResizeTag);
+            let width = brush.tag_width(&style, false, &size, &share);
             let tag = tag_place(&resize, [upright, level], width, bounds(rect));
             brush.tag(
                 scene,
                 group,
                 &mut panel.tag,
+                &style,
                 tag,
                 (None, &size, &share),
                 2,
@@ -410,13 +412,15 @@ impl SceneReconciler {
             (Some(across), Some(down)) => (across, down),
             (one, other) => (one.or(other).unwrap_or_default(), String::new()),
         };
-        let width = brush.tag_width(false, &first, &more);
+        let style = self.style(StyledPart::ShareTag);
+        let width = brush.tag_width(&style, false, &first, &more);
         let place = seam_tag_place(&seams, width, bounds(around));
         if seams.held {
             brush.tag(
                 scene,
                 group,
                 &mut panel.tag,
+                &style,
                 place,
                 (None, &first, &more),
                 3,

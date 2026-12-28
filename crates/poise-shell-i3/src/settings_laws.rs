@@ -73,6 +73,11 @@ const COMMANDS: &[&[&str]] = &[
     &["workspace 2 gaps outer -4 = workspace 2 gaps outer -4"],
     &["client.focused #00ff00 #00ff00 #000000"],
     &["client.unfocused #00ff00 #00ff00 #000000 = client.unfocused #00ff00 #00ff00 #000000"],
+    &[
+        "poise_style card 'radius 3; fill #ff0000' = poise_style card 'radius 3; fill #ff0000'",
+        "poise_style card.pin 'padding 4'; poise_style card.pin 'material dock'",
+        "poise_style reset",
+    ],
     &["seat * hide_cursor 500 = seat * hide_cursor 500"],
     &["seat * hide_cursor when-typing enable"],
     &["input type:touchpad tap enabled"],

@@ -326,7 +326,7 @@ impl SceneReconciler {
             (title.w - 2.0 * pad).max(0.0),
             title.h,
         );
-        let width = (brush.text_width(&p.frame.label, &font) + 1.0).min(room.w);
+        let width = (brush.text_width(&p.frame.label, &font, brush.text_px) + 1.0).min(room.w);
         let align = self.config.edge.title_align.unwrap_or(TitleAlign::Center);
         let (x, hold, at) = match align {
             TitleAlign::Left => (room.x, Hold::TitleLeft, 0.0),
@@ -340,6 +340,7 @@ impl SceneReconciler {
         let label = Rect::new(x, 0.0, (room.right() - x).max(0.0), high);
         let words = Brush {
             text_px: brush.text_px * px,
+            title: brush.title.clone(),
             ..*brush
         };
         let text = (words.label(

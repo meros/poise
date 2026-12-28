@@ -2,7 +2,7 @@
 
 use poise_math::{Oklch, SpringConfig};
 use poise_types::{
-    Border, EdgeSettings, FontDescription, LookKind, MotionTime, TitleBars, WindowDim,
+    Border, EdgeSettings, FontDescription, LookKind, MotionTime, PartStyles, TitleBars, WindowDim,
 };
 use poise_wm::{HideEdgeBorders, SmartBorders, WindowBlur, WindowShadow};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -87,6 +87,9 @@ pub struct AppearanceConfig {
     pub dim: WindowDim,
     /// `poise_edge { ... }`: what only the edge look has.
     pub edge: EdgeSettings,
+    /// `poise_style`: how what Poise draws beside the windows differs from the look.
+    #[serde(skip_serializing_if = "PartStyles::is_empty")]
+    pub parts: PartStyles,
     /// Title and tab text font (sway `font pango:<families> [style] <size>`); `None` is the
     /// system's sans-serif. In TOML: `font = "Sans Medium 10"`.
     #[serde(
@@ -126,6 +129,7 @@ impl Default for AppearanceConfig {
             shadow: WindowShadow::default(),
             dim: WindowDim::default(),
             edge: EdgeSettings::default(),
+            parts: PartStyles::default(),
             font: None,
             titles: None,
             explicit: Explicit::default(),

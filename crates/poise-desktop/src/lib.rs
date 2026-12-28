@@ -21,7 +21,7 @@ pub use frame::{
 pub use hit::{
     Part, PartKind, PartSet, ResizeEdge, frame_tag, slot_of_tag, slot_tag, window_of_frame,
 };
-pub use look::{Look, NoticeStyle, Panels, PartAt, Surroundings};
+pub use look::{Look, Panels, PartAt, Surroundings};
 
 define_id!(SpaceId, "space");
 define_id!(GroupId, "group");

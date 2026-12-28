@@ -3,7 +3,7 @@
 use poise_shell::input_settings::{InputChange, InputProblem};
 use poise_types::setting::{border_width, number};
 use poise_types::{
-    BadValue, Border, HideCursor, LookKind, Privacy, Setting, TitleClass, TitleColors,
+    BadValue, Border, HideCursor, LookKind, PartStyles, Privacy, Setting, TitleClass, TitleColors,
 };
 
 use super::elsewhere::{CONFIG_ONLY, config_only, is_word_of_sway_only};
@@ -219,6 +219,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         )),
         "swap" => parse_swap_command(&rest),
         "layer_effects" => parse_layer_effects(&rest),
+        "poise_style" => parse_part_style(&rest),
         "poise_overview" | "overview" => match rest.as_slice() {
             [] | ["toggle"] => Ok(WmCommand::ToggleOverview),
             ["open"] => Ok(WmCommand::ShowOverview(true)),
@@ -451,6 +452,25 @@ fn parse_layer_effects(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
     Ok(WmCommand::LayerEffects {
         namespace,
         directives,
+    })
+}
+
+fn parse_part_style(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
+    let (selector, items) = match rest {
+        ["reset"] => return Ok(WmCommand::ResetPartStyles),
+        [selector, items @ ..] if !items.is_empty() => (*selector, items.join(" ")),
+        _ => {
+            return Err(expected(
+                "poise_style <part> <property> <value>; ... | reset",
+            ));
+        }
+    };
+    PartStyles::default()
+        .apply(selector, &items)
+        .map_err(|err| ParseCommandError::Invalid(format!("poise_style {selector}: {err}")))?;
+    Ok(WmCommand::StylePart {
+        selector: selector.to_string(),
+        items,
     })
 }
 

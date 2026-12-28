@@ -2,9 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use poise_math::{LinearRgba, Rect, SpringConfig, Squircle};
-use poise_scene::{Corner, Hold, Part, SceneGraph, SceneNodeId, SceneNodeKind, TextFont};
-use poise_types::{GlassSurfaceKind, LayerEffects, TextMeasure, WindowId};
+use poise_math::{LinearRgba, Rect, SpringConfig, Squircle, Srgba};
+use poise_scene::{
+    Corner, Hold, Part, PartNode, SceneGraph, SceneNodeId, SceneNodeKind, TextFont, part_line,
+    part_surface,
+};
+use poise_types::{GlassSurfaceKind, LayerEffects, Material, PartStyle, TextMeasure, WindowId};
 
 use super::palette::{Paint, Tone, paint};
 use crate::reconciler::{remove_aux_node, set_node_rect, update_node_if_changed, write_part};
@@ -68,6 +71,13 @@ impl Draw {
             turn: 0.0,
             corner: Corner::Own,
         }
+    }
+
+    /// What a [`poise_types::PartStyle`] says of `rect`.
+    pub(crate) fn part(part: PartNode, rect: Rect, z: i32) -> Self {
+        Self::new(part.kind, rect, z)
+            .opacity(part.opacity)
+            .clip(part.clip)
     }
 
     pub(crate) fn solid(color: LinearRgba, rect: Rect, z: i32) -> Self {
@@ -175,6 +185,8 @@ impl Draw {
 pub(super) struct Brush<'a> {
     pub(super) glass: &'a BTreeMap<String, LayerEffects>,
     pub(super) tone: Tone,
+    /// How titles look, whose glass all else of glass has too.
+    pub(super) title: PartStyle,
     pub(super) measure: Option<&'a dyn TextMeasure>,
     pub(super) text_px: f32,
 }
@@ -195,7 +207,7 @@ impl Brush<'_> {
         let how = how.into();
         let radius = radius.min(rect.h * 0.5).min(rect.w * 0.5).max(0.0);
         let kind = SceneNodeKind::LiquidGlassRect {
-            material: Box::new(glass_of(self.glass, &self.tone, rect.h.min(rect.w))),
+            material: Box::new(self.title_glass(rect.h.min(rect.w))),
             radii: [radius; 4],
             feather: 0.75,
         };
@@ -205,10 +217,47 @@ impl Brush<'_> {
             .put(scene, parent, &mut pane.rim, visible, how);
     }
 
-    pub(super) fn text_width(&self, text: &str, font: &TextFont) -> f32 {
+    /// The glass of titles, `short` at its smallest.
+    fn title_glass(&self, short: f32) -> LayerEffects {
+        let named = self.title.glass(self.glass, short);
+        named.unwrap_or_else(|| {
+            self.title
+                .tint(glass_of(self.glass, &self.tone, short), short)
+        })
+    }
+
+    /// The surface of a part in `rect`, and the line on its edge.
+    #[allow(clippy::too_many_arguments)] // As `pane`.
+    fn surface(
+        &self,
+        scene: &mut SceneGraph,
+        parent: SceneNodeId,
+        pane: &mut Pane,
+        style: &PartStyle,
+        rect: Rect,
+        z: i32,
+        visible: bool,
+        how: How,
+    ) {
+        let short = rect.h.min(rect.w);
+        let glass = match style.material {
+            Material::Titles => Some(style.tint(self.title_glass(short), short)),
+            _ => style.glass(self.glass, short),
+        };
+        Draw::part(part_surface(style, glass, rect), rect, z).put(
+            scene,
+            parent,
+            &mut pane.glass,
+            visible,
+            how,
+        );
+        Draw::part(part_line(style, rect), rect, z).put(scene, parent, &mut pane.rim, visible, how);
+    }
+
+    pub(super) fn text_width(&self, text: &str, font: &TextFont, size: f32) -> f32 {
         self.measure
-            .map_or(text.chars().count() as f32 * self.text_px * 0.55, |m| {
-                m.text_width(text, font, self.text_px)
+            .map_or(text.chars().count() as f32 * size * 0.55, |m| {
+                m.text_width(text, font, size)
             })
             .ceil()
     }
@@ -235,14 +284,14 @@ impl Brush<'_> {
     }
 
     /// How wide a tag with these parts is.
-    pub(super) fn tag_width(&self, dot: bool, text: &str, more: &str) -> f32 {
-        let font = TextFont::default().with_weight(500);
-        let mut width = 26.0 + self.text_width(text, &font);
+    pub(super) fn tag_width(&self, style: &PartStyle, dot: bool, text: &str, more: &str) -> f32 {
+        let size = style.font_size;
+        let mut width = 2.0 * style.padding + self.text_width(text, &style.strong_font(), size);
         if dot {
             width += 16.0;
         }
         if !more.is_empty() {
-            width += 8.0 + self.text_width(more, &font);
+            width += 8.0 + self.text_width(more, &style.plain_font(), size);
         }
         width
     }
@@ -254,6 +303,7 @@ impl Brush<'_> {
         scene: &mut SceneGraph,
         parent: SceneNodeId,
         nodes: &mut TagNodes,
+        style: &PartStyle,
         rect: Rect,
         (dot, text, more): (Option<LinearRgba>, &str, &str),
         z: i32,
@@ -261,18 +311,8 @@ impl Brush<'_> {
         how: impl Into<How>,
     ) {
         let how = how.into();
-        self.pane(
-            scene,
-            parent,
-            &mut nodes.pane,
-            rect,
-            rect.h * 0.5,
-            z,
-            visible,
-            how,
-        );
-        let font = TextFont::default().with_weight(500);
-        let mut x = rect.x + 13.0;
+        self.surface(scene, parent, &mut nodes.pane, style, rect, z, visible, how);
+        let mut x = rect.x + style.padding;
         if let Some(color) = dot {
             let at = Rect::new(x, rect.y + (rect.h - 8.0) * 0.5, 8.0, 8.0);
             Draw::solid(color, at, z + 1).round(4.0).put(
@@ -286,16 +326,29 @@ impl Brush<'_> {
         } else {
             remove_aux_node(scene, &mut nodes.dot);
         }
-        let ink = self.tone.ink.to_linear();
-        for (words, opacity, slot) in [(text, 1.0, &mut nodes.text), (more, 0.6, &mut nodes.more)] {
+        let ink = Srgba {
+            a: 1.0,
+            ..style.text
+        };
+        for (words, opacity, font, slot) in [
+            (text, style.text.a, style.strong_font(), &mut nodes.text),
+            (more, 0.6, style.plain_font(), &mut nodes.more),
+        ] {
             if words.is_empty() {
                 remove_aux_node(scene, slot);
                 continue;
             }
             // One pixel to spare, so that rounding never cuts the last letter.
-            let width = self.text_width(words, &font) + 1.0;
+            let width = self.text_width(words, &font, style.font_size) + 1.0;
             let at = Rect::new(x, rect.y, width, rect.h);
-            self.label(words, ink, 500, at, z + 1)
+            let kind = SceneNodeKind::TextLabel {
+                text: words.to_string(),
+                color: ink.to_linear(),
+                font_size: style.font_size,
+                font,
+                names: None,
+            };
+            Draw::new(kind, at, z + 1)
                 .opacity(opacity)
                 .put(scene, parent, slot, visible, how);
             x += width + 7.0;
@@ -337,14 +390,12 @@ pub(super) fn glass_of(
     tone: &Tone,
     height: f32,
 ) -> LayerEffects {
-    // Posture's bar, also under the name from when it was swaypplet.
-    let own = ["tab-strip", "posture-bar", "swaypplet-bar"]
-        .iter()
-        .filter_map(|name| config.get(*name))
-        .find(|fx| fx.has_backdrop_effect());
-    let mut glass = own.cloned().unwrap_or_else(bar_glass);
+    let own = config
+        .get("tab-strip")
+        .filter(|fx| fx.has_backdrop_effect());
+    let mut glass = own.cloned().unwrap_or_else(own_glass);
     if glass.fill_color == "none" || glass.fill_alpha <= 0.0 {
-        // The bar paints its fill itself, as a key: here it is the fill.
+        // A panel paints its fill itself, as a key: here it is the fill.
         if glass.fill_key != "none" && glass.fill_key_alpha > 0.0 {
             glass.fill_color.clone_from(&glass.fill_key);
             glass.fill_alpha = glass.fill_key_alpha;
@@ -359,8 +410,8 @@ pub(super) fn glass_of(
     glass
 }
 
-/// The material Posture gives its bar, for a config without one.
-pub(super) fn bar_glass() -> LayerEffects {
+/// The glass of titles in a config without any.
+pub(super) fn own_glass() -> LayerEffects {
     LayerEffects {
         liquid_glass: true,
         surface: GlassSurfaceKind::Droplet,

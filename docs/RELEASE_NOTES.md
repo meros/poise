@@ -23,6 +23,11 @@ version; older versions get none, and no support is promised ([../CONTRIBUTING.m
   Click it to go there, drag it to move it. See [PINS.md](PINS.md).
 - **Tabs to tiles and back:** A window that was behind a tab now fades in on its tile, and fades out
   there on the way back, instead of flying between the two.
+- **Style of Poise's own parts:** `poise_style`, or `[appearance.parts]`, sets the colours, corners, font
+  and glass of pins, notices, tags and the labels of the overview and the switcher. A panel can send it.
+  See [the parts beside the windows](SETTINGS.md#the-parts-beside-the-windows).
+- **For panels:** Tags have the glass `tab-strip`, as titles do. Before, they took over the glass of a
+  surface named `posture-bar`.
 
 ## 0.10.0
 

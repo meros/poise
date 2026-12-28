@@ -9,15 +9,16 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use poise_desktop::{Desktop, Item, NoticeStyle, Shown, SpaceId};
+use poise_desktop::{Desktop, Item, Shown, SpaceId};
 use poise_input::SceneHit;
-use poise_math::{LinearRgba, Point, Rect, Size, SpringConfig, Squircle, Srgba};
+use poise_math::{Point, Rect, Size, SpringConfig, Srgba};
 use poise_render::font::RendererTextMeasure;
 use poise_scene::{
-    HitTag, NodeView, SceneGraph, SceneNodeId, SceneNodeKind, TextMeasure, Transition,
+    HitTag, NodeView, PartNode, SceneGraph, SceneNodeId, SceneNodeKind, TextFont, TextMeasure,
+    Transition, part_fill_on, part_line, part_surface,
 };
 use poise_shell::{CursorShape, Effect, Effects, Engine, ShellView, World};
-use poise_types::{OutputId, PinCorner, WindowId};
+use poise_types::{LayerEffects, OutputId, PartStyle, PinCorner, StyledPart, WindowId};
 use poise_wm::{Output, Pin, PinCommand, PinEvent, PinPlace, PinShows, WmCommand, WmEvent};
 
 use crate::ShellI3;
@@ -35,8 +36,6 @@ const MARGIN: f32 = 16.0;
 const BOTTOM: f32 = 64.0;
 /// Between two pins.
 const GAP: f32 = 12.0;
-/// Around the picture.
-const PAD: f32 = 8.0;
 /// Below the picture, with the name.
 const FOOTER: f32 = 32.0;
 /// It comes from, and goes to, the side of the screen by this much.
@@ -123,17 +122,20 @@ struct Face {
     names: Option<WindowId>,
     fixed: bool,
     over: Option<PinPart>,
-    style: NoticeStyle,
+    style: PartStyle,
+    glass: Option<LayerEffects>,
+    /// A button, and the one below the pointer.
+    buttons: [PartStyle; 2],
 }
 
 impl Face {
     fn size(&self) -> Size {
-        card_size(self.picture)
+        card_size(self.picture, self.style.padding)
     }
 }
 
-fn card_size(picture: Size) -> Size {
-    Size::new(picture.w + 2.0 * PAD, picture.h + 2.0 * PAD + FOOTER)
+fn card_size(picture: Size, pad: f32) -> Size {
+    Size::new(picture.w + 2.0 * pad, picture.h + 2.0 * pad + FOOTER)
 }
 
 /// A window in a picture, in its coordinates.
@@ -230,6 +232,15 @@ fn picture_of_region(window: WindowId, crop: [f32; 4], content: Size, most: Size
             to: Rect::new(0.0, 0.0, size.w, size.h),
         }],
     }
+}
+
+/// The corners of a window at `tile` in a picture of `whole`, clockwise from the top left: `round`
+/// in a corner of the picture, and `small` where windows meet.
+fn corners(tile: Rect, whole: Size, round: f32, small: f32) -> [f32; 4] {
+    let (left, top) = (tile.x < 0.5, tile.y < 0.5);
+    let (right, bottom) = (tile.right() > whole.w - 0.5, tile.bottom() > whole.h - 0.5);
+    [top && left, top && right, bottom && right, bottom && left]
+        .map(|of_picture| if of_picture { round } else { small })
 }
 
 /// How far from the edges of its screen, at `corner`, a pin stands that nobody moved.
@@ -468,7 +479,8 @@ impl ShellI3 {
     fn wished_pins(&self, desktop: &Desktop, pointer: Point) -> Vec<Wish> {
         let mut wishes = Vec::new();
         let mut stack: Option<Stack> = None;
-        let style = self.look.notice_style();
+        let style = self.look.style(StyledPart::Pin);
+        let buttons = [false, true].map(|hover| self.look.style(StyledPart::PinButton { hover }));
         for pin in self.wm.pins.list() {
             let held = self.pins.drag.filter(|d| d.key == pin.key);
             let Some(output) = self.pin_screen(pin) else {
@@ -479,7 +491,7 @@ impl ShellI3 {
             else {
                 continue;
             };
-            let size = card_size(picture.size);
+            let size = card_size(picture.size, style.padding);
             let place = (pin.place.as_ref()).filter(|_| self.wm.pin_output(pin).is_some());
             let corner = place.map_or(self.config.pins.corner, |p| p.corner);
             let mut at = match place {
@@ -508,7 +520,9 @@ impl ShellI3 {
                     names,
                     fixed: info.fixed,
                     over: (self.pins.over).and_then(|(key, part)| (key == pin.key).then_some(part)),
+                    glass: style.glass(&self.wm.layer_effects, size.w.min(size.h)),
                     style: style.clone(),
+                    buttons: buttons.clone(),
                 },
                 tiles: picture.tiles,
             });
@@ -821,8 +835,11 @@ impl PinBoard {
         }
         card.output = output;
         let host = card.picture;
-        // Square in the look that has no round corner anywhere.
-        let round = card.face.style.radius.min(4.0);
+        // Around the same middle as the corner of the card, and a little round in any round card.
+        let style = &card.face.style;
+        let small = style.radius.min(4.0);
+        let round = style.inner_radius(style.padding).max(small);
+        let whole = card.face.picture;
         self.views
             .extend((0..).zip(tiles).map(|(id, tile)| ShellView {
                 host,
@@ -830,7 +847,7 @@ impl PinBoard {
                 window: tile.window,
                 source: tile.source,
                 to: tile.to,
-                radii: [round; 4],
+                radii: corners(tile.to, whole, round, small),
             }));
         changed
     }
@@ -843,62 +860,60 @@ impl Card {
             scene.remove_node(id);
         }
         let size = face.size();
+        let pad = face.style.padding;
         let whole = Rect::new(0.0, 0.0, size.w, size.h);
         scene.place_rect(self.group, whole);
-        let picture = Rect::new(PAD, PAD, face.picture.w, face.picture.h);
+        let picture = Rect::new(pad, pad, face.picture.w, face.picture.h);
         scene.place_rect(self.picture, picture);
 
         let style = &face.style;
         let (group, parts) = (self.group, &mut self.parts);
-        let mut put = |kind, rect, z, radius: f32, part: Option<PinPart>| {
-            let id = scene.add_node(group, kind, rect);
-            if let Some(node) = scene.get_mut(id) {
-                node.z_index = z;
-                node.clip = (radius > 0.0).then(|| Squircle::new(radius, 2.0));
-                node.hit = part.map_or(HitTag::Inert, |part| HitTag::Shell(tag_of(key, part)));
+        let mut put = |node: PartNode, rect, z, part: Option<PinPart>| {
+            let id = scene.add_node(group, node.kind, rect);
+            if let Some(n) = scene.get_mut(id) {
+                n.z_index = z;
+                n.clip = node.clip;
+                n.opacity = node.opacity;
+                n.hit = part.map_or(HitTag::Inert, |part| HitTag::Shell(tag_of(key, part)));
             }
             parts.push(id);
         };
-        // The look with square corners has no shadows.
-        let radius = style.radius;
-        if radius > 0.0 {
+        let surface = part_surface(style, face.glass.clone(), whole);
+        if style.shadow {
             let (blur, down) = (24.0, 8.0);
-            let shadow = SceneNodeKind::WindowShadow {
-                color: Srgba::new(0.0, 0.0, 0.0, 0.35),
-                blur_radius: blur,
-                offset: [0.0, down],
+            let shadow = PartNode {
+                kind: SceneNodeKind::WindowShadow {
+                    color: Srgba::new(0.0, 0.0, 0.0, 0.35),
+                    blur_radius: blur,
+                    offset: [0.0, down],
+                },
+                opacity: 1.0,
+                clip: part_line(style, whole).clip,
             };
             let room = Rect::new(-blur, down - blur, size.w + 2.0 * blur, size.h + 2.0 * blur);
-            put(shadow, room, 0, radius, None);
+            put(shadow, room, 0, None);
         }
-        let paper = SceneNodeKind::SolidRect { color: style.paper };
-        put(paper, whole, 1, radius, Some(PinPart::Body));
-        let line = SceneNodeKind::HaloOutline {
-            color: if radius > 0.0 {
-                faint(style.ink, 0.18)
-            } else {
-                style.accent
-            },
-            thickness: 1.0,
-            rim_highlight: 0.0,
-            heavy: None,
-        };
-        put(line, whole, 3, radius, None);
+        put(surface, whole, 1, Some(PinPart::Body));
+        put(part_line(style, whole), whole, 3, None);
 
-        let row = Rect::new(PAD, PAD + picture.h + PAD * 0.5, picture.w, FOOTER);
-        let high = measure.line_height(&style.font, style.font_size).ceil();
+        let row = Rect::new(pad, pad + picture.h + pad * 0.5, picture.w, FOOTER);
+        let font = style.plain_font();
+        let high = measure.line_height(&font, style.font_size).ceil();
         let y = (row.y + (row.h - high) * 0.5).round();
-        let width =
-            |text: &str| (measure.text_width(text, &style.font, style.font_size) + 1.0).ceil();
-        let text = |text: &str, color, names| {
-            SceneNodeKind::TextLabel {
+        let width = |text: &str, font: &TextFont, size: f32| {
+            (measure.text_width(text, font, size) + 1.0).ceil()
+        };
+        let text = |text: &str, color: Srgba, font: &TextFont, size: f32, names| PartNode {
+            kind: SceneNodeKind::TextLabel {
                 text: text.to_string(),
-                color,
-                font_size: style.font_size,
-                font: style.font.clone(),
+                color: color.to_linear(),
+                font_size: size,
+                font: font.clone(),
                 names: None,
             }
-            .naming(names)
+            .naming(names),
+            opacity: 1.0,
+            clip: None,
         };
         let mut right = row.right();
         if let Some(over) = face.over {
@@ -907,38 +922,35 @@ impl Card {
                 buttons.push(("Follow focus", PinPart::Follow));
             }
             for (word, part) in buttons {
-                let wide = width(word).max(8.0) + 16.0;
+                let look = &face.buttons[usize::from(over == part)];
+                // The place does not change with the pointer.
+                let pad = face.buttons[0].padding;
+                let (font, size) = (look.plain_font(), look.font_size);
+                let wide = width(word, &font, size).max(8.0) + 2.0 * pad;
                 let rect = Rect::new(right - wide, row.y + 3.0, wide, row.h - 6.0);
-                let fill = SceneNodeKind::SolidRect {
-                    color: faint(style.ink, if over == part { 0.16 } else { 0.06 }),
-                };
-                put(fill, rect, 3, radius.min(6.0), Some(part));
-                let at = Rect::new(rect.x + 8.0, y, wide - 16.0, high);
-                put(text(word, style.ink, None), at, 4, 0.0, None);
+                put(part_fill_on(look, style.fill, rect), rect, 3, Some(part));
+                put(part_line(look, rect), rect, 3, None);
+                let at = Rect::new(rect.x + pad, y, wide - 2.0 * pad, high);
+                put(text(word, look.text, &font, size, None), at, 4, None);
                 right -= wide + 6.0;
             }
         }
         let x = row.x + 4.0;
-        let label = width(&face.label).min((right - x).max(0.0));
+        let size = style.font_size;
+        let label = width(&face.label, &font, size).min((right - x).max(0.0));
         if label >= 8.0 {
             let at = Rect::new(x, y, label, high);
-            put(text(&face.label, style.ink, face.names), at, 4, 0.0, None);
+            let words = text(&face.label, style.text, &font, size, face.names);
+            put(words, at, 4, None);
         }
         // What a click does, where there is room to say so.
         let says = "Click to go";
-        let (from, wide) = (x + label + 10.0, width(says));
+        let (from, wide) = (x + label + 10.0, width(says, &font, size));
         if face.over.is_some() && from + wide <= right {
             let at = Rect::new(from, y, wide, high);
-            put(text(says, style.soft, None), at, 4, 0.0, None);
+            put(text(says, style.text_soft, &font, size, None), at, 4, None);
         }
         self.face = face;
-    }
-}
-
-fn faint(color: LinearRgba, part: f32) -> LinearRgba {
-    LinearRgba {
-        a: color.a * part,
-        ..color
     }
 }
 
@@ -949,6 +961,17 @@ mod tests {
     use super::*;
 
     const SCREEN: Rect = Rect::new(0.0, 0.0, 1000.0, 800.0);
+
+    #[test]
+    fn only_the_corners_of_the_picture_are_as_round_as_the_card() {
+        let whole = Size::new(400.0, 250.0);
+        let of = |tile| corners(tile, whole, 20.0, 4.0);
+        assert_eq!(of(Rect::new(0.0, 0.0, 400.0, 250.0)), [20.0; 4]);
+        let left = of(Rect::new(0.0, 0.0, 198.0, 250.0));
+        assert_eq!(left, [20.0, 4.0, 4.0, 20.0]);
+        let below = of(Rect::new(202.0, 126.0, 198.0, 124.0));
+        assert_eq!(below, [4.0, 4.0, 20.0, 4.0]);
+    }
 
     fn output(bottom_bar: f32) -> Output {
         let mut wm = WmState::new();
