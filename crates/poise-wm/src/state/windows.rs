@@ -224,10 +224,7 @@ impl WmState {
             return id;
         }
         let root = self.workspaces[&ws].root;
-        let focused = match self.focused_node {
-            Some(f) if self.is_workspace_root(f) && self.active_workspace_id() == Some(ws) => root,
-            _ => self.focus_inactive(root),
-        };
+        let focused = self.focus_inactive(root);
         let near = if self.is_floating_toplevel(focused) {
             self.focus_inactive_layer(ws, false)
                 .map(|t| self.focus_inactive_window(t).unwrap_or(t))

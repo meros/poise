@@ -83,6 +83,15 @@ const SCENARIOS: &[&str] = &[
     // Resize.
     "open|open|open|resize grow width 10 ppt|resize shrink left 100 px|resize set width 50 ppt|resize set 400 px 200 px",
     "open|open|splitv|open|resize grow up 10|resize grow left 10|resize shrink height 50 px or 5 ppt|resize set height 25 ppt",
+    "open|focus output right|focus output right|fullscreen toggle global|open|resize set width 30 ppt|fullscreen toggle",
+    "open|open|fullscreen|resize set width 30 ppt|fullscreen",
+    // With the focus on the whole workspace.
+    "move workspace to output HEADLESS-2|open|focus parent|move workspace to output HEADLESS-2",
+    "open|open|move left|focus parent|open",
+    "workspace 3|open|layout splitv|focus parent|focus parent|move container to workspace 3|open",
+    // With one that is hidden.
+    "open|layout toggle split|open|mark --add b|move scratchpad|swap container with mark b",
+    "open|mark b|workspace 3|open|focus output right|workspace 4|open|move workspace to output HEADLESS-1|[con_mark=b] fullscreen|focus output right|focus output left",
     // Criteria.
     "open|open|open|[app_id=w1] move container to workspace 3|[app_id=w2] focus|[app_id=\"w.\"] mark m|[app_id=nope] focus",
     "open|open|[app_id=w1] floating enable, sticky enable, mark x|[floating] floating disable|[tiling] move scratchpad",
@@ -293,6 +302,8 @@ struct Picture {
     text: String,
     rects: Vec<(String, [f64; 4])>,
     focused_window: Option<String>,
+    /// What has the focus is in something fullscreen that is as large as the screen now.
+    focus_fills_screen: bool,
 }
 
 fn picture(tree: &Value) -> Picture {
@@ -358,6 +369,16 @@ fn same_but_for_order(a: &str, b: &str) -> bool {
         words
     };
     words(a) == words(b)
+}
+
+fn has_focus(node: &Value) -> bool {
+    let below = node["nodes"].as_array().into_iter().flatten();
+    node["focused"] == true || below.into_iter().any(has_focus)
+}
+
+/// The workspace that each output shows.
+fn shown(picture: &str) -> Vec<&str> {
+    picture.lines().filter(|l| l.contains(" shows ")).collect()
 }
 
 /// Only the focus differs: in sway a workspace or a split has it, in Poise a window.
@@ -441,6 +462,11 @@ fn describe(node: &Value, exact: bool, out: &mut Picture) {
     }
     if node["type"] != "workspace" && node["fullscreen_mode"] != 0 {
         out.text += &format!("!{}", node["fullscreen_mode"]);
+        let at_least = |side: &str, length: f32| {
+            node["rect"][side].as_f64().unwrap_or(0.0) >= f64::from(length)
+        };
+        out.focus_fills_screen |=
+            at_least("width", SIZE.0) && at_least("height", SIZE.1) && has_focus(node);
     }
     if node["sticky"] == true {
         out.text += "$";
@@ -496,6 +522,7 @@ fn compare(sway: &mut Sway, steps: &[&str]) -> Result<(), String> {
     let mut opened = 0;
     let mut history = String::new();
     let mut focused: Option<String> = None;
+    let (mut fills_screen, mut sizes_differ) = (false, false);
     let start = serde_json::to_value(serialize_tree(&poise.wm)).expect("tree");
     let mut before = picture(&start).text;
     for step in steps {
@@ -553,6 +580,14 @@ fn compare(sway: &mut Sway, steps: &[&str]) -> Result<(), String> {
             && before.contains("!2")
             && !theirs.text.contains("!2")
             && !ours.text.contains("!2")
+        {
+            return Ok(());
+        }
+        // Deliberate difference: `focus output` goes to the workspace that the output shows. Sway
+        // goes to a hidden one when something there became fullscreen since.
+        if step.starts_with("focus output")
+            && shown(&theirs.text) != shown(&before)
+            && shown(&ours.text) == shown(&before)
         {
             return Ok(());
         }
@@ -633,6 +668,15 @@ fn compare(sway: &mut Sway, steps: &[&str]) -> Result<(), String> {
                 "{history}results: sway {sway_ok:?}, poise {poise_ok:?}\n{}",
                 theirs.text
             ));
+        }
+        // Deliberate difference: a resize is about the tile. Sway takes the size of the screen for
+        // that of a fullscreen tile, unless something laid out its workspace since.
+        sizes_differ |= step.starts_with("resize") && fills_screen;
+        fills_screen = theirs.focus_fills_screen;
+        if sizes_differ {
+            focused = theirs.focused_window;
+            before = ours.text;
+            continue;
         }
         for ((name, a), (_, b)) in theirs.rects.iter().zip(&ours.rects) {
             if a.iter().zip(b).any(|(a, b)| (a - b).abs() > 3.0) {

@@ -135,10 +135,8 @@ impl WmState {
         if horizontal { rect.w } else { rect.h }
     }
 
-    /// Move the edge between `id`, or the nearest parent where there is one, and its siblings.
-    /// Returns whether there was such an edge and room to move it.
-    fn resize_tiled(&mut self, id: NodeId, edge: ResizeEdge, px: f32) -> bool {
-        let horizontal = edge.is_horizontal();
+    /// `id`, or the nearest parent, that has an edge with a sibling which `edge` can move.
+    fn with_edge(&self, id: NodeId, edge: ResizeEdge) -> Option<NodeId> {
         let has_edge = |n: &NodeId| {
             let count = self.siblings(*n).len();
             let Some(at) = self.sibling_index(*n) else {
@@ -153,9 +151,54 @@ impl WmState {
                     ResizeEdge::Right | ResizeEdge::Down => at + 1 < count,
                 }
         };
-        let Some(id) =
-            std::iter::successors(Some(id), |n| self.parent_container(*n)).find(has_edge)
-        else {
+        std::iter::successors(Some(id), |n| self.parent_container(*n)).find(has_edge)
+    }
+
+    /// The length that `id` and its siblings share, without the gaps between them.
+    fn shared_length(&self, id: NodeId, horizontal: bool) -> Option<f32> {
+        let parent = self.containers.get(&self.parent(id)?)?;
+        let length = if horizontal {
+            parent.rect.w
+        } else {
+            parent.rect.h
+        };
+        let gap = self.set_gaps_of(parent.workspace).inner;
+        Some(length - gap * (self.siblings(id).len() - 1) as f32)
+    }
+
+    /// How long the tile of `id` is. Under something fullscreen that is not what is on screen.
+    fn tile_length(&self, id: NodeId, edge: ResizeEdge) -> f32 {
+        let horizontal = edge.is_horizontal();
+        let along = |rect: Rect| if horizontal { rect.w } else { rect.h };
+        let fullscreen = |n: NodeId| self.fullscreen_mode(n).is_fullscreen();
+        if fullscreen(id)
+            && let Some(rect) = self.flat_rect(id)
+        {
+            return along(rect);
+        }
+        // Up to the one that has the edge, all are equally long.
+        if let Some(top) = self.with_edge(id, edge)
+            && std::iter::successors(Some(id), |n| self.parent_container(*n))
+                .take_while(|n| *n == top || self.has_ancestor(*n, top))
+                .any(fullscreen)
+            && let Some(c) = self.containers.get(&top)
+            && let Some(shared) = self.shared_length(top, horizontal)
+        {
+            let fraction = if horizontal {
+                c.width_fraction
+            } else {
+                c.height_fraction
+            };
+            return fraction * shared;
+        }
+        self.containers.get(&id).map_or(0.0, |c| along(c.rect))
+    }
+
+    /// Move the edge between `id`, or the nearest parent where there is one, and its siblings.
+    /// Returns whether there was such an edge and room to move it.
+    fn resize_tiled(&mut self, id: NodeId, edge: ResizeEdge, px: f32) -> bool {
+        let horizontal = edge.is_horizontal();
+        let Some(id) = self.with_edge(id, edge) else {
             return false;
         };
         let siblings = self.siblings(id).to_vec();
@@ -169,16 +212,9 @@ impl WmState {
             ResizeEdge::Left | ResizeEdge::Up => vec![siblings[at - 1]],
             ResizeEdge::Right | ResizeEdge::Down => vec![siblings[at + 1]],
         };
-        let Some(parent) = self.parent(id).and_then(|p| self.containers.get(&p)) else {
+        let Some(total) = self.shared_length(id, horizontal) else {
             return false;
         };
-        let length = if horizontal {
-            parent.rect.w
-        } else {
-            parent.rect.h
-        };
-        let gap = self.set_gaps_of(parent.workspace).inner;
-        let total = length - gap * (siblings.len() - 1) as f32;
         if total <= 0.0 || px == 0.0 {
             return false;
         }
@@ -296,8 +332,7 @@ impl WmState {
                 continue;
             };
             let horizontal = edge.is_horizontal();
-            let now = self.containers[&id].rect;
-            let now = if horizontal { now.w } else { now.h };
+            let now = self.tile_length(id, edge);
             if let Some(result) = self.resize_in_layout(id, edge, |length| {
                 let wanted = match amount.unit {
                     Unit::Px => amount.value,
@@ -315,8 +350,7 @@ impl WmState {
                     self.percent_base(id, horizontal) * amount.value / 100.0
                 }
             };
-            let rect = self.containers[&id].rect;
-            let change = wanted - if horizontal { rect.w } else { rect.h };
+            let change = wanted - now;
             possible |= change.abs() < 0.5 || self.resize_tiled(id, edge, change);
         }
         if possible {
