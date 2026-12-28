@@ -21,7 +21,7 @@ use poise_types::{OutputDirective, OutputId, Wallpaper, WindowId};
 use crate::config::EngineConfig;
 use crate::inject::{Delivered, InjectRefused, Injection};
 use crate::input_settings::{InputDeviceInfo, LayoutStep};
-use crate::{Event, Plan, WindowStates, World};
+use crate::{Event, Plan, ShortcutNews, WindowStates, World};
 
 /// Whether the shell took an input event. The engine pairs releases with presses and a
 /// gesture's updates and end with its begin, so only the first of a pair counts.
@@ -116,6 +116,8 @@ pub enum Effect {
     /// of a debug dump. The engine answers after the call, with the shell in place again (a
     /// command may send input), in order, each with [`crate::Event::EngineReply`].
     EngineCommand(String),
+    /// Tell an app about the shortcuts it asked for ([`crate::Event::ShortcutsAsked`]).
+    TellShortcuts(ShortcutNews),
 }
 
 /// The [`Effect::EngineCommand`] whose reply is the engine's part of a debug dump (JSON).

@@ -238,7 +238,20 @@ impl ShellI3 {
                 self.approval_prompt_presented(eng.now_ms());
                 Handled::No
             }
+            Event::ShortcutsAsked {
+                session,
+                app,
+                shortcuts,
+            } => {
+                self.shortcuts_asked(*session, app, shortcuts, fx);
+                Handled::Yes
+            }
+            Event::ShortcutsGone { session } => {
+                self.shortcuts_gone(*session, fx);
+                Handled::No
+            }
             Event::LockChanged => {
+                self.app_shortcuts.release_all(fx);
                 self.hide_approval_prompt();
                 self.world_event(eng, ev, fx);
                 Handled::No

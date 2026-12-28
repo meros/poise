@@ -50,6 +50,7 @@ impl HostedDesk {
             .arg("--")
             .args(poise_command(tmp.path(), poise_args))
             .env("XDG_RUNTIME_DIR", tmp.path())
+            .env("XDG_STATE_HOME", tmp.path())
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("DISPLAY")
             .stdin(Stdio::null())

@@ -307,6 +307,7 @@ fn run(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             look_override,
             config.clone(),
             loaded_config_path.clone(),
+            Some(safety::state_dir()),
         )
     };
 

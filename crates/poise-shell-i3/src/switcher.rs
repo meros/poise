@@ -424,7 +424,7 @@ impl ShellI3 {
             return false;
         }
         // No tap, no repeat and no binding of a release.
-        self.release_held_keys();
+        self.forget_last_press();
         let readings = || key.readings.binding.iter().chain([&key.readings.text]);
         let is = |name: &str| readings().any(|r: &KeyReading| r.key.eq_ignore_ascii_case(name));
         fx.push(Effect::Redraw);

@@ -164,6 +164,7 @@ impl PoiseState {
             // Answered after the call, with the shell in place again: a command may send input.
             Effect::SwitchLayout { selector, step } => self.switch_layout(&selector, step),
             Effect::EngineCommand(command) => self.engine_commands.push_back(command),
+            Effect::TellShortcuts(news) => self.tell_shortcuts(news),
         }
     }
 

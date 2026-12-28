@@ -12,6 +12,7 @@ pub mod ai;
 #[cfg(not(feature = "ai"))]
 #[path = "ai_stub.rs"]
 pub mod ai;
+pub mod app_shortcuts;
 pub mod bindings;
 pub mod call;
 mod carry;
@@ -108,6 +109,8 @@ pub struct ShellI3 {
     /// The key and switch bindings, with every key under the name presses are read as.
     pub keymap: Keymap,
     keys: bindings::KeyRouter,
+    /// The shortcuts of apps that work without focus.
+    app_shortcuts: app_shortcuts::AppShortcuts,
     /// The keyboard whose binding runs now.
     binding_from: Option<poise_shell::KeySource>,
     /// `bindgesture` matching for the gesture in progress.
@@ -188,6 +191,7 @@ impl ShellI3 {
             config,
             config_path,
             keys: bindings::KeyRouter::default(),
+            app_shortcuts: app_shortcuts::AppShortcuts::default(),
             binding_from: None,
             gestures: poise_input::GestureTracker::new(),
             gesture_claim: gesture::Claim::None,

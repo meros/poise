@@ -199,7 +199,7 @@ pub(crate) fn typed_char(name: &str) -> Option<char> {
     sym.key_char().filter(|c| !c.is_control())
 }
 
-fn compile_layout(config: &PoiseConfig) -> Option<xkb::Keymap> {
+pub(crate) fn compile_layout(config: &PoiseConfig) -> Option<xkb::Keymap> {
     xkb::Keymap::new_from_names(
         &xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
         "",
@@ -484,9 +484,8 @@ impl ShellI3 {
         self.keys.tap = None;
     }
 
-    /// Every key is about to be released by the engine (a VT switch): no repeat, no release
-    /// binding.
-    pub fn release_held_keys(&mut self) {
+    /// Nothing follows from the last press: no repeat, no release binding, no tap.
+    pub(crate) fn forget_last_press(&mut self) {
         self.keys.awaiting_release = None;
         self.keys.tap = None;
         self.keys.repeat = None;
@@ -554,6 +553,9 @@ impl ShellI3 {
         fx: &mut Effects,
     ) -> Handled {
         self.ai.record_human_input(eng.now_ms());
+        if self.app_shortcut_released(key, fx) {
+            return Handled::Yes;
+        }
         let escapes = |r: &KeyReading| r.key.eq_ignore_ascii_case("escape");
         if key.pressed
             && (escapes(&key.readings.text) || key.readings.binding.iter().any(escapes))
@@ -561,7 +563,7 @@ impl ShellI3 {
         {
             return Handled::Yes;
         }
-        if self.switcher_key(eng, key, fx) {
+        if self.switcher_key(eng, key, fx) || self.app_shortcut_pressed(key, fx) {
             return Handled::Yes;
         }
         // Who types looks elsewhere: the mark on an edge goes until the mouse moves again.

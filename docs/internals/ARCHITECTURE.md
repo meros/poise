@@ -119,6 +119,7 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | A layout | `poise-wm/src/layout/` ([how to add one](LAYOUT_ENGINE.md#to-add-a-layout)); sway's tree: `poise-wm/src/tree_layout.rs` |
 | What a command asks of a layout, tree or flat | `poise-wm/src/arrangement.rs`; what moves tiles: `poise-wm/src/arrangement/change.rs` |
 | Which key does what | `poise-shell-i3/src/bindings.rs` (decides), `poise-backend/src/keys.rs` (reads and forwards) |
+| Shortcuts that apps register | `poise-shell-i3/src/app_shortcuts/` (decides), `poise-backend/src/protocols/global_shortcuts.rs` (translates) |
 | What the pointer holds, and what ends that | `poise-shell-i3/src/hold.rs`; who gets a press: `poise-shell-i3/src/pointer_events.rs` |
 | Moving a window with the pointer | `poise-shell-i3/src/carry.rs`; where a tile lands: `poise-wm/src/tiled_drop.rs` |
 | Swipes on the touchpad | `poise-shell-i3/src/gesture.rs` and `poise-shell-i3/src/swipe.rs` |
@@ -218,8 +219,10 @@ switching on a virtual screen.
 - **Wayland.** The adapters are in `poise-backend/src/protocols/` and `poise-backend/src/state/`. A
   client from a sandbox (`wp-security-context-v1`) does not see the protocols for capture, injected
   input and window lists. `ext-workspace`, `xdg-foreign`, `fifo`, `commit-timing` and
-  `ext-background-effect` are not implemented. Poise adds one protocol, `poise_window_view_v1`, which
-  lets a panel [show a window live](ENGINE_AND_SHELL.md#windows-in-a-panel).
+  `ext-background-effect` are not implemented. Poise adds two protocols: `poise_window_view_v1`
+  lets a panel [show a window live](ENGINE_AND_SHELL.md#windows-in-a-panel), and
+  `poise_global_shortcuts_v1` lets a portal register
+  [shortcuts for apps](ENGINE_AND_SHELL.md#shortcuts-of-apps).
 - **`SWAYSOCK`** speaks sway's IPC, so `swaymsg`, bars and scripts work.
 - **`POISE_AI_SOCK`** is JSON-RPC for agents ([AI_AGENTS.md](../AI_AGENTS.md)). A program that connects
   without a token has all rights, so any program of the same user can use it.
