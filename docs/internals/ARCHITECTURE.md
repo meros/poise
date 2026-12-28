@@ -137,7 +137,7 @@ name beside it, and the file explains what the parts share. Paths here start in 
 | An answer to `swaymsg` | `poise-ipc/src/server.rs`; its JSON: `poise-ipc/src/types.rs` |
 | What agents can do | `poise-ai/src/protocol/dispatch/` and `poise-shell-i3/src/ai/` |
 | Pins | `poise-wm/src/pins.rs` (which there are) and `poise-shell-i3/src/pins.rs` (what you see) |
-| The live switch | `poise-host/src/host/poise.rs`, and [LIVE_SWITCH.md](../LIVE_SWITCH.md) |
+| The live switch | `poise-host/src/host/poise.rs`, and [LIVE_SWITCH.md](LIVE_SWITCH.md) |
 | A test with a whole Poise | `poise-harness/tests/`, and [TESTING.md](TESTING.md) |
 
 `dev/check-files.py` fails when a page names a source file that does not exist, or when a source file
@@ -318,7 +318,7 @@ own: `GDK_SCALE`, `QT_SCALE_FACTOR`, or Wine's DPI setting.
 
 In a login session this small process owns the apps' connections, the sockets and the screens, so Poise
 can be replaced or restarted under running apps. It has no graphics code and few dependencies, because
-it must outlive every Poise. [LIVE_SWITCH.md](../LIVE_SWITCH.md) describes it. Without a host, Poise runs
+it must outlive every Poise. [Live switch, inside](LIVE_SWITCH.md) describes it. Without a host, Poise runs
 like any other compositor.
 
 ## Building fast

@@ -10,10 +10,18 @@ window tree, what Poise does differently and why, and the programs that work. Th
 - [Criteria and IPC](#criteria-and-ipc)
 - [Deliberate differences](#deliberate-differences)
 - [Programs for sway](#programs-for-sway)
-- [Who comes forward, and where apps open](#who-comes-forward-and-where-apps-open)
+- [Focus requests, and where apps open](#focus-requests-and-where-apps-open)
 - [Windows that nobody sees](#windows-that-nobody-sees)
 - [Touchscreens and pens](#touchscreens-and-pens)
 - [Panels when a screen goes away](#panels-when-a-screen-goes-away)
+
+In short:
+
+- **Works:** the window tree, criteria, marks, modes, the scratchpad, `for_window`, `assign`, outputs, input
+  devices, and the IPC that Waybar and most scripts use.
+- **Ignored:** a list of [settings](SETTINGS.md#read-but-without-effect), such as `bar` blocks,
+  `mouse_warping` and bindings for mouse buttons.
+- **Differs:** a few [defaults and corner cases](#deliberate-differences).
 
 To see what your own config uses that Poise does not have, run `poise --check-config`.
 [SETTINGS.md](SETTINGS.md#sways-settings) covers the settings.
@@ -23,7 +31,7 @@ To see what your own config uses that Poise does not have, run `poise --check-co
 1. **What has a name in sway means the same in Poise.** Poise's own commands start with `poise_`. A
    few lack the prefix: `floating_snap`, `settle_hold_ms`, `lock_fade`, short forms such as
    `overview`, and `adaptive_sync fullscreen` and `sdr_brightness` under `output`.
-2. **What Poise cannot do gives an error, never a false success.** A command that fails gives
+2. **What Poise cannot do gives an error.** A command that fails gives
    `success: false` with a reason and changes nothing. One that does only a part of what it does in
    sway succeeds with a `warning` beside `success`.
    [SETTINGS.md](SETTINGS.md#read-but-without-effect) lists both.
@@ -252,7 +260,7 @@ with "No bar with that ID". Start a bar with `exec` instead.
 Browsers and other programs that share the screen are covered in
 [SCREEN_CAPTURE.md](SCREEN_CAPTURE.md).
 
-## Who comes forward, and where apps open
+## Focus requests, and where apps open
 
 An app can ask for its window to come forward, with `xdg-activation`. As in sway,
 `focus_on_window_activation` says what happens then:

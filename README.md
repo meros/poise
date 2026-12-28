@@ -5,11 +5,10 @@ your apps.
 
 ![Swiping up into the overview: the workspace shrinks into a grid of all workspaces, with the video in it still playing](docs/assets/overview.webp)
 
-Poise keeps what makes sway good: the window tree, the config format, the commands and the IPC that
-bars and scripts rely on. Underneath it is a different machine, written in Rust with its own window
-manager, scene graph and Vulkan renderer. That makes room for things that are hard to add to sway: a
-compositor you can replace while it runs, an overview that follows your fingers, and a choice of
-layout for each workspace.
+Poise keeps sway's window tree, config format, commands and IPC. It is not a fork: the window manager,
+the scene graph and the Vulkan renderer are its own, written in Rust on top of
+[Smithay](https://github.com/Smithay/smithay). To what sway does it adds a compositor you can replace
+while it runs, a live overview of all workspaces, and a choice of layout for each workspace.
 
 [Install](#install) · [How it compares](#how-it-compares) · [Documentation](docs/README.md) ·
 [Roadmap](docs/ROADMAP.md)
@@ -21,7 +20,9 @@ why an update usually means logging out and a crash can cost you your work.
 
 Poise puts a small process between the two. `poise-host` holds the connections and keeps a ledger of
 the objects each app has created. When Poise goes away, the host starts another one, replays the
-ledger to it, and the apps carry on. Here Poise is killed while a video plays:
+ledger to it, and the apps carry on. In this
+recording the terminal kills Poise with `kill -9`. Nothing seems to happen, and that is the point: another
+Poise has taken over, and the video plays on.
 
 ![A terminal runs kill -9 on Poise. The windows stay where they are and the video goes on](docs/assets/crash.webp)
 
@@ -36,6 +37,10 @@ A new build that crashes, hangs or never draws is replaced by the old one, and a
 locked throughout. [Live switch](docs/LIVE_SWITCH.md) explains the mechanism and what does not
 survive, such as a running screen share.
 
+The catch is `poise-host` itself. If it crashes, the session ends, and an update to it takes effect at the
+next login. So it is kept small, has no drawing code and seldom changes. Keeping the picture up during a
+switch needs Linux 6.8 or newer.
+
 ## A layout for each workspace
 
 Sway's manual tree is the default. Any workspace can use another layout instead, and each layout
@@ -48,7 +53,7 @@ remembers its own arrangement, so you can try one and go back to the splits you 
 </tr>
 <tr>
 <td width="50%"><img src="docs/assets/layout-dwindle.webp" alt="An editor in the left half, a browser in the top right quarter, and two windows sharing the last quarter"><br><b>Dwindle</b>: a new window takes half of the focused one</td>
-<td width="50%"><img src="docs/assets/layout-scrolling.webp" alt="Two wide columns, the left one partly off the screen"><br><b>Scrolling</b>: columns on a strip wider than the screen</td>
+<td width="50%"><img src="docs/assets/layout-scrolling.webp" alt="Two wide columns; the left one continues past the edge of the screen"><br><b>Scrolling</b>: columns on a strip wider than the screen</td>
 </tr>
 </table>
 
@@ -61,14 +66,15 @@ of them you can drag tiles, resize them with the mouse, and
 Poise reads `~/.config/sway/config` if it has no config of its own, and answers on `SWAYSOCK`, so
 `swaymsg`, Waybar and most scripts work unchanged. Here it runs a plain sway config with Waybar:
 
-![Poise with square borders, sway's tab titles and Waybar at the top](docs/assets/sway-config.webp)
+![Poise with a plain sway config: square windows, a tab group, and Waybar at the top](docs/assets/sway-config.webp)
 
 Not every line counts. Poise ignores some settings, such as `mouse_warping` and bindings for mouse
 buttons, and has a few defaults of its own. `poise --check-config` names your mistakes and what has no
-effect. A command that Poise cannot carry out fails and says why, so a script can tell.
+effect. A command that Poise cannot carry out fails and says why, and one that it carries out only in
+part answers with a warning.
 [Sway compatibility](docs/SWAY_PARITY.md) lists the differences.
 
-## Also in the box
+## More features
 
 - **[Overview](docs/OVERVIEW.md).** Every workspace, live, in one grid. Type to find a window, or drag
   one to another workspace or screen.
@@ -76,10 +82,12 @@ effect. A command that Poise cannot carry out fails and says why, so a script ca
   while you work somewhere else.
 - **[Private windows](docs/PRIVATE_WINDOWS.md).** A rule keeps a window, such as a password manager,
   out of screen shares. You still see it; others see a grey area.
-- **Motion that never stretches.** A resized window is cut or cross-faded, never scaled, and a layout
-  change waits a moment for the apps so that it appears all at once.
+- **Resizing without distortion.** A window's content is never stretched to a new size. It is cut or
+  cross-faded until the app has drawn, and a layout change waits up to 50 ms so that all windows move
+  together.
 - **[Two looks](docs/LOOK_EDGE.md).** *Edge* marks the focus with a ring and draws tabs on glass.
-  [*Retro*](docs/LOOK_RETRO.md) takes you to the early 1990s.
+  [*Retro*](docs/LOOK_RETRO.md) has grey frames, square corners and no animation, like a desktop of the
+  early 1990s.
 - **[An interface for AI agents](docs/AI_AGENTS.md).** Off by default. Agents can read the desktop and
   act on it through a socket or MCP. Tokens and approvals guide a well-behaved agent; they do not
   protect you from a hostile program running as you.
@@ -97,12 +105,14 @@ flowchart LR
     end
 ```
 
-The parts are strict about what they know. The engine has no idea what a workspace is. The window
-manager computes rectangles and draws nothing. The look draws them and cannot change where they are.
-A layout is a plain function from windows to places, tested with random desktops, and every movement
-is a formula of time, so it looks the same at 60 Hz and at 240.
+Each part has one narrow job. The engine handles clients, input and drawing, and has no concept of a
+workspace. The window manager computes rectangles and draws nothing. The look draws the rectangles and
+cannot move them. That is why a second look, or another layout, needs no change to the rest.
 
-Protocols, KMS and input come from [Smithay](https://github.com/Smithay/smithay). Vulkan draws where
+A layout is a function from windows to places, and it is tested with randomly made desktops.
+Animations are computed from time and not frame by frame, so they look the same at 60 Hz and at 240.
+
+Protocols, KMS and input come from Smithay. Vulkan draws where
 the graphics card supports it and OpenGL ES elsewhere, from one set of shaders. X11 apps run through
 [xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite). The
 [architecture page](docs/internals/ARCHITECTURE.md) is the way into the code.
@@ -113,11 +123,15 @@ the graphics card supports it and OpenGL ES elsewhere, from one set of shaders. 
 | --- | --- |
 | The established i3-compatible compositor, with the widest use and the fewest surprises | [sway](https://github.com/swaywm/sway) |
 | Sway with blur, shadows and rounded corners, and little else changed | [SwayFX](https://github.com/WillPower3309/swayfx) |
-| Scrolling columns as the one model, thought through to the end | [niri](https://github.com/niri-wm/niri) |
+| A compositor designed entirely around scrolling columns | [niri](https://github.com/niri-wm/niri) |
 | Your own animations and effects, plugins, and a config you program | [Hyprland](https://github.com/hyprwm/Hyprland) |
 | Your sway setup, with live updates, an overview and a choice of layouts | Poise |
 
-Poise is a compositor, not a desktop. You bring the bar, launcher and lock screen, and the ones you use
+The main technical difference is where an app's connection ends. In most compositors that is the compositor
+itself, so it cannot stop without its apps. In Poise it is a separate process that knows only the
+protocol, so the window manager and the renderer can be replaced or restarted behind it.
+
+Poise is only the compositor. You bring the bar, launcher and lock screen, and the ones you use
 with sway will do. [Posture](https://github.com/meros/posture) is a shell made to go with Poise, and is
 what you see in most of these pictures.
 
@@ -166,7 +180,7 @@ The [roadmap](docs/ROADMAP.md) covers the gaps, and what Poise will not become.
 ## Contributing
 
 `nix develop` gives you everything to build and test, and `just` lists the commands.
-[CONTRIBUTING.md](CONTRIBUTING.md) has the rest. Report security problems
-[privately](SECURITY.md). Much of the code is written with AI.
+[CONTRIBUTING.md](CONTRIBUTING.md) has the rest. There is no issue tracker: problems and
+fixes come in as pull requests. Report security problems [privately](SECURITY.md). Much of the code is written with AI.
 
 MIT licensed: see [LICENSE](LICENSE). [Sources](docs/assets/SOURCES.md) of the pictures and the font.

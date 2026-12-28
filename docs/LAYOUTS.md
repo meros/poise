@@ -28,7 +28,7 @@ swaymsg poise_engine dwindle
 swaymsg poise_engine manual     # back
 ```
 
-Trying another layout costs nothing. Each layout keeps its own sizes, so back on `manual` your
+You can switch back at any time. Each layout keeps its own sizes, so back on `manual` your
 splits, tabs and floating windows are as you left them, apart from windows that opened or closed
 meanwhile. A layout you use for the first time starts with the order you saw.
 

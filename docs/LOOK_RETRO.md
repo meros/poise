@@ -61,7 +61,7 @@ Sizes are at scale 1.
 | Zoomed window | Frame and title keep their size |
 | Overview | The mark has a white line around the blue one. Text under 7 px is left out |
 | An app that has not drawn | An hourglass |
-| No wallpaper | Dark grey-green. An empty workspace says "No windows. Enjoy the fresh air." |
+| No wallpaper | Dark grey-green. An empty workspace shows a short text |
 
 Lines are always whole pixels of the screen, so they are sharp at any scale. In the overview, and on
 the second screen of a window that lies across two, they are scaled and can be soft.

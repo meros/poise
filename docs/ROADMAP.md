@@ -19,15 +19,12 @@ a list means nothing. Work in progress is in the
 - More than one graphics card.
 - Verified support for AMD and NVIDIA graphics, and for aarch64.
 - Touchscreen gestures for the overview and workspaces, and drag and drop with a finger.
-- The buttons, rings and strips of drawing tablets.
 
 **Compatibility**
-- The Wayland protocols `ext-workspace`, `xdg-foreign`, `fifo`, `commit-timing` and
-  `ext-background-effect`, and popups that follow a window as it moves.
+- Some newer Wayland protocols, such as `ext-workspace`, `xdg-foreign` and `fifo`.
 - What sway has and Poise lacks: some [settings](SETTINGS.md#read-but-without-effect), such as bindings for
   mouse buttons, and some [replies over IPC](SWAY_PARITY.md).
 - A wallpaper for each screen.
-- A `poise_` prefix on every command that is Poise's own.
 
 **Installation**
 - A binary cache, so that Nix need not compile Poise.

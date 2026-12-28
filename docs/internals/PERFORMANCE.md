@@ -6,13 +6,13 @@ session.
 
 The benchmark runs a whole Poise without a screen, serves real Wayland clients, and fails when a count gets
 more than 10 % worse. It decides by counts (instructions, allocations, redraws, configures, wakeups, memory)
-and never by times. Counts stay the same on a busy computer, while times on a laptop that does other work vary
-by more than most regressions.
+and never by times. Counts stay the same on a busy computer, while times vary by more
+than most regressions.
 
 ## Run it
 
 ```sh
-just baseline --runs 3                        # compares with docs/baselines/v0.9.json; under an hour
+just baseline --runs 3                        # compares with the recorded baseline; under an hour
 just baseline --scene workspace_switch        # one kind of scene, to look at; decides nothing
 cargo bench -p poise-bench --bench baseline -- --quick    # one short run; decides nothing
 ```
@@ -143,7 +143,3 @@ it holds GLES and Vulkan side by side with a picture behind the windows, and the
 The benchmark does not run the code for real screens (`drm/`), several screens or X11 apps. It says nothing
 about power use, missed frames or delay on a real screen, nor how Poise compares with other compositors. The
 tests in `crates/poise-render/tests/` count GL calls, graphics memory and what is drawn again.
-
-Two costs grow with the number of windows that draw at once in the overview, and could be lowered. A new picture
-renews a window's whole [small copy](ENGINE_AND_SHELL.md#small-copies), also when only a part of it changed. And
-the render graph is made anew for such a frame, where a drag would patch it.

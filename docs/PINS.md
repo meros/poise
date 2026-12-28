@@ -16,8 +16,8 @@ pins and brings them back.
 - **Pins stand in one corner** of the screen that has the focus, the oldest nearest to the corner. One
   that you moved stays where you put it. If its screen is unplugged it joins the others, and it returns
   with the screen.
-- **A pin hides while you can see its workspace anyway.** A new one shows for a moment even so, to tell
-  you where it will be.
+- **A pin hides while you can see its workspace anyway.** A new pin still shows
+  briefly, so that you see where it will be.
 - **A pinned workspace** is shown whole, without the empty space around its windows.
 - **A pinned part of a window** follows the window to any workspace.
 - **A pin plays at full speed** at any size, and goes away with its workspace or window.

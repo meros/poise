@@ -50,7 +50,7 @@ New users can skip to "Install, and go back". If you ran a build that says 0.9.0
 7. **Debug commands:** `poise_debug_dump` and `poise_inspect_*` are gone. Use
    `poisectl debug <part>` instead, such as `poisectl debug dump`.
 8. **Links in Alacritty:** Links only mark the browser urgent, as Alacritty sends no token. A small
-   script helps: [who comes forward](SWAY_PARITY.md#who-comes-forward-and-where-apps-open).
+   script helps: [who comes forward](SWAY_PARITY.md#focus-requests-and-where-apps-open).
 9. **Window look settings:** `opacity`, `border pixel <n>`, and `gaps` do what they say now. A
    config that sets them can look different.
 

@@ -1,6 +1,6 @@
 # Edge, the default look
 
-Edge draws the desktop with thin rings, real depth and glass. This page explains what each of them
+Edge draws the desktop with thin focus rings, shadows and glass. This page explains what each of them
 means, how things move, and what you can change.
 
 ![Terminals in tiles and tabs, and a floating calculator with the focus ring](assets/edge.png)
@@ -122,7 +122,7 @@ again.
 
 ## Motion
 
-Motion shows where things went, and then stops: nothing moves at rest.
+Animations show where a window went. Nothing moves while the desktop is at rest.
 
 - **Windows** open from 96 % of their size in 300 ms, and close in 200 ms. Everything that moves to
   a new place does so on a spring that never bounces.

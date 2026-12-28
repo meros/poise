@@ -71,8 +71,8 @@ have to bring them back. With GLES, Smithay's cache holds them for as long as th
 
 Vulkan needs version 1.3 with dmabuf import and `dynamicRenderingLocalRead`. At start Poise draws a test frame
 in every format the screens may use, and takes Vulkan only if that works. `auto` never picks a Vulkan that
-draws in software, nor the card that a virtual machine passes on. [HARDWARE.md](../HARDWARE.md) lists the
-graphics cards Poise is tested on.
+draws in software, nor the card that a virtual machine passes on. [HARDWARE.md](../HARDWARE.md) says which graphics
+hardware is supported.
 
 `poisectl debug dump` reports the result under `backend.renderer`: `asked_for`, `active`, `device`, and
 `why_not` when Vulkan was wanted and GLES draws.
@@ -164,18 +164,6 @@ were drawn while something fullscreen filled the output, by reason. The health l
 
 The rest are in `ScanoutDemotionReason` in `crates/poise-render/src/graph/planes.rs`.
 
-### Open ideas
-
-- **HDR outputs.** A window is refused there because SDR windows are not PQ, and because Poise dims the picture
-  itself. The display hardware can do both while it reads the buffer. A window that is already PQ needs only a
-  dimming curve, which fits the CRTC's `GAMMA_LUT`. An SDR window needs a curve, a matrix and another curve,
-  best done per plane with the kernel's
-  [plane colour pipeline](https://docs.kernel.org/gpu/rfc/color_pipeline.html). Either must match the drawn
-  picture, or the change between the two shows as a jump in colour.
-- **Video under its controls.** The video could lie on a plane under the drawn picture, with a hole in the
-  picture where it is. While the controls rest, the GPU would too. This needs a primary plane with alpha and a
-  scaler for other sizes, and every plan needs a test commit, because planes and their bandwidth are scarce.
-
 ## Diagnosing slow frames
 
 A frame that takes more than 0.25 s leaves two lines in the log.
@@ -210,8 +198,7 @@ With Intel's `xe` driver the calls are `ioctl d:0x41` (make memory), `0x45` (map
 - **Locks in the kernel's graphics driver.** Intel's `xe` has locks that all programs on the GPU share. A
   program of low priority can take one and be pushed off the processor, and Poise sleeps until that program
   runs again. A higher priority for Poise does not help, because it is asleep.
-  - One lock is taken when memory that may be compressed is allocated (`xe_migrate_clear`). Keeping clients'
-    pictures out of such memory would avoid it, at the price of more GPU time in every drag.
+  - One lock is taken when memory that may be compressed is allocated (`xe_migrate_clear`).
   - Another is part of every submission (`xe_hw_engine_group_get_mode`), and other programs hold it while they
     make or drop a queue. Poise cannot avoid that one.
   - `crates/poise-render/tests/gpu_load.rs` reproduces both. This is also why tests that are not about the GPU

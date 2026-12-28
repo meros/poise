@@ -29,7 +29,6 @@ New here? Start with the [README](../README.md), then [Install](INSTALL.md).
 | --- | --- |
 | [Settings](SETTINGS.md) | Every setting, command, default key and environment variable |
 | [Hardware](HARDWARE.md) | Support, modes, variable refresh rate, HDR, choosing the renderer |
-| [Interfaces for panels](PANELS.md) | What a bar, launcher or lock screen can ask of Poise |
 | [Release notes](RELEASE_NOTES.md) | What changed in each version, and what to do |
 | [Roadmap](ROADMAP.md) | Known gaps, and what is out of scope |
 
@@ -39,9 +38,11 @@ Start with [CONTRIBUTING.md](../CONTRIBUTING.md) and [Architecture](internals/AR
 
 | Page | For |
 | --- | --- |
+| [Interfaces for panels](PANELS.md) | What a bar, launcher or lock screen can ask of Poise |
 | [Architecture](internals/ARCHITECTURE.md) | The parts, the crates, and which file to open |
 | [Engine and shell](internals/ENGINE_AND_SHELL.md) | The contracts between the parts, the event loop, motion |
 | [Layout engine](internals/LAYOUT_ENGINE.md) | How windows are placed, and how to write a layout |
+| [Live switch, inside](internals/LIVE_SWITCH.md) | The ledger, the replay, and why it sits at the protocol |
 | [Rendering](internals/RENDERING.md) | The render graph, Vulkan and OpenGL ES, direct scanout |
 | [Performance](internals/PERFORMANCE.md) | The benchmark, and the counters of a running session |
 | [Testing](internals/TESTING.md) | What to run when, and running Poise without a screen |
