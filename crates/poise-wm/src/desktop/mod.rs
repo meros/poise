@@ -39,7 +39,8 @@ impl From<SpaceId> for WorkspaceId {
 }
 
 /// The still space of `ws`, above its strip.
-pub(crate) const fn still_space(ws: WorkspaceId) -> SpaceId {
+#[must_use]
+pub const fn still_space(ws: WorkspaceId) -> SpaceId {
     SpaceId(ws.raw() | STILL)
 }
 

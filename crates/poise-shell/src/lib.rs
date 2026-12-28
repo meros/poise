@@ -34,7 +34,7 @@ pub use poise_scene::HitTag;
 pub use shell::{
     CursorShape, Drawn, ENGINE_DEBUG, Effect, Effects, Engine, FdWatch, FdWatcher, Frame, Handled,
     LayerSurfaceInfo, NoShell, OpenPreview, PointerWarp, RgbaImage, Shell, ShellArgs, ShellFactory,
-    WatchToken, default_ai_socket, ipc_relay_socket,
+    ShellView, WatchToken, default_ai_socket, ipc_relay_socket,
 };
 pub use world::{
     DeviceKind, InputDevice, OutputHead, OutputInfo, Place, Seat, WindowChanges, WindowCommit,

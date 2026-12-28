@@ -47,7 +47,9 @@ fn decode(wm: &WmState, events: &[WmEvent]) -> Vec<Event> {
                     assert!(event["change"] == "open" || event["change"] == "close");
                 }
                 EventType::Input => drop(parse::<InputEvent>(payload)),
-                EventType::PoiseConfig => drop(parse::<serde_json::Value>(payload)),
+                EventType::PoiseConfig | EventType::PoisePins => {
+                    drop(parse::<serde_json::Value>(payload))
+                }
                 other => panic!("unexpected event {other:?}"),
             }
             Event::Other

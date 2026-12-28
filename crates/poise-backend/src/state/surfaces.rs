@@ -609,7 +609,9 @@ impl CompositorHandler for PoiseState {
             }
             // A commit after an ack answers the transaction that waits for it; the
             // last answer lets the settle phase apply the layout after this dispatch.
+            let lagged = self.transactions.lags(window_id);
             world_changed |= self.transactions.commit(window_id);
+            world_changed |= self.transactions.lags(window_id) != lagged;
             if self
                 .scene
                 .surfaces

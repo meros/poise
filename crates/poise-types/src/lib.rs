@@ -36,7 +36,7 @@ pub use pointer::HideCursor;
 pub use privacy::Privacy;
 pub use setting::{
     BadValue, Border, CornerShape, EdgeAnimation, EdgeSettings, MotionKind, MotionTime, NextWindow,
-    Setting, ShadowsUnder, TabStyle, Tone,
+    PinCorner, PinSize, Setting, ShadowsUnder, TabStyle, Tone, number,
 };
 pub use text::{FontFamily, TextFont, TextMeasure, TextRender};
 pub use title_bar::{TitleAlign, TitleBars, TitleClass, TitleColors};

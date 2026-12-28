@@ -393,6 +393,8 @@ fn answer(host: &mut impl IpcHost, client: &mut IpcClient, msg: &IpcMessage) -> 
             (!asks_for(EventType::Tick) || write(client, IpcRouter::first_tick_event()))
                 && (!asks_for(EventType::PoiseConfig)
                     || write(client, IpcRouter::first_config_event(host.config_report())))
+                && (!asks_for(EventType::PoisePins)
+                    || write(client, IpcRouter::first_pins_event(host.wm())))
         }
         Err(err) => {
             warn!("ipc routing error: {err}");

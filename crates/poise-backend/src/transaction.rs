@@ -111,6 +111,8 @@ pub struct Transactions {
     answers: BTreeMap<WindowId, Answer>,
     /// Clients that owe an answer, and whether they are behind.
     owed: BTreeMap<WindowId, Owed>,
+    /// Those of them that were asked for another size.
+    resized: BTreeSet<WindowId>,
     /// Members of the transaction that applied in the last [`Self::tick`]: shown at the newest
     /// layout for one frame, even when the next transaction holds them again.
     released: BTreeSet<WindowId>,
@@ -137,6 +139,7 @@ impl Transactions {
             flight: Vec::new(),
             answers: BTreeMap::new(),
             owed: BTreeMap::new(),
+            resized: BTreeSet::new(),
             released: BTreeSet::new(),
             held: BTreeSet::new(),
         }
@@ -176,6 +179,21 @@ impl Transactions {
         if self.depth > 0 {
             self.build.insert(window, Some(serial));
         }
+    }
+
+    /// [`Self::send`] of a configure that asks for another size.
+    pub fn send_size(&mut self, window: WindowId, serial: Serial) {
+        self.send(window, serial);
+        if self.depth > 0 {
+            self.resized.insert(window);
+        }
+    }
+
+    /// Whether `window` was asked for another size and has not drawn it yet: a picture
+    /// that is too small for its place is an old one, not the size its client wants.
+    #[must_use]
+    pub fn lags(&self, window: WindowId) -> bool {
+        self.resized.contains(&window)
     }
 
     /// `window` is part of this build with nothing to answer: a window that maps shows when the
@@ -292,6 +310,7 @@ impl Transactions {
         if let (Some(o), Some(c)) = (self.owed.get_mut(&window), committed) {
             if c >= o.latest {
                 self.owed.remove(&window);
+                self.resized.remove(&window);
             } else {
                 // An answer, if not to the latest: not hung, but still behind if it was.
                 o.answered = true;
@@ -309,6 +328,7 @@ impl Transactions {
         self.build.remove(&window);
         self.answers.remove(&window);
         self.owed.remove(&window);
+        self.resized.remove(&window);
         for t in &mut self.flight {
             t.members.remove(&window);
             if let Some(next) = &mut t.next {
@@ -567,6 +587,33 @@ mod tests {
         // B still owes 12, so a change to it is continuous too.
         build(&mut t, &[(B, 14)], 1_020);
         assert_eq!(t.deadline(), Some(1_020));
+    }
+
+    #[test]
+    fn a_window_lags_until_it_answers_the_newest_size() {
+        let mut t = Transactions::default();
+        t.begin();
+        t.send(A, Serial::from(1));
+        t.finish(0);
+        assert!(!t.lags(A), "only its states changed");
+        t.begin();
+        t.send_size(A, Serial::from(2));
+        t.finish(10);
+        t.begin();
+        t.send_size(A, Serial::from(3));
+        t.finish(20);
+        t.tick(20);
+        assert!(
+            t.lags(A),
+            "a drag waits for nothing, and it has drawn nothing"
+        );
+        t.ack(A, Serial::from(2));
+        t.commit(A);
+        assert!(t.lags(A), "it drew an older size");
+        t.ack(A, Serial::from(3));
+        assert!(t.lags(A), "it has not drawn yet");
+        t.commit(A);
+        assert!(!t.lags(A));
     }
 
     #[test]

@@ -68,6 +68,7 @@ the next login.
 | `swaymsg` and other clients of `SWAYSOCK` | Stay connected, and hear that workspaces, outputs and mode changed. A panel can [ask again what this build can do](PANELS.md#when-to-ask-again) |
 | Session services, such as the bar and the idle manager | Not restarted |
 | `exec` lines of the config | Do not run again |
+| [Pins](PINS.md) | Stay, in their place |
 | Open menus and drags | Close |
 | Held keys and buttons | Are let go |
 | A touch or pen stroke | Ends. Touch and pen go on working |
@@ -85,7 +86,7 @@ keeps what you changed with commands since the config was last read:
 | --- | --- |
 | `output`: `bg`, `mode`, `scale`, `position`, `transform`, `adaptive_sync`, `sdr_brightness`, `hdr off`, `enable`, `disable`, `power` | Yes, also when a program such as kanshi set them |
 | `output ... hdr on` | Over a switch. After a crash or a fallback HDR starts off, even if the config turns it on |
-| `poise_look`, `client.*`, `gaps`, `floating_snap`, `hide_lone_tab`, `for_window`, `layer_effects` | Yes |
+| `poise_look`, `client.*`, `gaps`, `floating_snap`, `hide_lone_tab`, `poise_pin_size`, `poise_pin_corner`, `for_window`, `layer_effects` | Yes |
 | `blur`, `shadows`, `poise_window_scale`, `poise_window_zoom`, `border`, `title_format`, marks | Yes, with the window |
 
 A `reload` goes back to the config, with [a few exceptions](SETTINGS.md#what-a-reload-keeps).

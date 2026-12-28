@@ -1,7 +1,7 @@
 //! Subsurfaces: which there are below a surface, where, and in which order.
 
 use poise_math::{Point, Rect};
-use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, SurfaceId};
+use poise_scene::{SceneGraph, SceneNode, SceneNodeId, SceneNodeKind, SurfaceId};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::{
     SubsurfaceCachedState, SurfaceData, TraversalAction, with_surface_tree_downward,
@@ -53,6 +53,27 @@ pub(in crate::state) fn surface_origin(scene: &SceneGraph, node: SceneNodeId) ->
     ))
 }
 
+/// The part of the node `p` that its client's picture reaches.
+fn shown_content(scene: &SceneGraph, p: &SceneNode) -> Option<Rect> {
+    let (surface, frozen) = match p.kind {
+        SceneNodeKind::SurfaceInstance {
+            surface,
+            use_frozen_snapshot,
+            ..
+        } => (surface, use_frozen_snapshot),
+        SceneNodeKind::CrossfadeSurface { surface, .. } => (surface, false),
+        _ => return None,
+    };
+    let (buffer, placement) = scene.surfaces.get(surface)?.shown(frozen)?;
+    let content = placement.content_bounds(buffer);
+    Some(Rect::new(
+        p.local_rect.x,
+        p.local_rect.y,
+        content.w,
+        content.h,
+    ))
+}
+
 /// Where `sub`'s node goes now, `None` when it or its parent is not in the scene.
 pub(super) fn subsurface_update(
     scene: &SceneGraph,
@@ -75,7 +96,22 @@ pub(super) fn subsurface_update(
             })
         })
         .unwrap_or((0.0, 0.0));
-    let rect = Rect::new(origin.x + sub.offset.x, origin.y + sub.offset.y, w, h);
+    let mut rect = Rect::new(origin.x + sub.offset.x, origin.y + sub.offset.y, w, h);
+    if src.is_some_and(|s| s.lags)
+        && let Some(content) = shown_content(scene, p)
+    {
+        // Many clients draw all of their window in a subsurface. Where it ends with the window it
+        // goes on to the end of the place with it, and repeats its own last pixels there.
+        let place = p.local_rect;
+        if (rect.right() - content.right()).abs() <= 1.0 && content.right() < place.right() - 0.5 {
+            rect.w = place.right() - rect.x;
+        }
+        if (rect.bottom() - content.bottom()).abs() <= 1.0
+            && content.bottom() < place.bottom() - 0.5
+        {
+            rect.h = place.bottom() - rect.y;
+        }
+    }
     let vis = p.visible && w > 0.0 && h > 0.0;
     Some(SubsurfaceUpdate {
         node_id: sub.scene_node,

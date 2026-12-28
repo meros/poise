@@ -79,6 +79,8 @@ Keep these out of a file that sway reads too, as sway reports them as errors.
 | `poise_keep_ready <command>` | a command | none | Starts the program ahead of time, so its window opens at once: see [Windows that open at once](#windows-that-open-at-once) |
 | `poise_private_layer <namespace>` | `on`, `off`, `auto` | `auto` | Whether that panel is kept out of screen shares: see [Private windows](#private-windows) |
 | `floating_snap` | `on`, `off` | `on` | A floating window dragged to an edge or a corner of the screen takes half or a quarter of it |
+| `poise_pin_size` | `small`, `medium`, `large` | `medium` | How large a [pin](PINS.md) may be |
+| `poise_pin_corner` | `top_left`, `top_right`, `bottom_left`, `bottom_right` | `bottom_right` | The corner for pins that you did not move |
 | `settle_hold_ms` | milliseconds | `50` | How long a layout change waits for the windows to draw at their new size. A drag and a resize key never wait. `0` never waits |
 
 `poise_edge` is described [below](#the-look-edge). Poise also adds the value
@@ -311,6 +313,7 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `poise_look edge\|retro` | Changes the look at once. It stays, also over a live switch, until the config names another look and is reloaded |
 | `poise_window_menu` | Opens the menu of the focused window, or closes it. In the look [Retro](LOOK_RETRO.md) only; Edge has no menu, and nothing happens |
 | `poise_overview [toggle\|open\|close]` | Opens or closes the [overview](OVERVIEW.md) (`overview` works too) |
+| `poise_pin ...` | Keeps a workspace or a part of a window in sight as a small live picture: see [Pins](PINS.md#commands) |
 | `poise_workspace_switcher next\|prev` | Shows the workspaces of the screen in a row, the last used first, for as long as you hold the modifier: see [the switcher](#the-workspace-switcher) |
 | `poise_workspace_title <workspace> <text>` | What the overview and the switcher call that workspace. Without a text: its own name again |
 | `poise_engine manual\|dwindle\|master-stack\|scrolling\|floating` | Layout of the focused workspace; with `floating`, windows open floating there: see [LAYOUTS.md](LAYOUTS.md) |
@@ -341,6 +344,7 @@ bindsym $mod+Shift+Tab poise_workspace_switcher prev
 - **Escape** goes nowhere, and so does letting go where you started.
 - **A click** beside the middle steps that way. In the middle it goes there.
 - While it is up, it takes all other keys, except those for the volume and the like (`XF86...`).
+- The switcher and the overview exclude each other: while one is up, the other does not open.
 - It shows the focused screen. Below the middle are the workspace's key, its name and its apps.
 - Without a modifier, as from a gesture or `swaymsg`, `next` is a tap.
 
@@ -354,6 +358,7 @@ These take the same values as the setting, work at once and last until a `reload
   `blur_saturation`
 - `shadow_blur_radius`, `shadow_offset`, `shadow_color`, `shadow_inactive_color`
 - `default_dim_inactive`, `dim_inactive_colors.unfocused`, `dim_inactive_colors.urgent`
+- `poise_pin_size`, `poise_pin_corner`
 
 A new default for borders, blur, shadows or dimming does not reach a window that has its own.
 
@@ -553,6 +558,10 @@ floating_minimum_size = [75, 50]
 floating_maximum_size = [-1, -1]  # -1: the size of the screen
 floating_snap = true
 settle_hold_ms = 50
+
+[pins]
+size = "medium"
+corner = "bottom_right"
 
 [appearance]
 look = "edge"

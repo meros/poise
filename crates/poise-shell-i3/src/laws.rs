@@ -29,9 +29,10 @@ const SUPER: Modifiers = Modifiers {
     ..Modifiers::NONE
 };
 const TOGGLE: &str = "poise_overview";
+const STEP: &str = "poise_workspace_switcher next";
 
 /// What the user can say with keys, each on one of [`KEYS`].
-const COMMANDS: [&str; 26] = [
+const COMMANDS: [&str; 31] = [
     TOGGLE,
     "workspace 1",
     "workspace 2",
@@ -58,8 +59,13 @@ const COMMANDS: [&str; 26] = [
     "poise_maximize toggle",
     "border toggle",
     "focus mode_toggle",
+    STEP,
+    "poise_workspace_switcher prev",
+    "poise_pin",
+    "poise_pin region 0.0 0.0 0.5 0.5",
+    "poise_pin tuck",
 ];
-const KEYS: &str = "abcdefghijklmnopqrstuvwxyz";
+const KEYS: &str = "abcdefghijklmnopqrstuvwxyz01234";
 /// More than the strip around a floating window that resizes it.
 const STRIP: f32 = 8.0;
 
@@ -300,6 +306,27 @@ impl Rig {
         self.key(SUPER, &key.to_string());
     }
 
+    /// The modifier goes down and stays down, or comes up.
+    fn hold_super(&mut self, down: bool) {
+        let held = if down { SUPER } else { Modifiers::NONE };
+        self.eng.world.set_modifiers(KeyId::SEAT, held);
+        // The shell is told as little of a release behind the lock as it is in Poise.
+        if !self.eng.world.locked() {
+            self.send(&Event::ModifiersChanged);
+        }
+    }
+
+    /// The overview and the switcher are never up together, and the switcher is up only while the
+    /// user holds it there and can see it.
+    fn check_modes(&self) {
+        let stage = &self.shell.stage;
+        if stage.shows_row() {
+            assert!(stage.overview().is_none(), "one at a time");
+            assert!(self.eng.world.modifiers(KeyId::SEAT).has(SUPER));
+            assert!(!self.eng.world.locked());
+        }
+    }
+
     fn gesture(&mut self, phase: GesturePhase) {
         self.eng.now += 10;
         self.send(&Event::Gesture(Gesture {
@@ -346,6 +373,7 @@ impl Rig {
                 }
             }
             Step::Lock(on) => self.lock(on),
+            Step::Hold(down) => self.hold_super(down),
             Step::Screen(true) if self.eng.world.output_named("B").is_none() => {
                 self.plug_in("B", SCREEN.translate(SCREEN.w, 0.0));
             }
@@ -407,6 +435,10 @@ impl Rig {
                 let there = self.shell.wm.window_to_node.contains_key(&carry.window);
                 assert!(there, "{owner:?}");
             }
+            Owner::Pin { key, button } => {
+                assert!(self.down.contains_key(&button), "{owner:?}");
+                assert!(self.shell.has_pin_card(key), "{owner:?}");
+            }
         }
         let copy = self.shell.wm.tiled_drag().map(TiledDrag::window);
         let carried = match owner {
@@ -465,6 +497,7 @@ impl Rig {
                 clip.is_none_or(|clip| clip.contains(at))
                     && !places.iter().any(|p| covers(p, at))
                     && screens.iter().any(|s| s.contains(at))
+                    && !self.shell.is_on_pin(&self.eng.scene, at)
             };
             if free(at) {
                 let hit = match self.shell.stage.overview() {
@@ -501,6 +534,8 @@ enum Step {
     Lock(bool),
     Screen(bool),
     Menu(bool),
+    /// The modifier of the switcher.
+    Hold(bool),
     /// One frame: what moves is on its way.
     Frame,
     Rest,
@@ -529,6 +564,7 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         1 => any::<bool>().prop_map(Step::Lock),
         1 => any::<bool>().prop_map(Step::Screen),
         1 => any::<bool>().prop_map(Step::Menu),
+        1 => any::<bool>().prop_map(Step::Hold),
         2 => Just(Step::Frame),
         2 => Just(Step::Rest),
     ];
@@ -560,7 +596,18 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         Step::Command(0),
         Step::Frame,
     ]);
+    let command =
+        |name: &str| Step::Command(COMMANDS.iter().position(|c| *c == name).expect("known"));
+    // The switcher comes up, also over the overview on its way in or out, and stays.
+    let switcher = (any::<bool>(), any::<bool>()).prop_map(move |(overview, moves)| {
+        let mut steps = vec![Step::Hold(true)];
+        steps.extend(overview.then(|| command(TOGGLE)));
+        steps.extend(moves.then_some(Step::Frame));
+        steps.push(command(STEP));
+        steps
+    });
     let some = prop_oneof![
+        2 => switcher,
         8 => one.prop_map(|step| vec![step]),
         2 => hold,
         1 => float,
@@ -648,6 +695,7 @@ proptest! {
         for step in &steps {
             rig.step(step);
             rig.check_hand();
+            rig.check_modes();
             resize.check(&rig, step);
             if matches!(step, Step::Rest) {
                 rig.check_hits();
@@ -661,6 +709,8 @@ proptest! {
         for button in [LEFT, RIGHT] {
             rig.button(button, false, Modifiers::NONE);
         }
+        rig.hold_super(false);
+        prop_assert!(!rig.shell.stage.shows_row());
         if !rig.shell.stage.on_desktop() {
             rig.command(TOGGLE);
         }

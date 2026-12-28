@@ -613,8 +613,6 @@ fn offscreen_crossfade_1to1_shrink_preserves_sharpness_overhang_and_no_double_da
                 old_src_rect: None,
                 old_logical_size: (320.0, 200.0),
                 blend: 0.5,
-                edge_fill_color: None,
-                edge_fill_alpha: 0.0,
             }),
         },
         Rect::new(0.0, 0.0, 240.0, 200.0),
@@ -656,7 +654,7 @@ fn offscreen_crossfade_1to1_shrink_preserves_sharpness_overhang_and_no_double_da
 }
 
 #[test]
-fn offscreen_crossfade_grow_fills_unpainted_white_overhang_with_gpu_sampled_edge_color() {
+fn offscreen_crossfade_grow_covers_an_unpainted_white_strip_with_the_old_edge() {
     let mut offscreen = OffscreenGlesRenderer::new_software_sized(320, 200)
         .expect("software EGL context available");
     let output = Rect::new(0.0, 0.0, 320.0, 200.0);
@@ -711,8 +709,7 @@ fn offscreen_crossfade_grow_fills_unpainted_white_overhang_with_gpu_sampled_edge
     };
     scene.surfaces.commit_buffer(surf, Some(new_buf), vec![]);
 
-    // Grow mid-flight before the new frame fades in, with `edge_fill_color: None` (forces GPU
-    // 32x32 edge sampling path!) and `edge_fill_alpha: 1.0`.
+    // Grow mid-flight before the new frame fades in.
     let node = scene.add_node(
         scene.root,
         SceneNodeKind::CrossfadeSurface {
@@ -723,8 +720,6 @@ fn offscreen_crossfade_grow_fills_unpainted_white_overhang_with_gpu_sampled_edge
                 old_src_rect: None,
                 old_logical_size: (160.0, 200.0),
                 blend: 0.0,
-                edge_fill_color: None,
-                edge_fill_alpha: 1.0,
             }),
         },
         Rect::new(0.0, 0.0, 260.0, 200.0),
@@ -740,7 +735,7 @@ fn offscreen_crossfade_grow_fills_unpainted_white_overhang_with_gpu_sampled_edge
     let strip_px = img_filled.pixel(220, 100);
     assert!(
         strip_px[0] < 45 && strip_px[1] < 48 && strip_px[2] < 55,
-        "grow overhang must be covered by GPU-sampled dark edge color, got {strip_px:?}"
+        "grow overhang must be covered by the last dark column, got {strip_px:?}"
     );
 
     // Once the new frame has faded in (`blend = 1.0`), the live new content shows through.
@@ -758,7 +753,7 @@ fn offscreen_crossfade_grow_fills_unpainted_white_overhang_with_gpu_sampled_edge
     let live_px = img_live.pixel(220, 100);
     assert!(
         live_px[0] > 240 && live_px[1] > 240 && live_px[2] > 240,
-        "live new surface must show once edge fill drops, got {live_px:?}"
+        "live new surface must show once it has faded in, got {live_px:?}"
     );
 }
 
@@ -827,8 +822,6 @@ fn offscreen_crossfade_mixed_sign_draws_both_one_to_one_and_fills_the_rest() {
                 old_src_rect: None,
                 old_logical_size: (300.0, 100.0),
                 blend: 0.0,
-                edge_fill_color: Some(LinearRgba::new(0.2, 0.2, 0.2, 1.0)),
-                edge_fill_alpha: 1.0,
             }),
         },
         Rect::new(20.0, 20.0, 210.0, 160.0),
@@ -853,15 +846,15 @@ fn offscreen_crossfade_mixed_sign_draws_both_one_to_one_and_fills_the_rest() {
         "old column at its own pixel: {red:?}"
     );
     assert!(beside[2] > 180, "old blue next to it: {beside:?}");
-    // Bottom-right corner of the clip: neither frame covers it, the edge colour does (no
+    // Bottom-right corner of the clip: neither frame covers it, the old one's last pixel does (no
     // magenta, no stretched content).
     let br = img.pixel(225, 175);
     assert!(
-        br[0] < 140 && br[1] < 140 && br[0].abs_diff(br[2]) < 20,
-        "uncovered corner takes the edge colour, got {br:?}"
+        br[0] < 60 && br[2] > 180,
+        "uncovered corner takes the old blue, got {br:?}"
     );
 
-    // After the fade: the new frame at 1:1, 120 px wide; right of it the edge colour.
+    // After the fade: the new frame at 1:1, 120 px wide; right of it its last column.
     if let Some(n) = scene.get_mut(node)
         && let SceneNodeKind::CrossfadeSurface { ref mut params, .. } = n.kind
     {
@@ -872,8 +865,8 @@ fn offscreen_crossfade_mixed_sign_draws_both_one_to_one_and_fills_the_rest() {
     assert!(new_px[1] > 180 && new_px[0] < 60, "new frame: {new_px:?}");
     let past = img.pixel(20 + 121, 150);
     assert!(
-        past[1] < 140 && past[0].abs_diff(past[2]) < 20,
-        "past the new frame's width the edge colour, got {past:?}"
+        past[1] > 180 && past[0] < 60,
+        "past the new frame's width its last column, got {past:?}"
     );
 }
 

@@ -354,47 +354,16 @@ impl Emitter<'_> {
         surface: SurfaceId,
         params: &CrossfadeParams,
     ) {
-        let new_buffer = node.buffer.unwrap_or(params.old_buffer);
         self.unique_sources.insert(surface, ());
-        let crossfade_op = DrawOp::CrossfadeSurface {
-            node_id: node.id,
-            surface,
-            old_buffer: params.old_buffer,
-            old_src_rect: params.old_src_rect,
-            old_logical_size: params.old_logical_size,
-            new_buffer,
-            new_src_rect: node.src_rect,
-            new_logical_size: (
-                node.surface_bounds.w.max(1.0),
-                node.surface_bounds.h.max(1.0),
-            ),
-            local_rect: node.local_rect,
-            world_transform: node.world_transform,
-            world_bounds: node.world_bounds,
-            blend: params.blend,
-            edge_fill_color: params.edge_fill_color,
-            edge_fill_alpha: params.edge_fill_alpha,
-            opacity: if node.needs_offscreen_clip && node.clip.is_some() {
-                1.0
-            } else {
-                node.opacity
-            },
-            clip: if node.needs_offscreen_clip && node.clip.is_some() {
-                None
-            } else {
-                node.clip
-            },
-            srgb_blend: true,
-            color_description: node.color_description.clone(),
-            rendering_intent: node.rendering_intent,
-        };
         if node.needs_offscreen_clip
             && let Some(clip) = node.clip
         {
-            let group_ops = self.group_ops(node_idx, surface, crossfade_op);
+            let op = crossfade_op(node, surface, params, 1.0, None);
+            let group_ops = self.group_ops(node_idx, surface, op);
             self.push_group(node, surface, clip, node.world_bounds, group_ops);
         } else {
-            self.ops.push(crossfade_op);
+            let op = crossfade_op(node, surface, params, node.opacity, node.clip);
+            self.ops.push(op);
         }
     }
 
@@ -495,6 +464,35 @@ impl Emitter<'_> {
             clip,
             opacity: node.opacity,
         });
+    }
+}
+
+/// The op of a node that shows two pictures of `surface`.
+pub(super) fn crossfade_op(
+    node: &ResolvedNode,
+    surface: SurfaceId,
+    params: &CrossfadeParams,
+    opacity: f32,
+    clip: Option<Squircle>,
+) -> DrawOp {
+    DrawOp::CrossfadeSurface {
+        node_id: node.id,
+        surface,
+        old_buffer: params.old_buffer,
+        old_src_rect: params.old_src_rect,
+        old_logical_size: params.old_logical_size,
+        new_buffer: node.buffer.unwrap_or(params.old_buffer),
+        new_src_rect: node.src_rect,
+        new_logical_size: (node.draw_rect.w.max(1.0), node.draw_rect.h.max(1.0)),
+        local_rect: node.local_rect,
+        world_transform: node.world_transform,
+        world_bounds: node.world_bounds,
+        blend: params.blend,
+        opacity,
+        clip,
+        srgb_blend: true,
+        color_description: node.color_description.clone(),
+        rendering_intent: node.rendering_intent,
     }
 }
 

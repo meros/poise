@@ -43,7 +43,9 @@ impl ShellI3 {
             fx.push(Effect::Redraw);
         }
         // The shell's menu and its notice take the pointer from the window below them.
-        if self.pointer_over_menu(eng.scene(), at) || self.on_config_notice(at) {
+        let on_notice = self.pointer_over_menu(eng.scene(), at) || self.on_config_notice(at);
+        // Also a pin, and it is left before what is below says how the cursor looks.
+        if self.hover_pin(eng.scene(), at, fx) || on_notice {
             self.leave_seam(fx);
             self.point_at_edge(eng, None, fx);
             return Handled::Yes;
@@ -180,6 +182,9 @@ impl ShellI3 {
         }
         if !self.stage.on_desktop() {
             return self.press_on_stage(eng, button, at, fx);
+        }
+        if self.press_pin(eng, button, at, fx) {
+            return true;
         }
         if self.system_menu.is_none()
             && (self.press_with_modifiers(eng, button, at, modifiers, fx)
@@ -332,7 +337,10 @@ impl ShellI3 {
     ) -> Handled {
         self.ai.record_human_input(eng.now_ms());
         self.no_tap();
-        if self.on_config_notice(at) || self.pointer_over_menu(eng.scene(), at) {
+        if self.on_config_notice(at)
+            || self.pointer_over_menu(eng.scene(), at)
+            || self.is_on_pin(eng.scene(), at)
+        {
             return Handled::Yes;
         }
         // Elsewhere than on the desktop only a panel scrolls.

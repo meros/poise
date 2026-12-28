@@ -370,35 +370,77 @@ fn a_switch_by_someone_else_ends_it() {
     assert_eq!(desk.shown(), "1");
 }
 
+/// One of the two has the screen until it ends, whoever asks for the other.
 #[test]
-fn the_overview_and_the_switcher_take_the_screen_from_each_other() {
+fn the_overview_does_not_open_over_the_switcher() {
     let desk = Desk::new(3);
     desk.key(SUPER, true);
     desk.press(TAB);
     desk.rest();
-    let row = desk.drawn(2);
-    desk.run("poise_overview open");
-    desk.comp.tick_ms(1.0);
-    assert_eq!(desk.look()["mode"], "overview");
-    let now = desk.drawn(2);
-    assert!((now[0] - row[0]).abs() < 40.0, "no jump: {row:?} {now:?}");
-    desk.key(SUPER, false);
-    assert_eq!(
-        (desk.shown().as_str(), desk.look()["mode"].clone()),
-        ("3", json!("overview"))
-    );
-
-    desk.rest();
-    desk.key(SUPER, true);
-    desk.run("poise_workspace_switcher next");
-    let state = desk.look();
-    assert_eq!(
-        (&state["mode"], &state["active"]),
-        (&json!("switcher"), &json!(false))
-    );
+    for command in ["open", "toggle", "close"] {
+        desk.run(&format!("poise_overview {command}"));
+        assert_eq!((desk.is_up(), desk.picked()), (true, json!("2")));
+    }
     desk.key(SUPER, false);
     assert_eq!(desk.shown(), "2");
     desk.rest();
+    assert_eq!(desk.drawn(2), [0.0, 0.0, W, H]);
+}
+
+#[test]
+fn the_switcher_does_not_open_over_the_overview() {
+    let desk = Desk::new(3);
+    let overview = || desk.look()["mode"] == "overview";
+    desk.run("poise_overview open");
+    // On its way in, and when it is there.
+    for _ in 0..2 {
+        desk.key(SUPER, true);
+        desk.press(TAB);
+        desk.press(TAB);
+        assert!(overview() && !desk.is_up());
+        desk.key(SUPER, false);
+        assert!(overview());
+        assert_eq!(desk.shown(), "3");
+        desk.rest();
+    }
+    desk.press(ESCAPE);
+    desk.rest();
+    assert_eq!(desk.drawn(3), [0.0, 0.0, W, H]);
+
+    // Fingers hold it half open.
+    desk.run("poise_gesture_begin swipe 4");
+    desk.run("poise_gesture_update 0 -100");
+    desk.key(SUPER, true);
+    desk.press(TAB);
+    assert!(overview() && !desk.is_up());
+    desk.key(SUPER, false);
+    desk.run("poise_gesture_update 0 100");
+    desk.run("poise_gesture_end");
+    desk.rest();
+    assert_eq!(desk.shown(), "3");
+    assert_eq!(desk.drawn(3), [0.0, 0.0, W, H]);
+}
+
+/// Neither has to wait until the other is back in its place.
+#[test]
+fn each_opens_right_after_the_other_has_ended() {
+    let desk = Desk::new(3);
+    desk.run("poise_overview open");
+    desk.rest();
+    desk.press(ESCAPE);
+    desk.comp.tick_ms(32.0);
+    desk.key(SUPER, true);
+    desk.press(TAB);
+    assert!(desk.is_up());
+    desk.key(SUPER, false);
+    assert_eq!(desk.shown(), "2");
+    desk.comp.tick_ms(32.0);
+    desk.run("poise_overview open");
+    desk.rest();
+    assert_eq!(desk.look()["mode"], "overview");
+    desk.run("poise_overview close");
+    desk.rest();
+    assert_eq!(desk.look()["mode"], "normal");
     assert_eq!(desk.drawn(2), [0.0, 0.0, W, H]);
 }
 

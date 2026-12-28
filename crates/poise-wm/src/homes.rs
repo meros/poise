@@ -105,7 +105,8 @@ impl WmState {
             .values()
             .flatten()
             .chain(self.output_last_active.keys())
-            .chain(&self.output_powered_off);
+            .chain(&self.output_powered_off)
+            .chain((self.pins.list().iter()).filter_map(|p| Some(&p.place.as_ref()?.output)));
         let ports: BTreeSet<&String> = known
             .filter(|o| o.monitor == new.monitor && !taken.contains(&o.port))
             .map(|o| &o.port)
@@ -121,7 +122,8 @@ impl WmState {
             port: old_port,
             monitor: new.monitor.clone(),
         };
-        for home in self.workspace_home.values_mut().flatten() {
+        let homes = self.workspace_home.values_mut().flatten();
+        for home in homes.chain(self.pins.outputs_mut()) {
             if *home == old {
                 home.clone_from(new);
             }

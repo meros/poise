@@ -727,10 +727,6 @@ impl SceneReconciler {
                         old_src_rect: rc.snapshot.src_rect,
                         old_logical_size: rc.snapshot.logical_size,
                         blend,
-                        // What one buffer leaves uncovered takes the old content's edge
-                        // colour.
-                        edge_fill_color: rc.snapshot.edge_color,
-                        edge_fill_alpha: 1.0,
                     }),
                 };
             }

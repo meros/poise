@@ -102,6 +102,8 @@ Poise offers to bars and launchers.
 - **`poise_overview`**, with `change` `open` or `close`.
 - **`poise_config`**, when the config was read, and once right after you subscribe, with `first`
   `true`, so that a panel that starts later knows the state too.
+- **`poise_pins`**, when a [pin](PINS.md) comes, goes or changes, and once right after you subscribe.
+  [PANELS.md](PANELS.md#pins) lists the fields.
 
 | Field of `poise_config` | Holds |
 | --- | --- |

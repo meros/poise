@@ -3,7 +3,7 @@
 mod dmabuf;
 mod pixels;
 
-use poise_math::{LinearRgba, Rect};
+use poise_math::Rect;
 use poise_render::RgbaFrame;
 use poise_scene::{BufferHandle, SceneNodeId, SurfaceId};
 use poise_shell::Shell;
@@ -28,7 +28,7 @@ use tracing::debug;
 use wayland_server::Resource;
 
 use super::PoiseState;
-use pixels::{decode_surface_shm_rgba, sample_shm_edge_color, surface_buffer};
+use pixels::{decode_surface_shm_rgba, surface_buffer};
 
 pub use dmabuf::default_dmabuf_formats;
 pub(crate) use dmabuf::render_node_of;
@@ -369,8 +369,6 @@ impl PoiseState {
             self.scene
                 .surfaces
                 .commit_buffer(surface_id, Some(handle), surface_dmg);
-            // DMA-BUF frames have no CPU pixel copy; GPU edge sampling runs lazily on grow.
-            self.scene.surfaces.set_edge_color(surface_id, None);
 
             self.surface_latest_buffer.insert(surface_id, buffer_id);
 
@@ -423,10 +421,6 @@ impl PoiseState {
                 Some(handle),
                 vec![Rect::new(0.0, 0.0, 1.0, 1.0)],
             );
-            self.scene.surfaces.set_edge_color(
-                surface_id,
-                poise_scene::dominant_edge_color(4, 4, |_, _| [r, g, b, a]),
-            );
             self.surface_latest_buffer.insert(surface_id, buffer_id);
             let rgba = [r, g, b, a];
             if let Ok(frame) = RgbaFrame::from_rgba(1, 1, rgba.to_vec()) {
@@ -448,8 +442,8 @@ impl PoiseState {
         }
 
         // 3. `wl_shm`: zero-copy commit staging (no 33 MB pixel copy or 33 MB snapshot clone).
-        let mut shm_meta: Option<(u32, u32, bool, Option<LinearRgba>)> = None;
-        let _ = with_buffer_contents(&renderer_buffer, |ptr, len, spec| {
+        let mut shm_meta: Option<(u32, u32, bool)> = None;
+        let _ = with_buffer_contents(&renderer_buffer, |_, len, spec| {
             if spec.width > 0 && spec.height > 0 && spec.stride > 0 {
                 let w = spec.width as u32;
                 let h = spec.height as u32;
@@ -462,22 +456,12 @@ impl PoiseState {
                         wayland_server::protocol::wl_shm::Format::Xrgb8888
                             | wayland_server::protocol::wl_shm::Format::Xbgr8888
                     );
-                    let swap_rb = matches!(
-                        spec.format,
-                        wayland_server::protocol::wl_shm::Format::Argb8888
-                            | wayland_server::protocol::wl_shm::Format::Xrgb8888
-                    );
-                    // SAFETY: `with_buffer_contents` guarantees `ptr` is valid for `len` bytes.
-                    let slice = unsafe {
-                        std::slice::from_raw_parts(ptr.add(offset), stride * (h as usize))
-                    };
-                    let edge = sample_shm_edge_color(slice, stride, w, h, swap_rb, opaque);
-                    shm_meta = Some((w, h, opaque, edge));
+                    shm_meta = Some((w, h, opaque));
                 }
             }
         });
 
-        if let Some((width, height, opaque, edge_color)) = shm_meta {
+        if let Some((width, height, opaque)) = shm_meta {
             // Check whether we can update the surface's existing GLES texture in place via
             // partial-damage `update_memory` instead of allocating a fresh GPU texture.
             let prev_id = self.surface_latest_buffer.get(&surface_id).copied();
@@ -521,7 +505,6 @@ impl PoiseState {
             self.scene
                 .surfaces
                 .commit_buffer(surface_id, Some(handle), surface_dmg);
-            self.scene.surfaces.set_edge_color(surface_id, edge_color);
             self.surface_latest_buffer.insert(surface_id, buffer_id);
 
             // Coalesce or supersede any un-uploaded SHM entry for this surface so queued uploads

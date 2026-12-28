@@ -32,6 +32,7 @@ A screenshot is something you take on purpose and see before you send it, so `on
   while the window opens, closes, slides, or is small in the overview.
 - Its menus are grey areas too. Its title, the menu of an input method that types into it, and
   anything you drag out of it are left out.
+- In a [pin](PINS.md) it is covered too, and so is its name there.
 - Glass and blur of other windows show the grey area behind them, not the window.
 - A panel that may hold a picture of the window is left out of the share, as described
   [below](#panels).

@@ -178,6 +178,7 @@ impl WmState {
             config_private_layers: self.config_private_layers.clone(),
             overrides: self.overrides.clone(),
             workspace_transforms: self.workspace_transforms.clone(),
+            pins: self.pins.clone(),
             next_transform_revision: self.next_transform_revision,
             window_rules: self.window_rules.clone(),
             applied_window_rules: self.applied_window_rules.clone(),
@@ -246,8 +247,13 @@ impl WmState {
             let _ = self.close_window(window);
         }
         // The events come from the comparison with `now`.
-        self.finish_restored(&mut Vec::new());
-        self.events_since(now, label, is_redo)
+        let mut settled = Vec::new();
+        self.finish_restored(&mut settled);
+        let mut events = self.events_since(now, label, is_redo);
+        // But for the pins, which are not in it.
+        settled.retain(|e| matches!(e, WmEvent::PinsChanged { .. }));
+        events.append(&mut settled);
+        events
     }
 
     /// Put the layout of `snapshot` in place of `now`. Returns the outputs it is for.

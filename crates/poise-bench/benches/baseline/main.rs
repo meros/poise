@@ -581,11 +581,12 @@ impl Scene<'_> {
         self.comp.command(&format!("poise_button {BTN_LEFT} 0"));
     }
 
-    /// Videos on a workspace that does not show, pinned in a panel: one, then ten. All have a new
-    /// picture for each frame, as videos at the pace of the screen do.
+    /// Videos on a workspace that does not show: one, then ten, shown by a panel and by a pin of
+    /// Poise's own. All have a new picture for each frame, as videos at the pace of the screen do.
     fn pins(&mut self, quick: bool) {
         const VIDEOS: usize = 10;
-        if !wanted("pin_video") && !wanted("pin_videos") {
+        let scenes = ["pin_video", "pin_videos", "pinned", "pinned_ten"];
+        if !scenes.into_iter().any(wanted) {
             return;
         }
         let steps = if quick { 60 } else { 120 };
@@ -600,15 +601,25 @@ impl Scene<'_> {
             .map(|i| names[&format!("w{i}")].clone())
             .collect();
         self.comp.command("workspace number 1");
-        for (scene, columns, size, shown) in [
-            ("pin_video", 1, (480, 270), 0..1),
-            ("pin_videos", 10, (96, 540), 1..1 + VIDEOS),
+        for (scene, panel, shown) in [
+            ("pin_video", Some((1, (480, 270))), 0..1),
+            ("pin_videos", Some((10, (96, 540))), 1..1 + VIDEOS),
+            ("pinned", None, 0..1),
+            ("pinned_ten", None, 1..1 + VIDEOS),
         ] {
             if !wanted(scene) {
                 continue;
             }
             settle(self.app);
-            let panel = self.app.open_panel(columns, size, &names[shown.clone()]);
+            let workspace = if shown.len() == 1 { 3 } else { 4 };
+            let panel = panel
+                .map(|(columns, size)| self.app.open_panel(columns, size, &names[shown.clone()]));
+            if panel.is_none() {
+                self.comp.command(&format!("poise_pin on {workspace}"));
+                // Until it is not new any more: that draws the desktop once.
+                let new = Instant::now() + Duration::from_secs(2);
+                self.app.pump_to(new);
+            }
             let pinned = &videos[shown];
             self.cost(scene, steps, FRAME, |app, _, _| {
                 pinned.iter().for_each(|&index| app.commit(index));
@@ -616,7 +627,10 @@ impl Scene<'_> {
             let key = format!("{}{scene}/{}/frames", self.renderer.prefix(), self.windows);
             let frames = self.metrics.get(&key).copied().unwrap_or(0.0);
             assert!(frames > 0.5, "{key}: {frames:.2}: the pin does not play");
-            self.app.close_panel(panel);
+            match panel {
+                Some(panel) => self.app.close_panel(panel),
+                None => self.comp.command(&format!("poise_pin off {workspace}")),
+            }
         }
         for _ in videos {
             self.app.close_last();

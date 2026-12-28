@@ -65,6 +65,8 @@ lists the differences.
 
 - **[Overview](docs/OVERVIEW.md).** Every workspace, live, in one grid. Type to find a window, or drag
   one to another workspace or screen.
+- **[Pins](docs/PINS.md).** Keep a workspace, or a part of a window, in sight as a small live picture
+  while you work somewhere else.
 - **[Private windows](docs/PRIVATE_WINDOWS.md).** A rule keeps a window, such as a password manager,
   out of screen shares. You still see it; others see a grey area.
 - **Motion that never stretches.** A resized window is cut or cross-faded, never scaled, and a layout

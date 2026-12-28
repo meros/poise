@@ -179,10 +179,13 @@ swaps, resizes, windows that open or close, fullscreen, and a new scale. Stretch
 app catches up would distort its content on every resize.
 
 Instead the frame moves from the old rectangle to the new one and cuts its content, while the content
-fades from the old picture to the new, each at its own size from the top left corner. The colour at the
-old picture's edge fills what neither covers. The fade starts when the new picture arrives, or after
-200 ms.
+fades from the old picture to the new, each at its own size from the top left corner. Where a picture
+does not reach, its last row and column of pixels repeat. The fade starts when the new picture arrives, or
+after 200 ms.
 
+- A window that grows without a fade, as in a drag, repeats its last pixels too, until its client has
+  drawn the size it was asked for (`Transactions::lags`, `SurfaceSource::lags`). A client that answers
+  with a smaller size of its own is left at that.
 - A cut picture moves to whole pixels together with its frame, so a moving edge does not stretch it by a
   fraction.
 - A see-through window keeps the same colour in every frame of the fade, with the blurred wallpaper behind
@@ -194,7 +197,8 @@ stack, the overview and the switcher, a tile in the hand, windows that open and 
 `workspace_transform`, a window in a panel, and a workspace that another one replaces.
 
 The code is in the look's cross-fade (`poise-look-edge/src/reconciler/resize.rs`) and the renderers'
-cross-fade shaders. The harness tests `never_stretch` and `resize_no_stretch` check every frame.
+cross-fade shaders. The harness tests `never_stretch` and `resize_no_stretch` check every frame, and
+`resize_lag` checks what shows until the client has drawn.
 
 ## Motion and velocity
 
@@ -266,6 +270,10 @@ redraw when the window does. The protocol is `poise_window_view_v1`
 
 Inside, this is the clone node that the overview uses (`CloneNode`), placed by a client. The harness test
 `window_views` checks it.
+
+The shell uses the same for cards of its own. `Shell::window_views` lists views, each with the node of the
+shell that it goes into, and the engine draws, paces and covers them like those of a panel.
+[Pins](../PINS.md) are made this way.
 
 ## Who decides what
 
@@ -389,7 +397,8 @@ release event. It remembers which modifiers were down on which keyboard when it 
 the shell compares that with `World::modifiers`, and goes to the picked workspace once one of them
 is up. The engine also reports when a virtual keyboard changes its modifiers without a key
 (`Event::ModifiersChanged`). A lost release can therefore not leave the switcher up. A lock, a live switch,
-held-back input, or another workspace shown by something else ends it without a switch.
+held-back input, or another workspace shown by something else ends it without a switch. The switcher and the
+overview exclude each other: while one is up, the other does not open.
 
 ### Budgets
 

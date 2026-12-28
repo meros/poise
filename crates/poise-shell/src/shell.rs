@@ -216,6 +216,23 @@ impl std::fmt::Debug for Frame<'_> {
     }
 }
 
+/// A window that the shell shows, live, in something it draws itself ([`Shell::window_views`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShellView {
+    /// The node it is drawn in. Nothing of it shows outside of the node's `local_rect`.
+    pub host: SceneNodeId,
+    /// Tells it from the other views in the same node.
+    pub id: u64,
+    pub window: WindowId,
+    /// The part of the window's content to show; `None` is all of it.
+    pub source: Option<Rect>,
+    /// Where it shows, from the top left of the node's `local_rect`. It is covered, and what is
+    /// too much is cut: a window is never stretched.
+    pub to: Rect,
+    /// Top left, top right, bottom right, bottom left.
+    pub radii: [f32; 4],
+}
+
 /// What the engine needs to know about the scene the shell drew last.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Drawn {
@@ -364,6 +381,13 @@ pub trait Shell {
     /// is locked. The engine sets them each frame; the scene compares.
     fn overrides(&self, _frame: &Frame<'_>) -> Vec<SceneOverride> {
         Vec::new()
+    }
+    /// The windows that show in nodes of the shell, as last drawn. Those of one node follow each
+    /// other, from the bottom up. The engine draws them with the subsurfaces, at the pace of the
+    /// screen they are on, and covers private ones in shared pictures, as it does the views of
+    /// panels.
+    fn window_views(&self) -> &[ShellView] {
+        &[]
     }
     /// What the engine needs to know about what was drawn, at `now_ms`.
     fn drawn(&self, scene: &SceneGraph, now_ms: u64) -> Drawn;
