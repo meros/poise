@@ -230,11 +230,17 @@ fn changes_are_announced() {
         ("mark m", "mark"),
         ("floating enable", "floating"),
         ("fullscreen enable", "fullscreen_mode"),
+        ("[app_id=a] urgent enable", "urgent"),
         ("[app_id=a] focus", "focus"),
+        ("nop", "urgent"),
     ] {
         s.ok(command);
         let event = next_window_event(&mut events, change);
-        let who = if change == "focus" { "a" } else { "b" };
+        let who = if ["focus", "urgent"].contains(&change) {
+            "a"
+        } else {
+            "b"
+        };
         assert_eq!(event["container"]["app_id"], who, "{command}: {event}");
     }
 }

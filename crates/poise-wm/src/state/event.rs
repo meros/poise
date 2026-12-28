@@ -64,7 +64,7 @@ pub enum WmEvent {
         is_tick: bool,
     },
     /// Something about a container that the events about windows do not say (Sway IPC `window`
-    /// events `move`, `floating`, `fullscreen_mode` and `mark`).
+    /// events `move`, `floating`, `fullscreen_mode`, `mark` and `urgent`).
     ContainerChanged {
         node: NodeId,
         change: ContainerChange,
@@ -168,6 +168,7 @@ pub enum ContainerChange {
     Floating,
     FullscreenMode,
     Mark,
+    Urgent,
 }
 
 impl ContainerChange {
@@ -178,6 +179,7 @@ impl ContainerChange {
             Self::Floating => "floating",
             Self::FullscreenMode => "fullscreen_mode",
             Self::Mark => "mark",
+            Self::Urgent => "urgent",
         }
     }
 }

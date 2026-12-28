@@ -8,7 +8,7 @@
 use std::cmp::Reverse;
 
 use crate::id::{NodeId, OutputId, WorkspaceId};
-use crate::state::{WmEvent, WmState};
+use crate::state::{ContainerChange, WmEvent, WmState};
 use crate::tree::{Container, ContainerKind, FullscreenMode, LayoutMode};
 use poise_types::WindowId;
 
@@ -149,14 +149,19 @@ impl WmState {
     /// focused window never becomes urgent.
     pub fn set_urgent(&mut self, window: WindowId, urgent: bool) -> Vec<WmEvent> {
         let mut events = Vec::new();
-        if self.mark_urgent(window, urgent) {
+        if self.mark_urgent(window, urgent, &mut events) {
             self.finish_changes(&mut events);
         }
         events
     }
 
     /// [`Self::set_urgent`] without finishing the change. Returns whether anything changed.
-    pub(crate) fn mark_urgent(&mut self, window: WindowId, urgent: bool) -> bool {
+    pub(crate) fn mark_urgent(
+        &mut self,
+        window: WindowId,
+        urgent: bool,
+        events: &mut Vec<WmEvent>,
+    ) -> bool {
         if urgent && self.focused_window() == Some(window) {
             return false;
         }
@@ -172,6 +177,10 @@ impl WmState {
         }
         meta.urgent = urgent;
         self.mark_dirty_focus();
+        events.push(WmEvent::ContainerChanged {
+            node,
+            change: ContainerChange::Urgent,
+        });
         true
     }
 
@@ -249,9 +258,6 @@ impl WmState {
                 self.focused_node = self.root_of(ws);
             }
         }
-        if let Some(window) = self.focused_window() {
-            self.mark_urgent(window, false);
-        }
         if node_before != target || window_before != self.focused_window() {
             events.push(WmEvent::FocusChanged {
                 window: self.focused_window(),
@@ -269,6 +275,10 @@ impl WmState {
                 workspace: ws,
                 name,
             });
+        }
+        // Last, as in sway.
+        if let Some(window) = self.focused_window() {
+            self.mark_urgent(window, false, events);
         }
     }
 

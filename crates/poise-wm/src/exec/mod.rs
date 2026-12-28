@@ -160,7 +160,7 @@ impl WmState {
                 // As in sway.
                 let window =
                     window.ok_or_else(|| CommandError::invalid("Only views can be urgent"))?;
-                self.mark_urgent(window, on);
+                self.mark_urgent(window, on, events);
                 Ok(())
             }
             WmCommand::SetBorder { border, width } => self.edit_window(target, |meta| {

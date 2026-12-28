@@ -92,11 +92,12 @@ asked to draw its own; else `pixel` or `none`.
 
 **Events** for `window` and `workspace` always carry the full node; `close` and `empty` have it as
 it was before it went away. Changes come as `window` events (`move`, `floating`, `fullscreen_mode`,
-`mark`). As in sway, there is no `window` event when nothing gets the focus.
+`mark`, `urgent`). As in sway, there is no `window` event when nothing gets the focus.
 
 **Missing:**
 
 - The `workspace` event `init`. The `focus` event that follows it does come.
+- The `workspace` event `urgent`. The `window` event does come, and `get_workspaces` has the mark.
 - In `get_outputs`: `features`, `hdr`, `allow_tearing`, `max_render_time` and `scale_filter`.
   Outputs in `get_tree` have only `current_workspace` of its fields.
 - On windows: `idle_inhibitors`, `inhibit_idle`, `max_render_time`, `allow_tearing`, `tag` and
@@ -289,10 +290,14 @@ An app can ask for its window to come forward, with `xdg-activation`. As in sway
 
 | Value | What it does |
 | --- | --- |
-| `smart` | Gives the window the focus on a workspace that shows, and marks it urgent elsewhere |
-| `focus` | Goes to the window |
+| `smart` | Gives the window the focus on a workspace that shows, and marks it urgent elsewhere, also in the scratchpad |
+| `focus` | Goes to the window, and shows it from the scratchpad |
 | `urgent` | Marks it urgent |
 | `none` | Nothing |
+
+A window that is urgent while hidden in the scratchpad marks no workspace, as in sway.
+`get_tree` and the `window` event `urgent` tell of it. With `focus`, the window that asked gets the
+focus. In sway it is the one used last in its container.
 
 The app must show that you stand behind the request. Otherwise it is only marked urgent, or ignored
 with `none`. You stand behind it when the token that the app shows was made by:

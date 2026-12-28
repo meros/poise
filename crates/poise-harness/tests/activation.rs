@@ -349,6 +349,83 @@ fn the_setting_means_what_it_means_in_sway() {
     }
 }
 
+/// A window hidden in the scratchpad is on no workspace, also while the one it was on last shows,
+/// and the same goes for a window inside a hidden container.
+#[test]
+fn a_window_hidden_in_the_scratchpad_asks_as_in_sway() {
+    use FocusOnWindowActivation::{Focus, None as Never, Smart, Urgent};
+    for (policy, comes, marked) in [
+        (Smart, false, true),
+        (Focus, true, false),
+        (Urgent, false, true),
+        (Never, false, false),
+    ] {
+        for (split, elsewhere) in [(false, false), (false, true), (true, false), (true, true)] {
+            let what = format!("{policy:?}, in a split: {split}, elsewhere: {elsewhere}");
+            let desk = Desk::with(policy);
+            let mut chat = desk.app("chat");
+            let mut browser = desk.app("browser");
+            let _beside = split.then(|| {
+                desk.run("splitv");
+                let beside = desk.app("beside");
+                desk.run("focus parent");
+                beside
+            });
+            desk.run("move scratchpad");
+            if elsewhere {
+                desk.run("[app_id=\"^chat$\"] move workspace 2; workspace 2");
+            }
+            assert_eq!(desk.focused(), "chat", "{what}");
+            let hidden = desk.workspace_of("browser");
+            assert_eq!(hidden.as_deref(), Some("__i3_scratch"), "{what}");
+
+            desk.run("poise_click 200 500");
+            let serial = chat.clicked();
+            let token = chat.token(Some(serial));
+            let mut events = desk.0.ipc();
+            events.subscribe(&["window"]).expect("subscribe");
+            browser.activate(&token);
+            assert_eq!(desk.urgent("browser"), marked, "{what}");
+            if marked {
+                let event = events.next_event().expect("event");
+                let body: serde_json::Value = serde_json::from_slice(&event.payload).expect("json");
+                assert_eq!(body["change"], "urgent", "{what}");
+                assert_eq!(body["container"]["app_id"], "browser", "{what}");
+                assert_eq!(body["container"]["urgent"], true, "{what}");
+            }
+            let focused = if comes { "browser" } else { "chat" };
+            assert_eq!(desk.focused(), focused, "{what}");
+            let here = if elsewhere { "2" } else { "1" };
+            let place = if comes { here } else { "__i3_scratch" };
+            assert_eq!(
+                desk.workspace_of("browser").as_deref(),
+                Some(place),
+                "{what}"
+            );
+            assert_eq!(desk.workspace(), here, "{what}");
+            // No workspace shows the mark of a window that is on none.
+            let marked_workspace = desk.0.get_workspaces().iter().any(|w| w.urgent);
+            assert!(!marked_workspace, "{what}");
+        }
+    }
+}
+
+/// Shown from the scratchpad, it is a window like any other.
+#[test]
+fn a_window_shown_from_the_scratchpad_comes_forward() {
+    let desk = Desk::start();
+    let (mut chat, mut browser) = chat_and_browser(&desk);
+    desk.run("move scratchpad; scratchpad show");
+    desk.run("[app_id=\"^chat$\"] focus");
+    desk.run(&format!("poise_key {KEY_A} 1"));
+    desk.run(&format!("poise_key {KEY_A} 0"));
+    let key = chat.c.expect(chat.keyboard, "key").word(0);
+    let token = chat.token(Some(key));
+    browser.activate(&token);
+    assert_eq!(desk.focused(), "browser");
+    assert!(!desk.urgent("browser"));
+}
+
 /// `smart` looks at what shows, not only at the screen with the focus.
 #[test]
 fn smart_focuses_a_window_on_the_other_screen() {

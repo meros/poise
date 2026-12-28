@@ -6,7 +6,7 @@ use poise_math::Point;
 use poise_shell::input_settings::InputChange;
 use poise_shell::{Effect, Effects, Engine, Event, PointerWarp, Request};
 use poise_types::WindowId;
-use poise_wm::{CursorWarp, WmCommand, WmEvent};
+use poise_wm::{CursorWarp, WmEvent};
 use tracing::info;
 
 use crate::hold::Why;
@@ -85,15 +85,12 @@ impl ShellI3 {
         let policy = self.config.focus_on_window_activation;
         let allowed = match policy {
             FocusOnWindowActivation::Focus => true,
-            FocusOnWindowActivation::Smart => self
-                .wm
-                .window_workspace(window)
-                .is_some_and(|ws| self.wm.is_workspace_shown(ws)),
+            FocusOnWindowActivation::Smart => self.wm.is_on_shown_workspace(window),
             FocusOnWindowActivation::Urgent | FocusOnWindowActivation::None => false,
         };
         let should_focus = by_user && allowed;
         match policy {
-            _ if should_focus => self.wm.apply(WmCommand::FocusWindow(window)),
+            _ if should_focus => self.wm.bring_forward(window),
             FocusOnWindowActivation::None => Vec::new(),
             _ => self.wm.set_urgent(window, true),
         }
