@@ -1,0 +1,419 @@
+# Engine and shell
+
+Poise is an engine for window systems, and the i3-like window manager is a shell on top of it. This page
+covers the two contracts between the parts and the rules that hold across them: when the loop wakes, when
+a new layout shows, how things move, and who decides what. Read [ARCHITECTURE.md](ARCHITECTURE.md) first
+for the map.
+
+- [The idea](#the-idea)
+- [Contract 1: engine and shell](#contract-1-engine-and-shell)
+- [Contract 2: window manager and look](#contract-2-window-manager-and-look)
+- [Crates](#crates)
+- [The loop](#the-loop)
+- [The settle rule](#the-settle-rule)
+- [Never stretch](#never-stretch)
+- [Motion and velocity](#motion-and-velocity)
+- [What is on the screen plays at full speed](#what-is-on-the-screen-plays-at-full-speed)
+- [Windows in a panel](#windows-in-a-panel)
+- [Who decides what](#who-decides-what)
+- [Who has the pointer](#who-has-the-pointer)
+- [The overview and swipes](#the-overview-and-swipes)
+
+## The idea
+
+Three questions are kept apart. What exists? Where should it be? What does that look like?
+
+```mermaid
+flowchart LR
+    engine[Engine] -- "events, World" --> wm[Window manager]
+    wm -- "Plan, effects" --> engine
+    wm -- Desktop --> look[Look]
+    look -- Scene --> engine
+```
+
+| Name | Meaning |
+| --- | --- |
+| World | The engine's read-only description of windows, outputs, devices and the seat |
+| Plan | What clients and the keyboard should be told: sizes, states, focus |
+| Desktop | What the window manager tells the look: windows, groups, rectangles, focus |
+| Scene | What should be drawn |
+
+Each of these is state, not a message. A look never hears "this window just moved". It gets the whole
+desktop and compares it with what it drew last, so it cannot miss a step or see two in the wrong order.
+
+## Contract 1: engine and shell
+
+The crate `poise-shell`. Nothing in it mentions a workspace, a group, a tab or a title bar. The core of
+`trait Shell` (`poise-shell/src/shell.rs`):
+
+```rust
+fn start(&mut self, eng: &mut dyn Engine, fx: &mut Effects);
+fn event(&mut self, eng: &mut dyn Engine, ev: &Event, fx: &mut Effects) -> Handled;
+fn plan(&mut self, world: &World, now_ms: u64) -> &Plan;               // kept while nothing changed
+fn draw(&mut self, frame: &Frame<'_>, scene: &mut SceneGraph) -> bool; // false: nothing to draw
+fn snapshot(&self) -> Vec<u8>;                                         // for a live switch
+fn restore(&mut self, eng: &mut dyn Engine, bytes: &[u8], fx: &mut Effects);
+```
+
+- **`World`** (`poise-shell/src/world.rs`) has each window's title, app id, X11 class, process, parent and size limits,
+  where its app was started, and whether it is urgent and has content. It also has the outputs, the
+  devices, the seat, and whether the session is locked. Only the engine changes it.
+- **`Event`** (`poise-shell/src/event.rs`): a window opened, changed, closed or returned after a switch;
+  a client's request; outputs and devices; keys, pointer, gestures and switches; timers and frames; the
+  lock.
+- **`Plan`** (`poise-shell/src/lib.rs`): for every open window its size, output, states and who draws its
+  frame; the keyboard focus; which panels a fullscreen window hides; whether the pointer drags a window.
+- **`Effect`**: redraw, close, spawn, quit, set a timer, capture or move the pointer, change an output,
+  new engine settings.
+- **`Engine`** is what the shell may ask in return: the world, the scene as last drawn, the time. Its
+  other methods are optional services for shells with IPC or automation, such as capture, injected input
+  and sockets of their own.
+
+The engine hands out `WindowId` and `OutputId`. Several windows may be `activated`, but the keyboard goes
+to one place.
+
+The shell draws into `poise-scene`. A node for a window draws its whole surface tree, and the engine adds
+subsurfaces and popups. A window may be drawn several times; one of its nodes is the anchor, where popups
+attach. The engine implements blur, shadow and glass, and the look chooses where to use them. Panels are
+the engine's own nodes, and the shell can give them a material by namespace.
+
+`poise-shell-float` is a small floating shell written on this contract alone. It keeps the engine honest:
+nothing i3-specific can leak in without breaking it. Run it with `poise --shell float`.
+
+## Contract 2: window manager and look
+
+The crate `poise-desktop`. The engine never sees it, and a shell that does not fit it can skip it. It
+describes framed windows in spaces that can move.
+
+- **`Desktop`** (`poise-desktop/src/lib.rs`) has the spaces, the items from bottom to top (a window, or a
+  tabbed or stacked group), the focus, and previews of where something will land. It holds every open
+  window, hidden ones too. There is one space per workspace, and a second one for what stands still on a
+  workspace that scrolls.
+- **`Placement`** has a window's outer and content rectangle, whether it shows, how a change should feel
+  (`Motion`), its part of the plan, and its frame. Its `view` moves or scales the drawn window without
+  telling the client.
+- **`Frame`** and **`StyleOverrides`** (`poise-desktop/src/frame.rs`) have the kind of frame, the title,
+  which buttons work, and what rules, users and the shell set for this window: width, blur, shadow, badge.
+- **`LookMetrics`** (`poise-desktop/src/look.rs`) is what layout must know about a look: border widths and
+  title heights, per output.
+- **`Part`** (`poise-desktop/src/hit.rs`) is a button, an edge or a title that can be pressed.
+  `Look::part_at` names the one at a point, and the shell asks nobody else.
+- **`trait Look`** has `output_metrics`, `draw`, and `clear` for when another look takes over.
+
+Rules:
+
+- The content rectangle is computed in one place, `LookMetrics::content_rect`. Plan, look and IPC read it.
+- `Desktop::items` is the only stacking order. The order of the spaces means nothing.
+- `Desktop::plan` is the only function that makes the engine's plan.
+- The look shows a window as active from `states.activated`, not from the focus. Otherwise opening a menu
+  would change the title.
+- Neither the window manager nor the look contains the word "agent". `poise-presence` turns an agent's
+  state into `StyleOverrides`.
+
+The looks are `edge`, the default, and `retro`. `poise_look` changes between them while Poise runs.
+
+## Crates
+
+Two dependency rules keep the contracts real. `dev/check-crate-deps.py` checks them in `just check` and
+`nix flake check`:
+
+1. The engine's crates (`poise-math`, `poise-types`, `poise-scene`, `poise-shell`, `poise-input`,
+   `poise-render`, `poise-backend`, `poise-host`) depend on no workspace crate outside this list.
+2. A window manager and a look never reach each other, not even through a third crate.
+
+The same script holds [layouts](LAYOUT_ENGINE.md) to the few types they may use.
+
+## The loop
+
+- **Events are handled where they happen.** A protocol handler changes `World` and calls `Shell::event`
+  right there. The effects wait in a queue.
+- **Settling** carries out the effects, takes the plan, and sends focus and configures. It happens before
+  each key or button, after each message on a socket, and at the end of a turn. It draws nothing.
+- **The shell draws only when it asked to.** Buffers, running motion and the pointer are drawn without
+  it. A question over IPC, or a pointer that only moves, does not run the look.
+- **The shell sees input first.** `Handled::Yes` keeps an event from the client, and the engine makes sure
+  that the release follows its press. While a menu holds the pointer, a press belongs to the menu.
+- **Hits use the scene as last drawn,** because that is what the user saw. Keyboard focus uses the plan.
+- **When nothing moves, the loop sleeps.** An idle Poise does not wake up at all, and the benchmark fails
+  if it does.
+
+While the shell holds the pointer, it gets the newest position once a frame, right before the frame is
+drawn. Window and pointer come from one reading and leave together. On a real screen such a frame starts
+as late as the previous frames allow (`poise-backend/src/drm/late_draw.rs`), except with a variable
+refresh rate. A step of a drag writes the nodes of one window.
+
+## The settle rule
+
+A layout change that touches several windows appears all at once, as in sway. Poise asks each window for
+its new size, and shows the change when all of them have drawn it. The code is
+`poise-backend/src/transaction.rs`.
+
+| Situation | What happens |
+| --- | --- |
+| A single change: a key, a command, a window that opens or closes | Waits at most 50 ms (`settle_hold_ms`; `0` never waits) |
+| A drag, a resize key, a held key | Never waits, and shows with the next frame |
+| A window that is too slow | Shows its old picture, cut and never stretched, until it has drawn |
+| No answer for 200 ms | The window is *behind*, and nobody waits for it until it has caught up |
+
+So a hung app costs one short wait, not one for every action. Changes that share no window run side by
+side, and a slow window does not hold another workspace or screen. Popups, panels and the lock screen
+never take part, and a held layout never delays the lock.
+
+An answer is an `ack_configure` of the requested size or a later one, and the commit after it. A configure
+that repeats what the client already has is not waited for. While a change is held, the look keeps the old
+layout of that space whole.
+
+**Apps are told first.** The new size and scale leave Poise before the frame of the change is drawn. An
+app in a hidden tab or on another workspace may be waiting for a frame callback, so it gets one along with
+its new size, and one when it comes into view. That is at most one per change, and never sooner than one
+refresh after the last. The first configure of a window already has the scale of the output it opens on.
+
+**A new window takes space once it has content.** An app that opens a window and never draws leaves no
+gap. Its first configure has the size it will get. The windows beside it keep their place until they can
+make room, and the new one is drawn below them meanwhile.
+
+## Never stretch
+
+A client's picture is drawn at the size it was made for. This holds for every change of size: moves,
+swaps, resizes, windows that open or close, fullscreen, and a new scale. Stretching a picture until the
+app catches up would distort its content on every resize.
+
+Instead the frame moves from the old rectangle to the new one and cuts its content, while the content
+fades from the old picture to the new, each at its own size from the top left corner. Where a picture
+does not reach, its last row and column of pixels repeat. The fade starts when the new picture arrives, or
+after 200 ms.
+
+- A window that grows without a fade, as in a drag, repeats its last pixels too, until its client has
+  drawn the size it was asked for (`Transactions::lags`, `SurfaceSource::lags`). A client that answers
+  with a smaller size of its own is left at that.
+- A cut picture moves to whole pixels together with its frame, so a moving edge does not stretch it by a
+  fraction.
+- A see-through window keeps the same colour in every frame of the fade, with the blurred wallpaper behind
+  it, or the blurred windows while others move beneath.
+- The look `retro` jumps and never animates.
+
+Even scaling is allowed where it is the point: `poise_window_scale`, `poise_window_zoom`, a zoomed-out
+stack, the overview and the switcher, a tile in the hand, windows that open and close,
+`workspace_transform`, a window in a panel, and a workspace that another one replaces.
+
+The code is in the look's cross-fade (`poise-look-edge/src/reconciler/resize.rs`) and the renderers'
+cross-fade shaders. The harness tests `never_stretch` and `resize_no_stretch` check every frame, and
+`resize_lag` checks what shows until the client has drawn.
+
+## Motion and velocity
+
+The window manager says why something moved, and the look picks the movement:
+
+| `Motion` | Means | Drawn as |
+| --- | --- | --- |
+| `Follow` | A finger or the pointer holds it | It jumps, and the scene measures its speed |
+| `Settle` | It finds its place | A spring that starts with the speed of the last 100 ms |
+| `SettleFast` | The same, after a resize key | A spring that arrives in about a frame |
+| `Jump` | It has nowhere to come from | No motion |
+
+The speed counts by when the samples came, not by when frames were drawn. If the finger rested for 50 ms
+before the release, the spring starts from rest. Neither the window manager nor the look handles a speed
+itself; the scene does.
+
+**A motion is a function of time.** It has a start, a speed, a start time, a goal and a spring, and its
+place at any moment comes from a formula (`Motion` in `poise-math/src/motion.rs`). Nothing is stepped, so
+the same goals at the same times land on the same places at 60, 120 and 240 Hz and with uneven frames.
+
+- **One clock** (`SceneGraph::begin`) is made from the refreshes and drives springs, fades and cross-fades
+  alike. It advances at most 50 ms a frame and stands still while nothing moves. Double clicks, the wait
+  for a client and the speed of a finger use real time.
+- **A goal set between two refreshes** starts its motion at that moment.
+- **A window's geometry is one motion** (`SceneGraph::move_frame`): its place as drawn, the scale of its
+  content, the border and the corners. The size it is laid out at is the drawn size divided by the scale,
+  so a zoom in place never moves the frame or stretches anything.
+- **A new goal keeps the speed** of the motion it replaces. A softer spring takes over no more speed than
+  it can stop within the distance left. Without that limit, a change right after a quick resize key would
+  carry a window far past its goal. Only a finger throws.
+- **Between workspaces** a window lies above all of them and heads for its place as seen through the
+  workspace at that moment. It arrives even while the workspace itself moves.
+
+[Laws 8 and 10](LAYOUT_ENGINE.md#laws) are the tested form of this.
+
+## What is on the screen plays at full speed
+
+A window that can be seen gets its frame callbacks and presentation feedback from the screen it is on, for
+every frame. It is never slowed down because it is small, because there are many, or because a frame might
+be late. Throttling small windows saves work, and makes videos in the overview stutter.
+
+Work is saved elsewhere:
+
+- What is off the screen draws nothing: another workspace, another tab, a place outside the screen. A
+  window that a client captures is the exception.
+- A [small copy](#small-copies) of a window is made again only when the window has a new picture.
+- At rest nothing is drawn and no timer runs.
+
+## Windows in a panel
+
+A panel can show a window live without ever getting a picture of it. It names the window, and Poise draws
+the window itself at that place in the panel. Nothing is copied for the panel, and the panel does not
+redraw when the window does. The protocol is `poise_window_view_v1`
+([`poise-window-view-v1.xml`](../../crates/poise-backend/protocols/poise-window-view-v1.xml)), and
+[PANELS.md](../PANELS.md) covers the panel's side.
+
+- **The panel gives** the window's `ext-foreign-toplevel-list` identifier, a rectangle in its own surface,
+  which part of the window to show, and how round the corners are. All of it applies with the panel's next
+  commit, together with what the panel draws around the window.
+- **Poise draws** the window over the panel's own picture and under its subsurfaces. The window keeps its
+  shape and fills the rectangle, and what does not fit is cut. It moves, fades and closes with the panel,
+  and plays at full speed even from a hidden workspace.
+- **A new size** fades from the old picture to the new one and never stretches, in the time the look gives
+  a resize (`EngineConfig::crossfade_ms`).
+- **Access** is limited to programs that may capture windows, so no program from a sandbox has it. The
+  panel never gets the picture and is not told whether the window exists.
+- **In a screen share** a private window is covered here too. While the screen is locked, nothing of the
+  window is drawn.
+
+Inside, this is the clone node that the overview uses (`CloneNode`), placed by a client. The harness test
+`window_views` checks it.
+
+The shell uses the same for cards of its own. `Shell::window_views` lists views, each with the node of the
+shell that it goes into, and the engine draws, paces and covers them like those of a panel.
+[Pins](../PINS.md) are made this way.
+
+## Who decides what
+
+- **Focus.** The shell says what should have it. The lock, a panel that asks for the keyboard, and an open
+  menu come first.
+- **Panels.** The engine places them, because the protocol defines how. The shell sees the area that is
+  left.
+- **Stacking.** Windows are above the layer `bottom` and below `top`, and a fullscreen window hides both.
+  The pointer and the lock screen are above everything, and only the engine draws them.
+- **Lock.** No key reaches the shell. The shell has declared in advance which bindings work while locked,
+  and gets "binding 12 was used". Screenshots by command, pictures of windows and injected input are
+  refused in one place (`Engine::refuse_while_locked`), whoever asks. The Wayland protocols for capture
+  get a black picture. The lock is confirmed when every lit screen has shown a frame drawn after it.
+- **Config.** The shell reads it. The engine gets its settings in one effect, `Configure`.
+- **Undo** belongs to the window manager. The result depends on the saved layout and on the screens,
+  windows and settings that exist when undoing. A screen that came or went in between is handled as if
+  that happened after the undo. A live switch puts its layout on the screens with the same function,
+  `settle_on_outputs`.
+- **Direct scanout** is the engine's choice. A look helps by drawing nothing over a fullscreen window.
+- **Live switch.** The engine keeps the window ids and the shell's snapshot. `restore` comes before the
+  first event ([LIVE_SWITCH.md](../LIVE_SWITCH.md)).
+
+## Who has the pointer
+
+The pointer's buttons have one owner (`poise-shell-i3/src/hold.rs`): nobody, a press, a window that is
+carried, an edge between tiles, or a client. The pointer can therefore never hold two things. One function
+ends what it holds, whatever the reason:
+
+| The pointer has | A swipe begins | The overview opens | The overview closes | Lock |
+| --- | --- | --- | --- | --- |
+| A window it carries | Goes on; let go, it lands on the workspace drawn below it, and the swipe ends there | Goes on in the pictures | Goes on on the desktop | Given back |
+| An edge between tiles | The resize stays, as one step to undo | The same | The same | Put back |
+| A press | Goes on | Ends | Goes on | Ends |
+| Nothing, or a client has it | – | – | – | – |
+
+- Escape gives back what is held. So does the switcher when it opens, and a window that closes or stops
+  floating while in the hand.
+- The resize of a floating window, and a floating group, stay where they are when a swipe begins or the
+  overview opens. Neither can be carried in a picture.
+- After an early end the button is still down. It counts as a press on nothing until it comes up, so no
+  client gets half a click.
+- A press goes to the first taker (`press` in `poise-shell-i3/src/pointer_events.rs`): the notice about
+  the config, the stage, the system menu, `floating_modifier`, an edge, a part that the look drew, the
+  client.
+
+The touchpad has an owner of its own (`gesture::Claim`): the client, a `bindgesture`, the stage or the
+scrolling strip.
+
+## The overview and swipes
+
+[OVERVIEW.md](../OVERVIEW.md) describes the overview for its users. Underneath, the overview, the
+workspace switcher and a swipe between workspaces are one mechanism.
+
+```mermaid
+flowchart LR
+    wm[Window manager's desktop] --> stage[Stage]
+    input[Fingers, keys, pointer] --> stage
+    stage -- "a copy with other views" --> look[Look]
+```
+
+### The stage
+
+The stage (`poise-shell-i3/src/stage.rs`) starts from the window manager's desktop and changes the `view`
+of spaces and windows before the look draws. No client is told anything, and IPC reports the layout as it
+is.
+
+- **The rest of the shell does not know what is shown.** It asks the stage `on_desktop()`. When the answer
+  is no, it hands over keys, presses, swipes and whatever the pointer carries. Only the stage, the
+  overview, the looks and the answers over IPC mention the overview, and a test checks that.
+- **`aim` gives a user's command its meaning.** Focus and move act on the marked window while the overview
+  is open. This is decided in one place for a key, a held key, a tap, a gesture and a switch. A command
+  over IPC is not aimed, so scripts behave the same at any time.
+- **A view is a camera** (`Camera` in `poise-desktop/src/camera.rs`). `to_screen` and `to_canvas` convert
+  between a workspace and the screen, and nothing else does.
+- **`workspace_transform` belongs to the window manager,** because a workspace switch clears it in the
+  middle of a command list, and it decides which windows are live. The stage starts from wherever it put the
+  workspaces. One that arrives while the overview is open shows when the overview has closed.
+- **Programs hear that the overview opened or closed from one place,** whatever caused it.
+
+### The overview
+
+The overview is one camera on a grid of all workspaces of an output
+(`poise-shell-i3/src/overview/grid.rs`): one view for each workspace, and one for the names below them.
+Opening it looks like stepping back, because the grid starts so near that one workspace fills the screen.
+`arrange` computes the views, the names and the places for the pointer from how far the overview is open,
+the window manager's state and the outputs, and changes nothing. The pointer and the keys use its last
+result, which is what is on the screen.
+
+A strip that scrolls is whole there, in a wider picture. Left out are windows behind another tab, windows
+under a fullscreen one, the scratchpad, and an output that shows something fullscreen without having the
+focus. A press, a scroll and a hover go to the shell unless they are on a panel. Open menus close when the
+overview opens and when a swipe between workspaces begins.
+
+The names and the search field are drawn by Poise's look. They have to move with the fingers, and a panel
+is another program that runs a frame or more behind. The cost is that typing there takes plain characters,
+without an input method.
+
+### Carrying a window
+
+A floating window on the desktop really moves. A tile, and any window in the overview, is carried as a
+small live copy (`poise-shell-i3/src/carry.rs`). The stage says which workspace and which point is under the
+pointer, and the window manager says what [a drop there](LAYOUT_ENGINE.md#dragging-a-tile) does. The
+overview therefore has no drop rules of its own, only two more places to drop: a new workspace, and any
+point for a floating window.
+
+### Fingers
+
+A touchpad gesture reaches the shell when it begins. The shell takes it, leaves it to the client, or
+waits: the engine then keeps the steps and replays them if the shell lets the gesture go. The direction is
+known after 12 pixels, and none of the distance is lost. A binding that follows the fingers
+(`poise_follow`) comes first, then a `bindgesture` command that runs at the end, then the client.
+
+The overview, the swipe and the strip share one type for a value that fingers hold
+(`poise-shell-i3/src/fingers.rs`), with a rubber band at the ends. On release the speed decides where the
+overview and a workspace swipe land: the position plus 0.2 s of the speed.
+
+### The switcher
+
+The switcher (`poise-shell-i3/src/switcher.rs`) stays up while its modifiers are held, but it waits for no
+release event. It remembers which modifiers were down on which keyboard when it opened. After every event
+the shell compares that with `World::modifiers`, and goes to the picked workspace once one of them
+is up. The engine also reports when a virtual keyboard changes its modifiers without a key
+(`Event::ModifiersChanged`). A lost release can therefore not leave the switcher up. A lock, a live switch,
+held-back input, or another workspace shown by something else ends it without a switch. The switcher and the
+overview exclude each other: while one is up, the other does not open.
+
+### Budgets
+
+- **Apps are told nothing.** A drop tells the windows whose size it changes, as any move does.
+- **A step of the fingers writes one view per workspace,** not one per window, and runs no layout.
+- **A carried window is one group of nodes that moves,** so the render graph can be patched and not made
+  anew (`poise-render/src/kept.rs`).
+- **At rest nothing is drawn** and no timer is set. A frame comes only when an app that shows draws.
+
+### Small copies
+
+Drawn far below its size straight from the full picture, a window flickers and its text falls apart,
+because most of its pixels are never read. A window drawn below half its size therefore gets a small copy
+(`poise-render/src/copies.rs`), renewed in the same frame as the window's own picture.
+
+Opening the overview needs a first copy of every window at once. A frame makes first copies of at most 12
+million pixels, nearest first, and until its turn a window is drawn from its full picture. The renderer
+keeps 64 MB of copies, and more while they are in use.

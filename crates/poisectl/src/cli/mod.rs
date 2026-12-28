@@ -32,7 +32,7 @@ pub fn print_help() {
          \x20 --ai-socket <PATH>      The socket for agents (default: $POISE_AI_SOCK)\n\
          \x20 --token <TOKEN>         What this agent may do (default: $POISE_AI_TOKEN, else full control)\n\
          \n\
-         AI COMMANDS (docs/AI_NATIVE_GUIDE.md):\n\
+         AI COMMANDS (docs/AI_AGENTS.md):\n\
          \x20 snapshot\n\
          \x20 capture <window_id> <out.png> [--max-width <px>] [--approval-id <id>]\n\
          \x20 undo\n\

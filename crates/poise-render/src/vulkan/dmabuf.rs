@@ -1,6 +1,6 @@
 //! Images over dmabufs of clients and screens, and the sync_files that order them with other users.
 //!
-//! The rules this follows, with where they come from, are in `docs/VULKAN.md`.
+//! The rules this follows, with where they come from, are in `docs/internals/RENDERING.md`.
 
 use std::cell::Cell;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};

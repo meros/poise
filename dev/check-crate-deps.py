@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the dependency direction of the workspace crates (docs/ENGINE_AND_SHELL.md, Crates).
+"""Check the dependency direction of the workspace crates (docs/internals/ENGINE_AND_SHELL.md, Crates).
 
 1. An engine crate does not depend on a crate below the line.
 2. A WM crate and a look crate do not reach each other, also not through other crates.
