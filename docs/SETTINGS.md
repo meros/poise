@@ -57,9 +57,14 @@ error it ends with status 1, and `poise-host ctl switch` refuses to switch.
 A panel can show the errors itself: turn the box off with `poise_config_error off` and subscribe to
 [`poise_config`](SWAY_PARITY.md#poises-own-events) on the command socket.
 
-What a command changes stays over a live switch. A `reload` goes back to the file. Only the layout of
-the screens that a display program such as kanshi made stays, unless the file has other `output` lines
-now.
+What a command changes stays over a live switch. A `reload` starts from the file again, also when it is
+the same, and the binding mode is `default`, as in sway. It comes after all of its line: in
+`reload; corner_radius 5` the file wins. Three things stay:
+
+- `poise_look`, until the file names another look
+- `poise_private_layer`: the panel that sent it does not send it again
+- the layout of the screens that a display program such as kanshi made, unless the file has other
+  `output` lines now
 
 ## Settings that only Poise has
 
@@ -230,7 +235,7 @@ or `*`.
 
 | Setting | In Poise |
 | --- | --- |
-| `mode`, `position`, `scale`, `transform`, `bg`, `enable`, `disable`, `toggle` | As sway, but `transform` without `clockwise` and `anticlockwise` |
+| `mode`, `position`, `scale`, `transform`, `bg`, `enable`, `disable`, `toggle` | As sway, but `transform` without `clockwise` and `anticlockwise`. All screens have one `bg` together: that of `output *`, else the first that a screen has |
 | `adaptive_sync` | `on` and `off` as sway. `fullscreen` is **Poise's own**, and the default where the screen supports it: only while a fullscreen window covers the screen |
 | `hdr` | `on` or `off`. Default `off`. As a command also `try`, **Poise's own**: on for 15 seconds, then back unless `hdr on` follows. See [HARDWARE.md](HARDWARE.md) before you turn it on |
 | `sdr_brightness` | **Poise's own.** How bright white is on an HDR screen, in cd/m², or `auto`. Default `auto` |

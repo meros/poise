@@ -70,7 +70,7 @@ pub(crate) fn take_bad_values(src: &str, file: &mut Table) -> Vec<ConfigWarning>
     }
 
     let defaults = PoiseConfig::default();
-    let now = defaults.appearance.settings_now(defaults.appearance.look);
+    let now = defaults.settings_now();
     let mut warnings = Vec::new();
     for (path, setting) in checks {
         let Some((key, tables)) = path.split_last() else {
@@ -86,11 +86,7 @@ pub(crate) fn take_bad_values(src: &str, file: &mut Table) -> Vec<ConfigWarning>
             continue;
         };
         table.remove(key);
-        let keeping = match bad.name.as_str() {
-            "gaps inner" => Some(defaults.layout.inner_gap.to_string()),
-            "gaps outer" => Some(defaults.layout.outer_gap.to_string()),
-            name => now.get(name).cloned(),
-        };
+        let keeping = now.get(&bad.name).cloned();
         let keeping = keeping.map_or(String::new(), |now| format!(", keeping {now}"));
         warnings.push(ConfigWarning {
             file: None,

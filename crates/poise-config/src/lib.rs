@@ -7,6 +7,7 @@ pub mod bindings;
 pub mod first_run;
 mod load;
 mod report;
+mod settings;
 pub mod sway;
 mod sway_input;
 mod swipes;
@@ -28,8 +29,8 @@ pub use poise_shell::config::{
     XwaylandMode,
 };
 use poise_wm::{
-    BoundWorkspace, LayerEffects, LayoutMode, OwnGaps, SideGaps, SmartGaps, Wallpaper,
-    WindowAssignRule, WindowRule, WorkspaceAssignment,
+    BoundWorkspace, LayerEffects, LayoutMode, OwnGaps, SideGaps, SmartGaps, WindowAssignRule,
+    WindowRule, WorkspaceAssignment,
 };
 pub use report::{ConfigError, ConfigWarning, config_report};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -377,39 +378,6 @@ impl Default for PoiseConfig {
     }
 }
 
-/// Summary of what changed during a live config reload.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ConfigDiff {
-    pub layout_changed: bool,
-    pub appearance_changed: bool,
-    pub keymap_changed: bool,
-    pub input_changed: bool,
-    pub wallpaper_changed: bool,
-    pub outputs_changed: bool,
-    pub layer_effects_changed: bool,
-    pub private_layers_changed: bool,
-    pub window_rules_changed: bool,
-    pub workspace_outputs_changed: bool,
-    pub behavior_changed: bool,
-}
-
-impl ConfigDiff {
-    #[must_use]
-    pub fn any(self) -> bool {
-        self.layout_changed
-            || self.appearance_changed
-            || self.keymap_changed
-            || self.input_changed
-            || self.wallpaper_changed
-            || self.outputs_changed
-            || self.layer_effects_changed
-            || self.private_layers_changed
-            || self.window_rules_changed
-            || self.workspace_outputs_changed
-            || self.behavior_changed
-    }
-}
-
 impl PoiseConfig {
     /// Effective config for an output: `output *` first, then entries matching the connector
     /// name or the Sway identifier (`"Make Model Serial"`), later entries winning.
@@ -429,7 +397,7 @@ impl PoiseConfig {
     pub fn engine_config(&self) -> EngineConfig {
         EngineConfig {
             outputs: self.outputs.clone(),
-            wallpaper: self.wallpaper.clone(),
+            wallpaper: self.shown_wallpaper(),
             input: self.input.clone(),
             xwayland: self.xwayland,
             locked_bindings: Vec::new(),
@@ -453,44 +421,12 @@ impl PoiseConfig {
         self.outputs.last_mut().expect("just pushed")
     }
 
-    /// Effective wallpaper for an output: specific `output <name> bg ...`, then `output * bg ...`,
-    /// then the global `[wallpaper]` fallback.
-    #[must_use]
-    pub fn wallpaper_for_output(&self, name: &str, identifier: &str) -> Option<Wallpaper> {
-        self.output_config_for(name, identifier)
-            .and_then(|o| o.wallpaper)
-            .and_then(|w| w.wallpaper())
-            .or_else(|| self.wallpaper.wallpaper())
-    }
-
-    #[must_use]
-    pub fn diff(&self, next: &Self) -> ConfigDiff {
-        ConfigDiff {
-            layout_changed: self.layout != next.layout
-                || self.workspace_gaps != next.workspace_gaps,
-            appearance_changed: self.appearance != next.appearance,
-            keymap_changed: self.terminal != next.terminal
-                || self.custom_keybindings != next.custom_keybindings
-                || self.switch_bindings != next.switch_bindings
-                || self.gesture_bindings != next.gesture_bindings
-                || self.swipe_follows != next.swipe_follows
-                || self.overview_swipe_fingers != next.overview_swipe_fingers
-                || self.workspace_swipe_fingers != next.workspace_swipe_fingers
-                || self.strip_swipe_fingers != next.strip_swipe_fingers,
-            input_changed: self.input != next.input,
-            wallpaper_changed: self.wallpaper != next.wallpaper,
-            outputs_changed: self.outputs != next.outputs,
-            layer_effects_changed: self.layer_effects != next.layer_effects,
-            private_layers_changed: self.private_layers != next.private_layers,
-            window_rules_changed: self.window_rules != next.window_rules
-                || self.window_assigns != next.window_assigns,
-            workspace_outputs_changed: self.workspace_outputs != next.workspace_outputs,
-            behavior_changed: self.focus_follows_mouse != next.focus_follows_mouse
-                || self.focus_wrapping != next.focus_wrapping
-                || self.focus_on_window_activation != next.focus_on_window_activation
-                || self.floating_modifier != next.floating_modifier
-                || self.zoom_modifier != next.zoom_modifier,
-        }
+    /// The picture behind all outputs, which have one together: that of `output *`, else the first
+    /// that an output has of its own.
+    fn shown_wallpaper(&self) -> WallpaperConfig {
+        let own = || self.outputs.iter().find_map(|o| o.wallpaper.clone());
+        let all = Some(&self.wallpaper).filter(|w| w.path.is_some());
+        all.cloned().or_else(own).unwrap_or_default()
     }
 
     /// The keys to hold for a zoom with the wheel. `None`: it is off.

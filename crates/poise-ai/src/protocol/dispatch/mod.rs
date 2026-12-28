@@ -216,11 +216,10 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::CloseConfigError
         | WmCommand::SetFullscreen { global: true, .. }
         | WmCommand::HideCursor(_)
-        | WmCommand::SetFloatingSnap(_)
-        | WmCommand::SetHideLoneTab(_)
+        | WmCommand::ToggleFloatingSnap
+        | WmCommand::ToggleHideLoneTab
         | WmCommand::SetLook(_)
         | WmCommand::SetTitleColors { .. }
-        | WmCommand::SetGaps { .. }
         | WmCommand::Set(_)
         | WmCommand::ChangeGaps { .. }
         | WmCommand::NameGaps { .. }

@@ -153,10 +153,10 @@ fn what_commands_set_outlives_switch_crash_and_fallback() {
             "poise_edge lines off",
             "poise_edge animation move 120",
             "font Sans Medium 11",
+            "floating_snap off",
+            "hide_lone_tab on",
         ])
     );
-    assert!(set["floating_snap"].is_boolean(), "{set}");
-    assert!(set["hide_lone_tab"].is_boolean(), "{set}");
     assert_eq!(set["look"], "retro");
     let colors = set["title_colors"].as_array().expect("colours");
     let of: Vec<&Value> = colors.iter().map(|c| &c[0]).collect();
@@ -267,7 +267,7 @@ fn output_commands_that_wait_together_all_count() {
 }
 
 /// The next build reads its config: only what was set by command goes before it. A reload means the
-/// same after a switch as before one: the outputs go back to the config.
+/// same after a switch as before one: all goes back to the config.
 #[test]
 fn the_config_counts_for_what_nobody_set() {
     let desk = HostedDesk::start();
@@ -300,7 +300,7 @@ fn the_config_counts_for_what_nobody_set() {
     run(&desk, "reload");
     let now = wait_facts(&desk, "back at the origin", |f| x(f) == 0);
     assert_eq!(now["set_at_runtime"]["outputs"], json!({}));
-    assert_eq!(now["set_at_runtime"]["outer_gap"], 10.0);
+    assert_eq!(now["set_at_runtime"]["outer_gap"], Value::Null);
 }
 
 /// The wallpaper is not only remembered but shown.

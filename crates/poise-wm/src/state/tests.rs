@@ -743,9 +743,10 @@ fn assign_rules_auto_back_and_forth_and_smart_gaps_borders() {
     let mut wm = WmState::new();
     wm.add_output("DP-1", Rect::new(0.0, 0.0, 1200.0, 800.0), 1.0);
     wm.workspace_auto_back_and_forth = true;
-    wm.set_window_assigns(vec![
-        crate::command::parse_assign_rule(r#"assign [app_id="^chat$"] → number 3:chat"#).unwrap(),
-    ]);
+    wm.set_window_assigns(&[crate::command::parse_assign_rule(
+        r#"assign [app_id="^chat$"] → number 3:chat"#,
+    )
+    .unwrap()]);
 
     let (w_main, _) = wm.open_window("editor", "code");
     let ws1 = wm.active_workspace_id().unwrap();

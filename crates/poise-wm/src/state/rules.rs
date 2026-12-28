@@ -35,7 +35,11 @@ impl WmState {
     }
 
     /// Replace `assign [criteria] [→] [number] <workspace>` rules, pre-compiling all regexes.
-    pub fn set_window_assigns(&mut self, mut assigns: Vec<WindowAssignRule>) {
+    pub fn set_window_assigns(&mut self, assigns: &[WindowAssignRule]) {
+        if self.window_assigns == assigns {
+            return;
+        }
+        let mut assigns = assigns.to_vec();
         for assign in &mut assigns {
             assign.precompile();
         }

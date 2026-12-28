@@ -1,11 +1,8 @@
 //! How windows look, as the config says it: borders, corners, shadows, title bars and motion.
 
-use std::collections::BTreeMap;
-
 use poise_math::{Oklch, SpringConfig};
 use poise_types::{
-    Border, CornerShape, EdgeSettings, FontDescription, LookKind, MotionKind, MotionTime, Setting,
-    TitleBars, WindowDim,
+    Border, EdgeSettings, FontDescription, LookKind, MotionTime, TitleBars, WindowDim,
 };
 use poise_wm::{HideEdgeBorders, SmartBorders, WindowBlur, WindowShadow};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -239,7 +236,7 @@ impl AppearanceConfig {
     }
 
     /// The title bars, with the look's own colours when the config has none.
-    fn titles_mut(&mut self) -> &mut TitleBars {
+    pub(crate) fn titles_mut(&mut self) -> &mut TitleBars {
         let ring = self.focused_border;
         self.titles.get_or_insert_with(|| {
             let mut titles = TitleBars::default();
@@ -248,149 +245,6 @@ impl AppearanceConfig {
             titles.focused.indicator = ring;
             titles
         })
-    }
-
-    /// Take over one setting, of a config line or a command.
-    pub fn set(&mut self, setting: &Setting) {
-        match setting {
-            Setting::BorderWidth(w) => {
-                self.border_width = *w;
-                self.explicit.border_width = true;
-            }
-            Setting::FloatingBorder(border, w) => {
-                self.floating_border = Some(*border);
-                self.floating_border_width = Some(*w);
-            }
-            Setting::CornerRadius(r) => {
-                self.corner_radius = *r;
-                self.explicit.corner_radius = true;
-            }
-            Setting::SmartCornerRadius(on) => self.smart_corner_radius = *on,
-            Setting::Blur(on) => self.blur.enabled = *on,
-            Setting::BlurXray(on) => self.blur.xray = *on,
-            Setting::BlurPasses(n) => self.blur.passes = *n,
-            Setting::BlurRadius(v) => self.blur.radius = *v,
-            Setting::BlurNoise(v) => self.blur.noise = *v,
-            Setting::BlurBrightness(v) => self.blur.brightness = *v,
-            Setting::BlurContrast(v) => self.blur.contrast = *v,
-            Setting::BlurSaturation(v) => self.blur.saturation = *v,
-            Setting::Shadows(on) => {
-                self.shadow.enabled = *on;
-                self.explicit.shadows = true;
-            }
-            Setting::ShadowBlurRadius(v) => {
-                self.shadow.blur_radius = *v;
-                self.explicit.shadow_shape = true;
-            }
-            Setting::ShadowOffset(offset) => {
-                self.shadow.offset = *offset;
-                self.explicit.shadow_shape = true;
-            }
-            Setting::ShadowColor(color) => {
-                self.shadow.color = *color;
-                self.explicit.shadow_shape = true;
-            }
-            Setting::ShadowInactiveColor(color) => {
-                self.shadow.inactive_color = Some(*color);
-                self.explicit.shadow_shape = true;
-            }
-            Setting::DimInactive(amount) => self.dim.amount = *amount,
-            Setting::DimColor(color) => self.dim.unfocused = *color,
-            Setting::DimUrgentColor(color) => self.dim.urgent = *color,
-            Setting::Font(font) => self.font = Some(font.clone()),
-            Setting::TitleAlign(align) => {
-                self.titles_mut().align = *align;
-                self.explicit.title_align = true;
-            }
-            Setting::TitlePadding([h, v]) => {
-                let titles = self.titles_mut();
-                (titles.padding_h, titles.padding_v) = (*h, *v);
-                self.explicit.title_padding = true;
-            }
-            Setting::AnimationDuration(ms) => {
-                self.animation_duration_ms = *ms;
-                self.explicit.animation_duration_ms = true;
-            }
-            Setting::LoneRing(on) => self.edge.lone_ring = *on,
-            Setting::NextWindow(next) => self.edge.next_window = *next,
-            Setting::Lines(on) => self.edge.lines = *on,
-            Setting::Tone(tone) => self.edge.tone = *tone,
-            Setting::CornerShape(shape) => self.edge.corner_shape = Some(*shape),
-            Setting::ShadowsUnder(under) => self.edge.shadows_under = *under,
-            Setting::Tabs(tabs) => self.edge.tabs = *tabs,
-            Setting::OpenScale(scale) => self.edge.open_scale = Some(*scale),
-            Setting::Animation(kind, time) => {
-                let set = &mut self.edge.animation;
-                *match kind {
-                    MotionKind::Open => &mut set.open,
-                    MotionKind::Close => &mut set.close,
-                    MotionKind::Move => &mut set.moving,
-                    MotionKind::Ring => &mut set.ring,
-                } = Some(*time);
-            }
-        }
-    }
-
-    /// What each setting is with `look`, by its name, for the text of a warning.
-    #[must_use]
-    pub fn settings_now(&self, look: LookKind) -> BTreeMap<String, String> {
-        let a = self.for_look(look);
-        let titles = a.titles.unwrap_or_default();
-        let motion = a.motion();
-        let time = |kind, ms| Setting::Animation(kind, MotionTime(ms));
-        let mut now: BTreeMap<String, String> = [
-            Setting::BorderWidth(a.border_width),
-            Setting::FloatingBorder(
-                a.floating_border.unwrap_or(Border::Normal),
-                a.floating_border_width.unwrap_or(a.border_width),
-            ),
-            Setting::CornerRadius(a.corner_radius),
-            Setting::SmartCornerRadius(a.smart_corner_radius),
-            Setting::Blur(a.blur.enabled),
-            Setting::BlurXray(a.blur.xray),
-            Setting::BlurPasses(a.blur.passes),
-            Setting::BlurRadius(a.blur.radius),
-            Setting::BlurNoise(a.blur.noise),
-            Setting::BlurBrightness(a.blur.brightness),
-            Setting::BlurContrast(a.blur.contrast),
-            Setting::BlurSaturation(a.blur.saturation),
-            Setting::Shadows(a.shadow.enabled),
-            Setting::ShadowBlurRadius(a.shadow.blur_radius),
-            Setting::ShadowOffset(a.shadow.offset),
-            Setting::ShadowColor(a.shadow.color),
-            Setting::ShadowInactiveColor(a.shadow.color_for(false)),
-            Setting::DimInactive(a.dim.amount),
-            Setting::DimColor(a.dim.unfocused),
-            Setting::DimUrgentColor(a.dim.urgent),
-            Setting::TitleAlign(titles.align),
-            Setting::TitlePadding([titles.padding_h, titles.padding_v]),
-            Setting::AnimationDuration(a.animation_duration_ms),
-            Setting::LoneRing(a.edge.lone_ring),
-            Setting::NextWindow(a.edge.next_window),
-            Setting::Lines(a.edge.lines),
-            Setting::Tone(a.edge.tone),
-            Setting::CornerShape(CornerShape(a.corner_exponent)),
-            Setting::ShadowsUnder(a.edge.shadows_under),
-            Setting::Tabs(a.edge.tabs),
-            Setting::OpenScale(a.open_scale),
-            time(MotionKind::Open, motion.open_ms),
-            time(MotionKind::Close, motion.close_ms),
-            time(MotionKind::Ring, motion.ring_ms),
-        ]
-        .iter()
-        .map(|setting| (setting.name().to_string(), setting.value()))
-        .collect();
-        let font = a.font.map(|f| f.to_pango_string());
-        now.insert(
-            "font".to_string(),
-            font.unwrap_or_else(|| "the system's font".to_string()),
-        );
-        let moving = a.edge.animation.moving;
-        now.insert(
-            "poise_edge animation move".to_string(),
-            moving.map_or("the usual spring".to_string(), |t| t.to_string()),
-        );
-        now
     }
 }
 

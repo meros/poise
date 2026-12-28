@@ -95,15 +95,19 @@ impl WmState {
             WmCommand::SetWorkspaceTitle { workspace, title } => {
                 self.title_workspace(&workspace, title, events)?
             }
-            WmCommand::SetLook(look) => events.push(WmEvent::LookRequested(look)),
+            WmCommand::SetLook(look) => {
+                self.overrides.look = Some(look);
+                events.push(WmEvent::SettingsChanged);
+            }
             // With criteria or in a rule it is about the window.
             WmCommand::Set(setting)
                 if !(selected.is_some() && matches!(*setting, Setting::CornerRadius(_))) =>
             {
-                events.push(WmEvent::SettingRequested(setting));
+                self.change_setting(*setting, events);
             }
             WmCommand::SetTitleColors { class, colors } => {
-                events.push(WmEvent::TitleColorsRequested(class, colors));
+                self.overrides.set_title_colors(class, colors);
+                events.push(WmEvent::SettingsChanged);
             }
             WmCommand::NoEffect(why) => return Err(CommandError::Failed(why)),
             WmCommand::CloseConfigError => events.push(WmEvent::ConfigErrorClosed),
@@ -113,7 +117,10 @@ impl WmState {
                 self.check_input(&selector, &change)?;
                 events.push(WmEvent::InputRequested { selector, change });
             }
-            WmCommand::HideCursor(set) => events.push(WmEvent::HideCursorRequested(set)),
+            WmCommand::HideCursor(set) => {
+                self.overrides.hide_cursor = self.overrides.hide_cursor.with(set);
+                events.push(WmEvent::SettingsChanged);
+            }
             WmCommand::SeatCursor(warp) => events.push(WmEvent::CursorWarpRequested(warp)),
             WmCommand::SetBindingMode(mode) => self.enter_mode(mode, events)?,
             WmCommand::LayerEffects {
@@ -130,16 +137,20 @@ impl WmState {
                 self.apply_workspace_transform(&target, scale, alpha, dx, dy, events)?;
             }
             WmCommand::ForWindow(mut rule) => {
-                rule.precompile();
-                self.window_rules.push(*rule);
-                events.extend(self.apply_private_rules());
+                // As sway: a rule that is there already is not there twice.
+                if !self.window_rules.contains(&rule) {
+                    self.overrides.window_rules.push((*rule).clone());
+                    rule.precompile();
+                    self.window_rules.push(*rule);
+                    events.push(WmEvent::SettingsChanged);
+                    events.extend(self.apply_private_rules());
+                }
             }
             WmCommand::SetPrivateLayer { namespace, private } => {
                 self.choose_private_layer(namespace, private, events)?
             }
-            WmCommand::SetHideLoneTab(on) => {
-                let next = on.unwrap_or(!self.hide_lone_tab);
-                events.extend(self.set_hide_lone_tab(next));
+            WmCommand::ToggleHideLoneTab => {
+                self.change_setting(Setting::HideLoneTab(!self.hide_lone_tab), events);
             }
             WmCommand::WithCriteria {
                 criteria,
@@ -156,11 +167,8 @@ impl WmState {
                 self.set_floats(ws, true, events);
             }
             WmCommand::Layout(cmd) => self.say_to_layout(&cmd, events)?,
-            WmCommand::SetFloatingSnap(on) => {
-                self.snap.enabled = on.unwrap_or(!self.snap.enabled);
-                if !self.snap.enabled {
-                    self.snap.preview = None;
-                }
+            WmCommand::ToggleFloatingSnap => {
+                self.change_setting(Setting::FloatingSnap(!self.snap.enabled), events);
             }
             WmCommand::FocusWorkspace(name) => {
                 self.focus_workspace(&name, false, true, events)?;
@@ -180,11 +188,6 @@ impl WmState {
                 new,
             } => {
                 self.rename_workspace(old.as_deref(), old_is_number, &new, events)?;
-            }
-            WmCommand::SetGaps { inner, outer } => {
-                let next_inner = inner.unwrap_or(self.inner_gap);
-                let next_outer = outer.unwrap_or(self.outer_gap);
-                events.extend(self.set_gaps(next_inner, next_outer));
             }
             WmCommand::ChangeGaps {
                 kind,
@@ -210,7 +213,7 @@ impl WmState {
                 self.power_outputs(&target, action, events)?
             }
             WmCommand::OutputBackground { target, path, mode } => {
-                self.ask_background(target, path, mode, events)?
+                self.ask_background(&target, path, mode, events)?
             }
             WmCommand::Undo => {
                 let step = self.undo();
@@ -232,6 +235,18 @@ impl WmState {
             tree_command => return self.run_tree_command(tree_command, selected, events),
         }
         Ok(())
+    }
+
+    /// A setting as a command. Those that the WM computes with count at once, for the rest of the
+    /// line; the shell sees to all of them.
+    fn change_setting(&mut self, setting: Setting, events: &mut Vec<WmEvent>) {
+        match setting {
+            Setting::FloatingSnap(on) => self.snap.enable(on),
+            Setting::HideLoneTab(on) => events.extend(self.set_hide_lone_tab(on)),
+            _ => {}
+        }
+        self.overrides.set(setting);
+        events.push(WmEvent::SettingsChanged);
     }
 
     /// `poise_workspace_title`.
@@ -296,7 +311,9 @@ impl WmState {
             .unwrap_or_default();
         match effects.apply_directives(directives) {
             Ok(()) => {
-                self.layer_effects.insert(namespace.clone(), effects);
+                (self.layer_effects).insert(namespace.clone(), effects.clone());
+                (self.overrides.layer_effects).insert(namespace.clone(), effects);
+                events.push(WmEvent::SettingsChanged);
                 events.push(WmEvent::LayerEffectsUpdated { namespace });
             }
             // As SwayFX. Posture asks with a wrong `motion` whether the compositor slides
@@ -316,17 +333,17 @@ impl WmState {
         private: Option<bool>,
         events: &mut Vec<WmEvent>,
     ) -> Result<(), CommandError> {
-        if self.private_layers.config.contains_key(&namespace) {
+        if self.config_private_layers.contains_key(&namespace) {
             return Err(CommandError::failed(format!(
                 "poise_private_layer {namespace}: the config sets it"
             )));
         }
         match private {
             Some(on) => {
-                (self.private_layers.commands).insert(namespace.clone(), on);
+                (self.overrides.private_layers).insert(namespace.clone(), on);
             }
             None => {
-                self.private_layers.commands.remove(&namespace);
+                self.overrides.private_layers.remove(&namespace);
             }
         }
         events.push(WmEvent::LayerEffectsUpdated { namespace });
@@ -401,13 +418,13 @@ impl WmState {
 
     /// `output <name> bg`, unless its picture is not there.
     fn ask_background(
-        &self,
-        target: String,
+        &mut self,
+        target: &str,
         path: String,
         mode: String,
         events: &mut Vec<WmEvent>,
     ) -> Result<(), CommandError> {
-        self.check_output(&target)?;
+        self.check_output(target)?;
         match poise_types::Wallpaper::from_background(&path, &mode) {
             Some(poise_types::Wallpaper::Image(file)) if !file.exists() => {
                 return Err(CommandError::failed(format!(
@@ -415,7 +432,10 @@ impl WmState {
                     file.display()
                 )));
             }
-            _ => events.push(WmEvent::BackgroundChanged { target, path, mode }),
+            _ => {
+                self.overrides.wallpaper = Some((path, mode));
+                events.push(WmEvent::SettingsChanged);
+            }
         }
         Ok(())
     }

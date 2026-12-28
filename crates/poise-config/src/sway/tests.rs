@@ -4,7 +4,6 @@ use poise_math::Srgba;
 use poise_types::{TitleAlign, parse_hex_rgba};
 use poise_wm::{
     HideEdgeBorders, SmartBorders, SmartGaps, WindowBlur, WindowShadow, WorkspaceAssignment,
-    parse_assign_rule,
 };
 
 use super::*;
@@ -626,14 +625,15 @@ unknown_magic_directive 42
         cfg.wallpaper.path.as_deref(),
         Some(Path::new("/wall/default.png"))
     );
-    assert_eq!(
-        cfg.wallpaper_for_output("DP-1", ""),
-        poise_wm::Wallpaper::from_background("/wall/dp1.png", "stretch")
-    );
-    assert_eq!(
-        cfg.wallpaper_for_output("eDP-1", ""),
-        poise_wm::Wallpaper::from_background("/wall/default.png", "fill")
-    );
+    let shown = |cfg: &PoiseConfig| cfg.engine_config().wallpaper.wallpaper();
+    let picture = |path, mode| poise_wm::Wallpaper::from_background(path, mode);
+    assert_eq!(shown(cfg), picture("/wall/default.png", "fill"));
+    // Without one for all outputs, theirs is better than none.
+    let own = PoiseConfig {
+        wallpaper: crate::WallpaperConfig::default(),
+        ..cfg.clone()
+    };
+    assert_eq!(shown(&own), picture("/wall/dp1.png", "stretch"));
 
     // Unknown directive produces structured warning rather than being silently ignored.
     assert!(
@@ -681,7 +681,7 @@ fn include_globs_share_vars_and_guard_cycles() {
 }
 
 #[test]
-fn toml_accepts_legacy_bool_and_sway_enum_variants_and_full_diff() {
+fn toml_accepts_legacy_bool_and_sway_enum_variants() {
     let legacy =
         PoiseConfig::from_toml("focus_follows_mouse = false\nfocus_on_window_activation = true\n")
             .expect("legacy bools");
@@ -700,18 +700,4 @@ fn toml_accepts_legacy_bool_and_sway_enum_variants_and_full_diff() {
         modern.focus_on_window_activation,
         FocusOnWindowActivation::Focus
     );
-
-    let mut next = modern.clone();
-    next.layer_effects
-        .insert("bar".into(), poise_wm::LayerEffects::default());
-    let diff = modern.diff(&next);
-    assert!(diff.layer_effects_changed);
-    assert!(diff.any());
-
-    let mut next_rules = modern.clone();
-    next_rules
-        .window_assigns
-        .push(parse_assign_rule(r#"assign [app_id="a"] 2"#).unwrap());
-    assert!(modern.diff(&next_rules).window_rules_changed);
-    assert!(legacy.diff(&modern).behavior_changed);
 }

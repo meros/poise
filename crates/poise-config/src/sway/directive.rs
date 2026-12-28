@@ -140,12 +140,6 @@ impl ParseCtx {
                     c.strip_swipe_fingers = n;
                 });
             }
-            "floating_snap" => {
-                let on = value.and_then(parse_sway_bool);
-                self.set(d, on, "expected on|off", |c, on| {
-                    c.layout.floating_snap = on;
-                });
-            }
             "settle_hold_ms" => {
                 let ms = value.and_then(|v| v.parse::<u64>().ok());
                 self.set(d, ms, "expected milliseconds", |c, ms| {
@@ -215,16 +209,6 @@ impl ParseCtx {
             "poise_ai_socket" => {
                 let on = value.and_then(parse_sway_bool);
                 self.set(d, on, "expected on|off, ignored", |c, on| c.ai_socket = on);
-            }
-            "hide_lone_tab" => {
-                let on = value.and_then(|v| match v {
-                    "active" => Some(true),
-                    "inactive" => Some(false),
-                    v => parse_sway_bool(v),
-                });
-                self.set(d, on, "expected on|off, ignored", |c, on| {
-                    c.appearance.hide_lone_tab = on;
-                });
             }
             "client.focused" | "client.focused_inactive" | "client.unfocused" | "client.urgent" => {
                 self.title_colors(d)

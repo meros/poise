@@ -1,4 +1,4 @@
-//! The settings of how windows look: their names, values and ranges.
+//! The settings that a config line and a command both set: their names, values and ranges.
 //!
 //! One line of a sway config, one key of a TOML config and one command at run time all go through
 //! [`Setting::parse`], so that they know the same names and refuse the same values with the same
@@ -328,6 +328,10 @@ pub enum Setting {
     BorderWidth(f32),
     /// `default_floating_border`.
     FloatingBorder(Border, f32),
+    /// Whether a floating window dragged to an edge of the screen takes a part of it.
+    FloatingSnap(bool),
+    /// No title bar over a tab group with one window.
+    HideLoneTab(bool),
     CornerRadius(f32),
     SmartCornerRadius(bool),
     Blur(bool),
@@ -385,9 +389,11 @@ const BORDER: &str = "must be `none`, or `normal` or `pixel` with 0 to 20";
 
 impl Setting {
     /// The first word of every setting.
-    pub const NAMES: [&str; 25] = [
+    pub const NAMES: [&str; 27] = [
         "default_border",
         "default_floating_border",
+        "floating_snap",
+        "hide_lone_tab",
         "corner_radius",
         "smart_corner_radius",
         "blur",
@@ -528,6 +534,8 @@ impl Setting {
                     _ => BORDER.to_string(),
                 })
             }
+            "floating_snap" => on_off(Self::FloatingSnap),
+            "hide_lone_tab" => on_off(Self::HideLoneTab),
             "corner_radius" => from_to(0.0, 99.0, Self::CornerRadius),
             "smart_corner_radius" => on_off(Self::SmartCornerRadius),
             "blur" => on_off(Self::Blur),
@@ -585,6 +593,8 @@ impl Setting {
         match self {
             Self::BorderWidth(_) => "default_border",
             Self::FloatingBorder(..) => "default_floating_border",
+            Self::FloatingSnap(_) => "floating_snap",
+            Self::HideLoneTab(_) => "hide_lone_tab",
             Self::CornerRadius(_) => "corner_radius",
             Self::SmartCornerRadius(_) => "smart_corner_radius",
             Self::Blur(_) => "blur",
@@ -630,7 +640,9 @@ impl Setting {
             Self::BorderWidth(w) => format!("pixel {w}"),
             Self::FloatingBorder(Border::None, _) => Border::None.as_str().to_string(),
             Self::FloatingBorder(border, w) => format!("{} {w}", border.as_str()),
-            Self::SmartCornerRadius(on)
+            Self::FloatingSnap(on)
+            | Self::HideLoneTab(on)
+            | Self::SmartCornerRadius(on)
             | Self::Blur(on)
             | Self::BlurXray(on)
             | Self::Shadows(on)

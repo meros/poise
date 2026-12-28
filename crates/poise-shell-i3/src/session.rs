@@ -15,7 +15,7 @@ use crate::runtime_settings::RuntimeSettings;
 #[derive(Serialize, Deserialize)]
 struct Session {
     wm: WmSession,
-    /// What `layer_effects` commands changed since the config was read.
+    /// What `layer_effects` commands set.
     #[serde(default)]
     layer_effects: Vec<(String, LayerEffects)>,
     /// What else commands changed. `settings` is the engine's key.
@@ -25,7 +25,6 @@ struct Session {
 
 impl ShellI3 {
     pub(crate) fn session_snapshot(&self) -> Vec<u8> {
-        let config = &self.config.layer_effects;
         let mut wm = self.wm.session();
         // `World` gives the window ids out; an older Poise goes on from this counter.
         wm.next_window_id = wm.next_window_id.max(self.world_next_window_id);
@@ -33,10 +32,10 @@ impl ShellI3 {
             wm,
             layer_effects: self
                 .wm
+                .overrides
                 .layer_effects
-                .iter()
-                .filter(|(name, fx)| !config.iter().any(|(n, f)| n == *name && f == *fx))
-                .map(|(name, fx)| (name.clone(), fx.clone()))
+                .clone()
+                .into_iter()
                 .collect(),
             wm_settings: self.runtime_settings(),
         };
@@ -53,13 +52,14 @@ impl ShellI3 {
         if bytes.is_empty() {
             return;
         }
-        let session = match serde_json::from_slice::<Session>(bytes) {
+        let mut session = match serde_json::from_slice::<Session>(bytes) {
             Ok(session) => session,
             Err(err) => {
                 warn!("cannot read the last session, laying it out anew: {err}");
                 return;
             }
         };
+        session.wm_settings.overrides.layer_effects = session.layer_effects.into_iter().collect();
         self.restore_runtime_settings(eng, session.wm_settings, fx);
         let events = match self.wm.restore_session(session.wm) {
             Ok(events) => events,
@@ -69,9 +69,6 @@ impl ShellI3 {
             }
         };
         self.handle_wm_events(eng, events, fx);
-        for (namespace, effects) in session.layer_effects {
-            self.wm.layer_effects.insert(namespace, effects);
-        }
     }
 
     /// The apps are back, or have gone: windows of the session that never came back go (they

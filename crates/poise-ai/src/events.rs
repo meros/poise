@@ -665,7 +665,6 @@ pub fn translate_wm_event(
         WmEvent::OutputAdded(_)
         | WmEvent::OutputRemoved(_)
         | WmEvent::OutputPowerChanged { .. }
-        | WmEvent::BackgroundChanged { .. }
         | WmEvent::OutputConfigRequested { .. }
         | WmEvent::WindowCloseRequested { .. }
         | WmEvent::ConfigureRequested { .. }
@@ -675,12 +674,9 @@ pub fn translate_wm_event(
         | WmEvent::ConfigErrorClosed
         | WmEvent::ReloadRefused
         | WmEvent::ConfigRead(_)
-        | WmEvent::LookRequested(_)
-        | WmEvent::TitleColorsRequested(..)
-        | WmEvent::SettingRequested(_)
+        | WmEvent::SettingsChanged
         | WmEvent::ExitRequested
         | WmEvent::CursorWarpRequested(_)
-        | WmEvent::HideCursorRequested(_)
         | WmEvent::InputRequested { .. }
         | WmEvent::InputChanged { .. }
         // The shell tells the agents itself, by whatever way it opens or closes.

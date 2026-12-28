@@ -16,6 +16,7 @@ pub mod homes;
 pub mod id;
 pub mod layout;
 mod no_effect;
+mod overrides;
 pub mod placed;
 pub mod placement;
 pub mod private;
@@ -71,6 +72,7 @@ pub use output::{
     is_unsupported_output_setting, parse_output_directive, parse_output_directives,
     split_output_directives,
 };
+pub use overrides::Overrides;
 pub use placed::At;
 pub use placement::{Placement, WindowHints, initial_placement};
 pub use poise_shell::{DeviceSettings, InputDeviceInfo};

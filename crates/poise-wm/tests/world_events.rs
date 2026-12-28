@@ -247,7 +247,7 @@ fn a_window_opens_where_its_app_was_started() {
     let only = world.add_output(output("A", 0.0));
     wm.event(&world, &Event::OutputAdded { output: only });
     let rule = poise_wm::parse_assign_rule("assign [title=\"^mine$\"] 7").expect("rule");
-    wm.set_window_assigns(vec![rule]);
+    wm.set_window_assigns(&[rule]);
     let mine = world.open_window(started("mine"));
     wm.event(&world, &Event::WindowOpened { window: mine });
     assert_eq!(name(&wm, mine).0, "7");

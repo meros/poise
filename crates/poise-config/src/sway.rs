@@ -376,7 +376,7 @@ impl ParseCtx {
     fn setting(&mut self, name: &str, args: &[String], at: At<'_>) {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         match Setting::parse(name, &args) {
-            Some(Ok(setting)) => self.cfg.appearance.set(&setting),
+            Some(Ok(setting)) => self.cfg.set(&setting),
             Some(Err(bad)) => self.bad_value(at, bad),
             None => {}
         }
@@ -384,14 +384,7 @@ impl ParseCtx {
 
     /// Warn that a setting does not take the value, with the one that stays.
     fn bad_value(&mut self, at: At<'_>, bad: BadValue) {
-        let now = match bad.name.as_str() {
-            "gaps inner" => Some(self.cfg.layout.inner_gap.to_string()),
-            "gaps outer" => Some(self.cfg.layout.outer_gap.to_string()),
-            name => {
-                let appearance = &self.cfg.appearance;
-                appearance.settings_now(appearance.look).remove(name)
-            }
-        };
+        let now = self.cfg.settings_now().remove(&bad.name);
         let message = match now {
             Some(now) => format!("{}, keeping {now}", bad.expects),
             None => bad.expects,
