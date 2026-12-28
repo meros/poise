@@ -10,6 +10,8 @@
 //! IPC and focus see one ordinary switch. What the pointer lets go meanwhile lands on the workspace
 //! that is drawn below it, and the swipe ends there ([`WorkspaceSwipe::land`]).
 
+use std::collections::BTreeMap;
+
 use poise_desktop::{Camera, Desktop, Motion, SpaceId};
 use poise_math::{Point, Rect};
 use poise_types::OutputId;
@@ -38,6 +40,8 @@ pub struct WorkspaceSwipe {
     pub shift: f32,
     /// After the release: the workspace that settles in place, and whether a frame has drawn it.
     settle: Option<(WorkspaceId, bool)>,
+    /// How far each strip was scrolled when it was arranged last.
+    scrolled: BTreeMap<SpaceId, f32>,
 }
 
 /// What the drawn desktop depends on in a swipe.
@@ -71,6 +75,7 @@ impl WorkspaceSwipe {
             next,
             shift: 0.0,
             settle: None,
+            scrolled: BTreeMap::new(),
         })
     }
 
@@ -193,6 +198,7 @@ impl WorkspaceSwipe {
 
     /// The workspaces side by side, cut to the output: where each of their spaces is shown now.
     pub fn arrange(&mut self, desktop: &Desktop, wm: &WmState) -> Vec<(SpaceId, Place)> {
+        let mut scrolled = BTreeMap::new();
         let motion = if self.settle.is_some() {
             Motion::Settle
         } else {
@@ -204,8 +210,14 @@ impl WorkspaceSwipe {
             let scroll = wm
                 .strip_scroll(ws)
                 .filter(|_| space.id == SpaceId::from(ws));
+            let scroll = scroll.unwrap_or(0.0);
+            scrolled.insert(space.id, scroll);
+            // A strip that its layout scrolls under the fingers is no step of theirs: it glides.
+            let still =
+                (self.scrolled.get(&space.id)).is_none_or(|was| (was - scroll).abs() < 0.01);
+            let motion = if still { motion } else { Motion::Settle };
             let seen = |camera: Camera| {
-                let camera = camera.scrolled(scroll.unwrap_or(0.0));
+                let camera = camera.scrolled(scroll);
                 camera.view(1.0, motion)
             };
             let place = Place {
@@ -217,6 +229,7 @@ impl WorkspaceSwipe {
             Some((space.id, place))
         });
         let places = places.collect();
+        self.scrolled = scrolled;
         if let Some((_, drawn)) = &mut self.settle {
             *drawn = true;
         }
@@ -248,6 +261,7 @@ mod tests {
             fingers: WorkspaceSwipe::fingers(1000.0, prev, next, 0),
             shift: 0.0,
             settle: None,
+            scrolled: BTreeMap::new(),
         }
     }
 
