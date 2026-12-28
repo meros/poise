@@ -9,7 +9,7 @@ use poise_scene::{BufferHandle, ResolvedNode, SceneGraph, SceneNodeId, SceneNode
 
 use super::DrawOp;
 use super::culling::{clip_rect_cuts, node_visible_on_output};
-use super::emit::drawn_small;
+use super::emit::{crossfade_op, drawn_small};
 
 /// Hardware & policy capabilities for a KMS output, supplied by `poise-backend` without
 /// leaking any DRM/Smithay types into `poise-render`.
@@ -519,7 +519,23 @@ pub(super) fn collect_subsurface_group_ops(
         if culled[idx] || overlay_node_indices.contains(&idx) || consumed_by_group.contains(&idx) {
             continue;
         }
-        if let SceneNodeKind::SurfaceInstance { surface, .. } = sub_node.kind
+        if let SceneNodeKind::CrossfadeSurface {
+            surface,
+            ref params,
+            ..
+        } = sub_node.kind
+            && sub_ids.contains(&surface)
+        {
+            consumed_by_group.insert(idx);
+            unique_sources.insert(surface, ());
+            group_ops.push(crossfade_op(
+                sub_node,
+                surface,
+                params,
+                sub_node.opacity,
+                None,
+            ));
+        } else if let SceneNodeKind::SurfaceInstance { surface, .. } = sub_node.kind
             && sub_ids.contains(&surface)
             && let Some(buffer) = sub_node.buffer
         {

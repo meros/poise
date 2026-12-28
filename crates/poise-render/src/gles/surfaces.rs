@@ -10,12 +10,9 @@ use smithay::backend::renderer::gles::ffi::types::{GLint, GLuint};
 
 use super::frame::covers_output;
 use super::pipeline::GlesPipeline;
-use super::pool::create_fbo;
 use super::state_cache::CachedGl;
 use super::{ImportedTexture, draw_quad};
-use crate::edge_fill::{EDGE_SAMPLE, sampled_edge_color};
 use crate::geometry::QuadShape;
-use crate::{OutputPoolKey, TargetFormat};
 
 impl GlesPipeline {
     #[allow(clippy::too_many_arguments)]
@@ -141,87 +138,6 @@ impl GlesPipeline {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn ensure_edge_color_cached(
-        &mut self,
-        gl: &CachedGl<'_>,
-        pool_key: OutputPoolKey,
-        buffer_id: u64,
-        imported: &ImportedTexture,
-        src_rect: Option<Rect>,
-        opaque: bool,
-        out_w: i32,
-        out_h: i32,
-    ) {
-        if self.edge_color_cache.contains_key(&buffer_id) {
-            return;
-        }
-        const SAMPLE_SZ: i32 = EDGE_SAMPLE as i32;
-        if self.edge_sample_fbo.is_none() {
-            self.edge_sample_fbo = create_fbo(gl, SAMPLE_SZ, SAMPLE_SZ, TargetFormat::Rgba16F).ok();
-        }
-        let Some(fbo) = &self.edge_sample_fbo else {
-            return;
-        };
-        let scene_fbo_id = self
-            .output_pools
-            .get(&pool_key)
-            .map_or(0, |p| p.scene_fbo.fbo);
-        let identity_xform = SurfaceColorTransform::new(
-            &ColorDescription::srgb(),
-            &ColorPrimaries::SRGB,
-            RenderingIntent::Perceptual,
-        );
-
-        unsafe {
-            gl.Disable(ffi::SCISSOR_TEST);
-            gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo.fbo);
-            gl.Viewport(0, 0, SAMPLE_SZ, SAMPLE_SZ);
-            gl.Disable(ffi::BLEND);
-            gl.ClearColor(0.0, 0.0, 0.0, 0.0);
-            gl.Clear(ffi::COLOR_BUFFER_BIT);
-        }
-        self.draw_surface(
-            gl,
-            Mat4::IDENTITY,
-            (SAMPLE_SZ as f32, SAMPLE_SZ as f32),
-            imported,
-            opaque,
-            src_rect,
-            1.0,
-            QuadShape::whole((SAMPLE_SZ as f32, SAMPLE_SZ as f32), None),
-            None,
-            false,
-            &identity_xform,
-            SAMPLE_SZ,
-            SAMPLE_SZ,
-        );
-
-        let mut pixels = vec![[0f32; 4]; (SAMPLE_SZ * SAMPLE_SZ) as usize];
-        unsafe {
-            gl.PixelStorei(ffi::PACK_ALIGNMENT, 1);
-            gl.ReadPixels(
-                0,
-                0,
-                SAMPLE_SZ,
-                SAMPLE_SZ,
-                ffi::RGBA,
-                ffi::FLOAT,
-                pixels.as_mut_ptr().cast(),
-            );
-            gl.BindFramebuffer(ffi::FRAMEBUFFER, scene_fbo_id);
-            gl.Viewport(0, 0, out_w, out_h);
-            gl.Enable(ffi::BLEND);
-            gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
-        }
-        if let Some(color) = sampled_edge_color(&pixels) {
-            if self.edge_color_cache.len() >= 64 {
-                self.edge_color_cache.clear();
-            }
-            self.edge_color_cache.insert(buffer_id, color);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_crossfade_surface(
         &self,
         gl: &CachedGl<'_>,
@@ -236,8 +152,6 @@ impl GlesPipeline {
         new_src_rect: Option<Rect>,
         new_size_px: (f32, f32),
         blend: f32,
-        edge_fill: [f32; 4],
-        edge_fill_alpha: f32,
         opacity: f32,
         clip: Option<Squircle>,
         srgb_blend: bool,
@@ -255,10 +169,7 @@ impl GlesPipeline {
         let fetch = self
             .surface_fetch
             .as_ref()
-            .filter(|_| {
-                srgb_blend
-                    && (!old_opaque || !new_opaque || opacity < 0.999 || edge_fill_alpha > 0.001)
-            })
+            .filter(|_| srgb_blend && (!old_opaque || !new_opaque || opacity < 0.999))
             .and_then(|f| Some((f.crossfade[variant].as_ref()?, f.barrier)));
         let prog = if let Some((p, _)) = fetch {
             p
@@ -318,6 +229,11 @@ impl GlesPipeline {
                 old_size_px.0.max(1.0),
                 old_size_px.1.max(1.0),
             );
+            gl.Uniform2f(
+                prog.u_old_texels,
+                old_tex.texture.width() as f32,
+                old_tex.texture.height() as f32,
+            );
 
             gl.ActiveTexture(ffi::TEXTURE1);
             gl.BindTexture(new_target, new_tex.texture.tex_id());
@@ -337,16 +253,13 @@ impl GlesPipeline {
                 new_size_px.0.max(1.0),
                 new_size_px.1.max(1.0),
             );
+            gl.Uniform2f(
+                prog.u_new_texels,
+                new_tex.texture.width() as f32,
+                new_tex.texture.height() as f32,
+            );
 
             gl.Uniform1f(prog.u_blend, blend.clamp(0.0, 1.0));
-            gl.Uniform4f(
-                prog.u_edge_fill_color,
-                edge_fill[0],
-                edge_fill[1],
-                edge_fill[2],
-                edge_fill[3],
-            );
-            gl.Uniform1f(prog.u_edge_fill_alpha, edge_fill_alpha.clamp(0.0, 1.0));
             gl.Uniform1i(prog.u_srgb_blend, i32::from(srgb_blend));
             gl.Uniform2f(prog.u_rect_size, quad_size.0, quad_size.1);
             gl.Uniform1f(prog.u_corner_radius, radius);

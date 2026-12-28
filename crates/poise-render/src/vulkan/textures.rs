@@ -62,6 +62,11 @@ impl Texture {
             .flatten()
     }
 
+    /// The size of the whole buffer.
+    pub(super) fn texels(&self) -> [f32; 2] {
+        [self.image.width as f32, self.image.height as f32]
+    }
+
     /// `(u0, v0, u_span, v_span)` of a crop in buffer pixels, the whole buffer for `None`.
     pub(super) fn source_uv(&self, src: Option<Rect>) -> [f32; 4] {
         let (w, h) = (self.image.width as f32, self.image.height as f32);
@@ -182,9 +187,6 @@ impl VulkanRenderBackend {
             self.set_texture(buffer_id, Texture::new(image, opaque));
         } else if parts.is_empty() {
             return Ok(());
-        } else {
-            // What was made from the old picture.
-            self.edge_colors.remove(&buffer_id);
         }
         let dev = &self.dev;
         let Resources {
@@ -305,7 +307,6 @@ impl VulkanRenderBackend {
     }
 
     pub fn remove_texture(&mut self, buffer_id: u64) {
-        self.edge_colors.remove(&buffer_id);
         let res = self.res_mut();
         let old = res.textures.remove(&buffer_id);
         self.free_texture(old);
@@ -381,7 +382,6 @@ impl VulkanRenderBackend {
         res.recorder.flush_uploads(&self.dev)?;
         res.recorder
             .release_spares(&self.dev, now, Duration::ZERO)?;
-        self.retire_edge_samples();
         self.dev.collect()?;
         self.dev.release_spare_memory();
         Ok(())

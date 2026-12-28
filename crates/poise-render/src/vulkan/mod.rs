@@ -11,7 +11,6 @@
 
 mod device;
 mod dmabuf;
-mod edge_colors;
 mod frame;
 mod geometry;
 mod memory_target;
@@ -43,7 +42,6 @@ use crate::targets::{
 };
 use device::{Device, Image, ImageKind, ImageState};
 use dmabuf::{DmabufKey, Use};
-use edge_colors::EdgeSamples;
 use frame::{FrameContext, Output, Pyramid};
 use memory_target::{MemoryKey, MemoryTarget};
 use pipelines::Pipelines;
@@ -166,7 +164,6 @@ struct Resources {
     /// The last gamma-control ramp, one row, and what it was made from. It is kept while outputs
     /// without one draw, since an SDR output may take turns with an HDR one.
     ramp: Option<(Arc<[u16]>, Image)>,
-    edge_samples: EdgeSamples,
 }
 
 /// How long a spare image waits for its next use: longer than a slow video's picture lasts.
@@ -204,7 +201,6 @@ pub struct VulkanRenderBackend {
     atlas: GlyphAtlas,
     /// The atlas texture may lack glyphs that [`GlyphAtlas`] no longer calls dirty.
     upload_whole_atlas: bool,
-    edge_colors: HashMap<u64, LinearRgba>,
     scene_format: TargetFormat,
     scene_formats: SceneFormats,
     half_frost: bool,
@@ -315,11 +311,9 @@ impl VulkanRenderBackend {
                 cursor: None,
                 wallpaper_id: 0,
                 ramp: None,
-                edge_samples: EdgeSamples::default(),
             }),
             atlas,
             upload_whole_atlas: false,
-            edge_colors: HashMap::new(),
             scene_format: TargetFormat::Srgb8A8,
             scene_formats: SceneFormats::default(),
             half_frost: true,
@@ -422,7 +416,6 @@ impl VulkanRenderBackend {
         res.recorder.trim(&self.dev)?;
         res.recorder
             .release_spares(&self.dev, now, Duration::ZERO)?;
-        self.retire_edge_samples();
         self.dev.collect()?;
         self.dev.release_spare_memory();
         Ok(())
@@ -469,7 +462,6 @@ impl VulkanRenderBackend {
             .collect();
         let memory = std::mem::take(&mut res.memory);
         self.free(images);
-        self.retire_edge_samples();
         self.free_memory_targets(memory.into_values());
         // What still waits for the GPU becomes spare when it is done. The next `release_uploads`
         // empties the list, which the loop calls once it is quiet; the backends call this one
@@ -612,7 +604,6 @@ impl VulkanRenderBackend {
         res.recorder
             .release_spares(&self.dev, now, UPLOAD_RELEASE_AFTER)?;
         self.ensure_ramp(graph)?;
-        self.sample_edge_colors(graph)?;
         let mut stats = FrameStats {
             pass_count: graph.passes.len(),
             direct_scanout: graph.direct_scanout,
@@ -874,7 +865,6 @@ impl VulkanRenderBackend {
             cursor,
             wallpaper_id,
             ramp,
-            edge_samples: _,
             spare: _,
         } = self.res.as_mut().expect("resources live until drop");
         let pool = pools
@@ -926,7 +916,6 @@ impl VulkanRenderBackend {
             cursor: cursor.as_ref(),
             pool,
             pyramids,
-            edge_colors: &self.edge_colors,
             atlas: atlas_image,
             ramp: graph.ramp().and(ramp.as_ref()).map(|(_, image)| image),
             text: &text,
@@ -1053,12 +1042,8 @@ impl Drop for VulkanRenderBackend {
                     .chain(res.spare.0.into_iter().map(|(image, _)| image))
                     .chain(res.pools.into_iter().flat_map(OutputPool::into_images))
                     .chain(res.ramp.map(|(_, image)| image))
-                    .chain(res.edge_samples.images)
                     .chain([res.atlas_image]),
             );
-            if let Some(buffer) = res.edge_samples.buffer {
-                self.dev.retire_buffer(buffer);
-            }
             self.free_memory_targets(res.memory.into_values());
             let mut pipelines = res.pipelines;
             pipelines.destroy(&self.dev);

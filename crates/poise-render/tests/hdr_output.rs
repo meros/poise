@@ -14,10 +14,7 @@ use poise_math::{
 use poise_render::gles::{FLOAT_HOLD, TargetFormat};
 use poise_render::png::RgbaFrame;
 use poise_render::{KmsCapabilities, RenderGraph};
-use poise_scene::{
-    BufferHandle, CrossfadeParams, SceneGraph, SceneNodeId, SceneNodeKind,
-    sample_dominant_edge_color,
-};
+use poise_scene::{BufferHandle, CrossfadeParams, SceneGraph, SceneNodeId, SceneNodeKind};
 use poise_wm::WindowBlur;
 
 const W: u32 = 256;
@@ -391,18 +388,16 @@ fn a_resize_fade_keeps_the_windows_colour_and_alpha() {
         let mut frame = |id: u64, w: u32, h: u32| {
             let pixels = px.repeat((w * h) as usize);
             gpu.import_rgba(id, w, h, &pixels).expect("upload");
-            let edge = sample_dominant_edge_color(&pixels, w, h);
-            let buffer = BufferHandle {
+            BufferHandle {
                 id,
                 generation: 1,
                 width: w,
                 height: h,
                 opaque: px[3] == 255,
-            };
-            (buffer, edge)
+            }
         };
-        let (old_buffer, edge_fill_color) = frame(4, 50, 60);
-        let (new_buffer, _) = frame(5, 100, 30);
+        let old_buffer = frame(4, 50, 60);
+        let new_buffer = frame(5, 100, 30);
         scene
             .surfaces
             .commit_buffer(surface, Some(new_buffer), vec![]);
@@ -415,8 +410,6 @@ fn a_resize_fade_keeps_the_windows_colour_and_alpha() {
                     old_src_rect: None,
                     old_logical_size: (50.0, 60.0),
                     blend,
-                    edge_fill_color,
-                    edge_fill_alpha: 1.0,
                 }),
             };
             let f = draw(&mut gpu, &graph(&scene, &out, vec![screen()]));

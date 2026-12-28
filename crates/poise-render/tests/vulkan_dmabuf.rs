@@ -321,8 +321,6 @@ fn crossfade(old: BufferHandle, new: BufferHandle, rect: Rect) -> DrawOp {
         world_transform: Mat4::translation(rect.x, rect.y, 0.0),
         world_bounds: rect,
         blend: 0.4,
-        edge_fill_color: None,
-        edge_fill_alpha: 0.0,
         opacity: 1.0,
         clip: Some(Squircle::smooth(8.0)),
         srgb_blend: true,

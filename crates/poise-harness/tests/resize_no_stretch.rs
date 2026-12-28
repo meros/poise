@@ -78,7 +78,10 @@ impl Checker {
         let mut rgba = Vec::with_capacity((w * h * 4) as usize);
         for y in 0..h {
             for x in 0..w {
-                rgba.extend_from_slice(if (x + y) % 2 == 0 {
+                // The last pixels repeat where the picture does not reach: flat, not cells.
+                rgba.extend_from_slice(if x == w - 1 || y == h - 1 {
+                    &[128, 128, 128, 255]
+                } else if (x + y) % 2 == 0 {
                     &light
                 } else {
                     &[0, 0, 0, 255]
@@ -185,8 +188,8 @@ fn blended(px: [u8; 4]) -> bool {
 /// Panic unless the checkerboard inside `p` is drawn 1:1, row by row.
 ///
 /// Drawn 1:1, a checkerboard zigzags: every pixel is much brighter or much darker than both of
-/// its neighbours. That holds mid-fade too, while it blends into the other frame or into the edge
-/// colour. The edge colour that fills what neither frame covers is flat, and long. A stretched
+/// its neighbours. That holds mid-fade too, while it blends into the other frame or into the
+/// last pixels of a frame, which repeat past its end: those are flat, and long. A stretched
 /// checkerboard breaks the zigzag with short flats (two cells of one colour side by side), or
 /// turns grey, which leaves too little zigzag in the probe.
 fn assert_one_to_one(frame: &RgbaFrame, p: Area, what: &str) {

@@ -37,6 +37,17 @@ pub fn texture_quad_transform(
     )
 }
 
+/// How many pixels of a [`texture_quad_transform`] a picture of `size` logical pixels takes: whole
+/// ones where that snaps, as its buffer has, or a fractional scale would blur it by half a pixel.
+pub fn picture_size(size: (f32, f32), world_transform: &Mat4, scale: f32) -> (f32, f32) {
+    let (w, h) = (size.0 * scale, size.1 * scale);
+    if world_transform.is_pure_2d_translation() {
+        (w.round().max(1.0), h.round().max(1.0))
+    } else {
+        (w, h)
+    }
+}
+
 /// Build the GPU `(u_transform, u_quad_size)` mapping local quad pixel coords `[0..w, 0..h]` to
 /// output-relative physical screen pixels.
 ///

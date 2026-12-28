@@ -200,8 +200,12 @@ moves, swaps, resizes, windows that open or close, fullscreen, and a new scale.
 
 - The frame moves from the old rect to the new one, and cuts the content.
 - The content fades from the old picture to the new one, each at its own size from the top left
-  corner. The colour at the old picture's edge fills what neither covers.
+  corner. Where a picture does not reach, its last column and row of pixels repeat, see-through
+  where they are.
 - The fade starts when the new picture arrives, or after 200 ms.
+- A window that grows without a fade (a drag, a look that never animates) repeats its last pixels
+  too, until its client has drawn the size it was asked for (`Transactions::lags`,
+  `SurfaceSource::lags`). One that answers with a smaller size of its own is left at that.
 - A cut picture is moved to whole pixels together with its frame, so a moving edge does not stretch
   it by a fraction.
 - A see-through window shows the same colour in every frame of the fade, and the blurred wallpaper
@@ -213,7 +217,7 @@ open and close, `workspace_transform`, a window in a panel, and a workspace that
 place of or makes room for, by a switch or a move to another screen. The look `retro` jumps and never animates.
 
 The code is in the look's cross-fade and the renderer's cross-fade shaders. `never_stretch` and
-`resize_no_stretch` check every frame.
+`resize_no_stretch` check every frame, `resize_lag` what shows until the client has drawn.
 
 ## Windows in a panel
 

@@ -6,7 +6,7 @@ use std::ptr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use poise_math::{ColorPrimaries, LinearRgba};
+use poise_math::ColorPrimaries;
 use poise_scene::SurfaceId;
 use smithay::backend::renderer::gles::ffi;
 use smithay::backend::renderer::gles::ffi::types::{GLint, GLsizei, GLuint};
@@ -87,9 +87,7 @@ pub(super) struct GlesPipeline {
     pub(super) mipmap_cache: HashMap<SurfaceId, MipmapPyramid>,
 
     /// Tiny 32x32 scratch FBO for one-shot DMA-BUF edge-color sampling on grow animations.
-    pub(super) edge_sample_fbo: Option<FboTarget>,
     /// Cached dominant linear edge color per `BufferHandle::id` for DMA-BUF grow animations.
-    pub(super) edge_color_cache: HashMap<u64, LinearRgba>,
 
     /// The format of new scene, group and blur targets (`GlesRenderBackend::set_scene_format`).
     pub(super) scene_format: TargetFormat,
@@ -443,8 +441,6 @@ impl GlesPipeline {
             offscreen_group_fbos: Vec::new(),
             offscreen_group_used: Vec::new(),
             mipmap_cache: HashMap::new(),
-            edge_sample_fbo: None,
-            edge_color_cache: HashMap::new(),
             scene_format: TargetFormat::default(),
             scene_formats: SceneFormats::default(),
             blur_need_missed: Cell::new((0, 0)),

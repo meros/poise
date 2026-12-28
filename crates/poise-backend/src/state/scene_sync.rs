@@ -146,6 +146,7 @@ impl PoiseState {
             self.plan.panels_under.clone_from(&plan.panels_under);
         }
         self.sync_panels();
+        self.sync_lags();
         self.sync_subsurface_rects();
         self.sync_window_views(shell);
         // Titles, app ids, focus, fullscreen and outputs are all in the desktop; mapped is a
@@ -195,6 +196,22 @@ impl PoiseState {
         crate::counters::PAINT_PATCHES.store(self.scene.paint_order_patches(), Ordering::Relaxed);
         self.refresh_idle_inhibit();
         self.refresh_suspended();
+    }
+
+    /// Tell the scene which windows have not drawn the size they were asked for, each with its
+    /// subsurfaces.
+    fn sync_lags(&mut self) {
+        for (&window, toplevel) in &self.window_toplevels {
+            if let Some(&sid) = self.surface_to_id.get(&toplevel.wl_surface().id()) {
+                let lags = self.transactions.lags(window);
+                self.scene.surfaces.set_lags(sid, lags);
+            }
+        }
+        for sub in self.subsurfaces.values() {
+            let parent = self.scene.surfaces.get(sub.parent_surface);
+            let lags = parent.is_some_and(|s| s.lags);
+            self.scene.surfaces.set_lags(sub.surface_id, lags);
+        }
     }
 
     /// Make the desktop anew where something changed, with the styles of this moment, and let
@@ -298,8 +315,13 @@ impl PoiseState {
             if !wp.live && toplevel.with_pending_state(|state| state.size != size) {
                 may_draw.push(window);
             }
+            let resized = toplevel.with_pending_state(|state| state.size != size);
             if let Some(serial) = Self::configure_toplevel(toplevel, plan_size(wp), &wp.states) {
-                self.transactions.send(window, serial);
+                if resized {
+                    self.transactions.send_size(window, serial);
+                } else {
+                    self.transactions.send(window, serial);
+                }
             }
         }
         // Whatever made the change (a key, IPC, a config reload, undo, another window becoming
@@ -325,6 +347,7 @@ impl PoiseState {
                 |p| p.states,
             );
             let content_size = wp.map(|p| SmithaySize::from(plan_size(p)));
+            let mut resized = false;
             let changed = toplevel.with_pending_state(|state| {
                 let mut changed = set_layout_states(state, &states);
                 if let Some(sz) = content_size
@@ -332,6 +355,7 @@ impl PoiseState {
                 {
                     state.size = Some(sz);
                     changed = true;
+                    resized = true;
                     if wp.is_some_and(|p| !p.live) {
                         may_draw.push(window);
                     }
@@ -343,17 +367,21 @@ impl PoiseState {
                 if self.suspension.let_draw(window, toplevel, now) {
                     may_draw.push(window);
                 }
-                sent.push((window, toplevel.send_configure()));
+                sent.push((window, toplevel.send_configure(), resized));
             } else if resizing_changed {
                 toplevel.send_pending_configure();
             }
         }
         let focus = plan.focus;
-        for (window, serial) in sent {
+        for (window, serial, resized) in sent {
             if let Some(sid) = self.window_surface_id(window) {
                 self.scene.surfaces.freeze_current_frame(sid);
             }
-            self.transactions.send(window, serial);
+            if resized {
+                self.transactions.send_size(window, serial);
+            } else {
+                self.transactions.send(window, serial);
+            }
         }
         // After the configures, so that an app that draws on its callback has the new size by
         // then. And out now: what follows may draw a frame, and this need not wait for it.

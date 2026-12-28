@@ -316,16 +316,11 @@ fn thumbnails_use_the_same_pyramid() {
 }
 
 #[test]
-fn crossfades_with_and_without_an_edge_colour() {
+fn crossfades() {
     let mut gpu = gpu();
     let rect = Rect::new(130.0, 70.0, 230.0, 160.0);
     for scale in SCALES {
-        for (old, new, edge, fill, opacity) in [
-            (1, 3, None, 1.0, 1.0),
-            (1, 3, Some(LinearRgba::new(0.2, 0.1, 0.4, 1.0)), 0.6, 1.0),
-            (2, 3, None, 0.0, 0.7),
-            (2, 99, None, 1.0, 1.0),
-        ] {
+        for (old, new, opacity) in [(1, 3, 1.0), (2, 3, 0.7), (2, 99, 1.0)] {
             let handle = |id| match id {
                 3 => buffer(3, 260, 110, true),
                 id => buffer(id, 200, 150, id == 1),
@@ -345,8 +340,6 @@ fn crossfades_with_and_without_an_edge_colour() {
                     world_transform: at(rect),
                     world_bounds: rect,
                     blend,
-                    edge_fill_color: edge,
-                    edge_fill_alpha: fill,
                     opacity,
                     clip: Some(Squircle::smooth(12.0)),
                     srgb_blend: true,
