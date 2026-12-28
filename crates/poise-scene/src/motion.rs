@@ -337,6 +337,11 @@ impl Motions {
     }
 }
 
+/// How near its goal a view comes to rest, where a place does within `px`.
+const fn near_view(px: f64) -> [f64; 4] {
+    [px, px, REST_SCALE, REST_OPACITY]
+}
+
 fn values_of(r: Rect) -> [f64; 4] {
     [r.x, r.y, r.w, r.h].map(f64::from)
 }
@@ -369,10 +374,21 @@ impl SceneGraph {
         self.motion.sampled_ms = Some(ms);
     }
 
-    /// The scene's clock, in milliseconds.
+    /// The scene's clock, in milliseconds: the time of the frame that comes, or that of the cause
+    /// of what is set between two frames ([`Self::begins_after`]).
     #[must_use]
     pub fn now_ms(&self) -> u64 {
-        (self.motion.time * 1000.0) as u64
+        (self.now() * 1000.0) as u64
+    }
+
+    const fn now(&self) -> f64 {
+        self.motion.time.max(self.motion.start)
+    }
+
+    /// Whether what is set now was caused after the frame drawn last, and before the next one.
+    #[must_use]
+    pub fn is_between_frames(&self) -> bool {
+        self.motion.start > self.motion.time
     }
 
     pub(crate) fn when(&self, now_ms: u64) -> When {
@@ -383,7 +399,7 @@ impl SceneGraph {
     }
 
     /// How near a goal is near enough, in logical pixels.
-    fn near(&self) -> f64 {
+    pub(crate) fn near(&self) -> f64 {
         REST_PHYSICAL_PX / self.rest_scale
     }
 
@@ -414,7 +430,7 @@ impl SceneGraph {
         let mut views = std::mem::take(&mut self.motion.views);
         for (&id, view) in &mut views {
             if view.values.left.is_some() {
-                view.values.runs(t, [px, px, REST_SCALE, REST_OPACITY]);
+                view.values.runs(t, near_view(px));
             } else if view.through.is_none() {
                 continue;
             }
@@ -691,26 +707,30 @@ impl SceneGraph {
         }
     }
 
-    /// The view that `move_view` shows on `id` now, if it was given one.
+    /// The view that `move_view` shows on `id` at the time of [`Self::now_ms`], if it was given one.
     #[must_use]
     pub fn node_view(&self, id: SceneNodeId) -> Option<NodeView> {
         let view = self.motion.views.get(&id)?;
-        let values = view.values.at(self.motion.time);
+        let values = view.values.at(self.now());
         Some(NodeView::from_values(values, view.pivot))
+    }
+
+    /// The motion of the view of `id`, unless it was over when what is set now was caused.
+    fn view_motion(&self, id: SceneNodeId) -> Option<Motion<4>> {
+        let left = self.motion.views.get(&id)?.values.left;
+        left.filter(|left| !left.rests(self.motion.start, near_view(self.near())))
     }
 
     /// Whether the view of `id` has come to rest, or it was never given one.
     #[must_use]
     pub fn node_view_settled(&self, id: SceneNodeId) -> bool {
-        let view = self.motion.views.get(&id);
-        view.is_none_or(|v| v.values.left.is_none())
+        self.view_motion(id).is_none()
     }
 
     /// The spring that the view of `id` is on its way on.
     #[must_use]
     pub fn view_spring(&self, id: SceneNodeId) -> Option<SpringConfig> {
-        let view = self.motion.views.get(&id)?;
-        view.values.left.map(|left| left.spring)
+        Some(self.view_motion(id)?.spring)
     }
 
     /// Whether fingers or the pointer had the view of `id` when it was told last
@@ -904,5 +924,29 @@ mod tests {
         };
         assert_eq!(at(0.010, 0.030), at(0.0, 0.020));
         assert_eq!(at(0.010, 0.005), 0.0);
+    }
+
+    /// Whoever asks between two frames gets the time of the cause, and what moves as it is then.
+    #[test]
+    fn between_two_frames_it_is_the_time_of_the_cause() {
+        let (mut scene, id) = scene();
+        let how = Transition::Spring(SPRING);
+        scene.move_view(id, NodeView::REST, Point::ZERO, Transition::Jump, 0);
+        scene.tick_f64(1.0);
+        scene.move_view(id, view_at(300.0, 0.4), Point::ZERO, how, 0);
+        let mut later = scene.clone();
+        scene.begins_after(0.040);
+        assert!(scene.is_between_frames());
+        later.tick_f64(0.040);
+        assert!(!later.is_between_frames());
+        assert_eq!(scene.now_ms(), later.now_ms());
+        let x = |s: &SceneGraph| s.node_view(id).expect("a view").offset.x;
+        assert!((1.0..299.0).contains(&x(&scene)) && (x(&scene) - x(&later)).abs() < 1e-3);
+        scene.tick_f64(0.050);
+        assert!(!scene.is_between_frames());
+        assert_eq!(scene.now_ms(), 1050);
+        assert!(!scene.node_view_settled(id));
+        scene.begins_after(2.0);
+        assert!(scene.node_view_settled(id), "it was there long before");
     }
 }

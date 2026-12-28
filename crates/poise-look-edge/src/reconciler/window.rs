@@ -186,6 +186,7 @@ impl SceneReconciler {
                 content: step.content,
                 goal: step.goal,
                 space: p.space,
+                told_full: step.is_fullscreen,
                 carried: p.carried.is_some(),
                 last_visible: visible,
                 last_hidden: step.hidden,

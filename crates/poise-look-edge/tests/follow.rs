@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_desktop::{Desktop, Item, Motion, View};
+use poise_desktop::{Desktop, Motion};
 use poise_look_edge::{ReconcilerConfig, Surroundings};
 use poise_math::Rect;
 use poise_scene::{BufferHandle, SceneGraph, SceneNodeId};
@@ -83,7 +83,6 @@ struct Desk {
     fx: LookRig,
     scene: SceneGraph,
     held: BTreeSet<WindowId>,
-    zooms: BTreeMap<WindowId, f32>,
     windows: Vec<WindowId>,
     names: BTreeMap<WindowId, String>,
     opened: u64,
@@ -109,7 +108,6 @@ impl Desk {
             fx: LookRig::new(ReconcilerConfig::default()),
             scene: SceneGraph::new(),
             held: BTreeSet::new(),
-            zooms: BTreeMap::new(),
             windows: Vec::new(),
             names: BTreeMap::new(),
             opened: 0,
@@ -163,14 +161,19 @@ impl Desk {
             ("@open", _) => self.open(),
             ("@close", Some(window)) => {
                 self.windows.retain(|w| *w != window);
-                self.zooms.remove(&window);
                 self.held.remove(&window);
                 self.wm.close_window(window);
             }
             ("@hold", _) => self.held = self.windows.iter().copied().collect(),
             ("@let-go", _) => self.held.clear(),
             ("@zoom", Some(window)) => {
-                self.zooms.insert(window, number);
+                let percent = number * 100.0;
+                let command = format!(
+                    "[title=^{}$] poise_window_zoom {percent}",
+                    self.names[&window]
+                );
+                let (_, done) = self.wm.run_commands(&command);
+                assert!(done.iter().all(Result::is_ok), "{command}: {done:?}");
             }
             (command, Some(window)) => {
                 let command = command.replace('%', &format!("^{}$", self.names[&window]));
@@ -181,30 +184,13 @@ impl Desk {
         self.look();
     }
 
-    /// One pass of the look, with windows zoomed in their places.
+    /// One pass of the look.
     fn look(&mut self) {
         let styles = self.fx.presence.styles(&self.wm);
         let outputs = self.wm.outputs.keys().copied();
         let metrics = self.fx.look.output_metrics(outputs);
         let desktop = self.fx.cache.desktop(&self.wm, metrics, &styles);
         self.desktop.clone_from(desktop);
-        for item in &mut self.desktop.items {
-            let Item::Window(p) = item else { continue };
-            let Some(&zoom) = self.zooms.get(&p.window) else {
-                continue;
-            };
-            let border = p.content.x - p.outer.x;
-            p.outer = p.place().scaled(1.0 / zoom);
-            p.zoom = zoom;
-            // As for every place that changed.
-            p.motion = Motion::Settle;
-            p.frame.style.border_width = Some(border / zoom);
-            p.content = p.outer.inset(border / zoom);
-            p.view = Some(View {
-                scale: zoom,
-                ..View::REST
-            });
-        }
         let around = Surroundings {
             held: &self.held,
             layer_effects: &self.wm.layer_effects,
@@ -329,6 +315,153 @@ fn a_scrolled_strip_waits_where_it_is_for_another_layout() {
     assert!(desk.drawn().values().all(|d| d.rect.x > -1.0));
 }
 
+fn goes_straight(script: Vec<Step>) -> Result<(), TestCaseError> {
+    let mut desk = Desk::new();
+    for step in script {
+        let what = STEPS[step.0];
+        desk.held.clear();
+        desk.look();
+        desk.rest();
+        desk.step(step);
+        let mut path = vec![desk.drawn()];
+        for _ in 0..70 {
+            desk.frame(1.0 / 60.0);
+            path.push(desk.drawn());
+        }
+        let (first, last) = (&path[0], &path[path.len() - 1]);
+        for (window, from) in first {
+            let Some(to) = last.get(window) else { continue };
+            let way: Vec<Drawn> = path.iter().filter_map(|p| p.get(window).copied()).collect();
+            let own = way.iter().all(|d| d.parent == from.parent) && way.len() == path.len();
+            let still = (to.scale / from.scale - 1.0).abs() < 1e-3;
+            if !own || !still {
+                continue;
+            }
+            for edge in 0..4 {
+                let (a, b) = (edges(from.rect)[edge], edges(to.rect)[edge]);
+                for pair in way.windows(2) {
+                    let step = edges(pair[1].rect)[edge] - edges(pair[0].rect)[edge];
+                    prop_assert!(
+                        step * (b - a).signum() > -REST,
+                        "{what}: edge {edge} of {window:?} turns back by {step} from {a} to {b}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn other_frames(script: &[Step], uneven: &[f64]) -> Result<(), TestCaseError> {
+    let slices = |n: usize| vec![1.0 / n as f64; n];
+    let all: f64 = uneven.iter().sum();
+    let uneven: Vec<f64> = uneven.iter().map(|u| u / all).collect();
+    // One 20th of a second in so many frames.
+    let ways = [slices(3), slices(6), slices(12), uneven, slices(1)];
+    let mut told: Vec<Vec<BTreeMap<WindowId, Drawn>>> = Vec::new();
+    for way in ways {
+        let mut desk = Desk::new();
+        let mut seen = Vec::new();
+        for step in script {
+            // It happens between two frames, and the next one shows it on its way.
+            let mut waits = Some(f64::from(step.3) / 3.0 * 0.05);
+            for _ in 0..=step.2 / 6 {
+                let mut now = 0.0;
+                for part in &way {
+                    let secs = part * 0.05;
+                    if let Some(at) = waits.take_if(|at| *at <= now + secs + 1e-9) {
+                        desk.scene.begins_after(at - now);
+                        desk.step(*step);
+                    }
+                    desk.frame(secs);
+                    now += secs;
+                }
+                seen.push(desk.drawn());
+            }
+        }
+        told.push(seen);
+    }
+    for way in &told[1..] {
+        for (a, b) in told[0].iter().zip(way) {
+            same(a, b, &BTreeSet::new(), 1.0, "other frames")?;
+        }
+    }
+    Ok(())
+}
+
+/// Steps by what they are in [`STEPS`].
+fn script(steps: &[(&str, usize, u32, f32)]) -> Vec<Step> {
+    let named = |&(what, pick, wait, number): &(&str, usize, u32, f32)| {
+        let index = STEPS.iter().position(|s| *s == what);
+        (index.expect("a step"), pick, wait, number)
+    };
+    steps.iter().map(named).collect()
+}
+
+/// The strip scrolls as fast as the window grows.
+#[test]
+fn a_resize_key_moves_a_zoomed_window_with_its_strip() {
+    let script = script(&[
+        ("poise_engine scrolling", 0, 0, 0.25),
+        ("@zoom", 5, 0, 0.25),
+        ("resize grow width 40 px", 0, 0, 0.25),
+    ]);
+    goes_straight(script).expect("straight");
+}
+
+/// Something fullscreen covers a window that waits for its client. The window becomes fullscreen
+/// itself, and its workspace leaves the screen: it goes along in every frame.
+#[test]
+fn a_covered_window_leaves_with_its_workspace_at_any_frame_rate() {
+    let script = script(&[
+        ("[title=%] fullscreen toggle", 2, 0, 0.25),
+        ("move right", 0, 0, 0.25),
+        ("@hold", 0, 0, 0.25),
+        ("workspace 2", 0, 0, 0.25),
+        ("[title=%] fullscreen toggle", 6, 0, 0.25),
+    ]);
+    other_frames(&script, &[0.05; 4]).expect("the same");
+}
+
+/// A window comes from a workspace that has just faded out: it was not seen there any more, also
+/// when the last frame still had a trace of it.
+#[test]
+fn a_window_from_a_workspace_that_faded_out_does_not_come_from_there() {
+    let script = script(&[
+        ("workspace 2", 0, 18, 0.25),
+        ("@hold", 0, 0, 0.25),
+        ("@hold", 0, 0, 0.25),
+        ("[title=%] move container to workspace 1", 0, 12, 0.25),
+        ("[title=%] move container to workspace 2", 2, 0, 2.358_659_5),
+    ]);
+    other_frames(&script, &[0.05; 4]).expect("the same");
+}
+
+/// A window on its way to fullscreen waits for no client. One that has just arrived does, also
+/// when no frame has shown it there yet.
+#[test]
+fn a_window_that_arrived_fullscreen_waits_for_its_client_at_any_frame_rate() {
+    let script = script(&[
+        ("[title=%] fullscreen toggle", 2, 24, 0.25),
+        ("@hold", 0, 24, 0.25),
+        ("move container to output right", 0, 0, 2.700_988_8),
+    ]);
+    other_frames(&script, &[0.05; 4]).expect("the same");
+}
+
+/// A resize key takes over the spring that a window still moves on, but not one that has done its
+/// work, also when no frame has shown the end of it yet.
+#[test]
+fn a_resize_key_after_a_move_is_as_fast_at_any_frame_rate() {
+    let script = script(&[
+        ("move workspace to output right", 0, 18, 0.25),
+        ("resize grow width 40 px", 0, 12, 1.924_146_9),
+        ("@let-go", 0, 12, 0.25),
+        ("resize grow width 40 px", 0, 0, 0.782_247_3),
+    ]);
+    other_frames(&script, &[0.05; 4]).expect("the same");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(cases(48)))]
 
@@ -356,39 +489,7 @@ proptest! {
     /// From rest, every edge of a window that stays under its node goes straight to its goal.
     #[test]
     fn every_edge_goes_straight_from_rest(script in steps(6)) {
-        let mut desk = Desk::new();
-        for step in script {
-            let what = STEPS[step.0];
-            desk.held.clear();
-            desk.look();
-            desk.rest();
-            desk.step(step);
-            let mut path = vec![desk.drawn()];
-            for _ in 0..70 {
-                desk.frame(1.0 / 60.0);
-                path.push(desk.drawn());
-            }
-            let (first, last) = (&path[0], &path[path.len() - 1]);
-            for (window, from) in first {
-                let Some(to) = last.get(window) else { continue };
-                let way: Vec<Drawn> = path.iter().filter_map(|p| p.get(window).copied()).collect();
-                let own = way.iter().all(|d| d.parent == from.parent) && way.len() == path.len();
-                let still = (to.scale / from.scale - 1.0).abs() < 1e-3;
-                if !own || !still {
-                    continue;
-                }
-                for edge in 0..4 {
-                    let (a, b) = (edges(from.rect)[edge], edges(to.rect)[edge]);
-                    for pair in way.windows(2) {
-                        let step = edges(pair[1].rect)[edge] - edges(pair[0].rect)[edge];
-                        prop_assert!(
-                            step * (b - a).signum() > -REST,
-                            "{what}: edge {edge} of {window:?} turns back by {step} from {a} to {b}"
-                        );
-                    }
-                }
-            }
-        }
+        goes_straight(script)?;
     }
 
     /// The same script twice is the same scene, node by node.
@@ -420,38 +521,6 @@ proptest! {
         script in steps(10),
         uneven in prop::collection::vec(0.05..1.0_f64, 4..9),
     ) {
-        let slices = |n: usize| vec![1.0 / n as f64; n];
-        let all: f64 = uneven.iter().sum();
-        let uneven: Vec<f64> = uneven.iter().map(|u| u / all).collect();
-        // One 20th of a second in so many frames.
-        let ways = [slices(3), slices(6), slices(12), uneven, slices(1)];
-        let mut told: Vec<Vec<BTreeMap<WindowId, Drawn>>> = Vec::new();
-        for way in ways {
-            let mut desk = Desk::new();
-            let mut seen = Vec::new();
-            for step in &script {
-                // It happens between two frames, and the next one shows it on its way.
-                let mut waits = Some(f64::from(step.3) / 3.0 * 0.05);
-                for _ in 0..=step.2 / 6 {
-                    let mut now = 0.0;
-                    for part in &way {
-                        let secs = part * 0.05;
-                        if let Some(at) = waits.take_if(|at| *at <= now + secs + 1e-9) {
-                            desk.scene.begins_after(at - now);
-                            desk.step(*step);
-                        }
-                        desk.frame(secs);
-                        now += secs;
-                    }
-                    seen.push(desk.drawn());
-                }
-            }
-            told.push(seen);
-        }
-        for way in &told[1..] {
-            for (a, b) in told[0].iter().zip(way) {
-                same(a, b, &BTreeSet::new(), 1.0, "other frames")?;
-            }
-        }
+        other_frames(&script, &uneven)?;
     }
 }

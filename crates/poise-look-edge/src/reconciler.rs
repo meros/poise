@@ -72,6 +72,8 @@ struct WindowVisualState {
     content: Rect,
     goal: Geometry,
     space: Option<SpaceId>,
+    /// The desktop said that it is fullscreen, also while it waits where it was drawn.
+    told_full: bool,
     /// The pointer carries it.
     carried: bool,
     last_visible: bool,
@@ -695,6 +697,9 @@ impl SceneReconciler {
         scene.set_layer_effects(around.layer_effects.clone());
         let output_rect = self.draw_background(world, scene);
 
+        if scene.is_between_frames() && !only_time_moved {
+            self.catch_up(scene, now_ms);
+        }
         self.step_journeys(desktop, scene, now_ms);
         self.loosen_windows(desktop, scene);
         self.step_passages(desktop, world, around.held, scene);
