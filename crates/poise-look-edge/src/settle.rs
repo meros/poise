@@ -45,7 +45,7 @@ const Z_BELOW: (i32, i32) = (1, 6);
 #[derive(Debug, Clone, Default)]
 pub struct Settle {
     opening: BTreeMap<WindowId, Opening>,
-    /// New tiled windows that have not taken their normal height yet, with the one they have.
+    /// New tiled windows, and those that were behind a tab, that have not taken their normal height yet, with the one they have.
     below: BTreeMap<WindowId, i32>,
     /// Windows that keep their place, with the space they are in.
     held: BTreeMap<WindowId, Option<SpaceId>>,
@@ -77,10 +77,8 @@ impl Settle {
             live.insert(p.window);
             let tiled = p.plan.states.tiled != Edges::NONE && !p.plan.states.fullscreen;
             let new = !known(p.window);
-            if new && tiled && !self.below.contains_key(&p.window) {
-                let lowest = self.below.values().min().copied();
-                let z = lowest.map_or(Z_BELOW.1, |z| (z - 1).max(Z_BELOW.0));
-                self.below.insert(p.window, z);
+            if new && tiled {
+                self.put_below(p.window);
             }
             if new && (timeout_ms > 0 || held.contains(&p.window)) {
                 self.opening.entry(p.window).or_insert(Opening {
@@ -113,6 +111,15 @@ impl Settle {
         let holding = &self.holding;
         self.held
             .retain(|w, space| live.contains(w) && (held.contains(w) || holding.contains(space)));
+    }
+
+    /// Draw `window` below the tiles that cover its place, until they are out of its way.
+    pub fn put_below(&mut self, window: WindowId) {
+        if !self.below.contains_key(&window) {
+            let lowest = self.below.values().min().copied();
+            let z = lowest.map_or(Z_BELOW.1, |z| (z - 1).max(Z_BELOW.0));
+            self.below.insert(window, z);
+        }
     }
 
     /// The whole of `space` waits this frame, also what floats or is fullscreen in it.

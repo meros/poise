@@ -128,6 +128,8 @@ Animations show where a window went. Nothing moves while the desktop is at rest.
   a new place does so on a spring that never bounces.
 - **The focus** changes at once. The ring fades in 150 ms where it is and never flies from one
   window to the next. Another tab shows in one frame.
+- **A window that leaves its tab group** for a tile of its own opens in that tile, if it was behind another
+  tab, and one that goes behind a tab closes where it was. Only what is seen before and after glides.
 - **A new layout** starts when the apps have drawn their new sizes, or after
   [`settle_hold_ms`](SETTINGS.md#settings-that-only-poise-has). Windows, titles, borders and corners
   then move together. Content is never stretched.
