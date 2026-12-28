@@ -65,7 +65,7 @@ const COMMANDS: [&str; 31] = [
     "poise_pin region 0.0 0.0 0.5 0.5",
     "poise_pin tuck",
 ];
-const KEYS: &str = "abcdefghijklmnopqrstuvwxyz12345";
+const KEYS: &str = "abcdefghijklmnopqrstuvwxyz01234";
 /// More than the strip around a floating window that resizes it.
 const STRIP: f32 = 8.0;
 
