@@ -1,7 +1,7 @@
 //! The spaces of the desktop: which are seen, which are drawn moved or scaled in a group of their
 //! own, and how high each item of them lies.
 
-use poise_desktop::{Desktop, Item, Placement, Shown, Space, SpaceId, View};
+use poise_desktop::{Desktop, FrameKind, Item, Motion, Shown, SpaceId, View};
 use poise_math::Rect;
 use poise_scene::{NodeView, SceneGraph, SceneNodeId, SceneNodeKind, Transition};
 use poise_shell::{Edges, World};
@@ -9,8 +9,6 @@ use poise_types::{OutputId, WindowId};
 
 use super::nodes::ungroup;
 use super::{SceneReconciler, WindowVisualState};
-use crate::edge;
-use crate::journey::Flight;
 use crate::passage::{self, Part};
 
 /// How much higher the tiles of a workspace are that goes to another output: above the windows of
@@ -126,69 +124,43 @@ impl SceneReconciler {
                 && scene.get(nodes.group_node).is_some_and(|g| {
                     g.visible
                         && g.parent == Some(parent)
-                        && (self.settle.is_held(other)
-                            || g.anim_rect.as_ref().is_some_and(|s| !s.is_settled()))
-                        && g.local_rect
-                            .intersection(rect)
+                        && (self.settle.is_held(other) || scene.frame_moves(nodes.group_node))
+                        && (scene.frame(nodes.group_node))
+                            .and_then(|f| f.rect().intersection(rect))
                             .is_some_and(|i| i.w > 1.0 && i.h > 1.0)
                 })
         })
     }
 
-    /// The way of window `p`, that the pointer has let go or that was in another picture, to its
-    /// place in `picture`, whose group is `group`. `None` when it is there, or does not fly.
-    pub(super) fn flight(
-        &self,
-        p: &Placement,
-        picture: Option<&Space>,
-        group: SceneNodeId,
-        scene: &SceneGraph,
-    ) -> Option<Flight> {
-        let nodes = self.window_nodes.get(&p.window)?;
-        if !nodes.carried || p.carried.is_some() || p.view.is_some_and(|v| v.scale != 1.0) {
-            return None;
-        }
-        let (space, node) = (picture?, nodes.view_node?);
-        let above = scene.get(node)?.parent.filter(|above| *above != group)?;
-        let flight = Flight::new(above, space);
-        (!flight.is_over(node, scene)?).then_some(flight)
-    }
-
-    /// Take window `p` out of the picture it is drawn in, to fly to another one from there
-    /// ([`Self::flight`]). One that is not drawn, or that the pointer has, is left alone.
-    pub(crate) fn lift_window(&mut self, p: &Placement, scene: &mut SceneGraph, now_ms: u64) {
-        if !self.was_drawn(p.window)
-            || p.shown != Shown::Normal
-            || p.carried.is_some()
-            || p.view.is_some_and(|v| v.scale != 1.0)
-        {
-            return;
-        }
-        let Some(nodes) = self.window_nodes.get_mut(&p.window) else {
-            return;
-        };
-        let Some(group) = scene.get(nodes.group_node) else {
-            return;
-        };
-        let (rect, parent, z) = (group.local_rect, group.parent, group.z_index);
-        let view = nodes.view_node.unwrap_or_else(|| {
-            let view = scene.add_node(parent.unwrap_or(scene.root), edge::GROUP, rect);
-            if let Some(n) = scene.get_mut(view) {
-                n.z_index = z;
+    /// Before the spaces change: take each window that goes to another space, or to another output
+    /// with its picture, out of the one it is drawn in. It goes on from where it is on screen,
+    /// above everything, until it is in the next one ([`Self::reconcile_window`]). One that becomes
+    /// fullscreen, or stops being it, too: its space may show otherwise at once.
+    pub(super) fn loosen_windows(&mut self, desktop: &Desktop, scene: &mut SceneGraph) {
+        for p in desktop.placements() {
+            let Some(seen) = self.window_visuals.get(&p.window) else {
+                continue;
+            };
+            let space = p.space.and_then(|s| desktop.space(s));
+            let picture = space.is_some_and(|s| s.picture.is_some());
+            let full = p.frame.kind == FrameKind::Fullscreen;
+            let moved = seen.space != p.space
+                || full != (seen.goal.parts == 0.0)
+                || picture && space.is_some_and(|s| self.journeys.crossed(s.id));
+            if moved
+                && seen.last_visible
+                && let Some(nodes) = self.window_nodes.get_mut(&p.window)
+            {
+                // Also one that flies already: the picture it flies to is elsewhere at once.
+                nodes.loose = true;
+                scene.reparent_frame(nodes.group_node, scene.root);
             }
-            let (rest, at) = (NodeView::REST, rect.center());
-            scene.move_view(view, rest, at, Transition::Jump, now_ms);
-            scene.reparent(nodes.group_node, view);
-            view
-        });
-        scene.reparent_view(view, scene.root);
-        nodes.view_node = Some(view);
-        nodes.carried = true;
+        }
     }
 
     /// Whether `window` is about to fly to another picture, once the clients there are ready.
     pub(crate) fn waits_to_fly(&self, window: WindowId) -> bool {
-        self.settle.is_held(window) && (self.window_nodes.get(&window)).is_some_and(|n| n.carried)
+        self.settle.is_held(window) && (self.window_nodes.get(&window)).is_some_and(|n| n.loose)
     }
 
     /// The height of the item at `index` of the desktop.
@@ -262,7 +234,12 @@ impl SceneReconciler {
             let transition = if self.journeys.crossed(space.id) {
                 Transition::Jump
             } else {
-                self.spring_for(target.motion)
+                let runs = (self.space_groups.get(&space.id)).and_then(|&g| scene.view_spring(g));
+                if target.motion == Motion::SettleFast {
+                    self.fast_unless(runs)
+                } else {
+                    self.spring_for(target.motion)
+                }
             };
             let group = match self.space_groups.get(&space.id).copied() {
                 Some(group) => Some(group),
@@ -311,18 +288,22 @@ impl SceneReconciler {
                 None => None,
             };
             if let Some(group) = group {
-                if !waits {
-                    // Scaled around another output's middle it would jump.
-                    let pivot = (part == Some(Part::Travels))
-                        .then(|| scene.view_pivot(group))
-                        .flatten()
-                        .unwrap_or(space.pivot);
-                    scene.move_view(group, to, pivot, transition, now_ms);
+                // A strip is scrolled together with its windows, so it waits when they do. What
+                // fingers let go of does not: it goes back from where they had it.
+                let stays = waits
+                    || self.settle.holds(Some(space.id))
+                        && !scene.view_held(group)
+                        && part.is_none()
+                        && matches!(target.motion, Motion::Settle | Motion::SettleFast)
+                        && passage::shows_plainly(space)
+                        && seen.is_some_and(|s| s.plain.is_some());
+                if !stays {
+                    scene.move_view(group, to, space.pivot, transition, now_ms);
                 }
                 // Nobody means what goes away.
                 let hits = (part == Some(Part::Sinks)).then_some(Rect::ZERO);
                 scene.set_hit_place(group, hits);
-                let back = !moved && scene.node_view_settled(group);
+                let back = !moved && !stays && scene.node_view_settled(group);
                 if !in_use || back {
                     self.drop_space_group(space.id, scene);
                 } else if part == Some(Part::Travels) {
@@ -330,15 +311,15 @@ impl SceneReconciler {
                         self.move_cut(space, clipped, group, scene);
                     }
                 } else if moved {
-                    if let Some(clip) = self.space_clips.get(&space.id).copied()
-                        && let Some(n) = scene.get_mut(clip)
-                        && (n.clip_rect != Some(clip_to)
-                            || n.local_rect != clip_to
-                            || n.anim_rect.is_some())
-                    {
-                        n.clip_rect = Some(clip_to);
-                        n.local_rect = clip_to;
-                        n.anim_rect = None;
+                    if let Some(clip) = self.space_clips.get(&space.id).copied() {
+                        scene.place_rect(clip, clip_to);
+                        if scene
+                            .get(clip)
+                            .is_some_and(|n| n.clip_rect != Some(clip_to))
+                            && let Some(n) = scene.get_mut(clip)
+                        {
+                            n.clip_rect = Some(clip_to);
+                        }
                     }
                     // Drawn only where its output is, until it is back at rest: on the way
                     // back the desktop already says all outputs.

@@ -3,7 +3,7 @@
 
 use poise_config::sway::parse_sway_config_with_base;
 use poise_config::{LookKind, PoiseConfig};
-use poise_types::Setting;
+use poise_types::{Border, Setting};
 
 /// A setting, values that it takes (each end of the range is there), values that it refuses, what
 /// the warning says it takes, and what it is without a config.
@@ -35,7 +35,7 @@ const CASES: &[Case] = &[
         &["pixel 0", "pixel 20"],
         &["pixel 20.5"],
         "must be 0 to 20",
-        "pixel 2",
+        "normal 2",
     ),
     (
         "corner_radius",
@@ -359,6 +359,7 @@ inner = 0.0
 [appearance]
 border_width = 3.0
 floating_border_width = 1.0
+floating_border = "pixel"
 corner_radius = 9.0
 smart_corner_radius = true
 animation_duration_ms = 200.0
@@ -396,6 +397,8 @@ ring = 50
     assert_eq!(toml.workspace_gaps, sway.config.workspace_gaps);
     let (toml, sway) = (toml.appearance, sway.config.appearance);
     assert_eq!(toml.edge, sway.edge);
+    assert_eq!(toml.floating_border, Some(Border::Pixel));
+    assert_eq!(toml.floating_border, sway.floating_border);
     assert_eq!(toml.dim, sway.dim);
     assert_eq!(
         toml.settings_now(LookKind::Edge),

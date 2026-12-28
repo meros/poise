@@ -2,7 +2,9 @@
 
 use poise_shell::input_settings::{InputChange, InputProblem};
 use poise_types::setting::{border_width, number};
-use poise_types::{BadValue, HideCursor, LookKind, Privacy, Setting, TitleClass, TitleColors};
+use poise_types::{
+    BadValue, Border, HideCursor, LookKind, Privacy, Setting, TitleClass, TitleColors,
+};
 
 use super::elsewhere::{CONFIG_ONLY, config_only, is_word_of_sway_only};
 use super::rules::parse_for_window_rule;
@@ -11,13 +13,15 @@ use super::words::{
     split_unquoted, strip_outer_quotes,
 };
 use super::{
-    Amount, CursorWarp, Direction, FocusLayer, LayoutChoice, LayoutToggle, OutputPowerAction,
-    ParseCommandError, PositionTarget, ResizeEdge, SplitOrientation, SwapTarget, Unit, WmCommand,
+    Amount, Beyond, CursorWarp, Direction, FocusLayer, LayoutChoice, LayoutToggle,
+    OutputPowerAction, ParseCommandError, PositionTarget, ResizeEdge, SplitOrientation, SwapTarget,
+    Unit, WmCommand,
 };
 use crate::gaps::{GapChange, parse_gap};
 use crate::glass::LayerEffectsError;
 use crate::layout::{
-    Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, ScrollCommand, WidthChange, ZoomChange,
+    ALL_LAYOUTS, Adjust, ColumnWidth, EngineCommand, LayoutEngineKind, ScrollCommand, WidthChange,
+    ZoomChange,
 };
 use crate::tree::LayoutMode;
 use crate::workspace_transform::WorkspaceTransformTarget;
@@ -196,6 +200,12 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         | "client.unfocused"
         | "client.urgent") => parse_title_colors(directive, &rest, cmd),
         "fullscreen" => parse_fullscreen(&rest),
+        "poise_maximize" => match rest.as_slice() {
+            [] | ["toggle"] => Ok(WmCommand::SetMaximised(None)),
+            ["enable"] => Ok(WmCommand::SetMaximised(Some(true))),
+            ["disable"] => Ok(WmCommand::SetMaximised(Some(false))),
+            _ => Err(expected("poise_maximize [enable|disable|toggle]")),
+        },
         "workspace" => parse_workspace(&rest),
         "rename" => parse_rename(&rest, cmd),
         "move" => parse_move_command(&rest, cmd),
@@ -235,6 +245,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
         "poise_redo" => Ok(WmCommand::Redo),
         "poise_engine" => parse_workspace_engine(&rest, cmd),
         "floating_snap" => parse_floating_snap(&rest, cmd),
+        "poise_window_zoom" => parse_window_zoom(&rest, cmd),
         "poise_window_scale" => parse_window_scale(&rest, cmd),
         "poise_layout" => parse_engine_command(&rest)
             .map(WmCommand::Layout)
@@ -289,15 +300,18 @@ fn parse_split(rest: &[&str]) -> Result<WmCommand, ParseCommandError> {
 }
 
 fn parse_border(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
-    match rest.first().copied() {
-        Some("none") => Ok(WmCommand::SetBorderNone(true)),
-        Some("pixel" | "normal" | "csd") if rest.len() > 1 => border_width(rest)
-            .map(WmCommand::SetBorderWidth)
-            .ok_or_else(|| bad_value("border", rest, "must be 0 to 20")),
-        Some("pixel" | "normal" | "csd") => Ok(WmCommand::SetBorderNone(false)),
-        Some("toggle") => Ok(WmCommand::ToggleBorder),
-        _ => Err(ParseCommandError::Unknown(full.to_string())),
+    let word = rest.first().copied().unwrap_or_default();
+    if word == "toggle" {
+        return Ok(WmCommand::ToggleBorder);
     }
+    let border = Border::parse(word).ok_or_else(|| ParseCommandError::Unknown(full.to_string()))?;
+    let width = if border != Border::None && rest.len() > 1 {
+        let width = border_width(rest);
+        Some(width.ok_or_else(|| bad_value("border", rest, "must be 0 to 20"))?)
+    } else {
+        None
+    };
+    Ok(WmCommand::SetBorder { border, width })
 }
 
 fn parse_title_colors(
@@ -440,19 +454,13 @@ fn parse_workspace_title(rest: &[&str]) -> Result<WmCommand, ParseCommandError> 
 }
 
 fn parse_workspace_engine(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
-    match rest.first().copied() {
-        Some("manual" | "manual-tree") => {
-            Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::ManualTree))
-        }
-        Some("master-stack" | "master") => {
-            Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::MasterStack))
-        }
-        Some("scrolling" | "scroll" | "strip") => {
-            Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::Scrolling))
-        }
-        Some("dwindle" | "bsp") => Ok(WmCommand::SetWorkspaceEngine(LayoutEngineKind::Dwindle)),
-        _ => Err(ParseCommandError::Unknown(full.to_string())),
+    if matches!(rest.first(), Some(&("floating" | "float"))) {
+        return Ok(WmCommand::FloatWorkspace);
     }
+    let named = |kind: &LayoutEngineKind| rest.first().is_some_and(|w| kind.words().contains(w));
+    let kind = ALL_LAYOUTS.into_iter().find(named);
+    kind.map(WmCommand::SetWorkspaceEngine)
+        .ok_or_else(|| ParseCommandError::Unknown(full.to_string()))
 }
 
 fn parse_floating_snap(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
@@ -464,6 +472,24 @@ fn parse_floating_snap(rest: &[&str], full: &str) -> Result<WmCommand, ParseComm
         Some("toggle") => Ok(WmCommand::SetFloatingSnap(None)),
         _ => Err(ParseCommandError::Unknown(full.to_string())),
     }
+}
+
+fn parse_window_zoom(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
+    let unknown = || ParseCommandError::Unknown(full.to_string());
+    let [word] = rest else {
+        return Err(unknown());
+    };
+    if *word == "reset" {
+        return Ok(WmCommand::SetWindowZoom(None));
+    }
+    let number = word.trim_end_matches('%').parse::<f32>();
+    let value = number.ok().filter(|v| v.is_finite()).ok_or_else(unknown)?;
+    let change = if word.starts_with(['+', '-']) {
+        Adjust::By(value)
+    } else {
+        Adjust::Set(value)
+    };
+    Ok(WmCommand::SetWindowZoom(Some(change)))
 }
 
 fn parse_window_scale(rest: &[&str], full: &str) -> Result<WmCommand, ParseCommandError> {
@@ -626,6 +652,7 @@ fn parse_move_command(rest: &[&str], full: &str) -> Result<WmCommand, ParseComma
             }) if tail.is_empty() => Ok(WmCommand::MoveDirectionBy {
                 direction,
                 px: value,
+                beyond: Beyond::Output,
             }),
             _ => Err(ParseCommandError::Invalid(
                 "Invalid distance specified".to_string(),

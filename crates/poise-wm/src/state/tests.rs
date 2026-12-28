@@ -7,6 +7,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::command::{Direction, SplitOrientation};
+use crate::layout::{ALL_LAYOUTS, LayoutEngineKind};
 
 fn output_power(wm: &WmState, name: &str) -> bool {
     let out = wm.outputs.values().find(|o| o.name == name);
@@ -292,8 +293,7 @@ enum TxOp {
     SwitchWs(u8),
     MoveToWs(u8),
     SetLayout(LayoutMode),
-    MasterStack,
-    ManualTree,
+    Layout(LayoutEngineKind),
 }
 
 fn tx_op_strategy() -> impl Strategy<Value = TxOp> {
@@ -314,8 +314,7 @@ fn tx_op_strategy() -> impl Strategy<Value = TxOp> {
         Just(TxOp::SetLayout(LayoutMode::SplitV)),
         Just(TxOp::SetLayout(LayoutMode::Tabbed)),
         Just(TxOp::SetLayout(LayoutMode::Stacked)),
-        Just(TxOp::MasterStack),
-        Just(TxOp::ManualTree),
+        prop::sample::select(&ALL_LAYOUTS[..]).prop_map(TxOp::Layout),
     ]
 }
 
@@ -333,8 +332,7 @@ fn tx_op_to_cmd(op: &TxOp) -> WmCommand {
         TxOp::SwitchWs(n) => WmCommand::FocusWorkspace(n.to_string()),
         TxOp::MoveToWs(n) => WmCommand::MoveToWorkspace(n.to_string()),
         TxOp::SetLayout(l) => WmCommand::SetLayout(*l),
-        TxOp::MasterStack => WmCommand::SetWorkspaceEngine(LayoutEngineKind::MasterStack),
-        TxOp::ManualTree => WmCommand::SetWorkspaceEngine(LayoutEngineKind::ManualTree),
+        TxOp::Layout(kind) => WmCommand::SetWorkspaceEngine(*kind),
     }
 }
 
@@ -533,7 +531,10 @@ fn for_window_dispatches_arbitrary_sway_commands_once_per_window() {
     assert_eq!(wm.workspaces[&ws_pip].name, "3");
     let n_pip = wm.window_to_node[&w_pip];
     assert!(wm.containers[&n_pip].sticky);
-    assert!(wm.containers[&n_pip].as_leaf().unwrap().border_none);
+    assert_eq!(
+        wm.containers[&n_pip].as_leaf().unwrap().border,
+        Some(poise_types::Border::None)
+    );
 
     // Moving w_pip back to workspace 1 and changing title again must NOT re-trigger rule2.
     let (_, res) = wm.run_commands(r#"[app_id="firefox"] move container to workspace 1"#);

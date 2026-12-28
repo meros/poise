@@ -34,8 +34,9 @@ sharing, and log out. This is an early version (0.10): see [Limitations](#limita
   it. `poise --check-config` names lines with a mistake and lines without effect. See
   [docs/SWAY_PARITY.md](docs/SWAY_PARITY.md) and [docs/SETTINGS.md](docs/SETTINGS.md).
 - **Layouts.** Sway's manual tree is the default; dwindle (as in Hyprland), master-stack and a
-  scrolling strip can be chosen per workspace ([docs/LAYOUTS.md](docs/LAYOUTS.md)). A dragged
-  floating window snaps to halves and quarters. Drag a tiled window with `floating_modifier` and
+  scrolling strip can be chosen per workspace ([docs/LAYOUTS.md](docs/LAYOUTS.md)). A workspace
+  can also be a floating desktop, with title bars and maximise. A dragged floating window snaps to halves
+  and quarters. Drag a tiled window with `floating_modifier` and
   the left button, with a preview of where it lands.
 - **Look.** "Edge" is the default look ([docs/LOOK_EDGE.md](docs/LOOK_EDGE.md)): a coloured ring
   shows the focus, a shadow shows what floats and tabs are drawn on glass. SwayFX settings for

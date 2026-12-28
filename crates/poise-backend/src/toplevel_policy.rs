@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use poise_shell::{Decoration, Event, Request};
+use poise_shell::{DecorationWish, Event, Request};
 use poise_types::OutputId;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ObjectId;
@@ -19,8 +19,8 @@ use crate::state::PoiseState;
 pub struct ToplevelPolicy {
     /// Surfaces that asked for fullscreen before their first commit, with the output they named.
     early_fullscreen: HashMap<ObjectId, Option<OutputId>>,
-    /// `xdg-decoration` modes asked for before the first commit.
-    decoration_wishes: HashMap<ObjectId, Option<Decoration>>,
+    /// What `xdg-decoration` asked for before the first commit.
+    decoration_wishes: HashMap<ObjectId, DecorationWish>,
     /// The output a toplevel will open on, as its first configure had it.
     opens_on: HashMap<ObjectId, OutputId>,
 }
@@ -53,16 +53,19 @@ impl ToplevelPolicy {
     }
 
     /// The decoration wish of a toplevel that has not mapped, left in place.
-    pub(crate) fn decoration_wish(&self, surface: &ObjectId) -> Option<Decoration> {
-        self.decoration_wishes.get(surface).copied().flatten()
+    pub(crate) fn decoration_wish(&self, surface: &ObjectId) -> DecorationWish {
+        self.decoration_wishes
+            .get(surface)
+            .copied()
+            .unwrap_or_default()
     }
 
-    pub(crate) fn wish_decoration(&mut self, surface: ObjectId, wish: Option<Decoration>) {
+    pub(crate) fn wish_decoration(&mut self, surface: ObjectId, wish: DecorationWish) {
         self.decoration_wishes.insert(surface, wish);
     }
 
-    pub(crate) fn take_decoration_wish(&mut self, surface: &ObjectId) -> Option<Decoration> {
-        self.decoration_wishes.remove(surface).flatten()
+    pub(crate) fn take_decoration_wish(&mut self, surface: &ObjectId) -> DecorationWish {
+        self.decoration_wishes.remove(surface).unwrap_or_default()
     }
 }
 

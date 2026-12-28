@@ -199,7 +199,7 @@ fn quad_params(transform: &Mat4, size: (f32, f32), out: [f32; 2]) -> shaders::qu
 }
 
 fn clip_params(clip: Option<Squircle>) -> (f32, f32) {
-    clip.map_or((0.0, 2.0), |c| (c.radius, c.exponent))
+    clip.map_or((0.0, 2.0), Squircle::signed)
 }
 
 const fn rgba(c: LinearRgba) -> [f32; 4] {

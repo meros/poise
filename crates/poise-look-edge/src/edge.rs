@@ -9,6 +9,7 @@
 //! its colour: the renderer blends an outline's opacity as clients and the mockup do, in sRGB,
 //! and a colour's alpha in linear light.
 
+mod bar;
 mod brush;
 mod fade;
 mod palette;
@@ -18,11 +19,13 @@ mod strips;
 use std::collections::BTreeMap;
 
 use poise_desktop::{
-    Badge, Desktop, FrameKind, GroupId, Item, Motion, NoticeStyle, Placement, PreviewKind, SpaceId,
+    Badge, Desktop, FrameKind, GroupId, Item, Motion, NoticeStyle, Part, Placement, PreviewKind,
+    SpaceId,
 };
-use poise_math::{LinearRgba, Rect, Srgba};
+use poise_math::{LinearRgba, Point, Rect, Srgba};
 use poise_scene::{
-    HeavySides, NodeView, SceneGraph, SceneNodeId, SceneNodeKind, TextFont, Transition,
+    Corner, HeavySides, Hold, NodeView, SceneGraph, SceneNodeId, SceneNodeKind, TextFont,
+    Transition,
 };
 use poise_shell::Edges;
 use poise_types::{
@@ -31,8 +34,9 @@ use poise_types::{
 
 use crate::SceneReconciler;
 use crate::opening::Opening;
-use crate::reconciler::{ReconcilerConfig, remove_aux_node, shadow_rect};
-use brush::{Brush, Pane, TagNodes, remove_pane, remove_tag};
+use crate::reconciler::{ReconcilerConfig, remove_aux_node, shadow_part};
+use bar::Bar;
+use brush::{Brush, How, Pane, TagNodes, remove_pane, remove_tag, wider};
 use fade::{Fade, lerp};
 use palette::{Paint, Palette, Ring, Tone, hex, outside_line};
 use panels::{Panel, dimming};
@@ -89,6 +93,11 @@ const BLACK: Srgba = hex(0x00_0000);
 
 /// Height of one row of titles with the room below it.
 pub(crate) fn row_height(config: &ReconcilerConfig) -> f32 {
+    bar_height(config) + STRIP_GAP
+}
+
+/// Height of a tab strip, and of the title bar of a floating window.
+pub(crate) fn bar_height(config: &ReconcilerConfig) -> f32 {
     let font = config.text_measure.as_ref().map_or(0.0, |m| {
         m.line_height(&TextFont::default(), text_px(config))
     });
@@ -97,7 +106,7 @@ pub(crate) fn row_height(config: &ReconcilerConfig) -> f32 {
         // As the default strip has it, at least 4 px above and below the text in its pill.
         _ => STRIP_H.max(font + 4.0 * STRIP_INSET),
     };
-    strip.ceil() + STRIP_GAP
+    strip.ceil()
 }
 
 fn text_px(config: &ReconcilerConfig) -> f32 {
@@ -173,6 +182,8 @@ struct EdgeWindow {
     lift: Fade<f32>,
     /// How much of [`WindowDim`] lies over it.
     dim: Fade<f32>,
+    /// How much of the window shows: less of one that a search leaves out.
+    shows: Fade<f32>,
     urgent_since: Option<u64>,
     /// Lifted only because it moves: look again when it arrives.
     moving: bool,
@@ -186,15 +197,17 @@ struct EdgeWindow {
     pin: Pane,
     pin_parts: [Option<SceneNodeId>; 4],
     tag: TagNodes,
+    bar: Bar,
 }
 
 impl EdgeWindow {
-    fn new(ring: Ring, palette: u32, lift: f32, dim: f32) -> Self {
+    fn new(ring: Ring, palette: u32, lift: f32, dim: f32, shows: f32) -> Self {
         Self {
             ring: Fade::at(ring, STATE_MS),
             palette,
             lift: Fade::at(lift, LIFT_MS),
             dim: Fade::at(dim, STATE_MS),
+            shows: Fade::at(shows, STATE_MS),
             urgent_since: None,
             moving: false,
             line: None,
@@ -206,6 +219,7 @@ impl EdgeWindow {
             pin: Pane::default(),
             pin_parts: [None; 4],
             tag: TagNodes::default(),
+            bar: Bar::default(),
         }
     }
 
@@ -217,6 +231,8 @@ impl EdgeWindow {
             || !self.ring.done()
             || !self.lift.done()
             || !self.dim.done()
+            || self.bar.changes()
+            || !self.shows.done()
             || self.urgent_since.is_some_and(|t| t != BREATHED)
     }
 }
@@ -292,6 +308,17 @@ impl EdgeState {
         self.previews.iter().filter_map(|(_, panel)| panel.group)
     }
 
+    /// The part of the frame of `window` that is `local` in `node`.
+    pub(crate) fn part_at(
+        &self,
+        scene: &SceneGraph,
+        window: WindowId,
+        node: SceneNodeId,
+        local: Point,
+    ) -> Option<Part> {
+        self.windows.get(&window)?.bar.part_at(scene, node, local)
+    }
+
     /// The glass of the tag on `window`.
     pub(crate) fn tag_node(&self, window: WindowId) -> Option<SceneNodeId> {
         self.windows.get(&window)?.tag.pane.glass
@@ -353,6 +380,8 @@ pub(crate) struct EdgeFrame {
     contact: WindowShadow,
     /// The colour over the window, and how much of it.
     dim: (Srgba, f32),
+    /// How much of the window shows.
+    pub(crate) shows: f32,
 }
 
 /// The dot of an agent's tag: its hue says what the agent does.
@@ -509,13 +538,18 @@ impl SceneReconciler {
         } else {
             p.frame.style.dim_inactive.unwrap_or(style.dim.amount)
         };
+        let hovered = self.hovered_button();
+        let hovered = hovered
+            .filter(|(w, _)| *w == p.window)
+            .map(|(_, part)| part);
+        let shows = p.view.map_or(1.0, |v| v.opacity);
         // The new window is not drawn yet, and this one has not made room for it.
         let waits = self.settle.is_held(p.window);
         let w = self
             .edge
             .windows
             .entry(p.window)
-            .or_insert_with(|| EdgeWindow::new(ring, palettes, lift, dim));
+            .or_insert_with(|| EdgeWindow::new(ring, palettes, lift, dim, shows));
         if border_w > 0.0
             && !fullscreen
             && let Some(opens) = p.opens_at
@@ -540,6 +574,8 @@ impl SceneReconciler {
         }
         w.dim.head_in(dim, ring_ms, turns, now_ms);
         w.lift.head(lift, animate, now_ms);
+        w.bar.hover(hovered, ring_ms, turns, now_ms);
+        w.shows.head_in(shows, STATE_MS, animate, now_ms);
         w.moving = crossing;
         w.urgent_since = match w.urgent_since {
             _ if !p.urgent => None,
@@ -563,14 +599,7 @@ impl SceneReconciler {
             style.dim.unfocused
         };
         let dim = w.dim.draw(now_ms);
-        let changes = w.changes();
-        if changes != self.edge.changing.contains(&p.window) {
-            if changes {
-                self.edge.changing.push(p.window);
-            } else {
-                self.edge.changing.retain(|w| *w != p.window);
-            }
-        }
+        let shows = w.shows.draw(now_ms);
         EdgeFrame {
             heavy: heavy.map(Box::new),
             ring: ring.color,
@@ -579,10 +608,11 @@ impl SceneReconciler {
             shadow,
             contact,
             dim: (dim_color, dim),
+            shows,
         }
     }
 
-    /// Draw the lines, the marks and the tags of `p` in its group.
+    /// Draw the title bar, the lines, the marks and the tags of `p` in its group.
     pub(crate) fn draw_edge_window(
         &mut self,
         scene: &mut SceneGraph,
@@ -590,85 +620,92 @@ impl SceneReconciler {
         frame: &EdgeFrame,
         at: &Place,
         glass: &BTreeMap<String, LayerEffects>,
+        now_ms: u64,
     ) {
         let Some(mut w) = self.edge.windows.remove(&p.window) else {
             return;
         };
         let palette = self.palette();
         let tone = palette.tone;
-        let spring = at.animate.then_some(at.spring);
-        let framed = at.visible && at.parts > 0.001 && at.border_w > 0.0;
+        let framed = at.visible && at.parts > 0.001 && at.framed;
         let config = &self.config;
-        let shape = |radius: f32| (radius > 0.0).then(|| config.window_corner(radius));
-        // A sharp corner stays sharp on the lines around it.
-        let around = |radius: f32| shape(if radius > 0.0 { radius + 1.0 } else { 0.0 });
-        let inner = (at.radius - at.border_w).max(0.0);
         let parts = at.parts * at.opacity;
         let lines = if config.edge.settings.lines {
             parts
         } else {
             0.0
         };
+        let with = How::With;
 
         // The line outside the ring takes no room: it lies in the gap.
         let (color, strength) = frame.ring_line;
         Draw::line(
             (color, strength * frame.ring_opacity * lines),
-            at.outer.expand(1.0 + at.ring_out),
+            wider(1.0),
             0,
         )
-        .clip(around(at.radius + at.ring_out))
-        .put(scene, at.group, &mut w.line, framed, spring);
+        .corner(Corner::Ring(1.0))
+        .put(scene, at.group, &mut w.line, framed, with(Hold::Ring));
         // The hairline lies under the ring, on the inside of the room that the ring has.
         let (color, strength) = palette.hairline;
-        Draw::line((color, strength * lines), at.content.expand(1.0), 0)
-            .clip(around(inner))
+        Draw::line((color, strength * lines), wider(1.0), 0)
+            .corner(Corner::Inner(1.0))
             .put(
                 scene,
                 at.group,
                 &mut w.hairline,
                 framed && frame.ring_opacity < 0.999,
-                spring,
+                with(Hold::Inside),
             );
         // Beside the ring it would be a second line.
         let (rim, strength) = palette.rim;
         let rim = (rim, strength * (1.0 - frame.ring_opacity) * lines);
-        Draw::line(rim, at.content, 2)
-            .clip(shape(inner))
-            .put(scene, at.group, &mut w.rim, framed, spring);
+        Draw::line(rim, wider(0.0), 2)
+            .corner(Corner::Inner(0.0))
+            .put(scene, at.group, &mut w.rim, framed, with(Hold::Inside));
 
         let contact = SceneNodeKind::WindowShadow {
             color: frame.contact.color,
             blur_radius: frame.contact.blur_radius,
             offset: frame.contact.offset,
         };
-        Draw::new(contact, shadow_rect(at.outer, &frame.contact), -1)
+        let [left, top, right, bottom] = shadow_part(&frame.contact).by;
+        let room = Rect::new(left, top, right - left, bottom - top);
+        Draw::new(contact, room, -1)
             .opacity(at.opacity)
-            .clip(shape(at.radius))
+            .corner(Corner::Outer(0.0))
             .put(
                 scene,
                 at.group,
                 &mut w.contact,
                 at.visible && frame.contact.color.a > 0.001,
-                spring,
+                with(Hold::Outer),
             );
 
         // Over the content, and nothing at all where nothing is dimmed.
         let (color, strength) = frame.dim;
         if strength > 0.001 {
             let over = dimming(color, strength);
-            Draw::solid(LinearRgba { a: 1.0, ..over }, at.content, 1)
+            Draw::solid(LinearRgba { a: 1.0, ..over }, wider(0.0), 3)
                 .opacity(over.a * at.opacity)
-                .clip(shape(inner))
-                .put(scene, at.group, &mut w.dimmer, at.visible, spring);
+                .corner(Corner::Inner(0.0))
+                .put(
+                    scene,
+                    at.group,
+                    &mut w.dimmer,
+                    at.visible,
+                    with(Hold::Inside),
+                );
         } else {
             remove_aux_node(scene, &mut w.dimmer);
         }
 
         let brush = self.brush(glass);
+        self.draw_bar(scene, p, at, &brush, &mut w.bar, now_ms);
         if p.sticky && framed {
-            let pin = Rect::new(at.outer.center().x - 12.0, at.outer.y - 8.0, 24.0, 16.0);
-            brush.pane(scene, at.group, &mut w.pin, pin, 8.0, 4, true, spring);
+            let pin = Rect::new(-12.0, -8.0, 24.0, 16.0);
+            let how = with(Hold::TopMiddle);
+            brush.pane(scene, at.group, &mut w.pin, pin, 8.0, 4, true, how);
             let (x, y) = (pin.x + 7.0, pin.y + 3.0);
             // Head, neck, plate and needle, 10 px in all.
             let parts = [
@@ -680,7 +717,7 @@ impl SceneReconciler {
             for (rect, slot) in parts.into_iter().zip(&mut w.pin_parts) {
                 Draw::solid(tone.ink.to_linear(), rect, 5)
                     .round(0.5)
-                    .put(scene, at.group, slot, true, spring);
+                    .put(scene, at.group, slot, true, how);
             }
         } else {
             remove_pane(scene, &mut w.pin);
@@ -698,29 +735,34 @@ impl SceneReconciler {
             fits.then_some((badge, text, width))
         });
         if let Some((badge, text, width)) = tag {
-            let rect = Rect::new(
-                at.outer.right() - 14.0 - width,
-                at.outer.bottom() - 14.0 - 28.0,
-                width,
-                28.0,
-            );
+            let rect = Rect::new(-14.0 - width, -14.0 - 28.0, width, 28.0);
+            let how = with(Hold::BottomRight);
             let words = (Some(badge_dot(badge, &tone)), text.as_str(), "");
-            brush.tag(scene, at.group, &mut w.tag, rect, words, 4, true, spring);
+            brush.tag(scene, at.group, &mut w.tag, rect, words, 4, true, how);
         } else {
             remove_tag(scene, &mut w.tag);
+        }
+        let changes = w.changes();
+        if changes != self.edge.changing.contains(&p.window) {
+            if changes {
+                self.edge.changing.push(p.window);
+            } else {
+                self.edge.changing.retain(|w| *w != p.window);
+            }
         }
         self.edge.windows.insert(p.window, w);
     }
 
     /// Take the titles of `group` out of the picture they are drawn in, all under one node that is
-    /// shown by a view, and give that. `None`: none are drawn.
+    /// shown by a view, and give that and where they are laid out. `None`: none are drawn.
     pub(crate) fn lift_strip(
         &self,
         group: GroupId,
         scene: &mut SceneGraph,
         now_ms: u64,
-    ) -> Option<SceneNodeId> {
-        let nodes: Vec<SceneNodeId> = self.edge.strips.get(&group)?.nodes();
+    ) -> Option<(SceneNodeId, Rect)> {
+        let strip = self.edge.strips.get(&group)?;
+        let (nodes, bar): (Vec<SceneNodeId>, _) = (strip.nodes(), strip.bar);
         let first = nodes.iter().find_map(|id| scene.get(*id))?;
         let (parent, rect) = (first.parent?, first.local_rect);
         let holder = scene.add_node(parent, GROUP, rect);
@@ -730,7 +772,7 @@ impl SceneReconciler {
             scene.reparent(id, holder);
         }
         scene.reparent_view(holder, scene.root);
-        Some(holder)
+        Some((holder, bar))
     }
 
     /// The node that what is in `space` hangs under.

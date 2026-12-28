@@ -8,8 +8,8 @@ use poise_desktop::{Desktop, LookMetrics, Motion, Placement, PreviewKind};
 use poise_math::{Point, Rect};
 use poise_wm::desktop::DesktopCache;
 use poise_wm::{
-    ContainerKind, DropTarget, LayoutMode, NodeId, Over, WindowId, WmCommand, WmEvent, WmSnapshot,
-    WmState, WorkspaceId,
+    ALL_LAYOUTS, ContainerKind, Drop, LayoutEngineKind, LayoutMode, NodeId, Over, Spot, WindowId,
+    WmCommand, WmEvent, WmSnapshot, WmState, WorkspaceId,
 };
 use proptest::prelude::*;
 
@@ -299,7 +299,7 @@ fn another_output_and_an_empty_one() {
     desk.carry("a", second);
     let landing = desk.wm.tiled_drag().and_then(|d| d.landing().copied());
     let (target, landing) = landing.expect("an empty workspace is a target");
-    assert!(matches!(target, DropTarget::Workspace(_)));
+    assert!(matches!(target, Drop::Tile { at: Spot::New, .. }));
     assert_eq!(landing.rect, Rect::new(1000.0, 0.0, 1000.0, 500.0));
     desk.wm.end_tiled_drag();
     assert_eq!((desk.on(0), desk.on(1)), ("H[b]".into(), "H[a*]".into()));
@@ -571,7 +571,8 @@ fn windows_that_come_and_go_during_the_drag() {
     let gone = desk.window("c");
     desk.wm.close_window(gone);
     let (target, _) = *desk.wm.tiled_drag().and_then(|d| d.landing()).expect("b");
-    assert_eq!(target, DropTarget::Swap(desk.node("b")));
+    let at = Spot::Instead(desk.window("b"));
+    assert!(matches!(target, Drop::Tile { at: spot, .. } if spot == at));
     desk.wm.end_tiled_drag();
     assert_eq!(desk.on(0), "H[b a*]");
 
@@ -587,14 +588,22 @@ fn windows_that_come_and_go_during_the_drag() {
 
 #[test]
 fn a_master_and_its_stack() {
-    let stack = &format!("{ROW}; open d; poise_engine master-stack");
+    let stack = format!("{ROW}; open d; poise_engine master-stack");
     for (name, onto, at, order) in [
-        ("d", "a", (0.5, 0.5), "H[d* b c a]"),
-        ("d", "a", (0.5, 0.05), "H[d* a b c]"),
-        ("a", "c", (0.5, 0.95), "H[b c a* d]"),
-        ("d", "c", (0.05, 0.9), "H[a b c d*]"),
+        ("d", "a", (0.5, 0.5), "d b c a"),
+        ("d", "a", (0.5, 0.05), "d a b c"),
+        ("a", "c", (0.5, 0.95), "b c a d"),
+        ("d", "c", (0.05, 0.9), "a b c d"),
     ] {
-        gives(stack, name, onto, at, order);
+        let mut desk = Desk::build(&stack);
+        desk.drop(name, part(desk.rect(onto), at.0, at.1));
+        let mut names = ["a", "b", "c", "d"];
+        // The master is in the left column alone.
+        names.sort_by_key(|n| (desk.rect(n).x as i32, desk.rect(n).y as i32));
+        assert_eq!(names.join(" "), order, "{name} at {at:?} of {onto}");
+        assert_eq!(desk.wm.focused_window(), Some(desk.window(name)));
+        // The layout has that order. The tree is for when it is manual again.
+        assert_eq!(desk.on(0).replace('*', ""), "H[a b c d]");
     }
 }
 
@@ -658,9 +667,9 @@ fn a_focused_window_moved_into_a_split_of_a_stacked_workspace_is_seen() {
     assert_eq!(desk.on(0), "S[a V[b] c*]");
     let (window, container) = (desk.window("c"), desk.node("b"));
     let side = poise_wm::Direction::Up;
-    let target = DropTarget::Beside { container, side };
+    let to = Drop::Tree { container, side };
     let mut dropped = desk.wm.clone();
-    dropped.apply(WmCommand::DropWindow { window, target });
+    dropped.apply(WmCommand::DropWindow { window, to });
     assert!(dropped.is_window_visible(window));
 
     desk.run("open d; focus up; move up");
@@ -683,7 +692,7 @@ fn an_output_that_goes_takes_the_target_with_it() {
     assert_eq!(desk.on(0), before);
 }
 
-const COMMANDS: [&str; 16] = [
+const COMMANDS: [&str; 22] = [
     "splitv",
     "splith",
     "layout tabbed",
@@ -700,27 +709,32 @@ const COMMANDS: [&str; 16] = [
     "resize grow width 10 ppt",
     "focus output O0",
     "focus output O1",
+    "poise_layout stack_zoom toggle",
+    "poise_layout column_width cycle",
+    "poise_layout scroll 300",
+    "poise_layout consume left",
+    "poise_layout preselect up",
+    "poise_layout balance",
 ];
 
 /// A desk that opens windows and runs commands in some order.
-fn desks() -> impl Strategy<Value = (Vec<Option<usize>>, u8, f32)> {
+fn desks() -> impl Strategy<Value = (Vec<Option<usize>>, LayoutEngineKind, f32)> {
     let step = prop_oneof![
         2 => Just(None),
         3 => (0..COMMANDS.len()).prop_map(Some),
     ];
     let steps = prop::collection::vec(step, 2..24);
-    (steps, 0..6u8, prop_oneof![Just(0.0f32), Just(10.0)])
+    let layout = prop_oneof![
+        Just(LayoutEngineKind::ManualTree),
+        prop::sample::select(&ALL_LAYOUTS[..]),
+    ];
+    (steps, layout, prop_oneof![Just(0.0f32), Just(10.0)])
 }
 
-fn random_desk((steps, engine, gap): &(Vec<Option<usize>>, u8, f32)) -> Desk {
+fn random_desk((steps, engine, gap): &(Vec<Option<usize>>, LayoutEngineKind, f32)) -> Desk {
     let mut desk = Desk::build("");
     desk.wm.set_gaps(*gap, 0.0);
-    match engine {
-        0 => desk.run("poise_engine scrolling"),
-        1 => desk.run("poise_engine master-stack"),
-        2 => desk.run("poise_engine dwindle"),
-        _ => {}
-    }
+    desk.wm.apply(WmCommand::SetWorkspaceEngine(*engine));
     for (i, step) in steps.iter().enumerate() {
         match step {
             None => {
@@ -747,7 +761,9 @@ proptest! {
         which in any::<prop::sample::Index>(),
         points in prop::collection::vec((0.0f32..2000.0, 0.0f32..500.0), 8),
     ) {
-        let desk = random_desk(&desk);
+        let mut desk = random_desk(&desk);
+        // Undo gives no strip back to a hand.
+        desk.wm.run_commands("poise_layout scroll end");
         let tiles: Vec<WindowId> = (desk.wm.window_to_node.keys().copied())
             .filter(|w| desk.wm.is_draggable_tile(*w))
             .collect();
@@ -770,7 +786,7 @@ proptest! {
                 return Err(TestCaseError::fail(format!("{target:?} is not possible\n{}", desk.all())));
             };
 
-            let outcome = wm.apply_transaction("drop", vec![WmCommand::DropWindow { window, target }]);
+            let outcome = wm.apply_transaction("drop", vec![WmCommand::DropWindow { window, to: target }]);
             prop_assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
             prop_assert!(outcome.checkpoint_id.is_some(), "{target:?} changed nothing\n{}", desk.all());
             if let Err(error) = wm.check_invariants() {
@@ -782,11 +798,9 @@ proptest! {
             }
             prop_assert_eq!(wm.focused_window(), Some(window));
             prop_assert!(wm.is_window_visible(window), "{target:?} hid it\n{}", desk.all());
-            let ws = &wm.workspaces[&wm.window_workspace(window).expect("workspace")];
-            let scrolled = ws.engine_state.engine(ws.layout_engine).viewport().map_or(0.0, |v| v.x);
-            let rect = wm.window_rect(window).expect("rect");
-            prop_assert!(landing.rect.approx_eq(Rect::new(rect.x - scrolled, rect.y, rect.w, rect.h), 0.01));
-            prop_assert_eq!(landing.workspace, ws.id);
+            let rect = wm.screen_rect(wm.window_to_node[&window]).expect("rect");
+            prop_assert!(landing.rect.approx_eq(rect, 0.01));
+            prop_assert_eq!(Some(landing.workspace), wm.window_workspace(window));
 
             prop_assert!(wm.undo().is_some());
             prop_assert!(before.structural_eq(&WmSnapshot::capture(&wm)), "undo brings all back");

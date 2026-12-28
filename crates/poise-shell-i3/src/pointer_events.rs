@@ -1,15 +1,21 @@
 //! The pointer as contract 1 hands it to the i3 shell: motion, buttons and the wheel,
-//! and focus that follows the mouse. What the pointer holds is in [`crate::carry`].
+//! and focus that follows the mouse. What the pointer holds is in [`crate::hold`].
 
 use poise_config::{FocusFollowsMouse, InputAction};
 use poise_math::{Point, Rect};
+use poise_scene::SceneGraph;
 use poise_shell::{Axis, Effect, Effects, Engine, Handled, Modifiers};
 use poise_types::{OutputId, WindowId};
-use poise_wm::WmCommand;
+use poise_wm::{Adjust, WindowCriteria, WmCommand};
 
 use crate::ShellI3;
-use crate::mode::{InputEvent, ModeOutcome, PointerButton};
-use crate::pointer::DragEdges;
+use crate::hold::{On, Owner};
+use crate::mode::{InputEvent, ModeOutcome, PointerButton, on_panel};
+use crate::pointer::{BTN_MIDDLE, DragEdges};
+use crate::stage::Pressed;
+
+/// How far a click of the wheel scrolls, for a device that only tells how far.
+const WHEEL_CLICK: f64 = 15.0;
 
 /// Where the pointer was last, for focus that follows it.
 pub(crate) type PointerOver = (Option<WindowId>, Option<OutputId>);
@@ -24,31 +30,55 @@ impl ShellI3 {
         self.ai.record_human_input(eng.now_ms());
         self.wm.pointer = Some(at);
         let quiet = std::mem::take(&mut self.pointer_quiet);
-        if self.carry_to(eng, at, fx) || self.carry_seam(eng, at, fx) {
+        if self.hold_moves(eng, at, fx) {
             return Handled::Yes;
         }
-        let outcome = self.dispatch_routed(eng, InputEvent::PointerMotion { pos: at }, fx);
+        // It hits the scene as last drawn: the engine settles it first while something moves.
+        let outcome =
+            (self.route_input(&InputEvent::PointerMotion { pos: at }, eng.scene())).outcome;
+        if outcome == ModeOutcome::Consumed {
+            fx.push(Effect::Redraw);
+        }
         if self.pointer_motion(eng.scene(), at) {
             fx.push(Effect::Redraw);
         }
         // The shell's menu and its notice take the pointer from the window below them.
         if self.pointer_over_menu(eng.scene(), at) || self.on_config_notice(at) {
             self.leave_seam(fx);
+            self.point_at_edge(eng, None, fx);
             return Handled::Yes;
         }
-        let ModeOutcome::ForwardToClient { hit } = outcome else {
+        let ModeOutcome::ForwardToClient { .. } = outcome else {
             self.leave_seam(fx);
+            self.point_at_edge(eng, None, fx);
             return Handled::Yes;
         };
         if self.hover_seam(eng, at, fx) {
+            self.edge_cursor_at(eng.scene(), None);
             return Handled::Yes;
         }
+        self.point_at_edge(eng, Some(at), fx);
         // Focus follows the mouse for windows; an exclusive layer surface keeps the keyboard.
         if !quiet && self.config.focus_follows_mouse.is_enabled() && !eng.world().seat().layer_focus
         {
-            self.focus_follows_pointer(eng, at, hit.and_then(|h| h.window_id), fx);
+            let window = self.in_sight_at(eng.scene(), at);
+            self.focus_follows_pointer(eng, at, window, fx);
         }
         Handled::No
+    }
+
+    /// The cursor says which edge of a floating window is at `at`.
+    fn point_at_edge(&mut self, eng: &dyn Engine, at: Option<Point>, fx: &mut Effects) {
+        if let Some(shape) = self.edge_cursor_at(eng.scene(), at) {
+            fx.push(Effect::CursorShape(shape));
+        }
+    }
+
+    /// The window at `at` that can get the focus from the pointer: not one behind another tab, whose
+    /// title is there, as in sway.
+    fn in_sight_at(&self, scene: &SceneGraph, at: Point) -> Option<WindowId> {
+        self.window_at(scene, at)
+            .filter(|w| self.wm.is_window_visible(*w))
     }
 
     /// Focus what the pointer is over, honoring `focus_follows_mouse yes|always`.
@@ -81,7 +111,7 @@ impl ShellI3 {
         // entered nothing, as in sway, so the focus stays, for example with a workspace that
         // went to another output.
         let came_to_pointer = was_at.is_some_and(|was| {
-            let window = poise_input::hit_test(eng.scene(), was).and_then(|h| h.window_id);
+            let window = self.in_sight_at(eng.scene(), was);
             (window, output_at(was)) == under
         });
         if came_to_pointer && !always {
@@ -110,101 +140,169 @@ impl ShellI3 {
         modifiers: Modifiers,
         fx: &mut Effects,
     ) -> Handled {
-        let now = eng.now_ms();
-        self.ai.record_human_input(now);
+        self.ai.record_human_input(eng.now_ms());
         self.no_tap();
-        if !pressed && self.holds_floating() {
-            self.end_drag(eng, fx);
-            return Handled::Yes;
-        }
-        if let Some(held) = self.tile_button() {
-            // Another button changes nothing while the tile is held.
-            if !pressed && held == button {
-                self.drop_tile(eng, fx);
-            }
-            return Handled::Yes;
-        }
-        if let Some(held) = self.seam_button() {
-            if !pressed && held == button {
-                self.drop_seam(eng, at, fx);
-            }
-            return Handled::Yes;
-        }
-        if self.config_notice_button(button, pressed, at) {
-            fx.push(Effect::Redraw);
-            return Handled::Yes;
-        }
-        // Configured `floating_modifier` + Left/Right drag to move/resize floating windows, and
-        // tiles.
-        if pressed
-            && self.stage.overview().is_none()
-            && let Some(is_resize) = self.floating_modifier_drag(button, modifiers)
-            && let Some(win) = poise_input::hit_test(eng.scene(), at).and_then(|h| h.window_id)
-        {
-            let edges = |rect: Rect, pointer: Point| {
-                is_resize.then(|| {
-                    let center = rect.center();
-                    let left = pointer.x < center.x;
-                    let top = pointer.y < center.y;
-                    DragEdges {
-                        left,
-                        right: !left,
-                        top,
-                        bottom: !top,
-                    }
-                })
-            };
-            if self.begin_drag(eng, win, edges, fx)
-                || (is_resize && self.hold_tile_edges(eng, win, button, fx))
-                || (!is_resize && self.begin_tile_drag(eng, win, button, fx))
-            {
+        if !pressed {
+            if self.button_up(eng, button, fx) {
                 return Handled::Yes;
             }
+            // It hits the scene as it is now.
+            self.settle_scene(eng, fx);
+            return Handled::No;
         }
-        // In the overview a window goes where the pointer takes it, or is clicked.
-        if pressed && button == 0x110 && self.begin_picture_drag(eng, at, button, fx) {
+        // Another button changes nothing while something is held.
+        if !self.owner.is_free() {
             return Handled::Yes;
         }
-        // A drag that holds no button (Move or Size from the system menu) ends with the next
-        // click: the press is eaten here and its release ends the drag above.
-        if pressed && self.holds_floating() {
+        let on = On::Nothing;
+        self.hold(Owner::Press { button, at, on }, fx);
+        if self.press(eng, button, at, modifiers, fx) {
             return Handled::Yes;
         }
-        if pressed && self.press_seam(eng, button, at, fx) {
-            return Handled::Yes;
+        self.hold(Owner::Free, fx);
+        Handled::No
+    }
+
+    /// Whose the press of `button` at `at` is, the first that wants it. The shell has it as an
+    /// [`Owner::Press`] on nothing, and what takes it makes something else of that. `false`: it is
+    /// the client's.
+    fn press(
+        &mut self,
+        eng: &mut dyn Engine,
+        button: u32,
+        at: Point,
+        modifiers: Modifiers,
+        fx: &mut Effects,
+    ) -> bool {
+        if self.press_config_notice(at) {
+            fx.push(Effect::Redraw);
+            return true;
+        }
+        if !self.stage.on_desktop() {
+            return self.press_on_stage(eng, button, at, fx);
+        }
+        if self.system_menu.is_none()
+            && (self.press_with_modifiers(eng, button, at, modifiers, fx)
+                || self.press_seam(eng, button, at, fx))
+        {
+            return true;
         }
         // The parts the look drew (title bars, resize borders, slots, the system-menu box) and
         // the system menu.
-        if let Some(actions) = self.pointer_button(eng.scene(), at, button, pressed, now) {
+        let now = eng.now_ms();
+        if let Some(actions) = self.pointer_button(eng.scene(), at, button, now, fx) {
             self.run_actions(eng, actions, fx);
-            return Handled::Yes;
+            return true;
         }
-        if pressed {
-            self.focus_on_press(eng, at, fx);
+        self.press_on_client(eng, button, at, fx)
+    }
+
+    /// Where the workspaces are not on the desktop, a window goes where the pointer takes it, or is
+    /// clicked. A panel works as always.
+    fn press_on_stage(
+        &mut self,
+        eng: &mut dyn Engine,
+        button: u32,
+        at: Point,
+        fx: &mut Effects,
+    ) -> bool {
+        match self.stage.press(eng.scene(), at, button, &self.wm) {
+            Pressed::Panel => return self.press_on_client(eng, button, at, fx),
+            Pressed::Window(window) => self.press_is_on(On::Window(window), fx),
+            Pressed::Taken(commands) => self.go(eng, commands, fx),
         }
-        let button = match button {
-            0x110 => PointerButton::Left,
-            0x111 => PointerButton::Right,
-            0x112 => PointerButton::Middle,
-            other => PointerButton::Other(other),
+        true
+    }
+
+    /// What a press means with modifiers, before the desktop and the client get it:
+    /// `floating_modifier` with the left and the right button moves and resizes a floating window
+    /// or a tile from anywhere in it, and the middle button with the keys for a zoom takes that of
+    /// the window back. What the wheel means with them is in
+    /// [`Self::wheel_with_modifiers`].
+    fn press_with_modifiers(
+        &mut self,
+        eng: &mut dyn Engine,
+        button: u32,
+        at: Point,
+        modifiers: Modifiers,
+        fx: &mut Effects,
+    ) -> bool {
+        if button == BTN_MIDDLE && self.zooms_with(modifiers) {
+            let window = self.window_at(eng.scene(), at);
+            if let Some(window) = window {
+                self.zoom(eng, window, None, fx);
+            }
+            return window.is_some();
+        }
+        let Some(is_resize) = self.floating_modifier_drag(button, modifiers) else {
+            return false;
         };
+        let Some(win) = self.window_at(eng.scene(), at) else {
+            return false;
+        };
+        let edges = |rect: Rect, pointer: Point| {
+            is_resize.then(|| {
+                let center = rect.center();
+                let left = pointer.x < center.x;
+                let top = pointer.y < center.y;
+                DragEdges {
+                    left,
+                    right: !left,
+                    top,
+                    bottom: !top,
+                }
+            })
+        };
+        if self.begin_drag(eng, win, edges, fx) {
+            true
+        } else if is_resize {
+            self.hold_tile_edges(eng, win, button, fx)
+        } else {
+            let is_tile = self.wm.is_draggable_tile(win);
+            if is_tile {
+                self.press_is_on(On::Window(win), fx);
+            }
+            is_tile
+        }
+    }
+
+    /// The press goes to what is below it: that gets the focus. Returns whether it is the shell's.
+    fn press_on_client(
+        &mut self,
+        eng: &mut dyn Engine,
+        button: u32,
+        at: Point,
+        fx: &mut Effects,
+    ) -> bool {
+        self.focus_on_press(eng, at, fx);
+        self.settle_scene(eng, fx);
         let event = InputEvent::PointerButton {
             pos: at,
-            button,
-            pressed,
+            button: match button {
+                0x110 => PointerButton::Left,
+                0x111 => PointerButton::Right,
+                0x112 => PointerButton::Middle,
+                other => PointerButton::Other(other),
+            },
+            pressed: true,
         };
-        let outcome = self.dispatch_routed(eng, event, fx);
-        let forward = matches!(
-            outcome,
-            ModeOutcome::ForwardToClient { .. }
-                | ModeOutcome::Action(InputAction::Wm(WmCommand::FocusWindow(_)))
-        );
-        Handled::from_bool(!forward)
+        match self.route_input(&event, eng.scene()).outcome {
+            ModeOutcome::ForwardToClient { .. } => false,
+            ModeOutcome::Consumed => {
+                fx.push(Effect::Redraw);
+                true
+            }
+            ModeOutcome::Action(action) => {
+                let focuses = matches!(action, InputAction::Wm(WmCommand::FocusWindow(_)));
+                self.execute_input_action(eng, action, fx);
+                !focuses
+            }
+        }
     }
 
     /// A click focuses the output it is on and brings a floating window to the front.
     fn focus_on_press(&mut self, eng: &mut dyn Engine, at: Point, fx: &mut Effects) {
-        let window = poise_input::hit_test(eng.scene(), at).and_then(|hit| hit.window_id);
+        let window = self.window_at(eng.scene(), at);
         let output = eng
             .world()
             .outputs()
@@ -225,16 +323,20 @@ impl ShellI3 {
         eng: &mut dyn Engine,
         axis: Axis,
         at: Point,
+        modifiers: Modifiers,
         fx: &mut Effects,
     ) -> Handled {
         self.ai.record_human_input(eng.now_ms());
         self.no_tap();
-        if self.on_config_notice(at) {
+        if self.on_config_notice(at) || self.pointer_over_menu(eng.scene(), at) {
             return Handled::Yes;
         }
-        // In the overview only a panel scrolls.
-        if self.stage.overview().is_some() {
-            return Handled::from_bool(!crate::overview::on_panel(eng.scene(), at));
+        // Elsewhere than on the desktop only a panel scrolls.
+        if !self.stage.on_desktop() {
+            return Handled::from_bool(!on_panel(eng.scene(), at));
+        }
+        if self.owner.is_free() && self.wheel_with_modifiers(eng, axis, at, modifiers, fx) {
+            return Handled::Yes;
         }
         // The wheel over a tab bar cycles its tabs without scrolling the client.
         self.settle_scene(eng, fx);
@@ -247,32 +349,70 @@ impl ShellI3 {
         }
     }
 
-    /// Let the engine settle and draw, so that what follows hits the scene as it is now.
-    fn settle_scene(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
-        fx.push(Effect::Redraw);
-        eng.settle(self, fx);
-    }
-
-    /// An input event through the modes, as the engine ran it before step 8. A button settles
-    /// the scene first; a motion hits the scene as last drawn (the engine settles it first
-    /// while something moves).
-    fn dispatch_routed(
+    /// What the wheel means with modifiers on the desktop, before a tab bar and the client get it,
+    /// as [`Self::press_with_modifiers`] says it for the buttons: it zooms the window at `at`, ten
+    /// percent for a click of the wheel.
+    fn wheel_with_modifiers(
         &mut self,
         eng: &mut dyn Engine,
-        event: InputEvent,
+        axis: Axis,
+        at: Point,
+        modifiers: Modifiers,
         fx: &mut Effects,
-    ) -> ModeOutcome {
-        if !matches!(event, InputEvent::PointerMotion { .. }) {
-            self.settle_scene(eng, fx);
+    ) -> bool {
+        // The fingers went up: what is left of a click counts no more, and the app that they
+        // scrolled before the keys went down has to know.
+        if axis.horizontal == 0.0 && axis.vertical == 0.0 {
+            self.pointer.zooming = (None, 0.0);
+            return false;
         }
-        let routed = self.route_input(&event, eng.scene());
-        self.run_actions(eng, routed.actions, fx);
-        let outcome = routed.outcome;
-        match &outcome {
-            ModeOutcome::Action(action) => self.execute_input_action(eng, action.clone(), fx),
-            ModeOutcome::Consumed => fx.push(Effect::Redraw),
-            ModeOutcome::ForwardToClient { .. } | ModeOutcome::Pop { .. } => {}
+        if !self.zooms_with(modifiers) {
+            return false;
         }
-        outcome
+        let Some(window) = self.window_at(eng.scene(), at) else {
+            return false;
+        };
+        let clicks = if axis.vertical_v120 == 0 {
+            axis.vertical / WHEEL_CLICK
+        } else {
+            f64::from(axis.vertical_v120) / 120.0
+        };
+        if self.pointer.zooming.0 != Some(window) {
+            self.pointer.zooming = (Some(window), 0.0);
+        }
+        self.pointer.zooming.1 -= clicks;
+        let whole = self.pointer.zooming.1.trunc();
+        if whole != 0.0 {
+            self.pointer.zooming.1 -= whole;
+            self.zoom(eng, window, Some(Adjust::By(whole as f32 * 10.0)), fx);
+        }
+        true
+    }
+
+    fn zooms_with(&self, modifiers: Modifiers) -> bool {
+        self.config.zoom_keys().is_some_and(|k| modifiers.has(k))
+    }
+
+    fn zoom(
+        &mut self,
+        eng: &mut dyn Engine,
+        window: WindowId,
+        change: Option<Adjust>,
+        fx: &mut Effects,
+    ) {
+        // Without a window to name, the command would be for all of them.
+        let Some(node) = self.wm.window_to_node.get(&window) else {
+            return;
+        };
+        let command = WmCommand::WithCriteria {
+            criteria: Box::new(WindowCriteria {
+                con_id: Some(node.raw()),
+                ..WindowCriteria::default()
+            }),
+            same_match: false,
+            inner: Box::new(WmCommand::SetWindowZoom(change)),
+        };
+        let events = self.wm.apply(command);
+        self.handle_wm_events(eng, events, fx);
     }
 }

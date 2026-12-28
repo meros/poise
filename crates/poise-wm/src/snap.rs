@@ -134,7 +134,7 @@ impl WmState {
             .snap
             .start
             .is_some_and(|s| (s.w - rect.w).abs() < 0.5 && (s.h - rect.h).abs() < 0.5);
-        let Some(pointer) = self.pointer.filter(|_| is_move && self.snap.enabled) else {
+        let Some(pointer) = self.pointer.filter(|_| is_move) else {
             self.snap.preview = None;
             return rect;
         };
@@ -147,13 +147,7 @@ impl WmState {
             && rect.w > 0.0
             && rect.h > 0.0
         {
-            self.snap.unsnap = Some(Unsnap {
-                size,
-                grab: (
-                    ((pointer.x - rect.x) / rect.w).clamp(0.0, 1.0),
-                    ((pointer.y - rect.y) / rect.h).clamp(0.0, 1.0),
-                ),
-            });
+            self.snap_out(size, rect);
         }
         let rect = match self.snap.unsnap {
             Some(Unsnap { size, grab }) => {
@@ -165,6 +159,10 @@ impl WmState {
             }
             None => rect,
         };
+        if !self.snap.enabled {
+            self.snap.preview = None;
+            return rect;
+        }
         self.snap.preview = self.output_at(pointer).and_then(|output| {
             let o = self.outputs.get(&output)?;
             let b = o.rect;
@@ -190,7 +188,22 @@ impl WmState {
         rect
     }
 
-    /// The drag of `top` is given up: it settles back into `rect`, where it was.
+    /// The drag in progress takes a window from `rect`, where it filled a place: it has `size`
+    /// again, with the same part of it under the pointer.
+    pub(crate) fn snap_out(&mut self, size: Size, rect: Rect) {
+        let Some(pointer) = self.pointer.filter(|_| !rect.is_empty()) else {
+            return;
+        };
+        self.snap.unsnap = Some(Unsnap {
+            size,
+            grab: (
+                ((pointer.x - rect.x) / rect.w).clamp(0.0, 1.0),
+                ((pointer.y - rect.y) / rect.h).clamp(0.0, 1.0),
+            ),
+        });
+    }
+
+    /// The drag of `top` is given up: it settles back into `rect`, where it was with its frame.
     pub(crate) fn snap_cancel(&mut self, top: NodeId, rect: Rect) {
         self.snap.start = None;
         self.snap.preview = None;

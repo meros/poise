@@ -4,13 +4,17 @@ use std::path::Path;
 
 use poise_types::{LookKind, Setting, TitleClass, TitleColors};
 use poise_wm::{
-    BORDER_NORMAL, FocusWrapping, HideEdgeBorders, LayoutMode, NoEffect, ParseCommandError,
-    SmartBorders, SmartGaps, WorkspaceAssignment, is_word_of_sway_only, parse_assign_rule,
-    parse_for_window_rule, parse_gap, parse_private_layer, parse_sway_commands, set_gap,
+    BORDER_CSD, BORDER_NORMAL, FocusWrapping, HideEdgeBorders, LayoutMode, NoEffect,
+    ParseCommandError, SmartBorders, SmartGaps, WorkspaceAssignment, is_word_of_sway_only,
+    parse_assign_rule, parse_for_window_rule, parse_gap, parse_private_layer, parse_sway_commands,
+    set_gap,
 };
 
 use super::words::strip_exec_prefix;
-use super::{At, ParseCtx, Refused, parse_floating_modifier, parse_size_pair, parse_sway_bool};
+use super::{
+    At, ParseCtx, Refused, parse_floating_modifier, parse_size_pair, parse_sway_bool,
+    parse_zoom_modifier,
+};
 use crate::{FocusFollowsMouse, FocusOnWindowActivation, PoiseConfig, XwaylandMode};
 
 const MOUSE_WARPING: NoEffect = NoEffect {
@@ -87,14 +91,29 @@ impl ParseCtx {
             "hide_edge_borders" => self.hide_edge_borders(d),
             name if Setting::NAMES.contains(&name) => {
                 self.setting(name, d.args, d.at);
-                if name.starts_with("default_") && matches!(value, Some("normal" | "csd")) {
-                    self.no_effect(d.at, BORDER_NORMAL);
+                match (name, value) {
+                    ("default_border", Some("normal")) => self.no_effect(d.at, BORDER_NORMAL),
+                    ("default_border" | "default_floating_border", Some("csd")) => {
+                        self.no_effect(d.at, BORDER_CSD);
+                    }
+                    _ => {}
                 }
             }
             "floating_modifier" => {
                 let modifier = parse_floating_modifier(d.args);
                 let message = "invalid floating_modifier directive";
                 self.set(d, modifier, message, |c, m| c.floating_modifier = m);
+            }
+            "poise_zoom_modifier" => {
+                let keys = value.and_then(parse_zoom_modifier);
+                self.set(
+                    d,
+                    keys,
+                    "expected modifiers such as Mod4+Ctrl, or none",
+                    |c, m| {
+                        c.zoom_modifier = m;
+                    },
+                );
             }
             "floating_minimum_size" => {
                 let size = parse_size_pair(d.args);

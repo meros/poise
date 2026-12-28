@@ -356,7 +356,7 @@
                 cp ${./dev/test-check-crate-deps.py} test-check-crate-deps.py
                 python3 test-check-crate-deps.py
                 python3 check-crate-deps.py --metadata metadata.json \
-                  --allowlist ${./dev/crate-deps-allowlist.txt}
+                  --allowlist ${./dev/crate-deps-allowlist.txt} --wm ${./crates/poise-wm/src}
                 mkdir tree
                 ln -s ${./docs} tree/docs
                 ln -s ${./crates} tree/crates

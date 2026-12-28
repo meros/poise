@@ -5,7 +5,8 @@ Smithay gives it the protocols, KMS, libinput and libseat. The window tree, the 
 renderer's frame and the look are Poise's own.
 
 This page says which part does what. The contracts between the parts are in
-[ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md).
+[ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md), and the principles behind layouts, input and motion in
+[PUT_PLACE_FOLLOW.md](PUT_PLACE_FOLLOW.md).
 
 - [The crates](#the-crates)
 - [Which file to open](#which-file-to-open)
@@ -69,13 +70,16 @@ beside it: the file says what the parts share. Paths here start in `crates/`.
 | What a command is called | `poise-wm/src/command/parse.rs` |
 | What a command does | `poise-wm/src/exec/`: a file for `move`, `focus`, `resize`, `layout`, `floating` and the rest |
 | Where a new window goes | `poise-wm/src/placement.rs` and `poise-wm/src/state/windows.rs` |
-| A layout | `poise-wm/src/layout/`, and [LAYOUTS.md](LAYOUTS.md) |
+| A layout | `poise-wm/src/layout/`, and [LAYOUTS.md](LAYOUTS.md); sway's tree: `poise-wm/src/tree_layout.rs` |
+| What a command asks of a layout, tree or not | `poise-wm/src/arrangement.rs`; what moves tiles: `poise-wm/src/arrangement/change.rs` |
 | Which key does what | `poise-shell-i3/src/bindings.rs` (decides), `poise-backend/src/keys.rs` (reads and forwards) |
+| What the pointer holds, and what ends that | `poise-shell-i3/src/hold.rs`; whose a press is: `poise-shell-i3/src/pointer_events.rs` |
 | Moving a window with the pointer | `poise-shell-i3/src/carry.rs`; where a tile lands: `poise-wm/src/tiled_drop.rs` |
 | Swipes on the touchpad | `poise-shell-i3/src/gesture.rs` and `poise-shell-i3/src/swipe.rs` |
+| How the workspaces are shown | `poise-shell-i3/src/stage.rs`; from a workspace to the screen and back: `poise-desktop/src/camera.rs` |
 | The overview | `poise-shell-i3/src/overview.rs` (what it does), `poise-look-edge/src/overview.rs` (how it looks) |
 | Rings, title bars, tabs, colours | `poise-look-edge/src/edge.rs` and `poise-look-edge/src/edge/` |
-| How windows move | `poise-look-edge/src/reconciler.rs`; the springs: `poise-math/src/spring.rs` |
+| How windows move | `poise-look-edge/src/reconciler.rs`; the motions: `poise-scene/src/motion.rs`, `frame.rs` (a window's geometry), `poise-math/src/motion.rs` (the formula) |
 | When a new layout shows | `poise-backend/src/transaction.rs` (the settle rule) |
 | A Wayland protocol | `poise-backend/src/protocols/`, or by subject in `poise-backend/src/state/` |
 | The session lock | `poise-backend/src/state/lock.rs` and `poise-backend/src/session_lock.rs` |
@@ -108,13 +112,14 @@ beside it: the file says what the parts share. Paths here start in `crates/`.
 
 `poise-wm` holds sway's model: outputs, workspaces, a tree of split, tabbed and stacked containers,
 floating windows, the scratchpad, marks, rules and focus history. It is compared with a real sway in
-tests: see [SWAY_PARITY.md](SWAY_PARITY.md). Each workspace may use another layout engine: see
+tests: see [SWAY_PARITY.md](SWAY_PARITY.md). Each workspace may use another layout: see
 [LAYOUTS.md](LAYOUTS.md). `src/desktop/` turns the state into the `Desktop` that the look draws.
 
 ## The scene
 
 `poise-scene` keeps one graph of nodes for all screens. Each node has a rect, a transform, an
-opacity, a clip with round corners, and a goal that a spring takes it to.
+opacity and a clip with round corners. What moves has a goal and the rest of the way to it, a formula of
+the scene's clock: see [Motion and velocity](ENGINE_AND_SHELL.md#motion-and-velocity).
 
 - A window's buffers live in a store beside the graph. Several nodes can show the same window
   without a copy, and the client does not notice.
@@ -126,8 +131,12 @@ opacity, a clip with round corners, and a goal that a spring takes it to.
 Hit-testing walks the scene as last drawn and turns the pointer's place back through each node's
 transform. So a window that is drawn small, moved or cloned takes clicks where it is seen.
 
-The overview (`OverviewMode`, `poise-shell-i3/src/overview.rs`) changes what is drawn and takes the
-input while it is up. The window tree changes only when the user picks something.
+The stage (`poise-shell-i3/src/stage.rs`) shows the workspaces in other places, for a swipe or the
+overview. The rest of the shell asks it one thing, whether this is the desktop, and hands it the input
+when it is not. The window tree changes only when the user picks something.
+
+The buttons of the pointer have one owner at a time, and one function ends what it holds
+([who has the pointer](ENGINE_AND_SHELL.md#who-has-the-pointer)).
 
 ## Drawing
 

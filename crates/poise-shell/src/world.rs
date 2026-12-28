@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use poise_math::{Point, Rect};
 use poise_types::{DisabledOutput, OutputId, OutputModeInfo, OutputTransform, WindowId};
 
-use crate::Decoration;
+use crate::DecorationWish;
 
 /// The engine's description of everything a shell may read.
 #[derive(Debug, Clone, Default)]
@@ -49,8 +49,8 @@ pub struct WindowInfo {
     /// In logical pixels; 0 means no limit in that direction, as in `xdg_toplevel.set_min_size`.
     pub min_size: (i32, i32),
     pub max_size: (i32, i32),
-    /// What the client asked for with `xdg-decoration`, if it asked.
-    pub wished_decoration: Option<Decoration>,
+    /// What the client asked for with `xdg-decoration`.
+    pub decoration: DecorationWish,
     /// The client wants attention. Poise keeps no urgency yet, so this stays `false`.
     pub urgent: bool,
     /// The committed window geometry, in logical pixels.
@@ -107,7 +107,7 @@ pub struct WindowChanges {
     pub size_limits: bool,
     pub size: bool,
     pub has_content: bool,
-    pub wished_decoration: bool,
+    pub decoration: bool,
     /// The client made the window a modal dialog or a plain one again (`xdg_dialog_v1`).
     pub modal: bool,
 }
@@ -121,7 +121,7 @@ impl WindowChanges {
             || self.size_limits
             || self.size
             || self.has_content
-            || self.wished_decoration
+            || self.decoration
             || self.modal
     }
 }
@@ -335,7 +335,7 @@ impl World {
             size_limits: before.min_size != window.min_size || before.max_size != window.max_size,
             size: before.size != window.size,
             has_content: before.has_content != window.has_content,
-            wished_decoration: before.wished_decoration != window.wished_decoration,
+            decoration: before.decoration != window.decoration,
             modal: before.modal != window.modal,
         }
     }

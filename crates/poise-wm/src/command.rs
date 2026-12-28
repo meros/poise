@@ -6,7 +6,9 @@ mod rules;
 mod words;
 
 use poise_shell::input_settings::InputChange;
-use poise_types::{BadValue, HideCursor, LookKind, Privacy, Setting, TitleClass, TitleColors};
+use poise_types::{
+    BadValue, Border, HideCursor, LookKind, Privacy, Setting, TitleClass, TitleColors,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -189,6 +191,19 @@ pub enum SwapTarget {
     Mark(String),
 }
 
+/// Where a container goes with `move <direction>` that is at the edge of its workspace.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Beyond {
+    /// To what the next output that way shows, and the user goes along.
+    #[default]
+    Output,
+    /// To this workspace, which is in sight, as in the overview. The user stays.
+    Workspace(crate::WorkspaceId),
+    /// Nothing is in sight there.
+    Nothing,
+}
+
 /// Atomic commands accepted by `WmState`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum WmCommand {
@@ -235,7 +250,10 @@ pub enum WmCommand {
     /// `layout default`: back to the split layout from before `tabbed` or `stacking`.
     LayoutDefault,
     LayoutToggle(LayoutToggle),
+    /// `poise_engine <name>`: how the tiles of the workspace are laid out. Windows open as tiles.
     SetWorkspaceEngine(LayoutEngineKind),
+    /// `poise_engine floating`: windows open floating on the workspace.
+    FloatWorkspace,
     /// `poise_layout ...`: a command for the engine of the focused workspace.
     Layout(EngineCommand),
     /// `floating_snap on|off|toggle`: snap dragged floating windows to output edges and corners.
@@ -246,15 +264,9 @@ pub enum WmCommand {
     MoveDirectionBy {
         direction: Direction,
         px: f32,
-    },
-    /// A `move <direction>` in the overview, where every workspace is in sight: at the edge of its
-    /// workspace the container goes to `beyond`, and the user stays where they are. No text
-    /// command says this.
-    MoveShown {
-        direction: Direction,
-        px: f32,
-        /// `None`: nothing is shown further that way.
-        beyond: Option<crate::WorkspaceId>,
+        /// No text command says another one than [`Beyond::Output`].
+        #[serde(default)]
+        beyond: Beyond,
     },
     MovePosition {
         target: PositionTarget,
@@ -271,15 +283,20 @@ pub enum WmCommand {
         #[serde(default)]
         global: bool,
     },
+    /// `poise_maximize [enable|disable|toggle]`: a floating window fills the space that the panels
+    /// leave. `None` toggles.
+    SetMaximised(Option<bool>),
     ToggleSticky,
     SetSticky(bool),
     /// `urgent enable|disable`: the window asks for attention, or no longer.
     SetUrgent(bool),
-    SetBorderNone(bool),
-    /// `border toggle`: a border, or none.
+    /// `border normal|pixel|none [<width>]`.
+    SetBorder {
+        border: Border,
+        width: Option<f32>,
+    },
+    /// `border toggle`: no border, or what the window has without a rule.
     ToggleBorder,
-    /// `border pixel <n>`: a border of this width around the window.
-    SetBorderWidth(f32),
     /// `opacity [set|plus|minus] <n>`.
     SetOpacity(Adjust),
     /// `dim_inactive <n>`: how much the window is dimmed without focus.
@@ -301,6 +318,9 @@ pub enum WmCommand {
     /// `poise_window_scale <factor>|+d|-d|reset`: show the window at another scale than its
     /// layout rect, live and without telling the client.
     SetWindowScale(Adjust),
+    /// `poise_window_zoom <percent>|+n|-n|reset`: show the window at this many percent in its place,
+    /// with as much more or less room for its app. `None` is `reset`: as its layout has it.
+    SetWindowZoom(Option<Adjust>),
     /// Register a `for_window [criteria] <command>` rule at runtime.
     ForWindow(Box<WindowRule>),
     /// Toggle or set `hide_lone_tab` (`hide_lone_tab on|off|enable|disable|toggle`).
@@ -358,7 +378,7 @@ pub enum WmCommand {
     /// Put a dragged tile where the pointer let it go, and focus it. No text command says this.
     DropWindow {
         window: WindowId,
-        target: crate::tiled_drop::DropTarget,
+        to: crate::tiled_drop::Drop,
     },
     /// `resize grow|shrink <edge> [<amount> [or <amount>]]`; shrinking is a negative amount.
     Resize {

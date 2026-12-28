@@ -15,7 +15,7 @@ use crate::SceneReconciler;
 use crate::reconciler::remove_aux_node;
 
 /// Room beside the title in a pill.
-const PILL_PAD: f32 = 12.0;
+pub(super) const PILL_PAD: f32 = 12.0;
 
 const PILL_GAP: f32 = 2.0;
 
@@ -45,6 +45,8 @@ impl Pill {
 pub(super) struct Strip {
     pane: Pane,
     pub(super) pills: Vec<Pill>,
+    /// Where it is, or goes.
+    pub(super) bar: Rect,
     seen: bool,
 }
 
@@ -73,7 +75,7 @@ impl SceneReconciler {
         scene: &mut SceneGraph,
         now_ms: u64,
     ) {
-        self.step_strip_flights(desktop, scene, now_ms);
+        self.step_strip_flights(desktop, scene);
         let mut strips = std::mem::take(&mut self.edge.strips);
         for strip in strips.values_mut() {
             strip.seen = false;
@@ -109,18 +111,18 @@ impl SceneReconciler {
                 continue;
             }
             let parent = flight.map_or_else(|| self.space_parent(g.space, scene), |f| f.node);
-            // In a picture they glide as the windows there do.
-            let glides = parent == scene.root
-                || flight.is_some()
-                || travels
-                || (g.space.and_then(|s| desktop.space(s))).is_some_and(|s| s.picture.is_some());
             let z = self.heights[index];
-            let bar = bar_of(g);
             let fresh = !strips.contains_key(&g.id);
             let strip = strips.entry(g.id).or_default();
             strip.seen = true;
+            // It goes together with its windows, so it waits when they do.
+            let mut windows = g.slots.iter().filter_map(|slot| slot.window);
+            if fresh || !windows.any(|w| self.settle.is_held(w)) {
+                strip.bar = bar_of(g);
+            }
+            let bar = strip.bar;
             let spring = match self.spring_for(g.motion) {
-                Transition::Spring(spring) if glides && !fresh => Some(spring),
+                Transition::Spring(spring) if !fresh => Some(spring),
                 _ => None,
             };
             for id in strip.nodes() {

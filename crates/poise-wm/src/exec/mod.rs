@@ -15,9 +15,9 @@ mod resize;
 pub use floating::{FLOATING_MIN, Grab};
 pub use navigation::FocusWrapping;
 
-use poise_types::{Privacy, Setting};
+use poise_types::{Border, Privacy, Setting};
 
-use crate::command::{CommandError, WmCommand};
+use crate::command::{Beyond, CommandError, WmCommand};
 use crate::id::{NodeId, WorkspaceId};
 use crate::state::{ContainerChange, WmEvent, WmState};
 
@@ -122,15 +122,14 @@ impl WmState {
             WmCommand::SetLayout(mode) => self.change_layout(target, |_, _| Some(mode)),
             WmCommand::LayoutDefault => self.change_layout(target, |_, previous| previous),
             WmCommand::LayoutToggle(toggle) => self.toggle_layout(target, &toggle),
-            WmCommand::MoveDirection(dir) => self.move_direction(target, dir, 10.0, events),
-            WmCommand::MoveDirectionBy { direction, px } => {
-                self.move_direction(target, direction, px, events)
+            WmCommand::MoveDirection(dir) => {
+                self.move_direction(target, dir, 10.0, Beyond::Output, events)
             }
-            WmCommand::MoveShown {
+            WmCommand::MoveDirectionBy {
                 direction,
                 px,
                 beyond,
-            } => self.move_shown(target, direction, px, beyond, events),
+            } => self.move_direction(target, direction, px, beyond, events),
             WmCommand::MovePosition {
                 target: position,
                 absolute,
@@ -150,6 +149,7 @@ impl WmState {
             WmCommand::SetFullscreen { enable, global } => {
                 self.fullscreen_target(target, enable, global, events)
             }
+            WmCommand::SetMaximised(on) => self.maximise_target(target, on),
             WmCommand::ToggleSticky => self.sticky_target(target, None),
             WmCommand::SetSticky(on) => self.sticky_target(target, Some(on)),
             // Sway's `cmd_urgent` acts on a window, never on a container of them.
@@ -163,15 +163,12 @@ impl WmState {
                 self.mark_urgent(window, on);
                 Ok(())
             }
-            WmCommand::SetBorderNone(none) => {
-                self.edit_window(target, |meta| meta.border_none = none)
-            }
-            WmCommand::ToggleBorder => {
-                self.edit_window(target, |meta| meta.border_none = !meta.border_none)
-            }
-            WmCommand::SetBorderWidth(width) => self.edit_window(target, |meta| {
-                meta.border_none = false;
-                meta.border_width = Some(width);
+            WmCommand::SetBorder { border, width } => self.edit_window(target, |meta| {
+                meta.border = Some(border);
+                meta.border_width = width.or(meta.border_width);
+            }),
+            WmCommand::ToggleBorder => self.edit_window(target, |meta| {
+                meta.border = (meta.border != Some(Border::None)).then_some(Border::None);
             }),
             WmCommand::SetOpacity(adjust) => {
                 let now = self.first_window(target).map_or(1.0, |meta| meta.opacity);
@@ -242,8 +239,9 @@ impl WmState {
                     meta.view_scale = adjust.apply(meta.view_scale).clamp(min, max);
                 })
             }
+            WmCommand::SetWindowZoom(change) => self.zoom_window(target, change),
             WmCommand::SwapContainer(with) => self.swap_with(target, &with, events),
-            WmCommand::DropWindow { window, target } => self.drop_window(window, target, events),
+            WmCommand::DropWindow { window, to } => self.drop_window(window, to, events),
             WmCommand::Resize { edge, amount, or } => self.resize(target, edge, amount, or),
             WmCommand::ResizeSet { width, height } => self.resize_set(target, width, height),
             WmCommand::Mark { mark, add, toggle } => self.mark(target, &mark, add, toggle, events),

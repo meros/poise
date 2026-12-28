@@ -461,6 +461,21 @@ fn lock_for_a_while(d: &mut Desk, during: impl FnOnce(&Desk)) {
 }
 
 #[test]
+fn a_lock_gives_a_floating_window_back() {
+    let mut d = Desk::new(2);
+    d.run("floating enable; resize set 400 300; move position 100 100");
+    d.settle();
+    let rest = d.drawn();
+    let at = middle(rest[1]);
+    d.grab(at);
+    d.to((at.0 + 300.0, at.1 + 200.0));
+    d.comp.tick_ms(16.0);
+    assert!((d.drawn()[1][0] - rest[1][0]).abs() > 200.0);
+    lock_for_a_while(&mut d, |d| d.button(false));
+    assert_close(&d.drawn(), &rest);
+}
+
+#[test]
 fn a_lock_gives_the_tile_back() {
     let mut d = Desk::new(2);
     let start = d.told();

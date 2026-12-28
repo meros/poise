@@ -9,6 +9,7 @@
 use poise_desktop::{SeamMark, Seams};
 use poise_math::{Point, Rect};
 
+use crate::command::ResizeEdge;
 use crate::history::WmSnapshot;
 use crate::id::{NodeId, WindowId, WorkspaceId};
 use crate::state::{WmEvent, WmState};
@@ -48,6 +49,15 @@ impl Seam {
         if self.upright { center.x } else { center.y }
     }
 
+    /// The edge of what is before it that moves it.
+    pub(crate) const fn edge(&self) -> ResizeEdge {
+        if self.upright {
+            ResizeEdge::Right
+        } else {
+            ResizeEdge::Down
+        }
+    }
+
     /// Where the pointer has it.
     fn reach(&self) -> Rect {
         let grown = |gap: f32| ((REACH - gap) * 0.5).max(BESIDE);
@@ -74,6 +84,8 @@ pub(crate) struct SeamGrip {
     at: Point,
     /// From the pointer to the middle of the edges, once it holds them.
     held: Option<Point>,
+    /// They went somewhere since.
+    moved: bool,
 }
 
 impl SeamGrip {
@@ -108,22 +120,15 @@ pub struct SeamAxes {
 }
 
 impl WmState {
-    /// The edges between the tiles of `ws`, as it is shown.
-    #[must_use]
-    pub fn seams(&self, ws: WorkspaceId) -> Vec<Seam> {
+    pub(crate) fn tree_seams(&self, ws: WorkspaceId) -> Vec<Seam> {
         let mut out = Vec::new();
-        if self.is_flat(ws) {
-            return self
-                .ask_engine(ws, |engine, view| engine.seams(view))
-                .unwrap_or_default();
-        }
         if let Some(root) = self.root_of(ws) {
-            self.tree_seams(root, &mut out);
+            self.seams_below(root, &mut out);
         }
         out
     }
 
-    fn tree_seams(&self, id: NodeId, out: &mut Vec<Seam>) {
+    fn seams_below(&self, id: NodeId, out: &mut Vec<Seam>) {
         let Some(c) = self.containers.get(&id) else {
             return;
         };
@@ -131,7 +136,7 @@ impl WmState {
             None => return,
             Some(LayoutMode::Tabbed | LayoutMode::Stacked) => {
                 if let Some(shown) = self.active_child(id) {
-                    self.tree_seams(shown, out);
+                    self.seams_below(shown, out);
                 }
                 return;
             }
@@ -171,7 +176,7 @@ impl WmState {
             });
         }
         for &child in children {
-            self.tree_seams(child, out);
+            self.seams_below(child, out);
         }
     }
 
@@ -185,7 +190,7 @@ impl WmState {
         {
             return None;
         }
-        Some((ws, at.offset(self.strip_scroll(ws).unwrap_or(0.0), 0.0)))
+        Some((ws, self.to_canvas(ws, at)))
     }
 
     fn seams_at(&self, at: Point) -> Option<SeamGrip> {
@@ -231,6 +236,7 @@ impl WmState {
             level: pick(false),
             at,
             held: None,
+            moved: false,
         })
     }
 
@@ -242,10 +248,8 @@ impl WmState {
             .get(&window)
             .and_then(|id| self.containers.get(id))
             .is_some_and(|c| {
-                let x = at.x + self.strip_scroll(c.workspace).unwrap_or(0.0);
-                c.rect
-                    .expand(-REACH * 0.5 - 1.0)
-                    .contains(Point::new(x, at.y))
+                let at = self.to_canvas(c.workspace, at);
+                c.rect.expand(-REACH * 0.5 - 1.0).contains(at)
             })
     }
 
@@ -256,10 +260,8 @@ impl WmState {
         self.seam_axes()
     }
 
-    /// The pointer is on no edge any more. Returns whether it was, or held one.
+    /// The pointer, which holds no edge, is on none any more. Returns whether it was.
     pub fn leave_seams(&mut self) -> bool {
-        self.pin_strip(false);
-        self.seam_before = None;
         self.seam_grip.take().is_some()
     }
 
@@ -308,7 +310,6 @@ impl WmState {
             held: Some(held),
             ..grip
         });
-        self.pin_strip(true);
         true
     }
 
@@ -327,7 +328,7 @@ impl WmState {
         let Some(rect) = self.containers.get(&id).map(|c| c.rect) else {
             return false;
         };
-        let around = self.seams_around(workspace, id, rect);
+        let around = self.seams_around(workspace, id);
         let center = rect.center();
         let pick = |[near, far]: [Option<NodeId>; 2], low: bool| {
             if low { near.or(far) } else { far.or(near) }
@@ -339,6 +340,7 @@ impl WmState {
             level: pick(level, at.y < center.y),
             at,
             held: None,
+            moved: false,
         };
         if grip.upright.is_none() && grip.level.is_none() {
             return false;
@@ -347,59 +349,25 @@ impl WmState {
         self.hold_seams()
     }
 
-    /// The upright edges left and right of the tile `id`, and the level ones above and below it.
-    fn seams_around(&self, ws: WorkspaceId, id: NodeId, rect: Rect) -> [[Option<NodeId>; 2]; 2] {
-        if !self.is_flat(ws) {
-            return [LayoutMode::SplitH, LayoutMode::SplitV].map(|layout| {
-                let beside = |forward: bool| {
-                    std::iter::successors(Some(id), |n| self.parent_container(*n)).find_map(|n| {
-                        if self.parent(n).and_then(|p| self.layout_of(p)) != Some(layout) {
-                            return None;
-                        }
-                        let (at, all) = (self.sibling_index(n)?, self.siblings(n));
-                        if forward {
-                            (at + 1 < all.len()).then_some(n)
-                        } else {
-                            all.get(at.checked_sub(1)?).copied()
-                        }
-                    })
-                };
-                [beside(false), beside(true)]
-            });
-        }
-        let seams = self.seams(ws);
-        let find = |upright: bool, after: bool| {
-            let near = |a: f32, b: f32| (a - b).abs() < 1.0;
-            seams
-                .iter()
-                .find(|s| {
-                    let r = s.rect;
-                    let (touches, along) = if upright {
-                        let touches = if after {
-                            near(r.x, rect.right())
-                        } else {
-                            near(r.right(), rect.x)
-                        };
-                        (
-                            touches,
-                            r.y < rect.bottom() - 1.0 && r.bottom() > rect.y + 1.0,
-                        )
+    /// The upright edges left and right of the tile `id` in the tree, and the level ones above and
+    /// below it.
+    pub(crate) fn tree_seams_around(&self, id: NodeId) -> [[Option<NodeId>; 2]; 2] {
+        [LayoutMode::SplitH, LayoutMode::SplitV].map(|layout| {
+            let beside = |forward: bool| {
+                std::iter::successors(Some(id), |n| self.parent_container(*n)).find_map(|n| {
+                    if self.parent(n).and_then(|p| self.layout_of(p)) != Some(layout) {
+                        return None;
+                    }
+                    let (at, all) = (self.sibling_index(n)?, self.siblings(n));
+                    if forward {
+                        (at + 1 < all.len()).then_some(n)
                     } else {
-                        let touches = if after {
-                            near(r.y, rect.bottom())
-                        } else {
-                            near(r.bottom(), rect.y)
-                        };
-                        (
-                            touches,
-                            r.x < rect.right() - 1.0 && r.right() > rect.x + 1.0,
-                        )
-                    };
-                    s.upright == upright && touches && along
+                        all.get(at.checked_sub(1)?).copied()
+                    }
                 })
-                .map(|s| s.before)
-        };
-        [true, false].map(|upright| [find(upright, false), find(upright, true)])
+            };
+            [beside(false), beside(true)]
+        })
     }
 
     /// The pointer went to `at` with the edges it holds: they go along, as far as the tiles let
@@ -413,7 +381,7 @@ impl WmState {
         else {
             return events;
         };
-        let at = at.offset(self.strip_scroll(ws).unwrap_or(0.0), 0.0);
+        let at = self.to_canvas(ws, at);
         if let Some(grip) = &mut self.seam_grip {
             grip.at = at;
         }
@@ -426,31 +394,17 @@ impl WmState {
             }
         }
         if moved {
+            if let Some(grip) = &mut self.seam_grip {
+                grip.moved = true;
+            }
             self.mark_dirty(ws);
             self.finish_changes(&mut events);
         }
         events
     }
 
-    /// Move `seam` by `px`, or as far as there is room.
-    fn shift_seam(&mut self, ws: WorkspaceId, seam: &Seam, px: f32) -> bool {
-        use crate::command::ResizeEdge;
-        if px.abs() < 0.01 {
-            return false;
-        }
-        if self.is_flat(ws) {
-            let area = self.workspace_area(ws);
-            let (edge, length) = if seam.upright {
-                (ResizeEdge::Right, area.w)
-            } else {
-                (ResizeEdge::Down, area.h)
-            };
-            let ppt = px / length.max(1.0) * 100.0;
-            let step = self.with_engine(ws, |engine, view| {
-                engine.resize(view, seam.before, edge, ppt)
-            });
-            return step == Some(crate::layout::ResizeStep::Done);
-        }
+    /// Move `seam` of the tree by `px`, or as far as there is room.
+    pub(crate) fn shift_tree_seam(&mut self, seam: &Seam, px: f32) -> bool {
         let Some((after, total)) = self.across(seam) else {
             return false;
         };
@@ -473,6 +427,13 @@ impl WmState {
         };
         let total = length - gap * (siblings.len() - 1) as f32;
         (total > 0.0).then_some((after, total))
+    }
+
+    pub(crate) fn even_tree_seam(&mut self, seam: &Seam) {
+        if let Some((after, _)) = self.across(seam) {
+            let half = (seam.shares[0] + seam.shares[1]) * 0.5;
+            self.share_out(seam, after, [half; 2]);
+        }
     }
 
     fn share_out(&mut self, seam: &Seam, after: NodeId, shares: [f32; 2]) -> bool {
@@ -500,16 +461,8 @@ impl WmState {
         let before = WmSnapshot::capture(self);
         let seams = self.seams(ws);
         for key in keys.into_iter().flatten() {
-            let Some(seam) = seams.iter().find(|s| s.key() == key) else {
-                continue;
-            };
-            if self.is_flat(ws) {
-                self.with_engine(ws, |engine, view| {
-                    engine.even_seam(view, seam.before, seam.upright);
-                });
-            } else if let Some((after, _)) = self.across(seam) {
-                let half = (seam.shares[0] + seam.shares[1]) * 0.5;
-                self.share_out(seam, after, [half; 2]);
+            if let Some(seam) = seams.iter().find(|s| s.key() == key) {
+                self.even_seam(ws, seam);
             }
         }
         self.mark_dirty(ws);
@@ -521,9 +474,11 @@ impl WmState {
     /// The pointer lets the edges go: they stay, as one step to undo.
     pub fn drop_seams(&mut self) -> Vec<WmEvent> {
         let mut events = Vec::new();
-        let ws = self.seam_grip.take().map(|g| g.workspace);
-        self.unpin_strip(ws, &mut events);
-        if let Some(before) = self.seam_before.take() {
+        let grip = self.seam_grip.take();
+        self.settle_strip(grip.as_ref(), &mut events);
+        // What else changed meanwhile, such as a window that closed, is no resize.
+        let before = self.seam_before.take();
+        if let Some(before) = before.filter(|_| grip.is_some_and(|g| g.moved)) {
             self.commit_seams(*before, &mut events);
         }
         events
@@ -532,7 +487,8 @@ impl WmState {
     /// The edges go back to where the pointer took them.
     pub fn cancel_seams(&mut self) -> Vec<WmEvent> {
         let mut events = Vec::new();
-        let ws = self.seam_grip.take().map(|g| g.workspace);
+        let grip = self.seam_grip.take();
+        let ws = grip.as_ref().map(|g| g.workspace);
         let before = self.seam_before.take();
         if let (Some(ws), Some(before)) = (ws, before) {
             for (id, was) in &before.containers {
@@ -548,11 +504,12 @@ impl WmState {
                 && was.layout_engine == now.layout_engine
             {
                 now.engine_state = was.engine_state.clone();
+                now.engine_state.let_go();
             }
             self.mark_dirty(ws);
             self.finish_changes(&mut events);
         }
-        self.unpin_strip(ws, &mut events);
+        self.settle_strip(grip.as_ref(), &mut events);
         events
     }
 
@@ -579,17 +536,11 @@ impl WmState {
         });
     }
 
-    /// Whether the strip under the held edges stands still: scrolling to the focused column would
-    /// pull the edge from under the pointer.
-    fn pin_strip(&mut self, pinned: bool) {
-        if let Some(ws) = self.seam_grip.as_ref().map(|g| g.workspace) {
-            self.with_engine(ws, |engine, _| engine.pin_viewport(pinned));
-        }
-    }
-
-    fn unpin_strip(&mut self, ws: Option<WorkspaceId>, events: &mut Vec<WmEvent>) {
-        let Some(ws) = ws else { return };
-        if self.with_engine(ws, |engine, _| engine.pin_viewport(false)) == Some(true) {
+    /// `grip` let go. A strip stood still under the held edges, as scrolling to the focused column
+    /// would pull them from under the pointer; now it shows that column again.
+    fn settle_strip(&mut self, grip: Option<&SeamGrip>, events: &mut Vec<WmEvent>) {
+        let held = grip.filter(|g| g.held.is_some()).map(|g| g.workspace);
+        if let Some(ws) = held.filter(|ws| self.viewport(*ws).is_some()) {
             self.mark_dirty(ws);
             self.finish_changes(events);
         }
@@ -620,4 +571,38 @@ impl WmState {
     pub(crate) fn only_seam_pointer_moved(old: Option<&SeamGrip>, now: Option<&SeamGrip>) -> bool {
         matches!((old, now), (Some(a), Some(b)) if a.workspace == b.workspace && a.same_edges(b))
     }
+}
+
+/// What has the upright edges left and right of `rect` before it, and the level ones above and below.
+pub(crate) fn around(seams: &[Seam], rect: Rect) -> [[Option<NodeId>; 2]; 2] {
+    let find = |upright: bool, after: bool| {
+        let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+        let beside = |s: &&Seam| {
+            let r = s.rect;
+            let (touches, along) = if upright {
+                let touches = if after {
+                    near(r.x, rect.right())
+                } else {
+                    near(r.right(), rect.x)
+                };
+                (
+                    touches,
+                    r.y < rect.bottom() - 1.0 && r.bottom() > rect.y + 1.0,
+                )
+            } else {
+                let touches = if after {
+                    near(r.y, rect.bottom())
+                } else {
+                    near(r.bottom(), rect.y)
+                };
+                (
+                    touches,
+                    r.x < rect.right() - 1.0 && r.right() > rect.x + 1.0,
+                )
+            };
+            s.upright == upright && touches && along
+        };
+        seams.iter().find(beside).map(|s| s.before)
+    };
+    [true, false].map(|upright| [find(upright, false), find(upright, true)])
 }

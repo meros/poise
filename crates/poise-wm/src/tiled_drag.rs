@@ -12,9 +12,10 @@ use poise_desktop::{Motion, View};
 use poise_math::{Point, Rect};
 
 use crate::command::WmCommand;
+use crate::exec::floating::Grab;
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::state::{WmEvent, WmState};
-use crate::tiled_drop::{DropTarget, Landing};
+use crate::tiled_drop::{Drop, Landing};
 
 /// The size of the copy, as a part of the window's.
 pub const CARRY_SCALE: f32 = 0.55;
@@ -42,7 +43,7 @@ pub struct TiledDrag {
     output: Option<OutputId>,
     /// `None`: what is on the screen there. Else the shell draws the copy in its own way.
     over: Option<Over>,
-    landing: Option<(DropTarget, Landing)>,
+    landing: Option<(Drop, Landing)>,
     /// `WmState::layout_rev` when `landing` was worked out.
     layout_rev: u64,
 }
@@ -74,7 +75,7 @@ impl TiledDrag {
     /// What letting go now does, and where that puts the window. `None`: it stays. A floating
     /// window goes where its picture is, which is no news and not said here.
     #[must_use]
-    pub const fn landing(&self) -> Option<&(DropTarget, Landing)> {
+    pub const fn landing(&self) -> Option<&(Drop, Landing)> {
         self.landing.as_ref()
     }
 
@@ -100,14 +101,15 @@ impl TiledDrag {
     }
 
     /// Take over where the pointer is in `now`. `false`, with nothing taken, when that is not
-    /// all that differs.
+    /// all that differs: also when it comes to the pictures or leaves them.
     pub(crate) fn follow(&mut self, now: &Self) -> bool {
-        let same = Self {
+        let moved = Self {
             pointer: now.pointer,
             drawn: now.drawn,
-            over: now.over.filter(|_| self.over.is_some()),
+            over: now.over,
             ..self.clone()
-        } == *now;
+        };
+        let same = moved == *now && self.over.is_some() == now.over.is_some();
         if same {
             self.pointer = now.pointer;
             self.drawn = now.drawn;
@@ -115,6 +117,14 @@ impl TiledDrag {
         }
         same
     }
+}
+
+/// The point `at` of a window at `rect`, as parts of its width and height.
+fn grip(rect: Rect, at: Point) -> (f32, f32) {
+    (
+        ((at.x - rect.x) / rect.w).clamp(0.0, 1.0),
+        ((at.y - rect.y) / rect.h).clamp(0.0, 1.0),
+    )
 }
 
 impl WmState {
@@ -150,25 +160,25 @@ impl WmState {
         let Some(ws) = self.workspaces.get(&container.workspace) else {
             return false;
         };
-        let grip = match over {
+        let held = match over {
             None if self.is_workspace_shown(ws.id) => at,
             Some(Over::Workspace(of, p)) if of == ws.id => p,
             _ => return false,
         };
-        let viewport = ws.engine_state.engine(ws.layout_engine).viewport();
-        // Floating windows do not scroll with a strip.
-        let scroll = viewport.filter(|_| !container.floating);
-        let x = grip.x + scroll.map_or(0.0, |v| v.x);
-        let rect = container.rect;
+        let Some(rect) = self.screen_rect(container.id) else {
+            return false;
+        };
         if rect.is_empty() {
             return false;
         }
+        self.carry_copy(window, grip(rect, held), at, over);
+        true
+    }
+
+    fn carry_copy(&mut self, window: WindowId, grip: (f32, f32), at: Point, over: Option<Over>) {
         self.tiled_drag = Some(TiledDrag {
             window,
-            grip: (
-                ((x - rect.x) / rect.w).clamp(0.0, 1.0),
-                ((grip.y - rect.y) / rect.h).clamp(0.0, 1.0),
-            ),
+            grip,
             pointer: at,
             drawn: at,
             output: None,
@@ -177,7 +187,38 @@ impl WmState {
             layout_rev: self.layout_rev,
         });
         self.carry_on(at, over);
-        true
+    }
+
+    /// The pointer moves the floating window `window`, and goes on with a copy of it, which it has
+    /// by the same point: it is `over` a picture now. The window is where it was picked up.
+    pub fn floating_drag_to_copy(
+        &mut self,
+        window: WindowId,
+        at: Point,
+        over: Over,
+    ) -> Vec<WmEvent> {
+        let held = self.floating_rect(window);
+        let events = self.cancel_floating_drag(window);
+        if let Some(rect) = held.filter(|_| self.is_carriable(window)) {
+            self.carry_copy(window, grip(rect, at), at, Some(over));
+        }
+        events
+    }
+
+    /// And back: the pointer goes on with the floating window itself. Returns where that was and
+    /// how the pointer holds its corner.
+    pub fn copy_to_floating_drag(&mut self) -> Option<(Rect, Grab)> {
+        let drag = self.tiled_drag.take()?;
+        let start = self.begin_floating_drag(drag.window)?;
+        let held = drag.held(start);
+        let offset = Point::new(start.x - held.x, start.y - held.y);
+        Some((
+            start,
+            Grab {
+                offset,
+                scale: None,
+            },
+        ))
     }
 
     /// Whether the pointer can carry `window` from a picture: a tile, or a window that floats by
@@ -226,7 +267,7 @@ impl WmState {
             None => self.drop_target(window, at),
             Some(Over::Workspace(..)) if self.floating_rect(window).is_some() => None,
             Some(Over::Workspace(ws, p)) => self.drop_target_on(window, ws, p),
-            Some(Over::NewWorkspace(output)) => Some(DropTarget::NewWorkspace(output)),
+            Some(Over::NewWorkspace(output)) => Some(Drop::NewWorkspace(output)),
             Some(Over::Nothing) => None,
         };
         let known = self.tiled_drag.as_ref().is_some_and(|drag| {
@@ -272,7 +313,7 @@ impl WmState {
             let landing = drag.landing.map(|(target, _)| target);
             landing.or_else(|| self.floating_target(drag))
         });
-        let Some(target) = target else {
+        let Some(to) = target else {
             self.cancel_tiled_drag();
             return Vec::new();
         };
@@ -281,13 +322,13 @@ impl WmState {
         };
         let drop = WmCommand::DropWindow {
             window: drag.window,
-            target,
+            to,
         };
         self.apply_transaction("move window", vec![drop]).events
     }
 
     /// Where a floating window goes that is let go in a picture: where that shows it.
-    fn floating_target(&self, drag: &TiledDrag) -> Option<DropTarget> {
+    fn floating_target(&self, drag: &TiledDrag) -> Option<Drop> {
         let Some(Over::Workspace(workspace, at)) = drag.over else {
             return None;
         };
@@ -299,8 +340,8 @@ impl WmState {
         // What floats does not scroll with a strip: let go beyond the screen, it stays at its edge.
         let screen = self.workspace_output_rect(workspace)?;
         let x = at.x.clamp(screen.x, screen.right());
-        Some(DropTarget::Place {
-            workspace,
+        Some(Drop::Float {
+            ws: workspace,
             x: (x - rect.w * drag.grip.0).round() as i32,
             y: (at.y - rect.h * drag.grip.1).round() as i32,
         })

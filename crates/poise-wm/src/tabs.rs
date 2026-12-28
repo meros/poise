@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::command::CommandError;
 use crate::exec::CommandResult;
 use crate::id::{NodeId, WindowId, WorkspaceId};
-use crate::layout::{LayoutEngineKind, tab_bar_metrics_ex};
 use crate::state::{WmEvent, WmState};
 use crate::tree::{ContainerKind, LayoutMode};
+use crate::tree_layout::tab_bar_metrics_ex;
 
 /// One clickable tab or stacked title-bar slot inside a `Tabbed` or `Stacked` container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,9 +40,10 @@ pub struct TabBarLayout {
 }
 
 impl WmState {
-    /// Take over what layout must know about the look: so far the height of one row of titles,
-    /// the same on every output. The rest of [`LookMetrics`] is not read yet. Lays nothing out.
+    /// Take over what layout must know about the look, the same on every output: the height of one
+    /// row of titles, and of the bar on a window that floats. Lays nothing out.
     pub fn take_look_metrics(&mut self, metrics: &LookMetrics) {
+        self.look_metrics.clone_from(metrics);
         if let Some(titles) = metrics.groups.get(&GroupKind::Tabs) {
             self.tab_bar_height = titles.per_slot.max(0.0);
         }
@@ -116,6 +117,11 @@ impl WmState {
         })
     }
 
+    /// Whether the title of `id` is on a tab, in place of a title bar.
+    pub(crate) fn has_tab(&self, id: NodeId) -> bool {
+        self.parent(id).is_some_and(|p| self.has_titles(p)) && self.deco_rect_for_node(id).is_some()
+    }
+
     /// Title bar of `id` relative to its parent, if that is tabbed or stacked.
     #[must_use]
     pub fn deco_rect_for_node(&self, id: NodeId) -> Option<Rect> {
@@ -169,7 +175,7 @@ impl WmState {
             }
             return;
         }
-        if ws.layout_engine == LayoutEngineKind::ManualTree {
+        if self.is_tree_seen(ws.id) {
             self.collect_tab_bars(ws.root, out);
         }
         for &id in &ws.floating {

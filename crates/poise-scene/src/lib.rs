@@ -15,6 +15,7 @@ pub type SurfaceSet =
 pub type SurfaceMap<V> =
     std::collections::HashMap<SurfaceId, V, std::hash::BuildHasherDefault<Fingerprint>>;
 pub mod cover;
+pub mod frame;
 pub mod graph;
 pub mod lock;
 pub mod motion;
@@ -22,6 +23,7 @@ pub mod surface;
 
 pub use cover::Covers;
 pub use damage::{DamageTracker, NodeDamageState};
+pub use frame::{Corner, Geometry, Hold, Part, PartShape};
 pub use graph::{
     CrossfadeParams, HeavySides, HitTag, ResolvedClip, ResolvedGlass, ResolvedNode, RoundedRect,
     SceneGraph, SceneNode, SceneNodeId, SceneNodeKind, SceneOverride, ViewCut,

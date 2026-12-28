@@ -94,7 +94,7 @@ impl<'a> Canvas<'a> {
     /// again; undo the scene's factor there so the shape is scaled once.
     fn quad_clip(&self, clip: Option<Squircle>, world_transform: &Mat4) -> Option<Squircle> {
         let k = quad_local_units(world_transform);
-        clip.map(|c| Squircle::new(c.radius * self.scale * k, c.exponent))
+        clip.map(|c| c.scaled(self.scale * k))
     }
 
     /// The transform and size of the quad for a shape: `local` through `world_transform`, which
@@ -367,7 +367,7 @@ impl GlesPipeline {
                 self.draw_window_shadow(
                     gl,
                     on.in_pixels(*window),
-                    clip.map(|c| Squircle::new(c.radius * on.scale, c.exponent)),
+                    clip.map(|c| c.scaled(on.scale)),
                     *color,
                     *blur_radius * on.scale,
                     offset.map(|o| o * on.scale),

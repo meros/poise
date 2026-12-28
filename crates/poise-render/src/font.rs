@@ -124,7 +124,13 @@ pub struct GlyphAtlas {
     cache: HashMap<(CacheKey, bool), CachedGlyph>,
     generation: u64,
     dirty_rect: Option<AtlasDirtyRect>,
+    /// What [`GlyphAtlas::line_height`] found, by font and size: every title bar asks on every
+    /// draw. A desktop has a handful of them.
+    line_heights: Vec<(TextFont, f32, f32)>,
 }
+
+/// More sizes than this at once are not a desktop's; they start over.
+const MAX_LINE_HEIGHTS: usize = 64;
 
 impl Default for GlyphAtlas {
     fn default() -> Self {
@@ -181,6 +187,7 @@ impl GlyphAtlas {
                 width,
                 height,
             }),
+            line_heights: Vec::new(),
         }
     }
 
@@ -244,6 +251,7 @@ impl GlyphAtlas {
         let (font_system, text_style) = build_font_system(&settings);
         self.font_system = font_system;
         self.text_style = text_style;
+        self.line_heights.clear();
         self.swash_cache = SwashCache::new();
         self.settings_generation = Some(generation);
         self.reset_atlas();
@@ -269,6 +277,19 @@ impl GlyphAtlas {
     pub fn line_height(&mut self, font: &TextFont, font_size_px: f32) -> f32 {
         self.follow_global_settings();
         let font_size = font_size_px.clamp(6.0, 256.0);
+        let known = |(f, size, _): &&(TextFont, f32, f32)| *size == font_size && f == font;
+        if let Some((.., height)) = self.line_heights.iter().find(known) {
+            return *height;
+        }
+        let height = self.find_line_height(font, font_size);
+        if self.line_heights.len() == MAX_LINE_HEIGHTS {
+            self.line_heights.clear();
+        }
+        self.line_heights.push((font.clone(), font_size, height));
+        height
+    }
+
+    fn find_line_height(&mut self, font: &TextFont, font_size: f32) -> f32 {
         let layout_height = (font_size * 1.25).ceil().max(font_size + 2.0);
         let buf = self.shape_single_line("x", font, font_size, layout_height);
         let face = buf

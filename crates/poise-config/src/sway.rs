@@ -29,7 +29,7 @@ use poise_wm::{
 };
 use words::{expand_vars, join_continuations, split_tokens, strip_keyword};
 
-use crate::{ConfigWarning, FloatingModifierConfig, PoiseConfig, WallpaperConfig};
+use crate::{ConfigWarning, FloatingModifierConfig, PoiseConfig, WallpaperConfig, ZoomModifier};
 
 /// Result of parsing a Sway/SwayFX configuration file or string, including structured warnings.
 #[derive(Debug, Clone, PartialEq)]
@@ -548,6 +548,20 @@ pub fn parse_sway_config_file(path: &Path) -> Result<SwayParseResult, std::io::E
 
 pub(crate) use poise_shell::input_settings::parse_switch as parse_sway_bool;
 
+/// `Mod4+Ctrl` and the like: at least one, and nothing else.
+fn parse_modifiers(word: &str) -> Option<Modifiers> {
+    let mut mods = Modifiers::NONE;
+    let mut parts = word.split('+').filter(|p| !p.is_empty());
+    (parts.all(|part| mods.add_named(part)) && mods != Modifiers::NONE).then_some(mods)
+}
+
+fn parse_zoom_modifier(word: &str) -> Option<ZoomModifier> {
+    if word.eq_ignore_ascii_case("none") {
+        return Some(ZoomModifier::Off);
+    }
+    parse_modifiers(word).map(ZoomModifier::Keys)
+}
+
 fn parse_floating_modifier(args: &[String]) -> Option<FloatingModifierConfig> {
     let first = args.first()?.as_str();
     if first.eq_ignore_ascii_case("none") {
@@ -556,15 +570,7 @@ fn parse_floating_modifier(args: &[String]) -> Option<FloatingModifierConfig> {
             inverse: false,
         });
     }
-    let mut mods = Modifiers::NONE;
-    for part in first.split('+').filter(|p| !p.is_empty()) {
-        if !mods.add_named(part) {
-            return None;
-        }
-    }
-    if mods == Modifiers::NONE {
-        return None;
-    }
+    let mods = parse_modifiers(first)?;
     let inverse = match args.get(1).map(String::as_str) {
         None | Some("normal") => false,
         Some("inverse") => true,

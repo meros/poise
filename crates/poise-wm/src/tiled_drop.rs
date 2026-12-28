@@ -1,6 +1,6 @@
 //! Where a tiled window that the pointer drags lands: from the tree and a point to a
-//! [`DropTarget`], and from that to the place the window will have there. Nothing here changes
-//! anything; [`WmCommand::DropWindow`] carries a target out (`exec/drop.rs`).
+//! [`Drop`], and from that to the place the window will have there. Nothing here changes
+//! anything; [`WmCommand::DropWindow`] carries a drop out (`exec/drop.rs`).
 //!
 //! The zones are sway's (`seatop_move_tiling.c`): on the centre of a tile the two windows trade
 //! places, near one of its edges the window goes beside it, and right at the edge of a container
@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::{Direction, WmCommand};
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
-use crate::layout::LayoutEngineKind;
+use crate::layout::questions::{depth, distance, side_at};
+use crate::layout::{SIDES, Spot};
 use crate::state::WmState;
 use crate::tree::LayoutMode;
 
@@ -22,37 +23,21 @@ use crate::tree::LayoutMode;
 const CONTAINER_EDGE: f32 = 30.0;
 /// The same in a small tile, as a part of its size.
 const CONTAINER_EDGE_PART: f32 = 1.0 / 6.0;
-/// How deep the edges of a tile go, as a part of its shorter side; the rest is its centre.
-const TILE_EDGE_PART: f32 = 0.3;
-
-const SIDES: [Direction; 4] = [
-    Direction::Up,
-    Direction::Left,
-    Direction::Right,
-    Direction::Down,
-];
-
 /// What a dragged tile does when it is let go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum DropTarget {
-    /// It is the first window of this workspace.
-    Workspace(WorkspaceId),
-    /// It goes to this side of a container. The root of a workspace stands for everything tiled
-    /// on it. Where the containers do not lie along that side already, the two share the place
-    /// that the container had. Next to a tab or a stacked title it is one of them.
-    Beside { container: NodeId, side: Direction },
-    /// It trades places with this window.
-    Swap(NodeId),
+pub enum Drop {
+    /// It goes to this spot among the tiles of a workspace.
+    Tile { ws: WorkspaceId, at: Spot },
+    /// It goes to this side of a container of the manual tree. The root of a workspace stands for
+    /// everything tiled on it. Where the containers do not lie along that side already, the two
+    /// share the place that the container had. Next to a tab or a stacked title it is one of them.
+    Tree { container: NodeId, side: Direction },
     /// It is the first window of a new workspace on this output
     /// ([`WmState::free_workspace_name`]).
     NewWorkspace(OutputId),
     /// It floats on this workspace, with its corner here.
-    Place {
-        workspace: WorkspaceId,
-        x: i32,
-        y: i32,
-    },
+    Float { ws: WorkspaceId, x: i32, y: i32 },
 }
 
 /// The place a drop gives a window, on the screen.
@@ -73,23 +58,6 @@ enum Over {
     Titles(NodeId),
 }
 
-/// From `p` to `rect`, squared; 0 inside.
-fn distance(rect: Rect, p: Point) -> f32 {
-    let dx = (rect.x - p.x).max(p.x - rect.right()).max(0.0);
-    let dy = (rect.y - p.y).max(p.y - rect.bottom()).max(0.0);
-    dx * dx + dy * dy
-}
-
-/// From `p` to the side of `rect`; less than 0 beyond it.
-fn depth(rect: Rect, p: Point, side: Direction) -> f32 {
-    match side {
-        Direction::Left => p.x - rect.x,
-        Direction::Right => rect.right() - p.x,
-        Direction::Up => p.y - rect.y,
-        Direction::Down => rect.bottom() - p.y,
-    }
-}
-
 impl WmState {
     /// Whether `window` is a tile that can be dragged: it does not float, is not in the
     /// scratchpad, and nothing around it is fullscreen.
@@ -106,7 +74,7 @@ impl WmState {
     /// it stays where it is: over its own place, beside a neighbour it lies beside already, over
     /// a panel or something fullscreen, or off the outputs.
     #[must_use]
-    pub fn drop_target(&self, window: WindowId, at: Point) -> Option<DropTarget> {
+    pub fn drop_target(&self, window: WindowId, at: Point) -> Option<Drop> {
         let output = self.output_at(at)?;
         let shown = self.outputs.get(&output)?;
         if !shown.usable_area.contains(at) || self.is_output_covered(output) {
@@ -119,17 +87,14 @@ impl WmState {
     /// What a panel covers there belongs to the tile next to it. `None` also when something is
     /// fullscreen on it.
     #[must_use]
-    pub fn drop_target_on(
-        &self,
-        window: WindowId,
-        ws: WorkspaceId,
-        at: Point,
-    ) -> Option<DropTarget> {
+    pub fn drop_target_on(&self, window: WindowId, ws: WorkspaceId, at: Point) -> Option<Drop> {
         let output = self.workspaces.get(&ws)?.output?;
         let mut area = self.outputs.get(&output)?.usable_area;
         // A strip goes on beyond the edges of the output.
-        area.x -= self.strip_scroll(ws).unwrap_or(0.0);
-        area.w += self.strip_overflow(ws);
+        if let Some(strip) = self.viewport(ws) {
+            area.x -= strip.x;
+            area.w += strip.max;
+        }
         if self.fullscreen_on(ws).is_some() || self.global_fullscreen().is_some() {
             return None;
         }
@@ -140,36 +105,22 @@ impl WmState {
         self.target_on(window, ws, within)
     }
 
-    fn target_on(&self, window: WindowId, ws: WorkspaceId, at: Point) -> Option<DropTarget> {
-        let dragged = *self.window_to_node.get(&window)?;
-        let ws = self.workspaces.get(&ws)?;
-        // On a strip, containers are where they are when it is not scrolled.
-        let viewport = ws.engine_state.engine(ws.layout_engine).viewport();
-        let p = at.offset(viewport.map_or(0.0, |v| v.x), 0.0);
-        if self.children(ws.root).is_empty() {
-            return Some(DropTarget::Workspace(ws.id));
+    fn target_on(&self, window: WindowId, ws: WorkspaceId, at: Point) -> Option<Drop> {
+        if self.children(self.root_of(ws)?).is_empty() {
+            return Some(Drop::Tile { ws, at: Spot::New });
         }
-        let target = if ws.layout_engine == LayoutEngineKind::ManualTree {
-            match self.over(ws.root, p)? {
-                Over::Titles(group) => self.title_target(group, dragged, p),
-                Over::Tile(tile) => self
-                    .container_edge_target(tile, dragged, p)
-                    .or_else(|| self.tile_target(tile, dragged, p, &SIDES)),
-            }
-        } else {
-            let tiles = self.engine_windows(ws.id);
-            let rect = |id: &NodeId| self.containers[id].rect;
-            let tile = tiles
-                .into_iter()
-                .min_by(|a, b| distance(rect(a), p).total_cmp(&distance(rect(b), p)))?;
-            // The windows of a master and a stack lie below each other, nothing else.
-            let sides: &[Direction] = match ws.layout_engine {
-                LayoutEngineKind::MasterStack => &[Direction::Up, Direction::Down],
-                _ => &SIDES,
-            };
-            self.tile_target(tile, dragged, p, sides)
+        self.drop_at(window, ws, self.to_canvas(ws, at))
+    }
+
+    /// [`Self::drop_target`] in the tree of `ws`.
+    pub(crate) fn tree_drop_at(&self, dragged: NodeId, ws: WorkspaceId, p: Point) -> Option<Drop> {
+        let to = match self.over(self.root_of(ws)?, p)? {
+            Over::Titles(group) => self.title_target(group, dragged, p),
+            Over::Tile(tile) => self
+                .container_edge_target(tile, dragged, p)
+                .or_else(|| self.tile_target(tile, dragged, ws, p)),
         }?;
-        (!self.is_there_already(dragged, target)).then_some(target)
+        (!self.is_there_already(dragged, to)).then_some(to)
     }
 
     fn over(&self, root: NodeId, p: Point) -> Option<Over> {
@@ -198,7 +149,7 @@ impl WmState {
 
     /// Between two titles of `group`. Over the title next to its own a window goes past it: the
     /// other half of that title would leave it where it is.
-    fn title_target(&self, group: NodeId, dragged: NodeId, p: Point) -> Option<DropTarget> {
+    fn title_target(&self, group: NodeId, dragged: NodeId, p: Point) -> Option<Drop> {
         let container = self.containers.get(&group)?;
         let children = container.children();
         let first = self.deco_rect_for_node(*children.first()?)?;
@@ -215,7 +166,7 @@ impl WmState {
             Some(own) if own == index + 1 => false,
             _ => along - index as f32 >= 0.5,
         };
-        Some(DropTarget::Beside {
+        Some(Drop::Tree {
             container: children[index],
             side: match (across, after) {
                 (true, false) => Direction::Left,
@@ -228,7 +179,7 @@ impl WmState {
 
     /// Right at the edge of `tile`: the innermost container that has its edge there too and does
     /// not lie along that side, so that the edge of the tile itself could not mean it.
-    fn container_edge_target(&self, tile: NodeId, dragged: NodeId, p: Point) -> Option<DropTarget> {
+    fn container_edge_target(&self, tile: NodeId, dragged: NodeId, p: Point) -> Option<Drop> {
         let rect = self.containers.get(&tile)?.rect;
         let mut near: Vec<(f32, Direction)> = SIDES
             .into_iter()
@@ -250,7 +201,7 @@ impl WmState {
                 .iter()
                 .any(|n| *n != dragged && self.is_window(*n));
             if holds_others && let Some((_, side)) = near.iter().find(|(_, side)| across(*side)) {
-                return Some(DropTarget::Beside {
+                return Some(Drop::Tree {
                     container: outer,
                     side: *side,
                 });
@@ -269,47 +220,39 @@ impl WmState {
         None
     }
 
-    /// Beside `tile` near one of `sides`, else in its place.
+    /// Beside `tile` near one of its sides, else in its place.
     fn tile_target(
         &self,
         tile: NodeId,
         dragged: NodeId,
+        ws: WorkspaceId,
         p: Point,
-        sides: &[Direction],
-    ) -> Option<DropTarget> {
+    ) -> Option<Drop> {
         if tile == dragged {
             return None;
         }
-        let rect = self.containers.get(&tile)?.rect;
-        let (depth, side) = sides
-            .iter()
-            .map(|side| (depth(rect, p, *side), *side))
-            .min_by(|a, b| a.0.total_cmp(&b.0))?;
-        Some(if depth <= rect.w.min(rect.h) * TILE_EDGE_PART {
-            DropTarget::Beside {
-                container: tile,
-                side,
-            }
-        } else {
-            DropTarget::Swap(tile)
-        })
+        let container = self.containers.get(&tile)?;
+        let window = container.as_leaf()?.window;
+        let at = match side_at(container.rect, p, &SIDES) {
+            Some(side) => Spot::Beside(window, side),
+            None => Spot::Instead(window),
+        };
+        Some(Drop::Tile { ws, at })
     }
 
-    /// Whether `target` is where `dragged` is now.
-    fn is_there_already(&self, dragged: NodeId, target: DropTarget) -> bool {
-        let DropTarget::Beside { container, side } = target else {
+    /// Whether `to` is where `dragged` is now in the tree.
+    fn is_there_already(&self, dragged: NodeId, to: Drop) -> bool {
+        let (container, side) = match to {
+            Drop::Tree { container, side } => (Some(container), side),
+            Drop::Tile {
+                at: Spot::Beside(window, side),
+                ..
+            } => (self.window_to_node.get(&window).copied(), side),
+            _ => return false,
+        };
+        let Some(container) = container else {
             return false;
         };
-        let Some(ws) = self.workspace_of(container) else {
-            return false;
-        };
-        if self.is_flat(ws) {
-            return self
-                .ask_engine(ws, |engine, view| {
-                    engine.is_beside(view, dragged, container, side)
-                })
-                .unwrap_or(false);
-        }
         let Some(parent) = self.parent(container) else {
             return false;
         };
@@ -328,26 +271,19 @@ impl WmState {
         along && neighbour(container) == Some(&dragged)
     }
 
-    /// Where `window` is once it is dropped on `target`, with everything else laid out around it.
+    /// Where `window` is once it is dropped at `to`, with everything else laid out around it.
     /// Found by doing it to a copy, so that it is always what the drop gives. `None` when the
     /// drop is not possible.
     #[must_use]
-    pub fn drop_landing(&self, window: WindowId, target: DropTarget) -> Option<Landing> {
+    pub fn drop_landing(&self, window: WindowId, to: Drop) -> Option<Landing> {
         let mut after = self.clone_without_history();
-        let (_, result) = after.try_apply(WmCommand::DropWindow { window, target });
+        let (_, result) = after.try_apply(WmCommand::DropWindow { window, to });
         result.ok()?;
         let id = *after.window_to_node.get(&window)?;
         let container = after.containers.get(&id)?;
-        let ws = after.workspaces.get(&container.workspace)?;
-        let viewport = ws.engine_state.engine(ws.layout_engine).viewport();
-        let scroll = viewport.map_or(0.0, |v| v.x);
-        let on_screen = |r: Rect| Rect::new(r.x - scroll, r.y, r.w, r.h);
         let title = container
             .parent
-            .filter(|p| {
-                ws.layout_engine == LayoutEngineKind::ManualTree
-                    && after.layout_of(*p).is_some_and(|l| !l.is_split())
-            })
+            .filter(|p| after.has_titles(*p) && after.layout_of(*p).is_some_and(|l| !l.is_split()))
             .and_then(|p| after.containers.get(&p))
             .and_then(|group| {
                 let title = after.deco_rect_for_node(id)?;
@@ -359,10 +295,10 @@ impl WmState {
                 ))
             });
         Some(Landing {
-            workspace: ws.id,
-            rect: on_screen(container.rect),
+            workspace: container.workspace,
+            rect: after.screen_rect(id)?,
             title,
-            scroll,
+            scroll: after.strip_scroll(container.workspace).unwrap_or(0.0),
         })
     }
 }

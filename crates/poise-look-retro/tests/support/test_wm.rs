@@ -233,11 +233,11 @@ impl TestWm {
                 }
             };
             let style = StyleOverrides::default();
-            let normal_content = metrics.content_rect(kind, &style, w.rect);
+            let normal_content = metrics.content_rect(kind, &style, w.rect, 1.0);
             let content = if w.state == State::Minimised {
                 normal_content
             } else {
-                metrics.content_rect(kind, &style, outer)
+                metrics.content_rect(kind, &style, outer, 1.0)
             };
             let mut parts = PartSet::EMPTY
                 .with(PartKind::Title)

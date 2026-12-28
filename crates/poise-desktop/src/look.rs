@@ -164,14 +164,20 @@ pub trait Look: Any {
         Vec::new()
     }
 
-    /// The part under `point` on the scene as last drawn. A look whose parts the input layer
-    /// already finds (the edge look's tab slots) answers `None`.
+    /// The part under `point` on the scene as last drawn, of what is on top there. The tab slots
+    /// of the edge look are not told: the input layer finds them. Whose frame it is, also where
+    /// the frame has no part, is in the tag there ([`crate::frame_tag`]).
     fn part_at(&self, _scene: &SceneGraph, _point: Point) -> Option<PartAt> {
         None
     }
 
     /// Hover on a title slot. Returns whether a redraw is needed.
     fn set_hovered_tab(&mut self, _hovered: Option<(GroupId, ItemKey)>) -> bool {
+        false
+    }
+
+    /// Hover on a button of a window's title bar. Returns whether a redraw is needed.
+    fn set_hovered_button(&mut self, _hovered: Option<(WindowId, Part)>) -> bool {
         false
     }
 

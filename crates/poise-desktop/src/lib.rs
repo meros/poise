@@ -5,6 +5,7 @@
 //! not neutral: it describes desktops with framed windows in movable spaces. The engine never
 //! sees it, only the [`Plan`](poise_shell::Plan) that [`Desktop::plan`] derives from it.
 
+mod camera;
 mod frame;
 mod hit;
 mod look;
@@ -13,10 +14,14 @@ use poise_math::{Point, Rect};
 use poise_shell::{Edges, Focus, Plan, WindowPlan};
 use poise_types::{OutputId, WindowId, define_id};
 
+pub use camera::Camera;
 pub use frame::{
     Badge, Frame, FrameKind, FrameMetrics, GroupInsets, Insets, LookMetrics, StyleOverrides,
 };
-pub use hit::{Hit, Modifiers, Part, PartKind, PartPointer, PartSet, PointerAction, ResizeEdge};
+pub use hit::{
+    Hit, Modifiers, Part, PartKind, PartPointer, PartSet, PointerAction, ResizeEdge, frame_tag,
+    window_of_frame,
+};
 pub use look::{Look, NoticeStyle, Panels, PartAt, Surroundings};
 
 define_id!(SpaceId, "space");

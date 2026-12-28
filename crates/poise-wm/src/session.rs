@@ -121,13 +121,17 @@ impl WmState {
     }
 
     /// The containers. One that the pointer holds over something fullscreen is where it last was in
-    /// sight: nobody holds it any more once they are read.
+    /// sight: nobody holds it any more once they are read. In a session a floating one has its place
+    /// with its border, as builds from before the title bars know it ([`Self::take_session`]).
     fn containers_in_reach(&self) -> BTreeMap<NodeId, Container> {
         let mut containers = self.containers.clone();
         if let Some((held, rect)) = self.held_in_reach()
             && let Some(c) = containers.get_mut(&held)
         {
             c.floating_rect = rect;
+        }
+        for c in containers.values_mut().filter(|c| c.floating) {
+            c.floating_rect = c.floating_rect.expand(self.floating_frame(c.id).0);
         }
         containers
     }
@@ -182,6 +186,15 @@ impl WmState {
             .values()
             .filter_map(|c| Some((c.as_leaf()?.window, c.id)))
             .collect();
+        let floating = self.containers.values().filter(|c| c.floating);
+        let borders: Vec<(NodeId, f32)> = floating
+            .map(|c| (c.id, self.floating_frame(c.id).0))
+            .collect();
+        for (id, border) in borders {
+            if let Some(c) = self.containers.get_mut(&id) {
+                c.floating_rect = c.floating_rect.inset(border);
+            }
+        }
         self.workspace_home = session.homes.unwrap_or_else(|| {
             let ports = session.workspace_home.into_iter();
             ports
@@ -227,11 +240,13 @@ impl WmState {
         meta.app_id = app_id;
         meta.pid = pid;
         self.skip_matching_rules(window);
+        let mut events = Vec::new();
         if new_title {
-            vec![WmEvent::WindowTitleChanged { window }]
-        } else {
-            Vec::new()
+            events.push(WmEvent::WindowTitleChanged { window });
         }
+        // What its app asks for is known only now, and with it the frame.
+        self.finish_changes(&mut events);
+        events
     }
 }
 

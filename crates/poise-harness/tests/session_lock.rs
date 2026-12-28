@@ -224,6 +224,36 @@ fn lock_takes_the_pointer_away_from_the_window_under_it() {
     assert!(app.state.pointer_events.contains(&pressed));
 }
 
+/// A button that comes up behind the lock is done with: the next time the shell takes it, the app
+/// hears nothing. One that goes down there comes up after the unlock too, so the pointer is free.
+#[test]
+fn a_button_that_is_down_over_a_lock_or_an_unlock_leaves_nothing_behind() {
+    let comp = HeadlessCompositor::start(1200, 600);
+    let mut tiles = pointer_on_the_first_keyboard_on_the_third(&comp);
+    let run = |command: &str| comp.run_command(command);
+    run("poise_button 272 1");
+    assert!(tiles[0].wait_until(|s| s.buttons == [(272, true)]));
+    let mut locker = lock(&comp);
+    run("poise_button 272 0");
+    unlock(&mut locker);
+    assert!(tiles[0].wait_until(|s| s.pointer_inside));
+    tiles[0].state.buttons.clear();
+    // The shell's: a move that goes nowhere.
+    run("poise_key 125 1");
+    run("poise_button 272 1");
+    run("poise_button 272 0");
+    run("poise_key 125 0");
+    tiles[0].pump_for(Duration::from_millis(60));
+    assert_eq!(tiles[0].state.buttons, []);
+
+    let mut locker = lock(&comp);
+    run("poise_button 272 1");
+    unlock(&mut locker);
+    run("poise_button 272 0");
+    run("poise_motion_abs 600 300");
+    assert!(tiles[1].wait_until(|s| s.pointer_inside));
+}
+
 /// A lock that comes during a drag cancels it; the files must not land in the window under it.
 #[test]
 fn lock_cancels_a_drag_and_drop() {

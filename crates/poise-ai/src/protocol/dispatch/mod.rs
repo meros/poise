@@ -253,26 +253,27 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::LayoutDefault
         | WmCommand::LayoutToggle(_)
         | WmCommand::SetWorkspaceEngine(_)
+        | WmCommand::FloatWorkspace
         | WmCommand::Layout(_)
         | WmCommand::MoveDirection(_)
         | WmCommand::MoveDirectionBy { .. }
-        | WmCommand::MoveShown { .. }
         | WmCommand::MovePosition { .. }
         | WmCommand::ToggleFloating
         | WmCommand::SetFloating(_)
         | WmCommand::SetFullscreen { global: false, .. }
         | WmCommand::ToggleSticky
         | WmCommand::SetSticky(_)
-        | WmCommand::SetBorderWidth(_)
+        | WmCommand::SetBorder { .. }
         | WmCommand::ToggleBorder
+        | WmCommand::SetMaximised(_)
         | WmCommand::SetOpacity(_)
         | WmCommand::SetWindowDim(_)
         | WmCommand::SetUrgent(_)
-        | WmCommand::SetBorderNone(_)
         | WmCommand::SetTitleFormat(_)
         | WmCommand::SetWindowBlur(_)
         | WmCommand::SetWindowShadows(_)
         | WmCommand::SetWindowScale(_)
+        | WmCommand::SetWindowZoom(_)
         | WmCommand::FocusWorkspace(_)
         | WmCommand::FocusWorkspaceNumber(_)
         | WmCommand::FocusWorkspaceNoBackAndForth { .. }

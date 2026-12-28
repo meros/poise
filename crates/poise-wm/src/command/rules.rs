@@ -1,5 +1,7 @@
 //! Rules for windows as the config writes them: `for_window` and `assign`.
 
+use poise_types::Border;
+
 use super::parse::parse_sway_commands;
 use super::words::{parse_criteria_prefix, split_shell_tokens};
 use super::{ParseCommandError, WmCommand};
@@ -47,8 +49,9 @@ pub fn parse_for_window_rule(line: &str) -> Result<WindowRule, ParseCommandError
         match cmd {
             WmCommand::SetFloating(v) => rule.floating = Some(*v),
             WmCommand::SetSticky(v) => rule.sticky = Some(*v),
-            WmCommand::SetBorderNone(v) => rule.border_none = Some(*v),
-            WmCommand::SetBorderWidth(_) => rule.border_none = Some(false),
+            WmCommand::SetBorder { border, .. } => {
+                rule.border_none = Some(*border == Border::None);
+            }
             WmCommand::SetTitleFormat(fmt) => {
                 rule.title_format = (fmt != "%title").then(|| fmt.clone());
             }

@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use poise_types::Border;
+
 use super::WmState;
 use super::event::WmEvent;
 use crate::command::parse_command_list;
@@ -185,7 +187,7 @@ impl WmState {
                     .and_then(Container::as_leaf_mut)
                 {
                     if let Some(border_none) = rule.border_none {
-                        meta.border_none = border_none;
+                        meta.border = border_none.then_some(Border::None);
                     }
                     if let Some(fmt) = rule.title_format {
                         meta.title_format = Some(fmt);

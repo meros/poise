@@ -168,6 +168,18 @@ impl Default for FloatingModifierConfig {
     }
 }
 
+/// `poise_zoom_modifier <keys>|none` (Poise): held, the wheel zooms the window below the pointer
+/// in its place, and the middle button takes that back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoomModifier {
+    /// Those of `floating_modifier`, and Ctrl.
+    #[default]
+    FloatingAndCtrl,
+    Keys(Modifiers),
+    Off,
+}
+
 impl FloatingModifierConfig {
     /// Whether `held` satisfies the configured floating modifier (`false` if disabled).
     #[must_use]
@@ -178,11 +190,7 @@ impl FloatingModifierConfig {
         if req == Modifiers::NONE {
             return false;
         }
-        (!req.super_key || held.super_key)
-            && (!req.alt || held.alt)
-            && (!req.ctrl || held.ctrl)
-            && (!req.shift || held.shift)
-            && (!req.mod5 || held.mod5)
+        held.has(req)
     }
 }
 
@@ -243,6 +251,7 @@ pub struct PoiseConfig {
     pub focus_on_window_activation: FocusOnWindowActivation,
     /// Sway `floating_modifier <mod|none> [normal|inverse]`.
     pub floating_modifier: FloatingModifierConfig,
+    pub zoom_modifier: ZoomModifier,
     pub layout: LayoutConfig,
     pub appearance: AppearanceConfig,
     pub input: InputConfig,
@@ -335,6 +344,7 @@ impl Default for PoiseConfig {
             focus_wrapping: poise_wm::FocusWrapping::default(),
             focus_on_window_activation: FocusOnWindowActivation::Smart,
             floating_modifier: FloatingModifierConfig::default(),
+            zoom_modifier: ZoomModifier::default(),
             layout: LayoutConfig::default(),
             appearance: AppearanceConfig::default(),
             input: InputConfig::default(),
@@ -478,8 +488,23 @@ impl PoiseConfig {
             behavior_changed: self.focus_follows_mouse != next.focus_follows_mouse
                 || self.focus_wrapping != next.focus_wrapping
                 || self.focus_on_window_activation != next.focus_on_window_activation
-                || self.floating_modifier != next.floating_modifier,
+                || self.floating_modifier != next.floating_modifier
+                || self.zoom_modifier != next.zoom_modifier,
         }
+    }
+
+    /// The keys to hold for a zoom with the wheel. `None`: it is off.
+    #[must_use]
+    pub fn zoom_keys(&self) -> Option<Modifiers> {
+        let keys = match self.zoom_modifier {
+            ZoomModifier::FloatingAndCtrl => Modifiers {
+                ctrl: true,
+                ..self.floating_modifier.modifier?
+            },
+            ZoomModifier::Keys(keys) => keys,
+            ZoomModifier::Off => return None,
+        };
+        (keys != Modifiers::NONE).then_some(keys)
     }
 
     /// The never-inhibited compositor escape combo (falls back to `Mod4+Escape`).

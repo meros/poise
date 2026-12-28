@@ -6,7 +6,7 @@ use poise_shell::Edges;
 use super::{CommandResult, Target};
 use crate::command::{Amount, CommandError, ResizeEdge, Unit};
 use crate::id::NodeId;
-use crate::layout::ResizeStep;
+use crate::layout::Put;
 use crate::state::WmState;
 use crate::tree::{Container, LayoutMode};
 
@@ -73,9 +73,9 @@ impl WmState {
             return self.resize_floating(id, edge, amount.value);
         }
         let amount = pick([Unit::Ppt, Unit::Default, Unit::Px]).unwrap_or(amount);
-        if let Some(result) = self.engine_resize(id, edge, |length| match amount.unit {
-            Unit::Px => amount.value / length * 100.0,
-            Unit::Ppt | Unit::Default => amount.value,
+        if let Some(result) = self.resize_in_layout(id, edge, |length| match amount.unit {
+            Unit::Px => amount.value,
+            Unit::Ppt | Unit::Default => length * amount.value / 100.0,
         }) {
             return result;
         }
@@ -92,36 +92,28 @@ impl WmState {
         }
     }
 
-    /// Let the workspace's engine resize the tiled window `id`. `ppt` turns the length of the
-    /// workspace along the edge's axis into percent of it. `None`: the manual tree does it.
-    fn engine_resize(
+    /// Let the flat layout of its workspace resize the tiled `id`. `px` gets the length of the
+    /// workspace along the edge's axis. `None`: the manual tree does it.
+    fn resize_in_layout(
         &mut self,
         id: NodeId,
         edge: ResizeEdge,
-        ppt: impl FnOnce(f32) -> f32,
+        px: impl FnOnce(f32) -> f32,
     ) -> Option<CommandResult> {
-        let ws = self.workspace_of(id)?;
-        if self.is_floating(id) || !self.is_flat(ws) {
-            return None;
-        }
-        let area = self.workspace_area(ws);
+        let area = self.workspace_area(self.workspace_of(id)?);
         let length = if edge.is_horizontal() { area.w } else { area.h };
-        let ppt = if length > 0.0 { ppt(length) } else { 0.0 };
-        match self.with_engine(ws, |engine, view| engine.resize(view, id, edge, ppt))? {
-            ResizeStep::Tree => None,
-            ResizeStep::Refused(message) => Some(Err(CommandError::failed(message))),
-            ResizeStep::Done => {
-                self.mark_dirty(ws);
+        let (put, windows) = self.resize_flat(id, edge, px(length))?;
+        Some(match put {
+            Put::Same => Ok(()),
+            Put::Edge => Err(CommandError::failed(NO_ROOM)),
+            Put::Refused(why) => Err(CommandError::failed(why)),
+            Put::Done => {
                 self.resize_command_seq = self.resize_command_seq.wrapping_add(1);
                 self.last_resize = Some((id, moved_edges(edge, true)));
-                self.last_resized_windows = self
-                    .engine_windows(ws)
-                    .iter()
-                    .flat_map(|n| self.windows_under(*n))
-                    .collect();
-                Some(Ok(()))
+                self.last_resized_windows = windows.into_iter().collect();
+                Ok(())
             }
-        }
+        })
     }
 
     /// The length that percentages are of: that of the nearest parent split along the axis.
@@ -226,7 +218,7 @@ impl WmState {
     }
 
     fn resize_floating(&mut self, id: NodeId, edge: ResizeEdge, px: f32) -> CommandResult {
-        let rect = self.containers[&id].floating_rect;
+        let rect = self.floating_place(id);
         let (min, max) = self.floating_limits();
         let (mut dw, mut dh) = (0.0, 0.0);
         if edge.is_horizontal() {
@@ -244,7 +236,7 @@ impl WmState {
             ResizeEdge::Up => (0.0, -dh),
             ResizeEdge::Right | ResizeEdge::Down => (0.0, 0.0),
         };
-        self.resize_floating_to(
+        self.set_floating_outer(
             id,
             Rect::new(rect.x + dx, rect.y + dy, rect.w + dw, rect.h + dh),
         );
@@ -252,14 +244,6 @@ impl WmState {
         self.last_resize = Some((id, moved_edges(edge, true)));
         self.last_resized_windows = self.windows_under(id).into_iter().collect();
         Ok(())
-    }
-
-    fn resize_floating_to(&mut self, id: NodeId, rect: Rect) {
-        if let Some(c) = self.containers.get_mut(&id) {
-            c.floating_rect = rect;
-            let ws = c.workspace;
-            self.mark_dirty(ws);
-        }
     }
 
     pub(super) fn resize_set(
@@ -290,11 +274,11 @@ impl WmState {
                 };
                 Ok(px.max(min).min(max))
             };
-            let rect = self.containers[&id].floating_rect;
+            let rect = self.floating_place(id);
             let (min, max) = self.floating_limits();
             let w = resolve(width, rect.w, area.w, min.0, max.0)?;
             let h = resolve(height, rect.h, area.h, min.1, max.1)?;
-            self.resize_floating_to(
+            self.set_floating_outer(
                 id,
                 Rect::new(
                     rect.x - (w - rect.w) / 2.0,
@@ -314,12 +298,12 @@ impl WmState {
             let horizontal = edge.is_horizontal();
             let now = self.containers[&id].rect;
             let now = if horizontal { now.w } else { now.h };
-            if let Some(result) = self.engine_resize(id, edge, |length| {
+            if let Some(result) = self.resize_in_layout(id, edge, |length| {
                 let wanted = match amount.unit {
                     Unit::Px => amount.value,
                     Unit::Ppt | Unit::Default => length * amount.value / 100.0,
                 };
-                (wanted - now) / length * 100.0
+                wanted - now
             }) {
                 result?;
                 possible = true;

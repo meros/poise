@@ -254,9 +254,14 @@ fn a_command_that_does_nothing_says_so() {
     let mut app = WaylandTestClient::connect(&desk.comp.wayland_socket);
     app.open_toplevel("app", "app");
     app.commit_solid_shm_buffer(0xFF20_4080);
-    let reply = desk.run("border normal");
+    let reply = desk.run("border csd");
     assert_eq!(reply[0]["success"], true);
-    assert!(reply[0]["warning"].as_str().expect("why").contains("pixel"));
+    assert!(
+        reply[0]["warning"]
+            .as_str()
+            .expect("why")
+            .contains("normal")
+    );
     assert_eq!(desk.run("border none")[0].get("warning"), None);
     // Posture asks with this, and takes a failure for "the compositor slides my panels".
     let reply = desk.run("layer_effects \"posture-motion-probe\" \"motion probe\"");

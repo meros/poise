@@ -11,7 +11,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use poise_harness::{HeadlessCompositor, WaylandTestClient};
+use poise_harness::{AppBar, HeadlessCompositor, WaylandTestClient};
 
 #[test]
 #[ignore = "draws pictures of a given config; see the module docs"]
@@ -665,4 +665,108 @@ fn the_edges_between_tiles_under_the_mouse() {
     to(x - 80.0, y + 70.0);
     shoot(&mut clients, "4-corner-held");
     button(0);
+}
+
+/// Title bars of floating windows (docs/LOOK_EDGE.md): some windows over each other with and
+/// without the focus, a long title, one below the pointer, one that is maximised, and zoomed.
+/// `POISE_EDGE_SHOT_LIGHT` takes light colours.
+#[test]
+#[ignore = "draws pictures of a given config; see the module docs"]
+fn title_bars_of_floating_windows() {
+    type Clients = Vec<(WaylandTestClient, [u8; 3], [u8; 3])>;
+    let var = |name: &str| PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name}")));
+    let dir = var("POISE_EDGE_SHOT_DIR");
+    std::fs::create_dir_all(&dir).expect("the folder for the pictures");
+    let mut config = poise_config::PoiseConfig::load_file(var("POISE_EDGE_SHOT_CONFIG"))
+        .expect("load the config");
+    config.startup_exec.clear();
+    config.startup_exec_always.clear();
+    config.xwayland = poise_config::XwaylandMode::Disable;
+    let light = std::env::var_os("POISE_EDGE_SHOT_LIGHT").is_some();
+    let comp = HeadlessCompositor::start_with_gles(1200, 760, config, true);
+    if light {
+        comp.run_command("client.focused #2b5f3d #2b5f3d #ffffff #2b5f3d #2b5f3d");
+        comp.run_command("client.unfocused #dbd8d1 #dbd8d1 #282624 #dbd8d1 #dbd8d1");
+    }
+    comp.tick_ms(600.0);
+    let mut clients: Clients = Vec::new();
+    let settle = |clients: &mut Clients| {
+        for _ in 0..3 {
+            for (client, paper, ink) in clients.iter_mut() {
+                client.pump(Duration::from_millis(20));
+                draw_text(client, *paper, *ink);
+            }
+            for _ in 0..40 {
+                comp.tick_ms(16.0);
+            }
+        }
+    };
+    let look = if light { "light" } else { "dark" };
+    let shoot = |name: &str| {
+        let out = dir.join(format!("bars-{look}-{name}.png"));
+        comp.capture_png(&out);
+        eprintln!("{}", out.display());
+    };
+    let run = |line: &str| {
+        let reply = comp.run_command(line);
+        assert!(reply.contains("\"success\": true"), "{line}: {reply}");
+    };
+    let windows = [
+        ("notes", "Notes", [242, 229, 188], [80, 73, 69]),
+        (
+            "editor",
+            "render.rs – poise – a title that is much too long for the bar that it is on, and goes on",
+            [252, 250, 246],
+            [80, 73, 69],
+        ),
+        ("terminal", "~/src/poise", [29, 32, 33], [104, 157, 106]),
+        ("player", "Player", [40, 40, 40], [168, 153, 132]),
+    ];
+    run("poise_engine floating");
+    for (app, title, paper, ink) in windows {
+        let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+        client.open_toplevel_asking(title, app, AppBar::Server);
+        client.state.last_configure_size = Some((420, 300));
+        clients.push((client, paper, ink));
+        settle(&mut clients);
+    }
+    for (app, size, at) in [
+        ("notes", "480 360", "40 60"),
+        ("editor", "560 330", "420 40"),
+        ("terminal", "560 340", "200 340"),
+        ("player", "300 200", "840 470"),
+    ] {
+        run(&format!("[app_id=\"^{app}$\"] resize set {size}"));
+        run(&format!("[app_id=\"^{app}$\"] move absolute position {at}"));
+    }
+    run("[app_id=\"^terminal$\"] focus");
+    settle(&mut clients);
+    shoot("1-four-windows");
+    run("[app_id=\"^player$\"] urgent enable");
+    comp.run_command("poise_motion_abs 747 355");
+    settle(&mut clients);
+    shoot("2-pointer-on-close");
+    run("poise_maximize enable");
+    settle(&mut clients);
+    shoot("3-maximised");
+    run("poise_maximize disable");
+    run("[app_id=\"^terminal$\"] border none");
+    run("[app_id=\"^editor$\"] border pixel");
+    run("[app_id=\"^notes$\"] focus");
+    settle(&mut clients);
+    shoot("4-other-borders");
+    // The bar grows out of a tile that starts to float.
+    run("[app_id=\"^notes$\"] floating disable");
+    settle(&mut clients);
+    run("[app_id=\"^notes$\"] floating enable");
+    for at in ["a", "b", "c"] {
+        for (client, paper, ink) in &mut clients {
+            client.pump(Duration::from_millis(5));
+            draw_text(client, *paper, *ink);
+        }
+        for _ in 0..3 {
+            comp.tick_ms(16.0);
+        }
+        shoot(&format!("5-gliding-{at}"));
+    }
 }

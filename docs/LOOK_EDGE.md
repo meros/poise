@@ -35,7 +35,8 @@ Sizes are logical pixels.
 | Next window | The ring is 4 px wider on the side where it opens, and grows from one width to the other round the corners. What is wider has the colour of `client.focused` indicator. For 1.4 s after the user chose the side |
 | `focus parent` | One ring round the container, its colour at 62 % in the gaps; the windows keep hairlines |
 | Tabs | A glass capsule 32 high, 2 above the window; pills 24 high. The active one has a neutral fill and is semibold when its group has the focus. Stacked: one row for each window |
-| Floating | Shadow 0 8 26 at 26 % and 0 1 3 at 22 % |
+| Title bar | On a floating window whose app leaves it to Poise. As high as the tabs, in one shape with the window: its corners are the bar's. The title is semibold with the focus and quieter without it; a private window has the title that its tab would have. Maximise and close are as high as the bar and at least 28 wide |
+| Floating | Shadow 0 8 26 at 26 % and 0 1 3 at 22 %. The pointer can take its edges 6 px outside the border |
 | Carried, moving, scratchpad, picked in the overview | Shadow 0 22 60 at 42 % and 0 2 6 at 20 % |
 | Snap preview | Glass at the exact target, 24 % accent, a 2 px accent line |
 | Resize | A capsule on the held edge and a tag with the size; after a resize key for 600 ms |
@@ -73,6 +74,11 @@ shadow reaches. A ring fades where it is; it never flies from one window to the 
 shows in one frame. Nothing moves once a change is over, urgent rings and agents' tags included.
 Client content is never stretched ([ENGINE_AND_SHELL.md](ENGINE_AND_SHELL.md#never-stretch)).
 
+While apps draw their new sizes, all of the geometry waits: the windows, their titles, borders and
+corners, and the scroll of the workspace. Then all start together, on one spring. What says where the
+focus is (the ring's colour, the dim and the shadow) never waits. A window that is zoomed keeps its
+place, border and corners on screen while its content grows or shrinks.
+
 A workspace that goes to another screen (`move workspace to output`) is one motion of three parts:
 
 - **The workspace** travels as one sheet, above everything else. Nothing else crosses the edge
@@ -108,6 +114,29 @@ layout changes it goes early; when the next window opens, it goes along with the
 room. It is the ring itself, so it is always where the window is. A lone window has a ring for as
 long as it shows. Without animations it comes and goes in one frame.
 
+## Title bars
+
+The app decides once, with `xdg-decoration`, and Poise answers by that alone:
+
+| The app | Floating | Tile |
+| --- | --- | --- |
+| Asks for a bar from Poise, or leaves it open (Alacritty, most X11 apps) | Bar of Poise | None |
+| Wants its own bar, or never asks (Chrome, GTK 4) | Its own | Its own |
+
+So there is one bar at most, and the content keeps its size when a window starts to float, fills the
+screen or goes back. In a group the tabs are the titles, and in fullscreen there is none.
+
+- Press the bar to focus, raise and move the window. A double click maximises it.
+- `border pixel` takes the bar away, `border none` the ring too, `border normal` gives both back;
+  `default_floating_border` does it for all.
+- The bar has one height on the screen, also when the window is shown zoomed.
+- When it comes or goes, it grows out of the content or back into it on the same way as the window. It is
+  a part of the window's geometry (`Hold::Title` in `crates/poise-scene/src/frame.rs`), and content and bar
+  are cut out of one round shape, so nothing shows between them.
+
+`WmState::frame_at_rest` says which frame a window has, and `LookMetrics::content_rect` how much
+room that takes. `edge/bar.rs` has one list of the parts of a bar, for drawing and for the pointer.
+
 ## What the config changes
 
 The look's values hold only where the config says nothing. Every line here also works as a command.
@@ -116,12 +145,12 @@ The look's values hold only where the config says nothing. Every line here also 
 | --- | --- |
 | `client.*` | Ring, quiet ring, urgent ring and the side where the next window opens, as above. Title backgrounds are glass, but for `poise_edge tabs solid`, which takes border, background and text |
 | `default_border` | Width of the ring |
-| `border none`, `border pixel [<n>]` | Takes the ring of one window away; gives it back, with its own width or that of `default_border` |
+| `border none`, `border pixel [<n>]`, `border normal [<n>]` | Takes the ring of one window away; gives it back, with its own width or that of `default_border`; the same with a title bar when it floats |
 | `corner_radius`, `smart_corner_radius` | Outer radius; square corners for a window that fills the screen |
 | `default_dim_inactive`, `dim_inactive_colors.*` | A colour over the content of windows without the focus. It comes and goes with the ring |
 | `opacity` | Window, ring, lines and shadow together. The blur behind it stays whole |
 | `font` | Titles and tags |
-| `titlebar_padding` | Height of the titles, as in sway, and the room beside them. Without it 32 |
+| `titlebar_padding` | Height of the tabs and title bars, as in sway, and the room beside the text. Without it 32 |
 | `title_align` | As in sway. Without it, centred |
 | `shadows disable` | No shadow at all |
 | `shadow_blur_radius`, `shadow_offset`, `shadow_color`, `shadow_inactive_color` | One shadow of that shape under every loose window, instead of the two above |
@@ -159,7 +188,7 @@ before `~/.config/sway/config`, so it can have a file without them. Note that ho
 ## In the code
 
 `crates/poise-look-edge` draws it: `edge.rs` and `edge/` the rings, titles and shadows,
-`reconciler.rs` and `reconciler/` the springs and the cross-fades, `settle.rs` the settle rule,
+`reconciler.rs` and `reconciler/` where the windows go and the cross-fades, `settle.rs` the settle rule,
 `opening.rs` where the next window opens.
 `AppearanceConfig::for_look` holds the defaults.
 `crates/poise-harness/tests/edge_shot.rs` makes pictures of it from a sway config.

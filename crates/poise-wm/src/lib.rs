@@ -3,18 +3,20 @@
 //!
 //! Zero Wayland, Smithay, OS, or GPU dependencies.
 
+mod arrangement;
 pub mod command;
 pub mod criteria;
 pub mod desktop;
-mod engine_ops;
 pub mod exec;
 mod focus;
+pub mod frames;
 pub mod gaps;
 pub mod history;
 pub mod homes;
 pub mod id;
 pub mod layout;
 mod no_effect;
+pub mod placed;
 pub mod placement;
 pub mod private;
 pub mod seams;
@@ -25,6 +27,7 @@ pub mod tabs;
 pub mod tiled_drag;
 pub mod tiled_drop;
 pub mod tree;
+mod tree_layout;
 mod tree_ops;
 pub mod workspace_ops;
 pub mod workspace_transform;
@@ -34,7 +37,7 @@ mod world_events;
 pub use poise_types::{glass, layer, output, wallpaper, window_effects};
 
 pub use command::{
-    Amount, CommandError, CommandOutcome, CursorWarp, Direction, FocusLayer, LayoutChoice,
+    Amount, Beyond, CommandError, CommandOutcome, CursorWarp, Direction, FocusLayer, LayoutChoice,
     LayoutToggle, OutputPowerAction, ParseCommandError, PositionTarget, ResizeEdge,
     SplitOrientation, SwapTarget, Unit, WmCommand, is_word_of_sway_only, parse_assign_rule,
     parse_command_list, parse_for_window_rule, parse_private_layer, parse_sway_commands,
@@ -55,13 +58,12 @@ pub use layer::{
     LayerPlane, LayerSpec, arrange_layers,
 };
 pub use layout::{
-    Adjust, Column, ColumnWidth, DEFAULT_TAB_BAR_HEIGHT, DwindleLayout, EngineCommand,
-    EngineOutcome, EngineState, EngineView, FocusStep, LayoutEngine, LayoutEngineKind,
-    ManualTreeLayout, MasterStackLayout, MoveStep, ResizeStep, ScrollCommand, ScrollingLayout,
-    Spacing, Viewport, WidthChange, Zoom, ZoomChange, arrange_workspace, tab_bar_metrics_ex,
+    ALL_LAYOUTS, Adjust, Column, ColumnWidth, DwindleLayout, EngineCommand, EngineState,
+    LayoutEngineKind, MasterStackLayout, ScrollCommand, ScrollingLayout, Spot, WidthChange,
+    ZoomChange,
 };
 pub use no_effect::{
-    BACKGROUND_FALLBACK, BORDER_NORMAL, NoEffect, TRANSFORM_DIRECTION,
+    BACKGROUND_FALLBACK, BORDER_CSD, BORDER_NORMAL, NoEffect, TRANSFORM_DIRECTION,
     layer_effects_without_effect, without_effect,
 };
 pub use output::{
@@ -69,6 +71,7 @@ pub use output::{
     is_unsupported_output_setting, parse_output_directive, parse_output_directives,
     split_output_directives,
 };
+pub use placed::At;
 pub use placement::{Placement, WindowHints, initial_placement};
 pub use poise_shell::{DeviceSettings, InputDeviceInfo};
 pub use seams::{Seam, SeamAxes};
@@ -76,16 +79,17 @@ pub use session::{SESSION_FORMAT, SessionOutput, WmSession};
 pub use snap::{Snap, SnapPreview, SnapZone};
 pub use state::{
     ClosedWindow, ClosedWorkspace, ConfigCheck, ContainerChange, ContainerContext,
-    OpenWindowOptions, WmEvent, WmState,
+    OpenWindowOptions, ShownBorder, WmEvent, WmState,
 };
 pub use tabs::{TabBarLayout, TabSlotLayout};
 pub use tiled_drag::{Over, TiledDrag};
-pub use tiled_drop::{DropTarget, Landing};
+pub use tiled_drop::{Drop, Landing};
 pub use tree::{
-    AgentAnnotation, BindingEventInfo, Container, ContainerKind, FullscreenMode, HideEdgeBorders,
-    LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta, WindowRule,
-    WindowShell, Workspace,
+    AgentAnnotation, BindingEventInfo, Container, ContainerKind, FloatReason, FullscreenMode,
+    HideEdgeBorders, LayoutMode, Output, SmartBorders, SmartGaps, WindowAssignRule, WindowMeta,
+    WindowRule, WindowShell, Workspace,
 };
+pub use tree_layout::{DEFAULT_TAB_BAR_HEIGHT, Spacing, tab_bar_metrics_ex};
 pub use wallpaper::Wallpaper;
 pub use window_effects::{MAX_BLUR_PASSES, WindowBlur, WindowShadow};
 pub use workspace_ops::{BoundWorkspace, WorkspaceAssignment};

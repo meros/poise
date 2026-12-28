@@ -321,6 +321,7 @@ pub(crate) fn set_appearance(wm: &mut WmState, appearance: &AppearanceConfig, lo
     let appearance = appearance.for_look(look);
     wm.border_width = appearance.border_width;
     wm.floating_border_width = appearance.floating_border_width;
+    wm.floating_border = appearance.floating_border;
     wm.smart_borders = appearance.smart_borders;
     wm.hide_edge_borders = appearance.hide_edge_borders;
     wm.hide_lone_tab = appearance.hide_lone_tab;
@@ -344,7 +345,7 @@ pub(crate) fn set_look(look: &mut ReconcilerConfig, appearance: &AppearanceConfi
         settings: appearance.edge,
         dim: appearance.dim,
     };
-    // Without a time for `move` nothing uses it but the overview and a swipe.
+    // Without a time for `move` nothing uses it but the stage.
     let spring = appearance.motion().spring;
     look.spring = spring.unwrap_or_else(|| appearance.spring_config());
     look.animate_layout = appearance.animates();

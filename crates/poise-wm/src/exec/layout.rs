@@ -3,31 +3,16 @@
 use poise_desktop::Side;
 
 use super::{CommandResult, Target};
-use crate::command::{CommandError, Direction, LayoutChoice, LayoutToggle};
+use crate::command::{CommandError, LayoutChoice, LayoutToggle};
 use crate::id::{NodeId, WorkspaceId};
-use crate::layout::LayoutEngineKind;
 use crate::state::WmState;
 use crate::tree::{FullscreenMode, LayoutMode};
 
 impl WmState {
-    /// The side of `id` that the next window opens at, when the user chose one: for a tile alone in
-    /// its split in the manual tree, or as the engine of the workspace says.
-    pub(crate) fn opens_beside(&self, id: NodeId) -> Option<Side> {
+    /// The side of the tiled window `id` that the next one opens at in the tree, when it is alone in
+    /// its split.
+    pub(crate) fn tree_opens_beside(&self, id: NodeId) -> Option<Side> {
         let parent = self.parent(id)?;
-        let ws = self.workspaces.get(&self.workspace_of(id)?)?;
-        if !self.is_window(id) || self.is_floating(id) {
-            return None;
-        }
-        if ws.layout_engine != LayoutEngineKind::ManualTree {
-            let window = self.containers.get(&id)?.as_leaf()?.window;
-            let side = ws.engine_state.engine(ws.layout_engine).opens_at(window)?;
-            return Some(match side {
-                Direction::Left => Side::Left,
-                Direction::Right => Side::Right,
-                Direction::Up => Side::Top,
-                Direction::Down => Side::Bottom,
-            });
-        }
         if self.children(parent).len() != 1 {
             return None;
         }

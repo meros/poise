@@ -913,7 +913,7 @@ mod settings {
             assert_ne!(r.group(a).local_rect, goal, "it moves");
             r.set(change);
             assert_eq!(r.group(a).local_rect, goal);
-            assert!(r.group(a).anim_rect.is_none());
+            assert!(!r.scene.has_active_animations());
             assert!(!r.fx.has_active_resize_crossfade(a));
             r.pass(3000);
             assert!(r.still());

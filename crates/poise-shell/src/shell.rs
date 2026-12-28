@@ -257,7 +257,7 @@ pub struct RgbaImage {
 /// The first configure of a window that has not mapped ([`Shell::preview_open`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OpenPreview {
-    /// The content size, in logical pixels.
+    /// The content size, in logical pixels; 0 lets the app choose.
     pub size: (i32, i32),
     pub states: WindowStates,
     /// The output it will open on, for its scale. `None`: the engine takes the focused one.

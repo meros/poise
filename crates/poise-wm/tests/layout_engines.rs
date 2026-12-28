@@ -58,11 +58,12 @@ fn master_stack_focus_move_and_resize_go_through_the_engine() {
     // Flat order: w0 is the master, w1 and w2 the stack.
     assert_eq!(wm.window_rect(w[0]).unwrap().x, 0.0);
     assert_eq!(wm.focused_window(), Some(w[2]));
-    run(&mut wm, "focus left").unwrap();
-    assert_eq!(wm.focused_window(), Some(w[1]));
     run(&mut wm, "focus up").unwrap();
+    assert_eq!(wm.focused_window(), Some(w[1]));
+    // The keys go to what lies there: left of the whole stack is the master.
+    run(&mut wm, "focus left").unwrap();
     assert_eq!(wm.focused_window(), Some(w[0]));
-    // `move` trades places in the flat order.
+    // `move` trades places with that, here the one of the stack that had the focus last.
     run(&mut wm, "move right").unwrap();
     assert_eq!(wm.focused_window(), Some(w[0]));
     assert!(wm.window_rect(w[0]).unwrap().x > 0.0);

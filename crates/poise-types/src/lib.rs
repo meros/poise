@@ -35,7 +35,7 @@ pub use output::{
 pub use pointer::HideCursor;
 pub use privacy::Privacy;
 pub use setting::{
-    BadValue, CornerShape, EdgeAnimation, EdgeSettings, MotionKind, MotionTime, NextWindow,
+    BadValue, Border, CornerShape, EdgeAnimation, EdgeSettings, MotionKind, MotionTime, NextWindow,
     Setting, ShadowsUnder, TabStyle, Tone,
 };
 pub use text::{FontFamily, TextFont, TextMeasure, TextRender};

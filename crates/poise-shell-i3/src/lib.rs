@@ -19,11 +19,12 @@ pub mod config;
 mod config_notice;
 pub mod fingers;
 pub mod gesture;
-pub mod grid;
+mod hold;
 pub mod input;
 pub mod ipc;
+#[cfg(test)]
+mod laws;
 pub mod mode;
-pub mod mode_actions;
 pub mod overview;
 pub mod pointer;
 mod pointer_events;
@@ -41,7 +42,7 @@ pub use gesture::GestureRoute;
 pub use input::Routed;
 pub use mode::{InputEvent, ModeOutcome, NormalMode, PointerButton, tab_child_node};
 pub use overview::OverviewMode;
-pub use pointer::{DragEdges, Notice, ShellAction};
+pub use pointer::{DragEdges, ShellAction};
 pub use system_menu::{MenuCommand, OpenMenu};
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -78,7 +79,7 @@ pub struct ShellI3 {
     ai_socket_stale: bool,
     /// When the earliest wait of an agent ends, as last told to the engine (a timer).
     ai_deadline: Option<std::time::Instant>,
-    /// What input means while the overview is not up, with the clone preview.
+    /// What input means on the desktop, with the clone preview.
     pub mode: NormalMode,
     pointer: pointer::PointerState,
     /// The retro system menu, while it is open.
@@ -114,7 +115,7 @@ pub struct ShellI3 {
     gesture_claim: gesture::Claim,
     /// The look before this one, until this one has drawn: its nodes are still in the scene.
     last_look: Option<Box<dyn Look>>,
-    /// How the workspaces are shown: as the WM has them, in a swipe, or in the overview.
+    /// How the workspaces are shown: as the WM has them, or not.
     pub stage: stage::Stage,
     /// The engine's settings from the config, with the locked bindings of the keymap.
     engine: poise_shell::EngineConfig,
@@ -133,8 +134,10 @@ pub struct ShellI3 {
     /// For each window, how many times the WM asked to configure it: a configure is sent when
     /// this changes, also when nothing in it does (`WindowPlan::serial`).
     configure_serials: BTreeMap<WindowId, u64>,
-    /// The window that the pointer holds.
-    carry: Option<carry::Carry>,
+    /// Who has the pointer's buttons.
+    owner: hold::Owner,
+    /// How the workspaces were shown when that was last checked.
+    held_in: stage::Arrangement,
     /// The mouse on an edge between tiles.
     seam: seam_drag::SeamPointer,
     /// Where the pointer was last, for focus that follows it.
@@ -197,7 +200,8 @@ impl ShellI3 {
             plan: poise_shell::Plan::default(),
             plan_key: None,
             configure_serials: BTreeMap::new(),
-            carry: None,
+            owner: hold::Owner::default(),
+            held_in: stage::Arrangement::default(),
             seam: seam_drag::SeamPointer::default(),
             pointer_over: (None, None),
             pointer_over_at: None,
@@ -328,8 +332,7 @@ impl ShellI3 {
         let (desktop, builds) = self
             .stage
             .show(desktop, builds, &self.wm, world, &self.keymap);
-        // Only the WM's own desktop, before and now: the overview and a swipe place windows
-        // themselves.
+        // Only the WM's own desktop, before and now: the stage places windows itself.
         if let (Some(moved), Some(last)) = (moved, last)
             && plain
             && builds != from
@@ -372,6 +375,8 @@ impl ShellI3 {
         self.wm.set_clock_ms(now_ms);
         self.refresh_look_scales(world);
         self.presence.prune(&self.wm, now_ms);
+        // What the look draws goes by the clock of the scene, as its springs do.
+        let scene_ms = scene.now_ms();
         let styles = self.presence.styles(&self.wm);
         // The desktop and the layer effects are read while the rest of the shell draws; both
         // are out for the call (moving them allocates nothing).
@@ -389,7 +394,7 @@ impl ShellI3 {
             held,
             &layer_effects,
             scene,
-            now_ms,
+            scene_ms,
         );
         self.wm.layer_effects = layer_effects;
         self.desktop_cache = cache;
@@ -431,33 +436,6 @@ impl ShellI3 {
             let now = now.collect();
             self.plan.panels_under = now;
         }
-    }
-
-    /// The size to tell each window when its frame is the rect given: what the look's frame for
-    /// it leaves. The same rule as the content that is drawn (`LookMetrics::content_rect`).
-    pub fn configure_sizes(
-        &mut self,
-        world: &World,
-        frames: impl IntoIterator<Item = (WindowId, poise_math::Rect)>,
-    ) -> Vec<(WindowId, (i32, i32))> {
-        self.refresh_look_scales(world);
-        let styles = self.presence.styles(&self.wm);
-        let metrics = self.look.output_metrics(&self.look_scales);
-        let desktop = self.desktop_cache.desktop(&self.wm, metrics, &styles);
-        frames
-            .into_iter()
-            .map(|(window, rect)| {
-                let content = desktop.placement(window).map_or(rect, |p| {
-                    self.look.metrics_of(p.plan.output).content_rect(
-                        p.frame.kind,
-                        &p.frame.style,
-                        rect,
-                    )
-                });
-                let (_, _, w, h) = content.to_i32_rounded();
-                (window, (w.max(1), h.max(1)))
-            })
-            .collect()
     }
 
     /// The WM asked to configure `window`: its plan gets a new serial, so the engine sends a
@@ -520,7 +498,7 @@ impl ShellI3 {
             wp.states.resizing = Some(*window) == resizing;
         }
         self.plan.focused_output = self.wm.focused_output;
-        self.plan.dragging = self.carry.is_some() || self.seam_button().is_some();
+        self.plan.dragging = self.owner.captures();
         self.plan.resize_serial = self.wm.resize_command_seq;
         let private_layers = self.wm.private_layers.merged();
         if !self.plan.private_layers.iter().eq(private_layers.clone()) {
@@ -704,12 +682,11 @@ impl ShellI3 {
         self.wm.event(world, event)
     }
 
-    /// Where a toplevel that has not mapped yet would go: `window`, already in the copy `world`,
-    /// is opened into the copy `wm` as [`Event::WindowOpened`] would open it, and made fullscreen if it asked before its first commit. Nothing of the shell
-    /// changes; the engine reads the rect and the states off `wm` for the initial configure.
-    /// The first configure of a window that has not mapped (`Shell::preview_open`): worked
-    /// out on a copy of the WM. Until it maps, the windows already there keep their place,
-    /// their size and the focus (as in sway, only a mapped toplevel is in the layout).
+    /// The first configure of a window that has not mapped (`Shell::preview_open`): `window` is
+    /// opened into a copy of the WM as [`Event::WindowOpened`] would open it, and made fullscreen
+    /// if it asked before its first commit. The size is (0, 0) when the app chooses it. Nothing of
+    /// the shell changes: until it maps, the windows already there keep their place, their size and
+    /// the focus (as in sway, only a mapped toplevel is in the layout).
     pub(crate) fn open_preview(
         &mut self,
         world: &World,
@@ -725,35 +702,26 @@ impl ShellI3 {
             };
             let _ = wm.event(world, &Event::Request { window, request });
         }
-        let rect = wm.frame_rect(window)?;
-        let fullscreen = wm.is_window_fullscreen(window);
-        let floating = wm
-            .window_to_node
-            .get(&window)
-            .is_some_and(|&nid| wm.is_floating(nid));
-        let states = poise_shell::WindowStates {
-            tiled: if fullscreen || floating {
-                poise_shell::Edges::NONE
-            } else {
-                poise_shell::Edges::ALL
-            },
-            fullscreen,
-            activated: wm.focused_window() == Some(window),
-            ..poise_shell::WindowStates::default()
-        };
-        let output = wm.window_output(window);
-        // The content size comes from the look's frame of the window in that layout: measure it
-        // on the copy, with a cache of its own, and put the real ones back.
+        let chooses = wm.app_chooses_size(world, window);
+        // The copy is laid out with a cache of its own, as the real one will be.
         let real_wm = std::mem::replace(&mut self.wm, wm);
         let real_cache = std::mem::take(&mut self.desktop_cache);
-        let size = self.configure_sizes(world, [(window, rect)])[0].1;
+        let placed = self.current_desktop(world).placement(window);
+        let preview = placed.map(|p| {
+            let (_, _, w, h) = p.content.to_i32_rounded();
+            poise_shell::OpenPreview {
+                size: if chooses {
+                    (0, 0)
+                } else {
+                    (w.max(1), h.max(1))
+                },
+                states: p.plan.states,
+                output: p.plan.output,
+            }
+        });
         self.wm = real_wm;
         self.desktop_cache = real_cache;
-        Some(poise_shell::OpenPreview {
-            size,
-            states,
-            output,
-        })
+        preview
     }
 }
 

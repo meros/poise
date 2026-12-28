@@ -20,7 +20,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use poise_desktop::{Desktop, SpaceId};
-use poise_math::Rect;
 use poise_shell::Edges;
 use poise_types::WindowId;
 
@@ -42,20 +41,14 @@ struct Opening {
 /// closing ones, above the `bottom` layer. A newer one goes below an older one.
 const Z_BELOW: (i32, i32) = (1, 6);
 
-#[derive(Debug, Clone, Copy)]
-struct Held {
-    target: Rect,
-    content: Rect,
-    space: Option<SpaceId>,
-}
-
 /// New windows waiting to be drawn, and the windows that keep their old rect meanwhile.
 #[derive(Debug, Clone, Default)]
 pub struct Settle {
     opening: BTreeMap<WindowId, Opening>,
     /// New tiled windows that have not taken their normal height yet, with the one they have.
     below: BTreeMap<WindowId, i32>,
-    held: BTreeMap<WindowId, Held>,
+    /// Windows that keep their place, with the space they are in.
+    held: BTreeMap<WindowId, Option<SpaceId>>,
     /// The engine's held windows, as of the last [`Self::begin`].
     members: BTreeSet<WindowId>,
     holding: BTreeSet<Option<SpaceId>>,
@@ -119,7 +112,7 @@ impl Settle {
         }
         let holding = &self.holding;
         self.held
-            .retain(|w, h| live.contains(w) && (held.contains(w) || holding.contains(&h.space)));
+            .retain(|w, space| live.contains(w) && (held.contains(w) || holding.contains(space)));
     }
 
     /// The whole of `space` waits this frame, also what floats or is fullscreen in it.
@@ -141,28 +134,30 @@ impl Settle {
         !self.opening.is_empty()
     }
 
-    /// The (frame, content) rects `window` keeps while the engine holds it, or holds a tiled
-    /// window of its `space`, from `last` (what was drawn last). `None`: draw it where the desktop
-    /// puts it.
+    /// Whether the layout of `space` waits: what is laid out in it, and how far it is scrolled,
+    /// stays as it was drawn.
+    #[must_use]
+    pub fn holds(&self, space: Option<SpaceId>) -> bool {
+        self.holding.contains(&space)
+    }
+
+    /// Whether `window` stays where it was drawn, because the engine holds it, or holds a tiled
+    /// window of its `space` and it is `tiled` too. `drawn`: it has such a place.
     pub fn hold(
         &mut self,
         window: WindowId,
         space: Option<SpaceId>,
         tiled: bool,
-        last: Option<(Rect, Rect)>,
-    ) -> Option<(Rect, Rect)> {
+        drawn: bool,
+    ) -> bool {
         let waits = self.members.contains(&window) || (tiled && self.holding.contains(&space));
-        if !waits || self.opening.contains_key(&window) {
+        let held = waits && drawn && !self.opening.contains_key(&window);
+        if held {
+            self.held.entry(window).or_insert(space);
+        } else {
             self.held.remove(&window);
-            return None;
         }
-        let (target, content) = last?;
-        let held = self.held.entry(window).or_insert(Held {
-            target,
-            content,
-            space,
-        });
-        Some((held.target, held.content))
+        held
     }
 
     /// `window` goes on whatever the engine waits for.

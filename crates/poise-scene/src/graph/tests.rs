@@ -4,7 +4,7 @@ use super::*;
 use crate::BufferHandle;
 use crate::EffectShape;
 use crate::SurfaceEffectShapeState;
-use poise_math::{LinearRgba, Squircle};
+use poise_math::{LinearRgba, SpringConfig, Squircle};
 
 /// A node's place rests within a quarter of a physical pixel: 0.2 logical px is that at scale
 /// 1, but almost half a pixel at scale 2, where it goes on. Its opacity is not touched.
@@ -20,23 +20,17 @@ fn places_rest_within_a_quarter_of_a_physical_pixel() {
             },
             Rect::new(0.0, 0.0, 100.0, 100.0),
         );
+        // 0.2 px from its goal, and slow, after this long.
         graph.animate_rect_to(
             id,
-            Rect::new(0.0, 0.0, 100.0, 100.0),
-            SpringConfig::snappy(),
+            Rect::new(100.0, 0.0, 100.0, 100.0),
+            SpringConfig::critically_damped(420.0),
         );
-        let spring = graph
-            .nodes
-            .get_mut(&id)
-            .and_then(|n| n.anim_rect.as_mut())
-            .unwrap();
-        spring.x.value = 0.2;
-        spring.x.velocity = -2.0;
-        let still = graph.tick_f64(1.0 / 600.0);
+        let still = graph.tick_f64(0.435);
         let node = &graph.nodes[&id];
         assert_eq!(!still, rests, "scale {scale}");
         assert_eq!(
-            node.local_rect.x == 0.0,
+            node.local_rect.x == 100.0,
             rests,
             "scale {scale}: {}",
             node.local_rect.x

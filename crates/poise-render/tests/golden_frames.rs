@@ -656,9 +656,9 @@ fn golden_overview_live_windows() {
     let mut overview = OverviewMode::default();
     let world = poise_testkit::world_of(&wm);
     overview.read(&wm, &poise_config::default_keymap("foot"));
-    overview.arrange(&mut desktop, &wm, &world);
+    let arranged = overview.arrange(&mut desktop, &wm, &world);
     // The four windows, and the empty last place.
-    assert_eq!(overview.tiles.len(), 5);
+    assert_eq!(arranged.tiles.len(), 5);
     let held = std::collections::BTreeSet::new();
     let around = poise_look_edge::Surroundings {
         held: &held,
@@ -1725,4 +1725,90 @@ fn golden_next_window_in_its_own_colour() {
         1.0,
         "edge_next_window_indicator",
     );
+}
+
+/// Title bars of floating windows (docs/LOOK_EDGE.md), with the focus and without, over each other
+/// and one with a title that is too long. The content has its corners below and the bar those above.
+fn title_bars_frame(ring: Srgba, unfocused: Srgba, scale: f32, name: &str) {
+    let mut gpu = Gpu::new_software_sized(1440, 880).expect("headless llvmpipe EGL");
+    let sway = TitleBars::default();
+    let border = |child_border: Srgba, base: TitleColors| TitleColors {
+        child_border,
+        ..base
+    };
+    let config = ReconcilerConfig {
+        corner_radius: 12.0,
+        corner_exponent: 2.0,
+        animate_layout: false,
+        titles: Some(TitleBars {
+            focused: border(ring, sway.focused),
+            unfocused: border(unfocused, sway.unfocused),
+            ..sway
+        }),
+        edge: EdgeStyle {
+            shadows: true,
+            ..EdgeStyle::default()
+        },
+        ..ReconcilerConfig::default()
+    };
+    let output = Rect::new(0.0, 0.0, 720.0, 440.0);
+    let mut wm = WmState::new();
+    wm.add_output("DP-1", output, scale);
+    wm.take_look_metrics(&config.metrics());
+    let mut scene = SceneGraph::new();
+    let mut reconciler = LookRig::new(config);
+    let mut windows = Vec::new();
+    for (title, line) in [
+        (
+            "a title that does not fit on the bar of the window that it is of",
+            "floating enable; resize set 340 260; move absolute position 40 40",
+        ),
+        (
+            "~/src/poise",
+            "floating enable; resize set 400 240; move absolute position 280 160",
+        ),
+    ] {
+        let id = wm.fresh_window_id();
+        let options = poise_wm::OpenWindowOptions {
+            decoration: poise_shell::DecorationWish::Server,
+            ..poise_wm::OpenWindowOptions::default()
+        };
+        wm.open_window_with_options(id, title, "app", options);
+        for result in wm.run_commands(line).1 {
+            result.unwrap_or_else(|e| panic!("{line}: {e:?}"));
+        }
+        windows.push(id);
+    }
+    reconciler.reconcile(&wm, &mut scene, 0);
+    for (window, id) in windows.into_iter().zip([701, 702]) {
+        let surface = reconciler.node_for_window(window).expect("drawn");
+        let rect = scene.get(surface).expect("its content").local_rect;
+        let (w, h) = (rect.w.round() as u32, rect.h.round() as u32);
+        let pixels = make_editor_buffer(w, h);
+        attach_window_buffer(&mut gpu, &mut scene, &reconciler, window, id, w, h, &pixels);
+    }
+    reconciler.reconcile(&wm, &mut scene, 16);
+    let caps = KmsCapabilities {
+        scale,
+        ..KmsCapabilities::default()
+    };
+    let graph = RenderGraph::compile_for_output(&scene, output, vec![output], caps, None);
+    let frame = gpu.render_uploaded(&graph).expect("render the title bars");
+    frame
+        .assert_matches_golden(golden_path(name), CHANNEL_TOL, MAX_DIFF_RATIO)
+        .expect("title bars golden match");
+}
+
+#[test]
+fn golden_title_bars_light() {
+    let ring = Srgba::new(0.17, 0.37, 0.24, 1.0);
+    let unfocused = Srgba::new(0.86, 0.85, 0.82, 1.0);
+    title_bars_frame(ring, unfocused, 1.0, "edge_title_bars_light");
+}
+
+#[test]
+fn golden_title_bars_dark_at_scale_2() {
+    let ring = Srgba::new(0.62, 0.85, 0.66, 1.0);
+    let unfocused = Srgba::new(0.24, 0.22, 0.21, 1.0);
+    title_bars_frame(ring, unfocused, 2.0, "edge_title_bars_dark");
 }

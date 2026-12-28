@@ -793,7 +793,7 @@ fn rounded_edges_beside_pixels_that_are_not_drawn() {
     let mut gpu = gpu();
     for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
         for (radius, exponent) in [(3.0, 2.0), (12.0, 2.0), (12.0, 4.0), (40.0, 3.0)] {
-            let clip = Some(Squircle { radius, exponent });
+            let clip = Some(Squircle::new(radius, exponent));
             let mut ops = Vec::new();
             for (i, opacity) in [1.0, 0.6].into_iter().enumerate() {
                 let window = Rect::new(130.3 + 180.0 * i as f32, 90.7, 130.4, 100.2);

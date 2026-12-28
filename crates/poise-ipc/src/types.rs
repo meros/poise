@@ -4,7 +4,7 @@ use poise_math::Rect;
 use poise_wm::InputDeviceInfo;
 use poise_wm::{
     ClosedWindow, ClosedWorkspace, Container, ContainerContext, ContainerKind, LayoutMode, NodeId,
-    Output, OutputId, WmState, Workspace, WorkspaceId,
+    Output, OutputId, ShownBorder, WmState, Workspace, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -648,19 +648,33 @@ fn describe_container(c: &Container, context: &ContainerContext) -> IpcTreeNode 
             node.name = Some(title.clone());
             node.layout = "none".to_string();
             node.orientation = "none".to_string();
-            if meta.border_none {
+            if context.border == ShownBorder::None {
                 // As sway: `border none` keeps the thickness the border had.
                 node.border = "none".to_string();
                 node.current_border_width = context.border_thickness;
-            } else if context.border_width > 0 {
-                node.border = "pixel".to_string();
-                node.current_border_width = context.border_width;
             } else {
-                node.border = "none".to_string();
-                node.current_border_width = 0;
+                node.border = match context.border {
+                    ShownBorder::Normal => "normal",
+                    ShownBorder::Csd => "csd",
+                    _ if context.border_width > 0 => "pixel",
+                    _ => "none",
+                }
+                .to_string();
+                node.current_border_width = context.border_width;
             }
-            node.window_rect = IpcRect { x: 0, y: 0, ..rect };
-            node.geometry = rect;
+            if context.title_bar > 0.0 {
+                // As sway: the title bar is above the rect of a floating window.
+                let (x, y) = (c.rect.x - parent.x, c.rect.y - parent.y);
+                node.deco_rect = Rect::new(x, y, c.rect.w, context.title_bar).into();
+                node.rect.y += node.deco_rect.height;
+                node.rect.height -= node.deco_rect.height;
+            }
+            node.window_rect = IpcRect {
+                x: 0,
+                y: 0,
+                ..node.rect
+            };
+            node.geometry = node.rect;
             node.app_id = meta.wayland_app_id().map(ToOwned::to_owned);
             node.pid = meta.pid;
             node.visible = Some(context.visible);
@@ -825,14 +839,21 @@ pub type DrawnFrames = std::collections::HashMap<u64, DrawnFrame>;
 pub fn apply_drawn(node: &mut IpcTreeNode, drawn: &DrawnFrames) {
     if let Some(frame) = node.window_id.and_then(|id| drawn.get(&id)) {
         if frame.border_width > 0 {
-            node.border = "pixel".to_string();
+            if node.border == "none" {
+                node.border = "pixel".to_string();
+            }
             node.current_border_width = frame.border_width;
         } else if node.border != "none" {
-            node.border = "none".to_string();
+            if node.border == "pixel" {
+                node.border = "none".to_string();
+            }
             node.current_border_width = 0;
         }
         // A window with `border none` and nothing drawn keeps the thickness, as in sway.
         node.window_rect = frame.window_rect;
+        if node.border == "normal" {
+            node.window_rect.y -= node.deco_rect.height;
+        }
     }
     for child in node.nodes.iter_mut().chain(node.floating_nodes.iter_mut()) {
         apply_drawn(child, drawn);

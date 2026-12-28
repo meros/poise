@@ -1,10 +1,13 @@
 //! `mark`, `unmark`, `swap` and `kill`, and per-window settings.
 
+use std::collections::BTreeMap;
+
 use super::{CommandResult, Target};
 use crate::command::{CommandError, SwapTarget};
-use crate::id::NodeId;
+use crate::id::{NodeId, WindowId};
+use crate::layout::{Adjust, Put};
 use crate::state::{ContainerChange, WmEvent, WmState};
-use crate::tree::{Container, WindowMeta};
+use crate::tree::{Container, WindowMeta, ZOOM_RANGE};
 
 impl WmState {
     /// Every container at and below the target.
@@ -20,6 +23,28 @@ impl WmState {
         self.target_nodes(target)
             .into_iter()
             .find_map(|id| self.containers.get(&id)?.as_leaf())
+    }
+
+    /// `poise_window_zoom`. On its way past 100 percent a step stops there. What the layout gives a
+    /// window anyway is no zoom of its own.
+    pub(super) fn zoom_window(&mut self, target: Target, change: Option<Adjust>) -> CommandResult {
+        let nodes = self.target_nodes(target).into_iter();
+        let now: BTreeMap<WindowId, (f32, f32)> = nodes
+            .filter_map(|id| {
+                let window = self.containers.get(&id)?.as_leaf()?.window;
+                Some((window, (self.zoom_of(id), self.layout_zoom_of(id))))
+            })
+            .collect();
+        self.edit_window(target, |meta| {
+            meta.zoom = change.zip(now.get(&meta.window)).and_then(|(by, was)| {
+                let (from, layout) = (was.0 * 100.0, was.1);
+                let to = by.apply(from);
+                let passes = matches!(by, Adjust::By(_)) && (from - 100.0) * (to - 100.0) < -0.01;
+                let to = if passes { 100.0 } else { to } / 100.0;
+                let to = to.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+                ((to - layout).abs() > 1e-3).then_some(to)
+            });
+        })
     }
 
     /// Change a setting of every window of the target.
@@ -124,13 +149,8 @@ impl WmState {
 
         let workspaces = (self.workspace_of(id), self.workspace_of(other));
         let focused = self.focused_node;
-        // An engine with an order of its own does not see the tree change.
-        let (here, there) = workspaces;
-        for ws in [here, there.filter(|_| here != there)]
-            .into_iter()
-            .flatten()
-        {
-            self.with_engine(ws, |engine, view| engine.swap_windows(view, id, other));
+        if let Put::Refused(why) = self.swap_flat(id, other) {
+            return Err(CommandError::failed(why));
         }
         self.swap_places(id, other);
         self.lifted = Some(id);

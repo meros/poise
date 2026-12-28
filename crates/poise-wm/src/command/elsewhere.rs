@@ -2,7 +2,7 @@
 //! some Poise does not have.
 
 /// Words of sway and SwayFX that work as commands there and that Poise reads in the config only.
-pub(super) const CONFIG_ONLY: [&str; 27] = [
+pub(super) const CONFIG_ONLY: [&str; 28] = [
     "assign",
     "bindcode",
     "bindgesture",
@@ -21,6 +21,7 @@ pub(super) const CONFIG_ONLY: [&str; 27] = [
     "poise_keep_ready",
     "poise_overview_gesture",
     "poise_strip_gesture",
+    "poise_zoom_modifier",
     "set",
     "settle_hold_ms",
     "smart_borders",

@@ -6,6 +6,7 @@ use poise_config::{
     ConfigWarning,
     sway::{parse_sway_config_file, parse_sway_config_with_base},
 };
+use poise_types::Border;
 
 fn warnings(src: &str) -> Vec<ConfigWarning> {
     parse_sway_config_with_base(src, None, Some(Path::new("/etc/sway/config"))).warnings
@@ -242,7 +243,8 @@ gaps inner 7
     assert_eq!(
         lines,
         [
-            (2, "border normal"),
+            (2, "default_border normal"),
+            (3, "border csd"),
             (4, "mouse_warping"),
             (6, "hide_edge_borders vertical|horizontal|both"),
             (10, "bindings to mouse buttons"),
@@ -260,6 +262,7 @@ gaps inner 7
     let cfg = &parsed.config;
     assert_eq!(cfg.appearance.border_width, 3.0);
     assert_eq!(cfg.appearance.floating_border_width, Some(1.0));
+    assert_eq!(cfg.appearance.floating_border, Some(Border::Normal));
     assert_eq!(cfg.layout.inner_gap, 7.0);
     assert_eq!(cfg.window_rules.len(), 2);
     assert_eq!(cfg.window_rules[0].border_none, Some(false));
@@ -277,6 +280,8 @@ fn a_setting_that_asks_for_what_poise_does_is_silent() {
     assert_silent("hide_edge_borders smart");
     assert_silent("hide_edge_borders --i3 none\nhide_lone_tab on");
     assert_silent("default_border pixel 2");
+    assert_silent("default_floating_border normal 2");
+    assert_silent("bindsym Mod4+b border normal");
     assert_silent("bindsym Mod4+b border none");
     assert_silent("for_window [app_id=\"x\"] title_format \"🎵 Spotify\"");
     assert_silent("output * bg /a.png fill");

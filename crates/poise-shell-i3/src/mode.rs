@@ -1,4 +1,4 @@
-//! Keys and pointer events while the overview is not up: for a binding, for a part that the look
+//! Keys and pointer events on the desktop: for a binding, for a part that the look
 //! drew, or for a client.
 
 use poise_math::{Mat4, Oklch, Point, Rect, Squircle};
@@ -51,16 +51,23 @@ pub enum ModeOutcome {
     ForwardToClient { hit: Option<HitResult> },
     /// Dispatch a high-level action (WM command, spawn, mode toggle, quit).
     Action(InputAction),
-    /// Nobody else gets it, such as a hover in the overview.
+    /// Nobody else gets it.
     Consumed,
-    /// Close the overview, and then do this.
-    Pop { commit: Option<InputAction> },
+}
+
+/// Whether a panel is under `pos`: above windows, and not on the wallpaper.
+#[must_use]
+pub fn on_panel(scene: &SceneGraph, pos: Point) -> bool {
+    hit_test(scene, pos)
+        .filter(|h| h.is_layer)
+        .and_then(|h| scene.get(h.node_id))
+        .is_some_and(|n| n.z_index >= 0)
 }
 
 /// The surface of a window, as the look keeps it.
 pub type Surfaces<'a> = &'a dyn Fn(WindowId) -> Option<SurfaceId>;
 
-/// What input means and what is drawn on top while the overview is not up: tiling and floating,
+/// What input means and what is drawn on top on the desktop: tiling and floating,
 /// with an optional zero-copy picture in picture.
 #[derive(Debug, Default)]
 pub struct NormalMode {
@@ -115,6 +122,14 @@ impl NormalMode {
                 pressed,
             } => match hit_test_scene(scene, *pos) {
                 Some(SceneHit::Shell { tag, .. }) => {
+                    if let Some(window) = poise_desktop::window_of_frame(tag) {
+                        // The frame of a window, where it has no part of its own.
+                        return if *pressed {
+                            ModeOutcome::Action(InputAction::Wm(WmCommand::FocusWindow(window)))
+                        } else {
+                            ModeOutcome::Consumed
+                        };
+                    }
                     // A part the shell tagged: never a client's. Tab slots act here.
                     let Some((group, item)) = SceneReconciler::slot_of_tag(tag) else {
                         return ModeOutcome::Consumed;

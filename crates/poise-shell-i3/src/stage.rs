@@ -7,6 +7,10 @@
 //! gives the look is a copy of the desktop. `content`, `plan` and the desktop that the engine
 //! reads stay the WM's, so no app is told anything.
 //!
+//! The rest of the shell does not know what is shown instead. It asks [`Stage::on_desktop`], and
+//! when the answer is no it hands over the keys, presses, swipes and what the pointer carries. What
+//! a user's command means at any time is [`Stage::aim`].
+//!
 //! One place decides how a space is shown at any time. While the overview is up that is the
 //! stage: it keeps the places the spaces had when it opened, and a `workspace_transform` that
 //! comes meanwhile is kept by the WM and shows when the overview has closed. Only another
@@ -14,15 +18,46 @@
 
 use std::collections::BTreeMap;
 
-use poise_config::Keymap;
-use poise_desktop::{Desktop, Space, SpaceId, View};
-use poise_math::Rect;
+use poise_config::{Follow, InputAction, Keymap};
+use poise_desktop::{Desktop, Item, Motion, Shown, Space, SpaceId, View};
+use poise_math::{Point, Rect};
+use poise_scene::SceneGraph;
 use poise_shell::World;
-use poise_types::OutputId;
-use poise_wm::{WmState, WorkspaceId};
+use poise_types::{OutputId, WindowId};
+use poise_wm::tiled_drag::CARRY_SCALE;
+use poise_wm::{Over, TiledDrag, WmCommand, WmEvent, WmState, WorkspaceId};
 
-use crate::overview::{OverviewKey, OverviewMode, Released};
+use crate::mode::{InputEvent, ModeOutcome, on_panel};
+use crate::overview::{Answer, OverviewKey, OverviewMode, Released, Target};
 use crate::swipe::{SwipeKey, WorkspaceSwipe};
+
+/// The space of a window that the pointer carries over other places than the WM's: no workspace has
+/// it.
+const HAND: SpaceId = SpaceId(u64::MAX);
+const BTN_LEFT: u32 = 0x110;
+
+/// What the workspaces are shown as, for what the pointer holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Arrangement {
+    /// Where the WM has them, or on their way there.
+    #[default]
+    Desktop,
+    /// Fingers hold them side by side.
+    Swipe,
+    /// As pictures.
+    Pictures,
+}
+
+/// Whose a press is while [`Stage::on_desktop`] says no.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pressed {
+    /// The panel's below it.
+    Panel,
+    /// On this window: it is clicked when the button comes up, or carried.
+    Window(WindowId),
+    /// The stage's. The user goes where these take them.
+    Taken(Vec<WmCommand>),
+}
 
 /// What the stage shows besides the WM's desktop. When it changes, the look draws again.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -32,6 +67,8 @@ pub struct StageKey {
     swipe: Option<SwipeKey>,
     overview: Option<OverviewKey>,
     leaving: Option<OverviewKey>,
+    /// Where what the pointer carries is.
+    hand: Option<(u32, u32)>,
 }
 
 /// Where the spaces were when the overview opened.
@@ -94,6 +131,27 @@ impl Stage {
         self.overview.is_none() && self.leaving.is_none() && self.swipe.is_none()
     }
 
+    /// Whether keys and the pointer mean what they do on the desktop. Else they are the stage's.
+    #[must_use]
+    pub const fn on_desktop(&self) -> bool {
+        self.overview.is_none()
+    }
+
+    #[must_use]
+    pub fn arrangement(&self) -> Arrangement {
+        if self.overview.is_some() {
+            Arrangement::Pictures
+        } else if self.held_swipe().is_some() {
+            Arrangement::Swipe
+        } else {
+            Arrangement::Desktop
+        }
+    }
+
+    fn held_swipe(&self) -> Option<&WorkspaceSwipe> {
+        self.swipe.as_ref().filter(|s| s.is_held())
+    }
+
     /// `overview` or `normal`, for IPC and the agents.
     #[must_use]
     pub const fn mode_name(&self) -> &'static str {
@@ -112,29 +170,46 @@ impl Stage {
         }
         let on_screen = |p: &poise_desktop::Preview| {
             let space = self.desktop.space(p.space?)?;
-            let (view, at) = (space.view, space.pivot);
-            let x = at.x + view.offset.x + (p.rect.x - at.x) * view.scale;
-            let y = at.y + view.offset.y + (p.rect.y - at.y) * view.scale;
-            let size = [p.rect.w * view.scale, p.rect.h * view.scale];
-            Some((format!("{:?}", p.kind), [x, y, size[0], size[1]]))
+            let r = space.camera().rect_to_screen(p.rect);
+            Some((format!("{:?}", p.kind), [r.x, r.y, r.w, r.h]))
         };
         self.desktop.previews.iter().filter_map(on_screen).collect()
     }
 
+    /// The overview, for IPC to show.
     #[must_use]
     pub const fn overview(&self) -> Option<&OverviewMode> {
         self.overview.as_ref()
     }
 
-    pub const fn overview_mut(&mut self) -> Option<&mut OverviewMode> {
-        self.overview.as_mut()
+    /// The workspace swipe in progress, for diagnostics: how far the shown workspace is moved,
+    /// and whether the fingers still hold it.
+    #[must_use]
+    pub fn swipe_state(&self) -> Option<(f32, bool)> {
+        self.swipe.as_ref().map(|s| (s.shift, s.is_held()))
     }
 
-    /// Open the overview by a key, settling open, or close it.
-    pub fn toggle_overview(&mut self) {
-        if self.overview.is_some() {
-            self.close_overview();
-        } else {
+    /// Do what a binding asks of how the workspaces are shown. `false` when it asks something else.
+    pub fn run(&mut self, action: &InputAction) -> bool {
+        let is_mine = matches!(action, InputAction::ToggleOverview);
+        if is_mine {
+            self.set_overview(self.overview.is_none());
+        }
+        is_mine
+    }
+
+    /// The WM carried out a command that asks for the overview.
+    pub fn asked(&mut self, event: &WmEvent) {
+        if let WmEvent::OverviewRequested(open) = event {
+            self.set_overview(open.unwrap_or(self.overview.is_none()));
+        }
+    }
+
+    /// Settling open, or closing, when it is not so already.
+    fn set_overview(&mut self, open: bool) {
+        if !open {
+            self.close();
+        } else if self.overview.is_none() {
             self.open_overview(OverviewMode::default());
         }
     }
@@ -147,11 +222,130 @@ impl Stage {
         self.overview = Some(overview);
     }
 
-    pub fn close_overview(&mut self) {
+    /// Back to the desktop.
+    pub fn close(&mut self) {
         if let Some(mut overview) = self.overview.take() {
             overview.close();
             self.leaving = Some((overview, false));
         }
+    }
+
+    /// Close, and what goes to `target`.
+    fn leave_for(&mut self, target: Option<Target>, wm: &WmState) -> Vec<WmCommand> {
+        self.close();
+        target.map_or_else(Vec::new, |t| crate::overview::go_to(t, wm))
+    }
+
+    /// A key, or a motion of the pointer, while this is not the desktop.
+    pub fn handle_event(
+        &mut self,
+        event: &InputEvent,
+        scene: &SceneGraph,
+        keymap: &Keymap,
+        wm: &WmState,
+    ) -> ModeOutcome {
+        let Some(overview) = &mut self.overview else {
+            return ModeOutcome::Consumed;
+        };
+        let answer = match event {
+            InputEvent::PointerMotion { pos } | InputEvent::PointerButton { pos, .. }
+                if on_panel(scene, *pos) =>
+            {
+                return ModeOutcome::ForwardToClient {
+                    hit: poise_input::hit_test(scene, *pos),
+                };
+            }
+            InputEvent::PointerMotion { pos } => {
+                overview.hover(scene, *pos);
+                Answer::Taken
+            }
+            InputEvent::Key {
+                modifiers,
+                key,
+                pressed: true,
+            } => overview.key_pressed(*modifiers, key, keymap, wm),
+            InputEvent::Key { .. } | InputEvent::PointerButton { .. } => Answer::Taken,
+        };
+        match answer {
+            Answer::Taken => ModeOutcome::Consumed,
+            Answer::Bound(action) => ModeOutcome::Action(action),
+            Answer::Leave(target) => match self.leave_for(target, wm) {
+                commands if commands.is_empty() => ModeOutcome::Consumed,
+                commands => ModeOutcome::Action(InputAction::WmSequence {
+                    commands,
+                    raw_command: String::new(),
+                }),
+            },
+        }
+    }
+
+    /// A button went down while this is not the desktop. The left one on a window waits for what
+    /// the pointer does. Anywhere else it closes this, and goes to the workspace there.
+    pub fn press(&mut self, scene: &SceneGraph, at: Point, button: u32, wm: &WmState) -> Pressed {
+        if on_panel(scene, at) {
+            return Pressed::Panel;
+        }
+        if button != BTN_LEFT {
+            return Pressed::Taken(Vec::new());
+        }
+        match self.overview.as_ref().and_then(|o| o.at(scene, at)) {
+            Some(Target::Window(window)) => Pressed::Window(window),
+            target => Pressed::Taken(self.leave_for(target, wm)),
+        }
+    }
+
+    /// The button came up where it went down, on `window`: what goes there.
+    pub fn click(&mut self, window: WindowId, wm: &WmState) -> Vec<WmCommand> {
+        self.leave_for(Some(Target::Window(window)), wm)
+    }
+
+    /// What is below the point `at` of the screen for something that the pointer carries, when the
+    /// workspaces are not where the WM has them. `None`: what the WM has there.
+    #[must_use]
+    pub fn over(&self, at: Point, wm: &WmState) -> Option<Over> {
+        match &self.overview {
+            Some(overview) => Some(overview.arranged.over(at)),
+            None => self.held_swipe().map(|swipe| swipe.over(at, wm)),
+        }
+    }
+
+    /// Something lands on `ws`: a swipe ends there. The name of the workspace to switch to for it.
+    pub fn land(&mut self, ws: WorkspaceId) -> Option<String> {
+        self.swipe.as_mut().filter(|s| s.is_held())?.land(ws)
+    }
+
+    /// `window` was let go here, and stays what the user means.
+    pub fn dropped(&mut self, window: WindowId, wm: &WmState) {
+        if let Some(overview) = &mut self.overview {
+            overview.mark_dropped(window, wm);
+        }
+    }
+
+    /// What the user's `commands` mean as the workspaces are shown now, however the user gave them.
+    /// One that goes to a workspace ends the overview.
+    pub fn aim(&mut self, commands: Vec<WmCommand>, wm: &WmState) -> Vec<WmCommand> {
+        let Some(overview) = &mut self.overview else {
+            return commands;
+        };
+        let commands = overview.aim(commands, wm);
+        let goes = |c: &WmCommand| {
+            matches!(
+                c,
+                WmCommand::FocusWorkspace(_)
+                    | WmCommand::FocusWorkspaceNumber(_)
+                    | WmCommand::FocusWorkspaceNoBackAndForth { .. }
+            )
+        };
+        if commands.iter().any(goes) {
+            self.close();
+        }
+        commands
+    }
+
+    /// Whether [`Self::aim`] makes something else of `command` now. A key held down does that once.
+    #[must_use]
+    pub fn aims(&self, command: &WmCommand) -> bool {
+        self.overview.is_some() && crate::overview::means_the_mark(command)
     }
 
     /// Whether the overview has opened or closed since the last time this was asked.
@@ -166,35 +360,63 @@ impl Stage {
         self.swipe.is_some() || self.leaving.is_some()
     }
 
-    /// Fingers take the overview: from closed, or where it is.
-    pub fn hold_overview(&mut self, time_ms: u32) {
-        match &mut self.overview {
-            Some(overview) => overview.hold(time_ms),
-            None => self.open_overview(OverviewMode::held(time_ms)),
-        }
-    }
-
-    /// The fingers let go of the overview: it settles open, or closes.
-    pub fn release_overview(&mut self, cancelled: bool, time_ms: u32) -> Option<Released> {
-        let released = self.overview.as_mut()?.release(cancelled, time_ms);
-        if released == Released::Closed {
-            self.close_overview();
-        }
-        Some(released)
-    }
-
+    /// Whether `what` can follow a swipe now. `None`: that is not the stage's to say.
     #[must_use]
-    pub const fn swipe(&self) -> Option<&WorkspaceSwipe> {
-        self.swipe.as_ref()
+    pub const fn can_follow(&self, what: Follow) -> Option<bool> {
+        match what {
+            Follow::Overview => Some(true),
+            Follow::Workspace => Some(self.on_desktop()),
+            Follow::Strip => None,
+        }
     }
 
-    pub const fn swipe_mut(&mut self) -> Option<&mut WorkspaceSwipe> {
-        self.swipe.as_mut()
+    /// `what` follows the fingers from here on, which went (`dx`, `dy`) already. `false` when it
+    /// can't.
+    pub fn take_fingers(
+        &mut self,
+        what: Follow,
+        (dx, dy): (f32, f32),
+        t: u32,
+        wm: &WmState,
+    ) -> bool {
+        match what {
+            Follow::Overview => match &mut self.overview {
+                Some(overview) => overview.hold(t),
+                None => self.open_overview(OverviewMode::held(t)),
+            },
+            Follow::Workspace => {
+                let Some(swipe) = WorkspaceSwipe::begin(wm, t) else {
+                    return false;
+                };
+                self.begun += 1;
+                self.swipe = Some(swipe);
+            }
+            Follow::Strip => return false,
+        }
+        self.follow((dx, dy), t);
+        true
     }
 
-    pub fn begin_swipe(&mut self, swipe: WorkspaceSwipe) {
-        self.begun += 1;
-        self.swipe = Some(swipe);
+    /// The fingers moved by (`dx`, `dy`), down and right are positive.
+    pub fn follow(&mut self, (dx, dy): (f32, f32), t: u32) {
+        match &mut self.overview {
+            Some(overview) => overview.follow(dy, t),
+            None => {
+                if let Some(swipe) = &mut self.swipe {
+                    swipe.follow(dx, t);
+                }
+            }
+        }
+    }
+
+    /// The fingers let go: what they held settles. The name of the workspace to switch to.
+    pub fn release(&mut self, cancelled: bool, t: u32) -> Option<String> {
+        if let Some(overview) = self.overview.as_mut().filter(|o| o.is_held())
+            && overview.release(cancelled, t) == Released::Closed
+        {
+            self.close();
+        }
+        self.swipe.as_mut()?.release(cancelled, t)
     }
 
     /// A swipe whose release has been drawn, and an overview that closed, end once the look has
@@ -215,12 +437,15 @@ impl Stage {
         }
     }
 
-    fn key(&self) -> Option<StageKey> {
+    fn key(&self, wm: &WmState) -> Option<StageKey> {
+        let hand = wm.tiled_drag().filter(|d| d.over().is_some());
+        let hand = hand.map(TiledDrag::drawn_at);
         (!self.at_rest()).then(|| StageKey {
             begun: self.begun,
             swipe: self.swipe.as_ref().map(WorkspaceSwipe::key),
             overview: self.overview.as_ref().map(OverviewMode::key),
             leaving: self.leaving.as_ref().map(|(o, _)| o.key()),
+            hand: hand.map(|at| (at.x.to_bits(), at.y.to_bits())),
         })
     }
 
@@ -246,7 +471,7 @@ impl Stage {
         if let Some(overview) = &mut self.overview {
             overview.read(wm, keymap);
         }
-        let fresh = self.drawn != Some((builds, self.key()));
+        let fresh = self.drawn != Some((builds, self.key(wm)));
         if fresh {
             self.look_builds = self.look_builds.wrapping_add(1);
         }
@@ -258,7 +483,7 @@ impl Stage {
             self.desktop.clone_from(desktop);
             self.arrange(wm, world);
             // What was marked may be gone.
-            self.drawn = Some((builds, self.key()));
+            self.drawn = Some((builds, self.key(wm)));
         }
         (&self.desktop, self.look_builds)
     }
@@ -269,18 +494,66 @@ impl Stage {
             self.keep_start(wm);
         }
         if let Some(swipe) = &mut self.swipe {
-            for (id, place) in swipe.arrange(&self.desktop) {
+            for (id, place) in swipe.arrange(&self.desktop, wm) {
                 if let Some(space) = self.desktop.spaces.iter_mut().find(|s| s.id == id) {
                     place.put(space);
                 }
             }
         }
-        if let Some(overview) = &mut self.overview {
-            overview.arrange(&mut self.desktop, wm, world);
-        } else if let Some((overview, drawn)) = &mut self.leaving {
-            overview.arrange(&mut self.desktop, wm, world);
-            *drawn = true;
+        let overview = match (&mut self.overview, &mut self.leaving) {
+            (Some(overview), _) => Some(overview),
+            (None, Some((overview, drawn))) => {
+                *drawn = true;
+                Some(overview)
+            }
+            (None, None) => None,
+        };
+        if let Some(overview) = overview {
+            overview.arranged = overview.arrange(&mut self.desktop, wm, world);
+            overview.marked = overview.arranged.marked;
         }
+        self.lift(wm);
+    }
+
+    /// Hang the window that the pointer carries under it, above everything, at the size it has
+    /// where it is.
+    fn lift(&mut self, wm: &WmState) {
+        let Some(drag) = wm.tiled_drag().filter(|d| d.over().is_some()) else {
+            return;
+        };
+        let floats = wm.floating_rect(drag.window()).is_some();
+        let scale = match &self.overview {
+            Some(overview) => overview.arranged.scale_under(drag),
+            None => Some(if floats { 1.0 } else { CARRY_SCALE }),
+        };
+        let placement = self.desktop.items.iter_mut().find_map(|item| match item {
+            Item::Window(p) if p.window == drag.window() => Some(p),
+            _ => None,
+        });
+        let (Some(scale), Some(p)) = (scale, placement) else {
+            return;
+        };
+        let (at, held) = (drag.drawn_at(), drag.held(p.outer));
+        p.space = Some(HAND);
+        p.shown = Shown::Normal;
+        p.carried = Some(held);
+        p.view = Some(View {
+            offset: Point::new(at.x - held.x, at.y - held.y),
+            scale: scale * p.zoom,
+            opacity: 1.0,
+            motion: Motion::Follow,
+        });
+        let everywhere = wm.outputs.values().map(|o| o.rect).reduce(Rect::union);
+        let everywhere = everywhere.unwrap_or_default();
+        self.desktop.spaces.push(Space {
+            id: HAND,
+            output: drag.output(),
+            clip: everywhere,
+            pivot: everywhere.center(),
+            view: View::REST,
+            enter_from: None,
+            picture: None,
+        });
     }
 
     /// Show the spaces where they were when the overview opened.
@@ -302,7 +575,8 @@ impl Stage {
                 if let Some(&(mut place, scrolled)) = start.places.get(&space.id) {
                     // A window picked further along the strip scrolls it there.
                     let by = scroll(space.id) - scrolled;
-                    place.view.offset.x -= by * place.view.scale;
+                    let camera = place.view.camera(space.pivot).scrolled(by);
+                    place.view = camera.view(place.view.opacity, place.view.motion);
                     place.put(space);
                 }
             }
