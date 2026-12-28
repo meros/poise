@@ -21,6 +21,7 @@ members = [
     "crates/poise-compositor",
     "crates/poisectl",
     "crates/poise-host",
+    "crates/poise-portal",
     "crates/poise-harness",
     "crates/poise-bench",
     "crates/poise-testkit",
@@ -54,6 +55,7 @@ poise-desktop = { path = "crates/poise-desktop" }
 poise-wm = { path = "crates/poise-wm" }
 poise-scene = { path = "crates/poise-scene" }
 poise-host = { path = "crates/poise-host" }
+poise-harness = { path = "crates/poise-harness" }
 poise-look-edge = { path = "crates/poise-look-edge" }
 poise-look-retro = { path = "crates/poise-look-retro" }
 poise-input = { path = "crates/poise-input" }
@@ -115,6 +117,9 @@ swayipc-types = "2"
 # Tier 3 XWayland harness test client (pure-Rust X11 connection).
 x11rb = { version = "0.13", default-features = false }
 libc = "0.2"
+# D-Bus, for poise-portal alone: Poise itself speaks none.
+zbus = "5"
+async-channel = "2"
 libseat = { version = "0.2", default-features = false }
 drm = "0.14"
 

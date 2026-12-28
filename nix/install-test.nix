@@ -108,6 +108,9 @@ pkgs.testers.nixosTest {
         machine.screenshot("3-terminal")
         assert "Welcome to Poise" not in machine.get_screen_text()
 
+    with subtest("the desktop portal has global shortcuts"):
+        machine.wait_until_succeeds(user("busctl --user introspect org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop | grep org.freedesktop.portal.GlobalShortcuts"), timeout=LONG)
+
     with subtest("a key opens the launcher"):
         machine.send_key("meta_l-d")
         machine.wait_until_succeeds("pgrep -u alice -x fuzzel", timeout=LONG)

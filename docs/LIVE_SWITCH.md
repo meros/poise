@@ -70,6 +70,7 @@ the next login.
 | Session services, such as the bar and the idle manager | Not restarted |
 | `exec` lines of the config | Do not run again |
 | [Pins](PINS.md) | Stay, in their place |
+| [Shortcuts of apps](GLOBAL_SHORTCUTS.md) | Go on working. One that is held is let go |
 | Open menus and drags | Close |
 | Held keys and buttons | Are let go |
 | A touch or pen stroke | Ends. Touch and pen go on working |
