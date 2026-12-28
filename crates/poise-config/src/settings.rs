@@ -129,6 +129,7 @@ impl PoiseConfig {
                 look.animation_duration_ms = *ms;
                 look.explicit.animation_duration_ms = true;
             }
+            Setting::ReducedMotion(on) => look.reduced_motion = *on,
             Setting::LoneRing(on) => look.edge.lone_ring = *on,
             Setting::NextWindow(next) => look.edge.next_window = *next,
             Setting::Lines(on) => look.edge.lines = *on,
@@ -187,6 +188,7 @@ impl PoiseConfig {
             Setting::TitleAlign(titles.align),
             Setting::TitlePadding([titles.padding_h, titles.padding_v]),
             Setting::AnimationDuration(a.animation_duration_ms),
+            Setting::ReducedMotion(a.reduced_motion),
             Setting::LoneRing(a.edge.lone_ring),
             Setting::NextWindow(a.edge.next_window),
             Setting::Lines(a.edge.lines),

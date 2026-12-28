@@ -77,6 +77,8 @@ pub struct AppearanceConfig {
     /// Base animation duration in milliseconds for window open/close and crossfade transitions
     /// (matches SwayFX `animation_duration_ms`, default `250.0`).
     pub animation_duration_ms: f32,
+    /// `poise_reduced_motion`: nothing moves, whatever the times say, which stay as they are.
+    pub reduced_motion: bool,
     /// Starting/ending scale factor for tiled and floating window open/close animations
     /// (tabbed/stacked windows always fade without scaling; default `0.92`).
     pub open_scale: f32,
@@ -123,6 +125,7 @@ impl Default for AppearanceConfig {
             spring_stiffness: 420.0,
             animate_layout: true,
             animation_duration_ms: 250.0,
+            reduced_motion: false,
             open_scale: 0.92,
             focused_border: Oklch::new(0.74, 0.14, 235.0, 1.0),
             blur: WindowBlur::default(),
@@ -214,10 +217,11 @@ impl AppearanceConfig {
         SpringConfig::critically_damped(f64::from(self.spring_stiffness))
     }
 
-    /// Whether anything moves at all. `animation_duration_ms 0` beats every other time.
+    /// Whether anything moves at all. `poise_reduced_motion on` and `animation_duration_ms 0` beat
+    /// every other time.
     #[must_use]
     pub fn animates(&self) -> bool {
-        self.animate_layout && self.animation_duration_ms > 0.0
+        self.animate_layout && !self.reduced_motion && self.animation_duration_ms > 0.0
     }
 
     /// How long each kind of motion takes: `animation` in `poise_edge`, else what

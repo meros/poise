@@ -181,6 +181,13 @@ const CASES: &[Case] = &[
         "300",
     ),
     (
+        "poise_reduced_motion",
+        SWITCH,
+        NO_SWITCH,
+        "must be on or off",
+        "off",
+    ),
+    (
         "poise_edge lone_ring",
         SWITCH,
         NO_SWITCH,
@@ -372,7 +379,7 @@ fn toml_and_sway_give_the_same_config() {
     let sway = "default_border pixel 3\ndefault_floating_border pixel 1\ncorner_radius 9\n\
          smart_corner_radius on\nblur on\nblur_passes 2\nshadows off\nshadow_offset 1 -2\n\
          default_dim_inactive 0.3\ndim_inactive_colors.unfocused #ff000080\n\
-         animation_duration_ms 200\ngaps inner 6\ngaps outer -2\ngaps top 9\n\
+         animation_duration_ms 200\npoise_reduced_motion on\ngaps inner 6\ngaps outer -2\ngaps top 9\n\
          workspace 3 gaps inner 0\n\
          poise_edge {\nlone_ring on\nnext_window always\nlines off\ntone light\n\
          corner_shape squircle\nshadows_under all\ntabs solid\nopen_scale 0.9\n\
@@ -391,6 +398,7 @@ floating_border = "pixel"
 corner_radius = 9.0
 smart_corner_radius = true
 animation_duration_ms = 200.0
+reduced_motion = true
 [appearance.blur]
 enabled = true
 passes = 2
@@ -493,6 +501,8 @@ fn one_time_sets_the_others() {
     assert_eq!((m.open_ms, m.close_ms), (600.0, 50.0));
     let (on, _) = motion("animation_duration_ms 0\npoise_edge animation open 500");
     assert!(!on);
+    let (on, m) = motion("animation_duration_ms 600\npoise_reduced_motion on");
+    assert!(!on && m.open_ms == 600.0, "the times stay");
     let (on, m) = motion("poise_edge animation move off");
     assert!(on && m.spring.is_none());
 }

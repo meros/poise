@@ -22,6 +22,7 @@ use crate::hold::{Owner, Why};
 use crate::overview::Target;
 
 mod mouse_bindings;
+mod reduced_motion;
 mod sight;
 
 const LEFT: u32 = 0x110;

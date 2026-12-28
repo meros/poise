@@ -405,6 +405,7 @@ pub enum Setting {
     /// Left and right of a title, and above and below it.
     TitlePadding([f32; 2]),
     AnimationDuration(f32),
+    ReducedMotion(bool),
     LoneRing(bool),
     NextWindow(NextWindow),
     Lines(bool),
@@ -440,7 +441,7 @@ const BORDER: &str = "must be `none`, or `normal` or `pixel` with 0 to 20";
 
 impl Setting {
     /// The first word of every setting.
-    pub const NAMES: [&str; 29] = [
+    pub const NAMES: [&str; 30] = [
         "default_border",
         "default_floating_border",
         "floating_snap",
@@ -467,6 +468,7 @@ impl Setting {
         "title_align",
         "titlebar_padding",
         "animation_duration_ms",
+        "poise_reduced_motion",
         "poise_edge",
         "poise_pin_size",
         "poise_pin_corner",
@@ -636,6 +638,7 @@ impl Setting {
                 )
             }
             "animation_duration_ms" => from_to(0.0, 5000.0, Self::AnimationDuration),
+            "poise_reduced_motion" => on_off(Self::ReducedMotion),
             "poise_pin_size" => PinSize::parse(only)
                 .map(Self::PinSize)
                 .ok_or("must be small, medium or large".to_string()),
@@ -676,6 +679,7 @@ impl Setting {
             Self::TitleAlign(_) => "title_align",
             Self::TitlePadding(_) => "titlebar_padding",
             Self::AnimationDuration(_) => "animation_duration_ms",
+            Self::ReducedMotion(_) => "poise_reduced_motion",
             Self::LoneRing(_) => "poise_edge lone_ring",
             Self::NextWindow(_) => "poise_edge next_window",
             Self::Lines(_) => "poise_edge lines",
@@ -707,6 +711,7 @@ impl Setting {
             | Self::Blur(on)
             | Self::BlurXray(on)
             | Self::Shadows(on)
+            | Self::ReducedMotion(on)
             | Self::LoneRing(on)
             | Self::Lines(on) => on_off(*on),
             Self::BlurPasses(n) => n.to_string(),

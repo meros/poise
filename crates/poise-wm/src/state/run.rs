@@ -132,6 +132,10 @@ impl WmState {
                 self.overrides.parts = PartStyles::default();
                 events.push(WmEvent::SettingsChanged);
             }
+            WmCommand::ResetReducedMotion => {
+                self.overrides.reset_reduced_motion();
+                events.push(WmEvent::SettingsChanged);
+            }
             WmCommand::NoEffect(why) => return Err(CommandError::Failed(why)),
             WmCommand::ForgetShortcuts(app) => events.push(WmEvent::ShortcutsForgotten { app }),
             WmCommand::CloseConfigError => events.push(WmEvent::ConfigErrorClosed),

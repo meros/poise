@@ -187,6 +187,7 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             .ok_or_else(|| expected("poise_private_layer <namespace> on|off|auto")),
         "floating_snap" if rest == ["toggle"] => Ok(WmCommand::ToggleFloatingSnap),
         "hide_lone_tab" if rest == ["toggle"] => Ok(WmCommand::ToggleHideLoneTab),
+        "poise_reduced_motion" if rest == ["reset"] => Ok(WmCommand::ResetReducedMotion),
         "poise_look" => match rest.as_slice() {
             [name] => LookKind::parse(name).map(WmCommand::SetLook),
             _ => None,

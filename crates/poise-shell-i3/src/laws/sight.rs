@@ -186,6 +186,11 @@ impl Rig {
         self.looks()[&id.expect("a workspace").into()].clone()
     }
 
+    /// The left side of the screen's rectangle on it.
+    pub(super) fn seen_at(&mut self, workspace: &str) -> f32 {
+        self.seen(workspace).at.x
+    }
+
     /// Fingers that went `x` and `y`, and are still down.
     fn swipe(&mut self, x: f32, y: f32) {
         for step in [Step::Fingers(false), Step::Fingers(true), Step::Swipe(x, y)] {

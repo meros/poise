@@ -224,6 +224,7 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::SetTitleColors { .. }
         | WmCommand::StylePart { .. }
         | WmCommand::ResetPartStyles
+        | WmCommand::ResetReducedMotion
         | WmCommand::Set(_)
         | WmCommand::ChangeGaps { .. }
         | WmCommand::NameGaps { .. }

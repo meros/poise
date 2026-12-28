@@ -125,6 +125,17 @@ poise_style reset; poise_style card "fill #32302f; radius 24; padding 12; materi
 poise_style label "radius 16; font Ubuntu Sans; font_size 13; font_weight 400 600"
 ```
 
+### `reduced_motion`
+
+`poise_reduced_motion on` stops [all that Poise moves by itself](SETTINGS.md#reduced-motion), for a
+panel that knows when the user wants less motion or has to save power.
+
+- Send `reset`, not `off`, when it is over. `reset` gives back what the config says, and the user may
+  have it on there. The times that the user set are never changed.
+- It stays over a live switch, and when your panel ends. Say how it is when you start, also with
+  `reset`, and again after a `reload`, which takes it back.
+- Poise does not tell the apps. Set `enable-animations` of `org.gnome.desktop.interface` for them.
+
 ### `lock_fade`
 
 `lock_fade on [<ms>]` lets the next lock screen fade in over the desktop. Send it right before you

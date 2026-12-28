@@ -47,6 +47,10 @@ const COMMANDS: &[&[&str]] = &[
     &["title_align right"],
     &["titlebar_padding 9 9"],
     &["animation_duration_ms 0"],
+    &[
+        "poise_reduced_motion on",
+        "poise_reduced_motion on; poise_reduced_motion reset",
+    ],
     &["poise_pin_size large"],
     &["poise_pin_corner top_left"],
     &["poise_edge lone_ring on"],
