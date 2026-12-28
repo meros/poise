@@ -669,3 +669,33 @@ fn the_preview_on_a_strip_is_drawn_in_its_picture() {
         desk.settle();
     }
 }
+
+/// Windows come and go below a hand that stands still: the preview is where a motion on the spot
+/// would put it, without that motion.
+#[test]
+fn a_still_hand_is_over_what_is_below_it_now() {
+    let mut desk = Desk::one_screen();
+    let (a, b) = (desk.open("a"), desk.open("b"));
+    desk.overview();
+    let hand = part(desk.drawn(b), 0.8, 0.5);
+    desk.carry(a, hand);
+    desk.settle();
+    let mut last = desk.preview();
+    for step in ["open", "open", "close", "workspace"] {
+        match step {
+            "open" => {
+                desk.open(step);
+            }
+            "close" => drop(desk.clients.remove(1)),
+            // Another workspace below makes every picture go to another place.
+            _ => desk.run("[title=\"open\"] move container to workspace 7"),
+        }
+        desk.settle();
+        let still = desk.preview();
+        desk.point(hand);
+        desk.settle();
+        assert_eq!(still, desk.preview(), "after {step}");
+        assert_ne!(still, last, "{step} moved nothing below the hand");
+        last = still;
+    }
+}

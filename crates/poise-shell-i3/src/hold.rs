@@ -200,6 +200,10 @@ impl ShellI3 {
         };
         // Another button changes nothing while one is held.
         if held.is_none_or(|b| b == button) {
+            if matches!(self.owner, Owner::Carry(_)) && !self.stage.at_rest() {
+                // It lands where the places are now, not where the last frame had them.
+                self.settle_scene(eng, fx);
+            }
             self.follow_stage(eng, fx);
             self.end_hold(eng, Why::Up, fx);
         }
@@ -344,15 +348,12 @@ impl ShellI3 {
         }
     }
 
-    /// The pointer stands still, and what is below it may be another place now.
+    /// The pointer stands still, and what is below it may be another place now. The places are
+    /// those of the last frame: a frame that moves them is followed by another look here.
     fn follow_stage(&mut self, eng: &mut dyn Engine, fx: &mut Effects) {
         let Owner::Carry(carry) = self.owner else {
             return;
         };
-        if !self.stage.at_rest() {
-            // The places are those that are drawn.
-            self.settle_scene(eng, fx);
-        }
         let at = eng.world().seat().pointer;
         let carried_over: Option<Over> = match carry.how {
             How::Floating { .. } => None,
