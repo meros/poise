@@ -197,6 +197,9 @@ These apply until your config sets them:
 - At most one container on a workspace is fullscreen. One that arrives, even deep inside another
   container, stays fullscreen, and the one that was there ends. Sway checks only the container
   itself, and can then have two.
+- A window that becomes fullscreen on all outputs leaves a fullscreen container around it as it is,
+  as in sway, so that container covers its workspace again afterwards. Any other fullscreen
+  container on that workspace ends. In sway it stays, and then hides the window with the focus.
 - A hidden scratchpad container cannot be made fullscreen.
 - Dialogs of any window in a fullscreen container show above it, not only those of a fullscreen
   window. `popup_during_fullscreen smart` is the only mode.

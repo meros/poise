@@ -71,6 +71,8 @@ const SCENARIOS: &[&str] = &[
     "open|open|fullscreen|focus left|move right|fullscreen|open|fullscreen|open|fullscreen disable",
     "open|open|splitv|open|focus parent|fullscreen|focus child|focus up|focus left|fullscreen|focus parent|fullscreen",
     "open|open|fullscreen global|workspace 3|focus output right|fullscreen disable",
+    "open|fullscreen|splitv|fullscreen toggle global|fullscreen toggle|fullscreen toggle global|fullscreen",
+    "layout stacking|open|fullscreen toggle|splitv|focus output right|workspace 1|fullscreen toggle global",
     "open|open|fullscreen|move container to workspace 3|workspace 3|open|move scratchpad",
     "open|open|splith|open|focus parent|mark a|workspace 3|open|open|fullscreen|swap container with mark a|fullscreen",
     "open|open|splith|open|focus parent|mark a|focus child|fullscreen|workspace 3|open|fullscreen|swap container with mark a",

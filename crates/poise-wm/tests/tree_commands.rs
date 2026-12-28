@@ -743,6 +743,28 @@ fn fullscreen_works_on_any_container() {
     assert_eq!(desk.named("2"), "H[d a!*]");
 }
 
+/// As in sway: a window of a fullscreen container covers all outputs for a while, and then the
+/// container covers its workspace again.
+#[test]
+fn a_container_stays_fullscreen_below_its_window_on_all_outputs() {
+    let mut desk = Desk::build(&format!(
+        "{CROSS}; focus parent; fullscreen; focus child; fullscreen toggle global"
+    ));
+    assert_eq!(desk.tree(), "H[a V[b c!*]!]");
+    assert_eq!(desk.rect("c"), Rect::new(0.0, 0.0, 2000.0, 500.0));
+    assert!(!desk.wm.is_window_visible(desk.windows[1]));
+    desk.run("fullscreen toggle");
+    assert_eq!(desk.tree(), "H[a V[b c*]!]");
+    assert_eq!(desk.rect("c"), Rect::new(0.0, 250.0, 1000.0, 250.0));
+    assert!(desk.wm.is_window_visible(desk.windows[1]));
+    // Focusing what both cover ends both.
+    desk.run("fullscreen toggle global; [title=a] focus");
+    assert_eq!(desk.tree(), "H[a* V[b c]]");
+    // One that is not around the window would hide it afterwards, so it ends.
+    desk.run("fullscreen; [title=c] fullscreen toggle global; fullscreen toggle");
+    assert_eq!(desk.tree(), "H[a V[b c*]]");
+}
+
 #[test]
 fn fullscreen_works_on_everything_on_a_workspace() {
     let mut desk = Desk::build(&format!("{CROSS}; focus parent; focus parent"));
