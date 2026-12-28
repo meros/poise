@@ -12,10 +12,13 @@ on:
 permissions:
   contents: read
 
+# Two at a time, by the last digit of the run's number: each more takes GitHub's computers from the
+# pull requests. In each lane only the newest commit waits, so after quick merges some have no answer.
+# dev/gate.sh runs the VMs itself for a commit without one.
 concurrency:
-  # Only the newest commit waits behind a run: after quick merges some commits have no answer.
-  # dev/gate.sh runs the VMs itself for a commit without one.
-  group: main-${{ github.ref }}
+  group: >-
+    main-${{ github.ref }}-${{ endsWith(github.run_number, '0') || endsWith(github.run_number, '2')
+    || endsWith(github.run_number, '4') || endsWith(github.run_number, '6') || endsWith(github.run_number, '8') }}
 
 jobs:
   package:
