@@ -628,14 +628,11 @@ impl SceneReconciler {
         let (open_scale, open_alpha) = match self.open_anims.get(&win).copied() {
             Some(anim) => {
                 let (s, a, done) = anim.eval(now_ms);
-                if done || rect_size_changed {
+                // Another size on the way ends nothing: it would jump to its full size.
+                if done {
                     self.open_anims.remove(&win);
                 }
-                if rect_size_changed {
-                    (1.0, 1.0)
-                } else {
-                    (s, a)
-                }
+                (s, a)
             }
             None => (1.0, 1.0),
         };
