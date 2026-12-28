@@ -16,8 +16,8 @@ own session. `nix develop` has everything these need, and `just` lists the short
 
 CI runs the checks of `just check` and every test on each pull request (`.github/workflows/checks.yml`). It
 compiles only what differs from `main` there (`scripts/ci-sources.sh`), and all of Poise on `main`. On `main` it
-also builds the package for x86 and ARM, tries real clients against it, and logs in and upgrades in
-virtual machines (`.github/workflows/main.yml`).
+also builds the package for x86 and ARM, tries real clients against it, logs in and upgrades in virtual
+machines, and runs the checks on virtual screens (`.github/workflows/main.yml`).
 
 GitHub's runners have no graphics card, so tests that need one skip themselves there. `just gate` fails when one
 does. With `POISE_OLD=<an older poise>` it also tests a live switch from that build. `dev/release.sh` checks that
@@ -114,6 +114,9 @@ dev/run-vkms.sh -- --exec alacritty    # arguments for poise
 dev/run-vkms-hosted.sh                 # under poise-host: crashes, switches, the lock
 dev/run-vkms-hdr.sh                    # the switching of HDR, with a pretended HDR screen
 ```
+
+Without such a card, `dev/vkms-vm.sh run-vkms <folder>` does the same in a virtual machine. GitHub runs all three
+scripts that way for each commit on `main`.
 
 It checks that each screen has its own CRTC and shows frames, that the pointer alone draws new ones, and that
 nothing timed out or crashed. Drawing is in software. It does not cover a real driver's formats and timing,

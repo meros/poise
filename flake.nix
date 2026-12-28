@@ -191,8 +191,14 @@
         {
           default = poisePkg;
           poise = poisePkg;
-          # By itself, so that .github/workflows/checks.yml can keep it.
+          # By themselves, so that .github/workflows can keep them.
           xwayland-satellite = satelliteFor pkgs;
+          release-dependencies = releaseCargoArtifacts;
+          # dev/vkms-vm.sh runs it: it needs a build from outside, so it is not among `checks`.
+          vkms-test = import ./nix/vkms-test.nix {
+            inherit pkgs;
+            module = self.nixosModules.vkms;
+          };
         }
       );
 

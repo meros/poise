@@ -17,7 +17,8 @@
 # --udev-seat $VKMS_SEAT; LIBSEAT_BACKEND=noop (no VT, no logind session, no master taken from
 # anyone); --no-libinput; a private XDG_RUNTIME_DIR and config; no systemd session.
 #
-# Environment: POISE_PROFILE (debug|release, default release), VKMS_SEAT, VKMS_OUT, VKMS_TIMEOUT.
+# Environment: POISE_BIN (use this build and the programs beside it), POISE_PROFILE (debug|release,
+# default release), VKMS_SEAT, VKMS_OUT, VKMS_TIMEOUT.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -60,11 +61,15 @@ if ! flock -n 8; then
 fi
 
 # 2. Binaries.
-say "building poise, poisectl, poise-host and the test programs ($PROFILE)..."
-flags=(); [[ "$PROFILE" == release ]] && flags=(--release)
-(cd "$ROOT" && cargo build "${flags[@]}" --bin poise --bin poisectl --bin poise-host --bin kms-watch \
-    --bin scanout-window --bin picture-taker)
-T="$ROOT/target/$PROFILE"
+if [[ -n "${POISE_BIN:-}" ]]; then
+    T="$(dirname "$POISE_BIN")"
+else
+    say "building poise, poisectl, poise-host and the test programs ($PROFILE)..."
+    flags=(); [[ "$PROFILE" == release ]] && flags=(--release)
+    (cd "$ROOT" && cargo build "${flags[@]}" --bin poise --bin poisectl --bin poise-host --bin kms-watch \
+        --bin scanout-window --bin picture-taker)
+    T="$ROOT/target/$PROFILE"
+fi
 BIN="$T/poise" CTL="$T/poisectl" HOST="$T/poise-host" WATCH="$T/kms-watch"
 
 # 3. A private world.

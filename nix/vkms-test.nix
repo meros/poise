@@ -1,0 +1,58 @@
+# A computer with virtual screens, for dev/run-vkms*.sh where there is no such card (GitHub's
+# runners have KVM). dev/vkms-vm.sh builds Poise outside and starts this; the machine sees the same
+# /nix/store, so the programs run in it as they are.
+{ pkgs, module }:
+pkgs.testers.runNixOSTest {
+  name = "poise-vkms";
+
+  nodes.machine = {
+    imports = [ module ];
+    services.poise-vkms = {
+      enable = true;
+      owner = "alice";
+    };
+    # vkms takes its screens from configfs since 6.19.
+    boot.kernelPackages = pkgs.linuxPackages_latest;
+    hardware.graphics.enable = true;
+
+    users.users.alice = {
+      isNormalUser = true;
+      uid = 1000;
+      extraGroups = [ "video" ];
+    };
+    # What the scripts start. They skip a check when its program is missing, so the test below
+    # looks for that.
+    environment.systemPackages = with pkgs; [
+      foot
+      gnome-calculator
+      grim
+      jq
+      python3
+      swaylock
+    ];
+    fonts.packages = [ pkgs.dejavu_fonts ];
+    environment.variables.POISE_LIBGLVND = "${pkgs.libglvnd}";
+
+    virtualisation = {
+      cores = 4;
+      memorySize = 6144;
+      sharedDirectories.poise = {
+        source = "$POISE_SRC";
+        target = "/poise";
+      };
+      sharedDirectories.out = {
+        source = "$POISE_VM_OUT";
+        target = "/out";
+      };
+    };
+  };
+
+  # dev/vkms-vm.sh writes /out/run.sh.
+  testScript = ''
+    machine.wait_for_unit("poise-vkms.service")
+    machine.wait_for_unit("multi-user.target")
+    status, _ = machine.execute("su - alice -c 'bash /out/run.sh' >&2", timeout=1500)
+    machine.copy_from_machine("/tmp/files", "")
+    assert status == 0, f"it ended with {status}"
+  '';
+}
