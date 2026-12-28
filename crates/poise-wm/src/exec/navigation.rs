@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use poise_math::Point;
 
 use super::{CommandResult, Target};
-use crate::command::{CommandError, Direction, FocusLayer};
+use crate::command::{CommandError, Direction, FocusLayer, WmCommand};
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::state::{WmEvent, WmState};
 use crate::tree::FullscreenMode;
@@ -64,6 +64,20 @@ impl WmState {
         // Unlike a command by the user, this must not end a fullscreen window's fullscreen.
         self.set_focus(id, events);
         Ok(())
+    }
+
+    /// A client may bring `window` forward: focus it, and show it from the scratchpad if it is
+    /// hidden there.
+    pub fn bring_forward(&mut self, window: WindowId) -> Vec<WmEvent> {
+        match self.window_to_node.get(&window) {
+            Some(&id) if self.is_scratchpad_hidden(id) => {
+                let mut events = Vec::new();
+                self.focus_container(id, &mut events);
+                self.finish_changes(&mut events);
+                events
+            }
+            _ => self.apply(WmCommand::FocusWindow(window)),
+        }
     }
 
     /// Focus `id` whatever it takes: show it from the scratchpad, end the fullscreen of what

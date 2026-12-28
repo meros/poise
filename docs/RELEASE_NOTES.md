@@ -49,6 +49,8 @@ version; older versions get none, and no support is promised ([../CONTRIBUTING.m
   it as one strip, cut off at the window's upper edge. They no longer fade, shift or vanish early.
 - **HDR after sleep:** a built-in OLED screen with `hdr on` stayed black after sleep until you went to
   another console and back. After a sleep the screen now shows SDR first, and HDR about a second later.
+- **Windows in the scratchpad can call you:** One that asks for attention is marked urgent, or shown
+  with `focus_on_window_activation focus`. Programs now get the `window` event `urgent`, as in sway.
 
 ## 0.10.0
 

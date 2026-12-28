@@ -549,6 +549,16 @@ impl WmState {
             .is_some_and(|o| o.active_workspace == ws_id)
     }
 
+    /// Whether `window` is on a workspace that shows, seen or not. One that is hidden in the
+    /// scratchpad is on none.
+    #[must_use]
+    pub fn is_on_shown_workspace(&self, window: WindowId) -> bool {
+        self.window_to_node.get(&window).is_some_and(|&id| {
+            !self.is_scratchpad_hidden(id)
+                && self.is_workspace_shown(self.containers[&id].workspace)
+        })
+    }
+
     #[must_use]
     pub fn workspace_output_rect(&self, ws_id: WorkspaceId) -> Option<Rect> {
         let ws = self.workspaces.get(&ws_id)?;
