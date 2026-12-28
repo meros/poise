@@ -333,6 +333,97 @@ fn a_scrolled_strip_waits_where_it_is_for_another_layout() {
     assert!(desk.drawn().values().all(|d| d.rect.x > -1.0));
 }
 
+fn goes_straight(script: Vec<Step>) -> Result<(), TestCaseError> {
+    let mut desk = Desk::new();
+    for step in script {
+        let what = STEPS[step.0];
+        desk.held.clear();
+        desk.look();
+        desk.rest();
+        desk.step(step);
+        let mut path = vec![desk.drawn()];
+        for _ in 0..70 {
+            desk.frame(1.0 / 60.0);
+            path.push(desk.drawn());
+        }
+        let (first, last) = (&path[0], &path[path.len() - 1]);
+        for (window, from) in first {
+            let Some(to) = last.get(window) else { continue };
+            let way: Vec<Drawn> = path.iter().filter_map(|p| p.get(window).copied()).collect();
+            let own = way.iter().all(|d| d.parent == from.parent) && way.len() == path.len();
+            let still = (to.scale / from.scale - 1.0).abs() < 1e-3;
+            if !own || !still {
+                continue;
+            }
+            for edge in 0..4 {
+                let (a, b) = (edges(from.rect)[edge], edges(to.rect)[edge]);
+                for pair in way.windows(2) {
+                    let step = edges(pair[1].rect)[edge] - edges(pair[0].rect)[edge];
+                    prop_assert!(
+                        step * (b - a).signum() > -REST,
+                        "{what}: edge {edge} of {window:?} turns back by {step} from {a} to {b}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn other_frames(script: &[Step], uneven: &[f64]) -> Result<(), TestCaseError> {
+    let slices = |n: usize| vec![1.0 / n as f64; n];
+    let all: f64 = uneven.iter().sum();
+    let uneven: Vec<f64> = uneven.iter().map(|u| u / all).collect();
+    // One 20th of a second in so many frames.
+    let ways = [slices(3), slices(6), slices(12), uneven, slices(1)];
+    let mut told: Vec<Vec<BTreeMap<WindowId, Drawn>>> = Vec::new();
+    for way in ways {
+        let mut desk = Desk::new();
+        let mut seen = Vec::new();
+        for step in script {
+            // It happens between two frames, and the next one shows it on its way.
+            let mut waits = Some(f64::from(step.3) / 3.0 * 0.05);
+            for _ in 0..=step.2 / 6 {
+                let mut now = 0.0;
+                for part in &way {
+                    let secs = part * 0.05;
+                    if let Some(at) = waits.take_if(|at| *at <= now + secs + 1e-9) {
+                        desk.scene.begins_after(at - now);
+                        desk.step(*step);
+                    }
+                    desk.frame(secs);
+                    now += secs;
+                }
+                seen.push(desk.drawn());
+            }
+        }
+        told.push(seen);
+    }
+    for way in &told[1..] {
+        for (a, b) in told[0].iter().zip(way) {
+            same(a, b, &BTreeSet::new(), 1.0, "other frames")?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn found_edge_turns_back() {
+    goes_straight(vec![(42, 0, 0, 0.25), (6, 5, 0, 0.25), (30, 0, 0, 0.25)]).expect("straight");
+}
+
+#[test]
+fn found_zoom_differs() {
+    let script = [
+        (12, 2, 0, 0.25),
+        (17, 0, 0, 0.25),
+        (2, 0, 0, 0.25),
+        (24, 0, 0, 0.25),
+        (12, 6, 0, 0.25),
+    ];
+    other_frames(&script, &[0.05; 4]).expect("the same");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(cases(48)))]
 
@@ -360,39 +451,7 @@ proptest! {
     /// From rest, every edge of a window that stays under its node goes straight to its goal.
     #[test]
     fn every_edge_goes_straight_from_rest(script in steps(6)) {
-        let mut desk = Desk::new();
-        for step in script {
-            let what = STEPS[step.0];
-            desk.held.clear();
-            desk.look();
-            desk.rest();
-            desk.step(step);
-            let mut path = vec![desk.drawn()];
-            for _ in 0..70 {
-                desk.frame(1.0 / 60.0);
-                path.push(desk.drawn());
-            }
-            let (first, last) = (&path[0], &path[path.len() - 1]);
-            for (window, from) in first {
-                let Some(to) = last.get(window) else { continue };
-                let way: Vec<Drawn> = path.iter().filter_map(|p| p.get(window).copied()).collect();
-                let own = way.iter().all(|d| d.parent == from.parent) && way.len() == path.len();
-                let still = (to.scale / from.scale - 1.0).abs() < 1e-3;
-                if !own || !still {
-                    continue;
-                }
-                for edge in 0..4 {
-                    let (a, b) = (edges(from.rect)[edge], edges(to.rect)[edge]);
-                    for pair in way.windows(2) {
-                        let step = edges(pair[1].rect)[edge] - edges(pair[0].rect)[edge];
-                        prop_assert!(
-                            step * (b - a).signum() > -REST,
-                            "{what}: edge {edge} of {window:?} turns back by {step} from {a} to {b}"
-                        );
-                    }
-                }
-            }
-        }
+        goes_straight(script)?;
     }
 
     /// The same script twice is the same scene, node by node.
@@ -424,38 +483,6 @@ proptest! {
         script in steps(10),
         uneven in prop::collection::vec(0.05..1.0_f64, 4..9),
     ) {
-        let slices = |n: usize| vec![1.0 / n as f64; n];
-        let all: f64 = uneven.iter().sum();
-        let uneven: Vec<f64> = uneven.iter().map(|u| u / all).collect();
-        // One 20th of a second in so many frames.
-        let ways = [slices(3), slices(6), slices(12), uneven, slices(1)];
-        let mut told: Vec<Vec<BTreeMap<WindowId, Drawn>>> = Vec::new();
-        for way in ways {
-            let mut desk = Desk::new();
-            let mut seen = Vec::new();
-            for step in &script {
-                // It happens between two frames, and the next one shows it on its way.
-                let mut waits = Some(f64::from(step.3) / 3.0 * 0.05);
-                for _ in 0..=step.2 / 6 {
-                    let mut now = 0.0;
-                    for part in &way {
-                        let secs = part * 0.05;
-                        if let Some(at) = waits.take_if(|at| *at <= now + secs + 1e-9) {
-                            desk.scene.begins_after(at - now);
-                            desk.step(*step);
-                        }
-                        desk.frame(secs);
-                        now += secs;
-                    }
-                    seen.push(desk.drawn());
-                }
-            }
-            told.push(seen);
-        }
-        for way in &told[1..] {
-            for (a, b) in told[0].iter().zip(way) {
-                same(a, b, &BTreeSet::new(), 1.0, "other frames")?;
-            }
-        }
+        other_frames(&script, &uneven)?;
     }
 }
