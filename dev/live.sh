@@ -75,6 +75,9 @@ main() {
     [[ "$(readlink -f "$HOME/.nix-profile/bin/poise")" == "$store/bin/poise" ]] \
         || { echo "live: FAIL: the profile has $(readlink -f "$HOME/.nix-profile/bin/poise"), not $store" >&2; exit 1; }
     say "installed $store"
+    # The bus starts poise-portal by its path in the store, which it read when the session began.
+    busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig \
+        >/dev/null || say "the session bus did not read its services again: the next login does"
     switch "$store"
 }
 
