@@ -2,11 +2,10 @@
 //! video call uses) keeps the screen awake only while its surface is visible on an output that is
 //! on, as in sway. A hidden tab must not keep the screen awake.
 
-use std::io::Write;
-use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 
 use poise_harness::common::still_config;
+use poise_harness::shm::{shm_buffer, solid};
 use poise_harness::{HeadlessCompositor, wait};
 use serde_json::Value;
 use wayland_client::protocol::{
@@ -184,7 +183,6 @@ struct State {
 struct Client {
     queue: EventQueue<State>,
     state: State,
-    files: Vec<tempfile::NamedTempFile>,
 }
 
 impl Client {
@@ -195,11 +193,7 @@ impl Client {
         let _registry = conn.display().get_registry(&queue.handle(), ());
         let mut state = State::default();
         queue.roundtrip(&mut state).expect("registry");
-        Self {
-            queue,
-            state,
-            files: Vec::new(),
-        }
+        Self { queue, state }
     }
 
     fn roundtrip(&mut self) {
@@ -250,20 +244,13 @@ impl Client {
     }
 
     fn shm_buffer(&mut self, w: i32, h: i32) -> wl_buffer::WlBuffer {
-        let qh = self.queue.handle();
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        file.write_all(&vec![0x80; (w * h * 4) as usize]).unwrap();
-        file.flush().unwrap();
-        let pool = self.state.shm.as_ref().unwrap().create_pool(
-            file.as_file().as_fd(),
-            w * h * 4,
-            &qh,
-            (),
-        );
-        let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
-        pool.destroy();
-        self.files.push(file);
-        buffer
+        let shm = self.state.shm.as_ref().unwrap();
+        shm_buffer(
+            shm,
+            &self.queue.handle(),
+            (w, h),
+            &solid(0x8080_8080, (w, h)),
+        )
     }
 
     /// Lock the session and ask for a lock surface, but give it no buffer yet.

@@ -10,12 +10,11 @@
 //! The scene damage Poise redraws is what `zwlr_screencopy_frame_v1.copy_with_damage` reports,
 //! so the test reads it there.
 
-use std::io::Write;
-use std::os::fd::AsFd;
 use std::time::Duration;
 
 use poise_harness::capture::CaptureClient;
 use poise_harness::common::flat_config;
+use poise_harness::shm::{shm_buffer, solid};
 use poise_harness::{HeadlessCompositor, WaylandTestClient, wait};
 use wayland_client::protocol::wl_shm;
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -53,28 +52,17 @@ fn commit(
     argb: u32,
     damage: Damage,
 ) {
-    let stride = bw * 4;
-    let mut file = tempfile::NamedTempFile::new().expect("shm tempfile");
-    let row: Vec<u8> = (0..bw).flat_map(|_| argb.to_ne_bytes()).collect();
-    for _ in 0..bh {
-        file.write_all(&row).expect("write shm");
-    }
-    file.flush().expect("flush shm");
-    let qh = client.queue.handle();
     let shm = client.state.shm.as_ref().expect("wl_shm");
-    let pool = shm.create_pool(file.as_file().as_fd(), stride * bh, &qh, ());
-    let buffer = pool.create_buffer(0, bw, bh, stride, wl_shm::Format::Argb8888, &qh, ());
+    let pixels = solid(argb, (bw, bh));
+    let buffer = shm_buffer(shm, &client.queue.handle(), (bw, bh), &pixels);
     surface.attach(Some(&buffer), 0, 0);
     match damage {
         Damage::Buffer(x, y, w, h) => surface.damage_buffer(x, y, w, h),
         Damage::Surface(x, y, w, h) => surface.damage(x, y, w, h),
     }
     surface.commit();
-    pool.destroy();
     let _ = client.queue.roundtrip(&mut client.state);
-    // The shm file only has to live until the compositor has read the buffer.
     client.pump(Duration::from_millis(60));
-    drop(file);
 }
 
 /// Open a Chrome-like window filling the output: a buffer with a `MARGIN` shadow around the

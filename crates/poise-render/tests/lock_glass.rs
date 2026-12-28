@@ -23,46 +23,47 @@ use poise_scene::{
 };
 use poise_wm::{LayerEffects, Wallpaper};
 
+/// Small, since each pixel is drawn in software.
 const OUTPUT: Rect = Rect {
     x: 0.0,
     y: 0.0,
-    w: 1280.0,
-    h: 720.0,
+    w: 640.0,
+    h: 360.0,
 };
 /// A moving wallpaper on the background plane (mpvpaper), over the bottom of the output.
 const BG_LAYER: Rect = Rect {
     x: 0.0,
-    y: 420.0,
-    w: 1280.0,
-    h: 300.0,
+    y: 210.0,
+    w: 640.0,
+    h: 150.0,
 };
 /// A window right behind the lock card.
 const WINDOW: Rect = Rect {
-    x: 200.0,
-    y: 120.0,
-    w: 880.0,
-    h: 520.0,
+    x: 100.0,
+    y: 60.0,
+    w: 440.0,
+    h: 260.0,
 };
 /// A glass panel (posture) on the top plane.
 const PANEL: Rect = Rect {
     x: 0.0,
     y: 0.0,
-    w: 1280.0,
+    w: 640.0,
     h: 40.0,
 };
 /// The lock card, as posture's locker lays it out.
 const CARD: Rect = Rect {
-    x: 400.0,
-    y: 210.0,
-    w: 480.0,
-    h: 300.0,
+    x: 200.0,
+    y: 105.0,
+    w: 240.0,
+    h: 150.0,
 };
 /// What the clock's digits occupy on the card.
 const CLOCK: Rect = Rect {
-    x: 470.0,
-    y: 240.0,
-    w: 340.0,
-    h: 70.0,
+    x: 235.0,
+    y: 120.0,
+    w: 170.0,
+    h: 35.0,
 };
 
 /// The colour of everything the lock must hide.
@@ -430,20 +431,8 @@ fn check(scale: f32) {
     let damage = d.scene.commit_damage_diff();
     let locked = render(&mut gpu, &graph(&d.scene, scale, damage), 1);
     assert_no_canary(&locked, &format!("scale {scale}, taking the lock"));
-    let want = full(&reference, scale);
-    assert_same(
-        &locked,
-        &want,
-        2,
-        &format!("scale {scale}, taking the lock"),
-    );
-    // A full redraw over the desktop is the same frame as one over nothing, to the bit.
-    assert_same(
-        &full(&d, scale),
-        &want,
-        0,
-        &format!("scale {scale}, full redraw"),
-    );
+    let whole = |d: &Desk| graph(&d.scene, scale, vec![OUTPUT]);
+    let (over_desktop, over_nothing) = (whole(&d), whole(&reference));
 
     // The clock ticks: a partial frame of the digits, the glass under them read again.
     d.tick(scale);
@@ -455,9 +444,23 @@ fn check(scale: f32) {
     );
     let ticked = render(&mut gpu, &graph(&d.scene, scale, damage), 1);
     assert_no_canary(&ticked, &format!("scale {scale}, clock tick"));
+
+    // Full redraws to compare with. One renderer at a time: each holds some hundred megabytes.
+    drop(gpu);
+    let again = render(&mut d.renderer(), &over_desktop, 0);
+    let mut gpu = reference.renderer();
+    let want = render(&mut gpu, &over_nothing, 0);
+    assert_same(
+        &locked,
+        &want,
+        2,
+        &format!("scale {scale}, taking the lock"),
+    );
+    // A full redraw over the desktop is the same frame as one over nothing, to the bit.
+    assert_same(&again, &want, 0, &format!("scale {scale}, full redraw"));
     assert_same(
         &ticked,
-        &full(&reference, scale),
+        &render(&mut gpu, &whole(&reference), 0),
         2,
         &format!("scale {scale}, clock tick"),
     );
@@ -489,7 +492,7 @@ fn lock_card_takes_the_session_lock_glass() {
             diff.diff_ratio() * 100.0
         );
         // Away from the card (and its bezel and frost reach), glass changes nothing.
-        for (x, y) in [(40.0, 60.0), (1200.0, 680.0), (100.0, 400.0)] {
+        for (x, y) in [(20.0, 50.0), (600.0, 340.0), (50.0, 200.0)] {
             let (x, y) = ((x * scale) as u32, (y * scale) as u32);
             assert_eq!(
                 with.pixel(x, y),
@@ -506,9 +509,11 @@ fn lock_card_takes_the_session_lock_glass() {
 fn the_lock_fades_over_the_desktop() {
     for scale in [1.0, 2.0] {
         let mut d = build(scale, true, true);
-        let desktop = full(&d, scale);
+        let mut gpu = d.renderer();
+        let mut full = |d: &Desk| render(&mut gpu, &graph(&d.scene, scale, vec![OUTPUT]), 0);
+        let desktop = full(&d);
         d.fade(0.0);
-        assert_same(&full(&d, scale), &desktop, 0, "alpha 0 is the desktop");
+        assert_same(&full(&d), &desktop, 0, "alpha 0 is the desktop");
 
         let at = |f: &RgbaFrame| {
             f.pixel(
@@ -519,19 +524,19 @@ fn the_lock_fades_over_the_desktop() {
         let mut green = vec![at(&desktop)[1]];
         for alpha in [0.25, 0.5, 0.75, 1.0] {
             d.fade(alpha);
-            green.push(at(&full(&d, scale))[1]);
+            green.push(at(&full(&d))[1]);
         }
         assert!(
             green.is_sorted_by(|a, b| a > b),
             "scale {scale}: the window fades evenly, got {green:?}"
         );
 
-        let last = full(&d, scale);
+        let last = full(&d);
         assert_no_canary(&last, "alpha 1");
         d.lock();
         // At most one step apart, but for a few pixels in a million: llvmpipe rounds a little
         // differently on each kind of processor.
-        let locked = full(&d, scale);
+        let locked = full(&d);
         assert_same(&last, &locked, 2, "alpha 1 is the locked picture");
         let (diff, _) = last.diff(&locked, 1).expect("same size");
         assert!(

@@ -53,7 +53,7 @@ main() {
     echo "gate: ${sha:0:12} in $GATE, logs in $LOGS"
 
     # Every run names the whole workspace, so that all of them use one build.
-    TESTS=(cargo nextest run --workspace)
+    TESTS=(env LP_NUM_THREADS=0 cargo nextest run --workspace)
 
     # Tests left out of a normal run because they need a real GPU, by the words of their
     # `#[ignore]`. The other ignored tests measure or draw pictures and stay out.

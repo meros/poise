@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use poise_harness::capture::{CaptureClient, ShmTarget};
 use poise_harness::common::flat_config;
+use poise_harness::frame::near;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use poise_ipc::types::IpcTreeNode;
 use wayland_client::protocol::wl_shm::Format;
@@ -57,9 +58,7 @@ fn open(comp: &HeadlessCompositor, title: &str, argb: u32) -> WaylandTestClient 
 }
 
 fn is(px: [u8; 4], argb: u32) -> bool {
-    let [_, r, g, b] = argb.to_be_bytes();
-    let near = |a: u8, b: u8| a.abs_diff(b) < 12;
-    near(px[0], r) && near(px[1], g) && near(px[2], b)
+    near(px, argb, 11)
 }
 
 #[test]

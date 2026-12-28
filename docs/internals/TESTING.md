@@ -82,6 +82,15 @@ working on.
 `start_with_gles` and `start_drawing_in_software_with` draw in software. `start_drawing_on_the_gpu` is for tests of
 the driver, of GPU buffers and of speed.
 
+### Look at pixels cheaply
+
+A test that films a change looks at each pixel of hundreds of pictures. Use `poise_harness::frame` for that: it is
+quick also in a debug build. Give a test the smallest picture that still shows the bug, and check that it does:
+break the code and see the test fail. Two renderers at once hold twice the memory, so draw with one after the other.
+
+The `just` recipes and CI set `LP_NUM_THREADS=0`: tests run beside each other, so llvmpipe draws each on the
+test's own thread.
+
 ## Virtual screens
 
 `dev/run-vkms.sh` runs the real `poise --drm`, with device discovery, KMS commits, buffers and page flips, on the

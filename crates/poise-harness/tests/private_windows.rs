@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use poise_config::{PoiseConfig, WallpaperConfig, XwaylandMode};
 use poise_harness::common::{find_app, flat_config, run};
+use poise_harness::frame;
 use poise_harness::hosted::HostedDesk;
 use poise_harness::input_client::InputTestClient;
 use poise_harness::raw_client::{A, RawClient};
@@ -75,8 +76,7 @@ fn red(frame: &RgbaFrame) -> usize {
 }
 
 fn near(px: [u8; 4], argb: u32) -> bool {
-    let [_, r, g, b] = argb.to_be_bytes();
-    px.iter().zip([r, g, b]).all(|(a, b)| a.abs_diff(b) < 12)
+    frame::near(px, argb, 11)
 }
 
 fn is_plain(px: [u8; 4]) -> bool {
@@ -84,13 +84,7 @@ fn is_plain(px: [u8; 4]) -> bool {
 }
 
 fn keep(name: &str, frame: &RgbaFrame) {
-    if let Some(dir) = std::env::var_os("PRIVATE_FRAMES") {
-        let test = std::thread::current().name().unwrap_or("t").to_string();
-        let file = format!("{}-{name}.png", test.replace("::", "-"));
-        frame
-            .save_png(std::path::Path::new(&dir).join(file))
-            .expect("save");
-    }
+    frame::keep("PRIVATE_FRAMES", name, frame);
 }
 
 /// The screen shows red, and the picture that `taker` gets now does not.

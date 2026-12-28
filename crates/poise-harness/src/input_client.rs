@@ -3,12 +3,12 @@
 //! `zwp_text_input_v3`, `zwp_input_method_v2`, `zwp_keyboard_shortcuts_inhibit_v1`,
 //! `zwp_pointer_gestures_v1`, `zwlr_virtual_pointer_v1`) and records the events it receives.
 
-use std::io::Write;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::shm::{shm_buffer, solid};
 use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer,
     wl_data_source, wl_keyboard, wl_output, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm,
@@ -145,7 +145,6 @@ pub struct InputTestClient {
     pub conn: Connection,
     pub queue: EventQueue<InputClientState>,
     pub state: InputClientState,
-    shm_files: Vec<tempfile::NamedTempFile>,
 }
 
 impl InputTestClient {
@@ -161,12 +160,7 @@ impl InputTestClient {
             .expect("initial registry roundtrip");
         // Second roundtrip delivers wl_seat capabilities.
         queue.roundtrip(&mut state).expect("seat roundtrip");
-        Self {
-            conn,
-            queue,
-            state,
-            shm_files: Vec::new(),
-        }
+        Self { conn, queue, state }
     }
 
     fn qh(&self) -> QueueHandle<InputClientState> {
@@ -285,21 +279,12 @@ impl InputTestClient {
         pixel_bgra: impl Fn(i32, i32) -> [u8; 4],
     ) {
         let (w, h) = (w.max(1), h.max(1));
-        let stride = w * 4;
-        let mut file = tempfile::NamedTempFile::new().expect("shm tempfile");
-        for y in 0..h {
-            let row: Vec<u8> = (0..w).flat_map(|x| pixel_bgra(x, y)).collect();
-            file.write_all(&row).expect("write shm");
-        }
-        file.flush().expect("flush shm");
-        let qh = self.qh();
-        let pool = self.state.shm.as_ref().expect("wl_shm").create_pool(
-            file.as_file().as_fd(),
-            stride * h,
-            &qh,
-            (),
-        );
-        let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Argb8888, &qh, ());
+        let pixels: Vec<u8> = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .flat_map(|(x, y)| pixel_bgra(x, y))
+            .collect();
+        let shm = self.state.shm.as_ref().expect("wl_shm");
+        let buffer = shm_buffer(shm, &self.qh(), (w, h), &pixels);
         if let (Some(serial), Some(xdg)) = (
             self.state.pending_configure_serial.take(),
             self.state.xdg_surface.as_ref(),
@@ -310,8 +295,6 @@ impl InputTestClient {
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, w, h);
         surface.commit();
-        pool.destroy();
-        self.shm_files.push(file);
         self.state.mapped = true;
         self.roundtrip();
     }
@@ -328,45 +311,14 @@ impl InputTestClient {
 
     fn commit_buffer_with_margin(&mut self, w: i32, h: i32, margin: i32) {
         let (w, h) = (w.max(1) + 2 * margin, h.max(1) + 2 * margin);
-        let stride = w * 4;
-        let mut file = tempfile::NamedTempFile::new().expect("shm tempfile");
-        for y in 0..h {
-            let row: Vec<u8> = (0..w)
-                .flat_map(|x| {
-                    let inside =
-                        (margin..w - margin).contains(&x) && (margin..h - margin).contains(&y);
-                    match (margin, inside) {
-                        (0, _) => [0x80; 4],
-                        (_, true) => [0xff; 4],
-                        (_, false) => [0; 4],
-                    }
-                })
-                .collect();
-            file.write_all(&row).expect("write shm");
-        }
-        file.flush().expect("flush shm");
-        let qh = self.qh();
-        let pool = self.state.shm.as_ref().expect("wl_shm").create_pool(
-            file.as_file().as_fd(),
-            stride * h,
-            &qh,
-            (),
-        );
-        let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Argb8888, &qh, ());
-        if let (Some(serial), Some(xdg)) = (
-            self.state.pending_configure_serial.take(),
-            self.state.xdg_surface.as_ref(),
-        ) {
-            xdg.ack_configure(serial);
-        }
-        let surface = self.state.surface.as_ref().expect("surface");
-        surface.attach(Some(&buffer), 0, 0);
-        surface.damage_buffer(0, 0, w, h);
-        surface.commit();
-        pool.destroy();
-        self.shm_files.push(file);
-        self.state.mapped = true;
-        self.roundtrip();
+        self.commit_custom_buffer(w, h, |x, y| {
+            let inside = (margin..w - margin).contains(&x) && (margin..h - margin).contains(&y);
+            match (margin, inside) {
+                (0, _) => [0x80; 4],
+                (_, true) => [0xff; 4],
+                (_, false) => [0; 4],
+            }
+        });
     }
 
     pub fn bind_pointer(&mut self) {
@@ -500,25 +452,11 @@ impl InputTestClient {
             .create_surface(&qh, ());
         let im = self.state.input_method.as_ref().expect("input method");
         let popup = im.get_input_popup_surface(&surface, &qh, ());
-        let stride = w * 4;
-        let mut file = tempfile::NamedTempFile::new().expect("ime shm");
-        let row = vec![0xffu8; stride as usize];
-        for _ in 0..h {
-            file.write_all(&row).expect("write ime shm");
-        }
-        file.flush().expect("flush ime shm");
-        let pool = self.state.shm.as_ref().expect("wl_shm").create_pool(
-            file.as_file().as_fd(),
-            stride * h,
-            &qh,
-            (),
-        );
-        let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Argb8888, &qh, ());
+        let shm = self.state.shm.as_ref().expect("wl_shm");
+        let buffer = shm_buffer(shm, &qh, (w, h), &solid(0xFFFF_FFFF, (w, h)));
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, w, h);
         surface.commit();
-        pool.destroy();
-        self.shm_files.push(file);
         self.state.ime_popup_surface = Some(surface);
         self.state.ime_popup = Some(popup);
         self.roundtrip();
@@ -1124,7 +1062,6 @@ delegate_noop!(InputClientState: ignore wl_data_offer::WlDataOffer);
 delegate_noop!(InputClientState: ignore wl_surface::WlSurface);
 delegate_noop!(InputClientState: ignore wl_shm::WlShm);
 delegate_noop!(InputClientState: ignore wl_shm_pool::WlShmPool);
-delegate_noop!(InputClientState: ignore wl_buffer::WlBuffer);
 delegate_noop!(InputClientState: ignore ZwpRelativePointerManagerV1);
 delegate_noop!(InputClientState: ignore ZwpPointerConstraintsV1);
 delegate_noop!(InputClientState: ignore ZwpTextInputManagerV3);
@@ -1135,6 +1072,19 @@ delegate_noop!(InputClientState: ignore ZwlrVirtualPointerManagerV1);
 delegate_noop!(InputClientState: ignore ZwlrVirtualPointerV1);
 delegate_noop!(InputClientState: ignore WpSecurityContextManagerV1);
 delegate_noop!(InputClientState: ignore WpSecurityContextV1);
+
+impl Dispatch<wl_buffer::WlBuffer, ()> for InputClientState {
+    fn event(
+        _: &mut Self,
+        buffer: &wl_buffer::WlBuffer,
+        event: wl_buffer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        crate::shm::destroy_released(buffer, &event);
+    }
+}
 
 #[cfg(test)]
 mod tests {

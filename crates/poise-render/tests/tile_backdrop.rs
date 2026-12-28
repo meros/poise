@@ -327,13 +327,12 @@ fn the_backdrop_changes_without_a_jump() {
 fn a_partial_redraw_of_moving_tiles_leaves_nothing_stale() {
     for top_moves in [true, false] {
         let mut gpu = gpu();
-        let mut fresh = self::gpu();
         let mut stage = Stage::new();
         let under = stage.window(PATTERN, RIGHT, Backdrop::Tile, true);
         let over = stage.window(BLACK_80, LEFT, Backdrop::Tile, false);
         stage.scene.commit_damage_diff();
         gpu.render_uploaded(&stage.graph()).unwrap();
-        let mut partial_frames = 0;
+        let (mut partial_frames, mut frames) = (0, Vec::new());
         let there = [30.0, 60.0, 95.0, 130.0, 95.0, 50.0, 24.0, 8.0, 0.0, 0.0];
         for (i, d) in there.into_iter().enumerate() {
             if top_moves {
@@ -351,7 +350,12 @@ fn a_partial_redraw_of_moving_tiles_leaves_nothing_stale() {
             gpu.textures = textures;
             let (stats, partial) = drawn.expect("render");
             partial_frames += usize::from(stats.partial_damage_active);
-            let full = fresh.render_uploaded(&stage.graph()).unwrap();
+            frames.push((i, d, partial, stage.graph()));
+        }
+        drop(gpu);
+        let mut fresh = self::gpu();
+        for (i, d, partial, whole) in frames {
+            let full = fresh.render_uploaded(&whole).unwrap();
             let off = worst_delta(&partial, &full);
             assert!(
                 off <= 2,

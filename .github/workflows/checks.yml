@@ -95,6 +95,8 @@ jobs:
       POISE_REQUIRE_XWAYLAND: "1"
       # Slower than a laptop: more time before a wait counts as a hang.
       POISE_TEST_TIMEOUT_SCALE: "2"
+      # Tests run beside each other, so each draws on the one thread it has.
+      LP_NUM_THREADS: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

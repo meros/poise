@@ -124,7 +124,7 @@ debug = "line-tables-only"
 split-debuginfo = "unpacked"
 
 # Optimize external dependencies (including Smithay) so nested sessions and tests run smoothly
-# while workspace crates stay at opt-level 0 for sub-second incremental rebuilds.
+# while most workspace crates stay at opt-level 0, which builds them quickly.
 # Omitting debuginfo on external crates and proc-macros/build-scripts shrinks target/,
 # speeds up sccache & Nix artifact caching, and cuts cold link times without losing
 # line-level backtraces in Poise's own crates.
@@ -134,6 +134,14 @@ debug = 0
 
 [profile.dev.build-override]
 debug = 0
+
+# The tests of these two look at each pixel of thousands of pictures. An edit builds as quickly as at
+# level 0; the first build takes 160 s more of processor time, and each run of the tests 250 s less.
+[profile.dev.package.poise-harness]
+opt-level = 1
+
+[profile.dev.package.poise-render]
+opt-level = 1
 
 [profile.release]
 strip = "debuginfo"

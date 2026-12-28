@@ -15,6 +15,7 @@ use std::time::Duration;
 use poise_config::PoiseConfig;
 use poise_harness::capture::CaptureClient;
 use poise_harness::common::flat_config;
+use poise_harness::shm::shm_buffer;
 use poise_harness::{HeadlessCompositor, WaylandTestClient, wait};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::xdg::shell::client::xdg_positioner;
@@ -202,10 +203,7 @@ fn a_menu_fading_in_over_a_grey_page_blends_as_in_srgb() {
 // SwayFX shows exactly the committed state at each step. Poise drew a window that has a
 // subsurface through an offscreen group, so the window changed when the dropdown came.
 
-use std::io::Write as _;
-use std::os::fd::AsFd;
-
-use wayland_client::protocol::{wl_buffer::WlBuffer, wl_shm, wl_subsurface::WlSubsurface};
+use wayland_client::protocol::{wl_buffer::WlBuffer, wl_subsurface::WlSubsurface};
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 
 /// The dropdown below the address bar, in the window's logical coordinates.
@@ -235,27 +233,18 @@ fn rounded_desk() -> HeadlessCompositor {
     comp
 }
 
-/// An ARGB8888 `wl_shm` buffer of `(w, h)` pixels, `fill(x, y)` each.
-fn shm_buffer(
-    client: &mut WaylandTestClient,
-    files: &mut Vec<tempfile::NamedTempFile>,
+/// A buffer of `(w, h)` pixels, `fill(x, y)` each.
+fn buffer_of(
+    client: &WaylandTestClient,
     (w, h): (i32, i32),
     fill: impl Fn(i32, i32) -> u32,
 ) -> WlBuffer {
-    let mut file = tempfile::NamedTempFile::new().expect("shm tempfile");
-    let bytes: Vec<u8> = (0..h)
+    let pixels: Vec<u8> = (0..h)
         .flat_map(|y| (0..w).map(move |x| (x, y)))
-        .flat_map(|(x, y)| fill(x, y).to_ne_bytes())
+        .flat_map(|(x, y)| fill(x, y).to_le_bytes())
         .collect();
-    file.write_all(&bytes).expect("write shm");
-    file.flush().expect("flush shm");
-    let qh = client.queue.handle();
     let shm = client.state.shm.as_ref().expect("wl_shm");
-    let pool = shm.create_pool(file.as_file().as_fd(), w * h * 4, &qh, ());
-    let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
-    pool.destroy();
-    files.push(file);
-    buffer
+    shm_buffer(shm, &client.queue.handle(), (w, h), &pixels)
 }
 
 /// Physical pixels of `logical` at scale 1.5, rounded up, as Chrome sizes its buffers.
@@ -265,10 +254,7 @@ fn phys(logical: i32) -> i32 {
 
 /// A Chrome window filling its tile: a buffer of one-pixel black and white columns (text-like
 /// detail any resampling would smear) at physical size, with a viewport to the logical size.
-fn open_striped_window(
-    comp: &HeadlessCompositor,
-    files: &mut Vec<tempfile::NamedTempFile>,
-) -> WaylandTestClient {
+fn open_striped_window(comp: &HeadlessCompositor) -> WaylandTestClient {
     let mut chrome = WaylandTestClient::connect(&comp.wayland_socket);
     chrome.open_toplevel("chrome", "chrome");
     chrome.pump(Duration::from_millis(100));
@@ -283,7 +269,7 @@ fn open_striped_window(
         .get_viewport(&surface, &qh, ());
     vp.set_destination(w, h);
     chrome.state.viewport = Some(vp);
-    let buffer = shm_buffer(&mut chrome, files, (phys(w), phys(h)), |x, _| {
+    let buffer = buffer_of(&chrome, (phys(w), phys(h)), |x, _| {
         if x % 2 == 0 { 0xFF00_0000 } else { 0xFFFF_FFFF }
     });
     let xdg = chrome.state.xdg_surface.clone().unwrap();
@@ -349,13 +335,12 @@ impl Dropdown {
     fn frame(
         &self,
         chrome: &mut WaylandTestClient,
-        files: &mut Vec<tempfile::NamedTempFile>,
         (w, rows): (i32, i32),
         buffer_rows: i32,
         grey: u32,
         destination: bool,
     ) {
-        let buffer = shm_buffer(chrome, files, (phys(w), phys(buffer_rows)), |_, _| {
+        let buffer = buffer_of(chrome, (phys(w), phys(buffer_rows)), |_, _| {
             premul(grey, 255)
         });
         self.surface.attach(Some(&buffer), 0, 0);
@@ -429,8 +414,7 @@ fn differing(
 #[test]
 fn chromes_dropdown_appears_without_touching_the_window_and_shows_each_commit_as_it_is() {
     let comp = rounded_desk();
-    let mut files = Vec::new();
-    let mut chrome = open_striped_window(&comp, &mut files);
+    let mut chrome = open_striped_window(&comp);
     let mut cap = CaptureClient::connect(&comp.wayland_socket);
     let origin = window_origin(&comp);
     let (win_w, win_h) = chrome.state.last_configure_size.unwrap();
@@ -481,11 +465,11 @@ fn chromes_dropdown_appears_without_touching_the_window_and_shows_each_commit_as
     // Open: no buffer yet, then three frames as results come in.
     let dropdown = Dropdown::open(&mut chrome);
     check("subsurface without a buffer", &mut cap, None);
-    dropdown.frame(&mut chrome, &mut files, (width, 60), 60, 0xE0, true);
+    dropdown.frame(&mut chrome, (width, 60), 60, 0xE0, true);
     check("first frame", &mut cap, Some((60, 0xE0)));
-    dropdown.frame(&mut chrome, &mut files, (width, 120), 512, 0xD0, true);
+    dropdown.frame(&mut chrome, (width, 120), 512, 0xD0, true);
     check("grown in a larger buffer", &mut cap, Some((120, 0xD0)));
-    dropdown.frame(&mut chrome, &mut files, (width, 330), 512, 0xC0, true);
+    dropdown.frame(&mut chrome, (width, 330), 512, 0xC0, true);
     check("full", &mut cap, Some((330, 0xC0)));
 
     // Close, and open again on the same surface.
@@ -493,9 +477,9 @@ fn chromes_dropdown_appears_without_touching_the_window_and_shows_each_commit_as
     check("closed", &mut cap, None);
     let dropdown = Dropdown::attach_to(&mut chrome, surface, viewport);
     check("reopened, before its first buffer", &mut cap, None);
-    dropdown.frame(&mut chrome, &mut files, (width, 330), 330, 0xB0, false);
+    dropdown.frame(&mut chrome, (width, 330), 330, 0xB0, false);
     check("reopened, old destination", &mut cap, Some((330, 0xB0)));
-    dropdown.frame(&mut chrome, &mut files, (width, 60), 330, 0xA0, true);
+    dropdown.frame(&mut chrome, (width, 60), 330, 0xA0, true);
     check("reopened, one row", &mut cap, Some((60, 0xA0)));
 
     assert!(

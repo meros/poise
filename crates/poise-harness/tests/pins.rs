@@ -11,6 +11,7 @@ use std::time::Duration;
 use poise_backend::counters::{FRAMES, SCENE_SYNCS};
 use poise_config::{PoiseConfig, WallpaperConfig, XwaylandMode};
 use poise_harness::common::{find_app, flat_config, lock, run, unlock};
+use poise_harness::frame;
 use poise_harness::hosted::HostedDesk;
 use poise_harness::taker::Taker;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
@@ -88,18 +89,11 @@ fn shot(comp: &HeadlessCompositor, name: &str) -> RgbaFrame {
 }
 
 fn keep(name: &str, frame: &RgbaFrame) {
-    if let Some(dir) = std::env::var_os("PIN_FRAMES") {
-        let test = std::thread::current().name().unwrap_or("t").to_string();
-        let file = format!("{}-{name}.png", test.replace("::", "-"));
-        frame
-            .save_png(std::path::Path::new(&dir).join(file))
-            .expect("save");
-    }
+    frame::keep("PIN_FRAMES", name, frame);
 }
 
 fn near(px: [u8; 4], argb: u32) -> bool {
-    let [_, r, g, b] = argb.to_be_bytes();
-    px.iter().zip([r, g, b]).all(|(a, b)| a.abs_diff(b) < 12)
+    frame::near(px, argb, 11)
 }
 
 #[track_caller]

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use poise_config::{PoiseConfig, XwaylandMode};
 use poise_harness::capture::CaptureClient;
+use poise_harness::frame::box_where;
 use poise_harness::input_client::InputTestClient;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};
 use serde_json::Value;
@@ -432,15 +433,9 @@ fn the_pixels_of_the_window_move_with_the_pointer() {
     let mut look = || -> ([i64; 4], Vec<[u8; 4]>) {
         let f = cap.capture_wlr(None).expect("a frame");
         assert_eq!((f.width, f.height), (W, H), "at the output's own scale");
-        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
-        for y in 0..f.height {
-            for x in 0..f.width {
-                if red(f.pixel(x, y)) {
-                    (x0, y0) = (x0.min(x), y0.min(y));
-                    (x1, y1) = (x1.max(x), y1.max(y));
-                }
-            }
-        }
+        let (x0, y0, x1, y1) = box_where(&f, red).expect("the window shows");
+        let (x1, y1) = (x1 - 1, y1 - 1);
+        assert!(x1 > x0 && y1 > y0, "the window shows");
         assert!(x1 > x0 && y1 > y0, "the window shows");
         let ring = (2..=4).map(|d| f.pixel(x0 - d, y0.midpoint(y1))).collect();
         ([x0, y0, x1, y1].map(i64::from), ring)

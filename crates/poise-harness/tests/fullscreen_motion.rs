@@ -9,6 +9,7 @@
 //! `FULLSCREEN_FRAMES=<dir>` keeps every frame as a PNG.
 
 use poise_config::{LookKind, PoiseConfig, WallpaperConfig};
+use poise_harness::frame::{Box4, box_where, near, row};
 use poise_harness::{HeadlessCompositor, RecordedPointerEvent, WaylandTestClient};
 use poise_render::{RendererPreference, RgbaFrame};
 use std::path::PathBuf;
@@ -25,8 +26,6 @@ const OLIVE: u32 = 0xFFA0_A01E;
 const BAR: u32 = 0xFFE6_E61E;
 /// Premultiplied black at 80 %.
 const BLACK_80: u32 = 0xCC00_0000;
-
-type Box4 = (u32, u32, u32, u32);
 
 fn config(look: LookKind) -> PoiseConfig {
     let mut config = PoiseConfig {
@@ -180,26 +179,9 @@ impl Desk {
     }
 }
 
-fn near(a: [u8; 4], argb: u32, tolerance: u8) -> bool {
-    let [_, r, g, b] = argb.to_be_bytes();
-    [r, g, b]
-        .iter()
-        .zip(&a)
-        .all(|(want, is)| want.abs_diff(*is) <= tolerance)
-}
-
-/// The box of all pixels of colour `argb`: `(left, top, right, bottom)`, the last two outside.
+/// The box of all pixels of colour `argb`.
 fn box_of(frame: &RgbaFrame, argb: u32) -> Option<Box4> {
-    let mut found: Option<Box4> = None;
-    for y in 0..H {
-        for x in 0..W {
-            if near(frame.pixel(x, y), argb, 6) {
-                let (l, t, r, b) = found.unwrap_or((x, y, x + 1, y + 1));
-                found = Some((l.min(x), t.min(y), r.max(x + 1), b.max(y + 1)));
-            }
-        }
-    }
-    found
+    box_where(frame, |px| near(px, argb, 6))
 }
 
 fn middle((l, t, r, b): Box4) -> (u32, u32) {
@@ -245,10 +227,10 @@ fn assert_whole(label: &str, frames: &[RgbaFrame], argb: u32) {
         let (l, t, r, b) = box_of(frame, argb).unwrap_or_else(|| panic!("{label} {i}: no window"));
         let mut holes = 0;
         for y in t + 1..b - 1 {
-            for x in l + 1..r - 1 {
-                let corner = (x < l + 24 || x + 24 >= r) && (y < t + 24 || y + 24 >= b);
-                holes += usize::from(!corner && !near(frame.pixel(x, y), argb, 6));
-            }
+            let corner = if y < t + 24 || y + 24 >= b { 24 } else { 1 };
+            let inside = (r - l).saturating_sub(2 * corner) as usize;
+            let whole = row(frame, y).skip((l + corner) as usize).take(inside);
+            holes += whole.filter(|px| !near(*px, argb, 6)).count();
         }
         assert_eq!(holes, 0, "{label}: frame {i} has holes in the window");
     }
@@ -505,10 +487,9 @@ fn toggled_fast_nothing_jumps() {
 /// The same but for rounding, in the columns left of `right`.
 fn alike(a: &RgbaFrame, b: &RgbaFrame, right: u32) -> bool {
     (0..H).all(|y| {
-        (0..right).all(|x| {
-            let (a, b) = (a.pixel(x, y), b.pixel(x, y));
-            a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 4)
-        })
+        let both = row(a, y).zip(row(b, y)).take(right as usize);
+        both.flat_map(|(a, b)| a.into_iter().zip(b))
+            .all(|(a, b)| a.abs_diff(b) <= 4)
     })
 }
 

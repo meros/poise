@@ -1,27 +1,30 @@
 # Poise developer workflow commands
 
+# Tests run beside each other, so each draws on the one thread it has
+nextest := "LP_NUM_THREADS=0 cargo nextest run"
+
 default:
     @just --list
 
 # Tests of the crates without Smithay
 test-core:
-    cargo nextest run -p poise-math -p poise-types -p poise-scene -p poise-shell -p poise-desktop -p poise-wm -p poise-look-edge -p poise-look-retro -p poise-input -p poise-ipc -p poise-config -p poise-ai -p poise-presence
+    {{nextest}} -p poise-math -p poise-types -p poise-scene -p poise-shell -p poise-desktop -p poise-wm -p poise-look-edge -p poise-look-retro -p poise-input -p poise-ipc -p poise-config -p poise-ai -p poise-presence
 
 # The render graph, and the golden pictures on Mesa's software drivers
 test-render:
-    cargo nextest run -p poise-render --features gles,vulkan
+    {{nextest}} -p poise-render --features gles,vulkan
 
 # Draw the golden pictures again
 update-goldens:
-    POISE_UPDATE_GOLDENS=1 cargo nextest run -p poise-render --features gles,vulkan --test render golden_frames::
+    POISE_UPDATE_GOLDENS=1 {{nextest}} -p poise-render --features gles,vulkan --test render golden_frames::
 
 # A whole Poise without a screen, with real Wayland clients
 test-harness:
-    cargo nextest run -p poise-harness
+    {{nextest}} -p poise-harness
 
 # Every test. GitHub does this for a pull request (.github/workflows/checks.yml)
 test:
-    cargo nextest run --workspace
+    {{nextest}} --workspace
 
 # After an edit: format, the crate rules, clippy. No tests
 check: check-deps
@@ -51,7 +54,7 @@ pr BASE="origin/main": check
     echo "tests: $tests"
     # Always the whole workspace, with a filter: with -p cargo picks other features for the
     # libraries, and builds them again.
-    cargo nextest run --workspace --no-tests pass -E "$tests"
+    {{nextest}} --workspace --no-tests pass -E "$tests"
 
 # Dependency direction between the workspace crates (docs/internals/ENGINE_AND_SHELL.md), the files the docs name, and the bench's features
 check-deps:

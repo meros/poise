@@ -5,10 +5,10 @@
 //! - Cursor-only motion + lazy `wl_shm` window capture accuracy
 
 use std::io::Write as _;
-use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+use poise_harness::shm::{shm_buffer, solid};
 use poise_harness::{HeadlessCompositor, WaylandTestClient, wait};
 use poise_ipc::{IpcMessage, MessageType};
 use wayland_client::protocol::{
@@ -212,11 +212,7 @@ fn subsurface_churn_and_lazy_shm_capture_stay_clean() {
         let sub = subcomp.get_subsurface(&child, &parent, &qh, ());
         sub.set_desync();
 
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        file.write_all(&vec![0xAAu8; 16 * 16 * 4]).unwrap();
-        file.flush().unwrap();
-        let pool = shm.create_pool(file.as_file().as_fd(), 16 * 16 * 4, &qh, ());
-        let buf = pool.create_buffer(0, 16, 16, 16 * 4, wl_shm::Format::Argb8888, &qh, ());
+        let buf = shm_buffer(&shm, &qh, (16, 16), &solid(0xAAAA_AAAA, (16, 16)));
         child.attach(Some(&buf), 0, 0);
         child.damage_buffer(0, 0, 16, 16);
         child.commit();
@@ -226,7 +222,6 @@ fn subsurface_churn_and_lazy_shm_capture_stay_clean() {
         sub.destroy();
         child.destroy();
         buf.destroy();
-        pool.destroy();
         parent.commit();
         queue.roundtrip(&mut client).unwrap();
     }
@@ -272,27 +267,23 @@ fn hidden_workspace_window_receives_no_frame_callbacks_while_visible_window_does
         }
         assert!(state.configured, "xdg_surface never configured");
 
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        file.write_all(&vec![0xFFu8; 32 * 32 * 4]).unwrap();
-        file.flush().unwrap();
-        let pool = shm.create_pool(file.as_file().as_fd(), 32 * 32 * 4, &qh, ());
-        let buf = pool.create_buffer(0, 32, 32, 32 * 4, wl_shm::Format::Argb8888, &qh, ());
+        let buf = shm_buffer(&shm, &qh, (32, 32), &solid(0xFFFF_FFFF, (32, 32)));
         surf.attach(Some(&buf), 0, 0);
         surf.damage_buffer(0, 0, 32, 32);
         surf.commit();
         queue.roundtrip(&mut state).unwrap();
 
-        (conn, queue, state, surf, xdg, top, buf, pool, file)
+        (conn, queue, state, surf, xdg, top, buf)
     };
 
     // Open Window A on workspace 1, then switch to workspace 2 and open Window B.
-    let (_conn_a, mut q_a, mut st_a, surf_a, _xdg_a, _top_a, _buf_a, _pool_a, _f_a) =
+    let (_conn_a, mut q_a, mut st_a, surf_a, _xdg_a, _top_a, _buf_a) =
         open_mapped(&comp.wayland_socket, "HiddenApp");
 
     let reply = comp.run_command("workspace 2");
     assert!(reply.contains("\"success\": true"));
 
-    let (_conn_b, mut q_b, mut st_b, surf_b, _xdg_b, _top_b, _buf_b, _pool_b, _f_b) =
+    let (_conn_b, mut q_b, mut st_b, surf_b, _xdg_b, _top_b, _buf_b) =
         open_mapped(&comp.wayland_socket, "VisibleApp");
 
     // Request a `wl_surface.frame` callback on both windows and commit.

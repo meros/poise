@@ -157,13 +157,14 @@ fn made(gpu: &mut Mirror) -> [u64; 2] {
     [target_allocations(), gpu.vulkan().target_allocations()]
 }
 
-/// One renderer draws every frame, a fresh one each frame alone: the pictures are the same, so
-/// nothing that earlier frames left in the targets shows.
+/// One renderer keeps its targets, another gives them up before every frame: the pictures are the
+/// same, so nothing that earlier frames left in the targets shows.
 ///
 /// Returns the targets that GLES and Vulkan made after the first frame.
 fn same_as_fresh(effect: Effect, windows: &[Rect]) -> [u64; 2] {
     let mut gpu = renderer();
     let mut after_first = [0; 2];
+    let mut frames = Vec::new();
     for (i, &window) in windows.iter().enumerate() {
         let s = scene(effect, window);
         let start = made(&mut gpu);
@@ -174,7 +175,17 @@ fn same_as_fresh(effect: Effect, windows: &[Rect]) -> [u64; 2] {
                 after_first[k] += end[k] - start[k];
             }
         }
-        let fresh = draw(&mut renderer(), &s);
+        frames.push((s, kept));
+    }
+    drop(gpu);
+    let mut bare = renderer();
+    for (i, (s, kept)) in frames.iter().enumerate() {
+        let window = windows[i];
+        bare.release_rebuildable().expect("release");
+        for held in [bare.backend().gpu_memory(), bare.vulkan().gpu_memory()] {
+            assert_eq!((held.glass, held.blur_pyramid), (0, 0), "{held:?}");
+        }
+        let fresh = draw(&mut bare, s);
         for (name, kept, fresh) in [
             ("GLES", &kept.gles, &fresh.gles),
             ("Vulkan", &kept.vulkan, &fresh.vulkan),

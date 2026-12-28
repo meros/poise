@@ -1,8 +1,6 @@
 //! Starts a whole Poise without a screen, on sockets of its own, and drives it with real Wayland
 //! clients, keys, pointer and IPC. How to write a test: `docs/internals/TESTING.md`.
 
-use std::io::Write;
-use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,6 +11,8 @@ use std::time::{Duration, Instant};
 
 pub mod capture;
 pub mod common;
+pub mod frame;
+pub mod shm;
 pub mod wait;
 
 use poise_ai::AiClient;
@@ -21,6 +21,7 @@ use poise_backend::headless::run_headless_with_ready;
 use poise_config::PoiseConfig;
 use poise_ipc::{IpcClient, IpcOutput, IpcTreeNode, IpcWorkspace};
 use poise_render::{RendererPreference, RgbaFrame};
+use shm::{shm_buffer, solid};
 use smithay::backend::drm::DrmDeviceFd;
 use tempfile::TempDir;
 use wayland_client::protocol::{
@@ -555,7 +556,6 @@ pub struct WaylandTestClient {
     pub conn: Connection,
     pub queue: EventQueue<ClientState>,
     pub state: ClientState,
-    _shm_files: Vec<tempfile::NamedTempFile>,
 }
 
 /// Pointer event received by a [`WaylandTestClient`] over `wl_pointer`.
@@ -716,12 +716,7 @@ impl WaylandTestClient {
         queue
             .roundtrip(&mut state)
             .expect("seat resources roundtrip");
-        Self {
-            conn,
-            queue,
-            state,
-            _shm_files: Vec::new(),
-        }
+        Self { conn, queue, state }
     }
 
     pub fn clear_input_events(&mut self) {
@@ -934,20 +929,11 @@ impl WaylandTestClient {
         sub.set_position(x, y);
 
         // Attach a small SHM buffer to the subsurface.
-        let stride = w * 4;
-        let byte_len = (stride * h) as usize;
-        let mut file = tempfile::NamedTempFile::new().expect("sub shm tempfile");
-        let pixels = vec![0xFFu8; byte_len];
-        file.write_all(&pixels).expect("write sub shm");
-        file.flush().expect("flush sub shm");
         let shm = self.state.shm.as_ref().expect("wl_shm");
-        let pool = shm.create_pool(file.as_file().as_fd(), byte_len as i32, &qh, ());
-        let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Argb8888, &qh, ());
+        let buffer = shm_buffer(shm, &qh, (w, h), &solid(0xFFFF_FFFF, (w, h)));
         child.attach(Some(&buffer), 0, 0);
         child.commit();
         parent.commit();
-        pool.destroy();
-        self._shm_files.push(file);
         self.state.child_surface = Some(child);
         self.state.subsurface = Some(sub);
         let _ = self.queue.roundtrip(&mut self.state);
@@ -1116,25 +1102,13 @@ impl WaylandTestClient {
     pub fn commit_solid_shm_buffer_damaged(&mut self, argb: u32, damage: (i32, i32, i32, i32)) {
         let (w, h) = self.state.last_configure_size.unwrap_or((128, 128));
         let (w, h) = (w.max(1), h.max(1));
-        let stride = w * 4;
-        let byte_len = (stride * h) as usize;
-        let mut file = tempfile::NamedTempFile::new().expect("shm tempfile");
-        let row: Vec<u8> = (0..w).flat_map(|_| argb.to_ne_bytes()).collect();
-        for _ in 0..h {
-            file.write_all(&row).expect("write shm");
-        }
-        file.flush().expect("flush shm");
-        let qh = self.queue.handle();
         let shm = self.state.shm.as_ref().expect("wl_shm");
-        let pool = shm.create_pool(file.as_file().as_fd(), byte_len as i32, &qh, ());
-        let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Argb8888, &qh, ());
+        let buffer = shm_buffer(shm, &self.queue.handle(), (w, h), &solid(argb, (w, h)));
         if let Some(surface) = &self.state.surface {
             surface.attach(Some(&buffer), 0, 0);
             surface.damage_buffer(damage.0, damage.1, damage.2, damage.3);
             surface.commit();
         }
-        pool.destroy();
-        self._shm_files.push(file);
         let _ = self.queue.roundtrip(&mut self.state);
     }
 
@@ -1149,24 +1123,8 @@ impl WaylandTestClient {
         let (w, h) = self.state.last_configure_size.unwrap_or((128, 128));
         let w = w.max(1);
         let h = h.max(1);
-        let stride = w * 4;
-        let byte_len = (stride * h) as usize;
-
-        let mut file = tempfile::NamedTempFile::new().expect("shm tempfile");
-        let pixel = argb.to_ne_bytes();
-        let mut row = Vec::with_capacity(stride as usize);
-        for _ in 0..w {
-            row.extend_from_slice(&pixel);
-        }
-        for _ in 0..h {
-            file.write_all(&row).expect("write shm");
-        }
-        file.flush().expect("flush shm");
-
-        let qh = self.queue.handle();
         let shm = self.state.shm.as_ref().expect("wl_shm");
-        let pool = shm.create_pool(file.as_file().as_fd(), byte_len as i32, &qh, ());
-        let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Argb8888, &qh, ());
+        let buffer = shm_buffer(shm, &self.queue.handle(), (w, h), &solid(argb, (w, h)));
         if let Some(serial) = self.state.pending_configure_serial.take()
             && let Some(xdg) = &self.state.xdg_surface
         {
@@ -1177,8 +1135,6 @@ impl WaylandTestClient {
             surface.damage_buffer(0, 0, w, h);
             surface.commit();
         }
-        pool.destroy();
-        self._shm_files.push(file);
         let _ = self.queue.roundtrip(&mut self.state);
     }
 
@@ -1195,27 +1151,19 @@ impl WaylandTestClient {
         argb: u32,
     ) {
         let (bw, bh) = ((w + 2 * margin) * scale, (h + 2 * margin) * scale);
-        let stride = bw * 4;
-        let mut file = tempfile::NamedTempFile::new().expect("shm tempfile");
-        let inside = argb.to_ne_bytes();
-        for y in 0..bh {
-            let row: Vec<u8> = (0..bw)
-                .flat_map(|x| {
-                    let m = margin * scale;
-                    if (m..bw - m).contains(&x) && (m..bh - m).contains(&y) {
-                        inside
-                    } else {
-                        [0; 4]
-                    }
-                })
-                .collect();
-            file.write_all(&row).expect("write shm");
-        }
-        file.flush().expect("flush shm");
-        let qh = self.queue.handle();
+        let (m, inside) = (margin * scale, argb.to_le_bytes());
+        let pixels: Vec<u8> = (0..bh)
+            .flat_map(|y| (0..bw).map(move |x| (x, y)))
+            .flat_map(|(x, y)| {
+                if (m..bw - m).contains(&x) && (m..bh - m).contains(&y) {
+                    inside
+                } else {
+                    [0; 4]
+                }
+            })
+            .collect();
         let shm = self.state.shm.as_ref().expect("wl_shm");
-        let pool = shm.create_pool(file.as_file().as_fd(), stride * bh, &qh, ());
-        let buffer = pool.create_buffer(0, bw, bh, stride, wl_shm::Format::Argb8888, &qh, ());
+        let buffer = shm_buffer(shm, &self.queue.handle(), (bw, bh), &pixels);
         if self.state.xdg_surface.as_ref() == Some(xdg)
             && let Some(serial) = self.state.pending_configure_serial.take()
         {
@@ -1226,38 +1174,20 @@ impl WaylandTestClient {
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, bw, bh);
         surface.commit();
-        pool.destroy();
-        self._shm_files.push(file);
         let _ = self.queue.roundtrip(&mut self.state);
     }
 
     /// Commit a top-down RGBA8 buffer (`rgba.len() == width * height * 4`) over `wl_shm` ARGB8888.
     pub fn commit_rgba_shm_buffer(&mut self, width: u32, height: u32, rgba: &[u8]) {
         assert_eq!(rgba.len(), (width as usize) * (height as usize) * 4);
-        let stride = (width as i32) * 4;
-        let byte_len = rgba.len();
-
-        let mut file = tempfile::NamedTempFile::new().expect("shm tempfile");
-        let mut argb_bytes = Vec::with_capacity(byte_len);
+        let mut argb_bytes = Vec::with_capacity(rgba.len());
         for px in rgba.chunks_exact(4) {
             // WL_SHM ARGB8888 little-endian memory order is [B, G, R, A].
             argb_bytes.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
         }
-        file.write_all(&argb_bytes).expect("write shm");
-        file.flush().expect("flush shm");
-
-        let qh = self.queue.handle();
         let shm = self.state.shm.as_ref().expect("wl_shm");
-        let pool = shm.create_pool(file.as_file().as_fd(), byte_len as i32, &qh, ());
-        let buffer = pool.create_buffer(
-            0,
-            width as i32,
-            height as i32,
-            stride,
-            wl_shm::Format::Argb8888,
-            &qh,
-            (),
-        );
+        let size = (width as i32, height as i32);
+        let buffer = shm_buffer(shm, &self.queue.handle(), size, &argb_bytes);
         if let Some(serial) = self.state.pending_configure_serial.take()
             && let Some(xdg) = &self.state.xdg_surface
         {
@@ -1268,8 +1198,6 @@ impl WaylandTestClient {
             surface.damage_buffer(0, 0, width as i32, height as i32);
             surface.commit();
         }
-        pool.destroy();
-        self._shm_files.push(file);
         let _ = self.queue.roundtrip(&mut self.state);
     }
 
@@ -1854,7 +1782,6 @@ impl Dispatch<wl_output::WlOutput, ()> for ClientState {
 delegate_noop!(ClientState: ignore wl_region::WlRegion);
 delegate_noop!(ClientState: ignore wl_shm::WlShm);
 delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
-delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
 delegate_noop!(ClientState: ignore xdg_positioner::XdgPositioner);
 
 impl Dispatch<xdg_popup::XdgPopup, ()> for ClientState {
@@ -1892,3 +1819,16 @@ delegate_noop!(ClientState: ignore PoiseWindowViewManagerV1);
 delegate_noop!(ClientState: ignore PoiseWindowViewV1);
 delegate_noop!(ClientState: ignore WpAlphaModifierSurfaceV1);
 delegate_noop!(ClientState: ignore ExtSessionLockManagerV1);
+
+impl Dispatch<wl_buffer::WlBuffer, ()> for ClientState {
+    fn event(
+        _: &mut Self,
+        buffer: &wl_buffer::WlBuffer,
+        event: wl_buffer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        shm::destroy_released(buffer, &event);
+    }
+}
