@@ -17,6 +17,11 @@ each release says which pair was tested together. Tags never move. The `main` br
 and passes the same automatic checks, but has been used for less time. Fixes go into the next
 version; older versions get none, and no support is promised ([SCOPE.md](SCOPE.md)).
 
+## Not released yet
+
+- **Pins:** `poise_pin` keeps a workspace, or a part of a window, in sight as a small live picture.
+  Click it to go there, drag it to move it. See [PINS.md](PINS.md).
+
 ## 0.10.0
 
 This is the first tagged release of Poise, a tiling Wayland compositor for Linux written in Rust

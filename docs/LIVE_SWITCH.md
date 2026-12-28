@@ -73,6 +73,7 @@ Nothing stops, and `ctl` says why:
 | Open menus, drags | Close |
 | Held keys and buttons | Are let go |
 | Touch and pen | A finger or pen stroke ends. Apps keep the old pen device, which stays silent, beside the new one, and touch stays available to them: GTK 4 (4.24.1) crashes when either goes away at the wrong moment |
+| [Pins](PINS.md) | Stay, with their place |
 | Undo history, agents' sessions | Lost. Clients of `POISE_AI_SOCK` connect again |
 | Screen recording and sharing | Stop. The app has to start again |
 | Animations | Jump to their end |
@@ -89,7 +90,7 @@ edited config counts after a switch.
 | --- | --- |
 | `output`: `bg`, `mode`, `scale`, `position`, `transform`, `adaptive_sync`, `sdr_brightness`, `hdr off`, `enable`, `disable`, `power` | Yes, also when a program such as kanshi set them |
 | `output ... hdr on` | Over a switch. After a crash or a fallback HDR starts off, also when the config turns it on |
-| `poise_look`, `client.*`, `gaps`, `floating_snap`, `hide_lone_tab`, `for_window`, `layer_effects` | Yes |
+| `poise_look`, `client.*`, `gaps`, `floating_snap`, `hide_lone_tab`, `poise_pin_size`, `poise_pin_corner`, `for_window`, `layer_effects` | Yes |
 | `blur`, `shadows`, `poise_window_scale`, `poise_window_zoom`, `border`, `title_format`, marks | Yes, with the window |
 
 A `reload` takes all of these back to the config, as it does without a switch, but for

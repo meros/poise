@@ -76,6 +76,8 @@ pub struct WmSession {
     /// The client that set them (`workspace_transform`) lives on and may take them back later.
     #[serde(default)]
     pub workspace_transforms: BTreeMap<WorkspaceId, WorkspaceTransform>,
+    #[serde(default)]
+    pub pins: crate::pins::Pins,
 }
 
 impl WmState {
@@ -117,6 +119,7 @@ impl WmState {
                 .filter(|(_, t)| t.active || t.staged.is_some())
                 .map(|(id, t)| (*id, *t))
                 .collect(),
+            pins: self.pins.clone(),
         }
     }
 
@@ -211,6 +214,7 @@ impl WmState {
         self.previous_workspace = session.previous_workspace;
         self.previous_workspace_id = None;
         self.take_transforms(session.workspace_transforms);
+        self.pins = session.pins;
 
         self.focused_output = session.focused_output;
         self.focused_node = session.focused_node;

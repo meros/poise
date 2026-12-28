@@ -74,6 +74,8 @@ pub enum EventType {
     PoiseOverview = EVENT_MASK | 0x1000,
     /// Poise's own: the config was read, with or without errors.
     PoiseConfig = EVENT_MASK | 0x1001,
+    /// Poise's own: pins came, went or moved.
+    PoisePins = EVENT_MASK | 0x1002,
 }
 
 impl EventType {
@@ -92,6 +94,7 @@ impl EventType {
             "input" => Some(Self::Input),
             "poise_overview" => Some(Self::PoiseOverview),
             "poise_config" => Some(Self::PoiseConfig),
+            "poise_pins" => Some(Self::PoisePins),
             _ => None,
         }
     }

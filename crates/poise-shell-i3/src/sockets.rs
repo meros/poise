@@ -163,6 +163,7 @@ impl ShellI3 {
                 places.collect::<Vec<_>>()
             }),
             "previews": self.stage.previews(),
+            "pins": self.pins.inspect(),
             "labels": overview.map(|o| {
                 let labels = o.labels.iter().map(|l| json!([l.key, l.name, l.note]));
                 labels.collect::<Vec<_>>()

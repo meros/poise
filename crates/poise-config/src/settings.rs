@@ -134,6 +134,8 @@ impl PoiseConfig {
             Setting::CornerShape(shape) => look.edge.corner_shape = Some(*shape),
             Setting::ShadowsUnder(under) => look.edge.shadows_under = *under,
             Setting::Tabs(tabs) => look.edge.tabs = *tabs,
+            Setting::PinSize(size) => self.pins.size = *size,
+            Setting::PinCorner(corner) => self.pins.corner = *corner,
             Setting::OpenScale(scale) => look.edge.open_scale = Some(*scale),
             Setting::Animation(kind, time) => {
                 let set = &mut look.edge.animation;
@@ -191,6 +193,8 @@ impl PoiseConfig {
             Setting::ShadowsUnder(a.edge.shadows_under),
             Setting::Tabs(a.edge.tabs),
             Setting::OpenScale(a.open_scale),
+            Setting::PinSize(self.pins.size),
+            Setting::PinCorner(self.pins.corner),
             time(MotionKind::Open, motion.open_ms),
             time(MotionKind::Close, motion.close_ms),
             time(MotionKind::Ring, motion.ring_ms),

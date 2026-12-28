@@ -70,6 +70,7 @@ mod overview;
 mod overview_drag;
 mod overview_moves;
 mod per_output_scale;
+mod pins;
 mod pointer_hides;
 mod pointer_on_screens;
 mod pointer_rebase;

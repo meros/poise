@@ -78,6 +78,11 @@ pub enum WmEvent {
     WorkspaceTitleChanged {
         workspace: WorkspaceId,
     },
+    /// Pins came, went or moved. `pin` is the one it is about, as it is now or was last.
+    PinsChanged {
+        change: crate::pins::PinEvent,
+        pin: Option<Box<crate::pins::PinInfo>>,
+    },
     ReloadRequested,
     /// The user has read what is wrong with the config.
     ConfigErrorClosed,

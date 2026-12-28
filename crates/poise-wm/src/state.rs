@@ -130,6 +130,8 @@ pub struct WmState {
     pub overrides: crate::Overrides,
     /// Per-workspace compositor-side presentation transforms (`workspace_transform` command).
     pub workspace_transforms: BTreeMap<WorkspaceId, WorkspaceTransform>,
+    /// `poise_pin`.
+    pub pins: crate::pins::Pins,
     next_transform_revision: u64,
     /// `for_window [...]` rules applied on window open & metadata updates.
     pub window_rules: Vec<WindowRule>,
@@ -256,6 +258,7 @@ impl WmState {
             config_private_layers: BTreeMap::new(),
             overrides: crate::Overrides::default(),
             workspace_transforms: BTreeMap::new(),
+            pins: Default::default(),
             next_transform_revision: 1,
             window_rules: Vec::new(),
             applied_window_rules: BTreeMap::new(),

@@ -683,6 +683,7 @@ pub fn translate_wm_event(
         // The shell tells the agents itself, by whatever way it opens or closes.
         | WmEvent::OverviewShown(_)
         | WmEvent::WorkspaceTitleChanged { .. }
+        | WmEvent::PinsChanged { .. }
         | WmEvent::WorkspaceTransformUpdated { .. } => None,
     }
 }

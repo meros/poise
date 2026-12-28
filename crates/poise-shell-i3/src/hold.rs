@@ -6,6 +6,7 @@
 //! | a window it carries | goes on; lands on the workspace drawn below it, and the swipe ends there | goes on | goes on | given back |
 //! | an edge between tiles | the resize is kept, as one step to undo | the same | the same | put back |
 //! | a press | goes on | ends | goes on | ends |
+//! | a pin | given back | given back | given back | given back |
 //! | nothing, or a client has it | – | – | – | – |
 //!
 //! What can't go on so, such as the resize of a floating window, is let go where it is. A button
@@ -22,6 +23,7 @@ use poise_wm::{Over, TiledDrag, WmCommand};
 
 use crate::ShellI3;
 use crate::carry::{Carry, How};
+use crate::pins::PinPart;
 use crate::pointer::ShellAction;
 use crate::stage::Arrangement;
 
@@ -46,6 +48,11 @@ pub(crate) enum Owner {
         button: u32,
         from: Option<Point>,
     },
+    /// A pin that it moves.
+    Pin {
+        key: u64,
+        button: u32,
+    },
     /// A client's, as the engine says: a drag of its own, an open menu, a locked pointer.
     ClientGrab,
 }
@@ -61,6 +68,8 @@ pub(crate) enum On {
     Button(WindowId, Part),
     /// A window that the pointer picks up when it goes further, and else clicks.
     Window(WindowId),
+    /// A pin, which is picked up and clicked alike.
+    Pin(u64, PinPart),
 }
 
 /// Why what the pointer holds ends.
@@ -93,7 +102,9 @@ impl Owner {
     const fn button(&self) -> Option<Option<u32>> {
         match self {
             Self::Free | Self::ClientGrab => None,
-            Self::Press { button, .. } | Self::Seam { button, .. } => Some(Some(*button)),
+            Self::Press { button, .. } | Self::Seam { button, .. } | Self::Pin { button, .. } => {
+                Some(Some(*button))
+            }
             Self::Carry(carry) => Some(carry.button),
         }
     }
@@ -102,8 +113,8 @@ impl Owner {
     pub(crate) const fn captures(&self) -> bool {
         match self {
             Self::Free | Self::ClientGrab => false,
-            Self::Press { on, .. } => matches!(on, On::Window(_)),
-            Self::Carry(_) | Self::Seam { .. } => true,
+            Self::Press { on, .. } => matches!(on, On::Window(_) | On::Pin(..)),
+            Self::Carry(_) | Self::Seam { .. } | Self::Pin { .. } => true,
         }
     }
 
@@ -112,7 +123,7 @@ impl Owner {
         match self {
             Self::Free | Self::ClientGrab => true,
             Self::Press { on, .. } => matches!(on, On::Nothing),
-            Self::Carry(_) | Self::Seam { .. } => false,
+            Self::Carry(_) | Self::Seam { .. } | Self::Pin { .. } => false,
         }
     }
 }
@@ -153,7 +164,11 @@ impl ShellI3 {
     pub(crate) const fn pressed_button(&self) -> Option<u32> {
         match self.owner {
             Owner::Press { button, .. } => Some(button),
-            Owner::Free | Owner::ClientGrab | Owner::Carry(_) | Owner::Seam { .. } => None,
+            Owner::Free
+            | Owner::ClientGrab
+            | Owner::Carry(_)
+            | Owner::Seam { .. }
+            | Owner::Pin { .. } => None,
         }
     }
 
@@ -175,6 +190,20 @@ impl ShellI3 {
                 if (at.x - from.x).hypot(at.y - from.y) >= PICK_UP {
                     self.pick_up(eng, window, (button, from), at, fx);
                 }
+                true
+            }
+            Owner::Press {
+                button,
+                at: from,
+                on: On::Pin(key, _),
+            } => {
+                if (at.x - from.x).hypot(at.y - from.y) >= PICK_UP {
+                    self.pick_up_pin(key, button, from, fx);
+                }
+                true
+            }
+            Owner::Pin { .. } => {
+                fx.push(Effect::Redraw);
                 true
             }
             Owner::Carry(carry) => {
@@ -223,7 +252,9 @@ impl ShellI3 {
                     // It did already what it does. Only its release is awaited.
                     On::Nothing if why != Why::Lock => End::Keep,
                     On::Entry(_) if why == Why::Escape => End::Keep,
-                    On::Nothing | On::Entry(_) | On::Button(..) | On::Window(_) => End::GiveBack,
+                    On::Nothing | On::Entry(_) | On::Button(..) | On::Window(_) | On::Pin(..) => {
+                        End::GiveBack
+                    }
                 },
             },
             Owner::Carry(carry) => match why {
@@ -231,6 +262,10 @@ impl ShellI3 {
                 Why::Escape | Why::Lock | Why::Gone => End::GiveBack,
                 Why::Swipe | Why::Pictures | Why::Desktop if self.goes_along(carry) => End::Keep,
                 Why::Swipe | Why::Pictures | Why::Desktop => End::Done,
+            },
+            Owner::Pin { .. } => match why {
+                Why::Up => End::Done,
+                _ => End::GiveBack,
             },
             Owner::Seam { .. } => match why {
                 Why::Up | Why::Swipe | Why::Pictures | Why::Desktop | Why::Gone => End::Done,
@@ -259,6 +294,7 @@ impl ShellI3 {
             Owner::Carry(carry) if done => self.land(eng, carry, fx),
             Owner::Carry(carry) => self.give_back(eng, carry, fx),
             Owner::Seam { .. } => self.end_seam(eng, done, at, fx),
+            Owner::Pin { .. } => self.end_pin_drag(eng, done, at, fx),
         }
         true
     }
@@ -275,6 +311,7 @@ impl ShellI3 {
                 let actions = self.release_on_button(eng.scene(), at, (window, part));
                 self.run_actions(eng, actions, fx);
             }
+            On::Pin(key, part) => self.click_pin(eng, key, part, at, fx),
             On::Window(window) if self.stage.on_desktop() => {
                 let events = self.focus_tile(window);
                 self.handle_wm_events(eng, events, fx);
@@ -337,6 +374,7 @@ impl ShellI3 {
             Owner::Press { on, .. } => match on {
                 On::Nothing => false,
                 On::Entry(_) => self.system_menu.is_none(),
+                On::Pin(key, _) => !self.has_pin_card(key),
                 On::Window(w) if self.stage.on_desktop() => !self.wm.is_draggable_tile(w),
                 On::Button(w, _) | On::Window(w) => !self.wm.window_to_node.contains_key(&w),
             },
@@ -345,6 +383,7 @@ impl ShellI3 {
                 How::Copy => self.wm.tiled_drag().is_none(),
             },
             Owner::Seam { .. } => !self.wm.has_seams(),
+            Owner::Pin { key, .. } => !self.has_pin_card(key),
         }
     }
 

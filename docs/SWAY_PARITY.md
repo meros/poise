@@ -82,6 +82,8 @@ launcher, and how to ask for it, is in [PANELS.md](PANELS.md).
   without the lines with an error), those from `before` a reload that failed, or the `defaults`. The
   first one comes right after subscribing, with `first` `true`, so a panel that starts later than
   Poise knows it too.
+- `poise_pins`, when a [pin](PINS.md) comes, goes or changes. The fields are in
+  [PANELS.md](PANELS.md#pins). The first one comes right after subscribing, too.
 
 
 `window` and `workspace` events always carry the full node. `close` and `empty` have it as it was

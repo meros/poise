@@ -238,6 +238,10 @@ copied for the panel, and the panel does not draw again when the window does.
 It is the clone of the overview (`CloneNode`), placed by a client. `window_views` in
 `poise-harness` checks it, and `pin_video` counts its cost.
 
+**The shell uses the same for its own cards.** `Shell::window_views` lists views, each with a node of
+the shell that they go into, and the engine draws, paces and covers them as those of a panel.
+[Pins](PINS.md) are made of them.
+
 ## Motion and velocity
 
 The WM says why something moved, and the look picks the movement:
