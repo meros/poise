@@ -1,12 +1,11 @@
 //! Tier 3: the icon of a client drag (`wl_data_device.start_drag`) is drawn under the pointer,
 //! follows it, honours `wl_surface.offset`, and goes away when the drag ends or the client dies.
 
-use std::io::Write;
-use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 
 use poise_config::PoiseConfig;
 use poise_harness::input_client::InputTestClient;
+use poise_harness::shm::{shm_buffer, solid};
 use poise_harness::taker::Taker;
 use poise_harness::{HeadlessCompositor, wait};
 use poise_render::RgbaFrame;
@@ -181,7 +180,6 @@ struct DragState {
 struct DragClient {
     queue: EventQueue<DragState>,
     state: DragState,
-    files: Vec<tempfile::NamedTempFile>,
 }
 
 impl DragClient {
@@ -193,11 +191,7 @@ impl DragClient {
         let mut state = DragState::default();
         queue.roundtrip(&mut state).expect("registry");
         queue.roundtrip(&mut state).expect("seat");
-        Self {
-            queue,
-            state,
-            files: Vec::new(),
-        }
+        Self { queue, state }
     }
 
     fn roundtrip(&mut self) {
@@ -213,23 +207,8 @@ impl DragClient {
     }
 
     fn buffer(&mut self, w: i32, h: i32, argb: u32) -> wl_buffer::WlBuffer {
-        let mut file = tempfile::NamedTempFile::new().expect("shm tempfile");
-        let row: Vec<u8> = (0..w).flat_map(|_| argb.to_le_bytes()).collect();
-        for _ in 0..h {
-            file.write_all(&row).expect("write shm");
-        }
-        file.flush().expect("flush shm");
-        let qh = self.queue.handle();
-        let pool = self.state.shm.as_ref().expect("wl_shm").create_pool(
-            file.as_file().as_fd(),
-            w * h * 4,
-            &qh,
-            (),
-        );
-        let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
-        pool.destroy();
-        self.files.push(file);
-        buffer
+        let shm = self.state.shm.as_ref().expect("wl_shm");
+        shm_buffer(shm, &self.queue.handle(), (w, h), &solid(argb, (w, h)))
     }
 
     fn open_toplevel(&mut self) {

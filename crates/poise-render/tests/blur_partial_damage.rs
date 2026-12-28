@@ -15,29 +15,12 @@ use poise_render::{KmsCapabilities, RenderGraph, RgbaFrame};
 use poise_scene::{BufferHandle, EffectShape, SceneGraph, SceneNodeKind, SurfaceEffectShapeState};
 use poise_wm::{LayerEffects, WindowBlur};
 
-const OUTPUT: Rect = Rect {
-    x: 0.0,
-    y: 0.0,
-    w: 1280.0,
-    h: 720.0,
-};
-/// The settings panel, and its menu down the left.
-const PANEL: Rect = Rect {
-    x: 260.0,
-    y: 80.0,
-    w: 760.0,
-    h: 560.0,
-};
 const ITEM_H: f32 = 28.0;
 const ITEM_W: f32 = 96.0;
 
+/// Item `i` of the menu down the left of the settings panel, in the panel.
 fn item_rect(i: usize) -> Rect {
-    Rect::new(
-        PANEL.x + 8.0,
-        PANEL.y + 12.0 + i as f32 * (ITEM_H + 4.0),
-        ITEM_W,
-        ITEM_H,
-    )
+    Rect::new(8.0, 12.0 + i as f32 * (ITEM_H + 4.0), ITEM_W, ITEM_H)
 }
 
 /// Diagonal stripes and a hue ramp: any wrong blur source shows against them.
@@ -73,8 +56,7 @@ fn panel_buffer(w: u32, h: u32, scale: f32, hovered: usize) -> Vec<u8> {
             let mut c = premul([0x32, 0x30, 0x2f], 0.55);
             for i in 0..5 {
                 let r = item_rect(i);
-                let (ix, iy) = (lx + PANEL.x, ly + PANEL.y);
-                if ix >= r.x && ix < r.right() && iy >= r.y && iy < r.bottom() {
+                if lx >= r.x && lx < r.right() && ly >= r.y && ly < r.bottom() {
                     c = if i == hovered {
                         premul([0xd8, 0xd2, 0xc8], 0.6)
                     } else {
@@ -99,6 +81,23 @@ enum Glass {
     WindowBlur,
 }
 
+impl Glass {
+    /// The output and the settings panel on it. Small where the effect allows it, since each pixel is
+    /// drawn in software: the owner's glass reads so far around an item that a partial frame needs a
+    /// large output.
+    fn place(self) -> (Rect, Rect) {
+        let (output, panel) = match self {
+            Self::OwnerPosture => ((880.0, 500.0), (100.0, 50.0, 640.0, 400.0)),
+            _ => ((480.0, 300.0), (50.0, 30.0, 380.0, 240.0)),
+        };
+        let (x, y, w, h) = panel;
+        (
+            Rect::new(0.0, 0.0, output.0, output.1),
+            Rect::new(x, y, w, h),
+        )
+    }
+}
+
 fn owner_posture() -> LayerEffects {
     let mut fx = LayerEffects::default();
     fx.apply_directives(
@@ -115,18 +114,21 @@ fn owner_posture() -> LayerEffects {
 
 struct Scene {
     scene: SceneGraph,
+    output: Rect,
+    panel: Rect,
     panel_surface: poise_scene::SurfaceId,
     buffers: Vec<(u64, u32, u32, Vec<u8>)>,
 }
 
 fn build(glass: Glass, scale: f32) -> Scene {
+    let (output, panel) = glass.place();
     let (ow, oh) = (
-        (OUTPUT.w * scale).round() as u32,
-        (OUTPUT.h * scale).round() as u32,
+        (output.w * scale).round() as u32,
+        (output.h * scale).round() as u32,
     );
     let (pw, ph) = (
-        (PANEL.w * scale).round() as u32,
-        (PANEL.h * scale).round() as u32,
+        (panel.w * scale).round() as u32,
+        (panel.h * scale).round() as u32,
     );
     let mut scene = SceneGraph::new();
     let mut buffers = vec![(1, ow, oh, wallpaper(ow, oh))];
@@ -157,13 +159,13 @@ fn build(glass: Glass, scale: f32) -> Scene {
             surface: wall,
             namespace: "wallpaper".into(),
         },
-        OUTPUT,
+        output,
     );
     scene.get_mut(wall_node).unwrap().z_index = -500;
 
-    let panel = scene.surfaces.create_surface();
+    let surface = scene.surfaces.create_surface();
     scene.surfaces.commit_buffer(
-        panel,
+        surface,
         Some(BufferHandle {
             id: 10,
             width: pw,
@@ -176,10 +178,10 @@ fn build(glass: Glass, scale: f32) -> Scene {
     // A client at a fractional scale draws physical pixels and says how big they are.
     scene
         .surfaces
-        .set_viewport(panel, None, Some((PANEL.w, PANEL.h)));
+        .set_viewport(surface, None, Some((panel.w, panel.h)));
     scene
         .surfaces
-        .set_viewport(wall, None, Some((OUTPUT.w, OUTPUT.h)));
+        .set_viewport(wall, None, Some((output.w, output.h)));
     match glass {
         Glass::OwnerPosture | Glass::PlainLayerBlur => {
             let fx = match glass {
@@ -193,11 +195,11 @@ fn build(glass: Glass, scale: f32) -> Scene {
             scene.set_layer_effects(BTreeMap::from([("posture".to_string(), fx)]));
             scene
                 .surfaces
-                .set_layer_namespace(panel, Some("posture".to_string()));
+                .set_layer_namespace(surface, Some("posture".to_string()));
             scene.surfaces.set_effect_shape(
-                panel,
+                surface,
                 SurfaceEffectShapeState::Explicit(vec![EffectShape {
-                    rect: Rect::new(0.0, 0.0, PANEL.w, PANEL.h),
+                    rect: Rect::new(0.0, 0.0, panel.w, panel.h),
                     radii: [16.0; 4],
                     feather: 1.0,
                 }]),
@@ -205,10 +207,10 @@ fn build(glass: Glass, scale: f32) -> Scene {
             let node = scene.add_node(
                 scene.root,
                 SceneNodeKind::LayerSurface {
-                    surface: panel,
+                    surface,
                     namespace: "posture".into(),
                 },
-                PANEL,
+                panel,
             );
             scene.get_mut(node).unwrap().z_index = 800;
         }
@@ -223,28 +225,30 @@ fn build(glass: Glass, scale: f32) -> Scene {
             let blur_node = scene.add_node(
                 scene.root,
                 SceneNodeKind::BackdropBlur {
-                    surface: panel,
+                    surface,
                     blur,
                     xray: false,
                 },
-                PANEL,
+                panel,
             );
             scene.get_mut(blur_node).unwrap().z_index = 799;
             let node = scene.add_node(
                 scene.root,
                 SceneNodeKind::SurfaceInstance {
-                    surface: panel,
+                    surface,
                     window: None,
                     use_frozen_snapshot: false,
                 },
-                PANEL,
+                panel,
             );
             scene.get_mut(node).unwrap().z_index = 800;
         }
     }
     Scene {
         scene,
-        panel_surface: panel,
+        output,
+        panel,
+        panel_surface: surface,
         buffers,
     }
 }
@@ -257,10 +261,10 @@ fn renderer(s: &Scene) -> Mirror {
     gpu
 }
 
-fn graph(scene: &SceneGraph, scale: f32, damage: Vec<Rect>) -> RenderGraph {
+fn graph(s: &Scene, scale: f32, damage: Vec<Rect>) -> RenderGraph {
     RenderGraph::compile_for_output(
-        scene,
-        OUTPUT,
+        &s.scene,
+        s.output,
         damage,
         KmsCapabilities {
             scale,
@@ -272,8 +276,8 @@ fn graph(scene: &SceneGraph, scale: f32, damage: Vec<Rect>) -> RenderGraph {
 
 fn hover(s: &mut Scene, scale: f32, item: usize) {
     let (pw, ph) = (
-        (PANEL.w * scale).round() as u32,
-        (PANEL.h * scale).round() as u32,
+        (s.panel.w * scale).round() as u32,
+        (s.panel.h * scale).round() as u32,
     );
     s.scene.surfaces.commit_buffer(
         s.panel_surface,
@@ -310,17 +314,23 @@ fn check(glass: Glass, scale: f32) {
         );
         frame
     };
-    render(&mut gpu, &graph(&s.scene, scale, vec![OUTPUT]), 0);
+    render(&mut gpu, &graph(&s, scale, vec![s.output]), 0);
 
     // Hover the second item, then back to the first: each commit damages just those two items,
     // and the second frame starts from a scene that the first partial frame drew.
-    let damage = item_rect(0).union(item_rect(1));
-    for item in [1, 0, 1] {
+    let items = item_rect(0).union(item_rect(1));
+    let damage = Rect::new(items.x + s.panel.x, items.y + s.panel.y, items.w, items.h);
+    let partials = [1, 0, 1].map(|item| {
         hover(&mut s, scale, item);
-        let partial = render(&mut gpu, &graph(&s.scene, scale, vec![damage]), 1);
+        let partial = render(&mut gpu, &graph(&s, scale, vec![damage]), 1);
 
-        let mut fresh = renderer(&s);
-        let (_, full) = render_aged(&mut fresh, &graph(&s.scene, scale, vec![OUTPUT]), 0);
+        (item, partial, graph(&s, scale, vec![s.output]))
+    });
+    // One after the other: at scale 2 each renderer holds some hundred megabytes.
+    drop(gpu);
+    let mut gpu = renderer(&s);
+    for (item, partial, whole) in partials {
+        let (_, full) = render_aged(&mut gpu, &whole, 0);
         let (diff, mask) = partial.diff(&full, 2).expect("same size");
         if diff.diff_ratio() >= 0.0005 {
             let name = format!("blur-damage-{glass:?}-{scale}-{item}");

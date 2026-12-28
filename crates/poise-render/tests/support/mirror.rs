@@ -415,7 +415,12 @@ impl Report {
         };
         let pq = graph.output_color.transfer == TransferFunction::St2084Pq;
         let mut outlier = vec![false; (w * h) as usize];
+        let row = w as usize * 4;
         for y in 0..h {
+            let at = y as usize * row..(y as usize + 1) * row;
+            if gles.data[at.clone()] == vulkan.data[at] {
+                continue;
+            }
             for x in 0..w {
                 let (a, b) = (gles.pixel(x, y), vulkan.pixel(x, y));
                 let delta = (0..4).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0);

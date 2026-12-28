@@ -152,8 +152,7 @@ fn churn(seed: u64, frames: usize) -> u64 {
         kept.compile(&scene, OUTPUT, vec![OUTPUT], caps.clone(), None),
         0,
     );
-    // Draws every frame in full, from nothing.
-    let mut fresh = Mirror::new_software_sized(w, h).expect("software renderers");
+    let mut drawn = Vec::new();
 
     for frame in 0..frames {
         for _ in 0..=rng.below(3) {
@@ -166,7 +165,14 @@ fn churn(seed: u64, frames: usize) -> u64 {
         }
         let partial_graph = kept.compile(&scene, OUTPUT, damage.clone(), caps.clone(), None);
         let partial = render(&mut gpu, partial_graph, 1);
-        let full = render(&mut fresh, &graph(&scene, vec![OUTPUT]), 0);
+        drawn.push((frame, damage, partial, graph(&scene, vec![OUTPUT])));
+    }
+    drop(gpu);
+
+    // Draws every frame in full, from nothing.
+    let mut fresh = Mirror::new_software_sized(w, h).expect("software renderers");
+    for (frame, damage, partial, whole) in drawn {
+        let full = render(&mut fresh, &whole, 0);
         // Shadows round a little differently when drawn in pieces: the mirror's tolerance for
         // effects. A leftover is far beyond it.
         let (diff, mask) = partial.diff(&full, 4).expect("same size");

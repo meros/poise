@@ -9,11 +9,10 @@
 //! - Surface preferred feedback (`wp_color_management_surface_feedback_v1`) + live
 //!   `image_description_changed` / `preferred_changed2` notifications when an output switches HDR!
 
-use std::io::{Seek, Write};
-use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
+use poise_harness::shm::{shm_buffer, solid};
 use poise_harness::{HeadlessCompositor, wait};
 use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_output, wl_registry, wl_shm, wl_shm_pool, wl_surface,
@@ -100,17 +99,8 @@ impl ColorClient {
     fn create_committed_surface(&mut self) -> wl_surface::WlSurface {
         let qh = self.queue.handle();
         let (w, h) = (8i32, 8i32);
-        let mut file = tempfile::tempfile().expect("shm tempfile");
-        file.write_all(&vec![0xFFu8; (w * h * 4) as usize])
-            .expect("write shm");
-        file.rewind().expect("rewind");
-        let pool =
-            self.state
-                .shm
-                .as_ref()
-                .expect("wl_shm")
-                .create_pool(file.as_fd(), w * h * 4, &qh, ());
-        let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
+        let shm = self.state.shm.as_ref().expect("wl_shm");
+        let buffer = shm_buffer(shm, &qh, (w, h), &solid(0xFFFF_FFFF, (w, h)));
         let surface = self
             .state
             .compositor
@@ -120,7 +110,6 @@ impl ColorClient {
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, w, h);
         surface.commit();
-        pool.destroy();
         self.roundtrip();
         surface
     }

@@ -1,12 +1,11 @@
 //! Tier 3: Poise pings a window's client (`xdg_wm_base.ping`) on focus, click and close, and
 //! records a client that stops answering. It only reports it: nothing is killed.
 
-use std::io::Write;
-use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 
 use poise_harness::common::still_config;
 use poise_harness::input_client::InputTestClient;
+use poise_harness::shm::{shm_buffer, solid};
 use poise_harness::{HeadlessCompositor, wait};
 use serde_json::Value;
 use wayland_client::protocol::{
@@ -157,7 +156,6 @@ struct State {
 struct Client {
     queue: EventQueue<State>,
     state: State,
-    files: Vec<tempfile::NamedTempFile>,
 }
 
 impl Client {
@@ -168,11 +166,7 @@ impl Client {
         let _registry = conn.display().get_registry(&queue.handle(), ());
         let mut state = State::default();
         queue.roundtrip(&mut state).expect("registry");
-        Self {
-            queue,
-            state,
-            files: Vec::new(),
-        }
+        Self { queue, state }
     }
 
     fn roundtrip(&mut self) {
@@ -208,18 +202,8 @@ impl Client {
             .size
             .filter(|&(w, h)| w > 0 && h > 0)
             .unwrap_or((200, 200));
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        file.write_all(&vec![0x80; (w * h * 4) as usize]).unwrap();
-        file.flush().unwrap();
-        let pool = self.state.shm.as_ref().unwrap().create_pool(
-            file.as_file().as_fd(),
-            w * h * 4,
-            &qh,
-            (),
-        );
-        let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
-        pool.destroy();
-        self.files.push(file);
+        let shm = self.state.shm.as_ref().unwrap();
+        let buffer = shm_buffer(shm, &qh, (w, h), &solid(0x8080_8080, (w, h)));
         self.state
             .xdg_surface
             .as_ref()

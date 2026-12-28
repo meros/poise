@@ -112,6 +112,7 @@ impl RgbaFrame {
         })
     }
 
+    #[inline]
     #[must_use]
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         assert!(
@@ -121,12 +122,8 @@ impl RgbaFrame {
             self.height
         );
         let idx = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
-        [
-            self.data[idx],
-            self.data[idx + 1],
-            self.data[idx + 2],
-            self.data[idx + 3],
-        ]
+        let p = &self.data[idx..idx + 4];
+        [p[0], p[1], p[2], p[3]]
     }
 
     #[must_use]

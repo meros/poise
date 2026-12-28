@@ -7,12 +7,13 @@
 //! i3ipc libraries use it.
 
 use std::collections::HashMap;
-use std::io::{Read, Seek, Write};
+use std::io::{Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use poise_harness::shm::{shm_buffer, solid};
 use poise_harness::{HeadlessCompositor, WaylandTestClient, wait};
 use poise_ipc::{EventType, MessageType};
 use wayland_client::backend::ObjectId;
@@ -121,17 +122,8 @@ impl DesktopClient {
     fn committed_surface(&mut self) -> wl_surface::WlSurface {
         let qh = self.queue.handle();
         let (w, h) = (4i32, 4i32);
-        let mut file = tempfile::tempfile().expect("shm tempfile");
-        file.write_all(&vec![0xFFu8; (w * h * 4) as usize])
-            .expect("write shm");
-        file.rewind().expect("rewind");
-        let pool =
-            self.state
-                .shm
-                .as_ref()
-                .expect("wl_shm")
-                .create_pool(file.as_fd(), w * h * 4, &qh, ());
-        let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
+        let shm = self.state.shm.as_ref().expect("wl_shm");
+        let buffer = shm_buffer(shm, &qh, (w, h), &solid(0xFFFF_FFFF, (w, h)));
         let surface = self
             .state
             .compositor
@@ -141,7 +133,6 @@ impl DesktopClient {
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, w, h);
         surface.commit();
-        pool.destroy();
         self.queue.roundtrip(&mut self.state).expect("roundtrip");
         surface
     }

@@ -25,7 +25,11 @@ const OUTPUT: Rect = Rect::new(100.0, 50.0, 400.0, 300.0);
 const SCALES: [f32; 3] = [1.0, 1.5, 2.0];
 
 fn graph(scale: f32, passes: Vec<PassKind>) -> RenderGraph {
-    let mut graph = RenderGraph::compile(&SceneGraph::new(), OUTPUT, vec![OUTPUT]);
+    graph_of(OUTPUT, scale, passes)
+}
+
+fn graph_of(output: Rect, scale: f32, passes: Vec<PassKind>) -> RenderGraph {
+    let mut graph = RenderGraph::compile(&SceneGraph::new(), output, vec![output]);
     graph.kms_plan.scale = scale;
     graph.kms_plan.cursor = CursorPlanePlan::Hidden;
     graph.direct_scanout = false;
@@ -661,6 +665,9 @@ fn wallpaper_cursor_and_direct_scanout() {
 /// not without a wallpaper, not beside a picture of another shape, not through a translucent one.
 #[test]
 fn nothing_of_the_last_frame_shows_through_the_background() {
+    // Small: there are 189 pairs of a background and what is on it, and the corners tell.
+    const OUTPUT: Rect = Rect::new(100.0, 50.0, 160.0, 120.0);
+    let graph = |scale, passes| graph_of(OUTPUT, scale, passes);
     let mut gpu = gpu();
     let path = std::env::temp_dir().join(format!("poise-background-{}.png", std::process::id()));
     let picture = |w, h, translucent| {
@@ -673,14 +680,14 @@ fn nothing_of_the_last_frame_shows_through_the_background() {
     };
     let backgrounds = [
         None,
-        Some(picture(40, 300, false)),
+        Some(picture(16, 120, false)),
         None,
-        Some(picture(320, 20, false)),
+        Some(picture(128, 8, false)),
         Some(picture(200, 150, true)),
         Some(Wallpaper::Color([40, 90, 160])),
         None,
     ];
-    let card = Rect::new(200.0, 120.0, 90.0, 70.0);
+    let card = Rect::new(140.0, 78.0, 60.0, 46.0);
     let on_the_background = |colour: Option<DrawOp>| PassKind::MainComposite {
         ops: colour
             .into_iter()
@@ -744,7 +751,7 @@ fn nothing_of_the_last_frame_shows_through_the_background() {
             );
 
             // The same when only a part is drawn again, first covered and then bare.
-            let part = Rect::new(180.3, 100.6, 130.0, 60.0);
+            let part = Rect::new(130.3, 70.6, 52.0, 24.0);
             let textures = std::mem::take(&mut gpu.textures);
             for ops in [vec![solid(part, loud, None)], vec![]] {
                 let PassKind::MainComposite { ops: mut all } = on_the_background(colour.clone())

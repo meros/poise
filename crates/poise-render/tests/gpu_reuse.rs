@@ -29,6 +29,16 @@ const EXTERNAL: Rect = Rect {
     h: 1440.0,
 };
 
+/// `r` at `scale`, for a test that is not about the bytes: each pixel is drawn in software.
+fn scaled(r: Rect, scale: f32) -> Rect {
+    Rect::new(r.x * scale, r.y * scale, r.w * scale, r.h * scale)
+}
+
+fn flat(gpu: &mut OffscreenGlesRenderer, id: u64, (w, h): (u32, u32), level: u8) {
+    gpu.import_rgba(id, w, h, &vec![level; (w * h * 4) as usize])
+        .expect("upload");
+}
+
 fn wallpaper(scene: &mut SceneGraph, id: u64, output: Rect) {
     let wall = scene.surfaces.create_surface();
     scene.surfaces.commit_buffer(
@@ -49,22 +59,21 @@ fn wallpaper(scene: &mut SceneGraph, id: u64, output: Rect) {
 
 /// An overview on both outputs: every window, drawn at a third of its size from its mipmap
 /// pyramid. Six full-screen windows on the laptop and three on the external screen hold about
-/// 110 MB of pyramids, well over the 64 MiB budget.
-fn overview(gpu: &mut OffscreenGlesRenderer) -> SceneGraph {
+/// 110 MB of pyramids at scale 1, well over the 64 MiB budget.
+fn overview(gpu: &mut OffscreenGlesRenderer, scale: f32) -> SceneGraph {
+    let [laptop, external] = [LAPTOP, EXTERNAL].map(|o| scaled(o, scale));
     let mut scene = SceneGraph::new();
-    wallpaper(&mut scene, 1, LAPTOP);
-    wallpaper(&mut scene, 2, EXTERNAL);
-    gpu.import_rgba(1, 2880, 1800, &vec![90; 2880 * 1800 * 4])
-        .expect("upload");
-    gpu.import_rgba(2, 2560, 1440, &vec![90; 2560 * 1440 * 4])
-        .expect("upload");
+    for (id, output) in [(1, laptop), (2, external)] {
+        wallpaper(&mut scene, id, output);
+        flat(gpu, id, (output.w as u32, output.h as u32), 90);
+    }
     let windows = (0..6)
-        .map(|i| (LAPTOP, i, 2880u32, 1800u32))
-        .chain((0..3).map(|i| (EXTERNAL, i, 2560, 1440)));
-    for (n, (output, i, w, h)) in windows.enumerate() {
+        .map(|i| (laptop, i))
+        .chain((0..3).map(|i| (external, i)));
+    for (n, (output, i)) in windows.enumerate() {
         let id = 10 + n as u64;
-        gpu.import_rgba(id, w, h, &vec![60; (w * h * 4) as usize])
-            .expect("upload");
+        let (w, h) = (output.w as u32, output.h as u32);
+        flat(gpu, id, (w, h), 60);
         let surface = scene.surfaces.create_surface();
         scene
             .surfaces
@@ -110,7 +119,7 @@ fn mipmaps_over_the_budget_on_two_outputs_are_built_once() {
     // Half floats, so that the overview's pyramids are over the budget this test is about.
     gpu.backend
         .set_scene_format(poise_render::gles::TargetFormat::Rgba16F);
-    let scene = overview(&mut gpu);
+    let scene = overview(&mut gpu, 1.0);
     let laptop = graph(&scene, LAPTOP);
     let external = graph(&scene, EXTERNAL);
     let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
@@ -172,17 +181,18 @@ fn mipmaps_over_the_budget_on_two_outputs_are_built_once() {
 #[test]
 fn steady_frames_allocate_no_render_targets() {
     use poise_render::gles::target_allocations;
+    const SCALE: f32 = 0.5;
 
     let mut gpu = OffscreenGlesRenderer::new_software().expect("llvmpipe EGL init");
     gpu.backend.set_fixed_time(Some(Instant::now()));
     // Blurred windows on both outputs (scene, frost and band targets), then the overview's
     // mipmapped thumbnails (pyramids): each settles in its first frames and then holds.
     for (name, scene) in [
-        ("blur", blurred(&mut gpu)),
-        ("overview", overview(&mut gpu)),
+        ("blur", blurred(&mut gpu, SCALE)),
+        ("overview", overview(&mut gpu, SCALE)),
     ] {
         let textures: HashMap<_, _> = std::mem::take(&mut gpu.textures);
-        let graphs = [graph(&scene, LAPTOP), graph(&scene, EXTERNAL)];
+        let graphs = [LAPTOP, EXTERNAL].map(|o| graph(&scene, scaled(o, SCALE)));
         for _ in 0..9 {
             for g in &graphs {
                 gpu.render_frame(g, &textures).expect("render");
@@ -217,26 +227,25 @@ fn steady_frames_allocate_no_render_targets() {
 
 /// Both outputs with a wallpaper and blurred windows over it, as the owner runs them: two on the
 /// laptop's panel, one on the external screen.
-fn blurred(gpu: &mut OffscreenGlesRenderer) -> SceneGraph {
+fn blurred(gpu: &mut OffscreenGlesRenderer, scale: f32) -> SceneGraph {
     let mut scene = SceneGraph::new();
-    wallpaper(&mut scene, 1, LAPTOP);
-    wallpaper(&mut scene, 2, EXTERNAL);
-    gpu.import_rgba(1, 2880, 1800, &vec![90; 2880 * 1800 * 4])
-        .expect("upload");
-    gpu.import_rgba(2, 2560, 1440, &vec![90; 2560 * 1440 * 4])
-        .expect("upload");
+    for (id, output) in [(1, LAPTOP), (2, EXTERNAL)] {
+        let output = scaled(output, scale);
+        wallpaper(&mut scene, id, output);
+        flat(gpu, id, (output.w as u32, output.h as u32), 90);
+    }
     for (n, rect) in [
         Rect::new(40.0, 40.0, 1400.0, 1720.0),
         Rect::new(1440.0, 40.0, 1400.0, 1720.0),
         Rect::new(2920.0, 40.0, 2480.0, 1360.0),
     ]
+    .map(|r| scaled(r, scale))
     .into_iter()
     .enumerate()
     {
         let id = 10 + n as u64;
         let (w, h) = (rect.w as u32, rect.h as u32);
-        gpu.import_rgba(id, w, h, &vec![60; (w * h * 4) as usize])
-            .expect("upload");
+        flat(gpu, id, (w, h), 60);
         let surface = scene.surfaces.create_surface();
         scene
             .surfaces

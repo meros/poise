@@ -219,6 +219,7 @@ fn a_switch_behind_a_lock_or_a_fullscreen_window_is_whole_after_it() {
     session_lock.unlock_and_destroy();
     locker.pump(Duration::from_millis(60));
     assert_eq!(differ(&desk.picture(), &want), 0, "after the lock");
+    drop((locker, desk));
 
     // The way out of fullscreen may round a pixel otherwise: both go it.
     let through_fullscreen = |colors: &[&str]| {
