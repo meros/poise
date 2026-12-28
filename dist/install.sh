@@ -16,6 +16,8 @@ to="${DESTDIR:-}$prefix"
 for program in poise poise-host poisectl; do
     install -Dm755 "$binaries/$program" "$to/bin/$program"
 done
+# Not for a shell: D-Bus starts it.
+install -Dm755 "$binaries/poise-portal" "$to/libexec/poise-portal"
 
 # The login session starts the programs of its own prefix, whatever PATH a login screen has.
 install -Dm755 "$here/poise-session" "$to/bin/poise-session"
@@ -26,6 +28,11 @@ done
 
 install -Dm644 "$here/poise.desktop" "$to/share/wayland-sessions/poise.desktop"
 install -Dm644 "$here/poise-portals.conf" "$to/share/xdg-desktop-portal/poise-portals.conf"
+install -Dm644 "$here/poise.portal" "$to/share/xdg-desktop-portal/portals/poise.portal"
+service=share/dbus-1/services/org.freedesktop.impl.portal.desktop.poise.service
+install -Dm644 "$here/org.freedesktop.impl.portal.desktop.poise.service" "$to/$service"
+grep -q "@prefix@" "$to/$service"
+sed -i "s|@prefix@|$prefix|" "$to/$service"
 install -Dm644 "$here/poise-session.target" "$to/lib/systemd/user/poise-session.target"
 install -Dm644 "$here/../LICENSE" "$to/share/licenses/poise/LICENSE"
 # The font in the programs, and the packages they are built from.

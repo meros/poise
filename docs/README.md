@@ -19,6 +19,7 @@ New here? Start with the [README](../README.md), then [Install](INSTALL.md).
 | [Pins](PINS.md) | Keeping a workspace or part of a window in sight |
 | [Layouts](LAYOUTS.md) | Choosing a layout, dragging, resizing, snapping and zooming |
 | [Edge](LOOK_EDGE.md) and [Retro](LOOK_RETRO.md) | The two looks and their settings |
+| [Shortcuts of apps](GLOBAL_SHORTCUTS.md) | Push-to-talk and other keys that work in the background |
 | [Private windows](PRIVATE_WINDOWS.md) | Keeping windows out of screen shares |
 | [Screenshots and sharing](SCREEN_CAPTURE.md) | Tools, portals and protocols |
 | [AI agents](AI_AGENTS.md) | The socket and MCP server, roles and approvals |

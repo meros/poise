@@ -46,6 +46,8 @@ OTHER = {
     "poise-shell-float",
     "poise-compositor",
     "poisectl",
+    # Global shortcuts for apps over D-Bus; a client of Poise, without workspace dependencies.
+    "poise-portal",
     "poise-harness",
     "poise-bench",
     "poise-testkit",

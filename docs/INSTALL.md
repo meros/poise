@@ -151,7 +151,8 @@ show. To use another program, set `xdg.portal.wlr.settings.screencast.chooser_cm
 
 On other distributions, install `xdg-desktop-portal`, `xdg-desktop-portal-wlr` for the screen and
 `xdg-desktop-portal-gtk` for everything else, then follow
-[SCREEN_CAPTURE.md](SCREEN_CAPTURE.md#screen-sharing).
+[SCREEN_CAPTURE.md](SCREEN_CAPTURE.md#screen-sharing). Shortcuts of apps, such as push-to-talk, are in
+[GLOBAL_SHORTCUTS.md](GLOBAL_SHORTCUTS.md#set-it-up).
 
 ## Update
 

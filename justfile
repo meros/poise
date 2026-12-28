@@ -71,11 +71,11 @@ baseline *ARGS:
 fmt:
     cargo fmt --all
 
-# Build poise, poisectl and poise-host
+# Build the programs
 build:
-    cargo build --bin poise --bin poisectl --bin poise-host
+    cargo build --bin poise --bin poisectl --bin poise-host --bin poise-portal
 
-# Install into PREFIX, after `cargo build --release` of the three programs (dist/install.sh)
+# Install into PREFIX, after `cargo build --release` of the programs (dist/install.sh)
 install PREFIX="/usr/local":
     ./dist/licences.py > target/release/licences.txt
     ./dist/install.sh {{PREFIX}} target/release target/release/licences.txt

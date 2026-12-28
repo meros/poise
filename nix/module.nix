@@ -59,7 +59,11 @@ in
     xdg.portal = {
       enable = true;
       configPackages = [ cfg.package ];
-      extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+      extraPortals = [
+        pkgs.xdg-desktop-portal-gtk
+        # Global shortcuts.
+        cfg.package
+      ];
       wlr.enable = true;
       # Asks what to share. By its full path: the portal is a service, whose PATH has none of the
       # choosers that it looks for by itself, and then it shares a screen without asking. "dmenu"
