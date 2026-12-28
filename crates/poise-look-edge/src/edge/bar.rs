@@ -1,12 +1,14 @@
 //! The title bar of a floating window, and the strip around a floating window that resizes it.
 //!
 //! The bar is a part of the window's geometry ([`Hold::Title`]): its height comes, goes and glides
-//! with the window. What is on it is measured in the pixels of the title, so a window that is
-//! shown zoomed has a bar as high as the others.
+//! with the window. The title and the buttons go by its lower edge, and are cut off above it: they
+//! and the bar are one strip that slides out from under the upper edge of the window, and back.
+//! What is on it is measured in the pixels of the title, so a window that is shown zoomed has a
+//! bar as high as the others.
 
 use poise_desktop::{FrameKind, Part, PartKind, PartSet, Placement, ResizeEdge, frame_tag};
 use poise_math::{LinearRgba, Point, Rect};
-use poise_scene::{Corner, HitTag, Hold, SceneGraph, SceneNodeId, TextFont};
+use poise_scene::{Corner, HitTag, Hold, SceneGraph, SceneNodeId, SceneNodeKind, TextFont};
 use poise_shell::Edges;
 use poise_types::{TabStyle, TitleAlign, TitleClass};
 
@@ -123,15 +125,29 @@ pub(super) struct Bar {
     grip: Option<SceneNodeId>,
     back: Option<SceneNodeId>,
     line: Option<SceneNodeId>,
+    /// The group that the title and the buttons are in. It is cut to the bar.
+    strip: Option<SceneNodeId>,
     text: Option<SceneNodeId>,
     maximise: Button,
     close: Button,
     has: PartSet,
+    /// What is drawn on it. One that goes keeps what it had until it is gone.
+    drawn: Option<Drawn>,
     /// The height it goes to, in its pixels, and how long such a pixel is.
     high: f32,
     px: f32,
     /// It is not as wide or as high as where it goes, so what is on it is not in its place yet.
     glides: bool,
+}
+
+/// What a bar shows beside its title.
+#[derive(Debug, Clone, Copy)]
+struct Drawn {
+    parts: PartSet,
+    maximised: bool,
+    /// How far a title in the middle is moved to be on whole pixels where the bar goes. It is the
+    /// same on the way there, so that the title does not tremble while the width changes.
+    nudge: f32,
 }
 
 impl Bar {
@@ -170,12 +186,14 @@ impl Bar {
     }
 
     fn remove_bar(&mut self, scene: &mut SceneGraph) {
+        self.drawn = None;
         for slot in [&mut self.back, &mut self.line, &mut self.text] {
             remove_aux_node(scene, slot);
         }
         for button in [&mut self.maximise, &mut self.close] {
             button.remove(scene);
         }
+        remove_aux_node(scene, &mut self.strip);
     }
 }
 
@@ -285,10 +303,22 @@ impl SceneReconciler {
         // One that goes is drawn until the content has its room.
         let (w, drawn) = frame.title();
         let has = bar.has.contains(PartKind::Title) || bar.back.is_some();
+        // A tile has a title too, but on a tab: only these have it on a bar.
+        let barred = matches!(
+            p.frame.kind,
+            FrameKind::Floating | FrameKind::Dialog | FrameKind::Maximised
+        );
+        let stays = bar.drawn.is_none() || barred;
+        let mut on_it = bar.drawn.filter(|_| !barred).unwrap_or(Drawn {
+            parts: bar.has,
+            maximised: p.frame.kind == FrameKind::Maximised,
+            nudge: 0.0,
+        });
         let goal = scene.frame_goal(at.group).unwrap_or(frame);
         bar.glides =
             has && (goal.title(), goal.title_pixel()) != (frame.title(), frame.title_pixel());
-        if !has || drawn < 0.01 || at.parts <= 0.001 {
+        // One that comes is there from the first frame that has room for it.
+        if !has || drawn.max(goal.title().1) < 0.01 || at.parts <= 0.001 {
             bar.remove_bar(scene);
             return;
         }
@@ -297,6 +327,7 @@ impl SceneReconciler {
         let inks = self.bar_inks(p, &palette);
         let mut under = Under {
             scene,
+            window: at.group,
             group: at.group,
             visible: at.visible,
             opacity: at.parts,
@@ -309,34 +340,35 @@ impl SceneReconciler {
         let line = Draw::solid(line, cut, 1).opacity(strength);
         under.put(line, &mut bar.line, Hold::TitleLine);
 
-        // What is on it keeps its size and shows as the bar gets its height.
-        under.opacity *= (drawn / high).min(1.0);
-        // From the middle of the height at the left, in the middle and at the right.
-        let from = |x: f32, r: Rect| r.translate(-x, -high * 0.5);
-        let parts = Parts::of(bar.has, (w, high));
+        // What is on it goes with its lower edge, as large as it is at rest, and is cut off above
+        // the bar. From that edge at the left, in the middle and at the right.
+        under.group = under.strip(&mut bar.strip, bar.glides || drawn < high - 0.01);
+        let from = |x: f32, r: Rect| r.translate(-x, -high);
+        let parts = Parts::of(on_it.parts, (w, high));
 
         // The title stands in the middle of the window, unless the buttons are in its way.
         let weight = if p.in_focus || p.urgent { 600 } else { 400 };
         let font = TextFont::default().with_weight(weight);
-        let title = parts.title;
-        let pad = (PILL_PAD + STRIP_INSET).min(title.w * 0.2);
-        let room = Rect::new(
-            title.x + pad,
-            title.y,
-            (title.w - 2.0 * pad).max(0.0),
-            title.h,
-        );
+        let room = room_of(parts.title);
         let width = (brush.text_width(&p.frame.label, &font, brush.text_px) + 1.0).min(room.w);
         let align = self.config.edge.title_align.unwrap_or(TitleAlign::Center);
         let (x, hold, at) = match align {
             TitleAlign::Left => (room.x, Hold::TitleLeft, 0.0),
             TitleAlign::Center => {
-                let x = (w - width) * 0.5;
-                let x = x.min(room.right() - width).max(room.x).floor();
-                (x, Hold::TitleMiddle, w * 0.5)
+                let x = |w: f32, room: Rect| {
+                    let x = (w - width) * 0.5;
+                    x.min(room.right() - width).max(room.x)
+                };
+                if stays {
+                    let w = goal.title().0;
+                    let there = x(w, room_of(Parts::of(on_it.parts, (w, high)).title));
+                    on_it.nudge = there.floor() - there;
+                }
+                (x(w, room) + on_it.nudge, Hold::TitleMiddle, w * 0.5)
             }
             TitleAlign::Right => (room.right() - width, Hold::TitleRight, w),
         };
+        bar.drawn = Some(on_it);
         let label = Rect::new(x, 0.0, (room.right() - x).max(0.0), high);
         let words = Brush {
             text_px: brush.text_px * px,
@@ -390,11 +422,11 @@ impl SceneReconciler {
                 ink: ink.to_linear(),
                 px,
                 center: at.center(),
-                from: Point::new(w, high * 0.5),
+                from: Point::new(w, high),
             };
             let signs = if closes {
                 pen.cross()
-            } else if p.frame.kind == FrameKind::Maximised {
+            } else if on_it.maximised {
                 pen.two_squares()
             } else {
                 pen.square()
@@ -411,9 +443,18 @@ impl SceneReconciler {
     }
 }
 
+/// The room for the text of a title.
+fn room_of(title: Rect) -> Rect {
+    let pad = (PILL_PAD + STRIP_INSET).min(title.w * 0.2);
+    let w = (title.w - 2.0 * pad).max(0.0);
+    Rect::new(title.x + pad, title.y, w, title.h)
+}
+
 /// Where the pieces of a bar go.
 struct Under<'a> {
     scene: &'a mut SceneGraph,
+    window: SceneNodeId,
+    /// The group in the window that they are put in.
     group: SceneNodeId,
     visible: bool,
     opacity: f32,
@@ -421,9 +462,27 @@ struct Under<'a> {
 
 impl Under<'_> {
     fn put(&mut self, draw: Draw, slot: &mut Option<SceneNodeId>, hold: Hold) -> SceneNodeId {
-        let (group, how) = (self.group, How::With(hold));
+        let (group, how) = (self.group, How::Within(self.window, hold));
         draw.faded(self.opacity)
             .put(self.scene, group, slot, self.visible, how)
+    }
+
+    /// The group for what is on the bar, `cut` to the bar while that has not its height. At rest
+    /// nothing sticks out, and a window that is dragged has one thing less to move.
+    fn strip(&mut self, slot: &mut Option<SceneNodeId>, cut: bool) -> SceneNodeId {
+        let kind = SceneNodeKind::Group {
+            offscreen_required: false,
+        };
+        let how = How::With(Hold::Title);
+        let id =
+            Draw::new(kind, wider(0.0), 2).put(self.scene, self.window, slot, self.visible, how);
+        let cut = self.scene.get(id).and_then(|n| cut.then_some(n.local_rect));
+        if self.scene.get(id).is_some_and(|n| n.clip_rect != cut)
+            && let Some(n) = self.scene.get_mut(id)
+        {
+            n.clip_rect = cut;
+        }
+        id
     }
 }
 
@@ -449,11 +508,14 @@ struct Pen {
 type Sign = [Option<Draw>; 3];
 
 impl Pen {
-    /// The place of a square of `side`, moved from the middle, on whole pixels.
+    /// The place of a square of `side`, moved from the middle, on whole pixels: those of the end
+    /// of the bar, which has no whole place itself while the window glides.
     fn square_at(&self, side: f32, (dx, dy): (f32, f32)) -> Rect {
         let c = self.center;
         let (x, y) = (c.x - side * 0.5 + dx, c.y - side * 0.5 + dy);
-        Rect::new(x.round(), y.round(), side, side)
+        let whole = |at: f32, from: f32| from + (at - from + 0.5).floor();
+        let (x, y) = (whole(x, self.from.x), whole(y, self.from.y));
+        Rect::new(x, y, side, side)
     }
 
     fn at(&self, r: Rect) -> Rect {

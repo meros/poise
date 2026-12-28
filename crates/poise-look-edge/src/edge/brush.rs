@@ -35,6 +35,8 @@ pub(crate) enum How {
     /// It follows the window whose group it is in. Its rect counts from those edges: `x` and `y`
     /// from the left and top one, the far ends from the right and bottom one.
     With(Hold),
+    /// The same for a node in a group of its own in that window: the window is this one.
+    Within(SceneNodeId, Hold),
 }
 
 impl From<Option<SpringConfig>> for How {
@@ -161,14 +163,19 @@ impl Draw {
         let shows = visible && self.opacity > 0.001;
         let (z, opacity, clip, kind) = (self.z, self.opacity, self.clip, self.kind);
         let how = how.into();
-        if let How::With(hold) = how {
+        let follows = match how {
+            How::With(hold) => Some((parent, hold)),
+            How::Within(window, hold) => Some((window, hold)),
+            How::Jump | How::Glide(_) => None,
+        };
+        if let Some((window, hold)) = follows {
             let r = self.rect;
             let part = Part {
                 by: [r.x, r.y, r.right(), r.bottom()],
                 turn: self.turn,
                 ..Part::new(hold, self.corner)
             };
-            write_part(scene, (parent, id), part, shows, z, opacity, clip, kind);
+            write_part(scene, (window, id), part, shows, z, opacity, clip, kind);
             return id;
         }
         update_node_if_changed(scene, id, shows, z, opacity, clip, kind);
