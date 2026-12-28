@@ -237,6 +237,14 @@ fn parse_single_command(cmd: &str) -> Result<WmCommand, ParseCommandError> {
             )),
         },
         "poise_workspace_title" => parse_workspace_title(&rest),
+        "poise_pin" => crate::pins::parse_pin(&rest)
+            .map(WmCommand::Pin)
+            .ok_or_else(|| {
+                expected(
+                    "poise_pin [on|off|toggle [<workspace>]] | region <x> <y> <w> <h> (0 to 1) \
+                     | remove|go|follow <key> | tuck [on|off|toggle]",
+                )
+            }),
         name @ ("poise_command_palette"
         | "command_palette"
         | "poise_agent_hud"

@@ -26,6 +26,7 @@ too. `swaymsg -t get_tree` says `"poise_private": "on"` or `"always"` on the win
   opens, closes, slides, or stands small in the overview.
 - Its menus are plain areas too. Its title, the menu of an input method that types into it, and what
   you drag out of it are left out.
+- In a [pin](PINS.md) it is covered too, and so is its name there.
 - Glass and blur of other windows show the grey area, not the window.
 - A panel that may hold a picture of it (a window switcher, a pinned window, a screenshot you are
   marking up) is left out of the share, see below.

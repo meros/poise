@@ -17,6 +17,7 @@ pub mod id;
 pub mod layout;
 mod no_effect;
 mod overrides;
+pub mod pins;
 pub mod placed;
 pub mod placement;
 pub mod private;
@@ -73,6 +74,10 @@ pub use output::{
     split_output_directives,
 };
 pub use overrides::Overrides;
+pub use pins::{
+    Pin, PinChange, PinCommand, PinEvent, PinInfo, PinPlace, PinRegion, PinShows, Pins,
+    workspace_label,
+};
 pub use placed::At;
 pub use placement::{Placement, WindowHints, initial_placement};
 pub use poise_shell::{DeviceSettings, InputDeviceInfo};

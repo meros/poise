@@ -1202,21 +1202,12 @@ pub(crate) fn name_of(
     num: Option<i32>,
     key: Option<&str>,
 ) -> String {
-    if let Some(title) = title {
-        return title.to_string();
-    }
-    let Some(num) = num else {
-        return name.to_string();
-    };
-    let num = num.to_string();
-    let rest = name.strip_prefix(&num).unwrap_or(name);
-    let rest = rest.trim_start_matches([':', ' ']);
-    if !rest.is_empty() {
-        rest.to_string()
-    } else if key == Some(num.as_str()) {
+    let label = poise_wm::workspace_label(title, name, num);
+    let is_num = title.is_none() && num.is_some_and(|num| num.to_string() == label);
+    if is_num && key == Some(label.as_str()) {
         String::new()
     } else {
-        num
+        label
     }
 }
 

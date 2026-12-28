@@ -90,6 +90,7 @@ beside it: the file says what the parts share. Paths here start in `crates/`.
 | How it is drawn | `poise-render/src/gles/` and `poise-render/src/vulkan/`; the shaders of both: `poise-render/src/shaders.rs` |
 | An answer to `swaymsg` | `poise-ipc/src/server.rs`; its JSON: `poise-ipc/src/types.rs` |
 | What agents can do | `poise-ai/src/protocol/dispatch/` and `poise-shell-i3/src/ai/` |
+| Pins | `poise-wm/src/pins.rs` (which there are), `poise-shell-i3/src/pins.rs` (what you see), and [PINS.md](PINS.md) |
 | The live switch | `poise-host/src/host/poise.rs`, and [LIVE_SWITCH.md](LIVE_SWITCH.md) |
 | A test with a whole Poise | `poise-harness/tests/`, and [TESTING_AND_HARNESS.md](TESTING_AND_HARNESS.md) |
 

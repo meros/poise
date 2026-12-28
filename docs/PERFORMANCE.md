@@ -54,6 +54,7 @@ corners, blur, shadows and animations, in the look `edge`.
 | `overview_drag` | A tile carried over the pictures of the overview |
 | `pin_video` | A panel shows a hidden window live ([its protocol](ENGINE_AND_SHELL.md#windows-in-a-panel)), and the window has a new picture |
 | `pin_videos` | The same with ten windows, and each has a new picture |
+| `pinned`, `pinned_ten` | The same two with a [pin](PINS.md) of Poise's own in place of the panel |
 | `idle` | Nothing happens for 30 s |
 
 For each step: instructions, allocations, times the look drew the desktop, frames, configures and

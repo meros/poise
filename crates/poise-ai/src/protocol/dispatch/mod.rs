@@ -232,6 +232,7 @@ fn command_needs(command: &WmCommand) -> Needs {
         | WmCommand::ShowOverview(_)
         | WmCommand::StepSwitcher { .. }
         | WmCommand::SetWorkspaceTitle { .. }
+        | WmCommand::Pin(_)
         | WmCommand::ReloadConfig
         | WmCommand::LayerEffects { .. }
         | WmCommand::WorkspaceTransform { .. }

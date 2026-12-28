@@ -38,6 +38,8 @@ sharing, and log out. This is an early version (0.10): see [Limitations](#limita
   can also be a floating desktop, with title bars and maximise. A dragged floating window snaps to halves
   and quarters. Drag a tiled window with `floating_modifier` and
   the left button, or a tab by itself, with a preview of where it lands.
+- **Pins.** Keep a workspace, or a part of a window, in sight as a small live picture
+  ([docs/PINS.md](docs/PINS.md)).
 - **Look.** "Edge" is the default look ([docs/LOOK_EDGE.md](docs/LOOK_EDGE.md)): a coloured ring
   shows the focus, a shadow shows what floats and tabs are drawn on glass. SwayFX settings for
   corners, blur, shadows and dimming work. A second look,

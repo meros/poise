@@ -195,6 +195,16 @@ impl FloatingModifierConfig {
     }
 }
 
+/// How pins look (`docs/PINS.md`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PinsConfig {
+    /// `poise_pin_size`.
+    pub size: poise_types::PinSize,
+    /// `poise_pin_corner`.
+    pub corner: poise_types::PinCorner,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LayoutConfig {
@@ -255,6 +265,7 @@ pub struct PoiseConfig {
     pub zoom_modifier: ZoomModifier,
     pub layout: LayoutConfig,
     pub appearance: AppearanceConfig,
+    pub pins: PinsConfig,
     pub input: InputConfig,
     pub wallpaper: WallpaperConfig,
     pub outputs: Vec<OutputConfig>,
@@ -348,6 +359,7 @@ impl Default for PoiseConfig {
             zoom_modifier: ZoomModifier::default(),
             layout: LayoutConfig::default(),
             appearance: AppearanceConfig::default(),
+            pins: PinsConfig::default(),
             input: InputConfig::default(),
             wallpaper: WallpaperConfig::default(),
             outputs: Vec::new(),

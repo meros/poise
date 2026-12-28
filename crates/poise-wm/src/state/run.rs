@@ -96,6 +96,7 @@ impl WmState {
             WmCommand::SetWorkspaceTitle { workspace, title } => {
                 self.title_workspace(&workspace, title, events)?
             }
+            WmCommand::Pin(cmd) => self.run_pin_command(cmd, selected, events)?,
             WmCommand::SetLook(look) => {
                 self.overrides.look = Some(look);
                 events.push(WmEvent::SettingsChanged);
@@ -536,6 +537,7 @@ impl WmState {
     pub(crate) fn finish_changes(&mut self, events: &mut Vec<WmEvent>) {
         self.refresh_focus(events);
         self.reap_empty_workspaces(events);
+        self.settle_pins(events);
         // What comes to an empty workspace later gets the focus there, and not all of it.
         let whole = std::mem::take(&mut self.focused_whole);
         let kept = whole.into_iter().filter(|ws| !self.is_workspace_empty(*ws));
