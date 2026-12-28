@@ -1,5 +1,5 @@
 //! A small floating shell on Poise's engine: the second shell that the tests run
-//! (`docs/ENGINE_AND_SHELL.md`).
+//! (`docs/internals/ENGINE_AND_SHELL.md`).
 //!
 //! It knows contract 1 and nothing else: no `poise-wm`, no `poise-desktop`, no look of the i3
 //! shell. Windows float where they open, cascaded; a click focuses and raises one; its title bar

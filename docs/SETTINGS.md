@@ -1,8 +1,7 @@
 # Settings
 
-Every setting and command that Poise knows, with its default.
-`crates/poise-config/tests/settings_doc.rs` compares this page with the parser: a setting that is
-missing here, or a wrong default, fails the tests.
+Every setting and command that Poise knows, with its values and default. This is a reference: to get
+started, bring your sway config, or begin with [the one that Poise makes](#keys-without-a-config).
 
 - [The config file](#the-config-file)
 - [Settings that only Poise has](#settings-that-only-poise-has)
@@ -25,7 +24,7 @@ Poise reads the first of these that exists:
 2. `~/.config/poise/config.toml`, in [TOML](#the-toml-file)
 3. `~/.config/poise/config`, in sway's syntax
 4. `~/.config/sway/config`
-5. none: the built-in defaults, with [keys](#keys-without-a-config) for what is installed
+5. none of them: the built-in defaults, with [keys](#keys-without-a-config) for what is installed
 
 `$XDG_CONFIG_HOME` replaces `~/.config` when it is set. A file whose name ends in `.toml` is read as
 TOML, any other as sway's syntax. Variables (`set $x`), `include` with `*`, `?`, `[...]` and `**`,
@@ -33,88 +32,90 @@ and lines continued with `\` work as in sway.
 
 ### When a line is wrong
 
-**An error** is a mistake: a setting that nobody has, a value that does not fit, a key that does not
-exist. A box at the top of the screen says what is wrong, with the file and the line, and it needs
-no panel.
+`poise --check-config` checks the file without starting anything. It names every error and warning.
 
-- At the start the lines with an error are left out and the rest of the file counts. If the file
-  cannot be read at all, the built-in settings count.
-- A `reload` with an error changes nothing: the settings from before stay, and the command fails and
-  says why.
-- The box goes away when the file is right again and reloaded, with a click on it, or with
+**An error** is a mistake: an unknown setting, a value that does not fit, a key that does not exist.
+A box at the top of the screen says what is wrong, with the file and the line.
+
+- When Poise starts, it leaves out the lines with an error and uses the rest. If it cannot read the
+  file at all, it uses the built-in settings.
+- A `reload` with an error changes nothing. The command fails and says why.
+- The box goes away when you fix the file and reload, when you click it, or with
   `poise_config_error close`. It waits while the screen is locked.
+- `poise --check-config` ends with status 1, and `poise-host ctl switch` refuses to switch.
 
-**A warning** is a line that sway or SwayFX takes and that has no effect here. It never shows on the
-screen and stops nothing. It is in the log, once for each kind, and in `poise --check-config`.
+Poise never adjusts a value that does not fit. The setting stays as it was, and the error says what
+fits: `config:41: corner_radius 200: must be 0 to 99, keeping 16`. The same setting as a command
+fails with the same words and changes nothing.
 
-A value that does not fit is never bent into shape: the setting stays as it was, and the error says
-what fits, as in `config:41: corner_radius 200: must be 0 to 99, keeping 16`. The same setting as a
-command fails with the same words and changes nothing.
-
-`poise --check-config` checks the file, names every error and warning, and starts nothing. With an
-error it ends with status 1, and `poise-host ctl switch` refuses to switch.
+**A warning** is a line that sway or SwayFX takes and that has no effect in Poise. It stops nothing
+and never shows on the screen. It is in the log, once for each kind, and in `poise --check-config`.
+[Read, but without effect](#read-but-without-effect) lists such lines.
 
 A panel can show the errors itself: turn the box off with `poise_config_error off` and subscribe to
 [`poise_config`](SWAY_PARITY.md#poises-own-events) on the command socket.
 
-What a command changes stays over a live switch. A `reload` starts from the file again, also when it is
-the same, and the binding mode is `default`, as in sway. It comes after all of its line: in
+### What a reload keeps
+
+What you change with a command lasts until a `reload`, also over a [live
+switch](LIVE_SWITCH.md#settings). A `reload` goes back to the file, even if the file is the same,
+and to the binding mode `default`, as in sway. It runs after everything else on its line: in
 `reload; corner_radius 5` the file wins. Three things stay:
 
 - `poise_look`, until the file names another look
 - `poise_private_layer`: the panel that sent it does not send it again
-- the layout of the screens that a display program such as kanshi made, unless the file has other
-  `output` lines now
+- the arrangement of the screens that a display program such as kanshi made, unless the `output`
+  lines of the file changed
 
 ## Settings that only Poise has
 
-They are for a file that sway does not read: sway reports them as errors.
+Keep these out of a file that sway reads too, as sway reports them as errors.
 
 | Setting | Values | Default | What it does |
 | --- | --- | --- | --- |
-| `poise_look` | `edge`, `retro` | `edge` | Which look draws the desktop: [Edge, lift, glass](LOOK_EDGE.md) or [Retro](LOOK_RETRO.md), in the style of early 1990s desktops. Its old name `win31` still works. `poise --look` wins over it |
+| `poise_look` | `edge`, `retro` | `edge` | Which look draws the desktop: [Edge](LOOK_EDGE.md) or [Retro](LOOK_RETRO.md), in the style of early 1990s desktops. `win31` is another name for `retro`. `poise --look` wins over it |
 | `poise_config_error` | `on`, `off` | `on` | Shows the errors of this file on the screen: see [When a line is wrong](#when-a-line-is-wrong). `off` is for a panel that shows them itself |
-| `poise_ai_socket` | `on`, `off` | `off` | The socket for AI agents: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md). `poise --ai-socket <path>` turns it on too |
+| `poise_ai_socket` | `on`, `off` | `off` | The socket for AI agents: see [AI_AGENTS.md](AI_AGENTS.md). `poise --ai-socket <path>` turns it on too |
 | `poise_keep_ready <command>` | a command | none | Starts the program ahead of time, so its window opens at once: see [Windows that open at once](#windows-that-open-at-once) |
 | `poise_private_layer <namespace>` | `on`, `off`, `auto` | `auto` | Whether that panel is kept out of screen shares: see [Private windows](#private-windows) |
 | `floating_snap` | `on`, `off` | `on` | A floating window dragged to an edge or a corner of the screen takes half or a quarter of it |
 | `poise_pin_size` | `small`, `medium`, `large` | `medium` | How large a [pin](PINS.md) may be |
-| `poise_pin_corner` | `top_left`, `top_right`, `bottom_left`, `bottom_right` | `bottom_right` | The corner where pins stand that you did not move |
+| `poise_pin_corner` | `top_left`, `top_right`, `bottom_left`, `bottom_right` | `bottom_right` | The corner for pins that you did not move |
 | `settle_hold_ms` | milliseconds | `50` | How long a layout change waits for the windows to draw at their new size. A drag and a resize key never wait. `0` never waits |
 
-`poise_edge` has a [section of its own](#the-look-edge).
+`poise_edge` is described [below](#the-look-edge). Poise also adds the value
+`adaptive_sync fullscreen` and the setting `sdr_brightness` to [`output`](#input-output-and-seat).
 
 ### Windows that open at once
 
-A terminal takes some hundred milliseconds to start, and its shell takes more. With this, Poise has
-one ready:
+A terminal and its shell take a moment to start. `poise_keep_ready` keeps one started, so that its
+window is there when you press the key:
 
 ```
 poise_keep_ready alacritty
 bindsym $mod+Return exec alacritty
 ```
 
-Poise starts the command two seconds after login and keeps its window out of sight: it is on no
-workspace and in no list. When `exec` runs the same command, from a key or from `swaymsg`, that window
-opens where you are. About a second later the next one starts. Press the key again before that one
-is ready, and the program starts as usual.
+Poise starts the command two seconds after login and keeps its window out of sight, on no workspace
+and in no list. When `exec` runs the same command, from a key or from `swaymsg`, that window opens
+where you are. About a second later the next one starts. If you press the key before that one is
+ready, the program starts as usual.
 
 - **The command must be the same text** in both lines, after variables are filled in.
 - **It costs the memory of one more window** for each line. Write a line twice to keep two.
-- **The program started earlier.** A shell has read its startup files and its folder then, not when
-  you press the key. When the program ends by itself, another one starts. One that ends within ten
-  seconds is not started again until a `reload`.
+- **The program started earlier.** A shell read its startup files and its folder then, not when you
+  press the key.
+- **A program that ends by itself** is started again. One that ends within ten seconds is not, until
+  a `reload`.
 - **The program must open the window itself.** One that asks a running copy to do it, such as Chrome
   or `alacritty msg`, opens its window at login. X11 apps do not work either.
-- `poise-host ctl switch` keeps the window ready. A Poise from before this setting shows it.
-
-`output` has two additions of Poise's own, the value `adaptive_sync fullscreen` and the setting
-`sdr_brightness`: see [Output](#input-output-and-seat).
+- **A [live switch](LIVE_SWITCH.md)** keeps the window ready.
 
 ## The look edge
 
-What only the look `edge` has. Write one line for each, or a block; in TOML the same keys are under
-`[appearance.edge]`. As a command the line works at once: `swaymsg poise_edge lines off`.
+Settings for the look [`edge`](LOOK_EDGE.md) alone. Write one line for each, or a block. In TOML the
+same keys are under `[appearance.edge]`. As a command, a line works at once:
+`swaymsg poise_edge lines off`.
 
 ```
 poise_edge {
@@ -127,7 +128,7 @@ poise_edge {
 | In `poise_edge` | Values | Default | What it does |
 | --- | --- | --- | --- |
 | `lone_ring` | `on`, `off` | `off` | A window that is alone on the screens has a ring too |
-| `next_window` | `off`, `200` to `10000`, `always` | `1400` | How long, in ms, the ring shows where the next window opens after you chose the side. `always`: whenever a side is chosen, so then a lone window has a ring too |
+| `next_window` | `off`, `200` to `10000`, `always` | `1400` | How long, in ms, the ring shows where the next window opens after you chose the side. `always`: whenever a side is chosen, so a lone window then has a ring too |
 | `lines` | `on`, `off` | `on` | The thin line outside the ring, and the thin lines round windows without one |
 | `tone` | `auto`, `light`, `dark` | `auto` | Whether lines, titles and tags are made for a light or a dark desktop. `auto` reads it from `client.unfocused` |
 | `corner_shape` | `circle`, `squircle`, `2` to `10` | `circle` | The shape of a corner. A higher number is squarer |
@@ -151,7 +152,7 @@ their own. `animation_duration_ms 0` turns off everything that moves, whatever `
 | `set`, `include` | As sway |
 | `exec`, `exec_always` | As sway. `exec_always` runs again at a `reload` |
 | `bindsym`, `bindcode` | As sway, with `--release`, `--locked`, `--inhibited`, `--to-code` and `--no-repeat`. Not for one device, nor for mouse buttons |
-| `bindsym --tap`, `bindcode --tap` | Poise's own flag. Runs when the key comes up within 400 ms and no other key, click, scroll or swipe came in between: `bindsym --tap Super_L poise_overview` |
+| `bindsym --tap`, `bindcode --tap` | Only in Poise. Runs when the key comes up within 400 ms and no other key, click, scroll or swipe came in between: `bindsym --tap Super_L poise_overview` |
 | `bindswitch` | As sway, with `--locked` |
 | `bindgesture`, `unbindgesture` | As sway, with `--exact`. Not for one device. Poise adds `poise_follow`: see [Touchpad gestures](#touchpad-gestures) |
 | `mode` | As sway. `--pango_markup` is read and does nothing |
@@ -161,12 +162,12 @@ their own. `animation_duration_ms 0` turns off everything that moves, whatever `
 | `gaps` | As sway: `inner`, `outer`, `horizontal`, `vertical`, `top`, `right`, `bottom`, `left`, up to `500`. All but `inner` may be negative, to take back the inner gap at the edges. Default `gaps inner 4` and `gaps outer 0` |
 | `smart_gaps`, `smart_borders` | As sway |
 | `hide_edge_borders` | `none`, `smart` and `smart_no_gaps` |
-| `default_border`, `default_floating_border` | `none`, `normal <width>` or `pixel <width>`, with `0` to `20`. Default `normal 2`; floating windows as the others. For floating windows, `default_floating_border normal` leaves the title bar to Poise when the app does, and `pixel` gives them a border only. Tiles have no title bar in the look `edge`. The look `retro` has a frame of 5 pixels until you set a width |
+| `default_border`, `default_floating_border` | `none`, `normal <width>` or `pixel <width>`, with `0` to `20`. Default `normal 2`; floating windows as the others. `default_floating_border normal` gives a floating window a title bar if its app leaves that to Poise, and `pixel` a border only. Tiles have no title bar in the look `edge`. The look `retro` has a frame of 5 pixels until you set a width |
 | `floating_modifier` | As sway, also to resize tiles. Default `Mod4`; sway has none |
-| `poise_zoom_modifier` | Of Poise. Modifiers such as `Mod4+Ctrl`, or `none`. Default those of `floating_modifier` and Ctrl. While they are held, the wheel [zooms the window](LAYOUTS.md#zoom-any-window) below the pointer, and a middle click takes that back |
+| `poise_zoom_modifier` | Only in Poise. Modifiers such as `Mod4+Ctrl`, or `none`. Default those of `floating_modifier` and Ctrl. While they are held, the wheel [zooms the window](LAYOUTS.md#zoom-any-window) below the pointer, and a middle click takes that back |
 | `floating_minimum_size`, `floating_maximum_size` | As sway |
 | `focus_follows_mouse`, `focus_wrapping` | As sway |
-| `focus_on_window_activation` | As sway. An app that asks without a click, key, touch or pen action behind it is only marked urgent: see [who comes forward](SWAY_PARITY.md#who-comes-forward-and-where-apps-open) |
+| `focus_on_window_activation` | As sway. An app that asks without a click, key, touch or pen action behind it is only marked urgent: see [who comes forward](SWAY_PARITY.md#focus-requests-and-where-apps-open) |
 | `mouse_warping` | Only `none`: the pointer never follows the focus |
 | `xwayland` | As sway. X11 apps run through xwayland-satellite |
 | `font` | As sway |
@@ -206,15 +207,20 @@ Not supported: `titlebar_separator`, `scratchpad_minimize`.
 
 ## Input, output and seat
 
-**Input.** `input <which> <setting>`, in the config or as a command. `<which>` is a device's
-identifier (`vendor:product:name`, from `get_inputs`), `type:` and one of `keyboard`, `pointer`,
-`touchpad`, `touch`, `tablet_tool`, `tablet_pad` and `switch`, or `*`.
+**Input.** `input <which> <setting>`, in the config or as a command. `<which>` is one of:
+
+- a device's identifier, `vendor:product:name`, which `get_inputs` lists
+- `type:` and one of `keyboard`, `pointer`, `touchpad`, `touch`, `tablet_tool`, `tablet_pad` and
+  `switch`
+- `*` for every device
+
+How they combine:
 
 - In the config the identifier wins over `type:`, and `type:` over `*`, wherever the lines stand.
 - A command applies at once to every device it names, over the config, until the next `reload`. It
   stays over a live switch.
-- A device that is plugged in gets its settings right away. `get_inputs` tells what is in force: for
-  a real mouse or touchpad it is read back from libinput.
+- A device gets its settings as soon as it is plugged in. `get_inputs` tells what is in force: for a
+  real mouse or touchpad it is read back from libinput.
 
 | Reaches | Settings |
 | --- | --- |
@@ -229,8 +235,8 @@ identifier (`vendor:product:name`, from `get_inputs`), `type:` and one of `keybo
 All keyboards share one seat, so the keyboard you type on brings its layout with it. While a key is
 held on another one, the layout waits.
 
-Poise's touchpad defaults are its own, not libinput's: natural scrolling on, tap to click off,
-`flat` acceleration at 0.2, scroll factor 0.35. `*` reaches touchpads too, as in sway.
+Poise's touchpad defaults differ from libinput's: natural scrolling on, tap to click off, `flat`
+acceleration at 0.2, scroll factor 0.35. `*` reaches touchpads too, as in sway.
 
 **Output.** One line can hold several settings. `<name>` is a connector, `"<make> <model> <serial>"`
 or `*`.
@@ -238,17 +244,17 @@ or `*`.
 | Setting | In Poise |
 | --- | --- |
 | `mode`, `position`, `scale`, `transform`, `bg`, `enable`, `disable`, `toggle` | As sway, but `transform` without `clockwise` and `anticlockwise`. All screens have one `bg` together: that of `output *`, else the first that a screen has |
-| `adaptive_sync` | `on` and `off` as sway. `fullscreen` is **Poise's own**, and the default where the screen supports it: only while a fullscreen window covers the screen |
-| `hdr` | `on` or `off`. Default `off`. As a command also `try`, **Poise's own**: on for 15 seconds, then back unless `hdr on` follows. See [HARDWARE.md](HARDWARE.md) before you turn it on |
-| `sdr_brightness` | **Poise's own.** How bright white is on an HDR screen, in cd/m², or `auto`. Default `auto` |
+| `adaptive_sync` | `on` and `off` as sway. `fullscreen` is **only in Poise**, and the default where the screen supports it: only while a fullscreen window covers the screen |
+| `hdr` | `on` or `off`. Default `off`. As a command also `try`, **only in Poise**: on for 15 seconds, then back unless `hdr on` follows. See [HARDWARE.md](HARDWARE.md#hdr) before you turn it on |
+| `sdr_brightness` | **Only in Poise.** How bright white is on an HDR screen, in cd/m², or `auto`. Default `auto` |
 | `power`, `dpms` | Only as a command. In the config: a warning |
 | `max_render_time`, `allow_tearing`, `color_profile`, `render_bit_depth`, `scale_filter`, `subpixel`, `modeline`, `lock_exempt` | Ignored with a warning |
 
 **Seat.** `xcursor_theme <theme> [<size>]` and `shortcuts_inhibitor enable|disable` work as in sway.
 So does `hide_cursor`, which is off by default:
 
-- `seat * hide_cursor when-typing enable` hides the pointer at each key press, and it comes back when
-  the mouse, touchpad or pen is used. As in sway every key counts, also Super and shortcuts.
+- `seat * hide_cursor when-typing enable` hides the pointer at each key press, and it comes back
+  when the mouse, touchpad or pen is used. As in sway every key counts, also Super and shortcuts.
 - `seat * hide_cursor <ms>` hides it when it was not used for that long, at least `100`. `0` turns
   that off.
 
@@ -257,8 +263,8 @@ seat settings give a warning. As a command, `seat - cursor move|set <x> <y>` mov
 
 ## Touchpad gestures
 
-`bindgesture` runs a command when the fingers lift, as in sway. With `poise_follow` it moves
-something that follows the fingers, and that you can take back halfway:
+`bindgesture` runs a command when the fingers lift, as in sway. With `poise_follow`, something
+follows the fingers instead, and you can take it back halfway:
 
 ```
 bindgesture swipe:3:horizontal poise_follow strip workspace
@@ -270,13 +276,13 @@ unbindgesture swipe:4:vertical
 | `poise_follow` | The swipe | What it does |
 | --- | --- | --- |
 | `workspace` | `swipe:<fingers>:horizontal` | Moves the workspaces sideways |
-| `strip` | `swipe:<fingers>:horizontal` | Scrolls a workspace with the `scrolling` layout. Has no use anywhere else |
+| `strip` | `swipe:<fingers>:horizontal` | Scrolls a workspace with the `scrolling` layout. Does nothing elsewhere |
 | `overview` | `swipe:<fingers>:vertical` | Up opens the overview, down closes it |
 
-With more than one, the first that has a use follows: `strip workspace` scrolls where there is a
-strip, and moves the workspaces everywhere else.
+You can name more than one, and the first that applies follows: `strip workspace` scrolls where
+there is a strip, and moves the workspaces everywhere else.
 
-Without a line of yours:
+Without a line in your config:
 
 | Swipe | What follows |
 | --- | --- |
@@ -284,9 +290,9 @@ Without a line of yours:
 | Four fingers sideways | The workspaces |
 | Three fingers sideways | The strip, on a workspace with the `scrolling` layout |
 
-- **A line of yours takes the place of these for its own direction only.** `swipe:4:up` leaves four
-  fingers sideways as they are.
-- **What nothing uses goes to the app,** as does every pinch, so an app can zoom by itself. A
+- **Your line replaces the default for its own direction only.** `swipe:4:up` leaves four fingers
+  sideways as they are.
+- **Gestures that nothing uses go to the app,** and so does every pinch, so that an app can zoom. A
   `bindgesture` for a pinch takes all pinches with so many fingers from the apps, as in sway.
   `unbindgesture swipe:4:vertical` gives the app that swipe.
 - **Two lines for one gesture:** the later one counts. It is [an error](#when-a-line-is-wrong) that
@@ -306,8 +312,8 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | --- | --- |
 | `poise_look edge\|retro` | Changes the look at once. It stays, also over a live switch, until the config names another look and is reloaded |
 | `poise_window_menu` | Opens the menu of the focused window, or closes it. In the look [Retro](LOOK_RETRO.md) only; Edge has no menu, and nothing happens |
-| `poise_overview [toggle\|open\|close]` | Opens or closes the overview, all workspaces as small live pictures (`overview` works too) |
-| `poise_pin ...` | Keeps a workspace or a part of a window in sight as a small live picture: see [PINS.md](PINS.md#commands) |
+| `poise_overview [toggle\|open\|close]` | Opens or closes the [overview](OVERVIEW.md) (`overview` works too) |
+| `poise_pin ...` | Keeps a workspace or a part of a window in sight as a small live picture: see [Pins](PINS.md#commands) |
 | `poise_workspace_switcher next\|prev` | Shows the workspaces of the screen in a row, the last used first, for as long as you hold the modifier: see [the switcher](#the-workspace-switcher) |
 | `poise_workspace_title <workspace> <text>` | What the overview and the switcher call that workspace. Without a text: its own name again |
 | `poise_engine manual\|dwindle\|master-stack\|scrolling\|floating` | Layout of the focused workspace; with `floating`, windows open floating there: see [LAYOUTS.md](LAYOUTS.md) |
@@ -315,14 +321,14 @@ Commands work in key bindings, in `for_window`, and from a terminal with `swayms
 | `poise_layout ...` | A change inside that layout: `master_count`, `master_ratio`, `stack_zoom`, `promote`, `column_width`, `scroll`, `center`, `consume`, `expel`, `toggle_split`, `swap_split`, `balance`, `preselect` |
 | `poise_window_zoom <percent>\|+<n>\|-<n>\|reset` | Zooms a window in its place: its app gets more room, smaller, or less room, larger: see [LAYOUTS.md](LAYOUTS.md#zoom-any-window) |
 | `poise_window_scale <factor>\|+<d>\|-<d>\|reset` | Shows a window larger or smaller, without telling the app |
-| `poise_undo`, `poise_redo` | Takes back the last step, or does it again: what an AI agent changed, a tile you dropped, or an edge you dragged. Only the layout goes back: screens, settings such as gaps, and what an app says of itself stay as they are now. Fails when there is none |
-| `poise_approve`, `poise_reject` | Says yes or no to what an AI agent asks, shown at the top of the screen. Only alone in a `bindsym` or `bindcode`, and without a default key: see [AI_NATIVE_GUIDE.md](AI_NATIVE_GUIDE.md#3-say-yes-or-no) |
+| `poise_undo`, `poise_redo` | Takes back the last step, or does it again: what an AI agent changed, a tile you dropped, or an edge you dragged. Only the layout goes back: screens, settings such as gaps, and what an app says of itself stay as they are. Fails when there is none |
+| `poise_approve`, `poise_reject` | Says yes or no to what an AI agent asks, shown at the top of the screen. Only alone in a `bindsym` or `bindcode`, and without a default key: see [AI_AGENTS.md](AI_AGENTS.md#approve-or-reject) |
 | `poise_private_layer <namespace> on\|off\|auto` | As the setting, which wins where the config has it. It stays, also over a reload and a live switch |
 | `poise_config_error close` | Takes the box with the errors of the config off the screen |
 | `floating_snap on\|off\|toggle` | As the setting |
 
-Other commands that start with `poise_` (`poise_screenshot`, `poise_click` and more) are
-for tests. They can change at any time. To look inside Poise, use `poisectl debug dump`.
+Other commands that start with `poise_`, such as `poise_screenshot` and `poise_click`, are for tests
+and can change at any time. To look inside Poise, use `poisectl debug dump`.
 
 ### The workspace switcher
 
@@ -332,18 +338,19 @@ bindsym $mod+Shift+Tab poise_workspace_switcher prev
 ```
 
 - **A tap goes back** to the workspace you used before this one. Another tap returns.
-- **Hold the modifier and press again** to go further back, at most eight. `prev` goes the other way.
-  Nothing switches until you let go of the modifier; then you are there. It works with any modifier.
+- **Hold the modifier and press again** to go further back, at most eight. `prev` goes the other
+  way. Nothing switches until you let go of the modifier; then you are there. It works with any
+  modifier.
 - **Escape** goes nowhere, and so does letting go where you started.
 - **A click** beside the middle steps that way. In the middle it goes there.
-- While it is up, all other keys are its own, except those for the volume and the like (`XF86...`).
-- The switcher and the overview never mix: while one is up, the other does not open.
+- While it is up, it takes all other keys, except those for the volume and the like (`XF86...`).
+- The switcher and the overview exclude each other: while one is up, the other does not open.
 - It shows the focused screen. Below the middle are the workspace's key, its name and its apps.
 - Without a modifier, as from a gesture or `swaymsg`, `next` is a tap.
 
 ### Settings that are commands too
 
-These take the values of the setting, change it at once and hold until a `reload`:
+These take the same values as the setting, work at once and last until a `reload`:
 
 - `default_border`, `default_floating_border`, `font`, `title_align`, `titlebar_padding`
 - `corner_radius`, `smart_corner_radius`, `animation_duration_ms`, and every line of `poise_edge`
@@ -375,9 +382,9 @@ For the focused window, the one that criteria name (`swaymsg '[app_id="mpv"] opa
 for_window [app_id="org.keepassxc.KeePassXC"] poise_private on
 ```
 
-You see the window as always. Who watches your screen share sees a grey area in its place, and it
-cannot be shared alone. Your own screenshots still show it; with `always` they do not. A new rule
-holds at once for windows that are open.
+You see the window as always. People who watch your screen share see a grey area in its place, and
+it cannot be shared alone. Your own screenshots show it, unless you use `always`. A rule that you
+add also holds, at once, for windows that are already open.
 
 **It has a limit.** Poise recognizes a share by the program that asks (browsers, Teams and OBS go
 through the "portal") or by a second picture of the same screen. A recorder that you start yourself
@@ -405,10 +412,10 @@ show what is in a chat, unless you have `poise_private_layer <namespace> on` for
 
 ## Read, but without effect
 
-Configs made for sway hold these lines, so they are warnings and no errors: the log and `poise
---check-config` name each kind once. As a command, what does nothing fails and says why, and what
-does only a part succeeds with a `warning` in the reply. `poisectl` ends with status 2 when a command
-failed, as `swaymsg` does.
+Configs made for sway hold these lines, so in the config they are warnings, not errors: the log and
+`poise --check-config` name each kind once. As a command, one that does nothing fails and says why,
+and one that does only a part succeeds with a `warning` in the reply. `poisectl` ends with status 2
+when a command failed, as `swaymsg` does.
 
 **In the config file**
 
@@ -430,7 +437,7 @@ failed, as `swaymsg` does.
 | `workspace <name>` alone | Poise starts on its first workspace |
 | `tool_mode` and `clickfinger_button_map` in `input` | Nothing |
 | `xkb_numlock` and `xkb_capslock` in `input` for one keyboard | Nothing: all keyboards share their locks |
-| `clockwise` and `anticlockwise` after `output <name> transform <angle>` | The angle counts from upright, not from now |
+| `clockwise` and `anticlockwise` after `output <name> transform <angle>` | The angle counts from upright, not from the current rotation |
 
 An `include` of a file that is not there is a warning, and one with `*`, `?` or `[` that finds no
 file is silent, as in sway. Of `client.focused` and the others, only the colours named
@@ -442,22 +449,22 @@ file is silent, as in sway. Of `client.focused` and the others, only the colours
 | --- | --- |
 | `border csd` | Read as `border normal`, with a warning |
 | `output` with a part of sway's that Poise does not have, `bg` with a colour after the picture, `transform` with `clockwise` | The other parts count, with a warning |
-| `title_format` with `%title` and the like | Fails: the window keeps its own title. `title_format %title` alone takes a fixed text away |
-| `urgent deny` | Fails: the app may still ask for attention |
+| `title_format` with `%title` and the like | Fails: the window keeps its title. `title_format %title` alone takes a fixed text away |
+| `urgent deny` | Fails: the app may go on asking for attention |
 | `inhibit_idle`, `max_render_time`, `allow_tearing`, `shortcuts_inhibitor` | Fail |
 | `output` with something that nobody has | Fails, and none of it counts |
 | `layer_effects` with an effect that nobody has | Succeeds with a warning, as in SwayFX, and none of it counts |
 | `mode` with a name that the config does not have, `output` with one that is not connected | Fails |
 
-These work in the config file only; as a command they fail and say so, so change them there and
-`reload`: `seat` (but for `cursor move`, `cursor set` and `hide_cursor`), `workspace <name>
-output`, `set`, `bindsym`, `bindcode`, `bindswitch`, `bindgesture`, `unbindgesture`, `assign`, `include`,
+These work in the config file only. As a command they fail and say so; change the file and `reload`
+instead: `seat` (but for `cursor move`, `cursor set` and `hide_cursor`), `workspace <name> output`,
+`set`, `bindsym`, `bindcode`, `bindswitch`, `bindgesture`, `unbindgesture`, `assign`, `include`,
 `floating_modifier`, `floating_minimum_size`, `floating_maximum_size`, `focus_follows_mouse`,
 `focus_wrapping`, `focus_on_window_activation`, `hide_edge_borders`, `mouse_warping`, `smart_gaps`,
 `smart_borders`, `titlebar_border_thickness`, `workspace_layout`, `workspace_auto_back_and_forth`,
-`xwayland`, `settle_hold_ms`, `poise_keep_ready`, `poise_ai_socket`, `poise_overview_gesture`, `poise_strip_gesture`
-and `poise_zoom_modifier`.
-`client.placeholder` and `client.background` do nothing at all, as in sway.
+`xwayland`, `settle_hold_ms`, `poise_keep_ready`, `poise_ai_socket`, `poise_overview_gesture`,
+`poise_strip_gesture` and `poise_zoom_modifier`. `client.placeholder` and `client.background` do
+nothing at all, as in sway.
 
 ## Keys without a config
 
@@ -486,10 +493,10 @@ poise --default-config > ~/.config/poise/config
 | `Super+Tab` | Overview |
 | `Super+Shift+C`, `Super+Shift+E` | Reload the config; log out |
 
-A key whose program is not installed is left out, and `poise --default-config` shows it as a comment.
-Other packages, such as a panel, can add to these settings with files in `/etc/poise/config.d` whose
-name ends in `.conf`. Of two bindings for one key the last one counts. Somebody with a config includes
-such a file themselves.
+A key whose program is not installed is left out, and `poise --default-config` shows it as a
+comment. Other packages, such as a panel, can add to these settings with files in
+`/etc/poise/config.d` whose name ends in `.conf`. Of two bindings for one key the last one counts.
+If you have a config, include such a file yourself.
 
 These keys work with every config:
 
@@ -499,8 +506,8 @@ These keys work with every config:
 | `Ctrl+Alt+Shift+Escape` | Emergency exit, on a real screen. Not while locked |
 
 A config without a single key binding has the keys above from `Super+Q` on, without the arrows. It
-also has `Super+O` for a small preview of the window, and `Super+Return` for the terminal (`terminal`
-in TOML, default `alacritty`).
+also has `Super+O` for a small preview of the window, and `Super+Return` for the terminal
+(`terminal` in TOML, default `alacritty`).
 
 ## The TOML file
 
@@ -653,7 +660,8 @@ on.
 
 `renderer` is `"auto"`, `"gles"` or `"vulkan"`. `auto` is Vulkan where a real graphics card can do
 what Poise needs, else GLES. The file `~/.config/poise/no-vulkan` makes `auto` GLES, also with a
-config in sway's syntax: see [VULKAN.md](VULKAN.md#choose-gles). `poise --renderer` wins over both.
+config in sway's syntax: see [Choose the renderer](HARDWARE.md#choose-the-renderer).
+`poise --renderer` wins over both.
 
 ## Environment variables
 

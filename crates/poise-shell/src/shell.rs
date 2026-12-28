@@ -1,4 +1,4 @@
-//! `trait Shell` and `trait Engine`: the two sides of contract 1 (`docs/ENGINE_AND_SHELL.md`,
+//! `trait Shell` and `trait Engine`: the two sides of contract 1 (`docs/internals/ENGINE_AND_SHELL.md`,
 //! "Contract 1").
 //!
 //! The engine owns a `Box<dyn Shell>`. For each call it swaps in [`NoShell`] (zero-sized, so no

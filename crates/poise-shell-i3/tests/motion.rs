@@ -1,4 +1,4 @@
-//! The laws of motion of `docs/PUT_PLACE_FOLLOW.md` with the overview and the swipe, which the
+//! The laws of motion of `docs/internals/LAYOUT_ENGINE.md` with the overview and the swipe, which the
 //! shell adds to what the window manager says: only time moves what is drawn, and the hand.
 
 use std::collections::{BTreeMap, BTreeSet};

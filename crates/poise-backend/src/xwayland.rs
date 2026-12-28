@@ -9,7 +9,7 @@
 //!
 //! Satellite connects like any Wayland client and Poise recognises it by its peer pid (the process
 //! Poise spawned): every toplevel from that client is an X11 window
-//! (`shell: "xwayland"`, `class` = `WM_CLASS`). See `docs/ARCHITECTURE.md` (XWayland) for why
+//! (`shell: "xwayland"`, `class` = `WM_CLASS`). See `docs/internals/ARCHITECTURE.md` (XWayland) for why
 //! Poise uses satellite instead of Smithay's built-in `X11Wm`.
 
 use std::path::PathBuf;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that the baseline bench measures the Poise that is installed (docs/PERFORMANCE.md).
+"""Check that the baseline bench measures the Poise that is installed (docs/internals/PERFORMANCE.md).
 
 Every workspace crate, and smithay, must have the same features in the bench (`poise-bench`) as in
 the package (`cargoExtraArgs` in flake.nix: a build in the whole workspace, so cargo joins the

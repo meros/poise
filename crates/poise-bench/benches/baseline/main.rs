@@ -1,11 +1,11 @@
 //! Performance baselines: what the compositor thread spends on typical scenes, how long input takes
-//! to have an effect, and how often an idle compositor wakes up. See docs/PERFORMANCE.md.
+//! to have an effect, and how often an idle compositor wakes up. See docs/internals/PERFORMANCE.md.
 //!
 //! The real headless compositor runs on its own thread and serves real Wayland clients. With the
 //! recording renderer it does all the CPU work of a frame up to the render graph and sends nothing
 //! to a GPU. With `--renderer gles` it also draws every frame with the GLES renderer (on the GPU,
 //! or on llvmpipe with `--device software`), at most once per refresh as DRM does. `--renderer
-//! compare` draws with GLES and with Vulkan and prints the two beside each other (docs/VULKAN.md).
+//! compare` draws with GLES and with Vulkan and prints the two beside each other (docs/internals/RENDERING.md).
 
 mod client;
 mod gpu;

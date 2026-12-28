@@ -1,182 +1,187 @@
 # Poise
 
-Poise is a tiling Wayland compositor for Linux, written in Rust. It is for sway users who want
-updates without logging out, a calm look and an overview.
+A tiling Wayland compositor that runs your sway config and can be updated, or crash, without closing
+your apps.
 
-[Install](#install) · [Features](#features) · [Limitations](#limitations) · [Roadmap](#roadmap) ·
-[Documentation](#documentation)
+![Swiping up into the overview: the workspace shrinks into a grid of all workspaces, with the video in it still playing](docs/assets/overview.webp)
 
-![Three terminals, one group with glass tabs and a floating calculator with the focus ring](docs/assets/edge.png)
+Poise keeps sway's window tree, config format, commands and IPC. It is not a fork: the window manager,
+the scene graph and the Vulkan renderer are its own, written in Rust on top of
+[Smithay](https://github.com/Smithay/smithay). To what sway does it adds a compositor you can replace
+while it runs, a live overview of all workspaces, and a choice of layout for each workspace.
 
-Poise reads your sway config, so you start with the keys and rules you have, and
-`poise --check-config` tells you what it does not apply. It answers sway's IPC so `swaymsg` works,
-and keeps sway's window tree and commands.
+[Install](#install) · [How it compares](#how-it-compares) · [Documentation](docs/README.md) ·
+[Roadmap](docs/ROADMAP.md)
 
-Poise is not a full desktop: panels, a launcher and a lock screen are other programs, and Waybar
-works. [Posture](https://github.com/meros/posture) is the desktop shell made as a pair with it: bar,
-launcher, control panel, notifications and lock screen; Poise draws the glass of its cards. Each
-works without the other. On GitHub, [a test in Posture's
-repository](https://github.com/meros/posture/blob/main/nix/pair-test.nix) installs and uses them
-together in a NixOS virtual machine, covering login, launcher, lock, password dialog, screen
-sharing, and log out. This is an early version (0.10): see [Limitations](#limitations).
+## Replace it while it runs
 
-## Features
+On Wayland, every app is connected to the compositor. When the compositor stops, so do they, which is
+why an update usually means logging out and a crash can cost you your work.
 
-- **Updates without logging out.** Poise runs under `poise-host`, so you can switch builds while
-  apps stay open. A build that crashes, hangs or does not become ready is replaced by the old one
-  by itself. After a crash, Poise starts again and apps stay open
-  ([docs/LIVE_SWITCH.md](docs/LIVE_SWITCH.md)).
-- **Overview.** All workspaces of a screen appear as small live pictures. Swipe three or four fingers
-  up on the touchpad to open it; it follows your fingers. `poise_overview` opens it too, or
-  `Super+Tab` without your own config. Drag windows between workspaces and screens, or type to find one. Four
-  fingers sideways switch workspaces and follow your fingers.
-- **Sway compatible.** Poise reads `~/.config/poise/config`, or `~/.config/sway/config` without
-  it. `poise --check-config` names lines with a mistake and lines without effect. See
-  [docs/SWAY_PARITY.md](docs/SWAY_PARITY.md) and [docs/SETTINGS.md](docs/SETTINGS.md).
-- **Layouts.** Sway's manual tree is the default; dwindle (as in Hyprland), master-stack and a
-  scrolling strip can be chosen per workspace ([docs/LAYOUTS.md](docs/LAYOUTS.md)). A workspace
-  can also be a floating desktop, with title bars and maximise. A dragged floating window snaps to halves
-  and quarters. Drag a tiled window with `floating_modifier` and
-  the left button, or a tab by itself, with a preview of where it lands.
-- **Pins.** Keep a workspace, or a part of a window, in sight as a small live picture
-  ([docs/PINS.md](docs/PINS.md)).
-- **Look.** "Edge" is the default look ([docs/LOOK_EDGE.md](docs/LOOK_EDGE.md)): a coloured ring
-  shows the focus, a shadow shows what floats and tabs are drawn on glass. SwayFX settings for
-  corners, blur, shadows and dimming work. A second look,
-  [retro](docs/LOOK_RETRO.md), is in the style of early 1990s desktops.
-- **Private windows.** A rule (`for_window [app_id="..."] poise_private on`) keeps a window out of
-  screen sharing ([docs/PRIVATE_WINDOWS.md](docs/PRIVATE_WINDOWS.md)); others see a grey area. It
-  helps when you forget a window on a shared screen, and it does not stop hostile programs on your
-  computer.
-- **AI agents.** Off by default; `poise_ai_socket on` turns it on
-  ([docs/AI_NATIVE_GUIDE.md](docs/AI_NATIVE_GUIDE.md)). Through a socket or an MCP server, agents
-  can read the desktop, run commands, take pictures of windows and type in them. A token gives an
-  agent only the rights you give it and can make it wait for your approval. A token limits only a
-  program that uses one: any program running as you can use the socket without a token, with full
-  control, and can approve what waits. Tokens and approvals guide a well-behaved agent; they do
-  not protect you from a hostile program.
+Poise puts a small process between the two. `poise-host` holds the connections and keeps a ledger of
+the objects each app has created. When Poise goes away, the host starts another one, replays the
+ledger to it, and the apps carry on. In this
+recording the terminal kills Poise with `kill -9`. Nothing seems to happen, and that is the point: another
+Poise has taken over, and the video plays on.
 
-![The Poise overview showing each workspace as a small picture with its key and name](docs/assets/overview.png)
+![A terminal runs kill -9 on Poise. The windows stay where they are and the video goes on](docs/assets/crash.webp)
 
-## Limitations
+An update is the same step, done on purpose:
 
-- Tested in virtual machines and with Intel graphics (Lunar Lake, `xe` driver) on NixOS. AMD,
-  NVIDIA and other distributions are not tested yet. `aarch64` is built from the same code and is
-  not tested.
-- Poise supports one graphics card; screens connected to a second one stay dark.
-- HDR is off by default. It works on the built-in laptop screen it is tested on, but that screen
-  has also been black with it, and the cause is not known.
-- No colour profiles (ICC), zoom or screen reader support.
-- Touchscreens and pens are tested with simulated devices only. No on-screen keyboard or
-  touchscreen gestures.
-- X11 apps run through `xwayland-satellite`, so X11 window ids do not work in rules and commands.
-- `bar` blocks in a sway config do nothing. Waybar works.
-- There is no binary cache, so Nix builds Poise on your computer.
+```sh
+poise-host ctl switch     # run the build you installed
+poise-host ctl back       # return to the one before
+```
+
+A new build that crashes, hangs or never draws is replaced by the old one, and a locked screen stays
+locked throughout. [Live switch](docs/LIVE_SWITCH.md) explains the mechanism and what does not
+survive, such as a running screen share.
+
+The catch is `poise-host` itself. If it crashes, the session ends, and an update to it takes effect at the
+next login. So it is kept small, has no drawing code and seldom changes. Keeping the picture up during a
+switch needs Linux 6.8 or newer.
+
+## A layout for each workspace
+
+Sway's manual tree is the default. Any workspace can use another layout instead, and each layout
+remembers its own arrangement, so you can try one and go back to the splits you had.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/layout-tree.webp" alt="Three columns, the last one split in two"><br><b>Manual tree</b>: you choose every split, as in sway</td>
+<td width="50%"><img src="docs/assets/layout-master-stack.webp" alt="A large editor with three smaller windows stacked to its right"><br><b>Master-stack</b>: one main window, the rest beside it</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/assets/layout-dwindle.webp" alt="An editor in the left half, a browser in the top right quarter, and two windows sharing the last quarter"><br><b>Dwindle</b>: a new window takes half of the focused one</td>
+<td width="50%"><img src="docs/assets/layout-scrolling.webp" alt="Two wide columns; the left one continues past the edge of the screen"><br><b>Scrolling</b>: columns on a strip wider than the screen</td>
+</tr>
+</table>
+
+A workspace can also be a [floating desktop](docs/LAYOUTS.md#floating-desktop) with title bars. In all
+of them you can drag tiles, resize them with the mouse, and
+[zoom a single window](docs/LAYOUTS.md#zoom-any-window) without changing its place.
+
+## Start with your sway config
+
+Poise reads `~/.config/sway/config` if it has no config of its own, and answers on `SWAYSOCK`, so
+`swaymsg`, Waybar and most scripts work unchanged. Here it runs a plain sway config with Waybar:
+
+![Poise with a plain sway config: square windows, a tab group, and Waybar at the top](docs/assets/sway-config.webp)
+
+Not every line counts. Poise ignores some settings, such as `mouse_warping` and bindings for mouse
+buttons, and has a few defaults of its own. `poise --check-config` names your mistakes and what has no
+effect. A command that Poise cannot carry out fails and says why, and one that it carries out only in
+part answers with a warning.
+[Sway compatibility](docs/SWAY_PARITY.md) lists the differences.
+
+## More features
+
+- **[Overview](docs/OVERVIEW.md).** Every workspace, live, in one grid. Type to find a window, or drag
+  one to another workspace or screen.
+- **[Pins](docs/PINS.md).** Keep a workspace, or a part of a window, in sight as a small live picture
+  while you work somewhere else.
+- **[Private windows](docs/PRIVATE_WINDOWS.md).** A rule keeps a window, such as a password manager,
+  out of screen shares. You still see it; others see a grey area.
+- **Resizing without distortion.** A window's content is never stretched to a new size. It is cut or
+  cross-faded until the app has drawn, and a layout change waits up to 50 ms so that all windows move
+  together.
+- **[Two looks](docs/LOOK_EDGE.md).** *Edge* marks the focus with a ring and draws tabs on glass.
+  [*Retro*](docs/LOOK_RETRO.md) has grey frames, square corners and no animation, like a desktop of the
+  early 1990s.
+- **[An interface for AI agents](docs/AI_AGENTS.md).** Off by default. Agents can read the desktop and
+  act on it through a socket or MCP. Tokens and approvals guide a well-behaved agent; they do not
+  protect you from a hostile program running as you.
+
+## How it works
+
+```mermaid
+flowchart LR
+    apps["Apps"] <-->|"Wayland, X11, sway IPC"| host["<b>poise-host</b><br/>connections, ledger,<br/>graphics card"]
+    host <-->|"replaceable"| poise
+    subgraph poise ["Poise"]
+        direction LR
+        engine["<b>Engine</b><br/>clients, input,<br/>drawing"] <--> wm["<b>Window manager</b><br/>where windows go"]
+        wm --> look["<b>Look</b><br/>how they appear"]
+    end
+```
+
+Each part has one narrow job. The engine handles clients, input and drawing, and has no concept of a
+workspace. The window manager computes rectangles and draws nothing. The look draws the rectangles and
+cannot move them. That is why a second look, or another layout, needs no change to the rest.
+
+A layout is a function from windows to places, and it is tested with randomly made desktops.
+Animations are computed from time and not frame by frame, so they look the same at 60 Hz and at 240.
+
+Protocols, KMS and input come from Smithay. Vulkan draws where
+the graphics card supports it and OpenGL ES elsewhere, from one set of shaders. X11 apps run through
+[xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite). The
+[architecture page](docs/internals/ARCHITECTURE.md) is the way into the code.
+
+## How it compares
+
+| If you want | Look at |
+| --- | --- |
+| The established i3-compatible compositor, with the widest use and the fewest surprises | [sway](https://github.com/swaywm/sway) |
+| Sway with blur, shadows and rounded corners, and little else changed | [SwayFX](https://github.com/WillPower3309/swayfx) |
+| A compositor designed entirely around scrolling columns | [niri](https://github.com/niri-wm/niri) |
+| Your own animations and effects, plugins, and a config you program | [Hyprland](https://github.com/hyprwm/Hyprland) |
+| Your sway setup, with live updates, an overview and a choice of layouts | Poise |
+
+The main technical difference is where an app's connection ends. In most compositors that is the compositor
+itself, so it cannot stop without its apps. In Poise it is a separate process that knows only the
+protocol, so the window manager and the renderer can be replaced or restarted behind it.
+
+Poise is only the compositor. You bring the bar, launcher and lock screen, and the ones you use
+with sway will do. [Posture](https://github.com/meros/posture) is a shell made to go with Poise, and is
+what you see in most of these pictures.
 
 ## Install
 
-Poise needs Linux on `x86_64`, Nix with flakes, an OpenGL ES 3 graphics driver, systemd and logind
-(or `seatd`). Linux 6.8 or newer keeps the picture still during a switch. Rendering uses Vulkan by
-default, and OpenGL ES where Vulkan cannot draw ([docs/VULKAN.md](docs/VULKAN.md)).
-
-On NixOS, add the flake input and the module, then run `nixos-rebuild switch`, log out and choose
-Poise in the login screen:
+On NixOS, add the flake and its module:
 
 ```nix
 {
   inputs.poise.url = "github:meros/poise";
 
-  # in the modules of your system:
+  # in your system's modules:
   #   poise.nixosModules.default
   #   { programs.poise.enable = true; }
 }
 ```
 
-The module also sets up screen sharing, and installs a terminal, a launcher and a screen lock that
-you can replace.
+On another Linux with Nix, use `nix profile add github:meros/poise`; the login screen entry and the
+portals are then yours to set up.
 
-On another Linux with Nix:
-
-```sh
-nix profile add github:meros/poise
-```
-
-This needs a login screen entry and portals set up by hand.
-
-Try it in a window or check your config first:
+Try it in a window first. Neither command touches your session:
 
 ```sh
-poise --nested --exec alacritty
 poise --check-config
+poise --nested --exec foot      # or any terminal you have
 ```
 
-These follow the newest `main`. To stay on a [release](https://github.com/meros/poise/releases), put
-its tag at the end: `github:meros/poise/<tag>`.
+[Install](docs/INSTALL.md) has the full steps, screen sharing and the way back.
 
-Keep another session to log in to. [docs/INSTALL.md](docs/INSTALL.md) has the full steps and the
-way back.
+## Status
 
-On first login, with a sway config you see your own desktop. Without any config, Poise makes keys
-for the programs that are installed, and a note on the screen names them.
+Poise is young, and versions before 1.0 can change its own settings between releases. The
+[release notes](docs/RELEASE_NOTES.md) always say what to do. Keep another session in your login
+screen as a way back.
 
-## Configure and update
+Know these limits before you start:
 
-Update without logging out. On NixOS:
+- NixOS with recent Intel graphics (the `xe` driver) is the reference platform. Older Intel graphics, AMD
+  and NVIDIA are [unverified](docs/HARDWARE.md#support).
+- One graphics card drives all screens.
+- HDR is opt-in, and there are no colour profiles, screen magnifier or screen reader support.
+- Nix compiles Poise on your computer, as there is no binary cache.
 
-```sh
-nix flake update poise
-nixos-rebuild switch
-```
+The [roadmap](docs/ROADMAP.md) covers the gaps, and what Poise will not become.
 
-With a Nix profile:
+## Contributing
 
-```sh
-nix profile upgrade poise
-```
+`nix develop` gives you everything to build and test, and `just` lists the commands.
+[CONTRIBUTING.md](CONTRIBUTING.md) has the rest. Report problems as
+[issues](https://github.com/meros/poise/issues), and security problems [privately](SECURITY.md).
+Much of the code is written with AI.
 
-Then, for both, switch to the new build or return to the build before:
-
-```sh
-poise-host ctl switch
-poise-host ctl back
-```
-
-A locked screen stays locked, and a switch is refused while locked. Screen recordings and shares
-stop and must be started again ([docs/LIVE_SWITCH.md](docs/LIVE_SWITCH.md)).
-
-## Roadmap
-
-- **Now.** Poise and Posture on other people's computers: installation, first run and
-  documentation.
-- **Next.** Long everyday runs with Vulkan through sleep, lock and docking; variable refresh rate
-  and docks checked on real screens; the `poise_` prefix on all of Poise's own commands.
-- **Later (parked, no date).** More than one graphics card, HDR on by default, colour profiles,
-  zoom and screen readers, and touchscreen gestures.
-
-Full roadmap: [docs/ROADMAP.md](docs/ROADMAP.md).
-
-## Documentation
-
-| Page | What it answers |
-| --- | --- |
-| [docs/INSTALL.md](docs/INSTALL.md) | Login screen setup, screen sharing and going back |
-| [docs/SETTINGS.md](docs/SETTINGS.md) | Every setting, command and default key |
-| [docs/SWAY_PARITY.md](docs/SWAY_PARITY.md) | What differs from sway |
-| [docs/HARDWARE.md](docs/HARDWARE.md) | Refresh rate, HDR and graphics cards |
-| [docs/DIRECT_SCANOUT.md](docs/DIRECT_SCANOUT.md) | When a fullscreen picture goes straight to the screen, and why not |
-| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Ways out of a frozen screen and other problems |
-| [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md) | Changes in each release |
-
-For developers, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). `nix develop` gives a shell with
-everything to build, and `just` lists the commands. GitHub checks every pull request. For people
-who write a bar, a launcher or a lock screen, [docs/PANELS.md](docs/PANELS.md) covers what Poise
-has beyond sway, and how to ask for it.
-
-## Support and licence
-
-[docs/SCOPE.md](docs/SCOPE.md) says what Poise will not become and what to do with a bug; no
-support is promised. Report security problems through "Report a vulnerability" at
-[github.com/meros/poise/security](https://github.com/meros/poise/security).
-
-Much of the code is written with AI. Poise uses the MIT licence ([LICENSE](LICENSE)). Picture and
-font sources are in [docs/assets/SOURCES.md](docs/assets/SOURCES.md).
+MIT licensed: see [LICENSE](LICENSE). [Sources](docs/assets/SOURCES.md) of the pictures and the font.
