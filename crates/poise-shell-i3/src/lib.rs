@@ -26,6 +26,7 @@ pub mod ipc;
 #[cfg(test)]
 mod laws;
 pub mod mode;
+mod mouse_bindings;
 pub mod overview;
 mod pins;
 pub mod pointer;
@@ -88,6 +89,7 @@ pub struct ShellI3 {
     /// What input means on the desktop, with the clone preview.
     pub mode: NormalMode,
     pointer: pointer::PointerState,
+    mouse: mouse_bindings::Mouse,
     /// The retro system menu, while it is open.
     pub system_menu: Option<OpenMenu>,
     /// Sway IPC: `SWAYSOCK` and the events not yet sent to subscribers.
@@ -183,6 +185,7 @@ impl ShellI3 {
             ai_deadline: None,
             mode: NormalMode::new(),
             pointer: pointer::PointerState::default(),
+            mouse: mouse_bindings::Mouse::default(),
             system_menu: None,
             ipc: ipc::ShellIpc::default(),
             keymap: resolve_keymap(&config),

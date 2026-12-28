@@ -262,6 +262,7 @@ impl ShellI3 {
             }
             Event::LockChanged => {
                 self.app_shortcuts.release_all(fx);
+                self.forget_mouse();
                 self.hide_approval_prompt();
                 self.hide_shortcut_question();
                 self.world_event(eng, ev, fx);

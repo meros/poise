@@ -62,6 +62,7 @@ mod look_inside;
 mod look_retro;
 mod look_shot;
 mod loop_rules;
+mod mouse_bindings;
 mod moved_on_top;
 mod never_stretch;
 mod open_settle;

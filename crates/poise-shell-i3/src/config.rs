@@ -274,7 +274,7 @@ pub(crate) fn give_wm(wm: &mut WmState, config: &PoiseConfig, keymap: &Keymap) -
 
     wm.workspace_outputs.clone_from(&config.workspace_outputs);
     wm.workspace_bindings = config.bound_workspaces();
-    wm.binding_modes = modes_of(keymap);
+    wm.binding_modes = modes_of(config, keymap);
     wm.layer_effects.clone_from(&config.layer_effects);
     wm.config_private_layers.clone_from(&config.private_layers);
     wm.set_window_assigns(&config.window_assigns);
@@ -287,11 +287,12 @@ pub(crate) fn give_wm(wm: &mut WmState, config: &PoiseConfig, keymap: &Keymap) -
 }
 
 /// The binding modes that have bindings, in the order of the config.
-fn modes_of(keymap: &Keymap) -> Vec<String> {
+fn modes_of(config: &PoiseConfig, keymap: &Keymap) -> Vec<String> {
     let mut modes: Vec<String> = Vec::new();
-    for binding in &keymap.bindings {
-        if !modes.contains(&binding.mode) {
-            modes.push(binding.mode.clone());
+    let keys = keymap.bindings.iter().map(|b| &b.mode);
+    for mode in keys.chain(config.mouse_bindings.iter().map(|b| &b.mode)) {
+        if !modes.contains(mode) {
+            modes.push(mode.clone());
         }
     }
     modes

@@ -1,11 +1,14 @@
-//! What `bindsym`, `bindcode` and `bindswitch` bind: a key or a switch, and what it runs.
+//! What `bindsym`, `bindcode` and `bindswitch` bind: a key, a mouse button or a switch, and
+//! what it runs.
 
 use poise_input::Modifiers;
 use poise_wm::{NoEffect, ParseCommandError, parse_sway_commands};
 use xkbcommon::xkb;
 
 use super::Refused;
-use crate::bindings::{InputAction, Keybinding, SwitchBinding};
+use crate::bindings::{
+    InputAction, Keybinding, MouseBinding, MouseRegion, SwitchBinding, mouse_button,
+};
 
 pub(super) fn is_binding(line: &str) -> bool {
     let head = line.split_whitespace().next();
@@ -17,7 +20,18 @@ pub(super) fn is_binding(line: &str) -> bool {
     })
 }
 
-pub(super) fn parse_bindsym(line: &str, mode: &str) -> Result<Keybinding, Refused> {
+/// What a `bindsym` or `bindcode` line binds.
+pub(super) enum Bound {
+    Key(Keybinding),
+    Mouse(MouseBinding),
+}
+
+enum Trigger {
+    Key(String),
+    Button(u32),
+}
+
+pub(super) fn parse_bindsym(line: &str, mode: &str) -> Result<Bound, Refused> {
     let malformed = || Refused::Wrong(format!("expected `[flags] <keys> <command>`: {line}"));
     let (by_code, rest) = match line.strip_prefix("bindcode") {
         Some(rest) => (true, rest),
@@ -33,6 +47,12 @@ pub(super) fn parse_bindsym(line: &str, mode: &str) -> Result<Keybinding, Refuse
     let mut locked = false;
     let mut inhibited = false;
     let mut to_code = false;
+    // Without a flag a mouse binding is for title bars.
+    let mut on = MouseRegion {
+        title: true,
+        border: false,
+        contents: false,
+    };
 
     while cursor.starts_with("--") {
         let (flag, r) = cursor
@@ -45,7 +65,10 @@ pub(super) fn parse_bindsym(line: &str, mode: &str) -> Result<Keybinding, Refuse
             "--locked" => locked = true,
             "--inhibited" => inhibited = true,
             "--to-code" => to_code = true,
-            // `--no-warn`, `--input-device=...` and the mouse-only flags.
+            "--whole-window" => (on.border, on.contents) = (true, true),
+            "--border" => on.border = true,
+            "--exclude-titlebar" => on.title = false,
+            // `--no-warn` and `--input-device=...`.
             _ => {}
         }
         cursor = r.trim_start();
@@ -59,10 +82,33 @@ pub(super) fn parse_bindsym(line: &str, mode: &str) -> Result<Keybinding, Refuse
         return Err(malformed());
     }
 
-    let (modifiers, key) = parse_key_combo(combo, by_code)?;
+    let (modifiers, trigger) = parse_key_combo(combo, by_code)?;
     let action = command_to_action(cmd_str)?;
+    let key = match trigger {
+        Trigger::Key(key) => key,
+        Trigger::Button(button) => {
+            if on_tap {
+                return Err(Refused::Wrong("`--tap` is for keys".into()));
+            }
+            if matches!(
+                action,
+                InputAction::ApproveRequest | InputAction::RejectRequest
+            ) {
+                return Err(Refused::Wrong(format!("only a key can run `{cmd_str}`")));
+            }
+            return Ok(Bound::Mouse(MouseBinding {
+                mode: mode.to_string(),
+                modifiers,
+                button,
+                on_release,
+                on,
+                raw_command: cmd_str.to_string(),
+                action,
+            }));
+        }
+    };
 
-    Ok(Keybinding {
+    Ok(Bound::Key(Keybinding {
         mode: mode.to_string(),
         modifiers,
         key,
@@ -74,28 +120,18 @@ pub(super) fn parse_bindsym(line: &str, mode: &str) -> Result<Keybinding, Refuse
         to_code: to_code && !by_code,
         raw_command: cmd_str.to_string(),
         action,
-    })
+    }))
 }
 
-/// The modifiers and the key of a binding. A name that is neither is an error, so that a slip in
+/// The modifiers and the key or mouse button of a binding. A name that is neither is an error, so that a slip in
 /// a modifier does not bind the key alone.
-fn parse_key_combo(combo: &str, by_code: bool) -> Result<(Modifiers, String), Refused> {
+fn parse_key_combo(combo: &str, by_code: bool) -> Result<(Modifiers, Trigger), Refused> {
     let mut mods = Modifiers::NONE;
-    let mut keys: Vec<String> = Vec::new();
+    let mut keys: Vec<Trigger> = Vec::new();
     for part in combo.split('+').filter(|p| !p.is_empty()) {
-        if mods.add_named(part) {
-            continue;
+        if !mods.add_named(part) {
+            keys.push(parse_trigger(part, by_code)?);
         }
-        let key = if by_code {
-            keycode_key(part)
-        } else {
-            let name = part.to_ascii_lowercase();
-            let sym = xkb::keysym_from_name(&name, xkb::KEYSYM_CASE_INSENSITIVE);
-            (sym != xkb::Keysym::NoSymbol || is_mouse_button(&name)).then_some(name)
-        };
-        keys.push(key.ok_or_else(|| {
-            Refused::Wrong(format!("no key and no modifier has the name `{part}`"))
-        })?);
     }
     match keys.len() {
         1 => Ok((mods, keys.remove(0))),
@@ -108,42 +144,40 @@ fn parse_key_combo(combo: &str, by_code: bool) -> Result<(Modifiers, String), Re
     }
 }
 
-/// The key of a `bindcode`: an XKB keycode, written so that it cannot clash with a keysym name.
-pub(super) fn keycode_key(code: &str) -> Option<String> {
-    code.parse::<u32>().ok().map(poise_input::keycode_key)
+fn parse_trigger(part: &str, by_code: bool) -> Result<Trigger, Refused> {
+    let unknown = || Refused::Wrong(format!("no key and no modifier has the name `{part}`"));
+    if by_code {
+        let code = part.parse::<u32>().map_err(|_| unknown())?;
+        // BTN_LEFT and the buttons after it.
+        return Ok(if (0x110..0x118).contains(&code) {
+            Trigger::Button(code)
+        } else {
+            Trigger::Key(poise_input::keycode_key(code))
+        });
+    }
+    let name = part.to_ascii_lowercase();
+    if let Some(button) = mouse_button(&name) {
+        return Ok(Trigger::Button(button));
+    }
+    if name.starts_with("btn_") || name.starts_with("button") {
+        return Err(Refused::Wrong(format!(
+            "no mouse button has the name `{part}`: there are `button1` to `button9`, and names \
+             such as `BTN_FORWARD`"
+        )));
+    }
+    match xkb::keysym_from_name(&name, xkb::KEYSYM_CASE_INSENSITIVE) {
+        xkb::Keysym::NoSymbol => Err(unknown()),
+        _ => Ok(Trigger::Key(name)),
+    }
 }
 
-fn is_mouse_button(name: &str) -> bool {
-    name.starts_with("btn_")
-        || name
-            .strip_prefix("button")
-            .is_some_and(|n| n.parse::<u32>().is_ok())
-}
-
-/// What the flags and the key of a binding ask for and do not get.
+/// What the flags of a binding ask for and do not get.
 pub(super) fn binding_without_effect(options: &str) -> Vec<NoEffect> {
     let mut found = Vec::new();
     if options.contains(" --input-device=") {
         found.push(NoEffect {
             what: "--input-device",
             instead: "the binding is for every device",
-        });
-    }
-    let by_code = options.starts_with("bindcode");
-    let combo = options.split_whitespace().last().unwrap_or_default();
-    let mouse_button = combo.split('+').any(|part| {
-        if by_code {
-            // BTN_LEFT and the buttons after it.
-            part.parse::<u32>()
-                .is_ok_and(|code| (0x110..0x118).contains(&code))
-        } else {
-            is_mouse_button(&part.to_ascii_lowercase())
-        }
-    });
-    if mouse_button {
-        found.push(NoEffect {
-            what: "bindings to mouse buttons",
-            instead: "only keys, gestures and switches run a command",
         });
     }
     found

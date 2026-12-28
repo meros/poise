@@ -21,6 +21,7 @@ use crate::ShellI3;
 use crate::hold::{Owner, Why};
 use crate::overview::Target;
 
+mod mouse_bindings;
 mod sight;
 
 const LEFT: u32 = 0x110;

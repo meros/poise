@@ -247,7 +247,6 @@ gaps inner 7
             (3, "border csd"),
             (4, "mouse_warping"),
             (6, "hide_edge_borders vertical|horizontal|both"),
-            (10, "bindings to mouse buttons"),
             (12, "--input-device"),
             (19, "title_format with %title and the like"),
             (20, "[instance] and [id]"),
@@ -268,7 +267,8 @@ gaps inner 7
     assert_eq!(cfg.window_rules[0].border_none, Some(false));
     assert_eq!(cfg.window_rules[0].title_format, None);
     assert_eq!(cfg.window_assigns.len(), 1);
-    assert_eq!(cfg.custom_keybindings.len(), 8);
+    assert_eq!(cfg.custom_keybindings.len(), 6);
+    assert_eq!(cfg.mouse_bindings.len(), 2);
     assert_eq!(cfg.gesture_bindings.len(), 1);
     assert_eq!(cfg.switch_bindings.len(), 1);
 }
@@ -512,4 +512,63 @@ fn two_lines_of_sways_for_one_gesture_are_a_warning() {
         "bindgesture swipe:3:up focus parent\nbindgesture swipe:3:horizontal poise_follow strip workspace\n\
          bindgesture swipe:3 nop",
     );
+}
+
+#[test]
+fn a_binding_to_a_mouse_button_says_which_and_where() {
+    use poise_config::MouseRegion;
+    use poise_config::bindings::{SCROLL_RIGHT, SCROLL_UP};
+    let bound = |line: &str| {
+        let parsed = parse_sway_config_with_base(line, None, None);
+        assert_eq!(parsed.warnings, [], "{line}");
+        assert!(parsed.config.custom_keybindings.is_empty(), "{line}");
+        let [b] = &parsed.config.mouse_bindings[..] else {
+            panic!("{line}: {:?}", parsed.config.mouse_bindings);
+        };
+        b.clone()
+    };
+    for (name, button) in [
+        ("button1", 0x110),
+        ("button2", 0x112),
+        ("button3", 0x111),
+        ("button4", SCROLL_UP),
+        ("Button7", SCROLL_RIGHT),
+        ("button8", 0x113),
+        ("button9", 0x114),
+        ("BTN_RIGHT", 0x111),
+        ("BTN_FORWARD", 0x115),
+    ] {
+        assert_eq!(bound(&format!("bindsym {name} kill")).button, button);
+    }
+    let by_code = bound("bindcode --release Mod4+273 kill");
+    assert_eq!((by_code.button, by_code.on_release), (0x111, true));
+    assert!(by_code.modifiers.super_key);
+
+    let on = |flags: &str| {
+        let MouseRegion {
+            title,
+            border,
+            contents,
+        } = bound(&format!("bindsym {flags} button2 kill")).on;
+        (title, border, contents)
+    };
+    assert_eq!(on(""), (true, false, false));
+    assert_eq!(on("--border"), (true, true, false));
+    assert_eq!(on("--whole-window"), (true, true, true));
+    assert_eq!(on("--exclude-titlebar --whole-window"), (false, true, true));
+    assert_eq!(on("--border --exclude-titlebar"), (false, true, false));
+}
+
+#[test]
+fn a_mouse_binding_that_can_not_be_is_an_error() {
+    for (line, says) in [
+        ("bindsym button10 kill", "no mouse button"),
+        ("bindsym BTN_NOWHERE kill", "no mouse button"),
+        ("bindsym --tap button2 kill", "is for keys"),
+        ("bindsym --whole-window button2 poise_approve", "only a key"),
+    ] {
+        let all = errors(line);
+        assert!(all.len() == 1 && all[0].contains(says), "{line}: {all:?}");
+    }
+    assert!(only("bindsym button1+button2 kill").contains("more than one key"));
 }

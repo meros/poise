@@ -195,7 +195,8 @@ Colours are `#rrggbb` or `#rrggbbaa`.
 | --- | --- |
 | `set`, `include` | As sway |
 | `exec`, `exec_always` | As sway. `exec_always` runs again at a `reload` |
-| `bindsym`, `bindcode` | As sway, with `--release`, `--locked`, `--inhibited`, `--to-code` and `--no-repeat`. Not for one device, nor for mouse buttons |
+| `bindsym`, `bindcode` | As sway, with `--release`, `--locked`, `--inhibited`, `--to-code` and `--no-repeat`. Not for one device |
+| `bindsym`, `bindcode` for mouse buttons | As sway: `button1` to `button9`, names such as `BTN_FORWARD`, or a button's code. `button4` to `button7` are the wheel up, down, left and right. The command is about the window below the pointer. Without a flag it works on title bars, with `--border` on borders too, and with `--whole-window` everywhere on a window and on an empty workspace. `--exclude-titlebar` takes the title bars away: `bindsym --whole-window $mod+button4 workspace prev`. See also [what differs](SWAY_PARITY.md#mouse-buttons) |
 | `bindsym --tap`, `bindcode --tap` | Only in Poise. Runs when the key comes up within 400 ms and no other key, click, scroll or swipe came in between: `bindsym --tap Super_L poise_overview` |
 | `bindswitch` | As sway, with `--locked` |
 | `bindgesture`, `unbindgesture` | As sway, with `--exact`. Not for one device. Poise adds `poise_follow`: see [Touchpad gestures](#touchpad-gestures) |
@@ -474,7 +475,6 @@ when a command failed, as `swaymsg` does.
 | `default_border normal` | Read as `pixel`: a tile has no title bar. The width counts |
 | `default_border csd`, `default_floating_border csd` | Read as `normal`: an app that wants its own title bar has it |
 | The colour after the picture in `output <name> bg` | The space that the picture leaves free keeps the default colour |
-| `bindsym` and `bindcode` for mouse buttons | Nothing |
 | `--input-device` for `bindsym`, `bindcode` and `bindgesture` | The binding is for every device |
 | The criteria `[instance=...]` and `[id=...]` | They match no window |
 | `shadows`, `blur_xray` and `liquid_glass_debug` in `layer_effects` | Nothing |
@@ -584,6 +584,7 @@ window_rules = []
 window_assigns = []
 workspace_outputs = []
 custom_keybindings = []
+mouse_bindings = []
 switch_bindings = []
 gesture_bindings = []
 swipe_follows = []

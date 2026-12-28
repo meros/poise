@@ -25,7 +25,7 @@ pub(crate) const DOUBLE_CLICK_PX: f32 = 4.0;
 /// How far the wheel turns over a tab bar before the next tab is active.
 const TAB_SCROLL_THRESHOLD: f64 = 10.0;
 
-const BTN_LEFT: u32 = 0x110;
+pub(crate) const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 pub(crate) const BTN_MIDDLE: u32 = 0x112;
 

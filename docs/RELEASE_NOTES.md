@@ -29,6 +29,9 @@ version; older versions get none, and no support is promised ([../CONTRIBUTING.m
   `move workspace to output` to the output where it is already focuses that window.
 - **Push-to-talk and other shortcuts of apps:** An app can have keys that work while you use another one.
   Poise asks you first. See [GLOBAL_SHORTCUTS.md](GLOBAL_SHORTCUTS.md).
+- **Bindings for mouse buttons:** `bindsym` and `bindcode` take mouse buttons and the wheel, as in sway:
+  `bindsym --whole-window $mod+button4 workspace prev`. If your config has such lines, they did
+  nothing before and work now. A button that does not exist, such as `button10`, is an error.
 - **Tabs to tiles and back:** A window that was behind a tab now fades in on its tile, and fades out
   there on the way back, instead of flying between the two.
 - **Style of Poise's own parts:** `poise_style`, or `[appearance.parts]`, sets the colours, corners, font

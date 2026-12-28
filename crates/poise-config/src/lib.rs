@@ -17,7 +17,8 @@ use std::collections::BTreeMap;
 
 pub use appearance::{AppearanceConfig, Explicit, Motion};
 pub use bindings::{
-    GestureBinding, GestureOutcome, InputAction, Keybinding, Keymap, SwitchBinding, default_keymap,
+    GestureBinding, GestureOutcome, InputAction, Keybinding, Keymap, MouseBinding, MouseRegion,
+    SwitchBinding, default_keymap,
 };
 use poise_input::{KeyCombo, Modifiers};
 pub use poise_shell::DeviceSettings;
@@ -283,6 +284,8 @@ pub struct PoiseConfig {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub private_layers: BTreeMap<String, bool>,
     pub custom_keybindings: Vec<Keybinding>,
+    /// Those of `bindsym` and `bindcode` that name a mouse button.
+    pub mouse_bindings: Vec<MouseBinding>,
     pub switch_bindings: Vec<SwitchBinding>,
     /// Sway `bindgesture` touchpad gesture bindings.
     pub gesture_bindings: Vec<GestureBinding>,
@@ -370,6 +373,7 @@ impl Default for PoiseConfig {
             layer_effects: BTreeMap::new(),
             private_layers: BTreeMap::new(),
             custom_keybindings: Vec::new(),
+            mouse_bindings: Vec::new(),
             switch_bindings: Vec::new(),
             gesture_bindings: Vec::new(),
             swipe_follows: Vec::new(),
