@@ -19,6 +19,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Not released yet
 
+- **The bar when you switch to something fullscreen:** The workspace that comes now covers the bar, and one that
+  goes uncovers it, as when a window becomes fullscreen. Before, the bar stayed on top and was gone from one
+  frame to the next. It follows your fingers in a swipe, and stays away between two fullscreen workspaces.
 - **Blur for apps and panels that ask for it:** Poise speaks `ext_background_effect_v1`. Shells such as Noctalia, and
   apps that use it, get a blur behind their translucent parts without a line in your config. `layer_effects` with
   `blur disable` turns it off for one panel ([PANELS.md](PANELS.md#wayland-protocols)).

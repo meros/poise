@@ -9,6 +9,10 @@
 //! - it is drawn above all of that, on the way back too, until it is in its place;
 //! - its border, corners and shadow are part of its geometry, so they go as far as it has come.
 //!
+//! A workspace that comes or goes with something fullscreen on it does the same with the panels:
+//! they stay in their place, and it slides or fades above them ([`OverPanels`]). Between two of
+//! them the panels stay away.
+//!
 //! When the window covers its output and lets nothing through, the panels go unseen, and what is
 //! below is back at once when it leaves. Through a translucent one all of it shows, so there it
 //! fades. At rest nothing of this is left: no node is drawn below a fullscreen window, so it can
@@ -16,12 +20,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use poise_desktop::{Desktop, Group, GroupId, Item, ItemKey, Panels, Placement, Shown, SpaceId};
+use poise_desktop::{
+    Desktop, Group, GroupId, Item, ItemKey, OverPanels, Panels, Placement, Shown, SpaceId,
+};
 use poise_math::Rect;
 use poise_scene::SceneGraph;
 use poise_shell::World;
 use poise_types::{OutputId, WindowId};
 
+use crate::passage::Part;
 use crate::reconciler::SceneReconciler;
 
 /// How long what something fullscreen covers takes to fade, out or in.
@@ -30,6 +37,9 @@ const FADE_MS: f32 = 120.0;
 const Z_PANELS: i32 = 480;
 /// The same where the window is drawn in the group of its space, which is below the tiles.
 const Z_PANELS_LOW: i32 = -90;
+
+/// A space that shows more than this lets nothing through that anyone sees.
+const WHOLE: f32 = 0.98;
 
 /// Whether `drawn` covers all of `place`, but for a pixel at its edges.
 fn fills(drawn: Rect, place: Rect) -> bool {
@@ -94,6 +104,13 @@ pub(crate) struct Covers {
     /// The same for the blur behind the windows that are fullscreen themselves, or were.
     blurs: BTreeMap<WindowId, Shade>,
     panels: BTreeMap<OutputId, Panels>,
+    /// The spaces above the panels.
+    pub(crate) over: OverPanels,
+    /// Outputs that such a space covered at rest as of the last pass, and whether it lets the
+    /// panels through.
+    rested: BTreeMap<OutputId, bool>,
+    /// Outputs where such a space moves, and whether their panels fade meanwhile.
+    moving: BTreeMap<OutputId, bool>,
     /// A crossing or a blur ended with this pass: its window is drawn once more, as at rest, and
     /// so is what was drawn above or below it.
     pub(crate) ended: bool,
@@ -103,8 +120,14 @@ impl Covers {
     /// Whether something comes, goes, or is still seen below what came.
     pub(crate) fn running(&self) -> bool {
         !self.crossings.is_empty()
-            || !self.under.is_empty()
-            || !self.panels.is_empty()
+            || self
+                .under
+                .keys()
+                .any(|o| self.moving.get(o) != Some(&false))
+            || self
+                .panels
+                .keys()
+                .any(|o| self.moving.get(o) != Some(&false))
             || !self.shades.is_empty()
             || !self.blurs.is_empty()
     }
@@ -272,7 +295,12 @@ impl SceneReconciler {
                 covers.under.entry(id).or_insert(Shade::at(0.0));
             }
         }
+        self.step_moving(&mut covers, desktop, world, scene, now_ms);
+        let (over, moving) = (&covers.over, &covers.moving);
         covers.under.retain(|id, under| {
+            if moving.contains_key(id) {
+                return true;
+            }
             let Some(output) = world.output(*id) else {
                 return false;
             };
@@ -282,6 +310,7 @@ impl SceneReconciler {
                     p.in_fullscreen
                         && p.shown == Shown::Normal
                         && p.place().intersects(output.rect)
+                        && p.space.is_none_or(|s| over.on(*id).any(|o| o == s))
                         && on_screen(p)
                 })
                 .collect();
@@ -322,6 +351,71 @@ impl SceneReconciler {
             under.opacity > 0.0 || !rests
         });
         self.covers = covers;
+    }
+
+    /// How the panels of each output fade while a space with something fullscreen moves over it.
+    fn step_moving(
+        &self,
+        covers: &mut Covers,
+        desktop: &Desktop,
+        world: &World,
+        scene: &SceneGraph,
+        now_ms: u64,
+    ) {
+        let before = std::mem::take(&mut covers.rested);
+        covers.moving.clear();
+        for (id, output) in world.outputs() {
+            let on: BTreeSet<SpaceId> = covers.over.on(id).collect();
+            if on.is_empty() {
+                continue;
+            }
+            let mut full = desktop.placements().filter(|p| {
+                p.in_fullscreen
+                    && p.shown == Shown::Normal
+                    && p.space.is_some_and(|s| on.contains(&s))
+            });
+            let several = |s: &SpaceId| {
+                let mut here = desktop
+                    .placements()
+                    .filter(|p| p.in_fullscreen && p.shown == Shown::Normal && p.space == Some(*s));
+                here.nth(1).is_some()
+            };
+            let through =
+                on.iter().any(several) || full.any(|p| self.lets_through(p.window, scene));
+            let mut spaces = on.iter().filter_map(|s| desktop.space(*s));
+            if spaces.all(|s| self.space_has_arrived(s, scene)) {
+                covers.rested.insert(id, through);
+                continue;
+            }
+            // Where one fades out and another one in, both let everything through.
+            let fades = on.iter().any(|s| self.passages.fades(*s));
+            let gone = covers
+                .under
+                .get(&id)
+                .map_or(before.contains_key(&id), |u| u.to <= 0.0);
+            let rises = |s| self.passages.part(s) == Some(Part::Rises);
+            let between = fades && (on.len() > 1 || gone && on.iter().any(|s| rises(*s)));
+            let whole = |s: &SpaceId| {
+                let view = self.space_group(*s).and_then(|g| scene.node_view(g));
+                view.is_none_or(|v| v.opacity > WHOLE)
+            };
+            let covered = covers.over.cover(id, output.rect) && on.iter().all(whole);
+            let away = between || covered && through;
+            let unseen = |&&was: &&bool| was || between;
+            let start = if before.get(&id).filter(unseen).is_some() {
+                0.0
+            } else {
+                1.0
+            };
+            let under = covers.under.entry(id).or_insert(Shade::at(start));
+            let to = if away { 0.0 } else { 1.0 };
+            if !self.config.moves() || covered && !through {
+                *under = Shade::at(to);
+            } else {
+                under.step(to, now_ms);
+            }
+            covers.moving.insert(id, under.running());
+        }
     }
 
     /// Whether what is below `window` can be seen through it.
@@ -523,7 +617,7 @@ impl SceneReconciler {
             panels.insert(
                 id,
                 Panels::Under {
-                    z: if at_root == Some(false) {
+                    z: if at_root == Some(false) && self.covers.over.on(id).next().is_none() {
                         Z_PANELS_LOW
                     } else {
                         Z_PANELS

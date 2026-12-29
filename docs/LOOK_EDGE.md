@@ -148,6 +148,8 @@ Animations show where a window went. Nothing moves while the desktop is at rest.
 - **Another workspace** comes forward in its place, from 94 % of its size, while the old one steps
   back and fades. Nothing slides in from a side, because workspaces are not left or right of each
   other. Only a swipe moves them sideways, with your fingers. Keys go to the new workspace at once.
+- **Panels stay in place** in all of this. A workspace with something fullscreen comes and goes above
+  them, and every other one below them. Behind a translucent window they fade once it covers them.
 - **The overview and the workspace switcher** bring in what was out of sight from its place in the grid
   or the row, whatever showed it before. What you still see goes on from where it is.
 - **A workspace that moves to another screen** travels there as one sheet, above everything else.

@@ -930,3 +930,89 @@ fn windows_that_come_and_go() {
     film(&mut clients, "turned-a", "layout splith", 96);
     film(&mut clients, "turned-b", "layout tabbed", 480);
 }
+
+/// A bar while something fullscreen comes and goes: a window that becomes it, a switch by key, and
+/// fingers that go there, half way back and there. 125 frames a second, raw in one file each, as
+/// in [`windows_that_come_and_go`].
+#[test]
+#[ignore = "draws pictures; see the module docs"]
+fn a_bar_and_something_fullscreen() {
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+    let dir = PathBuf::from(std::env::var("POISE_EDGE_SHOT_DIR").expect("POISE_EDGE_SHOT_DIR"));
+    std::fs::create_dir_all(&dir).expect("the folder for the pictures");
+    let mut config = poise_config::PoiseConfig {
+        xwayland: poise_config::XwaylandMode::Disable,
+        ..poise_config::PoiseConfig::default()
+    };
+    config.wallpaper.path = Some("#3a4048".into());
+    config.wallpaper.mode = "solid_color".to_string();
+    let comp = HeadlessCompositor::start_with_gles(1000, 640, config, true);
+    let mut bar = WaylandTestClient::connect(&comp.wayland_socket);
+    let top = Anchor::Top | Anchor::Left | Anchor::Right;
+    bar.open_layer_surface_anchored("bar", top, 0, 32, 32);
+    bar.state.last_configure_size = Some((1000, 32));
+    bar.commit_solid_shm_buffer(0xFFE0_A030);
+    let mut clients: Vec<(WaylandTestClient, [u8; 3], [u8; 3])> = Vec::new();
+    let run = |command: &str| {
+        let reply = comp.run_command(command);
+        assert!(!reply.contains("\"success\": false"), "{command}: {reply}");
+    };
+    let answer = |clients: &mut Vec<(WaylandTestClient, [u8; 3], [u8; 3])>| {
+        for (client, paper, ink) in clients.iter_mut() {
+            client.pump(Duration::from_millis(20));
+            draw_text(client, *paper, *ink);
+        }
+    };
+    let settle = |clients: &mut Vec<(WaylandTestClient, [u8; 3], [u8; 3])>| {
+        for _ in 0..3 {
+            answer(clients);
+            (0..30).for_each(|_| comp.tick_ms(16.0));
+        }
+    };
+    for (ws, title, paper, ink) in [
+        ("1", "editor", [250, 249, 246], [60, 90, 140]),
+        ("1", "terminal", [40, 40, 40], [168, 153, 132]),
+        ("2", "film", [22, 44, 60], [120, 180, 200]),
+    ] {
+        run(&format!("workspace {ws}"));
+        let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+        client.open_toplevel(title, title);
+        clients.push((client, paper, ink));
+        settle(&mut clients);
+    }
+    run("fullscreen enable; workspace 1");
+    settle(&mut clients);
+
+    let film = |frames: &mut Vec<u8>, n: usize, each: &dyn Fn(usize)| {
+        for i in 0..n {
+            each(i);
+            comp.tick_ms(8.0);
+            frames.extend_from_slice(&comp.capture().data);
+        }
+    };
+    let save = |name: &str, frames: Vec<u8>| {
+        std::fs::write(dir.join(format!("{name}.rgba")), frames).expect("write the frames");
+    };
+    for (name, there, back) in [
+        ("toggle", "fullscreen enable", "fullscreen disable"),
+        ("key", "workspace 2", "workspace 1"),
+    ] {
+        let mut frames = Vec::new();
+        for command in [there, back] {
+            run(command);
+            answer(&mut clients);
+            film(&mut frames, 90, &|_| {});
+        }
+        save(name, frames);
+        settle(&mut clients);
+    }
+    let mut frames = Vec::new();
+    run("poise_gesture_begin swipe 4");
+    let go = |dx: i32| move |_: usize| run(&format!("poise_gesture_update {dx} 0"));
+    film(&mut frames, 70, &go(-10));
+    film(&mut frames, 45, &go(10));
+    film(&mut frames, 40, &go(-14));
+    run("poise_gesture_end");
+    film(&mut frames, 60, &|_| {});
+    save("swipe", frames);
+}

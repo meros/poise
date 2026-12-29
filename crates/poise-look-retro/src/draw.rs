@@ -16,6 +16,11 @@ use crate::{Input, OutputInfo, menu, overview, window};
 
 /// Below the surfaces of the `background` layer, such as a wallpaper program.
 const BACKGROUND_Z: i32 = -1000;
+/// Panels below something fullscreen that moves, that itself, and what the pointer carries: above
+/// all other spaces, below the `top` layer.
+pub(crate) const PANELS_Z: i32 = 480;
+const ABOVE_PANELS_Z: i32 = 490;
+const CARRIED_Z: i32 = 496;
 
 pub(crate) fn wants(
     tools: Tools<'_>,
@@ -36,7 +41,14 @@ pub(crate) fn wants(
         };
         let grid = Grid::new(Point::new(output.rect.x, output.rect.y), output.scale);
         let view = space_transform(space, grid);
-        out.push(space_node(space, view));
+        let mut node = space_node(space, view);
+        let mut items = desktop.placements();
+        if items.any(|p| p.space == Some(space.id) && p.carried.is_some()) {
+            node.z = Some(CARRIED_Z);
+        } else if (input.above)(space.id) {
+            node.z = Some(ABOVE_PANELS_Z);
+        }
+        out.push(node);
         let previews = || {
             let mine = |p: &&Preview| p.space == Some(space.id);
             desktop.previews.iter().filter(mine)

@@ -142,6 +142,7 @@ impl Stage {
             surface: &|w| surfaces.get(&w).copied(),
             menu: None,
             shell_menu: false,
+            above: &|_| false,
         };
         look.scene(&input, &mut self.scene)
     }

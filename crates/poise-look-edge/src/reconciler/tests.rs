@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
-use poise_desktop::PreviewKind;
+use poise_desktop::{Panels, PreviewKind};
 use poise_math::{Mat4, Point, Srgba};
 use poise_presence::Presence;
 use poise_scene::{BufferHandle, TextFont};
@@ -553,7 +553,7 @@ fn a_workspace_beside_another_comes_in_from_where_it_is_told() {
 }
 
 #[test]
-fn a_moved_fullscreen_workspace_drops_below_top_and_comes_back() {
+fn a_moved_fullscreen_workspace_is_above_the_panels_and_comes_back() {
     let mut wm = WmState::new();
     let out_rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
     wm.add_output("eDP-1", out_rect, 1.0);
@@ -587,11 +587,17 @@ fn a_moved_fullscreen_workspace_drops_below_top_and_comes_back() {
         .space_group(space)
         .expect("a moved space has a group");
     assert_eq!(g_tx.parent, Some(space_group));
+    // Panels are drawn below it, what stays above something fullscreen is above it too.
     let z = scene.get(space_group).unwrap().z_index;
+    let output = *wm.outputs.keys().next().unwrap();
+    let Some(Panels::Under { z: panels, opacity }) = reconciler.covers.panels(output) else {
+        panic!("the panels are below it");
+    };
     assert!(
-        z < 100,
-        "transformed fullscreen must drop below Top/Overlay layers, got z={z}"
+        panels < z && z < 500,
+        "panels at {panels}, workspace at {z}"
     );
+    assert_eq!(opacity, 1.0);
     let paint_tx = scene.collect_paint_order();
     let surf_id = reconciler.node_for_window(fs_win).unwrap();
     let r_tx = paint_tx.iter().find(|n| n.id == surf_id).unwrap();
@@ -614,6 +620,9 @@ fn a_moved_fullscreen_workspace_drops_below_top_and_comes_back() {
     );
     assert!(g_restored.transform.is_identity());
     assert_eq!(g_restored.only_output, None);
+    // Nothing is left to draw or to wait for, so the window can go straight to the display.
+    assert_eq!(reconciler.covers.panels(output), None);
+    assert!(!reconciler.has_running_effects());
     let r_restored = scene
         .collect_paint_order()
         .iter()

@@ -3,14 +3,53 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 
-use poise_desktop::{Desktop, Look, LookMetrics, Panels, PartAt, Surroundings};
+use poise_desktop::{
+    Desktop, Look, LookMetrics, Motion, Panels, PartAt, Shown, Space, Surroundings, View,
+};
 use poise_math::{Point, Srgba};
 use poise_scene::{SceneGraph, SceneNodeId, SurfaceId};
 use poise_shell::World;
 use poise_types::{Material, OutputId, PartStyle, StyledPart, WindowId};
 
+use crate::draw::PANELS_Z;
 use crate::theme::Rgb;
 use crate::{Input, OutputInfo, RetroLook, Target};
+
+impl RetroLook {
+    /// Panels stay where they are while spaces move, below what is fullscreen in one of them. Here
+    /// nothing fades: they are away while such spaces cover all of the output.
+    fn step_over_panels(&mut self, desktop: &Desktop, world: &World) {
+        self.over.step(desktop, world, |space| {
+            let shows = space.view.is_visible();
+            shows.then(|| (space.camera(), Some(space.clip)))
+        });
+        self.moving.clear();
+        let is_full = |s: &&Space| {
+            let mut windows = desktop.placements();
+            windows.any(|p| p.space == Some(s.id) && p.in_fullscreen && p.shown == Shown::Normal)
+        };
+        let at_rest = |s: &Space| s.picture.is_none() && s.view.same_place(&View::REST);
+        for space in desktop.spaces.iter().filter(is_full) {
+            // In its place it hides the panels as always.
+            if !space.view.is_visible() || at_rest(space) && space.view.motion != Motion::Follow {
+                continue;
+            }
+            for (id, output) in world.outputs() {
+                let under = |opacity| Panels::Under {
+                    z: PANELS_Z,
+                    opacity,
+                };
+                if self.over.on(id).next().is_some() {
+                    let covered = self.over.cover(id, output.rect);
+                    self.moving
+                        .insert(id, under(if covered { 0.0 } else { 1.0 }));
+                } else if space.picture.is_some() && space.output == Some(id) {
+                    self.moving.insert(id, Panels::Above);
+                }
+            }
+        }
+    }
+}
 
 impl Look for RetroLook {
     /// The look's own: a panel's style (`poise_style`) would make another look of it.
@@ -89,6 +128,10 @@ impl Look for RetroLook {
                 scale: self.scales.get(&id).copied().unwrap_or(1.0),
             })
             .collect();
+        self.step_over_panels(desktop, world);
+        let over = std::mem::take(&mut self.over);
+        // At rest nothing is above anything: the menu of a fullscreen window is on top of it.
+        let moves = !self.moving.is_empty();
         let surfaces = std::mem::take(&mut self.surfaces);
         let menu = self.menu.take();
         let surface = |w: WindowId| surfaces.get(&w).copied();
@@ -98,9 +141,11 @@ impl Look for RetroLook {
             surface: &surface,
             menu: menu.as_ref(),
             shell_menu: self.shell_menu,
+            above: &|space| moves && over.contains(space),
         };
         self.scene(&input, scene);
         self.hold.drawn(desktop);
+        self.over = over;
         self.surfaces = surfaces;
         self.menu = menu;
     }
@@ -110,7 +155,8 @@ impl Look for RetroLook {
     }
 
     fn panels(&self, output: OutputId) -> Option<Panels> {
-        self.hold.panels(output)
+        let waits = self.hold.panels(output);
+        waits.or_else(|| self.moving.get(&output).copied())
     }
 
     fn bind_surface(&mut self, window: WindowId, surface: SurfaceId) {

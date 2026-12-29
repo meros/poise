@@ -427,7 +427,8 @@ impl ShellI3 {
         }
         let under = |o: &poise_wm::Output| match look.panels(o.id)? {
             Panels::Under { z, opacity } => {
-                let live = !self.wm.is_output_covered(o.id);
+                // In the overview and the switcher the panels are there to use.
+                let live = !self.wm.is_output_covered(o.id) || !self.stage.on_desktop();
                 Some((o.id, PanelsUnder { z, opacity, live }))
             }
             Panels::Above | Panels::Hidden => None,

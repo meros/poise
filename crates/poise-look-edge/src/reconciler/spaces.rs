@@ -1,9 +1,9 @@
 //! The spaces of the desktop: which are seen, which are drawn moved or scaled in a group of their
 //! own, and how high each item of them lies.
 
-use poise_desktop::{Desktop, FrameKind, Item, Motion, Shown, SpaceId, View};
+use poise_desktop::{Desktop, FrameKind, Item, Motion, Shown, Space, SpaceId, View};
 use poise_math::Rect;
-use poise_scene::{SceneGraph, SceneNodeId, SceneNodeKind, Transition};
+use poise_scene::{NodeView, SceneGraph, SceneNodeId, SceneNodeKind, Transition};
 use poise_shell::{Edges, World};
 use poise_types::{OutputId, WindowId};
 
@@ -27,6 +27,16 @@ const Z_STEP: i32 = 4;
 
 /// Spaces that show moved are drawn in a group of their own, from here, above the `bottom` layer.
 const Z_SPACES: (i32, i32) = (-80, -11);
+
+/// Those with something fullscreen, above the panels and all other spaces, below what is
+/// fullscreen in its place.
+const Z_SPACES_FULL: (i32, i32) = (485, 494);
+
+/// What goes to another output while one of those is seen: above everything, as always.
+const Z_TRAVELS_OVER_FULL: i32 = 495;
+
+/// What the pointer carries, above them.
+const Z_CARRIED: i32 = 496;
 
 /// What the look drew of one space last time.
 #[derive(Debug, Clone, Copy)]
@@ -364,8 +374,16 @@ impl SceneReconciler {
             );
         }
 
-        // Spaces that show moved are below what is at the root, in the order of their items.
+        self.step_over_panels(desktop, world, scene);
+
+        // Spaces that show moved are below what is at the root, in the order of their items. One
+        // with something fullscreen is above the panels, as that is when it does not move.
         let mut z = Z_SPACES.0;
+        let mut z_full = Z_SPACES_FULL.0;
+        let carried: Vec<SpaceId> = (desktop.placements())
+            .filter(|p| p.carried.is_some())
+            .filter_map(|p| p.space)
+            .collect();
         let mut placed: Vec<SpaceId> = Vec::new();
         // What goes to another output is above all of them.
         let spaces = |travels: bool| {
@@ -385,6 +403,16 @@ impl SceneReconciler {
                 continue;
             }
             placed.push(space);
+            let is_full = self.covers.over.contains(space);
+            let height = if carried.contains(&space) {
+                Z_CARRIED
+            } else if self.passages.travels(Some(space)) && z_full > Z_SPACES_FULL.0 {
+                Z_TRAVELS_OVER_FULL
+            } else if is_full {
+                z_full
+            } else {
+                z
+            };
             // The clip parent stacks among the root's children; the group keeps the same
             // height so that it reads as the space's.
             for node in [Some(group), self.space_clips.get(&space).copied()]
@@ -392,13 +420,52 @@ impl SceneReconciler {
                 .flatten()
             {
                 if let Some(n) = scene.get_mut(node)
-                    && n.z_index != z
+                    && n.z_index != height
                 {
-                    n.z_index = z;
+                    n.z_index = height;
                 }
             }
-            z = (z + 1).min(Z_SPACES.1);
+            if is_full {
+                z_full = (z_full + 1).min(Z_SPACES_FULL.1);
+            } else {
+                z = (z + 1).min(Z_SPACES.1);
+            }
         }
+    }
+
+    /// Which spaces lie above the panels, as they are drawn now.
+    fn step_over_panels(&mut self, desktop: &Desktop, world: &World, scene: &SceneGraph) {
+        let mut over = std::mem::take(&mut self.covers.over);
+        over.step(desktop, world, |space| {
+            let view = match self.space_groups.get(&space.id) {
+                Some(&group) => scene.node_view(group).unwrap_or(NodeView::REST),
+                None if space.view.is_visible() => return Some((space.camera(), Some(space.clip))),
+                None => return None,
+            };
+            // One that comes starts at nothing.
+            if !space.view.is_visible() && !sight::is_seen(view) {
+                return None;
+            }
+            let camera = View {
+                offset: view.offset,
+                scale: view.scale,
+                ..View::REST
+            };
+            let clip = self.space_clips.get(&space.id).and_then(|&c| scene.get(c));
+            Some((camera.camera(space.pivot), clip.and_then(|n| n.clip_rect)))
+        });
+        self.covers.over = over;
+    }
+
+    /// Whether `space` is drawn whole and in its place, and nothing holds it.
+    pub(crate) fn space_has_arrived(&self, space: &Space, scene: &SceneGraph) -> bool {
+        passage::shows_plainly(space)
+            && space.view.motion != Motion::Follow
+            && self.passages.part(space.id).is_none()
+            && self.space_groups.get(&space.id).is_none_or(|&group| {
+                scene.node_view_settled(group)
+                    && scene.node_view(group) == Some(sight::node_view(space.view))
+            })
     }
 
     /// The height of each item, in the order of `desktop.items`: by its place in that order,
@@ -439,7 +506,9 @@ impl SceneReconciler {
                 let seen: Option<&WindowVisualState> = self.window_visuals.get(&w);
                 seen.is_some_and(|v| v.last_visible && v.last_base_z >= Z_FULLSCREEN.0)
             };
-            if self.covers.stays_above(item, high) {
+            // What goes to another output is also above what is fullscreen and leaves its place.
+            let flies = self.passages.travels(item.space()) && !self.covers.over.is_empty();
+            if self.covers.stays_above(item, high) || flies {
                 let z = next[1];
                 next[1] = (z + Z_STEP).min(tops[1] - (Z_STEP - 1));
                 self.heights.push(z);

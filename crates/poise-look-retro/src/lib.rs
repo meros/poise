@@ -74,6 +74,8 @@ pub struct Input<'a> {
     /// The caller has a system menu for every window that can close, so the box of such a
     /// window is [`Part::Menu`] even when its WM has no menu of its own.
     pub shell_menu: bool,
+    /// The spaces drawn above the panels while they move.
+    pub above: &'a dyn Fn(poise_desktop::SpaceId) -> bool,
 }
 
 /// What is under a position of the last drawn scene.
@@ -112,6 +114,9 @@ pub struct RetroLook {
     pub shell_menu: bool,
     /// The engine's settle rule, as the retro look shows it.
     hold: hold::Hold,
+    /// The spaces above the panels, and how those are where one of them moves.
+    over: poise_desktop::OverPanels,
+    moving: BTreeMap<OutputId, poise_desktop::Panels>,
 }
 
 impl Default for RetroLook {
@@ -153,6 +158,8 @@ impl RetroLook {
             menu: None,
             shell_menu: false,
             hold: hold::Hold::default(),
+            over: poise_desktop::OverPanels::default(),
+            moving: BTreeMap::new(),
         };
         look.base = look.metrics(1.0);
         look
