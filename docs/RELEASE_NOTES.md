@@ -26,6 +26,8 @@ version; older versions get none, and no support is promised ([../CONTRIBUTING.m
   Click it to go there, drag it to move it. See [PINS.md](PINS.md).
 - **Fullscreen on all screens:** A window made fullscreen on all screens inside a fullscreen container
   leaves that container fullscreen, as in sway: it covers its workspace again afterwards.
+- **Taskbar clicks:** A click on a window hidden in the scratchpad shows it, and a floating window that
+  comes forward, by a click or because its app asks, is raised above the others, as in sway.
 - **Small differences from sway, gone:** `resize set` works on a fullscreen window and sets its tile.
   A window that `swap` brings out of the scratchpad gets the focus, not the split it comes into. With
   a whole workspace focused, a new window opens beside the window that you used last, and

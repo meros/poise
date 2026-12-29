@@ -13,9 +13,10 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use poise_harness::common::{find_app, run};
 use poise_harness::shm::{shm_buffer, solid};
 use poise_harness::{HeadlessCompositor, WaylandTestClient, wait};
-use poise_ipc::{EventType, MessageType};
+use poise_ipc::{EventType, IpcTreeNode, MessageType};
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
@@ -420,6 +421,73 @@ fn wlr_foreign_toplevel_taskbar_lists_activates_and_sees_close() {
         "taskbar must see Beta closed"
     );
     alpha.pump(Duration::from_millis(20));
+}
+
+/// As in sway: a click shows a window hidden in the scratchpad, also one inside a container there,
+/// and raises a floating window that shows already.
+#[test]
+fn a_taskbar_click_brings_a_hidden_or_covered_window_forward() {
+    const ALPHA: &str = "org.poise.alpha";
+    for (what, arrange) in [
+        ("hidden", "[app_id=org.poise.alpha] move scratchpad"),
+        (
+            "hidden in a container",
+            "[app_id=org.poise.alpha] focus; splitv; focus parent; move scratchpad; [app_id=org.poise.beta] focus",
+        ),
+        (
+            "covered",
+            "[app_id=org.poise.alpha] floating enable; [app_id=org.poise.beta] floating enable; [app_id=org.poise.beta] focus",
+        ),
+    ] {
+        let comp = HeadlessCompositor::start(1280, 720);
+        let mut bar = DesktopClient::connect(&comp.wayland_socket);
+        let mut alpha = WaylandTestClient::connect(&comp.wayland_socket);
+        alpha.open_toplevel("Alpha", ALPHA);
+        let mut beta = WaylandTestClient::connect(&comp.wayland_socket);
+        beta.open_toplevel("Beta", "org.poise.beta");
+        assert!(
+            bar.pump_until(|s| s.toplevels.values().filter(|t| t.done > 0).count() == 2),
+            "{what}"
+        );
+        run(&comp, arrange);
+        let tree = serde_json::to_value(comp.get_tree()).expect("tree json");
+        assert_ne!(
+            find_focused(&tree).expect("focus")["app_id"],
+            ALPHA,
+            "{what}"
+        );
+
+        let (handle, _) = bar.toplevel_by_title("Alpha").expect("Alpha listed");
+        handle.activate(bar.state.seat.as_ref().expect("wl_seat"));
+        assert!(
+            bar.pump_until(|s| s
+                .toplevels
+                .values()
+                .any(|t| t.title == "Alpha" && t.activated)),
+            "{what}: the click gives the focus"
+        );
+        let tree = comp.get_tree();
+        let json = serde_json::to_value(&tree).expect("tree json");
+        assert_eq!(
+            find_focused(&json).expect("focus")["app_id"],
+            ALPHA,
+            "{what}"
+        );
+        // The last floating container is the topmost one.
+        let workspace = shown_workspace(&tree).expect("workspace 1");
+        let top = workspace
+            .floating_nodes
+            .last()
+            .expect("a floating container");
+        assert!(find_app(top, ALPHA).is_some(), "{what}: on top");
+    }
+}
+
+fn shown_workspace(node: &IpcTreeNode) -> Option<&IpcTreeNode> {
+    if node.node_type == "workspace" && node.name.as_deref() == Some("1") {
+        return Some(node);
+    }
+    node.nodes.iter().find_map(shown_workspace)
 }
 
 #[test]
