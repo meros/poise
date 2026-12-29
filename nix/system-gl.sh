@@ -2,7 +2,7 @@
 #
 # On NixOS, use the system Mesa under /run/opengl-driver like sway does: libgbm always loads the
 # system's dri_gbm backend, and a different Mesa in the same process segfaulted in GBM/EGL init
-# (shakedown of 2026-12-18). dev/run-tty.sh does the same for cargo-built binaries.
+# (shakedown of 2026-12-18). dev/run-tty.sh sources this too, for cargo-built binaries.
 #
 # EGL gets every driver that the system lists, in the system's order: NVIDIA's comes before Mesa's
 # where it is installed, and says no to a card that is not its own. nix/test-system-gl.sh checks it.

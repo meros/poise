@@ -103,23 +103,19 @@ export POISE_LOG="${POISE_LOG:-info,poise_backend=debug,smithay=warn}"
 
 # GL stack on NixOS. A cargo-built binary dlopens libEGL.so.1, which a TTY login (no dev shell)
 # cannot find, and the dev shell's Mesa must not mix with the system's dri_gbm backend (that
-# segfaults in GBM/EGL init). Use the system driver like sway does: libglvnd for libEGL.so.1, the
-# Mesa EGL vendor, GBM backend and DRI drivers under /run/opengl-driver.
+# segfaults in GBM/EGL init). Use the system driver like sway does: libglvnd for libEGL.so.1, and the
+# rest from /run/opengl-driver, as the package does (nix/system-gl.sh).
 if [[ -d /run/opengl-driver/lib ]]; then
     # Apps Poise launches get the values from before this block.
     source "$ROOT/dev/mark-gl-env.sh"
     GLVND="${POISE_LIBGLVND:-$(cd "$ROOT" && timeout 60 nix eval --raw --inputs-from . nixpkgs#libglvnd.out 2>/dev/null || true)}"
     if [[ -n "$GLVND" && -e "$GLVND/lib/libEGL.so.1" ]]; then
-        export LD_LIBRARY_PATH="$GLVND/lib:/run/opengl-driver/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        export LD_LIBRARY_PATH="$GLVND/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     else
         echo "run-tty: warning: libglvnd not found (set POISE_LIBGLVND); libEGL may fail to load" >&2
-        export LD_LIBRARY_PATH="/run/opengl-driver/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     fi
-    vendor=/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json
-    [[ -e "$vendor" ]] && export __EGL_VENDOR_LIBRARY_FILENAMES="$vendor"
-    [[ -d /run/opengl-driver/lib/gbm ]] && export GBM_BACKENDS_PATH=/run/opengl-driver/lib/gbm
-    [[ -d /run/opengl-driver/lib/dri ]] && export LIBGL_DRIVERS_PATH=/run/opengl-driver/lib/dri
-    unset GLVND vendor
+    source "$ROOT/nix/system-gl.sh"
+    unset GLVND
 fi
 unset WAYLAND_DISPLAY DISPLAY
 
