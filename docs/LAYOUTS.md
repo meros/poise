@@ -255,8 +255,8 @@ bindsym Mod4+Ctrl+0 poise_window_zoom reset
 - It belongs to the window and goes with it to other workspaces and layouts. A rule can set it:
   `for_window [app_id="foot"] poise_window_zoom 120`.
 - It wins over the zoom of the [stack](#zoom-out-the-stack-and-promote).
-- The app draws at the scale it is shown at, so text is sharp. X11 apps are not told the scale and
-  can look soft.
+- The app draws at the scale it is shown at, so text is sharp. X11 apps are not told this
+  scale and can look soft.
 - Borders and title bars keep their size.
 
 [`poise_zoom_modifier`](SETTINGS.md#sways-settings) changes the keys or turns the wheel off.

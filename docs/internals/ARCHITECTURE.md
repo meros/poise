@@ -331,8 +331,20 @@ of its own). A pointer that is exactly one of them is drawn from the theme, in t
 (`state/x11_pointer.rs`). Any other picture is the app's own and keeps its pixels.
 
 GTK and Qt apps are sharp at integer scales. With screens of different density, text is sized for the
-least dense one. Apps that ignore XSETTINGS, such as Wine and some Java programs, need settings of their
-own: `GDK_SCALE`, `QT_SCALE_FACTOR`, or Wine's DPI setting.
+least dense one. An app that ignores the scale would be tiny, so satellite can give a single window scale 1
+(`nix/patches/xwayland-satellite-apps-that-ignore-scale.patch`), and Poise enlarges it like any Wayland window
+of scale 1. The size, the pointer, touch and popups follow; relative motion is passed on as it is.
+
+- **Which apps:** those that have loaded Wine's X11 driver and whose prefix says 96 dpi, the default. Wine
+  and Proton read neither XSETTINGS nor `Xft.dpi`, only `LogPixels` in the prefix. Satellite reads
+  `/proc/<pid>/maps` and the registry files, once per process and for at most 100 ms. What it cannot read
+  counts as an app that knows the scale. `POISE_X11_ENLARGE` in the app's environment decides before all
+  this.
+- **Which windows keep their pixels:** a fullscreen one, so that a game draws every pixel of the screen, and
+  one that would not fit on any screen when enlarged. A popup or dialog of a normal window has the scale of
+  its parent.
+- **Pointers:** `state/x11_pointer.rs` compares the buffer of the window with its size on screen, and draws
+  the app's own pointer as much larger, with its hot spot.
 
 ## poise-host
 

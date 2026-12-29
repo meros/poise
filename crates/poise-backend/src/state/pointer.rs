@@ -76,9 +76,11 @@ impl PoiseState {
             let (x, y) = theme.hotspot;
             (theme.size, Point::new(x as f32 / scale, y as f32 / scale))
         } else if self.is_xwayland_surface(wl_surface) {
-            // The pixels of an X11 app are the output's, as in its windows.
-            let hotspot = Point::new(hotspot.x / scale, hotspot.y / scale);
-            ((buffer.width, buffer.height), hotspot)
+            // The pixels of an X11 app are the output's, or enlarged, as in the window it is over.
+            let enlarged = self.x11_pointer_enlarged(scale);
+            let pixels = |along: u32| (along as f32 * enlarged).round() as u32;
+            let hotspot = Point::new(hotspot.x * enlarged / scale, hotspot.y * enlarged / scale);
+            ((pixels(buffer.width), pixels(buffer.height)), hotspot)
         } else {
             let (w, h) = entry.placement().logical_size(buffer);
             let pixels = |along: f32| (along * scale).round().max(1.0) as u32;

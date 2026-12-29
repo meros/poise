@@ -38,7 +38,7 @@ tracing-subscriber = { workspace = true }
 [dev-dependencies]
 ash = { workspace = true }
 poise-wm = { workspace = true, features = ["test-support"] }
-x11rb = { workspace = true, features = ["render"] }
+x11rb = { workspace = true, features = ["render", "xfixes"] }
 
 # One program for all test files: see tests/main.rs.
 [[test]]

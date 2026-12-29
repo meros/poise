@@ -1,0 +1,590 @@
+Windows of apps that ignore the scale (Wine, Proton) get scale 1, so that the compositor enlarges
+them. See "HiDPI" in docs/internals/ARCHITECTURE.md.
+diff --git a/src/server/dispatch.rs b/src/server/dispatch.rs
+index c420a15..d641d8e 100644
+--- a/src/server/dispatch.rs
++++ b/src/server/dispatch.rs
+@@ -246,6 +246,7 @@ impl<S: X11Selection>
+                         server,
+                         viewport,
+                         scale: SurfaceScaleFactor(state.current_scale),
++                        preferred_scale: PreferredScaleFactor(state.current_scale),
+                     },
+                 );
+                 if let Some(f) = fractional {
+@@ -1037,9 +1038,15 @@ impl<S: X11Selection>
+                     .copied()
+                     .unwrap();
+ 
+-                state
+-                    .world
+-                    .spawn_at(entity, (client, server, surface_scale));
++                state.world.spawn_at(
++                    entity,
++                    (
++                        client,
++                        server,
++                        surface_scale,
++                        event::CurrentSurface::Xwayland(surf_key),
++                    ),
++                );
+             }
+             Request::Destroy => {
+                 client.destroy();
+diff --git a/src/server/event.rs b/src/server/event.rs
+index 7fe70c1..bf9daa7 100644
+--- a/src/server/event.rs
++++ b/src/server/event.rs
+@@ -51,12 +51,18 @@ use wayland_server::protocol::{
+ #[derive(Copy, Clone)]
+ pub(super) struct SurfaceScaleFactor(pub f64);
+ 
++/// What the compositor wants for the surface. [`SurfaceScaleFactor`], the scale that the surface has,
++/// differs from it for an app that ignores the scale.
++#[derive(Clone, Copy, Debug)]
++pub(super) struct PreferredScaleFactor(pub f64);
++
+ #[derive(hecs::Bundle)]
+ pub(super) struct SurfaceBundle {
+     pub client: client::wl_surface::WlSurface,
+     pub server: WlSurface,
+     pub viewport: WpViewport,
+     pub scale: SurfaceScaleFactor,
++    pub preferred_scale: PreferredScaleFactor,
+ }
+ 
+ #[derive(Debug)]
+@@ -102,7 +108,8 @@ impl Event for SurfaceEvents {
+                         factor
+                     );
+ 
+-                    entity.get::<&mut SurfaceScaleFactor>().unwrap().0 = factor;
++                    entity.get::<&mut PreferredScaleFactor>().unwrap().0 = factor;
++                    update_surface_scale(&state.world, target);
+ 
+                     if let Some(OnOutput(output)) = entity.get::<&OnOutput>().as_deref().copied() {
+                         if update_output_scale(
+@@ -231,14 +238,15 @@ impl SurfaceEvents {
+ 
+                     if state.fractional_scale.is_none() {
+                         let output_scale = output_data.get::<&OutputScaleFactor>().unwrap().get();
+-                        data.get::<&mut SurfaceScaleFactor>().unwrap().0 = output_scale;
++                        data.get::<&mut PreferredScaleFactor>().unwrap().0 = output_scale;
+                         drop(query);
++                        update_surface_scale(&state.world, target);
+                         update_surface_viewport(
+                             &state.world,
+                             state.world.query_one(target).unwrap(),
+                         );
+                     } else {
+-                        let scale = data.get::<&SurfaceScaleFactor>().unwrap();
++                        let scale = data.get::<&PreferredScaleFactor>().unwrap();
+                         if update_output_scale(
+                             state.world.query_one(on_output.0).unwrap(),
+                             OutputScaleFactor::Fractional(scale.0),
+@@ -398,11 +406,13 @@ impl SurfaceEvents {
+                 );
+ 
+                 let mut role = data.get::<&mut SurfaceRole>().unwrap();
++                let mut fullscreen_changed = false;
+                 if let SurfaceRole::Toplevel(Some(toplevel)) = &mut *role {
+                     let prev_fs = toplevel.fullscreen;
+                     toplevel.fullscreen =
+                         states.contains(&(u32::from(xdg_toplevel::State::Fullscreen) as u8));
+-                    if toplevel.fullscreen != prev_fs {
++                    fullscreen_changed = toplevel.fullscreen != prev_fs;
++                    if fullscreen_changed {
+                         state.connection.set_fullscreen(
+                             *data.get::<&x::Window>().unwrap(),
+                             toplevel.fullscreen,
+@@ -418,6 +428,10 @@ impl SurfaceEvents {
+                     height,
+                     ..Default::default()
+                 });
++                drop(role);
++                if fullscreen_changed {
++                    update_enlarged(&state.inner.world, target);
++                }
+             }
+             xdg_toplevel::Event::Close => {
+                 let window = *data.get::<&x::Window>().unwrap();
+@@ -482,6 +496,66 @@ impl SurfaceEvents {
+     }
+ }
+ 
++/// Decide anew whether the compositor enlarges a toplevel of an app that ignores the scale.
++/// Fullscreen has all pixels of the screen, and so has a window that would not fit the screen
++/// enlarged.
++pub(super) fn update_enlarged(world: &World, window: Entity) {
++    {
++        let entity = world.entity(window).unwrap();
++        let mut data = entity.get::<&mut WindowData>().unwrap();
++        let role = entity.get::<&SurfaceRole>();
++        let toplevel = match role.as_deref() {
++            Some(SurfaceRole::Toplevel(Some(toplevel))) => Some(toplevel),
++            _ => None,
++        };
++        // A size that the compositor gives on the way out of fullscreen is a logical one.
++        let given = toplevel
++            .and_then(|toplevel| toplevel.xdg.pending.as_ref())
++            .is_some_and(|pending| pending.width > 0 && pending.height > 0);
++        data.enlarged = data.attrs.ignores_scale
++            && !toplevel.is_some_and(|toplevel| toplevel.fullscreen)
++            && (given || fits_an_output(world, data.attrs.dims));
++    }
++    update_surface_scale(world, window);
++}
++
++/// Whether a window of this size in logical pixels fits a screen, or there is none to ask.
++fn fits_an_output(world: &World, dims: WindowDims) -> bool {
++    let mut outputs = world.query::<(&OutputDimensions, &OutputScaleFactor)>();
++    let mut outputs = outputs.iter().peekable();
++    outputs.peek().is_none()
++        || outputs.any(|(_, (output, scale))| {
++            let (width, height) = if output.rotated_90 {
++                (output.height, output.width)
++            } else {
++                (output.width, output.height)
++            };
++            f64::from(dims.width) * scale.get() <= f64::from(width)
++                && f64::from(dims.height) * scale.get() <= f64::from(height)
++        })
++}
++
++/// Give a surface, and the pointers on it, the scale that its app draws at.
++pub(super) fn update_surface_scale(world: &World, surface: Entity) {
++    let entity = world.entity(surface).unwrap();
++    let preferred = entity.get::<&PreferredScaleFactor>().unwrap().0;
++    let enlarged = entity.get::<&WindowData>().is_some_and(|w| w.enlarged);
++    let scale = if enlarged {
++        preferred.min(1.0)
++    } else {
++        preferred
++    };
++    entity.get::<&mut SurfaceScaleFactor>().unwrap().0 = scale;
++    for (_, (on, input_scale)) in world
++        .query::<(&CurrentSurface, &mut SurfaceScaleFactor)>()
++        .iter()
++    {
++        if matches!(on, CurrentSurface::Xwayland(on) if *on == surface) {
++            input_scale.0 = scale;
++        }
++    }
++}
++
+ pub(super) fn update_surface_viewport(
+     world: &World,
+     mut surface_query: hecs::QueryOne<(
+@@ -565,7 +639,7 @@ impl Event for client::wl_seat::Event {
+ }
+ 
+ struct PendingEnter(client::wl_pointer::Event);
+-enum CurrentSurface {
++pub(super) enum CurrentSurface {
+     Xwayland(Entity),
+     Decoration(Entity),
+ }
+diff --git a/src/server/mod.rs b/src/server/mod.rs
+index a89ccce..741bf89 100644
+--- a/src/server/mod.rs
++++ b/src/server/mod.rs
+@@ -117,6 +117,8 @@ struct WindowAttributes {
+     group: Option<x::Window>,
+     decorations: Option<Decorations>,
+     transient_for: Option<x::Window>,
++    /// The app draws for scale 1 whatever the scale is.
++    ignores_scale: bool,
+ }
+ 
+ impl WindowAttributes {
+@@ -137,6 +139,8 @@ struct WindowData {
+     attrs: WindowAttributes,
+     output_offset: WindowOutputOffset,
+     activation_token: Option<String>,
++    /// The compositor enlarges the window: one of its pixels is a logical one.
++    enlarged: bool,
+ }
+ 
+ impl WindowData {
+@@ -151,6 +155,7 @@ impl WindowData {
+             },
+             output_offset: WindowOutputOffset::default(),
+             activation_token,
++            enlarged: false,
+         }
+     }
+ 
+@@ -708,7 +713,7 @@ impl<C: XConnection> ServerState<C> {
+                 if matches!(*output_scale, OutputScaleFactor::Output(..)) {
+                     let mut surface_query = self
+                         .world
+-                        .query::<(&OnOutput, &mut SurfaceScaleFactor)>()
++                        .query::<(&OnOutput, &mut PreferredScaleFactor)>()
+                         .with::<(&WindowData, &WlSurface)>();
+ 
+                     let mut surfaces = vec![];
+@@ -721,6 +726,7 @@ impl<C: XConnection> ServerState<C> {
+ 
+                     drop(surface_query);
+                     for surface in surfaces {
++                        event::update_surface_scale(&self.world, surface);
+                         update_surface_viewport(
+                             &self.world,
+                             self.world.query_one(surface).unwrap(),
+@@ -935,6 +941,14 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+         self.world.get::<&mut WindowData>(id).unwrap().attrs.role = role;
+     }
+ 
++    pub fn set_ignores_scale(&mut self, window: x::Window, ignores_scale: bool) {
++        let Some(id) = self.windows.get(&window).copied() else {
++            return;
++        };
++        let mut data = self.world.get::<&mut WindowData>(id).unwrap();
++        data.attrs.ignores_scale = ignores_scale;
++    }
++
+     pub fn set_win_title(&mut self, window: x::Window, name: WmName) {
+         let Some(data) = self
+             .windows
+@@ -1189,6 +1203,7 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+                 win.attrs.dims.height = dims.height;
+                 drop(query);
+                 drop(win);
++                event::update_enlarged(&self.world, data.entity());
+                 update_surface_viewport(&self.world, self.world.query_one(data.entity()).unwrap());
+             }
+             other => warn!("Non popup ({other:?}) being reconfigured, behavior may be off."),
+@@ -1474,10 +1489,19 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+                         parent.has::<WlSurface>() && parent.has::<SurfaceRole>()
+                     })
+                 };
+-                popup_for = self
+-                    .last_hovered
+-                    .filter(is_alive)
+-                    .or(self.last_focused_toplevel.filter(is_alive));
++                // The popup gets the scale of its parent, which should be one that suits its app.
++                let suits = |window: &x::Window| {
++                    let parent = self.world.get::<&WindowData>(self.windows[window]).unwrap();
++                    parent.attrs.ignores_scale == window_data.attrs.ignores_scale
++                };
++                let candidates =
++                    [self.last_hovered, self.last_focused_toplevel].map(|w| w.filter(is_alive));
++                popup_for = candidates
++                    .iter()
++                    .flatten()
++                    .find(|window| suits(window))
++                    .or(candidates.iter().flatten().next())
++                    .copied();
+             }
+             splash = window_data.attrs.role == WindowRole::Splash;
+ 
+@@ -1491,6 +1515,18 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+             }
+         }
+ 
++        match popup_for {
++            Some(parent) => {
++                let parent = self.windows[&parent];
++                let enlarged = self.world.get::<&WindowData>(parent).unwrap().enlarged;
++                let preferred = *self.world.get::<&PreferredScaleFactor>(parent).unwrap();
++                self.world.get::<&mut WindowData>(entity).unwrap().enlarged = enlarged;
++                *self.world.get::<&mut PreferredScaleFactor>(entity).unwrap() = preferred;
++                event::update_surface_scale(&self.world, entity);
++            }
++            None => event::update_enlarged(&self.world, entity),
++        }
++
+         let (role, is_toplevel) = if let Some(parent) = popup_for {
+             let data = self.create_popup(entity, xdg_surface, parent);
+             (SurfaceRole::Popup(Some(data)), false)
+@@ -1668,12 +1704,9 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+     }
+ 
+     fn create_popup(&mut self, entity: Entity, xdg: XdgSurface, parent: x::Window) -> PopupData {
+-        let mut query = self
+-            .world
+-            .query_one::<(&WindowData, &mut SurfaceScaleFactor)>(entity)
+-            .unwrap();
++        let mut query = self.world.query_one::<&WindowData>(entity).unwrap();
+ 
+-        let (window, scale) = query.get().unwrap();
++        let window = query.get().unwrap();
+         let mut parent_query = self
+             .world
+             .query_one::<(&WindowData, &SurfaceScaleFactor, &SurfaceRole)>(self.windows[&parent])
+@@ -1681,7 +1714,6 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+         let (parent_window, parent_scale, parent_role) = parent_query.get().unwrap();
+         let parent_dims = parent_window.attrs.dims;
+         let initial_scale = parent_scale.0;
+-        *scale = *parent_scale;
+ 
+         debug!(
+             "creating popup ({:?}) {:?} {:?} {:?} {entity:?} (scale: {initial_scale})",
+diff --git a/src/server/tests.rs b/src/server/tests.rs
+index b5cf4a7..c248535 100644
+--- a/src/server/tests.rs
++++ b/src/server/tests.rs
+@@ -3245,6 +3245,62 @@ fn quick_destroy_window_with_serial() {
+     );
+ }
+ 
++#[test]
++fn app_that_ignores_the_scale() {
++    let mut f = TestFixture::new_pre_connect(|testwl| testwl.enable_fractional_scale());
++    let comp = f.compositor();
++    let (_, output) = f.new_output(0, 0);
++    let mode = wayland_server::protocol::wl_output::Mode::Current;
++    output.mode(mode, 1000, 1000, 60000);
++    output.scale(2);
++    output.done();
++    f.run();
++    f.run();
++
++    let mut open = |id: u32, width: u16, ignores_scale: bool| {
++        let window = Window::new(id);
++        let (buffer, surface) = comp.create_surface();
++        let dims = WindowDims {
++            width,
++            height: 100,
++            ..Default::default()
++        };
++        let data = WindowData {
++            mapped: true,
++            dims,
++            fullscreen: false,
++        };
++        f.new_window(window, false, data);
++        f.satellite.set_ignores_scale(window, ignores_scale);
++        f.map_window(&comp, window, &surface.obj, &buffer);
++        f.run();
++        let surface = f.check_new_surface();
++        let fractional = f.testwl.get_surface_data(surface).unwrap();
++        let fractional = fractional.fractional.clone().unwrap();
++        fractional.preferred_scale(240);
++        f.testwl.move_surface_to_output(surface, &output);
++        f.run();
++        let mut sizes = Vec::new();
++        for (size, states) in [
++            (100, vec![]),
++            (500, vec![xdg_toplevel::State::Fullscreen]),
++            (120, vec![]),
++        ] {
++            f.testwl.configure_toplevel(surface, size, size, states);
++            f.run();
++            f.run();
++            sizes.push(f.connection().window(window).dims.width);
++        }
++        sizes
++    };
++    assert_eq!(open(1, 100, false), [200, 1000, 240]);
++    assert_eq!(open(2, 100, true), [100, 1000, 120]);
++    // Too wide for the screen when enlarged, until the compositor has given it another size.
++    assert_eq!(open(3, 501, true), [200, 1000, 120]);
++    // The scale of the screen, and so what other apps are told, is still 2.
++    assert_eq!(f.satellite.inner.current_scale, 2.0);
++}
++
+ #[test]
+ fn scaled_pointer_lock_position_hint() {
+     let mut f = TestFixture::new_pre_connect(|testwl| {
+diff --git a/src/xstate/ignores_scale.rs b/src/xstate/ignores_scale.rs
+new file mode 100644
+index 0000000..40a2850
+--- /dev/null
++++ b/src/xstate/ignores_scale.rs
+@@ -0,0 +1,154 @@
++//! Apps that draw for a screen of 96 dpi whatever `Xft.dpi` and XSETTINGS say, so that the
++//! compositor has to enlarge their windows.
++
++use super::XState;
++use std::collections::HashMap;
++use std::path::PathBuf;
++use std::sync::mpsc;
++use std::time::Duration;
++use xcb::x;
++
++/// `1` or `0` in the environment of an app: enlarge its windows, or do not.
++const OVERRIDE: &str = "POISE_X11_ENLARGE";
++
++/// All other X11 apps wait while a new one is looked at. Its files can be on a disk that does not answer.
++const PATIENCE: Duration = Duration::from_millis(100);
++
++/// By process and its start time. Wine reads its dpi once, when a program starts.
++pub(super) type KnownApps = HashMap<(u32, String), bool>;
++
++impl XState {
++    pub(super) fn ignores_scale(&self, window: x::Window) -> bool {
++        let Some(pid) = self.get_pid(window) else {
++            return false;
++        };
++        let Some(app) = start_time(pid).map(|start| (pid, start)) else {
++            return false;
++        };
++        let mut known = self.known_apps.borrow_mut();
++        if let Some(ignores) = known.get(&app) {
++            return *ignores;
++        }
++        known.retain(|(pid, start), _| start_time(*pid).as_ref() == Some(start));
++        let ignores = within(PATIENCE, move || app_ignores_scale(pid)).unwrap_or(false);
++        log::debug!("process {pid} ignores the scale: {ignores}");
++        known.insert(app, ignores);
++        ignores
++    }
++}
++
++fn within<T: Send + 'static>(
++    patience: Duration,
++    ask: impl FnOnce() -> T + Send + 'static,
++) -> Option<T> {
++    let (tx, rx) = mpsc::channel();
++    std::thread::Builder::new()
++        .name("ignores-scale".into())
++        .spawn(move || tx.send(ask()))
++        .ok()?;
++    rx.recv_timeout(patience).ok()
++}
++
++fn start_time(pid: u32) -> Option<String> {
++    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
++    // The program's name, in brackets, can hold anything.
++    let (_, fields) = stat.rsplit_once(')')?;
++    fields.split_whitespace().nth(19).map(str::to_owned)
++}
++
++fn app_ignores_scale(pid: u32) -> bool {
++    let environment = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
++    match variable(&environment, OVERRIDE).as_deref() {
++        Some("1") => true,
++        Some("0") => false,
++        _ => has_wine_driver(pid) && wine_dpi(pid, &environment) == 96,
++    }
++}
++
++/// Whether the X11 driver of Wine, or of Proton, is loaded.
++fn has_wine_driver(pid: u32) -> bool {
++    std::fs::read(format!("/proc/{pid}/maps")).is_ok_and(|maps| {
++        maps.split(|byte| *byte == b'\n')
++            .any(|line| line.ends_with(b"/winex11.so"))
++    })
++}
++
++fn variable(environment: &[u8], name: &str) -> Option<String> {
++    environment.split(|byte| *byte == 0).find_map(|entry| {
++        let value = entry
++            .strip_prefix(name.as_bytes())?
++            .strip_prefix(b"=".as_slice())?;
++        Some(String::from_utf8_lossy(value).into_owned())
++    })
++}
++
++/// The dpi that a Wine program draws for: `LogPixels` of the user in its prefix, else of the
++/// system, else 96.
++fn wine_dpi(pid: u32, environment: &[u8]) -> u32 {
++    let prefix = variable(environment, "WINEPREFIX")
++        .filter(|prefix| !prefix.is_empty())
++        .map(PathBuf::from)
++        .or_else(|| Some(PathBuf::from(variable(environment, "HOME")?).join(".wine")));
++    let Some(prefix) = prefix else {
++        return 96;
++    };
++    // The program may run in a container, with paths of its own.
++    let inside = PathBuf::from(format!("/proc/{pid}/root"))
++        .join(prefix.strip_prefix("/").unwrap_or(&prefix));
++    let of = |file: &str, section: &str| {
++        let registry = std::fs::read(inside.join(file))
++            .or_else(|_| std::fs::read(prefix.join(file)))
++            .ok()?;
++        log_pixels(&String::from_utf8_lossy(&registry), section)
++    };
++    of("user.reg", r"[Control Panel\\Desktop]")
++        .or_else(|| of("system.reg", SYSTEM_FONTS))
++        .unwrap_or(96)
++}
++
++const SYSTEM_FONTS: &str = r"[System\\ControlSet001\\Hardware Profiles\\Current\\Software\\Fonts]";
++
++fn log_pixels(registry: &str, section: &str) -> Option<u32> {
++    registry
++        .lines()
++        .skip_while(|line| !line.starts_with(section))
++        .skip(1)
++        .take_while(|line| !line.starts_with('['))
++        .find_map(|line| line.strip_prefix(r#""LogPixels"=dword:"#))
++        .and_then(|value| u32::from_str_radix(value.trim(), 16).ok())
++        .filter(|dpi| *dpi != 0)
++}
++
++#[test]
++fn reads_the_dpi_of_a_wine_prefix() {
++    let desktop = r"[Control Panel\\Desktop]";
++    let registry = r#"WINE REGISTRY Version 2
++
++[Software\\Wine\\Fonts] 1700000000
++"LogPixels"=dword:00000060
++
++[Control Panel\\Desktop] 1700000000
++#time=1da0000000000
++"FontSmoothing"="2"
++"LogPixels"=dword:000000c0
++
++[Control Panel\\Desktop\\WindowMetrics] 1700000000
++"#;
++    assert_eq!(log_pixels(registry, desktop), Some(192));
++    let unset = registry.replace("\"LogPixels\"=dword:000000c0\n", "");
++    assert_eq!(log_pixels(&unset, desktop), None);
++}
++
++#[test]
++fn reads_the_environment_of_a_process() {
++    let environment = b"WINEPREFIX_OLD=/a\0WINEPREFIX=/b\0HOME=/c\0";
++    assert_eq!(variable(environment, "WINEPREFIX").as_deref(), Some("/b"));
++    assert_eq!(variable(environment, "PREFIX"), None);
++}
++
++#[test]
++fn does_not_wait_for_a_disk_that_hangs() {
++    let hangs = || std::thread::sleep(Duration::from_secs(60));
++    assert_eq!(within(Duration::from_millis(1), hangs), None);
++    assert_eq!(within(Duration::from_secs(60), || 1), Some(1));
++}
+diff --git a/src/xstate/mod.rs b/src/xstate/mod.rs
+index b2423b8..bf37f87 100644
+--- a/src/xstate/mod.rs
++++ b/src/xstate/mod.rs
+@@ -1,3 +1,4 @@
++mod ignores_scale;
+ mod settings;
+ use settings::Settings;
+ mod selection;
+@@ -9,6 +10,7 @@ mod xresources;
+ use crate::XConnection;
+ use bitflags::bitflags;
+ use log::{debug, trace, warn};
++use std::cell::RefCell;
+ use std::collections::HashMap;
+ use std::os::fd::BorrowedFd;
+ use std::rc::Rc;
+@@ -110,6 +112,7 @@ pub struct XState {
+     wm_window: x::Window,
+     selection_state: SelectionState,
+     settings: Settings,
++    known_apps: RefCell<ignores_scale::KnownApps>,
+     max_req_bytes: usize,
+ }
+ 
+@@ -230,6 +233,7 @@ impl XState {
+             window_atoms,
+             selection_state,
+             settings,
++            known_apps: RefCell::default(),
+             max_req_bytes,
+         };
+         r.create_ewmh_window();
+@@ -680,6 +684,7 @@ impl XState {
+             );
+         }
+         server_state.set_window_role(window, role);
++        server_state.set_ignores_scale(window, self.ignores_scale(window));
+         if let Some(parent) = transient_for.and_then(|t| (!role.is_popup()).then_some(t)) {
+             server_state.set_transient_for(window, parent);
+         }
