@@ -194,7 +194,7 @@ failed() {
         "${1:0:12}: $2. You keep the build you have until main moves. Log: journalctl --user -u poise-auto-live"
 }
 
-tell() { notify-send --app-name Poise --urgency "$1" "$2" "$3" 9>&- || true; }
+tell() { notify-send --app-name Poise --icon poise --urgency "$1" "$2" "$3" 9>&- || true; }
 
 # In a function, so that bash has read all of it before live.sh moves the checkout.
 main "$@"

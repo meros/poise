@@ -301,9 +301,19 @@
                   pkgs.wl-clipboard
                   pkgs.sway
                   pkgs.jq
+                  pkgs.desktop-file-utils
                 ];
               }
               ''
+                # A login screen finds the session and the icon it names.
+                share=${self.packages.${system}.poise}/share
+                # The validator does not know DesktopNames, which only login sessions have.
+                grep -v ^DesktopNames= $share/wayland-sessions/poise.desktop > poise.desktop
+                desktop-file-validate poise.desktop
+                grep -qx Icon=poise $share/wayland-sessions/poise.desktop
+                test -s $share/icons/hicolor/scalable/apps/poise.svg
+                test -s $share/icons/hicolor/symbolic/apps/poise-symbolic.svg
+
                 export HOME=$(mktemp -d)
                 export XDG_RUNTIME_DIR=$(mktemp -d)
                 export WAYLAND_DISPLAY=poise-smoke
