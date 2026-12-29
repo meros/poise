@@ -85,10 +85,7 @@ impl GlesPipeline {
             gl.TexParameteri(target, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as GLint);
             gl.Uniform1i(prog.u_tex, 0);
             gl.Uniform4f(prog.u_src_uv, u0, v0, du, dv);
-            gl.Uniform1i(
-                prog.u_y_inverted,
-                i32::from(imported.texture.is_y_inverted()),
-            );
+            gl.Uniform1i(prog.u_y_inverted, i32::from(imported.y_inverted));
             gl.Uniform1i(prog.u_opaque, i32::from(opaque));
             gl.Uniform1i(prog.u_srgb_blend, i32::from(srgb_blend));
             gl.Uniform4f(prog.u_shape, x, y, w, h);
@@ -219,10 +216,7 @@ impl GlesPipeline {
             gl.TexParameteri(old_target, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as GLint);
             gl.Uniform1i(prog.u_tex_old, 0);
             gl.Uniform4f(prog.u_old_src_uv, ou0, ov0, odu, odv);
-            gl.Uniform1i(
-                prog.u_old_y_inverted,
-                i32::from(old_tex.texture.is_y_inverted()),
-            );
+            gl.Uniform1i(prog.u_old_y_inverted, i32::from(old_tex.y_inverted));
             gl.Uniform1i(prog.u_old_opaque, i32::from(old_opaque));
             gl.Uniform2f(
                 prog.u_old_size_px,
@@ -243,10 +237,7 @@ impl GlesPipeline {
             gl.TexParameteri(new_target, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as GLint);
             gl.Uniform1i(prog.u_tex_new, 1);
             gl.Uniform4f(prog.u_new_src_uv, nu0, nv0, ndu, ndv);
-            gl.Uniform1i(
-                prog.u_new_y_inverted,
-                i32::from(new_tex.texture.is_y_inverted()),
-            );
+            gl.Uniform1i(prog.u_new_y_inverted, i32::from(new_tex.y_inverted));
             gl.Uniform1i(prog.u_new_opaque, i32::from(new_opaque));
             gl.Uniform2f(
                 prog.u_new_size_px,

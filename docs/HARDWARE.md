@@ -167,6 +167,7 @@ screen and in its colours. The pointer may be over it.
 | `layer_surface`, `other_surfaces` | Something is over it: a notification, a volume display, an animation |
 | `color` | Its colours are not the screen's. Always so for an ordinary window in HDR |
 | `kms_test`, `framebuffer` | The card does not take the format, the size or the bandwidth |
+| `video_coding` | The card cannot read a video with the matrix and range that its app names |
 | `shm` | The app draws in shared memory instead of on the graphics card |
 
 [internals/RENDERING.md](internals/RENDERING.md) has the details.

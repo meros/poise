@@ -14,6 +14,7 @@ use smithay::reexports::wayland_protocols::ext::image_capture_source::v1::server
 use smithay::reexports::wayland_protocols::ext::image_capture_source::v1::server::ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1;
 use smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::server::ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1;
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
+use smithay::reexports::wayland_protocols::wp::color_representation::v1::server::wp_color_representation_manager_v1::WpColorRepresentationManagerV1;
 use smithay::reexports::wayland_protocols::wp::alpha_modifier::v1::server::wp_alpha_modifier_v1::WpAlphaModifierV1;
 use smithay::reexports::wayland_protocols::wp::color_management::v1::server::wp_color_manager_v1::WpColorManagerV1;
 use smithay::reexports::wayland_protocols::wp::content_type::v1::server::wp_content_type_manager_v1::WpContentTypeManagerV1;
@@ -84,6 +85,7 @@ pub fn globals() -> Vec<&'static WaylandInterface> {
         WpSinglePixelBufferManagerV1::interface(),
         WpAlphaModifierV1::interface(),
         WpColorManagerV1::interface(),
+        WpColorRepresentationManagerV1::interface(),
         WpContentTypeManagerV1::interface(),
         WpTearingControlManagerV1::interface(),
         WpPresentation::interface(),

@@ -3,7 +3,7 @@
 mod dmabuf;
 mod pixels;
 
-use poise_math::Rect;
+use poise_math::{Rect, YuvCoding, is_yuv_format};
 use poise_render::RgbaFrame;
 use poise_scene::{BufferHandle, SceneNodeId, SurfaceId};
 use poise_shell::Shell;
@@ -28,6 +28,7 @@ use tracing::debug;
 use wayland_server::Resource;
 
 use super::PoiseState;
+use crate::protocols::color_representation::video_coding;
 use pixels::{decode_surface_shm_rgba, surface_buffer};
 
 pub use dmabuf::default_dmabuf_formats;
@@ -110,6 +111,8 @@ pub struct CommittedBufferRecord {
     pub width: u32,
     pub height: u32,
     pub opaque: bool,
+    /// How a video buffer is coded. RGB has the default, whatever its app says.
+    pub coding: YuvCoding,
 }
 
 impl PoiseState {
@@ -348,13 +351,69 @@ impl PoiseState {
         let Some(renderer_buffer) = renderer_buf_opt else {
             return;
         };
+        self.record_buffer(
+            surface,
+            surface_id,
+            renderer_buffer,
+            acquire_point,
+            buffer_damage,
+        );
+    }
 
+    /// How the video buffer that a surface shows is coded; `None` for anything else.
+    pub(super) fn video_coding_of(&self, surface_id: SurfaceId) -> Option<YuvCoding> {
+        let id = self.surface_latest_buffer.get(&surface_id)?;
+        let record = self.committed_buffers.get(id)?;
+        let format = record.dmabuf.as_ref()?.format();
+        is_yuv_format(format.code as u32).then_some(record.coding)
+    }
+
+    /// How `dmabuf`, which `surface` shows, is coded.
+    fn coding_of(&self, surface: &WlSurface, surface_id: SurfaceId, dmabuf: &Dmabuf) -> YuvCoding {
+        if !is_yuv_format(dmabuf.format().code as u32) {
+            return YuvCoding::default();
+        }
+        let source = self.scene.surfaces.get(surface_id);
+        video_coding(surface, source.and_then(|s| s.color_description.as_ref()))
+    }
+
+    /// After a commit without a new buffer: when the app has said something else about how its video
+    /// is coded, the buffer it shows is recorded anew, so that the renderers read it again.
+    pub(super) fn recode_shown_video(&mut self, surface: &WlSurface, surface_id: SurfaceId) {
+        let shown = (self.surface_latest_buffer.get(&surface_id))
+            .and_then(|id| self.committed_buffers.get(id));
+        let Some(record) = shown else { return };
+        let Some(dmabuf) = &record.dmabuf else { return };
+        if self.coding_of(surface, surface_id, dmabuf) == record.coding {
+            return;
+        }
+        let buffer = record.renderer_buffer.clone();
+        let acquire_point = record.acquire_point.clone();
+        self.record_buffer(surface, surface_id, buffer, acquire_point, Vec::new());
+    }
+
+    /// `buffer_damage` in pixels of the buffer; none is all of it.
+    fn record_buffer(
+        &mut self,
+        surface: &WlSurface,
+        surface_id: SurfaceId,
+        renderer_buffer: RendererBuffer,
+        acquire_point: Option<DrmSyncPoint>,
+        mut buffer_damage: Vec<Rectangle<i32, BufferCoords>>,
+    ) {
         // 1. DMA-BUF (`zwp-linux-dmabuf-v1`) — zero-copy direct scanout & lazy GLES import.
         if let Ok(dmabuf) = get_dmabuf(&renderer_buffer) {
             let size = dmabuf.size();
             let width = size.w.max(1) as u32;
             let height = size.h.max(1) as u32;
             let opaque = is_fourcc_opaque(dmabuf.format().code);
+            let coding = self.coding_of(surface, surface_id, dmabuf);
+            let before = (self.surface_latest_buffer.get(&surface_id))
+                .and_then(|id| self.committed_buffers.get(id));
+            if before.is_some_and(|b| b.coding != coding) {
+                // The same numbers are other colours now.
+                buffer_damage.clear();
+            }
             let buffer_id = self.next_buffer_id;
             self.next_buffer_id += 1;
 
@@ -384,6 +443,7 @@ impl PoiseState {
                     width,
                     height,
                     opaque,
+                    coding,
                 },
             );
             // Keep `pending_dmabuf_imports` populated for non-DRM backends; DRM imports lazily

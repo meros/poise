@@ -19,7 +19,7 @@ use crate::protocols::screencopy::{CaptureTextures, fail_all_captures, service_c
 use crate::renderer::{GlesScene, Offscreen};
 use crate::runtime::{BackendLoopHooks, SharedRuntime, WaylandSocketSpec};
 use crate::spring_clock::spring_step;
-use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba};
+use crate::state::{PendingShmUpload, PoiseState, decode_shm_buffer_rgba, default_dmabuf_formats};
 use smithay::backend::allocator::gbm::GbmDevice;
 use smithay::backend::allocator::{Format, Fourcc, Modifier};
 use smithay::backend::drm::DrmDeviceFd;
@@ -364,6 +364,14 @@ where
     state.renderer = report;
     if let Some(Offscreen::Vulkan(scene)) = offscreen.as_ref().filter(|_| cfg.render_gles) {
         state.init_dmabuf_from_vulkan(scene, None);
+    } else if offscreen.is_some() {
+        let mut formats = default_dmabuf_formats();
+        // Both renderers read a video.
+        formats.extend([Fourcc::Nv12, Fourcc::P010].map(|code| Format {
+            code,
+            modifier: Modifier::Linear,
+        }));
+        state.init_dmabuf_v3(formats);
     }
     state.lock_fade.first_frame_limit = cfg.lock_first_frame_limit;
     state.screen_input.test_commands = cfg.test_screen_input;

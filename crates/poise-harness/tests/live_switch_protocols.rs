@@ -43,6 +43,8 @@ fn nothing_is_announced_again() {
             "format",
             "modifier",
             "supported_intent",
+            "supported_alpha_mode",
+            "supported_coefficients_and_ranges",
         ];
         assert!(!news.contains(&&*e.name), "{e:?}");
     }

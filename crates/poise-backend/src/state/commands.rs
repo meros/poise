@@ -234,6 +234,7 @@ impl PoiseState {
                         "has_explicit_description": src.color_description.is_some(),
                         "color_description": src.effective_color_description(),
                         "rendering_intent": src.rendering_intent,
+                        "video_coding": self.video_coding_of(sid),
                     }))
                 })
                 .collect();

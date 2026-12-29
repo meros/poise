@@ -19,6 +19,7 @@ mod client_disconnect;
 mod client_fullscreen;
 mod closing_fade;
 mod color_management;
+mod color_representation;
 mod config_errors;
 mod dark_screen;
 mod desktop_compat;

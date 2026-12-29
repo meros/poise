@@ -119,6 +119,8 @@ pub enum ScanoutDemotionReason {
     NotADmabuf,
     /// KMS did not make a framebuffer of the client's buffer (its format or modifier).
     FramebufferRefused,
+    /// The plane cannot read YUV with the matrix and range of the client's buffer.
+    VideoCoding,
     /// The output is rotated.
     OutputRotated,
     /// Poise applies the gamma ramp (night light) itself, on an HDR output.
@@ -150,6 +152,7 @@ impl ScanoutDemotionReason {
             Self::AtomicTestRejected => "kms_test",
             Self::NotADmabuf => "shm",
             Self::FramebufferRefused => "framebuffer",
+            Self::VideoCoding => "video_coding",
             Self::OutputRotated => "rotated",
             Self::RampInHdr => "ramp_in_hdr",
         }

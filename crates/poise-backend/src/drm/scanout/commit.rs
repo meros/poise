@@ -99,6 +99,9 @@ impl KmsOutputPresenter {
         for (idx, plan) in plans.iter().enumerate() {
             let rec = state.committed_buffers.get(&plan.buffer.id)?;
             rec.dmabuf.as_ref()?;
+            if !self.plane_reads(idx + 1, rec) {
+                return None;
+            }
             let fb = self
                 .exporter
                 .add_framebuffer(

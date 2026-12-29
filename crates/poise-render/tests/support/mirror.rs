@@ -27,7 +27,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::time::Instant;
 
-use poise_math::{Rect, TransferFunction, pq_to_nits};
+use poise_math::{Rect, TransferFunction, YuvCoding, pq_to_nits};
 use poise_render::gles::{CaptureParams, ImportedTexture, OffscreenGlesRenderer, TargetFormat};
 use poise_render::{
     CaptureLook, DmabufDesc, DmabufPlane, DrawOp, FrameStats, HdrFrame, PassKind, RenderError,
@@ -40,7 +40,7 @@ use smithay::backend::allocator::{Buffer as _, Fourcc};
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::backend::egl::EGLDisplay;
 use smithay::backend::renderer::gles::GlesTexture;
-use smithay::backend::renderer::{Bind, ImportDma, Offscreen};
+use smithay::backend::renderer::{Bind, Offscreen};
 use smithay::utils::{DeviceFd, Transform};
 
 const TOLERANCE: u8 = 2;
@@ -148,20 +148,16 @@ impl Mirror {
         self.vulkan.as_mut().expect("a mirror with Vulkan")
     }
 
-    /// The same client dmabuf for both. GLES reads a YUV one with `samplerExternalOES`.
+    /// The same client dmabuf for both.
     pub fn import_dmabuf(
         &mut self,
         id: u64,
         dmabuf: &Dmabuf,
-        external: bool,
+        coding: YuvCoding,
         opaque: bool,
     ) -> Result<(), RenderError> {
-        let texture = self
-            .gles
-            .renderer
-            .import_dmabuf(dmabuf, None)
-            .map_err(|e| RenderError::Backend(format!("GLES import: {e}")))?;
-        let texture = ImportedTexture::from_dmabuf(texture, external, opaque);
+        let renderer = &mut self.gles.renderer;
+        let texture = poise_render::gles::import_dmabuf(renderer, dmabuf, coding, opaque)?;
         self.gles.textures.insert(id, texture);
         let format = dmabuf.format();
         let desc = DmabufDesc {
@@ -175,6 +171,7 @@ impl Mirror {
                 .map(|(fd, (offset, stride))| DmabufPlane { fd, offset, stride })
                 .collect(),
             y_inverted: dmabuf.y_inverted(),
+            coding,
         };
         self.vulkan().import_dmabuf(id, &desc, opaque)
     }

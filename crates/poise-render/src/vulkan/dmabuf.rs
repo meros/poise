@@ -7,6 +7,7 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::time::Duration;
 
 use ash::vk;
+use poise_math::{YuvCoding, is_yuv_format};
 
 use super::device::{COLOR_RANGE, Device, Image, ImageKind, ImageState, Plane};
 use super::vk_err;
@@ -33,6 +34,8 @@ pub struct DmabufDesc<'a> {
     pub planes: Vec<DmabufPlane<'a>>,
     /// The first row in memory is the bottom one.
     pub y_inverted: bool,
+    /// How a video buffer is coded. RGB has no use for it.
+    pub coding: YuvCoding,
 }
 
 /// A format and modifier the device can import.
@@ -132,6 +135,7 @@ pub(super) struct DmabufKey {
     fourcc: u32,
     modifier: u64,
     y_inverted: bool,
+    coding: YuvCoding,
     planes: Vec<(u64, u32, u32)>,
 }
 
@@ -147,6 +151,11 @@ impl DmabufKey {
             fourcc: desc.fourcc,
             modifier: desc.modifier,
             y_inverted: desc.y_inverted,
+            coding: if is_yuv_format(desc.fourcc) {
+                desc.coding
+            } else {
+                YuvCoding::default()
+            },
             planes,
         })
     }
@@ -371,6 +380,7 @@ pub(super) fn import(
         view: image.view,
         memory: image.memory,
         chroma,
+        coding: desc.coding,
         width: desc.width,
         height: desc.height,
         format: format.vk,

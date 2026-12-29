@@ -147,7 +147,12 @@ const ONCE_EVENTS: &[(&str, &[&str])] = &[
     ("xdg_activation_token_v1", &["done"]),
 ];
 
-const QUIET: &[&str] = &["wl_shm", "wp_color_manager_v1", "zwp_linux_dmabuf_v1"];
+const QUIET: &[&str] = &[
+    "wl_shm",
+    "wp_color_manager_v1",
+    "wp_color_representation_manager_v1",
+    "zwp_linux_dmabuf_v1",
+];
 
 /// (interface, configure event, whether it has an initial commit)
 const SHELLS: &[(&str, bool)] = &[

@@ -7,19 +7,21 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use poise_math::Point;
-use poise_render::gles::{GlesRenderBackend, ImportedTexture, OffscreenGlesRenderer};
+use poise_render::gles::{
+    GlesRenderBackend, ImportedTexture, OffscreenGlesRenderer, import_dmabuf,
+};
 use poise_render::{
     CursorPlanePlan, DrawOp, PassKind, RenderGraph, RendererPreference, RgbaFrame,
     VulkanDevicePreference,
 };
-use smithay::backend::allocator::{Buffer as AllocatorBuffer, Fourcc};
+use smithay::backend::allocator::Fourcc;
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, Event as InputBackendEvent,
     InputEvent as SmithayInput, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
 };
+use smithay::backend::renderer::ImportMem;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::utils::Buffer as RendererBuffer;
-use smithay::backend::renderer::{ImportDma, ImportMem};
 use smithay::backend::winit::{self, WinitEvent, WinitGraphicsBackend};
 use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::winit::dpi::LogicalSize;
@@ -240,23 +242,16 @@ pub(crate) fn ensure_graph_dmabufs_imported(
         if state.gles_textures.contains_key(&buffer_id) {
             continue;
         }
-        let Some((dmabuf, opaque)) = state
+        let Some((dmabuf, coding, opaque)) = state
             .committed_buffers
             .get(&buffer_id)
-            .and_then(|rec| rec.dmabuf.clone().map(|d| (d, rec.opaque)))
+            .and_then(|rec| rec.dmabuf.clone().map(|d| (d, rec.coding, rec.opaque)))
         else {
             continue;
         };
-        let is_external = !renderer
-            .egl_context()
-            .dmabuf_render_formats()
-            .contains(&dmabuf.format());
-        match renderer.import_dmabuf(&dmabuf, None) {
-            Ok(tex) => {
-                state.gles_textures.insert(
-                    buffer_id,
-                    ImportedTexture::from_dmabuf(tex, is_external, opaque),
-                );
+        match import_dmabuf(renderer, &dmabuf, coding, opaque) {
+            Ok(texture) => {
+                state.gles_textures.insert(buffer_id, texture);
                 imported_any = true;
                 if state.imported_dmabufs.insert(dmabuf.weak()) {
                     state.dmabuf_imports += 1;

@@ -93,6 +93,7 @@ pub fn is_fourcc_opaque(fourcc: Fourcc) -> bool {
             | Fourcc::Xbgr2101010
             | Fourcc::Rgb565
             | Fourcc::Nv12
+            | Fourcc::P010
     )
 }
 

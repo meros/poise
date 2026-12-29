@@ -2,6 +2,7 @@
 
 pub mod alpha_modifier;
 pub mod color_management;
+pub mod color_representation;
 pub mod effect_shape;
 pub mod foreign_toplevel_list;
 pub mod foreign_toplevel_management;

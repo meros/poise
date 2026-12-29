@@ -25,6 +25,7 @@ use wayland_server::Resource;
 use super::{PoiseClientState, PoiseState};
 use crate::protocols::alpha_modifier::commit_surface_alpha;
 use crate::protocols::color_management::commit_surface_color_description;
+use crate::protocols::color_representation::check_pixel_format;
 use crate::protocols::effect_shape::commit_surface_effect_shape;
 use crate::protocols::layer_shell::commit_layer_surface_state;
 use crate::protocols::window_view::committed_views;
@@ -438,6 +439,8 @@ impl CompositorHandler for PoiseState {
         add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
             // First: what is not taken is not waited for.
             state.skip_outgrown_replay(surface);
+            let replayed = surface.client().is_some_and(|c| state.is_returning(&c));
+            check_pixel_format(surface, replayed);
             state.wait_for_client_drawing(surface);
         });
     }
@@ -534,6 +537,8 @@ impl CompositorHandler for PoiseState {
             if !matches!((had_buffer, now_buffer), (Some(a), Some(b)) if same_shape(a, b)) {
                 world_changed = true;
             }
+        } else {
+            self.recode_shown_video(surface, sid);
         }
 
         // Resolve root surface if this commit came from a subsurface and sync subsurface tree.

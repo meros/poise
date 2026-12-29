@@ -724,9 +724,12 @@ if [[ -n "$WAYLAND_NAME" && -x "$SCANOUT_WINDOW" ]]; then
                 direct: (map(.stats.direct_scanout_frames) | add),
                 alpha: (map(.stats.scanout_refused.alpha // 0) | add),
                 kms_test: (map(.stats.scanout_refused.kms_test // 0) | add),
+                coding: (map(.stats.scanout_refused.video_coding // 0) | add),
+                read_as: (map(select(.last_direct_scanout) | .video_coding[0]) | first),
                 format: (map(select(.last_direct_scanout) | .primary_format) | first)
             }) | {direct: (.[1].direct - .[0].direct), alpha: (.[1].alpha - .[0].alpha),
-                  kms_test: (.[1].kms_test - .[0].kms_test), format: .[1].format}" \
+                  kms_test: (.[1].kms_test - .[0].kms_test), coding: (.[1].coding - .[0].coding),
+                  read_as: .[1].read_as, format: .[1].format}" \
             "$OUT/dump-before.json" "$OUT/dump.json" >"$OUT/scanout.json"
         say "     ${1:-start}: $(jq -c . "$OUT/scanout.json")"
     }
@@ -780,6 +783,20 @@ if [[ -n "$WAYLAND_NAME" && -x "$SCANOUT_WINDOW" ]]; then
     went "enlarged, it goes to the screen or is drawn after the card refused it" ".direct + .kms_test > 0"
     direct opaque
     went "and straight to the screen again" ".direct > 10"
+    # A video: the plane must read it as Poise would draw it. The card may have no such plane.
+    refused_video() { jq -e '.direct == 0 and .coding > 0' "$OUT/scanout.json" >/dev/null; }
+    direct video
+    if refused_video; then
+        say "     the card does not say how it reads a video: it is drawn"
+    else
+        went "a video goes straight to the screen" '.direct > 10 and .format == "NV12"'
+        went "read in BT.709 narrow range" '.read_as == ["ITU-R BT.709 YCbCr", "YCbCr limited range"]'
+        direct video-601-full
+        went "and so does one with another matrix and range" '.direct > 10 and .format == "NV12"'
+        went "read as its app says" '.read_as == ["ITU-R BT.601 YCbCr", "YCbCr full range"]'
+    fi
+    direct opaque
+    went "and RGB again after it" ".direct > 10 and .format == \"XR24\""
     direct window
     went "not as a tile" ".direct == 0"
     direct fullscreen

@@ -6,6 +6,8 @@
 //!   whatever reads their alpha shows black;
 //! - `solid`: the same with alpha 1, for a picture that is drawn (a screenshot);
 //! - `hole`: the region leaves a corner out;
+//! - `video`: NV12, and nothing said about how it is coded;
+//! - `video-601-full`: the same, and said to be BT.601 in full range;
 //! - `half`: opaque, with buffers of half the size that a viewport enlarges;
 //! - `window` and `fullscreen`: leave and enter fullscreen;
 //! - `note` and `no-note`: a small panel above everything comes and goes, as a notification or a
@@ -74,6 +76,42 @@ fn buffers(app: &mut RawClient, card: &Card, (w, h): (u32, u32), solid: bool) ->
         .collect()
 }
 
+/// Three `wl_buffer`s of `w` x `h` in NV12, each a grey of its own.
+fn video_buffers(app: &mut RawClient, card: &Card, (w, h): (u32, u32)) -> Vec<u32> {
+    let (w, h) = (w & !1, h & !1);
+    let dmabuf = app.global("zwp_linux_dmabuf_v1");
+    (0..3)
+        .map(|i| {
+            // Bytes: the rows of the brightness, and half as many of the colour.
+            let mut dumb = card
+                .create_dumb_buffer((w, h * 3 / 2), DrmFourcc::R8, 8)
+                .expect("dumb buffer");
+            let stride = dumb.pitch();
+            let luma = (stride * h) as usize;
+            let mut map = card.map_dumb_buffer(&mut dumb).expect("map");
+            map[..luma].fill(100 + i * 8);
+            map[luma..].fill(128);
+            drop(map);
+            let flags = drm::CLOEXEC | drm::RDWR;
+            let fd = card
+                .buffer_to_prime_fd(dumb.handle(), flags)
+                .expect("dmabuf");
+            let params = app.call(dmabuf, "create_params", vec![]);
+            for (plane, offset) in [(0, 0), (1, stride * h)] {
+                let fd = fd.try_clone().expect("dup");
+                let (plane, offset) = (A::U(plane), A::U(offset));
+                let args = vec![A::Fd(fd), plane, offset, A::U(stride), A::U(0), A::U(0)];
+                app.call(params, "add", args);
+            }
+            let format = A::U(DrmFourcc::Nv12 as u32);
+            let args = vec![A::I(w as i32), A::I(h as i32), format, A::U(0)];
+            let buffer = app.call(params, "create_immed", args);
+            app.call(params, "destroy", vec![]);
+            buffer
+        })
+        .collect()
+}
+
 /// A blue panel in the corner of the screen, above everything. Its surface and its role.
 fn note(app: &mut RawClient) -> (u32, u32) {
     const OVERLAY: u32 = 3;
@@ -110,7 +148,8 @@ fn main() {
 
     let mut how = "opaque".to_owned();
     let mut panel = None;
-    let mut shown = (0, 0, false, false);
+    let mut shown = (0, 0, false, false, false);
+    let mut representation = None;
     let mut pictures = Vec::new();
     let mut frame = 0;
     while !app.closed {
@@ -137,13 +176,29 @@ fn main() {
         let (w, h) = (w.max(64), h.max(64));
         let half = how == "half";
         let solid = how == "solid";
-        if shown != (w, h, half, solid) {
+        let video = how.starts_with("video");
+        if (how == "video-601-full") != representation.is_some() {
+            if let Some(object) = representation.take() {
+                app.call(object, "destroy", vec![]);
+            } else {
+                let manager = app.global("wp_color_representation_manager_v1");
+                let object = app.call(manager, "get_surface", vec![A::O(window.surface)]);
+                let coding = vec![A::U(4), A::U(1)];
+                app.call(object, "set_coefficients_and_range", coding);
+                representation = Some(object);
+            }
+        }
+        if shown != (w, h, half, solid, video) {
             for b in pictures.drain(..) {
                 app.call(b, "destroy", vec![]);
             }
             let size = if half { (w / 2, h / 2) } else { (w, h) };
-            pictures = buffers(&mut app, &card, size, solid);
-            shown = (w, h, half, solid);
+            pictures = if video {
+                video_buffers(&mut app, &card, size)
+            } else {
+                buffers(&mut app, &card, size, solid)
+            };
+            shown = (w, h, half, solid, video);
         }
         let size = vec![A::I(w as i32), A::I(h as i32)];
         app.call(view, "set_destination", size);

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ash::{khr, vk};
+use poise_math::YuvCoding;
 use tracing::warn;
 
 use super::dmabuf::{self, DmabufFormat};
@@ -583,6 +584,7 @@ impl Device {
                     view,
                     memory,
                     chroma: None,
+                    coding: YuvCoding::default(),
                     width,
                     height,
                     format,
@@ -884,6 +886,8 @@ pub(super) struct Image {
     /// The colour of a video buffer, whose brightness is the image itself. Both are always in the
     /// same state.
     pub chroma: Option<Plane>,
+    /// How a video buffer is coded. RGB has no use for it.
+    pub coding: YuvCoding,
     pub width: u32,
     pub height: u32,
     pub format: vk::Format,

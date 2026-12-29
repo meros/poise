@@ -13,7 +13,7 @@ use ash::vk;
 
 use super::device::{Buffer, COLOR_LAYER, COLOR_RANGE, Device, Image, ImageState};
 use super::pipelines::{Pipelines, Program};
-use super::shaders::{Block, FIRST_SAMPLER, FRAG_BLOCK, INPUT_ATTACHMENT, VERT_BLOCK};
+use super::shaders::{Block, FIRST_SAMPLER, FRAG_BLOCK, INPUT_ATTACHMENT, VERT_BLOCK, put};
 use super::vk_err;
 use crate::backend::RenderError;
 use crate::driver_time::driver_call;
@@ -970,6 +970,14 @@ impl Recorder {
                 dev.raw
                     .cmd_bind_pipeline(self.cur.cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
                 self.bound = pipeline;
+            }
+            if chroma.is_some() {
+                let matrix = textures[0].coding.to_rgb();
+                let mut bytes = [0; 64];
+                put(&mut bytes, 0, &matrix);
+                let fragment = vk::ShaderStageFlags::FRAGMENT;
+                dev.raw
+                    .cmd_push_constants(self.cur.cmd, layout, fragment, 0, &bytes);
             }
             if !writes.is_empty() {
                 dev.push.cmd_push_descriptor_set(
