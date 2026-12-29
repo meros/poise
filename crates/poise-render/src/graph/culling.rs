@@ -1,6 +1,6 @@
 //! What need not be drawn: windows behind opaque ones, and what is outside of the damage.
 
-use poise_math::{Point, Rect};
+use poise_math::{Point, Rect, Squircle};
 use poise_scene::{ResolvedNode, SceneNodeKind};
 
 /// Most damage rectangles a frame keeps before they are merged into their bounding box, as
@@ -74,7 +74,7 @@ pub(crate) fn cull_node(node: &ResolvedNode, output_rect: Rect, inv_scale: f32) 
         target,
         reads,
         xray,
-        occluder: opaque_occluder_rect(node, output_rect),
+        occluder: opaque_occluder_rect(node, output_rect, inv_scale),
     }
 }
 
@@ -124,27 +124,97 @@ pub(super) fn compute_occlusion_culling(
     (culled, culled_count, nodes, xray_seen)
 }
 
-/// Return the opaque rectangular footprint of `node` clipped to `output_rect`, if `node` is a
-/// solid, non-rounded, untransformed, opaque occluder.
-fn opaque_occluder_rect(node: &ResolvedNode, output_rect: Rect) -> Option<Rect> {
+/// How far in from each side a rectangle lies wholly inside the shape that `clip` cuts, soft edge
+/// and all. A corner of exponent 2 is a circle's; a higher one cuts less.
+fn inset_of_round_corners(clip: Squircle, inv_scale: f32) -> f32 {
+    if clip.is_sharp() {
+        return 0.0;
+    }
+    clip.radius * (1.0 - std::f32::consts::FRAC_1_SQRT_2) + inv_scale
+}
+
+/// What of `output_rect` a change below `paint_list[below + 1..]` can be seen in, front to back:
+/// opaque windows hide it, and a blur or glass behind such a window brings back what it reads. No
+/// rectangles: nothing of it can be seen.
+///
+/// For a wallpaper that moves. It is behind everything, so all it changes would be drawn again for
+/// each picture, windows included.
+#[must_use]
+pub fn shown_below(
+    paint_list: &[ResolvedNode],
+    below: usize,
+    output_rect: Rect,
+    scale: f32,
+) -> Vec<Rect> {
+    let inv_scale = 1.0 / scale.clamp(0.25, 8.0);
+    let mut shown = vec![output_rect];
+    let mut next = Vec::new();
+    for node in paint_list[(below + 1).min(paint_list.len())..].iter().rev() {
+        let c = cull_node(node, output_rect, inv_scale);
+        let seen = |r: Rect| shown.iter().any(|s| s.intersects(r));
+        if !c.takes_part || !c.target.is_some_and(seen) {
+            continue;
+        }
+        if c.xray {
+            return vec![output_rect];
+        }
+        // It lies in front of what it hides, but it reads what is behind it.
+        if let Some(hidden) = c.occluder {
+            next.clear();
+            for r in &shown {
+                subtract_rect(*r, hidden, &mut next);
+            }
+            std::mem::swap(&mut shown, &mut next);
+        }
+        for read in c.reads {
+            if !shown.iter().any(|s| rect_covers(*s, read)) {
+                shown.push(read);
+            }
+        }
+        if shown.is_empty() {
+            break;
+        }
+        // Many small windows: exact pieces cost more than they save.
+        if shown.len() > MAX_EXPANDED_DAMAGE_RECTS {
+            return vec![output_rect];
+        }
+    }
+    shown
+}
+
+/// Return an opaque rectangle that `node` fills, clipped to `output_rect`, if `node` is a solid,
+/// untransformed, opaque occluder. With round corners it is the largest that has none of them.
+fn opaque_occluder_rect(node: &ResolvedNode, output_rect: Rect, inv_scale: f32) -> Option<Rect> {
     if node.opacity < 0.999
-        || node.clip.is_some_and(|c| !c.is_sharp())
         || !node.world_transform.is_pure_2d_translation()
         || node.glass.is_some()
         || node.fill_key.is_some()
     {
         return None;
     }
+    // The corners are cut from the node, and the surface may be smaller than that.
+    let inset = node
+        .clip
+        .map_or(0.0, |c| inset_of_round_corners(c, inv_scale));
+    // So may the round corners of the window that it is a part of.
+    let round_window = |r: Rect| {
+        node.ancestor_clips.iter().try_fold(r, |r, c| {
+            let window = c.world_transform.transform_rect_aabb(c.local_rect);
+            let inset = inset_of_round_corners(c.clip, inv_scale);
+            r.intersection(window.inset(inset))
+        })
+    };
+    let inner = |r: Rect| (r.intersection(node.world_bounds.inset(inset))).and_then(round_window);
     match &node.kind {
         SceneNodeKind::SurfaceInstance { .. } | SceneNodeKind::LayerSurface { .. } => {
-            if node.buffer.is_some_and(|b| b.opaque) {
-                node.surface_bounds.intersection(output_rect)
+            if node.opaque && node.buffer.is_some() {
+                (node.surface_bounds.intersection(output_rect)).and_then(inner)
             } else {
                 None
             }
         }
         SceneNodeKind::SolidRect { color } if color.a >= 0.999 => {
-            node.world_bounds.intersection(output_rect)
+            node.world_bounds.intersection(output_rect).and_then(inner)
         }
         _ => None,
     }

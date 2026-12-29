@@ -18,6 +18,7 @@ use poise_scene::{
 use poise_types::{FillKey, LayerEffects, TextFont, WindowBlur};
 
 use culling::compute_occlusion_culling;
+pub use culling::shown_below;
 
 pub(crate) use culling::{
     CullNode, cull_node, expand_damage_for_region, node_visible_on_output, subtract_rect,

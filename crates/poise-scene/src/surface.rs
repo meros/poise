@@ -344,6 +344,9 @@ pub struct SurfaceSource {
     pub commit_count: u64,
     pub subsurfaces: Vec<SurfaceId>,
     pub pending_damage: Vec<Rect>,
+    /// Where on the desktop the last commit can be seen, for a surface that windows cover, such as
+    /// a wallpaper. `None`: wherever it is.
+    pub shown: Option<Vec<Rect>>,
     /// Surface-wide alpha multiplier from `wp_alpha_modifier_v1` in `[0.0, 1.0]`.
     pub alpha_multiplier: f32,
     /// Exact rounded/feathered background-effect shapes from `wlrfx_background_effect_shape_v1`.
@@ -383,6 +386,7 @@ impl SurfaceSource {
             commit_count: 0,
             subsurfaces: Vec::new(),
             pending_damage: Vec::new(),
+            shown: None,
             alpha_multiplier: 1.0,
             effect_shape: SurfaceEffectShapeState::Unset,
             layer_namespace: None,

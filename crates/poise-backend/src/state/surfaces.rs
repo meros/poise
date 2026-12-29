@@ -48,9 +48,10 @@ impl PoiseState {
         let Some(output_rect) = self.output_rect_for(output_id) else {
             return poise_scene::SurfaceSet::default();
         };
+        let scale = self.output_scale(output_id);
         let mut visible = poise_scene::SurfaceSet::default();
         let paint_list = self.scene.collect_paint_order();
-        for node in paint_list.iter() {
+        for (at, node) in paint_list.iter().enumerate() {
             let matches_output = node
                 .only_output
                 .is_none_or(|o| o.approx_eq(output_rect, 1.0));
@@ -64,6 +65,15 @@ impl PoiseState {
                 SceneNodeKind::CloneNode { source, .. } => Some(source),
                 _ => None,
             };
+            // A wallpaper that windows cover need not move: its client draws on once it shows.
+            if let SceneNodeKind::LayerSurface { surface, .. } = node.kind
+                && self.lies_behind_windows(surface)
+                && poise_render::shown_below(&paint_list, at, output_rect, scale)
+                    .iter()
+                    .all(|r| !r.intersects(node.world_bounds))
+            {
+                continue;
+            }
             if let Some(sid) = sid {
                 self.collect_surface_with_subsurfaces(sid, &mut visible);
             }

@@ -14,6 +14,7 @@ use super::order::PaintCacheKey;
 use super::resolve::ResolvedNode;
 use crate::damage::NodeDamageState;
 use crate::fingerprint::Fingerprint;
+use crate::surface::SurfaceSource;
 
 impl SceneGraph {
     /// Diff the current resolved paint order against the previous committed frame snapshot in
@@ -51,21 +52,8 @@ impl SceneGraph {
             let rects = self.damage.diff_snapshots(prev, &curr, |_, next| {
                 let node = &paint_list[next.paint_order as usize];
                 let sid = node.surface_id()?;
-                let src = self.surfaces.get(sid)?;
-                if src.pending_damage.is_empty() {
-                    return None;
-                }
-                let buf = node.buffer?;
-                if buf.width == 0 || buf.height == 0 {
-                    return None;
-                }
-                let world_rects: Vec<Rect> = src
-                    .pending_damage
-                    .iter()
-                    .filter_map(|&d| node.buffer_damage_to_world(d))
-                    .collect();
+                let world_rects = committed_damage(self.surfaces.get(sid)?, node)?;
                 consumed_surfaces.push(sid);
-                // Empty when the client damaged only what is not seen: nothing to redraw.
                 Some(world_rects)
             });
             for sid in consumed_surfaces {
@@ -146,17 +134,7 @@ impl SceneGraph {
                 false,
                 &mut |_, _| {
                     let sid = node.surface_id()?;
-                    let src = surfaces.get(sid)?;
-                    if src.pending_damage.is_empty() {
-                        return None;
-                    }
-                    let buf = node.buffer?;
-                    if buf.width == 0 || buf.height == 0 {
-                        return None;
-                    }
-                    let world_rects: Vec<Rect> = (src.pending_damage.iter())
-                        .filter_map(|&d| node.buffer_damage_to_world(d))
-                        .collect();
+                    let world_rects = committed_damage(surfaces.get(sid)?, node)?;
                     consumed_surfaces.push(sid);
                     Some(world_rects)
                 },
@@ -173,6 +151,22 @@ impl SceneGraph {
         cache.since = Some(key);
         Some(emitted)
     }
+}
+
+/// Where on the desktop `node` changed with the commits of its surface, or `None` when that is not
+/// known. Empty when the client damaged only what is not seen: nothing to redraw.
+fn committed_damage(src: &SurfaceSource, node: &ResolvedNode) -> Option<Vec<Rect>> {
+    let buf = node.buffer?;
+    if src.pending_damage.is_empty() || buf.width == 0 || buf.height == 0 {
+        return None;
+    }
+    let damage = (src.pending_damage.iter()).filter_map(|&d| node.buffer_damage_to_world(d));
+    Some(match &src.shown {
+        Some(shown) => damage
+            .flat_map(|d| shown.iter().filter_map(move |s| s.intersection(d)))
+            .collect(),
+        None => damage.collect(),
+    })
 }
 
 fn build_node_damage_state(node: &ResolvedNode, paint_order: u32) -> NodeDamageState {
@@ -212,6 +206,8 @@ fn build_node_damage_state(node: &ResolvedNode, paint_order: u32) -> NodeDamageS
     } else {
         0u8.hash(&mut h);
     }
+    // What a covered wallpaper has under it was not drawn, and may show now.
+    node.opaque.hash(&mut h);
     node.needs_offscreen_clip.hash(&mut h);
     if let Some(g) = &node.glass {
         1u8.hash(&mut h);

@@ -42,7 +42,7 @@ pub use driver_time::{DriverTime, driver_call, take_driver_time};
 pub use graph::{
     CursorDescriptor, CursorPlanePlan, DrawOp, KmsCapabilities, KmsScanoutPlan, OverlayPlanePlan,
     PassId, PassKind, PrimaryPlanePlan, RenderGraph, RenderPass, ScanoutDemotionReason, SceneSpace,
-    ramp_texels,
+    ramp_texels, shown_below,
 };
 pub use kept::KeptGraph;
 #[cfg(any(feature = "gles", feature = "vulkan"))]

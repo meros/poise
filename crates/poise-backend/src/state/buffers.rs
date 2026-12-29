@@ -5,9 +5,9 @@ mod pixels;
 
 use poise_math::{Rect, YuvCoding, is_yuv_format};
 use poise_render::RgbaFrame;
-use poise_scene::{BufferHandle, SceneNodeId, SurfaceId};
+use poise_scene::{BufferHandle, ResolvedNode, SceneNodeId, SurfaceId};
 use poise_shell::Shell;
-use poise_types::WindowId;
+use poise_types::{LayerPlane, WindowId};
 use smithay::backend::allocator::Buffer;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::renderer::buffer_dimensions;
@@ -634,6 +634,14 @@ impl PoiseState {
         let paint_list = self.scene.collect_paint_order();
         let mut matched_any = false;
         let mut world_damage = Vec::new();
+        // Behind windows only what shows between them: they need not be drawn again.
+        let shown = self.lies_behind_windows(surface_id).then(|| {
+            let mine = |n: &ResolvedNode| n.surface_id() == Some(surface_id);
+            (paint_list.iter().enumerate())
+                .filter(|(_, node)| mine(node))
+                .flat_map(|(at, _)| self.shown_of(&paint_list, at))
+                .collect::<Vec<Rect>>()
+        });
         for node in paint_list.iter() {
             if node.surface_id() != Some(surface_id) || node.world_bounds.is_empty() {
                 continue;
@@ -660,6 +668,14 @@ impl PoiseState {
                     d.size.h as f32,
                 ))
             }));
+        }
+        if let Some(shown) = &shown {
+            world_damage = (world_damage.iter())
+                .flat_map(|d| shown.iter().filter_map(|s| s.intersection(*d)))
+                .collect();
+        }
+        if let Some(source) = self.scene.surfaces.get_mut(surface_id) {
+            source.shown = shown;
         }
 
         if matched_any {
@@ -708,6 +724,30 @@ impl PoiseState {
         } else {
             self.scene.damage.mark_full();
         }
+    }
+}
+
+impl PoiseState {
+    /// Whether `surface` is one that all windows cover: a wallpaper, or a video as one.
+    pub(crate) fn lies_behind_windows(&self, surface: SurfaceId) -> bool {
+        self.layer_surfaces.values().any(|l| {
+            l.surface_id == surface
+                && matches!(l.layer, LayerPlane::Background | LayerPlane::Bottom)
+        })
+    }
+
+    /// The parts of `paint_list[at]` that can be seen on any output.
+    pub(crate) fn shown_of(&self, paint_list: &[ResolvedNode], at: usize) -> Vec<Rect> {
+        let node = &paint_list[at];
+        let outputs = self.outputs.keys().filter_map(|id| {
+            let rect = self.output_rect_for(*id)?;
+            let mine = node.only_output.is_none_or(|o| o.approx_eq(rect, 1.0));
+            (mine && node.world_bounds.intersects(rect)).then(|| (rect, self.output_scale(*id)))
+        });
+        outputs
+            .flat_map(|(rect, scale)| poise_render::shown_below(paint_list, at, rect, scale))
+            .filter_map(|r| r.intersection(node.world_bounds))
+            .collect()
     }
 }
 

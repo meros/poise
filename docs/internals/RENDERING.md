@@ -46,6 +46,11 @@ it, because a blur reads its surroundings. While a window is dragged, the graph 
 in place and not compiled again (`crates/poise-render/src/kept.rs`), and debug builds compare every patch with
 a full compile.
 
+A wallpaper that moves, such as a video, is behind everything. Its damage is only what shows of it between
+the windows (`shown_below` in `crates/poise-render/src/graph/culling.rs`), and one that opaque windows cover
+gets no frame callbacks, so its client rests. For that a window with round corners hides the rectangle
+within them.
+
 ## Two renderers, one picture
 
 Poise draws with OpenGL ES 3 or with Vulkan 1.3. Two renderers are worth their cost only if they cannot

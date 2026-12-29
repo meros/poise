@@ -334,7 +334,7 @@ fn front_to_back_occlusion_culling_skips_covered_nodes_and_preserves_blur_backdr
         "only the top cover surface should remain"
     );
 
-    // Rounded cover does NOT occlude behind its rounded corners -> zero nodes culled.
+    // Round corners show what is behind them: the background stays, the window in the middle goes.
     scene.get_mut(cover_node).unwrap().clip = Some(Squircle::new(12.0, 3.2));
     let graph_rounded = RenderGraph::compile_for_output(
         &scene,
@@ -347,8 +347,8 @@ fn front_to_back_occlusion_culling_skips_covered_nodes_and_preserves_blur_backdr
         None,
     );
     assert_eq!(
-        graph_rounded.culled_nodes, 0,
-        "rounded top surface must not cull nodes behind it"
+        graph_rounded.culled_nodes, 1,
+        "a round cover hides what lies away from its corners, and no more"
     );
     scene.get_mut(cover_node).unwrap().clip = None;
 
@@ -795,4 +795,122 @@ fn an_opaque_region_is_enough_for_direct_scanout() {
         .surfaces
         .commit_buffer(surface, Some(newer), Vec::new());
     assert_eq!(plan(&scene), alpha, "frozen");
+}
+
+/// A wallpaper that moves is drawn again only where it shows ([`shown_below`]).
+mod moving_wallpaper {
+    use poise_math::Point;
+
+    use super::*;
+    use crate::graph::shown_below;
+
+    const OUTPUT: Rect = Rect::new(0.0, 0.0, 1000.0, 600.0);
+
+    fn window(scene: &mut SceneGraph, id: u64, rect: Rect, opaque: bool, z: i32) -> SceneNodeId {
+        let surface = scene.surfaces.create_surface();
+        let buffer = BufferHandle {
+            id,
+            generation: 1,
+            width: rect.w as u32,
+            height: rect.h as u32,
+            opaque,
+        };
+        (scene.surfaces).commit_buffer(surface, Some(buffer), Vec::new());
+        let kind = SceneNodeKind::SurfaceInstance {
+            surface,
+            window: None,
+            use_frozen_snapshot: false,
+        };
+        let node = scene.add_node(scene.root, kind, rect);
+        scene.get_mut(node).unwrap().z_index = z;
+        node
+    }
+
+    fn shown(scene: &SceneGraph, wallpaper: SceneNodeId) -> Vec<Rect> {
+        let paint = scene.collect_paint_order();
+        let at = paint.iter().position(|n| n.id == wallpaper).unwrap();
+        shown_below(&paint, at, OUTPUT, 1.0)
+    }
+
+    fn area(parts: &[Rect]) -> f32 {
+        parts.iter().map(|r| r.w * r.h).sum()
+    }
+
+    #[test]
+    fn nothing_of_it_shows_under_a_window_over_all_of_it() {
+        let mut scene = SceneGraph::new();
+        let wallpaper = window(&mut scene, 1, OUTPUT, true, 0);
+        assert_eq!(shown(&scene, wallpaper), vec![OUTPUT]);
+        window(&mut scene, 2, OUTPUT, true, 10);
+        assert_eq!(shown(&scene, wallpaper), Vec::new());
+    }
+
+    #[test]
+    fn two_tiles_leave_the_gaps() {
+        let mut scene = SceneGraph::new();
+        let wallpaper = window(&mut scene, 1, OUTPUT, true, 0);
+        for (id, x) in [(2, 10.0), (3, 505.0)] {
+            window(&mut scene, id, Rect::new(x, 10.0, 485.0, 580.0), true, 10);
+        }
+        let gaps = 1000.0 * 600.0 - 2.0 * 485.0 * 580.0;
+        assert!((area(&shown(&scene, wallpaper)) - gaps).abs() < 1.0);
+    }
+
+    #[test]
+    fn round_corners_show_a_little_more() {
+        let mut scene = SceneGraph::new();
+        let wallpaper = window(&mut scene, 1, OUTPUT, true, 0);
+        let cover = window(&mut scene, 2, OUTPUT, true, 10);
+        scene.get_mut(cover).unwrap().clip = Some(Squircle::new(16.0, 2.0));
+        let parts = shown(&scene, wallpaper);
+        // The corner's outermost pixel shows, and all of it is less than a twentieth.
+        assert!(parts.iter().any(|r| r.contains(Point::new(0.5, 0.5))));
+        assert!(area(&parts) < 0.05 * OUTPUT.w * OUTPUT.h);
+    }
+
+    #[test]
+    fn a_window_that_lets_light_through_hides_nothing() {
+        let mut scene = SceneGraph::new();
+        let wallpaper = window(&mut scene, 1, OUTPUT, true, 0);
+        window(&mut scene, 2, OUTPUT, false, 10);
+        assert_eq!(shown(&scene, wallpaper), vec![OUTPUT]);
+    }
+
+    /// A blur over an opaque window reads that window, not what the window hides. One behind the
+    /// window reads the wallpaper beyond its own edge, also under the window.
+    #[test]
+    fn a_blur_brings_back_only_what_it_can_read() {
+        let blur = |scene: &mut SceneGraph, z| {
+            let surface = scene.surfaces.create_surface();
+            let handle = BufferHandle {
+                id: 9,
+                generation: 1,
+                width: 200,
+                height: 200,
+                opaque: false,
+            };
+            (scene.surfaces).commit_buffer(surface, Some(handle), Vec::new());
+            let kind = SceneNodeKind::BackdropBlur {
+                surface,
+                blur: poise_wm::WindowBlur::default(),
+                xray: false,
+            };
+            let node = scene.add_node(scene.root, kind, Rect::new(300.0, 200.0, 300.0, 200.0));
+            scene.get_mut(node).unwrap().z_index = z;
+        };
+        let mut scene = SceneGraph::new();
+        let wallpaper = window(&mut scene, 1, OUTPUT, true, 0);
+        window(&mut scene, 2, OUTPUT, true, 10);
+        blur(&mut scene, 20);
+        assert_eq!(shown(&scene, wallpaper), Vec::new());
+
+        let mut scene = SceneGraph::new();
+        let wallpaper = window(&mut scene, 1, OUTPUT, true, 0);
+        let left_half = Rect::new(0.0, 0.0, 500.0, 600.0);
+        window(&mut scene, 2, left_half, true, 20);
+        blur(&mut scene, 10);
+        let parts = shown(&scene, wallpaper);
+        assert!(parts.iter().any(|r| r.contains(Point::new(450.0, 300.0))));
+        assert!(!parts.iter().any(|r| r.contains(Point::new(50.0, 300.0))));
+    }
 }
