@@ -10,6 +10,7 @@ use poise_backend::headless::run_headless;
 use poise_backend::host::{Pretend, take_host_fd};
 use poise_config::{DeviceSettings, InputAction, Keybinding, LookKind, PoiseConfig, XwaylandMode};
 use poise_input::Modifiers;
+use poise_render::RendererPreference;
 use poise_wm::WmCommand;
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::utils::DeviceFd;
@@ -50,6 +51,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--keep-ready" => config.keep_ready.push(value()?),
             "--exec" => cfg.exec_on_start = Some(value()?),
             "--gles" => cfg.enable_offscreen_gles = true,
+            // Pictures come from Lavapipe instead, with `--gles`.
+            "--vulkan" => cfg.renderer = RendererPreference::Vulkan,
             // Explicit sync on this render node.
             "--render-node" => {
                 let file = OpenOptions::new().read(true).write(true).open(value()?)?;

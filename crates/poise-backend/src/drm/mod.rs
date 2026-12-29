@@ -30,6 +30,7 @@ mod input;
 mod late_draw;
 mod libinput_config;
 pub mod output;
+mod plane_color;
 pub mod power;
 mod power_and_gamma;
 mod priority;

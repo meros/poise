@@ -268,9 +268,9 @@ fn to_vulkan(name: &str, stage: Stage, source: &str) -> (String, Vec<Uniform>) {
     (format!("#version 450\n{body}"), uniforms)
 }
 
-/// Reads the texture from a plane with the brightness and one with the colour, half as large, in BT.601
-/// narrow range. Each is filtered alone, so the colour lies in the middle of its four pixels. These are
-/// the numbers of Mesa's `nir_lower_tex`, for 10 bits too.
+/// Reads the texture from a plane with the brightness and one with the colour, half as large. Each is
+/// filtered alone, so the colour lies in the middle of its four pixels. The matrix is that of
+/// `poise_math::YuvCoding::to_rgb`.
 fn read_planes(name: &str, glsl: &str) -> String {
     const READ: &str = "texture(u_tex, ";
     let sampler = format!("layout(set = 0, binding = {FIRST_SAMPLER}) uniform sampler2D u_tex;\n");
@@ -280,10 +280,9 @@ fn read_planes(name: &str, glsl: &str) -> String {
     let chroma = FIRST_SAMPLER + 1;
     let planes = format!(
         "{sampler}layout(set = 0, binding = {chroma}) uniform sampler2D u_chroma;\n\
+         layout(push_constant) uniform Coding {{ mat4 u_to_rgb; }};\n\
          vec4 read_yuv(vec2 uv) {{\n    \
-             float y = (texture(u_tex, uv).r - 16.0 / 255.0) * (255.0 / 219.0);\n    \
-             vec2 c = (texture(u_chroma, uv).rg - 128.0 / 255.0) * (255.0 / 224.0);\n    \
-             return vec4(y + 1.402 * c.y, y - 0.344136 * c.x - 0.714136 * c.y, y + 1.772 * c.x, 1.0);\n\
+             return u_to_rgb * vec4(texture(u_tex, uv).r, texture(u_chroma, uv).rg, 1.0);\n\
          }}\n"
     );
     glsl.replace(READ, "read_yuv(").replace(&sampler, &planes)

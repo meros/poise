@@ -11,7 +11,7 @@
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
-use poise_math::{LinearRgba, Rect};
+use poise_math::{LinearRgba, Rect, YuvCoding};
 use poise_render::gles::{
     CaptureParams, DEFAULT_CLEAR_LINEAR, GlesRenderBackend, OffscreenGlesRenderer,
 };
@@ -203,8 +203,12 @@ pub(crate) fn sync_point(fence: Option<OwnedFd>) -> SyncPoint {
     fence.map_or_else(SyncPoint::signaled, |fd| FileFence(fd).into())
 }
 
-/// Calls `f` with `dmabuf` as the Vulkan renderer wants it.
-pub(crate) fn with_desc<T>(dmabuf: &Dmabuf, f: impl FnOnce(&DmabufDesc<'_>) -> T) -> T {
+/// Calls `f` with `dmabuf` as the Vulkan renderer wants it. `coding` is for video buffers.
+pub(crate) fn with_desc<T>(
+    dmabuf: &Dmabuf,
+    coding: YuvCoding,
+    f: impl FnOnce(&DmabufDesc<'_>) -> T,
+) -> T {
     let format = dmabuf.format();
     f(&DmabufDesc {
         width: dmabuf.width(),
@@ -217,6 +221,7 @@ pub(crate) fn with_desc<T>(dmabuf: &Dmabuf, f: impl FnOnce(&DmabufDesc<'_>) -> T
             .map(|(fd, (offset, stride))| DmabufPlane { fd, offset, stride })
             .collect(),
         y_inverted: dmabuf.y_inverted(),
+        coding,
     })
 }
 
@@ -271,7 +276,7 @@ impl VulkanScene {
         let size = buffer.size();
         let output = Rect::new(0.0, 0.0, size.w as f32, size.h as f32);
         let graph = RenderGraph::compile(&SceneGraph::new(), output, vec![output]);
-        let (_, fence) = with_desc(buffer, |desc| {
+        let (_, fence) = with_desc(buffer, YuvCoding::default(), |desc| {
             self.vk.render_to_dmabuf(&graph, desc, 0, Vec::new())
         })
         .map_err(|e| format!("the first frame into a screen's buffer failed: {e}"))?;
@@ -299,7 +304,7 @@ impl VulkanScene {
         let drawn = if lost {
             Err(RenderError::Backend(format!("{FAIL_VARIABLE}=lost")))
         } else {
-            with_desc(frame.buffer, |desc| {
+            with_desc(frame.buffer, YuvCoding::default(), |desc| {
                 self.vk.render_to_dmabuf(graph, desc, frame.age, Vec::new())
             })
         };
@@ -389,15 +394,17 @@ impl VulkanScene {
             if state.vulkan_textures.contains(&id) {
                 continue;
             }
-            let Some((dmabuf, opaque)) = state
+            let Some((dmabuf, coding, opaque)) = state
                 .committed_buffers
                 .get(&id)
-                .and_then(|rec| rec.dmabuf.clone().map(|d| (d, rec.opaque)))
+                .and_then(|rec| rec.dmabuf.clone().map(|d| (d, rec.coding, rec.opaque)))
             else {
                 continue;
             };
             let started = Instant::now();
-            let imported = with_desc(&dmabuf, |desc| self.vk.import_dmabuf(id, desc, opaque));
+            let imported = with_desc(&dmabuf, coding, |desc| {
+                self.vk.import_dmabuf(id, desc, opaque)
+            });
             let took = started.elapsed();
             if slowest.is_none_or(|(_, longest)| took > longest) {
                 slowest = Some((id, took));
@@ -578,7 +585,7 @@ impl CaptureRenderer for VulkanScene {
                 Ok(SyncPoint::signaled())
             }
             ShotTarget::Dmabuf(dmabuf) => {
-                let drawn = with_desc(&dmabuf, |desc| {
+                let drawn = with_desc(&dmabuf, YuvCoding::default(), |desc| {
                     self.vk.capture_to_dmabuf(shot.graph, look, desc)
                 });
                 let (_, fence) = drawn.map_err(|e| format!("dmabuf capture failed: {e}"))?;

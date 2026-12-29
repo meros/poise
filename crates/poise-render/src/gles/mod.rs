@@ -17,6 +17,7 @@
 //!    buffer-age damage history.
 
 mod copies;
+mod dmabufs;
 mod frame;
 mod glass;
 mod memory;
@@ -48,6 +49,7 @@ use crate::wallpaper::WallpaperSource;
 use frame::{GlesFrame, lap_time};
 use pipeline::GlesPipeline;
 
+pub use self::dmabufs::import_dmabuf;
 pub use self::pool::target_allocations;
 pub use crate::memory::{ClientTextureMemory, GpuMemory};
 pub use crate::offscreen::OffscreenGlesRenderer;
@@ -62,12 +64,15 @@ pub struct ImportedTexture {
     pub opaque: bool,
     /// Imported from a client's DMA-BUF (shared memory), not uploaded by Poise.
     pub imported: bool,
+    /// The first row in memory is the bottom one.
+    y_inverted: bool,
 }
 
 impl ImportedTexture {
     #[must_use]
     pub fn from_2d(texture: GlesTexture, opaque: bool) -> Self {
         Self {
+            y_inverted: texture.is_y_inverted(),
             texture,
             is_external: false,
             opaque,
@@ -78,6 +83,7 @@ impl ImportedTexture {
     #[must_use]
     pub fn from_dmabuf(texture: GlesTexture, is_external: bool, opaque: bool) -> Self {
         Self {
+            y_inverted: texture.is_y_inverted(),
             texture,
             is_external,
             opaque,
@@ -100,12 +106,7 @@ impl ImportedTexture {
 
 impl From<GlesTexture> for ImportedTexture {
     fn from(texture: GlesTexture) -> Self {
-        Self {
-            texture,
-            is_external: false,
-            opaque: false,
-            imported: false,
-        }
+        Self::from_2d(texture, false)
     }
 }
 

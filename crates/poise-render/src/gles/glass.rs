@@ -627,10 +627,7 @@ impl GlesPipeline {
                 let [u0, v0, du, dv] = stex.source_uv(surface_src_rect);
                 gl.Uniform4f(p.u_surface_src_uv, u0, v0, du, dv);
                 gl.Uniform1i(p.u_has_surface_tex, 1);
-                gl.Uniform1i(
-                    p.u_surface_y_inverted,
-                    i32::from(stex.texture.is_y_inverted()),
-                );
+                gl.Uniform1i(p.u_surface_y_inverted, i32::from(stex.y_inverted));
                 gl.Uniform4f(p.u_surface_rect, origin.x, origin.y, origin.w, origin.h);
             } else {
                 // Samplers on different targets must never share a texture unit; use unit 3 cleanly.

@@ -15,6 +15,7 @@ use poise_shell::Event;
 use serde_json::{Value, json};
 
 use crate::headless::flush_pending_shm_uploads;
+use crate::nested::ensure_graph_dmabufs_imported;
 use crate::renderer::{CaptureRenderer, Offscreen};
 use crate::state::PoiseState;
 
@@ -165,9 +166,22 @@ impl EngineCommands<'_> {
         let frame_start = Instant::now();
         let graph = RenderGraph::compile(&state.scene, out_rect, vec![out_rect]);
         let drawn = match offscreen {
-            Offscreen::Gles(gles) => gles
-                .render_graph(&graph)
-                .map(|(frame, stats)| (stats, frame)),
+            Offscreen::Gles(gles) => {
+                // This renderer draws with textures of its own.
+                ensure_graph_dmabufs_imported(&mut gles.renderer, state, &graph);
+                let dmabufs: Vec<u64> = (state.committed_buffers.values())
+                    .filter(|b| b.dmabuf.is_some())
+                    .map(|b| b.buffer_id)
+                    .collect();
+                for id in &dmabufs {
+                    if let Some(texture) = state.gles_textures.get(id) {
+                        gles.textures.insert(*id, texture.clone());
+                    }
+                }
+                let drawn = gles.render_graph(&graph);
+                gles.textures.retain(|id, _| !dmabufs.contains(id));
+                drawn.map(|(frame, stats)| (stats, frame))
+            }
             Offscreen::Vulkan(scene) => {
                 scene.import_dmabufs(state, &graph);
                 scene.picture(&graph)

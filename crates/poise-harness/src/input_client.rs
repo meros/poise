@@ -1432,6 +1432,7 @@ mod tests {
         "wp_fractional_scale_manager_v1",
         "wp_alpha_modifier_v1",
         "wp_color_manager_v1",
+        "wp_color_representation_manager_v1",
         "wp_content_type_manager_v1",
         "wp_tearing_control_manager_v1",
         "wp_presentation",

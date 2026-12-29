@@ -51,6 +51,7 @@ use crate::desktop_compat::DesktopCompatState;
 use crate::input_protocols::InputProtocolState;
 use crate::protocols::alpha_modifier::AlphaModifierGlobalState;
 use crate::protocols::color_management::ColorManagementState;
+use crate::protocols::color_representation::ColorRepresentationState;
 use crate::protocols::effect_shape::EffectShapeGlobalState;
 use crate::protocols::foreign_toplevel_list::ForeignToplevelList;
 use crate::protocols::global_shortcuts::GlobalShortcuts;
@@ -215,6 +216,7 @@ pub struct PoiseState {
     pub(crate) window_views: window_views::WindowViews,
     pub(crate) global_shortcuts: GlobalShortcuts,
     pub color_management_state: ColorManagementState,
+    _color_representation_state: ColorRepresentationState,
     pub input_protocols: InputProtocolState,
     pub(crate) input_devices: crate::input_devices::InputDevices,
     pub desktop_compat: DesktopCompatState,
@@ -500,6 +502,7 @@ impl PoiseState {
         let window_view_state = WindowViewGlobalState::new(&display_handle);
         let global_shortcuts = GlobalShortcuts::new(&display_handle);
         let color_management_state = ColorManagementState::new::<Self>(&display_handle);
+        let color_representation_state = ColorRepresentationState::new(&display_handle);
         let toplevel_drag = ToplevelDragState::new::<Self>(&display_handle);
         let input_protocols = InputProtocolState::new(&display_handle, &config.input);
         let desktop_compat = DesktopCompatState::new(&display_handle, &primary_selection_state);
@@ -577,6 +580,7 @@ impl PoiseState {
             window_views: window_views::WindowViews::default(),
             global_shortcuts,
             color_management_state,
+            _color_representation_state: color_representation_state,
             input_protocols,
             input_devices,
             desktop_compat,

@@ -4,6 +4,7 @@
 
 use std::os::fd::OwnedFd;
 
+use poise_math::YuvCoding;
 use poise_render::VulkanDevicePreference;
 use poise_render::{RenderGraph, RendererPreference, RendererSelectionReport};
 use smithay::backend::allocator::dmabuf::AsDmabuf;
@@ -90,7 +91,7 @@ impl VulkanWindow {
                 .export()
                 .map_err(|e| format!("the window's buffer has no dmabuf: {e}"))?;
             let vk = &mut self.scene.vk;
-            let (stats, fence) = with_desc(&dmabuf, |desc| {
+            let (stats, fence) = with_desc(&dmabuf, YuvCoding::default(), |desc| {
                 vk.render_to_dmabuf(graph, desc, slot.age(), Vec::new())
             })
             .map_err(|e| e.to_string())?;

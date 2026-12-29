@@ -1,6 +1,6 @@
 //! What the backend keeps and lets go of.
 
-use poise_math::Rect;
+use poise_math::{Rect, YuvCoding};
 use poise_scene::SceneGraph;
 
 use super::*;
@@ -75,6 +75,7 @@ fn a_frame_never_frees_the_target_it_draws_into() {
             modifier: 0,
             planes: Vec::new(),
             y_inverted: false,
+            coding: YuvCoding::default(),
         };
         let format = vk::Format::R8G8B8A8_UNORM;
         let image = vk.dev.create_image(64, 64, format, ImageKind::Target);

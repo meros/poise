@@ -114,6 +114,11 @@ A `config.toml` replaces the sway config, so do not create one only to set the r
   a buffer waits for the fence that the kernel exports for it.
 - **Video.** NV12 and P010 are two images over one buffer that the shader converts, as Mesa's GLES does.
   `VkSamplerYcbcrConversion` is not used, because Intel's driver does not offer it for P010.
+- **Matrix and range of a video.** They belong to each committed buffer: Vulkan gets a matrix as a push
+  constant, GLES hints for the `EGLImage`, and a plane its `COLOR_ENCODING` and `COLOR_RANGE`. What an app does
+  not say is BT.709 in narrow range, as in mutter and Weston, and in KWin for 8 bits; wlroots takes BT.601.
+  The place of the colour between the pixels (chroma location) is accepted and not used: it is always read in
+  the middle.
 - **Frames in flight.** There are up to eight. A timeline semaphore counts them, and what a frame no longer
   needs is freed when its number has passed (`crates/poise-render/src/vulkan/recorder.rs`).
 - **To the screen.** A finished frame gives a sync file, and the kernel waits for it before it shows the
@@ -160,6 +165,7 @@ were drawn while something fullscreen filled the output, by reason. The health l
 | `ramp_in_hdr` | The night light on an HDR output, which Poise applies while drawing |
 | `size`, `rotated`, `clipped`, `rounded`, `opacity`, `transform` | The window does not lie on the output one to one |
 | `kms_test`, `framebuffer` | The card does not take the format, the size or the bandwidth |
+| `video_coding` | The card cannot read a video with the matrix and range that its app names |
 | `shm` | The window is drawn in shared memory |
 
 The rest are in `ScanoutDemotionReason` in `crates/poise-render/src/graph/planes.rs`.

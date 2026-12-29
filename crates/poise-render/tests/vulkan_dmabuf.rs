@@ -10,7 +10,10 @@ use std::fs::File;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 
 use mirror::Mirror;
-use poise_math::{ColorDescription, LinearRgba, Mat4, Rect, RenderingIntent, Squircle};
+use poise_math::{
+    ColorDescription, LinearRgba, Mat4, Rect, RenderingIntent, Squircle, YuvCoding, YuvMatrix,
+    YuvRange,
+};
 use poise_render::{
     CursorPlanePlan, DmabufDesc, DmabufPlane, DrawOp, PassId, PassKind, RenderGraph, RenderPass,
     RgbaFrame, VulkanDevicePreference, VulkanRenderBackend,
@@ -188,6 +191,7 @@ impl Buffer {
                 })
                 .collect(),
             y_inverted: false,
+            coding: YuvCoding::default(),
         }
     }
 
@@ -403,7 +407,7 @@ fn client_dmabufs_look_as_with_gles() {
         };
         buffer.write_rgb(&pixels(size, translucent));
         let mut gpu = mirror();
-        gpu.import_dmabuf(1, &buffer.smithay(), false, !translucent)
+        gpu.import_dmabuf(1, &buffer.smithay(), YuvCoding::default(), !translucent)
             .unwrap_or_else(|e| panic!("{fourcc:?}: {e}"));
         let b = handle(1, size, !translucent);
         let ops = vec![
@@ -429,7 +433,7 @@ fn compare_linear_yuv(gpu: impl Fn() -> Mirror) {
 /// Draws a `VIDEO` buffer in every way with both renderers.
 fn compare_yuv(gpu: &mut Mirror, buffer: &Dmabuf) {
     let size = VIDEO;
-    gpu.import_dmabuf(1, buffer, true, true)
+    gpu.import_dmabuf(1, buffer, YuvCoding::default(), true)
         .unwrap_or_else(|e| panic!("{:?}: {e}", buffer.format()));
     gpu.import_rgba(2, 128, 96, &pixels(size, false)).unwrap();
     let (video, other) = (handle(1, size, true), handle(2, size, true));
@@ -456,6 +460,132 @@ fn yuv_clients_look_as_with_gles() {
 #[ignore = "draws on the GPU"]
 fn yuv_clients_look_as_with_gles_on_the_gpu() {
     compare_linear_yuv(|| Mirror::new_on_the_gpu().expect("a GPU").0);
+}
+
+/// What a video may show: the corners of the colour space, greys and what lies between.
+const COLORS: [[u8; 3]; 12] = [
+    [255, 0, 0],
+    [0, 255, 0],
+    [0, 0, 255],
+    [255, 255, 255],
+    [0, 0, 0],
+    [128, 128, 128],
+    [0, 255, 255],
+    [255, 0, 255],
+    [255, 255, 0],
+    [200, 120, 60],
+    [40, 90, 160],
+    [90, 160, 40],
+];
+/// Four of them in a row.
+const PATCH: usize = 32;
+
+/// `rgb` as the standard says it is coded: brightness and the two colours, in `bits` bits.
+fn code(rgb: [u8; 3], coding: YuvCoding, bits: u32) -> [u16; 3] {
+    let (red, green, blue) = match coding.matrix {
+        YuvMatrix::Bt601 => (0.299, 0.587, 0.114),
+        YuvMatrix::Bt709 => (0.2126, 0.7152, 0.0722),
+        YuvMatrix::Bt2020 => (0.2627, 0.6780, 0.0593),
+    };
+    let [r, g, b] = rgb.map(|c| f64::from(c) / 255.0);
+    let y = red * r + green * g + blue * b;
+    let cb = (b - y) / (2.0 * (1.0 - blue));
+    let cr = (r - y) / (2.0 * (1.0 - red));
+    let step = f64::from(1 << (bits - 8));
+    let top = 256.0 * step - 1.0;
+    let coded = match coding.range {
+        YuvRange::Narrow => [
+            (16.0 + 219.0 * y) * step,
+            (128.0 + 224.0 * cb) * step,
+            (128.0 + 224.0 * cr) * step,
+        ],
+        YuvRange::Full => [top * y, 128.0 * step + top * cb, 128.0 * step + top * cr],
+    };
+    coded.map(|c| c.round().clamp(0.0, top) as u16)
+}
+
+/// Fills a `VIDEO` buffer with [`COLORS`].
+fn write_colors(buffer: &mut Buffer, coding: YuvCoding) {
+    let bits = if buffer.fourcc == Fourcc::P010 { 10 } else { 8 };
+    let (w, h) = (VIDEO.0 as usize, VIDEO.1 as usize);
+    let (chroma, stride) = (buffer.planes[1].0 as usize, buffer.planes[1].1 as usize);
+    let bytes = buffer.memory.bytes_mut();
+    let mut put = |row: usize, i: usize, v: u16| {
+        if bits == 10 {
+            bytes[row + i * 2..row + i * 2 + 2].copy_from_slice(&(v << 6).to_le_bytes());
+        } else {
+            bytes[row + i] = v as u8;
+        }
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let color = COLORS[y / PATCH * 4 + x / PATCH];
+            let [luma, cb, cr] = code(color, coding, bits);
+            put(y * stride, x, luma);
+            if y % 2 == 0 && x % 2 == 0 {
+                put(chroma + y / 2 * stride, x, cb);
+                put(chroma + y / 2 * stride, x + 1, cr);
+            }
+        }
+    }
+}
+
+/// The colours are in the middle of the patches of a picture whose corner is at `at`.
+fn assert_colors(frame: &RgbaFrame, at: (usize, usize), what: &str) {
+    for (i, want) in COLORS.into_iter().enumerate() {
+        let x = at.0 + i % 4 * PATCH + PATCH / 2;
+        let y = at.1 + i / 4 * PATCH + PATCH / 2;
+        let p = (y * frame.width as usize + x) * 4;
+        let have = &frame.data[p..p + 3];
+        assert!(
+            (0..3).all(|c| have[c].abs_diff(want[c]) <= 3),
+            "{what}: {have:?}, not {want:?}"
+        );
+    }
+}
+
+/// Colours that are known come out of every matrix and range, with GLES and with Vulkan, also after
+/// the app says something else about a buffer that is in use.
+fn show_known_colors(mut gpu: Mirror) {
+    for fourcc in [Fourcc::Nv12, Fourcc::P010] {
+        let Some(mut buffer) = Buffer::new(VIDEO, fourcc) else {
+            return;
+        };
+        let dmabuf = buffer.smithay();
+        for matrix in YuvMatrix::ALL {
+            for range in YuvRange::ALL {
+                let coding = YuvCoding::new(matrix, range);
+                let what = format!("{fourcc:?} {matrix:?} {range:?}");
+                write_colors(&mut buffer, coding);
+                gpu.import_dmabuf(1, &dmabuf, coding, true)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                let video = handle(1, VIDEO, true);
+                let ops = vec![
+                    surface(video, Rect::new(10.0, 10.0, 128.0, 96.0)),
+                    // Through the copy in RGB.
+                    crossfade(video, video, Rect::new(150.0, 120.0, 128.0, 96.0)),
+                ];
+                let g = graph(ops, vec![OUTPUT]);
+                let (_, vulkan) = gpu.vulkan().render_rgba(&g).unwrap();
+                let gles = gpu.render_uploaded(&g).unwrap();
+                for (frame, who) in [(&gles, "GLES"), (&vulkan, "Vulkan")] {
+                    assert_colors(frame, (10, 10), &format!("{what} {who}"));
+                    assert_colors(frame, (150, 120), &format!("{what} {who}, a copy"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn known_colors_come_out_of_every_coding() {
+    show_known_colors(mirror());
+}
+
+#[test]
+#[ignore = "draws on the GPU"]
+fn known_colors_come_out_of_every_coding_on_the_gpu() {
+    show_known_colors(Mirror::new_on_the_gpu().expect("a GPU").0);
 }
 
 /// Video as decoders hand it over. GBM makes no tiled NV12, but a tile holds bytes, whatever the
@@ -565,6 +695,7 @@ fn tiled_buffers_are_drawn_to_and_read_on_the_gpu() {
                 .map(|(fd, (offset, stride))| DmabufPlane { fd, offset, stride })
                 .collect(),
             y_inverted: false,
+            coding: YuvCoding::default(),
         };
         // Twice, the second time over the first picture and only in a part of it.
         let first = graph(vec![solid(OUTPUT, LinearRgba::BLACK)], vec![OUTPUT]);
@@ -575,7 +706,7 @@ fn tiled_buffers_are_drawn_to_and_read_on_the_gpu() {
                 .unwrap_or_else(|e| panic!("{fourcc:?} {modifier:?}: {e}"));
             wait(fence);
         }
-        gpu.import_dmabuf(2, &buffer, false, true)
+        gpu.import_dmabuf(2, &buffer, YuvCoding::default(), true)
             .unwrap_or_else(|e| panic!("{fourcc:?} {modifier:?}: {e}"));
         let shown = graph(vec![surface(handle(2, (w, h), true), OUTPUT)], vec![OUTPUT]);
         let shown = gpu.render_uploaded(&shown).unwrap();

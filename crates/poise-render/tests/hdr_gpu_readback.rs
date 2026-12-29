@@ -8,7 +8,7 @@ use std::os::fd::{AsFd, AsRawFd};
 use mirror::Mirror;
 use poise_math::{
     ColorDescription, ColorPrimaries, LinearRgba, Rect, RenderingIntent, SDR_DISPLAY_GAMMA,
-    nits_to_pq,
+    YuvCoding, nits_to_pq,
 };
 use poise_render::gles::TargetFormat;
 use poise_render::{DmabufDesc, DmabufPlane, KmsCapabilities, RenderGraph};
@@ -180,6 +180,7 @@ fn vulkan_leaves_a_pq_picture_in_a_ten_bit_screen_buffer() {
                 .map(|(fd, (offset, stride))| DmabufPlane { fd, offset, stride })
                 .collect(),
             y_inverted: false,
+            coding: YuvCoding::default(),
         };
         let (_, fence) = gpu
             .vulkan()

@@ -196,6 +196,10 @@ built in as the last resort. More in [RENDERING.md](RENDERING.md).
 Clients describe the colours of their content with `wp-color-management-v1`. Poise converts them into
 the scene and encodes the scene for the screen. ICC profiles are not supported.
 
+With `wp_color_representation_manager_v1` they say how their YUV is coded: BT.601, BT.709 or BT.2020, in
+narrow or full range. A video without that is read as BT.709 in narrow range, or BT.2020 when its image description
+has those primaries. More in [RENDERING.md](RENDERING.md#buffers-and-synchronisation).
+
 **HDR10** is set per output with `output <name> hdr on|off` and is off by default. It needs a connector
 with `HDR_OUTPUT_METADATA` and `BT2020_RGB`, an EDID that announces PQ and 10 bits, and a 10-bit
 scanout format. Without all of them the output stays SDR. Peak, frame average, black level and

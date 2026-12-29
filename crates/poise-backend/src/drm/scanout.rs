@@ -23,7 +23,7 @@ mod mode;
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
-use poise_math::{Point, Rect};
+use poise_math::{Point, Rect, is_yuv_format};
 use poise_render::gles::ImportedTexture;
 use poise_render::{
     CursorDescriptor, CursorPlanePlan, KmsCapabilities, PrimaryPlanePlan, RenderGraph,
@@ -33,7 +33,9 @@ use poise_scene::DamageTracker;
 use poise_types::{AdaptiveSync, OutputId, OutputTransform};
 use smithay::backend::allocator::dmabuf::AsDmabuf;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
-use smithay::backend::allocator::{Format as DrmFormat, Fourcc, Modifier, Slot, Swapchain};
+use smithay::backend::allocator::{
+    Buffer as _, Format as DrmFormat, Fourcc, Modifier, Slot, Swapchain,
+};
 use smithay::backend::drm::exporter::ExportBuffer;
 use smithay::backend::drm::exporter::ExportFramebuffer;
 use smithay::backend::drm::{DrmDeviceFd, DrmSurface, PlaneClaim, PlaneDamageClips};
@@ -51,12 +53,13 @@ use crate::drm::hdr::ConnectorHdrState;
 use crate::drm::health::{OutputStats, refresh_period};
 use crate::drm::late_draw::LateDraw;
 use crate::drm::output::{mode_refresh_mhz, mode_vblank};
+use crate::drm::plane_color::PlaneColor;
 use crate::drm::power::OutputPower;
 use crate::drm::turns::{Came, Turns};
 use crate::drm::vrr::Vrr;
 use crate::outputs::TestRefusal;
 use crate::renderer::ScreenRenderer;
-use crate::state::PoiseState;
+use crate::state::{CommittedBufferRecord, PoiseState};
 use crate::xcursor::CursorThemeCache;
 
 use cursor::CursorPlaneBuffer;
@@ -200,6 +203,8 @@ pub struct KmsOutputPresenter {
     pub cursor_plane: Option<(plane::Handle, PlaneClaim)>,
     /// Claimed dedicated KMS hardware overlay planes available for direct offload on this CRTC.
     pub overlay_planes: Vec<(plane::Handle, PlaneClaim)>,
+    /// How the primary plane, and then each of `overlay_planes`, reads YUV.
+    plane_colors: Vec<PlaneColor>,
     /// Whether the primary plane exposes `DRM_MODE_FB_DAMAGE_CLIPS`.
     pub has_fb_damage_clips: bool,
     /// Whether the DRM driver advertises asynchronous tearing page flips (`DRM_MODE_PAGE_FLIP_ASYNC`).
@@ -399,6 +404,15 @@ impl KmsOutputPresenter {
                 (None, None, false)
             };
 
+        let plane_colors = if surface.is_legacy() {
+            Vec::new()
+        } else {
+            std::iter::once(surface.plane())
+                .chain(overlay_planes.iter().map(|(p, _)| *p))
+                .map(|p| PlaneColor::of(surface.device_fd(), p))
+                .collect()
+        };
+
         let async_flip_supported = if !surface.is_legacy() {
             surface
                 .device_fd()
@@ -430,6 +444,7 @@ impl KmsOutputPresenter {
             modesets: std::cell::Cell::new(0),
             cursor_plane,
             overlay_planes,
+            plane_colors,
             has_fb_damage_clips,
             async_flip_supported,
             primary_fb_id_prop,
@@ -698,6 +713,7 @@ impl KmsOutputPresenter {
                 .map(|(p, _)| u32::from(*p))
                 .collect::<Vec<_>>(),
             "primary_plane": u32::from(self.surface.plane()),
+            "video_coding": self.plane_colors.iter().map(PlaneColor::debug_json).collect::<Vec<_>>(),
             "has_fb_damage_clips": self.has_fb_damage_clips,
             "async_flip_supported": self.async_flip_supported,
             "swapchain_fourcc": format!("{:?}", self.swapchain_format.0),
@@ -758,6 +774,9 @@ impl KmsOutputPresenter {
         self.power.kernel_state_reset(crtc_is_lit(&self.surface));
         self.hdr
             .session_back(self.surface.device_fd(), self.connector);
+        for color in &mut self.plane_colors {
+            *color = PlaneColor::of(self.surface.device_fd(), color.plane());
+        }
         self.vblank_pending = false;
         self.pending_frame = None;
         self.active_frame = None;
@@ -912,6 +931,14 @@ impl KmsOutputPresenter {
         }
     }
 
+    /// Whether a plane (0 is the primary one, then the overlays) shows this client buffer in the
+    /// colours that Poise would draw.
+    fn plane_reads(&mut self, plane: usize, record: &CommittedBufferRecord) -> bool {
+        let yuv = (record.dmabuf.as_ref()).is_some_and(|d| is_yuv_format(d.format().code as u32));
+        !yuv || (self.plane_colors.get_mut(plane))
+            .is_some_and(|p| p.set(self.surface.device_fd(), record.coding))
+    }
+
     /// Direct scanout: the client's own buffer goes on the screen, without import or drawing.
     /// `Err` says why the frame must be drawn.
     fn show_client_buffer(
@@ -937,6 +964,9 @@ impl KmsOutputPresenter {
         else {
             return Err(self.why_drawn(&graph.kms_plan.primary));
         };
+        if !self.plane_reads(0, &rec) {
+            return Err(ScanoutDemotionReason::VideoCoding);
+        }
         let fb = match self.exporter.add_framebuffer(
             self.surface.device_fd(),
             ExportBuffer::Wayland(&rec.renderer_buffer),

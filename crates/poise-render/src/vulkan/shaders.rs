@@ -15,7 +15,7 @@ impl Block for NoParams {
     fn write(&self, _out: &mut [u8]) {}
 }
 
-trait Scalar: Copy {
+pub(super) trait Scalar: Copy {
     fn bytes(self) -> [u8; 4];
 }
 
@@ -31,7 +31,7 @@ impl Scalar for i32 {
     }
 }
 
-fn put<T: Scalar>(out: &mut [u8], offset: usize, values: &[T]) {
+pub(super) fn put<T: Scalar>(out: &mut [u8], offset: usize, values: &[T]) {
     for (slot, v) in out[offset..].chunks_exact_mut(4).zip(values) {
         slot.copy_from_slice(&v.bytes());
     }

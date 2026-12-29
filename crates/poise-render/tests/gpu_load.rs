@@ -8,7 +8,7 @@
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
-use poise_math::{Rect, Squircle};
+use poise_math::{Rect, Squircle, YuvCoding};
 use poise_render::{
     DmabufDesc, DmabufPlane, RenderGraph, VulkanDevicePreference, VulkanRenderBackend,
 };
@@ -41,6 +41,7 @@ impl Shared {
                 })
                 .collect(),
             y_inverted: false,
+            coding: YuvCoding::default(),
         }
     }
 }

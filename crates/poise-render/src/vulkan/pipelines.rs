@@ -11,6 +11,9 @@ use super::vk_err;
 use crate::backend::RenderError;
 use crate::driver_time::driver_call;
 
+/// The push constant of the shaders that read a video buffer: [`poise_math::YuvCoding::to_rgb`].
+const YUV_MATRIX_BYTES: u32 = 64;
+
 /// Encoded 8-bit copies of the scene, for blur and glass.
 pub(super) const EFFECT_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
@@ -153,7 +156,8 @@ impl Program {
 
 pub(super) struct Pipelines {
     set_layout: vk::DescriptorSetLayout,
-    /// One layout for every pipeline: two uniform blocks, the samplers and the input attachment.
+    /// One layout for every pipeline: two uniform blocks, the samplers, the input
+    /// attachment, and the matrix of a video buffer.
     layout: vk::PipelineLayout,
     /// By program and target format.
     made: HashMap<Key, vk::Pipeline>,
@@ -272,7 +276,13 @@ fn make_layout(dev: &Device) -> Result<(vk::DescriptorSetLayout, vk::PipelineLay
     let set_layout = unsafe { dev.raw.create_descriptor_set_layout(&set_info, None) }
         .map_err(|e| vk_err("vkCreateDescriptorSetLayout", e))?;
     let sets = [set_layout];
-    let layout_info = vk::PipelineLayoutCreateInfo::default().set_layouts(&sets);
+    // The matrix of a video buffer.
+    let ranges = [vk::PushConstantRange::default()
+        .stage_flags(fragment)
+        .size(YUV_MATRIX_BYTES)];
+    let layout_info = vk::PipelineLayoutCreateInfo::default()
+        .set_layouts(&sets)
+        .push_constant_ranges(&ranges);
     // SAFETY: as above.
     unsafe { dev.raw.create_pipeline_layout(&layout_info, None) }
         .map(|layout| (set_layout, layout))
