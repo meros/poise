@@ -443,6 +443,67 @@ fn a_drag_is_cancelled() {
     assert!(app.count(pointer, "button") >= 2);
 }
 
+/// A tab in the hand is a tile after the switch: its drag is given up, and the app hears so.
+#[test]
+fn a_tab_that_is_dragged_out_lands() {
+    let desk = HostedDesk::start();
+    let mut app = RawClient::connect(&desk.wayland_socket);
+    let seat = app.global("wl_seat");
+    let pointer = app.call(seat, "get_pointer", vec![]);
+    let device = data_device(&mut app);
+    let browser = app.window("browser");
+    let _ = desk.command("poise_motion_abs 300 300");
+    app.expect(pointer, "enter");
+    let _ = desk.command("poise_button 272 1");
+    let serial = app.expect(pointer, "button").word(0);
+    let source = offer(&mut app, "x-test/tab");
+    let manager = app.global("xdg_toplevel_drag_manager_v1");
+    let drag = app.call(manager, "get_xdg_toplevel_drag", vec![A::O(source)]);
+    let args = vec![A::O(source), A::O(browser.surface), A::O(0), A::U(serial)];
+    app.call(device, "start_drag", args);
+    let tab = {
+        let shell = app.global("xdg_wm_base");
+        let surface = app.surface();
+        let xdg = app.call(shell, "get_xdg_surface", vec![A::O(surface)]);
+        let role = app.call(xdg, "get_toplevel", vec![]);
+        app.call(role, "set_title", vec![A::S("tab")]);
+        app.call(drag, "attach", vec![A::O(role), A::I(20), A::I(10)]);
+        app.call(surface, "commit", vec![]);
+        app.expect(xdg, "configure");
+        app.draw(surface, 200, 100, 0xff33_66aa);
+        app.roundtrip();
+        surface
+    };
+    let _ = desk.command("poise_motion_abs 500 320");
+    let floating = |desk: &HostedDesk| {
+        let mut left = vec![desk.tree()];
+        let mut count = 0;
+        while let Some(node) = left.pop() {
+            count += node.floating_nodes.len();
+            left.extend(node.nodes);
+        }
+        count
+    };
+    assert_eq!(floating(&desk), 1, "it is in the hand");
+
+    desk.kill_and_wait();
+    app.expect(source, "cancelled");
+    app.call(drag, "destroy", vec![]);
+    app.call(source, "destroy", vec![]);
+    app.draw(tab, 200, 100, 0xff33_66aa);
+    app.roundtrip();
+    assert_eq!(desk.windows().len(), 2);
+    assert_eq!(floating(&desk), 0, "and a tile after it");
+    // Nothing holds the pointer, and the next Poise takes the next drag.
+    let _ = desk.command("poise_motion_abs 310 300");
+    let _ = desk.command("poise_button 272 1");
+    let _ = desk.command("poise_button 272 0");
+    app.roundtrip();
+    let source = offer(&mut app, "x-test/tab");
+    app.call(manager, "get_xdg_toplevel_drag", vec![A::O(source)]);
+    app.roundtrip();
+}
+
 #[test]
 fn text_input_and_input_method_go_on() {
     let desk = HostedDesk::start();

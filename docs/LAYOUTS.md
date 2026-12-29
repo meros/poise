@@ -201,6 +201,20 @@ open the [overview](OVERVIEW.md) while you hold the window, and drop it there.
 
 Dropping a window on the title of a plain tile does not make tabs of the two.
 
+### A tab dragged out of an app
+
+Pull a tab out of the window of a browser that can do this, such as Chrome, and it is a window in your
+hand from there on. It behaves as any tile you drag: the same small copy, the same preview, the same
+places to drop it. Four things are its own:
+
+- **Dropped on a row of tabs of the same app,** it is a tab there again. The app decides that.
+- **Dropped where a tile would not change its place,** it becomes a tile of the workspace you see.
+- **Escape** gives the drag up, and the app decides what happens to the tab. Chrome puts it back.
+- **`poise_undo`** does not put the tab back: only the app could.
+
+If the window floats, by a rule or because its workspace does, it follows in its full size and stays
+where you let go.
+
 ## Resizing tiles with the mouse
 
 - **On an edge between tiles,** the cursor changes. Press the left button and drag. Where two edges

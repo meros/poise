@@ -38,6 +38,7 @@ use smithay::reexports::wayland_protocols::xdg::activation::v1::server::xdg_acti
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
 use smithay::reexports::wayland_protocols::xdg::dialog::v1::server::xdg_wm_dialog_v1::XdgWmDialogV1;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_wm_base::XdgWmBase;
+use smithay::reexports::wayland_protocols::xdg::toplevel_drag::v1::server::xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1;
 use smithay::reexports::wayland_protocols::xdg::xdg_output::zv1::server::zxdg_output_manager_v1::ZxdgOutputManagerV1;
 use smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_manager_v2::ZwpInputMethodManagerV2;
 use smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::server::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
@@ -74,6 +75,7 @@ pub fn globals() -> Vec<&'static WaylandInterface> {
         ZwpTabletManagerV2::interface(),
         XdgWmBase::interface(),
         XdgWmDialogV1::interface(),
+        XdgToplevelDragManagerV1::interface(),
         ZxdgDecorationManagerV1::interface(),
         ZxdgOutputManagerV1::interface(),
         XdgActivationV1::interface(),

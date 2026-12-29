@@ -71,7 +71,7 @@ the next login.
 | `exec` lines of the config | Do not run again |
 | [Pins](PINS.md) | Stay, in their place |
 | [Shortcuts of apps](GLOBAL_SHORTCUTS.md) | Go on working. One that is held is let go |
-| Open menus and drags | Close |
+| Open menus and drags | Close. A tab that is dragged out of a browser stays a window, or goes back, as the browser decides |
 | Held keys and buttons | Are let go |
 | A touch or pen stroke | Ends. Touch and pen go on working |
 | Animations | Jump to their end |

@@ -62,6 +62,9 @@ pub struct WindowInfo {
     /// Where its app was started ([`crate::Shell::place`]), when the engine knows. Set before
     /// the window opens, and never changed after.
     pub started_at: Option<Place>,
+    /// A drag of its app carries it when it opens, by this point of its content
+    /// ([`crate::Request::Carry`]). Set before the window opens, and never changed after.
+    pub carried: Option<(i32, i32)>,
 }
 
 /// Where a shell opens new windows at some moment. Only the shell reads it: the engine keeps it

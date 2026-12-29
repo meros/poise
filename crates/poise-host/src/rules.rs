@@ -14,6 +14,7 @@ const ONCE: &[(&str, &[&str])] = &[
     ("wl_pointer", &["set_cursor"]),
     ("wp_cursor_shape_device_v1", &["set_shape"]),
     ("wl_data_device", &["start_drag"]),
+    ("xdg_toplevel_drag_v1", &["attach"]),
     ("xdg_wm_base", &["pong"]),
     ("xdg_surface", &["ack_configure"]),
     (

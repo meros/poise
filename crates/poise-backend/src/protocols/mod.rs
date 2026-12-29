@@ -12,5 +12,6 @@ pub mod output_management;
 pub mod screencopy;
 pub mod tables;
 pub mod tearing_control;
+pub mod toplevel_drag;
 pub mod virtual_pointer;
 pub mod window_view;

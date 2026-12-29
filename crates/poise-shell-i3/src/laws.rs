@@ -11,7 +11,7 @@ use poise_math::{Point, Rect};
 use poise_scene::{SceneGraph, SurfaceId};
 use poise_shell::{
     DecorationWish, Effect, Effects, Engine, Event, Frame, Gesture, GestureKind, GesturePhase,
-    Inhibitor, KeyId, KeyReading, KeyReadings, OutputInfo, Shell, WindowInfo, World,
+    Inhibitor, KeyId, KeyReading, KeyReadings, OutputInfo, Request, Shell, WindowInfo, World,
 };
 use poise_types::{OutputId, WindowId};
 use poise_wm::{TiledDrag, WmSnapshot, WmState, WorkspaceId};
@@ -131,6 +131,8 @@ struct Rig {
     fingers: Option<u32>,
     /// An app has a menu open.
     menu: bool,
+    /// The window that a drag of its app carries.
+    app_drag: Option<WindowId>,
 }
 
 impl Rig {
@@ -159,6 +161,7 @@ impl Rig {
             down: BTreeMap::new(),
             fingers: None,
             menu: false,
+            app_drag: None,
         };
         rig.plug_in("A", SCREEN);
         rig
@@ -209,6 +212,40 @@ impl Rig {
     }
 
     fn open(&mut self) -> WindowId {
+        self.open_held(None)
+    }
+
+    /// An app drags a tab out: a new window, or one that is there already.
+    fn drag_out(&mut self, new: bool) {
+        if self.app_drag.is_some() || (new && self.eng.surfaces.len() >= 8) {
+            return;
+        }
+        let there = self.eng.world.windows().next().map(|(w, _)| w);
+        let held = (60, 10);
+        let window = if new {
+            Some(self.open_held(Some(held)))
+        } else {
+            there
+        };
+        self.app_drag = window;
+        self.see_grab();
+        if let Some(window) = window {
+            let held = Point::new(held.0 as f32, held.1 as f32);
+            let request = Request::Carry { held };
+            self.send(&Event::Request { window, request });
+        }
+    }
+
+    fn end_app_drag(&mut self, dropped: bool) {
+        if let Some(window) = self.app_drag.take() {
+            let request = Request::CarryEnd { dropped };
+            self.send(&Event::Request { window, request });
+            assert!(!self.shell.owner.is_app_drag());
+            self.see_grab();
+        }
+    }
+
+    fn open_held(&mut self, carried: Option<(i32, i32)>) -> WindowId {
         // Two of three leave their title bar to the look.
         let decoration = match self.eng.surfaces.len() % 3 {
             2 => DecorationWish::Client,
@@ -218,6 +255,7 @@ impl Rig {
             size: (400, 300),
             has_content: true,
             decoration,
+            carried,
             ..WindowInfo::default()
         });
         let surface = self.eng.scene.surfaces.create_surface();
@@ -282,7 +320,8 @@ impl Rig {
 
     /// The client has the pointer while a button is down in it, or it has a menu open.
     fn see_grab(&mut self) {
-        let grabbed = self.menu || self.down.values().any(|shells| !shells);
+        let grabbed =
+            self.menu || self.app_drag.is_some() || self.down.values().any(|shells| !shells);
         self.eng.world.set_pointer_grabbed(grabbed);
     }
 
@@ -360,6 +399,7 @@ impl Rig {
             assert!(!self.captured, "the pointer is given back");
             self.down.clear();
             self.menu = false;
+            self.end_app_drag(false);
             self.see_grab();
             self.lift_fingers(true);
         }
@@ -403,7 +443,10 @@ impl Rig {
                 self.button(button, pressed, modifiers);
             }
             Step::Command(at) => self.command(COMMANDS[at]),
-            Step::Escape => self.key(Modifiers::NONE, "escape"),
+            Step::Escape => {
+                self.key(Modifiers::NONE, "escape");
+                self.end_app_drag(false);
+            }
             Step::Fingers(down) => {
                 self.lift_fingers(!down);
                 if down {
@@ -423,6 +466,8 @@ impl Rig {
                 self.menu = open;
                 self.see_grab();
             }
+            Step::DragOut(new) => self.drag_out(new),
+            Step::DragEnd(dropped) => self.end_app_drag(dropped),
             Step::Frame => self.frame(0.02),
             Step::Rest => self.rest(),
         }
@@ -541,6 +586,10 @@ enum Step {
     Lock(bool),
     Screen(bool),
     Menu(bool),
+    /// An app drags a new window, or else one that is there.
+    DragOut(bool),
+    /// That ends, with a drop or without.
+    DragEnd(bool),
     /// The modifier of the switcher.
     Hold(bool),
     /// One frame: what moves is on its way.
@@ -572,6 +621,8 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         1 => any::<bool>().prop_map(Step::Screen),
         1 => any::<bool>().prop_map(Step::Menu),
         1 => any::<bool>().prop_map(Step::Hold),
+        1 => any::<bool>().prop_map(Step::DragOut),
+        1 => any::<bool>().prop_map(Step::DragEnd),
         2 => Just(Step::Frame),
         2 => Just(Step::Rest),
     ];
@@ -580,6 +631,8 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
     let hold = (point(), button(), any::<bool>(), point())
         .prop_map(|(from, b, m, to)| vec![from, Step::Button(b, true, m), to]);
     // The one with the focus floats, and is taken near its middle, if that is on the screen.
+    let dragged = (any::<bool>(), point(), point())
+        .prop_map(|(new, from, to)| vec![from, Step::DragOut(new), to]);
     let float = (400.0f32..1100.0, button(), point()).prop_map(|(x, b, to)| {
         let floats = COMMANDS.iter().position(|c| *c == "floating toggle");
         let from = Step::Point(x, 360.0);
@@ -618,6 +671,7 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         8 => one.prop_map(|step| vec![step]),
         2 => hold,
         1 => float,
+        1 => dragged,
         1 => swipe,
         1 => there_and_back,
     ];
@@ -709,6 +763,7 @@ proptest! {
             }
         }
         rig.menu = false;
+        rig.end_app_drag(true);
         rig.see_grab();
         // Everything is let go: nothing is held, and the desktop is as the WM has it.
         rig.lock(false);
@@ -724,7 +779,7 @@ proptest! {
         rig.rest();
         rig.check_hand();
         let owner = rig.shell.owner;
-        let menu_drag = matches!(owner, Owner::Carry(c) if c.button.is_none());
+        let menu_drag = matches!(owner, Owner::Carry(c) if c.button.is_none() && !c.by_app);
         prop_assert!(matches!(owner, Owner::Free) || menu_drag, "{:?}", owner);
         prop_assert!(rig.shell.stage.at_rest());
         rig.check_hits();

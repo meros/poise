@@ -231,6 +231,18 @@ pub enum Request {
     Resize {
         edges: Edges,
     },
+    /// The app drags something, and the window goes with the pointer (xdg-toplevel-drag). The app
+    /// goes on with its drag below, so the shell must not capture the pointer, and
+    /// [`Event::PointerMotion`] comes as if it had. `held`: the point of the content that the
+    /// pointer has it by. A window that opens so has [`crate::WindowInfo::carried`] as well, and
+    /// this follows its [`Event::WindowOpened`].
+    Carry {
+        held: Point,
+    },
+    /// That is over: the window was let go where it is, or else the drag was given up.
+    CarryEnd {
+        dropped: bool,
+    },
     /// The client asks that the window come forward (xdg-activation). `by_user`: a key, a click,
     /// a touch or the pen stands behind it; else the client only wants attention.
     Activate {

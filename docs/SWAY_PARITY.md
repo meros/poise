@@ -65,6 +65,7 @@ whole containers; on what has the focus or what `[criteria]` select.
 | `layout toggle [split\|all]`, `layout toggle <list>` | As sway. |
 | Title bars of `tabbed` and `stacking` containers | As sway, also on floating and fullscreen containers: a click focuses what had focus last in that tab, the wheel goes through the tabs (round at the ends), and a middle click closes a window. `deco_rect` has their place. |
 | `floating_modifier` and the left button on a tile | As sway: to a side of a tile, in its place, or among tabs, with a [preview of where it lands](LAYOUTS.md#dragging-a-tile). A tab, and the title bar of a tile in the look `retro`, need no modifier, as with sway's `tiling_drag`, which itself is not read. |
+| A tab dragged out of a browser (`xdg-toplevel-drag`) | Sway does not have it: there the tab opens as a window once you let go. In Poise it [follows the pointer](LAYOUTS.md#a-tab-dragged-out-of-an-app) as a dragged tile does. |
 | `swap container with id\|con_id\|mark <arg>` | As sway: place, size, floating and fullscreen state change hands; focus stays on the same container. |
 | `resize grow\|shrink <edge or axis> [<n> [px\|ppt] [or <n> ppt]]` | As sway: changes the nearest container that has a neighbour on that side. |
 | `resize set [width] <n> [px\|ppt] [[height] <n> [px\|ppt]]` | As sway. |

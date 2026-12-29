@@ -3,7 +3,7 @@
 //! The backend calls [`WmState::event`] inline in the protocol handler, after `World` shows the
 //! change. Ids come from the engine; the WM only keeps them.
 
-use poise_math::Size;
+use poise_math::{Point, Size};
 use poise_shell::{Event, OutputInfo, Request, WindowChanges, World};
 
 use crate::id::{OutputId, WindowId};
@@ -84,6 +84,7 @@ impl WmState {
             options.started_at.clone_from(&info.started_at);
         }
         options.decoration = info.decoration;
+        options.carried = (info.carried).map(|(x, y)| Point::new(x as f32, y as f32));
         let own = info.fixed_size().or(nonzero(info.size));
         options.size = own.map(|(w, h)| Size::new(w as f32, h as f32));
         let mut events =
@@ -93,11 +94,13 @@ impl WmState {
     }
 
     /// Whether `window`, which has opened in this copy and has no size yet, is as large as its app
-    /// wants: on a floating desktop, unless a rule made it something else.
+    /// wants: on a floating desktop and in the hand, unless a rule made it something else.
     #[must_use]
     pub fn app_chooses_size(&self, world: &World, window: WindowId) -> bool {
-        let unknown = (world.window(window))
-            .is_some_and(|w| nonzero(w.size).is_none() && w.fixed_size().is_none());
+        let Some(info) = world.window(window) else {
+            return false;
+        };
+        let unknown = nonzero(info.size).is_none() && info.fixed_size().is_none();
         let id = self.window_to_node.get(&window);
         let free = id
             .and_then(|id| self.containers.get(id))
@@ -105,7 +108,7 @@ impl WmState {
         let floats = (self.window_workspace(window))
             .and_then(|ws| self.workspaces.get(&ws))
             .is_some_and(|ws| ws.floats);
-        unknown && free && floats
+        unknown && free && (floats || info.carried.is_some())
     }
 
     /// The second half of [`Self::window_opened`], for callers that open the window themselves:
@@ -210,6 +213,8 @@ impl WmState {
             Request::Minimise
             | Request::Move
             | Request::Resize { .. }
+            | Request::Carry { .. }
+            | Request::CarryEnd { .. }
             | Request::Activate { .. }
             | Request::WindowMenu { .. } => Vec::new(),
         }

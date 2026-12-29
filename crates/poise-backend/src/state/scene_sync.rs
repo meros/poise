@@ -98,6 +98,8 @@ impl PoiseState {
     }
 
     pub fn sync_scene(&mut self, dt_secs: f32) {
+        // For a grab that something else took over.
+        self.settle_app_drag();
         let sampled = self.held_motion.map(|_| self.held_since_ms);
         if self.held_motion.is_some() {
             // The newest place of the pointer, for the cursor and for what it holds alike.
@@ -124,6 +126,7 @@ impl PoiseState {
         let applied = self.transactions.tick(now);
         self.settle_leaving_parts();
         self.draw_desktop(shell, now);
+        self.keep_carried_out_of_hits();
         self.release_leaving(shell);
         // After that frame, which cross-fades from the frame each window kept: a window the next
         // transaction holds again keeps the frame it has now; the others show their live buffer.

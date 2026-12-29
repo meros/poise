@@ -66,6 +66,20 @@ impl ShellI3 {
                 self.begin_drag(eng, *window, |_, _| Some(edges), fx);
                 return;
             }
+            Event::Request {
+                window,
+                request: Request::Carry { held },
+            } => {
+                self.app_carries(eng, *window, *held, fx);
+                return;
+            }
+            Event::Request {
+                window,
+                request: Request::CarryEnd { dropped },
+            } => {
+                self.app_lets_go(eng, *window, *dropped, fx);
+                return;
+            }
             // The lock takes the pointer, and the release with it.
             Event::LockChanged => {
                 self.stage.close();
