@@ -192,6 +192,7 @@ impl WmState {
             floating_drag_home: self.floating_drag_home,
             tiled_drag: None,
             lifted: self.lifted,
+            passes: self.passes,
             snap: self.snap.clone(),
             active_binding_trigger: self.active_binding_trigger.clone(),
             input_devices: self.input_devices.clone(),

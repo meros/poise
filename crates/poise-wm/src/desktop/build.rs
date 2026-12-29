@@ -284,6 +284,7 @@ impl Builder<'_> {
             scratchpad: wm.scratchpad.contains(&wm.toplevel(id)),
             urgent: meta.urgent,
             lifted: tiled && drag.map_or_else(|| wm.is_lifted(id), |_| held),
+            passing: tiled && drag.map_or_else(|| wm.is_passing(id), |_| held),
             plan: WindowPlan {
                 size: SizeRule::Exact(Size::new(w.max(1) as f32, h.max(1) as f32)),
                 output,

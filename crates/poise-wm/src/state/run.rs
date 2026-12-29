@@ -606,6 +606,7 @@ impl WmState {
         for ws in changes.dirty_layout {
             self.relayout_workspace(ws, events);
         }
+        self.passes |= changes.lifts;
         self.settle_layouts();
         self.refresh_tiled_drag();
         self.tell_urgent_workspaces(events);

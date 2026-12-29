@@ -252,6 +252,7 @@ struct Inputs {
     snap_preview: Option<crate::snap::SnapPreview>,
     snapped: Option<NodeId>,
     lifted: Option<NodeId>,
+    passes: bool,
     resize_command_seq: u64,
     split_command_seq: u64,
     held_edges: Edges,
@@ -356,6 +357,7 @@ impl Inputs {
         changed |= take(&mut self.active_floating_drag, &wm.active_floating_drag);
         changed |= take(&mut self.tiled_drag, &wm.tiled_drag);
         changed |= take(&mut self.lifted, &wm.lifted);
+        changed |= take(&mut self.passes, &wm.passes);
         changed |= take(&mut self.snap_preview, &wm.snap.preview);
         changed |= take(&mut self.snapped, &wm.snap.snapped);
         changed |= take(&mut self.resize_command_seq, &wm.resize_command_seq);

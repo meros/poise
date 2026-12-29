@@ -502,7 +502,9 @@ impl SceneReconciler {
         let mut ring = self.wanted_ring(p, desktop, border_w);
         let floats = p.plan.states.tiled == Edges::NONE;
         let fullscreen = p.frame.kind == FrameKind::Fullscreen;
-        let crossing = p.lifted && moving;
+        // On the way that the user sent it, until it arrives: also when the layout changes meanwhile.
+        let was_crossing = || self.edge.windows.get(&p.window).is_some_and(|w| w.moving);
+        let crossing = moving && (p.passing || (p.lifted && was_crossing()));
         let allowed = style.shadows && p.frame.style.shadow != Some(false) && !fullscreen;
         // A window that the pointer resizes stays where it is.
         let resized =

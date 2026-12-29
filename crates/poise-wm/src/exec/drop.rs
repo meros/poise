@@ -135,7 +135,7 @@ impl WmState {
         if let Some(next) = next.flatten() {
             self.set_focus(next, events);
         }
-        self.lifted = Some(id);
+        self.lift(id);
     }
 
     /// To a side of everything in the tree of `ws`.

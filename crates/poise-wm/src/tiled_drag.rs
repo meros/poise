@@ -427,9 +427,12 @@ impl WmState {
         if let Some(drag) = self.tiled_drag.take()
             && let Some(&id) = self.window_to_node.get(&drag.window)
         {
-            self.lifted = Some(id);
             if self.is_in_hand(id) {
+                self.lift(id);
                 self.finish_changes(&mut events);
+            } else {
+                // No layout follows.
+                (self.lifted, self.passes) = (Some(id), true);
             }
         }
         events
@@ -440,7 +443,7 @@ impl WmState {
     fn land_anywhere(&mut self, id: NodeId, output: Option<OutputId>) -> Vec<WmEvent> {
         let mut events = Vec::new();
         self.tiled_drag = None;
-        self.lifted = Some(id);
+        self.lift(id);
         let shown = output.and_then(|o| Some(self.outputs.get(&o)?.active_workspace));
         if let Some(ws) = shown {
             self.move_to_workspace_node(id, ws);

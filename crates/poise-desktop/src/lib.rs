@@ -360,6 +360,9 @@ pub struct Placement {
     /// The window, or a container around it, is what the user moved last. It is drawn above the
     /// other tiles, so that it never slides under a window it passes on its way.
     pub lifted: bool,
+    /// It is `lifted`, and the user's move is the last change of the layout: what moves it now is
+    /// that, and not a window that came or went beside it.
+    pub passing: bool,
     pub plan: WindowPlan,
     pub frame: Frame,
 }
