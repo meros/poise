@@ -11,7 +11,7 @@ use crate::edge_shot::draw_text;
 use poise_config::sway::parse_sway_config;
 use poise_config::{LookKind, PoiseConfig, WallpaperConfig, XwaylandMode};
 use poise_harness::common::{flat_config, run};
-use poise_harness::{HeadlessCompositor, WaylandTestClient};
+use poise_harness::{AppBar, HeadlessCompositor, WaylandTestClient};
 use poise_render::RgbaFrame;
 use serde_json::Value;
 
@@ -189,12 +189,14 @@ fn the_tab_that_shows_takes_a_fill_and_another_with_the_focus() {
 fn a_title_bar_takes_the_fill_of_titles() {
     let comp = desk(LookKind::default());
     let mut app = WaylandTestClient::connect(&comp.wayland_socket);
-    app.open_toplevel("app", "app");
-    app.request_decoration();
+    app.open_toplevel_asking("app", "app", AppBar::Server);
     app.pump_until(|s| s.configure_count > 0);
     app.commit_solid_shm_buffer(0xFFFF_FFFF);
     app.pump(Duration::from_millis(40));
-    run(&comp, "floating enable, resize set 600 400");
+    run(
+        &comp,
+        "floating enable, border normal 2, resize set 600 400",
+    );
     app.pump(Duration::from_millis(40));
     let before = settled(&comp);
     assert_eq!(count(&before, RED), 0);

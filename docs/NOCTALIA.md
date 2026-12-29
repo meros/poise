@@ -115,6 +115,9 @@ poise_style title.focused "fill {{colors.primary.default.hex}}; text {{colors.on
 poise_style * "text {{colors.on_surface.default.hex}}; text_soft {{colors.on_surface_variant.default.hex}}; fill {{colors.surface_container.default.hex}}; danger {{colors.error.default.hex}}"
 ```
 
+The tab with the focus gets the colour of the active workspace in the bar. For the bar's font on tabs too, add a
+line such as `font Ubuntu Sans 10` to your Poise config.
+
 Then name it in `~/.config/noctalia/config.toml`:
 
 ```toml
