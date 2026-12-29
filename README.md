@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/icon-dark.svg">
+  <img src="dist/icons/poise.svg" alt="" width="96" height="96">
+</picture>
+
 # Poise
 
 A tiling Wayland compositor that runs your sway config and can be updated, or crash, without closing

@@ -31,6 +31,9 @@ install -Dm644 "$here/poise.desktop" "$to/share/wayland-sessions/poise.desktop"
 # stays a name: the login finds it on the user's PATH, where a newer Poise in a profile comes first.
 grep -q "^TryExec=poise$" "$to/share/wayland-sessions/poise.desktop"
 sed -i "s|^TryExec=.*|TryExec=$prefix/bin/poise|" "$to/share/wayland-sessions/poise.desktop"
+icons="$to/share/icons/hicolor"
+install -Dm644 "$here/icons/poise.svg" "$icons/scalable/apps/poise.svg"
+install -Dm644 "$here/icons/poise-symbolic.svg" "$icons/symbolic/apps/poise-symbolic.svg"
 install -Dm644 "$here/poise-portals.conf" "$to/share/xdg-desktop-portal/poise-portals.conf"
 install -Dm644 "$here/poise.portal" "$to/share/xdg-desktop-portal/portals/poise.portal"
 service=share/dbus-1/services/org.freedesktop.impl.portal.desktop.poise.service
