@@ -17,6 +17,10 @@
 # Back: `poise-host ctl back`, and `nix profile rollback`.
 set -euo pipefail
 
+# A Run card of Fyr has neither. The session's own values stay.
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+
 say() { echo "live: $*"; }
 refuse() { echo "live: $*" >&2; exit 2; }
 
@@ -118,7 +122,7 @@ HOST="$HOME/.nix-profile/bin/poise-host"
 # The socket of the running session's host. Nothing when there is none.
 host_socket() {
     local s
-    for s in "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/wayland-*.host; do
+    for s in "$XDG_RUNTIME_DIR"/wayland-*.host; do
         if [[ -S "$s" ]] && "$HOST" --admin-socket "$s" ctl status >/dev/null 2>&1; then
             echo "$s"
             return
