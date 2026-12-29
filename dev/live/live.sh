@@ -82,12 +82,14 @@ main() {
     git -C "$checkout" merge-base --is-ancestor main "$sha" || refuse "main in $checkout is newer than ${sha:0:12}"
 
     if [[ "$installed" != "$store" ]]; then
-        # A pass from another old build says nothing about the switch from this one.
-        local from=""
-        from="$(cat "$common/poise-passed-here/$sha" 2>/dev/null || true)"
-        if [[ "$from" != "$installed"/* ]]; then
+        # A pass from another old build says nothing about the switch from this one. One of another
+        # commit with the same package does.
+        local passed="$common/poise-passed-here" same
+        same="$passed/$(basename "$store")"
+        if ! grep -qsF "$installed/" "$passed/$sha" "$same"; then
             say "the checks for this computer"
             POISE_OLD="$installed/bin/poise" "$here/dev/gate.sh" --here "$sha" 8>&-
+            cp "$passed/$sha" "$same"
         fi
         fetch "$store" "$checkout" "$sha"
     fi
@@ -96,15 +98,22 @@ main() {
         return
     fi
     # Before anything changes: a night behind the lock screen must not leave a new Poise in the
-    # profile and the old one in the session.
-    local socket
+    # profile and the old one in the session. What the session runs counts, not what was installed.
+    local socket runs=""
     socket="$(host_socket)"
-    [[ -z "$socket" ]] || wait_for_turn "$socket"
+    if [[ -n "$socket" ]]; then
+        runs="$(session_runs "$socket")"
+        [[ "$runs" == "$store"/* ]] || wait_for_turn "$socket"
+    fi
     git -C "$checkout" merge --quiet --ff-only "$sha"
     nix profile upgrade poise
     [[ "$(readlink -f "$HOME/.nix-profile/bin/poise")" == "$store/bin/poise" ]] \
         || { echo "live: FAIL: the profile has $(readlink -f "$HOME/.nix-profile/bin/poise"), not $store" >&2; exit 1; }
     say "installed $store"
+    if [[ "$runs" == "$store"/* ]]; then
+        say "the session runs this package already: no switch"
+        return
+    fi
     # The bus starts poise-portal by its path in the store, which it read when the session began.
     busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig \
         >/dev/null || say "the session bus did not read its services again: the next login does"
@@ -223,9 +232,14 @@ wait_for_turn() {
     done
 }
 
+# The program of the Poise that runs under the host at $1.
+session_runs() {
+    readlink -f "/proc/$("$HOST" --admin-socket "$1" ctl status | jq -r .poise_pid)/exe" || true
+}
+
 # Move the session under the host at $2 to $1.
 switch() {
-    local want="$1" socket="$2" reply pid
+    local want="$1" socket="$2" reply runs
     if [[ -z "$socket" ]]; then
         say "no session under poise-host: the next login has it"
         return
@@ -236,8 +250,8 @@ switch() {
         exec 7>&-
         wait_for_turn "$socket"
     done
-    pid="$("$HOST" --admin-socket "$socket" ctl status | jq -r .poise_pid)"
-    [[ "$(readlink -f "/proc/$pid/exe")" == "$want"/* ]] || { echo "live: FAIL: the session runs $(readlink -f "/proc/$pid/exe")" >&2; exit 1; }
+    runs="$(session_runs "$socket")"
+    [[ "$runs" == "$want"/* ]] || { echo "live: FAIL: the session runs $runs" >&2; exit 1; }
     say "LIVE: the session runs $want"
 }
 
