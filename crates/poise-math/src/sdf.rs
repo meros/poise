@@ -17,6 +17,9 @@ pub struct Squircle {
 }
 
 impl Squircle {
+    /// A plain rect.
+    pub const SHARP: Self = Self::new(0.0, 2.0);
+
     #[must_use]
     pub const fn new(radius: f32, exponent: f32) -> Self {
         Self {
@@ -41,16 +44,6 @@ impl Squircle {
             exponent: self.exponent,
             past: self.past.map(|p| p * k),
         }
-    }
-
-    /// Radius and exponent as the shaders of plain shapes take them: a negative radius leaves the
-    /// top corners square, a negative exponent the bottom ones. A shape that goes on only a
-    /// little is taken as the nearer of the two.
-    #[must_use]
-    pub fn signed(self) -> (f32, f32) {
-        let [top, bottom] = self.past.map(|p| p > self.radius * 0.3);
-        let sign = |square, v: f32| if square { -v } else { v };
-        (sign(top, self.radius), sign(bottom, self.exponent))
     }
 
     /// Standard Poise $C^2$-feel squircle with given corner radius.

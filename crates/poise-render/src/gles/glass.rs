@@ -409,7 +409,7 @@ impl GlesPipeline {
             self.bind_scene(gl, pool_key, active_scissor);
             dst
         };
-        let (radius, exp) = clip.map_or((0.0, 2.0), Squircle::signed);
+        let shape = clip.unwrap_or(Squircle::SHARP);
         let p = &self.backdrop_blur_prog;
         unsafe {
             gl.UseProgram(p.id);
@@ -428,8 +428,9 @@ impl GlesPipeline {
             gl.Uniform4f(p.u_blur_uv, su, sv, ou, ov);
             gl.Uniform1f(p.u_opacity, opacity);
             gl.Uniform2f(p.u_rect_size, quad_size.0, quad_size.1);
-            gl.Uniform1f(p.u_corner_radius, radius);
-            gl.Uniform1f(p.u_squircle_exp, exp);
+            gl.Uniform1f(p.u_corner_radius, shape.radius);
+            gl.Uniform1f(p.u_squircle_exp, shape.exponent);
+            gl.Uniform2f(p.u_past, shape.past[0], shape.past[1]);
             gl.Uniform4f(
                 p.u_effects,
                 blur.brightness,

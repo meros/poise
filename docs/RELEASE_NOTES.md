@@ -74,6 +74,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
   interrupt a motion with a key or with your fingers.
 - **Title bars:** When the bar of a floating window comes or goes, its title and buttons slide with
   it as one strip, cut off at the window's upper edge. They no longer fade, shift or vanish early.
+  The window keeps its round corners all the way. Before, the upper ones were square for a moment and then
+  showed a hole, while the bar was lower than the corner is round.
 - **HDR after sleep:** a built-in OLED screen with `hdr on` stayed black after sleep until you went to
   another console and back. After a sleep the screen now shows SDR first, and HDR about a second later.
 - **Windows in the scratchpad can call you:** One that asks for attention is marked urgent, or shown
