@@ -275,6 +275,7 @@ text as from sway.
 | Program | Notes |
 | --- | --- |
 | Waybar | Workspaces, window title, mode, scratchpad, tray and keyboard layout |
+| Noctalia | A whole desktop shell: [setup and colours](NOCTALIA.md) |
 | autotiling, swayr | Same tree as in sway |
 | grim, slurp, grimshot | While locked, a picture is black. Sway shows the lock screen |
 | wf-recorder | |

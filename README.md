@@ -140,6 +140,19 @@ Poise is only the compositor. You bring the bar, launcher and lock screen, and t
 with sway will do. [Posture](https://github.com/meros/posture) is a shell made to go with Poise, and is
 what you see in most of these pictures.
 
+[Noctalia](https://github.com/noctalia-dev/noctalia), a shell by others, works too. Its themes can colour the
+windows along with the bar: [Noctalia on Poise](docs/NOCTALIA.md) shows how.
+
+<table>
+<tr>
+<td colspan="2"><img src="docs/assets/noctalia-rose-pine.webp" alt="A light desktop in rose and violet: an article, a tab group and a terminal under a bar, with a notification in the corner"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/assets/noctalia-gruvbox.webp" alt="A warm dark desktop: a large editor with two windows beside it, and a bar down the left edge"></td>
+<td width="50%"><img src="docs/assets/noctalia-nord.webp" alt="A cool dark desktop: columns that go past the edges of the screen, and a launcher over them that blurs what is behind it"></td>
+</tr>
+</table>
+
 ## Install
 
 On NixOS, add the flake and its module:
