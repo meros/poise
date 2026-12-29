@@ -15,6 +15,7 @@ pub mod history;
 pub mod homes;
 pub mod id;
 pub mod layout;
+pub mod news;
 mod no_effect;
 mod overrides;
 pub mod pins;
@@ -63,6 +64,7 @@ pub use layout::{
     LayoutEngineKind, MasterStackLayout, ScrollCommand, ScrollingLayout, Spot, WidthChange,
     ZoomChange,
 };
+pub use news::{News, WorkspaceLayout};
 pub use no_effect::{
     BACKGROUND_FALLBACK, BORDER_CSD, BORDER_NORMAL, NoEffect, TRANSFORM_DIRECTION,
     layer_effects_without_effect, without_effect,

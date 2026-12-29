@@ -22,6 +22,8 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **Colours of video:** Apps can say how the colours of their video are coded
   (`wp_color_representation_manager_v1`). A video that says nothing is now read as BT.709 instead of BT.601, as in
   other desktops, so its colours change a little.
+- **News for panels:** Poise tells a panel in a few words what a command did, such as another layout for the
+  workspace, so that it can show them for a moment. See [PANELS.md](PANELS.md#news_event).
 - **Beside GNOME, Plasma or COSMIC:** The NixOS module no longer replaces the portal settings of another desktop.
   Before, screen sharing and file choosers there could stop working when you turned Poise on.
 - **NVIDIA on NixOS:** Poise forced Mesa's OpenGL also where NVIDIA's driver is installed. It now takes the

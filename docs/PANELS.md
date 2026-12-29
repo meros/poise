@@ -202,6 +202,38 @@ does not draw them, and can have a mark, a list or a key for them.
 switcher](SETTINGS.md#the-workspace-switcher). Bind it to a key with a modifier. There is no event:
 a panel has nothing to do for it.
 
+### `news_event`
+
+Subscribe to `poise_news` to say for a moment what a command did, where the screen may not say it by
+itself. The display that you show for the volume is a good place. Poise draws nothing for it.
+
+```json
+{ "topic": "layout", "text": "Dwindle", "done": true, "by": "binding",
+  "workspace": "2", "output": "DP-1", "visible": true,
+  "layout": "dwindle", "old": "manual", "container": null, "old_container": null }
+```
+
+| Field | What it is |
+| --- | --- |
+| `topic` | What it is about. Show `text` for a topic that you do not know: more will come |
+| `text` | A few words in English that stand alone |
+| `done` | `false`: the command did nothing, and `text` says why |
+| `by` | `binding` for a key, a button or a gesture, `command` for a command from IPC |
+| `workspace`, `output` | The names of where it happened |
+| `visible` | Whether that workspace shows. A script can change one and leave it again |
+
+An event comes only for a command, and also when it chose what was there already: then you can say
+which one that is. There is none for the start, a `reload`, a live switch, a new workspace, or what a
+`for_window` rule does. The topics:
+
+| `topic` | Comes with | Fields of its own |
+| --- | --- | --- |
+| `layout` | `poise_engine`, `layout ...`, and an undo that brings another layout back | `layout` and `old`: the [layout](LAYOUTS.md) of the workspace now and before, as `poise_engine` names it. `container` and `old_container`: for `layout ...`, `splith`, `splitv`, `tabbed` or `stacked`, otherwise `null` |
+
+`split` is no news: the look marks the side where the next window opens. What waits for an answer or
+stays wrong is none either. Poise shows a question itself, and `poise_config` tells of
+[errors in the config](#config_event).
+
 ## Wayland protocols
 
 These have no name in the list, since the registry already says whether they are there. Look for the

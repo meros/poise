@@ -19,6 +19,7 @@ use poise_types::{Border, Privacy, Setting};
 
 use crate::command::{Beyond, CommandError, WmCommand};
 use crate::id::{NodeId, WorkspaceId};
+use crate::news::News;
 use crate::state::{ContainerChange, WmEvent, WmState};
 
 pub(crate) type CommandResult = Result<(), CommandError>;
@@ -88,6 +89,27 @@ impl WmState {
         .ok_or_else(|| {
             CommandError::invalid("Can't run this command while there's no outputs connected.")
         })?;
+        let group = match cmd {
+            WmCommand::SetLayout(_) | WmCommand::LayoutDefault | WmCommand::LayoutToggle(_) => {
+                self.group_seen(target)
+            }
+            _ => None,
+        };
+        let result = self.run_on_target(cmd, target, events);
+        if let (Ok(()), Some(old)) = (&result, group)
+            && let Some(new) = self.group_seen(target)
+        {
+            self.tell(target.workspace, News::Container { old, new }, events);
+        }
+        result
+    }
+
+    fn run_on_target(
+        &mut self,
+        cmd: WmCommand,
+        target: Target,
+        events: &mut Vec<WmEvent>,
+    ) -> CommandResult {
         match cmd {
             WmCommand::Focus => self.focus_target(target, events),
             WmCommand::FocusWindow(window) => self.focus_window(window, events),

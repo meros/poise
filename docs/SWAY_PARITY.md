@@ -113,6 +113,8 @@ Poise offers to bars and launchers.
   `true`, so that a panel that starts later knows the state too.
 - **`poise_pins`**, when a [pin](PINS.md) comes, goes or changes, and once right after you subscribe.
   [PANELS.md](PANELS.md#pins) lists the fields.
+- **`poise_news`**, when a command did something that the screen may not say by itself, such as another
+  layout. [PANELS.md](PANELS.md#news_event) lists the fields.
 
 | Field of `poise_config` | Holds |
 | --- | --- |
