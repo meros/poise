@@ -148,6 +148,7 @@ impl WmState {
             focused_node: self.focused_node,
             next_focus_seq: self.next_focus_seq,
             focused_whole: self.focused_whole.clone(),
+            urgent_workspaces: self.urgent_workspaces.clone(),
             focus_wrapping: self.focus_wrapping,
             pointer: self.pointer,
             pending: self.pending.clone(),

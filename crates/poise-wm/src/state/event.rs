@@ -164,6 +164,10 @@ pub enum WmEvent {
         workspace: WorkspaceId,
         name: String,
     },
+    /// A workspace got its first urgent window, or lost its last.
+    WorkspaceUrgent {
+        workspace: WorkspaceId,
+    },
     TransactionCommitted {
         label: String,
         checkpoint_id: Option<u64>,

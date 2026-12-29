@@ -197,6 +197,14 @@ impl WmState {
         }
     }
 
+    /// Whether a window on `ws` is urgent, tiled or floating.
+    #[must_use]
+    pub fn is_workspace_urgent(&self, ws: WorkspaceId) -> bool {
+        self.workspaces.get(&ws).is_some_and(|ws| {
+            self.has_urgent(ws.root) || ws.floating.iter().any(|&f| self.has_urgent(f))
+        })
+    }
+
     /// Put `id` on the stack after its parents and its workspace.
     fn raw_focus_path(&mut self, id: NodeId) {
         let above: Vec<NodeId> =
