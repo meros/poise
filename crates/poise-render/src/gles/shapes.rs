@@ -27,7 +27,7 @@ impl GlesPipeline {
         out_w: i32,
         out_h: i32,
     ) {
-        let (radius, exp) = clip.map_or((0.0, 2.0), Squircle::signed);
+        let shape = clip.unwrap_or(Squircle::SHARP);
         // An unrounded rect that stays axis-aligned on screen gets exact box-filter coverage:
         // sharp on whole pixels, the covered fraction on a fractional edge. The quad grows by one
         // screen pixel on each side so the pixels a fractional edge half covers are shaded.
@@ -83,8 +83,9 @@ impl GlesPipeline {
             gl.Uniform2f(prog.u_rect_size, quad_size.0, quad_size.1);
             gl.Uniform2f(prog.u_rect_offset, offset.0, offset.1);
             gl.Uniform1i(prog.u_sharp, i32::from(sharp));
-            gl.Uniform1f(prog.u_corner_radius, radius);
-            gl.Uniform1f(prog.u_squircle_exp, exp);
+            gl.Uniform1f(prog.u_corner_radius, shape.radius);
+            gl.Uniform1f(prog.u_squircle_exp, shape.exponent);
+            gl.Uniform2f(prog.u_past, shape.past[0], shape.past[1]);
             gl.Uniform1f(prog.u_opacity, opacity);
             gl.Uniform1f(prog.u_rim_highlight, rim_highlight);
             gl.Uniform1f(prog.u_border_thickness, thickness);
@@ -125,7 +126,7 @@ impl GlesPipeline {
         out_w: i32,
         out_h: i32,
     ) {
-        let (radius, exp) = clip.map_or((0.0, 2.0), Squircle::signed);
+        let shape = clip.unwrap_or(Squircle::SHARP);
         let quad = window.expand(blur_radius);
         let transform = Mat4::translation(quad.x + offset[0], quad.y + offset[1], 0.0);
         let p = &self.shadow_prog;
@@ -143,8 +144,8 @@ impl GlesPipeline {
             gl.Uniform2f(p.u_window_size, window.w, window.h);
             gl.Uniform2f(p.u_offset, offset[0], offset[1]);
             gl.Uniform1f(p.u_blur_radius, blur_radius);
-            gl.Uniform1f(p.u_corner_radius, radius);
-            gl.Uniform1f(p.u_squircle_exp, exp);
+            gl.Uniform1f(p.u_corner_radius, shape.radius);
+            gl.Uniform1f(p.u_squircle_exp, shape.exponent);
             gl.BindVertexArray(self.vao);
             gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
         }

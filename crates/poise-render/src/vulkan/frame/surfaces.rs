@@ -4,7 +4,7 @@ use poise_math::{LinearRgba, Mat3, Mat4, Rect, Squircle, SurfaceColorTransform, 
 use poise_types::FillKey;
 
 use super::copies::srgb_to;
-use super::{Canvas, Colors, FrameContext, Sampled, clip_params, covers, quad_params};
+use super::{Canvas, Colors, FrameContext, Sampled, covers, quad_params};
 use crate::backend::RenderError;
 use crate::copies;
 use crate::geometry::{
@@ -264,7 +264,7 @@ impl FrameContext<'_> {
         let color = colors
             .space
             .surface_transform(color_description, *rendering_intent);
-        let (radius, exponent) = clip_params(clip);
+        let shape = clip.unwrap_or(Squircle::SHARP);
         let (old_image, old_inverted) = old.texture.rgb();
         let (new_image, new_inverted) = new.texture.rgb();
         let program = if *srgb_blend && (!old.opaque || !new.opaque || *opacity < 0.999) {
@@ -290,8 +290,9 @@ impl FrameContext<'_> {
                 u_blend: blend.clamp(0.0, 1.0),
                 u_srgb_blend: i32::from(*srgb_blend),
                 u_rect_size: [size.0, size.1],
-                u_corner_radius: radius,
-                u_squircle_exp: exponent,
+                u_corner_radius: shape.radius,
+                u_squircle_exp: shape.exponent,
+                u_past: shape.past,
                 u_opacity: *opacity,
                 u_src_tf: color.src_transfer.shader_code() as i32,
                 u_power_exp: color.src_transfer.power_exponent(),

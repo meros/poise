@@ -194,7 +194,7 @@ impl GlesPipeline {
         };
         let [ou0, ov0, odu, odv] = old_tex.source_uv(old_src_rect);
         let [nu0, nv0, ndu, ndv] = new_tex.source_uv(new_src_rect);
-        let (radius, exp) = clip.map_or((0.0, 2.0), Squircle::signed);
+        let shape = clip.unwrap_or(Squircle::SHARP);
         let gamut_cols = color_xform.gamut_matrix.to_cols_array();
 
         unsafe {
@@ -253,8 +253,9 @@ impl GlesPipeline {
             gl.Uniform1f(prog.u_blend, blend.clamp(0.0, 1.0));
             gl.Uniform1i(prog.u_srgb_blend, i32::from(srgb_blend));
             gl.Uniform2f(prog.u_rect_size, quad_size.0, quad_size.1);
-            gl.Uniform1f(prog.u_corner_radius, radius);
-            gl.Uniform1f(prog.u_squircle_exp, exp);
+            gl.Uniform1f(prog.u_corner_radius, shape.radius);
+            gl.Uniform1f(prog.u_squircle_exp, shape.exponent);
+            gl.Uniform2f(prog.u_past, shape.past[0], shape.past[1]);
             gl.Uniform1f(prog.u_opacity, opacity);
             gl.Uniform1i(
                 prog.u_src_tf,

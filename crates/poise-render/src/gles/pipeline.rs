@@ -384,6 +384,7 @@ impl GlesPipeline {
                 u_rect_size: uniform_loc(gl, backdrop_blur_id, "u_rect_size"),
                 u_corner_radius: uniform_loc(gl, backdrop_blur_id, "u_corner_radius"),
                 u_squircle_exp: uniform_loc(gl, backdrop_blur_id, "u_squircle_exp"),
+                u_past: uniform_loc(gl, backdrop_blur_id, "u_past"),
                 u_effects: uniform_loc(gl, backdrop_blur_id, "u_effects"),
                 u_blur_uv: uniform_loc(gl, backdrop_blur_id, "u_blur_uv"),
             },

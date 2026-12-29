@@ -135,6 +135,35 @@ fn surface(buffer: BufferHandle, rect: Rect) -> DrawOp {
     }
 }
 
+fn crossfade(
+    (old, new): (BufferHandle, BufferHandle),
+    rect: Rect,
+    blend: f32,
+    opacity: f32,
+    clip: Squircle,
+) -> DrawOp {
+    let size = |b: BufferHandle| (b.width as f32, b.height as f32);
+    DrawOp::CrossfadeSurface {
+        node_id: SceneNodeId(1),
+        surface: SurfaceId(1),
+        old_buffer: old,
+        old_src_rect: None,
+        old_logical_size: size(old),
+        new_buffer: new,
+        new_src_rect: None,
+        new_logical_size: size(new),
+        local_rect: local(rect),
+        world_transform: at(rect),
+        world_bounds: rect,
+        blend,
+        opacity,
+        clip: Some(clip),
+        srgb_blend: true,
+        color_description: ColorDescription::srgb(),
+        rendering_intent: RenderingIntent::Perceptual,
+    }
+}
+
 /// Something with detail under the op in question.
 fn backdrop() -> Vec<DrawOp> {
     vec![
@@ -329,31 +358,59 @@ fn crossfades() {
                 3 => buffer(3, 260, 110, true),
                 id => buffer(id, 200, 150, id == 1),
             };
-            let size = |b: BufferHandle| (b.width as f32, b.height as f32);
             for blend in [0.0, 0.35, 1.0] {
-                let op = DrawOp::CrossfadeSurface {
-                    node_id: SceneNodeId(1),
-                    surface: SurfaceId(1),
-                    old_buffer: handle(old),
-                    old_src_rect: None,
-                    old_logical_size: size(handle(old)),
-                    new_buffer: handle(new),
-                    new_src_rect: None,
-                    new_logical_size: size(handle(new)),
-                    local_rect: local(rect),
-                    world_transform: at(rect),
-                    world_bounds: rect,
-                    blend,
-                    opacity,
-                    clip: Some(Squircle::smooth(12.0)),
-                    srgb_blend: true,
-                    color_description: ColorDescription::srgb(),
-                    rendering_intent: RenderingIntent::Perceptual,
-                };
+                let clip = Squircle::smooth(12.0);
+                let op = crossfade((handle(old), handle(new)), rect, blend, opacity, clip);
                 draw(&mut gpu, &graph(scale, vec![over_backdrop([op])]));
             }
         }
     }
+}
+
+/// A title bar that comes or goes, and the content below it, are one window: at any height of the
+/// bar their corners are those of the window, however each of the two is drawn.
+#[test]
+fn pieces_of_a_window_have_the_corners_of_the_whole() {
+    let mut gpu = gpu();
+    gpu.import_rgba(4, 200, 150, &[255; 200 * 150 * 4]).unwrap();
+    let white = LinearRgba::new(1.0, 1.0, 1.0, 1.0);
+    let whole = Rect::new(150.0, 90.0, 200.0, 150.0);
+    let shape = Squircle::smooth(12.0);
+    let buffer = buffer(4, 200, 150, true);
+    let content = |kind: &str, rect: Rect, clip: Squircle| match kind {
+        "solid" => solid(rect, white, Some(clip)),
+        "surface" => {
+            let mut op = surface(buffer, rect);
+            if let DrawOp::Surface { clip: c, .. } = &mut op {
+                *c = Some(clip);
+            }
+            op
+        }
+        _ => crossfade((buffer, buffer), rect, 0.5, 1.0, clip),
+    };
+    let mut wrong = Vec::new();
+    for scale in SCALES {
+        let ops = [solid(whole, white, Some(shape))];
+        let want = draw(&mut gpu, &graph(scale, vec![over_backdrop(ops)]));
+        for kind in ["solid", "surface", "crossfade"] {
+            // On whole pixels at every scale.
+            for high in [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 16.0, 22.0, 26.0, 40.0] {
+                let bar = Rect::new(whole.x, whole.y, whole.w, high);
+                let below = Rect::new(whole.x, bar.bottom(), whole.w, whole.h - high);
+                let ops = [
+                    solid(bar, white, Some(shape.going_on([0.0, below.h]))),
+                    content(kind, below, shape.going_on([high, 0.0])),
+                ];
+                let got = draw(&mut gpu, &graph(scale, vec![over_backdrop(ops)]));
+                let worst = worst_delta(&got, &want);
+                // The edge of a texture is a little softer than that of a colour.
+                if worst > 8 {
+                    wrong.push(format!("{kind} at {scale}, a bar of {high}: {worst}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

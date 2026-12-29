@@ -4,7 +4,7 @@ use poise_math::{Mat4, Rect, Squircle};
 use poise_scene::{EffectShape, MAX_EFFECT_SHAPES};
 use poise_types::{GlassSurfaceKind, LayerEffects, WindowBlur};
 
-use super::{Canvas, FrameContext, Limits, clip_params, missing_target, quad_params};
+use super::{Canvas, FrameContext, Limits, missing_target, quad_params};
 use crate::backend::RenderError;
 use crate::geometry::Scissor;
 use crate::spectrum::spectral_taps;
@@ -149,7 +149,7 @@ impl FrameContext<'_> {
         };
         rec.use_image(self.dev, blurred.image, ImageState::Sampled);
         self.reopen_scene(rec, limits);
-        let (radius, exponent) = clip_params(clip);
+        let shape = clip.unwrap_or(Squircle::SHARP);
         self.draw(
             rec,
             Program::BackdropBlur,
@@ -157,8 +157,9 @@ impl FrameContext<'_> {
             &shaders::backdrop_blur::Params {
                 u_opacity: opacity,
                 u_rect_size: [size.0, size.1],
-                u_corner_radius: radius,
-                u_squircle_exp: exponent,
+                u_corner_radius: shape.radius,
+                u_squircle_exp: shape.exponent,
+                u_past: shape.past,
                 u_effects: [blur.brightness, blur.contrast, blur.saturation, blur.noise],
                 u_blur_uv: blurred.win.uv_map(),
             },

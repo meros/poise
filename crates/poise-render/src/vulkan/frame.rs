@@ -197,10 +197,6 @@ fn quad_params(transform: &Mat4, size: (f32, f32), out: [f32; 2]) -> shaders::qu
     }
 }
 
-fn clip_params(clip: Option<Squircle>) -> (f32, f32) {
-    clip.map_or((0.0, 2.0), Squircle::signed)
-}
-
 const fn rgba(c: LinearRgba) -> [f32; 4] {
     [c.r, c.g, c.b, c.a]
 }
@@ -823,7 +819,7 @@ impl FrameContext<'_> {
         rim_highlight: f32,
         outline: Outline,
     ) -> Result<(), RenderError> {
-        let (radius, exponent) = clip_params(clip);
+        let shape = clip.unwrap_or(Squircle::SHARP);
         // A sharp rect that stays axis-aligned gets exact coverage; the quad grows by a pixel on
         // each side so that half-covered edge pixels are shaded.
         let sharp = clip.is_none_or(Squircle::is_sharp) && transform.is_axis_aligned_2d();
@@ -857,8 +853,9 @@ impl FrameContext<'_> {
         let params = shaders::solid::Params {
             u_color: rgba(color),
             u_rect_size: [size.0, size.1],
-            u_corner_radius: radius,
-            u_squircle_exp: exponent,
+            u_corner_radius: shape.radius,
+            u_squircle_exp: shape.exponent,
+            u_past: shape.past,
             u_opacity: opacity,
             u_rim_highlight: rim_highlight,
             u_border_thickness: thickness,
@@ -881,6 +878,7 @@ impl FrameContext<'_> {
                 u_rect_size: params.u_rect_size,
                 u_corner_radius: params.u_corner_radius,
                 u_squircle_exp: params.u_squircle_exp,
+                u_past: params.u_past,
                 u_opacity: params.u_opacity,
                 u_rim_highlight: params.u_rim_highlight,
                 u_border_thickness: params.u_border_thickness,
@@ -906,7 +904,7 @@ impl FrameContext<'_> {
         offset: [f32; 2],
         opacity: f32,
     ) -> Result<(), RenderError> {
-        let (radius, exponent) = clip_params(clip);
+        let shape = clip.unwrap_or(Squircle::SHARP);
         let quad = window.expand(blur_radius);
         let at = Mat4::translation(quad.x + offset[0], quad.y + offset[1], 0.0);
         self.draw(
@@ -918,8 +916,8 @@ impl FrameContext<'_> {
                 u_window_size: [window.w, window.h],
                 u_offset: offset,
                 u_blur_radius: blur_radius,
-                u_corner_radius: radius,
-                u_squircle_exp: exponent,
+                u_corner_radius: shape.radius,
+                u_squircle_exp: shape.exponent,
             },
             &[],
             Vertices::Quad,

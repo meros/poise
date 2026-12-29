@@ -110,18 +110,7 @@ void main() {
 macro_rules! squircle_sdf_glsl {
     () => {
         r#"
-// A negative radius leaves the top corners square, a negative n the bottom ones: the shape goes on
-// past them, by as much as leaves room for the round ones.
 float sd_squircle(vec2 p, vec2 size, float radius, float n) {
-    if (radius < 0.0) {
-        radius = -radius;
-        p.y += 2.0 * radius;
-        size.y += 2.0 * radius;
-    }
-    if (n < 0.0) {
-        n = -n;
-        size.y += 2.0 * radius;
-    }
     vec2 half_sz = size * 0.5;
     vec2 d = abs(p - half_sz);
     float r = clamp(radius, 0.0, min(half_sz.x, half_sz.y));
@@ -137,6 +126,11 @@ float sd_squircle(vec2 p, vec2 size, float radius, float n) {
         return pow(px + py, 1.0 / exp_n) - r;
     }
     return max(q.x, q.y) - r;
+}
+
+// The same for a piece of `size` of a shape that goes on as far as `past` above and below it.
+float sd_piece(vec2 p, vec2 size, vec2 past, float radius, float n) {
+    return sd_squircle(p + vec2(0.0, past.x), size + vec2(0.0, past.x + past.y), radius, n);
 }
 
 // True screen-space derivative |∇f| half-width for crisp SDF AA under arbitrary scale/rotation/HiDPI.
@@ -262,6 +256,7 @@ uniform vec4 u_color;         // Linear RGBA (unpremultiplied)
 uniform vec2 u_rect_size;     // (w, h) in local pixels
 uniform float u_corner_radius;
 uniform float u_squircle_exp; // ~3.2 for C^2 squircle, 2.0 for circular
+uniform vec2 u_past;          // how far the shape goes on above and below the rect
 uniform float u_opacity;
 uniform float u_rim_highlight;    // subtle 1px inner top specular rim on rounded borders
 uniform float u_border_thickness; // <= 0.0: solid fill; > 0.0: hollow C^2 squircle outline ring
@@ -301,7 +296,7 @@ vec2 box_coverage(vec2 p, vec2 h, vec2 lo, vec2 hi) {
 
 void main() {
     vec2 p = v_local_px - u_rect_offset;
-    float dist = sd_squircle(p, u_rect_size, u_corner_radius, u_squircle_exp);
+    float dist = sd_piece(p, u_rect_size, u_past, u_corner_radius, u_squircle_exp);
     // Half a screen pixel in local units, per axis (derivatives taken outside any branch).
     vec2 h = max(0.5 * (abs(dFdx(p)) + abs(dFdy(p))), vec2(1e-4));
     float aa = sdf_aa_halfwidth(dist);
@@ -335,7 +330,7 @@ void main() {
 "#,
             $color,
             r#"    vec3 rgb = u_color.rgb;
-    if (u_rim_highlight > 0.001 && (abs(u_corner_radius) > 0.5 || u_border_thickness > 0.001)) {
+    if (u_rim_highlight > 0.001 && (u_corner_radius > 0.5 || u_border_thickness > 0.001)) {
         // Subtle 1px HiDPI inner specular highlight biased toward the top edge.
         float rim = smoothstep(-2.0, -0.4, dist) * smoothstep(0.4, -0.4, dist);
         float top_bias = mix(1.0, 0.25, clamp(v_uv.y, 0.0, 1.0));
@@ -388,8 +383,8 @@ float own = 1.0;              // how much of what is drawn here the ring's own w
                 own /= max(mask - ci.x * ci.y, 1e-4);
 "#,
             r#"            own = inner_mask;
-            float edge = sd_squircle(p - u_heavy.xy, u_rect_size - u_heavy.xy - u_heavy.zw,
-                                     u_corner_radius, u_squircle_exp);
+            float edge = sd_piece(p - u_heavy.xy, u_rect_size - u_heavy.xy - u_heavy.zw, u_past,
+                                  u_corner_radius, u_squircle_exp);
             inner_mask = smoothstep(-u_border_thickness - aa, -u_border_thickness + aa, edge);
             own /= max(inner_mask, 1e-4);
 "#,
@@ -721,6 +716,7 @@ uniform int u_srgb_blend;
 uniform vec2 u_rect_size;
 uniform float u_corner_radius;
 uniform float u_squircle_exp;
+uniform vec2 u_past; // how far the shape goes on above and below the rect
 uniform float u_opacity;
 // Per-surface color management (`SurfaceColorTransform`).
 uniform int u_src_tf;
@@ -825,8 +821,8 @@ vec4 sample_new_at(vec2 norm_uv) {
 
 void main() {
     float mask = 1.0;
-    if (abs(u_corner_radius) > 0.001) {
-        float dist = sd_squircle(v_local_px, u_rect_size, u_corner_radius, u_squircle_exp);
+    if (u_corner_radius > 0.001) {
+        float dist = sd_piece(v_local_px, u_rect_size, u_past, u_corner_radius, u_squircle_exp);
         float aa = sdf_aa_halfwidth(dist);
         mask = smoothstep(aa, -aa, dist);
         if (mask <= 0.0005) {
@@ -1038,6 +1034,7 @@ uniform float u_opacity;
 uniform vec2 u_rect_size;
 uniform float u_corner_radius;
 uniform float u_squircle_exp;
+uniform vec2 u_past; // how far the shape goes on above and below the rect
 uniform vec4 u_effects; // brightness, contrast, saturation, noise
 uniform vec4 u_blur_uv;  // texture coordinate = screen uv * xy + zw (the target holds a region)
 
@@ -1058,8 +1055,8 @@ float noise_at(vec2 p) {
 
 void main() {
     float mask = 1.0;
-    if (abs(u_corner_radius) > 0.001) {
-        float dist = sd_squircle(v_local_px, u_rect_size, u_corner_radius, u_squircle_exp);
+    if (u_corner_radius > 0.001) {
+        float dist = sd_piece(v_local_px, u_rect_size, u_past, u_corner_radius, u_squircle_exp);
         float aa = sdf_aa_halfwidth(dist);
         mask = smoothstep(aa, -aa, dist);
         if (mask <= 0.0005) {

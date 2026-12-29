@@ -857,3 +857,76 @@ fn title_bars_of_floating_windows() {
         shoot(&format!("5-gliding-{at}"));
     }
 }
+
+/// Windows that come and go, frame by frame: a title bar that leaves its window and comes back, and
+/// a window that leaves a tab for a tile and goes back, also when it is turned round on its way.
+/// 125 frames a second, raw in one file each:
+/// `ffmpeg -f rawvideo -pixel_format rgba -video_size 1000x640 -framerate 125 -i to-tile.rgba`
+#[test]
+#[ignore = "draws pictures; see the module docs"]
+fn windows_that_come_and_go() {
+    type Clients = Vec<(WaylandTestClient, [u8; 3], [u8; 3])>;
+    let dir = PathBuf::from(std::env::var("POISE_EDGE_SHOT_DIR").expect("POISE_EDGE_SHOT_DIR"));
+    std::fs::create_dir_all(&dir).expect("the folder for the pictures");
+    let mut config = poise_config::PoiseConfig {
+        xwayland: poise_config::XwaylandMode::Disable,
+        ..poise_config::PoiseConfig::default()
+    };
+    config.wallpaper.path = Some("#3a4048".into());
+    config.wallpaper.mode = "solid_color".to_string();
+    let comp = HeadlessCompositor::start_with_gles(1000, 640, config, true);
+    let mut clients: Clients = Vec::new();
+    let settle = |clients: &mut Clients| {
+        for _ in 0..3 {
+            for (client, paper, ink) in clients.iter_mut() {
+                client.pump(Duration::from_millis(20));
+                draw_text(client, *paper, *ink);
+            }
+            for _ in 0..30 {
+                comp.tick_ms(16.0);
+            }
+        }
+    };
+    // The apps answer as soon as they are asked.
+    let film = |clients: &mut Clients, name: &str, command: &str, ms: u32| {
+        let reply = comp.run_command(command);
+        assert!(reply.contains("\"success\": true"), "{command}: {reply}");
+        for (client, paper, ink) in clients.iter_mut() {
+            client.pump(Duration::from_millis(20));
+            draw_text(client, *paper, *ink);
+        }
+        let mut frames = Vec::new();
+        for _ in 0..ms / 8 {
+            comp.tick_ms(8.0);
+            frames.extend_from_slice(&comp.capture().data);
+        }
+        std::fs::write(dir.join(format!("{name}.rgba")), frames).expect("write the frames");
+    };
+    for (title, paper, ink) in [
+        ("editor", [250, 249, 246], [60, 90, 140]),
+        ("terminal", [40, 40, 40], [168, 153, 132]),
+    ] {
+        let mut client = WaylandTestClient::connect(&comp.wayland_socket);
+        client.open_toplevel_asking(title, title, AppBar::Server);
+        clients.push((client, paper, ink));
+        settle(&mut clients);
+    }
+
+    comp.run_command("[app_id=\"^editor$\"] focus");
+    comp.run_command("floating toggle");
+    settle(&mut clients);
+    film(&mut clients, "to-tile", "floating toggle", 480);
+    settle(&mut clients);
+    film(&mut clients, "to-floating", "floating toggle", 480);
+    settle(&mut clients);
+    comp.run_command("floating toggle");
+    comp.run_command("layout tabbed");
+    comp.run_command("[app_id=\"^terminal$\"] focus");
+    settle(&mut clients);
+    film(&mut clients, "tabs-to-tiles", "layout splith", 480);
+    settle(&mut clients);
+    film(&mut clients, "tiles-to-tabs", "layout tabbed", 480);
+    settle(&mut clients);
+    film(&mut clients, "turned-a", "layout splith", 96);
+    film(&mut clients, "turned-b", "layout tabbed", 480);
+}
