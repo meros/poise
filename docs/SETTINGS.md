@@ -554,6 +554,11 @@ poise --default-config > ~/.config/poise/config
 | `Super+Tab` | Overview |
 | `Super+Shift+C`, `Super+Shift+E` | Reload the config; log out |
 
+The keyboard has the layout that the computer is set to: from `XKB_DEFAULT_LAYOUT` and its companions, else
+from `/etc/X11/xorg.conf.d/00-keyboard.conf` (`localectl`, and `services.xserver.xkb` on NixOS), else from
+`/etc/default/keyboard` (Debian and Ubuntu). Without any of them it is `us`. A config of your own names its layout
+itself, with [`xkb_layout`](#input-output-and-seat).
+
 A key whose program is not installed is left out, and `poise --default-config` shows it as a
 comment. Other packages, such as a panel, can add to these settings with files in
 `/etc/poise/config.d` whose name ends in `.conf`. Of two bindings for one key the last one counts.
