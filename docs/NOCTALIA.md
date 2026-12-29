@@ -95,7 +95,9 @@ poise --nested --run-startup
 ## One theme for the shell and the windows
 
 Noctalia fills in templates with the colours of its theme. With this one, a new theme also recolours the borders,
-the tabs and the overview of Poise at once.
+the tabs and the overview of Poise.
+
+![The theme changes from Rosé Pine to Gruvbox, to Nord and back: the bar, the tabs, the borders and the apps change colour, then the wallpaper](assets/noctalia-themes.webp)
 
 Save as `~/.config/noctalia/poise.template`:
 
