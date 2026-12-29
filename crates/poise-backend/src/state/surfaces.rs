@@ -159,6 +159,7 @@ impl PoiseState {
         self.activation.forget_surface(key);
         self.forget_dnd_icon_surface(key);
         self.forget_hidden_cursor(key);
+        self.forget_x11_pointer(key);
         // A client that quits can take the surface down before its toplevel.
         if let Some(&window) = self.surface_to_window.get(key) {
             self.keep_last_picture(window);
@@ -573,6 +574,7 @@ impl CompositorHandler for PoiseState {
 
         self.update_surface_output(surface);
 
+        self.x11_pointer_committed(surface);
         // Mark hardware cursor dirty if this commit updated the active client cursor surface.
         if let CursorImageStatus::Surface(cursor_surface) = &self.cursor_status
             && cursor_surface == surface

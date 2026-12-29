@@ -335,6 +335,22 @@ impl PoiseState {
         }
     }
 
+    /// The pointer that a client set, in the pixels of the output it is on.
+    fn inspect_pointer_picture(&self) -> serde_json::Value {
+        let scale = self.output_at(self.pointer_pos);
+        let scale = scale.and_then(|id| self.outputs.get(&id)).map(|o| o.scale);
+        let (scale, none) = (scale.unwrap_or(1.0), (0, 0));
+        let drawn = self.cursor_descriptor(scale, none);
+        if drawn.buffer.is_none() {
+            return serde_json::Value::Null;
+        }
+        json!({
+            "size": [drawn.size.0, drawn.size.1],
+            "hotspot": [drawn.hotspot.x * scale, drawn.hotspot.y * scale],
+            "from_theme": self.themed_pointer().is_some(),
+        })
+    }
+
     fn inspect_input_json(&self) -> String {
         let constraint = self.active_pointer_constraint().map(|c| {
             json!({
@@ -373,6 +389,7 @@ impl PoiseState {
         json!({
             "pointer": { "x": self.pointer_pos.x, "y": self.pointer_pos.y },
             "pointer_focus_surface_id": pointer_focus,
+            "pointer_picture": self.inspect_pointer_picture(),
             "cursor_hidden": matches!(self.cursor_status, CursorImageStatus::Hidden),
             "shell_cursor": self.shell_cursor_shape.map(|s| format!("{s:?}")),
             "constraint": constraint,

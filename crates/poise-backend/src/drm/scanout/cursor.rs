@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use poise_math::{Point, Rect, SdrPlaneEncoder};
+use poise_math::{Rect, SdrPlaneEncoder};
 use poise_render::CursorDescriptor;
 use poise_render::gles::ImportedTexture;
 use poise_types::OutputTransform;
@@ -12,18 +12,16 @@ use smithay::backend::drm::DrmDeviceFd;
 use smithay::backend::drm::gbm::framebuffer_from_bo;
 use smithay::backend::renderer::ImportMem;
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::input::pointer::CursorImageStatus;
+use smithay::input::pointer::{CursorIcon, CursorImageStatus};
 use smithay::reexports::drm::control::Device as ControlDevice;
-use smithay::reexports::wayland_server::Resource;
 use smithay::utils::Size;
-use smithay::wayland::shm::with_buffer_contents;
 use tracing::{trace, warn};
 
 use super::framebuffer::{KmsFramebuffer, SharedFramebuffer};
 use super::{KmsOutputPresenter, PresentOutcome};
 use crate::desktop_compat::monotonic_now;
 use crate::state::PoiseState;
-use crate::xcursor::named_cursor_signature;
+use crate::xcursor::{LoadedCursor, ThemedPointer, resize_image};
 
 pub(super) struct CursorPlaneBuffer {
     /// `None` under `poise-host`: the framebuffer holds the buffer, and a GEM handle kept on the
@@ -67,23 +65,24 @@ fn shared_cursor(
 }
 
 impl KmsOutputPresenter {
-    /// Resolve a `CursorDescriptor` using real Xcursor dimensions & hotspot for named cursors.
+    /// Resolve a `CursorDescriptor` using real Xcursor dimensions & hotspot for themed cursors.
     pub(super) fn resolve_cursor_descriptor(&mut self, state: &PoiseState) -> CursorDescriptor {
-        match &state.cursor_status {
-            CursorImageStatus::Named(icon) => {
-                let target = self
-                    .cursor_theme
-                    .target_size_for_scale(self.scale, self.cursor_size);
-                let loaded = self.cursor_theme.load(*icon, target);
-                let inv_scale = 1.0 / self.scale.max(0.25);
-                let hotspot = Point::new(
-                    loaded.hotspot_x as f32 * inv_scale,
-                    loaded.hotspot_y as f32 * inv_scale,
-                );
-                state.cursor_descriptor_with_named((loaded.width, loaded.height), hotspot)
-            }
-            _ => state.cursor_descriptor(self.cursor_size),
-        }
+        let Some(pointer) = state.themed_pointer() else {
+            return state.cursor_descriptor(self.scale, self.cursor_size);
+        };
+        let scale = self.scale;
+        state.themed_cursor_descriptor(self.load_themed(state, pointer), scale)
+    }
+
+    fn themed_size(&self) -> u32 {
+        self.cursor_theme
+            .target_size_for_scale(self.scale, self.cursor_size)
+    }
+
+    fn load_themed(&mut self, state: &PoiseState, pointer: ThemedPointer) -> &LoadedCursor {
+        let size = self.themed_size();
+        self.cursor_theme
+            .load(pointer, size, state.theme_pictures())
     }
 
     /// Fast path for pointer motion / cursor shape updates when primary-plane scene content is
@@ -171,17 +170,14 @@ impl KmsOutputPresenter {
         renderer: &mut GlesRenderer,
         state: &PoiseState,
     ) -> Option<ImportedTexture> {
-        let icon = software_cursor_icon(state)?;
-        let target = self
-            .cursor_theme
-            .target_size_for_scale(self.scale, self.cursor_size);
-        let sig = named_cursor_signature(icon, target);
+        let pointer = software_pointer(state)?;
+        let sig = pointer.signature(self.themed_size());
         if let Some((cached_sig, tex)) = &self.sw_cursor_tex
             && *cached_sig == sig
         {
             return Some(tex.clone());
         }
-        let loaded = self.cursor_theme.load(icon, target);
+        let loaded = self.load_themed(state, pointer);
         let rgba = loaded.to_rgba8();
         match renderer.import_memory(
             &rgba,
@@ -204,91 +200,34 @@ impl KmsOutputPresenter {
     /// Ensure the dedicated DRM cursor plane has an uploaded `GbmFramebuffer` matching `state.cursor_status`.
     pub(super) fn ensure_cursor_framebuffer(&mut self, state: &PoiseState) -> Result<(), String> {
         let (cw, ch) = self.cursor_size;
-        let target_size = self
-            .cursor_theme
-            .target_size_for_scale(self.scale, self.cursor_size);
-        let signature = match &state.cursor_status {
-            CursorImageStatus::Hidden => return Ok(()),
-            CursorImageStatus::Named(icon) => named_cursor_signature(*icon, target_size),
-            CursorImageStatus::Surface(surf) => {
-                let sid = state.surface_to_id.get(&surf.id()).copied();
-                sid.and_then(|id| state.scene.surfaces.get(id))
-                    .and_then(|s| s.effective_buffer(false))
-                    .map_or_else(
-                        || {
-                            named_cursor_signature(
-                                smithay::input::pointer::CursorIcon::Default,
-                                target_size,
-                            )
-                        },
-                        |b| b.id.saturating_add(10),
-                    )
-            }
+        let Some(pointer) = software_pointer(state) else {
+            return Ok(());
         };
+        // A client's own picture; the default pointer stands in while it has none.
+        let own = match (&state.cursor_status, state.themed_pointer()) {
+            (CursorImageStatus::Surface(surface), None) => Some(surface),
+            _ => None,
+        };
+        let descriptor = own.map(|_| state.cursor_descriptor(self.scale, self.cursor_size));
+        let own_buffer = descriptor.and_then(|d| Some((d.buffer?.id, d.size)));
+        let signature =
+            own_buffer.unwrap_or_else(|| (pointer.signature(self.themed_size()), (0, 0)));
         if self.cursor_signature == Some(signature) && self.cursor_fb.is_some() {
             return Ok(());
         }
 
+        let own_image = own.zip(own_buffer).and_then(|(surface, (_, size))| {
+            Some(resize_image(state.client_pointer_image(surface)?, size))
+        });
+        let image = match &own_image {
+            Some(image) => image,
+            None => self.load_themed(state, pointer),
+        };
         let mut argb_pixels = vec![0u8; (cw * ch * 4) as usize];
-        let mut populated_from_client = false;
-
-        if let CursorImageStatus::Surface(surf) = &state.cursor_status {
-            let client_buf = state
-                .surface_to_id
-                .get(&surf.id())
-                .and_then(|sid| state.surface_latest_buffer.get(sid))
-                .and_then(|buf_id| state.committed_buffers.get(buf_id))
-                .map(|rec| rec.renderer_buffer.clone())
-                .or_else(|| {
-                    smithay::wayland::compositor::with_states(surf, |states| {
-                        states
-                            .data_map
-                            .get::<smithay::backend::renderer::utils::RendererSurfaceStateUserData>(
-                            )
-                            .and_then(|d| d.lock().ok())
-                            .and_then(|g| g.buffer().cloned())
-                    })
-                });
-            if let Some(buf) = client_buf {
-                let _ = with_buffer_contents(&buf, |ptr, len, spec| {
-                    if spec.width > 0 && spec.height > 0 && spec.stride > 0 {
-                        let copy_w = (spec.width as u32).min(cw) as usize;
-                        let copy_h = (spec.height as u32).min(ch) as usize;
-                        let stride = spec.stride as usize;
-                        let offset = spec.offset.max(0) as usize;
-                        if len >= offset.saturating_add(stride.saturating_mul(copy_h)) {
-                            // SAFETY: `with_buffer_contents` guarantees `ptr` is valid for `len` bytes.
-                            let src = unsafe {
-                                std::slice::from_raw_parts(ptr.add(offset), stride * copy_h)
-                            };
-                            for row in 0..copy_h {
-                                let s = &src[row * stride..row * stride + copy_w * 4];
-                                let d = &mut argb_pixels
-                                    [row * (cw as usize) * 4..row * (cw as usize) * 4 + copy_w * 4];
-                                d.copy_from_slice(s);
-                            }
-                            populated_from_client = true;
-                        }
-                    }
-                });
-            }
-        }
-
-        if !populated_from_client {
-            let icon = match &state.cursor_status {
-                CursorImageStatus::Named(icon) => *icon,
-                _ => smithay::input::pointer::CursorIcon::Default,
-            };
-            let loaded = self.cursor_theme.load(icon, target_size);
-            let copy_w = loaded.width.min(cw) as usize;
-            let copy_h = loaded.height.min(ch) as usize;
-            let src_stride = (loaded.width as usize) * 4;
-            let dst_stride = (cw as usize) * 4;
-            for row in 0..copy_h {
-                let s = &loaded.argb8888[row * src_stride..row * src_stride + copy_w * 4];
-                let d = &mut argb_pixels[row * dst_stride..row * dst_stride + copy_w * 4];
-                d.copy_from_slice(s);
-            }
+        let copied = image.width.min(cw) as usize * 4;
+        let rows = image.argb8888.chunks_exact(image.width as usize * 4);
+        for (to, from) in argb_pixels.chunks_exact_mut(cw as usize * 4).zip(rows) {
+            to[..copied].copy_from_slice(&from[..copied]);
         }
 
         if self.hdr.on() {
@@ -347,14 +286,10 @@ impl KmsOutputPresenter {
     }
 }
 
-/// The themed pointer of a frame that draws the pointer itself. A client's cursor is drawn from its
-/// buffer, and the default one stands in while there is no such buffer.
-pub(super) fn software_cursor_icon(
-    state: &PoiseState,
-) -> Option<smithay::input::pointer::CursorIcon> {
-    match &state.cursor_status {
-        CursorImageStatus::Hidden => None,
-        CursorImageStatus::Named(icon) => Some(*icon),
-        CursorImageStatus::Surface(_) => Some(smithay::input::pointer::CursorIcon::Default),
-    }
+/// The themed pointer of a frame that draws the pointer itself. A client's own picture is drawn
+/// from its buffer, and the default pointer stands in while there is no such buffer.
+pub(super) fn software_pointer(state: &PoiseState) -> Option<ThemedPointer> {
+    let hidden = matches!(state.cursor_status, CursorImageStatus::Hidden);
+    let default = ThemedPointer::Icon(CursorIcon::Default);
+    (!hidden).then(|| state.themed_pointer().unwrap_or(default))
 }

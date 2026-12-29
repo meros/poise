@@ -9,12 +9,11 @@ use smithay::backend::renderer::Bind;
 use smithay::utils::{Physical, Size, Transform};
 
 use super::KmsOutputPresenter;
-use super::cursor::software_cursor_icon;
+use super::cursor::software_pointer;
 use super::mode::is_10bit;
 use crate::nested::{collect_graph_buffers, ensure_graph_dmabufs_imported};
 use crate::renderer::{ScreenFrame, ScreenRenderer, VulkanScene};
 use crate::state::PoiseState;
-use crate::xcursor::named_cursor_signature;
 
 impl KmsOutputPresenter {
     /// Lazily import graph DMA-BUFs, render `graph` into `dmabuf` with software cursor texture
@@ -120,13 +119,14 @@ impl KmsOutputPresenter {
         self.frame_steps.import += imported - started;
 
         if let CursorPlanePlan::SoftwareComposite { .. } = graph.kms_plan.cursor
-            && let Some(icon) = software_cursor_icon(state)
+            && let Some(pointer) = software_pointer(state)
         {
             let size = self
                 .cursor_theme
                 .target_size_for_scale(self.scale, self.cursor_size);
-            scene.set_cursor(named_cursor_signature(icon, size), || {
-                let image = self.cursor_theme.load(icon, size);
+            scene.set_cursor(pointer.signature(size), || {
+                let pictures = state.theme_pictures();
+                let image = self.cursor_theme.load(pointer, size, pictures);
                 (image.width, image.height, image.to_rgba8())
             });
         }

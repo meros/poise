@@ -214,7 +214,8 @@ pub struct KmsOutputPresenter {
     pub cursor_size: (u32, u32),
     pub cursor_theme: CursorThemeCache,
     cursor_fb: Option<CursorPlaneBuffer>,
-    cursor_signature: Option<u64>,
+    /// What `cursor_fb` shows, and in which size.
+    cursor_signature: Option<(u64, (u32, u32))>,
     sw_cursor_tex: Option<(u64, ImportedTexture)>,
     active_frame: Option<PresentedFrame>,
     pending_frame: Option<PresentedFrame>,
