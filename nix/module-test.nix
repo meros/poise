@@ -1,6 +1,13 @@
 # The NixOS module beside other desktops and settings: every system evaluates, and the other desktop
 # keeps what it has without Poise. Builds nothing.
-{ nixpkgs, system, module }:
+{
+  nixpkgs,
+  system,
+  module,
+  overlay,
+  # The flake's own package.
+  poise,
+}:
 let
   inherit (nixpkgs) lib;
 
@@ -20,7 +27,7 @@ let
         }
       ];
     }).config;
-  poise = {
+  withPoise = {
     imports = [ module ];
     programs.poise.enable = true;
   };
@@ -63,30 +70,29 @@ let
       alone = systemOf [ other ];
       both = systemOf [
         other
-        poise
+        withPoise
       ];
     in
     {
       "${name}: evaluates" = evaluates both;
       "${name}: keeps its portals" = lib.subtractLists (portals both) (portals alone) == [ ];
       "${name}: keeps its portal settings" = both.xdg.portal.config == alone.xdg.portal.config;
-      "${name}: both sessions" =
-        lib.subtractLists (sessions both) (sessions alone ++ [ "poise" ]) == [ ];
+      "${name}: both sessions" = lib.subtractLists (sessions both) (sessions alone ++ [ "poise" ]) == [ ];
       "${name}: keeps the default session" =
         both.services.displayManager.defaultSession == alone.services.displayManager.defaultSession;
     };
 
-  alone = systemOf [ poise ];
+  alone = systemOf [ withPoise ];
   gdm = systemOf [
-    poise
+    withPoise
     { services.displayManager.gdm.enable = true; }
   ];
   pulse = systemOf [
-    poise
+    withPoise
     { services.pulseaudio.enable = true; }
   ];
   less = systemOf [
-    poise
+    withPoise
     {
       programs.poise = {
         portal.enable = false;
@@ -97,6 +103,8 @@ let
   ];
 
   checks = lib.concatMapAttrs beside others // {
+    "the overlay builds the same package" =
+      (nixpkgs.legacyPackages.${system}.extend overlay).poise.drvPath == poise.drvPath;
     "alone: evaluates" = evaluates alone;
     "alone: no warnings" = alone.warnings == [ ];
     "alone: writes no config" = !(alone.environment.etc ? "poise/config.d/nixos.conf");

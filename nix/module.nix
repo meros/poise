@@ -71,9 +71,9 @@ in
     services.displayManager.sessionPackages = [ cfg.package ];
     # GDM starts "gnome-session" for somebody who never chose a session, and the login screen comes
     # straight back. Beside another desktop the choice is not Poise's.
-    services.displayManager.defaultSession =
-      lib.mkIf (config.services.displayManager.sessionPackages == [ cfg.package ])
-        (lib.mkOverride 1400 "poise");
+    services.displayManager.defaultSession = lib.mkIf (
+      config.services.displayManager.sessionPackages == [ cfg.package ]
+    ) (lib.mkOverride 1400 "poise");
     # poise-session.target, which starts graphical-session.target.
     systemd.packages = [ cfg.package ];
 
