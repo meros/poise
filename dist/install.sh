@@ -27,6 +27,10 @@ for program in poise poise-host; do
 done
 
 install -Dm644 "$here/poise.desktop" "$to/share/wayland-sessions/poise.desktop"
+# GDM leaves out a session whose program is not on its own PATH, which on NixOS is nearly empty. Exec
+# stays a name: the login finds it on the user's PATH, where a newer Poise in a profile comes first.
+grep -q "^TryExec=poise$" "$to/share/wayland-sessions/poise.desktop"
+sed -i "s|^TryExec=.*|TryExec=$prefix/bin/poise|" "$to/share/wayland-sessions/poise.desktop"
 install -Dm644 "$here/poise-portals.conf" "$to/share/xdg-desktop-portal/poise-portals.conf"
 install -Dm644 "$here/poise.portal" "$to/share/xdg-desktop-portal/portals/poise.portal"
 service=share/dbus-1/services/org.freedesktop.impl.portal.desktop.poise.service

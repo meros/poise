@@ -7,7 +7,11 @@
   };
 
   outputs =
-    { self, nixpkgs, crane }:
+    {
+      self,
+      nixpkgs,
+      crane,
+    }:
     let
       forAllSystems = nixpkgs.lib.genAttrs [
         "x86_64-linux"
@@ -16,191 +20,28 @@
 
       pkgsFor = system: nixpkgs.legacyPackages.${system};
 
-      # The version is set in Cargo.toml only.
-      inherit ((builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package) version;
-
-      runtimeDepsFor =
-        pkgs: with pkgs; [
-          wayland
-          libxkbcommon
-          libinput
-          seatd
-          systemdLibs
-          libgbm
-          libglvnd
-          mesa
-          vulkan-loader
-          libdrm
-          pixman
-          libx11
-          libxcursor
-          libxi
-          libxrandr
-        ];
-
-      # XWayland: satellite is started lazily by Poise and launches Xwayland itself.
-      satelliteFor =
-        pkgs:
-        pkgs.xwayland-satellite.overrideAttrs (old: {
-          # Three faults in satellite 0.8.3. Drop each patch when a release has its fix.
-          # - drain: it can go to sleep on an X11 event that it has already read, and then a new window
-          #   does not appear until something else happens.
-          # - pair-either-order: it loses a window whose Wayland half arrives before its X11 half. The
-          #   window, often a menu, never appears, and clicks go to what is behind it.
-          # - noreset: the Xwayland of a satellite that was killed can start over and connect to the
-          #   next satellite, whose own Xwayland then waits for ever. No X11 app can start.
-          patches = (old.patches or [ ]) ++ [
-            (pkgs.fetchpatch {
-              name = "drain-x11-events-before-sleep.patch";
-              url = "https://github.com/Supreeeme/xwayland-satellite/commit/779151fdfc034048c770edbfd2818c7a3389bd12.patch";
-              hash = "sha256-8OwUWgpqYYMvxzKoJFsuSntW3m2C3tnGhDJr0nNAmLs=";
-            })
-            ./nix/patches/xwayland-satellite-pair-either-order.patch
-            ./nix/patches/xwayland-satellite-noreset.patch
-          ];
-        });
-
-      xwaylandDepsFor = pkgs: [
-        (satelliteFor pkgs)
-        pkgs.xwayland
-      ];
-
-      nativeBuildDepsFor =
-        pkgs: with pkgs; [
-          pkg-config
-          clang
-          mold
-          glslang
-          rustPlatform.bindgenHook
-        ];
-
-      sourceFor =
-        pkgs: craneLib:
-        let
-          xmlFilter = path: _type: builtins.match ".*\\.xml$" path != null;
-          pngFilter = path: _type: builtins.match ".*\\.png$" path != null;
-          ttfFilter = path: _type: builtins.match ".*\\.ttf$" path != null;
-          otfFilter = path: _type: builtins.match ".*\\.otf$" path != null;
-          # crates/poise-config/src/first_run.conf is part of the program.
-          confFilter = path: _type: builtins.match ".*/src/.*\\.conf$" path != null;
-          # crates/poise-config/tests/settings_doc.rs compares it with the parser.
-          docsFilter = path: _type: builtins.match ".*/docs(/SETTINGS\\.md)?" path != null;
-        in
-        pkgs.lib.cleanSourceWith {
-          src = ./.;
-          filter =
-            path: type:
-            (xmlFilter path type)
-            || (pngFilter path type)
-            || (ttfFilter path type)
-            || (otfFilter path type)
-            || (confFilter path type)
-            || (docsFilter path type)
-            || (craneLib.filterCargoSources path type);
-        };
+      # The package and its parts, for one nixpkgs.
+      partsFor = pkgs: import ./nix/package.nix { inherit pkgs crane; };
     in
     {
-      overlays.default = final: prev: {
-        poise = self.packages.${final.stdenv.hostPlatform.system}.poise;
+      # `pkgs.poise`, built with your nixpkgs. The other outputs use the one in flake.lock, which is
+      # what the checks have tested.
+      overlays.default = final: _prev: {
+        inherit (partsFor final) poise;
       };
 
       packages = forAllSystems (
         system:
         let
           pkgs = pkgsFor system;
-          craneLib = crane.mkLib pkgs;
-          src = sourceFor pkgs craneLib;
-          commonArgs = {
-            inherit src;
-            pname = "poise";
-            inherit version;
-            strictDeps = true;
-            nativeBuildInputs = nativeBuildDepsFor pkgs;
-            buildInputs = runtimeDepsFor pkgs;
-          };
-          # Build only the runtime binaries' release dependencies (no dev-deps or test targets).
-          releaseCargoArtifacts = craneLib.buildDepsOnly (
-            commonArgs
-            // {
-              doCheck = false;
-              cargoExtraArgs = "--locked --bin poise --bin poisectl --bin poise-host --bin poise-portal";
-              cargoCheckExtraArgs = "";
-              cargoBuildExtraArgs = "";
-            }
-          );
-          programs = craneLib.buildPackage (
-            commonArgs
-            // {
-              cargoArtifacts = releaseCargoArtifacts;
-              doCheck = false;
-              cargoExtraArgs = "--bin poise --bin poisectl --bin poise-host --bin poise-portal";
-            }
-          );
-          # Reads the vendored crates and builds nothing.
-          licences = craneLib.mkCargoDerivation (
-            commonArgs
-            // {
-              cargoArtifacts = null;
-              doInstallCargoArtifacts = false;
-              pnameSuffix = "-licences";
-              nativeBuildInputs = [ pkgs.python3 ];
-              buildInputs = [ ];
-              buildPhaseCargoCommand = "python3 ${./dist/licences.py} > licences.txt";
-              installPhaseCommand = "cp licences.txt $out";
-            }
-          );
-          # Apart from the programs, so that a change of a session file compiles nothing.
-          poisePkg =
-            pkgs.runCommand "poise-${version}"
-              {
-                pname = "poise";
-                inherit version;
-                nativeBuildInputs = [
-                  pkgs.makeWrapper
-                  pkgs.patchelf
-                ];
-                passthru.providedSessions = [ "poise" ];
-                meta = {
-                  description = "Tiling Wayland compositor that reads sway's config";
-                  homepage = "https://github.com/meros/poise";
-                  license = pkgs.lib.licenses.mit;
-                  platforms = pkgs.lib.platforms.linux;
-                  mainProgram = "poise";
-                };
-              }
-              ''
-                cp ${./LICENSE} LICENSE
-                cp -r ${./dist} dist
-                install -D ${./crates/poise-render/assets/fonts/Inter-LICENSE} \
-                  crates/poise-render/assets/fonts/Inter-LICENSE
-                sh dist/install.sh $out ${programs}/bin ${licences}
-                patchShebangs --host $out/bin/poise-session
-
-                # lib/ is only read for packages in systemd.packages; share/ is on the user
-                # manager's unit path for any Nix profile.
-                mkdir -p $out/share/systemd
-                ln -s ../../lib/systemd/user $out/share/systemd/user
-
-                # Built together with Poise, it loads libwayland while it runs, as Poise does.
-                patchelf --add-rpath "${pkgs.lib.makeLibraryPath [ pkgs.wayland ]}" $out/libexec/poise-portal
-
-                # The wrapper changes Poise's own GL environment; dev/mark-gl-env.sh first records
-                # the original values so apps that Poise launches get them back
-                # (crates/poise-host/src/child_env.rs).
-                wrapProgram $out/bin/poise \
-                  --run '. ${./dev/mark-gl-env.sh}' \
-                  --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath (runtimeDepsFor pkgs)}" \
-                  --run 'POISE_OWN_MESA=${pkgs.mesa}' \
-                  --run '. ${./nix/system-gl.sh}' \
-                  --prefix PATH : "${pkgs.lib.makeBinPath (xwaylandDepsFor pkgs)}"
-              '';
+          parts = partsFor pkgs;
         in
         {
-          default = poisePkg;
-          poise = poisePkg;
+          default = parts.poise;
+          inherit (parts) poise;
           # By themselves, so that .github/workflows can keep them.
-          xwayland-satellite = satelliteFor pkgs;
-          release-dependencies = releaseCargoArtifacts;
+          xwayland-satellite = parts.satellite;
+          release-dependencies = parts.releaseCargoArtifacts;
           # dev/vkms-vm.sh runs it: it needs a build from outside, so it is not among `checks`.
           vkms-test = import ./nix/vkms-test.nix {
             inherit pkgs;
@@ -209,11 +50,15 @@
         }
       );
 
+      # `nix fmt`: the Nix files. `just fmt` does the Rust ones.
+      formatter = forAllSystems (system: (pkgsFor system).nixfmt-tree);
+
       devShells = forAllSystems (
         system:
         let
           pkgs = pkgsFor system;
-          runtimeDeps = runtimeDepsFor pkgs;
+          parts = partsFor pkgs;
+          inherit (parts) runtimeDeps;
           # The sccache server outlives the shell that starts it and keeps that shell's TMPDIR.
           # nix-direnv deletes that folder right after the shellHook, and then every build fails
           # with "Failed to create temp dir". Cargo can start the server too (RUSTC_WRAPPER), so
@@ -238,7 +83,7 @@
 
           default = pkgs.mkShell {
             nativeBuildInputs =
-              (nativeBuildDepsFor pkgs)
+              parts.nativeBuildDeps
               ++ forPeople
               ++ (with pkgs; [
                 cargo
@@ -248,11 +93,12 @@
                 cargo-nextest
                 # The tests of poise-portal have a bus of their own.
                 dbus
+                jq # dev/live/test-auto-live.py
                 just
                 python3
                 wayland-protocols
               ])
-              ++ (xwaylandDepsFor pkgs);
+              ++ parts.xwaylandDeps;
 
             buildInputs = runtimeDeps;
 
@@ -302,8 +148,7 @@
         system:
         let
           pkgs = pkgsFor system;
-          craneLib = crane.mkLib pkgs;
-          src = sourceFor pkgs craneLib;
+          inherit (partsFor pkgs) craneLib src version;
         in
         {
           build = self.packages.${system}.poise;
@@ -327,6 +172,18 @@
             module = self.nixosModules.default;
           };
 
+          # The same through GDM and SDDM, and beside sway (needs KVM).
+          login-gdm = import ./nix/login-screens-test.nix {
+            inherit pkgs;
+            module = self.nixosModules.default;
+            screen = "gdm";
+          };
+          login-sddm = import ./nix/login-screens-test.nix {
+            inherit pkgs;
+            module = self.nixosModules.default;
+            screen = "sddm";
+          };
+
           # The packaged poise-host switches to a Poise from an upgraded profile and keeps an app
           # (needs KVM).
           host-upgrade = import ./nix/host-upgrade-test.nix {
@@ -337,18 +194,18 @@
           # The NixOS module beside GNOME, Plasma, sway and others. Evaluates, and builds nothing.
           module = import ./nix/module-test.nix {
             inherit nixpkgs system;
+            inherit (self.packages.${system}) poise;
             module = self.nixosModules.default;
+            overlay = self.overlays.default;
           };
 
           # Which graphics drivers the package's `poise` uses on NixOS.
-          system-gl =
-            pkgs.runCommand "poise-system-gl" { nativeBuildInputs = [ pkgs.shellcheck ]; }
-              ''
-                cp ${./nix/system-gl.sh} system-gl.sh
-                cp ${./nix/test-system-gl.sh} test-system-gl.sh
-                shellcheck --shell=sh --severity=warning --exclude=SC2034 system-gl.sh test-system-gl.sh
-                sh test-system-gl.sh | tee $out
-              '';
+          system-gl = pkgs.runCommand "poise-system-gl" { nativeBuildInputs = [ pkgs.shellcheck ]; } ''
+            cp ${./nix/system-gl.sh} system-gl.sh
+            cp ${./nix/test-system-gl.sh} test-system-gl.sh
+            shellcheck --shell=sh --severity=warning --exclude=SC2034 system-gl.sh test-system-gl.sh
+            sh test-system-gl.sh | tee $out
+          '';
 
           # The vkms NixOS module evaluates, and its setup script passes shellcheck.
           vkms-module =
@@ -422,19 +279,17 @@
               '';
 
           # Resolves the dependencies' features, so it needs the vendored crates, but builds nothing.
-          bench-features = craneLib.mkCargoDerivation (
-            {
-              inherit src version;
-              pname = "poise";
-              strictDeps = true;
-              cargoArtifacts = null;
-              doInstallCargoArtifacts = false;
-              pnameSuffix = "-bench-features";
-              nativeBuildInputs = [ pkgs.python3 ];
-              buildPhaseCargoCommand = "python3 ${./dev/check-bench-features.py}";
-              installPhaseCommand = "touch $out";
-            }
-          );
+          bench-features = craneLib.mkCargoDerivation ({
+            inherit src version;
+            pname = "poise";
+            strictDeps = true;
+            cargoArtifacts = null;
+            doInstallCargoArtifacts = false;
+            pnameSuffix = "-bench-features";
+            nativeBuildInputs = [ pkgs.python3 ];
+            buildPhaseCargoCommand = "python3 ${./dev/check-bench-features.py}";
+            installPhaseCommand = "touch $out";
+          });
 
           # Real nixpkgs clients (wayland-info, wl-clipboard, swaymsg) against a headless Poise.
           desktop-compat-smoke =

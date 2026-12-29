@@ -57,7 +57,7 @@ jobs:
         name: Which checks the flake has
         run: |
           nix eval --json .#checks.x86_64-linux --apply builtins.attrNames >all
-          vms='["install", "login-session", "login-fallback", "host-upgrade"]'
+          vms='["install", "login-session", "login-fallback", "login-gdm", "login-sddm", "host-upgrade"]'
           jq -e --argjson vms "$vms" '$vms - . == []' all
           echo "checks=$(jq -c --argjson vms "$vms" '$vms + ["rest"]' <<<null)" >>"$GITHUB_OUTPUT"
           echo "rest=$(jq -r --argjson vms "$vms" '. - $vms | map(".#checks.x86_64-linux." + .) | join(" ")' all)" \

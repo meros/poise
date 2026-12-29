@@ -40,7 +40,7 @@ def differences(installed, bench):
 
 
 def cargo_tree(args):
-    command = ["cargo", "tree", "--offline", "--locked", "--prefix", "none", "--format", "{p}|{f}", *args]
+    command = ["cargo", "tree", "--locked", "--prefix", "none", "--format", "{p}|{f}", *args]
     return subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True).stdout
 
 

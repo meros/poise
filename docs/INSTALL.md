@@ -60,6 +60,10 @@ under `programs.poise`:
 | `portal.enable` | `false` leaves screen sharing, file choosers and global shortcuts to you |
 | `package` | The Poise to run: by default the one that this repository builds and tests |
 
+Poise is built with the nixpkgs that it is tested with. To build it with yours, so that both share their
+libraries, add `inputs.poise.inputs.nixpkgs.follows = "nixpkgs";`. A test does that with NixOS 26.11 every
+week. `overlays.default` adds the same as `pkgs.poise`, built with your packages and your other overlays.
+
 GNOME, Plasma, COSMIC, sway, Hyprland or niri can be installed beside Poise, and keep their own settings.
 
 You need no login screen setup for GDM or SDDM. Whichever you use, choose Poise there once.

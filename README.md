@@ -149,8 +149,8 @@ On NixOS, add the flake and its module:
 }
 ```
 
-On another Linux with Nix, use `nix profile add github:meros/poise`; the login screen entry and the
-portals are then yours to set up.
+On another Linux with Nix, use `nix profile add github:meros/poise`. To log in to it there too, follow the
+[steps for a system without NixOS](docs/INSTALL.md#without-nixos).
 
 Try it in a window first. Neither command touches your session:
 

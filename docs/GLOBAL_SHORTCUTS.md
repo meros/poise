@@ -51,8 +51,10 @@ the app again.
 The app has to support the desktop portal's global shortcuts. An older app that reads the keyboard through
 X11 hears only what is typed into X11 windows.
 
-On NixOS, Poise's module sets up the rest. Elsewhere you need `xdg-desktop-portal`, and three files where
-it and D-Bus find them. The Nix package and `just install` put them in `share/`, below their prefix:
+On NixOS, Poise's module sets up the rest, and on another Linux with Nix [the steps for a
+login](INSTALL.md#without-nixos) do. Elsewhere you need `xdg-desktop-portal`, and three files where it and
+D-Bus find them. `just install` puts them in `share/`, below its prefix. Copy `poise.portal` from there to
+`/usr/share/xdg-desktop-portal/portals/`: the portal looks for it nowhere else.
 
 | File | What it says |
 | --- | --- |
