@@ -13,6 +13,8 @@
 # - The install and the switch only while the screen is unlocked and not shared, because a switch ends
 #   screen sharing. Not in the first half minute after the unlock, and for up to ten minutes not while
 #   the computer is short of memory.
+# - A commit that is ready stays ready until a newer one is. At the unlock the newest ready one is
+#   installed at once, and the preparation of a newer one stops and starts again after it.
 # - Each commit is installed once. After a failed switch the profile goes back too, and the commit is
 #   left alone until main moves. So is one that you left with `poise-host ctl back`.
 #
@@ -37,7 +39,8 @@ main() {
     CHECKOUT="$(dirname "$common")"
     PROFILE="$HOME/.nix-profile"
     CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/poise"
-    # One file for each commit: `live`, `failed: why`, `1 attempt` or `again`.
+    # One file for each commit: `live`, `failed: why`, `1 attempt` or `again`. And `ready`: the newest
+    # commit that is prepared, and the installed one that its switch was tested from.
     STATE="${XDG_STATE_HOME:-$HOME/.local/state}/poise/auto-live"
     mkdir -p "$STATE"
 
@@ -55,7 +58,7 @@ main() {
     local why
     why="$(paused)" && rest "$why"
 
-    local installed sha
+    local installed sha hold=""
     installed="$(installed_commit)"
     [[ -n "$installed" ]] || rest "the profile's Poise does not come from $CHECKOUT"
     git -C "$CHECKOUT" fetch --quiet origin main || rest "GitHub does not answer"
@@ -67,22 +70,30 @@ main() {
     [[ -n "$sha" ]] || rest "no newer commit has passed on GitHub"
     case "$(record "$sha")" in
         live) rest "${sha:0:12} was installed before; waiting for main to move" ;;
-        failed*) rest "${sha:0:12} $(record "$sha"); waiting for main to move" ;;
+        failed*) hold="${sha:0:12} $(record "$sha"); waiting for main to move" ;;
     esac
-
-    if [[ ! -e "$common/poise-passed-here/$sha" ]] && ! systemd-ac-power; then
-        rest "on battery: the tests of ${sha:0:12} wait"
+    if [[ -z "$hold" && ! -e "$common/poise-passed-here/$sha" ]] && ! systemd-ac-power; then
+        hold="on battery: the tests of ${sha:0:12} wait"
     fi
-    local code=0
-    say "preparing ${sha:0:12}"
-    "$here/live.sh" --stage "$sha" 9>&- || code=$?
-    [[ $code != 2 ]] || rest "${sha:0:12} cannot be prepared now"
-    [[ $code == 0 ]] || { attempt_failed "$sha" "its tests on this computer did not pass"; exit 1; }
 
-    wait_for_calm
+    READY="$(ready_after "$installed")"
+    PREPARING=""
+    if [[ "$READY" != "$sha" ]]; then
+        [[ -z "$hold" || -n "$READY" ]] || rest "$hold"
+        if [[ -n "$hold" ]]; then say "$hold"; else prepare "$sha"; fi
+    fi
+    if [[ -z "$READY" ]]; then
+        prepared "$installed" || exit 1
+        [[ -n "$READY" ]] || exit 0
+    fi
+    wait_for_calm "$installed"
     [[ "$(installed_commit)" == "$installed" ]] || rest "somebody else installed a Poise meanwhile"
 
-    local generation
+    # Ready no more, whatever comes of it: one that cannot be installed must not stop the
+    # preparation of the next one again and again.
+    sha="$READY"
+    rm -f "$STATE/ready"
+    local generation code=0
     generation="$(profile_generation)"
     "$here/live.sh" "$sha" 9>&- || code=$?
     if [[ $code == 0 ]]; then
@@ -101,6 +112,50 @@ main() {
         [[ $code != 2 ]] || rest "the screen was locked before the session moved to ${sha:0:12}"
         exit 1
     fi
+}
+
+# The commit that is ready to replace $1. One that was tested from another build does not count, so
+# after a rollback by hand no older one comes back either.
+ready_after() {
+    local sha="" from=""
+    read -r sha from 2>/dev/null <"$STATE/ready" || true
+    [[ "$from" != "$1" ]] || echo "$sha"
+}
+
+# Starts the slow part for commit $1. In a process group of its own, to stop all of it.
+prepare() {
+    PREPARING="$1"
+    say "preparing ${1:0:12}"
+    setsid "$(dirname "${BASH_SOURCE[0]}")/live.sh" --stage "$1" 9>&- &
+    PREPARER=$!
+    trap stop_preparing EXIT
+}
+
+# The end of that part, which it waits for. Fails when the commit did. $1 is the installed commit.
+prepared() {
+    local sha="$PREPARING" code=0
+    wait "$PREPARER" || code=$?
+    PREPARING=""
+    case $code in
+        0) READY="$sha"; echo "$sha $1" >"$STATE/ready" ;;
+        2) say "${sha:0:12} cannot be prepared now" ;;
+        *) attempt_failed "$sha" "its tests on this computer did not pass"; return 1 ;;
+    esac
+}
+
+# Its tests are of a switch from the build that is installed now, so they start again after an install.
+stop_preparing() {
+    [[ -n "$PREPARING" ]] || return 0
+    say "the preparation of ${PREPARING:0:12} stops, and starts again later"
+    PREPARING=""
+    kill -TERM -- "-$PREPARER" 2>/dev/null || true
+    # The tests clean up after themselves.
+    for _ in {1..150}; do
+        kill -0 -- "-$PREPARER" 2>/dev/null || break
+        sleep 0.2
+    done
+    kill -KILL -- "-$PREPARER" 2>/dev/null || true
+    wait "$PREPARER" 2>/dev/null || true
 }
 
 record() { cat "$STATE/$1" 2>/dev/null || true; }
@@ -176,26 +231,37 @@ short_of_memory() {
 
 # Until it has been calm for a while, so not right after the unlock, when everything wakes up, and until
 # the memory has recovered. That wait has an end: a computer that is always busy gets its updates too.
-# Gives up when the screen stays locked, so that a night still prepares the commits that come.
+# Gives up when the screen stays locked, so that a night still prepares the commits that come. While one
+# is prepared it goes on, and takes that one when it is ready first. $1 is the installed commit.
 wait_for_calm() {
     local poll="${POISE_AUTO_LIVE_POLL:-2}" until=$((SECONDS + ${POISE_AUTO_LIVE_WAIT:-1200}))
     local settle="${POISE_AUTO_LIVE_SETTLE:-30}" busy="${POISE_AUTO_LIVE_BUSY:-600}" since="" said="" why
     while true; do
+        if [[ -n "$PREPARING" ]] && ! kill -0 "$PREPARER" 2>/dev/null; then
+            # A failure is recorded, and the one that was ready before is still there.
+            prepared "$1" || true
+            until=$((SECONDS + ${POISE_AUTO_LIVE_WAIT:-1200}))
+        fi
         if ! calm; then
-            why="ready; waiting until the screen is unlocked and not shared"
+            why="${READY:0:12} is ready; waiting until the screen is unlocked and not shared"
             since=""
-            ((SECONDS < until)) || rest "still locked or shared"
+            [[ -n "$PREPARING" ]] || ((SECONDS < until)) || rest "still locked or shared"
         else
             since="${since:-$SECONDS}"
             if ((SECONDS - since < settle)); then
                 why=""
+            elif [[ -n "$PREPARING" ]]; then
+                # It would take much of the memory too.
+                stop_preparing
+                until=$((SECONDS + ${POISE_AUTO_LIVE_WAIT:-1200}))
+                continue
             elif ! short_of_memory; then
                 break
             elif ((SECONDS - since >= busy)); then
                 say "still short of memory; it goes on now"
                 break
             else
-                why="ready; waiting because the computer is short of memory"
+                why="${READY:0:12} is ready; waiting because the computer is short of memory"
             fi
         fi
         [[ -z "$why" || "$why" == "$said" ]] || say "$why"

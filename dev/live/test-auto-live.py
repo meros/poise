@@ -42,10 +42,13 @@ case "$*" in
 esac""",
 }
 
-# Stages and installs with the exit codes in the files `stage` and `install`.
+# Stages and installs with the exit codes in the files `stage` and `install`. One at a time, as the real
+# one, and a commit with a file `slow-COMMIT` is not ready before that file is gone.
 LIVE = f"""#!{BASH}
 echo "$*" >>"$T/calls"
-if [ "$1" = --stage ]; then exit "$(cat "$T/stage")"; fi
+exec 8>"$T/live.lock"
+flock -n 8 || {{ echo "another live.sh" >>"$T/calls"; exit 2; }}
+if [ "$1" = --stage ]; then while [ -e "$T/slow-$2" ]; do sleep 0.1; done; exit "$(cat "$T/stage")"; fi
 code="$(cat "$T/install")"
 if [ "$code" = 0 ] || [ -e "$T/fails-after-install" ]; then
   sed -E "s/rev=[0-9a-f]+/rev=$1/" "$T/profile-1" >"$T/profile-2"
@@ -210,6 +213,7 @@ class AutoLive(unittest.TestCase):
             self.status(**lock)
             output, calls = self.look()
             self.assertEqual(calls, [f"--stage {self.new}"], f"{lock}: {output}")
+            (self.t / "home/.local/state/poise/auto-live/ready").unlink()
 
     def test_installs_at_the_unlock(self):
         self.status(locked=True, lock="locked")
@@ -229,7 +233,7 @@ class AutoLive(unittest.TestCase):
         self.video("running")
         self.assertEqual(self.look()[1], [f"--stage {self.new}"])
         self.write("video", "")
-        self.assertEqual(self.look()[1], [f"--stage {self.new}"], "PipeWire gave no answer")
+        self.assertEqual(self.look()[1], [], "PipeWire gave no answer")
 
     def test_a_failed_switch_goes_back_and_waits_for_main(self):
         self.write("install", "1")
@@ -280,6 +284,68 @@ class AutoLive(unittest.TestCase):
             if text in line:
                 return
         self.fail(f"it ended without: {text}")
+
+    def newer_while_one_is_ready(self, wait="0"):
+        """`new` is ready behind the lock screen, and a newer commit, which it returns, is prepared."""
+        self.status(locked=True, lock="locked")
+        self.assertEqual(self.look()[1], [f"--stage {self.new}"])
+        newer = self.commit("newer")
+        self.push()
+        self.runs({self.new: "success", newer: "success"})
+        (self.t / f"slow-{newer}").touch()
+        self.env["POISE_AUTO_LIVE_WAIT"] = wait
+        self.write("calls", "")
+        run = self.start()
+        self.wait_for(run, f"{self.new[:12]} is ready; waiting until")
+        return newer, run
+
+    def test_an_unlock_installs_the_ready_one_while_a_newer_one_is_prepared(self):
+        newer, run = self.newer_while_one_is_ready()
+        time.sleep(0.5)
+        self.assertIsNone(run.poll(), "it goes on behind the lock screen while it prepares")
+        self.status()
+        output = run.communicate(timeout=20)[0]
+        self.assertEqual(self.calls(), [f"--stage {newer}", self.new], output)
+        self.assertIn(f"{self.new[:12]} is live", output)
+        # The stopped one was no failure.
+        (self.t / f"slow-{newer}").unlink()
+        self.assertEqual(self.look()[1], self.both(newer))
+        self.assertNotIn("was not updated", self.told())
+
+    def test_the_newer_one_takes_over_when_it_is_ready(self):
+        newer, run = self.newer_while_one_is_ready(wait="20")
+        (self.t / f"slow-{newer}").unlink()
+        self.wait_for(run, f"{newer[:12]} is ready")
+        self.status()
+        output = run.communicate(timeout=20)[0]
+        self.assertEqual(self.calls(), self.both(newer), output)
+
+    def test_the_ready_one_is_installed_when_the_newer_one_fails(self):
+        newer, run = self.newer_while_one_is_ready(wait="20")
+        self.write("stage", "1")
+        (self.t / f"slow-{newer}").unlink()
+        self.wait_for(run, "one more attempt")
+        self.status()
+        output = run.communicate(timeout=20)[0]
+        self.assertEqual(self.calls(), [f"--stage {newer}", self.new], output)
+
+    def test_the_ready_one_is_installed_while_the_newer_one_waits_for_mains_power(self):
+        self.status(locked=True, lock="locked")
+        self.look()
+        newer = self.commit("newer")
+        self.push()
+        self.runs({self.new: "success", newer: "success"})
+        self.write("battery", "")
+        self.status()
+        output, calls = self.look()
+        self.assertEqual(calls, [self.new], output)
+
+    def test_ready_counts_only_for_the_build_it_was_tested_from(self):
+        self.status(locked=True, lock="locked")
+        self.look()
+        self.write("home/.local/state/poise/auto-live/ready", f"{self.new} {self.new}\n")
+        self.status()
+        self.assertEqual(self.look()[1], self.both(self.new))
 
     def test_waits_until_the_memory_recovers(self):
         self.pressure(13.17)
