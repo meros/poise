@@ -87,7 +87,7 @@ main() {
         from="$(cat "$common/poise-passed-here/$sha" 2>/dev/null || true)"
         if [[ "$from" != "$installed"/* ]]; then
             say "the checks for this computer"
-            POISE_OLD="$installed/bin/poise" "$here/dev/gate.sh" --here "$sha"
+            POISE_OLD="$installed/bin/poise" "$here/dev/gate.sh" --here "$sha" 8>&-
         fi
         fetch "$store" "$checkout" "$sha"
     fi
