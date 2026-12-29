@@ -54,7 +54,7 @@ trait Layout {
     fn resize(&mut self, v: &View, id: WindowId, edge: ResizeEdge, px: f32) -> Put;
     fn even(&mut self, v: &View, id: WindowId, edge: ResizeEdge) -> Put;
     fn settle(&mut self, v: &View);
-    fn say(&mut self, v: &View, word: &EngineCommand) -> Result<Outcome, String>;
+    fn say(&mut self, v: &View, word: &EngineCommand) -> Result<Outcome, Unsaid>;
 }
 ```
 
@@ -95,7 +95,8 @@ flat layout. Everything else asks it. It keeps these rules:
   order. Tests and debug builds check that both have the same windows.
 - **A command changes only what is seen.** `check_shown` asks whether the container that would change shows its
   tree, and `split` and `layout` ask it before they touch anything. So they work in a floating or fullscreen
-  group on any workspace, and fail with `CommandError::NotShown` among the tiles of a flat one. What works on
+  group on any workspace, and fail with `CommandError::NotShown` among the tiles of a flat one, which a
+  panel hears as [news](../PANELS.md#news_event). What works on
   two tiles of a flat workspace, such as `swap` or `move container to mark`, changes its layout and not the
   tree. Only windows that open, close, or come from elsewhere change a tree that is not seen.
 - **`focus parent` and `focus child`** skip containers with the same windows as the selection, since only the

@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use poise_math::{Point, Rect};
 use poise_wm::{
-    ALL_LAYOUTS, FloatReason, LayoutEngineKind, NodeId, OutputId, WindowId, WmCommand, WmSnapshot,
-    WmState,
+    ALL_LAYOUTS, FloatReason, LayoutEngineKind, NodeId, OutputId, WindowId, WmCommand, WmEvent,
+    WmSnapshot, WmState,
 };
 use proptest::prelude::*;
 
@@ -402,7 +402,8 @@ proptest! {
             }
             prop_assert!(before.structural_eq(&WmSnapshot::capture(&wm)), "{command}");
             prop_assert_eq!(wm.history.undo_depth(), undo, "{}", command);
-            prop_assert!(done.events.is_empty(), "{command}: {:?}", done.events);
+            let quiet = done.events.iter().all(|e| matches!(e, WmEvent::News { .. }));
+            prop_assert!(quiet, "{command}: {:?}", done.events);
         }
     }
 

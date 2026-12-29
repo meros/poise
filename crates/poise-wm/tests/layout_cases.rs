@@ -2,7 +2,9 @@
 //! screen beside them do.
 
 use poise_math::Rect;
-use poise_wm::{ALL_LAYOUTS, LayoutEngineKind, NodeId, WindowId, WmCommand, WmSnapshot, WmState};
+use poise_wm::{
+    ALL_LAYOUTS, LayoutEngineKind, NodeId, WindowId, WmCommand, WmEvent, WmSnapshot, WmState,
+};
 
 /// `outputs` screens of 1000x500 side by side, the first with the focus.
 fn desk(outputs: usize) -> WmState {
@@ -605,7 +607,8 @@ fn refused(wm: &mut WmState, line: &str, why: &str) {
             "{line}: {error}"
         );
     }
-    assert!(events.is_empty(), "{line}: {events:?}");
+    let quiet = events.iter().all(|e| matches!(e, WmEvent::News { .. }));
+    assert!(quiet, "{line}: {events:?}");
     assert!(before.structural_eq(&WmSnapshot::capture(wm)), "{line}");
 }
 

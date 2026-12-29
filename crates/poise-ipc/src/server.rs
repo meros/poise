@@ -523,6 +523,11 @@ fn news_payload(wm: &WmState, id: WorkspaceId, news: News, by_binding: bool) -> 
     let (old, new, container) = match news {
         News::Layout { old, new } => (old, new, None),
         News::Container { old, new } => (now, now, Some((old, new))),
+        News::NotShown(_) => (now, now, None),
+    };
+    let asked = match news {
+        News::NotShown(why) => Some(why.asked.name()),
+        News::Layout { .. } | News::Container { .. } => None,
     };
     Some(json!({
         "topic": news.topic(),
@@ -536,6 +541,7 @@ fn news_payload(wm: &WmState, id: WorkspaceId, news: News, by_binding: bool) -> 
         "old": old.name(),
         "container": container.map(|(_, new)| new.sway_name()),
         "old_container": container.map(|(old, _)| old.sway_name()),
+        "asked": asked,
     }))
 }
 

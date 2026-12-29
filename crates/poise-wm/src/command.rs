@@ -528,21 +528,38 @@ pub enum CommandError {
     NotShown(NotShown),
 }
 
-/// A part of the tree that a command was about, where the layout does not show it.
+/// What a command was about that the layout of its workspace does not show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotShown {
-    pub what: TreePart,
+    pub asked: Asked,
     pub layout: LayoutEngineKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TreePart {
+pub enum Asked {
     Tabs,
     Stacks,
     Splits,
+    /// `focus parent`, where no larger group is seen.
+    Groups,
+    /// A word of `poise_layout` that is for another layout.
+    Word(&'static str),
 }
 
-impl From<LayoutMode> for TreePart {
+impl Asked {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Tabs => "tabs",
+            Self::Stacks => "stacks",
+            Self::Splits => "splits",
+            Self::Groups => "groups",
+            Self::Word(word) => word,
+        }
+    }
+}
+
+impl From<LayoutMode> for Asked {
     fn from(mode: LayoutMode) -> Self {
         match mode {
             LayoutMode::Tabbed => Self::Tabs,
@@ -554,16 +571,17 @@ impl From<LayoutMode> for TreePart {
 
 impl std::fmt::Display for NotShown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let what = match self.what {
-            TreePart::Tabs => "tabs",
-            TreePart::Stacks => "stacks",
-            TreePart::Splits => "splits",
-        };
-        let (here, there) = (self.layout.name(), LayoutEngineKind::ManualTree.name());
-        write!(
-            f,
-            "{what} are not shown in {here}; poise_engine {there} shows them"
-        )
+        let here = self.layout.name();
+        match self.asked {
+            Asked::Tabs | Asked::Stacks | Asked::Splits => write!(
+                f,
+                "{} are not shown in {here}; poise_engine {} shows them",
+                self.asked.name(),
+                LayoutEngineKind::ManualTree.name()
+            ),
+            Asked::Groups => write!(f, "There is no larger group to select in {here}"),
+            Asked::Word(_) => write!(f, "The {here} layout has no such command"),
+        }
     }
 }
 

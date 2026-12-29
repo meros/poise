@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use poise_desktop::Side;
 use poise_math::{Point, Rect};
 
-use crate::command::{CommandError, Direction, NotShown, TreePart};
+use crate::command::{Asked, CommandError, Direction, NotShown};
 use crate::exec::{CommandResult, FocusWrapping};
 use crate::id::{NodeId, WindowId, WorkspaceId};
 use crate::layout::{
@@ -200,11 +200,11 @@ impl WmState {
     /// Whether a command may change how the tree arranges what is in `container`: only where that is
     /// seen. Every command that edits the tree within a workspace asks this before it changes
     /// anything, so that going back to the manual tree finds it as it was left.
-    pub(crate) fn check_shown(&self, container: NodeId, what: TreePart) -> CommandResult {
+    pub(crate) fn check_shown(&self, container: NodeId, asked: Asked) -> CommandResult {
         let on = self.workspace_of(container);
         match on.and_then(|ws| self.workspaces.get(&ws)) {
             Some(ws) if !self.has_titles(container) => Err(CommandError::NotShown(NotShown {
-                what,
+                asked,
                 layout: ws.layout_engine,
             })),
             _ => Ok(()),

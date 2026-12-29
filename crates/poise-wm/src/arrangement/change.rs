@@ -4,10 +4,10 @@
 //! workspace, so that going back to the manual tree finds it as it was.
 
 use super::Arrangement;
-use crate::command::{CommandError, Direction, ResizeEdge};
+use crate::command::{Asked, CommandError, Direction, NotShown, ResizeEdge};
 use crate::id::{NodeId, WindowId, WorkspaceId};
 use crate::layout::{
-    EngineCommand, EngineState, LayoutEngineKind, Put, Spot, View, questions, unknown_word,
+    EngineCommand, EngineState, LayoutEngineKind, Put, Spot, Unsaid, View, questions,
 };
 use crate::seams::Seam;
 use crate::state::{ContainerChange, WmEvent, WmState};
@@ -315,8 +315,17 @@ impl WmState {
         }
         let outcome = self
             .change_flat(ws, |layout, view| layout.say(view, word))
-            .unwrap_or_else(|| Err(unknown_word(LayoutEngineKind::ManualTree)))
-            .map_err(CommandError::failed)?;
+            .unwrap_or(Err(Unsaid::NoSuchWord));
+        let outcome = outcome.map_err(|unsaid| match unsaid {
+            Unsaid::Because(why) => CommandError::Failed(why),
+            Unsaid::NoSuchWord => {
+                let layout = self.workspaces.get(&ws).map(|w| w.layout_engine);
+                CommandError::NotShown(NotShown {
+                    asked: Asked::Word(word.name()),
+                    layout: layout.unwrap_or_default(),
+                })
+            }
+        })?;
         if outcome.relayout {
             self.mark_dirty(ws);
         }

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use poise_math::Point;
 
 use super::{CommandResult, Target};
-use crate::command::{CommandError, Direction, FocusLayer, WmCommand};
+use crate::command::{Asked, CommandError, Direction, FocusLayer, NotShown, WmCommand};
 use crate::id::{NodeId, OutputId, WindowId, WorkspaceId};
 use crate::state::{WmEvent, WmState};
 use crate::tree::FullscreenMode;
@@ -109,9 +109,11 @@ impl WmState {
                 Some(_) => self.seen_group(id, around),
                 None => root,
             };
-            let parent = parent.ok_or_else(|| {
-                CommandError::failed("There is no larger group around it in this layout")
-            })?;
+            let layout = (self.workspaces.get(&target.workspace)).map(|w| w.layout_engine);
+            let parent = parent.ok_or(CommandError::NotShown(NotShown {
+                asked: Asked::Groups,
+                layout: layout.unwrap_or_default(),
+            }))?;
             self.set_focus(parent, events);
             events.push(WmEvent::POINTER_FOLLOWS);
         }

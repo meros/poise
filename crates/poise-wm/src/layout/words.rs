@@ -89,6 +89,26 @@ pub enum EngineCommand {
 }
 
 impl EngineCommand {
+    /// How it starts after `poise_layout`.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::MasterCount(_) => "master_count",
+            Self::MasterRatio(_) => "master_ratio",
+            Self::StackZoom(_) => "stack_zoom",
+            Self::Promote => "promote",
+            Self::ColumnWidth(_) => "column_width",
+            Self::Scroll(ScrollCommand::Center) => "center",
+            Self::Scroll(_) => "scroll",
+            Self::Consume(_) => "consume",
+            Self::Expel => "expel",
+            Self::ToggleSplit => "toggle_split",
+            Self::SwapSplit => "swap_split",
+            Self::Balance => "balance",
+            Self::Preselect(_) => "preselect",
+        }
+    }
+
     /// Whether windows trade places or join another column: not behind a fullscreen window.
     #[must_use]
     pub const fn reorders(&self) -> bool {

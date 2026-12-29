@@ -53,8 +53,8 @@ bindsym Mod4+Ctrl+t poise_engine manual
   together. Otherwise the command fails and says so.
 
 A command only changes what you can see now. Where it would change something hidden it does nothing at
-all: a key stays silent, and `swaymsg` prints the reason, such as "tabs are not shown in dwindle;
-poise_engine manual shows them". Tabs in a floating or fullscreen group are seen in every layout, so
+all. `swaymsg` prints the reason, such as "tabs are not shown in dwindle; poise_engine manual shows
+them". After a key a panel can [say it for a moment](PANELS.md#news_event). Tabs in a floating or fullscreen group are seen in every layout, so
 there `layout tabbed` works.
 
 `poise_layout` holds the commands that only one layout understands. In another layout, or behind a

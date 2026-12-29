@@ -12,6 +12,7 @@ use crate::command::{
 use crate::criteria::WindowCriteria;
 use crate::glass::LayerEffectsError;
 use crate::id::{NodeId, OutputId, WorkspaceId};
+use crate::news::News;
 use crate::no_effect::{NoEffect, without_effect};
 
 impl WmState {
@@ -190,7 +191,17 @@ impl WmState {
                 self.set_floats(ws, true, events);
                 self.tell_layout(ws, old, events);
             }
-            WmCommand::Layout(cmd) => self.say_to_layout(&cmd, events)?,
+            WmCommand::Layout(cmd) => {
+                let result = self.say_to_layout(&cmd, events);
+                // Fingers scroll many times a second.
+                if let Err(CommandError::NotShown(why)) = result
+                    && cmd.name() != "scroll"
+                    && let Some(ws) = self.active_workspace_id()
+                {
+                    self.tell(ws, News::NotShown(why), events);
+                }
+                result?;
+            }
             WmCommand::ToggleFloatingSnap => {
                 self.change_setting(Setting::FloatingSnap(!self.snap.enabled), events);
             }
