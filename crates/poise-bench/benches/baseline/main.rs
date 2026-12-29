@@ -24,6 +24,7 @@ use poise_backend::counters::{FRAMES, SCENE_SYNCS};
 use poise_backend::headless::run_headless_with_ready;
 use poise_backend::{HeadlessConfig, RendererPreference};
 use poise_bench as bench_save;
+use poise_bench::{Metrics, attempt, fail, summarise};
 use poise_config::sway::parse_sway_config;
 use poise_ipc::IpcClient;
 use serde_json::{Value, json};
@@ -137,8 +138,6 @@ fn split(name: &str) -> (Renderer, &str) {
         .unwrap_or((Renderer::Recording, name))
 }
 
-type Metrics = BTreeMap<String, f64>;
-
 /// The GL renderer the GLES run drew with (a GPU, or llvmpipe), for the results file.
 static GL_RENDERER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// The device the Vulkan run drew with.
@@ -171,7 +170,8 @@ impl Options {
 struct Compositor {
     dir: TempDir,
     probe: Probe,
-    thread: JoinHandle<()>,
+    /// `None` once it has ended.
+    thread: Option<JoinHandle<()>>,
     /// From the start of its thread until it served clients.
     start: Duration,
     /// GPU memory the process had before: a driver may hold on to an earlier compositor's.
@@ -228,7 +228,7 @@ impl Compositor {
         let comp = Self {
             dir,
             probe: Probe::new(tid, allocations),
-            thread,
+            thread: Some(thread),
             start: started.elapsed(),
             gpu_base,
         };
@@ -332,12 +332,34 @@ impl Compositor {
         app
     }
 
-    fn stop(self) {
+    fn stop(mut self) {
+        self.end().expect("compositor");
+    }
+
+    fn end(&mut self) -> Result<(), String> {
+        const TIMEOUT: Duration = Duration::from_secs(10);
+        let Some(thread) = self.thread.take() else {
+            return Ok(());
+        };
         // The loop ends without a reply.
         if let Ok(mut ipc) = IpcClient::connect(self.dir.path().join("sway.sock")) {
             let _ = ipc.run_command("exit");
         }
-        self.thread.join().expect("compositor thread");
+        let asked = Instant::now();
+        while !thread.is_finished() {
+            if asked.elapsed() > TIMEOUT {
+                return Err("it does not stop".into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        thread.join().map_err(|_| "its thread panicked".into())
+    }
+}
+
+/// Also after a scene that panicked: the compositor must not run on beside the next scenes.
+impl Drop for Compositor {
+    fn drop(&mut self) {
+        let _ = self.end();
     }
 }
 
@@ -401,6 +423,8 @@ struct Scene<'a> {
     metrics: &'a mut Metrics,
     windows: usize,
     renderer: Renderer,
+    /// The scene that runs, which a panic is reported under.
+    current: &'a mut String,
 }
 
 impl Scene<'_> {
@@ -410,9 +434,20 @@ impl Scene<'_> {
             .insert(format!("{prefix}{scene}/{}/{metric}", self.windows), value);
     }
 
+    fn enter(&mut self, scene: &str) {
+        scene.clone_into(self.current);
+        eprintln!("{}{scene}/{}", self.renderer.prefix(), self.windows);
+    }
+
+    /// `scene` did not do what it measures: its numbers do not count, and the next scene goes on.
+    fn fail(&mut self, scene: &str, why: &str) {
+        let scene = format!("{}{scene}/{}", self.renderer.prefix(), self.windows);
+        fail(self.metrics, &scene, why);
+    }
+
     /// A drag with windows around it must take the drag shortcut: a shortcut that never fires
     /// on the real look (as when x-ray tiles turned it off) measures as no change at all.
-    fn expect_shortcut(&self, scene: &str) {
+    fn expect_shortcut(&mut self, scene: &str) {
         if self.windows < 10 {
             return;
         }
@@ -422,18 +457,13 @@ impl Scene<'_> {
             self.metrics.get(&key).copied().unwrap_or(0.0)
         };
         let paint = share("paint_patched");
-        assert!(
-            paint > 0.5,
-            "{prefix}{scene}/{}: {paint:.2} paint-order patches for each frame",
-            self.windows
-        );
-        if self.renderer == Renderer::Recording {
-            let graph = share("graph_patched");
-            assert!(
-                graph > 0.5,
-                "{scene}/{}: {graph:.2} render-graph patches for each frame",
-                self.windows
-            );
+        let graph = share("graph_patched");
+        if paint <= 0.5 {
+            let why = format!("{paint:.2} paint-order patches for each frame");
+            self.fail(scene, &why);
+        } else if self.renderer == Renderer::Recording && graph <= 0.5 {
+            let why = format!("{graph:.2} render-graph patches for each frame");
+            self.fail(scene, &why);
         }
     }
 
@@ -474,7 +504,7 @@ impl Scene<'_> {
             return;
         }
         let rest = Duration::from_millis(300);
-        eprintln!("{}open_close/{}", self.renderer.prefix(), self.windows);
+        self.enter("open_close");
         settle(self.app);
         let (mut open, mut close) = (Usage::default(), Usage::default());
         let (mut open_configures, mut close_configures) = (0, 0);
@@ -524,6 +554,7 @@ impl Scene<'_> {
             return;
         }
         let scale = if quick { 1 } else { 2 };
+        "tiled_drag".clone_into(self.current);
         settle(self.app);
         // Inside a tile of every grid: the path itself starts between two rows of the second.
         let (x, y) = (1300, 480);
@@ -557,6 +588,7 @@ impl Scene<'_> {
             return;
         }
         let scale = if quick { 1 } else { 2 };
+        "floating_drag".clone_into(self.current);
         self.comp.command("[title=\"^w0$\"] focus");
         self.comp
             .command("floating enable, resize set 800 500, move position 810 290");
@@ -589,6 +621,7 @@ impl Scene<'_> {
         if !scenes.into_iter().any(wanted) {
             return;
         }
+        "pin_video".clone_into(self.current);
         let steps = if quick { 60 } else { 120 };
         // The one fills its workspace; the ten share theirs, as a pinned workspace has them.
         self.comp.command("workspace number 3");
@@ -626,7 +659,9 @@ impl Scene<'_> {
             });
             let key = format!("{}{scene}/{}/frames", self.renderer.prefix(), self.windows);
             let frames = self.metrics.get(&key).copied().unwrap_or(0.0);
-            assert!(frames > 0.5, "{key}: {frames:.2}: the pin does not play");
+            if frames <= 0.5 {
+                self.fail(scene, &format!("{frames:.2} frames: the pin does not play"));
+            }
             match panel {
                 Some(panel) => self.app.close_panel(panel),
                 None => self.comp.command(&format!("poise_pin off {workspace}")),
@@ -665,7 +700,7 @@ impl Scene<'_> {
         if !wanted(scene) {
             return;
         }
-        eprintln!("{}{scene}/{}", self.renderer.prefix(), self.windows);
+        self.enter(scene);
         settle(self.app);
         let configures = self.app.state.configures;
         let gpu = self.read_gpu();
@@ -727,19 +762,19 @@ impl Scene<'_> {
         if !wanted(&format!("latency_{name}")) {
             return;
         }
-        eprintln!("{}latency_{name}/{}", self.renderer.prefix(), self.windows);
+        let scene = format!("latency_{name}");
+        self.enter(&scene);
         settle(self.app);
         let mut us = Vec::with_capacity(samples);
         for i in 0..samples {
             wait_quiet(self.app, rest);
             let start = Instant::now();
-            assert!(
-                step(self.app, self.input, i),
-                "{name}: no result for sample {i}"
-            );
+            if !step(self.app, self.input, i) {
+                self.fail(&scene, &format!("no result for sample {i}"));
+                return;
+            }
             us.push(start.elapsed().as_nanos() as f64 / 1e3);
         }
-        let scene = format!("latency_{name}");
         self.put(&scene, "us_median", quantile(&mut us, 0.5));
         self.put(&scene, "us_p95", quantile(&mut us, 0.95));
     }
@@ -795,7 +830,9 @@ impl Scene<'_> {
         self.input.sync();
         let previews = &self.comp.inspect("overview")["previews"];
         let previews = previews.as_array().expect("previews");
-        assert!(!previews.is_empty(), "the tile was not carried");
+        if previews.is_empty() {
+            self.fail("overview_drag", "the tile was not carried");
+        }
         self.comp.command(&format!("poise_key {KEY_ESC} 1"));
         self.comp.command(&format!("poise_key {KEY_ESC} 0"));
         self.comp.command(&format!("poise_button {BTN_LEFT} 0"));
@@ -809,6 +846,7 @@ impl Scene<'_> {
         if !wanted("latency_overview_to_frame") {
             return;
         }
+        self.enter("latency_overview_to_frame");
         let mut us = Vec::with_capacity(samples);
         for _ in 0..samples {
             settle(self.app);
@@ -1026,7 +1064,12 @@ fn measure_once(options: Options) -> Metrics {
         }
     }
     if recording && wanted("idle") {
-        idle(options, &mut metrics);
+        // The three compositors rest at the same time: one that fails takes the others with it.
+        if let Err(why) = attempt(|| idle(options, &mut metrics)) {
+            for (columns, rows) in options.grids() {
+                fail(&mut metrics, &format!("idle/{}", columns * rows), &why);
+            }
+        }
     }
     metrics
 }
@@ -1038,7 +1081,8 @@ fn circle(i: usize, turn: f64) -> (u32, u32) {
     ((960.0 + 250.0 * cos) as u32, (540.0 + 150.0 * sin) as u32)
 }
 
-/// Run `scenes` on a compositor of their own with `grid` windows open.
+/// Run `scenes` on a compositor of their own with `grid` windows open. A panic ends these scenes
+/// only, and is a failure of the scene that ran.
 fn with_scene(
     options: Options,
     renderer: Renderer,
@@ -1046,19 +1090,28 @@ fn with_scene(
     metrics: &mut Metrics,
     scenes: impl FnOnce(&mut Scene),
 ) {
-    let comp = Compositor::start(options, renderer);
-    let mut app = comp.open_grid(grid);
-    let mut input = Input::connect(&comp.socket());
-    scenes(&mut Scene {
-        comp: &comp,
-        app: &mut app,
-        input: &mut input,
-        metrics,
-        windows: grid.0 * grid.1,
-        renderer,
+    let windows = grid.0 * grid.1;
+    let mut current = "start".to_owned();
+    let done = attempt(|| {
+        let comp = Compositor::start(options, renderer);
+        let mut app = comp.open_grid(grid);
+        let mut input = Input::connect(&comp.socket());
+        scenes(&mut Scene {
+            comp: &comp,
+            app: &mut app,
+            input: &mut input,
+            metrics,
+            windows,
+            renderer,
+            current: &mut current,
+        });
+        drop((app, input));
+        comp.stop();
     });
-    drop((app, input));
-    comp.stop();
+    if let Err(why) = done {
+        let scene = format!("{}{current}/{windows}", renderer.prefix());
+        fail(metrics, &scene, &why);
+    }
 }
 
 /// An hour (or `minutes`) of mixed use on one GLES (or, with `--renderer vulkan`, Vulkan) compositor with 10 windows: commits, resizes,
@@ -1133,20 +1186,6 @@ fn soak(options: Options, minutes: u64) -> bool {
     ok
 }
 
-/// The median of all runs, and the distance between the lowest and highest run relative to it.
-fn summarise(runs: &[Metrics]) -> BTreeMap<String, (f64, f64)> {
-    runs[0]
-        .keys()
-        .map(|name| {
-            let mut values: Vec<f64> = runs.iter().map(|r| r[name]).collect();
-            let median = quantile(&mut values, 0.5);
-            let range = values[values.len() - 1] - values[0];
-            let spread = if median == 0.0 { range } else { range / median };
-            (name.clone(), (median, spread))
-        })
-        .collect()
-}
-
 fn gate_slack(name: &str) -> Option<f64> {
     let metric = name.rsplit('/').next()?;
     GATES
@@ -1181,6 +1220,10 @@ fn report(
         "metric", "median", "spread", "baseline", "change"
     );
     for (name, &(value, spread)) in results {
+        if bench_save::is_failure(name) {
+            println!("{name:<48} in {value} of {} runs", runs.len());
+            continue;
+        }
         print!("{name:<48} {value:>12.2} {:>7.1}%", spread * 100.0);
         if let Some(old) = old(name) {
             print!(" {old:>12.2}");
@@ -1199,7 +1242,7 @@ fn report(
             }
         }
         if bench_save::two_states(name) {
-            let values: Vec<_> = runs.iter().map(|r| r[name]).collect();
+            let values: Vec<_> = runs.iter().filter_map(|r| r.get(name)).collect();
             print!("  (not gated, two states; runs: {values:?})");
         }
         println!();
@@ -1461,8 +1504,25 @@ fn main() -> ExitCode {
     } else {
         baseline.as_ref()
     };
+    let broken = bench_save::failures(&results);
     let failed = report(&results, &measured, gate, machine["gl_renderer"].as_str());
     compare(&results);
+
+    if !broken.is_empty() {
+        // Before the save: what is left of a run with a failed scene is no standard.
+        println!(
+            "\n{} scenes failed (the reasons are above, where they ran): {}",
+            broken.len(),
+            broken.join(", ")
+        );
+        if !failed.is_empty() {
+            println!("Also worse or missing: {}", failed.join(", "));
+        }
+        if save.is_some() {
+            eprintln!("error: not saved. The results are in {}.", last.display());
+        }
+        return ExitCode::FAILURE;
+    }
 
     if let Some(path) = save {
         let noisy = bench_save::noisy(
@@ -1587,7 +1647,11 @@ fn results_json(
             let round = |v: f64| (v * 1000.0).round() / 1000.0;
             let mut metric = json!({ "value": round(*value), "spread": round(*spread) });
             if bench_save::two_states(name) {
-                metric["runs"] = runs.iter().map(|r| round(r[name])).collect();
+                metric["runs"] = runs
+                    .iter()
+                    .filter_map(|r| r.get(name))
+                    .map(|&v| round(v))
+                    .collect();
             }
             (name.clone(), metric)
         })

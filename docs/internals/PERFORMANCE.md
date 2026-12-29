@@ -71,6 +71,8 @@ graphics memory.
 - A count fails when it is more than 10 % above the baseline, with a little extra room for very small ones. It
   decides only if its runs agreed within 5 % when the baseline was recorded. The others are printed as
   `noisy, not gated`.
+- A scene that does not do what it measures (a pin that does not play, a panic) is `FAILED` with its reason. The
+  others go on, and all results are kept, but the run fails and `--save` refuses it.
 - `idle` has 0 wakeups in the baseline, and more than 3 in 30 s fail.
 - GLES counts depend on the driver, so they decide only against a baseline from the same GL renderer.
 - A few metrics never decide, because they vary without a change in the code. They are listed with their
