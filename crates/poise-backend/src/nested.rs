@@ -22,6 +22,8 @@ use smithay::backend::renderer::utils::Buffer as RendererBuffer;
 use smithay::backend::renderer::{ImportDma, ImportMem};
 use smithay::backend::winit::{self, WinitEvent, WinitGraphicsBackend};
 use smithay::reexports::wayland_server::protocol::wl_shm;
+use smithay::reexports::winit::dpi::LogicalSize;
+use smithay::reexports::winit::window::Window as WinitWindow;
 use smithay::utils::{Physical, Rectangle, Size};
 use smithay::wayland::shm::with_buffer_contents;
 use tracing::{info, warn};
@@ -532,7 +534,11 @@ impl BackendLoopHooks for NestedHooks {
 }
 
 pub fn run_nested(cfg: NestedConfig) -> Result<(), Box<dyn std::error::Error>> {
-    let (mut backend, winit_evt_loop) = winit::init::<GlesRenderer>()?;
+    let (mut backend, winit_evt_loop) = winit::init_from_attributes::<GlesRenderer>(
+        WinitWindow::default_attributes()
+            .with_inner_size(LogicalSize::new(1280.0, 800.0))
+            .with_title("Poise"),
+    )?;
     let (vulkan, report) = VulkanWindow::start(cfg.renderer, backend.renderer());
     let initial_size = backend.window_size();
     let width = initial_size.w.max(1) as u32;

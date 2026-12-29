@@ -5,7 +5,8 @@
 #   scripts/merge-queue.sh [-n] --main    main alone; posts nothing
 #   -n   build the train and check format and crate rules, but no clippy, no tests, and post nothing
 #
-# Fyr runs this by itself when a merge waits for checks, or when its checks ran on an older main. It
+# A tool of the maintainer: you do not need it to contribute. Fyr, the program that merges for the
+# maintainer, runs this by itself when a merge waits for checks, or when its checks ran on an older main. It
 # takes the file from origin/main at this path and reads the lines that start with "merge-queue:" and
 # the words "on main <sha>" in the status, so change neither alone. Fyr finds the pull request that
 # breaks a train by running shorter ones, and runs --main to see whether main itself is broken.

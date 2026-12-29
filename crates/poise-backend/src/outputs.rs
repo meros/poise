@@ -44,8 +44,8 @@ pub use head::{HeadCaps, HeadInfo, Reread, TestMonitor, TestRefusal, mode_name};
 pub use plan::{HeadPlan, effective_config, resolve_plan};
 
 /// Whether an output that supports HDR10 shows it when nothing in the config or over IPC says
-/// `hdr on|off`. Off only until the owner has tried HDR on the built-in panel: it is not known
-/// yet whether that panel still follows the backlight in HDR. Flip this to `true` after the trial.
+/// `hdr on|off`. Off because HDR has not been tried on a laptop's own panel: it is not known
+/// yet whether such a panel still follows the backlight in HDR. Flip this to `true` after a trial.
 pub const HDR_BY_DEFAULT: bool = false;
 
 /// Who dims SDR white when the backlight setting goes down while the output is HDR.

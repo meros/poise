@@ -45,7 +45,7 @@ fn frame_comes(client: &mut WaylandTestClient) -> bool {
     client.pump_until(|s| s.frames_done > before)
 }
 
-/// The owner's first login: a Helm that opened at alpha 0 never got the frame callback that
+/// Seen at a first login: a Helm that opened at alpha 0 never got the frame callback that
 /// starts its fade, so it stayed mapped, invisible and click-through, with the keyboard.
 #[test]
 fn a_surface_that_maps_transparent_still_gets_frame_callbacks() {

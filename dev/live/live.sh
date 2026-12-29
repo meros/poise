@@ -22,7 +22,7 @@
 # Back: `poise-host ctl back`, and `nix profile rollback`.
 set -euo pipefail
 
-# A Run card of Fyr has neither. The session's own values stay.
+# A command that another program starts can have neither. The session's own values stay.
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
 
@@ -151,7 +151,7 @@ host_socket() {
 
 locked() { [[ "$("$HOST" --admin-socket "$1" ctl status | jq -r .locked)" == true ]]; }
 
-# A Run card ends after an hour, so this gives up before that.
+# Whatever started this may stop it after an hour, so this gives up before that.
 wait_for_unlock() {
     local until=$((SECONDS + ${POISE_LIVE_WAIT:-3000})) said=0
     while locked "$1"; do

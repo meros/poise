@@ -1,7 +1,6 @@
 //! What a locked session shows: the scene overrides of `ext-session-lock-v1`.
 //!
-//! As in the owner's SwayFX (`swayfx-liquid-glass.patch`, `swayfx-lock-live-wallpaper.patch`),
-//! the lock tree is the wallpaper, a glass node and the lock surface on top. The lock client
+//! The lock tree is the wallpaper, a glass node and the lock surface on top. The lock client
 //! (posture's locker) draws a transparent surface with its cards and tells the compositor
 //! where they are (`wlrfx_background_effect_shape_v1`); the material comes from the reserved
 //! `layer_effects "session-lock"` block, which no layer surface uses on a real session.
