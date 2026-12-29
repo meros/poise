@@ -255,7 +255,7 @@ fn a_drag_step_patches_the_paint_order_and_the_graph() {
     );
 }
 
-/// The same on the look the owner and the bench use: blur on, and tiles behind the held
+/// The same on the look the bench uses: blur on, and tiles behind the held
 /// window, whose x-ray backdrops show the windows over them. Those backdrops follow the held
 /// window, and the shortcut must still take nearly every step: when x-ray tiles turned it off,
 /// the bench measured no gain at all while the test above passed.

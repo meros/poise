@@ -1,5 +1,5 @@
 //! Tier 3: no window's content is ever drawn at another size than its client drew it for, in any
-//! look, while windows open, close, move and change layout (the owner's firmest look rule).
+//! look, while windows open, close, move and change layout (the firmest look rule).
 //!
 //! `resize_no_stretch.rs` measures single changes closely. This file covers what "sometimes" can
 //! hide in: clients that behave like real ones, and changes that come while others still run.
@@ -14,7 +14,7 @@
 //! Every client draws a checkerboard of `CELL` logical px cells, and the captured frame is at the
 //! logical size of the output, whatever its scale. In every frame each run of alternating
 //! cells, along rows and along columns, must have cells of `CELL` px. The window that opens or
-//! closes may zoom (the owner allows it): it draws in green, which the check leaves out.
+//! closes may zoom (that is allowed): it draws in green, which the check leaves out.
 
 use poise_config::PoiseConfig;
 use poise_harness::{HeadlessCompositor, WaylandTestClient};

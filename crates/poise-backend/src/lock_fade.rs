@@ -1,6 +1,6 @@
 //! `lock_fade on|off [<ms>]`: the lock screen fades over the live desktop.
 //!
-//! As in the owner's SwayFX (`swayfx-lock-crossfade.patch`), the lock client (posture's locker)
+//! The lock client (posture's locker, for one)
 //! runs the fade: it arms it with the command just before it locks, and ramps the
 //! `wp_alpha_modifier_v1` multiplier of its surfaces from 0 to 1, and back before it unlocks.
 //! Poise keeps the desktop in the scene meanwhile and draws the lock over it at that alpha

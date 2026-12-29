@@ -1,8 +1,8 @@
 //! The lock screen's glass bends the wallpaper and never the desktop.
 //!
 //! posture's locker draws a transparent `ext-session-lock-v1` surface with its cards and asks
-//! the compositor for the glass behind them (`layer_effects "session-lock"`, as the owner's
-//! SwayFX does). The glass samples the scene drawn beneath it, so the locked scene must have
+//! the compositor for the glass behind them (`layer_effects "session-lock"`, as a
+//! patched SwayFX does). The glass samples the scene drawn beneath it, so the locked scene must have
 //! nothing beneath it but the wallpaper: the compositor's own (`output * bg`) and the
 //! background-plane layer surfaces. These tests lock a desktop with a window and a glass panel
 //! in a canary green that no backdrop pixel can produce, and check every locked frame — the
@@ -133,8 +133,8 @@ fn lock_buffer(w: u32, h: u32, scale: f32, tick: u32) -> Vec<u8> {
     px
 }
 
-/// The owner's material for a block, from `~/.config/sway/config` (theme/glass-config.nix).
-fn owner_glass(extra: &str) -> LayerEffects {
+/// A complete glass material for a block, as a sway config gives it.
+fn full_glass(extra: &str) -> LayerEffects {
     let mut fx = LayerEffects::default();
     fx.apply_directives(&format!(
         "liquid_glass enable; liquid_glass_absorb 0; liquid_glass_bezel 30; \
@@ -233,11 +233,11 @@ fn build(scale: f32, desktop: bool, lock_glass: bool) -> Desk {
     let panel = commit(&mut scene, 3, (pw, ph), true, PANEL);
     let lock = commit(&mut scene, LOCK_BUFFER, (ow, oh), false, OUTPUT);
 
-    let mut fx = BTreeMap::from([("posture".to_string(), owner_glass(""))]);
+    let mut fx = BTreeMap::from([("posture".to_string(), full_glass(""))]);
     if lock_glass {
         fx.insert(
             SESSION_LOCK_NAMESPACE.to_string(),
-            owner_glass("; corner_radius 33"),
+            full_glass("; corner_radius 33"),
         );
     }
     scene.set_layer_effects(fx);

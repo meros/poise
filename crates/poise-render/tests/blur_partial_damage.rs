@@ -73,8 +73,8 @@ fn panel_buffer(w: u32, h: u32, scale: f32, hovered: usize) -> Vec<u8> {
 
 #[derive(Clone, Copy, Debug)]
 enum Glass {
-    /// The owner's `layer_effects "posture"`: liquid glass, droplet, thick bezel.
-    OwnerPosture,
+    /// A full `layer_effects "posture"`: liquid glass, droplet, thick bezel.
+    FullPosture,
     /// `layer_effects "posture" "blur enable"`.
     PlainLayerBlur,
     /// A floating translucent window with the window blur (not xray).
@@ -83,11 +83,11 @@ enum Glass {
 
 impl Glass {
     /// The output and the settings panel on it. Small where the effect allows it, since each pixel is
-    /// drawn in software: the owner's glass reads so far around an item that a partial frame needs a
+    /// drawn in software: that glass reads so far around an item that a partial frame needs a
     /// large output.
     fn place(self) -> (Rect, Rect) {
         let (output, panel) = match self {
-            Self::OwnerPosture => ((880.0, 500.0), (100.0, 50.0, 640.0, 400.0)),
+            Self::FullPosture => ((880.0, 500.0), (100.0, 50.0, 640.0, 400.0)),
             _ => ((480.0, 300.0), (50.0, 30.0, 380.0, 240.0)),
         };
         let (x, y, w, h) = panel;
@@ -183,9 +183,9 @@ fn build(glass: Glass, scale: f32) -> Scene {
         .surfaces
         .set_viewport(wall, None, Some((output.w, output.h)));
     match glass {
-        Glass::OwnerPosture | Glass::PlainLayerBlur => {
+        Glass::FullPosture | Glass::PlainLayerBlur => {
             let fx = match glass {
-                Glass::OwnerPosture => owner_posture(),
+                Glass::FullPosture => owner_posture(),
                 _ => {
                     let mut fx = LayerEffects::default();
                     fx.apply_directives("blur enable").unwrap();
@@ -348,7 +348,7 @@ fn check(glass: Glass, scale: f32) {
 #[test]
 fn owner_posture_glass_hover_matches_full_redraw() {
     for scale in [1.0, 1.5, 2.0] {
-        check(Glass::OwnerPosture, scale);
+        check(Glass::FullPosture, scale);
     }
 }
 
