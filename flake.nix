@@ -93,6 +93,7 @@
                 cargo-nextest
                 # The tests of poise-portal have a bus of their own.
                 dbus
+                jq # dev/live/test-auto-live.py
                 just
                 python3
                 wayland-protocols
