@@ -1437,6 +1437,7 @@ mod tests {
         "wp_tearing_control_manager_v1",
         "wp_presentation",
         "wlrfx_background_effect_shape_manager_v1",
+        "ext_background_effect_manager_v1",
         // Ordinary windows. Activation is subject to `focus_on_window_activation`.
         "xdg_wm_base",
         "xdg_wm_dialog_v1",

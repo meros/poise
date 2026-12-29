@@ -351,6 +351,9 @@ pub struct SurfaceSource {
     pub alpha_multiplier: f32,
     /// Exact rounded/feathered background-effect shapes from `wlrfx_background_effect_shape_v1`.
     pub effect_shape: SurfaceEffectShapeState,
+    /// Where the client wants a blur (`ext_background_effect_surface_v1`), in the coordinates of
+    /// the surface and not cut to it. `None`: it has not said, which is not the same as nowhere.
+    pub blur_region: Option<std::sync::Arc<[EffectShape]>>,
     /// Optional `wlr-layer-shell` namespace (used to look up `layer_effects` glass materials).
     pub layer_namespace: Option<String>,
     /// Input hit-test region in surface-local logical coordinates (`wl_surface.set_input_region`).
@@ -389,6 +392,7 @@ impl SurfaceSource {
             shown: None,
             alpha_multiplier: 1.0,
             effect_shape: SurfaceEffectShapeState::Unset,
+            blur_region: None,
             layer_namespace: None,
             input_region: InputRegion::Infinite,
             opaque_region: Vec::new(),
@@ -753,6 +757,22 @@ impl SurfaceStore {
             .or_insert_with(|| SurfaceSource::new(id));
         if entry.effect_shape != state {
             entry.effect_shape = state;
+            self.bump(id);
+        }
+    }
+
+    /// See [`SurfaceSource::blur_region`].
+    pub fn set_blur_region(
+        &mut self,
+        id: SurfaceId,
+        region: Option<std::sync::Arc<[EffectShape]>>,
+    ) {
+        let entry = self
+            .sources
+            .entry(id)
+            .or_insert_with(|| SurfaceSource::new(id));
+        if entry.blur_region != region {
+            entry.blur_region = region;
             self.bump(id);
         }
     }

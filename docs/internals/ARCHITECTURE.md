@@ -226,9 +226,10 @@ switching on a virtual screen.
 
 - **Wayland.** The adapters are in `poise-backend/src/protocols/` and `poise-backend/src/state/`. A
   client from a sandbox (`wp-security-context-v1`) does not see the protocols for capture, injected
-  input and window lists. `ext-workspace`, `xdg-foreign`, `fifo`, `commit-timing` and
-  `ext-background-effect` are not implemented. `xdg-toplevel-drag` is written here, as Smithay has only
-  the bindings: see [a drag of an app that has a window](ENGINE_AND_SHELL.md#a-drag-of-an-app-that-has-a-window).
+  input and window lists. `ext-workspace`, `xdg-foreign`, `fifo` and `commit-timing` are not
+  implemented. `ext-background-effect` and `xdg-toplevel-drag` are written here, as Smithay has only
+  the bindings. The first gives a client the [blur it asks for](../PANELS.md#wayland-protocols); for
+  the second see [a drag of an app that has a window](ENGINE_AND_SHELL.md#a-drag-of-an-app-that-has-a-window).
   Poise adds two protocols: `poise_window_view_v1`
   lets a panel [show a window live](ENGINE_AND_SHELL.md#windows-in-a-panel), and
   `poise_global_shortcuts_v1` lets a portal register

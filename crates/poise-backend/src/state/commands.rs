@@ -129,6 +129,7 @@ impl PoiseState {
                         "alpha_multiplier": src.alpha_multiplier,
                         "layer_namespace": src.layer_namespace,
                         "effect_shape": src.effect_shape,
+                        "blur_region": src.blur_region.as_deref(),
                         "translucent": src.is_translucent(),
                         "subsurface_count": src.subsurfaces.len(),
                         "viewport_src": src.viewport_src,

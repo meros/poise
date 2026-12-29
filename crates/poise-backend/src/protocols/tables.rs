@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use poise_host::rules::annotate;
 use poise_host::table::{ArgType, Interface, Kind, Message};
+use smithay::reexports::wayland_protocols::ext::background_effect::v1::server::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
 use smithay::reexports::wayland_protocols::ext::data_control::v1::server::ext_data_control_manager_v1::ExtDataControlManagerV1;
 use smithay::reexports::wayland_protocols::ext::foreign_toplevel_list::v1::server::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1;
 use smithay::reexports::wayland_protocols::ext::idle_notify::v1::server::ext_idle_notifier_v1::ExtIdleNotifierV1;
@@ -116,6 +117,7 @@ pub fn globals() -> Vec<&'static WaylandInterface> {
         ZwlrOutputManagerV1::interface(),
         ZwlrGammaControlManagerV1::interface(),
         ZwlrVirtualPointerManagerV1::interface(),
+        ExtBackgroundEffectManagerV1::interface(),
         WlrfxBackgroundEffectShapeManagerV1::interface(),
         PoiseWindowViewManagerV1::interface(),
         PoiseGlobalShortcutsManagerV1::interface(),

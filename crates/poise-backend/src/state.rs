@@ -50,6 +50,7 @@ use tracing::{debug, info, warn};
 use crate::desktop_compat::DesktopCompatState;
 use crate::input_protocols::InputProtocolState;
 use crate::protocols::alpha_modifier::AlphaModifierGlobalState;
+use crate::protocols::background_effect::BackgroundEffectGlobalState;
 use crate::protocols::color_management::ColorManagementState;
 use crate::protocols::color_representation::ColorRepresentationState;
 use crate::protocols::effect_shape::EffectShapeGlobalState;
@@ -73,7 +74,7 @@ mod scene_sync;
 mod screen_input;
 mod seat;
 mod selection;
-mod surfaces;
+pub(crate) mod surfaces;
 mod toplevels;
 mod touch;
 mod window_views;
@@ -210,6 +211,7 @@ pub struct PoiseState {
     pub primary_selection_state: PrimarySelectionState,
     pub output_manager_state: OutputManagerState,
     pub effect_shape_state: EffectShapeGlobalState,
+    pub background_effect_state: BackgroundEffectGlobalState,
     pub alpha_modifier_state: AlphaModifierGlobalState,
     _window_view_state: WindowViewGlobalState,
     /// Windows that the scene draws inside the surfaces of clients.
@@ -498,6 +500,7 @@ impl PoiseState {
         let primary_selection_state = PrimarySelectionState::new::<Self>(&display_handle);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
         let effect_shape_state = EffectShapeGlobalState::new::<Self>(&display_handle);
+        let background_effect_state = BackgroundEffectGlobalState::new(&display_handle);
         let alpha_modifier_state = AlphaModifierGlobalState::new::<Self>(&display_handle);
         let window_view_state = WindowViewGlobalState::new(&display_handle);
         let global_shortcuts = GlobalShortcuts::new(&display_handle);
@@ -575,6 +578,7 @@ impl PoiseState {
             primary_selection_state,
             output_manager_state,
             effect_shape_state,
+            background_effect_state,
             alpha_modifier_state,
             _window_view_state: window_view_state,
             window_views: window_views::WindowViews::default(),
