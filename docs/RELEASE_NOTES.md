@@ -62,7 +62,9 @@ support is promised ([../CONTRIBUTING.md](../CONTRIBUTING.md)).
   `bindsym --whole-window $mod+button4 workspace prev`. If your config has such lines, they did
   nothing before and work now. A button that does not exist, such as `button10`, is an error.
 - **Tabs to tiles and back:** A window that was behind a tab now fades in on its tile, and fades out
-  there on the way back, instead of flying between the two.
+  there on the way back, instead of flying between the two. It comes in as it goes, backwards, so that you
+  see it while the other window still makes room. So does a window from the scratchpad. When you change
+  your mind halfway, it turns round where it is.
 - **Style of Poise's own parts:** `poise_style`, or `[appearance.parts]`, sets the colours, corners, font
   and glass of pins, notices, tags and the labels of the overview and the switcher. A panel can send it.
   See [the parts beside the windows](SETTINGS.md#the-parts-beside-the-windows).

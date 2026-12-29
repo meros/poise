@@ -44,8 +44,18 @@ pub(crate) use sight::{is_seen, node_view};
 pub use poise_desktop::Surroundings;
 pub use resize::ResizeKind;
 
+/// How a window comes into sight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Coming {
+    /// It is new.
+    Opens,
+    /// It was hidden: the way it hides, backwards.
+    Shows,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct OpenAnim {
+    how: Coming,
     started_ms: u64,
     duration_ms: f32,
     /// `true` inside `Tabbed` / `Stacked` containers: fade in at full width flush with the tab
@@ -56,9 +66,11 @@ struct OpenAnim {
 
 impl OpenAnim {
     fn eval(self, now_ms: u64) -> (f32, f32, bool) {
-        let t = ((now_ms.saturating_sub(self.started_ms) as f32) / self.duration_ms.max(1.0))
-            .clamp(0.0, 1.0);
-        let eased = edge::arriving(t);
+        let t = part_of(now_ms, self.started_ms, self.duration_ms);
+        let eased = match self.how {
+            Coming::Opens => edge::arriving(t),
+            Coming::Shows => 1.0 - edge::leaving(1.0 - t),
+        };
         let scale = if self.fade_only {
             1.0
         } else {
@@ -66,6 +78,25 @@ impl OpenAnim {
         };
         (scale, eased, t >= 1.0)
     }
+
+    /// How much of the time to hide it has already passed, for a window that hides now: it goes
+    /// on from what shows of it.
+    fn hidden_part(self, now_ms: u64) -> f32 {
+        match self.how {
+            Coming::Opens => edge::left_after(1.0 - self.eval(now_ms).1),
+            Coming::Shows => 1.0 - part_of(now_ms, self.started_ms, self.duration_ms),
+        }
+    }
+}
+
+/// How much of `duration_ms` has passed at `now_ms`, from 0 to 1.
+fn part_of(now_ms: u64, started_ms: u64, duration_ms: f32) -> f32 {
+    (now_ms.saturating_sub(started_ms) as f32 / duration_ms.max(1.0)).clamp(0.0, 1.0)
+}
+
+/// When something started that has come `part` of its way at `now_ms`.
+fn started(now_ms: u64, part: f32, duration_ms: f32) -> u64 {
+    now_ms.saturating_sub((part * duration_ms).round() as u64)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -82,6 +113,8 @@ struct WindowVisualState {
     last_visible: bool,
     /// It was behind another tab, or in the scratchpad.
     last_hidden: bool,
+    /// Its space was on screen, or it had none: when it did not show, it was hidden itself.
+    space_stayed: bool,
     last_in_tabbed: bool,
     last_floating: bool,
     last_base_z: i32,
